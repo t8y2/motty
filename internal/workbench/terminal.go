@@ -557,7 +557,8 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptToken(session.term.folderToken)
 	session.term.screen.SetDefaultCursor(state.terminalCursorStyle.termCursorStyle())
 	session.term.screen.SetCursorFromProgram(state.terminalCursorProgram)
-	session.term.openLink = state.openTerminalLink
+	sessionID := session.ID
+	session.term.openLink = func(target string) { state.openSessionLink(sessionID, target) }
 	session.term.clock = state.now
 	session.term.adoptIdleClock()
 	// An image decoded off the window thread asks for the frame that shows it.
@@ -567,7 +568,6 @@ func (state *State) configureTerminal(session *Session) {
 	state.stampTerminal(session.term)
 	state.reportTerminalColors(session.term)
 	state.installTerminalHandlers(session)
-	sessionID := session.ID
 	session.term.screen.SetSyncHold(func(on bool) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			current.term.holdSync(on)

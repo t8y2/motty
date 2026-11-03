@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/term"
 )
 
@@ -439,8 +440,15 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			changed = selection.dismiss() || changed
 			if event.Kind == gfx.PointerUp && linksEnabled && event.Button == gfx.PointerButtonPrimary {
 				var linkChanged bool
+				pressed := terminal.links.pressing
 				target, open, linkChanged = terminal.links.release(terminal.screen, linkPosition)
 				changed = changed || linkChanged
+				// Underlined text that names a file stands in for the link a
+				// program could not make; only the modifier click takes it, as a
+				// plain click on underlined text may mean nothing of the kind.
+				if !pressed && event.Modifiers == keymap.Primary && state.openUnderlinedFile(session, position) {
+					changed = true
+				}
 			}
 			// A link the click opens is not also a cursor move.
 			if !open && !state.terminalInputClickOff && terminalInputClick(event) && state.moveInputCursor(session, position) {
