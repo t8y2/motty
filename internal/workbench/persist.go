@@ -115,6 +115,7 @@ type savedState struct {
 	TabTitleMode             tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle         bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency      bool         `json:"terminal_show_latency,omitempty"`
+	ConnectionStats          bool         `json:"connection_stats,omitempty"`
 	TerminalToolbarPosition  string       `json:"terminal_toolbar_position,omitempty"`
 	ToastPlacement           string       `json:"toast_position,omitempty"`
 	TerminalToolbarSize      string       `json:"terminal_toolbar_size,omitempty"`
@@ -650,6 +651,7 @@ func (state *State) snapshot() savedState {
 		TerminalRightClickPaste:    state.terminalRightClickPaste,
 		TabTitleMode:               state.tabTitleMode,
 		TerminalShowLatency:        state.terminalShowLatency,
+		ConnectionStats:            state.connectionStats,
 		TerminalToolbarPosition:    state.terminalToolbarPosition.String(),
 		TerminalToolbarSize:        state.terminalToolbarSize.String(),
 		ToastPlacement:             state.toastPlacement.String(),
@@ -1337,6 +1339,7 @@ func (state *State) restoreShared(saved savedState) {
 		X: min(max(float32(saved.FullscreenBarX), 0), 1),
 		Y: min(max(float32(saved.FullscreenBarY), 0), 1),
 	}
+	state.connectionStats = saved.ConnectionStats
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
