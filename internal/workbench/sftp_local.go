@@ -513,7 +513,7 @@ func (state *State) openLocalExternal(view *sftpView) {
 		err = errors.New(state.messages.SFTPWindow.LocalEditNotFile)
 	}
 	if err == nil {
-		err = state.openWithConfiguredEditor(location)
+		err = state.openWithConfiguredEditor(location, view.detached)
 	}
 	if err != nil {
 		if isExecutablePathError(err) {

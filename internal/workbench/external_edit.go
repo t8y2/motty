@@ -161,7 +161,7 @@ func (state *State) startExternalEdit(session *Session, view *sftpView) {
 			state.fileOpenNotice(view.detached, existing.name, message, components.ToastWarning)
 		}
 		state.watchExternalEdits()
-		if err := state.openWithConfiguredEditor(existing.local); err != nil {
+		if err := state.openWithConfiguredEditor(existing.local, view.detached); err != nil {
 			view.errorText = fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, entry.Name, err)
 		}
 		return
@@ -309,7 +309,7 @@ func (state *State) openInSystemEditor(session *Session, view *sftpView, remote 
 	}
 	info, err := os.Stat(local)
 	if err == nil {
-		err = state.openWithConfiguredEditor(local)
+		err = state.openWithConfiguredEditor(local, view.detached)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)

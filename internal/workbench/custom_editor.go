@@ -2,10 +2,12 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 )
 
 // customEditorChoice is customEditorSupported with a seam for the paint
@@ -71,7 +73,12 @@ func customEditorPathAllowed(value string) bool {
 	return customEditorExtension() == "" || strings.EqualFold(filepath.Ext(value), customEditorExtension())
 }
 
-func (state *State) openWithConfiguredEditor(path string) error {
+// openWithConfiguredEditor hands path to the editor the settings name. The
+// answer is whether the handoff was set up: a custom executable is started
+// detached, so neither this call nor the window thread its caller runs on waits
+// for another application, and a start that fails afterwards is a toast instead
+// of a return value nothing is there to read.
+func (state *State) openWithConfiguredEditor(path string, origin *sftpWindow) error {
 	if state.defaultEditor != editorCustom {
 		return state.options.OpenPath(path)
 	}
@@ -81,5 +88,26 @@ func (state *State) openWithConfiguredEditor(path string) error {
 	if !validCustomEditorPath(state.customEditorPath) {
 		return errors.New(state.messages.Tools.FilesCustomEditorInvalid)
 	}
-	return state.options.LaunchCustomEditor(state.customEditorPath, path)
+	state.startCustomEditor(state.customEditorPath, path, origin)
+	return nil
+}
+
+// startCustomEditor asks the launcher for the program in the background. The
+// window thread must never spend another application's launch time: the launcher
+// reports what the platform says about starting a program, and on macOS that is
+// the handoff to an application that may be busy for as long as it likes.
+func (state *State) startCustomEditor(executable, path string, origin *sftpWindow) {
+	launch := state.options.LaunchCustomEditor
+	m := state.messages.Tools
+	name := state.defaultEditor.name(m)
+	title := fmt.Sprintf(m.FilesEditorOpenFailedTitleFmt, name)
+	go func() {
+		err := launch(executable, path)
+		if err == nil {
+			return
+		}
+		state.aiPost(func(*State) {
+			state.fileOpenPathReason(origin, title, m.FilesEditorOpenFailedFmt, path, firstLines(err.Error(), 3), components.ToastError)
+		})
+	}()
 }
