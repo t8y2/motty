@@ -667,7 +667,9 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 	if entry.entry.IsLink() && entry.entry.LinkTarget != "" {
 		name = entry.cells[1] + " → " + entry.entry.LinkTarget
 	}
-	nameColor := pal.text
+	// The name says what the mode says about the file; a broken link says
+	// something more urgent than either tone.
+	nameColor := state.sftpEntryNameColor(entry.entry.Mode)
 	if entry.entry.LinkBroken {
 		nameColor = pal.danger
 	}

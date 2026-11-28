@@ -795,7 +795,9 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 	} else if c.Canvas().Hovered() == row.ID {
 		background = pal.surfaceHot
 	}
-	color := pal.text
+	// The name says what the mode says about the file; a broken link says
+	// something more urgent than either tone.
+	color := w.owner.sftpEntryNameColor(entry.entry.Mode)
 	if entry.entry.LinkBroken {
 		color = pal.danger
 	}
