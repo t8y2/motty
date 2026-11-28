@@ -710,6 +710,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSidebarSettingsOpen:
 		state.openSidebarSettings()
 		return true
+	case hitTerminalSidebarsOpen:
+		state.openTerminalSidebarSettings()
+		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
 	case hitSettingsOutputAlerts:

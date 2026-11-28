@@ -48,7 +48,6 @@ var (
 	hitSettingsPathBreadcrumbs      = tree.ID(sftpHits, "settings-path-breadcrumbs")
 	hitSettingsPathInput            = tree.ID(sftpHits, "settings-path-input")
 	hitSettingsFollowSetup          = tree.ID(sftpHits, "settings-follow-setup")
-	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
 	hitSettingsClearUploads         = tree.ID(sftpHits, "settings-clear-uploads")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
 	hitSettingsDirectoryTree        = tree.ID(sftpHits, "settings-directory-tree")
@@ -404,7 +403,6 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
 	page.groups(func() {
 		page.group(m.FilesPanelGroup, func() {
-			page.toggleRow(m.FilesPanelAutoOpen, m.FilesPanelAutoOpenDescription, state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			settingsChoiceRow(page, m.FilesPanelPosition, m.FilesPanelPositionDescription, &state.sftpPanelSide, settingsSFTPPanelPositionChoices[:], state.settingsSFTPPanelPositionLabel,
 				func() { state.save() }, nil)
 			page.toggleRow(m.FilesTransferAutoOpen, m.FilesTransferAutoOpenDescription, !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
@@ -478,9 +476,6 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.stepFilePreview(1)
 	case hitSettingsPreviewValue:
 		state.beginFilePreviewEdit()
-	case hitSettingsPanelAutoOpen:
-		state.sftpPanelAutoOpen = !state.sftpPanelAutoOpen
-		state.save()
 	case hitSettingsTransferAutoOpen:
 		state.sftpTransferAutoOpenOff = !state.sftpTransferAutoOpenOff
 		state.save()
@@ -639,7 +634,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
-	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
+	state.terminalSidebars = restoreTerminalSidebars(saved.TerminalSidebars, saved.SFTPPanelAutoOpen)
 	state.sftpClearUploads = saved.SFTPClearUploads
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree

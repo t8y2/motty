@@ -759,7 +759,7 @@ func TestBackgroundSessionConnectionLoadsContextSFTP(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
 	state := newTestState(t, options)
-	state.sftpPanelAutoOpen = true
+	state.terminalSidebars = state.terminalSidebars.set(terminalSidebarSFTP, true)
 
 	// Open Tab A
 	state.activeSection = sectionHosts

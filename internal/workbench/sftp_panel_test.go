@@ -18,22 +18,26 @@ func TestSFTPPanelSettingsPersistAndDoNotMoveExistingWorkspace(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	workspace := state.deck.ActiveWorkspace()
 	before, _ := state.deck.Context(workspace)
-	if state.sftpPanelAutoOpen || state.sftpPanelSide != layoutcore.ContextLeft {
+	if state.terminalSidebars != 0 || state.sftpPanelSide != layoutcore.ContextLeft {
 		t.Fatal("legacy settings must default to hidden, left")
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1100})
-	if _, ok := hitByID(&canvas, hitSettingsPanelAutoOpen); !ok {
-		t.Fatal("missing file panel setting", hitSettingsPanelAutoOpen)
+	if _, ok := hitByID(&canvas, tree.ID(sftpHits, "settings-panel-auto-open")); ok {
+		t.Fatal("legacy file panel setting is still visible")
 	}
 	for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
 		if _, ok := settingsChoiceIn(&canvas, state.settingsSFTPPanelPositionLabel(side)); !ok {
 			t.Fatalf("missing file panel position %q", state.settingsSFTPPanelPositionLabel(side))
 		}
 	}
-	state.Click(hitSettingsPanelAutoOpen)
+	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitTerminalSidebarsOpen)
+	clickPageLabel(t, state, gfx.RoleSwitch, state.messages.SettingsTerminalSidebarChoices[terminalSidebarSFTP])
+	state.Click(hitTerminalSidebarsClose)
+	state.selectSettingsCategory(settingsFiles)
 	left := settingsChoiceHitInRow(t, state, state.messages.Tools.FilesPanelPosition, state.settingsSFTPPanelPositionLabel(layoutcore.ContextLeft))
 	right := settingsChoiceHitInRow(t, state, state.messages.Tools.FilesPanelPosition, state.settingsSFTPPanelPositionLabel(layoutcore.ContextRight))
 	result := windowKeyRoutes(state, gfx.KeyEvent{Target: left.ID, Key: gfx.KeyRight})
@@ -52,21 +56,27 @@ func TestSFTPPanelSettingsPersistAndDoNotMoveExistingWorkspace(t *testing.T) {
 		t.Fatal("editing defaults moved an existing workspace")
 	}
 	saved, _, err := loadState(state.options.StatePath)
-	if err != nil || !saved.SFTPPanelAutoOpen || saved.SFTPPanelSide != "right" {
+	if err != nil || len(saved.TerminalSidebars) != 1 || saved.TerminalSidebars[0] != "sftp" || saved.SFTPPanelAutoOpen || saved.SFTPPanelSide != "right" {
 		t.Fatalf("panel settings were not saved: %+v, %v", saved, err)
 	}
 	restored := newTestState(t, state.options)
 	context, _ := restored.deck.Context(restored.deck.ActiveWorkspace())
-	if !restored.sftpPanelAutoOpen || restored.sftpPanelSide != layoutcore.ContextRight || !context.Open || context.Side != layoutcore.ContextRight {
+	if !restored.terminalSidebars.has(terminalSidebarSFTP) || restored.sftpPanelSide != layoutcore.ContextRight || !context.Open || context.Side != layoutcore.ContextRight {
 		t.Fatal("startup used the previous left-docked layout instead of the defaults")
 	}
 	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
 		state.setLanguage(language)
-		for _, label := range []string{state.messages.Tools.FilesPanelAutoOpen, state.messages.Tools.FilesPanelPosition} {
+		for _, tc := range []struct {
+			label    string
+			category settingsCategory
+		}{
+			{state.messages.SettingsTerminalSidebars, settingsTerminal},
+			{state.messages.Tools.FilesPanelPosition, settingsFiles},
+		} {
 			app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(&state.settings.search)
-			searchSettings(t, state, label)
-			if state.settings.count == 0 || state.settings.results[0].category != settingsFiles {
-				t.Fatal("panel setting is missing from search", label)
+			searchSettings(t, state, tc.label)
+			if state.settings.count == 0 || state.settings.results[0].category != tc.category {
+				t.Fatal("panel setting is missing from search", tc.label)
 			}
 		}
 	}
@@ -82,8 +92,11 @@ func TestSFTPPanelSettingsPersistAndDoNotMoveExistingWorkspace(t *testing.T) {
 	state.Click(hitSFTPClose)
 	state.Click(hitSettings)
 	windowKeyRoutes(state, gfx.KeyEvent{Target: hitSettingsSearch, Key: gfx.KeyEscape})
+	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitTerminalSidebarsOpen)
+	clickPageLabel(t, state, gfx.RoleSwitch, state.messages.SettingsTerminalSidebarChoices[terminalSidebarSFTP])
+	state.Click(hitTerminalSidebarsClose)
 	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsPanelAutoOpen)
 	clickSettingsChoice(t, state, state.settingsSFTPPanelPositionLabel(layoutcore.ContextLeft))
 	restored = newTestState(t, state.options)
 	context, _ = restored.deck.Context(restored.deck.ActiveWorkspace())
@@ -126,7 +139,8 @@ func TestSFTPPanelMovingDoesNotInterruptActiveTransfer(t *testing.T) {
 
 func TestSFTPPanelInitialDefaultsAreWorkspaceLocalAndNotReappliedOnReconnectOrSplit(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.sftpPanelAutoOpen, state.sftpPanelSide = true, layoutcore.ContextRight
+	state.terminalSidebars = state.terminalSidebars.set(terminalSidebarSFTP, true)
+	state.sftpPanelSide = layoutcore.ContextRight
 	first := state.newHostSession(state.hosts[0])
 	firstID := first.ID
 	workspace := state.deck.ActiveWorkspace()

@@ -21,7 +21,8 @@ func TestSFTPPanelStartupDefaultsOverrideEachWorkspaceWithoutChangingWidths(t *t
 			t.Run(fmt.Sprintf("open=%v/side=%v", open, side), func(t *testing.T) {
 				world, options := newWorld(t)
 				state := newTestState(t, options)
-				state.sftpPanelAutoOpen, state.sftpPanelSide = open, side
+				state.terminalSidebars = state.terminalSidebars.set(terminalSidebarSFTP, open)
+				state.sftpPanelSide = side
 				widths := []float32{303, 417}
 				for i, width := range widths {
 					state.newHostSession(state.hosts[i])

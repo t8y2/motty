@@ -526,8 +526,6 @@ type ToolsMessages struct {
 
 	// The file panel.
 	CatFiles                        string
-	FilesPanelAutoOpen              string
-	FilesPanelAutoOpenDescription   string
 	FilesDirectoryTree              string
 	FilesDirectoryTreeDescription   string
 	FilesPreviewLimit               string

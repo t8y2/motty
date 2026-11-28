@@ -322,6 +322,13 @@ type Messages struct {
 	SettingsSidebarHint                         string
 	SettingsSidebarShownFmt                     string
 	SettingsSidebarShowAll                      string
+	SettingsTerminalSidebars                    string
+	SettingsTerminalSidebarsDescription         string
+	SettingsTerminalSidebarsHint                string
+	SettingsTerminalSidebarsOff                 string
+	SettingsTerminalSidebarsTurnOff             string
+	SettingsTerminalSidebarChoices              [4]string
+	SettingsTerminalSidebarNotes                [4]string
 	VerticalTabGroupCountFmt                    string
 	VerticalTabsPin                             string
 	VerticalTabsAutoHide                        string

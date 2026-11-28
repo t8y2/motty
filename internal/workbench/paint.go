@@ -3079,6 +3079,8 @@ func (state *State) declareDialogs(c ui.C) {
 		state.declareSFTPColumnSettings(c)
 	case modalSidebarSettings:
 		state.declareSidebarSettings(c)
+	case modalTerminalSidebarSettings:
+		state.declareTerminalSidebarSettings(c)
 	case modalHighlightRule:
 		state.declareHighlightDialog(c)
 	case modalRuleManager:
