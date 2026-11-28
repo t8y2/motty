@@ -1490,6 +1490,7 @@ func (state *State) aiNewConversation() {
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
 	ai.panel.autoMenu = false
+	ai.panel.contextMenu.open = false
 	ai.noteMentions = nil
 	state.aiClearAttachments()
 	ai.modelPinned = false
@@ -1514,6 +1515,7 @@ func (state *State) aiResetConversation() {
 	ai.lastRun = nil
 	ai.pendingRun = nil
 	state.aiPanelResetMessages()
+	ai.panel.contextMenu.open = false
 	ai.panel.clearAITextSelection()
 }
 
@@ -1538,6 +1540,7 @@ func (state *State) aiOpenConversation(id int64) {
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, true
 	ai.panel.targetOpen = false
 	ai.panel.autoMenu = false
+	ai.panel.contextMenu.open = false
 	ai.autoUpTo = nil // another conversation's scope does not follow this one
 	ai.modelPinned = false
 	state.aiSyncModel()

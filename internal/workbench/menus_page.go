@@ -21,4 +21,5 @@ func (state *State) declareMenus(c ui.C) {
 	state.declareBroadcastMenu(c)
 	state.declareEncodingMenu(c)
 	state.declareWorkspaceTemplateMenu(c)
+	state.declareAIMenu(c)
 }
