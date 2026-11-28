@@ -2824,11 +2824,17 @@ func (state *State) submitSFTPDialog(view *sftpView) {
 			view.dialogError = state.messages.SFTPUnavailable
 			return
 		}
+		recursive := view.chmodRecursive && sftpChmodRecursiveAvailable(view)
+		if view.local {
+			// This computer's entries take the mode from os.Chmod; the dialog
+			// and its recursive option are the server's dialog unchanged.
+			state.submitLocalChmod(view, uint32(mode), entries, recursive)
+			return
+		}
 		sources := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			sources = append(sources, path.Join(view.path, entry.Name))
 		}
-		recursive := view.chmodRecursive && sftpChmodRecursiveAvailable(view)
 		if len(sources) > 1 || recursive {
 			queued = view.worker.ChmodSelection(sources, os.FileMode(mode), recursive)
 			operation = sftpclient.OperationChmodSelection

@@ -229,9 +229,15 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 		rows.separate()
 	}
-	if local && count > 0 && one {
-		// This computer's files are renamed the same way the server's are.
-		rows.add(components.ContextMenuItem{ID: hitSFTPMenuRename, Label: messages.SFTPRename, Icon: icon(iconPencil), Disabled: busy})
+	if local && count > 0 {
+		// This computer's files are renamed and read the same way; only their
+		// permissions are a platform question.
+		if one {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuRename, Label: messages.SFTPRename, Icon: icon(iconPencil), Disabled: busy})
+		}
+		if localChmodEnabled() {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuChmod, Label: messages.SFTPPermissions, Icon: icon(iconLock), Disabled: busy})
+		}
 		rows.separate()
 	}
 	if count > 0 {

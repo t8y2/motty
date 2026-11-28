@@ -66,6 +66,9 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 			if count == 1 {
 				add(hitSFTPRename, iconPencil, m.SFTPRename)
 			}
+			if localChmodEnabled() {
+				add(hitSFTPChmod, iconLock, m.SFTPPermissions)
+			}
 			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 		}
 		return actions
@@ -181,7 +184,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			w.owner.openSFTPDialog(w.view, sftpDialogMove)
 		}
 	case hitSFTPChmod:
-		if !local {
+		if !local || localChmodEnabled() {
 			w.owner.openSFTPDialog(w.view, sftpDialogChmod)
 		}
 	case hitSFTPChown:

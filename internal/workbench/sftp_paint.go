@@ -416,6 +416,10 @@ func (state *State) declareSFTPPanel(c ui.C) {
 							}
 						}
 						add(hitSFTPMove, iconFolderOpen, messages.SFTPMove, false)
+					} else if localChmodEnabled() {
+						// Windows keeps this computer's permissions as ACLs,
+						// not as a mode, so there is nothing to offer there.
+						add(hitSFTPChmod, iconLock, messages.SFTPPermissions, false)
 					}
 					add(hitSFTPDelete, iconTrash, messages.SFTPDelete, true)
 				})

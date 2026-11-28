@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,12 @@ var (
 	hitSFTPReveal       = tree.ID(sftpHits, "sftp-reveal")
 	hitSFTPOpenFolder   = tree.ID(sftpHits, "sftp-open-folder")
 )
+
+// localChmodEnabled is localChmodAvailable, and is what the panel asks before
+// it offers to change this computer's permissions: the menu, the buttons and
+// the window's action bar read it in one place, so a platform without a mode
+// shows none of them. A test stands in for such a platform here.
+var localChmodEnabled = localChmodAvailable
 
 // maxLocalEntries bounds a local listing; a bigger folder shows its first part.
 const maxLocalEntries = 20000
@@ -460,6 +467,10 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy {
 			state.beginSFTPRename(view)
 		}
+	case id == hitSFTPChmod:
+		if !view.localBusy && localChmodEnabled() {
+			state.openSFTPDialog(view, sftpDialogChmod)
+		}
 	case id == hitSFTPDelete:
 		// The press belongs to the local side whatever its state: falling
 		// through would run the server's delete on this computer's panel.
@@ -777,6 +788,152 @@ func removeLocalEntry(location string, force bool) (bool, error) {
 		return true, nil
 	}
 	return false, err
+}
+
+// submitLocalChmod applies one mode to the local entries the permissions
+// dialog named. A recursive selection can hold a whole tree, so the walk runs
+// on a goroutine the way a local deletion does; the panel stays usable while
+// it does, and the mode reaches every entry even when one of them refuses.
+func (state *State) submitLocalChmod(view *sftpView, mode uint32, entries []sftpclient.Entry, recursive bool) {
+	if len(entries) == 0 || view.localBusy {
+		return
+	}
+	dir := view.lfolder.path
+	state.closeSFTPDialog(view)
+	view.errorText = ""
+	view.localBusy = true
+	if len(entries) > 1 {
+		view.status = fmt.Sprintf(state.messages.SFTPChangingPermissionsCountFmt, len(entries))
+	} else {
+		view.status = fmt.Sprintf(state.messages.SFTPChangingPermissionsFmt, entries[0].Name)
+	}
+	go func() {
+		result := chmodLocalEntries(dir, entries, os.FileMode(mode), recursive)
+		state.aiPost(func(*State) { state.finishLocalChmod(view, result) })
+	}()
+}
+
+// localChmodResult is what changing permissions of local entries did. changed
+// counts every entry that took the mode, a recursive walk's included; the first
+// failure names the path that refused and why, so the panel can say both.
+type localChmodResult struct {
+	dir          string
+	mode         os.FileMode
+	changed      int
+	changedFirst string
+	failed       int
+	firstFailed  string
+	firstErr     error
+}
+
+func (result *localChmodResult) record(location string, err error) {
+	result.failed++
+	if result.firstErr == nil {
+		result.firstFailed, result.firstErr = location, err
+	}
+}
+
+func (result *localChmodResult) changedAt(location string) {
+	if result.changed == 0 {
+		result.changedFirst = location
+	}
+	result.changed++
+}
+
+// chmodLocalEntries applies mode to entries of dir in the order the list showed
+// them. It touches no State, so a goroutine may run it while the window keeps
+// painting.
+func chmodLocalEntries(dir string, entries []sftpclient.Entry, mode os.FileMode, recursive bool) localChmodResult {
+	result := localChmodResult{dir: dir, mode: mode}
+	for _, entry := range entries {
+		location := filepath.Join(dir, entry.Name)
+		if recursive {
+			chmodLocalTree(location, mode, &result)
+			continue
+		}
+		// A plain change is the one os.Chmod makes: it follows a link, as a
+		// single change on the server does.
+		if err := os.Chmod(location, mode); err != nil {
+			result.record(location, err)
+			continue
+		}
+		result.changedAt(location)
+	}
+	return result
+}
+
+// chmodLocalTree changes location and everything below it, the way a recursive
+// server-side change does: a link is neither changed nor followed, and an entry
+// that refuses does not stop the rest of the tree.
+func chmodLocalTree(location string, mode os.FileMode, result *localChmodResult) {
+	info, err := os.Lstat(location)
+	switch {
+	case err != nil:
+		result.record(location, err)
+		return
+	case info.Mode()&os.ModeSymlink != 0:
+		return
+	case !info.IsDir():
+		if err := os.Chmod(location, mode); err != nil {
+			result.record(location, err)
+			return
+		}
+		result.changedAt(location)
+		return
+	}
+	// WalkDir reads the tree without following links, so what it visits below a
+	// folder is that folder's own entries.
+	if err := filepath.WalkDir(location, func(current string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			result.record(current, err)
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if err := os.Chmod(current, mode); err != nil {
+			result.record(current, err)
+			return nil
+		}
+		result.changedAt(current)
+		return nil
+	}); err != nil {
+		result.record(location, err)
+	}
+}
+
+// finishLocalChmod puts a finished permission change on screen. The folder is
+// read again because a name takes its color from its mode, and a failure says
+// which path refused and why while the entries that took the mode keep it.
+func (state *State) finishLocalChmod(view *sftpView, result localChmodResult) {
+	session, ok := state.sftpSession(view)
+	if !ok || session.files != view || !view.localBusy {
+		return
+	}
+	view.localBusy = false
+	messages := state.messages
+	if (view.local || view.detached != nil) && filepath.Clean(view.lfolder.path) == filepath.Clean(result.dir) {
+		view.localSeq++
+		state.retireLocalListingStatus(view)
+		state.listLocal(view, result.dir)
+	}
+	if result.firstErr != nil {
+		detail := state.localFileError(result.firstErr)
+		view.status = detail
+		state.fileOpenNotice(view.detached, messages.SFTPPermissionsTitle,
+			fmt.Sprintf("%s: %s", result.firstFailed, detail), components.ToastError)
+		view.invalidateDetached()
+		return
+	}
+	switch {
+	case result.changed > 1:
+		view.status = fmt.Sprintf(messages.SFTPPermissionsChangedCountFmt, result.changed, result.mode.Perm())
+	case result.changed == 1:
+		view.status = fmt.Sprintf(messages.SFTPPermissionsChangedFmt, result.changedFirst, result.mode.Perm())
+	default:
+		view.status = ""
+	}
+	view.invalidateDetached()
 }
 
 // finishLocalDelete puts a finished local deletion on screen: the rows that
