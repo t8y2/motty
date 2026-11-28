@@ -131,7 +131,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
 	session := s.session
-	view.reconcileSFTPRename(c.Canvas(), !local && state.modal == modalNone)
+	view.reconcileSFTPRename(c.Canvas(), state.modal != modalNone)
 	state.measureSFTPColumnText(c.Canvas())
 
 	// What the page shows decides its parts. The selection bar and the file
@@ -399,10 +399,10 @@ func (state *State) declareSFTPPanel(c ui.C) {
 							add(hitSFTPDownloadHere, iconFileDown, messages.Tools.DownloadHere, false)
 						}
 					}
-					if one && !local {
-						if !selected.IsDir() {
-							add(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, false)
-						}
+					if one && !local && !selected.IsDir() {
+						add(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, false)
+					}
+					if one {
 						add(hitSFTPRename, iconPencil, messages.SFTPRename, false)
 					}
 					if !local {
@@ -692,7 +692,7 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 		state.declareSFTPRowIcon(c, entry, tint)
 		label := ui.Row(c).Grow(1).Clip().Items(ui.Center).MarginSides(0, 0, 0, 8)
 		label.Children(func() {
-			if !view.local && !result && state.declareSFTPRename(c, view, row.ID, entry.entry) {
+			if !result && state.declareSFTPRename(c, view, row.ID, entry.entry, view.local) {
 				return
 			}
 			if result {

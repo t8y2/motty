@@ -1230,6 +1230,7 @@ var EnglishMessages = Messages{
 	SFTPErrDirectoryRequired:    "Enter a folder name",
 	SFTPErrDirectoryExists:      "An item with this name already exists",
 	SFTPErrPermissionDenied:     "Permission denied",
+	SFTPErrReadOnlyLocation:     "This location is read-only",
 	SFTPCreatingDirectoryFmt:    "Creating %s…",
 	SFTPDirectoryCreatedFmt:     "Created folder %s",
 	SFTPNewName:                 "New name",

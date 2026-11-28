@@ -63,6 +63,9 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		}
 		add(hitSFTPSend, iconSFTPUpload, m.Tools.SendToServer)
 		if count > 0 {
+			if count == 1 {
+				add(hitSFTPRename, iconPencil, m.SFTPRename)
+			}
 			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 		}
 		return actions
@@ -172,9 +175,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			}
 		}
 	case hitSFTPRename:
-		if !local {
-			w.owner.beginSFTPRename(w.view)
-		}
+		w.owner.beginSFTPRename(w.view)
 	case hitSFTPMove:
 		if !local {
 			w.owner.openSFTPDialog(w.view, sftpDialogMove)

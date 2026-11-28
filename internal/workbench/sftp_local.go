@@ -454,6 +454,12 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if validLocalDirectory(folder.path) {
 			state.openLocalFolder(folder.path)
 		}
+	case id == hitSFTPRename:
+		// The press belongs to the local side whatever its state: falling
+		// through would rename on the server instead of here.
+		if !view.localBusy {
+			state.beginSFTPRename(view)
+		}
 	case id == hitSFTPDelete:
 		// The press belongs to the local side whatever its state: falling
 		// through would run the server's delete on this computer's panel.
@@ -627,6 +633,47 @@ func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, cr
 	state.listLocal(view, view.lfolder.path)
 	view.status = fmt.Sprintf(createdFmt, target)
 	return true
+}
+
+// submitLocalRename renames one entry in the folder the draft was opened in.
+// The destination is that same folder, so the entry keeps its place; the local
+// filesystem is asked once and the panel is shown again on the new name. fail
+// keeps the draft open with the reason, as a failed remote rename does.
+func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, name string, fail func(detail string) bool) bool {
+	// Local paths are the platform's: filepath joins them with its own
+	// separator, where the server's own paths take the POSIX one.
+	source := filepath.Join(edit.directory, edit.original)
+	target := filepath.Join(edit.directory, name)
+	// os.Rename replaces a file that is already there where the server's
+	// rename refuses one, so the destination is looked at first. A case-only
+	// rename on a case-insensitive filesystem finds the source itself.
+	if info, err := os.Lstat(target); err == nil {
+		if from, fromErr := os.Lstat(source); fromErr != nil || !os.SameFile(info, from) {
+			return fail(state.messages.SFTPErrDirectoryExists)
+		}
+	}
+	if err := os.Rename(source, target); err != nil {
+		return fail(state.localFileError(err))
+	}
+	view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
+	state.listLocal(view, edit.directory)
+	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
+	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
+	return true
+}
+
+// localFileError says what a failed change to this computer's files means in
+// the panel's words. What has no wording of its own keeps the system's.
+func (state *State) localFileError(err error) string {
+	switch {
+	case errors.Is(err, os.ErrExist), errors.Is(err, sftpclient.ErrDestinationExists):
+		return state.messages.SFTPErrDirectoryExists
+	case errors.Is(err, os.ErrPermission):
+		return state.messages.SFTPErrPermissionDenied
+	case localFileSystemReadOnly(err):
+		return state.messages.SFTPErrReadOnlyLocation
+	}
+	return err.Error()
 }
 
 // submitLocalDelete removes the local entries the confirmation named. A folder

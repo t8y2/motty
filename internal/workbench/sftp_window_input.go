@@ -292,7 +292,13 @@ func (w *sftpWindow) transferConflictOpen() bool {
 // listBlocked reports a layer above the file lists that owns the keyboard or
 // the pointer, so a row key must not reach the folder behind it.
 func (w *sftpWindow) listBlocked() bool {
-	return w.view.worker == nil || w.fileProperties.open || w.bookmark.open || w.closeConfirm || w.externalConflict != 0 ||
+	return w.view.worker == nil || w.localListBlocked()
+}
+
+// localListBlocked is listBlocked for this computer's files, which need no
+// worker of the server's to act.
+func (w *sftpWindow) localListBlocked() bool {
+	return w.fileProperties.open || w.bookmark.open || w.closeConfirm || w.externalConflict != 0 ||
 		w.view.dialog != sftpDialogNone || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen()
 }
 
@@ -1149,8 +1155,12 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			return handled
 		}
 	case gfx.KeyF2:
-		if !w.activeLocal && !w.listBlocked() && !event.Repeat && event.Modifiers == 0 {
-			w.view.local = false
+		blocked := w.localListBlocked()
+		if !w.activeLocal {
+			blocked = w.listBlocked()
+		}
+		if !blocked && !event.Repeat && event.Modifiers == 0 {
+			w.view.local = w.activeLocal
 			if w.owner.beginSFTPRename(w.view) {
 				return handled
 			}
