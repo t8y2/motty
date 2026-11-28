@@ -561,6 +561,10 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 		return
 	}
+	if id == hitSFTPCutFiles {
+		state.cutSFTPSelection(view)
+		return
+	}
 	if id == hitSFTPPasteFiles {
 		state.pasteSFTPClipboard(view)
 		return

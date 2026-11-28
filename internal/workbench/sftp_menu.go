@@ -34,6 +34,7 @@ var (
 	hitSFTPMenuDelete       = tree.ID(sftpMenuHits, "sftp-menu-delete")
 	hitSFTPMenuSudo         = tree.ID(sftpMenuHits, "sftp-menu-sudo")
 	hitSFTPMenuCopyFiles    = tree.ID(sftpMenuHits, "sftp-menu-copy-files")
+	hitSFTPMenuCutFiles     = tree.ID(sftpMenuHits, "sftp-menu-cut-files")
 	hitSFTPMenuPasteFiles   = tree.ID(sftpMenuHits, "sftp-menu-paste-files")
 	hitSFTPMenuGoToLink     = tree.ID(sftpMenuHits, "sftp-menu-go-to-link")
 )
@@ -77,6 +78,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPMenuSudo, true
 	case hitSFTPMenuCopyFiles:
 		return hitSFTPCopyFiles, true
+	case hitSFTPMenuCutFiles:
+		return hitSFTPCutFiles, true
 	case hitSFTPMenuPasteFiles:
 		return hitSFTPPasteFiles, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink,
@@ -253,15 +256,21 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	}
 	if count > 0 {
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuCopyFiles, Label: messages.SFTPWindow.CopyFiles, Icon: icon(iconCopy), Disabled: busy || view.active().searching()})
+		// Cutting moves this computer's files on the next paste. A server's
+		// rows keep the move dialog they always had: a cut there would promise
+		// an operation the worker cannot complete on a paste.
+		if local {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCutFiles, Label: messages.SFTPWindow.CutFiles, Disabled: busy || view.active().searching()})
+		}
 	}
-	// A local side pastes the server files copied last, from any server; the
-	// server side pastes them too, or the files the system clipboard holds,
-	// which is only known once the paste runs.
+	// A local side pastes the server files copied last, the rows it cut, or
+	// nothing; the server side pastes the same server files, or the files the
+	// system clipboard holds, which is only known once the paste runs.
 	paste := view.worker != nil
 	if local {
 		paste = !state.sftpRemoteClipboard().empty()
 	}
-	rows.add(components.ContextMenuItem{ID: hitSFTPMenuPasteFiles, Label: messages.SFTPWindow.PasteFiles, Icon: icon(iconPaste), Disabled: busy || view.busy || view.worker == nil || !paste || view.active().searching()})
+	rows.add(components.ContextMenuItem{ID: hitSFTPMenuPasteFiles, Label: messages.SFTPWindow.PasteFiles, Icon: icon(iconPaste), Disabled: busy || view.busy || !paste || view.active().searching() || !local && view.worker == nil})
 	if count > 0 {
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyPath, Label: messages.SFTPWindow.CopyPath, Icon: icon(iconCopy)})
 	}

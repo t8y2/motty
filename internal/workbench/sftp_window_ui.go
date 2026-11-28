@@ -806,6 +806,9 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 	if entry.entry.LinkBroken {
 		color = pal.danger
 	}
+	if w.owner.sftpCutRow(folder, entry.entry) {
+		color = pal.muted
+	}
 	tint := gfx.Color{Alpha: 1}
 	if entry.mono {
 		tint = pal.muted

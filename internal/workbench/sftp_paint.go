@@ -677,6 +677,9 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 	if entry.entry.LinkBroken {
 		nameColor = pal.danger
 	}
+	if state.sftpCutRow(folder, entry.entry) {
+		nameColor = pal.muted
+	}
 	tint := gfx.Color{Alpha: 1} // a colored glyph keeps its own colors
 	if entry.mono {
 		tint = pal.muted

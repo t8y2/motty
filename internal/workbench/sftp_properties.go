@@ -25,6 +25,7 @@ var (
 	hitSFTPProperties             = tree.ID(sftpHits, "properties")
 	hitSFTPCalculateDirectorySize = tree.ID(sftpHits, "calculate-directory-size")
 	hitSFTPCopyFiles              = tree.ID(sftpHits, "copy-files")
+	hitSFTPCutFiles               = tree.ID(sftpHits, "cut-files")
 	hitSFTPPasteFiles             = tree.ID(sftpHits, "paste-files")
 )
 

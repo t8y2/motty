@@ -490,6 +490,7 @@ type Messages struct {
 	ShortcutFind                         string
 	ShortcutFilesPath                    string
 	ShortcutCopy                         string
+	ShortcutCut                          string
 	ShortcutPaste                        string
 	ShortcutNewTab                       string
 	ShortcutDuplicateTerminal            string
@@ -1220,6 +1221,7 @@ type Messages struct {
 	SFTPUploadedFmt             string
 	SFTPCopiedFmt               string
 	SFTPCopiedCountFmt          string
+	SFTPCutCopiedFmt            string
 	SFTPUploadDirectoryTitle    string
 	SFTPDownloadDirectoryTitle  string
 	SFTPTransferQueue           string

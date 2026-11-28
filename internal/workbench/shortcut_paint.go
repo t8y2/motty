@@ -17,6 +17,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.ShortcutFind
 	case shortcutCopy:
 		return messages.ShortcutCopy
+	case shortcutCut:
+		return messages.ShortcutCut
 	case shortcutPaste:
 		return messages.ShortcutPaste
 	case shortcutNewTab:

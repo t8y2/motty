@@ -1269,6 +1269,12 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 				w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 			}
 			return handled
+		case shortcutCut:
+			if event.Repeat {
+				return handled
+			}
+			w.owner.cutSFTPSelection(w.view)
+			return handled
 		case shortcutPaste:
 			if event.Repeat {
 				return handled
@@ -1413,6 +1419,9 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		if _, err := w.owner.copySFTPSelection(w.view); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
+	}
+	if id == hitSFTPMenuCutFiles {
+		w.owner.cutSFTPSelection(w.view)
 	}
 	if id == hitSFTPMenuPasteFiles {
 		w.pasteClipboard()
