@@ -82,7 +82,7 @@ func checkAISelectionMenu(t *testing.T, state *State, view *headless.Session) {
 	must(view.Rest())
 	must(view.Keys("Escape"))
 	must(view.Rest())
-	if state.ai.panel.selectionMenu || !state.ai.panel.hasAITextSelection() {
+	if state.ai.panel.contextMenu.open || !state.ai.panel.hasAITextSelection() {
 		t.Fatal("Escape should dismiss the menu and keep the selection")
 	}
 	menu(state.messages.MenuCopy)
