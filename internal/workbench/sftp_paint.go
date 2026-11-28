@@ -375,16 +375,28 @@ func (state *State) declareSFTPPanel(c ui.C) {
 			ui.Column(c).Shrink(0).Children(func() {
 				ui.Divider(c).Background(pal.line)
 				ui.Row(c).Gap(2).Height(sftpButton).Shrink(0).MarginSides(5, 0, 0, 0).Children(func() {
-					if selectedCount == 0 {
-						return
-					}
 					opBusy := view.busy && !local || local && view.localBusy
-					add := func(id gfx.ID, glyph uint8, label string, danger bool) {
+					addIcon := func(id gfx.ID, glyph uint8, label string, disabled, danger bool) {
 						style := iconButtonQuiet
 						if danger {
 							style = iconButtonDanger
 						}
-						icon(sftpButton, id, glyph, label, opBusy, style)
+						icon(sftpButton, id, glyph, label, disabled, style)
+					}
+					add := func(id gfx.ID, glyph uint8, label string, danger bool) {
+						addIcon(id, glyph, label, opBusy, danger)
+					}
+					// The bar carries the row menu's common actions, so a new file, a
+					// paste or a file's properties never need a right-click.
+					pasteReady := view.worker != nil
+					if local {
+						pasteReady = !state.sftpRemoteClipboard().empty()
+					}
+					if selectedCount == 0 {
+						// A folder's own actions are on the header above; the bar
+						// carries the one row action that needs no row chosen.
+						addIcon(hitSFTPPasteFiles, iconPaste, messages.SFTPWindow.PasteFiles, opBusy || !pasteReady, false)
+						return
 					}
 					if one {
 						add(hitSFTPOpenEntry, iconFolderOpen, messages.SFTPOpen, false)
@@ -420,6 +432,11 @@ func (state *State) declareSFTPPanel(c ui.C) {
 						// Windows keeps this computer's permissions as ACLs,
 						// not as a mode, so there is nothing to offer there.
 						add(hitSFTPChmod, iconLock, messages.SFTPPermissions, false)
+					}
+					add(hitSFTPCopyFiles, iconCopy, messages.SFTPWindow.CopyFiles, false)
+					addIcon(hitSFTPPasteFiles, iconPaste, messages.SFTPWindow.PasteFiles, opBusy || !pasteReady, false)
+					if one {
+						add(hitSFTPProperties, iconInfo, messages.SFTPWindow.PropertiesTitle, false)
 					}
 					add(hitSFTPDelete, iconTrash, messages.SFTPDelete, true)
 				})
@@ -1490,7 +1507,18 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 		hiddenIcon, hiddenLabel = iconEye, tools.FilesHideHidden
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderHidden, Label: hiddenLabel, Icon: lucideIcons[hiddenIcon], Kind: components.ContextMenuCheckbox, Checked: folder.showHidden})
-	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFollow, Label: tools.FilesFollow, Icon: lucideIcons[iconFollowFolder], Kind: components.ContextMenuCheckbox, Checked: !state.sftpFollowOff})
+	// Follow keeps a permanent button of its own, so the menu only carries it
+	// when the bar had no room for that button and the row is the way in.
+	followShown := false
+	for _, tool := range state.chrome.sftpPanel.headerTools {
+		if tool.id == hitSFTPFollowToggle {
+			followShown = true
+			break
+		}
+	}
+	if !followShown {
+		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFollow, Label: tools.FilesFollow, Icon: lucideIcons[iconFollowFolder], Kind: components.ContextMenuCheckbox, Checked: !state.sftpFollowOff})
+	}
 	if label, disabled := state.sftpEditorItem(view, folder); label != "" {
 		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderEditor, Label: label, Icon: lucideIcons[iconExternal], Disabled: disabled})
 	}
