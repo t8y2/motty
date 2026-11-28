@@ -175,6 +175,16 @@ func (panel *aiPanel) clearAITextSelection() {
 	panel.textSelect.Clear()
 }
 
+// hasSelectableText reports whether any painted or laid-out row holds selectable text.
+func (panel *aiPanel) hasSelectableText() bool {
+	for surface := range panel.textSurfaces() {
+		if panel.textLength(surface) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // selectionFor is the Markdown highlight to paint for one row, empty for every
 // other row and for plain-text blocks, which have their own painter.
 func (panel *aiPanel) selectionFor(index int) ui.TextRange {
@@ -237,7 +247,7 @@ func (panel *aiPanel) keepSelectionEnds(row int, ends aiSelectionEnds) {
 		}
 		_, part := aiTextSurfaceRow(point.Surface)
 		layout := panel.rows[row].textLayout(part)
-		if layout == nil || !strings.HasPrefix(layout.SelectedText(ui.TextRange{Focus: layout.TextLen()}), ends[end].text) {
+		if layout == nil || !strings.HasPrefix(layout.PlainText(), ends[end].text) {
 			panel.clearAITextSelection()
 			return
 		}
@@ -407,6 +417,10 @@ type aiPanel struct {
 	// the ones a drag can reach; -1 when none was painted.
 	textSelect          ui.TextSelection
 	textFirst, textLast int
+
+	// focusTarget asks the next paint to move keyboard focus to a control or text block.
+	focusTarget gfx.ID
+	contextMenu aiContextMenu
 
 	// The active message or history scrollbar's geometry and pointer drag.
 	scrollbar aiScrollbarState
@@ -589,6 +603,8 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.history = false
 		ai.panel.modelMenu = false
 		ai.panel.autoMenu = false
+		ai.panel.reasoningMenu = false
+		ai.panel.contextMenu.open = false
 		ai.panel.scrollbar.dragging = false
 		ai.panel.clearAITextSelection()
 	}
@@ -635,6 +651,7 @@ func (state *State) openAIPanelWith(prompt string) {
 	}
 	ai.panel.history = false
 	if existing := ai.input.String(); strings.TrimSpace(existing) != "" {
+		ai.input.MoveTo(utf8.RuneCountInString(existing), false)
 		ai.input.Insert("\n\n" + prompt)
 		return
 	}
@@ -651,6 +668,7 @@ func (state *State) aiPanelReset() {
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.history = false
+	panel.contextMenu.open = false
 	panel.copied = ""
 	panel.scrollbar.dragging = false
 	panel.clearAITextSelection()
@@ -688,6 +706,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			panel.targetOpen = !panel.targetOpen
 			panel.modelMenu = false
 			panel.autoMenu = false
+			panel.reasoningMenu = false
+			panel.contextMenu.open = false
 		}
 	case id == hitAITargetDismiss:
 		panel.targetOpen = false
@@ -723,16 +743,19 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.targetOpen = false
 		panel.autoMenu = false
 		panel.reasoningMenu = false
+		panel.contextMenu.open = false
 		panel.modelMenu = !panel.modelMenu
 	case id == hitAIAutoScope:
 		panel.targetOpen = false
 		panel.modelMenu = false
 		panel.reasoningMenu = false
+		panel.contextMenu.open = false
 		panel.autoMenu = !panel.autoMenu
 	case id == hitAIReasoningChip:
 		panel.targetOpen = false
 		panel.modelMenu = false
 		panel.autoMenu = false
+		panel.contextMenu.open = false
 		panel.reasoningMenu = !panel.reasoningMenu
 	case id == hitAISend:
 		if ai.run != nil {
@@ -817,6 +840,7 @@ func (state *State) toggleAIHistory() {
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
 	panel.history = !panel.history
+	panel.contextMenu.open = false
 	panel.clearAITextSelection()
 	if panel.history {
 		state.aiPanelLoadHistory()
@@ -924,7 +948,7 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	changed := over != panel.answerOver
 	panel.answerOver = over
 	if event.Kind == gfx.PointerDown && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
-		panel.hasAITextSelection() {
+		panel.hasAITextSelection() && !panel.contextMenu.open {
 		if _, _, onText := aiTextTarget(event.Target); !onText {
 			panel.clearAITextSelection()
 			changed = true
@@ -1056,6 +1080,9 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		return gfx.EventResult{Handled: true}, true
 	}
 	if result, handled := state.aiPanelScrollbarPointer(event); handled {
+		return result, true
+	}
+	if result, handled := state.aiPanelMenuPointer(event); handled {
 		return result, true
 	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
@@ -1276,7 +1303,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	ai := &state.ai
 	panel := &ai.panel
-	if state.aiMenuShown() {
+	if state.aiMenuShown() || panel.contextMenu.open {
 		switch event.Key {
 		case gfx.KeyEscape, gfx.KeyEnter, gfx.KeySpace, gfx.KeyTab:
 			return gfx.EventResult{}, true
@@ -1412,11 +1439,19 @@ func (state *State) aiPanelEnter() {
 // selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if _, _, onText := aiTextTarget(event.Target); onText {
-		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutCopy {
-			if !event.Repeat {
-				state.aiCopyTextSelection()
+		if chord, ok := keymap.FromEvent(event); ok {
+			switch state.shortcuts.actionFor(chord) {
+			case shortcutCopy:
+				if !event.Repeat {
+					state.aiCopyTextSelection()
+				}
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case shortcutSelectAll:
+				if !event.Repeat {
+					state.aiSelectAll()
+				}
+				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
-			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
 	if event.Target == hitAIInput && isSendChord(event) && !state.ai.settings.sendKey.sendsOnEnter() {
@@ -1438,6 +1473,47 @@ func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		state.ai.input.Insert("\n")
 	}
 	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
+// aiSelectAll selects all selectable conversation text across every row.
+func (state *State) aiSelectAll() bool {
+	panel := &state.ai.panel
+	panel.textSelect.SelectAll(panel.textSurfaces(), panel.textLength)
+	return !panel.textSelect.Empty()
+}
+
+// aiSelectableHit returns a painted or laid-out selectable text hit identity,
+// preferring preferredRow when it holds selectable text.
+func (state *State) aiSelectableHit(preferredRow int) gfx.ID {
+	panel := &state.ai.panel
+	hitFor := func(row int) gfx.ID {
+		if row < 0 || row >= len(panel.rows) || row >= aiMaxRowHits {
+			return gfx.ID{}
+		}
+		for part := aiTextPart(0); part < aiTextPartCount; part++ {
+			if layout := panel.rows[row].textLayout(part); layout != nil && layout.TextLen() > 0 {
+				if part == aiTextOutput {
+					return hitAIToolOutputText.At(row)
+				}
+				return hitAIAnswerText.At(row)
+			}
+		}
+		return gfx.ID{}
+	}
+	if id := hitFor(preferredRow); !id.IsZero() {
+		return id
+	}
+	for _, painted := range panel.paintedRows {
+		if id := hitFor(painted.index); !id.IsZero() {
+			return id
+		}
+	}
+	for row := range panel.rows {
+		if id := hitFor(row); !id.IsZero() {
+			return id
+		}
+	}
+	return gfx.ID{}
 }
 
 // aiCopyTextSelection writes the selected conversation text to the clipboard.

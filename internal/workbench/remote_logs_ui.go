@@ -850,7 +850,7 @@ func (state *State) remoteLogShortcut(event gfx.KeyEvent) (gfx.EventResult, bool
 	if !ok {
 		return gfx.EventResult{}, false
 	}
-	if chord.Modifiers == keymap.Primary && chord.Char == 'a' {
+	if state.shortcuts.actionFor(chord) == shortcutSelectAll {
 		if !event.Repeat {
 			view.selectAll()
 		}

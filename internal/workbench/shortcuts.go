@@ -22,6 +22,7 @@ const (
 	shortcutCopy
 	shortcutCut
 	shortcutPaste
+	shortcutSelectAll
 	shortcutNewTab
 	shortcutDuplicateTab
 	shortcutTerminalFolder
@@ -96,6 +97,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: primary, Char: 'c'})
 	shortcuts.chords.Set(shortcutCut, keymap.Chord{Modifiers: primary, Char: 'x'})
 	shortcuts.chords.Set(shortcutPaste, keymap.Chord{Modifiers: primary, Char: 'v'})
+	shortcuts.chords.Set(shortcutSelectAll, keymap.Chord{Modifiers: primary, Char: 'a'})
 	shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: primary, Char: 't'})
 	// Ctrl+Shift+D is the split default on Windows and Linux, and
 	// Command+Shift+D splits vertically on a Mac, so Duplicate takes Alt as
@@ -376,6 +378,8 @@ func (action shortcutAction) String() string {
 		return "cut"
 	case shortcutPaste:
 		return "paste"
+	case shortcutSelectAll:
+		return "select_all"
 	case shortcutNewTab:
 		return "new_tab"
 	case shortcutDuplicateTab:
@@ -597,10 +601,19 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		}
 	}
 	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
-		if action.clipboard() || action == shortcutNone {
+		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	if action == shortcutSelectAll && state.modal == modalNone {
+		if event.Release {
+			if !state.selectAllTarget(event.Target) {
+				return gfx.EventResult{}
+			}
+		} else if state.shortcutTextInput(event.Target) {
+			return gfx.EventResult{}
+		}
 	}
 	if event.Release {
 		// Swallow the release of every press this routing consumed, a snippet
@@ -681,6 +694,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		// keyboard: Ctrl+X to nano or readline, Shift+Delete to the shell.
 		return gfx.EventResult{}
 	}
+	if action == shortcutSelectAll {
+		// Only read-only selection panels select through this binding.
+		// Everywhere else it belongs to what has the keyboard: Ctrl+A to the
+		// shell or readline, and Primary+A to native text inputs.
+		return gfx.EventResult{}
+	}
 	if action == shortcutNone {
 		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal && !state.terminalOnly {
 			if !event.Repeat {
@@ -741,6 +760,16 @@ func (state *State) shortcutTextInput(target gfx.ID) bool {
 	return state.EditorFor(target) != nil || state.SFTPTabInput(context) != nil ||
 		state.SFTPInput(context) != nil || state.RemoteToolsInput(context) != nil ||
 		state.AIPanelInput(context) != nil
+}
+
+func (state *State) selectAllTarget(target gfx.ID) bool {
+	if _, _, onText := aiTextTarget(target); onText {
+		return true
+	}
+	if target == hitRemoteLogOutput || target == hitNotePreviewText {
+		return true
+	}
+	return state.remoteToolsVisible() && (state.remote.processDetails.open || state.remote.containerDetails.open)
 }
 
 // tabNumberShortcut jumps to the tab the pressed digit names. A digit with no

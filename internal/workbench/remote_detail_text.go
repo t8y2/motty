@@ -746,7 +746,7 @@ func (state *State) remoteDetailTextShortcut(event gfx.KeyEvent, text *remoteDet
 	if !ok {
 		return gfx.EventResult{}, false
 	}
-	if chord.Modifiers == keymap.Primary && chord.Char == 'a' {
+	if state.shortcuts.actionFor(chord) == shortcutSelectAll {
 		length := text.textLen()
 		if length == 0 {
 			return gfx.EventResult{}, false
