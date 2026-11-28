@@ -604,6 +604,7 @@ const (
 	modalDashboardAdd
 	modalToolbarSettings
 	modalSidebarSettings
+	modalTerminalSidebarSettings
 	modalSFTPColumns
 	modalSudoSFTP
 	modalTerminalInput
@@ -1531,6 +1532,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
+	}
+	if state.modal == modalTerminalSidebarSettings {
+		state.terminalSidebarEditor = terminalSidebarSettingsUI{}
 	}
 	if state.modal == modalSudoSFTP {
 		state.sudoSFTP = sudoSFTPDialog{}

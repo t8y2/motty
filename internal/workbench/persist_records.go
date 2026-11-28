@@ -285,7 +285,8 @@ var syncedSettings = map[string]bool{
 	"sftp_follow":                  true,
 	"sftp_terminal_follow":         true,
 	"sftp_path_input":              true,
-	"sftp_panel_auto_open":         true,
+	"terminal_sidebars":            true,
+	"sftp_panel_auto_open":         true, // read legacy shared preference
 	"sftp_clear_uploads":           true,
 	"sftp_transfer_auto_open_off":  true,
 	"sftp_panel_side":              true,

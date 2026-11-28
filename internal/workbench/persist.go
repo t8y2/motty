@@ -148,7 +148,8 @@ type savedState struct {
 	SFTPFollow               string              `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow       bool                `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput            bool                `json:"sftp_path_input,omitempty"`
-	SFTPPanelAutoOpen        bool                `json:"sftp_panel_auto_open,omitempty"`
+	TerminalSidebars         []string            `json:"terminal_sidebars,omitempty"`
+	SFTPPanelAutoOpen        bool                `json:"sftp_panel_auto_open,omitempty"` // read only: before startup sidebars replaced it
 	SFTPClearUploads         bool                `json:"sftp_clear_uploads,omitempty"`
 	SFTPTransferAutoOpenOff  bool                `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree        bool                `json:"sftp_directory_tree,omitempty"`
@@ -668,7 +669,7 @@ func (state *State) snapshot() savedState {
 		SFTPFollow:                 notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
-		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
+		TerminalSidebars:           state.terminalSidebars.saved(),
 		SFTPClearUploads:           state.sftpClearUploads,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,

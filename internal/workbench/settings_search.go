@@ -228,6 +228,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.Completion.AcceptHintRow, m.Completion.AcceptHintDescription)
 	row(settingsTerminal, state.messages.History.SettingsRow, state.messages.History.SettingsDescription)
 	row(settingsTerminal, state.messages.History.ClearRow, state.messages.History.ClearDescription)
+	rowSearch(settingsTerminal, m.SettingsTerminalSidebars, m.SettingsTerminalSidebarsDescription, "SFTP monitor notes AI 监控 笔记")
 	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
 	if localShellSettingVisible() {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
@@ -264,7 +265,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsConnection, m.HostTags.Group, m.HostTags.Group, "")
 
 	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")
-	row(settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpenDescription)
 	row(settingsFiles, tools.FilesPanelPosition, tools.FilesPanelPositionDescription)
 	row(settingsFiles, tools.FilesTransferAutoOpen, tools.FilesTransferAutoOpenDescription)
 	row(settingsFiles, tools.FilesClearUploads, tools.FilesClearUploadsDescription)

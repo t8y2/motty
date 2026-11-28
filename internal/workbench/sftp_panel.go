@@ -35,7 +35,7 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}
-	context.Kind, context.Open, context.Side = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen, state.sftpPanelSide
+	context.Kind, context.Open, context.Side = layoutcore.ContextSFTP, capable && state.terminalSidebars.has(terminalSidebarSFTP), state.sftpPanelSide
 	if !restoring {
 		if state.sftpPanelWidth > 0 {
 			context.Width = state.sftpPanelWidth

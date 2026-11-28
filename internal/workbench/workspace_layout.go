@@ -312,10 +312,12 @@ func (state *State) syncActiveSession() {
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
 		state.activeSessionID = 0
+		state.ai.panel.fitted = state.aiReserve(workspaceID, state.viewport)
 		return
 	}
 	state.activeSessionID = uint32(pane.SessionID)
 	state.ensureContextSFTP()
+	state.ai.panel.fitted = state.aiReserve(workspaceID, state.viewport)
 }
 
 // syncCachedWorkspacePane keeps the tab strip's workspace snapshots aligned
@@ -398,6 +400,7 @@ func (state *State) ensureWorkspaceDeck() {
 		if err == nil {
 			_ = state.deck.Bind(workspaceID, paneID, layoutcore.SessionID(state.sessions[0].ID))
 			state.initializeSFTPPanel(workspaceID, false)
+			state.initializeTerminalSidebars(workspaceID)
 		}
 	}
 	wantedSession := state.activeSessionID
@@ -547,6 +550,15 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 			state.deck = deck
 			for _, workspace := range state.deck.Workspaces(nil) {
 				panes := state.deck.Panes(workspace.ID, nil)
+				for _, pane := range panes {
+					if pane.SessionID != 0 {
+						if state.terminalSidebarsInitialized == nil {
+							state.terminalSidebarsInitialized = make(map[layoutcore.WorkspaceID]bool)
+						}
+						state.terminalSidebarsInitialized[workspace.ID] = true
+						break
+					}
+				}
 				if len(panes) == 1 {
 					if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok {
 						state.renameSession(session, workspace.Title)

@@ -543,28 +543,29 @@ type State struct {
 	tabNumbers             bool // each tab shows its place number next to the name
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
-	hiddenNav          navHidden
-	sidebarEditor      sidebarSettingsUI
-	verticalTabs       verticalTabs
-	tabMenu            tabMenu
-	hostMenu           hostMenu
-	hostPrivacy        hostPrivacyState
-	localShellPicker   localShellPicker
-	snippetMenu        snippetMenu
-	sftpMenu           sftpMenu
-	sftpHeaderMenu     sftpHeaderMenuRequest
-	fileProperties     sftpFileProperties
-	popups             popupMenus
-	selectedHostID     uint32
-	hostRevealID       uint32
-	activeSessionID    uint32
-	nextSessionID      uint32
-	nextHostID         uint32
-	nextIdentityID     uint32
-	nextForwardID      uint32
-	nextForwardStartID uint64
-	nextProxyID        uint32
-	forwards           []forwardRecord
+	hiddenNav             navHidden
+	sidebarEditor         sidebarSettingsUI
+	terminalSidebarEditor terminalSidebarSettingsUI
+	verticalTabs          verticalTabs
+	tabMenu               tabMenu
+	hostMenu              hostMenu
+	hostPrivacy           hostPrivacyState
+	localShellPicker      localShellPicker
+	snippetMenu           snippetMenu
+	sftpMenu              sftpMenu
+	sftpHeaderMenu        sftpHeaderMenuRequest
+	fileProperties        sftpFileProperties
+	popups                popupMenus
+	selectedHostID        uint32
+	hostRevealID          uint32
+	activeSessionID       uint32
+	nextSessionID         uint32
+	nextHostID            uint32
+	nextIdentityID        uint32
+	nextForwardID         uint32
+	nextForwardStartID    uint64
+	nextProxyID           uint32
+	forwards              []forwardRecord
 	// forwardTunnels are the SSH transports forwards use when no open tab
 	// carries one. They have no terminal and are never saved.
 	forwardTunnels     []*forwardTunnel
@@ -877,15 +878,17 @@ type State struct {
 	quitKeepWindows quitKeepWindowsPrompt
 	relaunchAction  relaunchAction
 	// The file panel's settings and the folders kept for each host.
-	sftpParallel       int
-	sftpKeepTimesOff   bool
-	sftpFollowOff      bool
-	sftpTerminalFollow bool
-	sftpPathInput      bool
-	sftpPanelAutoOpen  bool
-	sftpDirectoryTree  bool
-	sftpWindowOrder    sftpWindowOrder
-	sftpOpenMode       sftpOpenMode
+	sftpParallel                int
+	sftpKeepTimesOff            bool
+	sftpFollowOff               bool
+	sftpTerminalFollow          bool
+	sftpPathInput               bool
+	terminalSidebars            terminalSidebarSet
+	terminalSidebarsInitialized map[layoutcore.WorkspaceID]bool
+	startupAIVisibility         map[layoutcore.WorkspaceID]bool
+	sftpDirectoryTree           bool
+	sftpWindowOrder             sftpWindowOrder
+	sftpOpenMode                sftpOpenMode
 
 	sftpClearUploads        bool
 	sftpTransferAutoOpenOff bool
@@ -2079,6 +2082,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalSidebarSettings:
 		state.clickSidebarSettings(id)
 		return
+	case modalTerminalSidebarSettings:
+		state.clickTerminalSidebarSettings(id)
+		return
 	case modalSFTPColumns:
 		state.clickSFTPColumnSettings(id)
 		return
@@ -2577,6 +2583,8 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 		return
 	}
 	state.closeNoteSidebar(id)
+	delete(state.terminalSidebarsInitialized, id)
+	delete(state.startupAIVisibility, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
@@ -3806,6 +3814,7 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 	}
 	state.nextSessionID++
 	state.initializeSFTPPanel(workspaceID, false)
+	state.initializeTerminalSidebars(workspaceID)
 	return session
 }
 
