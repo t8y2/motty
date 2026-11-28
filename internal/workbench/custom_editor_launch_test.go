@@ -10,6 +10,17 @@ import (
 	"github.com/vivaui/viva/components"
 )
 
+// customEditorTestExecutable is a configured program the platform accepts:
+// Windows names one by its .exe suffix, and a platform that runs no custom
+// editor at all cannot test a launch, so those tests skip there.
+func customEditorTestExecutable(t *testing.T) string {
+	t.Helper()
+	if !customEditorSupported() {
+		t.Skip("this platform runs no custom executable editor")
+	}
+	return filepath.Join(t.TempDir(), "Editor"+customEditorExtension())
+}
+
 // blockingLauncher stands in for a platform launch that takes as long as the
 // application on the other end feels like: it reports what it was asked to start,
 // waits for the test to let it go, and reports that it is done, so a test can tell
@@ -71,7 +82,7 @@ func handOverFolder(t *testing.T, state *State, view *sftpView, session *Session
 func TestCustomEditorFolderLaunchIsHandedOffWithoutWaiting(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := openLocalPane(t, state, session, localFixture(t))
-	executable := filepath.Join(t.TempDir(), "Editor.app")
+	executable := customEditorTestExecutable(t)
 	state.defaultEditor, state.customEditorPath = editorCustom, executable
 	launcher := newBlockingLauncher(nil)
 	state.options.LaunchCustomEditor = launcher.launch
@@ -106,7 +117,7 @@ func TestCustomEditorFolderLaunchIsHandedOffWithoutWaiting(t *testing.T) {
 func TestCustomEditorLaunchFailureIsAToast(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := openLocalPane(t, state, session, localFixture(t))
-	state.defaultEditor, state.customEditorPath = editorCustom, filepath.Join(t.TempDir(), "Editor.app")
+	state.defaultEditor, state.customEditorPath = editorCustom, customEditorTestExecutable(t)
 	launcher := newBlockingLauncher(errors.New("no such application"))
 	state.options.LaunchCustomEditor = launcher.launch
 
@@ -124,7 +135,7 @@ func TestCustomEditorLaunchFailureIsAToast(t *testing.T) {
 func TestCustomEditorFileOpenFromTheListDoesNotWait(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := openLocalPane(t, state, session, localFixture(t))
-	state.defaultEditor, state.customEditorPath = editorCustom, filepath.Join(t.TempDir(), "Editor.app")
+	state.defaultEditor, state.customEditorPath = editorCustom, customEditorTestExecutable(t)
 	launcher := newBlockingLauncher(errors.New("launch refused"))
 	state.options.LaunchCustomEditor = launcher.launch
 	clickSFTPLocalRow(t, state, view, "report.txt")

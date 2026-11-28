@@ -27,6 +27,9 @@ func localChmodSettled(view *sftpView, mode os.FileMode, name string) func(*sftp
 }
 
 func TestLocalChmodAppliesTheDialogModeToOneEntry(t *testing.T) {
+	if !localChmodEnabled() {
+		t.Skip("this platform keeps permissions as access control lists")
+	}
 	state, session, _, _ := openTestSFTP(t)
 	dir := localFixture(t)
 	view := openLocalPane(t, state, session, dir)
@@ -64,6 +67,9 @@ func TestLocalChmodAppliesTheDialogModeToOneEntry(t *testing.T) {
 }
 
 func TestLocalChmodAppliesOneModeToEverySelectedEntry(t *testing.T) {
+	if !localChmodEnabled() {
+		t.Skip("this platform keeps permissions as access control lists")
+	}
 	state, session, _, _ := openTestSFTP(t)
 	dir := localFixture(t)
 	view := openLocalPane(t, state, session, dir)
@@ -92,6 +98,9 @@ func TestLocalChmodAppliesOneModeToEverySelectedEntry(t *testing.T) {
 // A recursive change reaches the folder, everything in it, and nothing the
 // link it holds points at, as a recursive change on the server does.
 func TestLocalRecursiveChmodWalksTheFolderWithoutFollowingLinks(t *testing.T) {
+	if !localChmodEnabled() {
+		t.Skip("this platform keeps permissions as access control lists")
+	}
 	state, session, _, _ := openTestSFTP(t)
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "tree", "nested")
@@ -139,6 +148,9 @@ func TestLocalRecursiveChmodWalksTheFolderWithoutFollowingLinks(t *testing.T) {
 // The permissions action is where a local selection is: in the panel's menu, in
 // its action bar, and in the window's action bar for the local side.
 func TestLocalPermissionActionsAreOfferedByTheMenuAndTheBar(t *testing.T) {
+	if !localChmodEnabled() {
+		t.Skip("this platform keeps permissions as access control lists")
+	}
 	state, session, _, _ := openTestSFTP(t)
 	dir := localFixture(t)
 	view := openLocalPane(t, state, session, dir)
