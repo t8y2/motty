@@ -124,6 +124,9 @@ const (
 // plain-text blocks of user messages and tool cards. Offsets are source bytes.
 type aiTextLayout interface {
 	TextLen() int
+	// PlainText is the whole selectable text, read in place: it is only valid
+	// until the block is laid out again.
+	PlainText() string
 	SelectedText(ui.TextRange) string
 	OffsetAt(gfx.Point) (int, bool)
 }
@@ -152,6 +155,19 @@ func (panel *aiPanel) textLength(surface int) int {
 		return layout.TextLen()
 	}
 	return 0
+}
+
+// textOf is the text of one block of conversation text, which a selection by
+// words or lines reads in place to find where the word or line ends.
+func (panel *aiPanel) textOf(surface int) string {
+	row, part := aiTextSurfaceRow(surface)
+	if row < 0 || row >= len(panel.rows) {
+		return ""
+	}
+	if layout := panel.rows[row].textLayout(part); layout != nil {
+		return layout.PlainText()
+	}
+	return ""
 }
 
 // clearAITextSelection drops the selection, a drag in progress included.
@@ -1042,7 +1058,7 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
 		if _, _, ok := aiTextTarget(event.Target); ok {
-			if result := panel.textSelect.Pointer(event, panel.textPointAt); result.Handled {
+			if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
 				return gfx.EventResult{Handled: true, Repaint: result.Changed, Focus: event.Target}, true
 			}
 		}
@@ -1050,7 +1066,7 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// A hovered move does not belong to the press and does not extend the
 		// selection, matching the terminal's drag; leaving the window ends the
 		// drag and keeps what was selected.
-		if result := panel.textSelect.Pointer(event, panel.textPointAt); result.Handled {
+		if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
 			return gfx.EventResult{Handled: true, Repaint: result.Changed}, true
 		}
 	}

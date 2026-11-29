@@ -117,6 +117,8 @@ func (v *aiPlainTextView) appendLines(dst []string) []string {
 
 func (v *aiPlainTextView) TextLen() int { return len(v.source) }
 
+func (v *aiPlainTextView) PlainText() string { return v.source }
+
 func (v *aiPlainTextView) SelectedText(selection ui.TextRange) string {
 	start, end := aiPlainTextRange(v.source, selection)
 	return v.source[start:end]
