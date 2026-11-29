@@ -1316,17 +1316,11 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 			if event.Repeat {
 				return handled, true
 			}
-			if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 &&
-				event.Modifiers&^(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
-				// Ctrl+Enter sends whichever key the reader chose.
-				state.aiPanelEnter()
-				return handled, true
-			}
 			if event.Modifiers&gfx.ModifierShift != 0 {
 				ai.input.Insert("\n")
 				return handled, true
 			}
-			if !state.ai.settings.sendKey.sendsOnEnter() {
+			if !state.ai.settings.sendKey.sendsOnEnter() && !isSendChord(event) {
 				// The reader asked for Ctrl+Enter to send: a bare Enter makes a
 				// line, the way Shift+Enter does on the default.
 				ai.input.Insert("\n")
@@ -1366,8 +1360,9 @@ func (state *State) aiPanelEnter() {
 }
 
 // aiPanelShortcut handles the chords of the message box that the native text
-// system must not see first. Ctrl+Enter (Cmd+Enter on macOS) always sends, so
-// the key can be the only one that sends; Ctrl+J (Cmd+J on macOS) starts a new
+// system must not see first. With Ctrl+Enter chosen as the send key,
+// Ctrl+Enter (Cmd+Enter on macOS) sends; on the default it is left alone as it
+// always was. Ctrl+J (Cmd+J on macOS) starts a new
 // line too, for keyboards and input methods where Shift+Enter is taken;
 // Shift+Enter itself reaches the native editor as app.TextInsertLineBreak (see
 // aiPanelText). On selectable conversation text it owns the copy chord, so a
@@ -1381,9 +1376,7 @@ func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
-	if event.Target == hitAIInput && event.Key == gfx.KeyEnter &&
-		event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 &&
-		event.Modifiers&^(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
+	if event.Target == hitAIInput && isSendChord(event) && !state.ai.settings.sendKey.sendsOnEnter() {
 		if _, composing := state.ai.input.Composition(); composing {
 			// An input method holding a composition owns the keys it is
 			// reading, the same way the named-key route leaves them alone.

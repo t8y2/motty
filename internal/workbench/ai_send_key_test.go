@@ -39,9 +39,9 @@ func TestTheSendKeyIsStoredAndReadBack(t *testing.T) {
 	}
 }
 
-// Enter sends by default, and Ctrl+Enter sends all the same: adding a key must
-// not take the old one away.
-func TestEnterSendsByDefaultAndCtrlEnterAlsoSends(t *testing.T) {
+// Enter sends by default, and the default leaves Ctrl+Enter where it always
+// went: the message box does not take it ahead of the text system.
+func TestEnterSendsByDefaultAndCtrlEnterIsLeftAlone(t *testing.T) {
 	state, typed := chatBox(t)
 	typed("first")
 	before := len(state.ai.items)
@@ -50,15 +50,10 @@ func TestEnterSendsByDefaultAndCtrlEnterAlsoSends(t *testing.T) {
 		t.Fatal("Enter did not send a message")
 	}
 	pumpWindow(t, state, func() bool { return state.ai.run == nil })
-	typed("second")
-	before = len(state.ai.items)
-	winKey(state, gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl, Target: hitAIInput})
-	if len(state.ai.items) <= before {
-		t.Fatal("Ctrl+Enter did not send a message")
-	}
-	pumpWindow(t, state, func() bool { return state.ai.run == nil })
-	if got := state.ai.input.String(); got != "" {
-		t.Fatalf("input after the sends = %q", got)
+	for _, modifier := range []gfx.Modifiers{gfx.ModifierControl, gfx.ModifierMeta} {
+		if _, claimed := state.aiPanelShortcut(gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: modifier, Target: hitAIInput}); claimed {
+			t.Fatalf("the default send key claimed Enter with modifiers %v", modifier)
+		}
 	}
 }
 
@@ -94,7 +89,10 @@ func TestCtrlEnterChosenKeepsEnterForNewLines(t *testing.T) {
 	if got := state.ai.input.String(); got != "first\n\n\n" {
 		t.Fatalf("input = %q, want three line breaks", got)
 	}
-	// And Ctrl+Enter sends.
+	// And Ctrl+Enter sends, taken before the text system can make a line of it.
+	if _, claimed := state.aiPanelShortcut(gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierMeta, Target: hitAIInput, Repeat: true}); !claimed {
+		t.Fatal("Cmd+Enter is not claimed with Ctrl+Enter chosen")
+	}
 	winKey(state, gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierControl, Target: hitAIInput})
 	if len(state.ai.items) <= before {
 		t.Fatal("Ctrl+Enter did not send with Ctrl+Enter chosen")

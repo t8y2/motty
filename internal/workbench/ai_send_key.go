@@ -1,6 +1,11 @@
 package workbench
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+)
 
 // aiSendKey is the key that sends a message from the assistant's message box.
 // Enter has always sent, so a window that never chose one keeps it.
@@ -35,12 +40,19 @@ func (key aiSendKey) sendsOnEnter() bool { return key != aiSendOnControlEnter }
 
 var settingsAISendKeyChoices = [...]aiSendKey{aiSendOnEnter, aiSendOnControlEnter}
 
+// settingsAISendKeyLabel names the key the way shortcuts are named elsewhere:
+// Cmd+Enter on macOS, Ctrl+Enter on other platforms.
 func (state *State) settingsAISendKeyLabel(key aiSendKey) string {
-	m := state.messages.AISettings
-	switch key {
-	case aiSendOnControlEnter:
-		return m.SendKeyControlEnter
-	default:
-		return m.SendKeyEnter
+	chord := keymap.Chord{Key: gfx.KeyEnter}
+	if key == aiSendOnControlEnter {
+		chord.Modifiers = keymap.Primary
 	}
+	return chord.Label()
+}
+
+// isSendChord reports Ctrl+Enter or Cmd+Enter with no other modifier. Both are
+// read on every platform, as Ctrl/Cmd+J is.
+func isSendChord(event gfx.KeyEvent) bool {
+	return event.Key == gfx.KeyEnter && event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 &&
+		event.Modifiers&^(gfx.ModifierControl|gfx.ModifierMeta) == 0
 }
