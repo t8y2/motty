@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"slices"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	layoutcore "motty/internal/workspace"
 )
 
 // sftpManagersAvailable reports whether the chosen host can accept a manager.
@@ -110,48 +113,46 @@ func (state *State) cycleWindowTabs(delta int) bool {
 		}
 		return state.activateWindowTab(tab)
 	}
-	count := len(state.workspaceTabs) + state.fileTabCount()
+	tabs := state.visualWorkspaceTabs()
+	count := len(tabs) + state.fileTabCount()
 	if count < 2 {
 		return false
 	}
 	current := -1
-	switch state.activeSection {
-	case sectionTerminal:
-		for index, tab := range state.workspaceTabs {
-			if tab.ID == state.deck.ActiveWorkspace() {
-				current = index
-				break
-			}
-		}
-	case sectionSFTP:
+	switch {
+	case state.activeSection == sectionSFTP:
 		if index := state.sftpTabIndex(state.activeSFTPTab); index >= 0 {
-			current = len(state.workspaceTabs) + index
+			current = len(tabs) + index
 		}
-	case sectionSettings:
-		if state.settingsTabShown() {
-			current = state.settingsTabIndex()
-			break
-		}
-		fallthrough
+	case state.activeSection == sectionSettings && state.settingsTabShown():
+		current = state.settingsTabIndex()
 	default:
-		for index, tab := range state.workspaceTabs {
-			if tab.ID == state.deck.ActiveWorkspace() {
-				current = index
-				break
-			}
-		}
+		active := state.deck.ActiveWorkspace()
+		current = slices.IndexFunc(tabs, func(tab layoutcore.WorkspaceInfo) bool {
+			return tab.ID == active
+		})
 	}
 	if current < 0 {
 		current = 0
 	}
 	next := (current + delta%count + count) % count
-	if next < len(state.workspaceTabs) {
-		return state.activateTab(next)
+	return state.activateVerticalTabAt(tabs, next)
+}
+
+func (state *State) activateVerticalTabAt(tabs []layoutcore.WorkspaceInfo, index int) bool {
+	if index < 0 {
+		return false
 	}
-	if file := next - len(state.workspaceTabs); file >= len(state.sftpTabs) {
-		return state.activateSettingsTab()
+	if index < len(tabs) {
+		return state.activateTab(index)
 	}
-	return state.activateSFTPTabAt(next - len(state.workspaceTabs))
+	if file := index - len(tabs); file >= len(state.sftpTabs) {
+		if state.settingsTabShown() {
+			return state.activateSettingsTab()
+		}
+		return false
+	}
+	return state.activateSFTPTabAt(index - len(tabs))
 }
 
 // topTabCount is how many tabs the number shortcuts can reach: the tabs of the
@@ -167,14 +168,7 @@ func (state *State) topTabCount() int {
 func (state *State) activateTopTab(index int) bool {
 	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
 	if state.tabOrientation == tabsVertical && state.verticalTabsGrouped() {
-		tabs := state.visualWorkspaceTabs()
-		if index < len(tabs) {
-			return state.activateTab(index)
-		}
-		if file := index - len(tabs); file == len(state.sftpTabs) && state.settingsTabShown() {
-			return state.activateSettingsTab()
-		}
-		return state.activateSFTPTabAt(index - len(tabs))
+		return state.activateVerticalTabAt(state.visualWorkspaceTabs(), index)
 	}
 	tab, ok := state.windowTabAt(index)
 	if !ok {
