@@ -52,6 +52,7 @@ const (
 	SystemVoid
 	SystemSlackware
 	SystemAnolis
+	SystemOpenEuler
 	SystemTencentOS
 	SystemAmazonLinux
 	SystemAzureLinux
@@ -74,7 +75,7 @@ var systemNames = [...]string{
 	SystemOpenWrt: "openwrt", SystemDeepin: "deepin", SystemUOS: "uos", SystemKylin: "kylin",
 	SystemPopOS: "popos", SystemZorin: "zorin",
 	SystemElementary: "elementary", SystemVoid: "void", SystemSlackware: "slackware",
-	SystemAnolis: "anolis", SystemTencentOS: "tencentos", SystemAmazonLinux: "amazonlinux",
+	SystemAnolis: "anolis", SystemOpenEuler: "openeuler", SystemTencentOS: "tencentos", SystemAmazonLinux: "amazonlinux",
 	SystemAzureLinux: "azurelinux", SystemOracleLinux: "oraclelinux", SystemAlibabaCloudLinux: "alibabacloudlinux",
 	SystemESXi: "esxi",
 	SystemAIX:  "aix",

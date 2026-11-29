@@ -4,7 +4,7 @@
 // comes from Skill Icons (https://github.com/tandpfun/skill-icons), MIT. The Linux
 // glyph comes from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, and is
 // split into theme-aware color layers. The Apple glyph comes from Devicon
-// (https://devicon.dev), MIT. The Linux distribution and FreeBSD glyphs come from Simple Icons (https://simpleicons.org), CC0-1.0, except the fnOS glyph, which comes from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, the QNAP box mark, which comes from dashboard-icons (https://github.com/homarr-labs/dashboard-icons), Apache-2.0, the UOS mark, which is redrawn as vector paths from the icon UnionTech publishes on the UOS website (https://www.chinauos.com), and the Kylin glyph, which was supplied as SVG from Kylin's own icon set (https://www.kylinos.cn). The cloud vendors' distributions carry the vendor's own mark: AWS and Microsoft Azure from SVG Logos (https://github.com/gilbarbara/logos), CC0-1.0, Alibaba Cloud from Simple Icons (https://simpleicons.org), CC0-1.0, and Tencent Cloud and Oracle from theSVG (https://thesvg.org), MIT. The Anolis OS and VMware glyphs were supplied as SVG for those badges. The AIX glyph is redrawn as vector paths from the AIX badge IBM publishes. The mit-* file-type glyphs come from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme), MIT, through Iconify. The WeChat, Discord and GitHub marks come from Simple Icons (https://simpleicons.org), CC0-1.0. The QQ mark is Tencent's penguin, as drawn for the community card of the author's DBX project, and is used only to link to this project's QQ group under Tencent's trademark policy. The ai-* provider marks come from LobeHub Icons (https://github.com/lobehub/lobe-icons), MIT (Claude, Gemini, DeepSeek, Kimi, Qwen, MiniMax, Z.ai, Pi, OpenCode, Grok), Iconify (OpenAI) and Simple Icons (https://simpleicons.org), CC0-1.0 (Ollama); the plug glyph is Lucide's. The magpie mark comes from magpie (https://github.com/yetone/magpie), MIT, and the cc-switch mark from cc-switch (https://github.com/farion1231/cc-switch), MIT. Brand names and logos remain subject to their
+// (https://devicon.dev), MIT. The Linux distribution and FreeBSD glyphs come from Simple Icons (https://simpleicons.org), CC0-1.0, except the fnOS and openEuler glyphs, which come from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, the QNAP box mark, which comes from dashboard-icons (https://github.com/homarr-labs/dashboard-icons), Apache-2.0, the UOS mark, which is redrawn as vector paths from the icon UnionTech publishes on the UOS website (https://www.chinauos.com), and the Kylin glyph, which was supplied as SVG from Kylin's own icon set (https://www.kylinos.cn). The cloud vendors' distributions carry the vendor's own mark: AWS and Microsoft Azure from SVG Logos (https://github.com/gilbarbara/logos), CC0-1.0, Alibaba Cloud from Simple Icons (https://simpleicons.org), CC0-1.0, and Tencent Cloud and Oracle from theSVG (https://thesvg.org), MIT. The Anolis OS and VMware glyphs were supplied as SVG for those badges. The AIX glyph is redrawn as vector paths from the AIX badge IBM publishes. The mit-* file-type glyphs come from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme), MIT, through Iconify. The WeChat, Discord and GitHub marks come from Simple Icons (https://simpleicons.org), CC0-1.0. The QQ mark is Tencent's penguin, as drawn for the community card of the author's DBX project, and is used only to link to this project's QQ group under Tencent's trademark policy. The ai-* provider marks come from LobeHub Icons (https://github.com/lobehub/lobe-icons), MIT (Claude, Gemini, DeepSeek, Kimi, Qwen, MiniMax, Z.ai, Pi, OpenCode, Grok), Iconify (OpenAI) and Simple Icons (https://simpleicons.org), CC0-1.0 (Ollama); the plug glyph is Lucide's. The magpie mark comes from magpie (https://github.com/yetone/magpie), MIT, and the cc-switch mark from cc-switch (https://github.com/farion1231/cc-switch), MIT. Brand names and logos remain subject to their
 // respective trademark policies. SVG sources are compiled at build time with
 // `viva icons`; no SVG parser links into the app.
 // The sftp-* action glyphs were supplied with the SFTP interface design and
@@ -17,6 +17,7 @@
 // It is ISC licensed like the other Lucide icons above.
 // The Alibaba Cloud glyph is pinned from Simple Icons
 // (https://github.com/simple-icons/simple-icons/blob/521c96fd04b0ea93034db8715eda5a4de27a58bb/icons/alibabacloud.svg).
+// The fingerprint glyph uses the SVG supplied for the application lock.
 
 package icons
 
@@ -7462,6 +7463,81 @@ var Nixos = gfx.Icon{
 		gfx.LineTo(21.572, 16.18),
 		gfx.LineTo(9.881, 16.18),
 		gfx.ClosePath(),
+	},
+}
+
+// openeuler is a compiled vector icon.
+var Openeuler = gfx.Icon{
+	ViewBox: 512.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(443.4, 199.6),
+		gfx.CubicTo(433.0, 212.2, 406.2, 217.3, 385.0, 210.8),
+		gfx.CubicTo(364.7, 204.6, 358.2, 190.4, 369.2, 179.2),
+		gfx.CubicTo(379.8, 168.4, 403.5, 163.8, 423.2, 168.6),
+		gfx.CubicTo(443.8, 173.8, 453.4, 187.5, 443.4, 199.6),
+		gfx.MoveTo(349.6, 173.9),
+		gfx.CubicTo(338.5, 184.7, 314.7, 189.4, 297.5, 184.2),
+		gfx.CubicTo(287.9, 181.3, 282.7, 175.2, 282.4, 170.1),
+		gfx.CubicTo(282.2, 166.2, 276.0, 162.6, 269.2, 160.6),
+		gfx.CubicTo(262.4, 158.6, 254.4, 158.8, 246.5, 159.7),
+		gfx.CubicTo(244.5, 159.9, 240.2, 160.8, 237.5, 161.7),
+		gfx.CubicTo(230.2, 164.0, 223.9, 166.7, 218.6, 170.8),
+		gfx.CubicTo(212.1, 176.0, 209.9, 185.3, 210.0, 188.7),
+		gfx.CubicTo(210.2, 193.5, 214.9, 197.6, 221.9, 200.2),
+		gfx.CubicTo(228.9, 202.7, 237.5, 203.2, 246.1, 201.9),
+		gfx.CubicTo(256.6, 199.2, 268.1, 199.1, 277.6, 202.3),
+		gfx.CubicTo(294.9, 208.1, 299.3, 223.0, 286.2, 235.8),
+		gfx.CubicTo(272.6, 249.1, 246.3, 254.1, 228.9, 246.8),
+		gfx.CubicTo(219.2, 242.7, 215.8, 235.3, 215.3, 228.4),
+		gfx.CubicTo(214.9, 223.0, 209.9, 218.7, 203.0, 216.1),
+		gfx.CubicTo(196.1, 213.4, 188.1, 213.5, 179.1, 214.2),
+		gfx.CubicTo(177.9, 214.3, 172.6, 215.3, 169.3, 216.2),
+		gfx.CubicTo(164.8, 217.3, 155.6, 219.8, 147.8, 227.1),
+		gfx.CubicTo(141.7, 232.9, 138.9, 238.3, 137.4, 241.6),
+		gfx.CubicTo(136.5, 243.5, 135.4, 247.8, 135.4, 249.2),
+		gfx.CubicTo(135.2, 255.2, 138.8, 260.7, 145.8, 264.2),
+		gfx.CubicTo(152.7, 267.7, 161.8, 268.6, 171.2, 267.3),
+		gfx.CubicTo(182.9, 264.3, 195.2, 264.6, 204.6, 269.0),
+		gfx.CubicTo(222.0, 277.1, 224.1, 296.5, 207.7, 312.5),
+		gfx.CubicTo(190.6, 329.2, 161.4, 334.6, 144.1, 324.3),
+		gfx.CubicTo(134.6, 318.6, 131.9, 310.1, 133.2, 300.2),
+		gfx.LineTo(133.2, 300.1),
+		gfx.CubicTo(133.2, 300.0, 133.2, 297.7, 132.8, 296.5),
+		gfx.CubicTo(132.8, 296.5, 132.5, 294.5, 131.2, 292.0),
+		gfx.CubicTo(129.4, 288.6, 126.5, 285.8, 122.6, 283.6),
+		gfx.CubicTo(115.9, 279.9, 107.0, 278.9, 97.7, 280.2),
+		gfx.CubicTo(86.1, 283.2, 74.7, 282.8, 67.2, 278.3),
+		gfx.CubicTo(54.5, 270.7, 58.3, 254.5, 74.6, 242.3),
+		gfx.CubicTo(83.0, 236.0, 93.3, 231.9, 103.0, 230.3),
+		gfx.CubicTo(112.2, 228.5, 121.8, 224.5, 129.2, 218.8),
+		gfx.CubicTo(136.5, 213.2, 140.3, 207.1, 140.7, 201.8),
+		gfx.CubicTo(140.7, 201.7, 140.8, 199.0, 140.3, 196.1),
+		gfx.CubicTo(140.0, 191.5, 140.2, 187.0, 144.5, 182.1),
+		gfx.CubicTo(147.3, 179.0, 153.3, 175.9, 159.9, 174.7),
+		gfx.CubicTo(164.4, 173.9, 170.2, 174.1, 173.5, 173.9),
+		gfx.CubicTo(176.3, 173.8, 181.3, 173.2, 183.0, 172.7),
+		gfx.CubicTo(189.6, 170.8, 193.6, 168.7, 198.5, 164.9),
+		gfx.CubicTo(203.5, 161.0, 206.6, 157.0, 207.2, 153.3),
+		gfx.CubicTo(207.3, 152.5, 207.6, 148.9, 207.5, 148.5),
+		gfx.CubicTo(205.8, 139.9, 218.4, 130.4, 235.6, 127.3),
+		gfx.CubicTo(244.3, 125.8, 252.5, 126.2, 258.7, 128.1),
+		gfx.CubicTo(258.9, 128.1, 259.1, 128.2, 259.4, 128.2),
+		gfx.CubicTo(265.7, 129.8, 269.7, 132.6, 271.2, 136.2),
+		gfx.LineTo(271.3, 136.2),
+		gfx.LineTo(271.3, 136.5),
+		gfx.CubicTo(271.5, 137.1, 271.7, 137.8, 271.8, 138.5),
+		gfx.CubicTo(273.3, 142.3, 277.6, 145.6, 284.6, 147.4),
+		gfx.CubicTo(291.5, 149.2, 299.7, 149.3, 307.7, 148.1),
+		gfx.CubicTo(317.3, 145.7, 328.1, 145.3, 337.4, 147.5),
+		gfx.CubicTo(354.5, 151.7, 360.3, 163.4, 349.6, 173.9),
+		gfx.MoveTo(309.4, 366.1),
+		gfx.CubicTo(292.4, 386.8, 258.6, 392.7, 235.9, 379.2),
+		gfx.CubicTo(214.6, 366.4, 212.7, 341.8, 229.8, 324.2),
+		gfx.CubicTo(246.2, 307.4, 275.2, 302.1, 296.4, 312.0),
+		gfx.CubicTo(318.9, 322.4, 325.5, 346.5, 309.4, 366.1),
 	},
 }
 

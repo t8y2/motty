@@ -52,6 +52,9 @@ func TestRemoteSystemClassification(t *testing.T) {
 		{"kernel=Linux\nid=deepin\n", SystemDeepin},
 		{"kernel=Linux\nid=uos\n", SystemUOS},
 		{"kernel=Linux\nid=kylin\n", SystemKylin},
+		// openEuler writes the ID with a capital E; the probe lowercases it.
+		{"kernel=Linux\nid=openeuler\n", SystemOpenEuler},
+		{"kernel=Linux\nid=\"openEuler\"\n", SystemOpenEuler},
 		{"kernel=Linux\nid=pop\n", SystemPopOS},
 		{"kernel=Linux\nid=zorin\n", SystemZorin},
 		{"kernel=Linux\nid=elementary\n", SystemElementary},

@@ -3794,6 +3794,7 @@ var hostSystemChoices = [...]struct {
 	{sshconn.SystemDarwin, "macOS"},
 	{sshconn.SystemManjaro, "Manjaro"},
 	{sshconn.SystemNixOS, "NixOS"},
+	{sshconn.SystemOpenEuler, "openEuler"},
 	{sshconn.SystemOpenMediaVault, "OpenMediaVault"},
 	{sshconn.SystemOpenSUSE, "openSUSE"},
 	{sshconn.SystemOpenWrt, "OpenWrt"},
