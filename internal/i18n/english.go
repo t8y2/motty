@@ -1548,6 +1548,8 @@ var englishAIPanel = AIPanelMessages{
 	ToolNotesQuery:       "Query notes",
 	ToolNotesEdit:        "Edit notes",
 	ToolSFTPRemove:       "Delete path",
+	ToolDesktopShot:      "View desktop",
+	ToolDesktopAct:       "Use desktop",
 
 	StatusRunning: "Running",
 	StatusWaiting: "Waiting for approval",
@@ -3311,6 +3313,8 @@ var englishDesktop = DesktopMessages{
 	VNCPlaintext:              "The VNC session is not encrypted: the screen, clipboard and everything you type cross the network in the clear. Connect through SSH when you can.",
 	TipCapture:                "The keyboard goes to the remote desktop. Click to keep it in Motty (%s)",
 	TipRelease:                "The keyboard stays in Motty. Click to send it to the remote desktop (%s)",
+	AIControlling:             "AI is using this desktop",
+	AIStop:                    "Stop",
 	Fit:                       "Fit",
 	Actual:                    "100%",
 	Fullscreen:                "Fullscreen",

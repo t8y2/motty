@@ -562,6 +562,31 @@ func (session *Session) Present(dst desktop.Presenter) bool {
 	}
 	return true
 }
+
+// Snapshot reads the whole picture from the library's framebuffer, which is
+// held still while it is read, into dst. The bands go through a scratch of
+// their own: Present may be using the session's buffer at the same time, and
+// a framebuffer caught mid-resize clips the bands to its own size.
+func (session *Session) Snapshot(dst []byte) ([]byte, int, int) {
+	width, height := session.Size()
+	if width <= 0 || height <= 0 {
+		return dst[:0], 0, 0
+	}
+	need := width * height * 4
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	}
+	dst = dst[:need]
+	clear(dst)
+	scratch := make([]byte, width*rectBandRows*4)
+	session.client.ReadRectBGRA(scratch, 0, 0, width, height, rectBandRows, func(x, y, w, h int, pix []byte, stride int) {
+		for row := 0; row < h; row++ {
+			copy(dst[((y+row)*width+x)*4:][:w*4], pix[row*stride:][:w*4])
+		}
+	})
+	return dst, width, height
+}
+
 func (session *Session) Done() <-chan struct{} { return session.done }
 
 func (session *Session) Err() error {

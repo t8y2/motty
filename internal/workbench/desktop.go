@@ -42,6 +42,7 @@ var (
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
+	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
 )
 
 const (
@@ -86,6 +87,8 @@ type desktopView struct {
 	// format is offered replaces the other one on the remote side.
 	sentClip  string
 	sentImage imageDigest
+	// ai is the assistant working the desktop, nil when it is not.
+	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.
 	files desktopFiles
 	// chromeless is the host's choice to show only the picture: no bar above it
@@ -285,6 +288,7 @@ func (view *desktopView) pointerScale() float32 {
 }
 
 func (view *desktopView) close() {
+	view.haltAI(desktopDisconnected)
 	untrackDesktopPicture(view)
 	if view.session != nil {
 		view.session.Close()
@@ -603,6 +607,7 @@ func (state *State) endDesktop(session *Session) {
 		return
 	}
 	session.desk.ended = true
+	session.desk.haltAI(desktopDisconnected)
 	session.desk.pointerKind = desktop.PointerSystem
 	session.desk.inverted = false
 	session.desk.cursorImage = nil
@@ -638,6 +643,7 @@ func (state *State) pumpDesktop(session *Session) {
 		view.active = visible
 		view.session.SetActive(visible)
 		if !visible {
+			view.haltAI(desktopOutOfSight)
 			view.releaseInput()
 		}
 	}
@@ -1097,6 +1103,10 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 	if view.released {
 		return gfx.EventResult{}
 	}
+	if !event.Release {
+		// A key that goes to the remote is the user's hand on the desktop.
+		view.desktopUserInput()
+	}
 	if modifier, ok := remoteModifier(event.Key); ok {
 		if event.Release {
 			view.release(event.Key, event.Text)
@@ -1145,6 +1155,7 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 	}
 	switch event.Kind {
 	case gfx.PointerDown:
+		view.desktopUserInput()
 		state.syncClipboard(view)
 		view.buttons |= button
 	case gfx.PointerUp:
@@ -1160,6 +1171,7 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 	if view.ended {
 		return gfx.EventResult{Handled: true}
 	}
+	view.desktopUserInput()
 	area := state.desktopGeometryAtSize(session, event.Viewport).area
 	view.wheel.X += event.StepXIn(desktopWheelStep, area.Width)
 	view.wheel.Y += event.StepYIn(desktopWheelStep, area.Height)
@@ -1206,6 +1218,9 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	}
 	view, t := session.desk, session.term
 	typing := !view.released && !view.ended
+	if typing && (event.Kind == app.TextInsert || event.Kind == app.TextPaste || event.Kind == app.TextPasteNoText) {
+		view.desktopUserInput()
+	}
 	switch event.Kind {
 	case app.TextInsert:
 		t.preedit = app.TextState{}
@@ -1316,8 +1331,17 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		}
 	case hitDesktopCapture:
 		state.toggleCapture(view)
+	case hitDesktopAIStop:
+		if view.ai != nil {
+			inApp := view.ai.inApp
+			view.haltAI(desktopUserStopped)
+			if inApp {
+				state.aiStop()
+			}
+		}
 	case hitDesktopCtrlAltDel:
 		if !view.ended {
+			view.desktopUserInput()
 			view.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 		}
 	case hitDesktopReconnect:
@@ -1370,6 +1394,7 @@ func (state *State) declareDesktopBody(c ui.C, session *Session, bounds gfx.Rect
 			ui.Slot(c).Absolute().Left(0).Right(0).Top(infoBarHeight).Bottom(desktopStripHeight).
 				Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(c, session, view.area.X-bounds.X, view.area.Y-bounds.Y)
+			state.declareDesktopAI(c, session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			if view.fullscreen {
 				state.declareDesktopFullscreenControls(c, view, session)
 			}
@@ -1381,6 +1406,7 @@ func (state *State) declareDesktopBody(c ui.C, session *Session, bounds gfx.Rect
 		ui.Stack(c).Grow(1).Children(func() {
 			ui.Slot(c).Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(c, session, 0, 0)
+			state.declareDesktopAI(c, session, 0, 0)
 		})
 		state.declareDesktopStrip(c, session, view, s, false)
 	})
@@ -1527,6 +1553,47 @@ func (state *State) declareDesktopEnded(c ui.C, session *Session, left, top floa
 	})
 }
 
+// declareDesktopAI declares the banner over the top of the picture while the
+// assistant works the desktop: what is going on, and Stop. The picture around
+// it still takes the user's pointer, which takes the desktop back as well.
+func (state *State) declareDesktopAI(c ui.C, session *Session, left, top float32) {
+	view := session.desk
+	if view.ai == nil || view.ended {
+		return
+	}
+	pal, m, canvas := state.pal, state.messages.Desktop, c.Canvas()
+	const bannerHeight, bannerMargin = 32, 8
+	ui.Row(c).Absolute().Left(left).Top(top + bannerMargin).Width(view.area.Width).Height(bannerHeight).Justify(ui.Center).Children(func() {
+		ui.Row(c).Height(bannerHeight).PadSides(0, 6, 0, 12).Gap(10).Shrink(1).Items(ui.Center).
+			Background(pal.surface).Border(1, pal.accent).Radius(radius.popup).Shadow(gfx.ShadowMD).Children(func() {
+			ui.Text(c, m.AIControlling).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(18).
+				Width(canvas.TextWidthWeight(m.AIControlling, metrics.FontSizeS, gfx.WeightMedium) + 2).Shrink(1).Ellipsis()
+			ui.Button(c, m.AIStop).Small().Hit(state.paneIdentity(session, hitDesktopAIStop), m.AIStop).Shrink(0)
+		})
+	})
+}
+
+// paintDesktopAI marks the picture while the assistant works it: an outline
+// round what is shown, and a ring where its pointer is.
+func (state *State) paintDesktopAI(canvas *gfx.Canvas, view *desktopView, area gfx.Rect, origin gfx.Point, scale float32) {
+	accent := state.pal.accent
+	shown := gfx.Rect{X: origin.X, Y: origin.Y, Width: float32(view.width) * scale, Height: float32(view.height) * scale}
+	left, top := max(shown.X, area.X), max(shown.Y, area.Y)
+	right, bottom := min(shown.X+shown.Width, area.X+area.Width), min(shown.Y+shown.Height, area.Y+area.Height)
+	if right > left && bottom > top {
+		canvas.RoundedOutline(gfx.Rect{X: left + 1, Y: top + 1, Width: right - left - 2, Height: bottom - top - 2}, 0, 2, accent)
+	}
+	if !view.ai.moved {
+		return
+	}
+	const ring = 7
+	x := origin.X + (float32(view.ai.at[0])+0.5)*scale
+	y := origin.Y + (float32(view.ai.at[1])+0.5)*scale
+	mark := gfx.Rect{X: x - ring, Y: y - ring, Width: 2 * ring, Height: 2 * ring}
+	canvas.Rounded(mark, ring, withAlpha(accent, 0.3))
+	canvas.RoundedOutline(mark, ring, 2, accent)
+}
+
 // declareDesktopStrip declares the status line under the picture: what the
 // picture shows, the escape chord, and the latency badge. absolute puts it on
 // the bottom edge of the stack that holds the picture, for a fullscreen view.
@@ -1613,6 +1680,9 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		} else {
 			view.surface.Draw(canvas, gfx.Rect{X: origin.X, Y: origin.Y, Width: float32(view.width) * scale, Height: float32(view.height) * scale})
 		}
+	}
+	if view.ai != nil && view.width > 0 && view.height > 0 {
+		state.paintDesktopAI(canvas, view, area, origin, scale)
 	}
 	canvas.Unclip()
 

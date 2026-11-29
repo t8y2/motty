@@ -94,6 +94,9 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	if err != nil {
 		return nil, err
 	}
+	if protocol := desktopProtocol(session); protocol != "" {
+		return nil, gate.DesktopSessionError(sessionHandle(session.ID), protocol)
+	}
 	t := session.term
 	if t == nil || t.shell == nil || !t.live {
 		return nil, errNoShell

@@ -593,9 +593,29 @@ func buildToolsListFor(specs []tools.Spec) (json.RawMessage, error) {
 	}{list})
 }
 
+// textContent is one item of a tool result's content: text, or a picture as
+// base64 data with its MIME type.
 type textContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// MarshalJSON writes each kind of item with only its own fields: a text item
+// always has its text, even an empty one, and a picture none.
+func (c textContent) MarshalJSON() ([]byte, error) {
+	if c.Type == "image" {
+		return json.Marshal(struct {
+			Type     string `json:"type"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+		}{c.Type, c.Data, c.MimeType})
+	}
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}{c.Type, c.Text})
 }
 
 type callResult struct {
@@ -605,7 +625,7 @@ type callResult struct {
 }
 
 func toolResult(text string, isErr bool) json.RawMessage {
-	b, _ := json.Marshal(callResult{Content: []textContent{{"text", text}}, IsError: isErr})
+	b, _ := json.Marshal(callResult{Content: []textContent{{Type: "text", Text: text}}, IsError: isErr})
 	return b
 }
 
@@ -655,7 +675,11 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (json.Raw
 	}()
 	select {
 	case res := <-done:
-		encoded, err := json.Marshal(callResult{Content: []textContent{{"text", res.Text}}, IsError: res.IsError, StructuredContent: res.Structured})
+		content := []textContent{{Type: "text", Text: res.Text}}
+		for _, image := range res.Images {
+			content = append(content, textContent{Type: "image", Data: base64.StdEncoding.EncodeToString(image.Data), MimeType: image.MediaType})
+		}
+		encoded, err := json.Marshal(callResult{Content: content, IsError: res.IsError, StructuredContent: res.Structured})
 		if err != nil {
 			return toolResult("cannot encode tool result: "+err.Error(), true), nil
 		}

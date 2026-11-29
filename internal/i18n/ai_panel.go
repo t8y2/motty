@@ -135,6 +135,8 @@ type AIPanelMessages struct {
 	ToolSFTPRead         string
 	ToolSFTPWrite        string
 	ToolSFTPRemove       string
+	ToolDesktopShot      string
+	ToolDesktopAct       string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
 

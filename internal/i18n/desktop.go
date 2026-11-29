@@ -66,6 +66,8 @@ type DesktopMessages struct {
 	VNCPlaintext              string
 	TipCapture                string
 	TipRelease                string
+	AIControlling             string
+	AIStop                    string
 	Fit                       string
 	Actual                    string
 	Fullscreen                string

@@ -1548,6 +1548,8 @@ var chineseAIPanel = AIPanelMessages{
 	ToolNotesQuery:       "查询笔记",
 	ToolNotesEdit:        "编辑笔记",
 	ToolSFTPRemove:       "删除路径",
+	ToolDesktopShot:      "查看桌面",
+	ToolDesktopAct:       "操作桌面",
 
 	StatusRunning: "运行中",
 	StatusWaiting: "等待批准",
@@ -3311,6 +3313,8 @@ var chineseDesktop = DesktopMessages{
 	VNCPlaintext:              "VNC 会话未加密：屏幕、剪贴板和你输入的一切都以明文经过网络。可能的话请通过 SSH 连接。",
 	TipCapture:                "键盘现在交给远程桌面。点击改为留在 Motty（%s）",
 	TipRelease:                "键盘现在留在 Motty。点击交给远程桌面（%s）",
+	AIControlling:             "AI 正在操作此桌面",
+	AIStop:                    "停止",
 	Fit:                       "适应",
 	Actual:                    "100%",
 	Fullscreen:                "全屏",

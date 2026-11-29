@@ -66,6 +66,12 @@ func (s *followingDesktop) Resize(width, height int, scale float32) error {
 	s.width, s.height = width, height
 	return nil
 }
+
+func (s *followingDesktop) Snapshot(dst []byte) ([]byte, int, int) {
+	width, height := s.Size()
+	return append(dst[:0], make([]byte, width*height*4)...), width, height
+}
+
 func (s *followingDesktop) asked() []desktopTarget {
 	s.mu.Lock()
 	defer s.mu.Unlock()

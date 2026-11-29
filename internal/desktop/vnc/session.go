@@ -198,7 +198,10 @@ func (session *Session) PointerShape() (desktop.PointerKind, desktop.PointerShap
 func (session *Session) Info() desktop.Info                 { return session.info }
 func (session *Session) Size() (width, height int)          { return session.frame.Size() }
 func (session *Session) Present(dst desktop.Presenter) bool { return session.frame.Present(dst) }
-func (session *Session) Done() <-chan struct{}              { return session.done }
+func (session *Session) Snapshot(dst []byte) ([]byte, int, int) {
+	return session.frame.Snapshot(dst)
+}
+func (session *Session) Done() <-chan struct{} { return session.done }
 
 func (session *Session) Err() error {
 	session.mu.Lock()

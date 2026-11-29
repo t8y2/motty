@@ -150,6 +150,10 @@ type oaRequest struct {
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 }
 
+// toolImagesNote introduces the pictures tool calls returned, which Chat
+// Completions cannot put in the tool messages themselves.
+const toolImagesNote = "The pictures returned by the tool calls above, in the order of the calls."
+
 func (p *openAI) buildBody(req Request) ([]byte, error) {
 	if err := validateRequest(req); err != nil {
 		return nil, err
@@ -171,7 +175,24 @@ func (p *openAI) buildBody(req Request) ([]byte, error) {
 	if req.System != "" {
 		out.Messages = append(out.Messages, oaMessage{Role: "system", Content: oaContent{text: str(req.System)}})
 	}
+	// A tool message takes only text, so the pictures a round of tool calls
+	// returned follow its tool messages as one user message.
+	var pictures []Image
+	flush := func() {
+		if len(pictures) == 0 {
+			return
+		}
+		parts := []oaPart{{Type: "text", Text: toolImagesNote}}
+		for _, image := range pictures {
+			parts = append(parts, oaPart{Type: "image_url", ImageURL: &oaImageURL{URL: image.dataURL()}})
+		}
+		out.Messages = append(out.Messages, oaMessage{Role: string(RoleUser), Content: oaContent{parts: parts}})
+		pictures = nil
+	}
 	for _, m := range req.Messages {
+		if m.Role != RoleTool {
+			flush()
+		}
 		om := oaMessage{Role: string(m.Role)}
 		switch m.Role {
 		case RoleSystem, RoleUser:
@@ -199,11 +220,13 @@ func (p *openAI) buildBody(req Request) ([]byte, error) {
 				return nil, errors.New("llm: tool message without ToolCallID")
 			}
 			om.Content, om.ToolCallID = oaContent{text: str(m.Text)}, m.ToolCallID
+			pictures = append(pictures, m.Images...)
 		default:
 			return nil, fmt.Errorf("llm: unknown role %q", m.Role)
 		}
 		out.Messages = append(out.Messages, om)
 	}
+	flush()
 	for _, t := range req.Tools {
 		schema, err := validateSchema(t.Schema)
 		if err != nil {

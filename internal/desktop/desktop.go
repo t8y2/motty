@@ -157,6 +157,12 @@ type Session interface {
 	// rectangles, so the cost of a call follows what changed and not the picture's
 	// size.
 	Present(dst Presenter) bool
+	// Snapshot copies the whole current picture into dst, growing it when it
+	// is too small, as BGRA rows width*4 bytes apart (the fourth byte is not
+	// meaningful), and returns it with the picture's size: zero before the
+	// first picture. It may be called from any goroutine and does not touch
+	// what Present has yet to deliver.
+	Snapshot(dst []byte) (pix []byte, width, height int)
 	// Done is closed when the connection has ended; Err then says why (nil for a
 	// close requested by Close).
 	Done() <-chan struct{}

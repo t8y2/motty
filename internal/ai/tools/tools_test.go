@@ -9,7 +9,7 @@ import (
 )
 
 func TestOrderAndLookup(t *testing.T) {
-	want := []string{NameListSessions, NameListHosts, NameTerminalRead, NameTerminalExec, NameTerminalStart, NameTerminalPoll, NameTerminalStop, NameToolOutputRead, NameTerminalExecMany, NameSFTPList, NameSFTPRead, NameSFTPWrite, NameSFTPRemove, NameRZSZUpload, NameRZSZDownload, NameRZSZStatus}
+	want := []string{NameListSessions, NameListHosts, NameTerminalRead, NameTerminalExec, NameTerminalStart, NameTerminalPoll, NameTerminalStop, NameToolOutputRead, NameTerminalExecMany, NameSFTPList, NameSFTPRead, NameSFTPWrite, NameSFTPRemove, NameDesktopScreenshot, NameDesktopAct, NameRZSZUpload, NameRZSZDownload, NameRZSZStatus}
 	var got []string
 	for _, s := range All() {
 		got = append(got, s.Name)
@@ -56,11 +56,13 @@ func TestSchemasMatchArgs(t *testing.T) {
 		NameListSessions: ListSessionsArgs{}, NameListHosts: ListHostsArgs{}, NameTerminalRead: TerminalReadArgs{}, NameTerminalExec: TerminalExecArgs{}, NameTerminalStart: TerminalStartArgs{}, NameTerminalPoll: TerminalPollArgs{}, NameTerminalStop: TerminalStopArgs{}, NameToolOutputRead: ToolOutputReadArgs{}, NameTerminalExecMany: TerminalExecManyArgs{},
 		NameSFTPList: SFTPListArgs{}, NameSFTPRead: SFTPReadArgs{}, NameSFTPWrite: SFTPWriteArgs{}, NameSFTPRemove: SFTPRemoveArgs{},
 		NameRZSZUpload: RZSZUploadArgs{}, NameRZSZDownload: RZSZDownloadArgs{}, NameRZSZStatus: RZSZStatusArgs{},
+		NameDesktopScreenshot: DesktopScreenshotArgs{}, NameDesktopAct: DesktopActArgs{},
 	}
 	required := map[string][]string{
 		NameTerminalExec: {"command"}, NameTerminalStart: {"command"}, NameTerminalPoll: {"job_id"}, NameTerminalStop: {"job_id"}, NameToolOutputRead: {"offset", "output_id"}, NameTerminalExecMany: {"command", "sessions"}, NameSFTPList: {"path"}, NameSFTPRead: {"path"},
 		NameSFTPWrite: {"content", "path"}, NameSFTPRemove: {"path"},
 		NameRZSZUpload: {"local_path"}, NameRZSZDownload: {"local_dir", "remote_path"},
+		NameDesktopAct: {"actions"},
 	}
 	for _, s := range All() {
 		var sc struct {
@@ -288,10 +290,11 @@ func TestHeadlessCatalogDropsTheScreenAndStopsPromisingATerminal(t *testing.T) {
 
 func TestHeadlessFullAccessAddsFileChangesWithoutInventingATerminal(t *testing.T) {
 	full := Headless(HeadlessOptions{Commands: true, WriteFiles: true})
-	// Dropped from the window catalog: terminal_read, tool_output_read and the
-	// three rz/sz tools. The job tools stay: they run on exec channels of their
-	// own. Three host metadata tools and the two host status tools are added.
-	if len(full) != len(All())-5+3+2 {
+	// Dropped from the window catalog: terminal_read, tool_output_read, the
+	// three rz/sz tools and the two desktop tools. The job tools stay: they run
+	// on exec channels of their own. Three host metadata tools and the two host
+	// status tools are added.
+	if len(full) != len(All())-7+3+2 {
 		t.Fatal("full access did not expose every tool that works without a terminal")
 	}
 	var writes int

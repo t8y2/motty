@@ -42,6 +42,9 @@ const mcpDefaultPort = 17890
 type AIHub struct {
 	path    string // the AI database
 	outputs gate.OutputStore
+	// consent is the remote desktops whose screen the user agreed to send to
+	// an external client, for as long as the hub runs.
+	consent gate.Consent
 	// lifetime ends when the hub closes. A watch callback that asks a window
 	// for data must stop waiting then: Close waits for the watch to stop, and
 	// the window thread may be the goroutine doing the closing.
@@ -399,6 +402,7 @@ func (hub *AIHub) gate() gate.Gate {
 	return gate.Gate{
 		Backend:              hubBackend{hub},
 		Outputs:              &hub.outputs,
+		Consent:              &hub.consent,
 		Policy:               risk.Policy{Enabled: true, AutoUpTo: risk.Low},
 		Mode:                 mode,
 		Approver:             hub.approve,
@@ -588,6 +592,24 @@ func (b hubBackend) target(ctx context.Context, handle string) (*aiBackend, stri
 		return nil, "", err
 	}
 	return window.state.ai.backend, local, nil
+}
+
+func (b hubBackend) DesktopScreenshot(ctx context.Context, args tools.DesktopScreenshotArgs) (gate.DesktopCapture, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return gate.DesktopCapture{}, err
+	}
+	args.Session = local
+	return backend.DesktopScreenshot(ctx, args)
+}
+
+func (b hubBackend) DesktopAct(ctx context.Context, args tools.DesktopActArgs) (gate.DesktopActResult, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return gate.DesktopActResult{}, err
+	}
+	args.Session = local
+	return backend.DesktopAct(ctx, args)
 }
 
 func (b hubBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArgs) (string, error) {

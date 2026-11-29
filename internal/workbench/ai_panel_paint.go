@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/markdown"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
@@ -204,6 +205,12 @@ func aiToolDetail(item *aiItem) string {
 	if arguments == "" || arguments == "{}" {
 		return ""
 	}
+	// The steps of a desktop_act read as the user approved them.
+	if item.call.Name == tools.NameDesktopAct {
+		if args, err := tools.DecodeDesktopAct([]byte(arguments)); err == nil {
+			return gate.DesktopActSummary(args.Actions)
+		}
+	}
 	var parsed struct {
 		Command string `json:"command"`
 		Path    string `json:"path"`
@@ -266,6 +273,10 @@ func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 		return m.ToolSFTPRemove
 	case tools.NameUploadSelected:
 		return m.Upload
+	case tools.NameDesktopScreenshot:
+		return m.ToolDesktopShot
+	case tools.NameDesktopAct:
+		return m.ToolDesktopAct
 	}
 	return name
 }
@@ -276,6 +287,8 @@ func aiToolIcon(name string) uint8 {
 		return iconTerminal
 	case tools.NameListSessions:
 		return iconHosts
+	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
+		return iconDesktop
 	}
 	return iconFile
 }

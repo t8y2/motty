@@ -1548,6 +1548,8 @@ var traditionalAIPanel = AIPanelMessages{
 	ToolNotesQuery:       "查詢筆記",
 	ToolNotesEdit:        "編輯筆記",
 	ToolSFTPRemove:       "刪除路徑",
+	ToolDesktopShot:      "檢視桌面",
+	ToolDesktopAct:       "操作桌面",
 
 	StatusRunning: "執行中",
 	StatusWaiting: "等待批准",
@@ -3311,6 +3313,8 @@ var traditionalDesktop = DesktopMessages{
 	VNCPlaintext:              "VNC 工作階段未加密：螢幕、剪貼簿和你輸入的一切都以明文經過網路。可能的話請透過 SSH 連線。",
 	TipCapture:                "鍵盤現在交給遠端桌面。點選改為留在 Motty（%s）",
 	TipRelease:                "鍵盤現在留在 Motty。點選交給遠端桌面（%s）",
+	AIControlling:             "AI 正在操作此桌面",
+	AIStop:                    "停止",
 	Fit:                       "適應",
 	Actual:                    "100%",
 	Fullscreen:                "全螢幕",

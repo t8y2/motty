@@ -84,7 +84,7 @@ type anBlock struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
+	Content   anToolContent   `json:"content,omitzero"`
 	Source    *anImage        `json:"source,omitempty"`
 	// Thinking, Signature and Data make up thinking and redacted_thinking
 	// blocks, which go back to the API exactly as it sent them.
@@ -93,6 +93,27 @@ type anBlock struct {
 	Data      string `json:"data,omitempty"`
 	// CacheControl marks the end of a cacheable prefix.
 	CacheControl *anCacheControl `json:"cache_control,omitempty"`
+}
+
+// anToolContent is what a tool_result holds: its text, or, when the tool
+// returned pictures, text and image blocks.
+type anToolContent struct {
+	text   string
+	blocks []anBlock
+}
+
+func (c anToolContent) IsZero() bool { return c.text == "" && c.blocks == nil }
+
+func (c anToolContent) MarshalJSON() ([]byte, error) {
+	if c.blocks != nil {
+		return json.Marshal(c.blocks)
+	}
+	return json.Marshal(c.text)
+}
+
+// anImageBlock is an image block of a picture.
+func anImageBlock(image Image) anBlock {
+	return anBlock{Type: "image", Source: &anImage{Type: "base64", MediaType: image.MediaType, Data: base64.StdEncoding.EncodeToString(image.Data)}}
 }
 
 // anImage is the base64 source of an image block.
@@ -211,7 +232,7 @@ func (p *anthropic) buildBody(req Request) ([]byte, error) {
 			// Pictures go ahead of the words about them, which is how the API
 			// documents getting the best reading of both.
 			for _, image := range m.Images {
-				addUser(anBlock{Type: "image", Source: &anImage{Type: "base64", MediaType: image.MediaType, Data: base64.StdEncoding.EncodeToString(image.Data)}})
+				addUser(anImageBlock(image))
 			}
 			if m.Text != "" {
 				addUser(anBlock{Type: "text", Text: m.Text})
@@ -220,7 +241,17 @@ func (p *anthropic) buildBody(req Request) ([]byte, error) {
 			if m.ToolCallID == "" {
 				return nil, errors.New("llm: tool message without ToolCallID")
 			}
-			addUser(anBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: m.Text})
+			content := anToolContent{text: m.Text}
+			if len(m.Images) > 0 {
+				content = anToolContent{blocks: make([]anBlock, 0, 1+len(m.Images))}
+				if m.Text != "" {
+					content.blocks = append(content.blocks, anBlock{Type: "text", Text: m.Text})
+				}
+				for _, image := range m.Images {
+					content.blocks = append(content.blocks, anImageBlock(image))
+				}
+			}
+			addUser(anBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: content})
 		case RoleAssistant:
 			var blocks []anBlock
 			// Thinking goes first, and only when this request thinks: the API
