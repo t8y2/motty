@@ -378,6 +378,8 @@ type Messages struct {
 	SettingsTerminalFontSize                    string
 	SettingsTerminalFontSizeDescription         string
 	SettingsTerminalFontFamily                  string
+	SettingsTerminalLigatures                   string
+	SettingsTerminalLigaturesDescription        string
 	SettingsTerminalFontSystem                  string
 	SettingsTerminalFontClassic                 string
 	SettingsTerminalScrollback                  string

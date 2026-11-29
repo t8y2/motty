@@ -398,6 +398,8 @@ var ChineseMessages = Messages{
 	SettingsTerminalFontSize:                    "终端字号",
 	SettingsTerminalFontSizeDescription:         "所有标签页一起调整。",
 	SettingsTerminalFontFamily:                  "终端字体",
+	SettingsTerminalLigatures:                   "字体连字",
+	SettingsTerminalLigaturesDescription:        "关闭后每个字符各占一格，字体里像 ]# 这样的连字不会再连在一起。",
 	SettingsTerminalFontSystem:                  "系统等宽",
 	SettingsTerminalFontClassic:                 "经典等宽",
 	SettingsTerminalScrollback:                  "回滚行数",

@@ -119,6 +119,7 @@ type savedState struct {
 	ToastPlacement           string              `json:"toast_position,omitempty"`
 	TerminalToolbarSize      string              `json:"terminal_toolbar_size,omitempty"`
 	TerminalBellOff          bool                `json:"terminal_bell_off,omitempty"`
+	TerminalLigaturesOff     bool                `json:"terminal_ligatures_off,omitempty"`
 	TerminalPasteConfirmOff  bool                `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalInputClickOff    bool                `json:"terminal_input_click_off,omitempty"`
 	TerminalLinkPlainClick   bool                `json:"terminal_link_plain_click,omitempty"`
@@ -641,6 +642,7 @@ func (state *State) snapshot() savedState {
 		TerminalToolbarSize:        state.terminalToolbarSize.String(),
 		ToastPlacement:             state.toastPlacement.String(),
 		TerminalBellOff:            state.terminalBellOff,
+		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalInputClickOff:      state.terminalInputClickOff,
 		TerminalLinkPlainClick:     state.terminalLinkPlainClick,
@@ -1330,6 +1332,7 @@ func (state *State) restoreShared(saved savedState) {
 		Y: min(max(float32(saved.FullscreenBarY), 0), 1),
 	}
 	state.terminalBellOff = saved.TerminalBellOff
+	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick

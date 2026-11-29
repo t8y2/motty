@@ -398,6 +398,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalFontSize:                    "終端機字號",
 	SettingsTerminalFontSizeDescription:         "所有分頁一起調整。",
 	SettingsTerminalFontFamily:                  "終端機字型",
+	SettingsTerminalLigatures:                   "字體連字",
+	SettingsTerminalLigaturesDescription:        "關閉後每個字元各佔一格，字體裡像 ]# 這樣的連字不會再連在一起。",
 	SettingsTerminalFontSystem:                  "系統等寬",
 	SettingsTerminalFontClassic:                 "經典等寬",
 	SettingsTerminalScrollback:                  "回捲行數",

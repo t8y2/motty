@@ -477,6 +477,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.actionRow(messages.SettingsTerminalFontFamily, state.fontDescription(), false,
 				components.ButtonAction{ID: hitSettingsFontPick, Label: state.messages.Tools.FontChoose, Variant: components.ButtonOutline})
 			page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
+			page.toggleRow(messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 			settingsChoiceRow(page, state.messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
 				func() { state.applyTerminalPadding(); state.save() }, nil)
 			settingsChoiceRow(page, state.messages.Tools.GutterRow, state.messages.Tools.GutterDescription, &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,

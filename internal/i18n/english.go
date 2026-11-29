@@ -398,6 +398,8 @@ var EnglishMessages = Messages{
 	SettingsTerminalFontSize:                    "Terminal font size",
 	SettingsTerminalFontSizeDescription:         "Changes every tab at once.",
 	SettingsTerminalFontFamily:                  "Terminal font family",
+	SettingsTerminalLigatures:                   "Font ligatures",
+	SettingsTerminalLigaturesDescription:        "When off, every character takes its own cell, so a font ligature such as ]# no longer joins them.",
 	SettingsTerminalFontSystem:                  "System Mono",
 	SettingsTerminalFontClassic:                 "Classic Mono",
 	SettingsTerminalScrollback:                  "Scrollback lines",
