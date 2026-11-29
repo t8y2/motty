@@ -647,7 +647,7 @@ func TestALocalTerminalPathOpensInTheSystemFileManager(t *testing.T) {
 	// there, which is not a remote path at all.
 	remoteScreen := term.New(80, 24, 100)
 	remoteScreen.Write([]byte("/srv/report.txt\r\n"))
-	remote := &Session{ID: 2, host: Host{Protocol: protocolSSH, Address: "box"}, conn: newLocalConn("", networkProxyDirect), term: &terminal{screen: remoteScreen}}
+	remote := &Session{ID: 2, host: Host{Protocol: protocolSSH, Address: "box"}, conn: &fakeConn{}, term: &terminal{screen: remoteScreen}}
 	state.terminalMenu = terminalMenu{open: true, session: remote.ID}
 	state.offerActionsAt(remote, term.Position{Row: 0, Column: 2})
 	if got := state.terminalMenu.found[0].kind; got != actionFiles {

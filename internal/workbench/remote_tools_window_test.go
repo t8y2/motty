@@ -158,6 +158,7 @@ func TestRemoteNativeWindowDoesNotBlockTheWorkbenchAndKeepsItsServer(t *testing.
 		fake.mu.Unlock()
 		state.options.OpenContentWindow = application.OpenContentWindow
 		source := state.activeSessionID
+		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		if state.modal != modalNone || len(state.remoteWindows) != 1 || len(host.windows) != 1 {
 			t.Fatal("opening native tools blocked the workbench or failed to create a window")
@@ -1248,6 +1249,7 @@ func TestRemoteNativeWindowDialogsArePageControls(t *testing.T) {
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		session.conn = &sudoRunnerTestConn{fakeConn: fake, run: server.run}
 		state.options.OpenContentWindow = application.OpenContentWindow
+		state.remote.tab = remoteProcesses
 		state.Click(hitRemoteToolsOpen)
 		w := state.remoteWindows[0]
 		host.until(t, func() bool { return !w.ui.remote.loading })

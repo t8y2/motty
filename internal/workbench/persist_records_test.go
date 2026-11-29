@@ -99,6 +99,12 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// absence in a saved state means on, which a shared setting could not
 		// express when another device turns it back on.
 		"terminal_paste_confirm_off": true,
+		// The local-terminal-only interface is how this computer's window is
+		// laid out; another device keeps its own host management.
+		"terminal_only": true,
+		// Ligatures depend on the font this computer has installed, which is
+		// its own choice, like the font itself.
+		"terminal_ligatures_off": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {
