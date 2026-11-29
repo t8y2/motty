@@ -77,8 +77,8 @@ type hostsLayout struct {
 	// them. side is zero when the tree is not shown.
 	side, split, main    gfx.Rect
 	sideHeader, sideTree gfx.Rect
-	// rightHeader is the row over the list (its controls, filters and batch
-	// actions) and list the room left for the rows below it.
+	// rightHeader is the row over the list (its controls and filters, which
+	// the batch actions replace while hosts are checked, so the list never moves) and list the room left for the rows below it.
 	rightHeader       gfx.Rect
 	rightHeaderHeight float32
 	list              gfx.Rect
@@ -109,9 +109,6 @@ func (state *State) hostsLayout(width, height float32) hostsLayout {
 	layout.compact = layout.main.Width < 450
 	headerHeight := float32(hostHeaderRowHeight)
 	if layout.compact {
-		headerHeight += hostHeaderRowHeight + hostHeaderRowGap
-	}
-	if layout.anySelected {
 		headerHeight += hostHeaderRowHeight + hostHeaderRowGap
 	}
 	layout.rightHeader = gfx.Rect{X: layout.main.X, Y: layout.main.Y, Width: layout.main.Width, Height: headerHeight}
