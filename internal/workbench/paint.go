@@ -2949,7 +2949,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconEyeOff:              icons.EyeOff,
 	iconEllipsis:            icons.Ellipsis,
 	iconWrench:              icons.Wrench,
-	iconProcess:             icons.MitDocker,
+	iconProcess:             icons.LinuxDocker,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
 	iconArrowUpDown:         icons.ArrowUpDown,
