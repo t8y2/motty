@@ -125,6 +125,8 @@ type aiSettings struct {
 	maxTextBytes int
 	redact       bool
 	keepHistory  bool
+	// sendKey is the key the message box sends with.
+	sendKey aiSendKey
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled bool
 	mcpMode    gate.Mode
@@ -135,7 +137,7 @@ type aiSettings struct {
 }
 
 func defaultAISettings() aiSettings {
-	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
+	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, sendKey: aiSendOnEnter, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
 }
 
 // aiState is everything the assistant keeps in a window. It costs nothing until
@@ -379,6 +381,7 @@ func (state *State) reloadAISettings() {
 		}
 	})
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
+	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })

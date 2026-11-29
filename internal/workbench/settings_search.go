@@ -152,6 +152,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
 	row(settingsGeneral, m.SettingsLanguage, "")
+	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, m.SettingsTabDoubleClickDescription)
 	row(settingsGeneral, m.SettingsTabNumbers, m.SettingsTabNumbersDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
@@ -170,10 +171,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, tools.GeneralRelaunchDescription)
 	}
-	for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
-		row(settingsGeneral, label, m.Toolbars.Description)
+	if !state.terminalOnly {
+		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
+			row(settingsGeneral, label, m.Toolbars.Description)
+		}
+		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 	}
-	row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
 	row(settingsAppearance, m.SettingsAppearance, "")
 	if state.terminalTransparent() {
@@ -186,7 +189,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
 	row(settingsAppearance, m.SettingsToastPosition, "")
-	row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+	if !state.terminalOnly {
+		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+	}
 	row(settingsAppearance, m.SettingsTabOrientation, m.SettingsTabOrientationDescription)
 	if state.tabOrientation == tabsVertical {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
@@ -196,6 +201,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.SettingsTerminalFontSize, m.SettingsTerminalFontSizeDescription)
 	row(settingsTerminal, m.SettingsTerminalFontFamily, tools.FontPickerDescription)
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
+	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, tools.GutterRow, tools.GutterDescription)
@@ -322,6 +328,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAssistant, ai.BehaviourTitle, ai.AutoRun, ai.AutoRunDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.MaxSteps, ai.MaxStepsDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.ContextLines, ai.ContextLinesDesc)
+	group(settingsAssistant, ai.BehaviourTitle, ai.SendKey, "")
 	group(settingsAssistant, ai.BehaviourTitle, ai.Redact, ai.RedactDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.History, ai.HistoryDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.ClearHistory, ai.ClearHistoryDesc)

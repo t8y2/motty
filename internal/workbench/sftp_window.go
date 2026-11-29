@@ -94,8 +94,9 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 	w.directoryTree[1].enabled = state.sftpDirectoryTree
 	w.view = &sftpView{detached: w, busy: true, operation: sftpclient.OperationList}
 	w.view.startListingStatus(state.messages.SFTPLoading)
-	// A server lists its dotfiles by default, as the docked panel does (openSFTP).
-	w.view.sftpFolder.showHidden = true
+	// Both panes open with the visibility last chosen for their side.
+	w.view.sftpFolder.showHidden = state.sftpShowHidden
+	w.view.lfolder.showHidden = state.sftpLocalShowHidden
 	w.view.transferServer, w.view.transferAddress = source.Title, source.Address
 	w.view.transferHost = transferHostFor(source)
 	w.view.selected, w.view.lfolder.selected = -1, -1

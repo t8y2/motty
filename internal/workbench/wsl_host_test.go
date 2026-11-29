@@ -79,13 +79,40 @@ func TestSavedWSLHostSharesDistributionBetweenShellFilesAndMonitor(t *testing.T)
 	if got := state.localPanelStart(session); got != `\\wsl.localhost\Ubuntu-22.04\` {
 		t.Fatalf("files open at %q", got)
 	}
-	if runner, ok := monitorRunnerFor(session).(remotestats.WSL); !ok || runner.Distro != "Ubuntu-22.04" || runner.User != host.User {
+	if runner, ok := commandRunnerFor(session).(remotestats.WSL); !ok || runner.Distro != "Ubuntu-22.04" || runner.User != host.User {
 		t.Fatalf("monitor runner = %+v", runner)
 	}
 	var term terminal
 	term.armInitialization(state, session)
 	if term.login.line != host.LoginCommand || !term.login.local {
 		t.Fatalf("startup command = %+v", term.login)
+	}
+}
+
+func TestWSLTerminalOffersTheContainerToolsInsideItsDistribution(t *testing.T) {
+	host := Host{ID: 42, Protocol: protocolWSL, Address: "Ubuntu-22.04", User: "alice"}
+	conn := newWSLHostConn(host, "", func() string { return "Ubuntu-22.04" }, i18n.For(i18n.English).WSL)
+	if conn.startErr != nil {
+		t.Fatal(conn.startErr)
+	}
+	state := &State{}
+	session := &Session{HostID: host.ID, host: host, conn: conn, dialedProtocol: protocolWSL, phase: sshconn.PhaseConnected, term: &terminal{live: true}, Title: "Ubuntu"}
+	if !state.remoteToolsOffered(session) {
+		t.Fatal("the container tools are not offered in a WSL terminal")
+	}
+	if got := commandSystem(session); got != sshconn.SystemLinux {
+		t.Fatalf("the tools assume %v", got)
+	}
+	runner, ok := commandRunnerFor(session).(remotestats.WSL)
+	if !ok || runner.Distro != "Ubuntu-22.04" || runner.User != "alice" {
+		t.Fatalf("the tools run through %+v", runner)
+	}
+	// A container shell runs the container's command instead of a login shell,
+	// inside the distribution and through sh; none of the host's integration is
+	// started for it.
+	config := conn.shellConfig(sshconn.ShellConfig{IntegrateShell: true, Command: "docker exec -it 0f1e web sh"}, "windows")
+	if got := strings.Join(config.Args, " "); got != "/bin/sh -c exec docker exec -it 0f1e web sh" || config.WSLScript != "" {
+		t.Fatalf("container shell config = %+v", config)
 	}
 }
 

@@ -292,6 +292,8 @@ var syncedSettings = map[string]bool{
 	"sftp_window_order":            true,
 	"sftp_open_mode":               true,
 	"sftp_directory_tree":          true,
+	"sftp_hidden_off":              true,
+	"sftp_local_show_hidden":       true,
 	"sftp_columns":                 true,
 	"command_history":              true,
 	"command_completion_mode":      true,

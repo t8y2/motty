@@ -87,6 +87,7 @@ func (state *State) requestCloseSession(id uint32) {
 	if state.closeConfirmOff || !found || !sessionRunning(session) ||
 		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		state.closeSession(id)
+		state.leaveClosedTerminalOnly()
 		return
 	}
 	state.tabsClose = tabsClose{session: id, count: 1, running: []string{state.runningLabel(session)}}
@@ -160,6 +161,7 @@ func (state *State) clickCloseTabsDialog(id gfx.ID) {
 		}
 		if pending.session != 0 {
 			state.closeSession(pending.session)
+			state.leaveClosedTerminalOnly()
 			return
 		}
 		state.closeTabs(pending)

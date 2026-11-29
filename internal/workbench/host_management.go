@@ -359,6 +359,10 @@ func (state *State) submitHostDialog() {
 	changes := append(passwordChanges, proxyChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
+	// The vault transaction below saves the host while it holds the vault lock.
+	// Other windows must not reload their settings until that lock is gone, so
+	// the save is quiet and this save's snapshot is announced after it returns.
+	before := state.lastSaved
 	if state.hostDialogMode == hostDialogEdit {
 		previousAgentMode := state.agentHostMode
 		previousAgentAccess, hadAgentAccess := state.agentHosts[candidate.CatalogID]
@@ -386,7 +390,8 @@ func (state *State) submitHostDialog() {
 				return
 			}
 			// The secrets and the host are written under one lock: a host the
-			// store refuses must not leave the new password behind.
+			// store refuses must not leave the new password behind. The save
+			// cannot reload the other windows itself: that reads the vault.
 			commitErr = vaultFile.ApplyWithCommit(changes, func() error {
 				return state.saveEditedHost(candidate, *previous, false)
 			})
@@ -412,6 +417,11 @@ func (state *State) submitHostDialog() {
 			return
 		}
 		state.editor.keyLostError = ""
+		if len(changes) > 0 {
+			// The transaction has released the vault lock: the other windows can
+			// now read the configuration and the identities the save wrote.
+			state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+		}
 		// The secret is already in the vault transaction. Say so only after
 		// that call has released the lock, and in the same order as a new host.
 		state.noteOTPCommit(candidate)
@@ -436,8 +446,8 @@ func (state *State) submitHostDialog() {
 			return
 		}
 		// ApplyWithCommit holds the vault lock while writing the configuration.
-		// A conflict must be reloaded only after that call releases the lock, or
-		// host repairs may try to read the vault recursively.
+		// A conflict and the other windows' reload must happen only after that
+		// call releases the lock, or they may try to read the vault recursively.
 		commit = func() error {
 			return state.saveNewHostFromDialog(candidate, false)
 		}
@@ -462,6 +472,11 @@ func (state *State) submitHostDialog() {
 	}
 	state.editor.keyLostError = ""
 	host := candidate
+	if len(changes) > 0 {
+		// The transaction has released the vault lock: the other windows can
+		// now read the configuration and the identities the save wrote.
+		state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+	}
 	state.editor.password, state.editor.passphrase = text.Editor{}, text.Editor{}
 	state.editor.proxyPassword = ""
 	state.cancelHostTest()

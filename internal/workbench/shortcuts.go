@@ -677,12 +677,15 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return result
 	}
 	if action == shortcutNone {
-		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal {
+		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal && !state.terminalOnly {
 			if !event.Repeat {
 				state.sendSnippet(index)
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
+		return gfx.EventResult{}
+	}
+	if state.terminalOnly && !shortcutInTerminalOnly(action) {
 		return gfx.EventResult{}
 	}
 	if action == shortcutTabNumber {
@@ -858,6 +861,9 @@ func (action shortcutAction) repeats() bool {
 }
 
 func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
+	if state.terminalOnly && !shortcutInTerminalOnly(action) {
+		return gfx.EventResult{}
+	}
 	result := gfx.EventResult{Handled: true, Repaint: true}
 	session, hasSession := state.sessionByIDPointer(state.activeSessionID)
 	switch action {
@@ -895,6 +901,9 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutNewTab:
 		state.Click(hitNewTab)
+		if state.terminalOnly {
+			result.Focus = state.activeTerminalFocusHit()
+		}
 	case shortcutDuplicateTab:
 		if state.activeSection == sectionTerminal {
 			if workspace := state.deck.ActiveWorkspace(); workspace != 0 && state.duplicateTab(workspace) {

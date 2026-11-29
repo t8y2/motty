@@ -179,7 +179,7 @@ func (state *State) declareMonitorContent(c ui.C, width, height float32) {
 			return
 		}
 		p := &session.stats.panel
-		system := monitorSystem(session)
+		system := commandSystem(session)
 		p.loginsUnsupported = system == sshconn.SystemWindows
 		if p.language != state.language.String() {
 			state.formatMonitor(session.stats)
@@ -328,7 +328,7 @@ func (state *State) declareMonitorProcessMenu(c ui.C, p *monitorView) {
 // and unsupported states in their place.
 func (state *State) declareMonitorBody(c ui.C, session *Session, p *monitorView, width, height float32) {
 	m := state.messages.Monitor
-	system := monitorSystem(session)
+	system := commandSystem(session)
 	if session.stats.state >= remoteStatsUnsupported || p.count == 0 {
 		message := state.remoteStatsText(session.stats)
 		unsupported := !monitorSupported(system)

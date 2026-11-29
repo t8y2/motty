@@ -557,7 +557,7 @@ func (s *State) paintMonitorProcessRows(c *gfx.Canvas, p *monitorView, b, viewpo
 	x, y, w := b.X+10, b.Y, b.Width-20
 	if len(p.procShown) == 0 {
 		empty := m.ProcessEmpty
-		if session := s.contextSession(); session != nil && monitorSystem(session) == sshconn.SystemWindows {
+		if session := s.contextSession(); session != nil && commandSystem(session) == sshconn.SystemWindows {
 			empty = m.Unavailable
 		} else if len(p.procs) > 0 {
 			empty = m.ProcessNoMatch
@@ -647,7 +647,7 @@ func (s *State) paintMonitorHardware(c *gfx.Canvas, p *monitorView, session *Ses
 		return
 	}
 	c.Fill(gfx.Rect{X: b.X, Y: b.Y + monitorHardwareHeaderHeight, Width: b.Width, Height: 1}, colors.border)
-	system := monitorSystem(session)
+	system := commandSystem(session)
 	versionLabel := m.HardwareKernelVersion
 	if system == sshconn.SystemWindows {
 		versionLabel = m.HardwareSystemVersion
@@ -778,7 +778,7 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 		h = monitorListensHeight(p)
 		c.RoundedBorder(gfx.Rect{X: x, Y: y, Width: w, Height: h}, cornerPx(10), 1, colors.border, colors.surface)
 		listensTitle := fmt.Sprintf("%s · %d", m.ListenSection, len(p.listens))
-		if session := s.contextSession(); session != nil && monitorSystem(session) == sshconn.SystemWindows {
+		if session := s.contextSession(); session != nil && commandSystem(session) == sshconn.SystemWindows {
 			listensTitle = m.ListenSection
 		}
 		s.monitorSection(c, hitMonitorListens, gfx.Rect{X: x, Y: y, Width: w, Height: 32},
@@ -790,7 +790,7 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 		rowY := y + 40
 		if len(p.listens) == 0 {
 			empty := m.NoListens
-			if session := s.contextSession(); session != nil && monitorSystem(session) == sshconn.SystemWindows {
+			if session := s.contextSession(); session != nil && commandSystem(session) == sshconn.SystemWindows {
 				empty = m.Unavailable
 			}
 			monitorLabel(c, empty, gfx.Rect{X: x + 10, Y: rowY, Width: w - 20, Height: monitorListenRowHeight}, 11, colors.muted, gfx.WeightRegular)

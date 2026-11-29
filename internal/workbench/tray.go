@@ -239,13 +239,15 @@ func (tray *Tray) Menu() []app.MenuItem {
 	if count > 0 {
 		items = tray.appendSessions(items)
 	}
-	if hosts := tray.hostItems(member); len(hosts) > 0 {
+	// A terminal-only window keeps the menu to its sessions and shells.
+	terminalOnly := member.state != nil && member.state.terminalOnly
+	if hosts := tray.hostItems(member); len(hosts) > 0 && !terminalOnly {
 		items = append(items,
 			app.MenuItem{Separator: true},
 			app.MenuItem{ID: "hosts", Title: messages.NavHosts, Submenu: hosts},
 		)
 	}
-	if workspaces := tray.workspaceItems(member); len(workspaces) > 0 {
+	if workspaces := tray.workspaceItems(member); len(workspaces) > 0 && !terminalOnly {
 		items = append(items, app.MenuItem{ID: "workspaces", Title: messages.NavWorkspaces, Submenu: workspaces})
 	}
 	return append(items,

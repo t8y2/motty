@@ -372,6 +372,9 @@ func TestSFTPFileTabEventsRouteThroughTheWorkbenchPage(t *testing.T) {
 	if w.view.lfolder.showHidden == wasHidden || w.view.lfolder.headerMenuOpen {
 		t.Fatalf("the menu row did not act on the tab: hidden=%t->%t open=%t", wasHidden, w.view.lfolder.showHidden, w.view.lfolder.headerMenuOpen)
 	}
+	if state.sftpLocalShowHidden != w.view.lfolder.showHidden {
+		t.Fatalf("the tab's choice was not remembered: saved=%t shown=%t", state.sftpLocalShowHidden, w.view.lfolder.showHidden)
+	}
 }
 
 // The properties dialog a file-manager tab declares keeps the same identities

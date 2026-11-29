@@ -29,7 +29,8 @@ type toolbarSpec struct {
 var toolbarCatalog = [3][]toolbarSpec{
 	toolbarWindow: {
 		{"transfers", hitTransferCenter, iconTransfer}, {"hosts", hitHostsPanel, iconDirectoryTree}, {"assistant", hitAIToggle, iconBot},
-		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"commands", hitCommandPalette, iconSearch},
+		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"terminal-only", hitTerminalOnlyToggle, iconSquareTerminal},
+		{"commands", hitCommandPalette, iconSearch},
 		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub}, {"settings", hitWindowSettings, iconSettings},
 	},
 	toolbarTerminal: {
@@ -97,6 +98,11 @@ func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
 }
 
 func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
+	// The terminal-only window has no tool rails, and of the window bar's tools
+	// keeps only the way to the settings. The layouts themselves are untouched.
+	if state.terminalOnly && (group == toolbarTerminal || group == toolbarWindow && !terminalOnlyWindowTool(id)) {
+		return false
+	}
 	// The latency badge belongs to the Show latency preference, not to the
 	// layout: a saved entry can be stale, and RDP desktops share the switch.
 	if group == toolbarTerminal && id == hitToolbarLatency {
@@ -148,12 +154,21 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 	if group == toolbarTerminal && !slices.ContainsFunc(result, func(entry toolbarEntry) bool { return entry.Key == "latency" }) {
 		result = slices.Insert(result, 0, toolbarEntry{Key: "latency", Enabled: toolbarDefaultEnabled(group, "latency")})
 	}
-	// New entries become available after an upgrade; existing hidden entries
-	// remain hidden. Unknown/duplicate IDs cannot create phantom controls.
-	for _, entry := range toolbarDefaults[group] {
-		if !slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == entry.Key }) {
-			result = append(result, entry)
+	// New entries become available after an upgrade, beside the entry the
+	// catalog puts them after; existing hidden entries remain hidden.
+	// Unknown/duplicate IDs cannot create phantom controls.
+	for index, entry := range toolbarDefaults[group] {
+		if slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == entry.Key }) {
+			continue
 		}
+		at := len(result)
+		if index > 0 {
+			previous := toolbarDefaults[group][index-1].Key
+			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == previous }); found >= 0 {
+				at = found + 1
+			}
+		}
+		result = slices.Insert(result, at, entry)
 	}
 	return result
 }
@@ -222,6 +237,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.LabelGitHub
 	case hitWindowSettings:
 		return m.NavSettings
+	case hitTerminalOnlyToggle:
+		return m.SettingsInterfaceTerminalOnly
 	case hitBroadcast:
 		return m.Tools.BroadcastTip
 	case hitTerminalSnippets:

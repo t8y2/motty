@@ -200,8 +200,8 @@ func TestLocalTerminalOffersTheMonitorButNoRemoteOnlyTools(t *testing.T) {
 	}
 	// The local connection refuses every command, so a local monitor must run
 	// its own and never ask the connection to.
-	if _, ok := monitorRunnerFor(session).(remotestats.Local); !ok {
-		t.Fatalf("a local terminal is monitored through %T", monitorRunnerFor(session))
+	if _, ok := commandRunnerFor(session).(remotestats.Local); !ok {
+		t.Fatalf("a local terminal is monitored through %T", commandRunnerFor(session))
 	}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})

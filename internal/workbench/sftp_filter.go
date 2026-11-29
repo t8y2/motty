@@ -109,6 +109,25 @@ func (state *State) applySFTPFilterText(view *sftpView, folder *sftpFolder, even
 	return next
 }
 
+// rememberSFTPShowHidden stores the visibility a pane was just left with, so
+// the next pane of that side opens the same way. The server and this computer's
+// panes keep their own choice: their defaults differ, and each pane's menu
+// controls only that pane.
+func (state *State) rememberSFTPShowHidden(local, show bool) {
+	if local {
+		if state.sftpLocalShowHidden == show {
+			return
+		}
+		state.sftpLocalShowHidden = show
+	} else {
+		if state.sftpShowHidden == show {
+			return
+		}
+		state.sftpShowHidden = show
+	}
+	state.save()
+}
+
 func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	folder := view.active()
 	switch id {
@@ -123,6 +142,7 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	case hitSFTPHiddenToggle:
 		folder.rememberSelection()
 		folder.showHidden = !folder.showHidden
+		state.rememberSFTPShowHidden(view.local, folder.showHidden)
 		state.applySFTPFilter(view, folder, false)
 		return true
 	case hitSFTPSearchToggle:

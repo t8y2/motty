@@ -68,7 +68,7 @@ func (state *State) declareMonitorProcessRowMenu(c ui.C, p *monitorView) {
 	// A host that cannot prove which instance runs under a pid offers its list
 	// read-only, as the tools tab did: better a grey row than a signal that is
 	// refused after the question was asked.
-	system := monitorSystem(session)
+	system := commandSystem(session)
 	blocked := !state.monitorOffered(session) || system == sshconn.SystemDarwin || system == sshconn.SystemWindows
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuDetails, Label: m.RemoteProcessDetails, Icon: icon(iconInfo)})
@@ -182,7 +182,7 @@ func (state *State) monitorProcessAction(
 	if !state.monitorOffered(session) || session.stats == nil {
 		return
 	}
-	runner := remotetools.ForSystem(monitorRunnerFor(session), monitorSystem(session).String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	sessionID := session.ID
 	state.monitorNotice(session, state.messages.Tools.RemoteLoading, false)
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)

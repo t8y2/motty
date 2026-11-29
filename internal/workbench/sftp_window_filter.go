@@ -109,6 +109,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 		case sftpWindowHidden[side], sftpWindowHeaderHidden[side]:
 			w.activeLocal, w.view.local = local, local
 			folder.showHidden = !folder.showHidden
+			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(local)
 			return true
 		case sftpWindowFilterClear[side]:

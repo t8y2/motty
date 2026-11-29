@@ -52,6 +52,7 @@ type savedState struct {
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
+	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	FullscreenBarAutoHide      bool                    `json:"desktop_fullscreen_bar_auto_hide,omitempty"`
@@ -118,6 +119,7 @@ type savedState struct {
 	ToastPlacement           string              `json:"toast_position,omitempty"`
 	TerminalToolbarSize      string              `json:"terminal_toolbar_size,omitempty"`
 	TerminalBellOff          bool                `json:"terminal_bell_off,omitempty"`
+	TerminalLigaturesOff     bool                `json:"terminal_ligatures_off,omitempty"`
 	TerminalPasteConfirmOff  bool                `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalInputClickOff    bool                `json:"terminal_input_click_off,omitempty"`
 	TerminalLinkPlainClick   bool                `json:"terminal_link_plain_click,omitempty"`
@@ -152,6 +154,8 @@ type savedState struct {
 	SFTPClearUploads         bool                `json:"sftp_clear_uploads,omitempty"`
 	SFTPTransferAutoOpenOff  bool                `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree        bool                `json:"sftp_directory_tree,omitempty"`
+	SFTPHiddenOff            bool                `json:"sftp_hidden_off,omitempty"`
+	SFTPLocalShowHidden      bool                `json:"sftp_local_show_hidden,omitempty"`
 	SFTPPanelSide            string              `json:"sftp_panel_side,omitempty"`
 	SFTPPanelWidth           float32             `json:"sftp_panel_width,omitempty"`
 	SFTPWindowOrder          string              `json:"sftp_window_order,omitempty"`
@@ -581,6 +585,7 @@ func (state *State) snapshot() savedState {
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		HiddenNav:                  state.hiddenNav.savedKeys(),
+		TerminalOnly:               state.terminalOnly,
 		VerticalTabsAutoHide:       state.verticalTabs.autoHide,
 		VerticalTabsGrouping:       state.verticalTabs.grouping,
 		FullscreenBarAutoHide:      state.desktopBar.autoHide,
@@ -637,6 +642,7 @@ func (state *State) snapshot() savedState {
 		TerminalToolbarSize:        state.terminalToolbarSize.String(),
 		ToastPlacement:             state.toastPlacement.String(),
 		TerminalBellOff:            state.terminalBellOff,
+		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalInputClickOff:      state.terminalInputClickOff,
 		TerminalLinkPlainClick:     state.terminalLinkPlainClick,
@@ -672,6 +678,10 @@ func (state *State) snapshot() savedState {
 		SFTPClearUploads:           state.sftpClearUploads,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
+		// Stored negated so a state written before the choice was remembered
+		// keeps the server pane's default of showing dotfiles.
+		SFTPHiddenOff:              !state.sftpShowHidden,
+		SFTPLocalShowHidden:        state.sftpLocalShowHidden,
 		SFTPPanelSide:              sftpPanelSideString(state.sftpPanelSide),
 		SFTPPanelWidth:             state.sftpPanelWidth,
 		SFTPWindowOrder:            state.sftpWindowOrder.String(),
@@ -911,10 +921,12 @@ func (state *State) saveWithResultMode(flushSync bool) (saveErr error) {
 }
 
 // saveWithResultWithoutRefresh is for a save made while another store holds a
-// lock that must not be re-entered. A conflict is returned to the caller, which
-// can reload shared state after releasing that lock.
+// lock that must not be re-entered. Neither a conflict nor the other windows'
+// reload happens here: both are returned to the caller, which runs them after
+// that lock is released. A caller that saved this way calls configurationSaved
+// itself once the lock is gone.
 func (state *State) saveWithResultWithoutRefresh() (saveErr error) {
-	return state.saveWithResultModeRecovery(false, false, true)
+	return state.saveWithResultModeRecovery(false, false, false)
 }
 
 func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool) (saveErr error) {
@@ -1164,6 +1176,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
+	state.setTerminalOnly(saved.TerminalOnly)
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
@@ -1319,6 +1332,7 @@ func (state *State) restoreShared(saved savedState) {
 		Y: min(max(float32(saved.FullscreenBarY), 0), 1),
 	}
 	state.terminalBellOff = saved.TerminalBellOff
+	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick
