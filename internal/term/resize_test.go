@@ -283,3 +283,38 @@ func TestResizeClampsASavedCursorTheShrunkScreenDoesNotHave(t *testing.T) {
 		t.Fatalf("restored cursor %d,%d is not on a %dx%d screen", terminal.cx, terminal.cy, terminal.cols, terminal.rows)
 	}
 }
+
+// A program that fills the rest of a row writes spaces to the edge: top pads
+// its column header in reverse video and each process row in the default
+// colors, then erases to the end of the line. That padding is the row's width,
+// not text, so narrowing the terminal rewraps only the text: no row of blanks
+// is added under each process row and no reverse-video stub under the header,
+// while the header stays filled to the edge of the rows it is shown on (#1824).
+func TestResizeDoesNotRewrapTheBlanksAProgramFilledARowWith(t *testing.T) {
+	const tail = "\x1b(B\x1b[m\x1b[39;49m\x1b[K\r\n"
+	pad := func(text string) string { return text + strings.Repeat(" ", 30-len(text)) }
+	input := "\x1b[7m" + pad("  PID USER     COMMAND") + tail +
+		"\x1b(B\x1b[m" + pad("    1 root     systemd") + tail +
+		"\x1b(B\x1b[m" + pad("    2 root     kthreadd") + tail + "$ "
+	for _, chunk := range []int{1, 7, len(input)} {
+		terminal := New(30, 8, 20)
+		for at := 0; at < len(input); at += chunk {
+			feed(terminal, input[at:min(at+chunk, len(input))])
+		}
+		terminal.Resize(24, 8)
+		expectText(t, terminal, "  PID USER     COMMAND\n    1 root     systemd\n    2 root     kthreadd\n$")
+		expectCursor(t, terminal, 2, 3)
+		for x, c := range terminal.Row(0).Cells {
+			if c.Attr&Inverse == 0 {
+				t.Fatalf("chunk %d: the header's reverse video stops at column %d of 24", chunk, x)
+			}
+		}
+		// The header's text no longer fits: it wraps, and only its text does.
+		terminal.Resize(12, 8)
+		expectText(t, terminal, "  PID USER\n   COMMAND\n    1 root\n   systemd\n    2 root\n   kthreadd\n$")
+		if terminal.Row(1).Wrapped || !terminal.Row(0).Wrapped {
+			t.Fatalf("chunk %d: the header wraps into %v rows", chunk, []bool{terminal.Row(0).Wrapped, terminal.Row(1).Wrapped})
+		}
+		checkInvariants(t, terminal)
+	}
+}
