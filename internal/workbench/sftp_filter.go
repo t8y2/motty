@@ -42,6 +42,17 @@ func (folder *sftpFolder) clearFilter() {
 	folder.filterReady = true
 }
 
+// leaveFilter drops the query when another folder is shown. A query narrows
+// the folder it was typed in, so whichever way the next folder is reached (a
+// double-click on a match, the path bar, back, up, or the paired side following
+// along) it starts with all of its entries; a reread of the same folder keeps
+// the query (#1827). The field stays where it was, empty.
+func (folder *sftpFolder) leaveFilter() {
+	if folder.filterInputEditor().String() != "" {
+		folder.clearFilter()
+	}
+}
+
 // selectFilterQuery selects the whole filter, so the Find shortcut's next
 // typed rune or paste replaces it instead of appending to it.
 func (folder *sftpFolder) selectFilterQuery() {

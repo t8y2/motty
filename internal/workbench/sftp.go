@@ -1223,6 +1223,9 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 	}
 	changed := !sameDirectoryTreePath(false, view.path, remotePath)
 	place, restore := view.sftpFolder.acceptNavigation(remotePath, nav)
+	if changed {
+		view.sftpFolder.leaveFilter()
+	}
 	view.acceptedListID = listID
 	view.preparingID = 0
 	view.remoteSeq++ // a shown listing invalidates an older one still being prepared

@@ -359,6 +359,9 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	folder := &view.lfolder
 	changed := !sameDirectoryTreeLocation(true, folder.path, listing.dir)
 	place, restore := folder.acceptNavigation(listing.dir, listing.navigation)
+	if changed {
+		folder.leaveFilter()
+	}
 	folder.path = listing.dir
 	if view.detached != nil && listing.navigation.kind == sftpNavigationManual && !state.sftpPathInput {
 		// The accepted path replaces the editor with breadcrumbs; hand the
