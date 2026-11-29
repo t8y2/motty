@@ -643,6 +643,8 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpClearUploads = saved.SFTPClearUploads
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
+	state.sftpShowHidden = !saved.SFTPHiddenOff
+	state.sftpLocalShowHidden = saved.SFTPLocalShowHidden
 	if saved.SFTPPanelWidth >= layoutcore.MinContextWidth && saved.SFTPPanelWidth <= layoutcore.MaxContextWidth {
 		state.sftpPanelWidth = saved.SFTPPanelWidth
 	}

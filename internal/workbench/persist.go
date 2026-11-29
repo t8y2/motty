@@ -152,6 +152,8 @@ type savedState struct {
 	SFTPClearUploads         bool                `json:"sftp_clear_uploads,omitempty"`
 	SFTPTransferAutoOpenOff  bool                `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree        bool                `json:"sftp_directory_tree,omitempty"`
+	SFTPHiddenOff            bool                `json:"sftp_hidden_off,omitempty"`
+	SFTPLocalShowHidden      bool                `json:"sftp_local_show_hidden,omitempty"`
 	SFTPPanelSide            string              `json:"sftp_panel_side,omitempty"`
 	SFTPPanelWidth           float32             `json:"sftp_panel_width,omitempty"`
 	SFTPWindowOrder          string              `json:"sftp_window_order,omitempty"`
@@ -672,6 +674,10 @@ func (state *State) snapshot() savedState {
 		SFTPClearUploads:           state.sftpClearUploads,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
+		// Stored negated so a state written before the choice was remembered
+		// keeps the server pane's default of showing dotfiles.
+		SFTPHiddenOff:              !state.sftpShowHidden,
+		SFTPLocalShowHidden:        state.sftpLocalShowHidden,
 		SFTPPanelSide:              sftpPanelSideString(state.sftpPanelSide),
 		SFTPPanelWidth:             state.sftpPanelWidth,
 		SFTPWindowOrder:            state.sftpWindowOrder.String(),
