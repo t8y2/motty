@@ -931,7 +931,7 @@ func (state *State) aiPanelScrollbarPointer(event gfx.PointerEvent) (gfx.EventRe
 		if !primary || history != panel.listing || geometry.MaxOffset <= 0 {
 			return gfx.EventResult{}, false
 		}
-		page := panel.list.Height * 0.9
+		page := gfx.ScrollPage(panel.list.Height)
 		switch {
 		case event.Y < geometry.Thumb.Y:
 			return state.aiPanelScrollBy(-page), true
@@ -1338,7 +1338,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Target == hitAIInput || panel.list.Height <= 0 {
 			return gfx.EventResult{}, false
 		}
-		step := panel.list.Height * 0.9
+		step := gfx.ScrollPage(panel.list.Height)
 		if event.Key == gfx.KeyPageUp {
 			step = -step
 		}

@@ -378,7 +378,7 @@ func (state *State) updateKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 // arrows, a screen for the page keys, the ends for Home and End.
 func (notes *updateNotes) offsetForKey(key gfx.Key) (float32, bool) {
 	step := 2 * updateNotesLine
-	page := max(notes.viewHeight*0.9, step)
+	page := max(gfx.ScrollPage(notes.viewHeight), step)
 	offset := notes.scroll
 	switch key {
 	case gfx.KeyUp:
