@@ -284,6 +284,26 @@ func TestLocalFilePanelRefreshesAfterPageSwitch(t *testing.T) {
 	}
 }
 
+// Painting must never read the folder again: the deck is checked on every
+// paint, and a listing from there read the disk on every frame and threw away
+// what the panel was showing.
+func TestPaintingDoesNotListTheLocalFolderAgain(t *testing.T) {
+	dir := localFixture(t)
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	state, session := openLocal(t)
+	state.Wake()
+	state.Click(hitSFTPOpen)
+	view := session.files
+	listed := view.localSeq
+	for range 3 {
+		state.Paint(new(gfx.Canvas), gfx.Size{Width: 1400, Height: 900})
+	}
+	if view.localSeq != listed {
+		t.Fatalf("painting listed the local folder %d more times", view.localSeq-listed)
+	}
+}
+
 func TestLocalTerminalIsSavedAndRestoredAsLocalNotAsAHost(t *testing.T) {
 	skipWithoutUnixShell(t)
 	_, options := newWorld(t)

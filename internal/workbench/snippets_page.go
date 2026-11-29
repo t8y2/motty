@@ -1030,7 +1030,11 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}
+	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
+	if returning {
+		state.refreshReturnedLocalFiles()
+	}
 }
 
 // leaveSnippetsSection flushes coalesced inline snippet saves and clears
