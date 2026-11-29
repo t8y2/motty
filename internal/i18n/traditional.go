@@ -1431,7 +1431,6 @@ var traditionalAIPanel = AIPanelMessages{
 	Close:     "關閉助手",
 
 	NewConversation:       "新對話",
-	History:               "對話歷史",
 	HistoryTitle:          "歷史對話",
 	HistoryEmpty:          "還沒有儲存的對話。",
 	HistoryOpen:           "開啟對話",

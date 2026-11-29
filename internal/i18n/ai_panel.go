@@ -23,7 +23,6 @@ type AIPanelMessages struct {
 	Close     string
 
 	NewConversation       string
-	History               string
 	HistoryTitle          string
 	HistoryEmpty          string
 	HistoryOpen           string

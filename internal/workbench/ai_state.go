@@ -865,7 +865,12 @@ func (state *State) dropEscalationApprovals() {
 
 // aiSend starts a request with the text in the input box. While a request runs
 // the box is an interjection instead; see aiInterject.
-func (state *State) aiSend() bool {
+func (state *State) aiSend() bool { return state.aiSendIn(false) }
+
+// aiSendIn is aiSend that, when fresh, puts the question in a conversation of
+// its own: the one on screen is left once the question is known to go out, and
+// the message box's files, target and model go with the question.
+func (state *State) aiSendIn(fresh bool) bool {
 	ai := &state.ai
 	if ai.run != nil {
 		return state.aiInterject()
@@ -902,7 +907,7 @@ func (state *State) aiSend() bool {
 		return false
 	}
 	ai.target, ai.extras, ai.targetSet = target, extras, true
-	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSend() })
+	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSendIn(fresh) })
 	if !ready {
 		return true // keep both the question and target while the vault is unlocked
 	}
@@ -940,6 +945,10 @@ func (state *State) aiSend() bool {
 	if !retry && ai.settings.keepHistory && ai.store != nil && len(sent) > store.MaxTextBytes {
 		ai.notice = fmt.Sprintf(state.messages.AIPanel.MessageTooLargeFmt, formatBytes(store.MaxTextBytes))
 		return false
+	}
+	if fresh {
+		state.aiResetConversation()
+		ai.panel.history = false
 	}
 	ai.notice = ""
 	ai.needLogin = ""
@@ -1423,15 +1432,25 @@ func (state *State) aiNewConversation() {
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
 	ai.panel.autoMenu = false
-	ai.items, ai.history, ai.conv, ai.session, ai.notice = nil, nil, 0, "", ""
-	ai.noteMentions, ai.requestNoteReferences = nil, nil
+	ai.noteMentions = nil
 	state.aiClearAttachments()
-	ai.approvals = nil
-	ai.autoUpTo = nil // a new conversation starts from the setting
 	ai.modelPinned = false
 	state.aiSyncModel()
 	ai.retry = false
 	ai.answerOnly = false
+	state.aiResetConversation()
+}
+
+// aiResetConversation leaves the conversation on screen for an empty one: its
+// messages, session, approvals, usage and auto-approval scope. What the message
+// box holds for the next question stays, so a question sent from the history
+// page takes its files, target and model into the conversation it starts.
+func (state *State) aiResetConversation() {
+	ai := &state.ai
+	ai.items, ai.history, ai.conv, ai.session, ai.notice = nil, nil, 0, "", ""
+	ai.requestNoteReferences = nil
+	ai.approvals = nil
+	ai.autoUpTo = nil // a new conversation starts from the setting
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
 	ai.lastRun = nil
 	ai.pendingRun = nil

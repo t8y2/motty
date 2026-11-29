@@ -1431,7 +1431,6 @@ var chineseAIPanel = AIPanelMessages{
 	Close:     "关闭助手",
 
 	NewConversation:       "新对话",
-	History:               "对话历史",
 	HistoryTitle:          "历史对话",
 	HistoryEmpty:          "还没有保存的对话。",
 	HistoryOpen:           "打开对话",
