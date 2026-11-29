@@ -23,4 +23,6 @@ var (
 	ErrMonitorPrimaryPosition = errors.New("primary monitor must be at position (0,0)")
 	ErrCertificateRejected    = errors.New("server certificate not accepted")
 	ErrServerRedirect         = errors.New("server redirection")
+	// ErrClosed ends a reconnection the owner closed the client during.
+	ErrClosed = errors.New("client closed")
 )
