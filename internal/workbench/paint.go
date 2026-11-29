@@ -388,7 +388,7 @@ func (state *State) windowRect() gfx.Rect {
 // longer paints underneath controls that must receive input.
 func (state *State) fileManagerPixelBounds(size gfx.Size) gfx.Rect {
 	left := float32(0)
-	if state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0 {
+	if state.verticalTabsInRail() {
 		left = state.verticalTabsReserve(size)
 	}
 	right := sectionCardMargin
@@ -1471,19 +1471,19 @@ type hostToggleBoxes struct {
 
 // declareNavigation declares the sidebar: the name of the application over the
 // pages, and the way to a shell on this computer and to the settings at the bottom.
-// A page the user hid from Settings keeps everything but its row here.
+// A page the user hid from Settings keeps everything but its row here. With the
+// tabs down the sidebar, the page rows are part of the session list below them,
+// which declares them itself: the two scroll together, so a window too short for
+// both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation(c ui.C) {
 	m := state.messages
 	ui.Column(c).Width(navigationWidth).Shrink(0).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		state.chrome.lockup = ui.Slot(c).Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
-		for _, item := range sidebarPages {
-			if state.hiddenNav.has(item.page) {
-				continue
-			}
-			state.navigationItem(c, item.id, item.icon, state.navPageLabel(item.page), state.activeSection == item.section, 4)
+		if !state.verticalTabsInRail() {
+			state.declareNavigationPages(c)
 		}
-		if state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0 {
+		if state.verticalTabsInRail() {
 			state.declareVerticalTabsNav(c)
 		} else {
 			ui.Spacer(c)
@@ -1501,6 +1501,61 @@ func (state *State) declareNavigation(c ui.C) {
 	})
 }
 
+// navigationItemHeight is a sidebar row's height, and navigationItemGap the air
+// under one page row; the two give the lead the page rows take in the session
+// list (navigationLead), so a page row must keep them.
+const (
+	navigationItemHeight = float32(36)
+	navigationItemGap    = float32(4)
+)
+
+// verticalTabsInRail reports whether the session list is declared in the
+// navigation rail, under the page rows: the tabs are down the sidebar and there
+// is a session to list.
+func (state *State) verticalTabsInRail() bool {
+	return state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0
+}
+
+// declareNavigationPages declares the sidebar's page rows in order. In the
+// navigation rail's session list they scroll with the session rows, so a row the
+// keyboard has moved onto is brought into view there.
+func (state *State) declareNavigationPages(c ui.C) {
+	pitch := navigationItemHeight + navigationItemGap
+	row := 0
+	for _, item := range sidebarPages {
+		if state.hiddenNav.has(item.page) {
+			continue
+		}
+		state.navigationItem(c, item.id, item.icon, state.navPageLabel(item.page), state.activeSection == item.section, navigationItemGap)
+		if canvas := c.Canvas(); canvas != nil && canvas.FocusVisible() == item.id && state.revealNavigationRow(float32(row)*pitch, navigationItemHeight) {
+			// The rows' place was fixed when the list was declared; the next paint shows them moved.
+			canvas.RequestFrame()
+		}
+		row++
+	}
+}
+
+// revealNavigationRow scrolls the session list so the page row at content start,
+// which lies ahead of the tabs, is whole in view, and reports whether that moved
+// the list.
+func (state *State) revealNavigationRow(start, height float32) bool {
+	strip := &state.tabStrip
+	if strip.lead <= 0 {
+		return false
+	}
+	// The rows scroll ahead of the tabs: the tabs' offset counts from the pages'
+	// top, so the row's place in it is negative.
+	top := start - strip.lead
+	before := strip.offset
+	switch {
+	case top < strip.offset:
+		strip.offset = strip.clamp(top)
+	case top+height > strip.offset+strip.area.Height:
+		strip.offset = strip.clamp(top + height - strip.area.Height)
+	}
+	return strip.offset != before
+}
+
 // navigationItem declares one row of the sidebar: an icon and a name, filled while
 // it is the page on show or the pointer is on it.
 func (state *State) navigationItem(c ui.C, id gfx.ID, icon uint8, label string, active bool, below float32) {
@@ -1511,7 +1566,7 @@ func (state *State) navigationItem(c ui.C, id gfx.ID, icon uint8, label string, 
 	} else if c.Canvas().Hovered() == id {
 		fill = pal.surfaceSoft
 	}
-	ui.Row(c).Height(36).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
+	ui.Row(c).Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
 		ui.Icon(c, lucideIcons[icon]).IconTransform(state.iconMotion(c.Canvas(), id, icon)).Color(pal.text)
 		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
