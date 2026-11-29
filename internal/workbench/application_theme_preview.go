@@ -33,12 +33,6 @@ func (state *State) paintApplicationOpacity(page *settingsPage) {
 }
 
 func (state *State) applicationOpacity() int {
-	if state.appearanceFollowTerminal && state.appearanceMode != appearanceCustom {
-		if scheme, ok := state.schemeByID(state.activeScheme()); ok && scheme.opacity != nil {
-			return min(max(*scheme.opacity, 0), 100)
-		}
-		return 100
-	}
 	if state.appearanceMode != appearanceCustom {
 		return 100
 	}

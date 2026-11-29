@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"fmt"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -108,10 +107,6 @@ func (state *State) declareThemeEditorForm(c ui.C) {
 		})
 	}
 	state.declareThemeColors(c)
-	label = state.messages.Themes.BackgroundOpacity
-	ui.Text(c, fmt.Sprintf("%s · %.0f%%", label, e.opacity.Value)).Color(state.pal.text).FontSize(13)
-	ui.Slider(c, &e.opacity).Range(0, 100).Step(1).Hit(hitThemeOpacity, label).FillWidth()
-	ui.Paragraph(c, state.messages.Themes.BackgroundOpacityDescription, 3).FontSize(12).Color(state.pal.muted).LineHeight(18)
 	ui.Row(c).Gap(8).Children(func() {
 		reset := state.messages.Themes.ResetChanges
 		ui.Button(c, reset).Outline().Hit(hitThemeReset, reset)
