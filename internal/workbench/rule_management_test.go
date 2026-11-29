@@ -40,7 +40,7 @@ func TestHighlightEditingReplacesOnlyItsRuleAndRejectsInvalidOrDuplicateInput(t 
 		t.Fatalf("edit appended, reordered or changed another rule: %+v", state.highlighting.rules)
 	}
 	restarted := newTestState(t, options)
-	if len(restarted.highlighting.rules) != 2 || restarted.highlighting.rules[0] != state.highlighting.rules[0] {
+	if custom := customHighlights(restarted); len(custom) != 2 || custom[0] != state.highlighting.rules[0] {
 		t.Fatal("edited rule did not survive restart")
 	}
 }
@@ -66,7 +66,7 @@ func TestRuleManagerBatchHighlightDeletionCancelsAndPreservesUnselectedRules(t *
 		t.Fatalf("batch result: modal %v rules %+v selection %+v", state.modal, state.highlighting.rules, state.ruleManager.selected)
 	}
 	restarted := newTestState(t, options)
-	if len(restarted.highlighting.rules) != 1 || restarted.highlighting.rules[0].Pattern != "two" {
+	if custom := customHighlights(restarted); len(custom) != 1 || custom[0].Pattern != "two" {
 		t.Fatal("batch deletion did not survive restart")
 	}
 }
@@ -135,6 +135,7 @@ func TestRuleManagerSelectionAndCompactSettings(t *testing.T) {
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	emptyHeight := state.settingsContent
+	state.highlighting.rules = state.highlighting.rules[:0] // only rules of the user's, which can all be selected
 	for index := range maxCustomHighlightRules {
 		state.highlighting.rules = append(state.highlighting.rules, highlightRule{Pattern: fmt.Sprintf("rule-%d", index), Color: highlight.Red})
 	}

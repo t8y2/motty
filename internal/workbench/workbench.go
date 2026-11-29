@@ -1399,6 +1399,7 @@ func New(options Options) *State {
 	// An icon-only button names itself to the keyboard as well as the pointer.
 	state.tooltip.ShowOnFocus()
 	state.setAppearance(appearanceDark)
+	state.highlighting.rules = defaultHighlightRules()
 	state.recompileHighlights()
 	state.attachProtection()
 	if state.appLocked() {
@@ -1807,8 +1808,11 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.autofillRules.scope
 		}
 	case modalHighlightRule:
-		if hit == hitHighlightPattern {
+		switch hit {
+		case hitHighlightPattern:
 			return &state.highlighting.pattern
+		case hitHighlightName:
+			return &state.highlighting.name
 		}
 	case modalSnippetGroupRename:
 		if hit == hitSnippetGroupRenameField {
@@ -3624,7 +3628,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		state.submitProxyProfile()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.modal == modalHighlightRule && event.Key == gfx.KeyEnter && event.Target == hitHighlightPattern && !event.Repeat {
+	if state.modal == modalHighlightRule && event.Key == gfx.KeyEnter && (event.Target == hitHighlightPattern || event.Target == hitHighlightName) && !event.Repeat {
 		state.submitHighlightRule()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}

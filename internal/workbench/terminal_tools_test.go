@@ -262,7 +262,8 @@ func TestAddingAHighlightRuleThroughTheDialogCompilesKeepsAndRestoresIt(t *testi
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	state.Click(hitSettings)
-	state.Click(hitSettingsHighlightAdd)
+	state.Click(hitSettingsHighlightManage)
+	state.Click(hitRuleManagerAdd)
 	if state.modal != modalHighlightRule {
 		t.Fatalf("modal = %d", state.modal)
 	}
@@ -294,9 +295,10 @@ func TestAddingAHighlightRuleThroughTheDialogCompilesKeepsAndRestoresIt(t *testi
 		t.Fatalf("the green chip did not choose its color: slot %v", state.highlighting.color)
 	}
 	state.Click(hitHighlightSubmit)
-	if state.modal != modalNone || len(state.highlighting.rules) != 1 {
+	if state.modal != modalRuleManager || len(customHighlights(state)) != 1 {
 		t.Fatalf("modal %d, rules %v", state.modal, state.highlighting.rules)
 	}
+	// A new rule goes above the presets, so it takes effect over them.
 	rule := state.highlighting.rules[0]
 	if rule.Pattern != "5\\d\\d" || !rule.Regex || rule.Color != highlight.Green {
 		t.Fatalf("rule = %+v", rule)
@@ -306,13 +308,14 @@ func TestAddingAHighlightRuleThroughTheDialogCompilesKeepsAndRestoresIt(t *testi
 	}
 
 	restarted := newTestState(t, options)
-	if len(restarted.highlighting.rules) != 1 || restarted.highlighting.rules[0] != rule {
+	if len(restarted.highlighting.rules) != len(state.highlighting.rules) || restarted.highlighting.rules[0] != rule {
 		t.Fatalf("restored rules = %+v", restarted.highlighting.rules)
 	}
 
-	state.Click(hitHighlightDeleteList.At(0))
+	state.Click(hitRuleManagerSelect.At(0))
+	state.Click(hitRuleManagerDelete)
 	state.Click(hitRuleDeleteConfirm)
-	if len(state.highlighting.rules) != 0 {
+	if len(customHighlights(state)) != 0 || len(state.highlighting.rules) != len(highlight.Presets()) {
 		t.Fatalf("rules after delete = %v", state.highlighting.rules)
 	}
 }
@@ -335,16 +338,16 @@ func TestAHighlightRuleThatCannotWorkIsRefusedWithAReason(t *testing.T) {
 		}
 		state.Click(hitHighlightCancel)
 	}
-	if len(state.highlighting.rules) != 0 {
+	if len(customHighlights(state)) != 0 {
 		t.Fatalf("rules = %v", state.highlighting.rules)
 	}
 }
 
-func TestTheBuiltInHighlightsCanBeTurnedOffAndStayOff(t *testing.T) {
+func TestKeywordHighlightingCanBeTurnedOffAndStaysOff(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	if state.highlights.Empty() {
-		t.Fatal("the built-in rules are not on by default")
+		t.Fatal("the presets are not on by default")
 	}
 	state.Click(hitSettings)
 	state.Click(hitSettingsHighlightToggle)
@@ -376,8 +379,8 @@ func TestADamagedStateFileCannotInstallAnUnusableRuleOrSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
-	if len(state.highlighting.rules) != 1 || state.highlighting.rules[0].Pattern != "ok" {
-		t.Errorf("rules = %+v", state.highlighting.rules)
+	if custom := customHighlights(state); len(custom) != 1 || custom[0].Pattern != "ok" {
+		t.Errorf("rules = %+v", custom)
 	}
 	if len(state.snippets.list) != 1 || state.snippets.list[0].Command != "[2Jls\n" {
 		t.Errorf("snippets = %+v: unsafe control characters must not survive into keystrokes", state.snippets.list)
@@ -624,8 +627,8 @@ func TestAHighlightRuleWithAnExplicitColorIsKeptAcrossRestarts(t *testing.T) {
 		t.Fatalf("saved highlights = %+v, %v; want #50fa7b", saved.Highlights, err)
 	}
 	restarted := newTestState(t, options)
-	if len(restarted.highlighting.rules) != 1 || restarted.highlighting.rules[0].Color != ink {
-		t.Fatalf("restored rules = %+v, want %v", restarted.highlighting.rules, ink)
+	if custom := customHighlights(restarted); len(custom) != 1 || custom[0].Color != ink {
+		t.Fatalf("restored rules = %+v, want %v", custom, ink)
 	}
 	marks := make([]highlight.Color, len(level))
 	if !restarted.highlights.Mark([]byte(level), marks) || marks[0] != ink {

@@ -240,8 +240,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
 	}
 	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
-	row(settingsTerminal, tools.HighlightBuiltin, tools.HighlightBuiltinDescription)
-	row(settingsTerminal, tools.HighlightCustom, tools.HighlightCustomDescription)
+	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
+	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
+	row(settingsTerminal, tools.HighlightRules, "")
 	row(settingsTerminal, m2.Row, m2.RowDescription)
 	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
 	row(settingsTerminal, tools.BgEnabled, "")

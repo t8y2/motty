@@ -16,6 +16,7 @@ var sameInEveryLanguage = map[string]bool{
 	"CatMCP": true, "SyncConfigure": true, "SyncConfigureS3": true, "SyncConfigureGist": true, "SyncConfigureGitee": true, "SyncConfigureGitea": true, "SyncConfigureGitLab": true,
 	"GiteeDialogTitle": true, "GeneralUpdateSourceCNB": true,
 	"FilesEditorVSCode": true, "FilesEditorZed": true,
+	"HighlightPresetUUID": true,
 }
 
 // The terminal tools' texts sit in a nested struct that the catalog-wide test

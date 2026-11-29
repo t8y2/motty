@@ -179,17 +179,20 @@ type savedState struct {
 	SFTPLocalBookmarks       []string            `json:"sftp_local_bookmarks,omitempty"`
 	OutboundProxy            *savedOutboundProxy `json:"outbound_proxy,omitempty"`
 	SSHBrowser               string              `json:"ssh_browser,omitempty"` // which Chromium-family browser the SSH tab opens
-	HighlightBuiltin         string              `json:"highlight_builtin,omitempty"`
-	Highlights               []savedHighlight    `json:"highlights,omitempty"`
-	Snippets                 []savedSnippet      `json:"snippets,omitempty"`
-	SnippetGroups            []savedSnippetGroup `json:"snippet_groups,omitempty"`
-	SnippetShortcuts         []savedSnippetKey   `json:"snippet_shortcuts,omitempty"`
-	Autofill                 []savedAutofill     `json:"autofill_rules,omitempty"`
-	Credentials              []savedCredential   `json:"credentials,omitempty"`
-	ProxyProfiles            []savedProxyProfile `json:"proxy_profiles,omitempty"`
-	CommandHistory           bool                `json:"command_history,omitempty"`
-	CommandSuggestOff        bool                `json:"command_suggest_off,omitempty"`
-	CommandAcceptHintOff     bool                `json:"command_accept_hint_off,omitempty"`
+	// HighlightBuiltin is read from a file of before the presets were listed,
+	// whose "off" turned all of them off at once; it is no longer written.
+	HighlightBuiltin     string              `json:"highlight_builtin,omitempty"`
+	HighlightOff         bool                `json:"highlight_off,omitempty"`
+	Highlights           []savedHighlight    `json:"highlights,omitempty"`
+	Snippets             []savedSnippet      `json:"snippets,omitempty"`
+	SnippetGroups        []savedSnippetGroup `json:"snippet_groups,omitempty"`
+	SnippetShortcuts     []savedSnippetKey   `json:"snippet_shortcuts,omitempty"`
+	Autofill             []savedAutofill     `json:"autofill_rules,omitempty"`
+	Credentials          []savedCredential   `json:"credentials,omitempty"`
+	ProxyProfiles        []savedProxyProfile `json:"proxy_profiles,omitempty"`
+	CommandHistory       bool                `json:"command_history,omitempty"`
+	CommandSuggestOff    bool                `json:"command_suggest_off,omitempty"`
+	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
@@ -286,11 +289,18 @@ type savedOutboundProxy struct {
 	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
+// savedHighlight is a rule of the list. A preset is named by its ID and keeps
+// an empty pattern while it is the shipped one, so a later version's better
+// pattern reaches it; Order is its place in the list.
 type savedHighlight struct {
+	Name          string `json:"name,omitempty"`
+	Preset        string `json:"preset,omitempty"`
 	Pattern       string `json:"pattern"`
 	Regex         bool   `json:"regex,omitempty"`
 	CaseSensitive bool   `json:"case_sensitive,omitempty"`
 	Color         string `json:"color"`
+	Off           bool   `json:"off,omitempty"`
+	Order         int    `json:"order,omitempty"`
 }
 
 type savedSnippet struct {
@@ -724,14 +734,8 @@ func (state *State) snapshot() savedState {
 		saved.WindowHeight = int(math.Round(float64(frame.Height)))
 	}
 	saved.WindowMaximized = state.savedWindowMaximized()
-	if state.highlighting.builtinOff {
-		saved.HighlightBuiltin = "off"
-	}
-	for _, rule := range state.highlighting.rules {
-		saved.Highlights = append(saved.Highlights, savedHighlight{
-			Pattern: rule.Pattern, Regex: rule.Regex, CaseSensitive: rule.CaseSensitive, Color: rule.Color.Name(),
-		})
-	}
+	saved.HighlightOff = state.highlighting.off
+	saved.Highlights = state.savedHighlightRules()
 	saved.Autofill = state.savedAutofillRules()
 	saved.Credentials = state.savedCredentials()
 	saved.ProxyProfiles = state.savedProxyProfiles()
