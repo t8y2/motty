@@ -91,15 +91,18 @@ func TestDeploymentErrorsUseLocalizedCopyInsteadOfTheServerDetail(t *testing.T) 
 func TestDeploymentStatusSeparatesCancellationAndInstalledButFailed(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.Chinese)
-	if got := state.hostKeyDeployError(hostKeyDeployResult{Error: hostKeyDeployErrorCanceledBefore}); got != state.messages.KeyDeployCanceled {
+	if got := state.hostKeyDeployError(hostKeyDeployResult{Error: hostKeyDeployErrorCanceled}); got != state.messages.KeyDeployCanceled {
 		t.Fatalf("pre-install cancellation = %q, want %q", got, state.messages.KeyDeployCanceled)
 	}
-	for _, cause := range []hostKeyDeployErrorCode{
+	// Once the key is written every outcome says so, exactly once.
+	for _, code := range []hostKeyDeployErrorCode{
+		hostKeyDeployErrorCanceled, hostKeyDeployErrorNotVerified, hostKeyDeployErrorCertificate,
+		hostKeyDeployErrorHostChanged, hostKeyDeployErrorRouteChanged, hostKeyDeployErrorSave,
 		hostKeyDeployErrorAuth, hostKeyDeployErrorHostKey, hostKeyDeployErrorTimeout, hostKeyDeployErrorConnection,
 	} {
-		got := state.hostKeyDeployError(hostKeyDeployResult{Imported: true, Error: hostKeyDeployErrorInstalledBut, Cause: cause})
-		if !strings.Contains(got, "已写入") {
-			t.Fatalf("post-install %s = %q, want an installed-but message", cause, got)
+		got := state.hostKeyDeployError(hostKeyDeployResult{Imported: true, Error: code})
+		if strings.Count(got, "已写入") != 1 {
+			t.Fatalf("post-install %s = %q, want one installed statement", code, got)
 		}
 	}
 }

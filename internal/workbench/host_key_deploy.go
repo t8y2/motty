@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -77,6 +78,10 @@ else
     printf '%s %s\n' "$algorithm" "$blob" >> "$tmp"
 fi
 mv "$tmp" "$file" || exit 25
+# A file swapped in by mv keeps the temp file's label; relabel like ssh-copy-id.
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -F "$dir" "$file" >/dev/null 2>&1 || :
+fi
 printf '%s\n' motty-key-installed
 `
 
@@ -95,8 +100,9 @@ const (
 	hostKeyDeployErrorCertificate     hostKeyDeployErrorCode = "certificate"
 	hostKeyDeployErrorNotVerified     hostKeyDeployErrorCode = "not-verified"
 	hostKeyDeployErrorCanceled        hostKeyDeployErrorCode = "canceled"
-	hostKeyDeployErrorCanceledBefore  hostKeyDeployErrorCode = "canceled-before-install"
-	hostKeyDeployErrorInstalledBut    hostKeyDeployErrorCode = "installed-but"
+	hostKeyDeployErrorRemoteAccount   hostKeyDeployErrorCode = "remote-unsupported"
+	hostKeyDeployErrorNotRegular      hostKeyDeployErrorCode = "not-regular"
+	hostKeyDeployErrorUnwritable      hostKeyDeployErrorCode = "unwritable"
 	hostKeyDeployErrorHostChanged     hostKeyDeployErrorCode = "host-changed"
 	hostKeyDeployErrorRouteChanged    hostKeyDeployErrorCode = "route-changed"
 	hostKeyDeployErrorSave            hostKeyDeployErrorCode = "save-failed"
@@ -129,8 +135,9 @@ type hostKeyDeployResult struct {
 	HostID   uint32
 	Imported bool
 	Switched bool
+	// Error says why the host did not finish. With Imported it is a reason
+	// found after the key was written, and the dialog says the key is there.
 	Error    hostKeyDeployErrorCode
-	Cause    hostKeyDeployErrorCode
 	Detail   string
 	host     Host
 	login    string
@@ -275,8 +282,7 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 	result, err := first.RunCommandInput(ctx, hostKeyInstallCommand, public, 4096)
 	first.Cancel()
 	if err != nil {
-		out.Error = hostKeyDeployErrorNotConfirmed
-		out.Detail = err.Error()
+		out.Error, out.Detail = hostKeyInstallFailure(err), err.Error()
 		return out
 	}
 	marker := strings.TrimSpace(string(result))
@@ -298,7 +304,10 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 
 	// Open a separate transport. For the target, offer this exact raw key
 	// only: no agent, default key, certificate, or password fallback.
+	// The first transport may still read its Authentication map after
+	// Cancel, so the verification override goes into a copy.
 	config := task.config
+	config.Authentication = maps.Clone(config.Authentication)
 	target := sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}
 	config.Authentication[deploymentEndpoint(target)] = sshconn.Authentication{
 		Methods: sshconn.AuthPublicKey, IdentityFiles: []string{keyRef}, RequirePublicKey: true,
@@ -328,13 +337,7 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 	}
 	verified, err := task.connect(ctx, config, true)
 	if err != nil {
-		code, detail := hostKeyDeployFailureDetails(err)
-		if code == hostKeyDeployErrorCanceled {
-			out.Error, out.Detail = hostKeyDeployErrorCanceled, detail
-			return out
-		}
-		out.Error = hostKeyDeployErrorInstalledBut
-		out.Cause, out.Detail = code, detail
+		out.Error, out.Detail = hostKeyDeployFailureDetails(err)
 		return out
 	}
 	verified.Cancel()
@@ -342,9 +345,35 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 	return out
 }
 
+// hostKeyInstallFailure names the install script's exit status; anything
+// else leaves it unknown whether the key was written.
+func hostKeyInstallFailure(err error) hostKeyDeployErrorCode {
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) || exit.Signal() != "" {
+		return hostKeyDeployErrorNotConfirmed
+	}
+	switch exit.ExitStatus() {
+	case 21, 22:
+		return hostKeyDeployErrorRemoteAccount
+	case 24:
+		return hostKeyDeployErrorNotRegular
+	case 25, 26:
+		return hostKeyDeployErrorUnwritable
+	}
+	return hostKeyDeployErrorNotConfirmed
+}
+
+// stopped tells the user's Stop apart from the per-host deadline.
+func stopped(ctx context.Context) (*sshconn.Conn, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, &hostKeyDeployFailure{code: hostKeyDeployErrorCanceled, detail: "Canceled."}
+	}
+	return nil, &hostKeyDeployFailure{code: hostKeyDeployErrorTimeout, detail: "Connection timed out."}
+}
+
 func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config, verify bool) (*sshconn.Conn, error) {
 	if ctx.Err() != nil {
-		return nil, &hostKeyDeployFailure{code: hostKeyDeployErrorCanceledBefore, detail: "Canceled before connecting."}
+		return stopped(ctx)
 	}
 	ticks := make(chan struct{}, 1)
 	config.Notify = func() {
@@ -361,7 +390,8 @@ func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config
 	var version uint64
 	for {
 		if ctx.Err() != nil {
-			return fail(hostKeyDeployErrorTimeout, "Connection timed out or was canceled.")
+			conn.Cancel()
+			return stopped(ctx)
 		}
 		status := conn.Status()
 		if status.Version != version || status.Phase == sshconn.PhaseConnected {
@@ -375,7 +405,10 @@ func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config
 			case sshconn.PhaseHostKeyPrompt:
 				return fail(hostKeyDeployErrorHostKey, "Host key is unknown or changed. Verify the fingerprint in a normal connection first.")
 			case sshconn.PhasePasswordPrompt:
-				if (verify && status.EndpointRole == sshconn.EndpointTarget) || status.Attempt > 1 || !isPasswordQuestion(status.Questions) {
+				if verify && status.EndpointRole == sshconn.EndpointTarget {
+					return fail(hostKeyDeployErrorNotVerified, "The server asked for more than the selected public key.")
+				}
+				if status.Attempt > 1 || !isPasswordQuestion(status.Questions) {
 					return fail(hostKeyDeployErrorNoPassword, "Login requires manual verification or the saved password was refused.")
 				}
 				secret := task.passwords[status.Endpoint]
@@ -400,6 +433,8 @@ func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config
 				switch {
 				case errors.Is(status.Err, sshconn.ErrHostKeyChanged):
 					return fail(hostKeyDeployErrorHostKey, "Host key changed. Verify the fingerprint in a normal connection first.")
+				case errors.Is(status.Err, sshconn.ErrAuthFailed) && verify && status.EndpointRole == sshconn.EndpointTarget:
+					return fail(hostKeyDeployErrorNotVerified, "The server refused the selected public key.")
 				case errors.Is(status.Err, sshconn.ErrAuthFailed):
 					return fail(hostKeyDeployErrorAuth, "SSH authentication failed.")
 				default:
@@ -409,7 +444,8 @@ func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config
 		}
 		select {
 		case <-ctx.Done():
-			return fail(hostKeyDeployErrorTimeout, "Connection timed out or was canceled.")
+			conn.Cancel()
+			return stopped(ctx)
 		case <-ticks:
 		}
 	}

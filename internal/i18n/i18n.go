@@ -983,7 +983,6 @@ type Messages struct {
 	KeyDeployStop               string
 	KeyDeployWaiting            string
 	KeyDeployCanceled           string
-	KeyDeployInstalledButFmt    string
 	KeyDeployInstalled          string
 	KeyDeploySwitched           string
 	KeyDeployHostUnsupported    string
@@ -991,8 +990,15 @@ type Messages struct {
 	KeyDeployNotConfirmed       string
 	KeyDeployCertUnsupported    string
 	KeyDeployNotVerified        string
-	KeyDeploySwitchedNotSaved   string
 	KeyDeployChanged            string
+	KeyDeployKeptCanceled       string
+	KeyDeploySaveFailed         string
+	KeyDeployVerifyHostKey      string
+	KeyDeployVerifyTimeout      string
+	KeyDeployVerifyFailed       string
+	KeyDeployRemoteUnsupported  string
+	KeyDeployNotRegular         string
+	KeyDeployUnwritable         string
 	KeyDeployHostKey            string
 	KeyDeployNoPassword         string
 	KeyDeployAuthFailed         string

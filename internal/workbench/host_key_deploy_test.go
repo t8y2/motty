@@ -46,11 +46,19 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 		trust, allowKey, switchAuth         bool
 		imported, verified                  bool
 		passwords, commands, keyConnections int32
+		want                                hostKeyDeployErrorCode
+		// stop cancels the job: before it starts, or while the key-only
+		// verification is in flight. exit is the install script's status.
+		stopBefore, stopVerifying bool
+		exit                      uint32
 	}{
-		{"import only", true, true, false, true, false, 1, 1, 0},
-		{"install and verify", true, true, true, true, true, 1, 1, 1},
-		{"no password fallback after import", true, false, true, true, false, 1, 1, 0},
-		{"unknown host receives neither password nor public key", false, true, true, false, false, 0, 0, 0},
+		{name: "import only", trust: true, allowKey: true, imported: true, passwords: 1, commands: 1},
+		{name: "install and verify", trust: true, allowKey: true, switchAuth: true, imported: true, verified: true, passwords: 1, commands: 1, keyConnections: 1},
+		{name: "no password fallback after import", trust: true, switchAuth: true, imported: true, passwords: 1, commands: 1, want: hostKeyDeployErrorNotVerified},
+		{name: "unknown host receives neither password nor public key", allowKey: true, switchAuth: true, want: hostKeyDeployErrorHostKey},
+		{name: "stopped before connecting", trust: true, allowKey: true, switchAuth: true, stopBefore: true, want: hostKeyDeployErrorCanceled},
+		{name: "stopped after install", trust: true, allowKey: true, switchAuth: true, imported: true, passwords: 1, commands: 1, stopVerifying: true, want: hostKeyDeployErrorCanceled},
+		{name: "symlinked ssh directory", trust: true, allowKey: true, passwords: 1, commands: 1, exit: 24, want: hostKeyDeployErrorNotRegular},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hostSigner := testDeploySigner(t)
@@ -70,6 +78,10 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 			line := ssh.MarshalAuthorizedKey(signer.PublicKey())
 			var installed atomic.Bool
 			var passwords, commands, keyConnections atomic.Int32
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			release := make(chan struct{})
+			defer close(release)
 			auth := &ssh.ServerConfig{
 				PasswordCallback: func(_ ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 					passwords.Add(1)
@@ -79,6 +91,11 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 					return &ssh.Permissions{}, nil
 				},
 				PublicKeyCallback: func(_ ssh.ConnMetadata, p ssh.PublicKey) (*ssh.Permissions, error) {
+					if tc.stopVerifying {
+						// Hold the answer so the client sees the stop, not a refusal.
+						cancel()
+						<-release
+					}
 					if !tc.allowKey || !installed.Load() || !bytes.Equal(line, ssh.MarshalAuthorizedKey(p)) {
 						return nil, errors.New("key refused")
 					}
@@ -129,6 +146,10 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 									_ = r.Reply(true, nil)
 									data, _ := io.ReadAll(io.LimitReader(ch, 4097))
 									commands.Add(1)
+									if tc.exit != 0 {
+										_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{tc.exit}))
+										return
+									}
 									if !bytes.Equal(data, line) {
 										_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
 										return
@@ -164,8 +185,9 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 				},
 				passwords: map[sshconn.Endpoint]string{endpoint: "test-pass"}, secrets: deployTestVault{"test-pass": "fixture"},
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
+			if tc.stopBefore {
+				cancel()
+			}
 			got := task.deploy(ctx, line, ref, ssh.FingerprintSHA256(signer.PublicKey()), tc.switchAuth)
 			// The server reports completed authentication on its own goroutine.
 			if got.verified {
@@ -173,7 +195,7 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 					time.Sleep(time.Millisecond)
 				}
 			}
-			if got.Imported != tc.imported || got.verified != tc.verified || passwords.Load() != tc.passwords || commands.Load() != tc.commands || keyConnections.Load() != tc.keyConnections {
+			if got.Imported != tc.imported || got.verified != tc.verified || got.Error != tc.want || passwords.Load() != tc.passwords || commands.Load() != tc.commands || keyConnections.Load() != tc.keyConnections {
 				t.Fatalf("result=%+v password attempts=%d installs=%d key connections=%d", got, passwords.Load(), commands.Load(), keyConnections.Load())
 			}
 		})

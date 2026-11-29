@@ -96,7 +96,11 @@ func (state *State) clickHostKeyDeployment(id gfx.ID) bool {
 		if !v.started {
 			hostID := uint32(item(id))
 			if host, ok := state.hostByID(hostID); ok && deployHostSupported(host) {
-				v.selected[hostID] = !v.selected[hostID]
+				if v.selected[hostID] {
+					delete(v.selected, hostID)
+				} else {
+					v.selected[hostID] = true
+				}
 			}
 		}
 	case id == hitHostKeyDeploySubmit:
@@ -219,20 +223,29 @@ func (state *State) declareHostKeyDeployment(c ui.C) {
 
 func (state *State) hostKeyDeployError(result hostKeyDeployResult) string {
 	m := state.messages
-	switch result.Error {
-	case hostKeyDeployErrorCanceledBefore:
-		return m.KeyDeployCanceled
-	case hostKeyDeployErrorInstalledBut:
-		return fmt.Sprintf(m.KeyDeployInstalledButFmt, state.hostKeyDeployReason(result.Cause))
+	if result.Imported {
+		// Each message states once that the key is on the server.
+		switch result.Error {
+		case hostKeyDeployErrorCertificate:
+			return m.KeyDeployCertUnsupported
+		case hostKeyDeployErrorNotVerified:
+			return m.KeyDeployNotVerified
+		case hostKeyDeployErrorCanceled:
+			return m.KeyDeployKeptCanceled
+		case hostKeyDeployErrorHostChanged, hostKeyDeployErrorRouteChanged:
+			return m.KeyDeployChanged
+		case hostKeyDeployErrorSave:
+			return m.KeyDeploySaveFailed
+		case hostKeyDeployErrorHostKey:
+			return m.KeyDeployVerifyHostKey
+		case hostKeyDeployErrorTimeout:
+			return m.KeyDeployVerifyTimeout
+		}
+		return m.KeyDeployVerifyFailed
 	}
-	return state.hostKeyDeployReason(result.Error)
-}
-
-// hostKeyDeployReason is the localized reason without any claim about whether
-// the key reached the server. Callers add the installed-but prefix when needed.
-func (state *State) hostKeyDeployReason(code hostKeyDeployErrorCode) string {
-	m := state.messages
-	switch code {
+	switch result.Error {
+	case hostKeyDeployErrorCanceled:
+		return m.KeyDeployCanceled
 	case hostKeyDeployErrorKeyUnavailable:
 		return m.KeyDeployKeyUnavailable
 	case hostKeyDeployErrorUnsupportedHost:
@@ -241,16 +254,12 @@ func (state *State) hostKeyDeployReason(code hostKeyDeployErrorCode) string {
 		return m.KeyDeployRouteUnsupported
 	case hostKeyDeployErrorNotConfirmed:
 		return m.KeyDeployNotConfirmed
-	case hostKeyDeployErrorCertificate:
-		return m.KeyDeployCertUnsupported
-	case hostKeyDeployErrorNotVerified:
-		return m.KeyDeployNotVerified
-	case hostKeyDeployErrorCanceled:
-		return m.KeyDeploySwitchedNotSaved
-	case hostKeyDeployErrorHostChanged, hostKeyDeployErrorRouteChanged:
-		return m.KeyDeployChanged
-	case hostKeyDeployErrorSave:
-		return m.KeyDeploySwitchedNotSaved
+	case hostKeyDeployErrorRemoteAccount:
+		return m.KeyDeployRemoteUnsupported
+	case hostKeyDeployErrorNotRegular:
+		return m.KeyDeployNotRegular
+	case hostKeyDeployErrorUnwritable:
+		return m.KeyDeployUnwritable
 	case hostKeyDeployErrorHostKey:
 		return m.KeyDeployHostKey
 	case hostKeyDeployErrorAuth:
@@ -259,8 +268,6 @@ func (state *State) hostKeyDeployReason(code hostKeyDeployErrorCode) string {
 		return m.KeyDeployNoPassword
 	case hostKeyDeployErrorTimeout:
 		return m.KeyDeployTimeout
-	case hostKeyDeployErrorConnection, hostKeyDeployErrorOther:
-		return m.KeyDeployFailed
 	}
 	return m.KeyDeployFailed
 }
