@@ -477,6 +477,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
+		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
 		Proxy:                   proxy,
 	}
@@ -524,7 +525,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 	options := host.SSHOptions
 	if options != nil && (options.ServerAliveInterval != nil || options.ServerAliveCountMax != nil) {
-		config := sshconn.KeepAliveConfig{UseTCP: host.InteractiveOnly}
+		config := sshconn.KeepAliveConfig{UseTCP: host.interactiveOnly()}
 		if options.ServerAliveInterval != nil {
 			config.Interval = time.Duration(*options.ServerAliveInterval) * time.Second
 		} else {
@@ -545,7 +546,7 @@ func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 		// dead. An interactive-only host uses the same count for its TCP
 		// keepalive.
 		count := 3
-		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.InteractiveOnly}
+		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.interactiveOnly()}
 	}
 	return sshconn.KeepAliveConfig{}
 }

@@ -23,7 +23,7 @@ echo "motty-shell:$PSVersionTable$FISH_VERSION"`
 // banner does not name a full server is not asked at all, and a refusal is
 // reported to the connection the way every optional probe is.
 func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.Kind) {
-	if conn.config.InteractiveOnly || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown
 	}
 	probes := conn.probeState()

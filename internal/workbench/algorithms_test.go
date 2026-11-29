@@ -147,3 +147,18 @@ func TestAdvancedSectionOpensWhereItMatters(t *testing.T) {
 		t.Fatalf("an empty custom algorithm list: error %q, advanced open %v", state.dialogError, state.editor.advancedOpen)
 	}
 }
+
+// A new host starts with the session switches off, whatever the host edited
+// before it had: a device CLI or interactive-only setting carried into the next
+// host would keep that host's terminal_exec from wrapping its commands.
+func TestNewHostDoesNotInheritSessionSwitches(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.editor.load(Host{Label: "switch", Address: "switch.example", Port: 22, InteractiveOnly: true, DeviceConsole: true})
+	if !state.editor.interactiveOnly || !state.editor.deviceConsole {
+		t.Fatal("editing a device host does not show its switches")
+	}
+	state.openHostDialog()
+	if state.editor.interactiveOnly || state.editor.deviceConsole {
+		t.Fatalf("a new host starts with interactive only %v, device CLI %v", state.editor.interactiveOnly, state.editor.deviceConsole)
+	}
+}

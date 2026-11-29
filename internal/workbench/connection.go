@@ -796,7 +796,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 	// transport will: a later host edit, or another host at the same address,
 	// must not describe this dial after the fact.
 	session.authentication = config.Authentication[sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}]
-	session.interactiveOnly = config.InteractiveOnly
+	session.interactiveOnly, session.deviceConsole = config.InteractiveOnly, config.DeviceConsole
 	return config, valid
 }
 
@@ -854,7 +854,7 @@ func (state *State) shareFrom(session *Session, host Host) (Connection, *Session
 			other.dialedAlgoMode != session.dialedAlgoMode || other.dialedAlgoList != session.dialedAlgoList ||
 			other.dialedHostAuth != session.dialedHostAuth || other.dialedHostIdentity != session.dialedHostIdentity ||
 			other.dialedHostCredential != session.dialedHostCredential || other.dialedHostIdentitiesOnly != session.dialedHostIdentitiesOnly ||
-			other.interactiveOnly != session.interactiveOnly ||
+			other.interactiveOnly != session.interactiveOnly || other.deviceConsole != session.deviceConsole ||
 			!other.sshOptions.Equal(session.sshOptions) || !other.authentication.Equal(session.authentication) {
 			continue
 		}
@@ -1259,7 +1259,7 @@ func shouldAdoptSystem(known, reported sshconn.RemoteSystem, provisional bool) b
 // retry that follows, automatic or by Enter, then opens a shell instead of
 // asking the server the same question again.
 func (state *State) adoptProbeRefusal(session *Session, status sshconn.Status) {
-	if !status.ProbeRefused || !session.host.isSSH() || session.host.InteractiveOnly {
+	if !status.ProbeRefused || !session.host.isSSH() || session.host.interactiveOnly() {
 		return
 	}
 	state.setHostInteractiveOnly(session)

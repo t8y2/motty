@@ -69,7 +69,7 @@ func (state *State) deployTargets() []Host {
 }
 
 func deployHostSupported(host Host) bool {
-	return host.isSSH() && !host.mosh() && !host.tunnel && !host.InteractiveOnly &&
+	return host.isSSH() && !host.mosh() && !host.tunnel && !host.interactiveOnly() &&
 		host.CatalogID != "" && host.Address != "" && host.System != sshconn.SystemWindows
 }
 

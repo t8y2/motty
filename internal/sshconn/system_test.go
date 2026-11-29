@@ -121,6 +121,27 @@ func TestStandardImplementation(t *testing.T) {
 	}
 }
 
+func TestDeviceBanner(t *testing.T) {
+	for banner, want := range map[string]bool{
+		"SSH-2.0-HUAWEI-1.5":                     true,
+		"SSH-2.0-Cisco-1.25":                     true,
+		"SSH-1.99-Cisco-1.25":                    true,
+		"SSH-2.0-Comware-7.1.064":                true,
+		"SSH-2.0-ROSSSH":                         true,
+		"SSH-2.0-RGOS_SSH":                       true,
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
+		"SSH-2.0-dropbear_2022.83":               false,
+		"SSH-2.0-HuaweiCloudSSH_8.0":             false,
+		"SSH-2.0-GopE2E":                         false,
+		"SSH-2.0--":                              false,
+		"":                                       false,
+	} {
+		if got := deviceBanner(banner); got != want {
+			t.Errorf("deviceBanner(%q) = %v, want %v", banner, got, want)
+		}
+	}
+}
+
 func TestRemoteSystemPersistenceNamesRoundTrip(t *testing.T) {
 	// Bounded by the table rather than by a name coming back empty, and each name is
 	// checked before it is parsed: an empty name is what SystemUnknown's is, so it

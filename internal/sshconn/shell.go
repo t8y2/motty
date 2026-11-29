@@ -118,9 +118,14 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	defer conn.releasePrimaryShell()
 	command := config.Command
 	// What the shell is decides how a command can be typed into it. A command
-	// of the user's own starts something nobody can name from here; otherwise
-	// the family is learned after the shell starts, by ProbeShell.
+	// of the user's own starts something nobody can name from here. A network
+	// device's CLI is known before it starts, from the host's setting or from
+	// the vendor's own server; otherwise the family is learned after the shell
+	// starts, by ProbeShell.
 	kind := shellkind.Unknown
+	if command == "" && (conn.config.DeviceConsole || deviceBanner(conn.Status().ServerVersion)) {
+		kind = shellkind.Console
+	}
 	session, err := client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("open session: %w", err)
@@ -135,7 +140,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
 	// about the color depth, so COLORTERM is asked for either way.
-	if !conn.config.InteractiveOnly && standardImplementation(conn.Status().ServerVersion) {
+	if !conn.config.interactiveOnly() && standardImplementation(conn.Status().ServerVersion) {
 		if !config.SkipUTF8Locale {
 			_ = session.Setenv("LANG", utf8Locale())
 		}

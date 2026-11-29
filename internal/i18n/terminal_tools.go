@@ -1202,6 +1202,7 @@ type ToolsMessages struct {
 	X11HintOther                      string
 	AgentForward                      string
 	InteractiveOnly                   string
+	DeviceConsole                     string
 	AgentAccess                       string
 	AgentAccessNote                   string
 	IdentitiesOnly                    string

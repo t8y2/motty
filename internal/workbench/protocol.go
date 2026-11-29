@@ -58,6 +58,10 @@ const (
 // isSSH reports whether the host is reached over SSH.
 func (host Host) isSSH() bool { return host.Protocol == protocolSSH }
 
+// interactiveOnly reports whether the host is kept to its interactive session:
+// by its own switch, or because that session is a device CLI.
+func (host Host) interactiveOnly() bool { return host.InteractiveOnly || host.DeviceConsole }
+
 func (host Host) isWSL() bool { return host.Protocol == protocolWSL }
 
 func (host Host) isLocal() bool { return host.ID == localHostID || host.isWSL() }
@@ -189,6 +193,9 @@ type savedTransport struct {
 	// shell requests, the way a gateway that permits only an interactive login
 	// requires. A host that refused the client's probes is saved this way.
 	InteractiveOnly bool `json:"interactive_only,omitempty"`
+	// DeviceConsole is set for an SSH host whose session is a network device's
+	// command line rather than a shell.
+	DeviceConsole bool `json:"device_console,omitempty"`
 	// NoHistory is set for an SSH host whose commands are not remembered.
 	NoHistory bool `json:"no_history,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
@@ -306,7 +313,7 @@ func (host Host) transport() savedTransport {
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.savedTransfer()
-	transport.InteractiveOnly = host.InteractiveOnly
+	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
 	transport.RemoteLogPaths = host.RemoteLogPaths
@@ -357,6 +364,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.ForwardX11 = transport.ForwardX11
 		host.AgentForward = transport.AgentForward
 		host.InteractiveOnly = transport.InteractiveOnly
+		host.DeviceConsole = transport.DeviceConsole
 		host.NoHistory = transport.NoHistory
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
@@ -366,14 +374,14 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			host.Terminal = terminalSSH
 		case "mosh":
 			// mosh-server needs a UTF-8 locale and a command session to start;
-			// X11, agent forwarding and an interactive-only gateway belong to
-			// an SSH session, not to a mosh one.
+			// X11, agent forwarding, an interactive-only gateway and a device
+			// CLI belong to an SSH session, not to a mosh one.
 			if host.Encoding != "" {
 				return false
 			}
 			host.Terminal = terminalMosh
 			host.ForwardX11, host.AgentForward = false, false
-			host.InteractiveOnly = false
+			host.InteractiveOnly, host.DeviceConsole = false, false
 		default:
 			return false
 		}

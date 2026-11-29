@@ -3094,6 +3094,7 @@ var englishTools = ToolsMessages{
 	X11HintOther:                      "Check that your X server (Xorg or Xwayland) is running and DISPLAY is right, then open a new tab",
 	AgentForward:                      "Forward ssh-agent",
 	InteractiveOnly:                   "Interactive session only (no background probes)",
+	DeviceConsole:                     "Network device CLI (switch, router; no shell)",
 	AgentAccess:                       "Allow MCP agents to use this host",
 	AgentAccessNote:                   "Lets AI agents such as Claude Code use this host while Motty is closed. Connect to it once in Motty first, so its host key is trusted. Agents sign in with a key or a saved password.",
 	IdentitiesOnly:                    "Only use configured identities",

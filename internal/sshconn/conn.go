@@ -313,6 +313,13 @@ type Config struct {
 	// none of those may be sent to one. The cost is that the host's system and
 	// default shell stay unknown, and that directories cannot be followed.
 	InteractiveOnly bool
+	// DeviceConsole says the interactive session is a network device's command
+	// line rather than a shell: one command line at a time, a prompt when it
+	// returns, no shell syntax and no exit status. The shell is reported as
+	// shellkind.Console. A device takes nothing beside its CLI, so this implies
+	// InteractiveOnly. A server whose identification string names a device
+	// vendor is treated the same way without it.
+	DeviceConsole bool
 	// PrimaryShell says this connection will carry an interactive shell, so the
 	// optional command sessions must not open before it. sshd sends the
 	// connection's login message (PAM's MOTD, pam_lastlog) to the first session
@@ -332,6 +339,10 @@ type Config struct {
 	// Status. It must be safe to call from any goroutine and must not block.
 	Notify func()
 }
+
+// interactiveOnly reports whether the connection is confined to its interactive
+// session: by the owner's choice, or because that session is a device CLI.
+func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.
 type Conn struct {
@@ -788,7 +799,7 @@ func (conn *Conn) connect() error {
 	// until the answer arrives, so a guess that is about to be checked is not
 	// published at all.
 	guess := classifyBanner(serverVersion)
-	ask := !conn.config.InteractiveOnly && !conn.config.NoProbes && standardImplementation(serverVersion) &&
+	ask := !conn.config.interactiveOnly() && !conn.config.NoProbes && standardImplementation(serverVersion) &&
 		(guess == SystemUnknown || guess == SystemUbuntu || guess == SystemDebian)
 	conn.update(func(status *Status) {
 		status.Phase = PhaseConnected
@@ -897,7 +908,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	target := (Endpoint{Host: conn.config.Host, Port: conn.config.Port, User: conn.config.User}).normalized()
 	// Restricted gateways can end the transport on a global keepalive request;
 	// TCP probes detect a lost network path without sending SSH protocol traffic.
-	useTCP := keepAlive.UseTCP || conn.config.InteractiveOnly && endpoint.normalized() == target
+	useTCP := keepAlive.UseTCP || conn.config.interactiveOnly() && endpoint.normalized() == target
 	tcpKeepAlive := useTCP && configureTCPKeepAlive(socket, keepAlive)
 	if endpoint.normalized() == target {
 		conn.mu.Lock()
