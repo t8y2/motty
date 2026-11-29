@@ -4,11 +4,11 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/text"
 	layoutcore "motty/internal/workspace"
 )
 
 var (
+	hitNoteSideAdd     = tree.ID(notesHits, "side-add")
 	hitNoteSideOpen    = tree.ID(notesHits, "side-open")
 	hitNoteSideClose   = tree.ID(notesHits, "side-close")
 	hitNoteSideLinked  = tree.ID(notesHits, "side-linked")
@@ -16,7 +16,8 @@ var (
 	hitNoteSideRowOpen = tree.Sub(notesHits, tree.Name("side-row-open"))
 )
 
-// The browser owns its presentation state; it never selects an editing draft.
+// The sidebar keeps its own browsing state; its selected note is edited through
+// the library's draft, so the panel and the library never hold two copies.
 type noteSidebar struct {
 	open                         bool
 	inputVersion                 uint64
@@ -42,7 +43,10 @@ func (s *State) noteSidebarFor(id layoutcore.WorkspaceID) *noteSidebar {
 		s.noteSidebars = make(map[layoutcore.WorkspaceID]*noteSidebar)
 	}
 	if s.noteSidebars[id] == nil {
-		s.noteSidebars[id] = &noteSidebar{width: 400, fraction: .5, content: notesUI{noteDraft: &noteDraft{}}}
+		s.noteSidebars[id] = &noteSidebar{width: 400, fraction: .5, content: notesUI{
+			noteDraft: &noteDraft{},
+			view:      noteViewState{mode: notePreview},
+		}}
 		s.noteSidebars[id].content.view.expanded = map[string]bool{}
 	}
 	return s.noteSidebars[id]
@@ -67,6 +71,9 @@ func (v *noteSidebar) stopCapture() {
 	v.widthDragging, v.splitDragging = false, false
 	v.content.view.previewSelect.EndDrag()
 	v.content.view.pointerValid = false
+	if v.content.owner == &v.content {
+		v.content.owner = nil
+	}
 }
 func (s *State) noteBrowserNote(note savedNote) savedNote {
 	if buffer := s.notes.drafts[note.ID]; buffer != nil {
@@ -87,6 +94,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 	i := s.noteIndex(n.selected)
 	if i < 0 {
 		n.selected = ""
+		n.noteDraft = &noteDraft{}
 		n.view.clearPreviewSelection()
 		if n.imageCancel != nil {
 			n.imageCancel()
@@ -96,10 +104,13 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		n.imageSource = ""
 		return
 	}
-	note := s.noteBrowserNote(s.notes.list[i])
-	if n.body.String() != note.Body {
-		n.body = text.Editor{}
-		n.body.Insert(note.Body)
+	incoming := s.notes.list[i]
+	if n.noteDraft == nil || n.draft.ID != n.selected || s.notes.drafts[n.selected] != n.noteDraft {
+		// The panel edits the library's own draft, so text typed in either one
+		// is the same note with one undo history. A draft map that was reset
+		// (discarding changes on exit) leaves the panel holding an orphan; the
+		// identity check puts it back on the note the library now has.
+		n.noteDraft = s.noteBuffer(n.selected)
 		n.view.clearPreviewSelection()
 		if n.imageCancel != nil {
 			n.imageCancel()
@@ -107,8 +118,11 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		n.imageToken++
 		n.images = nil
 		n.imageSource = ""
+		return
 	}
-	n.draft = note
+	if !n.changed() && !n.composing() && string(mustNoteJSON(incoming)) != string(mustNoteJSON(n.draft)) {
+		applyNoteIncoming(n.noteDraft, incoming)
+	}
 }
 func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if id == hitNoteSideClose {
@@ -135,6 +149,26 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 		}
 	}()
 	n := &s.noteSidebarState().content
+	if id == hitNoteSideAdd {
+		s.addNote(n)
+		return true
+	}
+	if s.clickNoteLink(id) || s.clickNoteFindActions(id) {
+		return true
+	}
+	if i, ok := id.In(hitNoteModes); ok {
+		n.view.mode = []noteMode{noteSource, notePreview, noteSplit}[min(i, 2)]
+		n.view.focus = hitNoteBody
+		if n.view.mode == notePreview {
+			n.view.focus = id
+		}
+		s.save()
+		return true
+	}
+	if i, ok := id.In(hitNoteFormats); ok {
+		s.formatNote(i)
+		return true
+	}
 	if id == hitNoteSideExpand {
 		if n.query.String() == "" {
 			expand := s.noteSidebarCanExpandAll()
@@ -221,7 +255,13 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 			}
 		}
 	}
+	if e.Kind == gfx.PointerDown && (e.Target == hitNoteTitle || e.Target == hitNoteBody) && !s.activateNoteView(n) {
+		return gfx.EventResult{Handled: true}
+	}
 	if r := s.notePreviewSelectionPointer(e); r.Handled {
+		return r
+	}
+	if r := n.code.Pointer(e); r.Handled {
 		return r
 	}
 	if pointInRect(e.X, e.Y, v.bounds) || e.Kind == gfx.PointerExit {
@@ -234,6 +274,15 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 func (s *State) noteSidebarScroll(e gfx.ScrollEvent) gfx.EventResult {
+	n := &s.noteSidebarState().content
+	if n.sourceBounds.Width > 0 && pointInRect(e.X, e.Y, n.sourceBounds) {
+		step := e.DeltaY
+		if e.Pages != 0 {
+			step = e.StepYIn(1, n.sourceBounds.Height)
+		}
+		n.code.ScrollBy(0, step)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	// The tree and the preview are the page's scroll areas: WindowConfig gives
 	// the wheel to them before it reaches here.
 	return gfx.EventResult{}

@@ -22,6 +22,9 @@ type savedNoteSidebar struct {
 	Query    string   `json:"query,omitempty"`
 	All      bool     `json:"all,omitempty"`
 	Selected string   `json:"selected,omitempty"`
+	// Mode is how the panel shows its note, so a reader keeps reading and an
+	// editor keeps the source while the panel stays open across restarts.
+	Mode noteMode `json:"mode,omitempty"`
 }
 
 func (s *State) savedNoteSidebars() *savedNoteSidebars {
@@ -33,7 +36,7 @@ func (s *State) savedNoteSidebars() *savedNoteSidebars {
 		}
 		n := &v.content
 		s.syncNoteSidebarContent(n)
-		entry := savedNoteSidebar{Open: v.open, Width: v.width, Fraction: v.fraction, Query: n.query.String(), All: n.sideAll, Selected: n.selected}
+		entry := savedNoteSidebar{Open: v.open, Width: v.width, Fraction: v.fraction, Query: n.query.String(), All: n.sideAll, Selected: n.selected, Mode: n.view.mode}
 		for id, open := range n.view.expanded {
 			if open {
 				entry.Expanded = append(entry.Expanded, id)
@@ -71,6 +74,9 @@ func (s *State) restoreNoteSidebars(saved *savedNoteSidebars, legacyOpen bool) {
 		n.query.Insert(entry.Query)
 		v.observedQuery, v.lastQuery = entry.Query, entry.Query
 		n.sideAll = entry.All
+		if entry.Mode == noteSource || entry.Mode == noteSplit || entry.Mode == notePreview {
+			n.view.mode = entry.Mode
+		}
 		if s.noteIndex(entry.Selected) >= 0 {
 			n.selected = entry.Selected
 			s.syncNoteSidebarContent(n)

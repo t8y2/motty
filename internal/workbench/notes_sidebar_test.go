@@ -42,7 +42,7 @@ func TestNotesSidebarExpandAllIsIndependentAndDisabledDuringSearch(t *testing.T)
 		t.Fatal("second click must collapse all")
 	}
 }
-func TestNotesSidebarReadOnlyFilteringAndSharedDraft(t *testing.T) {
+func TestNotesSidebarFilteringAndSharedDraft(t *testing.T) {
 	s, _, _, _ := liveSession(t)
 	session, _ := s.sessionByIDPointer(s.activeSessionID)
 	s.hosts = []Host{session.host}
@@ -102,8 +102,11 @@ func TestNotesSidebarReadOnlyFilteringAndSharedDraft(t *testing.T) {
 	if len(s.notes.list) != 3 || s.notes.selected != "other" || s.notes.view.menu != "" {
 		t.Fatal("stale editing action mutated data")
 	}
-	if s.EditorFor(hitNoteBody) != nil || s.EditorFor(hitNoteTitle) != nil || s.EditorFor(hitNoteSearch) != &n.query {
-		t.Fatal("sidebar exposes editable content")
+	if s.EditorFor(hitNoteBody) == nil || s.EditorFor(hitNoteTitle) == nil || s.EditorFor(hitNoteSearch) != &n.query {
+		t.Fatal("sidebar does not offer the selected note for editing")
+	}
+	if s.EditorFor(hitNoteBody) != &s.notes.body {
+		t.Fatal("sidebar edits a copy instead of the library's draft")
 	}
 	s.Click(hitNoteSideLinked)
 	paint()
@@ -119,6 +122,62 @@ func TestNotesSidebarReadOnlyFilteringAndSharedDraft(t *testing.T) {
 	paint()
 	if n.selected != "" || n.imageSource != "" {
 		t.Fatal("deleted note remained open")
+	}
+}
+func TestNotesSidebarCreatesAndEditsNotes(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.notes.list = []savedNote{{ID: "one", Title: "One", Body: "saved"}}
+	s.activeSection = sectionTerminal
+	s.Click(hitNotesPanel)
+	n := &s.noteSidebarState().content
+	paint := func() {
+		var c gfx.Canvas
+		s.Paint(&c, gfx.Size{Width: 1200, Height: 800})
+	}
+	paint()
+	s.Click(hitNoteSideAdd)
+	paint()
+	if len(s.notes.list) != 2 || n.selected != s.notes.list[1].ID {
+		t.Fatal("the panel did not create and select a note")
+	}
+	if n.view.mode != noteSource {
+		t.Fatal("a new note did not open in source mode")
+	}
+	if !n.sideAll {
+		t.Fatal("the new note was hidden by the linked-only filter")
+	}
+	if s.EditorFor(hitNoteTitle) == nil || s.EditorFor(hitNoteBody) == nil {
+		t.Fatal("the new note is not editable in the panel")
+	}
+	s.EditorFor(hitNoteTitle).Insert("Runbook")
+	s.EditorFor(hitNoteBody).Insert("# Steps")
+	s.flushNoteDraft()
+	if got := s.notes.list[1]; got.Title != "Runbook" || got.Body != "# Steps" {
+		t.Fatalf("panel edits were not saved: %+v", got)
+	}
+	if s.notes.selected == n.selected {
+		t.Fatal("creating from the panel moved the library's selection")
+	}
+	clickNoteTreeRow(t, s, n, "one")
+	paint()
+	if n.selected != "one" || n.body.String() != "saved" {
+		t.Fatal("panel did not show the selected note's text")
+	}
+	body := s.EditorFor(hitNoteBody)
+	body.MoveTo(body.RuneCount(), false)
+	body.Insert("!")
+	s.flushNoteDraft()
+	if s.notes.list[0].Body != "saved!" {
+		t.Fatal("edit to the switched-to note was lost")
+	}
+	// Discarding unsaved changes on exit replaces the draft map; the panel must
+	// follow the restored note instead of keeping the orphaned draft.
+	s.notes.list[0].Body = "restored"
+	s.notes.drafts = map[string]*noteDraft{}
+	s.notes.noteDraft = &noteDraft{}
+	s.invalidateNoteViews()
+	if n.body.String() != "restored" {
+		t.Fatal("panel kept an orphaned draft after the library reset")
 	}
 }
 func TestNotesSidebarResizeScrollAndSelectionAreIndependent(t *testing.T) {
