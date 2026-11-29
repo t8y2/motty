@@ -145,6 +145,15 @@ func (state *State) openTerminalOnlyHome() {
 	}
 }
 
+// WindowShown is the window's app.Config.OnShow. A terminal-only window whose
+// last tab was closed hides instead of closing while the application stays in
+// the status area; brought back from there or the Dock, it opens on a fresh
+// terminal, as a terminal application's reopened window does, instead of
+// showing nothing.
+func (state *State) WindowShown() {
+	state.openTerminalOnlyHome()
+}
+
 // leaveClosedTerminalOnly is what a terminal-only window does once the user
 // has closed its last tab: it closes, as a terminal application's window does.
 // A host that cannot close the window gets a fresh terminal instead, so the

@@ -69,6 +69,33 @@ func TestClosingTheLastTerminalOnlyTabClosesTheWindow(t *testing.T) {
 	}
 }
 
+// With a status-area icon, closing the last tab hides the window instead of
+// closing it; brought back from the icon or the Dock, it opens on a terminal
+// rather than an empty window, and a window that still has its tab gets no
+// second one.
+func TestHiddenTerminalOnlyWindowComesBackOnATerminal(t *testing.T) {
+	options := testOptions(t)
+	options.CloseWindow = func() {} // hidden to the status area, as cmd/motty does
+	state := newTestState(t, options)
+	closeShells(t, state)
+	state.closeConfirmOff = true
+	state.setTerminalOnly(true)
+	state.openLocalTerminal()
+	state.WindowShown()
+	if len(state.sessions) != 1 {
+		t.Fatalf("showing a window with a tab left %d sessions, want 1", len(state.sessions))
+	}
+
+	state.Shortcut(gfx.KeyEvent{Modifiers: keymap.Primary, Text: "w", Key: gfx.Key('w')})
+	if len(state.sessions) != 0 {
+		t.Fatalf("%d sessions left after closing the only tab", len(state.sessions))
+	}
+	state.WindowShown()
+	if len(state.sessions) != 1 || !state.sessions[0].isLocal() || !state.terminalPage() {
+		t.Fatalf("shown again with %d sessions on section %d, want a local terminal in front", len(state.sessions), state.activeSection)
+	}
+}
+
 // The mode outlives the app, and a reopened window with no tab to restore
 // opens on a local terminal rather than the hosts page.
 func TestTerminalOnlyWindowOpensOnATerminal(t *testing.T) {
