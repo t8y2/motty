@@ -1394,7 +1394,6 @@ var englishAIPanel = AIPanelMessages{
 	Close:     "Close assistant",
 
 	NewConversation:       "New conversation",
-	History:               "Conversation history",
 	HistoryTitle:          "History",
 	HistoryEmpty:          "No saved conversations yet.",
 	HistoryOpen:           "Open conversation",

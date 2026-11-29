@@ -476,3 +476,34 @@ func TestStreamedAnswerKeepsEarlierTextAcrossKinds(t *testing.T) {
 		t.Fatalf("second answer = %q", got)
 	}
 }
+
+// Sending from the history page starts a fresh conversation: the page is for
+// reading, and a message left on it would otherwise continue a conversation
+// the reader cannot see. Sending also leaves the page, so the conversation it
+// started is the one on screen.
+func TestSendingFromTheHistoryPageStartsAFreshConversation(t *testing.T) {
+	model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
+		return textTurn("answered.")
+	}}
+	state, _ := assistantSession(t, model)
+	ask(state, "first question", agent.ModeAsk)
+	pumpUntil(t, state, "the first run to end", func() bool { return state.ai.run == nil })
+	firstSession := state.ai.session
+
+	// Open the history page over the conversation, then send from it.
+	state.ai.panel.history = true
+	ask(state, "second question", agent.ModeAsk)
+	if state.ai.panel.history {
+		t.Fatal("sending from the history page stayed on it")
+	}
+	if state.ai.session == firstSession {
+		t.Fatal("the message continued the conversation the page had covered")
+	}
+	pumpUntil(t, state, "the second run to end", func() bool { return state.ai.run == nil })
+	if len(state.ai.items) != 2 {
+		t.Fatalf("the fresh conversation has %d items, want the question and its answer", len(state.ai.items))
+	}
+	if !strings.Contains(state.ai.items[0].text, "second question") {
+		t.Fatalf("the fresh conversation starts with %q", state.ai.items[0].text)
+	}
+}

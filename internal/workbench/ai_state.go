@@ -863,6 +863,15 @@ func (state *State) dropEscalationApprovals() {
 // aiSend starts a request with the text in the input box. While a request runs
 // the box is an interjection instead; see aiInterject.
 func (state *State) aiSend() bool {
+	// The history page is for reading. Sending from it starts a fresh
+	// conversation instead of continuing one the reader cannot see, and an
+	// interjection while one runs jumps back to the conversation it belongs to.
+	if state.ai.panel.history {
+		if state.ai.run == nil {
+			state.aiNewConversation()
+		}
+		state.ai.panel.history = false
+	}
 	ai := &state.ai
 	if ai.run != nil {
 		return state.aiInterject()
