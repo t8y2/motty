@@ -917,10 +917,12 @@ func (state *State) saveWithResultMode(flushSync bool) (saveErr error) {
 }
 
 // saveWithResultWithoutRefresh is for a save made while another store holds a
-// lock that must not be re-entered. A conflict is returned to the caller, which
-// can reload shared state after releasing that lock.
+// lock that must not be re-entered. Neither a conflict nor the other windows'
+// reload happens here: both are returned to the caller, which runs them after
+// that lock is released. A caller that saved this way calls configurationSaved
+// itself once the lock is gone.
 func (state *State) saveWithResultWithoutRefresh() (saveErr error) {
-	return state.saveWithResultModeRecovery(false, false, true)
+	return state.saveWithResultModeRecovery(false, false, false)
 }
 
 func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notify bool) (saveErr error) {
