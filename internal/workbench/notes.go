@@ -336,12 +336,24 @@ func mustNoteJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 // moving the library's selection. Both focus its title so the next keystroke
 // names it, and the panel starts a new note in source mode because there is
 // nothing to preview yet.
+//
+// The panel shows the active host's notes unless the user asked for all of
+// them, so a note written there while it does belongs to that host: it is
+// linked to it, and stays in the list it was written in. Only a terminal with
+// no saved host, whose notes the filter could never show, shows all of them.
 func (s *State) addNote(n *notesUI) {
 	if !s.flushNoteDraft() {
 		return
 	}
 	now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
 	entry := savedNote{Revision: noteID(), ID: noteID(), Folder: n.folder, Order: len(s.notes.list), Created: now, Updated: now}
+	if n != &s.notes && !n.sideAll {
+		if host, ok := s.noteSidebarHost(); ok {
+			entry.Tags = []string{encodeNoteHost(host)}
+		} else {
+			n.sideAll = true
+		}
+	}
 	s.newLinkedNote(&entry)
 	s.notes.list = append(s.notes.list, entry)
 	if n == &s.notes {
@@ -351,10 +363,6 @@ func (s *State) addNote(n *notesUI) {
 		s.noteOpenAncestors(entry.Folder)
 	} else {
 		n.selected = entry.ID
-		// The panel shows only the active host's notes by default and a new
-		// note has no links, so unwrap the filter instead of creating a note
-		// the list would hide.
-		n.sideAll = true
 		n.view.mode = noteSource
 		n.setPreviewScroll(0)
 		n.view.clearPreviewSelection()

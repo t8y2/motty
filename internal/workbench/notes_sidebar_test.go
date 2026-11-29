@@ -143,7 +143,11 @@ func TestNotesSidebarCreatesAndEditsNotes(t *testing.T) {
 	if n.view.mode != noteSource {
 		t.Fatal("a new note did not open in source mode")
 	}
-	if !n.sideAll {
+	visible := false
+	for _, row := range n.view.treeScratch.rows {
+		visible = visible || !row.folder && row.id == n.selected
+	}
+	if !visible {
 		t.Fatal("the new note was hidden by the linked-only filter")
 	}
 	if s.EditorFor(hitNoteTitle) == nil || s.EditorFor(hitNoteBody) == nil {
@@ -158,6 +162,9 @@ func TestNotesSidebarCreatesAndEditsNotes(t *testing.T) {
 	if s.notes.selected == n.selected {
 		t.Fatal("creating from the panel moved the library's selection")
 	}
+	// "one" is linked to no host: the user shows all notes to reach it.
+	s.Click(hitNoteSideLinked)
+	paint()
 	clickNoteTreeRow(t, s, n, "one")
 	paint()
 	if n.selected != "one" || n.body.String() != "saved" {
@@ -392,4 +399,65 @@ func TestNotesSidebarLeavesCapturedMovesToTheHeldControl(t *testing.T) {
 	if held.Handled {
 		t.Fatal("a held control lost its move over the panel")
 	}
+}
+
+// A note written in the panel while it shows only the host's notes belongs to
+// that host: it is linked to it and stays in the list, which keeps showing only
+// the host's notes instead of turning to all of them.
+func TestANoteAddedBesideAHostIsLinkedToIt(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.activeSection = sectionTerminal
+	s.Click(hitNotesPanel)
+	n := &s.noteSidebarState().content
+	if n.sideAll {
+		t.Fatal("the panel does not open on the host's notes")
+	}
+	host, ok := s.noteSidebarHost()
+	if !ok {
+		t.Fatal("the live session has no saved host")
+	}
+	s.Click(hitNoteSideAdd)
+	if n.sideAll {
+		t.Fatal("adding a note turned Linked only off")
+	}
+	index := s.noteIndex(n.selected)
+	if index < 0 || !noteHasHost(s.notes.list[index].Tags, host.CatalogID) {
+		t.Fatalf("the new note is not linked to %q: %+v", host.CatalogID, s.notes.list)
+	}
+	s.Paint(&gfx.Canvas{}, gfx.Size{Width: 1200, Height: 800})
+	shown := false
+	for _, row := range n.view.treeScratch.rows {
+		shown = shown || !row.folder && row.id == n.selected
+	}
+	if !shown {
+		t.Fatal("the new note is hidden from the list it was written in")
+	}
+}
+
+// An empty list says so where its first row would be, not under an empty
+// tree at the panel's foot.
+func TestAnEmptyNoteListSaysSoAtTheTop(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.activeSection = sectionTerminal
+	s.notes.list = append(s.notes.list, savedNote{ID: "elsewhere", Revision: "r", Title: "Elsewhere"})
+	s.Click(hitNotesPanel)
+	var canvas gfx.Canvas
+	s.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	if rows := s.noteSidebarState().content.view.treeScratch.rows; len(rows) != 0 {
+		t.Fatalf("the host has no linked notes, yet the list shows %d rows", len(rows))
+	}
+	add, ok := hitByID(&canvas, hitNoteSideAdd)
+	if !ok {
+		t.Fatal("no New note button")
+	}
+	message := s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。")
+	for _, text := range canvas.Texts() {
+		if text.Value == message {
+			if text.Bounds.Y < add.Bounds.Y+add.Bounds.Height || text.Bounds.Y > add.Bounds.Y+add.Bounds.Height+80 {
+				t.Fatalf("the empty list's message is at %v, not under New note at %v", text.Bounds.Y, add.Bounds.Y+add.Bounds.Height)
+			}
+			return
+		}
+	}
+	t.Fatal("the empty list does not say no notes are linked to this host")
 }

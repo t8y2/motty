@@ -247,16 +247,22 @@ func (s *State) declareNoteSidebarTree(c ui.C, n *notesUI, width, height float32
 		area := ui.Column(c).Grow(1).FillWidth().MarginSides(6, 6, 6, 6).
 			HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 		area.Children(func() {
+			// An empty list says why, where its first row would be: nothing
+			// matches the search, the host has no notes linked to it while
+			// Linked only hides the rest, or there are no notes at all.
+			if len(rows) == 0 {
+				message := s.noteText("No notes yet.", "暂无笔记。")
+				switch {
+				case n.query.String() != "":
+					message = s.noteText("No matching notes.", "没有匹配的笔记。")
+				case !n.sideAll && len(s.notes.list) > 0:
+					message = s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。")
+				}
+				ui.Text(c, message).FontSize(12).Color(s.pal.muted).MarginSides(8, 0, 0, 8)
+			}
 			ui.Tree(c, &p.tree, len(rows), p.label, p.content).Grow(1).FillWidth().Scrollbars().
 				Label(s.noteText("Scroll notes", "滚动笔记"))
 			s.noteTreeChanges(n, true)
-			if len(rows) == 0 {
-				message := s.noteText("No notes yet.", "暂无笔记。")
-				if n.query.String() != "" {
-					message = s.noteText("No matching notes.", "没有匹配的笔记。")
-				}
-				ui.Text(c, message).FontSize(12).Color(s.pal.muted).MarginSides(8, 0, 0, 0)
-			}
 		})
 	})
 }
