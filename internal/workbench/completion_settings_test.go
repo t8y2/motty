@@ -26,9 +26,10 @@ import (
 
 func TestInlineSettingDisablesGhostButKeepsManualCompletion(t *testing.T) {
 	w := newCompletionWorld(t)
+	seedGhost(w, "git status")
 	w.type_("git statu")
 	if _, ok := w.state.commandGhost(w.session); !ok {
-		t.Fatal("the catalog did not offer a suggestion before disabling inline suggestions")
+		t.Fatal("the history did not offer a suggestion before disabling inline suggestions")
 	}
 	var saved savedState
 	if err := json.Unmarshal([]byte(`{"command_inline_suggest_off":true}`), &saved); err != nil {

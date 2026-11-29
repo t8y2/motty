@@ -234,7 +234,7 @@ func TestWin32InputTypingAndCompletion(t *testing.T) {
 		t.Fatalf("ghost2 = %q, %v; want %q, true", ghost2, ghostOk2, "heckout main")
 	}
 
-	// Catalog static ghost without history
+	// The catalog never draws a ghost, with Win32Input on or not (#320)
 	h2 := ghostWorld(t) // empty history
 	catalog, err := completion.Builtin()
 	if err != nil {
@@ -255,8 +255,8 @@ func TestWin32InputTypingAndCompletion(t *testing.T) {
 		h2.state.Wake()
 	}
 	ghostStatic, okStatic := h2.ghost()
-	if !okStatic || ghostStatic != "s" {
-		t.Fatalf("staticGhost with Win32Input on = %q, %v; want %q, true", ghostStatic, okStatic, "s")
+	if okStatic {
+		t.Fatalf("catalog ghost with Win32Input on = %q; want none", ghostStatic)
 	}
 }
 

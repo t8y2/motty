@@ -205,8 +205,18 @@ func TestCompletionRegressionClearCompletionWakesAnIdleWindow(t *testing.T) {
 	s.history.clear = nil
 }
 
-func TestCompletionRegressionStaticGhostDrainsBeforeAccepting(t *testing.T) {
+// seedGhost makes command a remembered line of the session's host, the source
+// of the inline suggestion.
+func seedGhost(w *completionWorld, command string) {
+	w.state.history.on = true
+	w.state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(w.session): {{Command: command, Count: 1, Used: time.Now()}},
+	}
+}
+
+func TestCompletionRegressionStaleGhostDrainsBeforeAccepting(t *testing.T) {
 	w := newCompletionWorld(t)
+	seedGhost(w, "git status")
 	w.type_("git statu")
 	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "s" {
 		t.Fatalf("no expected ghost: %q %v", rest, ok)
@@ -215,7 +225,7 @@ func TestCompletionRegressionStaticGhostDrainsBeforeAccepting(t *testing.T) {
 	w.shell.say("\x1b]133;C;motty=" + w.session.term.folderToken + "\x07")
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: terminalHit(w.state, 0)})
 	if got := w.shell.typed(); got != before {
-		t.Fatalf("stale static suffix reached running program: %q", got[len(before):])
+		t.Fatalf("stale suffix reached running program: %q", got[len(before):])
 	}
 }
 
@@ -254,6 +264,7 @@ func TestCompletionUpdateWaitsForItsBaseline(t *testing.T) {
 
 func TestCompletionWaitsForAcceptedTextToEcho(t *testing.T) {
 	w := newCompletionWorld(t)
+	seedGhost(w, "git status")
 	w.type_("git statu")
 	w.shell.onWrite = nil
 	before := w.shell.typed()

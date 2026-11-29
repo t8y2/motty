@@ -14,7 +14,9 @@ import (
 
 // Inline command suggestions: the rest of a command that the line being typed
 // most likely continues into, drawn dim after the cursor, taken with Right or
-// End (a word at a time with Alt or Ctrl+Right).
+// End (a word at a time with Alt or Ctrl+Right). It comes from what the user
+// typed and configured, never from the public catalog: a hint accepted with one
+// key must not guess, and the completion list is where the catalog is offered.
 //
 // Ownership: the line comes from the emulator's screen and the candidates from
 // the command history, both application state, and what is accepted is typed
@@ -79,68 +81,56 @@ func (state *State) noteGhostEntry(key, command string, used time.Time) {
 // commandGhost is the rest of the command the line being typed in the session
 // continues into, when one is to be offered. The host's history comes first;
 // when it has no match, what the user typed on their other hosts is tried
-// (#219), and a single catalog candidate is offered last, so a host with
-// learning off still gets public completions.
-func (state *State) commandGhost(session *Session) (string, bool) {
-	rest, _, ok := state.commandGhostSource(session)
-	return rest, ok
-}
-
-// commandGhostSource also reports whether the suggestion came from the
-// catalog. Only that text is revalidated before it is typed; history is the
-// user's own input.
-func (state *State) commandGhostSource(session *Session) (rest string, fromCatalog, ok bool) {
+// (#219), and a configured quick command is offered last (#320). The public
+// catalog is left to the completion list: a hint taken with one key must not
+// guess, and everything here is the user's own text.
+func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 	h := &state.history
 	if h.suggestOff || h.inlineOff || session == nil || session.term == nil || session.term.shell == nil {
-		return "", false, false
+		return "", false
 	}
 	// Accepting is checked against one terminal's prompt and never typed into
 	// several at once, so a suggestion that could not be accepted is not shown.
 	if state.broadcastOn() {
-		return "", false, false
+		return "", false
 	}
 	t := session.term
 	if t.suggestionPending != nil || t.preedit.Composing || !t.screen.Cursor().Visible {
-		return "", false, false
+		return "", false
 	}
 	// The completion list already names the candidates; a ghost beside it would
 	// repeat them and make Tab ambiguous when it is the accept key.
 	if state.completion.list.active {
-		return "", false, false
+		return "", false
 	}
 	if _, _, _, predicting := t.prediction.overlay(state.now()); predicting {
-		return "", false, false
+		return "", false
 	}
 	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})
 	if !ok {
-		return "", false, false
+		return "", false
 	}
 	// Without the shell's own marker the line may be a program's, not a shell
 	// prompt; the ghost stays out of programs just as the list does (#783). The
 	// prompt text is read only when there is no marker to trust: the integrated
 	// path paints on every frame and must not allocate for it.
-	screenProof := false
 	if !t.inputGuard.active {
 		if _, prompt, ok := t.recorder.LinePrompt(cmdhistory.TermScreen{Term: t.screen}); !ok || cmdhistory.ProgramPrompt(prompt) {
-			return "", false, false
+			return "", false
 		}
-		screenProof = state.terminalOwnedByShell(session)
 	}
 	if h.on && state.historyAvailable(session) && !session.host.NoHistory {
 		if rest, ok := cmdhistory.Suggest(state.commandGhostEntries(session), line); ok {
-			return rest, false, true
+			return rest, true
 		}
 		if rest, ok := cmdhistory.Suggest(state.everyGhostEntries(), line); ok {
-			return rest, false, true
+			return rest, true
 		}
 	}
 	if !session.host.NoHistory {
-		if rest, ok := state.snippetGhost(line); ok {
-			return rest, false, true
-		}
+		return state.snippetGhost(line)
 	}
-	rest, ok = state.staticGhost(session, line, screenProof)
-	return rest, ok, ok
+	return "", false
 }
 
 // snippetGhost is the rest of a configured quick command the line continues
@@ -200,7 +190,7 @@ func snippetHintCandidate(line, command string) bool {
 // acceptGhost types the offered text, or its first word, into the shell. It
 // reports false when there is nothing on offer, leaving the key to the shell.
 func (state *State) acceptGhost(session *Session, word bool) bool {
-	rest, fromCatalog, ok := state.commandGhostSource(session)
+	rest, ok := state.commandGhost(session)
 	if !ok {
 		return false
 	}
@@ -215,15 +205,14 @@ func (state *State) acceptGhost(session *Session, word bool) bool {
 	}
 	// Unlike the initial paint, this lookup sees all output already queued.
 	// A rejected acceptance is consumed; it must not become a program key.
-	now, nowFromCatalog, ok := state.commandGhostSource(current)
+	now, ok := state.commandGhost(current)
 	if !ok || now != rest {
 		return true
 	}
-	fromCatalog = nowFromCatalog
 	if word {
 		rest = firstWord(rest)
 	}
-	state.sendSuggestion(current, rest, fromCatalog)
+	state.sendSuggestion(current, rest, false)
 	return true
 }
 

@@ -424,6 +424,7 @@ func TestCompletionShortcutOpensUnderOff(t *testing.T) {
 // opens for it when there is no inline suggestion to show it.
 func TestCompletionAutoListLeavesAUniqueMatchToTheGhost(t *testing.T) {
 	w := newCompletionWorld(t)
+	seedGhost(w, "git status")
 	w.type_("git statu")
 	for index := 0; index < 10; index++ {
 		w.state.Wake()
@@ -511,38 +512,55 @@ func TestCompletionNeedsAConfirmedPrompt(t *testing.T) {
 	}
 }
 
-func TestCompletionGhostUsesTheCatalogOnlyWhenUnique(t *testing.T) {
+// The public catalog is the list's to offer: a hint taken with one key must not
+// guess (#320). What the user typed or configured is the ghost's only source.
+func TestCompletionGhostNeverUsesTheCatalog(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.type_("git statu")
-	rest, ok := w.state.commandGhost(w.session)
-	if !ok || rest != "s" {
-		t.Fatalf("ghost %q ok=%v", rest, ok)
+	if rest, ok := w.state.commandGhost(w.session); ok {
+		t.Fatalf("the catalog drew a ghost %q", rest)
+	}
+	w.state.openCompletions()
+	if !w.state.completion.list.active || w.state.completion.list.candidates[0].Insert != "s" {
+		t.Fatalf("the list lost the catalog: %+v", w.state.completion.list.candidates)
+	}
+}
+
+func TestCompletionGhostFollowsHistoryThenQuickCommands(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.snippets.list = []snippet{{Name: "status", Command: "git status --short"}}
+	w.type_("git statu")
+	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "s --short" {
+		t.Fatalf("quick command ghost %q ok=%v", rest, ok)
+	}
+	seedGhost(w, "git status -sb")
+	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "s -sb" {
+		t.Fatalf("history did not outrank the quick command: %q ok=%v", rest, ok)
 	}
 	w.session.host.NoHistory = true
 	if _, ok := w.state.commandGhost(w.session); ok {
 		t.Fatal("NoHistory still offered a ghost")
 	}
-	other := newCompletionWorld(t)
-	other.type_("git chec")
-	if _, ok := other.state.commandGhost(other.session); ok {
-		t.Fatal("an ambiguous prefix offered a ghost")
-	}
 }
 
 // docker compose is a CLI plugin, so the catalog imports it as its own
-// docker-compose root; it must still be reachable below docker, including the
-// ghost that is the only offer in inline mode (#857).
+// docker-compose root; it must still be reachable below docker in the list (#857).
 func TestCompletionReachesPluginSubcommands(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.type_("docker comp")
-	rest, ok := w.state.commandGhost(w.session)
-	if !ok || rest != "ose" {
-		t.Fatalf("ghost %q ok=%v", rest, ok)
+	w.state.openCompletions()
+	list := &w.state.completion.list
+	found := false
+	for _, candidate := range list.candidates {
+		found = found || candidate.Insert == "ose"
 	}
+	if !found {
+		t.Fatalf("docker comp = %+v", list.candidates)
+	}
+	w.state.closeCompletionList()
 
 	w.type_("ose up --de")
 	w.state.openCompletions()
-	list := &w.state.completion.list
 	if !list.active {
 		t.Fatal("no list for docker compose up")
 	}

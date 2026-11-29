@@ -669,20 +669,12 @@ func (state *State) completionEligible(session *Session) bool {
 }
 
 // completionReady holds the eligibility conditions that do not depend on how
-// the prompt is proven. A caller that has already read the screen line can
-// reuse that proof through completionEligibleWithScreenProof instead of making
-// the recorder scan the screen again.
+// the prompt is proven.
 func (state *State) completionReady(session *Session) bool {
 	if session == nil || session.term == nil || session.host.NoHistory {
 		return false
 	}
 	return session.term.suggestionPending == nil && !session.term.preedit.Composing
-}
-
-// completionEligibleWithScreenProof is completionEligible for a caller that
-// already established the screen prompt for this line.
-func (state *State) completionEligibleWithScreenProof(session *Session, screenProof bool) bool {
-	return state.completionReady(session) && (screenProof || state.inputGuardAvailable(session))
 }
 
 // completionScreenPrompt is the prompt proof for a shell that reports no
@@ -1615,22 +1607,4 @@ func humanRelativeTime(now, t time.Time, m i18n.CompletionMessages) string {
 	default:
 		return fmt.Sprintf(m.TimeYearsFmt, int(d/(365*24*time.Hour)))
 	}
-}
-
-// staticGhost is the inline suggestion the catalog adds when history has none:
-// only when exactly one candidate exists, so the ghost never guesses.
-// screenProof is the proof commandGhostSource already read from the screen.
-func (state *State) staticGhost(session *Session, line string, screenProof bool) (string, bool) {
-	if strings.TrimSpace(line) == "" || cmdhistory.Secret(line) || !state.completionEligibleWithScreenProof(session, screenProof) {
-		return "", false
-	}
-	catalog := state.completionCatalog()
-	if catalog == nil {
-		return "", false
-	}
-	result := completion.Complete(catalog, line)
-	if result.Suppressed || len(result.Candidates) != 1 {
-		return "", false
-	}
-	return result.Candidates[0].Insert, result.Candidates[0].Insert != ""
 }
