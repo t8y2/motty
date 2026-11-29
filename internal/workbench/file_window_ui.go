@@ -43,6 +43,7 @@ var (
 	hitDocumentConfirmUpload = tree.ID(documentHits, "confirm-upload")
 	hitDocumentUploadConfirm = tree.ID(documentHits, "upload-confirm")
 	hitDocumentLocation      = tree.ID(documentHits, "location")
+	hitDocumentPath          = tree.ID(documentHits, "path")
 	hitDocumentStatus        = tree.ID(documentHits, "status")
 	hitDocumentDiffScroll    = tree.ID(documentHits, "diff-scroll-v")
 	hitDocumentDiffScrollX   = tree.ID(documentHits, "diff-scroll-h")
@@ -149,6 +150,7 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 				d.owner.fileWindows.declareTabsSection(c, bounds.Width)
 				ui.Divider(c).Background(theme.Border)
 			}
+			d.declareLocationRow(c)
 			if d.problem != "" {
 				ui.Paragraph(c, d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
@@ -204,6 +206,24 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 	// A note that could not be saved asks in this window too, not only in the
 	// workbench window behind it.
 	d.owner.declareNoteExit(c)
+}
+
+// declareLocationRow declares a single-line bar showing the active document's
+// full path above the editor/preview area so users can see it without hovering.
+func (d *fileDocument) declareLocationRow(c ui.C) {
+	if d.location == "" {
+		return
+	}
+	theme := d.owner.Theme()
+	hint := d.location
+	if d.source != "" {
+		hint = d.source + " · " + d.location
+	}
+	ui.Row(c).FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Text(c, d.location).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
+			Ellipsis().LineHeight(20).Grow(1).
+			HitWith(hitDocumentPath, d.location, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: hint})
+	})
 }
 
 // declareEncoding declares the footer's encoding select: a label and the page's

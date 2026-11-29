@@ -131,6 +131,7 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 					}
 				}
 				foundTabHint := false
+				foundPath := false
 				foundReload, foundSave := false, false
 				var encoding gfx.Rect
 				for _, hit := range view.Snapshot().Hits {
@@ -143,6 +144,16 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 					}
 					if hit.ID == hitDocumentLocation {
 						t.Fatal("the document name was painted twice")
+					}
+					if hit.ID == hitDocumentPath {
+						foundPath = true
+						if hit.Label != d.location {
+							t.Fatalf("document path label = %q, want %q", hit.Label, d.location)
+						}
+						if hit.Hint != d.source+" · "+d.location {
+							t.Fatalf("document path hint = %q, want %q", hit.Hint, d.source+" · "+d.location)
+						}
+						checkBounds(hit.Bounds)
 					}
 					if hit.ID == hitDocumentInput {
 						checkBounds(hit.Bounds)
@@ -162,6 +173,9 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 				}
 				if !foundTabHint {
 					t.Fatal("missing document tab hint")
+				}
+				if !foundPath {
+					t.Fatal("missing document path row")
 				}
 				if !foundReload || !foundSave {
 					t.Fatal("missing footer reload or save button")
