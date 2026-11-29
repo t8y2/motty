@@ -823,8 +823,26 @@ func (state *State) aiCopyAnswer() {
 
 // aiPanelSend sends the message box; the model line is read from the settings,
 // so a send without a model only tells the user how to get one.
+//
+// The history page is for reading, so a question sent from it starts a
+// conversation of its own instead of continuing the one the page covers, and
+// the page gives way to it once it goes out. An interjection while a request
+// runs belongs to that request's conversation, which the page gives way to.
+// Only the user's own send does this: a queued interjection or a retry the
+// assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
-	state.aiSend()
+	ai := &state.ai
+	if !ai.panel.history {
+		state.aiSend()
+		return
+	}
+	if ai.run != nil {
+		if state.aiInterject() {
+			ai.panel.history = false
+		}
+		return
+	}
+	state.aiSendIn(true)
 }
 
 // aiPanelLoadHistory reads the saved conversations for the history list.

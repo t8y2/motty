@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/attach"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
@@ -479,10 +481,15 @@ func TestStreamedAnswerKeepsEarlierTextAcrossKinds(t *testing.T) {
 
 // Sending from the history page starts a fresh conversation: the page is for
 // reading, and a message left on it would otherwise continue a conversation
-// the reader cannot see. Sending also leaves the page, so the conversation it
-// started is the one on screen.
+// the reader cannot see. The page gives way to the conversation it started, and
+// a file waiting in the message box goes out with the question (#1828).
 func TestSendingFromTheHistoryPageStartsAFreshConversation(t *testing.T) {
+	var mu sync.Mutex
+	var last string
 	model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
+		mu.Lock()
+		last = request.Messages[len(request.Messages)-1].Text
+		mu.Unlock()
 		return textTurn("answered.")
 	}}
 	state, _ := assistantSession(t, model)
@@ -491,8 +498,12 @@ func TestSendingFromTheHistoryPageStartsAFreshConversation(t *testing.T) {
 	firstSession := state.ai.session
 
 	// Open the history page over the conversation, then send from it.
-	state.ai.panel.history = true
-	ask(state, "second question", agent.ModeAsk)
+	state.toggleAIHistory()
+	attachment := aiAttachment{}
+	attachment.file = attach.File{Name: "notes.txt", Kind: attach.KindText, Text: "attached body", Lines: 1}
+	state.ai.attachments = append(state.ai.attachments, attachment)
+	state.ai.input.Insert("second question")
+	state.aiPanelSend()
 	if state.ai.panel.history {
 		t.Fatal("sending from the history page stayed on it")
 	}
@@ -500,10 +511,45 @@ func TestSendingFromTheHistoryPageStartsAFreshConversation(t *testing.T) {
 		t.Fatal("the message continued the conversation the page had covered")
 	}
 	pumpUntil(t, state, "the second run to end", func() bool { return state.ai.run == nil })
-	if len(state.ai.items) != 2 {
-		t.Fatalf("the fresh conversation has %d items, want the question and its answer", len(state.ai.items))
+	asked := false
+	for _, item := range state.ai.items {
+		if strings.Contains(item.text, "first question") {
+			t.Fatalf("the fresh conversation still shows the covered one: %q", item.text)
+		}
+		if item.kind == aiUser && strings.Contains(item.text, "second question") {
+			asked = len(item.attachments) == 1
+		}
 	}
-	if !strings.Contains(state.ai.items[0].text, "second question") {
-		t.Fatalf("the fresh conversation starts with %q", state.ai.items[0].text)
+	if !asked {
+		t.Fatal("the fresh conversation does not show the question with its file")
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(last, "attached body") {
+		t.Fatalf("the file waiting in the message box did not go out with the question: %q", last)
+	}
+}
+
+// Only a question that goes out leaves the history page: an empty send keeps
+// the page and the conversation it covers, and an interjection the assistant
+// sends once its run ends continues that run's conversation even while the
+// page is open.
+func TestHistoryPageKeepsTheConversationUntilAQuestionGoesOut(t *testing.T) {
+	model := &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("answered.") }}
+	state, _ := assistantSession(t, model)
+	ask(state, "first question", agent.ModeAsk)
+	pumpUntil(t, state, "the first run to end", func() bool { return state.ai.run == nil })
+	firstSession, items := state.ai.session, len(state.ai.items)
+
+	state.toggleAIHistory()
+	state.aiPanelSend()
+	if !state.ai.panel.history || state.ai.session != firstSession || len(state.ai.items) != items {
+		t.Fatalf("an empty send left the page (%v) or the conversation (%q, %d items)", state.ai.panel.history, state.ai.session, len(state.ai.items))
+	}
+
+	state.aiSendQueued("queued question")
+	if state.ai.session != firstSession {
+		t.Fatal("a queued interjection sent while the page was open started another conversation")
+	}
+	pumpUntil(t, state, "the queued run to end", func() bool { return state.ai.run == nil })
 }
