@@ -18,7 +18,6 @@ import (
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"motty/internal/aiproviderimport"
-	"motty/internal/applaunch"
 	"motty/internal/buildinfo"
 	"motty/internal/diag"
 	"motty/internal/linkwatch"
@@ -457,7 +456,7 @@ func (options Options) withDefaults() Options {
 		options.RevealPath = app.RevealPath
 	}
 	if options.LaunchCustomEditor == nil {
-		options.LaunchCustomEditor = applaunch.Open
+		options.LaunchCustomEditor = app.OpenWith
 	}
 	if options.FileIcon == nil {
 		options.FileIcon = app.FileIcon

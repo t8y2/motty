@@ -190,6 +190,21 @@ func (state *State) pasteRemoteClipboardToLocal(view *sftpView, clip sftpClipboa
 	return true
 }
 
+// sftpPasteReady reports whether a paste onto the side view shows has anything
+// to paste. The local side pastes the server files copied last or the rows it
+// cut. A server side pastes server files, or the files the system clipboard
+// holds, which is only known once the paste runs; but not a cut of this
+// computer's rows: a cut promises a move, and pasting it on a server would be an
+// upload that leaves the originals behind. An upload is a copy, and the copy
+// chord offers it.
+func (state *State) sftpPasteReady(view *sftpView) bool {
+	clip := state.sftpRemoteClipboard()
+	if view.local {
+		return !clip.empty()
+	}
+	return view.worker != nil && !(clip.local && clip.cut)
+}
+
 // pasteSFTPClipboard pastes onto the side the docked panel shows: server files
 // another panel copied become a server-to-server copy into this server's
 // folder, and files the system clipboard holds are uploaded. On the local side
@@ -215,25 +230,9 @@ func (state *State) pasteSFTPClipboard(view *sftpView) bool {
 	if view.worker == nil || view.busy {
 		return false
 	}
-	// Handing a cut to a server copies it: the server never learns where the
-	// originals were, so it cannot remove them.
 	if clip.local && clip.cut {
-		queued := 0
-		for _, entry := range clip.entries {
-			source := filepath.Join(clip.sourceDir, entry.Name)
-			info, err := os.Lstat(source)
-			if err != nil {
-				continue
-			}
-			state.queueSFTPUploadTo(view, source, info.IsDir(), folder.path)
-			queued++
-		}
-		if queued == 0 {
-			return false
-		}
-		state.setSFTPRemoteClipboard(sftpClipboard{})
-		state.status = fmt.Sprintf(state.messages.SFTPCutCopiedFmt, queued, folder.path)
-		return true
+		// A cut moves; see sftpPasteReady.
+		return false
 	}
 	if view.local {
 		return state.pasteRemoteClipboardToLocal(view, clip, folder.path)
@@ -332,23 +331,8 @@ func (w *sftpWindow) pasteClipboard() {
 	if target == "" {
 		return
 	}
-	// A cut handed to a server copies: the server cannot remove the originals.
 	if clip.local && clip.cut {
-		queued := 0
-		for _, entry := range clip.entries {
-			source := filepath.Join(clip.sourceDir, entry.Name)
-			info, err := os.Lstat(source)
-			if err != nil {
-				continue
-			}
-			w.queueEntries(true, []sftpclient.Entry{{Name: entry.Name, Mode: info.Mode()}}, clip.sourceDir, target)
-			queued++
-		}
-		if queued > 0 {
-			w.owner.setSFTPRemoteClipboard(sftpClipboard{})
-			w.notices.show(w.owner.messages.SFTPWindow.Title,
-				fmt.Sprintf(w.owner.messages.SFTPCutCopiedFmt, queued, target), components.ToastSuccess)
-		}
+		// A cut moves; see sftpPasteReady.
 		return
 	}
 	if !clip.empty() && clip.open != nil {

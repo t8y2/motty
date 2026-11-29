@@ -1246,7 +1246,6 @@ var ChineseMessages = Messages{
 	SFTPUploadedFmt:             "已上传 %s 到 %s",
 	SFTPCopiedFmt:               "已复制 %s 到 %s",
 	SFTPCopiedCountFmt:          "已复制 %d 项到 %s",
-	SFTPCutCopiedFmt:            "跨端剪切按复制处理：已复制 %d 项到 %s，源文件保留在原处",
 	SFTPUploadDirectoryTitle:    "选择要上传的文件夹",
 	SFTPDownloadDirectoryTitle:  "选择下载目录",
 	SFTPTransferQueue:           "传输队列",

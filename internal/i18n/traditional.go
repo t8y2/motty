@@ -1246,7 +1246,6 @@ var TraditionalMessages = Messages{
 	SFTPUploadedFmt:             "已上傳 %s 到 %s",
 	SFTPCopiedFmt:               "已複製 %s 到 %s",
 	SFTPCopiedCountFmt:          "已複製 %d 項到 %s",
-	SFTPCutCopiedFmt:            "跨端剪下按複製處理：已複製 %d 項到 %s，原始檔保留在原處",
 	SFTPUploadDirectoryTitle:    "選擇要上傳的資料夾",
 	SFTPDownloadDirectoryTitle:  "選擇下載目錄",
 	SFTPTransferQueue:           "傳輸佇列",

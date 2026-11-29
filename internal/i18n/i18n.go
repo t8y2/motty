@@ -1266,7 +1266,6 @@ type Messages struct {
 	SFTPUploadedFmt             string
 	SFTPCopiedFmt               string
 	SFTPCopiedCountFmt          string
-	SFTPCutCopiedFmt            string
 	SFTPUploadDirectoryTitle    string
 	SFTPDownloadDirectoryTitle  string
 	SFTPTransferQueue           string

@@ -1,12 +1,9 @@
 package workbench
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"motty/internal/sftpclient"
 )
 
 // The issue this covers: the file panel offered copying, but no way to move a
@@ -106,9 +103,10 @@ func TestCutIsOfferedOnlyForLocalRows(t *testing.T) {
 	}
 }
 
-// Handing a cut to a server copies it, because the server never learns where
-// the originals were, and the panel says so.
-func TestCutHandedToAServerCopies(t *testing.T) {
+// A cut promises a move, and a server cannot take one from this computer: its
+// paste is not offered there, nothing is uploaded, and the cut stays for a
+// paste on this computer.
+func TestCutIsNotPastedOntoAServer(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	dir := localFixture(t)
 	view := openLocalPane(t, state, session, dir)
@@ -122,21 +120,23 @@ func TestCutHandedToAServerCopies(t *testing.T) {
 		t.Fatal("the panel did not go back to the server side")
 	}
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy })
-	target := view.active().path
-	if !state.pasteSFTPClipboard(view) {
-		t.Fatal("a cut was not pasted onto the server")
+	if state.sftpPasteReady(view) {
+		t.Fatal("the server side offers to paste a cut")
 	}
-	if want := fmt.Sprintf(state.messages.SFTPCutCopiedFmt, 1, target); state.status != want {
-		t.Fatalf("paste status = %q, want %q", state.status, want)
+	if state.pasteSFTPClipboard(view) {
+		t.Fatal("a cut was pasted onto the server")
 	}
-	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
-	})
+	if len(view.transfers) != 0 {
+		t.Fatalf("transfers = %+v, want none", view.transfers)
+	}
 	remote.mu.Lock()
-	_, copied := remote.files["/home/test/report.txt"]
+	_, uploaded := remote.files["/home/test/report.txt"]
 	remote.mu.Unlock()
-	if !copied {
-		t.Fatal("the cut file was not copied to the server")
+	if uploaded {
+		t.Fatal("the cut file was uploaded")
+	}
+	if clip := state.sftpRemoteClipboard(); !clip.cut || !clip.local {
+		t.Fatalf("clipboard = %+v, want the cut kept", clip)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "report.txt")); err != nil {
 		t.Fatalf("the local original went away: %v", err)

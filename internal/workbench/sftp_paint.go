@@ -388,10 +388,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 					}
 					// The bar carries the row menu's common actions, so a new file, a
 					// paste or a file's properties never need a right-click.
-					pasteReady := view.worker != nil
-					if local {
-						pasteReady = !state.sftpRemoteClipboard().empty()
-					}
+					pasteReady := state.sftpPasteReady(view)
 					if selectedCount == 0 {
 						// A folder's own actions are on the header above; the bar
 						// carries the one row action that needs no row chosen.
@@ -1474,6 +1471,17 @@ func (state *State) declareSFTPChmodGrid(c ui.C, view *sftpView) [9]ui.Box {
 // panelHeaderMenuRows is the docked panel's More menu: the actions its narrow
 // header could not fit, the history, the filters, follow and the editor, and the
 // folder-size action. The rows keep the identities its dispatcher knows.
+// sftpHeaderToolShown reports whether the docked panel's header shows the
+// button with this identity, rather than leaving it to the overflow menu.
+func (state *State) sftpHeaderToolShown(id gfx.ID) bool {
+	for _, tool := range state.chrome.sftpPanel.headerTools {
+		if tool.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menuRows {
 	m := state.messages
 	tools := m.Tools
@@ -1502,21 +1510,17 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 		}
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
-	hiddenIcon, hiddenLabel := uint8(iconEyeOff), tools.FilesShowHidden
-	if folder.showHidden {
-		hiddenIcon, hiddenLabel = iconEye, tools.FilesHideHidden
-	}
-	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderHidden, Label: hiddenLabel, Icon: lucideIcons[hiddenIcon], Kind: components.ContextMenuCheckbox, Checked: folder.showHidden})
-	// Follow keeps a permanent button of its own, so the menu only carries it
-	// when the bar had no room for that button and the row is the way in.
-	followShown := false
-	for _, tool := range state.chrome.sftpPanel.headerTools {
-		if tool.id == hitSFTPFollowToggle {
-			followShown = true
-			break
+	// A toggle with a button on the bar is not repeated here: the menu carries
+	// it only while the bar does not. The eye is on the bar while hidden entries
+	// show, so the row is how they are turned on.
+	if !state.sftpHeaderToolShown(hitSFTPHiddenToggle) {
+		hiddenIcon, hiddenLabel := uint8(iconEyeOff), tools.FilesShowHidden
+		if folder.showHidden {
+			hiddenIcon, hiddenLabel = iconEye, tools.FilesHideHidden
 		}
+		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderHidden, Label: hiddenLabel, Icon: lucideIcons[hiddenIcon], Kind: components.ContextMenuCheckbox, Checked: folder.showHidden})
 	}
-	if !followShown {
+	if !state.sftpHeaderToolShown(hitSFTPFollowToggle) {
 		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFollow, Label: tools.FilesFollow, Icon: lucideIcons[iconFollowFolder], Kind: components.ContextMenuCheckbox, Checked: !state.sftpFollowOff})
 	}
 	if label, disabled := state.sftpEditorItem(view, folder); label != "" {

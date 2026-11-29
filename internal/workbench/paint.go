@@ -137,6 +137,8 @@ const (
 	iconSFTPNewDirectory
 	// The window bar's switch into and out of the local-terminal-only interface.
 	iconSquareTerminal
+	// The file rows' cut, beside copy and paste.
+	iconScissors
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -2897,6 +2899,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconSearch:         icons.Search,
 	iconTerminal:       icons.Terminal,
 	iconSquareTerminal: icons.SquareTerminal,
+	iconScissors:       icons.Scissors,
 	iconSerial:         icons.Serial,
 	iconPlus:           icons.Plus,
 	iconSun:            icons.Sun,

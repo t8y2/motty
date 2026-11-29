@@ -676,6 +676,11 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
 		return result
 	}
+	if action == shortcutCut {
+		// Only file rows cut. Anywhere else the chord belongs to what has the
+		// keyboard: Ctrl+X to nano or readline, Shift+Delete to the shell.
+		return gfx.EventResult{}
+	}
 	if action == shortcutNone {
 		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal && !state.terminalOnly {
 			if !event.Repeat {
