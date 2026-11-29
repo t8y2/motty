@@ -945,7 +945,6 @@ type State struct {
 	monitorResizeSession    uint32
 	monitorMenuSession      uint32
 	monitorWidth            float32
-	sftpPanelSide           layoutcore.ContextSide
 	sftpPanelWidth          float32
 	sftpBookmarks           []sftpBookmark
 	sftpLocalBookmarks      []string

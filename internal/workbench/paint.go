@@ -289,10 +289,15 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	}
 	// The section and assistant are sibling cards, separated by the same margin
-	// the cards keep from the window's right and bottom edges.
-	cardRight := sectionCardMargin
+	// the cards keep from the window's edges. The assistant stands on the side
+	// its tool is on (panel_side.go).
+	cardRight, cardAssistant := sectionCardMargin, float32(0)
 	if reserve := state.aiSectionReserve(size); reserve > 0 {
-		cardRight = reserve
+		if state.panelOnLeft(sidePanelAssistant) {
+			cardAssistant = reserve - sectionCardMargin
+		} else {
+			cardRight = reserve
+		}
 	}
 	cardRight += state.toolbarDockSideReserveFor(false, false)
 	chrome.workspaceSlot, chrome.lockup = ui.Box{}, ui.Box{}
@@ -302,6 +307,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellScroll = scroll
 	chrome.shellFullPage = fullPage
 	chrome.shellCardRight = cardRight
+	chrome.shellCardAssistant = cardAssistant
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -398,7 +404,11 @@ func (state *State) fileManagerPixelBounds(size gfx.Size) gfx.Rect {
 	}
 	right := sectionCardMargin
 	if reserve := state.aiSectionReserve(size); reserve > 0 {
-		right = reserve
+		if state.panelOnLeft(sidePanelAssistant) {
+			left += reserve - sectionCardMargin
+		} else {
+			right = reserve
+		}
 	}
 	left += state.toolbarDockSideReserveFor(true, false)
 	right += state.toolbarDockSideReserveFor(false, false)
@@ -729,7 +739,7 @@ func (state *State) declareShell(c ui.C) {
 			} else {
 				cardLeft = chrome.shellCardRight
 			}
-			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, sectionCardMargin, cardLeft).
+			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, sectionCardMargin, cardLeft+chrome.shellCardAssistant).
 				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(pal.workspace)
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
@@ -1373,9 +1383,12 @@ type chromeLayout struct {
 	shellScroll    float32
 	shellFullPage  bool
 	shellCardRight float32
-	probePage      *ui.Page
-	probeView      func(ui.C)
-	probeInput     barGeometry
+	// shellCardAssistant is the room left of the section card that the
+	// assistant's card takes when it docks at the left.
+	shellCardAssistant float32
+	probePage          *ui.Page
+	probeView          func(ui.C)
+	probeInput         barGeometry
 	// tabDragDropDraw, tabDragGhostDraw, tabDragHintDraw and tabDragEdgeDraw
 	// paint the hitless elements of a tab drag. They are made once, so a warm
 	// repaint declares the overlays without allocating a method value.

@@ -272,7 +272,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 
 	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")
 	row(settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpenDescription)
-	row(settingsFiles, tools.FilesPanelPosition, tools.FilesPanelPositionDescription)
 	row(settingsFiles, tools.FilesTransferAutoOpen, tools.FilesTransferAutoOpenDescription)
 	row(settingsFiles, tools.FilesClearUploads, tools.FilesClearUploadsDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)

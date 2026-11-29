@@ -154,8 +154,8 @@ func TestManagedWorkspaceHeaderAndVerticalTabsReserveSeparateEdges(t *testing.T)
 	size := gfx.Size{Width: 1400, Height: 900}
 
 	bounds := state.workspacePixelBoundsFor(workspaceID, size)
-	if want := state.verticalTabsReserve(size); bounds.X != want {
-		t.Fatalf("workspace left = %v, want vertical-tab reserve %v", bounds.X, want)
+	if want := state.verticalTabsReserve(size) + state.toolbarDockSideReserveFor(true, true); bounds.X != want {
+		t.Fatalf("workspace left = %v, want the vertical-tab and left tool reserves %v", bounds.X, want)
 	}
 	if bounds.Y != windowBarHeight+workspaceHeaderHeight {
 		t.Fatalf("workspace top = %v, want below the header", bounds.Y)

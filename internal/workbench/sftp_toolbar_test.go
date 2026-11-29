@@ -48,7 +48,8 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 	for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
 		for _, width := range []float32{480, 340, 320, 300, 280, 340, 480} {
 			context, _ := state.deck.Context(workspace)
-			context.Side, context.Width = side, width
+			context.Width = width
+			setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
 			if err := state.deck.SetContext(workspace, context); err != nil {
 				t.Fatal(err)
 			}

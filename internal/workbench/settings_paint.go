@@ -110,6 +110,7 @@ func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 		// Without the sidebar the card keeps the same margin on both sides.
 		rail = chrome.shellCardRight
 	}
+	left += chrome.shellCardAssistant
 	return gfx.Rect{
 		X:      left + rail,
 		Y:      windowBarHeight,

@@ -62,6 +62,10 @@ type notePageUI struct {
 	libraryWasDragging bool
 	sideWasDragging    bool
 	panelWasDragging   bool
+	// panelLeft is the side panel was laid out for: the splitter's position
+	// measures from the window's left, so a move to the other side starts it
+	// again from the saved width.
+	panelLeft bool
 	// afterLayout reads the splitters back after the page laid them out.
 	afterLayout func(*ui.DrawContext)
 }

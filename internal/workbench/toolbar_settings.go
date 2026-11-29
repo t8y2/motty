@@ -75,8 +75,12 @@ var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
 }()
 
 type toolbarPreferences struct {
-	layouts                     [3][]toolbarEntry
-	dock                        []toolbarDockEntry
+	layouts [3][]toolbarEntry
+	dock    []toolbarDockEntry
+	// panelSides is set once the tools are known to stand where the panels
+	// are: a file this build or a later one wrote, or one migratePanelSides
+	// has moved the tools of.
+	panelSides                  bool
 	summary                     [3]string
 	summaryCounts, summarySizes [3]int
 	summaryFormat               string
@@ -88,6 +92,11 @@ type savedToolbars struct {
 	Dock     []toolbarDockEntry `json:"dock,omitempty"`
 	Position string             `json:"position,omitempty"`
 	Size     string             `json:"size,omitempty"`
+	// PanelSides marks tools placed by a build whose panels open beside them.
+	// Every such build writes it, so a record without it is from before, and
+	// is migrated once (migratePanelSides); it travels with the tools' places,
+	// so no device moves them a second time.
+	PanelSides bool `json:"panel_sides,omitempty"`
 }
 
 func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
@@ -191,13 +200,17 @@ func (prefs *toolbarPreferences) restore(saved *savedToolbars) {
 	prefs.layouts[toolbarTerminal] = normalizeToolbar(toolbarTerminal, saved.Terminal)
 	prefs.layouts[toolbarSFTP] = normalizeToolbar(toolbarSFTP, saved.SFTP)
 	prefs.restoreDock(saved.Dock)
+	prefs.panelSides = saved.PanelSides
 }
 
 func (prefs *toolbarPreferences) snapshot() *savedToolbars {
 	if prefs.layouts[0] == nil && prefs.layouts[1] == nil && prefs.layouts[2] == nil && prefs.dock == nil {
 		return nil
 	}
-	return &savedToolbars{Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2]), Dock: slices.Clone(prefs.dock)}
+	return &savedToolbars{
+		Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2]), Dock: slices.Clone(prefs.dock),
+		PanelSides: true,
+	}
 }
 
 // Keep layout and placement in one shared record. An explicit default layout
@@ -205,7 +218,7 @@ func (prefs *toolbarPreferences) snapshot() *savedToolbars {
 func (prefs *toolbarPreferences) sharedSnapshot(position terminalToolbarPosition, size terminalToolbarSize) *savedToolbars {
 	saved := prefs.snapshot()
 	if saved == nil {
-		saved = &savedToolbars{}
+		saved = &savedToolbars{PanelSides: true}
 	}
 	saved.Position, saved.Size = position.String(), size.String()
 	return saved

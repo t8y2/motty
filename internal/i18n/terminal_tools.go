@@ -540,55 +540,52 @@ type ToolsMessages struct {
 	TransferToFolderFmt           string
 
 	// The file panel.
-	CatFiles                        string
-	FilesPanelAutoOpen              string
-	FilesPanelAutoOpenDescription   string
-	FilesDirectoryTree              string
-	FilesDirectoryTreeDescription   string
-	FilesPreviewLimit               string
-	FilesPreviewLimitDescription    string
-	FilesPanelPosition              string
-	FilesPanelPositionDescription   string
-	FilesPanelLeft, FilesPanelRight string
-	FilesWindowOrder                string
-	FilesWindowOrderDescription     string
-	FilesWindowLocalLeft            string
-	FilesWindowRemoteLeft           string
-	FilesOpenMode                   string
-	FilesOpenModeDescription        string
-	FilesOpenWindow                 string
-	FilesOpenTab                    string
-	FilesMoveLeft, FilesMoveRight   string
-	FilesParallel                   string
-	FilesPathInput                  string
-	FilesPathStyle                  string
-	FilesPathDescription            string
-	FilesPathBreadcrumbs            string
-	FilesPathLabel                  string
-	FilesPathPlaceholder            string
-	FilesPathRequired               string
-	FilesPathErrorTitle             string
-	FilesPathNotFoundFmt            string
-	FilesPathFailedFmt              string
-	FilesFilterLabel                string
-	FilesFilterPlaceholder          string
-	FilesFilterClear                string
-	FilesFilterCountFmt             string
-	FilesBack                       string
-	FilesForward                    string
-	FilesRecent                     string
-	FilesLoadedIncompleteFmt        string
-	FilesLoadedFilterOnly           string
-	FilesLoadedLimitFmt             string
-	FilesLoadedSkippedFmt           string
-	FilesLoadedReadErrorFmt         string
-	FilesLoadedEmpty                string
-	FilesLoadedNoneVisible          string
-	FilesLoadedNoMatches            string
-	FilesLoadedMatchesHidden        string
-	FilesMore                       string
-	FilesShowHidden                 string
-	FilesHideHidden                 string
+	CatFiles                      string
+	FilesPanelAutoOpen            string
+	FilesPanelAutoOpenDescription string
+	FilesDirectoryTree            string
+	FilesDirectoryTreeDescription string
+	FilesPreviewLimit             string
+	FilesPreviewLimitDescription  string
+	FilesWindowOrder              string
+	FilesWindowOrderDescription   string
+	FilesWindowLocalLeft          string
+	FilesWindowRemoteLeft         string
+	FilesOpenMode                 string
+	FilesOpenModeDescription      string
+	FilesOpenWindow               string
+	FilesOpenTab                  string
+	FilesMoveLeft, FilesMoveRight string
+	FilesParallel                 string
+	FilesPathInput                string
+	FilesPathStyle                string
+	FilesPathDescription          string
+	FilesPathBreadcrumbs          string
+	FilesPathLabel                string
+	FilesPathPlaceholder          string
+	FilesPathRequired             string
+	FilesPathErrorTitle           string
+	FilesPathNotFoundFmt          string
+	FilesPathFailedFmt            string
+	FilesFilterLabel              string
+	FilesFilterPlaceholder        string
+	FilesFilterClear              string
+	FilesFilterCountFmt           string
+	FilesBack                     string
+	FilesForward                  string
+	FilesRecent                   string
+	FilesLoadedIncompleteFmt      string
+	FilesLoadedFilterOnly         string
+	FilesLoadedLimitFmt           string
+	FilesLoadedSkippedFmt         string
+	FilesLoadedReadErrorFmt       string
+	FilesLoadedEmpty              string
+	FilesLoadedNoneVisible        string
+	FilesLoadedNoMatches          string
+	FilesLoadedMatchesHidden      string
+	FilesMore                     string
+	FilesShowHidden               string
+	FilesHideHidden               string
 	// Searching the folders below the current one by name.
 	FilesSearchSubfolders           string
 	FilesSearchPlaceholder          string

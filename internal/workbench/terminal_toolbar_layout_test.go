@@ -23,8 +23,7 @@ func TestSharedTerminalToolbarStaysAtWorkspaceOuterEdge(t *testing.T) {
 			id := state.deck.ActiveWorkspace()
 			context, _ := state.deck.Context(id)
 			context.MonitorOpen = true
-			context.MonitorWidth = 320
-			context.MonitorLeft = position == terminalToolbarLeft
+			context.MonitorWidth = 320 // the monitor's tool is with the session's, on that side
 			context.Open = false
 			if err := state.deck.SetContext(id, context); err != nil {
 				t.Fatal(err)
@@ -551,8 +550,10 @@ func TestSharedToolbarAndPanelsStayInTheirOuterBands(t *testing.T) {
 			state.ai.panelWidth = 280
 			workspace := state.deck.ActiveWorkspace()
 			context, _ := state.deck.Context(workspace)
-			context.Kind, context.Open, context.Side = layoutcore.ContextSFTP, true, layoutcore.ContextRight
-			context.MonitorOpen, context.MonitorLeft = true, position == terminalToolbarLeft
+			context.Kind, context.Open = layoutcore.ContextSFTP, true
+			context.MonitorOpen = true
+			setPanelSide(t, state, sidePanelFiles, false)
+			setPanelSide(t, state, sidePanelMonitor, position == terminalToolbarLeft)
 			if err := state.deck.SetContext(workspace, context); err != nil {
 				t.Fatal(err)
 			}

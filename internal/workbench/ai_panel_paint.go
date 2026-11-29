@@ -563,9 +563,18 @@ func (state *State) declareAISectionPanel(c ui.C, size gfx.Size) {
 		Width: reserve - 2*sectionCardMargin, Height: max(size.Height-windowBarHeight-sectionCardMargin-state.toolbarDockBottomReserve(false), 0),
 	}
 	bounds.X -= state.toolbarDockSideReserveFor(false, false)
+	dividerX := bounds.X - (sectionCardMargin+1)/2
+	if state.panelOnLeft(sidePanelAssistant) {
+		// Between the navigation and the section card, which keeps its margin
+		// on this side as well (declareShell).
+		bounds.X = state.toolbarDockSideReserveFor(true, false) + state.navigationRailWidth()
+		if !state.navigationRailShown() {
+			bounds.X += state.chrome.shellCardRight
+		}
+		dividerX = bounds.X + bounds.Width + (sectionCardMargin-1)/2
+	}
 	panel.rect = bounds
 	window := gfx.Rect{Y: bounds.Y, Width: size.Width, Height: bounds.Height}
-	dividerX := bounds.X - (sectionCardMargin+1)/2
 	panel.resize = aiPanelResize{window: window, ratio: dividerX / max(window.Width-1, 1), handle: sectionCardMargin}
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(pal.workspace).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
@@ -584,9 +593,13 @@ func (state *State) declareAIDockedPanel(c ui.C, size gfx.Size) {
 		X: inner.X + inner.Width - reserve + 1, Y: windowBarHeight,
 		Width: reserve - 1, Height: inner.Height,
 	}
+	divider := inner.Width - reserve // from the panes' side of the window
+	if state.panelOnLeft(sidePanelAssistant) {
+		bounds.X, divider = inner.X, reserve-1
+	}
 	panel.rect = bounds
 	window := gfx.Rect{X: inner.X, Y: windowBarHeight, Width: inner.Width, Height: inner.Height}
-	panel.resize = aiPanelResize{window: window, ratio: (inner.Width - reserve) / max(window.Width-1, 1), handle: 8}
+	panel.resize = aiPanelResize{window: window, ratio: divider / max(window.Width-1, 1), handle: 8}
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(pal.workspace).Children(func() {
 		state.declareAIPanelBody(c)
@@ -602,8 +615,13 @@ func (state *State) declareAIDrawer(c ui.C, size gfx.Size) {
 	drawerExtent := min(extent, size.Width*0.92)
 	contentWidth := min(drawerExtent, viewport.Width)
 	bounds := gfx.Rect{X: viewport.X + viewport.Width - contentWidth, Y: viewport.Y, Width: contentWidth, Height: viewport.Height}
+	side, divider := ui.DrawerRight, bounds.X-viewport.X
+	if state.panelOnLeft(sidePanelAssistant) {
+		bounds.X = viewport.X
+		side, divider = ui.DrawerLeft, contentWidth-1
+	}
 	panel.rect = bounds
-	panel.resize = aiPanelResize{window: viewport, ratio: (bounds.X - viewport.X) / max(viewport.Width-1, 1), handle: 8}
+	panel.resize = aiPanelResize{window: viewport, ratio: divider / max(viewport.Width-1, 1), handle: 8}
 	// The page Drawer covers the window less its inset, so its scrim and dismiss
 	// target stop at the visible workspace, as the old drawer's viewport did.
 	inset := gfx.Insets{
@@ -612,7 +630,7 @@ func (state *State) declareAIDrawer(c ui.C, size gfx.Size) {
 		Bottom: size.Height - (viewport.Y + viewport.Height),
 	}
 	panel.drawerOpen = true
-	spec := ui.DrawerSpec{Side: ui.DrawerRight, Size: contentWidth, Inset: inset, NonModal: true}
+	spec := ui.DrawerSpec{Side: side, Size: contentWidth, Inset: inset, NonModal: true}
 	if ui.Drawer(c, &panel.drawerOpen, "", spec, func() {
 		state.declareAIPanelBody(c)
 		state.declareAIResize(c, gfx.Point{X: bounds.X, Y: bounds.Y})
@@ -650,8 +668,9 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 // divider draws the same line on the panel's other side, and a panel that ends
 // at the window's own edge keeps the window's edge.
 func (state *State) paintAIDockEdge(canvas *gfx.Canvas) {
-	if state.toolbarDockSideReserveFor(false, true) > 0 {
-		state.paintPanelSideEdge(canvas, state.ai.panel.rect, false)
+	left := state.panelOnLeft(sidePanelAssistant)
+	if state.toolbarDockSideReserveFor(left, true) > 0 {
+		state.paintPanelSideEdge(canvas, state.ai.panel.rect, left)
 	}
 }
 

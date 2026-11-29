@@ -1097,14 +1097,20 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 	return gfx.EventResult{Handled: true}, true
 }
 
-// aiDrag follows the pointer while the panel's left edge or the message box's top
-// edge is being dragged.
+// aiDrag follows the pointer while the panel's inner edge or the message box's
+// top edge is being dragged.
 func (state *State) aiDrag(event gfx.PointerEvent) gfx.EventResult {
 	ai, panel := &state.ai, &state.ai.panel
 	switch panel.drag {
 	case aiDragWidth:
 		least, most := state.aiPanelLimits(event.Viewport)
-		ai.panelWidth = min(max(panel.dragStart+panel.dragFrom-event.X, least), most)
+		// The divider is the panel's edge toward the content: its left edge on
+		// the right side, its right edge on the left.
+		moved := panel.dragFrom - event.X
+		if state.panelOnLeft(sidePanelAssistant) {
+			moved = -moved
+		}
+		ai.panelWidth = min(max(panel.dragStart+moved, least), most)
 		state.aiPanelSync()
 	case aiDragHeight:
 		ai.composerHeight = max(panel.dragStart+panel.dragFrom-event.Y, 0)

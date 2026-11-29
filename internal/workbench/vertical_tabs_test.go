@@ -289,7 +289,8 @@ func TestVerticalTabsLeaveRoomForFilesAndAssistant(t *testing.T) {
 	size := gfx.Size{Width: 1600, Height: 900}
 	state.ai.open = true
 	for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
-		if err := state.deck.SetContext(workspace, layoutcore.ContextState{Kind: layoutcore.ContextSFTP, Open: true, Side: side, Width: layoutcore.DefaultContextWidth}); err != nil {
+		setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
+		if err := state.deck.SetContext(workspace, layoutcore.ContextState{Kind: layoutcore.ContextSFTP, Open: true, Width: layoutcore.DefaultContextWidth}); err != nil {
 			t.Fatal(err)
 		}
 		var canvas gfx.Canvas

@@ -274,8 +274,11 @@ func TestMonitorNativePanelAtDifferentScales(t *testing.T) {
 				if err = view.Resize(1280, 900); err != nil {
 					t.Fatal(err)
 				}
-				if state.monitorRect.Width != width {
-					t.Fatalf("stretch width=%v want%v", state.monitorRect.Width, width)
+				// The monitor takes the width asked for, unless the panes beside it
+				// would be narrower than they may be: then it stops where they do.
+				got, panes := state.monitorRect.Width, state.workspacePixelBounds(gfx.Size{Width: 1280, Height: 900}).Width
+				if got != width && (got > width || panes > minPaneWidth+1) {
+					t.Fatalf("stretch width=%v want %v (panes %v, least %v)", got, width, panes, minPaneWidth)
 				}
 				for _, label := range []string{state.messages.Monitor.Overview, state.messages.Monitor.ProcessSection, state.messages.Monitor.Disks, state.messages.Monitor.Network} {
 					hit, ok := view.Hit(label)

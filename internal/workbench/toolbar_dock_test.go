@@ -236,7 +236,11 @@ func TestToolbarDockHidesTerminalSideRailWithoutVisibleContent(t *testing.T) {
 	for _, position := range []terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight} {
 		state.terminalToolbarPosition = position
 		state.Resize(size)
-		left := position == terminalToolbarLeft
+		// The files tools stand opposite the session's (panel_side.go).
+		left := toolbarDockLeft(state.toolbarDockZoneFor(toolbarTerminal, "files"))
+		if left == (position == terminalToolbarLeft) {
+			t.Fatalf("the Files action shares the %s session rail", position)
+		}
 		if reserve := state.toolbarDockSideReserveFor(left, true); reserve != state.terminalToolbarMetrics().railExtent {
 			t.Fatalf("visible %s Files action did not reserve its rail: %.1f", position, reserve)
 		}

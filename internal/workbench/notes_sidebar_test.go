@@ -359,7 +359,8 @@ func TestNotesSidebarSitsAfterADockedContextPanel(t *testing.T) {
 	state.Click(hitNotesPanel)
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
-	context.Kind, context.Open, context.Width, context.Side = layoutcore.ContextSFTP, true, 340, layoutcore.ContextLeft
+	context.Kind, context.Open, context.Width = layoutcore.ContextSFTP, true, 340
+	setPanelSide(t, state, sidePanelFiles, true)
 	if err := state.deck.SetContext(workspace, context); err != nil {
 		t.Fatal(err)
 	}

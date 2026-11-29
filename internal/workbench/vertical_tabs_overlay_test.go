@@ -119,8 +119,9 @@ func TestExpandedVerticalTabsCoverTheWorkspaceAndBlockItsPresses(t *testing.T) {
 			state.Paint(&canvas, size)
 			rail := state.verticalTabs.bounds.Width
 			workspace := state.workspacePixelBounds(size)
-			if rail <= 0 || workspace.X != rail {
-				t.Fatalf("the collapsed rail is %v wide and the workspace starts at %v", rail, workspace.X)
+			// The workspace starts after the tab rail and the left tool rail.
+			if tools := state.toolbarDockSideReserveFor(true, true); rail <= 0 || workspace.X != rail+tools {
+				t.Fatalf("the collapsed rail is %v wide, the left tools %v, and the workspace starts at %v", rail, tools, workspace.X)
 			}
 			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: rail / 2, Y: 300, Viewport: size})
 			canvas.Reset()

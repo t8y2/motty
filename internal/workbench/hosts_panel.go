@@ -309,8 +309,8 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 	}
 }
 
-// declareHostsPanel declares the session manager at the window's left edge of
-// the terminals: a header with its actions, the search box and the host tree,
+// declareHostsPanel declares the session manager at the edge of the terminals
+// its tool is on: a header with its actions, the search box and the host tree,
 // then the divider the user drags to size it. The terminals are declared before
 // it, so the divider's strip takes the presses that fall on it.
 func (state *State) declareHostsPanel(c ui.C) {
@@ -322,8 +322,15 @@ func (state *State) declareHostsPanel(c ui.C) {
 	}
 	width := extent - 1
 	m, pal := state.messages, state.pal
+	x, divider := frame.X, frame.X+width
+	if !state.panelOnLeft(sidePanelHosts) {
+		// The divider's strip reaches into the terminals on either side; here
+		// it ends on the panel's line, the pixel before the panel.
+		x = frame.X + frame.Width - width
+		divider = x - hostsPanelEdge
+	}
 	c.Part("hosts-panel")
-	ui.Column(c).Absolute().Left(frame.X).Top(frame.Y).Size(width, frame.Height).Clip().Background(pal.workspace).Children(func() {
+	ui.Column(c).Absolute().Left(x).Top(frame.Y).Size(width, frame.Height).Clip().Background(pal.workspace).Children(func() {
 		ui.Row(c).Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(c, m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
 			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
@@ -370,22 +377,26 @@ func (state *State) declareHostsPanel(c ui.C) {
 				c.After(func() { state.setHostGroupsExpanded(false) })
 			}
 		})
-		panel.bounds = gfx.Rect{X: frame.X, Y: frame.Y, Width: width, Height: frame.Height}
+		panel.bounds = gfx.Rect{X: x, Y: frame.Y, Width: width, Height: frame.Height}
 		panel.body = gfx.Rect{
-			X: frame.X, Y: frame.Y + hostsPanelHeader + hostsPanelSearch,
+			X: x, Y: frame.Y + hostsPanelHeader + hostsPanelSearch,
 			Width: width, Height: max(frame.Height-hostsPanelHeader-hostsPanelSearch, 0),
 		}
 		state.declareHostsPanelBody(c, panel)
 	})
-	ui.Slot(c).Absolute().Left(frame.X+width).Top(frame.Y).Size(hostsPanelEdge, frame.Height).
+	ui.Slot(c).Absolute().Left(divider).Top(frame.Y).Size(hostsPanelEdge, frame.Height).
 		HitWith(hitHostsPanelDivider, m.HostsPanel.Resize, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeHorizontal}).
 		Draw(state.drawHostsPanelEdge)
 }
 
 // drawHostsPanelEdge paints the line between the panel and the terminals, in the
-// first pixel of the divider's strip.
+// pixel of the divider's strip next to the panel.
 func (state *State) drawHostsPanelEdge(d *ui.DrawContext) {
-	d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, state.pal.line)
+	x := d.Rect.X
+	if !state.panelOnLeft(sidePanelHosts) {
+		x += d.Rect.Width - 1
+	}
+	d.Canvas.Fill(gfx.Rect{X: x, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, state.pal.line)
 }
 
 // declareHostsPanelBody declares the host tree, or what stands in its place
@@ -611,7 +622,11 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		frame := state.toolbarDockFrame(event.Viewport, true)
 		switch event.Kind {
 		case gfx.PointerDown, gfx.PointerMove, gfx.PointerUp:
-			state.resizeHostsPanel(frame, event.X-frame.X)
+			width := event.X - frame.X
+			if !state.panelOnLeft(sidePanelHosts) {
+				width = frame.X + frame.Width - event.X
+			}
+			state.resizeHostsPanel(frame, width)
 		}
 		if event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit {
 			panel.resizing = false

@@ -100,26 +100,23 @@ func (state *State) setTerminalToolbarPosition(position terminalToolbarPosition)
 }
 
 // applyTerminalToolbarPosition moves the terminal tools for the position the
-// page's choice already wrote.
+// page's choice already wrote: the session's tools to that side and the files
+// panel's to the other, each in the half of its rail it was in. Tools in the top
+// or bottom bar stay there. Direct manipulation can then distribute single tools
+// again.
 func (state *State) applyTerminalToolbarPosition() {
 	if state.toolbars.dock != nil {
-		// The group setting moves session tools together. Direct manipulation
-		// can subsequently distribute individual tools across both sides.
 		for i := range state.toolbars.dock {
 			entry := &state.toolbars.dock[i]
 			if entry.Group != toolbarTerminal || !toolbarDockVertical(entry.Zone) {
 				continue
 			}
 			lower := entry.Zone == toolbarDockSideBottom || entry.Zone == toolbarDockLeftBottom
-			entry.Zone = toolbarDockSideTop
-			if state.terminalToolbarPosition == terminalToolbarLeft {
-				entry.Zone = toolbarDockLeftTop
-			}
-			if lower {
+			entry.Zone = state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
+			if lower && toolbarDockLeft(entry.Zone) {
+				entry.Zone = toolbarDockLeftBottom
+			} else if lower {
 				entry.Zone = toolbarDockSideBottom
-				if state.terminalToolbarPosition == terminalToolbarLeft {
-					entry.Zone = toolbarDockLeftBottom
-				}
 			}
 		}
 	}

@@ -486,23 +486,19 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 	return true
 }
 
+// toggleMonitorSide moves the monitor to the other side, by moving the tool
+// that opens it (panel_side.go).
 func (state *State) toggleMonitorSide() {
 	id := state.deck.ActiveWorkspace()
 	c, ok := state.deck.Context(id)
 	if !ok || !c.MonitorOpen {
 		return
 	}
-	c.MonitorLeft = !c.MonitorLeft
-	if state.deck.SetContext(id, c) != nil {
-		return
-	}
 	state.monitorResizing = false
 	state.draggedContextDivider = false
 	state.monitorMenu = false
 	state.monitorRect, state.contextRect = gfx.Rect{}, gfx.Rect{}
-	state.fitWorkspaceTerminals(id)
-	state.fitSFTP(state.viewport)
-	state.save()
+	state.movePanelSide(sidePanelMonitor) // refits every workspace and saves
 }
 
 // One bounded, timestamped buffer for every metric; missing observations remain

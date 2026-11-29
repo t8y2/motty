@@ -184,7 +184,7 @@ func TestMonitorIndependentPanelGeometryPreservesTerminal(t *testing.T) {
 				state, _ := monitorFixture(t)
 				id := state.deck.ActiveWorkspace()
 				c, _ := state.deck.Context(id)
-				c.Side = side
+				setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
 				_ = state.deck.SetContext(id, c)
 				size := gfx.Size{Width: width, Height: 900}
 				state.Paint(&gfx.Canvas{}, size)
@@ -260,7 +260,7 @@ func TestMonitorResizeDoesNotChangeFilePresentation(t *testing.T) {
 	}
 	state.monitorPointer(gfx.PointerEvent{Kind: gfx.PointerUp, X: state.monitorRect.X - 1, Y: 200})
 	after, _ := state.deck.Context(id)
-	if after.Side != before.Side || after.Width != before.Width || !after.Open || state.monitorResizing {
+	if after.Width != before.Width || !after.Open || state.monitorResizing {
 		t.Fatalf("resize affected files: %+v", after)
 	}
 	state.monitorKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyHome})
@@ -282,7 +282,8 @@ func TestMonitorDividerKeysFollowTheDockedSide(t *testing.T) {
 		state.Resize(size)
 		id := state.deck.ActiveWorkspace()
 		context, _ := state.deck.Context(id)
-		context.MonitorOpen, context.MonitorWidth, context.MonitorLeft = true, 400, left
+		context.MonitorOpen, context.MonitorWidth = true, 400
+		setPanelSide(t, state, sidePanelMonitor, left)
 		if err := state.deck.SetContext(id, context); err != nil {
 			t.Fatal(err)
 		}

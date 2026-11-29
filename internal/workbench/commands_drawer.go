@@ -295,9 +295,18 @@ func (state *State) commandsSidebarBounds(size gfx.Size) gfx.Rect {
 		return gfx.Rect{}
 	}
 	frame := state.toolbarDockFrame(size, true)
+	// The session manager keeps the edge on its side; the bar stands inside it.
+	hosts := state.hostsPanelExtent(frame.Width)
 	x := frame.X + frame.Width - width
 	if state.commands.sidebarLeft {
-		x = frame.X + state.hostsPanelExtent(frame.Width)
+		x = frame.X
+	}
+	if state.commands.sidebarLeft == state.panelOnLeft(sidePanelHosts) {
+		if state.commands.sidebarLeft {
+			x += hosts
+		} else {
+			x -= hosts
+		}
 	}
 	return gfx.Rect{
 		X: x, Y: windowBarHeight,
