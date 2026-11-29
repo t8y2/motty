@@ -801,6 +801,7 @@ var (
 	settingsCornerChoices          = [...]cornerStyle{cornersRounded, cornersSquare}
 	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
 	settingsTabOrientationChoices  = [...]tabOrientation{tabsHorizontal, tabsVertical}
+	settingsInterfaceChoices       = [...]bool{false, true}
 	settingsTabDoubleClickChoices  = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
 	settingsCloseChoices           = [...]closeAction{closeToTray, closeQuits}
 	settingsKeepWindowsChoices     = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
@@ -848,6 +849,13 @@ func (state *State) settingsToolbarPositionLabel(position terminalToolbarPositio
 		return state.messages.SettingsToolbarPositionLeft
 	}
 	return state.messages.SettingsToolbarPositionRight
+}
+
+func (state *State) settingsInterfaceLabel(terminalOnly bool) string {
+	if terminalOnly {
+		return state.messages.SettingsInterfaceTerminalOnly
+	}
+	return state.messages.SettingsInterfaceFull
 }
 
 func (state *State) settingsTabOrientationLabel(orientation tabOrientation) string {

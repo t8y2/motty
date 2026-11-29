@@ -152,6 +152,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
 	row(settingsGeneral, m.SettingsLanguage, "")
+	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, m.SettingsTabDoubleClickDescription)
 	row(settingsGeneral, m.SettingsTabNumbers, m.SettingsTabNumbersDescription)
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
@@ -170,10 +171,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, tools.GeneralRelaunchDescription)
 	}
-	for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
-		row(settingsGeneral, label, m.Toolbars.Description)
+	if !state.terminalOnly {
+		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
+			row(settingsGeneral, label, m.Toolbars.Description)
+		}
+		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 	}
-	row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
 	row(settingsAppearance, m.SettingsAppearance, "")
 	if state.terminalTransparent() {
@@ -186,7 +189,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
 	row(settingsAppearance, m.SettingsToastPosition, "")
-	row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+	if !state.terminalOnly {
+		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+	}
 	row(settingsAppearance, m.SettingsTabOrientation, m.SettingsTabOrientationDescription)
 	if state.tabOrientation == tabsVertical {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)

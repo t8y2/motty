@@ -934,6 +934,7 @@ func (state *State) clickConnection(id gfx.ID) {
 		session.showLog = false
 	case hitConnClose:
 		state.closeSession(session.ID)
+		state.leaveClosedTerminalOnly()
 	case hitConnRetry:
 		if state.canReconnect(session) {
 			state.reconnect(session)

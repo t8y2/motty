@@ -496,7 +496,7 @@ func (state *State) aiReserve(workspaceID layoutcore.WorkspaceID, size gfx.Size)
 func (state *State) aiSharedWidth(workspaceID layoutcore.WorkspaceID, size gfx.Size) float32 {
 	base := state.baseWorkspacePixelBounds(size)
 	if workspaceID == 0 {
-		return size.Width - navigationWidth - state.toolbarDockSideReserve()
+		return size.Width - state.navigationRailWidth() - state.toolbarDockSideReserve()
 	}
 	available := base.Width
 	available -= state.independentMonitorReserve(workspaceID, size)

@@ -109,7 +109,8 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 		return defaultToolbarDockZone(group)
 	}
 	for group := toolbarWindow; group <= toolbarTerminal; group++ {
-		for _, entry := range prefs.entries(group) {
+		entries := prefs.entries(group)
+		for index, entry := range entries {
 			if slices.ContainsFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == group && other.Key == entry.Key }) {
 				continue
 			}
@@ -119,6 +120,16 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 			if group == toolbarTerminal && entry.Key == "latency" {
 				prefs.dock = slices.Insert(prefs.dock, 0, placed)
 				continue
+			}
+			// A tool added by an upgrade joins the entry it follows in the
+			// layout, in that entry's zone, rather than the end of the dock.
+			if index > 0 {
+				previous := entries[index-1].Key
+				if found := slices.IndexFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == group && other.Key == previous }); found >= 0 {
+					placed.Zone = prefs.dock[found].Zone
+					prefs.dock = slices.Insert(prefs.dock, found+1, placed)
+					continue
+				}
 			}
 			prefs.dock = append(prefs.dock, placed)
 		}
@@ -158,6 +169,13 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	case hitAIToggle:
 		if state.aiPanelVisible() {
 			tool.style = iconButtonActive
+		}
+	case hitTerminalOnlyToggle:
+		// The same button leads back: lit while the window is local-terminal only.
+		if state.terminalOnly {
+			tool.style, tool.hint = iconButtonActive, state.messages.SettingsInterfaceTerminalOnlyOff
+		} else {
+			tool.hint = state.messages.SettingsInterfaceTerminalOnlyOn
 		}
 	}
 	return tool

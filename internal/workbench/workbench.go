@@ -543,7 +543,12 @@ type State struct {
 	tabNumbers             bool // each tab shows its place number next to the name
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
-	hiddenNav          navHidden
+	hiddenNav navHidden
+	// terminalOnly is the terminal-only interface: the window keeps its local
+	// terminals and leaves out every page, panel and tool of host management
+	// (see terminal_only.go). It covers the other preferences without changing
+	// them, so turning it off brings the window back as it was.
+	terminalOnly       bool
 	sidebarEditor      sidebarSettingsUI
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
@@ -2229,7 +2234,14 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.setActiveSection(sectionWorkspaces)
 		state.save()
 	case id == hitNewTab || id == hitVerticalTabsNew:
-		state.openConnectPicker()
+		if state.terminalOnly {
+			state.openLocalTerminal()
+			state.pendingFocus = state.activeTerminalFocusHit()
+		} else {
+			state.openConnectPicker()
+		}
+	case id == hitTerminalOnlyToggle:
+		state.chooseTerminalOnly(!state.terminalOnly)
 	case id == hitWindowBarTabsPrevious:
 		state.scrollWindowBarTabs(-1)
 	case id == hitWindowBarTabsNext:
@@ -2598,6 +2610,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 		state.setActiveSection(sectionTerminal)
 	}
 	state.save()
+	state.leaveClosedTerminalOnly()
 }
 
 // canReconnect reports whether a tab has nothing live left to talk to.

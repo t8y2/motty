@@ -105,10 +105,15 @@ const settingsWorkspacePart = "settings-workspace"
 func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 	chrome := &state.chrome
 	left := state.toolbarDockSideReserveFor(true, false)
+	rail := state.navigationRailWidth()
+	if rail == 0 {
+		// Without the sidebar the card keeps the same margin on both sides.
+		rail = chrome.shellCardRight
+	}
 	return gfx.Rect{
-		X:      left + navigationWidth,
+		X:      left + rail,
 		Y:      windowBarHeight,
-		Width:  max(window.Width-left-navigationWidth-chrome.shellCardRight, 0),
+		Width:  max(window.Width-left-rail-chrome.shellCardRight, 0),
 		Height: max(window.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-sectionCardMargin, 0),
 	}.Inset(gfx.All(workspaceBorder))
 }
@@ -348,6 +353,11 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 						state.save()
 					}
 				})
+			// The choice shows the interface in effect; choosing the other one asks
+			// first, so the row only moves once the switch is confirmed.
+			terminalOnly := state.terminalOnly
+			settingsChoiceRow(page, messages.SettingsInterface, "", &terminalOnly, settingsInterfaceChoices[:], state.settingsInterfaceLabel,
+				func() { state.chooseTerminalOnly(terminalOnly) }, nil)
 			settingsSelectRow(page, messages.SettingsTabDoubleClick, messages.SettingsTabDoubleClickDescription, &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
 				func() { state.save() })
 			page.toggleRow(messages.SettingsTabNumbers, messages.SettingsTabNumbersDescription, state.tabNumbers, hitSettingsTabNumbers)
@@ -371,8 +381,12 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, messages.Tools.GeneralRelaunchDescription, &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
 			}
-			state.paintToolbarSettingsRows(page)
-			state.paintSidebarSettingsRow(page)
+			// The toolbars and the sidebar are not in the terminal-only window,
+			// so their layouts wait, untouched, for the full one.
+			if !state.terminalOnly {
+				state.paintToolbarSettingsRows(page)
+				state.paintSidebarSettingsRow(page)
+			}
 		})
 		state.paintDiagnosticsSetting(page)
 	})
@@ -401,8 +415,10 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			}
 			settingsSelectRow(page, messages.SettingsToastPosition, "", &state.toastPlacement, settingsToastPlacementChoices[:], state.settingsToastPlacementLabel,
 				nil, func() { state.save() })
-			settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
-				func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
+			if !state.terminalOnly {
+				settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
+					func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
+			}
 			settingsChoiceRow(page, messages.SettingsTabOrientation, messages.SettingsTabOrientationDescription, &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
 				func() { state.applyTabOrientation(); state.save() }, nil)
 			if state.tabOrientation == tabsVertical {

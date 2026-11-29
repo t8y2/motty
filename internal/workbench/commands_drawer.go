@@ -162,7 +162,9 @@ type commandsUI struct {
 // commandsBarAvailable reports whether the active page can host the bar at all.
 // The picker only offers to show the bar where showing it would do something.
 func (state *State) commandsBarAvailable() bool {
-	if !state.terminalPage() {
+	// The local-terminal-only window leaves the snippets out; the bar's own
+	// shown state waits for the full window.
+	if state.terminalOnly || !state.terminalPage() {
 		return false
 	}
 	// The bar types snippets into a terminal; a remote desktop (RDP/VNC)

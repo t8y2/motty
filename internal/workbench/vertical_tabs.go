@@ -309,7 +309,7 @@ func (state *State) declareVerticalTabsNav(c ui.C) {
 func (state *State) navigationLead() float32 {
 	pages := 0
 	for _, item := range sidebarPages {
-		if !state.hiddenNav.has(item.page) {
+		if state.navPageShown(item.page) {
 			pages++
 		}
 	}

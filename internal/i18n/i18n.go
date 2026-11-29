@@ -319,6 +319,14 @@ type Messages struct {
 	SettingsTabsGrouping                        string
 	SettingsTabsGroupingDescription             string
 	SettingsSidebar                             string
+	SettingsInterface                           string
+	SettingsInterfaceConfirmTitle               string
+	SettingsInterfaceConfirmBody                string
+	SettingsInterfaceConfirm                    string
+	SettingsInterfaceFull                       string
+	SettingsInterfaceTerminalOnly               string
+	SettingsInterfaceTerminalOnlyOn             string
+	SettingsInterfaceTerminalOnlyOff            string
 	SettingsSidebarHint                         string
 	SettingsSidebarShownFmt                     string
 	SettingsSidebarShowAll                      string

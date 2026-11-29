@@ -81,6 +81,8 @@ func (state *State) closeSettingsTab() {
 			state.setActiveSection(sectionHosts)
 		}
 	}
+	// Settings opened from an empty terminal-only window leave a terminal.
+	state.openTerminalOnlyHome()
 	state.save()
 	if invalidate := state.options.Invalidate; invalidate != nil {
 		invalidate()

@@ -23,6 +23,18 @@ func (state *State) MenuBar() []app.Menu {
 			OnSelect: func() gfx.EventResult { return state.runMenuAction(action) },
 		}
 	}
+	view := []app.MenuBarItem{item(shortcutCommandPalette, false), item(shortcutAssistant, false)}
+	// The terminal-only window has neither the hosts nor the files panel; their
+	// entries go with their shortcuts.
+	if !state.terminalOnly {
+		view = append(view, item(shortcutHostsPanel, false), item(shortcutSFTP, !hasSession))
+	}
+	view = append(view,
+		app.MenuBarItem{Separator: true},
+		item(shortcutZoomIn, false),
+		item(shortcutZoomOut, false),
+		item(shortcutZoomReset, false),
+	)
 	return []app.Menu{
 		{Title: state.messages.MenuFile, Items: []app.MenuBarItem{
 			item(shortcutNewWindow, false),
@@ -39,16 +51,7 @@ func (state *State) MenuBar() []app.Menu {
 			{Separator: true},
 			item(shortcutFind, !hasSession),
 		}},
-		{Title: state.messages.MenuView, Items: []app.MenuBarItem{
-			item(shortcutCommandPalette, false),
-			item(shortcutAssistant, false),
-			item(shortcutHostsPanel, false),
-			item(shortcutSFTP, !hasSession),
-			{Separator: true},
-			item(shortcutZoomIn, false),
-			item(shortcutZoomOut, false),
-			item(shortcutZoomReset, false),
-		}},
+		{Title: state.messages.MenuView, Items: view},
 	}
 }
 
@@ -60,7 +63,7 @@ func (state *State) syncMenuBar() {
 	if state.setMenuBar == nil {
 		return
 	}
-	signature := fmt.Sprintf("%t|%t|%d|%s|%d", state.appAccessBlocked(), state.menuBarHasSession(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision)
+	signature := fmt.Sprintf("%t|%t|%t|%d|%s|%d", state.appAccessBlocked(), state.terminalOnly, state.menuBarHasSession(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision)
 	if signature == state.menuBarSig {
 		return
 	}
