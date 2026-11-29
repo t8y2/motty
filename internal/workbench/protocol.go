@@ -234,7 +234,8 @@ type savedTransport struct {
 	DesktopWidth  int `json:"desktop_width,omitempty"`
 	DesktopHeight int `json:"desktop_height,omitempty"`
 	// DesktopScale is an RDP host's remote interface scale: "display" to follow
-	// this computer's display, omitted for 100%.
+	// this computer's display, "100" for 100%, omitted for the default of the
+	// platform that opens it.
 	DesktopScale string `json:"desktop_scale,omitempty"`
 }
 

@@ -117,8 +117,10 @@ type Session interface {
   the following and keeps the size the server has.
 * The scale an RDP server is asked for (`DesktopScaleFactor`, in the handshake
   and in every display-control resize) is the remote session's DPI, so it is the
-  host's **Remote scaling** choice, not this display's scale. At **100%** (the
-  default) the desktop is the pane's logical size: on a 1x display it is drawn
+  host's **Remote scaling** choice, not this display's scale. A host that never
+  chose gets its platform's default, as the platform's own client does: **Match
+  this display** on Windows, **100%** on macOS and Linux; the choice is saved
+  only when it differs from that default. At **100%** the desktop is the pane's logical size: on a 1x display it is drawn
   pixel for pixel, on a scaled display it is scaled up to the pane, and moving
   the window to another display asks the server for nothing. **Match this
   display** asks for the pane's device pixels at the display's scale and draws

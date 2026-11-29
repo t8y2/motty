@@ -84,12 +84,12 @@ func (state *State) declareDesktopQualityMenu(c ui.C, session *Session, view *de
 			menu.Separator()
 			menu.Label(m.RemoteScaleField)
 			for _, scale := range desktopScaleChoices {
-				current := host.DesktopScale
+				current := host.DesktopScale.resolved()
 				if fixed {
 					current = desktopScaleStandard
 				}
 				if menu.Item(state.desktopScaleLabel(scale)).Chosen(current == scale).Disabled(fixed).Clicked() {
-					c.After(func() { state.setDesktopQuality(session, func(host *Host) { host.DesktopScale = scale }) })
+					c.After(func() { state.setDesktopQuality(session, func(host *Host) { host.DesktopScale = scale.stored() }) })
 				}
 			}
 		}

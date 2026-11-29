@@ -109,7 +109,7 @@ func (f *frames) paint(size gfx.Size, at time.Duration) {
 
 func followState(t *testing.T, scale float32, can bool, size gfx.Size) (*State, *Session, *followingDesktop, *desktopRequest, *frames) {
 	t.Helper()
-	return followStateOf(t, scale, can, size, Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP})
+	return followStateOf(t, scale, can, size, Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP, DesktopScale: desktopScaleStandard})
 }
 
 func followStateOf(t *testing.T, scale float32, can bool, size gfx.Size, host Host) (*State, *Session, *followingDesktop, *desktopRequest, *frames) {
@@ -213,13 +213,13 @@ func TestRDPDesktopIsAskedForThePanesPixelsAndFollowsItOnceItSettles(t *testing.
 	}
 }
 
-// By default the server is asked for 100%, whatever this display's scale: its
+// A host at 100% asks the server for 100%, whatever this display's scale: its
 // interface scale is the remote session's DPI, and a Retina display asking for
 // 200% rearranged the taskbar and fonts of a shared Windows session (#1465).
 // The desktop is the pane's logical size, drawn scaled up to it on a scaled
 // display and pixel for pixel on one at 100%; another display scale asks the
 // server for nothing.
-func TestRDPDesktopIsAskedForOneHundredPercentByDefault(t *testing.T) {
+func TestRDPDesktopAtOneHundredPercentIsScaledOnThisSide(t *testing.T) {
 	size := gfx.Size{Width: 1400, Height: 900}
 	state, session, server, request, screen := followState(t, 2, true, size)
 

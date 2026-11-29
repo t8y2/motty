@@ -49,6 +49,7 @@ type DesktopMessages struct {
 	ErrResolution             string
 	RemoteScaleField          string
 	RemoteScaleStandard       string
+	RemoteScaleDefaultFmt     string
 	RemoteScaleDisplay        string
 	EncodingPreferenceField   string
 	EncodingAuto              string

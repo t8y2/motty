@@ -100,7 +100,8 @@ type desktopView struct {
 	// follow the pane, nil for one that cannot (VNC).
 	resizer desktop.Resizer
 	// followScale says the server is asked for the display's scale, not 100%:
-	// the host chose to follow this display (desktopScaleDisplay). It is fixed
+	// the host follows this display, by choice or by the platform's default
+	// (Host.followsDisplayScale). It is fixed
 	// when the connection opens, so the size the handshake asked for and every
 	// resize after it are at the same scale.
 	followScale bool
@@ -586,7 +587,7 @@ func (state *State) openDesktop(session *Session) {
 		// to follow the pane, so the picture is scaled to the pane instead.
 		session.desk.resizer = nil
 	}
-	session.desk.followScale = session.host.DesktopScale == desktopScaleDisplay
+	session.desk.followScale = session.host.followsDisplayScale()
 	session.desk.chromeless = session.host.Chromeless
 	session.term.ended = false
 	session.desk.active = state.desktopVisible(session)
