@@ -1020,7 +1020,8 @@ func (state *State) desktopHoldsTheKeyboard() bool {
 // remote's, and only the focused desktop is sent them: left on the control, Alt+Tab would be a
 // Tab through Motty's controls and the modifier press would never leave the window. The picture
 // asks for it in the paint that follows, so a control that opens its own field or menu in the
-// same click still decides where the keyboard goes.
+// same click still decides where the keyboard goes, and a click into a text field keeps it
+// there (see claimDesktopFocus).
 func (state *State) keepKeyboardOnDesktop() {
 	if !state.desktopHoldsTheKeyboard() {
 		return
@@ -1702,9 +1703,31 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		Cursor: cursor, CursorImage: cursorImage, CursorImageAt: cursorAt,
 	})
 	if view.focusPending {
-		canvas.RequestFocus(hitTerminalList.At(int(session.ID)))
+		state.desktopFocus = hitTerminalList.At(int(session.ID))
 		view.focusPending = false
 	}
+}
+
+// claimDesktopFocus gives the keyboard back to the remote desktop that asked
+// for it in this paint, unless the click before it put the keyboard in a text
+// field: one of Motty's own fields (the assistant's message box, a search, a
+// path) keeps what the user clicked it for, as in any remote desktop client,
+// until a click on the picture takes the keyboard to the remote again. A
+// button, a tab or a menu entry types nothing, so the desktop has it back.
+func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
+	claim := state.desktopFocus
+	if claim.IsZero() {
+		return
+	}
+	state.desktopFocus = gfx.ID{}
+	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
+		for _, hit := range canvas.Hits() {
+			if hit.ID == focused && hit.Role == gfx.RoleTextField {
+				return
+			}
+		}
+	}
+	canvas.RequestFocus(claim)
 }
 
 // desktopTargetFor is the desktop a session's pane asks for when it connects:

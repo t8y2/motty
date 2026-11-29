@@ -646,6 +646,10 @@ type State struct {
 	windowVisible func() bool
 	systemKeys    systemKeyCapture
 	winChrome     windowChrome
+	// desktopFocus is the picture of the remote desktop that asked in this
+	// paint for the keyboard back; claimDesktopFocus decides at the end of the
+	// paint, once every control the click may have focused is declared.
+	desktopFocus gfx.ID
 	// desktopBar is a fullscreen remote desktop's floating bar: whether its pin
 	// keeps it visible, the edge it is docked to, and where the pointer is in the
 	// strip and the bar that reveal it. See desktop_fullscreen.go.

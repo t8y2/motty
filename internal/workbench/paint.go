@@ -185,6 +185,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { state.Click(id) })
 	}
+	defer state.claimDesktopFocus(canvas)
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
 	state.syncSFTPTabs()
