@@ -183,7 +183,7 @@ func (w *remoteToolsWindow) declareStatus(c ui.C, tab remoteTab) {
 	if view.loading && len(view.rows) == 0 && !missingDocker {
 		status = ""
 	}
-	if missingDocker && !view.loading {
+	if missingDocker && !view.loading || w.ui.remoteStatusInPlaceholder(tab) {
 		status = ""
 	}
 	color := pal.muted
