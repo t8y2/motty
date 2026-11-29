@@ -500,6 +500,7 @@ type Messages struct {
 	ShortcutFind                         string
 	ShortcutFilesPath                    string
 	ShortcutCopy                         string
+	ShortcutCut                          string
 	ShortcutPaste                        string
 	ShortcutNewTab                       string
 	ShortcutDuplicateTerminal            string
@@ -1288,6 +1289,7 @@ type Messages struct {
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
 	SFTPErrPermissionDenied     string
+	SFTPErrReadOnlyLocation     string
 	SFTPCreatingDirectoryFmt    string
 	SFTPDirectoryCreatedFmt     string
 	SFTPNewName                 string
