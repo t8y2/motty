@@ -1320,6 +1320,12 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 				ai.input.Insert("\n")
 				return handled, true
 			}
+			if !state.ai.settings.sendKey.sendsOnEnter() && !isSendChord(event) {
+				// The reader asked for Ctrl+Enter to send: a bare Enter makes a
+				// line, the way Shift+Enter does on the default.
+				ai.input.Insert("\n")
+				return handled, true
+			}
 			state.aiPanelEnter()
 			return handled, true
 		case hitAIConfirm:
@@ -1354,11 +1360,13 @@ func (state *State) aiPanelEnter() {
 }
 
 // aiPanelShortcut handles the chords of the message box that the native text
-// system must not see first. Ctrl+J (Cmd+J on macOS) starts a new line too, for
-// keyboards and input methods where Shift+Enter is taken; Shift+Enter itself
-// reaches the native editor as app.TextInsertLineBreak (see aiPanelText). On
-// selectable conversation text it owns the copy chord, so a selection never
-// falls through to the terminal's copy.
+// system must not see first. With Ctrl+Enter chosen as the send key,
+// Ctrl+Enter (Cmd+Enter on macOS) sends; on the default it is left alone as it
+// always was. Ctrl+J (Cmd+J on macOS) starts a new
+// line too, for keyboards and input methods where Shift+Enter is taken;
+// Shift+Enter itself reaches the native editor as app.TextInsertLineBreak (see
+// aiPanelText). On selectable conversation text it owns the copy chord, so a
+// selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if _, _, onText := aiTextTarget(event.Target); onText {
 		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutCopy {
@@ -1367,6 +1375,17 @@ func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
+	}
+	if event.Target == hitAIInput && isSendChord(event) && !state.ai.settings.sendKey.sendsOnEnter() {
+		if _, composing := state.ai.input.Composition(); composing {
+			// An input method holding a composition owns the keys it is
+			// reading, the same way the named-key route leaves them alone.
+			return gfx.EventResult{}, false
+		}
+		if !event.Repeat {
+			state.aiPanelEnter()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if event.Target != hitAIInput || event.Text != "j" || event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 ||
 		event.Modifiers&^(gfx.ModifierControl|gfx.ModifierMeta) != 0 {
@@ -1454,10 +1473,15 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 			return result
 		}
 		if event.Command == app.TextInsertNewline {
-			state.aiPanelEnter()
-			result := app.TextStateOf(&ai.input)
-			result.Redraw = true // the conversation changed, not only the editor
-			return result
+			if state.ai.settings.sendKey.sendsOnEnter() {
+				state.aiPanelEnter()
+				result := app.TextStateOf(&ai.input)
+				result.Redraw = true // the conversation changed, not only the editor
+				return result
+			}
+			// Ctrl+Enter sends here, so Enter reaches the editor as a new line.
+			event.Apply(&ai.input)
+			return app.TextStateOf(&ai.input)
 		}
 	}
 	event.Apply(&ai.input)

@@ -1814,6 +1814,7 @@ var englishAISettings = AISettingsMessages{
 	ContextLinesDesc:        "Lines of the visible terminal sent with a question in Ask mode.",
 	AttachmentTextLimit:     "Text attachment limit",
 	AttachmentTextLimitDesc: "Maximum text per file or extracted Office document; sent to the model. SSH uploads are unaffected. A model may still reject long inputs.",
+	SendKey:                 "Send with",
 	ContextOff:              "Off",
 	Redact:                  "Hide secrets",
 	RedactDesc:              "Mask passwords, keys and tokens before text is sent to the model.",
