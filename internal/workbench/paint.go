@@ -2570,14 +2570,14 @@ func (state *State) declareHostTreeRow(c ui.C, d *hostRowDrawer, rowWidth, left 
 					d.check = ui.Slot(c).Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, 10)
 					state.declareHostRowCheck(c, d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
 				}
-				d.avatar = ui.Slot(c).Size(36, 36).MarginSides(0, 10, 0, 0)
-				ui.Column(c).Width(nameWidth).Shrink(0).Gap(2).Children(func() {
+				d.avatar = ui.Slot(c).Size(hostAvatarSize, hostAvatarSize).MarginSides(0, 12, 0, 3)
+				ui.Column(c).Width(nameWidth).Shrink(0).Children(func() {
 					if state.hostPrivacy.enabled {
-						d.name = ui.Slot(c).Height(22)
-						d.subtitle = ui.Slot(c).Height(19)
+						d.name = ui.Slot(c).Height(hostNameLeading)
+						d.subtitle = ui.Slot(c).Height(hostSubtitleLeading)
 					} else {
-						ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).Ellipsis()
-						ui.Text(c, state.hostSubtitle(host)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(19).Ellipsis()
+						ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(hostNameLeading).Ellipsis()
+						ui.Text(c, state.hostSubtitle(host)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(hostSubtitleLeading).Ellipsis()
 					}
 				})
 			})
@@ -2595,13 +2595,13 @@ func (state *State) declareHostTreeRow(c ui.C, d *hostRowDrawer, rowWidth, left 
 				ui.Row(c).Width(tagsRoom).Shrink(0).Gap(5).Items(ui.Center).Children(func() {
 					if showProtocol {
 						color := hostProtocolTagColor(pal, host.Protocol)
-						ui.Badge(c, protocolLabel).Height(24).PadX(7).PadY(0).Items(ui.Center).Radius(12).
+						ui.Badge(c, protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
 							Background(withAlpha(color, 0.14)).Children(func() {
 							ui.Text(c, protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
 						})
 					}
 					for _, tag := range tagList[:tagCount] {
-						ui.Badge(c, tag).Height(24).PadX(7).PadY(0).Items(ui.Center).Radius(12).
+						ui.Badge(c, tag).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
 							Background(pal.surface).Children(func() {
 							ui.Text(c, tag).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
 						})
@@ -2662,8 +2662,13 @@ func (state *State) paintHostGroupTreeRow(canvas *gfx.Canvas, row, content gfx.R
 }
 
 const (
-	hostGroupRowHeight = 42
-	hostRowHeight      = 64
+	hostGroupRowHeight = 34
+	hostRowHeight      = 48
+	// A list row's avatar and its two lines of text: the name above, the
+	// account below.
+	hostAvatarSize      = 30
+	hostNameLeading     = 20
+	hostSubtitleLeading = 18
 	// The header's rows, shared by its paint and by the page that gives it
 	// room: the filter line and, while hosts are checked, the batch actions.
 	hostHeaderRowHeight = 28
@@ -2785,13 +2790,13 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 		if state.hostPrivacy.nameHidden() {
 			state.paintHostPrivacyMask(canvas, name, host.Label, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		} else {
-			paintHostGridLine(canvas, host.Label, name, 22, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
+			paintHostGridLine(canvas, host.Label, name, hostNameLeading, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		}
 		subtitle := d.subtitle.Rect()
 		if state.hostPrivacy.userHidden() && state.hostPrivacySubtitleIsUser(host) {
 			state.paintHostPrivacyMask(canvas, subtitle, state.hostSubtitle(host), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		} else {
-			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, 19, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
+			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, hostSubtitleLeading, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		}
 		if d.address.Valid() {
 			state.paintHostPrivacyTarget(canvas, d.address.Rect(), host, 22, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
