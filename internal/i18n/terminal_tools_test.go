@@ -50,7 +50,7 @@ func TestDesktopCatalogIsCompleteInBothLanguages(t *testing.T) {
 		if strings.Count(en, "%") != strings.Count(zh, "%") {
 			t.Errorf("%s: format verbs differ between %q and %q", name, en, zh)
 		}
-		same := map[string]bool{"ProtocolVNC": true, "ProtocolRDP": true, "StripTLS": true, "Actual": true, "CtrlAltDel": true, "StripSizeFmt": true}
+		same := map[string]bool{"ProtocolVNC": true, "ProtocolRDP": true, "StripTLS": true, "Actual": true, "CtrlAltDel": true, "StripSizeFmt": true, "RemoteScaleStandard": true}
 		if !hasHan(zh) && !same[name] {
 			t.Errorf("%s: %q has no Chinese text", name, zh)
 		}
