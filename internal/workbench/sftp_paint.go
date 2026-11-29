@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"strconv"
@@ -1152,9 +1153,13 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 	body := float32(0) // a confirmation is only its text
 	switch {
 	case view.dialog == sftpDialogDelete:
-		// The method label, its one-line hint and the choice control; the
+		// The method label, its wrapped hint and the choice control; the
 		// dialog's error, when one is left from a failed queue, follows them.
-		body = 6 + 18 + 4 + 36 + 4 + c.Theme().Metrics.ControlHeight
+		hintLayout := dialogContentRect(c.Canvas(), *c.Theme(), viewport, 520, description, 0)
+		hintWidth := max(hintLayout.Body.Width-8, 1)
+		hintLines := c.Canvas().WrapLines(nil, state.messages.SFTPDeleteMethodHint, c.Theme().Metrics.FontSizeS, gfx.WeightRegular, hintWidth, math.MaxInt32)
+		hintHeight := float32(max(len(hintLines), 1)) * 18
+		body = 6 + 18 + 4 + hintHeight + 4 + c.Theme().Metrics.ControlHeight
 		if showError {
 			body += 4 + 20
 		}
@@ -1379,8 +1384,8 @@ func (state *State) declareSFTPDialogBody(c ui.C, view *sftpView) {
 				theme := c.Theme()
 				ui.Text(c, state.messages.SFTPDeleteMethodLabel).FontSize(theme.Metrics.FontSizeM).
 					Weight(gfx.WeightMedium).Color(state.pal.text).Ellipsis()
-				ui.Text(c, state.messages.SFTPDeleteMethodHint).FontSize(theme.Metrics.FontSizeS).
-					Color(state.pal.muted).LineHeight(18).Height(36)
+				ui.Wrap(c, state.messages.SFTPDeleteMethodHint).FillWidth().FontSize(theme.Metrics.FontSizeS).
+					Color(state.pal.muted).LineHeight(18)
 				ui.Choice(c, &view.deleteMethod, sftpDeleteMethods[:], state.sftpDeleteMethodLabel).
 					Height(theme.Metrics.ControlHeight)
 				if showError {

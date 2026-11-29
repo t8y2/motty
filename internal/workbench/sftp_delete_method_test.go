@@ -9,6 +9,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 )
 
 // chooseSFTPDeleteMethod selects one segment of the delete confirmation's
@@ -298,5 +299,70 @@ func TestSFTPForceDeleteOfOneEntryForgetsTheDeleteState(t *testing.T) {
 	if view.deleteForce || view.deleteTotal != 0 || view.deleteDone != 0 || view.deleteCompleted != 0 {
 		t.Fatalf("single delete state after completion: force=%t total=%d done=%d completed=%d",
 			view.deleteForce, view.deleteTotal, view.deleteDone, view.deleteCompleted)
+	}
+}
+
+// The delete method hint must wrap within the dialog width instead of clipping
+// on a single line, and the dialog body must accommodate all wrapped lines
+// without overlapping the method choice control below.
+func TestSFTPDeleteMethodHintWrapsInsideDialog(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		state, session, _, _ := openTestSFTP(t)
+		state.setLanguage(language)
+		view := session.files
+
+		clickSFTPRow(t, state, view, "notes.txt")
+		state.Click(hitSFTPDelete)
+
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1200})
+
+		var labelText gfx.Text
+		var foundLabel bool
+		for _, text := range canvas.Texts() {
+			if text.Value == state.messages.SFTPDeleteMethodLabel {
+				labelText = text
+				foundLabel = true
+				break
+			}
+		}
+		if !foundLabel {
+			t.Fatalf("[%v] missing delete method label %q", language, state.messages.SFTPDeleteMethodLabel)
+		}
+
+		choiceHit, ok := hostChoiceIn(&canvas, state.messages.SFTPDeleteMethodNormal)
+		if !ok {
+			t.Fatalf("[%v] missing delete method choice %q", language, state.messages.SFTPDeleteMethodNormal)
+		}
+
+		var hintLines []gfx.Text
+		var joined strings.Builder
+		for _, text := range canvas.Texts() {
+			if text.Bounds.Y <= labelText.Bounds.Y || text.Bounds.Y >= choiceHit.Bounds.Y {
+				continue
+			}
+			if text.Value != "" && strings.Contains(state.messages.SFTPDeleteMethodHint, text.Value) {
+				hintLines = append(hintLines, text)
+				joined.WriteString(text.Value)
+			}
+		}
+		if len(hintLines) < 2 {
+			t.Fatalf("[%v] expected wrapped delete method hint (>= 2 lines), got %d lines: %+v", language, len(hintLines), hintLines)
+		}
+		wantCompact := strings.ReplaceAll(state.messages.SFTPDeleteMethodHint, " ", "")
+		gotCompact := strings.ReplaceAll(joined.String(), " ", "")
+		if gotCompact != wantCompact {
+			t.Fatalf("[%v] rendered hint = %q, want %q", language, joined.String(), state.messages.SFTPDeleteMethodHint)
+		}
+		for i, line := range hintLines {
+			if wrapped := canvas.WrapLines(nil, line.Value, line.Style.Size, line.Style.Weight, line.Bounds.Width+1, 2); len(wrapped) > 1 {
+				t.Fatalf("[%v] hint line %d (%q) overflows its box width %.1f",
+					language, i, line.Value, line.Bounds.Width)
+			}
+			if line.Bounds.Bottom() > choiceHit.Bounds.Y {
+				t.Fatalf("[%v] hint line %d overlaps choice control: line bottom %.1f > choice Y %.1f",
+					language, i, line.Bounds.Bottom(), choiceHit.Bounds.Y)
+			}
+		}
 	}
 }
