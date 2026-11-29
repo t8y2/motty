@@ -1111,9 +1111,11 @@ func (state *State) openShell(session *Session) {
 	// session still opts out: its gateway could end the connection on startup.
 	// A Windows host is no exception: what its shell is (PowerShell, or cmd.exe
 	// that cannot be integrated) is learned by the probe after the shell starts.
-	config.IntegrateShell = session.isLocal() || (session.host.isSSH() && !session.host.mosh() && !session.host.InteractiveOnly &&
-		session.containerCommand == "" && (session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
-		!state.history.suggestOff && !session.host.NoHistory))
+	// A container shell is not the host's shell: it has no folder or prompt to
+	// report, whether it runs over SSH or in a distribution.
+	config.IntegrateShell = session.containerCommand == "" && (session.isLocal() || (session.host.isSSH() && !session.host.mosh() && !session.host.interactiveOnly() &&
+		(session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
+			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
 	if !session.isLocal() {
 		config.StartDirectory = session.startDirectory
@@ -2012,7 +2014,7 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	// A program that asked for kitty keyboard enhancements needs presses,
 	// releases and raw printable keys, which Viva only delivers when the
 	// terminal asks for key releases.
-	t.input.KeyReleases = t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input
+	t.input.KeyReleases = t.keyReleases()
 	if t.input.OnEvent == nil {
 		// Closing or moving a tab shifts the session slice. Keep the identity,
 		// not a pointer to a slot that may be cleared or hold another session.
@@ -2180,10 +2182,26 @@ type acceptedKey struct {
 	text string
 }
 
+// keyReleases reports whether the terminal expects both key presses and key
+// releases from the platform (either kitty keyboard flags or win32 input mode).
+func (t *terminal) keyReleases() bool {
+	return t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input
+}
+
+func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
+	_, rows := t.screen.Size()
+	delta := rows - 1
+	if key == gfx.KeyPageDown {
+		delta = -delta
+	}
+	t.screen.Scroll(delta)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 // noteAcceptedKey remembers a press the terminal consumed when the program will
 // also be sent its release.
 func (t *terminal) noteAcceptedKey(event gfx.KeyEvent) {
-	if t.screen.Modes().Win32Input && !event.Release && !event.Repeat {
+	if t.keyReleases() && !event.Release && !event.Repeat {
 		if t.acceptedKeys == nil {
 			t.acceptedKeys = make(map[acceptedKey]struct{})
 		}
@@ -2222,6 +2240,11 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		return handled
 	}
 	if t.consumeAcceptedKey(event) {
+		if !event.Release && t.shell != nil && event.Modifiers&gfx.ModifierShift != 0 &&
+			event.Modifiers&gfx.ModifierMeta == 0 && !t.screen.Modes().AltScreen &&
+			(event.Key == gfx.KeyPageUp || event.Key == gfx.KeyPageDown) {
+			return t.scrollPage(event.Key)
+		}
 		return handled
 	}
 	if event.Modifiers&gfx.ModifierMeta != 0 && !event.Key.IsModifier() {
@@ -2244,6 +2267,10 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		}
 	}
 	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
+		if event.Release || event.Repeat {
+			return handled
+		}
+		t.noteAcceptedKey(event)
 		return state.copySelection(session)
 	}
 	if t.shell == nil {
@@ -2268,16 +2295,13 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		}
 		return handled
 	}
-	if event.Modifiers&gfx.ModifierShift != 0 && event.Modifiers&gfx.ModifierMeta == 0 && !t.screen.Modes().AltScreen {
-		_, rows := t.screen.Size()
-		switch event.Key {
-		case gfx.KeyPageUp:
-			t.screen.Scroll(rows - 1)
-			return gfx.EventResult{Handled: true, Repaint: true}
-		case gfx.KeyPageDown:
-			t.screen.Scroll(-(rows - 1))
-			return gfx.EventResult{Handled: true, Repaint: true}
+	if event.Modifiers&gfx.ModifierShift != 0 && event.Modifiers&gfx.ModifierMeta == 0 && !t.screen.Modes().AltScreen &&
+		(event.Key == gfx.KeyPageUp || event.Key == gfx.KeyPageDown) {
+		if event.Release {
+			return handled
 		}
+		t.noteAcceptedKey(event)
+		return t.scrollPage(event.Key)
 	}
 	modes := t.screen.Modes()
 	if t.screen.KeyboardFlags() == 0 && state.ghostKey(session, event) {

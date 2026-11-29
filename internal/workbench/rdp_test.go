@@ -40,6 +40,10 @@ func (s *pictureOnly) Bells() int                                               
 func (s *pictureOnly) SetActive(bool)                                           {}
 func (s *pictureOnly) Close() error                                             { s.once.Do(func() { close(s.done) }); return nil }
 
+func (s *pictureOnly) Snapshot(dst []byte) ([]byte, int, int) {
+	return append(dst[:0], make([]byte, 64*32*4)...), 64, 32
+}
+
 // rdpState opens an RDP host whose "server" presents the certificate that
 // *certificate holds when it is dialed, through the real certificate question,
 // and records what the opener was asked.

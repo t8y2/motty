@@ -44,6 +44,7 @@ type rowEntry struct {
 	cursor         int // the column drawn as the cursor block, or -1
 	covered        cellSpan
 	epoch          uint32
+	ligaturesOff   bool
 	cols           int
 	usedCols       int
 	used           uint32 // paint generation that last used the entry
@@ -60,6 +61,10 @@ type rowCache struct {
 	generation uint32
 	scratch    []byte
 	builds     uint64 // lines prepared so far, to tell reuse from rework
+
+	// ligaturesOff draws every character on its own cell instead of shaping the
+	// row's ligatures; the state sets it before a paint (see terminal_paint.go).
+	ligaturesOff bool
 
 	// Scratch for the highlight rules: the text of a line, the cell each of its
 	// bytes came from, and the color each byte was given.
@@ -165,9 +170,9 @@ func (cache *rowCache) rowWithLogical(line term.Row, cols, cursor int, covered c
 		group = cache.logicalLine(logical, cols, epoch, pal.highlight)
 		logicalID, logicalVersion = logical[0].ID, group.serial
 	}
-	if entry.version != line.Version || entry.logicalID != logicalID || entry.logicalVersion != logicalVersion || entry.cursor != cursor || entry.covered != covered || entry.epoch != epoch {
+	if entry.version != line.Version || entry.logicalID != logicalID || entry.logicalVersion != logicalVersion || entry.cursor != cursor || entry.covered != covered || entry.epoch != epoch || entry.ligaturesOff != cache.ligaturesOff {
 		cache.build(entry, line, cols, cursor, covered, pal, inactive, group)
-		entry.version, entry.logicalID, entry.logicalVersion, entry.cursor, entry.covered, entry.epoch, entry.cols = line.Version, logicalID, logicalVersion, cursor, covered, epoch, cols
+		entry.version, entry.logicalID, entry.logicalVersion, entry.cursor, entry.covered, entry.epoch, entry.ligaturesOff, entry.cols = line.Version, logicalID, logicalVersion, cursor, covered, epoch, cache.ligaturesOff, cols
 	} else if entry.cols != cols {
 		rebuild := entry.usedCols > min(entry.cols, cols) || pal.highlight.PaddingSensitive()
 		if !rebuild && cols > entry.cols {
@@ -435,7 +440,7 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 	for index := range entry.runs {
 		run := &entry.runs[index]
 		end := offset + int(run.Bytes)
-		run.Ligatures = run.Cells >= 2 && asciiOnly(entry.text[offset:end])
+		run.Ligatures = !cache.ligaturesOff && run.Cells >= 2 && asciiOnly(entry.text[offset:end])
 		offset = end
 	}
 }

@@ -132,6 +132,16 @@ through the third-party `gh-proxy.com` mirror. No SSH credentials or terminal
 contents are sent. If you prefer not to use a third-party mirror, leave the
 built-in catalog in place rather than checking for updates.
 
+## Side panels
+
+The hosts, files, AI assistant, resource monitor and notes panels open on the side of the
+icon that opens them: an icon in the left rail opens its panel at the left, one in the right
+rail at the right. While the icon is in the top or bottom bar, the hosts and files panels open
+at the left and the others at the right. To change sides, right-click the icon and move it to
+the other rail, or use the move button in the panel's header; both change the same setting.
+By default Files and File transfer stand in the left rail and the other terminal tools in the
+right one; **Settings → Appearance → Terminal toolbar position** swaps the two sides.
+
 ## Appearance
 
 More than two hundred colour schemes, keyword highlighting and configurable
@@ -140,11 +150,18 @@ in a left-hand drawer; your own X resources schemes join the list from the
 data folder's `schemes` directory. Fonts are stored per machine and are not
 synced.
 
-The built-in keyword rules use the terminal's colour scheme to mark `TRACE` in
-magenta, `DEBUG` in blue, `INFO` and success words in green, `WARN` in yellow,
-and `ERROR` and failure words in red. Text already coloured by the program keeps
-its colour. To choose a different colour for a level, add a custom rule under
-**Settings → Terminal → Keyword highlighting**. Custom rules take precedence.
+The built-in highlight rules use the terminal's colour scheme to mark log levels
+(`ERROR` and failure words in red, `WARN` in yellow, `INFO` and success words in
+green, `DEBUG` in blue, `TRACE` in magenta), web addresses, IPv4 and MAC
+addresses, UUIDs, and dates and times. Text already coloured by the program
+keeps its colour.
+
+Under **Settings → Terminal → Keyword highlighting → Manage rules**, the
+built-in rules and your own share one list: each can be turned on or off,
+renamed, recoloured or given a different pattern, and a built-in rule can be
+restored to its default. Where two rules match the same text, the one higher in
+the list wins; drag a rule by its handle (or focus the handle and press Up or
+Down) to reorder. New rules are added above the built-in ones.
 
 ## Recording
 

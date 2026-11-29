@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"motty/internal/gist"
+	"motty/internal/repofile"
 )
 
 // fakeBucket is one S3 bucket in memory (path-style, ETag per content, If-Match
@@ -505,4 +507,196 @@ func TestAMissingGitHubCLIIsReportedInPlainWords(t *testing.T) {
 	fillForm(state, "", "", "", server.URL, testBackupPassword)
 	state.Click(hitFormSubmit)
 	waitFor(t, state, func() bool { return strings.Contains(state.status, state.messages.Tools.GistErrNoCLI) })
+}
+
+// fakeRepository is the contents API of a Gitea repository in memory: the
+// project, one file on the default branch, creation, update and the refusals a
+// stale write gets.
+type fakeRepository struct {
+	mu      sync.Mutex
+	data    []byte
+	commits int
+}
+
+func (fake *fakeRepository) tag() string {
+	sum := md5.Sum(fake.data)
+	return hex.EncodeToString(sum[:])
+}
+
+func newFakeRepository(t *testing.T) (*httptest.Server, *fakeRepository) {
+	t.Helper()
+	fake := &fakeRepository{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		write := func(status int, body any) {
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(body)
+		}
+		if r.Header.Get("Authorization") != "token gitea_token" {
+			write(401, map[string]string{"message": "Bad credentials"})
+			return
+		}
+		const file = "/api/v1/repos/alice/backups/contents/motty/backup.mottybak"
+		var body struct {
+			Content string `json:"content"`
+			SHA     string `json:"sha"`
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/alice/backups":
+			write(200, map[string]string{"default_branch": "main"})
+		case r.Method == http.MethodGet && r.URL.Path == file:
+			if fake.commits == 0 {
+				write(404, map[string]string{"message": "404 File Not Found"})
+				return
+			}
+			write(200, map[string]any{"content": base64.StdEncoding.EncodeToString(fake.data), "sha": fake.tag(), "size": len(fake.data)})
+		case r.Method == http.MethodPost && r.URL.Path == file:
+			json.NewDecoder(r.Body).Decode(&body)
+			if fake.commits != 0 {
+				write(422, map[string]string{"message": "repository file already exists"})
+				return
+			}
+			fake.data, _ = base64.StdEncoding.DecodeString(body.Content)
+			fake.commits++
+			write(201, map[string]any{"content": map[string]any{"sha": fake.tag()}})
+		case r.Method == http.MethodPut && r.URL.Path == file:
+			json.NewDecoder(r.Body).Decode(&body)
+			if fake.commits == 0 || body.SHA != fake.tag() {
+				write(422, map[string]string{"message": "sha does not match"})
+				return
+			}
+			fake.data, _ = base64.StdEncoding.DecodeString(body.Content)
+			fake.commits++
+			write(200, map[string]any{"content": map[string]any{"sha": fake.tag()}})
+		default:
+			write(404, map[string]string{"message": "Not Found"})
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, fake
+}
+
+func configureGitea(t *testing.T, state *State, server *httptest.Server) {
+	t.Helper()
+	state.Click(hitSyncConfigureGitea)
+	if state.modal != modalForm {
+		t.Fatal("the Gitea form did not open")
+	}
+	fillForm(state, "gitea_token", server.URL, "alice/backups", "", testBackupPassword)
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the Gitea settings were refused: %q", state.form.dialogError)
+	}
+	waitFor(t, state, func() bool { return state.status == state.messages.Tools.SyncTestOK })
+}
+
+func TestSyncKeepsTheBackupInAGiteaRepositoryAndAnotherComputerTakesItIn(t *testing.T) {
+	server, repo := newFakeRepository(t)
+	first, _, _ := backupTestState(t)
+	configureGitea(t, first, server)
+	if first.sync.kind != syncRepofile || first.sync.repofile.repository != "alice/backups" {
+		t.Fatalf("sync %+v", first.sync)
+	}
+	saved, _, _ := loadState(first.options.StatePath)
+	if saved.Sync == nil || saved.Sync.Kind != savedKindRepofile || saved.Sync.Repofile == nil ||
+		saved.Sync.Repofile.Repository != "alice/backups" || saved.Sync.Repofile.Server != server.URL {
+		t.Fatalf("the repository was not saved: %+v", saved.Sync)
+	}
+	rawState, _ := os.ReadFile(first.options.StatePath)
+	for _, secret := range []string{"gitea_token", testBackupPassword} {
+		if strings.Contains(string(rawState), secret) {
+			t.Fatalf("%q is in the settings database", secret)
+		}
+	}
+	first.terminalScrollback = 10000
+	first.save()
+	syncAndWait(t, first, hitSyncNow, first.messages.Tools.SyncDone)
+	if repo.commits != 1 || strings.Contains(string(repo.data), "prod.example.com") {
+		t.Fatalf("commits %d, the backup is readable in the repository", repo.commits)
+	}
+	syncAndWait(t, first, hitSyncNow, first.messages.Tools.SyncDone)
+	if repo.commits != 1 {
+		t.Fatal("a sync with nothing to send made a commit")
+	}
+
+	// A restart keeps the service, and a second computer reads what came in.
+	again := newTestState(t, first.options)
+	if again.sync.kind != syncRepofile || again.sync.repofile.repository != "alice/backups" || again.sync.etag != first.sync.etag {
+		t.Fatalf("after a restart: %+v", again.sync)
+	}
+	second, _, _ := backupTestState(t)
+	configureGitea(t, second, server)
+	syncAndWait(t, second, hitSyncNow, second.messages.Tools.SyncDone)
+	if second.terminalScrollback != 10000 {
+		t.Fatalf("scrollback %d", second.terminalScrollback)
+	}
+}
+
+func TestTheGiteaFormRefusesAnInsecureServerAndABadRepository(t *testing.T) {
+	server, _ := newFakeRepository(t)
+	state, _, _ := backupTestState(t)
+	state.Click(hitSyncConfigureGitea)
+	fillForm(state, "gitea_token", "http://git.example.com", "alice/backups", "", testBackupPassword)
+	state.Click(hitFormSubmit)
+	if state.form.dialogError != state.messages.Tools.SyncErrInsecure {
+		t.Fatalf("an http server: %q", state.form.dialogError)
+	}
+	state.form.set(1, server.URL)
+	state.form.set(2, "backups")
+	state.Click(hitFormSubmit)
+	if state.form.dialogError != state.messages.Tools.RepofileErrRepository || state.sync.configured() {
+		t.Fatalf("a repository without an owner: %q", state.form.dialogError)
+	}
+}
+
+// fakeGitLab answers the project lookup the login test needs and keeps no file:
+// enough for the form, whose switching between the two services is under test.
+func newFakeGitLab(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gitlab_token" {
+			w.WriteHeader(401)
+			w.Write([]byte(`{"message":"401 Unauthorized"}`))
+			return
+		}
+		if r.URL.EscapedPath() == "/api/v4/projects/alice%2Fbackups" {
+			w.Write([]byte(`{"default_branch":"main"}`))
+			return
+		}
+		w.WriteHeader(404)
+		w.Write([]byte(`{"message":"404 File Not Found"}`))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestSwitchingBetweenGiteaAndGitLabForgetsTheOtherToken(t *testing.T) {
+	server, _ := newFakeRepository(t)
+	gitlab := newFakeGitLab(t)
+	state, _, _ := backupTestState(t)
+	configureGitea(t, state, server)
+	if _, found, _ := state.secrets.vault.Get(giteaTokenSecret); !found {
+		t.Fatal("the Gitea token was not kept")
+	}
+	state.Click(hitSyncConfigureGitLab)
+	fillForm(state, "gitlab_token", gitlab.URL, "alice/backups", "", testBackupPassword)
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the GitLab settings were refused: %q", state.form.dialogError)
+	}
+	waitFor(t, state, func() bool { return state.status == state.messages.Tools.SyncTestOK })
+	if state.sync.repofile.provider != repofile.GitLab {
+		t.Fatalf("the provider was not switched: %+v", state.sync.repofile)
+	}
+	if _, found, _ := state.secrets.vault.Get(giteaTokenSecret); found {
+		t.Fatal("the Gitea token stayed after switching to GitLab")
+	}
+	if _, found, _ := state.secrets.vault.Get(gitlabTokenSecret); !found {
+		t.Fatal("the GitLab token was not kept")
+	}
+	saved, _, _ := loadState(state.options.StatePath)
+	if saved.Sync == nil || saved.Sync.Kind != savedKindRepofile || saved.Sync.Repofile == nil || saved.Sync.Repofile.Provider != savedProviderGitLab {
+		t.Fatalf("the provider was not saved: %+v", saved.Sync)
+	}
 }

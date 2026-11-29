@@ -162,7 +162,9 @@ type commandsUI struct {
 // commandsBarAvailable reports whether the active page can host the bar at all.
 // The picker only offers to show the bar where showing it would do something.
 func (state *State) commandsBarAvailable() bool {
-	if !state.terminalPage() {
+	// The local-terminal-only window leaves the snippets out; the bar's own
+	// shown state waits for the full window.
+	if state.terminalOnly || !state.terminalPage() {
 		return false
 	}
 	// The bar types snippets into a terminal; a remote desktop (RDP/VNC)
@@ -293,9 +295,18 @@ func (state *State) commandsSidebarBounds(size gfx.Size) gfx.Rect {
 		return gfx.Rect{}
 	}
 	frame := state.toolbarDockFrame(size, true)
+	// The session manager keeps the edge on its side; the bar stands inside it.
+	hosts := state.hostsPanelExtent(frame.Width)
 	x := frame.X + frame.Width - width
 	if state.commands.sidebarLeft {
-		x = frame.X + state.hostsPanelExtent(frame.Width)
+		x = frame.X
+	}
+	if state.commands.sidebarLeft == state.panelOnLeft(sidePanelHosts) {
+		if state.commands.sidebarLeft {
+			x += hosts
+		} else {
+			x -= hosts
+		}
 	}
 	return gfx.Rect{
 		X: x, Y: windowBarHeight,

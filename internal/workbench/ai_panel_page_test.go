@@ -328,6 +328,24 @@ func TestAIListControlTakesRealRowAndListEvents(t *testing.T) {
 		t.Fatal("Escape did not clear the selection")
 	}
 
+	// A double press on the answer's first word selects that word, the way text
+	// elsewhere does, and Escape clears it again.
+	if err := view.DoubleClick(start.X, start.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := state.ai.panel.aiTextSelectionText(); got != "Let" {
+		t.Fatalf("a double press on the answer's first word selected %q", got)
+	}
+	if err := view.Keys("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
 	// The list is a page Control: a press on its ground focuses it, and a page
 	// key then reaches its Key handler and scrolls the conversation.
 	snapshot := view.Snapshot()

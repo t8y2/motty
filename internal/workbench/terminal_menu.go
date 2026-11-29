@@ -301,7 +301,10 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuFolder, Label: messages.ShortcutTerminalFolder, Icon: icon(iconFolderOpen), Disabled: !canOpenSessionFolder(session)})
 	rows.chord(chord(shortcutTerminalFolder))
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Kind: components.ContextMenuCheckbox, Checked: state.filesPanelShown(), Disabled: !session.isLocal() && (session.conn == nil || !session.hasServer())})
+	// The terminal-only window has no files panel.
+	if !state.terminalOnly {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Kind: components.ContextMenuCheckbox, Checked: state.filesPanelShown(), Disabled: !session.isLocal() && (session.conn == nil || !session.hasServer())})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})

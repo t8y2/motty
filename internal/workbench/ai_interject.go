@@ -79,10 +79,27 @@ func (state *State) aiCanSteer(run *aiRun, question string) bool {
 	if !run.steerable || ai.attaching > 0 || len(ai.attachments) > 0 {
 		return false
 	}
-	if len(state.aiRequestReferences(question)) != len(run.references) {
-		return false
+	for _, ref := range state.aiRequestReferences(question) {
+		if !runHasSession(run, ref.ID) {
+			return false
+		}
 	}
 	return len(state.aiNoteReferences(question)) == 0
+}
+
+func runHasSession(run *aiRun, id string) bool {
+	if id == "" {
+		return false
+	}
+	if run.target.ID == id {
+		return true
+	}
+	for _, ref := range run.references {
+		if ref.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // aiDeliverSteer marks the oldest steer the agent has just read as delivered:

@@ -23,7 +23,6 @@ type AIPanelMessages struct {
 	Close     string
 
 	NewConversation       string
-	History               string
 	HistoryTitle          string
 	HistoryEmpty          string
 	HistoryOpen           string
@@ -136,6 +135,8 @@ type AIPanelMessages struct {
 	ToolSFTPRead         string
 	ToolSFTPWrite        string
 	ToolSFTPRemove       string
+	ToolDesktopShot      string
+	ToolDesktopAct       string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
 

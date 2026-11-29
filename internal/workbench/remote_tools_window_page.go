@@ -126,7 +126,7 @@ func (w *remoteToolsWindow) declareRefreshControls(c ui.C) {
 
 func (w *remoteToolsWindow) declareSudo(c ui.C) {
 	session := &w.session
-	if session.host.System == sshconn.SystemWindows {
+	if commandSystem(session) == sshconn.SystemWindows || session.isLocal() {
 		return
 	}
 	label := w.ui.messages.SudoCommandsEnable
@@ -183,7 +183,7 @@ func (w *remoteToolsWindow) declareStatus(c ui.C, tab remoteTab) {
 	if view.loading && len(view.rows) == 0 && !missingDocker {
 		status = ""
 	}
-	if missingDocker && !view.loading {
+	if missingDocker && !view.loading || w.ui.remoteStatusInPlaceholder(tab) {
 		status = ""
 	}
 	color := pal.muted

@@ -167,20 +167,34 @@ func (state *State) rebuildCommandPalette() {
 	// sidebar also names each page here, and each page's label is the one the
 	// sidebar shows. A page added there is reachable from the palette without
 	// being added a second time, which is how the monitor page went missing.
-	for _, page := range sidebarPages {
-		palette.add(state.navPageLabel(page.page), page.id)
+	// The terminal-only window lists none of the pages, and none of the host
+	// and panel commands: only the terminal's own, and the way back.
+	full := !state.terminalOnly
+	if full {
+		for _, page := range sidebarPages {
+			palette.add(state.navPageLabel(page.page), page.id)
+		}
 	}
 	palette.add(messages.NavSettings, hitSettings)
+	if full {
+		palette.add(messages.SettingsInterfaceTerminalOnlyOn, hitTerminalOnlyToggle)
+	} else {
+		palette.add(messages.SettingsInterfaceTerminalOnlyOff, hitTerminalOnlyToggle)
+	}
 	state.devAddPaletteCommands(palette)
 	if state.options.NewWindow != nil {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
 	palette.add(messages.LocalTerminal, hitLocalTerminal)
-	palette.add(messages.NewHost, hitAddHost)
-	palette.add(messages.SSHConfigImport, hitImportSSHConfig)
-	palette.add(messages.Tools.ImportSessions, hitImportSessions)
+	if full {
+		palette.add(messages.NewHost, hitAddHost)
+		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
+		palette.add(messages.Tools.ImportSessions, hitImportSessions)
+	}
 	if state.deck.ActiveWorkspace() != 0 {
-		palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
+		if full {
+			palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
+		}
 		palette.add(messages.AIPanel.Toggle, hitAIToggle)
 	}
 	if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
@@ -195,8 +209,10 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.PaneMaximizeToggle, hitPaneMaximize)
 		}
 		palette.add(messages.MenuRenameTerminal, hitPaneRename)
-		palette.add(messages.SFTPOpen, hitSFTPOpen)
-		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil {
+		if full {
+			palette.add(messages.SFTPOpen, hitSFTPOpen)
+		}
+		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full {
 			if session.canViewRemoteLogs() {
 				palette.add(messages.RemoteLogs.Title, hitServerLogs)
 			}
@@ -204,7 +220,7 @@ func (state *State) rebuildCommandPalette() {
 				palette.addDetailed(messages.LocalProxy.Title, state.sessionAddress(session.host), hitLocalProxyOpen)
 			}
 		}
-		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && state.remoteToolsOffered(session) {
+		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full && state.remoteToolsOffered(session) {
 			palette.add(messages.Tools.RemoteMenu, hitRemoteToolsOpen)
 		}
 		palette.add(messages.History.Title, hitHistoryOpen)
@@ -220,6 +236,9 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.Tools.BroadcastAllStart, hitBroadcastAll)
 		}
 		for index, entry := range state.snippets.list {
+			if !full {
+				break
+			}
 			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), snippetDetail(&entry), hitSnippetSendList.At(index))
 		}
 	}

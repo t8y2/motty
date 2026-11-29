@@ -38,9 +38,12 @@ func (state *State) visibleWorkspacePixelBounds(size gfx.Size) gfx.Rect {
 func (state *State) toolbarDockContentBounds(size gfx.Size, includeTerminal bool) gfx.Rect {
 	bounds := state.toolbarDockFrame(size, includeTerminal)
 	if includeTerminal {
-		// The session manager stands at the left of the terminals' room.
+		// The session manager stands at the edge of the terminals' room its tool
+		// is on, nearer that edge than everything else docked there.
 		if extent := state.hostsPanelExtent(bounds.Width); extent > 0 {
-			bounds.X += extent
+			if state.panelOnLeft(sidePanelHosts) {
+				bounds.X += extent
+			}
 			bounds.Width = max(bounds.Width-extent, 0)
 		}
 		sidebar := state.commandsSidebarExtent(size)
@@ -102,23 +105,21 @@ func (state *State) workspacePixelBoundsFor(workspaceID layoutcore.WorkspaceID, 
 
 func (state *State) workspaceBoundsAboveLogs(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
 	bounds := state.baseWorkspacePixelBounds(size)
+	// Each docked panel takes its width from the side its tool is on.
+	reserve := func(panel sidePanel, width float32) {
+		if state.panelOnLeft(panel) {
+			bounds.X += width
+		}
+		bounds.Width = max(0, bounds.Width-width)
+	}
 	context, ok := state.deck.Context(workspaceID)
 	if ok && context.Open && size.Width >= contextDrawerAt {
-		panel := state.contextPanelWidth(bounds, context) + 1
-		if context.Side == layoutcore.ContextLeft {
-			bounds.X += panel
-		}
-		bounds.Width = max(0, bounds.Width-panel)
+		reserve(sidePanelFiles, state.contextPanelWidth(bounds, context)+1)
 	}
-	// The assistant's panel sits on the right, so the panes end before it.
-	monitor := state.independentMonitorReserve(workspaceID, size)
-	if context.MonitorLeft {
-		bounds.X += monitor
-	}
-	bounds.Width = max(0, bounds.Width-monitor)
-	bounds.Width = max(0, bounds.Width-state.aiReserve(workspaceID, size))
+	reserve(sidePanelMonitor, state.independentMonitorReserve(workspaceID, size))
+	reserve(sidePanelAssistant, state.aiReserve(workspaceID, size))
 	if state.notesPanelOpenFor(workspaceID) {
-		bounds.Width = max(0, bounds.Width-state.notesPanelWidthFor(workspaceID, size))
+		reserve(sidePanelNotes, state.notesPanelWidthFor(workspaceID, size))
 	}
 	if state.workspaceManaged(workspaceID) {
 		reserve := workspaceHeaderHeight
@@ -464,7 +465,7 @@ func (state *State) declareContextPanel(c ui.C) {
 			description = session.Title
 		}
 		side := ui.DrawerLeft
-		if context.Side == layoutcore.ContextRight {
+		if !state.panelOnLeft(sidePanelFiles) {
 			side = ui.DrawerRight
 		}
 		extent := min(context.Width, size.Width*0.82)
@@ -495,7 +496,7 @@ func (state *State) declareContextPanel(c ui.C) {
 		return
 	}
 	base, width, _, _ := state.contextPanelLayout(size, context)
-	panel, _ := contextPanelRect(base, width, context.Side)
+	panel, _ := contextPanelRect(base, width, state.panelContextSide(sidePanelFiles))
 	state.contextPanelDocked = true
 	state.declareContextPanelBody(c, panel, gfx.Point{}, session)
 	state.contextPanelScope = tree.Sub(tree.Feature(shellPageRoot), tree.Name(contextPanelPart))
@@ -559,9 +560,7 @@ func (state *State) drawContextPanelBody(d *ui.DrawContext) {
 	if !state.contextPanelDocked {
 		return
 	}
-	if context, ok := state.deck.Context(state.deck.ActiveWorkspace()); ok {
-		state.paintContextPanelOuterEdge(d.Canvas, state.viewport, state.contextRect, context)
-	}
+	state.paintContextPanelOuterEdge(d.Canvas, state.viewport, state.contextRect)
 }
 
 // drawerPanelBody is the body rectangle ui.Drawer gives a side drawer, worked
@@ -620,18 +619,18 @@ func (state *State) paintPanelSideEdge(canvas *gfx.Canvas, rect gfx.Rect, left b
 }
 
 // paintContextPanelOuterEdge draws the docked files panel's outside edge where a
-// side rail stands beside it. The assistant keeps the right edge for itself when
-// it is docked there, and its divider is the panel's line on that side.
-func (state *State) paintContextPanelOuterEdge(canvas *gfx.Canvas, size gfx.Size, rect gfx.Rect, context layoutcore.ContextState) {
-	switch context.Side {
-	case layoutcore.ContextLeft:
-		if state.toolbarDockSideReserveFor(true, true) > 0 {
-			state.paintPanelSideEdge(canvas, rect, true)
-		}
-	case layoutcore.ContextRight:
-		if state.aiReserve(state.deck.ActiveWorkspace(), size) == 0 && state.toolbarDockSideReserveFor(false, true) > 0 {
-			state.paintPanelSideEdge(canvas, rect, false)
-		}
+// side rail stands beside it. The assistant or the monitor, docked nearer the
+// edge on the same side, keeps that edge for itself, and its divider is the
+// panel's line there.
+func (state *State) paintContextPanelOuterEdge(canvas *gfx.Canvas, size gfx.Size, rect gfx.Rect) {
+	left := state.panelOnLeft(sidePanelFiles)
+	workspace := state.deck.ActiveWorkspace()
+	if state.panelOnLeft(sidePanelAssistant) == left && state.aiReserve(workspace, size) > 0 ||
+		state.panelOnLeft(sidePanelMonitor) == left && state.independentMonitorReserve(workspace, size) > 0 {
+		return
+	}
+	if state.toolbarDockSideReserveFor(left, true) > 0 {
+		state.paintPanelSideEdge(canvas, rect, left)
 	}
 }
 
@@ -676,7 +675,7 @@ func (state *State) paintContextPanel(canvas *gfx.Canvas, size gfx.Size, workspa
 		// The divider between the panel and the workspace is the window's, not
 		// the panel's: paint its line and its drag target here, after the page.
 		base, width, _, _ := state.contextPanelLayout(size, context)
-		_, handleX := contextPanelRect(base, width, context.Side)
+		_, handleX := contextPanelRect(base, width, state.panelContextSide(sidePanelFiles))
 		thickness, color := float32(1), state.pal.line
 		if canvas.Pressed() == hitContextDivider {
 			thickness, color = 3, state.pal.accent
@@ -902,7 +901,7 @@ func (state *State) dragContextDivider(event gfx.PointerEvent) gfx.EventResult {
 	}
 	base, _, minimum, maximum := state.contextPanelLayout(event.Viewport, context)
 	width := event.X - base.X
-	if context.Side == layoutcore.ContextRight {
+	if !state.panelOnLeft(sidePanelFiles) {
 		width = base.X + base.Width - 1 - event.X
 	}
 	width = min(max(width, minimum), maximum)

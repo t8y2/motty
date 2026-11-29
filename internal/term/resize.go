@@ -90,7 +90,7 @@ func (t *Terminal) reflowMain() {
 			last++
 		}
 		l := t.mainLine(first)
-		width := l.contentWidth()
+		width := l.endWidth()
 		for _, a := range anchors {
 			if a.cursor && !a.moved && a.index == first {
 				width = max(width, a.col+1)
@@ -300,7 +300,7 @@ func (t *Terminal) dropPromptRows() {
 // mainNeedsReflow reports whether any line is wrapped or no longer fits.
 func (t *Terminal) mainNeedsReflow(total int) bool {
 	for i := 0; i < total; i++ {
-		if l := t.mainLine(i); l.wrapped || l.contentWidth() > t.cols {
+		if l := t.mainLine(i); l.wrapped || l.endWidth() > t.cols {
 			return true
 		}
 	}
@@ -325,7 +325,12 @@ func (t *Terminal) rewrap(first, last int, anchors *[3]reflowAnchor) {
 	for index := first; index <= last; index++ {
 		l := t.mainLine(index)
 		r.run = append(r.run, l)
+		// A row the line continues from is full to its edge; only the line's
+		// last row ends in padding.
 		width := l.contentWidth()
+		if index == last {
+			width = l.endWidth()
+		}
 		base := len(r.cells)
 		for i := range anchors {
 			if a := &anchors[i]; !a.moved && a.index == index {
@@ -374,6 +379,7 @@ func (t *Terminal) rewrap(first, last int, anchors *[3]reflowAnchor) {
 	}
 
 	from := 0
+	logical := r.run[0].logical
 	for k, to := range r.ends {
 		var l *line
 		if k < len(r.run) {
@@ -383,6 +389,7 @@ func (t *Terminal) rewrap(first, last int, anchors *[3]reflowAnchor) {
 			t.nextID++
 			l = &line{id: t.nextID, at: r.run[0].at}
 		}
+		l.logical = logical
 		need := to - from
 		if cap(l.cells) < need {
 			l.cells = make([]Cell, need)
@@ -501,6 +508,30 @@ func (l *line) contentWidth() int {
 	for used > 0 {
 		c := l.cells[used-1]
 		if c.R != 0 || c.Attr != 0 || l.hyperlinkAt(used-1) != 0 {
+			break
+		}
+		used--
+	}
+	return used
+}
+
+// endWidth is how many leading cells of l hold anything worth keeping through a
+// reflow when l is the last row of its line: what contentWidth keeps, less the
+// blanks after the text whatever their colors and attributes. A program that
+// fills the rest of a row writes spaces to the edge (top pads its header in
+// reverse video and its rows in the default colors), which is the row's
+// width, not text: rewrapping it at a narrower width would only add rows of
+// blanks under the text. The row is still filled to the edge where it is
+// shown, as the cells that fit are kept.
+func (l *line) endWidth() int {
+	used := l.contentWidth()
+	minUsed := 0
+	if len(l.marks) > 0 {
+		minUsed = int(l.marks[len(l.marks)-1].Col) + 1
+	}
+	for used > minUsed {
+		c := l.cells[used-1]
+		if c.R != 0 && c.R != ' ' || c.Attr&(WideHead|WideTail) != 0 || l.hyperlinkAt(used-1) != 0 {
 			break
 		}
 		used--

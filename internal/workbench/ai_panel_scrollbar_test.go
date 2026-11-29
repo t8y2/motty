@@ -83,7 +83,7 @@ func TestAIMessageScrollbarDragsAndPages(t *testing.T) {
 	// A press above the thumb pages up; one below it pages back down.
 	before := aiListScroll(t, state).Offset
 	aiBarPointer(state, hitAIMessageBar, gfx.PointerDown, gfx.PointerButtonPrimary, geometry.Track.Y, false)
-	page := state.ai.panel.list.Height * 0.9
+	page := gfx.ScrollPage(state.ai.panel.list.Height)
 	if want := max(before-page, 0); !aiScrollEqual(aiListScroll(t, state).Offset, want) {
 		t.Fatalf("track above: offset=%v want=%v", aiListScroll(t, state).Offset, want)
 	}
@@ -121,7 +121,7 @@ func TestAIScrollbarKeyboardAndAccessibleValue(t *testing.T) {
 	if result := key(gfx.KeyDown); !result.Handled || aiListScroll(t, state).Offset != 24 {
 		t.Fatalf("Down = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
-	if result := key(gfx.KeyPageDown); !result.Handled || !aiScrollEqual(aiListScroll(t, state).Offset, 24+state.ai.panel.list.Height*0.9) {
+	if result := key(gfx.KeyPageDown); !result.Handled || !aiScrollEqual(aiListScroll(t, state).Offset, 24+gfx.ScrollPage(state.ai.panel.list.Height)) {
 		t.Fatalf("PageDown = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
 	if result := key(gfx.KeyEnd); !result.Handled || aiListScroll(t, state).Offset != state.ai.panel.maxScroll {

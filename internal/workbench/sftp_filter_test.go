@@ -239,6 +239,32 @@ func TestSFTPHiddenRemoteDefaultsOnAndStaysIndependentWithoutIO(t *testing.T) {
 	}
 }
 
+func TestSFTPHiddenChoiceSurvivesRestart(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	// A server lists its dotfiles until the user hides them.
+	state.Click(hitSFTPHiddenToggle)
+	if session.files.sftpFolder.showHidden {
+		t.Fatal("the server pane did not hide dotfiles")
+	}
+	openLocalPane(t, state, session, localFixture(t))
+	if session.files.lfolder.showHidden {
+		t.Fatal("the local pane did not start with dotfiles hidden")
+	}
+	state.Click(hitSFTPHiddenToggle)
+	if !session.files.lfolder.showHidden {
+		t.Fatal("the local pane did not show dotfiles")
+	}
+
+	restored := newTestState(t, state.options)
+	if restored.sftpShowHidden || !restored.sftpLocalShowHidden {
+		t.Fatalf("restored choices: server show=%v local show=%v", restored.sftpShowHidden, restored.sftpLocalShowHidden)
+	}
+	w := restored.newSFTPWindow(session)
+	if w.view.sftpFolder.showHidden || !w.view.lfolder.showHidden {
+		t.Fatalf("a new window opened server show=%v local show=%v", w.view.sftpFolder.showHidden, w.view.lfolder.showHidden)
+	}
+}
+
 func assertSFTPHiddenToggleLabel(t *testing.T, state *State, want string) {
 	t.Helper()
 	var canvas gfx.Canvas

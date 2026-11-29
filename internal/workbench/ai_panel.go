@@ -124,6 +124,9 @@ const (
 // plain-text blocks of user messages and tool cards. Offsets are source bytes.
 type aiTextLayout interface {
 	TextLen() int
+	// PlainText is the whole selectable text, read in place: it is only valid
+	// until the block is laid out again.
+	PlainText() string
 	SelectedText(ui.TextRange) string
 	OffsetAt(gfx.Point) (int, bool)
 }
@@ -152,6 +155,19 @@ func (panel *aiPanel) textLength(surface int) int {
 		return layout.TextLen()
 	}
 	return 0
+}
+
+// textOf is the text of one block of conversation text, which a selection by
+// words or lines reads in place to find where the word or line ends.
+func (panel *aiPanel) textOf(surface int) string {
+	row, part := aiTextSurfaceRow(surface)
+	if row < 0 || row >= len(panel.rows) {
+		return ""
+	}
+	if layout := panel.rows[row].textLayout(part); layout != nil {
+		return layout.PlainText()
+	}
+	return ""
 }
 
 // clearAITextSelection drops the selection, a drag in progress included.
@@ -496,7 +512,7 @@ func (state *State) aiReserve(workspaceID layoutcore.WorkspaceID, size gfx.Size)
 func (state *State) aiSharedWidth(workspaceID layoutcore.WorkspaceID, size gfx.Size) float32 {
 	base := state.baseWorkspacePixelBounds(size)
 	if workspaceID == 0 {
-		return size.Width - navigationWidth - state.toolbarDockSideReserve()
+		return size.Width - state.navigationRailWidth() - state.toolbarDockSideReserve()
 	}
 	available := base.Width
 	available -= state.independentMonitorReserve(workspaceID, size)
@@ -823,8 +839,26 @@ func (state *State) aiCopyAnswer() {
 
 // aiPanelSend sends the message box; the model line is read from the settings,
 // so a send without a model only tells the user how to get one.
+//
+// The history page is for reading, so a question sent from it starts a
+// conversation of its own instead of continuing the one the page covers, and
+// the page gives way to it once it goes out. An interjection while a request
+// runs belongs to that request's conversation, which the page gives way to.
+// Only the user's own send does this: a queued interjection or a retry the
+// assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
-	state.aiSend()
+	ai := &state.ai
+	if !ai.panel.history {
+		state.aiSend()
+		return
+	}
+	if ai.run != nil {
+		if state.aiInterject() {
+			ai.panel.history = false
+		}
+		return
+	}
+	state.aiSendIn(true)
 }
 
 // aiPanelLoadHistory reads the saved conversations for the history list.
@@ -931,7 +965,7 @@ func (state *State) aiPanelScrollbarPointer(event gfx.PointerEvent) (gfx.EventRe
 		if !primary || history != panel.listing || geometry.MaxOffset <= 0 {
 			return gfx.EventResult{}, false
 		}
-		page := panel.list.Height * 0.9
+		page := gfx.ScrollPage(panel.list.Height)
 		switch {
 		case event.Y < geometry.Thumb.Y:
 			return state.aiPanelScrollBy(-page), true
@@ -1024,7 +1058,7 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
 		if _, _, ok := aiTextTarget(event.Target); ok {
-			if result := panel.textSelect.Pointer(event, panel.textPointAt); result.Handled {
+			if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
 				return gfx.EventResult{Handled: true, Repaint: result.Changed, Focus: event.Target}, true
 			}
 		}
@@ -1032,7 +1066,7 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// A hovered move does not belong to the press and does not extend the
 		// selection, matching the terminal's drag; leaving the window ends the
 		// drag and keeps what was selected.
-		if result := panel.textSelect.Pointer(event, panel.textPointAt); result.Handled {
+		if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
 			return gfx.EventResult{Handled: true, Repaint: result.Changed}, true
 		}
 	}
@@ -1079,14 +1113,20 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 	return gfx.EventResult{Handled: true}, true
 }
 
-// aiDrag follows the pointer while the panel's left edge or the message box's top
-// edge is being dragged.
+// aiDrag follows the pointer while the panel's inner edge or the message box's
+// top edge is being dragged.
 func (state *State) aiDrag(event gfx.PointerEvent) gfx.EventResult {
 	ai, panel := &state.ai, &state.ai.panel
 	switch panel.drag {
 	case aiDragWidth:
 		least, most := state.aiPanelLimits(event.Viewport)
-		ai.panelWidth = min(max(panel.dragStart+panel.dragFrom-event.X, least), most)
+		// The divider is the panel's edge toward the content: its left edge on
+		// the right side, its right edge on the left.
+		moved := panel.dragFrom - event.X
+		if state.panelOnLeft(sidePanelAssistant) {
+			moved = -moved
+		}
+		ai.panelWidth = min(max(panel.dragStart+moved, least), most)
 		state.aiPanelSync()
 	case aiDragHeight:
 		ai.composerHeight = max(panel.dragStart+panel.dragFrom-event.Y, 0)
@@ -1320,6 +1360,12 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 				ai.input.Insert("\n")
 				return handled, true
 			}
+			if !state.ai.settings.sendKey.sendsOnEnter() && !isSendChord(event) {
+				// The reader asked for Ctrl+Enter to send: a bare Enter makes a
+				// line, the way Shift+Enter does on the default.
+				ai.input.Insert("\n")
+				return handled, true
+			}
 			state.aiPanelEnter()
 			return handled, true
 		case hitAIConfirm:
@@ -1332,7 +1378,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Target == hitAIInput || panel.list.Height <= 0 {
 			return gfx.EventResult{}, false
 		}
-		step := panel.list.Height * 0.9
+		step := gfx.ScrollPage(panel.list.Height)
 		if event.Key == gfx.KeyPageUp {
 			step = -step
 		}
@@ -1354,11 +1400,13 @@ func (state *State) aiPanelEnter() {
 }
 
 // aiPanelShortcut handles the chords of the message box that the native text
-// system must not see first. Ctrl+J (Cmd+J on macOS) starts a new line too, for
-// keyboards and input methods where Shift+Enter is taken; Shift+Enter itself
-// reaches the native editor as app.TextInsertLineBreak (see aiPanelText). On
-// selectable conversation text it owns the copy chord, so a selection never
-// falls through to the terminal's copy.
+// system must not see first. With Ctrl+Enter chosen as the send key,
+// Ctrl+Enter (Cmd+Enter on macOS) sends; on the default it is left alone as it
+// always was. Ctrl+J (Cmd+J on macOS) starts a new
+// line too, for keyboards and input methods where Shift+Enter is taken;
+// Shift+Enter itself reaches the native editor as app.TextInsertLineBreak (see
+// aiPanelText). On selectable conversation text it owns the copy chord, so a
+// selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if _, _, onText := aiTextTarget(event.Target); onText {
 		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutCopy {
@@ -1367,6 +1415,17 @@ func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
+	}
+	if event.Target == hitAIInput && isSendChord(event) && !state.ai.settings.sendKey.sendsOnEnter() {
+		if _, composing := state.ai.input.Composition(); composing {
+			// An input method holding a composition owns the keys it is
+			// reading, the same way the named-key route leaves them alone.
+			return gfx.EventResult{}, false
+		}
+		if !event.Repeat {
+			state.aiPanelEnter()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if event.Target != hitAIInput || event.Text != "j" || event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 ||
 		event.Modifiers&^(gfx.ModifierControl|gfx.ModifierMeta) != 0 {
@@ -1454,10 +1513,15 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 			return result
 		}
 		if event.Command == app.TextInsertNewline {
-			state.aiPanelEnter()
-			result := app.TextStateOf(&ai.input)
-			result.Redraw = true // the conversation changed, not only the editor
-			return result
+			if state.ai.settings.sendKey.sendsOnEnter() {
+				state.aiPanelEnter()
+				result := app.TextStateOf(&ai.input)
+				result.Redraw = true // the conversation changed, not only the editor
+				return result
+			}
+			// Ctrl+Enter sends here, so Enter reaches the editor as a new line.
+			event.Apply(&ai.input)
+			return app.TextStateOf(&ai.input)
 		}
 	}
 	event.Apply(&ai.input)

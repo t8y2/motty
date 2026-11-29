@@ -76,3 +76,47 @@ func TestHostEditorResolution(t *testing.T) {
 		t.Fatal("a custom resolution that is not a size was accepted")
 	}
 }
+
+// A host that never chose is saved without a scale and asks for the default of
+// the platform it opens on, as that platform's own client does: the display's
+// scale on Windows, 100% elsewhere (#1465). Picking that default stays no
+// choice, either explicit choice survives the round trip, and a fixed
+// resolution is at 100% whatever the choice.
+func TestDesktopScaleDefaultsPerPlatformAndIsSavedOnlyWhenChosen(t *testing.T) {
+	for goos, want := range map[string]desktopScale{"windows": desktopScaleDisplay, "darwin": desktopScaleStandard, "linux": desktopScaleStandard} {
+		if got := defaultDesktopScaleFor(goos); got != want {
+			t.Errorf("the default on %s is %v, want %v", goos, got, want)
+		}
+	}
+
+	host := Host{Label: "h", Address: "h.example.com", Protocol: protocolRDP}
+	encoded, _ := json.Marshal(host.transport())
+	if strings.Contains(string(encoded), "desktop_scale") {
+		t.Fatalf("a host that never chose is saved with a scale: %s", encoded)
+	}
+	if got, follows := host.remoteScale(2), platformDesktopScale == desktopScaleDisplay; follows != (got == 2) {
+		t.Fatalf("a host that never chose asks for %v on a 2x display, platform default %v", got, platformDesktopScale)
+	}
+	if platformDesktopScale.stored() != desktopScaleDefault {
+		t.Fatal("picking the platform's default is saved as a choice")
+	}
+
+	for _, chosen := range desktopScaleChoices {
+		host.DesktopScale = chosen
+		var restored Host
+		if !restored.applyTransport(host.transport()) || restored.DesktopScale.resolved() != chosen {
+			t.Fatalf("%v restored as %+v", chosen, restored)
+		}
+		want := float32(1)
+		if chosen == desktopScaleDisplay {
+			want = 2
+		}
+		if got := restored.remoteScale(2); got != want {
+			t.Fatalf("a host at %v asks for %v on a 2x display, want %v", chosen, got, want)
+		}
+		restored.DesktopWidth, restored.DesktopHeight = 1920, 1080
+		if got := restored.remoteScale(2); got != 1 {
+			t.Fatalf("a fixed resolution asks for %v, want 1", got)
+		}
+	}
+}

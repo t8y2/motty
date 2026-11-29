@@ -126,6 +126,12 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	if _, ok := shell.(*sshconn.Shell); !ok {
 		return
 	}
+	// A network device's CLI, which the vendor's server names before the shell
+	// starts, has no shell to integrate.
+	if k, ok := shell.(shellKinder); ok && k.Kind() == shellkind.Console {
+		t.integrated = false
+		return
+	}
 	token, directory := t.folderToken, session.startDirectory
 	result := make(chan shellProbe, 1)
 	t.injection = terminalInjection{phase: injectionWaiting, result: result, token: token, directory: directory, since: state.now()}

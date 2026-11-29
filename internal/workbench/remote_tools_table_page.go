@@ -400,10 +400,29 @@ func (state *State) declareRemoteTablePlaceholder(c ui.C, tab remoteTab) {
 		if message == "" {
 			message = state.remoteTabLabel(tab)
 		}
+		if view.failed {
+			color = pal.danger
+		}
 	}
+	// The message may be a server's whole error (a Docker daemon that is not
+	// running names its socket and the system's reason), so it wraps in the
+	// empty state's column instead of running past the table on one line.
 	ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
-		ui.Text(c, message).FontSize(theme.Metrics.FontSizeM).Color(color)
+		ui.Wrap(c, message).FontSize(theme.Metrics.FontSizeM).LineHeight(theme.Metrics.FontSizeM * 1.625).
+			MaxWidth(384).Color(color).TextCenter()
 	})
+}
+
+// remoteStatusInPlaceholder reports whether the table's placeholder already
+// shows the status line, so the line under the table leaves it out instead of
+// saying it twice: the list is empty, and neither the first read's spinner nor
+// the Docker-missing state stands in its place.
+func (state *State) remoteStatusInPlaceholder(tab remoteTab) bool {
+	view := &state.remote
+	if !state.remoteTablePlaceholder(tab) || view.loading {
+		return false
+	}
+	return tab == remoteProcesses || !view.noDocker || !view.collectedAt.IsZero()
 }
 
 // selectedRowIndex is the index of the page's selected key, or -1.

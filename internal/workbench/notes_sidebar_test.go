@@ -42,7 +42,7 @@ func TestNotesSidebarExpandAllIsIndependentAndDisabledDuringSearch(t *testing.T)
 		t.Fatal("second click must collapse all")
 	}
 }
-func TestNotesSidebarReadOnlyFilteringAndSharedDraft(t *testing.T) {
+func TestNotesSidebarFilteringAndSharedDraft(t *testing.T) {
 	s, _, _, _ := liveSession(t)
 	session, _ := s.sessionByIDPointer(s.activeSessionID)
 	s.hosts = []Host{session.host}
@@ -102,8 +102,11 @@ func TestNotesSidebarReadOnlyFilteringAndSharedDraft(t *testing.T) {
 	if len(s.notes.list) != 3 || s.notes.selected != "other" || s.notes.view.menu != "" {
 		t.Fatal("stale editing action mutated data")
 	}
-	if s.EditorFor(hitNoteBody) != nil || s.EditorFor(hitNoteTitle) != nil || s.EditorFor(hitNoteSearch) != &n.query {
-		t.Fatal("sidebar exposes editable content")
+	if s.EditorFor(hitNoteBody) == nil || s.EditorFor(hitNoteTitle) == nil || s.EditorFor(hitNoteSearch) != &n.query {
+		t.Fatal("sidebar does not offer the selected note for editing")
+	}
+	if s.EditorFor(hitNoteBody) != &s.notes.body {
+		t.Fatal("sidebar edits a copy instead of the library's draft")
 	}
 	s.Click(hitNoteSideLinked)
 	paint()
@@ -119,6 +122,69 @@ func TestNotesSidebarReadOnlyFilteringAndSharedDraft(t *testing.T) {
 	paint()
 	if n.selected != "" || n.imageSource != "" {
 		t.Fatal("deleted note remained open")
+	}
+}
+func TestNotesSidebarCreatesAndEditsNotes(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.notes.list = []savedNote{{ID: "one", Title: "One", Body: "saved"}}
+	s.activeSection = sectionTerminal
+	s.Click(hitNotesPanel)
+	n := &s.noteSidebarState().content
+	paint := func() {
+		var c gfx.Canvas
+		s.Paint(&c, gfx.Size{Width: 1200, Height: 800})
+	}
+	paint()
+	s.Click(hitNoteSideAdd)
+	paint()
+	if len(s.notes.list) != 2 || n.selected != s.notes.list[1].ID {
+		t.Fatal("the panel did not create and select a note")
+	}
+	if n.view.mode != noteSource {
+		t.Fatal("a new note did not open in source mode")
+	}
+	visible := false
+	for _, row := range n.view.treeScratch.rows {
+		visible = visible || !row.folder && row.id == n.selected
+	}
+	if !visible {
+		t.Fatal("the new note was hidden by the linked-only filter")
+	}
+	if s.EditorFor(hitNoteTitle) == nil || s.EditorFor(hitNoteBody) == nil {
+		t.Fatal("the new note is not editable in the panel")
+	}
+	s.EditorFor(hitNoteTitle).Insert("Runbook")
+	s.EditorFor(hitNoteBody).Insert("# Steps")
+	s.flushNoteDraft()
+	if got := s.notes.list[1]; got.Title != "Runbook" || got.Body != "# Steps" {
+		t.Fatalf("panel edits were not saved: %+v", got)
+	}
+	if s.notes.selected == n.selected {
+		t.Fatal("creating from the panel moved the library's selection")
+	}
+	// "one" is linked to no host: the user shows all notes to reach it.
+	s.Click(hitNoteSideLinked)
+	paint()
+	clickNoteTreeRow(t, s, n, "one")
+	paint()
+	if n.selected != "one" || n.body.String() != "saved" {
+		t.Fatal("panel did not show the selected note's text")
+	}
+	body := s.EditorFor(hitNoteBody)
+	body.MoveTo(body.RuneCount(), false)
+	body.Insert("!")
+	s.flushNoteDraft()
+	if s.notes.list[0].Body != "saved!" {
+		t.Fatal("edit to the switched-to note was lost")
+	}
+	// Discarding unsaved changes on exit replaces the draft map; the panel must
+	// follow the restored note instead of keeping the orphaned draft.
+	s.notes.list[0].Body = "restored"
+	s.notes.drafts = map[string]*noteDraft{}
+	s.notes.noteDraft = &noteDraft{}
+	s.invalidateNoteViews()
+	if n.body.String() != "restored" {
+		t.Fatal("panel kept an orphaned draft after the library reset")
 	}
 }
 func TestNotesSidebarResizeScrollAndSelectionAreIndependent(t *testing.T) {
@@ -300,7 +366,8 @@ func TestNotesSidebarSitsAfterADockedContextPanel(t *testing.T) {
 	state.Click(hitNotesPanel)
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
-	context.Kind, context.Open, context.Width, context.Side = layoutcore.ContextSFTP, true, 340, layoutcore.ContextLeft
+	context.Kind, context.Open, context.Width = layoutcore.ContextSFTP, true, 340
+	setPanelSide(t, state, sidePanelFiles, true)
 	if err := state.deck.SetContext(workspace, context); err != nil {
 		t.Fatal(err)
 	}
@@ -332,4 +399,65 @@ func TestNotesSidebarLeavesCapturedMovesToTheHeldControl(t *testing.T) {
 	if held.Handled {
 		t.Fatal("a held control lost its move over the panel")
 	}
+}
+
+// A note written in the panel while it shows only the host's notes belongs to
+// that host: it is linked to it and stays in the list, which keeps showing only
+// the host's notes instead of turning to all of them.
+func TestANoteAddedBesideAHostIsLinkedToIt(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.activeSection = sectionTerminal
+	s.Click(hitNotesPanel)
+	n := &s.noteSidebarState().content
+	if n.sideAll {
+		t.Fatal("the panel does not open on the host's notes")
+	}
+	host, ok := s.noteSidebarHost()
+	if !ok {
+		t.Fatal("the live session has no saved host")
+	}
+	s.Click(hitNoteSideAdd)
+	if n.sideAll {
+		t.Fatal("adding a note turned Linked only off")
+	}
+	index := s.noteIndex(n.selected)
+	if index < 0 || !noteHasHost(s.notes.list[index].Tags, host.CatalogID) {
+		t.Fatalf("the new note is not linked to %q: %+v", host.CatalogID, s.notes.list)
+	}
+	s.Paint(&gfx.Canvas{}, gfx.Size{Width: 1200, Height: 800})
+	shown := false
+	for _, row := range n.view.treeScratch.rows {
+		shown = shown || !row.folder && row.id == n.selected
+	}
+	if !shown {
+		t.Fatal("the new note is hidden from the list it was written in")
+	}
+}
+
+// An empty list says so where its first row would be, not under an empty
+// tree at the panel's foot.
+func TestAnEmptyNoteListSaysSoAtTheTop(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.activeSection = sectionTerminal
+	s.notes.list = append(s.notes.list, savedNote{ID: "elsewhere", Revision: "r", Title: "Elsewhere"})
+	s.Click(hitNotesPanel)
+	var canvas gfx.Canvas
+	s.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	if rows := s.noteSidebarState().content.view.treeScratch.rows; len(rows) != 0 {
+		t.Fatalf("the host has no linked notes, yet the list shows %d rows", len(rows))
+	}
+	add, ok := hitByID(&canvas, hitNoteSideAdd)
+	if !ok {
+		t.Fatal("no New note button")
+	}
+	message := s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。")
+	for _, text := range canvas.Texts() {
+		if text.Value == message {
+			if text.Bounds.Y < add.Bounds.Y+add.Bounds.Height || text.Bounds.Y > add.Bounds.Y+add.Bounds.Height+80 {
+				t.Fatalf("the empty list's message is at %v, not under New note at %v", text.Bounds.Y, add.Bounds.Y+add.Bounds.Height)
+			}
+			return
+		}
+	}
+	t.Fatal("the empty list does not say no notes are linked to this host")
 }

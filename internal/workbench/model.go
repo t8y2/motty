@@ -72,6 +72,12 @@ type Host struct {
 	// It is how a gateway that permits only an interactive login is reached,
 	// and is learned from the server that refuses the first probe.
 	InteractiveOnly bool
+	// DeviceConsole says this host's interactive session is a network device's
+	// command line, not a shell: commands typed for the user go in as they are
+	// and end at the device's prompt, with no exit status. A device takes
+	// nothing beside its CLI, so it is also kept to the interactive session
+	// (see interactiveOnly).
+	DeviceConsole bool
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
@@ -144,6 +150,8 @@ type Host struct {
 	// DesktopWidth and DesktopHeight are the remote resolution an RDP host asks
 	// for; zero lets the desktop follow the pane.
 	DesktopWidth, DesktopHeight int
+	// DesktopScale is the interface scale an RDP host asks the server for.
+	DesktopScale desktopScale
 
 	// localShell is the shell a local terminal was opened with: a program path,
 	// or a WSL distribution as localshell.WSLShell names it. Empty starts the
@@ -173,20 +181,22 @@ type reuseHostPolicy struct {
 	standardSecurity bool
 	legacyTLS        bool
 	interactiveOnly  bool
+	deviceConsole    bool
 	colorDepth       int
 	desktopEncoding  desktop.Encoding
 	effects          desktop.Effects
 	desktopWidth     int
 	desktopHeight    int
+	desktopScale     desktopScale
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, standardSecurity: host.StandardSecurity,
-		legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly,
+		legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
-		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight}
+		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
 	}
@@ -308,15 +318,18 @@ type Session struct {
 	// interactive session sent no command probes and carries TCP keepalive, so
 	// another tab may not borrow it after the host is edited (see shareFrom).
 	interactiveOnly bool
-	sshOptions      *sshconfig.ConnectionOptions
-	endpoint        sshconn.Endpoint
-	role            sshconn.EndpointRole
-	conn            Connection
-	browser         *sshbrowser.Browser
-	sudoCommands    bool
-	sudoPassword    string
-	recordRecent    bool // this user dial may update its recent success once
-	shared          bool // conn is a tab on another tab's connection
+	// deviceConsole is the device CLI setting it was dialed with: the transport
+	// reports each shell it opens as a device console or not.
+	deviceConsole bool
+	sshOptions    *sshconfig.ConnectionOptions
+	endpoint      sshconn.Endpoint
+	role          sshconn.EndpointRole
+	conn          Connection
+	browser       *sshbrowser.Browser
+	sudoCommands  bool
+	sudoPassword  string
+	recordRecent  bool // this user dial may update its recent success once
+	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
 	// avoidShare makes the next connection a fresh one: the server refused one

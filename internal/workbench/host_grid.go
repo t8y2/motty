@@ -27,10 +27,11 @@ var (
 )
 
 const (
-	hostCardMinWidth = float32(280)
-	hostCardHeight   = float32(64)
-	hostCardGap      = float32(12)
-	hostGridHeader   = float32(42)
+	hostCardMinWidth      = float32(280)
+	hostCardHeight        = float32(64)
+	hostCardGap           = float32(12)
+	hostGridHeader        = float32(42)
+	hostGridSectionHeader = float32(30)
 )
 
 // hostGridDrag is the card grid's drag of a group header onto another group
@@ -41,6 +42,18 @@ type hostGridDrag struct {
 	accept func(source, target gfx.ID) bool
 	drop   func(source, target gfx.ID)
 }
+
+// hostGridDropShare is the part of a group header's height that orders the group
+// beside the target instead of inside it: its top and bottom quarters, as a Tree
+// row's top and bottom quarters insert beside it.
+const hostGridDropShare = float32(0.25)
+
+// The wash and edge that mark a group the drag would join: the share of the
+// accent mixed into the row behind the group, and the alpha of its edge.
+const (
+	hostGridDropWash = float32(0.10)
+	hostGridDropEdge = float32(0.5)
+)
 
 // ensureHostGridDrag makes the callbacks the DragState keeps, once.
 func (state *State) ensureHostGridDrag() *hostGridDrag {
@@ -67,11 +80,35 @@ func (state *State) ensureHostGridPaint() *hostGridPaintState {
 	return paint
 }
 
-// hostGroupOpenHit maps a grid group header's hit identity back to its group.
+// hostGroupOpenHit maps a grid group header's identity back to its group. It is
+// the drag's source, and the drop that puts a group inside another.
 func (state *State) hostGroupOpenHit(id gfx.ID) (int, bool) {
 	if id.Scope() != hitHostGroupOpenList {
 		return 0, false
 	}
+	return state.hostGroupHeaderIndex(id)
+}
+
+// hostGridDropTarget maps an identity in a group header's drop area back to its
+// group and where a drop there lands: its middle joins the group, its top and
+// bottom strips place the dragged group before or after it.
+func (state *State) hostGridDropTarget(id gfx.ID) (int, ui.TreeDrop, bool) {
+	where := ui.TreeDropInside
+	switch id.Scope() {
+	case hitHostGroupOpenList:
+	case hitHostGroupDropBeforeList:
+		where = ui.TreeDropBefore
+	case hitHostGroupDropAfterList:
+		where = ui.TreeDropAfter
+	default:
+		return 0, 0, false
+	}
+	index, ok := state.hostGroupHeaderIndex(id)
+	return index, where, ok
+}
+
+// hostGroupHeaderIndex is the group a numbered group header identity names.
+func (state *State) hostGroupHeaderIndex(id gfx.ID) (int, bool) {
 	index := item(id)
 	if index < 0 || index >= len(state.hostGroups) {
 		return 0, false
@@ -79,9 +116,10 @@ func (state *State) hostGroupOpenHit(id gfx.ID) (int, bool) {
 	return index, true
 }
 
-// hostGridDragAccept takes a group header only where the list view would: the
-// destination is another group, not the source or what is inside it, and the
-// move does not meet a group of its own name.
+// hostGridDragAccept takes a group header only where the list view would: inside
+// another group, not into the source or what is inside it, and not beside a group
+// of its own name. A drop beside the target's top or bottom edge is accepted only
+// when the manual order can place the group there.
 func (state *State) hostGridDragAccept(source, target gfx.ID) bool {
 	if state.activeSection != sectionHosts || state.modal != modalNone ||
 		state.hostSort.enabled || state.hostView != hostViewGrid {
@@ -91,14 +129,18 @@ func (state *State) hostGridDragAccept(source, target gfx.ID) bool {
 	if !ok {
 		return false
 	}
-	to, ok := state.hostGroupOpenHit(target)
+	to, where, ok := state.hostGridDropTarget(target)
 	if !ok {
 		return false
 	}
-	return state.hostGroupMoveAllowed(from, to)
+	if where == ui.TreeDropInside {
+		return state.hostGroupMoveAllowed(from, to)
+	}
+	return state.hostGroupMoveBesideAllowed(from, to)
 }
 
-// hostGridDragDrop moves the dragged group under the group it was let go on.
+// hostGridDragDrop moves the dragged group under the group it was let go on, or,
+// in the strips at that group's edges, beside it in the target's folder.
 func (state *State) hostGridDragDrop(source, target gfx.ID) {
 	if state.activeSection != sectionHosts || state.modal != modalNone || state.hostSort.enabled {
 		return
@@ -107,13 +149,56 @@ func (state *State) hostGridDragDrop(source, target gfx.ID) {
 	if !ok {
 		return
 	}
-	to, ok := state.hostGroupOpenHit(target)
-	if !ok || !state.hostGroupMoveAllowed(from, to) {
+	to, where, ok := state.hostGridDropTarget(target)
+	if !ok {
 		return
 	}
-	if !state.moveHostGroup(state.hostGroups[from].Name, state.hostGroups[to].Name) {
+	var moved bool
+	switch where {
+	case ui.TreeDropInside:
+		if !state.hostGroupMoveAllowed(from, to) {
+			return
+		}
+		moved = state.moveHostGroup(state.hostGroups[from].Name, state.hostGroups[to].Name)
+	case ui.TreeDropBefore, ui.TreeDropAfter:
+		if !state.hostGroupMoveBesideAllowed(from, to) {
+			return
+		}
+		moved = state.moveHostGroupBeside(from, to, where == ui.TreeDropAfter)
+	default:
+		return
+	}
+	if !moved {
 		state.status, state.dialogError = state.dialogError, ""
 	}
+}
+
+// hostGridDropZones is where a group header's top and bottom strips are: the
+// shares of its cell that order the group beside the header. The rest of the
+// cell joins the group.
+func hostGridDropZones(cell gfx.Rect) (before, after gfx.Rect) {
+	height := cell.Height * hostGridDropShare
+	before = gfx.Rect{X: cell.X, Y: cell.Y, Width: cell.Width, Height: height}
+	after = gfx.Rect{X: cell.X, Y: cell.Y + cell.Height - height, Width: cell.Width, Height: height}
+	return before, after
+}
+
+// paintHostGridDrop marks where a dragged group would land: a line at the edge it
+// would be inserted at, or a wash and edge around the group it would join, as the
+// list's Tree marks its rows.
+func (state *State) paintHostGridDrop(canvas *gfx.Canvas, cell gfx.Rect, where ui.TreeDrop) {
+	if where == ui.TreeDropInside {
+		// The row's wash is painted opaque under a translucent edge: a filled
+		// translucent border would fill the whole cell with its border colour.
+		wash := mixColor(state.pal.surfaceSoft, state.pal.accent, hostGridDropWash)
+		canvas.RoundedBorder(cell, radius.control, 2, withAlpha(state.pal.accent, hostGridDropEdge), wash)
+		return
+	}
+	y := cell.Y - 1
+	if where == ui.TreeDropAfter {
+		y = cell.Y + cell.Height - 1
+	}
+	canvas.Fill(gfx.Rect{X: cell.X + 8, Y: y, Width: max(cell.Width-16, 0), Height: 2}, state.pal.accent)
 }
 
 func hostViewFromString(value string) hostViewMode {
@@ -165,16 +250,20 @@ func hostGridColumns(width float32) int {
 	return max(int((width+hostCardGap)/(hostCardMinWidth+hostCardGap)), 1)
 }
 
-// hostGridWidestRun is the number of hosts between group headers in the run
-// that holds the most of them: the columns a row can actually fill. A grid never
-// needs more columns than that, or widening the window past the point where an
-// empty column would fit would shrink every card although no card was added.
+// hostGridWidestRun is the number of hosts in the widest contiguous same-group
+// run between group boundaries: the columns a row can actually fill. A grid
+// never needs more columns than that, or widening the window past the point
+// where an empty column would fit would shrink every card although no card was
+// added.
 func (state *State) hostGridWidestRun() int {
-	widest, run := 1, 0
+	widest, run, runGroup := 1, 0, -1
 	for _, entry := range state.hostTreeRows {
 		if entry.Kind == hostTreeGroup {
-			widest, run = max(widest, run), 0
+			widest, run, runGroup = max(widest, run), 0, -1
 			continue
+		}
+		if entry.GroupIndex != runGroup {
+			widest, run, runGroup = max(widest, run), 0, entry.GroupIndex
 		}
 		run++
 	}
@@ -187,11 +276,12 @@ func (state *State) hostGridColumnCount(width float32) int {
 	return min(hostGridColumns(width), state.hostGridWidestRun())
 }
 
-// hostGridHeight is the height of the whole card layout at width.
-func (state *State) hostGridHeight(width float32) float32 {
+// hostGridMeasure returns the total card layout height at width when
+// targetHostID == 0, or the vertical offset of targetHostID when non-zero.
+func (state *State) hostGridMeasure(width float32, targetHostID uint32) (float32, bool) {
 	columns := state.hostGridColumnCount(width)
 	var height float32
-	run := 0
+	run, lastHeaderGroup, runGroup := 0, -1, -1
 	flush := func() {
 		if run > 0 {
 			height += float32((run+columns-1)/columns) * (hostCardHeight + hostCardGap)
@@ -202,11 +292,32 @@ func (state *State) hostGridHeight(width float32) float32 {
 		if entry.Kind == hostTreeGroup {
 			flush()
 			height += hostGridHeader
-		} else {
-			run++
+			lastHeaderGroup, runGroup = entry.GroupIndex, -1
+			continue
 		}
+		if entry.GroupIndex != runGroup {
+			flush()
+			runGroup = entry.GroupIndex
+			if lastHeaderGroup >= 0 && entry.GroupIndex != lastHeaderGroup {
+				height += hostGridSectionHeader
+				lastHeaderGroup = entry.GroupIndex
+			}
+		}
+		if targetHostID != 0 && state.hosts[entry.HostIndex].ID == targetHostID {
+			return height + float32(run/columns)*(hostCardHeight+hostCardGap), true
+		}
+		run++
 	}
 	flush()
+	if targetHostID != 0 {
+		return 0, false
+	}
+	return height, true
+}
+
+// hostGridHeight is the height of the whole card layout at width.
+func (state *State) hostGridHeight(width float32) float32 {
+	height, _ := state.hostGridMeasure(width, 0)
 	return height
 }
 
@@ -264,13 +375,16 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 	state.beginHostSortPaint(canvas, viewport)
 	y := viewport.Y - state.hostsScroll
 	bottom := viewport.Y + viewport.Height
+	lastHeaderGroup := -1
 	for index := 0; index < len(rows) && y < bottom; {
 		if rows[index].Kind == hostTreeGroup {
 			// Its text sits on the same line as a group row's in the list view.
+			groupIndex := rows[index].GroupIndex
+			lastHeaderGroup = groupIndex
 			if y+hostGridHeader > viewport.Y {
-				// The header's cell is the drag source and drop target; its name
+				// The header's cell is the drag source; its middle joins the group
+				// and the strips at its edges order the group beside it. Its name
 				// toggles the group on a click, as the list's group row does.
-				groupIndex := rows[index].GroupIndex
 				group := state.hostGroups[groupIndex]
 				id := hitHostGroupOpenList.At(groupIndex)
 				cell := gfx.Rect{X: viewport.X, Y: y + 4, Width: viewport.Width, Height: hostGridHeader - 8}
@@ -281,18 +395,36 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 					Role: gfx.RoleButton, Expanded: group.Expanded, Hint: group.Name,
 				})
 				d.DragSource(&drag.state, id, cell)
+				// The cell is the fallback drop, declared first so the edge strips
+				// are asked before it: a drop that cannot order the group there
+				// still joins it.
 				d.DropTarget(&drag.state, id, cell, drag.accept, drag.drop)
-				state.paintHostGridHeader(canvas, cell, groupIndex, rows[index].Depth)
-				if drag.state.Target() == id {
-					canvas.Fill(gfx.Rect{X: cell.X, Y: cell.Y, Width: cell.Width, Height: 2}, state.pal.accent)
+				before, after := hostGridDropZones(cell)
+				d.DropTarget(&drag.state, hitHostGroupDropBeforeList.At(groupIndex), before, drag.accept, drag.drop)
+				d.DropTarget(&drag.state, hitHostGroupDropAfterList.At(groupIndex), after, drag.accept, drag.drop)
+				if target, where, ok := state.hostGridDropTarget(drag.state.Target()); ok && target == groupIndex {
+					state.paintHostGridDrop(canvas, cell, where)
 				}
+				state.paintHostGridHeader(canvas, cell, groupIndex, rows[index].Depth)
 			}
 			y += hostGridHeader
 			index++
 			continue
 		}
+		groupIndex := rows[index].GroupIndex
+		if lastHeaderGroup >= 0 && groupIndex != lastHeaderGroup {
+			if y+hostGridSectionHeader > viewport.Y {
+				cell := gfx.Rect{X: viewport.X, Y: y, Width: viewport.Width, Height: hostGridSectionHeader}
+				state.paintHostGridSectionDivider(canvas, cell, groupIndex, rows[index].Depth)
+			}
+			y += hostGridSectionHeader
+			lastHeaderGroup = groupIndex
+			if y >= bottom {
+				break
+			}
+		}
 		end := index
-		for end < len(rows) && end-index < columns && rows[end].Kind == hostTreeHost {
+		for end < len(rows) && end-index < columns && rows[end].Kind == hostTreeHost && rows[end].GroupIndex == groupIndex {
 			end++
 		}
 		if y+hostCardHeight >= viewport.Y {
@@ -311,6 +443,33 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 		index = end
 	}
 	state.endHostSortPaint()
+}
+
+// paintHostGridSectionDivider separates a parent group's direct host cards from
+// the preceding subgroup's cards so they do not visually merge into the subgroup.
+func (state *State) paintHostGridSectionDivider(canvas *gfx.Canvas, cell gfx.Rect, groupIndex int, depth uint8) {
+	if groupIndex < 0 || groupIndex >= len(state.hostGroups) {
+		return
+	}
+	pal, group := state.pal, state.hostGroups[groupIndex]
+	label := group.Label
+	if group.Name == "" {
+		label = state.messages.HostGroupDefault
+	}
+	indent := float32(max(0, int(depth)-1)) * 22
+	x := cell.X + indent
+	right := cell.X + cell.Width - 2
+	maxLabel := max(0, right-x)
+	style := gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: pal.muted}
+	labelWidth := min(canvas.TextWidthWeight(label, style.Size, style.Weight), maxLabel)
+	if labelWidth > 0 {
+		paintHostGridLine(canvas, label, gfx.Rect{X: x, Y: cell.Y, Width: labelWidth, Height: cell.Height}, 20, style)
+	}
+	lineX := x + labelWidth + 8
+	if lineX < right {
+		lineY := cell.Y + cell.Height/2
+		canvas.Fill(gfx.Rect{X: lineX, Y: lineY, Width: right - lineX, Height: 1}, withAlpha(pal.line, 0.7))
+	}
 }
 
 // paintHostGridHeader draws the row that opens or closes a group of cards. The

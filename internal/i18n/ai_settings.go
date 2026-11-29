@@ -233,6 +233,7 @@ type AISettingsMessages struct {
 	ContextOff              string
 	AttachmentTextLimit     string
 	AttachmentTextLimitDesc string
+	SendKey                 string
 	Redact                  string
 	RedactDesc              string
 	History                 string

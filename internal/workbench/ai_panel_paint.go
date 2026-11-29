@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/markdown"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
@@ -204,6 +205,12 @@ func aiToolDetail(item *aiItem) string {
 	if arguments == "" || arguments == "{}" {
 		return ""
 	}
+	// The steps of a desktop_act read as the user approved them.
+	if item.call.Name == tools.NameDesktopAct {
+		if args, err := tools.DecodeDesktopAct([]byte(arguments)); err == nil {
+			return gate.DesktopActSummary(args.Actions)
+		}
+	}
 	var parsed struct {
 		Command string `json:"command"`
 		Path    string `json:"path"`
@@ -266,6 +273,10 @@ func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 		return m.ToolSFTPRemove
 	case tools.NameUploadSelected:
 		return m.Upload
+	case tools.NameDesktopScreenshot:
+		return m.ToolDesktopShot
+	case tools.NameDesktopAct:
+		return m.ToolDesktopAct
 	}
 	return name
 }
@@ -276,6 +287,8 @@ func aiToolIcon(name string) uint8 {
 		return iconTerminal
 	case tools.NameListSessions:
 		return iconHosts
+	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
+		return iconDesktop
 	}
 	return iconFile
 }
@@ -550,9 +563,18 @@ func (state *State) declareAISectionPanel(c ui.C, size gfx.Size) {
 		Width: reserve - 2*sectionCardMargin, Height: max(size.Height-windowBarHeight-sectionCardMargin-state.toolbarDockBottomReserve(false), 0),
 	}
 	bounds.X -= state.toolbarDockSideReserveFor(false, false)
+	dividerX := bounds.X - (sectionCardMargin+1)/2
+	if state.panelOnLeft(sidePanelAssistant) {
+		// Between the navigation and the section card, which keeps its margin
+		// on this side as well (declareShell).
+		bounds.X = state.toolbarDockSideReserveFor(true, false) + state.navigationRailWidth()
+		if !state.navigationRailShown() {
+			bounds.X += state.chrome.shellCardRight
+		}
+		dividerX = bounds.X + bounds.Width + (sectionCardMargin-1)/2
+	}
 	panel.rect = bounds
 	window := gfx.Rect{Y: bounds.Y, Width: size.Width, Height: bounds.Height}
-	dividerX := bounds.X - (sectionCardMargin+1)/2
 	panel.resize = aiPanelResize{window: window, ratio: dividerX / max(window.Width-1, 1), handle: sectionCardMargin}
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(pal.workspace).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
@@ -571,9 +593,13 @@ func (state *State) declareAIDockedPanel(c ui.C, size gfx.Size) {
 		X: inner.X + inner.Width - reserve + 1, Y: windowBarHeight,
 		Width: reserve - 1, Height: inner.Height,
 	}
+	divider := inner.Width - reserve // from the panes' side of the window
+	if state.panelOnLeft(sidePanelAssistant) {
+		bounds.X, divider = inner.X, reserve-1
+	}
 	panel.rect = bounds
 	window := gfx.Rect{X: inner.X, Y: windowBarHeight, Width: inner.Width, Height: inner.Height}
-	panel.resize = aiPanelResize{window: window, ratio: (inner.Width - reserve) / max(window.Width-1, 1), handle: 8}
+	panel.resize = aiPanelResize{window: window, ratio: divider / max(window.Width-1, 1), handle: 8}
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(pal.workspace).Children(func() {
 		state.declareAIPanelBody(c)
@@ -589,8 +615,13 @@ func (state *State) declareAIDrawer(c ui.C, size gfx.Size) {
 	drawerExtent := min(extent, size.Width*0.92)
 	contentWidth := min(drawerExtent, viewport.Width)
 	bounds := gfx.Rect{X: viewport.X + viewport.Width - contentWidth, Y: viewport.Y, Width: contentWidth, Height: viewport.Height}
+	side, divider := ui.DrawerRight, bounds.X-viewport.X
+	if state.panelOnLeft(sidePanelAssistant) {
+		bounds.X = viewport.X
+		side, divider = ui.DrawerLeft, contentWidth-1
+	}
 	panel.rect = bounds
-	panel.resize = aiPanelResize{window: viewport, ratio: (bounds.X - viewport.X) / max(viewport.Width-1, 1), handle: 8}
+	panel.resize = aiPanelResize{window: viewport, ratio: divider / max(viewport.Width-1, 1), handle: 8}
 	// The page Drawer covers the window less its inset, so its scrim and dismiss
 	// target stop at the visible workspace, as the old drawer's viewport did.
 	inset := gfx.Insets{
@@ -599,7 +630,7 @@ func (state *State) declareAIDrawer(c ui.C, size gfx.Size) {
 		Bottom: size.Height - (viewport.Y + viewport.Height),
 	}
 	panel.drawerOpen = true
-	spec := ui.DrawerSpec{Side: ui.DrawerRight, Size: contentWidth, Inset: inset, NonModal: true}
+	spec := ui.DrawerSpec{Side: side, Size: contentWidth, Inset: inset, NonModal: true}
 	if ui.Drawer(c, &panel.drawerOpen, "", spec, func() {
 		state.declareAIPanelBody(c)
 		state.declareAIResize(c, gfx.Point{X: bounds.X, Y: bounds.Y})
@@ -637,8 +668,9 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 // divider draws the same line on the panel's other side, and a panel that ends
 // at the window's own edge keeps the window's edge.
 func (state *State) paintAIDockEdge(canvas *gfx.Canvas) {
-	if state.toolbarDockSideReserveFor(false, true) > 0 {
-		state.paintPanelSideEdge(canvas, state.ai.panel.rect, false)
+	left := state.panelOnLeft(sidePanelAssistant)
+	if state.toolbarDockSideReserveFor(left, true) > 0 {
+		state.paintPanelSideEdge(canvas, state.ai.panel.rect, left)
 	}
 }
 
@@ -815,7 +847,7 @@ func (state *State) declareAIPanelBody(c ui.C) {
 			ui.Icon(c, lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
 			ui.Text(c, m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
 			panel.body.newChat = state.declareIconButton(c, hitAINew, iconPlus, m.NewConversation, ai.run != nil, iconButtonQuiet).Size(barToolSize, barToolSize)
-			panel.body.history = state.declareIconButton(c, hitAIHistory, iconHistory, m.History, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
+			panel.body.history = state.declareIconButton(c, hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
 			panel.body.close = state.declareIconButton(c, hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 		})
 		// The way to get a model; once there is one, the message box names it.
@@ -1355,30 +1387,35 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 		})
 	case aiReasoning:
 		root.Children(func() {
-			header := f.Row().Height(aiReasonHeader).PadX(4).Gap(6).Items(ui.Center).Radius(radius.item).Children(func() {
-				icon := iconChevronRight
-				if view.expanded {
-					icon = iconChevronDown
-				}
-				if state.aiThinking(index) {
-					ui.Spinner(f.c).Size(12, 12)
-				} else {
-					f.Icon(lucideIcons[icon]).Size(12, 12).Color(pal.muted)
-				}
-				f.Text(view.title).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18)
-			})
-			if index < aiMaxRowHits {
-				header.Hover(ui.Look{}.Background(pal.surfaceSoft)).HitWith(hitAIRows.At(index), view.title, gfx.HitOptions{Role: gfx.RoleButton, Expanded: view.expanded})
-			}
-			if view.expanded {
-				// The thread down the left side, and the thought beside it.
-				f.Row().MarginSides(2, 0, 0, 0).Children(func() {
-					f.Column().Width(1).MarginSides(0, 0, 4, 7).Background(pal.line)
-					f.Column().Grow(1).MarginSides(2, 0, 6, 6).Children(func() {
-						aiTextLines(f, view.lines, aiSizes.small, aiSizes.smallLine, pal.muted)
-					})
+			// The header and the thought stack in a column: the row the List
+			// hands out is itself a Row, and without the column the header sits
+			// beside the thought instead of above it.
+			f.Column().Children(func() {
+				header := f.Row().Height(aiReasonHeader).PadX(4).Gap(6).Items(ui.Center).Radius(radius.item).Children(func() {
+					icon := iconChevronRight
+					if view.expanded {
+						icon = iconChevronDown
+					}
+					if state.aiThinking(index) {
+						ui.Spinner(f.c).Size(12, 12)
+					} else {
+						f.Icon(lucideIcons[icon]).Size(12, 12).Color(pal.muted)
+					}
+					f.Text(view.title).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18)
 				})
-			}
+				if index < aiMaxRowHits {
+					header.Hover(ui.Look{}.Background(pal.surfaceSoft)).HitWith(hitAIRows.At(index), view.title, gfx.HitOptions{Role: gfx.RoleButton, Expanded: view.expanded})
+				}
+				if view.expanded {
+					// The thread down the left side, and the thought beside it.
+					f.Row().MarginSides(2, 0, 0, 0).Children(func() {
+						f.Column().Width(1).MarginSides(0, 0, 4, 7).Background(pal.line)
+						f.Column().Grow(1).MarginSides(2, 0, 6, 6).Children(func() {
+							aiTextLines(f, view.lines, aiSizes.small, aiSizes.smallLine, pal.muted)
+						})
+					})
+				}
+			})
 		})
 	case aiNotice:
 		root.Children(func() {

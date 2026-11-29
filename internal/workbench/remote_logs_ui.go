@@ -72,7 +72,7 @@ func (state *State) serverLogsRailTool(session *Session, active bool) (barTool, 
 }
 
 func (session *Session) remoteLogHost() bool {
-	return session.HostID != 0 && session.host.isSSH() && !session.host.mosh() && !session.host.InteractiveOnly && session.host.System != sshconn.SystemWindows
+	return session.HostID != 0 && session.host.isSSH() && !session.host.mosh() && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows
 }
 
 func (state *State) clickRemoteLogs(id gfx.ID) bool {

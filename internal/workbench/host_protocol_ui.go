@@ -47,6 +47,7 @@ var (
 	hitDialogForwardX11           = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
 	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
 	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
+	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
@@ -609,6 +610,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.agentForward = !editor.agentForward
 	case id == hitDialogInteractiveOnly:
 		editor.interactiveOnly = !editor.interactiveOnly
+	case id == hitDialogDeviceConsole:
+		editor.deviceConsole = !editor.deviceConsole
 	case id == hitDialogIdentitiesOnly:
 		editor.identitiesOnly = !editor.identitiesOnly
 	case id == hitDialogNoHistory:
@@ -951,7 +954,14 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 		state.declareDialogCheck(c, hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(c, hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
 		state.declareDialogCheck(c, hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
-		state.declareDialogCheck(c, hitDialogInteractiveOnly, m.InteractiveOnly, editor.interactiveOnly, 12, 0)
+		// A device CLI is reached only interactively, so its switch implies
+		// this one, which then shows checked and cannot be turned off.
+		if editor.deviceConsole {
+			state.declareDialogCheckDisabled(c, hitDialogInteractiveOnly, m.InteractiveOnly, true, 12, 0)
+		} else {
+			state.declareDialogCheck(c, hitDialogInteractiveOnly, m.InteractiveOnly, editor.interactiveOnly, 12, 0)
+		}
+		state.declareDialogCheck(c, hitDialogDeviceConsole, m.DeviceConsole, editor.deviceConsole, 12, 0)
 		if editor.auth == authAutomatic {
 			_, b.identitiesOnlyHelp = state.declareDialogCheckHelp(c, hitDialogIdentitiesOnly, m.IdentitiesOnly, editor.identitiesOnly, 12, 0)
 		}
@@ -975,9 +985,9 @@ const rdpRowsHeight = vncRowsHeight + 5*(12+20)
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolRDP {
-		return rdpRowsHeight + desktopQualityRowsHeight(protocolRDP, state.editor.resolution == customDesktopSize)
+		return rdpRowsHeight + desktopQualityRowsHeight(protocolRDP)
 	}
-	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC, false)
+	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host

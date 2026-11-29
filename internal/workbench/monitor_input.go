@@ -104,7 +104,7 @@ func (state *State) monitorPointer(e gfx.PointerEvent) (gfx.EventResult, bool) {
 		switch e.Kind {
 		case gfx.PointerMove, gfx.PointerUp:
 			width := state.monitorRect.X + state.monitorRect.Width - 1 - e.X + state.monitorResizeGrab
-			if c, _ := state.deck.Context(state.deck.ActiveWorkspace()); c.MonitorLeft {
+			if state.panelOnLeft(sidePanelMonitor) {
 				width = e.X - state.monitorResizeGrab - state.monitorRect.X
 			}
 			state.resizeMonitor(width)
@@ -141,7 +141,7 @@ func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
 			width = monitorWidth
 		}
 		step := float32(16)
-		if context.MonitorLeft {
+		if state.panelOnLeft(sidePanelMonitor) {
 			step = -step
 		}
 		switch e.Key {
@@ -192,7 +192,7 @@ func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
 }
 
 func (state *State) monitorDividerX() float32 {
-	if c, _ := state.deck.Context(state.deck.ActiveWorkspace()); c.MonitorLeft {
+	if state.panelOnLeft(sidePanelMonitor) {
 		return state.monitorRect.X + state.monitorRect.Width
 	}
 	return state.monitorRect.X - 1

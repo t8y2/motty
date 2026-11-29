@@ -288,7 +288,8 @@ func openRemoteToolsDialog(t *testing.T) (*State, *remoteServer, *fakeShell) {
 		t.Fatalf("the dialog did not open: modal %d", state.modal)
 	}
 	// The window opens on containers, as it is named for; this helper is the
-	// process table's, so it turns to that tab.
+	// process table's, so it turns to that tab once that first listing is in.
+	waitFor(t, state, func() bool { return !state.remote.loading })
 	if state.remote.tab != remoteProcesses {
 		state.remote.tab = remoteProcesses
 		state.applyRemoteTab()
@@ -423,15 +424,18 @@ func TestAServerThatRefusesASignalIsReportedInTheDialog(t *testing.T) {
 
 func TestRemoteToolsManageContainers(t *testing.T) {
 	state, server, shell := openRemoteToolsDialog(t)
+	// The dialog opened on containers before the helper turned to processes,
+	// so the listings are counted from here.
+	listed := server.ranPart("docker ps")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	if state.remote.rows[0].cells[0] != "web" || server.ranPart("docker ps") != 1 {
+	if state.remote.rows[0].cells[0] != "web" || server.ranPart("docker ps") != listed+1 {
 		t.Fatalf("rows %+v", state.remote.rows)
 	}
 	selectRemoteToolsRow(state, 1) // old-job, stopped
 	clickRemoteToolsAction(t, state, hitRemoteStart)
 	waitFor(t, state, func() bool {
-		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == 2
+		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == listed+2
 	})
 
 	clickRemoteToolsAction(t, state, hitRemoteRemove)

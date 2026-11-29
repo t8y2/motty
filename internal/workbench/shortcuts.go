@@ -20,6 +20,7 @@ const (
 	shortcutNewWindow
 	shortcutFind
 	shortcutCopy
+	shortcutCut
 	shortcutPaste
 	shortcutNewTab
 	shortcutDuplicateTab
@@ -93,6 +94,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutNewWindow, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'n'})
 	shortcuts.chords.Set(shortcutFind, keymap.Chord{Modifiers: primary, Char: 'f'})
 	shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: primary, Char: 'c'})
+	shortcuts.chords.Set(shortcutCut, keymap.Chord{Modifiers: primary, Char: 'x'})
 	shortcuts.chords.Set(shortcutPaste, keymap.Chord{Modifiers: primary, Char: 'v'})
 	shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: primary, Char: 't'})
 	// Ctrl+Shift+D is the split default on Windows and Linux, and
@@ -256,6 +258,10 @@ var clipboardAliases = [...]struct {
 }{
 	{keymap.Chord{Modifiers: gfx.ModifierShift, Key: gfx.KeyInsert}, shortcutPaste},
 	{keymap.Chord{Modifiers: gfx.ModifierControl, Key: gfx.KeyInsert}, shortcutCopy},
+	// Shift+Delete is the third of the trio in the text editors that kept it,
+	// where it cuts. The file panel cuts where its copy does, on the rows of
+	// its own list, so the key keeps its meaning everywhere else.
+	{keymap.Chord{Modifiers: gfx.ModifierShift, Key: gfx.KeyDelete}, shortcutCut},
 }
 
 // actionFor is the action a chord runs: the one bound to it, or else the
@@ -348,6 +354,14 @@ func (shortcuts *shortcutMap) anyBound() bool {
 	return false
 }
 
+// clipboard reports whether the action moves files, so a surface that edits
+// text of its own keeps the key for itself everywhere the trio does not act on
+// rows: the file panels own copy, cut and paste; the notes tree only borrows
+// them for its own selections.
+func (action shortcutAction) clipboard() bool {
+	return action == shortcutCopy || action == shortcutCut || action == shortcutPaste
+}
+
 func (action shortcutAction) String() string {
 	switch action {
 	case shortcutCommandPalette:
@@ -358,6 +372,8 @@ func (action shortcutAction) String() string {
 		return "find"
 	case shortcutCopy:
 		return "copy"
+	case shortcutCut:
+		return "cut"
 	case shortcutPaste:
 		return "paste"
 	case shortcutNewTab:
@@ -581,7 +597,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		}
 	}
 	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
-		if action == shortcutCopy || action == shortcutPaste || action == shortcutNone {
+		if action.clipboard() || action == shortcutNone {
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
@@ -648,7 +664,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result := state.notePreviewShortcut(event); result.Handled {
 		return result
 	}
-	if state.noteSidebarVisible() && tree.Within(event.Target.Scope(), notesHits) && event.Target != hitNoteSearch && (action == shortcutPaste || action == shortcutCopy) {
+	if state.noteSidebarVisible() && tree.Within(event.Target.Scope(), notesHits) && event.Target != hitNoteSearch && action.clipboard() {
 		return gfx.EventResult{Handled: true}
 	}
 	if result, handled := state.aiPanelShortcut(event); handled {
@@ -660,13 +676,21 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
 		return result
 	}
+	if action == shortcutCut {
+		// Only file rows cut. Anywhere else the chord belongs to what has the
+		// keyboard: Ctrl+X to nano or readline, Shift+Delete to the shell.
+		return gfx.EventResult{}
+	}
 	if action == shortcutNone {
-		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal {
+		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal && !state.terminalOnly {
 			if !event.Repeat {
 				state.sendSnippet(index)
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
+		return gfx.EventResult{}
+	}
+	if state.terminalOnly && !shortcutInTerminalOnly(action) {
 		return gfx.EventResult{}
 	}
 	if action == shortcutTabNumber {
@@ -842,6 +866,9 @@ func (action shortcutAction) repeats() bool {
 }
 
 func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
+	if state.terminalOnly && !shortcutInTerminalOnly(action) {
+		return gfx.EventResult{}
+	}
 	result := gfx.EventResult{Handled: true, Repaint: true}
 	session, hasSession := state.sessionByIDPointer(state.activeSessionID)
 	switch action {
@@ -879,6 +906,9 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutNewTab:
 		state.Click(hitNewTab)
+		if state.terminalOnly {
+			result.Focus = state.activeTerminalFocusHit()
+		}
 	case shortcutDuplicateTab:
 		if state.activeSection == sectionTerminal {
 			if workspace := state.deck.ActiveWorkspace(); workspace != 0 && state.duplicateTab(workspace) {

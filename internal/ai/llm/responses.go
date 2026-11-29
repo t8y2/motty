@@ -60,7 +60,7 @@ type rsItem struct {
 	CallID    string    `json:"call_id,omitempty"`
 	Name      string    `json:"name,omitempty"`
 	Arguments *string   `json:"arguments,omitempty"`
-	Output    *string   `json:"output,omitempty"`
+	Output    rsContent `json:"output,omitzero"`
 }
 
 type rsTool struct {
@@ -127,7 +127,16 @@ func (p *openAIResponses) buildBody(req Request) ([]byte, error) {
 			if m.ToolCallID == "" {
 				return nil, errors.New("llm: tool message without ToolCallID")
 			}
-			out.Input = append(out.Input, rsItem{Type: "function_call_output", CallID: m.ToolCallID, Output: str(m.Text)})
+			// The output of a call that returned pictures is a list of parts,
+			// the way the API takes a tool's images.
+			output := rsContent{text: str(m.Text)}
+			if len(m.Images) > 0 {
+				output = rsContent{parts: []rsPart{{Type: "input_text", Text: m.Text}}}
+				for _, image := range m.Images {
+					output.parts = append(output.parts, rsPart{Type: "input_image", ImageURL: image.dataURL()})
+				}
+			}
+			out.Input = append(out.Input, rsItem{Type: "function_call_output", CallID: m.ToolCallID, Output: output})
 		default:
 			return nil, fmt.Errorf("llm: unknown role %q", m.Role)
 		}

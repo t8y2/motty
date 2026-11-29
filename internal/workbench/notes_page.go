@@ -62,6 +62,10 @@ type notePageUI struct {
 	libraryWasDragging bool
 	sideWasDragging    bool
 	panelWasDragging   bool
+	// panelLeft is the side panel was laid out for: the splitter's position
+	// measures from the window's left, so a move to the other side starts it
+	// again from the saved width.
+	panelLeft bool
 	// afterLayout reads the splitters back after the page laid them out.
 	afterLayout func(*ui.DrawContext)
 }
@@ -686,7 +690,6 @@ func (s *State) noteIconButton(c ui.C, id gfx.ID, icon gfx.Icon, hint string, si
 
 // declareNoteEditor declares the note's own side of the card.
 func (s *State) declareNoteEditor(c ui.C, n *notesUI, width float32, window bool) {
-	v := &n.view
 	n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
 	n.view.documentBounds = gfx.Rect{Width: width}
 	if window {
@@ -714,13 +717,18 @@ func (s *State) declareNoteEditor(c ui.C, n *notesUI, width float32, window bool
 	}
 	s.declareNoteEditorHeader(c, n, width, false)
 	s.declareNoteEditorBody(c, n, width, false)
-	_ = v
+	// A new note asks for its title once the field is declared, so the next
+	// keystroke names it instead of staying on the button that created it.
+	if focus := n.view.focus; focus == hitNoteTitle || focus == hitNoteBody {
+		c.Canvas().RequestFocusOnce(focus)
+		n.view.focus = gfx.ID{}
+	}
 }
 
 // declareNoteEditorHeader declares the title, the actions and the mode switch
 // over the note.
 func (s *State) declareNoteEditorHeader(c ui.C, n *notesUI, width float32, window bool) {
-	p, v := &n.page, &n.view
+	p := &n.page
 	hasImages := len(noteImageURLs(n.body.String())) > 0
 	actionsWidth := float32(198)
 	if hasImages {
@@ -757,20 +765,7 @@ func (s *State) declareNoteEditorHeader(c ui.C, n *notesUI, width float32, windo
 			if hasImages {
 				s.declareNoteToolbarButton(c, hitNoteLoadImages, s.noteText("Load images", "加载图片"), icons.Image, false)
 			}
-			modes := &p.modes
-			modes.Reset()
-			choices := [...]struct {
-				mode noteMode
-				icon gfx.Icon
-			}{{noteSource, icons.CodeXml}, {noteSplit, icons.Columns2}, {notePreview, icons.Eye}}
-			tokens := [...]int{0, 2, 1} // source, split, preview
-			for i, choice := range choices {
-				modes.Item(hitNoteModes.At(tokens[i]), s.noteModeLabel(choice.mode)).Icon(choice.icon).IconOnly().Outline()
-				if v.mode == choice.mode {
-					modes.Selected(i)
-				}
-			}
-			modes.View(c, s.noteText("View mode", "查看模式")).Size(96, 28).Shrink(0)
+			s.declareNoteModeSwitch(c, n)
 		})
 	}
 	ui.Column(c).FillWidth().Children(func() {
@@ -793,6 +788,26 @@ func (s *State) declareNoteEditorHeader(c ui.C, n *notesUI, width float32, windo
 			})
 		}
 	})
+}
+
+// declareNoteModeSwitch declares the source, split and preview choices of one
+// note view, selected from the view's own mode.
+func (s *State) declareNoteModeSwitch(c ui.C, n *notesUI) {
+	p, v := &n.page, &n.view
+	modes := &p.modes
+	modes.Reset()
+	choices := [...]struct {
+		mode noteMode
+		icon gfx.Icon
+	}{{noteSource, icons.CodeXml}, {noteSplit, icons.Columns2}, {notePreview, icons.Eye}}
+	tokens := [...]int{0, 2, 1} // source, split, preview
+	for i, choice := range choices {
+		modes.Item(hitNoteModes.At(tokens[i]), s.noteModeLabel(choice.mode)).Icon(choice.icon).IconOnly().Outline()
+		if v.mode == choice.mode {
+			modes.Selected(i)
+		}
+	}
+	modes.View(c, s.noteText("View mode", "查看模式")).Size(96, 28).Shrink(0)
 }
 
 // declareNoteEditorBody declares the tags line, the formatting bar, the notes
@@ -867,9 +882,22 @@ func (s *State) declareNoteEditorBody(c ui.C, n *notesUI, width float32, window 
 // declareNoteFormatting declares the Markdown formatting buttons and the
 // updated status beside them.
 func (s *State) declareNoteFormatting(c ui.C, n *notesUI, width float32, window bool) {
+	s.declareNoteFormattingIn(c, n, width, window, false)
+}
+
+// declareNoteFormattingFlow declares the same formatting actions in a wrapping
+// flow, for the panel beside the terminals where one row is too narrow.
+func (s *State) declareNoteFormattingFlow(c ui.C, n *notesUI) {
+	s.declareNoteFormattingIn(c, n, 0, false, true)
+}
+
+func (s *State) declareNoteFormattingIn(c ui.C, n *notesUI, width float32, window, flow bool) {
 	formatTop, formatRight, formatLeft := float32(5), float32(16), float32(18)
 	if window {
 		formatTop, formatRight, formatLeft = 0, 0, 0
+	}
+	if flow {
+		formatTop, formatRight, formatLeft = 4, 0, 0
 	}
 	status := s.noteUpdatedLabel()
 	if linked, ok := s.noteLinkStatus(n.selected, func(text string) float32 { return c.Canvas().TextWidth(text, 11) }, width-40); ok {
@@ -887,8 +915,14 @@ func (s *State) declareNoteFormatting(c ui.C, n *notesUI, width float32, window 
 		}
 	}
 	statusWidth := c.Canvas().TextWidth(status, 11)
-	showStatus := width-formatLeft-formatRight-tools >= statusWidth+24
-	ui.Row(c).Height(26).MarginSides(formatTop, formatRight, 0, formatLeft).Gap(4).Items(ui.Center).Children(func() {
+	showStatus := !flow && width-formatLeft-formatRight-tools >= statusWidth+24
+	var row ui.Box
+	if flow {
+		row = ui.Flow(c).Gap(4).LineGap(4).FillWidth()
+	} else {
+		row = ui.Row(c).Height(26)
+	}
+	row.MarginSides(formatTop, formatRight, 0, formatLeft).Items(ui.Center).Children(func() {
 		for i, label := range noteFormatLabels {
 			icon := noteFormatIcon(i)
 			name := s.noteFormatName(i)
@@ -896,7 +930,7 @@ func (s *State) declareNoteFormatting(c ui.C, n *notesUI, width float32, window 
 			if len(icon.Commands) > 0 {
 				button = s.noteIconButton(c, hitNoteFormats.At(i), icon, name, 26, false)
 			} else {
-				button = ui.Button(c, label).Ghost().Size(28, 26).Hit(hitNoteFormats.At(i), label)
+				button = ui.Button(c, label).Ghost().Size(28, 26).Shrink(0).Hit(hitNoteFormats.At(i), label)
 			}
 			button.Tooltip(name)
 		}

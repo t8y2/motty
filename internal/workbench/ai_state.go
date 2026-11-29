@@ -125,6 +125,8 @@ type aiSettings struct {
 	maxTextBytes int
 	redact       bool
 	keepHistory  bool
+	// sendKey is the key the message box sends with.
+	sendKey aiSendKey
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled bool
 	mcpMode    gate.Mode
@@ -135,7 +137,7 @@ type aiSettings struct {
 }
 
 func defaultAISettings() aiSettings {
-	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
+	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, sendKey: aiSendOnEnter, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
 }
 
 // aiState is everything the assistant keeps in a window. It costs nothing until
@@ -379,6 +381,7 @@ func (state *State) reloadAISettings() {
 		}
 	})
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
+	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })
@@ -596,6 +599,7 @@ func (state *State) aiGate(mode gate.Mode) gate.Gate {
 		Scope:    gate.NewScope(level),
 		Mode:     mode,
 		Approver: state.aiApprover,
+		Consent:  gate.NewConsent(),
 	}
 }
 
@@ -794,7 +798,8 @@ func (state *State) aiSessionSummary(references ...gate.SessionInfo) string {
 			continue
 		}
 		fmt.Fprintf(&b, "session %s: %s (%s)", sessionHandle(session.ID), session.Title, session.Address)
-		fmt.Fprintf(&b, " [locked default; ready=%t] %s", aiSessionInfo(session).Ready, gate.SessionHostMetadata(target))
+		info := aiSessionInfo(session)
+		fmt.Fprintf(&b, " [locked default; ready=%t]%s %s", info.Ready, aiDesktopNote(info), gate.SessionHostMetadata(target))
 		b.WriteByte('\n')
 	}
 	for _, reference := range references {
@@ -802,14 +807,22 @@ func (state *State) aiSessionSummary(references ...gate.SessionInfo) string {
 			continue
 		}
 		if slices.ContainsFunc(state.ai.extras, func(have gate.SessionInfo) bool { return have.ID == reference.ID }) {
-			fmt.Fprintf(&b, "session %s: %s (%s) [selected by the user alongside the default, like an @%s reference; ready=%t] %s\n",
-				reference.ID, reference.Title, reference.Address, mentionSlug(reference.Title), reference.Ready, gate.SessionHostMetadata(reference))
+			fmt.Fprintf(&b, "session %s: %s (%s) [selected by the user alongside the default, like an @%s reference; ready=%t]%s %s\n",
+				reference.ID, reference.Title, reference.Address, mentionSlug(reference.Title), reference.Ready, aiDesktopNote(reference), gate.SessionHostMetadata(reference))
 			continue
 		}
-		fmt.Fprintf(&b, "session %s: %s (%s) [explicit @%s reference; ready=%t] %s\n",
-			reference.ID, reference.Title, reference.Address, mentionSlug(reference.Title), reference.Ready, gate.SessionHostMetadata(reference))
+		fmt.Fprintf(&b, "session %s: %s (%s) [explicit @%s reference; ready=%t]%s %s\n",
+			reference.ID, reference.Title, reference.Address, mentionSlug(reference.Title), reference.Ready, aiDesktopNote(reference), gate.SessionHostMetadata(reference))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// aiDesktopNote marks a remote desktop in the session list of the prompt.
+func aiDesktopNote(info gate.SessionInfo) string {
+	if info.Desktop == "" {
+		return ""
+	}
+	return " [" + info.Desktop + " remote desktop]"
 }
 
 // aiNoSessionNote tells the model there is no terminal while none is open; the
@@ -862,7 +875,12 @@ func (state *State) dropEscalationApprovals() {
 
 // aiSend starts a request with the text in the input box. While a request runs
 // the box is an interjection instead; see aiInterject.
-func (state *State) aiSend() bool {
+func (state *State) aiSend() bool { return state.aiSendIn(false) }
+
+// aiSendIn is aiSend that, when fresh, puts the question in a conversation of
+// its own: the one on screen is left once the question is known to go out, and
+// the message box's files, target and model go with the question.
+func (state *State) aiSendIn(fresh bool) bool {
 	ai := &state.ai
 	if ai.run != nil {
 		return state.aiInterject()
@@ -899,7 +917,7 @@ func (state *State) aiSend() bool {
 		return false
 	}
 	ai.target, ai.extras, ai.targetSet = target, extras, true
-	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSend() })
+	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSendIn(fresh) })
 	if !ready {
 		return true // keep both the question and target while the vault is unlocked
 	}
@@ -937,6 +955,10 @@ func (state *State) aiSend() bool {
 	if !retry && ai.settings.keepHistory && ai.store != nil && len(sent) > store.MaxTextBytes {
 		ai.notice = fmt.Sprintf(state.messages.AIPanel.MessageTooLargeFmt, formatBytes(store.MaxTextBytes))
 		return false
+	}
+	if fresh {
+		state.aiResetConversation()
+		ai.panel.history = false
 	}
 	ai.notice = ""
 	ai.needLogin = ""
@@ -1420,15 +1442,25 @@ func (state *State) aiNewConversation() {
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
 	ai.panel.autoMenu = false
-	ai.items, ai.history, ai.conv, ai.session, ai.notice = nil, nil, 0, "", ""
-	ai.noteMentions, ai.requestNoteReferences = nil, nil
+	ai.noteMentions = nil
 	state.aiClearAttachments()
-	ai.approvals = nil
-	ai.autoUpTo = nil // a new conversation starts from the setting
 	ai.modelPinned = false
 	state.aiSyncModel()
 	ai.retry = false
 	ai.answerOnly = false
+	state.aiResetConversation()
+}
+
+// aiResetConversation leaves the conversation on screen for an empty one: its
+// messages, session, approvals, usage and auto-approval scope. What the message
+// box holds for the next question stays, so a question sent from the history
+// page takes its files, target and model into the conversation it starts.
+func (state *State) aiResetConversation() {
+	ai := &state.ai
+	ai.items, ai.history, ai.conv, ai.session, ai.notice = nil, nil, 0, "", ""
+	ai.requestNoteReferences = nil
+	ai.approvals = nil
+	ai.autoUpTo = nil // a new conversation starts from the setting
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
 	ai.lastRun = nil
 	ai.pendingRun = nil

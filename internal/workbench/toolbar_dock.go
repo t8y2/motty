@@ -33,6 +33,9 @@ func toolbarDockLeft(zone toolbarDockZone) bool {
 	return zone == toolbarDockLeftTop || zone == toolbarDockLeftBottom
 }
 
+// defaultToolbarDockZone is the rail or bar a context's tools sit in until the
+// user moves them: the window's in the top bar, the session's in the side rail
+// the terminal toolbar position names.
 func (state *State) defaultToolbarDockZone(group toolbarGroup) toolbarDockZone {
 	if group == toolbarTerminal && state.terminalToolbarPosition == terminalToolbarLeft {
 		return toolbarDockLeftTop
@@ -40,17 +43,43 @@ func (state *State) defaultToolbarDockZone(group toolbarGroup) toolbarDockZone {
 	return defaultToolbarDockZone(group)
 }
 
+// defaultToolbarDockZoneFor is where one tool sits until the user moves it. The
+// tools of the files panel stand in the rail opposite the session's other
+// tools, since the panel they open docks at the other side (see panel_side.go).
+func (state *State) defaultToolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
+	zone := state.defaultToolbarDockZone(group)
+	if group == toolbarTerminal && filesSideTool(key) {
+		return mirrorToolbarDockZone(zone)
+	}
+	return zone
+}
+
+// filesSideTool reports whether a session tool belongs with the files panel.
+func filesSideTool(key string) bool { return key == "files" || key == "file-transfer" }
+
+// mirrorToolbarDockZone is the same place in the other side rail.
+func mirrorToolbarDockZone(zone toolbarDockZone) toolbarDockZone {
+	switch zone {
+	case toolbarDockSideTop:
+		return toolbarDockLeftTop
+	case toolbarDockSideBottom:
+		return toolbarDockLeftBottom
+	case toolbarDockLeftTop:
+		return toolbarDockSideTop
+	case toolbarDockLeftBottom:
+		return toolbarDockSideBottom
+	}
+	return zone
+}
+
 func (state *State) ensureToolbarDock() {
 	if state.toolbars.dock != nil {
 		return
 	}
 	state.toolbars.restoreDock([]toolbarDockEntry{})
-	if state.terminalToolbarPosition == terminalToolbarLeft {
-		for i := range state.toolbars.dock {
-			if state.toolbars.dock[i].Group == toolbarTerminal {
-				state.toolbars.dock[i].Zone = toolbarDockLeftTop
-			}
-		}
+	for i := range state.toolbars.dock {
+		entry := &state.toolbars.dock[i]
+		entry.Zone = state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
 	}
 }
 
@@ -109,7 +138,8 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 		return defaultToolbarDockZone(group)
 	}
 	for group := toolbarWindow; group <= toolbarTerminal; group++ {
-		for _, entry := range prefs.entries(group) {
+		entries := prefs.entries(group)
+		for index, entry := range entries {
 			if slices.ContainsFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == group && other.Key == entry.Key }) {
 				continue
 			}
@@ -119,6 +149,16 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 			if group == toolbarTerminal && entry.Key == "latency" {
 				prefs.dock = slices.Insert(prefs.dock, 0, placed)
 				continue
+			}
+			// A tool added by an upgrade joins the entry it follows in the
+			// layout, in that entry's zone, rather than the end of the dock.
+			if index > 0 {
+				previous := entries[index-1].Key
+				if found := slices.IndexFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == group && other.Key == previous }); found >= 0 {
+					placed.Zone = prefs.dock[found].Zone
+					prefs.dock = slices.Insert(prefs.dock, found+1, placed)
+					continue
+				}
 			}
 			prefs.dock = append(prefs.dock, placed)
 		}
@@ -158,6 +198,13 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	case hitAIToggle:
 		if state.aiPanelVisible() {
 			tool.style = iconButtonActive
+		}
+	case hitTerminalOnlyToggle:
+		// The same button leads back: lit while the window is local-terminal only.
+		if state.terminalOnly {
+			tool.style, tool.hint = iconButtonActive, state.messages.SettingsInterfaceTerminalOnlyOff
+		} else {
+			tool.hint = state.messages.SettingsInterfaceTerminalOnlyOn
 		}
 	}
 	return tool
@@ -227,11 +274,10 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 		}
 	} else {
 		for group := toolbarWindow; group <= toolbarTerminal; group++ {
-			if state.defaultToolbarDockZone(group) != zone {
-				continue
-			}
 			for _, entry := range state.toolbars.entries(group) {
-				appendEntry(group, entry.Key)
+				if state.defaultToolbarDockZoneFor(group, entry.Key) == zone {
+					appendEntry(group, entry.Key)
+				}
 			}
 		}
 	}
@@ -324,7 +370,7 @@ func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDo
 			return entry.Zone
 		}
 	}
-	return state.defaultToolbarDockZone(group)
+	return state.defaultToolbarDockZoneFor(group, key)
 }
 
 func (state *State) toolbarDockZoneLabel(zone toolbarDockZone) string {
@@ -353,11 +399,11 @@ func (state *State) resetToolbarDockGroup(group toolbarGroup) {
 	}
 	state.toolbars.dock = slices.DeleteFunc(state.toolbars.dock, func(entry toolbarDockEntry) bool { return entry.Group == group })
 	for _, entry := range toolbarDefaults[group] {
-		state.toolbars.dock = append(state.toolbars.dock, toolbarDockEntry{group, entry.Key, state.defaultToolbarDockZone(group)})
+		state.toolbars.dock = append(state.toolbars.dock, toolbarDockEntry{group, entry.Key, state.defaultToolbarDockZoneFor(group, entry.Key)})
 	}
 	defaults := true
 	for _, entry := range state.toolbars.dock {
-		defaults = defaults && entry.Zone == state.defaultToolbarDockZone(entry.Group)
+		defaults = defaults && entry.Zone == state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
 	}
 	if defaults {
 		// A default position alone is insufficient: a different context may still

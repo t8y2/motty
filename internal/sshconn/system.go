@@ -52,6 +52,7 @@ const (
 	SystemVoid
 	SystemSlackware
 	SystemAnolis
+	SystemOpenEuler
 	SystemTencentOS
 	SystemAmazonLinux
 	SystemAzureLinux
@@ -74,7 +75,7 @@ var systemNames = [...]string{
 	SystemOpenWrt: "openwrt", SystemDeepin: "deepin", SystemUOS: "uos", SystemKylin: "kylin",
 	SystemPopOS: "popos", SystemZorin: "zorin",
 	SystemElementary: "elementary", SystemVoid: "void", SystemSlackware: "slackware",
-	SystemAnolis: "anolis", SystemTencentOS: "tencentos", SystemAmazonLinux: "amazonlinux",
+	SystemAnolis: "anolis", SystemOpenEuler: "openeuler", SystemTencentOS: "tencentos", SystemAmazonLinux: "amazonlinux",
 	SystemAzureLinux: "azurelinux", SystemOracleLinux: "oraclelinux", SystemAlibabaCloudLinux: "alibabacloudlinux",
 	SystemESXi: "esxi",
 	SystemAIX:  "aix",
@@ -182,6 +183,32 @@ func standardImplementation(banner string) bool {
 		strings.Contains(banner, "dropbear") ||
 		strings.Contains(banner, "libssh") ||
 		strings.Contains(banner, "tailscale")
+}
+
+// deviceSoftware names the SSH servers of network devices, as they identify
+// themselves after "SSH-2.0-" up to the version: Cisco IOS and ASA, Huawei
+// VRP, H3C and HPE Comware (and the VRP-based releases before it), MikroTik
+// RouterOS and Ruijie RGOS. Each one serves its vendor's command line, never
+// a shell. A device that names a general server (Junos and Arista serve
+// OpenSSH) or hides its name is only known by the host's own setting.
+var deviceSoftware = [...]string{"cisco", "huawei", "comware", "vrp", "rosssh", "rgos"}
+
+// deviceBanner reports whether the server's identification string names a
+// network device's own SSH server.
+func deviceBanner(banner string) bool {
+	_, software, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(banner), "SSH-"), "-")
+	if !ok {
+		return false
+	}
+	if cut := strings.IndexAny(software, "-_ "); cut >= 0 {
+		software = software[:cut]
+	}
+	for _, name := range deviceSoftware {
+		if strings.EqualFold(software, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // classifyBanner is what the server's identification string alone says. A

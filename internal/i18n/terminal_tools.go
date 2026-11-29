@@ -25,19 +25,17 @@ type ToolsMessages struct {
 
 	// Keyword highlighting.
 	HighlightGroup               string
-	HighlightBuiltin             string
-	HighlightBuiltinDescription  string
-	HighlightCustom              string
-	HighlightCustomDescription   string
+	HighlightEnabled             string
+	HighlightEnabledDescription  string
+	HighlightRules               string
 	HighlightAdd                 string
 	HighlightImport              string
-	HighlightImportDescription   string
+	HighlightImportFormat        string
 	HighlightImportPickerTitle   string
 	HighlightImportNothing       string
 	HighlightImportAllSkippedFmt string
 	HighlightImportTooLarge      string
 	HighlightImportResultFmt     string
-	HighlightDelete              string
 	HighlightKindText            string
 	HighlightKindRegex           string
 	HighlightKindTextCase        string
@@ -45,6 +43,23 @@ type ToolsMessages struct {
 	HighlightDialogTitle         string
 	HighlightPattern             string
 	HighlightPatternPlaceholder  string
+	HighlightName                string
+	HighlightNamePlaceholder     string
+	HighlightRestoreDefault      string
+	HighlightTurnOnFmt           string
+	HighlightTurnOffFmt          string
+	HighlightHandleFmt           string
+	HighlightPresetURL           string
+	HighlightPresetError         string
+	HighlightPresetWarning       string
+	HighlightPresetSuccess       string
+	HighlightPresetInfo          string
+	HighlightPresetDebug         string
+	HighlightPresetTrace         string
+	HighlightPresetIPv4          string
+	HighlightPresetMAC           string
+	HighlightPresetUUID          string
+	HighlightPresetDateTime      string
 	HighlightRegex               string
 	HighlightCase                string
 	HighlightColor               string
@@ -93,6 +108,9 @@ type ToolsMessages struct {
 	SnippetGroupRename        string
 	SnippetGroupRenameTitle   string
 	SnippetGroupRenameField   string
+	SnippetGroupParentField   string
+	SnippetGroupParentRoot    string
+	SnippetGroupNameHint      string
 	SnippetGroupRenameSave    string
 	SnippetGroupRenameInvalid string
 	SnippetGroupConflict      string
@@ -100,10 +118,14 @@ type ToolsMessages struct {
 	SnippetGroupDelete        string
 	SnippetGroupDeleteTitle   string
 	SnippetGroupDeleteBodyFmt string
+	SnippetGroupDeleteKeep    string
+	SnippetGroupDeletePurge   string
+	SnippetGroupPurgeBodyFmt  string
 	SnippetGroupDeleteConfirm string
 	SnippetGroupsClose        string
 	StatusGroupRenamedFmt     string
 	StatusGroupDeletedFmt     string
+	StatusGroupPurgedFmt      string
 	SnippetCountFilteredFmt   string
 	SnippetColumnCommand      string
 	SnippetSortAction         string
@@ -111,6 +133,12 @@ type ToolsMessages struct {
 	SnippetSortDescending     string
 	SnippetExpand             string
 	SnippetCollapse           string
+	SnippetMoveToGroup        string
+	SnippetMoveGroupTitle     string
+	SnippetMoveGroupField     string
+	SnippetMoveGroupRoot      string
+	SnippetMoveGroupConfirm   string
+	StatusSnippetMovedFmt     string
 	SnippetMoveUp             string
 	SnippetMoveDown           string
 	StatusSnippetRemovedFmt   string
@@ -512,55 +540,52 @@ type ToolsMessages struct {
 	TransferToFolderFmt           string
 
 	// The file panel.
-	CatFiles                        string
-	FilesPanelAutoOpen              string
-	FilesPanelAutoOpenDescription   string
-	FilesDirectoryTree              string
-	FilesDirectoryTreeDescription   string
-	FilesPreviewLimit               string
-	FilesPreviewLimitDescription    string
-	FilesPanelPosition              string
-	FilesPanelPositionDescription   string
-	FilesPanelLeft, FilesPanelRight string
-	FilesWindowOrder                string
-	FilesWindowOrderDescription     string
-	FilesWindowLocalLeft            string
-	FilesWindowRemoteLeft           string
-	FilesOpenMode                   string
-	FilesOpenModeDescription        string
-	FilesOpenWindow                 string
-	FilesOpenTab                    string
-	FilesMoveLeft, FilesMoveRight   string
-	FilesParallel                   string
-	FilesPathInput                  string
-	FilesPathStyle                  string
-	FilesPathDescription            string
-	FilesPathBreadcrumbs            string
-	FilesPathLabel                  string
-	FilesPathPlaceholder            string
-	FilesPathRequired               string
-	FilesPathErrorTitle             string
-	FilesPathNotFoundFmt            string
-	FilesPathFailedFmt              string
-	FilesFilterLabel                string
-	FilesFilterPlaceholder          string
-	FilesFilterClear                string
-	FilesFilterCountFmt             string
-	FilesBack                       string
-	FilesForward                    string
-	FilesRecent                     string
-	FilesLoadedIncompleteFmt        string
-	FilesLoadedFilterOnly           string
-	FilesLoadedLimitFmt             string
-	FilesLoadedSkippedFmt           string
-	FilesLoadedReadErrorFmt         string
-	FilesLoadedEmpty                string
-	FilesLoadedNoneVisible          string
-	FilesLoadedNoMatches            string
-	FilesLoadedMatchesHidden        string
-	FilesMore                       string
-	FilesShowHidden                 string
-	FilesHideHidden                 string
+	CatFiles                      string
+	FilesPanelAutoOpen            string
+	FilesPanelAutoOpenDescription string
+	FilesDirectoryTree            string
+	FilesDirectoryTreeDescription string
+	FilesPreviewLimit             string
+	FilesPreviewLimitDescription  string
+	FilesWindowOrder              string
+	FilesWindowOrderDescription   string
+	FilesWindowLocalLeft          string
+	FilesWindowRemoteLeft         string
+	FilesOpenMode                 string
+	FilesOpenModeDescription      string
+	FilesOpenWindow               string
+	FilesOpenTab                  string
+	FilesMoveLeft, FilesMoveRight string
+	FilesParallel                 string
+	FilesPathInput                string
+	FilesPathStyle                string
+	FilesPathDescription          string
+	FilesPathBreadcrumbs          string
+	FilesPathLabel                string
+	FilesPathPlaceholder          string
+	FilesPathRequired             string
+	FilesPathErrorTitle           string
+	FilesPathNotFoundFmt          string
+	FilesPathFailedFmt            string
+	FilesFilterLabel              string
+	FilesFilterPlaceholder        string
+	FilesFilterClear              string
+	FilesFilterCountFmt           string
+	FilesBack                     string
+	FilesForward                  string
+	FilesRecent                   string
+	FilesLoadedIncompleteFmt      string
+	FilesLoadedFilterOnly         string
+	FilesLoadedLimitFmt           string
+	FilesLoadedSkippedFmt         string
+	FilesLoadedReadErrorFmt       string
+	FilesLoadedEmpty              string
+	FilesLoadedNoneVisible        string
+	FilesLoadedNoMatches          string
+	FilesLoadedMatchesHidden      string
+	FilesMore                     string
+	FilesShowHidden               string
+	FilesHideHidden               string
 	// Searching the folders below the current one by name.
 	FilesSearchSubfolders           string
 	FilesSearchPlaceholder          string
@@ -917,6 +942,17 @@ type ToolsMessages struct {
 	GiteeDialogDescription          string
 	GiteeID                         string
 	GiteeErrTooLarge                string
+	SyncConfigureGitea              string
+	SyncConfigureGitLab             string
+	GiteaDialogTitle                string
+	GiteaDialogDescription          string
+	GitLabDialogTitle               string
+	GitLabDialogDescription         string
+	RepofileServer                  string
+	RepofileRepository              string
+	RepofileFile                    string
+	RepofileErrFields               string
+	RepofileErrRepository           string
 	MenuSaveOutput                  string
 	MenuSearchSelection             string
 	OutputSaveTitle                 string
@@ -1166,6 +1202,7 @@ type ToolsMessages struct {
 	X11HintOther                      string
 	AgentForward                      string
 	InteractiveOnly                   string
+	DeviceConsole                     string
 	AgentAccess                       string
 	AgentAccessNote                   string
 	IdentitiesOnly                    string

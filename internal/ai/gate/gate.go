@@ -29,7 +29,10 @@ type SessionInfo struct {
 	Title     string
 	Address   string
 	Active    bool
-	Ready     bool // a shell is open and can take commands
+	Ready     bool // a shell is open and can take commands, or a desktop is on show
+	// Desktop is the protocol of a remote desktop session ("VNC", "RDP"), empty
+	// for a terminal. A desktop has no shell: the desktop tools work it.
+	Desktop string
 }
 
 type HostInfo struct {
@@ -143,6 +146,11 @@ type Gate struct {
 	// external MCP contract; references never change the default.
 	Target     *SessionInfo
 	References []SessionInfo
+	// Consent remembers the remote desktops whose screen the user agreed to
+	// send to the model. It outlives one call: the in-app assistant keeps one
+	// per request, the window's MCP server one for as long as it runs. Nil
+	// asks every time the policy asks.
+	Consent *Consent
 }
 
 func (g Gate) targetSession(session string) (string, error) {
@@ -174,6 +182,8 @@ type Result struct {
 	Text       string
 	IsError    bool
 	Structured json.RawMessage
+	// Images go back to the model with Text: the screen of a remote desktop.
+	Images []Image
 	// Denied is set when the user (or the mode) refused the action.
 	Denied bool
 }
@@ -205,6 +215,12 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if result, handled := g.runHostTool(ctx, name, raw); handled {
 		return result
+	}
+	if tools.IsDesktopTool(name) {
+		return g.runDesktopTool(ctx, name, raw)
+	}
+	if err := g.refuseDesktop(name, raw); err != nil {
+		return failure(err)
 	}
 	switch name {
 	case tools.NameListHosts:
@@ -576,6 +592,12 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 // on a referenced connection alike. An approval always names the target it is
 // about.
 func (g Gate) ask(ctx context.Context, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
+	return g.askAs(ctx, false, tool, kind, session, summary, assessment, otherSessions...)
+}
+
+// askAs is ask that, when always is set, asks whatever the scope allows to
+// run unasked; only full access and a policy block still decide alone.
+func (g Gate) askAs(ctx context.Context, always bool, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
 	policy := g.Policy
 	if g.Scope != nil {
 		policy.AutoUpTo = g.Scope.Level()
@@ -584,6 +606,9 @@ func (g Gate) ask(ctx context.Context, tool string, kind tools.Kind, session, su
 		policy.AutoUpTo = risk.Medium
 	}
 	decision := policy.Decide(assessment)
+	if always && decision == risk.DecisionAuto {
+		decision = risk.DecisionAsk
+	}
 	// Full access explicitly authorizes all reachable connections without an
 	// approval, including references; it never overrides a hard policy block.
 	if g.Mode == ModeAllowAll && decision != risk.DecisionBlock {
@@ -667,7 +692,11 @@ func formatSessions(sessions []SessionInfo) string {
 		if s.Active {
 			active = " (active)"
 		}
-		fmt.Fprintf(&b, "%s: %s %s [%s]%s %s\n", s.ID, s.Title, s.Address, state, active, SessionHostMetadata(s))
+		kind := ""
+		if s.Desktop != "" {
+			kind = " [" + s.Desktop + " remote desktop: use desktop_screenshot and desktop_act]"
+		}
+		fmt.Fprintf(&b, "%s: %s %s [%s]%s%s %s\n", s.ID, s.Title, s.Address, state, active, kind, SessionHostMetadata(s))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

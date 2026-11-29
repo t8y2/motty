@@ -92,6 +92,9 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 		return
 	}
 	if state.broadcastAll {
+		if !state.sessionInTab(source) {
+			return
+		}
 		for index := range state.sessions {
 			peer := &state.sessions[index]
 			if peer.ID == source || !state.sessionInTab(peer.ID) || workspaceSessionState(peer) != workspacePaneConnected {
@@ -267,6 +270,10 @@ func (state *State) openBroadcastMenu() {
 		menu.picked = append(menu.picked, state.broadcastTabs...)
 		return
 	}
+	if state.broadcast != 0 && !state.broadcastAll {
+		menu.picked = append(menu.picked, state.broadcast)
+		return
+	}
 	for _, tab := range state.workspaceTabs {
 		menu.picked = append(menu.picked, tab.ID)
 	}
@@ -377,7 +384,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSchemeBrowseAll:
 		state.openSchemeBrowser()
 	case id == hitSettingsHighlightToggle:
-		if state.setBuiltinHighlight(state.highlighting.builtinOff) {
+		if state.setHighlighting(state.highlighting.off) {
 			state.save()
 		}
 	case id == hitSettingsCursorToggle:
@@ -399,6 +406,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsInputClick:
 		state.terminalInputClickOff = !state.terminalInputClickOff
+		state.save()
+	case id == hitSettingsLigatures:
+		state.terminalLigaturesOff = !state.terminalLigaturesOff
 		state.save()
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
@@ -461,12 +471,6 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		}
 	case id.Scope() == hitAutofillDeleteList:
 		state.askDeleteAutofillRule(item(id))
-	case id == hitSettingsHighlightAdd:
-		state.openHighlightDialog()
-	case id == hitSettingsHighlightImport:
-		state.importHighlightRules()
-	case id.Scope() == hitHighlightDeleteList:
-		state.askDeleteHighlightRule(item(id))
 	case id.Scope() == hitSnippetSendList:
 		state.sendSnippet(item(id))
 		if state.modal == modalNone {

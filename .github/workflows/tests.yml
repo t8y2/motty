@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: a8f3f7ab1afa23a4f691ae740c270b050945a6be # vivaui/viva#501: live color picker
+  VIVA_REF: 1ae779f95d3daab7593d2b8b3d80e9748230f111
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -129,6 +129,11 @@ jobs:
       - name: Vet development components
         working-directory: motty
         run: go vet -tags dev ./internal/workbench
+      # No ticker, no file access while painting, no frame asked for forever,
+      # unless the line says why with //appaudit:allow.
+      - name: Idle and window-thread audit
+        working-directory: motty
+        run: go run github.com/vivaui/viva/tools/appaudit ./cmd/... ./internal/...
 
   tests:
     name: Unit and integration tests

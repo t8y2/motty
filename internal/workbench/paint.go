@@ -135,6 +135,10 @@ const (
 	iconSFTPUploadDirectory
 	iconSFTPNewFile
 	iconSFTPNewDirectory
+	// The window bar's switch into and out of the local-terminal-only interface.
+	iconSquareTerminal
+	// The file rows' cut, beside copy and paste.
+	iconScissors
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -148,7 +152,7 @@ func (state *State) terminalPage() bool {
 // hosts page: no other section card, no terminal pane and no file-manager tab
 // takes the workspace.
 func (state *State) paintsHostsPage() bool {
-	if state.terminalPage() || state.activeSFTPWindow() != nil {
+	if state.terminalOnly || state.terminalPage() || state.activeSFTPWindow() != nil {
 		return false
 	}
 	switch state.activeSection {
@@ -181,6 +185,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { state.Click(id) })
 	}
+	defer state.claimDesktopFocus(canvas)
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
 	state.syncSFTPTabs()
@@ -284,19 +289,25 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	}
 	// The section and assistant are sibling cards, separated by the same margin
-	// the cards keep from the window's right and bottom edges.
-	cardRight := sectionCardMargin
+	// the cards keep from the window's edges. The assistant stands on the side
+	// its tool is on (panel_side.go).
+	cardRight, cardAssistant := sectionCardMargin, float32(0)
 	if reserve := state.aiSectionReserve(size); reserve > 0 {
-		cardRight = reserve
+		if state.panelOnLeft(sidePanelAssistant) {
+			cardAssistant = reserve - sectionCardMargin
+		} else {
+			cardRight = reserve
+		}
 	}
 	cardRight += state.toolbarDockSideReserveFor(false, false)
-	chrome.workspaceSlot = ui.Box{}
+	chrome.workspaceSlot, chrome.lockup = ui.Box{}, ui.Box{}
 	chrome.shellBackdrop = picture || (terminal && state.desktopTransparency() > 0)
 	chrome.shellHeight = size.Height
 	chrome.shellGeometry = geometry
 	chrome.shellScroll = scroll
 	chrome.shellFullPage = fullPage
 	chrome.shellCardRight = cardRight
+	chrome.shellCardAssistant = cardAssistant
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -310,7 +321,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	workspaceSlot := chrome.workspaceSlot
 	state.paintWindowBarParts(canvas, geometry.area)
 	state.paintWindowBarScrollbar(canvas)
-	if !fullPage {
+	if !fullPage && chrome.lockup != (ui.Box{}) {
 		state.paintLockup(canvas, chrome.lockup.Rect())
 	}
 
@@ -388,12 +399,16 @@ func (state *State) windowRect() gfx.Rect {
 // longer paints underneath controls that must receive input.
 func (state *State) fileManagerPixelBounds(size gfx.Size) gfx.Rect {
 	left := float32(0)
-	if state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0 {
+	if state.verticalTabsInRail() {
 		left = state.verticalTabsReserve(size)
 	}
 	right := sectionCardMargin
 	if reserve := state.aiSectionReserve(size); reserve > 0 {
-		right = reserve
+		if state.panelOnLeft(sidePanelAssistant) {
+			left += reserve - sectionCardMargin
+		} else {
+			right = reserve
+		}
 	}
 	left += state.toolbarDockSideReserveFor(true, false)
 	right += state.toolbarDockSideReserveFor(false, false)
@@ -718,8 +733,13 @@ func (state *State) declareShell(c ui.C) {
 		}
 		ui.Row(c).Grow(1).Shrink(1).MarginSides(0, 0, state.toolbarDockBottomReserve(false), 0).Children(func() {
 			ui.Slot(c).Width(state.toolbarDockSideReserveFor(true, false)).Shrink(0)
-			state.declareNavigation(c)
-			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, sectionCardMargin, 0).
+			cardLeft := float32(0)
+			if state.navigationRailShown() {
+				state.declareNavigation(c)
+			} else {
+				cardLeft = chrome.shellCardRight
+			}
+			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, sectionCardMargin, cardLeft+chrome.shellCardAssistant).
 				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
@@ -885,7 +905,10 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 		row.Background(state.windowFrameColor())
 	}
 	row.Children(func() {
-		state.barButton(c, probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+		// The terminal-only window has no hosts page to go home to.
+		if !state.terminalOnly {
+			state.barButton(c, probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+		}
 		if state.tabOrientation == tabsVertical {
 			if probe {
 				ui.Spacer(c)
@@ -1052,6 +1075,11 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 					}
 				})
 				state.barButton(c, probe, hitNewTab, iconPlus, m.LabelNewTab)
+				if state.terminalOnly && !probe {
+					// The button starts the default shell; a secondary press picks
+					// another, as on the sidebar's Local Terminal row.
+					state.openLocalShellPickerOn(c.Canvas(), hitNewTab, false)
+				}
 			})
 			if !probe {
 				// Over the tab row, as the stack's later child: the arrows take no
@@ -1355,9 +1383,12 @@ type chromeLayout struct {
 	shellScroll    float32
 	shellFullPage  bool
 	shellCardRight float32
-	probePage      *ui.Page
-	probeView      func(ui.C)
-	probeInput     barGeometry
+	// shellCardAssistant is the room left of the section card that the
+	// assistant's card takes when it docks at the left.
+	shellCardAssistant float32
+	probePage          *ui.Page
+	probeView          func(ui.C)
+	probeInput         barGeometry
 	// tabDragDropDraw, tabDragGhostDraw, tabDragHintDraw and tabDragEdgeDraw
 	// paint the hitless elements of a tab drag. They are made once, so a warm
 	// repaint declares the overlays without allocating a method value.
@@ -1471,19 +1502,19 @@ type hostToggleBoxes struct {
 
 // declareNavigation declares the sidebar: the name of the application over the
 // pages, and the way to a shell on this computer and to the settings at the bottom.
-// A page the user hid from Settings keeps everything but its row here.
+// A page the user hid from Settings keeps everything but its row here. With the
+// tabs down the sidebar, the page rows are part of the session list below them,
+// which declares them itself: the two scroll together, so a window too short for
+// both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation(c ui.C) {
 	m := state.messages
 	ui.Column(c).Width(navigationWidth).Shrink(0).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		state.chrome.lockup = ui.Slot(c).Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
-		for _, item := range sidebarPages {
-			if state.hiddenNav.has(item.page) {
-				continue
-			}
-			state.navigationItem(c, item.id, item.icon, state.navPageLabel(item.page), state.activeSection == item.section, 4)
+		if !state.verticalTabsInRail() {
+			state.declareNavigationPages(c)
 		}
-		if state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0 {
+		if state.verticalTabsInRail() {
 			state.declareVerticalTabsNav(c)
 		} else {
 			ui.Spacer(c)
@@ -1501,6 +1532,61 @@ func (state *State) declareNavigation(c ui.C) {
 	})
 }
 
+// navigationItemHeight is a sidebar row's height, and navigationItemGap the air
+// under one page row; the two give the lead the page rows take in the session
+// list (navigationLead), so a page row must keep them.
+const (
+	navigationItemHeight = float32(36)
+	navigationItemGap    = float32(4)
+)
+
+// verticalTabsInRail reports whether the session list is declared in the
+// navigation rail, under the page rows: the tabs are down the sidebar and there
+// is a session to list.
+func (state *State) verticalTabsInRail() bool {
+	return state.tabOrientation == tabsVertical && len(state.workspaceTabs) > 0
+}
+
+// declareNavigationPages declares the sidebar's page rows in order. In the
+// navigation rail's session list they scroll with the session rows, so a row the
+// keyboard has moved onto is brought into view there.
+func (state *State) declareNavigationPages(c ui.C) {
+	pitch := navigationItemHeight + navigationItemGap
+	row := 0
+	for _, item := range sidebarPages {
+		if !state.navPageShown(item.page) {
+			continue
+		}
+		state.navigationItem(c, item.id, item.icon, state.navPageLabel(item.page), state.activeSection == item.section, navigationItemGap)
+		if canvas := c.Canvas(); canvas != nil && canvas.FocusVisible() == item.id && state.revealNavigationRow(float32(row)*pitch, navigationItemHeight) {
+			// The rows' place was fixed when the list was declared; the next paint shows them moved.
+			canvas.RequestFrame()
+		}
+		row++
+	}
+}
+
+// revealNavigationRow scrolls the session list so the page row at content start,
+// which lies ahead of the tabs, is whole in view, and reports whether that moved
+// the list.
+func (state *State) revealNavigationRow(start, height float32) bool {
+	strip := &state.tabStrip
+	if strip.lead <= 0 {
+		return false
+	}
+	// The rows scroll ahead of the tabs: the tabs' offset counts from the pages'
+	// top, so the row's place in it is negative.
+	top := start - strip.lead
+	before := strip.offset
+	switch {
+	case top < strip.offset:
+		strip.offset = strip.clamp(top)
+	case top+height > strip.offset+strip.area.Height:
+		strip.offset = strip.clamp(top + height - strip.area.Height)
+	}
+	return strip.offset != before
+}
+
 // navigationItem declares one row of the sidebar: an icon and a name, filled while
 // it is the page on show or the pointer is on it.
 func (state *State) navigationItem(c ui.C, id gfx.ID, icon uint8, label string, active bool, below float32) {
@@ -1511,7 +1597,7 @@ func (state *State) navigationItem(c ui.C, id gfx.ID, icon uint8, label string, 
 	} else if c.Canvas().Hovered() == id {
 		fill = pal.surfaceSoft
 	}
-	ui.Row(c).Height(36).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
+	ui.Row(c).Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
 		ui.Icon(c, lucideIcons[icon]).IconTransform(state.iconMotion(c.Canvas(), id, icon)).Color(pal.text)
 		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
@@ -2498,14 +2584,14 @@ func (state *State) declareHostTreeRow(c ui.C, d *hostRowDrawer, rowWidth, left 
 					d.check = ui.Slot(c).Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, 10)
 					state.declareHostRowCheck(c, d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
 				}
-				d.avatar = ui.Slot(c).Size(36, 36).MarginSides(0, 10, 0, 0)
-				ui.Column(c).Width(nameWidth).Shrink(0).Gap(2).Children(func() {
+				d.avatar = ui.Slot(c).Size(hostAvatarSize, hostAvatarSize).MarginSides(0, 12, 0, 3)
+				ui.Column(c).Width(nameWidth).Shrink(0).Children(func() {
 					if state.hostPrivacy.enabled {
-						d.name = ui.Slot(c).Height(22)
-						d.subtitle = ui.Slot(c).Height(19)
+						d.name = ui.Slot(c).Height(hostNameLeading)
+						d.subtitle = ui.Slot(c).Height(hostSubtitleLeading)
 					} else {
-						ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).Ellipsis()
-						ui.Text(c, state.hostSubtitle(host)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(19).Ellipsis()
+						ui.Text(c, host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(hostNameLeading).Ellipsis()
+						ui.Text(c, state.hostSubtitle(host)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(hostSubtitleLeading).Ellipsis()
 					}
 				})
 			})
@@ -2523,13 +2609,13 @@ func (state *State) declareHostTreeRow(c ui.C, d *hostRowDrawer, rowWidth, left 
 				ui.Row(c).Width(tagsRoom).Shrink(0).Gap(5).Items(ui.Center).Children(func() {
 					if showProtocol {
 						color := hostProtocolTagColor(pal, host.Protocol)
-						ui.Badge(c, protocolLabel).Height(24).PadX(7).PadY(0).Items(ui.Center).Radius(12).
+						ui.Badge(c, protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
 							Background(withAlpha(color, 0.14)).Children(func() {
 							ui.Text(c, protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
 						})
 					}
 					for _, tag := range tagList[:tagCount] {
-						ui.Badge(c, tag).Height(24).PadX(7).PadY(0).Items(ui.Center).Radius(12).
+						ui.Badge(c, tag).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
 							Background(pal.surface).Children(func() {
 							ui.Text(c, tag).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
 						})
@@ -2590,8 +2676,13 @@ func (state *State) paintHostGroupTreeRow(canvas *gfx.Canvas, row, content gfx.R
 }
 
 const (
-	hostGroupRowHeight = 42
-	hostRowHeight      = 64
+	hostGroupRowHeight = 34
+	hostRowHeight      = 48
+	// A list row's avatar and its two lines of text: the name above, the
+	// account below.
+	hostAvatarSize      = 30
+	hostNameLeading     = 20
+	hostSubtitleLeading = 18
 	// The header's rows, shared by its paint and by the page that gives it
 	// room: the filter line and, while hosts are checked, the batch actions.
 	hostHeaderRowHeight = 28
@@ -2713,13 +2804,13 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 		if state.hostPrivacy.nameHidden() {
 			state.paintHostPrivacyMask(canvas, name, host.Label, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		} else {
-			paintHostGridLine(canvas, host.Label, name, 22, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
+			paintHostGridLine(canvas, host.Label, name, hostNameLeading, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		}
 		subtitle := d.subtitle.Rect()
 		if state.hostPrivacy.userHidden() && state.hostPrivacySubtitleIsUser(host) {
 			state.paintHostPrivacyMask(canvas, subtitle, state.hostSubtitle(host), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		} else {
-			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, 19, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
+			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, hostSubtitleLeading, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		}
 		if d.address.Valid() {
 			state.paintHostPrivacyTarget(canvas, d.address.Rect(), host, 22, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
@@ -2816,24 +2907,26 @@ func (state *State) paintNoMatches(canvas *gfx.Canvas) {
 // lucideIcons maps the internal icon kinds to compiled Lucide icons
 // generated by `viva icons` from the SVG sources in icons/.
 var lucideIcons = [...]gfx.Icon{
-	iconHosts:    icons.Server,
-	iconDesktop:  icons.Monitor,
-	iconHelp:     icons.CircleHelp,
-	iconKey:      icons.Key,
-	iconGlobe:    icons.Globe,
-	iconForward:  icons.ArrowRightLeft,
-	iconKnown:    icons.BookOpen,
-	iconSettings: icons.Settings,
-	iconSearch:   icons.Search,
-	iconTerminal: icons.Terminal,
-	iconSerial:   icons.Serial,
-	iconPlus:     icons.Plus,
-	iconSun:      icons.Sun,
-	iconMoon:     icons.Moon,
-	iconClose:    icons.X,
-	iconHome:     icons.Grid2x2,
-	iconCheck:    icons.Check,
-	iconPause:    icons.Pause,
+	iconHosts:          icons.Server,
+	iconDesktop:        icons.Monitor,
+	iconHelp:           icons.CircleHelp,
+	iconKey:            icons.Key,
+	iconGlobe:          icons.Globe,
+	iconForward:        icons.ArrowRightLeft,
+	iconKnown:          icons.BookOpen,
+	iconSettings:       icons.Settings,
+	iconSearch:         icons.Search,
+	iconTerminal:       icons.Terminal,
+	iconSquareTerminal: icons.SquareTerminal,
+	iconScissors:       icons.Scissors,
+	iconSerial:         icons.Serial,
+	iconPlus:           icons.Plus,
+	iconSun:            icons.Sun,
+	iconMoon:           icons.Moon,
+	iconClose:          icons.X,
+	iconHome:           icons.Grid2x2,
+	iconCheck:          icons.Check,
+	iconPause:          icons.Pause,
 
 	iconFile:            icons.File,
 	iconLink:            icons.Link,
@@ -2894,7 +2987,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconEyeOff:              icons.EyeOff,
 	iconEllipsis:            icons.Ellipsis,
 	iconWrench:              icons.Wrench,
-	iconProcess:             icons.MitDocker,
+	iconProcess:             icons.LinuxDocker,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
 	iconArrowUpDown:         icons.ArrowUpDown,
@@ -3051,6 +3144,8 @@ func (state *State) declareDialogs(c ui.C) {
 		state.declareMoveHostGroupDialog(c)
 	case modalHostKey:
 		state.declareHostKeyDialog(c)
+	case modalHostKeyDeploy:
+		state.declareHostKeyDeployment(c)
 	case modalPassword:
 		state.declarePasswordDialog(c)
 	case modalCloseTabs:
@@ -3101,6 +3196,8 @@ func (state *State) declareDialogs(c ui.C) {
 		state.declareSnippetDeleteDialog(c)
 	case modalSnippetGroups:
 		state.declareSnippetGroupsDialog(c)
+	case modalSnippetMoveGroup:
+		state.declareSnippetMoveGroupDialog(c)
 	case modalSnippetGroupRename:
 		state.declareSnippetGroupRenameDialog(c)
 	case modalSnippetGroupDelete:
@@ -3713,6 +3810,7 @@ var hostSystemChoices = [...]struct {
 	{sshconn.SystemDarwin, "macOS"},
 	{sshconn.SystemManjaro, "Manjaro"},
 	{sshconn.SystemNixOS, "NixOS"},
+	{sshconn.SystemOpenEuler, "openEuler"},
 	{sshconn.SystemOpenMediaVault, "OpenMediaVault"},
 	{sshconn.SystemOpenSUSE, "openSUSE"},
 	{sshconn.SystemOpenWrt, "OpenWrt"},

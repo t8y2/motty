@@ -967,7 +967,7 @@ func TestCommandSidebarSpansTheContentHeightBesideAFilePanel(t *testing.T) {
 	size := gfx.Size{Width: 1444, Height: 808}
 	canvas, _ := paintAt(state, size)
 	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || context.Side != layoutcore.ContextLeft {
+	if !ok || !context.Open || !state.panelOnLeft(sidePanelFiles) {
 		t.Fatalf("the files panel is not docked left: %+v", context)
 	}
 	assertCommandSidebarSitsInsideTheDockFrame(t, state, canvas, size)

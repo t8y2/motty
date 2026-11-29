@@ -115,6 +115,7 @@ func TestNoteSidebarWorkspacePersistenceAndMigration(t *testing.T) {
 	a.content.query.Insert("saved search")
 	a.content.selected = "one"
 	a.content.sideAll = true
+	a.content.view.mode = noteSource
 	a.content.view.expanded["folder"] = true
 	a.content.previewScroll = 41
 	saved := s.snapshot()
@@ -129,7 +130,7 @@ func TestNoteSidebarWorkspacePersistenceAndMigration(t *testing.T) {
 	restored := newTestState(t, testOptions(t))
 	restored.restore(decoded)
 	got := restored.noteSidebarFor(first)
-	if !got.open || got.width != 440 || got.fraction != .6 || got.content.query.String() != "saved search" || !got.content.sideAll || !got.content.view.expanded["folder"] || got.content.selected != "one" {
+	if !got.open || got.width != 440 || got.fraction != .6 || got.content.query.String() != "saved search" || !got.content.sideAll || !got.content.view.expanded["folder"] || got.content.selected != "one" || got.content.view.mode != noteSource {
 		t.Fatal("sidebar state not restored")
 	}
 	if got.content.previewScroll != 0 {

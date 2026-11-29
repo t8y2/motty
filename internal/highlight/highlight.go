@@ -155,17 +155,19 @@ type Rule struct {
 	CaseSensitive bool
 	Color         Color
 
-	// fast, when set by Builtin, holds the literal matcher the package can run
-	// instead of the expression. User rules never set it, so their behavior is
-	// always the compiled expression.
+	// fast, when set by a preset, holds the matcher the package can run instead
+	// of the expression. User rules never set it, so their behavior is always the
+	// compiled expression.
 	fast *fastMatcher
 }
 
-// fastMatcher matches builtin rules without regular expressions on ASCII lines.
-// words are literal alternatives between word boundaries; quad matches IPv4.
+// fastMatcher matches a preset without regular expressions on ASCII lines:
+// words are literal alternatives between word boundaries, and a shape is one of
+// the hand-written scanners of shapes.go. Each reproduces its rule's expression
+// byte for byte, which the tests check against the expressions.
 type fastMatcher struct {
 	words []string
-	quad  bool
+	shape shape
 }
 
 // ErrEmptyPattern and ErrNoColor say what is missing from a rule.
@@ -211,9 +213,9 @@ func Validate(rule Rule) error {
 type compiled struct {
 	// expression is the fallback, and the only matcher of a user rule.
 	expression *regexp.Regexp
-	// words and quad are the fast matcher of a builtin rule.
+	// words and shape are the fast matcher of a preset.
 	words [][]byte
-	quad  bool
+	shape shape
 	color Color
 }
 
@@ -236,12 +238,15 @@ func Compile(rules []Rule) *Set {
 		if err != nil {
 			continue
 		}
-		if rule.fast != nil && (len(rule.fast.words) > 0 || rule.fast.quad) {
-			words := make([][]byte, len(rule.fast.words))
-			for index, word := range rule.fast.words {
-				words[index] = []byte(word)
+		if rule.fast != nil && (len(rule.fast.words) > 0 || rule.fast.shape != shapeNone) {
+			var words [][]byte
+			if len(rule.fast.words) > 0 {
+				words = make([][]byte, len(rule.fast.words))
+				for index, word := range rule.fast.words {
+					words[index] = []byte(word)
+				}
 			}
-			set.rules = append(set.rules, compiled{expression: expression, words: words, quad: rule.fast.quad, color: rule.Color})
+			set.rules = append(set.rules, compiled{expression: expression, words: words, shape: rule.fast.shape, color: rule.Color})
 			continue
 		}
 		set.rules = append(set.rules, compiled{expression: expression, color: rule.Color})
@@ -283,8 +288,8 @@ func (set *Set) Mark(line []byte, marks []Color) bool {
 	any := false
 	for _, rule := range set.rules {
 		switch {
-		case fast && rule.quad:
-			any = markQuad(line, marks, rule.color) || any
+		case fast && rule.shape != shapeNone:
+			any = markShape(rule.shape, line, marks, rule.color) || any
 		case fast && rule.words != nil:
 			any = markWords(lower[:len(line)], marks, rule.words, rule.color) || any
 		default:
@@ -359,62 +364,52 @@ func markWords(line []byte, marks []Color, words [][]byte, color Color) bool {
 	return any
 }
 
-// markQuad marks IPv4-shaped dotted quads the way \b\d{1,3}(\.\d{1,3}){3}\b
-// does: four groups of one to three ASCII digits with word boundaries outside.
-func markQuad(line []byte, marks []Color, color Color) bool {
-	any := false
-	for at := 0; at < len(line); at++ {
-		if line[at] < '0' || line[at] > '9' {
-			continue
-		}
-		if at > 0 && isWord(line[at-1]) {
-			continue
-		}
-		end := at
-		ok := true
-		for group := 0; group < 4; group++ {
-			digits := 0
-			for end < len(line) && line[end] >= '0' && line[end] <= '9' {
-				digits++
-				end++
-			}
-			if digits == 0 || digits > 3 {
-				ok = false
-				break
-			}
-			if group < 3 {
-				if end >= len(line) || line[end] != '.' {
-					ok = false
-					break
-				}
-				end++
-			}
-		}
-		if !ok || isWord(line[end-1]) == (end < len(line) && isWord(line[end])) {
-			continue
-		}
-		for index := at; index < end; index++ {
-			if marks[index] == None {
-				marks[index] = color
-				any = true
-			}
-		}
-		at = end - 1
-	}
-	return any
+// Preset is a rule Motty ships: ID names it in a saved file, where the user's
+// choices for it (its color, whether it is on, an edited pattern) are kept, so a
+// later version can improve the rule the user left alone.
+type Preset struct {
+	ID   string
+	Rule Rule
 }
 
-// Builtin returns the default rules for log levels, common status words and
-// IPv4 addresses. Colors come from the terminal's scheme.
-func Builtin() []Rule {
-	return []Rule{
-		wordRule(Red, "error", "errors", "err", "fail", "fails", "failed", "failure", "fatal", "panic", "denied", "refused", "critical", "exception", "traceback", "segfault", "segmentation fault"),
-		wordRule(Yellow, "warn", "warning", "warnings", "deprecated", "timeout", "timed out", "retrying"),
-		wordRule(Green, "info", "ok", "success", "successful", "successfully", "passed", "done", "connected", "active (running)"),
-		wordRule(Blue, "debug"),
-		wordRule(Magenta, "trace"),
-		{Color: Cyan, Regex: true, Pattern: `\b\d{1,3}(\.\d{1,3}){3}\b`, fast: &fastMatcher{quad: true}},
+// Presets are the shipped rules in their default order: addresses first, so a
+// word in a URL keeps the URL's color, then log levels and status words, then
+// the other shapes of text logs are full of. Colors come from the terminal's
+// scheme.
+func Presets() []Preset {
+	return []Preset{
+		{"url", Rule{Color: Cyan, Regex: true, Pattern: urlPattern, fast: &fastMatcher{shape: shapeURL}}},
+		{"error", wordRule(Red, "error", "errors", "err", "fail", "fails", "failed", "failure", "fatal", "panic", "denied", "refused", "critical", "exception", "traceback", "segfault", "segmentation fault")},
+		{"warning", wordRule(Yellow, "warn", "warning", "warnings", "deprecated", "timeout", "timed out", "retrying")},
+		{"success", wordRule(Green, "ok", "success", "successful", "successfully", "passed", "done", "connected", "active (running)")},
+		{"info", wordRule(Green, "info")},
+		{"debug", wordRule(Blue, "debug")},
+		{"trace", wordRule(Magenta, "trace")},
+		{"ipv4", Rule{Color: Cyan, Regex: true, Pattern: quadPattern, fast: &fastMatcher{shape: shapeQuad}}},
+		{"mac", Rule{Color: Cyan, Regex: true, Pattern: macPattern, fast: &fastMatcher{shape: shapeMAC}}},
+		{"uuid", Rule{Color: Magenta, Regex: true, Pattern: uuidPattern, fast: &fastMatcher{shape: shapeUUID}}},
+		{"datetime", Rule{Color: Blue, Regex: true, Pattern: dateTimePattern, fast: &fastMatcher{shape: shapeDateTime}}},
 	}
+}
+
+// PresetByID is the shipped rule an ID names.
+func PresetByID(id string) (Preset, bool) {
+	for _, preset := range Presets() {
+		if preset.ID == id {
+			return preset, true
+		}
+	}
+	return Preset{}, false
+}
+
+// Builtin returns the rules of every preset, in their default order.
+func Builtin() []Rule {
+	presets := Presets()
+	rules := make([]Rule, len(presets))
+	for index, preset := range presets {
+		rules[index] = preset.Rule
+	}
+	return rules
 }
 
 // wordRule builds a whole-word literal rule. Pattern is the same expression it

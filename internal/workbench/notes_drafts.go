@@ -75,6 +75,9 @@ func (s *State) noteContent() *notesUI {
 	if s.noteTarget != nil {
 		return s.noteTarget
 	}
+	if s.noteSidebarVisible() {
+		return &s.noteSidebarState().content
+	}
 	return &s.notes
 }
 func (s *State) noteLibraryView() bool {
@@ -256,8 +259,12 @@ func (s *State) NotesInput(context app.TextInputContext) *app.TextInput {
 	if context.ID != hitNoteBody && context.ID != hitNoteTitle && context.ID != hitNoteTags && context.ID != hitNoteFind {
 		return nil
 	}
-	if s.noteExit != nil || !s.notesVisible() || s.noteSidebarVisible() {
+	if s.noteExit != nil || !s.notesVisible() {
 		return nil
+	}
+	if s.noteSidebarVisible() {
+		v := s.noteSidebarState()
+		return s.noteViewInput(&v.content, context, &v.content.input)
 	}
 	return s.noteViewInput(&s.notes, context, &s.notes.input)
 }

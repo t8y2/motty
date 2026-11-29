@@ -65,7 +65,8 @@ func TestClosingSplitRestoresPopulatedTerminal(t *testing.T) {
 			var canvas gfx.Canvas
 			state.Paint(&canvas, size)
 			hit, ok := hitByID(&canvas, terminalTestHitByID(state, originalID))
-			if !ok || hit.Bounds.Width != 1200-terminalToolRailExtent {
+			rails := state.toolbarDockSideReserveFor(true, true) + state.toolbarDockSideReserveFor(false, true)
+			if !ok || hit.Bounds.Width != 1200-rails {
 				t.Fatalf("restored terminal hit = %+v", hit)
 			}
 		})
@@ -91,11 +92,17 @@ func TestManagementUsesSidebarAndTerminalUsesFullWorkspace(t *testing.T) {
 			t.Fatalf("terminal painted management navigation %d: %+v", id, hit)
 		}
 	}
-	if bounds := state.workspacePixelBounds(size); bounds.X != 0 || bounds.Width != size.Width-terminalToolRailExtent {
-		t.Fatalf("terminal workspace = %+v, want room for the shared right rail", bounds)
+	// The terminal takes the whole width the two tool rails leave: the session's
+	// at the right and the files tools' at the left.
+	left, right := state.toolbarDockSideReserveFor(true, true), state.toolbarDockSideReserveFor(false, true)
+	if right != terminalToolRailExtent {
+		t.Fatalf("right rail = %v, want %v", right, terminalToolRailExtent)
+	}
+	if bounds := state.workspacePixelBounds(size); bounds.X != left || bounds.Width != size.Width-left-right {
+		t.Fatalf("terminal workspace = %+v, want the room between the rails", bounds)
 	}
 	terminalHit, ok := hitByID(&terminal, terminalTestHit(state, &state.sessions[0]))
-	if !ok || terminalHit.Bounds.X != 0 || terminalHit.Bounds.Width != size.Width-terminalToolRailExtent {
+	if !ok || terminalHit.Bounds.X != left || terminalHit.Bounds.Width != size.Width-left-right {
 		t.Fatalf("single terminal does not use full workspace: %+v", terminalHit)
 	}
 }

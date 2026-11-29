@@ -223,10 +223,20 @@ func TestSFTPToolbarOverflowActionsAfterNativeResize(t *testing.T) {
 			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, contextID(hitSFTPHiddenToggle)); !ok {
 				t.Fatal("the hidden-files indicator left the toolbar after narrowing")
 			}
+			// The eye turns hidden entries off; the menu, which does not repeat
+			// the eye, is then how they come back.
+			click(contextID(hitSFTPHiddenToggle))
+			if session.files.active().showHidden {
+				t.Fatal("the hidden-files eye did not hide hidden entries")
+			}
 			click(contextID(hitSFTPHeaderMore))
-			dualClickMenuLabel(t, view, state.panelMenuRowLabel(session.files, contextID(hitSFTPHeaderHidden)))
-			if session.files.active().headerMenuOpen || session.files.active().showHidden {
-				t.Fatal("overflow hidden-files action did not close the menu and toggle visibility")
+			dualClickMenuLabel(t, view, state.messages.Tools.FilesShowHidden)
+			if session.files.active().headerMenuOpen || !session.files.active().showHidden {
+				t.Fatal("the menu's show-hidden action did not close the menu and show hidden entries")
+			}
+			click(contextID(hitSFTPHiddenToggle))
+			if session.files.active().showHidden {
+				t.Fatal("the hidden-files eye did not hide hidden entries again")
 			}
 			// The drawer has less room because of its own surface padding.
 			must(view.Resize(800, 900))

@@ -266,8 +266,15 @@ type remoteToolsView struct {
 	columns [remoteMaxColumns]string
 }
 
+// remoteToolsOffered reports whether a session can list processes and
+// containers: a live shell on a connected server, or on a WSL distribution,
+// which runs the same Linux commands inside it. A plain local terminal is not
+// offered them, since its own processes are already in the resource monitor.
 func (state *State) remoteToolsOffered(session *Session) bool {
-	return session.hasServer() && session.conn != nil && session.phase == sshconn.PhaseConnected && session.term != nil && session.term.live
+	if session == nil || session.conn == nil || session.phase != sshconn.PhaseConnected || session.term == nil || !session.term.live {
+		return false
+	}
+	return session.hasServer() || session.wslDistro() != ""
 }
 
 func (state *State) openRemoteTools(session *Session) {
@@ -444,7 +451,7 @@ func (state *State) clickRemoteTools(id gfx.ID) {
 		state.followContainerLog(container)
 	case id == hitRemoteShell && view.tab == remoteContainers:
 		source, ok := state.remoteSession()
-		if !ok || source.host.System == sshconn.SystemWindows {
+		if !ok || commandSystem(source) == sshconn.SystemWindows {
 			view.status, view.failed = m.RemoteShellUnsupportedHost, true
 			return
 		}
@@ -639,7 +646,7 @@ func (state *State) refreshRemoteTools() {
 	view.serial++
 	serial, tab, key, sourceID := view.serial, view.tab, view.sort, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -739,7 +746,7 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	view.serial++
 	serial, tab, sourceID := view.serial, view.tab, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -850,7 +857,7 @@ func (state *State) runContainerTerminalAction(
 	view.serial++
 	serial, sourceID := view.serial, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(commandRunnerFor(session), session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -957,7 +964,7 @@ func (state *State) remoteToolActions() (actions [8]components.ButtonAction, cou
 		add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonOutline})
 		add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
 		add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonOutline})
-		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonOutline, Disabled: !selected || !container.Running() || view.loading || !connected || source.host.System == sshconn.SystemWindows})
+		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonOutline, Disabled: !selected || !container.Running() || view.loading || !connected || commandSystem(source) == sshconn.SystemWindows})
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
 	}
 	for i := 1; i < count; i++ {

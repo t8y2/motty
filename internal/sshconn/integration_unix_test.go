@@ -142,12 +142,26 @@ func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 // first-prompt-erase tests. Several shells can run over it one after another.
 func integrationPTYServer(t *testing.T, name, program string) *harness {
 	t.Helper()
+	return integrationPTYServerWithProfile(t, name, program, "")
+}
+
+// integrationPTYServerWithProfile is integrationPTYServer with profile text
+// appended to the shell's login startup file, for a test that needs shell state
+// such as an alias at startup.
+func integrationPTYServerWithProfile(t *testing.T, name, program, profile string) *harness {
+	t.Helper()
 	home := t.TempDir()
 	// A .zshrc keeps zsh-newuser-install quiet: with an empty home it comes up
 	// before the first prompt and consumes the first character of the lines
 	// the test types ahead, which would mangle them.
-	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("# test\n"), 0600); err != nil {
-		t.Fatal(err)
+	startup, content := ".bash_profile", profile
+	if name == "zsh" {
+		startup, content = ".zshrc", "# test\n"+profile
+	}
+	if content != "" {
+		if err := os.WriteFile(filepath.Join(home, startup), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	server := startServer(t, func(server *testServer) {
 		server.password = "secret"
@@ -471,6 +485,9 @@ func TestIntegrationReportsRealShellDirectoriesWithoutChangingProfiles(t *testin
 				file = ".zshrc"
 				profile += "PS1='user-prompt> '; precmd() { printf 'user-hook\\n'; }\n"
 			}
+			// The startup's own cleanup of its private directory must not run a
+			// user alias for rm; the alias only prints a marker (issue #1814).
+			profile += "alias rm='printf \"rm-alias-fired\\n\"'\n"
 			profilePath := filepath.Join(home, file)
 			if err := os.WriteFile(profilePath, []byte(profile), 0600); err != nil {
 				t.Fatal(err)
@@ -573,6 +590,9 @@ func TestIntegrationReportsRealShellDirectoriesWithoutChangingProfiles(t *testin
 			}
 			if data, err := os.ReadFile(profilePath); err != nil || string(data) != profile {
 				t.Fatalf("profile changed: %q, %v", data, err)
+			}
+			if strings.Contains(output, "rm-alias-fired") {
+				t.Fatalf("the startup cleanup ran the user's rm alias: %q", output)
 			}
 			if files, err := os.ReadDir(runtimeDir); err != nil || len(files) != 0 {
 				t.Fatalf("session files leaked: %v, %v", files, err)
@@ -1098,5 +1118,27 @@ func TestProbeShellRealNushell(t *testing.T) {
 	}
 	if _, err := h.conn.UploadIntegration(context.Background(), path, "nu-token", ""); err == nil {
 		t.Fatalf("UploadIntegration(%q) succeeded, want refusal for nushell", path)
+	}
+}
+
+// The integration activation line deletes its private directory from inside the
+// user's running shell, where an rm alias or function stands in for the real
+// command and leaves the directory behind (issue #1814).
+func TestIntegrationActivationBypassesUserRmAliases(t *testing.T) {
+	for _, name := range []string{"bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			program, err := exec.LookPath(name)
+			if err != nil {
+				t.Skipf("%s unavailable", name)
+			}
+			const marker = "rm-alias-fired"
+			h := integrationPTYServerWithProfile(t, name, program, "alias rm='printf \""+marker+"\\n\"'\n")
+			s := startIntegratedShell(t, h, "alias-token", "")
+			if strings.Contains(s.output, marker) {
+				t.Fatalf("the activation line ran the user's rm alias: %q", s.output)
+			}
+			s.w.shell.Write([]byte("exit\r"))
+			s.w.waitDone()
+		})
 	}
 }

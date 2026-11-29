@@ -52,6 +52,7 @@ var distroBadges = map[sshconn.RemoteSystem]distroBadge{
 	sshconn.SystemSlackware:      {icons.Slackware, gfx.RGB(60, 60, 60)},
 	// A vendor's own distribution carries the vendor's mark and color.
 	sshconn.SystemAnolis:            {icons.Anolis, gfx.RGB(78, 154, 39)},
+	sshconn.SystemOpenEuler:         {icons.Openeuler, gfx.RGB(29, 42, 166)},
 	sshconn.SystemTencentOS:         {icons.Tencentos, gfx.RGB(0, 82, 217)},
 	sshconn.SystemAmazonLinux:       {icons.Amazonlinux, gfx.RGB(35, 47, 62)},
 	sshconn.SystemAzureLinux:        {icons.Azurelinux, gfx.RGB(0, 120, 212)},

@@ -27,19 +27,26 @@ type monitorPageUI struct {
 // monitorBaseBounds is the docked monitor's rectangle. Drawer mode uses the
 // whole window edge and reports false.
 func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
-	context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 	base := state.baseWorkspacePixelBounds(size)
 	reserve := state.independentMonitorReserve(state.deck.ActiveWorkspace(), size)
 	if reserve == 0 {
 		extent := min(state.monitorPanelWidth(state.deck.ActiveWorkspace(), size), size.Width*.82)
 		x := max(size.Width-extent, 0)
-		if context.MonitorLeft {
+		if state.panelOnLeft(sidePanelMonitor) {
 			x = 0
 		}
 		return gfx.Rect{X: x, Y: 0, Width: extent, Height: size.Height}, true
 	}
-	if !context.MonitorLeft {
-		base.X += base.Width - state.aiReserve(state.deck.ActiveWorkspace(), size) - reserve + 1
+	// The assistant docks nearer the window's edge when it is on the same side.
+	left := state.panelOnLeft(sidePanelMonitor)
+	ai := float32(0)
+	if state.panelOnLeft(sidePanelAssistant) == left {
+		ai = state.aiReserve(state.deck.ActiveWorkspace(), size)
+	}
+	if left {
+		base.X += ai
+	} else {
+		base.X += base.Width - ai - reserve + 1
 	}
 	base.Width = reserve - 1
 	return base, false
@@ -56,7 +63,7 @@ func (state *State) paintIndependentMonitor(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	dividerX := base.X + base.Width
-	if c, _ := state.deck.Context(state.deck.ActiveWorkspace()); !c.MonitorLeft {
+	if !state.panelOnLeft(sidePanelMonitor) {
 		dividerX = base.X - 1
 	}
 	canvas.Fill(gfx.Rect{X: dividerX, Y: base.Y, Width: 1, Height: base.Height}, state.pal.line)
@@ -77,9 +84,8 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 	base, drawer := state.monitorBaseBounds(size)
 	state.monitorRect = base
 	if drawer {
-		context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 		side := ui.DrawerRight
-		if context.MonitorLeft {
+		if state.panelOnLeft(sidePanelMonitor) {
 			side = ui.DrawerLeft
 		}
 		open := true
@@ -163,9 +169,8 @@ func (state *State) declareMonitorContent(c ui.C, width, height float32) {
 				state.declareIconButton(c, hitMonitorPause, pause, hint, false, iconButtonQuiet).Size(24, 24).MarginLeft(4)
 				ui.Spacer(c)
 			}
-			context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 			moveIcon, moveHint := uint8(iconChevronRight), m.MoveRight
-			if !context.MonitorLeft {
+			if !state.panelOnLeft(sidePanelMonitor) {
 				moveIcon, moveHint = iconChevronLeft, m.MoveLeft
 			}
 			state.declareIconButton(c, hitMonitorSide, moveIcon, moveHint, false, iconButtonQuiet).Size(24, 24)
@@ -179,7 +184,7 @@ func (state *State) declareMonitorContent(c ui.C, width, height float32) {
 			return
 		}
 		p := &session.stats.panel
-		system := monitorSystem(session)
+		system := commandSystem(session)
 		p.loginsUnsupported = system == sshconn.SystemWindows
 		if p.language != state.language.String() {
 			state.formatMonitor(session.stats)
@@ -328,7 +333,7 @@ func (state *State) declareMonitorProcessMenu(c ui.C, p *monitorView) {
 // and unsupported states in their place.
 func (state *State) declareMonitorBody(c ui.C, session *Session, p *monitorView, width, height float32) {
 	m := state.messages.Monitor
-	system := monitorSystem(session)
+	system := commandSystem(session)
 	if session.stats.state >= remoteStatsUnsupported || p.count == 0 {
 		message := state.remoteStatsText(session.stats)
 		unsupported := !monitorSupported(system)

@@ -94,7 +94,7 @@ type monitorSnapshot struct {
 // details until each has answered once, then stops both. It is the same
 // commands and parsers as the monitor panel, so the figures agree; nothing keeps
 // running afterwards.
-func takeMonitorSnapshot(ctx context.Context, runner monitorRunner, system sshconn.RemoteSystem) monitorSnapshot {
+func takeMonitorSnapshot(ctx context.Context, runner sessionRunner, system sshconn.RemoteSystem) monitorSnapshot {
 	var snapshot monitorSnapshot
 	if !monitorSupported(system) {
 		snapshot.sampleErr = remotestats.ErrUnsupported

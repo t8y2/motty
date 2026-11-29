@@ -24,8 +24,8 @@ func TestMonitorOuterPanelLayoutsAndResizeAtDisplayScales(t *testing.T) {
 					original := s.stats
 					id := state.deck.ActiveWorkspace()
 					c, _ := state.deck.Context(id)
-					c.Side = side
-					c.MonitorLeft = left
+					setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
+					setPanelSide(t, state, sidePanelMonitor, left)
 					_ = state.deck.SetContext(id, c)
 					view, err := headless.Open(state.WindowConfig(app.Config{Title: "Panels", Width: 1600, Height: 900, Tree: Tree(), Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer, OnKey: state.Key}), nil, headless.Options{Scale: scale})
 					if err != nil {
@@ -95,7 +95,7 @@ func TestMonitorOuterPanelLayoutsAndResizeAtDisplayScales(t *testing.T) {
 					}
 					check()
 					after, _ := state.deck.Context(id)
-					if after.Side != side || after.MonitorLeft != left || after.Width != c.Width || !after.Open || after.MonitorWidth != monitorWidth+40 || state.contextSession().stats != original {
+					if state.panelOnLeft(sidePanelFiles) != (side == layoutcore.ContextLeft) || state.panelOnLeft(sidePanelMonitor) != left || after.Width != c.Width || !after.Open || after.MonitorWidth != monitorWidth+40 || state.contextSession().stats != original {
 						t.Fatal("moving panels changed content or widths")
 					}
 					_, fileHint := state.sftpPanelMoveAction()
@@ -105,7 +105,7 @@ func TestMonitorOuterPanelLayoutsAndResizeAtDisplayScales(t *testing.T) {
 					side = layoutcore.ContextRight - side
 					check()
 					after, _ = state.deck.Context(id)
-					if after.MonitorLeft != left || after.Side != side {
+					if state.panelOnLeft(sidePanelMonitor) != left || state.panelOnLeft(sidePanelFiles) != (side == layoutcore.ContextLeft) {
 						t.Fatal("file move changed monitor side")
 					}
 					if dir := os.Getenv("MOTTY_PANEL_SCREENSHOTS"); dir != "" && scale == 1.5 {
@@ -136,8 +136,8 @@ func TestMonitorSideWithFilesClosedAndAIDocked(t *testing.T) {
 	state.ai.open = true
 	for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
 		c, _ := state.deck.Context(id)
-		c.Side = side
-		c.MonitorLeft = side == layoutcore.ContextLeft
+		setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
+		setPanelSide(t, state, sidePanelMonitor, side == layoutcore.ContextLeft)
 		c.Open = false
 		_ = state.deck.SetContext(id, c)
 		state.Paint(&gfx.Canvas{}, size)
@@ -146,8 +146,8 @@ func TestMonitorSideWithFilesClosedAndAIDocked(t *testing.T) {
 		if term.Width < minPaneWidth || monitor.X+monitor.Width > size.Width-state.aiReserve(id, size) {
 			t.Fatalf("overlapping AI: %v %v", term, monitor)
 		}
-		if side == layoutcore.ContextLeft && monitor.X != 0 {
-			t.Fatal("monitor not at left edge")
+		if base := state.baseWorkspacePixelBounds(size); side == layoutcore.ContextLeft && monitor.X != base.X {
+			t.Fatalf("monitor at %v, not at the content's left edge %v", monitor.X, base.X)
 		}
 		c.Open = true
 		_ = state.deck.SetContext(id, c)
@@ -200,7 +200,7 @@ func TestMonitorDrawerFollowsItsOwnSide(t *testing.T) {
 		id := state.deck.ActiveWorkspace()
 		c, _ := state.deck.Context(id)
 		c.Open = false
-		c.MonitorLeft = left
+		setPanelSide(t, state, sidePanelMonitor, left)
 		_ = state.deck.SetContext(id, c)
 		view, err := headless.Open(state.WindowConfig(app.Config{Width: 800, Height: 700, Tree: Tree(), Paint: state.Paint, OnResize: state.Resize, OnPointer: state.Pointer}), nil, headless.Options{Scale: 1.25})
 		if err != nil {

@@ -23,7 +23,7 @@ echo "motty-shell:$PSVersionTable$FISH_VERSION"`
 // banner does not name a full server is not asked at all, and a refusal is
 // reported to the connection the way every optional probe is.
 func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.Kind) {
-	if conn.config.InteractiveOnly || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown
 	}
 	probes := conn.probeState()
@@ -135,14 +135,17 @@ func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag 
 
 // integrationActivation is the short, history-guarded line written into the
 // running shell. The ready marker is on the last line that is still under the
-// history guard, so restoring history can never record it.
+// history guard, so restoring history can never record it. The cleanup names
+// rm through command: the line runs in the user's shell, where an alias or a
+// function named rm would otherwise stand in for deleting the private
+// directory (issue #1814).
 func integrationActivation(name, token, file, dir string) string {
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
 	// One line, read while history is off: sourcing, cleanup, dropping the one
 	// guard line the shell recorded, restoring the user's history, and the ready
 	// marker. Bash may prompt between physical lines, so keeping the install on
 	// one line leaves at most one prompt before the marker.
-	install := ". " + shellQuote(file) + "; rm -rf -- " + shellQuote(dir)
+	install := ". " + shellQuote(file) + "; command rm -rf -- " + shellQuote(dir)
 	// The tag is a no-op command whose only purpose is the echo above; it runs
 	// before the history guard, under the same first line.
 	tag := integrationEchoTag + token + "; "
@@ -232,7 +235,8 @@ func startScript(name, report, suffix string, forceTrap bool) string {
 _motty_umask=$(umask)
 umask 077
 _motty_dir=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || { umask "$_motty_umask"; exec "$1" -l; }
-trap 'rm -rf -- "$_motty_dir"' 0
+# command: this shell inherits the user's exported rm function, if any.
+trap 'command rm -rf -- "$_motty_dir"' 0
 trap 'exit 129' HUP
 trap 'exit 143' TERM
 `
@@ -273,7 +277,8 @@ cat >> "$_motty_dir/.zlogin" <<'MOTTY_ZSH'
 ` + zshIntegration(report) + `
 ` + firstPromptSPOffZsh + `
 if [[ -z $_motty_user_zdotdir_set && $ZDOTDIR == $HOME ]]; then unset ZDOTDIR; fi
-rm -rf -- "$_motty_runtime"
+# command: the user's .zshrc may define an rm alias or function.
+command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_user_zdotdir _motty_user_zdotdir_set
 MOTTY_ZSH
 umask "$_motty_umask"
@@ -563,7 +568,8 @@ elif [[ $_motty_pc_flags != *r* ]]; then
             ;;
     esac
 fi
-rm -rf -- "$_motty_runtime"
+# command: the user's startup files may define an rm alias or function.
+command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
 
 func zshIntegration(report string) string {

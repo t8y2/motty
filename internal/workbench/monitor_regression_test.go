@@ -535,9 +535,8 @@ func TestMonitorDrawerRectIsItsContent(t *testing.T) {
 	}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
-	context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 	side := components.DrawerRight
-	if context.MonitorLeft {
+	if state.panelOnLeft(sidePanelMonitor) {
 		side = components.DrawerLeft
 	}
 	expected := components.BeginDrawer(&canvas, state.Theme(), gfx.Rect{Width: size.Width, Height: size.Height},

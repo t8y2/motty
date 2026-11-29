@@ -25,6 +25,8 @@ const (
 	Write
 	// NoteWrite changes the local note library, not a remote file.
 	NoteWrite
+	// Input works a remote desktop with the pointer and the keyboard.
+	Input
 )
 
 func (k Kind) String() string {
@@ -37,6 +39,8 @@ func (k Kind) String() string {
 		return "write"
 	case NoteWrite:
 		return "note_write"
+	case Input:
+		return "input"
 	}
 	return "unknown"
 }
@@ -137,7 +141,8 @@ const (
 	ScopeScrollback       = "scrollback"
 )
 
-var specs = []Spec{
+// terminalSpecs are the tools of terminal and SFTP sessions.
+var terminalSpecs = []Spec{
 	{
 		Name:        NameListSessions,
 		Description: "List the open terminal sessions with their ids, titles, hosts and connection state, and say which one is active. Call this first when you need a session id. Each session includes host_id (persistent saved-host ID), host_name and host_group (catalog group path). Empty host_id means no saved host; empty group for a saved host means root. Session aliases are not host identities.",
@@ -258,6 +263,10 @@ var specs = []Spec{
 	},
 }
 
+// specs are the tools of a window's sessions: its terminals, then its remote
+// desktops.
+var specs = append(terminalSpecs[:len(terminalSpecs):len(terminalSpecs)], desktopSpecs...)
+
 // All returns every tool in a stable order. The slice is a copy.
 func All() []Spec { return append([]Spec(nil), specs...) }
 
@@ -311,7 +320,7 @@ type HeadlessOptions struct {
 // in: it works on saved hosts over their own connections. The tools and their
 // arguments are the same, so the same decoders and the same gate serve them;
 // what changes is what the descriptions promise and which tools are offered.
-// There is no screen to read, so terminal_read is absent. A command runs through
+// There is no screen to read, so terminal_read and the desktop tools are absent. A command runs through
 // an SSH exec channel, with no terminal and no shell state kept between calls,
 // and the user does not watch it run. The job tools put a command on a channel of
 // its own, so several can run at once and a long one does not hold up the caller.
@@ -325,7 +334,7 @@ func Headless(options HeadlessOptions) []Spec {
 	out := make([]Spec, 0, len(specs))
 	for _, spec := range specs {
 		switch {
-		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
+		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, IsDesktopTool(spec.Name), isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
 			continue
 		}
 		schema := strings.ReplaceAll(string(spec.Schema), sessionHint, hostHint)

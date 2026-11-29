@@ -384,6 +384,12 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, channel ssh.C
 				channel.Close()
 				return
 			}
+			if os.Getenv("E2E_DEVICE_CLI") == "1" {
+				// A network device: the shell request starts its command line,
+				// which is not a shell.
+				go serveDeviceCLI(channel)
+				continue
+			}
 			once.Do(func() {
 				command := exec.Command("/bin/bash", "--noprofile", "--norc", "-i")
 				command.Env = append([]string{"TERM=" + term, "HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"),

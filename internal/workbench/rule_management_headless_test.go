@@ -92,21 +92,28 @@ func TestRuleManagerNativeImportFiltersBeforeOpeningList(t *testing.T) {
 	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
 	state := newTestState(t, options)
 	view := ruleManagerNativeView(t, state, 1400, 900, 1)
-	openRuleSettingNative(t, state, view, hitSettingsHighlightImport)
-	if len(state.highlighting.rules) != 2 {
-		t.Fatalf("native import kept %d rules, want two valid unique rules", len(state.highlighting.rules))
+	openRuleManagerNative(t, state, view, hitSettingsHighlightManage)
+	clickRuleNative(t, view, hitRuleManagerImport)
+	if got := len(customHighlights(state)); got != 2 {
+		t.Fatalf("native import kept %d rules, want two valid unique rules", got)
 	}
-	clickRuleNative(t, view, hitSettingsHighlightImport)
-	if len(state.highlighting.rules) != 2 {
+	clickRuleNative(t, view, hitRuleManagerImport)
+	if len(customHighlights(state)) != 2 {
 		t.Fatal("native repeat import appended duplicates")
 	}
-	clickRuleNative(t, view, hitSettingsHighlightManage)
 	if state.modal != modalRuleManager {
-		t.Fatal("imported list did not open")
+		t.Fatal("importing left the list")
 	}
+	// Select all chooses the user's rules; the presets are turned off, never
+	// deleted.
 	clickRuleNative(t, view, hitRuleManagerAll)
 	if len(state.ruleManager.selected) != 2 {
-		t.Fatal("native select-all did not include the imported rules")
+		t.Fatalf("native select-all chose %d rows, want the two imported rules", len(state.ruleManager.selected))
+	}
+	for index := range state.ruleManager.selected {
+		if state.highlighting.rules[index].Preset != "" {
+			t.Fatalf("select-all chose preset %q", state.highlighting.rules[index].Preset)
+		}
 	}
 }
 
@@ -137,6 +144,7 @@ func TestRuleManagerNativeHighlightScrollEditAndDelete(t *testing.T) {
 			state := newTestState(t, options)
 			state.setLanguage(layout.language)
 			state.setAppearance(appearanceDark)
+			state.highlighting.rules = state.highlighting.rules[:0] // only rules of the user's, which can all be deleted
 			for index := range 30 {
 				state.highlighting.rules = append(state.highlighting.rules, highlightRule{Pattern: fmt.Sprintf("SERVICE_%02d", index), Color: highlight.Colors()[index%6], Regex: index%3 == 0, CaseSensitive: index%2 == 0})
 			}

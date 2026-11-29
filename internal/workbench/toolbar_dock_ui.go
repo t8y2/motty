@@ -368,7 +368,7 @@ func (state *State) firstLiveWorkspaceSession() *Session {
 // directly; a tool this does not know yet counts as offered rather than
 // vanishing from the rail (see terminalToolbarOffers).
 func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool {
-	if session == nil {
+	if session == nil || state.terminalOnly {
 		return false
 	}
 	managed := state.workspaceManaged(state.deck.ActiveWorkspace())

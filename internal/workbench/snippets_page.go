@@ -234,21 +234,34 @@ func (state *State) rebuildSnippetTreeRows() {
 	walk("", 0)
 
 	// Keep form.visible and countText synchronized with the active search/filter.
-	if query != "" {
-		form.visible = form.visible[:0]
-		for i := range form.list {
-			if matches[i] {
-				form.visible = append(form.visible, i)
-			}
-		}
-		if len(form.visible) > 0 && !slices.Contains(form.visible, form.selected) {
-			form.selected = form.visible[0]
+	// Selection stays put here so creating or editing a snippet in the inline
+	// editor never snaps away to another search match mid-keystroke.
+	form.visible = form.visible[:0]
+	for i := range form.list {
+		if matches[i] {
+			form.visible = append(form.visible, i)
 		}
 	}
 	form.countText = fmt.Sprintf(state.messages.Tools.SnippetCountFmt, len(form.list))
 	if len(form.visible) != len(form.list) {
 		form.countText = fmt.Sprintf(state.messages.Tools.SnippetCountFilteredFmt, len(form.visible), len(form.list))
 	}
+}
+
+// selectFirstVisibleSnippet moves selection to the first visible search match
+// when an active tree search hides the current selection (such as when the
+// search query changes or the selected snippet is deleted).
+func (state *State) selectFirstVisibleSnippet() {
+	form := &state.snippets
+	if form.inline.draft || !form.treeSearching || len(form.visible) == 0 || slices.Contains(form.visible, form.selected) {
+		return
+	}
+	if form.inline.dirty {
+		state.flushInlineSnippetSave()
+	}
+	form.selected = form.visible[0]
+	form.syncRowSelection()
+	state.syncInlineSnippet(false)
 }
 
 func (state *State) snippetTreeCanExpandAll() bool {
@@ -283,8 +296,11 @@ func (state *State) snippetTreeCanDrop(from, to int, where ui.TreeDrop) bool {
 	if !src.folder {
 		switch where {
 		case ui.TreeDropInside:
-			return dst.folder
+			return dst.folder && !sameSnippetGroup(src.group, dst.group)
 		case ui.TreeDropBefore, ui.TreeDropAfter:
+			if dst.folder {
+				return !sameSnippetGroup(src.group, snippetGroupParent(dst.group))
+			}
 			return true
 		}
 		return false
@@ -653,6 +669,7 @@ func (state *State) declareSnippetsTree(c ui.C, width float32) {
 		}
 		if field.Changed() {
 			state.rebuildSnippetTreeRows()
+			state.selectFirstVisibleSnippet()
 			form.tree.ScrollTo(0, ui.ListStart)
 			form.syncRowSelection()
 		}
@@ -815,7 +832,7 @@ func (state *State) chooseSnippetFolderMenu(id gfx.ID) {
 	case hitSnippetFolderMenuAdd:
 		state.startInlineSnippetDraft(group)
 	case hitSnippetFolderMenuNewChild:
-		state.openSnippetGroupCreate(group + "/")
+		state.openSnippetGroupCreate(group)
 	case hitSnippetFolderMenuRename:
 		state.openSnippetGroupRenameDirect(group)
 	case hitSnippetFolderMenuDelete:
@@ -1009,10 +1026,15 @@ func (state *State) paintSnippetsWorkspace(canvas *gfx.Canvas) {
 // setActiveSection switches the active workbench section and flushes any
 // pending inline snippet edits when leaving the Snippets page.
 func (state *State) setActiveSection(section uint8) {
+	section = state.terminalOnlySection(section)
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}
+	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
+	if returning {
+		state.refreshReturnedLocalFiles()
+	}
 }
 
 // leaveSnippetsSection flushes coalesced inline snippet saves and clears

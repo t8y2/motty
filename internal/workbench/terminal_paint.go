@@ -521,6 +521,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.RequestFrameIn(selectionScrollInterval)
 	}
 	canvas.Clip(geometry.area)
+	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
 	t.prepareLogicalLines()
 	if gutterShown {

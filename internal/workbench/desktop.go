@@ -42,6 +42,7 @@ var (
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
+	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
 )
 
 const (
@@ -59,6 +60,9 @@ const (
 	// would otherwise ask for a new desktop at every step.
 	desktopResizeDelay = 250 * time.Millisecond
 )
+
+// desktopEscapeKeys is the escape chord as the menus show it, one keycap a key.
+var desktopEscapeKeys = strings.Split(desktopEscapeChord, "+")
 
 type desktopView struct {
 	session   desktop.Session
@@ -83,6 +87,8 @@ type desktopView struct {
 	// format is offered replaces the other one on the remote side.
 	sentClip  string
 	sentImage imageDigest
+	// ai is the assistant working the desktop, nil when it is not.
+	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.
 	files desktopFiles
 	// chromeless is the host's choice to show only the picture: no bar above it
@@ -96,6 +102,12 @@ type desktopView struct {
 	// resizer is the session when its server can change the picture's size to
 	// follow the pane, nil for one that cannot (VNC).
 	resizer desktop.Resizer
+	// followScale says the server is asked for the display's scale, not 100%:
+	// the host follows this display, by choice or by the platform's default
+	// (Host.followsDisplayScale). It is fixed
+	// when the connection opens, so the size the handshake asked for and every
+	// resize after it are at the same scale.
+	followScale bool
 	// pointerKind, pointerShape and pointerVersion are what the remote last
 	// said about its pointer; cursorImage is the shape made for the system to
 	// draw as the pointer, at cursorScale. A session that names no shape
@@ -141,13 +153,14 @@ type desktopView struct {
 type imageDigest [sha256.Size]byte
 
 // desktopTarget is the desktop a pane wants of a server that follows it: as
-// many pixels as the pane has, and the scale of the display they are on.
+// many pixels as the pane has at the scale the server is asked for, and that
+// scale.
 type desktopTarget struct {
 	width, height int
 	scale         float32
 }
 
-// desktopTargetFor is the desktop that fills area exactly at a display scale.
+// desktopTargetFor is the desktop that fills area exactly at an interface scale.
 // The width is even, as a server's display channel needs it.
 func desktopTargetFor(area gfx.Rect, scale float32) desktopTarget {
 	if scale <= 0 {
@@ -221,31 +234,61 @@ func applyDesktopMemoryLimit() {
 	memlimit.Apply(memlimit.ForDesktops(sizes))
 }
 
-// pixelPerfect reports whether the picture is shown pixel for pixel: the server
-// can change its size, so the picture is made the size of the pane and scaling
-// it would only blur it.
-func (view *desktopView) pixelPerfect() bool {
+// follows reports whether the server can change its desktop's size, so in Fit
+// mode the picture is made the size of the pane instead of scaled to it.
+func (view *desktopView) follows() bool {
 	return view.resizer != nil && view.resizer.CanResize()
+}
+
+// following reports whether the picture is the pane's own: Fit mode on a server
+// that follows the pane. It is shown at its own scale from the pane's top left.
+func (view *desktopView) following() bool {
+	return view.fit && view.follows()
+}
+
+// displayScale is the device pixels per logical pixel as last painted.
+func (view *desktopView) displayScale() float32 {
+	if view.pixelScale <= 0 {
+		return 1
+	}
+	return view.pixelScale
+}
+
+// remoteScale is the interface scale the server is asked for: the display's
+// when the host follows it, 100% otherwise.
+func (view *desktopView) remoteScale() float32 {
+	if view.followScale {
+		return view.displayScale()
+	}
+	return 1
 }
 
 // logicalPerPixel is the logical size of one picture pixel shown pixel for pixel.
 func (view *desktopView) logicalPerPixel() float32 {
-	if view.pixelScale <= 0 {
-		return 1
-	}
-	return 1 / view.pixelScale
+	return 1 / view.displayScale()
 }
 
 // oneToOne reports whether the picture is drawn one picture pixel to one device
-// pixel: at 100% whatever the server's size is, and in Fit mode for the picture a
-// resizing server makes the size of the pane. That is the size of the server's
-// own screen; on a scaled display, drawing the picture on logical pixels instead
-// magnified it and its edges fell outside the pane.
+// pixel: at 100% whatever the server's size is, and in Fit mode for the pane's
+// own picture when its scale is the display's (a display at 100%, or a host that
+// follows the display). On a scaled display a picture at 100% is the pane's
+// logical size, and is drawn scaled up to it.
 func (view *desktopView) oneToOne() bool {
-	return !view.fit || view.pixelPerfect()
+	return !view.fit || (view.follows() && view.remoteScale() == view.displayScale())
+}
+
+// pointerScale is the image pixels per logical pixel of the remote's pointer
+// shapes: the pane's own picture's scale, as the server draws its pointer for
+// the interface scale it was asked for, and a device pixel otherwise.
+func (view *desktopView) pointerScale() float32 {
+	if view.following() {
+		return view.remoteScale()
+	}
+	return view.displayScale()
 }
 
 func (view *desktopView) close() {
+	view.haltAI(desktopDisconnected)
 	untrackDesktopPicture(view)
 	if view.session != nil {
 		view.session.Close()
@@ -304,8 +347,8 @@ func pointerShapeInverts(kind desktop.PointerKind, shape desktop.PointerShape) b
 // its own, and shows the ordinary one where the remote asks for it. The
 // crosshair stays for a remote that has named nothing. An inverting shape goes
 // through cursorImageAt instead, because its body takes its colour from the
-// picture under it. scale is the device pixels per logical pixel the shape is
-// made for: the remote's pixels are the screen's.
+// picture under it. scale is the image pixels per logical pixel the shape is
+// made for (pointerScale).
 func (view *desktopView) pointerCursor(scale float32) (gfx.PointerCursor, *gfx.CursorImage) {
 	if view.ended {
 		return gfx.PointerCursorDefault, nil
@@ -332,8 +375,8 @@ func (view *desktopView) pointerCursor(scale float32) (gfx.PointerCursor, *gfx.C
 
 // cursorImageAt is the system pointer over the remote's picture at at: the
 // remote's shape, with each pixel that shows the picture through it the
-// inverse of the picture under it there. One image pixel is one device pixel,
-// so the pointer is the size of every other shape the remote names, and the
+// inverse of the picture under it there. The image is at pointerScale, so the
+// pointer is the size of every other shape the remote names, and the
 // system draws and moves it like any pointer. The same image comes back while
 // the pixels it would show do not change: a pointer over one surface costs no
 // new cursor, and moving it costs no repaint. A new position over other pixels,
@@ -349,17 +392,14 @@ func (view *desktopView) cursorImageAt(at gfx.Point) *gfx.CursorImage {
 	if pictureWidth < 1 || pictureHeight < 1 {
 		return nil
 	}
-	pixelScale := view.pixelScale
-	if pixelScale <= 0 {
-		pixelScale = 1
-	}
+	pixelScale := view.pointerScale()
 	origin, scale := view.place(view.area)
 	if scale <= 0 {
 		scale = 1
 	}
 	hotX, hotY := min(max(shape.HotX, 0), shape.Width-1), min(max(shape.HotY, 0), shape.Height-1)
-	// One image pixel is one device pixel below the shape's hotspot, so the
-	// picture is read at the centre of each pixel the pointer covers.
+	// Each image pixel is read from the picture at its centre, measured from the
+	// shape's hotspot.
 	needed := shape.Width * shape.Height * 4
 	slot := view.cursorPixelSlot
 	if cap(view.cursorPixels[slot]) < needed {
@@ -453,14 +493,18 @@ func (view *desktopView) place(area gfx.Rect) (origin gfx.Point, scale float32) 
 	if width <= 0 || height <= 0 || area.Width <= 0 || area.Height <= 0 {
 		return gfx.Point{X: area.X, Y: area.Y}, 1
 	}
-	oneToOne := view.oneToOne()
-	scale = view.logicalPerPixel()
-	if !oneToOne {
+	oneToOne, following := view.oneToOne(), view.following()
+	switch {
+	case following:
+		scale = 1 / view.remoteScale()
+	case oneToOne:
+		scale = view.logicalPerPixel()
+	default:
 		scale = min(area.Width/width, area.Height/height, desktopMaxScale)
 	}
 	shownWidth, shownHeight := width*scale, height*scale
 	axis := func(start, room, shown, pointer float32) float32 {
-		if oneToOne && view.fit {
+		if following {
 			return start
 		}
 		if shown <= room {
@@ -475,7 +519,7 @@ func (view *desktopView) place(area gfx.Rect) (origin gfx.Point, scale float32) 
 		X: axis(area.X, area.Width, shownWidth, view.pointer.X),
 		Y: axis(area.Y, area.Height, shownHeight, view.pointer.Y),
 	}
-	if oneToOne && view.pixelScale > 0 {
+	if (oneToOne || following) && view.pixelScale > 0 {
 		snap := func(value float32) float32 {
 			return float32(math.Floor(float64(value)*float64(view.pixelScale)+0.5)) / view.pixelScale
 		}
@@ -547,6 +591,7 @@ func (state *State) openDesktop(session *Session) {
 		// to follow the pane, so the picture is scaled to the pane instead.
 		session.desk.resizer = nil
 	}
+	session.desk.followScale = session.host.followsDisplayScale()
 	session.desk.chromeless = session.host.Chromeless
 	session.term.ended = false
 	session.desk.active = state.desktopVisible(session)
@@ -562,6 +607,7 @@ func (state *State) endDesktop(session *Session) {
 		return
 	}
 	session.desk.ended = true
+	session.desk.haltAI(desktopDisconnected)
 	session.desk.pointerKind = desktop.PointerSystem
 	session.desk.inverted = false
 	session.desk.cursorImage = nil
@@ -597,6 +643,7 @@ func (state *State) pumpDesktop(session *Session) {
 		view.active = visible
 		view.session.SetActive(visible)
 		if !visible {
+			view.haltAI(desktopOutOfSight)
 			view.releaseInput()
 		}
 	}
@@ -973,7 +1020,8 @@ func (state *State) desktopHoldsTheKeyboard() bool {
 // remote's, and only the focused desktop is sent them: left on the control, Alt+Tab would be a
 // Tab through Motty's controls and the modifier press would never leave the window. The picture
 // asks for it in the paint that follows, so a control that opens its own field or menu in the
-// same click still decides where the keyboard goes.
+// same click still decides where the keyboard goes, and a click into a text field keeps it
+// there (see claimDesktopFocus).
 func (state *State) keepKeyboardOnDesktop() {
 	if !state.desktopHoldsTheKeyboard() {
 		return
@@ -1056,6 +1104,10 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 	if view.released {
 		return gfx.EventResult{}
 	}
+	if !event.Release {
+		// A key that goes to the remote is the user's hand on the desktop.
+		view.desktopUserInput()
+	}
 	if modifier, ok := remoteModifier(event.Key); ok {
 		if event.Release {
 			view.release(event.Key, event.Text)
@@ -1104,6 +1156,7 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 	}
 	switch event.Kind {
 	case gfx.PointerDown:
+		view.desktopUserInput()
 		state.syncClipboard(view)
 		view.buttons |= button
 	case gfx.PointerUp:
@@ -1119,6 +1172,7 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 	if view.ended {
 		return gfx.EventResult{Handled: true}
 	}
+	view.desktopUserInput()
 	area := state.desktopGeometryAtSize(session, event.Viewport).area
 	view.wheel.X += event.StepXIn(desktopWheelStep, area.Width)
 	view.wheel.Y += event.StepYIn(desktopWheelStep, area.Height)
@@ -1165,6 +1219,9 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	}
 	view, t := session.desk, session.term
 	typing := !view.released && !view.ended
+	if typing && (event.Kind == app.TextInsert || event.Kind == app.TextPaste || event.Kind == app.TextPasteNoText) {
+		view.desktopUserInput()
+	}
 	switch event.Kind {
 	case app.TextInsert:
 		t.preedit = app.TextState{}
@@ -1275,8 +1332,17 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		}
 	case hitDesktopCapture:
 		state.toggleCapture(view)
+	case hitDesktopAIStop:
+		if view.ai != nil {
+			inApp := view.ai.inApp
+			view.haltAI(desktopUserStopped)
+			if inApp {
+				state.aiStop()
+			}
+		}
 	case hitDesktopCtrlAltDel:
 		if !view.ended {
+			view.desktopUserInput()
 			view.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 		}
 	case hitDesktopReconnect:
@@ -1329,6 +1395,7 @@ func (state *State) declareDesktopBody(c ui.C, session *Session, bounds gfx.Rect
 			ui.Slot(c).Absolute().Left(0).Right(0).Top(infoBarHeight).Bottom(desktopStripHeight).
 				Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(c, session, view.area.X-bounds.X, view.area.Y-bounds.Y)
+			state.declareDesktopAI(c, session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			if view.fullscreen {
 				state.declareDesktopFullscreenControls(c, view, session)
 			}
@@ -1340,6 +1407,7 @@ func (state *State) declareDesktopBody(c ui.C, session *Session, bounds gfx.Rect
 		ui.Stack(c).Grow(1).Children(func() {
 			ui.Slot(c).Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(c, session, 0, 0)
+			state.declareDesktopAI(c, session, 0, 0)
 		})
 		state.declareDesktopStrip(c, session, view, s, false)
 	})
@@ -1486,6 +1554,47 @@ func (state *State) declareDesktopEnded(c ui.C, session *Session, left, top floa
 	})
 }
 
+// declareDesktopAI declares the banner over the top of the picture while the
+// assistant works the desktop: what is going on, and Stop. The picture around
+// it still takes the user's pointer, which takes the desktop back as well.
+func (state *State) declareDesktopAI(c ui.C, session *Session, left, top float32) {
+	view := session.desk
+	if view.ai == nil || view.ended {
+		return
+	}
+	pal, m, canvas := state.pal, state.messages.Desktop, c.Canvas()
+	const bannerHeight, bannerMargin = 32, 8
+	ui.Row(c).Absolute().Left(left).Top(top + bannerMargin).Width(view.area.Width).Height(bannerHeight).Justify(ui.Center).Children(func() {
+		ui.Row(c).Height(bannerHeight).PadSides(0, 6, 0, 12).Gap(10).Shrink(1).Items(ui.Center).
+			Background(pal.surface).Border(1, pal.accent).Radius(radius.popup).Shadow(gfx.ShadowMD).Children(func() {
+			ui.Text(c, m.AIControlling).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(18).
+				Width(canvas.TextWidthWeight(m.AIControlling, metrics.FontSizeS, gfx.WeightMedium) + 2).Shrink(1).Ellipsis()
+			ui.Button(c, m.AIStop).Small().Hit(state.paneIdentity(session, hitDesktopAIStop), m.AIStop).Shrink(0)
+		})
+	})
+}
+
+// paintDesktopAI marks the picture while the assistant works it: an outline
+// round what is shown, and a ring where its pointer is.
+func (state *State) paintDesktopAI(canvas *gfx.Canvas, view *desktopView, area gfx.Rect, origin gfx.Point, scale float32) {
+	accent := state.pal.accent
+	shown := gfx.Rect{X: origin.X, Y: origin.Y, Width: float32(view.width) * scale, Height: float32(view.height) * scale}
+	left, top := max(shown.X, area.X), max(shown.Y, area.Y)
+	right, bottom := min(shown.X+shown.Width, area.X+area.Width), min(shown.Y+shown.Height, area.Y+area.Height)
+	if right > left && bottom > top {
+		canvas.RoundedOutline(gfx.Rect{X: left + 1, Y: top + 1, Width: right - left - 2, Height: bottom - top - 2}, 0, 2, accent)
+	}
+	if !view.ai.moved {
+		return
+	}
+	const ring = 7
+	x := origin.X + (float32(view.ai.at[0])+0.5)*scale
+	y := origin.Y + (float32(view.ai.at[1])+0.5)*scale
+	mark := gfx.Rect{X: x - ring, Y: y - ring, Width: 2 * ring, Height: 2 * ring}
+	canvas.Rounded(mark, ring, withAlpha(accent, 0.3))
+	canvas.RoundedOutline(mark, ring, 2, accent)
+}
+
 // declareDesktopStrip declares the status line under the picture: what the
 // picture shows, the escape chord, and the latency badge. absolute puts it on
 // the bottom edge of the stack that holds the picture, for a fullscreen view.
@@ -1517,8 +1626,10 @@ func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopV
 
 // paintDesktopDetails paints what a remote desktop's page leaves by hand: the
 // light or spinner in the info bar, the latency badge on the status strip, and
-// the badges a fullscreen or chromeless view shows over the picture. The
-// picture itself and the bars' controls are page elements.
+// the one the fullscreen bar holds. A chromeless view lays nothing over the
+// picture: its edges are the remote's own taskbar and panels, so a badge there
+// would hide them and take their clicks. The picture itself and the bars'
+// controls are page elements.
 func (state *State) paintDesktopDetails(canvas *gfx.Canvas, session *Session, bounds gfx.Rect) {
 	pal := state.pal
 	view, s := session.desk, state.paneBody(session)
@@ -1538,15 +1649,13 @@ func (state *State) paintDesktopDetails(canvas *gfx.Canvas, session *Session, bo
 	}
 	if view.fullscreen {
 		state.paintDesktopFullscreenLatency(canvas, session)
-	} else if view.chromeless {
-		state.paintChromelessLatency(canvas, view, session, view.area)
 	}
 }
 
 // paintDesktopPicture paints the picture in the slot the page declared for it:
 // the ground, the picture clipped to its area, the end notice over it, the
-// chromeless capture note, the remote pointer where the workbench draws it, and
-// the hit and focus of the picture itself.
+// remote pointer where the workbench draws it, and the hit and focus of the
+// picture itself.
 func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	m := state.messages
 	view := session.desk
@@ -1573,13 +1682,13 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 			view.surface.Draw(canvas, gfx.Rect{X: origin.X, Y: origin.Y, Width: float32(view.width) * scale, Height: float32(view.height) * scale})
 		}
 	}
-	if view.chromeless && !view.fullscreen && !view.released && !view.ended {
-		state.paintDesktopCaptureNote(canvas, view, session, area)
+	if view.ai != nil && view.width > 0 && view.height > 0 {
+		state.paintDesktopAI(canvas, view, area, origin, scale)
 	}
 	canvas.Unclip()
 
 	name := fmt.Sprintf(m.Desktop.AccessibleFmt, session.Address)
-	cursor, cursorImage := view.pointerCursor(view.pixelScale)
+	cursor, cursorImage := view.pointerCursor(view.pointerScale())
 	var cursorAt gfx.CursorImageFunc
 	if view.inverted {
 		// The remote's shape takes its colour from the picture under it, so the
@@ -1594,42 +1703,48 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		Cursor: cursor, CursorImage: cursorImage, CursorImageAt: cursorAt,
 	})
 	if view.focusPending {
-		canvas.RequestFocus(hitTerminalList.At(int(session.ID)))
+		state.desktopFocus = hitTerminalList.At(int(session.ID))
 		view.focusPending = false
 	}
 }
 
-// paintDesktopCaptureNote is the corner note a chromeless session shows while it
-// holds the keyboard: the chord that hands it back, as the status line would say.
-// A press of it hands the keyboard back, as the bar's button does.
-func (state *State) paintDesktopCaptureNote(canvas *gfx.Canvas, view *desktopView, session *Session, area gfx.Rect) {
-	pal, m := state.pal, state.messages
-	chord := desktopEscapeChord
-	text := canvas.TextWidthWeight(chord, metrics.FontSizeS, gfx.WeightMedium)
-	pill := gfx.Rect{
-		Width: 8 + 14 + 6 + text + 8, Height: 22,
-		X: area.X + area.Width - (8 + 14 + 6 + text + 8) - 8, Y: area.Y + area.Height - 22 - 8,
+// claimDesktopFocus gives the keyboard back to the remote desktop that asked
+// for it in this paint, unless the click before it put the keyboard in a text
+// field: one of Motty's own fields (the assistant's message box, a search, a
+// path) keeps what the user clicked it for, as in any remote desktop client,
+// until a click on the picture takes the keyboard to the remote again. A
+// button, a tab or a menu entry types nothing, so the desktop has it back.
+func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
+	claim := state.desktopFocus
+	if claim.IsZero() {
+		return
 	}
-	canvas.RoundedBorder(pill, radius.item, 1, withAlpha(pal.line, 0.9), withAlpha(pal.shell, 0.92))
-	paintIcon(canvas, iconKeyboard, gfx.Rect{X: pill.X + 8, Y: pill.Y + 4, Width: 14, Height: 14}, pal.text)
-	canvas.Label(chord, gfx.Rect{X: pill.X + 8 + 14 + 6, Y: pill.Y, Width: text, Height: 22},
-		gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: pal.text})
-	hint := fmt.Sprintf(m.Desktop.TipCapture, chord)
-	canvas.HitWithOptions(state.paneIdentity(session, hitDesktopCapture), pill, hint, gfx.HitOptions{Role: gfx.RoleButton, Hint: hint})
+	state.desktopFocus = gfx.ID{}
+	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
+		for _, hit := range canvas.Hits() {
+			if hit.ID == focused && hit.Role == gfx.RoleTextField {
+				return
+			}
+		}
+	}
+	canvas.RequestFocus(claim)
 }
 
-// desktopTargetFor is the desktop a session's pane can show pixel for pixel: the
-// picture area of the page it is on, at the display scale last painted.
+// desktopTargetFor is the desktop a session's pane asks for when it connects:
+// the picture area of the page it is on, at the interface scale its host asks
+// for on the display last painted. followDesktop asks for later sizes by the
+// same rule.
 func (state *State) desktopTargetFor(session *Session) desktopTarget {
 	bounds := state.desktopBounds(session)
+	scale := session.host.remoteScale(state.pixelScale)
 	if session.desk != nil && session.desk.fullscreen {
-		return desktopTargetFor(gfx.Rect{Width: bounds.Width, Height: bounds.Height}, state.pixelScale)
+		return desktopTargetFor(gfx.Rect{Width: bounds.Width, Height: bounds.Height}, scale)
 	}
 	chromeless := session.host.Chromeless
 	if session.desk != nil {
 		chromeless = session.desk.chromeless
 	}
-	return desktopTargetFor(desktopGeometryAt(bounds, chromeless).area, state.pixelScale)
+	return desktopTargetFor(desktopGeometryAt(bounds, chromeless).area, scale)
 }
 
 // setDesktopChromeless turns a session's bars off or on, from its tab's menu: the
@@ -1664,13 +1779,16 @@ func (state *State) setDesktopChromeless(session *Session, chromeless bool) {
 // is asked, and a frame is requested for the end of the wait, so a settled pane
 // costs nothing and a dragged window asks once.
 func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
-	if view.resizer == nil || view.ended || !view.active || !view.fit || view.width <= 0 || !view.resizer.CanResize() {
+	if view.ended || !view.active || !view.following() || view.width <= 0 {
 		return
 	}
+	scale := view.remoteScale()
 	if view.asked == (desktopTarget{}) {
-		view.asked = desktopTarget{width: view.width, height: view.height, scale: view.pixelScale}
+		view.asked = desktopTarget{width: view.width, height: view.height, scale: scale}
 	}
-	target := desktopTargetFor(view.area, view.pixelScale)
+	// A display of another scale is a new target only for a host that follows
+	// it; at 100% the pane's logical size is what the server is given.
+	target := desktopTargetFor(view.area, scale)
 	if target.width <= 0 || target.height <= 0 || target == view.asked {
 		view.settling = false
 		return

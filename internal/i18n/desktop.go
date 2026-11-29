@@ -26,6 +26,7 @@ type DesktopMessages struct {
 	ViaSSHRouted              string
 	ShareClipboard            string
 	HideBars                  string
+	CaptureKeyboard           string
 	ConsoleSession            string
 	RemoteAudio               string
 	Microphone                string
@@ -46,6 +47,10 @@ type DesktopMessages struct {
 	ResolutionApply           string
 	ResolutionCustomField     string
 	ErrResolution             string
+	RemoteScaleField          string
+	RemoteScaleStandard       string
+	RemoteScaleDefaultFmt     string
+	RemoteScaleDisplay        string
 	EncodingPreferenceField   string
 	EncodingAuto              string
 	EncodingZRLE              string
@@ -61,6 +66,8 @@ type DesktopMessages struct {
 	VNCPlaintext              string
 	TipCapture                string
 	TipRelease                string
+	AIControlling             string
+	AIStop                    string
 	Fit                       string
 	Actual                    string
 	Fullscreen                string

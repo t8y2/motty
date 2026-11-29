@@ -42,6 +42,17 @@ func (folder *sftpFolder) clearFilter() {
 	folder.filterReady = true
 }
 
+// leaveFilter drops the query when another folder is shown. A query narrows
+// the folder it was typed in, so whichever way the next folder is reached (a
+// double-click on a match, the path bar, back, up, or the paired side following
+// along) it starts with all of its entries; a reread of the same folder keeps
+// the query (#1827). The field stays where it was, empty.
+func (folder *sftpFolder) leaveFilter() {
+	if folder.filterInputEditor().String() != "" {
+		folder.clearFilter()
+	}
+}
+
 // selectFilterQuery selects the whole filter, so the Find shortcut's next
 // typed rune or paste replaces it instead of appending to it.
 func (folder *sftpFolder) selectFilterQuery() {
@@ -109,6 +120,25 @@ func (state *State) applySFTPFilterText(view *sftpView, folder *sftpFolder, even
 	return next
 }
 
+// rememberSFTPShowHidden stores the visibility a pane was just left with, so
+// the next pane of that side opens the same way. The server and this computer's
+// panes keep their own choice: their defaults differ, and each pane's menu
+// controls only that pane.
+func (state *State) rememberSFTPShowHidden(local, show bool) {
+	if local {
+		if state.sftpLocalShowHidden == show {
+			return
+		}
+		state.sftpLocalShowHidden = show
+	} else {
+		if state.sftpShowHidden == show {
+			return
+		}
+		state.sftpShowHidden = show
+	}
+	state.save()
+}
+
 func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	folder := view.active()
 	switch id {
@@ -123,6 +153,7 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	case hitSFTPHiddenToggle:
 		folder.rememberSelection()
 		folder.showHidden = !folder.showHidden
+		state.rememberSFTPShowHidden(view.local, folder.showHidden)
 		state.applySFTPFilter(view, folder, false)
 		return true
 	case hitSFTPSearchToggle:

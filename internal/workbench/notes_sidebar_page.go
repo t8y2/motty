@@ -1,8 +1,6 @@
 package workbench
 
 import (
-	"strings"
-
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/workbench/icons"
@@ -36,23 +34,80 @@ func (s *State) declareNoteSidebar(c ui.C) {
 	p.c = c
 	frame := s.workspacePixelBounds(s.viewport)
 	base := s.baseWorkspacePixelBounds(s.viewport)
+	// The panel and the terminals share one row, split by the panel's divider;
+	// the panel is the row's first part when its tool is on the left.
+	left := s.panelOnLeft(sidePanelNotes)
 	b := gfx.Rect{X: frame.X + frame.Width, Y: base.Y, Width: s.notesPanelWidth(s.viewport), Height: base.Height}
+	rowX := frame.X
+	if left {
+		b.X, rowX = frame.X-b.Width, frame.X-b.Width
+	}
 	v.bounds = b
 	n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
 	s.syncNoteSidebar()
 	s.noteTreeRows(n, true)
 	total := max(0, frame.Width+b.Width)
+	if p.panelLeft != left {
+		p.panel.Pos, p.panelLeft = 0, left
+	}
 	if p.panel.Pos == 0 {
-		p.panel.Pos = max(0, total-1-b.Width)
+		p.panel.Pos = notesSplitPos(left, total, b.Width)
 	}
 	maxWidth := max(0, total*.7)
-	minFirst := max(0, total-1-maxWidth)
-	row := ui.Row(c).Absolute().Left(frame.X).Top(b.Y).Width(total).Height(b.Height)
+	minFirst, minSecond := max(0, total-1-maxWidth), min(280, maxWidth)
+	if left {
+		minFirst, minSecond = minSecond, minFirst
+	}
+	terminals := func() { ui.Slot(c).Grow(1) }
+	row := ui.Row(c).Absolute().Left(rowX).Top(b.Y).Width(total).Height(b.Height)
 	row.Children(func() {
-		ui.Slot(c).Grow(1)
+		if !left {
+			terminals()
+		}
 		// The old handles' FractionForKey moved them 5% of the room per arrow.
 		p.panel.StepFraction = .05
-		ui.Splitter(c, &p.panel).SplitterThickness(1).Mins(minFirst, min(280, maxWidth)).Label(s.noteText("Resize notes panel", "调整笔记侧栏宽度"))
+		if left {
+			s.declareNoteSidebarColumn(c, n, b, maxWidth)
+		}
+		ui.Splitter(c, &p.panel).SplitterThickness(1).Mins(minFirst, minSecond).Label(s.noteText("Resize notes panel", "调整笔记侧栏宽度"))
+		if left {
+			terminals()
+			return
+		}
+		s.declareNoteSidebarColumn(c, n, b, maxWidth)
+	})
+	row.DrawOver(p.afterLayout)
+	if focus := n.view.focus; !focus.IsZero() {
+		// A one-shot request: the terminal beside the panel asks for the keyboard
+		// on every paint, and a repeated request would take the title's back.
+		c.Canvas().RequestFocusOnce(focus)
+		n.view.focus = gfx.ID{}
+	}
+}
+
+// notesSplitPos is where the row's divider stands for a panel of width beside
+// the terminals: the first part's width.
+func notesSplitPos(left bool, total, width float32) float32 {
+	if left {
+		return width
+	}
+	return max(0, total-1-width)
+}
+
+// notesSplitWidth is the panel's width the divider's position gives.
+func notesSplitWidth(left bool, total, pos float32) float32 {
+	if left {
+		return pos
+	}
+	return total - 1 - pos
+}
+
+// declareNoteSidebarColumn declares the panel itself: the note tree, and the
+// selected note under it.
+func (s *State) declareNoteSidebarColumn(c ui.C, n *notesUI, b gfx.Rect, maxWidth float32) {
+	p := &n.page
+	v := s.noteSidebarState()
+	{
 		panel := ui.Column(c).Width(min(b.Width, maxWidth)).FillHeight().Background(s.pal.workspace).
 			HitWith(hitNoteSidebarSurface, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true})
 		panel.Children(func() {
@@ -79,38 +134,81 @@ func (s *State) declareNoteSidebar(c ui.C) {
 				p.side.StepFraction = .05
 				ui.Splitter(c, &p.side).SplitterThickness(1).Mins(minTop, minBottom).Label(s.noteText("Resize note browser sections", "调整笔记上下区域"))
 				ui.Column(c).Grow(1).FillWidth().Children(func() {
-					s.declareNoteSidebarPreview(c, n, b.Width-2)
+					s.declareNoteSidebarEditor(c, n, b.Width-2)
 				})
 			})
 		})
-	})
-	row.DrawOver(p.afterLayout)
+	}
 }
 
-// declareNoteSidebarPreview declares the head of the note the panel shows and
-// its Markdown preview.
-func (s *State) declareNoteSidebarPreview(c ui.C, n *notesUI, width float32) {
-	title := n.draft.Title
-	if strings.TrimSpace(title) == "" {
-		title = s.noteText("Untitled", "无标题")
+// declareNoteSidebarEditor declares the selected note beside the terminals: its
+// title, its view switch and, unless it is previewing, the formatting bar and
+// the source editor. It is the notes page's editor at the panel's width.
+func (s *State) declareNoteSidebarEditor(c ui.C, n *notesUI, width float32) {
+	p, v := &n.page, &n.view
+	n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
+	v.documentBounds = gfx.Rect{Width: width}
+	if s.noteIndex(n.selected) < 0 {
+		return
 	}
-	body := ui.Column(c).FillWidth().FillHeight().MarginSides(6, 8, 8, 8)
-	body.Children(func() {
-		ui.Row(c).Height(28).Children(func() {
-			ui.Text(c, title).FontSize(14).Color(s.pal.text).Grow(1).Ellipsis()
-			if len(noteImageURLs(n.body.String())) > 0 {
+	mode := v.mode
+	if mode != noteSource && mode != notePreview && mode != noteSplit {
+		mode = notePreview
+	}
+	if mode == noteSplit && width < 640 {
+		mode = noteSource
+	}
+	if mode != noteSplit {
+		v.splitScroll.active = false
+	}
+	hasImages := len(noteImageURLs(n.body.String())) > 0
+	ui.Column(c).FillWidth().FillHeight().MarginSides(6, 6, 6, 6).Children(func() {
+		ui.Row(c).Height(28).Items(ui.Center).Children(func() {
+			p.title.Bind(&n.title)
+			ui.TextField(c, &p.title, s.noteText("Title", "标题"), s.noteText("Untitled", "无标题"), ui.WithID(hitNoteTitle)).
+				Height(28).FontSize(16).Grow(1)
+			if hasImages {
 				s.declareNoteToolbarButton(c, hitNoteLoadImages, s.noteText("Load images", "加载图片"), icons.Image, false)
 			}
 			s.declareNoteToolbarButton(c, hitNoteSideOpen, s.noteText("Open in window", "在窗口中打开"), icons.ExternalLink, false)
+			s.declareNoteModeSwitch(c, n)
 		})
 		ui.Divider(c).Height(1).MarginSides(4, 0, 0, 0).Background(s.pal.line)
-		if n.error != "" {
+		if n.editing.findOpen && mode != notePreview {
+			s.declareNoteFindBar(c, n)
+		}
+		if mode != notePreview {
+			s.declareNoteFormattingFlow(c, n)
+		}
+		if n.error != "" || n.problem != "" {
+			message := n.error
+			if n.problem != "" {
+				message = n.problem
+			}
 			ui.TextSelectionArea(c, &n.errorSelection).Children(func() {
-				ui.Text(c, n.error).FontSize(11).Color(s.pal.danger).MarginSides(4, 0, 0, 0)
+				ui.Text(c, message).FontSize(11).Color(s.pal.danger).MarginSides(4, 0, 0, 0)
 			})
 		}
-		ui.Column(c).Grow(1).FillWidth().MarginSides(6, 0, 0, 0).Children(func() {
-			s.declareNotePreview(c, n, max(1, width-16), true)
+		s.declareNoteLinkNotice(c, n, width, 0, 0)
+		content := ui.Column(c).Grow(1).FillWidth().MarginSides(6, 0, 0, 0)
+		content.Children(func() {
+			switch mode {
+			case notePreview:
+				s.declareNotePreview(c, n, max(1, width-12), true)
+			case noteSource:
+				ui.Slot(c).Grow(1).FillWidth().Draw(p.drawSource)
+			default:
+				pane := max(1, (width-12-16)/2)
+				ui.Row(c).Grow(1).FillWidth().Children(func() {
+					ui.Column(c).Grow(1).Basis(0).FillHeight().Children(func() {
+						ui.Slot(c).Grow(1).FillWidth().Draw(p.drawSource)
+					})
+					ui.Slot(c).Width(16)
+					ui.Column(c).Grow(1).Basis(0).FillHeight().Children(func() {
+						s.declareNotePreview(c, n, pane, true)
+					})
+				})
+			}
 		})
 	})
 }
@@ -143,20 +241,28 @@ func (s *State) declareNoteSidebarTree(c ui.C, n *notesUI, width, height float32
 			ui.Switch(c, s.pageFlag(!n.sideAll), linked).Hit(hitNoteSideLinked, linked).Shrink(0)
 			s.noteIconButton(c, hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
 		})
+		ui.Button(c, s.noteText("New note", "新建笔记")).Icon(icons.SquarePen).
+			FillWidth().Height(36).MarginSides(8, 8, 0, 8).Hit(hitNoteSideAdd, s.noteText("New note", "新建笔记"))
 		ui.Divider(c).Height(1).MarginSides(7, 8, 0, 8).Background(s.pal.line)
 		area := ui.Column(c).Grow(1).FillWidth().MarginSides(6, 6, 6, 6).
 			HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 		area.Children(func() {
+			// An empty list says why, where its first row would be: nothing
+			// matches the search, the host has no notes linked to it while
+			// Linked only hides the rest, or there are no notes at all.
+			if len(rows) == 0 {
+				message := s.noteText("No notes yet.", "暂无笔记。")
+				switch {
+				case n.query.String() != "":
+					message = s.noteText("No matching notes.", "没有匹配的笔记。")
+				case !n.sideAll && len(s.notes.list) > 0:
+					message = s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。")
+				}
+				ui.Text(c, message).FontSize(12).Color(s.pal.muted).MarginSides(8, 0, 0, 8)
+			}
 			ui.Tree(c, &p.tree, len(rows), p.label, p.content).Grow(1).FillWidth().Scrollbars().
 				Label(s.noteText("Scroll notes", "滚动笔记"))
 			s.noteTreeChanges(n, true)
-			if len(rows) == 0 {
-				message := s.noteText("No notes yet.", "暂无笔记。")
-				if n.query.String() != "" {
-					message = s.noteText("No matching notes.", "没有匹配的笔记。")
-				}
-				ui.Text(c, message).FontSize(12).Color(s.pal.muted).MarginSides(8, 0, 0, 0)
-			}
 		})
 	})
 }
@@ -190,7 +296,7 @@ func (s *State) noteSidebarAfterLayout(n *notesUI) {
 	total := max(0, frame.Width+s.notesPanelWidth(s.viewport))
 	if p.panel.Pos != 0 {
 		maximum := max(0, total*.7)
-		width := min(max(total-1-p.panel.Pos, min(280, maximum)), maximum)
+		width := min(max(notesSplitWidth(p.panelLeft, total, p.panel.Pos), min(280, maximum)), maximum)
 		if width != s.notesPanelWidth(s.viewport) {
 			if panel := s.noteSidebars[s.deck.ActiveWorkspace()]; panel != nil {
 				panel.width = width

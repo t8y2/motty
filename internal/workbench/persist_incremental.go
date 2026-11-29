@@ -305,7 +305,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Authentication == right.Authentication && left.Identity == right.Identity && left.Credential == right.Credential &&
 		left.SSHOptions.Equal(right.SSHOptions) && left.IdentitiesOnly == right.IdentitiesOnly &&
 		left.ForwardX11 == right.ForwardX11 && left.AgentForward == right.AgentForward &&
-		left.InteractiveOnly == right.InteractiveOnly &&
+		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
 		left.NoHistory == right.NoHistory && left.LoginCommand == right.LoginCommand &&
 		left.LoginCommandPolicy == right.LoginCommandPolicy && left.Transfer == right.Transfer &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
@@ -317,6 +317,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Chromeless == right.Chromeless &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&
+		left.DesktopScale == right.DesktopScale &&
 		sameSavedEffects(left.Effects, right.Effects)
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	layoutcore "motty/internal/workspace"
 )
 
 func TestSFTPPanelBackgroundMenuOpensNewFolder(t *testing.T) {
@@ -172,14 +171,17 @@ func TestSFTPPanelDockingThroughNativeInputAtDisplayScales(t *testing.T) {
 				t.Fatal("move action must be beside Close on its left and name its destination")
 			}
 			click(contextID(hitSFTPPanelSide))
-			context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 			panel, terminal, assistant := state.contextRect, state.workspacePixelBounds(gfx.Size{Width: 1600, Height: 900}), state.ai.panel.rect
-			if context.Side != layoutcore.ContextRight || panel.X <= 0 || terminal.X != 0 ||
+			if state.panelOnLeft(sidePanelFiles) || panel.X <= 0 || terminal.X != 0 ||
 				terminal.X+terminal.Width > panel.X || panel.X+panel.Width > assistant.X || assistant.Width == 0 {
 				t.Fatalf("right panel overlaps terminal/AI: terminal=%+v files=%+v AI=%+v", terminal, panel, assistant)
 			}
-			if session.files != files || files.worker != worker || files.path != "/home/test" || state.sftpPanelSide != layoutcore.ContextLeft {
-				t.Fatal("moving changed files, connection or the configured default")
+			if session.files != files || files.worker != worker || files.path != "/home/test" {
+				t.Fatal("moving changed files or the connection")
+			}
+			// The panel's side is its tools' side: they moved to the right rail.
+			if zone := state.toolbarDockZoneFor(toolbarTerminal, "files"); toolbarDockLeft(zone) || !toolbarDockVertical(zone) {
+				t.Fatalf("the files tool is in %q after the panel moved right", zone)
 			}
 			divider, ok := findSnapshotHit(preview.Snapshot(), hitContextDivider)
 			if !ok {
@@ -196,7 +198,7 @@ func TestSFTPPanelDockingThroughNativeInputAtDisplayScales(t *testing.T) {
 			if err := preview.Release(x, y); err != nil {
 				t.Fatal(err)
 			}
-			context, _ = state.deck.Context(state.deck.ActiveWorkspace())
+			context, _ := state.deck.Context(state.deck.ActiveWorkspace())
 			if math.Abs(float64(context.Width-400)) > 1 {
 				t.Fatalf("right divider reversed or resized against AI: %+v", context)
 			}
@@ -237,7 +239,7 @@ func TestSFTPPanelDockingThroughNativeInputAtDisplayScales(t *testing.T) {
 			}
 			click(contextID(hitSFTPPanelSide))
 			context, _ = state.deck.Context(state.deck.ActiveWorkspace())
-			if state.contextRect.X+state.contextRect.Width/2 >= 400 || context.Side != layoutcore.ContextLeft || session.files != files || files.worker != worker {
+			if state.contextRect.X+state.contextRect.Width/2 >= 400 || !state.panelOnLeft(sidePanelFiles) || session.files != files || files.worker != worker {
 				t.Fatalf("moving the narrow drawer reset its contents or stayed on the right: panel=%+v context=%+v sameView=%v sameWorker=%v", state.contextRect, context, session.files == files, files.worker == worker)
 			}
 		})

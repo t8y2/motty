@@ -52,6 +52,9 @@ func TestRemoteSystemClassification(t *testing.T) {
 		{"kernel=Linux\nid=deepin\n", SystemDeepin},
 		{"kernel=Linux\nid=uos\n", SystemUOS},
 		{"kernel=Linux\nid=kylin\n", SystemKylin},
+		// openEuler writes the ID with a capital E; the probe lowercases it.
+		{"kernel=Linux\nid=openeuler\n", SystemOpenEuler},
+		{"kernel=Linux\nid=\"openEuler\"\n", SystemOpenEuler},
 		{"kernel=Linux\nid=pop\n", SystemPopOS},
 		{"kernel=Linux\nid=zorin\n", SystemZorin},
 		{"kernel=Linux\nid=elementary\n", SystemElementary},
@@ -114,6 +117,27 @@ func TestStandardImplementation(t *testing.T) {
 	} {
 		if got := standardImplementation(banner); got != want {
 			t.Errorf("standardImplementation(%q) = %v, want %v", banner, got, want)
+		}
+	}
+}
+
+func TestDeviceBanner(t *testing.T) {
+	for banner, want := range map[string]bool{
+		"SSH-2.0-HUAWEI-1.5":                     true,
+		"SSH-2.0-Cisco-1.25":                     true,
+		"SSH-1.99-Cisco-1.25":                    true,
+		"SSH-2.0-Comware-7.1.064":                true,
+		"SSH-2.0-ROSSSH":                         true,
+		"SSH-2.0-RGOS_SSH":                       true,
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
+		"SSH-2.0-dropbear_2022.83":               false,
+		"SSH-2.0-HuaweiCloudSSH_8.0":             false,
+		"SSH-2.0-GopE2E":                         false,
+		"SSH-2.0--":                              false,
+		"":                                       false,
+	} {
+		if got := deviceBanner(banner); got != want {
+			t.Errorf("deviceBanner(%q) = %v, want %v", banner, got, want)
 		}
 	}
 }
