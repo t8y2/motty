@@ -64,9 +64,18 @@ func (conn *localConn) SubmitKeyPassphrase(string) {}
 func (conn *localConn) SkipIdentity()              {}
 func (conn *localConn) Cancel()                    {}
 
+// errNoLocalContainerShell is what a local terminal answers when asked to run a
+// container shell: only a distribution has an environment to enter.
+var errNoLocalContainerShell = errors.New("workbench: container shells need a WSL distribution")
+
 func (conn *localConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if conn.startErr != nil {
 		return nil, conn.startErr
+	}
+	if config.Command != "" {
+		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
+			return nil, errNoLocalContainerShell
+		}
 	}
 	shell, err := localshell.Start(conn.shellConfig(config, runtime.GOOS))
 	if err != nil {
@@ -111,6 +120,13 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory,
 	}
 	shell.Env = conn.proxyEnvironment()
+	if config.Command != "" {
+		// A container shell runs the command instead of a login shell. wsl.exe
+		// starts the distribution's /bin/sh with it, and exec leaves the
+		// terminal and its signals to the container's shell.
+		shell.Args = []string{"/bin/sh", "-c", "exec " + config.Command}
+		return shell
+	}
 	if config.IntegrateShell && goos == "windows" {
 		shell.DirectoryToken = config.IntegrationToken
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
@@ -284,12 +300,17 @@ func (state *State) sessionAddress(host Host) string {
 	return fmt.Sprintf("%s@%s:%d", state.login(host), host.Address, host.Port)
 }
 
-// isLocal reports whether a session runs on this machine.
+// isLocal reports whether a session runs on this machine. A local connection
+// proves it even when the session is a presenter copy that does not carry the
+// tab's dialed protocol, as the tools window's is.
 func (session *Session) isLocal() bool {
 	if session.HostID == localHostID {
 		return true
 	}
 	if session.conn != nil {
+		if _, local := session.conn.(*localConn); local {
+			return true
+		}
 		return session.dialedProtocol == protocolWSL
 	}
 	return session.host.isWSL()

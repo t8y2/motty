@@ -126,7 +126,7 @@ func (w *remoteToolsWindow) declareRefreshControls(c ui.C) {
 
 func (w *remoteToolsWindow) declareSudo(c ui.C) {
 	session := &w.session
-	if session.host.System == sshconn.SystemWindows {
+	if commandSystem(session) == sshconn.SystemWindows || session.isLocal() {
 		return
 	}
 	label := w.ui.messages.SudoCommandsEnable

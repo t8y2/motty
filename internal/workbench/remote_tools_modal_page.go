@@ -124,7 +124,7 @@ func (state *State) declareRemoteRefreshControls(c ui.C) {
 	auto := ui.Control(c, state.remoteAutoAccessibleLabel(), &view.autoHandlers).
 		Size(134, remoteToolbarHeight).Shrink(0).MarginLeft(8).Draw(view.autoDraw)
 	ui.Menu(c, auto, &view.auto.open, view.autoMenu)
-	if session, ok := state.remoteSession(); ok && session.host.System != sshconn.SystemWindows {
+	if session, ok := state.remoteSession(); ok && commandSystem(session) != sshconn.SystemWindows && !session.isLocal() {
 		label := state.messages.SudoCommandsEnable
 		if session.sudoCommands {
 			label = state.messages.SudoCommandsDisable

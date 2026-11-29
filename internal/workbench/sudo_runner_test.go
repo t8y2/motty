@@ -162,7 +162,7 @@ func TestMonitorRunnerUsesTheSameExplicitPrivilegeAsRemoteTools(t *testing.T) {
 	fake.runCommand = func(context.Context, string, int) ([]byte, error) { return []byte("ordinary"), nil }
 	read := func() string {
 		t.Helper()
-		output, err := monitorRunnerFor(session).RunCommand(context.Background(), "monitor", 128)
+		output, err := commandRunnerFor(session).RunCommand(context.Background(), "monitor", 128)
 		if err != nil {
 			t.Fatal(err)
 		}

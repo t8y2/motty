@@ -21,7 +21,7 @@ func TestAWSLShellIsMonitoredAsItsDistribution(t *testing.T) {
 			want:    sshconn.SystemWindows,
 		},
 	} {
-		if got := monitorSystem(test.session); got != test.want {
+		if got := commandSystem(test.session); got != test.want {
 			t.Errorf("%s is monitored as %v, want %v", name, got, test.want)
 		}
 	}

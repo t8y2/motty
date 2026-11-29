@@ -172,7 +172,7 @@ func (state *State) loadRemoteContainerEnvironment() {
 	details.environmentRequest++
 	request := details.environmentRequest
 	details.loading, details.failed, details.status = true, false, ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.environmentCancel = cancel
 	go func() {
@@ -240,7 +240,7 @@ func (state *State) loadRemoteContainerInspect() {
 	request := details.inspectRequest
 	details.inspectLoading, details.inspectFailed = true, false
 	details.inspectStatus = ""
-	runner := remotetools.ForSystem(commandRunnerFor(session), session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 	details.inspectCancel = cancel
 	go func() {

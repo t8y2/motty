@@ -298,7 +298,7 @@ func (state *State) ensureMonitor(session *Session) {
 		session.stats.panel.hardwareOpen = !session.isLocal()
 	}
 	v := session.stats
-	system := monitorSystem(session)
+	system := commandSystem(session)
 	if !monitorSupported(system) {
 		v.state = remoteStatsUnsupported
 		return
@@ -307,7 +307,7 @@ func (state *State) ensureMonitor(session *Session) {
 		return
 	}
 	v.panel.noPerCore = system == sshconn.SystemDarwin
-	runner := monitorRunnerFor(session)
+	runner := commandRunnerFor(session)
 	if v.worker == nil && v.state < remoteStatsUnsupported {
 		v.worker = startMonitorWorker(runner, state.notifyFor(session), system, v.panel.interval)
 	}
