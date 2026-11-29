@@ -930,6 +930,17 @@ type ToolsMessages struct {
 	GiteeDialogDescription          string
 	GiteeID                         string
 	GiteeErrTooLarge                string
+	SyncConfigureGitea              string
+	SyncConfigureGitLab             string
+	GiteaDialogTitle                string
+	GiteaDialogDescription          string
+	GitLabDialogTitle               string
+	GitLabDialogDescription         string
+	RepofileServer                  string
+	RepofileRepository              string
+	RepofileFile                    string
+	RepofileErrFields               string
+	RepofileErrRepository           string
 	MenuSaveOutput                  string
 	MenuSearchSelection             string
 	OutputSaveTitle                 string

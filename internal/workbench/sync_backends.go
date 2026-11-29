@@ -9,15 +9,16 @@ import (
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
+	"motty/internal/repofile"
 	"motty/internal/s3"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
 
 // The places the encrypted backup can be kept. Each is a
-// cloudsync.Store; this file holds what is particular to the settings of S3 and
-// Gist and the forms that ask for them. WebDAV, the first one, is in
-// backup_ui.go.
+// cloudsync.Store; this file holds what is particular to the settings of S3,
+// Gist and a repository on a self-hosted git service, and the forms that ask for
+// them. WebDAV, the first one, is in backup_ui.go.
 
 type syncKind int8
 
@@ -25,18 +26,22 @@ const (
 	syncWebDAV syncKind = iota
 	syncS3
 	syncGist
+	syncRepofile
 )
 
 // The names of the kinds in the state file; WebDAV has none, as it came first.
 const (
-	savedKindS3   = "s3"
-	savedKindGist = "gist"
+	savedKindS3       = "s3"
+	savedKindGist     = "gist"
+	savedKindRepofile = "repofile"
 )
 
 const (
-	s3SecretName     = "s3:secret"
-	gistTokenSecret  = "gist:token"
-	giteeTokenSecret = "gitee:token"
+	s3SecretName      = "s3:secret"
+	gistTokenSecret   = "gist:token"
+	giteeTokenSecret  = "gitee:token"
+	giteaTokenSecret  = "gitea:token"
+	gitlabTokenSecret = "gitlab:token"
 )
 
 // savedAuthGitHubCLI is how the state file says the GitHub token is read from
@@ -47,6 +52,10 @@ const savedAuthGitHubCLI = "gh"
 // savedProviderGitee is how the state file names the Gitee snippet service;
 // an empty provider is GitHub, which came first.
 const savedProviderGitee = "gitee"
+
+// savedProviderGitLab is how the state file names GitLab; an empty provider is
+// Gitea, which came first.
+const savedProviderGitLab = "gitlab"
 
 // s3Settings is the bucket and the key's public half. The secret half is in the
 // vault.
@@ -125,6 +134,46 @@ func (settings gistSettings) tokenSecretName() string {
 	return gistTokenSecret
 }
 
+// repofileSettings is where the backup is in a repository on a git service,
+// on its default branch. The token is in the vault.
+type repofileSettings struct {
+	provider           repofile.Provider
+	server, repository string
+	path               string
+}
+
+// savedRepofile is repofileSettings in the state file.
+type savedRepofile struct {
+	Provider   string `json:"provider,omitempty"`
+	Server     string `json:"server,omitempty"`
+	Repository string `json:"repository"`
+	Path       string `json:"path,omitempty"`
+}
+
+func (saved *savedRepofile) settings() repofileSettings {
+	provider := repofile.Gitea
+	if saved.Provider == savedProviderGitLab {
+		provider = repofile.GitLab
+	}
+	return repofileSettings{provider: provider, server: saved.Server, repository: saved.Repository, path: saved.Path}
+}
+
+func (settings repofileSettings) saved() *savedRepofile {
+	saved := &savedRepofile{Server: settings.server, Repository: settings.repository, Path: settings.path}
+	if settings.provider == repofile.GitLab {
+		saved.Provider = savedProviderGitLab
+	}
+	return saved
+}
+
+// tokenSecretName is the vault entry of the service's access token.
+func (settings repofileSettings) tokenSecretName() string {
+	if settings.provider == repofile.GitLab {
+		return gitlabTokenSecret
+	}
+	return giteaTokenSecret
+}
+
 // gistHolder is a store that may have made a gist during an upload.
 type gistHolder interface{ ID() string }
 
@@ -135,6 +184,8 @@ func (view *syncState) configured() bool {
 		return view.s3.endpoint != "" && view.s3.bucket != ""
 	case syncGist:
 		return true
+	case syncRepofile:
+		return view.repofile.repository != ""
 	}
 	return view.url != ""
 }
@@ -147,6 +198,8 @@ func (view *syncState) secretName() string {
 		return s3SecretName
 	case syncGist:
 		return view.gist.tokenSecretName()
+	case syncRepofile:
+		return view.repofile.tokenSecretName()
 	}
 	return webdavPasswordSecret
 }
@@ -171,6 +224,16 @@ func (view *syncState) location() string {
 			return name + " (" + file + ")"
 		}
 		return name + " " + view.gist.id + " (" + file + ")"
+	case syncRepofile:
+		path := view.repofile.path
+		if path == "" {
+			path = repofile.DefaultPath
+		}
+		server := view.repofile.server
+		if server == "" {
+			server = repofile.DefaultServerFor(view.repofile.provider)
+		}
+		return view.repofile.provider.String() + " " + strings.TrimSuffix(server, "/") + "/" + view.repofile.repository + "/" + path
 	}
 	return strings.TrimSuffix(view.url, "/") + "/" + strings.TrimPrefix(view.path, "/")
 }
@@ -186,6 +249,8 @@ func (view *syncState) fieldsError(m i18n.ToolsMessages) string {
 			return m.GistErrBackupPassword
 		}
 		return m.GistErrFields
+	case syncRepofile:
+		return m.RepofileErrFields
 	}
 	return m.SyncErrFields
 }
@@ -199,6 +264,10 @@ func (view *syncState) newStore(secret string) (cloudsync.Store, error) {
 		return s3.New(config, nil)
 	case syncGist:
 		return gist.New(gist.Config{Provider: view.gist.provider, Token: secret, GitHubCLI: view.gist.cli, ID: view.gist.id, File: view.gist.file, APIBase: view.gist.api}, nil)
+	case syncRepofile:
+		settings := view.repofile
+		return repofile.New(repofile.Config{Provider: settings.provider, Server: settings.server, Token: secret,
+			Repository: settings.repository, Path: settings.path, AllowInsecureHTTP: view.allowInsecureHTTP}, nil)
 	}
 	return webdav.New(webdav.Config{URL: view.url, User: view.user, Password: secret, Path: view.path, AllowInsecureHTTP: view.allowInsecureHTTP}, nil)
 }
@@ -469,6 +538,86 @@ func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog
 	}
 	if state.sync.kind != syncGist || state.sync.gist != settings {
 		state.switchSync(syncState{kind: syncGist, gist: settings})
+	}
+	state.sync.rowText = ""
+	state.save()
+	state.testSync()
+	return ""
+}
+
+// --- Gitea and GitLab -----------------------------------------------------
+
+func (state *State) openGiteaConfigure() { state.openRepositoryConfigure(repofile.Gitea) }
+
+func (state *State) openGitLabConfigure() { state.openRepositoryConfigure(repofile.GitLab) }
+
+func (state *State) openRepositoryConfigure(provider repofile.Provider) {
+	m := state.messages.Tools
+	title, description := m.GiteaDialogTitle, m.GiteaDialogDescription
+	if provider == repofile.GitLab {
+		title, description = m.GitLabDialogTitle, m.GitLabDialogDescription
+	}
+	form := state.openForm(formDialog{
+		title: title, description: description, submit: m.SyncSave,
+		run: func(state *State, form *formDialog) string { return state.runRepositoryConfigure(provider, form) },
+	},
+		formField{label: m.GistToken, secure: true},
+		formField{label: m.RepofileServer, placeholder: repofile.DefaultServerFor(provider)},
+		formField{label: m.RepofileRepository, placeholder: "alice/motty-backup"},
+		formField{label: m.RepofileFile, placeholder: repofile.DefaultPath},
+		formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true},
+	)
+	if state.sync.kind == syncRepofile && state.sync.repofile.provider == provider {
+		form.set(1, state.sync.repofile.server)
+		form.set(2, state.sync.repofile.repository)
+		form.set(3, state.sync.repofile.path)
+	}
+}
+
+func (state *State) runRepositoryConfigure(provider repofile.Provider, form *formDialog) string {
+	m := state.messages.Tools
+	repository := strings.TrimSpace(form.value(2))
+	if repository == "" {
+		state.clearSync()
+		return ""
+	}
+	settings := repofileSettings{provider: provider, server: strings.TrimSpace(form.value(1)), repository: repository,
+		path: strings.Trim(strings.TrimSpace(form.value(3)), "/")}
+	if settings.server == repofile.DefaultServerFor(provider) {
+		settings.server = ""
+	}
+	if settings.path == repofile.DefaultPath {
+		settings.path = ""
+	}
+	token, backupPassword := strings.TrimSpace(form.value(0)), form.value(4)
+	// A saved token is kept when the field is left empty.
+	secretName := settings.tokenSecretName()
+	haveToken := state.sync.kind == syncRepofile && state.sync.repofile.tokenSecretName() == secretName && state.hasSyncSecret(secretName)
+	haveBackup := state.hasSyncSecret(backupPasswordSecret)
+	if token == "" && !haveToken || backupPassword == "" && !haveBackup {
+		return m.RepofileErrFields
+	}
+	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
+		return m.BackupErrPasswordShort
+	}
+	_, err := repofile.New(repofile.Config{Provider: provider, Server: settings.server, Token: "x", Repository: settings.repository,
+		Path: settings.path}, nil)
+	if err != nil {
+		switch {
+		case errors.Is(err, cloudsync.ErrInsecure):
+			return m.SyncErrInsecure
+		case errors.Is(err, repofile.ErrNotServer):
+			return m.SyncErrAddress
+		case errors.Is(err, repofile.ErrNotRepository):
+			return m.RepofileErrRepository
+		}
+		return m.RepofileErrFields
+	}
+	if message := state.keepSyncSecrets(secretName, token, backupPassword); message != "" {
+		return message
+	}
+	if state.sync.kind != syncRepofile || state.sync.repofile != settings {
+		state.switchSync(syncState{kind: syncRepofile, repofile: settings})
 	}
 	state.sync.rowText = ""
 	state.save()

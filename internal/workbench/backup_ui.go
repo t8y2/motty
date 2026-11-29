@@ -26,24 +26,26 @@ import (
 // Backup and sync. A backup is the shared configuration, trusted host keys and
 // saved passwords sealed in one file under a password the user chooses (package
 // backup). It can be written to a file, or kept in the cloud (a WebDAV server,
-// S3-compatible storage, a GitHub Gist or a Gitee snippet, all behind
-// cloudsync.Store) and
-// fetched from another computer. Sessions, the open layout and the cloud login
+// S3-compatible storage, a GitHub Gist, a Gitee snippet or a repository on a
+// self-hosted git service such as Gitea or GitLab, all behind cloudsync.Store)
+// and fetched from another computer. Sessions, the open layout and the cloud login
 // itself stay on the computer they belong to.
 
 // backupUiHits is the place of the controls this file paints.
 var backupUiHits = tree.Feature("backup-ui")
 
 var (
-	hitBackupExport       = tree.ID(backupUiHits, "backup-export")
-	hitBackupRestore      = tree.ID(backupUiHits, "backup-restore")
-	hitSyncConfigure      = tree.ID(backupUiHits, "sync-configure")
-	hitSyncConfigureS3    = tree.ID(backupUiHits, "sync-configure-s3")
-	hitSyncConfigureGist  = tree.ID(backupUiHits, "sync-configure-gist")
-	hitSyncConfigureGitee = tree.ID(backupUiHits, "sync-configure-gitee")
-	hitSyncNow            = tree.ID(backupUiHits, "sync-now")
-	hitSyncRestore        = tree.ID(backupUiHits, "sync-restore")
-	hitSyncAuto           = tree.ID(backupUiHits, "sync-auto")
+	hitBackupExport        = tree.ID(backupUiHits, "backup-export")
+	hitBackupRestore       = tree.ID(backupUiHits, "backup-restore")
+	hitSyncConfigure       = tree.ID(backupUiHits, "sync-configure")
+	hitSyncConfigureS3     = tree.ID(backupUiHits, "sync-configure-s3")
+	hitSyncConfigureGist   = tree.ID(backupUiHits, "sync-configure-gist")
+	hitSyncConfigureGitee  = tree.ID(backupUiHits, "sync-configure-gitee")
+	hitSyncConfigureGitea  = tree.ID(backupUiHits, "sync-configure-gitea")
+	hitSyncConfigureGitLab = tree.ID(backupUiHits, "sync-configure-gitlab")
+	hitSyncNow             = tree.ID(backupUiHits, "sync-now")
+	hitSyncRestore         = tree.ID(backupUiHits, "sync-restore")
+	hitSyncAuto            = tree.ID(backupUiHits, "sync-auto")
 	// hitSyncCategories is the list of content switches; an item is its index in
 	// syncCategories.
 	hitSyncCategories = tree.Sub(backupUiHits, tree.Name("sync-category"))
@@ -60,14 +62,15 @@ const (
 // savedSync is the cloud service in the state file: WebDAV by default, or the
 // one Kind names. Its passwords and tokens are in the saved-passwords vault.
 type savedSync struct {
-	Kind     string     `json:"kind,omitempty"` // "" is WebDAV
-	URL      string     `json:"url"`
-	User     string     `json:"user,omitempty"`
-	Path     string     `json:"path,omitempty"`
-	S3       *savedS3   `json:"s3,omitempty"`
-	Gist     *savedGist `json:"gist,omitempty"`
-	ETag     string     `json:"etag,omitempty"`
-	LastSync string     `json:"last_sync,omitempty"`
+	Kind     string         `json:"kind,omitempty"` // "" is WebDAV
+	URL      string         `json:"url"`
+	User     string         `json:"user,omitempty"`
+	Path     string         `json:"path,omitempty"`
+	S3       *savedS3       `json:"s3,omitempty"`
+	Gist     *savedGist     `json:"gist,omitempty"`
+	Repofile *savedRepofile `json:"repofile,omitempty"`
+	ETag     string         `json:"etag,omitempty"`
+	LastSync string         `json:"last_sync,omitempty"`
 	// Manual is set when the user turned automatic syncing off.
 	Manual            bool `json:"manual,omitempty"`
 	AllowInsecureHTTP bool `json:"allow_insecure_http,omitempty"`
@@ -81,6 +84,7 @@ type syncState struct {
 	allowInsecureHTTP bool
 	s3                s3Settings
 	gist              gistSettings
+	repofile          repofileSettings
 	// etag identifies the version of the file this computer last uploaded or
 	// downloaded, so an upload never replaces one it has not seen.
 	etag string
@@ -140,6 +144,11 @@ func (state *State) restoreSync(saved *savedSync) {
 			return
 		}
 		next.kind, next.gist = syncGist, saved.Gist.settings()
+	case savedKindRepofile:
+		if saved.Repofile == nil {
+			return
+		}
+		next.kind, next.repofile = syncRepofile, saved.Repofile.settings()
 	default:
 		next.url, next.user, next.path = saved.URL, saved.User, saved.Path
 	}
@@ -163,6 +172,8 @@ func (state *State) savedSyncValue() *savedSync {
 		saved.Kind, saved.S3 = savedKindS3, view.s3.saved()
 	case syncGist:
 		saved.Kind, saved.Gist = savedKindGist, view.gist.saved()
+	case syncRepofile:
+		saved.Kind, saved.Repofile = savedKindRepofile, view.repofile.saved()
 	default:
 		saved.URL, saved.User, saved.Path = view.url, view.user, view.path
 	}
@@ -176,7 +187,7 @@ func (state *State) savedSyncValue() *savedSync {
 // logins that reach the backup itself.
 func excludedFromBackup(name string) bool {
 	switch name {
-	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, backupPasswordSecret:
+	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, backupPasswordSecret:
 		return true
 	}
 	return false
@@ -670,7 +681,7 @@ func (state *State) clearSync() {
 	state.syncEpoch++
 	state.sync = syncState{}
 	if opened := state.secrets.vault; opened != nil {
-		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, backupPasswordSecret} {
+		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, backupPasswordSecret} {
 			_ = opened.Delete(name)
 		}
 	}
@@ -944,6 +955,10 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 		state.openGistConfigure()
 	case hitSyncConfigureGitee:
 		state.openGiteeConfigure()
+	case hitSyncConfigureGitea:
+		state.openGiteaConfigure()
+	case hitSyncConfigureGitLab:
+		state.openGitLabConfigure()
 	case hitSyncNow:
 		if state.sync.configured() {
 			state.syncNow()
@@ -1023,11 +1038,16 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			)
 		})
 		page.group(m.BackupGroupSync, func() {
-			page.actionRow(m.SyncRow, row, false,
+			// The services are six buttons: in a narrow card they fold under one
+			// another instead of leaving the card.
+			page.actionRowFlow(m.SyncRow, row, false,
 				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
+			)
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},

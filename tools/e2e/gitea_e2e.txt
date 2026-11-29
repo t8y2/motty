@@ -1,0 +1,51 @@
+# End to end: keep the encrypted backup in a repository on a self-hosted git
+# service, through the real settings page and the repository's REST API.
+#
+# The service is tools/fakegitea on loopback: it accepts one token (token
+# gitea-e2e), serves one repository (alice/backups) and makes a commit per
+# upload, logging each one. The headless build keeps secrets in memory, so the
+# vault here is not the operating system's keychain.
+#
+#   go build -o /tmp/fakegitea ./tools/fakegitea && /tmp/fakegitea 19001 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   export MOTTY_LANG=en
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/gitea_e2e.txt
+#
+# The run ends with the settings page showing where the backup is kept; the fake
+# service's log shows the commit that carried it.
+
+click "Settings"
+settle 300
+click "Backup & sync"
+settle 300
+click "Gitea"
+settle 400
+type gitea-e2e
+click "textfield:Server address (optional)"
+type http://127.0.0.1:19001
+click textfield:Repository
+type alice/backups
+click "textfield:Backup password"
+type correct horse battery
+click "Save"
+# Setting the service up tests the login and starts a first sync by itself.
+settle 6500
+click "Hosts"
+click "New Host"
+settle 500
+type Alpha from Gitea
+click textfield:Address
+type alpha.example.com
+click textfield:User
+type root
+click "Add Host"
+settle 300
+# No "Sync now": the change starts a sync by itself after a few seconds.
+settle 7500
+click "Settings"
+click "Backup & sync"
+settle 300
+texts alice/backups/motty/backup.mottybak
+texts Last synced
+layout
+shot /tmp/gitea-sync.png
