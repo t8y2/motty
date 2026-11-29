@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -208,21 +209,32 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 	d.owner.declareNoteExit(c)
 }
 
-// declareLocationRow declares a single-line bar showing the active document's
-// full path above the editor/preview area so users can see it without hovering.
+// locationFolder is the folder the document is in, which is what the location
+// row shows: the file's own name is the window title, so cutting a long folder
+// at its end never hides the name. The whole path stays in the row's hint.
+func (d *fileDocument) locationFolder() string {
+	dir := path.Dir(filepath.ToSlash(d.location))
+	if d.local {
+		dir = filepath.Dir(d.location)
+	}
+	if dir == "." || dir == "" {
+		return d.location
+	}
+	return dir
+}
+
+// declareLocationRow declares a single-line row with the folder of the active
+// document above the editor, so the path reads without hovering.
 func (d *fileDocument) declareLocationRow(c ui.C) {
 	if d.location == "" {
 		return
 	}
 	theme := d.owner.Theme()
-	hint := d.location
-	if d.source != "" {
-		hint = d.source + " · " + d.location
-	}
+	folder := d.locationFolder()
 	ui.Row(c).FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
-		ui.Text(c, d.location).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
+		ui.Text(c, folder).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 			Ellipsis().LineHeight(20).Grow(1).
-			HitWith(hitDocumentPath, d.location, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: hint})
+			HitWith(hitDocumentPath, folder, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.location})
 	})
 }
 

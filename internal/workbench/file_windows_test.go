@@ -147,11 +147,11 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 					}
 					if hit.ID == hitDocumentPath {
 						foundPath = true
-						if hit.Label != d.location {
-							t.Fatalf("document path label = %q, want %q", hit.Label, d.location)
+						if hit.Label != d.locationFolder() || !strings.HasPrefix(d.location, hit.Label) {
+							t.Fatalf("document path label = %q, want the folder of %q", hit.Label, d.location)
 						}
-						if hit.Hint != d.source+" · "+d.location {
-							t.Fatalf("document path hint = %q, want %q", hit.Hint, d.source+" · "+d.location)
+						if hit.Hint != d.location {
+							t.Fatalf("document path hint = %q, want the whole path %q", hit.Hint, d.location)
 						}
 						checkBounds(hit.Bounds)
 					}
