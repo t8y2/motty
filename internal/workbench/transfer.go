@@ -363,6 +363,9 @@ func (state *State) endTransfer(session *Session) {
 	// waiting on another tab must not be handed back to the transfer that just
 	// ended, and closing that tab must not dismiss the one that takes its place.
 	transfer := session.transfer
+	if tracer, ok := transfer.engine.(zmodem.Tracer); ok {
+		session.lastTransferTrace = tracer.Trace()
+	}
 	session.transfer = fileTransfer{}
 	if transfer.engine != nil && session.term != nil {
 		session.term.transferLeftover = append(session.term.transferLeftover[:0], transfer.engine.Leftover()...)
@@ -1033,4 +1036,14 @@ func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
 				ui.Button(c, cancel).Small().Secondary().Hit(spec.cancel, cancel)
 			})
 		})
+}
+
+// transferTrace is what the session's newest ZMODEM transfer sent and heard: the
+// running one while it runs, else the one that ended last. It is empty for a
+// tab that has not transferred, and for TRZSZ, which keeps no frame trace.
+func (session *Session) transferTrace() []string {
+	if tracer, ok := session.transfer.engine.(zmodem.Tracer); ok && session.transfer.phase != transferNone {
+		return tracer.Trace()
+	}
+	return session.lastTransferTrace
 }

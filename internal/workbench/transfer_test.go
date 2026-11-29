@@ -423,6 +423,14 @@ func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
 	if session.transfer.phase != transferNone || !strings.Contains(screenText(state, 0), "failed") {
 		t.Fatalf("phase %d, screen %q", session.transfer.phase, screenText(state, 0))
 	}
+	// A transfer that gave up leaves its frames for the log and the report.
+	trace := strings.Join(session.transferTrace(), "\n")
+	if !strings.Contains(trace, "timeout") || !strings.Contains(trace, "rx ZRQINIT") {
+		t.Fatalf("the failed transfer left no trace: %q", trace)
+	}
+	if log := string(appendConnectionLog(nil, session)); !strings.Contains(log, "Last ZMODEM transfer") || !strings.Contains(log, "timeout") {
+		t.Fatalf("the connection log lacks the transfer trace:\n%s", log)
+	}
 }
 
 func TestAnotherTabCanTransferWhileOneIsAlreadyRunning(t *testing.T) {

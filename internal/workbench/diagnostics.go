@@ -185,6 +185,9 @@ func (state *State) diagnosticReport() string {
 		}
 		status := session.conn.Status()
 		report.Fact("  phase", phaseName(status.Phase))
+		for _, line := range session.transferTrace() {
+			report.Fact("  zmodem", line)
+		}
 		if status.Method != "" {
 			report.Fact("  method", status.Method)
 		}

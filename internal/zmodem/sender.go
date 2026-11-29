@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 )
 
@@ -43,10 +44,13 @@ type Sender struct {
 	files   []SendFile
 	options SendOptions
 
-	state  senderState
-	index  int
-	wide   bool
-	window int
+	state senderState
+	index int
+	wide  bool
+	// control is the receiver's request to escape every control character.
+	control bool
+	window  int
+	trace   trace
 
 	position uint32
 	// waitAck is set after a subpacket the receiver has to answer, until it does.
@@ -88,12 +92,24 @@ func (s *Sender) Progress() Progress {
 
 func (s *Sender) Close() {}
 
+// Trace is the frames exchanged most recently, and the state the sender is in.
+func (s *Sender) Trace() []string {
+	lines := s.trace.lines()
+	state := "state: " + s.state.String() + ", position " + strconv.FormatUint(uint64(s.position), 10) +
+		", files sent " + strconv.Itoa(s.sent)
+	if s.control {
+		state += ", escaping control characters"
+	}
+	return append(lines, state)
+}
+
 // Timeout says again what the receiver has not answered.
 func (s *Sender) Timeout() {
 	if s.finished {
 		return
 	}
 	s.timeouts++
+	s.trace.add(traceEntry{kind: traceTimeout, note: "in state: " + s.state.String()})
 	if s.timeouts > maxTimeouts {
 		s.out = append(s.out, cancelSequence...)
 		s.fail(ErrTimeout)
@@ -102,6 +118,7 @@ func (s *Sender) Timeout() {
 	switch s.state {
 	case sWaitRPOS, sWaitEOF, sWaitFIN:
 		s.out = append(s.out, s.last...)
+		s.trace.note("tx repeat", uint32(len(s.last)))
 	case sData:
 		// The receiver drives recovery of lost data, but an acknowledgement
 		// that was lost is the sender's to ask for again.
@@ -117,6 +134,7 @@ func (s *Sender) Cancel() {
 		return
 	}
 	s.out = append(s.out, cancelSequence...)
+	s.trace.note("tx cancel", 0)
 	s.fail(ErrCancelled)
 }
 
@@ -138,10 +156,13 @@ func (s *Sender) Feed(data []byte) {
 		switch s.p.step(b) {
 		case evHeader:
 			s.badRun, s.timeouts = 0, 0
+			s.trace.rx(s.p.hdr.kind, s.p.hdr.position)
 			s.header(s.p.hdr)
 		case evBadHeader, evBadData:
+			s.trace.add(traceEntry{kind: traceBad, note: "header"})
 			s.bad()
 		case evCancel:
+			s.trace.note("rx cancel", 0)
 			s.skipBS = true
 			s.fail(ErrPeerCancelled)
 		}
@@ -160,6 +181,7 @@ func (s *Sender) header(h header) {
 		switch s.state {
 		case sWaitRINIT:
 			s.wide = h.flags[3]&canFC32 != 0
+			s.control = h.flags[3]&escCtl != 0
 			s.window = s.options.Window
 			if buffer := int(h.flags[0]) | int(h.flags[1])<<8; buffer > 0 {
 				s.window = max(min(s.window, buffer), s.options.BlockSize)
@@ -191,7 +213,8 @@ func (s *Sender) header(h header) {
 		}
 		s.position, s.waitAck, s.blocks = h.position, false, 0
 		s.state = sData
-		s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide)
+		s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
+		s.trace.tx(zDATA, s.position)
 		s.fill()
 	case zACK:
 		if s.state == sData && s.waitAck && h.position >= s.ackPos {
@@ -224,7 +247,7 @@ func (s *Sender) header(h header) {
 		case sWaitRPOS, sWaitEOF, sWaitFIN:
 			s.out = append(s.out, s.last...)
 		case sData:
-			s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide)
+			s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
 			s.waitAck = false
 			s.fill()
 		}
@@ -238,6 +261,7 @@ func (s *Sender) startFile() {
 	if s.index >= len(s.files) {
 		start := len(s.out)
 		s.out = appendHexHeader(s.out, zFIN, [4]byte{})
+		s.trace.tx(zFIN, 0)
 		s.remember(start)
 		s.state = sWaitFIN
 		return
@@ -259,8 +283,9 @@ func (s *Sender) sendFileHeader() {
 	}
 	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d", cleanName(file.Name), file.Size, mtime, file.Mode&0o7777|0o100000, len(s.files)-s.index, remaining)
 	start := len(s.out)
-	s.out = appendBinaryHeader(s.out, zFILE, [4]byte{0, 0, 0, 1}, s.wide) // ZF0 = binary transfer
-	s.out = appendSubpacket(s.out, []byte(info), zcrcw, s.wide)
+	s.out = appendBinaryHeader(s.out, zFILE, [4]byte{0, 0, 0, 1}, s.wide, s.control) // ZF0 = binary transfer
+	s.out = appendSubpacket(s.out, []byte(info), zcrcw, s.wide, s.control)
+	s.trace.tx(zFILE, uint32(s.index))
 	s.remember(start)
 }
 
@@ -272,6 +297,7 @@ func (s *Sender) nextFile() {
 	if s.index >= len(s.files) {
 		start := len(s.out)
 		s.out = appendHexHeader(s.out, zFIN, [4]byte{})
+		s.trace.tx(zFIN, 0)
 		s.remember(start)
 		s.state = sWaitFIN
 		return
@@ -310,14 +336,18 @@ func (s *Sender) fill() {
 		case s.blocks%ackEvery == 0:
 			end = zcrcq
 		}
-		s.out = appendSubpacket(s.out, block, end, s.wide)
+		s.out = appendSubpacket(s.out, block, end, s.wide, s.control)
 		s.position += uint32(n)
+		if end != zcrcg {
+			s.trace.txData(end, s.position)
+		}
 		switch end {
 		case zcrcq:
 			s.waitAck, s.ackPos = true, s.position
 		case zcrce:
 			start := len(s.out)
-			s.out = appendBinaryHeader(s.out, zEOF, positionBytes(s.position), s.wide)
+			s.out = appendBinaryHeader(s.out, zEOF, positionBytes(s.position), s.wide, s.control)
+			s.trace.tx(zEOF, s.position)
 			s.remember(start)
 			s.state = sWaitEOF
 			return

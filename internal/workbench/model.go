@@ -439,6 +439,9 @@ type Session struct {
 	reconnectText      string
 	reconnectSecond    int64
 	connectionStory    []connectionEvent
+	// lastTransferTrace is how the newest file transfer of this tab went, frame
+	// by frame, kept for the connection log and the diagnostics report.
+	lastTransferTrace []string
 
 	// logRecordID is the stable identifier of this tab's row in the session
 	// journal. It is a random value, not the integer session ID: a tab keeps it
