@@ -20,8 +20,8 @@ func enableRefreshTestTrees(t *testing.T, state *State, w *sftpWindow, remote *w
 	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
 	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
 	remote.mu.Unlock()
-	w.enableDirectoryTree(0, w.view.lfolder.path)
-	w.enableDirectoryTree(1, w.view.path)
+	w.view.enableDirectoryTree(0, w.view.lfolder.path)
+	w.view.enableDirectoryTree(1, w.view.path)
 	waitDirectoryTree(t, state, w, host.windows[0].view, func() bool {
 		local := directoryTreeTestNode(w, true, w.view.lfolder.path)
 		current := directoryTreeTestNode(w, false, w.view.path)
@@ -40,7 +40,7 @@ func TestSFTPDirectoryTreeReexpandRereadsEmptyLocalAndRemoteFolders(t *testing.T
 			}
 			side := sideIndex(localSide)
 			node := directoryTreeTestNode(w, localSide, location)
-			w.flattenDirectoryTree(side)
+			w.view.flattenDirectoryTree(side)
 			sftpTreeActivate(t, w, w.directoryTree[side].tree.DisclosureID(directoryTreeIndex(w, localSide, location)))
 			waitDirectoryTree(t, state, w, host.windows[0].view, func() bool { return node.loaded && !node.loading })
 			if !w.directoryTree[side].tree.Node(directoryTreeIndex(w, localSide, location)).Branch {
@@ -56,10 +56,95 @@ func TestSFTPDirectoryTreeReexpandRereadsEmptyLocalAndRemoteFolders(t *testing.T
 			}
 			sftpTreeActivate(t, w, w.directoryTree[side].tree.DisclosureID(directoryTreeIndex(w, localSide, location)))
 			waitDirectoryTree(t, state, w, host.windows[0].view, func() bool { return node.loaded && !node.loading })
-			if len(node.children) != 1 || node.children[0].name != "external" {
+			var external *sftpTreeNode
+			for _, child := range node.children {
+				if child.name == "external" && !child.isFile {
+					external = child
+					break
+				}
+			}
+			if external == nil {
 				t.Fatalf("reopened folder retained stale children: %+v", node.children)
 			}
 		})
+	}
+}
+
+func TestSFTPDirectoryTreeDockedViewPumpAcceptsRemoteResult(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	if view.detached != nil {
+		t.Fatal("the docked view unexpectedly belongs to a dual-pane window")
+	}
+	tree := &view.directoryTree[1]
+	tree.enabled = true
+	node := &sftpTreeNode{path: "/home/test", name: "test", expanded: true}
+	tree.roots = []*sftpTreeNode{node}
+	tree.nodes = map[string]*sftpTreeNode{node.path: node}
+
+	view.loadDirectoryTreeNode(1, node)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return node.loaded && !node.loading && len(tree.requests) == 0
+	})
+	var docs *sftpTreeNode
+	for _, child := range node.children {
+		if child.name == "docs" && !child.isFile {
+			docs = child
+			break
+		}
+	}
+	if docs == nil {
+		t.Fatalf("the docked view did not receive its remote tree result: %+v", node.children)
+	}
+}
+
+func TestSFTPDirectoryTreeDockedViewObservesLocalListing(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	directory := t.TempDir()
+	if err := os.Mkdir(filepath.Join(directory, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tree := &view.directoryTree[0]
+	tree.enabled = true
+	node := &sftpTreeNode{path: directory, name: "root"}
+	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, directory): node}
+
+	state.listLocal(view, directory)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.lfolder.path == directory && node.loaded
+	})
+	if len(node.children) != 1 || node.children[0].name != "child" {
+		t.Fatalf("the docked view did not observe its local tree listing: %+v", node.children)
+	}
+}
+
+func TestSFTPDirectoryTreeClosingDockedViewRetiresGenerations(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	localTree, remoteTree := &view.directoryTree[0], &view.directoryTree[1]
+	localGeneration, remoteGeneration := localTree.generation+1, remoteTree.generation+1
+	localNode := &sftpTreeNode{path: t.TempDir(), name: "local", loading: true, requestID: 7}
+	remoteNode := &sftpTreeNode{path: "/home/test", name: "test", loading: true, requestID: sftpDirectoryTreeRequestBit | 8}
+	localTree.nodes = map[string]*sftpTreeNode{localNode.path: localNode}
+	remoteTree.enabled = true
+	remoteTree.nodes = map[string]*sftpTreeNode{remoteNode.path: remoteNode}
+	remoteTree.requests = map[uint64]string{remoteNode.requestID: remoteNode.path}
+
+	state.closeSFTP(session)
+	if session.files != nil || !view.closed {
+		t.Fatal("closing the docked panel did not close its view")
+	}
+	if localTree.generation != localGeneration || remoteTree.generation != remoteGeneration {
+		t.Fatalf("closing did not retire both tree generations: local=%d remote=%d", localTree.generation, remoteTree.generation)
+	}
+	if len(remoteTree.requests) != 0 || localNode.loading || remoteNode.loading {
+		t.Fatal("closing retained pending directory tree reads")
+	}
+	view.applyLocalDirectoryTreeResult(localTree, localNode, localGeneration-1, 7, localNode.path, []sftpclient.Entry{{Name: "stale", Mode: os.ModeDir}}, false, nil)
+	view.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: remoteNode.path, ListID: remoteNode.requestID})
+	if len(localNode.children) != 0 || len(remoteNode.children) != 0 {
+		t.Fatal("a closed docked view accepted a late directory tree result")
 	}
 }
 
@@ -80,7 +165,7 @@ func TestSFTPDirectoryTreeRemoteMutationInvalidatesCachedNodesAndOldReads(t *tes
 	if !node.expanded || tree.selectedPath != node.path || tree.nodes[node.path] != node {
 		t.Fatal("cache invalidation discarded expansion, selection or node identity")
 	}
-	if w.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id}) {
+	if w.view.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id}) {
 		t.Fatal("a tree read started before the mutation was accepted")
 	}
 }
@@ -94,11 +179,11 @@ func TestSFTPDirectoryTreeRefreshPreservesTheRevealIntent(t *testing.T) {
 	tree.nodes = map[string]*sftpTreeNode{node.path: node}
 	tree.revealSelected = false
 
-	w.loadExpandedDirectoryTree(false)
+	w.view.loadExpandedDirectoryTree(false)
 	if tree.revealSelected {
 		t.Fatal("a background tree refresh changed the user's reveal intent")
 	}
-	w.clearDirectoryTreeRequests()
+	w.view.clearDirectoryTreeRequests()
 }
 
 func TestReplacingAnSFTPWorkerDropsOldDirectoryTreeRequests(t *testing.T) {
@@ -110,7 +195,7 @@ func TestReplacingAnSFTPWorkerDropsOldDirectoryTreeRequests(t *testing.T) {
 	tree.requests = map[uint64]string{node.requestID: node.path}
 	generation := tree.generation
 
-	w.clearDirectoryTreeRequests()
+	w.view.clearDirectoryTreeRequests()
 	if tree.generation == generation || len(tree.requests) != 0 || node.loading {
 		t.Fatalf("old worker request was not retired: generation=%d->%d requests=%v loading=%v", generation, tree.generation, tree.requests, node.loading)
 	}
@@ -144,8 +229,8 @@ func TestSFTPDirectoryTreeNewerListingSupersedesRemoteDisclosure(t *testing.T) {
 	node := &sftpTreeNode{path: "/cached", loading: true, requestID: id}
 	tree.nodes = map[string]*sftpTreeNode{node.path: node}
 	tree.requests = map[uint64]string{id: node.path}
-	w.observeDirectoryTreeListing(false, node.path, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
-	w.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id})
+	w.view.observeDirectoryTreeListing(false, node.path, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
+	w.view.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: node.path, ListID: id})
 	if len(node.children) != 1 || node.children[0].name != "new" {
 		t.Fatal("an older disclosure read overwrote the newer main listing")
 	}
@@ -160,7 +245,7 @@ func TestSFTPDirectoryTreeListingKeepsAnotherNodesRead(t *testing.T) {
 	node := &sftpTreeNode{path: "/cached", requestID: id}
 	tree.nodes = map[string]*sftpTreeNode{node.path: node}
 	tree.requests = map[uint64]string{id: "/other"}
-	w.observeDirectoryTreeListing(false, node.path, nil)
+	w.view.observeDirectoryTreeListing(false, node.path, nil)
 	if tree.requests[id] != "/other" {
 		t.Fatal("observing a node canceled another node's background read")
 	}
@@ -252,7 +337,7 @@ func TestSFTPDirectoryTreeRefreshResolvesLocalAlias(t *testing.T) {
 		directoryTreePathKey(true, aliasRoot): root,
 		directoryTreePathKey(true, canonical): node,
 	}
-	w.observeDirectoryTreeListing(true, filepath.Join(aliasRoot, "canonical"), []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
+	w.view.observeDirectoryTreeListing(true, filepath.Join(aliasRoot, "canonical"), []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
 	child := tree.nodes[directoryTreePathKey(true, filepath.Join(canonical, "new"))]
 	if child == nil || child.name != "new" {
 		t.Fatalf("refresh through an alias did not record the child under its canonical path: %+v", node.children)
@@ -287,23 +372,22 @@ func TestSFTPDirectoryTreeNewerListingSupersedesLocalDisclosure(t *testing.T) {
 	tree.enabled = true
 	node := &sftpTreeNode{path: directory, loading: true, requestID: 7}
 	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, directory): node}
-	w.observeDirectoryTreeListing(true, directory, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
-	w.applyLocalDirectoryTreeResult(tree, node, tree.generation, 7, directory, nil, false, nil)
+	w.view.observeDirectoryTreeListing(true, directory, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
+	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 7, directory, nil, false, nil)
 	if len(node.children) != 1 || node.children[0].name != "new" {
 		t.Fatal("an older local disclosure read overwrote the newer main listing")
 	}
 	// A second read of the same node also supersedes the first, even before
 	// either result has reached the window thread.
 	node.requestID, node.loading = 9, true
-	w.applyLocalDirectoryTreeResult(tree, node, tree.generation, 8, directory, nil, false, nil)
+	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 8, directory, nil, false, nil)
 	if !node.loading || len(node.children) != 1 {
 		t.Fatal("an older read finished a newer read of the same node")
 	}
-	w.closed = true
-	defer func() { w.closed = false }()
-	w.applyLocalDirectoryTreeResult(tree, node, tree.generation, 9, directory, nil, false, nil)
-	if !node.loading || len(node.children) != 1 {
-		t.Fatal("a closed window accepted a late local read")
+	w.view.close()
+	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 9, directory, nil, false, nil)
+	if len(node.children) != 1 {
+		t.Fatal("a closed view accepted a late local read")
 	}
 }
 
@@ -399,7 +483,7 @@ func TestSFTPDirectoryTreeRefreshLeavesRoomForNavigation(t *testing.T) {
 		}
 		entries = append(entries, sftpclient.Entry{Name: name, Mode: os.ModeDir})
 	}
-	w.observeDirectoryTreeListing(false, directory, entries)
+	w.view.observeDirectoryTreeListing(false, directory, entries)
 	for index := range 40 {
 		location := fmt.Sprintf("%s/branch-%02d", directory, index)
 		node := directoryTreeTestNode(w, false, location)
@@ -498,10 +582,10 @@ func TestSFTPDirectoryTreeNavigationFollowsInvalidatedCollapsedAncestors(t *test
 			waitDirectoryTree(t, state, w, host.windows[0].view, settled)
 			ancestor := directoryTreeTestNode(w, localSide, parent)
 			ancestor.expanded = false
-			w.invalidateDirectoryTree(localSide)
+			w.view.invalidateDirectoryTree(localSide)
 			w.navigate(localSide, target)
 			waitDirectoryTree(t, state, w, host.windows[0].view, settled)
-			w.flattenDirectoryTree(side)
+			w.view.flattenDirectoryTree(side)
 			if !sameDirectoryTreeLocation(localSide, w.folder(localSide).path, target) || !ancestor.expanded || directoryTreeIndex(w, localSide, target) < 0 {
 				t.Fatalf("navigation left its target behind a collapsed ancestor: expanded=%v selected=%q target=%q", ancestor.expanded, w.directoryTree[side].selectedPath, target)
 			}
@@ -544,7 +628,7 @@ func TestSFTPDirectoryTreeRefreshesAfterTerminalCommandKeepingExpansion(t *testi
 
 	// Expand /home/test/docs in the remote directory tree before running terminal commands.
 	docsNode := directoryTreeTestNode(w, false, "/home/test/docs")
-	w.flattenDirectoryTree(1)
+	w.view.flattenDirectoryTree(1)
 	sftpTreeActivate(t, w, w.directoryTree[1].tree.DisclosureID(directoryTreeIndex(w, false, "/home/test/docs")))
 	waitDirectoryTree(t, state, w, host.windows[0].view, func() bool {
 		return docsNode.expanded && docsNode.loaded && !docsNode.loading

@@ -63,7 +63,7 @@ func TestSFTPReturnToRootKeepsDirectoryTreeStableDuringPrefetchRefresh(t *testin
 	state, w, remote, host, _ := dualSFTPFixture(t, 1)
 	when := time.Unix(1_700_000_000, 0)
 	setupLinuxRootFixture(t, remote, when)
-	w.enableDirectoryTree(1, w.view.path)
+	w.view.enableDirectoryTree(1, w.view.path)
 	waitDirectoryTree(t, state, w, host.windows[0].view, func() bool {
 		root := directoryTreeTestNode(w, false, "/")
 		return root != nil && root.loaded && directoryTreeTestNode(w, false, "/bin") != nil && len(w.directoryTree[1].requests) == 0
@@ -265,7 +265,7 @@ func TestSFTPDirectoryTreeRefreshKeepsExpandedSymlinkBranch(t *testing.T) {
 	root.requestID = id
 
 	// Initial ReadDir result with LinksPending=true (bin is not yet known to be a dir).
-	if !w.acceptDirectoryTreeResult(sftpclient.Result{
+	if !w.view.acceptDirectoryTreeResult(sftpclient.Result{
 		Operation:    sftpclient.OperationList,
 		Path:         "/",
 		ListID:       id,
@@ -283,7 +283,7 @@ func TestSFTPDirectoryTreeRefreshKeepsExpandedSymlinkBranch(t *testing.T) {
 	}
 
 	// FollowUp arrives with resolved symlink target.
-	if !w.acceptDirectoryTreeResult(sftpclient.Result{
+	if !w.view.acceptDirectoryTreeResult(sftpclient.Result{
 		Operation:  sftpclient.OperationList,
 		Path:       "/",
 		ListID:     id,

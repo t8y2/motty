@@ -95,25 +95,26 @@ func (state *State) copySFTPSelection(view *sftpView) (bool, error) {
 	if folder.searching() {
 		return false, nil
 	}
-	var selected []sftpclient.Entry
-	for index := range folder.rows {
-		if folder.rows[index].selected {
-			selected = append(selected, folder.rows[index].entry)
-		}
+	// The rows helper answers the context menu's tree entry when the menu came
+	// from a directory-tree row, whose row the hidden list does not carry.
+	selected := selectedSFTPRows(view)
+	entries := make([]sftpclient.Entry, 0, len(selected))
+	for _, row := range selected {
+		entries = append(entries, row.entry)
 	}
-	if len(selected) == 0 {
+	if len(entries) == 0 {
 		return false, nil
 	}
 	if !view.local {
 		state.setSFTPRemoteClipboard(sftpClipboard{
 			view: view, sourceDir: folder.path, server: view.transferServer, address: view.transferAddress,
-			open: view.openFiles, entries: selected,
+			open: view.openFiles, entries: entries,
 		})
 		return true, nil
 	}
 	state.setSFTPRemoteClipboard(sftpClipboard{})
-	paths := make([]string, len(selected))
-	for index, entry := range selected {
+	paths := make([]string, len(entries))
+	for index, entry := range entries {
 		paths[index] = filepath.Join(folder.path, entry.Name)
 	}
 	return true, state.options.SetClipboardFiles(paths)
@@ -130,16 +131,15 @@ func (state *State) cutSFTPSelection(view *sftpView) bool {
 	if folder.searching() {
 		return false
 	}
-	var selected []sftpclient.Entry
-	for index := range folder.rows {
-		if folder.rows[index].selected {
-			selected = append(selected, folder.rows[index].entry)
-		}
+	selected := selectedSFTPRows(view)
+	entries := make([]sftpclient.Entry, 0, len(selected))
+	for _, row := range selected {
+		entries = append(entries, row.entry)
 	}
-	if len(selected) == 0 {
+	if len(entries) == 0 {
 		return false
 	}
-	state.setSFTPRemoteClipboard(sftpClipboard{local: true, cut: true, sourceDir: folder.path, entries: selected})
+	state.setSFTPRemoteClipboard(sftpClipboard{local: true, cut: true, sourceDir: folder.path, entries: entries})
 	return true
 }
 

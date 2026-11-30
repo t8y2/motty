@@ -95,6 +95,10 @@ type sftpMenu struct {
 	open    bool
 	session uint32
 	at      gfx.Point
+	// treeEntry is set when the menu came from a directory-tree row. It makes
+	// the menu act on that row rather than on the list's (hidden) selection.
+	treeEntry *sftpTreeNode
+	treeSide  int
 }
 
 // sftpMenuPointer opens the file list menu on a secondary press. On the
@@ -119,6 +123,32 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	}
 	view := session.files
 	folder := view.active()
+	if node, side, ok := view.directoryTreeNode(event.Target); ok {
+		if view.dialog != sftpDialogNone || view.busy && !view.local {
+			return gfx.EventResult{Handled: true}, true
+		}
+		// The tree node is the menu's subject: make it the selection so every
+		// entry action (open, download, rename, delete, ...) applies to that
+		// file or folder, just as a right-click on the row in the list would.
+		view.menuEntry, view.menuEntrySet, view.menuEntryPanel = node.row, true, true
+		tree := &view.directoryTree[side]
+		// Highlight the clicked row but don't scroll: the row is already under
+		// the pointer, and scrolling is what made the tree appear to jump.
+		tree.selectedPath, tree.revealSelected = node.path, false
+		// Point the folder at the node's parent, as the list's folder always is
+		// the parent of its selected rows: every entry action builds the node's
+		// own path as folder.path + name, without navigating. Navigating is
+		// what made the tree jump; the tree's structure and scroll stay put.
+		directory := path.Dir(node.path)
+		if !sameDirectoryTreePath(view.local, folder.path, directory) {
+			folder.path = directory
+		}
+		folder.clearSelection()
+		view.setItemCountStatus(state.messages.SFTPItemsFmt, 1)
+		state.sftpMenu = sftpMenu{open: true, session: session.ID, at: state.terminalMenu.pointer,
+			treeEntry: node, treeSide: side}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
 	index, listRow := folder.listRow(event.Target)
 	if !listRow && !background {
 		if event.Target.Scope() != hitSFTPEntryList {
@@ -138,6 +168,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		folder.listNeedsSeed = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
+	view.menuEntrySet = false
 	if background {
 		folder.clearSelection()
 		view.setItemCountStatus(state.messages.SFTPItemsFmt, 0)
@@ -161,14 +192,27 @@ func (state *State) sftpMenuView() (*Session, *sftpView, bool) {
 	return session, session.files, true
 }
 
+func (state *State) clearSFTPMenuEntry() {
+	for index := range state.sessions {
+		if view := state.sessions[index].files; view != nil && view.menuEntryPanel {
+			view.menuEntrySet, view.menuEntryPanel = false, false
+		}
+	}
+}
+
 func (state *State) declareSFTPMenu(c ui.C) {
 	if !state.sftpMenu.open {
+		state.clearSFTPMenuEntry()
 		return
 	}
 	session, view, ok := state.sftpMenuView()
 	if !ok {
 		state.sftpMenu.open = false
+		state.clearSFTPMenuEntry()
 		return
+	}
+	if state.sftpMenu.treeEntry != nil {
+		view.menuEntry, view.menuEntrySet, view.menuEntryPanel = state.sftpMenu.treeEntry.row, true, true
 	}
 	rows := state.sftpMenuRows(session, view)
 	state.declareRowsMenu(c, &state.sftpMenu.open, state.sftpMenu.at, hitSFTPMenuDismiss, &rows, state.chooseSFTPMenu)

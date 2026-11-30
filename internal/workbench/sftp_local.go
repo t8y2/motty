@@ -153,8 +153,8 @@ func (state *State) refreshLocalDirectory(view *sftpView) error {
 }
 
 func (state *State) invalidateLocalDirectoryTree(view *sftpView, dir string) {
-	if view.detached != nil && sameDirectoryTreeLocation(true, view.lfolder.path, dir) {
-		view.detached.invalidateDirectoryTree(true)
+	if sameDirectoryTreeLocation(true, view.lfolder.path, dir) {
+		view.invalidateDirectoryTree(true)
 	}
 }
 
@@ -292,7 +292,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 			coverage.skipped++
 			continue
 		}
-		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
+		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime(), LocalHidden: localFileHidden(item.Name(), info)}
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {
@@ -399,11 +399,9 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	state.loadTypeIcons(view, listing.rows)
 	folder.localCoverage = listing.coverage
 	folder.crumbs = prepareLocalCrumbs(folder.crumbs, listing.dir)
-	if view.detached != nil {
-		view.detached.observeDirectoryTreeListing(true, listing.dir, listing.entries)
-		if changed {
-			view.detached.syncDirectoryTreeToPath(true, listing.dir)
-		}
+	view.observeDirectoryTreeListing(true, listing.dir, listing.entries)
+	if changed {
+		view.syncDirectoryTreeToPath(true, listing.dir)
 	}
 	state.applySFTPFilter(view, folder, !keepPlace)
 	state.finishSFTPNavigation(view, true, place, restore, listing.navigation)
@@ -672,6 +670,9 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 		view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
 		state.listLocal(view, edit.directory)
 	}
+	// The tree branch holding the renamed entry rereads it: a tree row keeps
+	// the old name otherwise, and the draft's folder may not be the shown one.
+	view.refreshDirectoryTreeNode(true, edit.directory)
 	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
 	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
 	return true

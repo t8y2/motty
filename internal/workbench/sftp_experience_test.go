@@ -115,6 +115,7 @@ func TestSFTPColumnOrderAppliesToSidebarAndDetachedWindow(t *testing.T) {
 	}
 
 	w := &sftpWindow{owner: state, session: *session, view: session.files}
+	w.directoryTree = &w.view.directoryTree
 	canvas = gfx.Canvas{}
 	w.paint(&canvas, gfx.Size{Width: 600, Height: 500})
 	sizeHeader, sizeOK = hitByID(&canvas, sftpWindowSortHits[1].At(int(sftpColumnSize)))
@@ -243,6 +244,7 @@ func TestSFTPWindowColumnVisibilityMatchesSidebarSettings(t *testing.T) {
 	}})
 	session.files.selected = -1
 	w := &sftpWindow{owner: state, session: *session, view: session.files}
+	w.directoryTree = &w.view.directoryTree
 	hiddenValues := []string{session.files.rows[0].cells[2], session.files.rows[0].cells[3]}
 
 	paint := func() (*gfx.Canvas, map[string]bool) {

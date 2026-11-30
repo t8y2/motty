@@ -296,7 +296,7 @@ func TestSFTPDirectoryTreeRefreshPrunesRemovedNodes(t *testing.T) {
 	tree.requests = map[uint64]string{1: descendant.path}
 	tree.selectedPath = descendant.path
 
-	w.setDirectoryTreeChildren(tree, true, root, nil, false)
+	w.view.setDirectoryTreeChildren(tree, true, root, nil, false)
 	if tree.nodes[directoryTreePathKey(true, removed.path)] != nil ||
 		tree.nodes[directoryTreePathKey(true, descendant.path)] != nil ||
 		len(tree.requests) != 0 {
@@ -321,8 +321,8 @@ func TestSFTPDirectoryTreeRejectsLateLocalResultForRecreatedPath(t *testing.T) {
 	}
 	tree.selectedPath = root.path
 
-	w.setDirectoryTreeChildren(tree, true, root, nil, false)
-	w.setDirectoryTreeChildren(tree, true, root, []sftpclient.Entry{
+	w.view.setDirectoryTreeChildren(tree, true, root, nil, false)
+	w.view.setDirectoryTreeChildren(tree, true, root, []sftpclient.Entry{
 		{Name: oldNode.name, Mode: os.ModeDir | 0o755},
 	}, false)
 	replacement := root.children[0]
@@ -330,7 +330,7 @@ func TestSFTPDirectoryTreeRejectsLateLocalResultForRecreatedPath(t *testing.T) {
 		t.Fatal("same-name refresh did not create a replacement node")
 	}
 
-	w.applyLocalDirectoryTreeResult(tree, oldNode, tree.generation, oldNode.requestID, oldNode.path, []sftpclient.Entry{
+	w.view.applyLocalDirectoryTreeResult(tree, oldNode, tree.generation, oldNode.requestID, oldNode.path, []sftpclient.Entry{
 		{Name: "stale-child", Mode: os.ModeDir | 0o755},
 	}, false, nil)
 	if replacement.loaded || len(replacement.children) != 0 {
@@ -391,13 +391,14 @@ func TestSFTPDirectoryTreeWidthKeepsFileListUsable(t *testing.T) {
 	if !show || treeWidth < directoryTreeMinWidth || width-treeWidth-directoryTreeGap < directoryListMinWidth {
 		t.Fatalf("tree=%v show=%v leaves an unusable file list at pane width %v", treeWidth, show, width)
 	}
-	if got := directoryTreeDisplayDepth(maxDirectoryTreeDepth, treeWidth); got > 8 {
+	if got := directoryTreeDisplayDepth(maxDirectoryTreeDepth, treeWidth, directoryTreeLabelReserve); got > 8 {
 		t.Fatalf("deep tree indentation leaves no room for labels: depth %d at width %v", got, treeWidth)
 	}
 }
 
 func TestSFTPDirectoryTreeIndentsByDisplayDepth(t *testing.T) {
-	w := &sftpWindow{}
+	w := &sftpWindow{view: &sftpView{}}
+	w.directoryTree = &w.view.directoryTree
 	tree := &w.directoryTree[0]
 	tree.visible = []sftpTreeVisibleRow{{node: &sftpTreeNode{key: 1, name: "deep"}, depth: 12}}
 	w.initDirectoryTreeState(0)
@@ -431,7 +432,7 @@ func TestSFTPDirectoryTreeBackgroundLoadKeepsUserSelection(t *testing.T) {
 	tree.requests = map[uint64]string{id: docs.path}
 	tree.selectedPath = docs.path
 
-	if !w.acceptDirectoryTreeResult(sftpclient.Result{
+	if !w.view.acceptDirectoryTreeResult(sftpclient.Result{
 		Operation:  sftpclient.OperationList,
 		Path:       docs.path,
 		ListID:     id,
@@ -472,7 +473,7 @@ func TestSFTPDirectoryTreeDepthLimitStopsFlattening(t *testing.T) {
 		node = child
 	}
 	tree.roots = []*sftpTreeNode{root}
-	if rows := w.flattenDirectoryTree(1); len(rows) != maxDirectoryTreeDepth+1 {
+	if rows := w.view.flattenDirectoryTree(1); len(rows) != maxDirectoryTreeDepth+1 {
 		t.Fatalf("flattened %d rows, want the %d the depth limit allows", len(rows), maxDirectoryTreeDepth+1)
 	}
 }

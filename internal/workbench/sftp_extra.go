@@ -522,13 +522,7 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.sftpClearCompleted = !state.sftpClearCompleted
 		state.save()
 	case hitSettingsDirectoryTree:
-		state.sftpDirectoryTree = !state.sftpDirectoryTree
-		state.save()
-		for _, window := range state.sftpWindows {
-			if window != nil && !window.closed {
-				window.setDirectoryTreeDefault(state.sftpDirectoryTree)
-			}
-		}
+		state.toggleSFTPDirectoryTree(nil)
 	case hitSettingsConfigureColumns:
 		state.openSFTPColumnSettings()
 	case hitSettingsDownloadDirectory:

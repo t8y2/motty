@@ -653,6 +653,13 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	local, index, ok := w.rowTarget(event.Target)
+	if !ok && event.Button == gfx.PointerButtonSecondary {
+		// The trees are part of both panes: a secondary press on one of their
+		// rows opens the file menu on that row, as a list row's press does.
+		if node, side, isTree := w.directoryTreeNodeAt(event.Target); isTree {
+			return w.openTreeEntryMenu(node, side, gfx.Point{X: event.X, Y: event.Y}, handled)
+		}
+	}
 	if !ok {
 		for side, id := range sftpWindowList {
 			if event.Target == id && event.Button == gfx.PointerButtonSecondary {
@@ -1482,7 +1489,7 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		}
 	}
 	if id == hitSFTPWindowMenuCopy {
-		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), w.activeLocal); err != nil {
+		if err := w.owner.copySFTPPaths(w.view, w.folder(w.activeLocal), w.activeLocal); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 func TestDetachedSFTPWindowAnimatesWhileDeleting(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	w := &sftpWindow{owner: state, session: *session, view: session.files}
+	w.directoryTree = &w.view.directoryTree
 	w.ui.split = ui.SplitterState{Ratio: .5}
 	w.view.lfolder.path = filepath.Clean(os.TempDir())
 	w.view.lfolder.rows = prepareSFTPRows(nil, []sftpclient.Entry{{Name: "local.txt"}})

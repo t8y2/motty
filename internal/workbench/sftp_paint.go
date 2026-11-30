@@ -59,6 +59,7 @@ type sftpPanelScratch struct {
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton ui.Box
+	tree                                             ui.Box
 	// How the List's rows were declared this paint: the column widths and the
 	// width of a row, which the header shares.
 	rowWidth     float32
@@ -106,6 +107,7 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	headerBounds := s.header.Rect()
 	canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
 	state.paintSFTPList(canvas, s, session, view)
+	state.paintSFTPPanelDirectoryTreeDrop(canvas, s, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	view.places.anchors[sideIndex(local)] = s.crumbs.Rect()
 	state.paintSFTPPanelDrag(canvas, s, view)
@@ -123,6 +125,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	}
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
+	treeMode := view.directoryTree[sideIndex(local)].enabled
 	session := s.session
 	view.reconcileSFTPRename(c.Canvas(), state.modal != modalNone)
 	state.measureSFTPColumnText(c.Canvas())
@@ -300,48 +303,67 @@ func (state *State) declareSFTPPanel(c ui.C) {
 		}
 		ui.Divider(c).Background(pal.line).MarginSides(2, 0, 3, 0)
 
-		// The rows are one Viva List, under a header that sorts them by a
-		// column. The List takes what the header leaves.
-		searching, rows := folder.searching(), folder.shownRows()
-		width := max(s.bounds.Width-2*sftpPad, 0)
-		visible := 0
-		if folder.listHeight > 0 {
-			visible = int(folder.listHeight / sftpRowHeight)
-		}
-		scrolls := len(rows) > visible && visible > 0
-		rowWidth := width
-		if scrolls {
-			rowWidth = max(rowWidth-10, 0)
-		}
-		s.rowWidth = rowWidth
-		columnAreaWidth := max(rowWidth-16, 0)
-		s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, c.Canvas(), columnAreaWidth, 0)
-		if !searching {
-			s.listHeader = ui.Row(c).Width(rowWidth).Height(sftpListHeaderHeight).Shrink(0).PadX(8).Items(ui.Center).Children(func() {
+		contentWidth := max(s.bounds.Width-2*sftpPad, 0)
+		if treeMode {
+			// The tree replaces the rows, not the columns above them: keep the
+			// same header and its divider geometry as the file list.
+			columnAreaWidth := max(contentWidth-16, 0)
+			s.rowWidth = contentWidth
+			s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, c.Canvas(), columnAreaWidth, 0)
+			s.listHeader = ui.Row(c).Width(contentWidth).Height(sftpListHeaderHeight).Shrink(0).PadX(8).Items(ui.Center).Children(func() {
 				for _, column := range state.sftpColumns.entries {
 					if column.Enabled {
 						state.declareSFTPColumnHeader(c, folder, int(column.Key), state.sftpColumnHeaderLabel(column.Key), s.columnWidths[column.Key])
 					}
 				}
 			})
-		}
-		folder.prepareSFTPList()
-		folder.seedSFTPListChoice()
-		if folder.listPendingFirst >= 0 {
-			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
-			folder.listPendingFirst = -1
-		}
-		s.listSlot = ui.List(c, &folder.list, len(rows), func(row ui.ListRow) {
-			state.declareSFTPListRow(row, folder, view, searching, rowWidth, s.columnWidths)
-		}).Grow(1).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
-			ScrollbarLabels(messages.SFTPFiles, "")
-		folder.seedSFTPListCurrent()
-		if folder.list.Changed() {
-			folder.takeSFTPListChoice()
-			state.afterSFTPListChoice(view, folder)
+			s.listSlot = ui.Box{}
+			s.tree = state.declareSFTPPanelDirectoryTree(c, view, contentWidth)
+		} else {
+			s.tree = ui.Box{}
+			// The rows are one Viva List, under a header that sorts them by a
+			// column. The List takes what the header leaves.
+			searching, rows := folder.searching(), folder.shownRows()
+			width := contentWidth
+			visible := 0
+			if folder.listHeight > 0 {
+				visible = int(folder.listHeight / sftpRowHeight)
+			}
+			scrolls := len(rows) > visible && visible > 0
+			rowWidth := width
+			if scrolls {
+				rowWidth = max(rowWidth-10, 0)
+			}
+			s.rowWidth = rowWidth
+			columnAreaWidth := max(rowWidth-16, 0)
+			s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, c.Canvas(), columnAreaWidth, 0)
+			if !searching {
+				s.listHeader = ui.Row(c).Width(rowWidth).Height(sftpListHeaderHeight).Shrink(0).PadX(8).Items(ui.Center).Children(func() {
+					for _, column := range state.sftpColumns.entries {
+						if column.Enabled {
+							state.declareSFTPColumnHeader(c, folder, int(column.Key), state.sftpColumnHeaderLabel(column.Key), s.columnWidths[column.Key])
+						}
+					}
+				})
+			}
+			folder.prepareSFTPList()
+			folder.seedSFTPListChoice()
+			if folder.listPendingFirst >= 0 {
+				folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
+				folder.listPendingFirst = -1
+			}
+			s.listSlot = ui.List(c, &folder.list, len(rows), func(row ui.ListRow) {
+				state.declareSFTPListRow(row, folder, view, searching, rowWidth, s.columnWidths)
+			}).Grow(1).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
+				ScrollbarLabels(messages.SFTPFiles, "")
+			folder.seedSFTPListCurrent()
+			if folder.list.Changed() {
+				folder.takeSFTPListChoice()
+				state.afterSFTPListChoice(view, folder)
+			}
 		}
 
-		{
+		if !treeMode {
 			// Reserve the same space for empty, single and multiple selections.
 			ui.Column(c).Shrink(0).Children(func() {
 				ui.Divider(c).Background(pal.line)
@@ -492,9 +514,312 @@ func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
 	state.paintSFTPColumnResize(canvas, s.columnArea, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
 }
 
+func (state *State) declareSFTPPanelDirectoryTree(c ui.C, view *sftpView, width float32) ui.Box {
+	side := sideIndex(view.local)
+	tree := &view.directoryTree[side]
+	if !tree.enabled {
+		tree.visible = tree.visible[:0]
+		return ui.Box{}
+	}
+	theme := state.Theme()
+	tree.bounds = gfx.Rect{Width: width}
+	rows := view.flattenDirectoryTree(side)
+	state.initSFTPPanelDirectoryTreeState(view, side)
+	tree.tree.Indent = sftpDirectoryTreeIndent
+	tree.contentWidth = max(width-14, 0)
+	// Match the file list's columns so a tree row paints the same size and
+	// modified-time values, at the same widths, as the list row it replaces.
+	tree.rowWidth = max(width-10, 0)
+	if state.sftpColumnResizeAvailable() {
+		columns := state.pendingSFTPColumnMetrics(view, view.folder(view.local), c.Canvas(), max(tree.rowWidth-16, 0), 0)
+		tree.sizeWidth, tree.modifiedWidth = columns[sftpColumnSize], columns[sftpColumnModified]
+	} else {
+		tree.sizeWidth, tree.modifiedWidth = state.sftpColumnWidths(tree.rowWidth)
+	}
+	if tree.revealSelected {
+		for index, row := range rows {
+			if sameDirectoryTreePath(view.local, row.node.path, tree.selectedPath) {
+				tree.tree.ScrollIntoView(index)
+				break
+			}
+		}
+		tree.revealSelected = false
+	}
+	frame := ui.Column(c).Width(width).Grow(1).Pad(2).Radius(cornerPx(6))
+	frame.Children(func() {
+		if len(rows) == 0 {
+			ui.Column(c).Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Text(c, state.messages.SFTPWindow.DirectoryTree).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground)
+			})
+			return
+		}
+		tree.c = c
+		tree.treeBox = ui.Tree(c, &tree.tree, len(rows), tree.label, tree.content).Grow(1).AlwaysScrollbars().ScrollbarSize(10).
+			ScrollbarLabels(state.messages.SFTPWindow.DirectoryTree, "")
+		state.sftpPanelDirectoryTreeChanges(view, side, rows)
+		tree.c = nil
+	})
+	return frame
+}
+
+func (state *State) initSFTPPanelDirectoryTreeState(view *sftpView, side int) {
+	tree := &view.directoryTree[side]
+	if tree.content != nil {
+		return
+	}
+	tree.tree.RowHeight = sftpDirectoryTreeRowHeight
+	tree.tree.Indent = sftpDirectoryTreeIndent
+	tree.tree.DisplayDepth = func(depth int) int {
+		return int(directoryTreeDisplayDepth(uint8(min(depth, 255)), tree.contentWidth, directoryTreeLabelReserve))
+	}
+	tree.tree.Key = func(index int) int {
+		if index < 0 || index >= len(tree.visible) {
+			return 0
+		}
+		return tree.visible[index].node.key
+	}
+	tree.tree.Node = func(index int) ui.TreeNode {
+		if index < 0 || index >= len(tree.visible) {
+			return ui.TreeNode{}
+		}
+		row := tree.visible[index]
+		return ui.TreeNode{
+			Depth: int(row.depth), Branch: !row.node.isFile, Expanded: row.node.expanded,
+			Selected: sameDirectoryTreePath(side == 0, row.node.path, tree.selectedPath),
+		}
+	}
+	tree.label = func(index int) string {
+		if index < 0 || index >= len(tree.visible) {
+			return ""
+		}
+		node := tree.visible[index].node
+		switch {
+		case node.err != "":
+			return fmt.Sprintf(state.messages.SFTPWindow.DirectoryTreeLoadFailedFmt, node.name, node.err)
+		case node.truncated:
+			return node.name + " · " + state.messages.SFTPWindow.DirectoryTreeTruncated
+		}
+		return node.name
+	}
+	tree.content = func(index int) {
+		if index < 0 || index >= len(tree.visible) || tree.c == nil {
+			return
+		}
+		state.declareSFTPPanelDirectoryTreeRow(tree.c, view, tree, index)
+	}
+}
+
+func (state *State) declareSFTPPanelDirectoryTreeRow(c ui.C, view *sftpView, tree *sftpDirectoryTree, index int) {
+	node := tree.visible[index].node
+	depth := directoryTreeDisplayDepth(uint8(min(tree.visible[index].depth, 255)), tree.contentWidth, directoryTreeLabelReserve)
+	state.declareSFTPTreeEntry(c, view, tree.tree.RowID(index), node, depth, tree.rowWidth, tree.sizeWidth, tree.modifiedWidth)
+}
+
+// declareSFTPTreeEntry paints one tree row with the same icon, name colour and
+// size/date columns the file list uses for that entry. Only the tree's
+// loading/error/truncation indicator is added on top. The hierarchy keeps its
+// real progressive indent: a deep row instead drops the size and modified
+// columns when they would leave the name nothing to read, so the name takes
+// the row and the tooltip holds it whole.
+func (state *State) declareSFTPTreeEntry(c ui.C, view *sftpView, row gfx.ID, node *sftpTreeNode, depth uint8, rowWidth, sizeWidth, modifiedWidth float32) {
+	pal := state.pal
+	entry := &node.row
+	tint := gfx.Color{Alpha: 1}
+	if entry.mono {
+		tint = pal.muted
+		if entry.entry.Mode&os.ModeSymlink != 0 {
+			tint = pal.accent
+		}
+	}
+	if entry.icon == nil && !entry.typeIcon.ready() && !entry.appIcon.ready() {
+		// Root nodes have no listing entry; fall back to the folder glyph.
+		glyph := uint8(iconFolderOpen)
+		if node.isFile {
+			glyph = iconFile
+		}
+		ui.Icon(c, lucideIcons[glyph]).Size(sftpColumnIconWidth, sftpColumnIconWidth).Color(pal.muted).Shrink(0)
+	} else {
+		state.declareSFTPRowIcon(c, entry, tint)
+	}
+	name := node.name
+	if entry.entry.IsLink() && entry.entry.LinkTarget != "" {
+		name += " → " + entry.entry.LinkTarget
+	}
+	nameColor := state.sftpEntryNameColor(entry.entry.Mode)
+	if entry.entry.LinkBroken || node.err != "" {
+		nameColor = pal.danger
+	}
+	// The indent grows with the depth while the columns hold the right edge.
+	// Once they would leave the name too little to read, the row lets them go
+	// and the name takes the room they held.
+	nameRoom := rowWidth - float32(depth)*sftpDirectoryTreeIndent - 24 - sftpColumnIconWidth - 3*sftpColumnNameGap
+	showColumns := nameRoom-sizeWidth-modifiedWidth >= sftpDirectoryTreeMinLabel
+	label := ui.Row(c).Grow(1).Clip().Items(ui.Center).MarginSides(0, 0, 0, 8)
+	label.Children(func() {
+		// An inline rename paints over the name, as it does on a list row; in
+		// tree mode the list is not on show, so the tree row carries the field.
+		if view != nil && state.declareSFTPRename(c, view, row, entry.entry, view.local) {
+			return
+		}
+		// A truncated name tells its whole self on hover.
+		ui.Text(c, name).FontSize(metrics.FontSizeM).Color(nameColor).Ellipsis().EllipsisTooltip(true).Grow(1)
+	})
+	indicator, indicatorColor := "", pal.muted
+	switch {
+	case node.loading:
+		indicator = "…"
+	case node.err != "":
+		indicator, indicatorColor = "!", pal.danger
+	case node.truncated:
+		indicator, indicatorColor = "…", pal.warning
+	}
+	if indicator != "" {
+		ui.Text(c, indicator).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(indicatorColor).Shrink(0)
+	}
+	if !showColumns {
+		return
+	}
+	for _, column := range state.sftpColumns.entries[1:] {
+		if !column.Enabled {
+			continue
+		}
+		if column.Key == sftpColumnSize {
+			ui.Text(c, entry.cells[2]).FontSize(metrics.FontSizeS).Color(pal.muted).Width(sizeWidth).TextEnd().Shrink(0)
+			continue
+		}
+		if column.Key == sftpColumnModified {
+			date := entry.cells[3]
+			full := state.sftpColumnModifiedText
+			if full == 0 {
+				full = 100
+			}
+			if modifiedWidth < full && len(date) > 5 {
+				date = date[5:]
+			}
+			ui.Text(c, date).FontSize(metrics.FontSizeS).Color(pal.muted).Width(modifiedWidth).TextEnd().Shrink(0)
+		}
+	}
+}
+
+func (state *State) sftpPanelDirectoryTreeChanges(view *sftpView, side int, rows []sftpTreeVisibleRow) {
+	tree := &view.directoryTree[side]
+	if index, ok := tree.tree.Toggled(); ok && index >= 0 && index < len(rows) {
+		state.toggleSFTPPanelDirectoryTreeRow(view, side, index)
+	}
+	if index, ok := tree.tree.Chosen(); ok && index >= 0 && index < len(rows) {
+		// Like the file list, a single click selects a row and only a double
+		// click (Clicks>=2) or the keyboard's Enter (Clicks==0) opens it.
+		if info, inPass := tree.c.Canvas().ClickInfo(); inPass && info.Clicks == 1 {
+			tree.selectedPath = rows[index].node.path
+			view.invalidate()
+		} else {
+			state.chooseSFTPPanelDirectoryTreeRow(view, side, index)
+		}
+	}
+	if focused := tree.c.Canvas().Focused(); !focused.IsZero() {
+		for index := range rows {
+			if tree.tree.RowID(index) == focused {
+				tree.selectedPath = rows[index].node.path
+				break
+			}
+		}
+	}
+}
+
+func sftpDirectoryTreeRowRect(tree *sftpDirectoryTree, index int) gfx.Rect {
+	body := tree.treeBox.Rect()
+	offset := float32(0)
+	if scroll := tree.treeBox.ScrollState(); scroll != nil {
+		offset = scroll.Offset
+	}
+	return gfx.Rect{X: body.X, Y: body.Y + float32(index)*sftpDirectoryTreeRowHeight - offset, Width: body.Width, Height: sftpDirectoryTreeRowHeight}
+}
+
+func (state *State) paintSFTPPanelDirectoryTreeDrop(canvas *gfx.Canvas, s *sftpPanelScratch, view *sftpView) {
+	if view == nil || view.local || !view.dropping {
+		return
+	}
+	tree := &view.directoryTree[sideIndex(view.local)]
+	if !tree.enabled {
+		return
+	}
+	if view.dropTreePath == "" {
+		target := s.tree.Rect()
+		if tree.treeBox.Valid() {
+			target = tree.treeBox.Rect()
+		}
+		state.paintSFTPDropOverlay(canvas, target, state.messages.Tools.DropUploadHint)
+		return
+	}
+	if !tree.treeBox.Valid() {
+		return
+	}
+	for index, row := range tree.visible {
+		if !sameDirectoryTreePath(false, row.node.path, view.dropTreePath) {
+			continue
+		}
+		body := tree.treeBox.Rect()
+		canvas.Clip(body)
+		state.paintSFTPDropOverlay(canvas, sftpDirectoryTreeRowRect(tree, index), state.messages.Tools.DropUploadHint)
+		canvas.Unclip()
+		return
+	}
+}
+
+func (state *State) toggleSFTPPanelDirectoryTreeRow(view *sftpView, side, index int) {
+	tree := &view.directoryTree[side]
+	if index < 0 || index >= len(tree.visible) {
+		return
+	}
+	node := tree.visible[index].node
+	if node.isFile {
+		return
+	}
+	tree.selectedPath = node.path
+	tree.revealSelected = true
+	node.expanded = !node.expanded
+	if node.expanded {
+		cancelDirectoryTreeRead(tree, side == 0, node)
+		node.loaded = false
+		view.loadDirectoryTreeNode(side, node)
+	}
+	view.invalidate()
+}
+
+func (state *State) chooseSFTPPanelDirectoryTreeRow(view *sftpView, side, index int) {
+	tree := &view.directoryTree[side]
+	if index < 0 || index >= len(tree.visible) {
+		return
+	}
+	node := tree.visible[index].node
+	tree.selectedPath = node.path
+	tree.revealSelected = true
+	if node.isFile {
+		state.openFileWindow(view, node.path, side == 0)
+		view.invalidate()
+		return
+	}
+	if !sameDirectoryTreePath(side == 0, view.folder(side == 0).path, node.path) {
+		if side == 0 {
+			_ = state.navigateLocalDirectory(view, node.path)
+		} else {
+			// The tree explores its own side: unlike an ordinary navigation it
+			// must not point the terminal at the folder (the reverse sync a
+			// list's double click asks for), and it retires a pending one.
+			view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
+			nav := state.beginSFTPNavigation(view, false, node.path, sftpNavigationManual, 0)
+			state.openSFTPDirectoryNavigation(view, node.path, nav)
+		}
+	}
+	view.invalidate()
+}
+
 func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, session *Session, view *sftpView) {
 	pal := state.pal
 	folder, local := view.active(), view.local
+	if view.directoryTree[sideIndex(local)].enabled {
+		return
+	}
 	searching, rows := folder.searching(), folder.shownRows()
 	body := s.listSlot.Rect()
 	folder.listHeight = body.Height
@@ -1507,7 +1832,10 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 			rows.add(components.ContextMenuItem{ID: sftpRecentHits.At(index), Label: folder.displayFilename(directory), Hint: folder.displayFilename(directory), Disabled: !ready, Selected: directory == folder.path})
 		}
 	}
-	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
+	if !view.directoryTree[sideIndex(view.local)].enabled {
+		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
+	}
+	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderDirectoryTree, Label: m.SFTPWindow.ShowDirectoryTree, Icon: lucideIcons[iconDirectoryTree], Kind: components.ContextMenuCheckbox, Checked: state.sftpDirectoryTree})
 	if !state.sftpHeaderToolShown(hitSFTPFollowToggle) {
 		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFollow, Label: tools.FilesFollow, Icon: lucideIcons[iconFollowFolder], Kind: components.ContextMenuCheckbox, Checked: !state.sftpFollowOff})
 	}

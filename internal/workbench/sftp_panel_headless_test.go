@@ -9,11 +9,487 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 )
+
+func TestSFTPPanelShowsOnlyDirectoryTree(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
+	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
+	remote.mu.Unlock()
+	view := session.files
+	state.toggleSFTPDirectoryTree(view)
+	deadline := time.Now().Add(20 * time.Second)
+	loaded := false
+	for time.Now().Before(deadline) {
+		state.Wake()
+		if view.directoryTree[1].nodes[directoryTreePathKey(false, "/home/test/docs")] != nil {
+			loaded = true
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !loaded {
+		t.Fatal("the panel directory tree did not load the current folder's children")
+	}
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	panel := &state.chrome.sftpPanel
+	if !panel.tree.Valid() || panel.tree.Rect().Width <= 0 {
+		t.Fatal("the enabled panel directory tree is not painted")
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID == contextID(hitSFTPListBackground) {
+			t.Fatal("tree mode still paints a file list")
+		}
+	}
+	if want := panel.bounds.Width - 2*sftpPad; panel.tree.Rect().Width < want {
+		t.Fatalf("tree width = %v, want the full panel content width %v", panel.tree.Rect().Width, want)
+	}
+}
+
+func TestSFTPPanelDirectoryTreeListsFilesAsLeaves(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
+	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
+	remote.mu.Unlock()
+	view := session.files
+	state.toggleSFTPDirectoryTree(view)
+	deadline := time.Now().Add(20 * time.Second)
+	var fileNode, folderNode *sftpTreeNode
+	for time.Now().Before(deadline) {
+		state.Wake()
+		tree := &view.directoryTree[1]
+		fileNode = tree.nodes[directoryTreePathKey(false, "/home/test/notes.txt")]
+		folderNode = tree.nodes[directoryTreePathKey(false, "/home/test/docs")]
+		if fileNode != nil && folderNode != nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if folderNode == nil {
+		t.Fatal("the panel directory tree did not load its folder nodes")
+	}
+	if folderNode.isFile {
+		t.Fatal("a folder node is marked as a file")
+	}
+	if fileNode == nil {
+		t.Fatal("the panel directory tree did not list the file notes.txt")
+	}
+	if !fileNode.isFile {
+		t.Fatal("a file node is not marked as a leaf")
+	}
+	if fileNode.expanded || len(fileNode.children) != 0 {
+		t.Fatalf("a file node must stay a leaf: expanded=%t children=%d", fileNode.expanded, len(fileNode.children))
+	}
+}
+
+func TestSFTPPanelDirectoryTreeFileRightClickOpensEntryMenu(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := localFixture(t)
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, filepath.Join(root, "report.txt"))] != nil
+	})
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	tree := &view.directoryTree[0]
+	index := -1
+	for i, row := range tree.visible {
+		if sameDirectoryTreePath(true, row.node.path, filepath.Join(root, "report.txt")) {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the report.txt file is not a visible tree row")
+	}
+	fileRow, ok := hitByIDSnapshot(driver.Snapshot().Hits, tree.tree.RowID(index))
+	if !ok {
+		t.Fatal("the report.txt tree row is not painted")
+	}
+	if err := driver.ClickButton(fileRow.Bounds.X+fileRow.Bounds.Width/2, fileRow.Bounds.Y+fileRow.Bounds.Height/2, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	if !state.sftpMenu.open || !view.menuEntrySet || view.menuEntry.entry.Name != "report.txt" {
+		t.Fatalf("tree file right-click did not select the file: menu=%t set=%t entry=%q",
+			state.sftpMenu.open, view.menuEntrySet, view.menuEntry.entry.Name)
+	}
+	rows := state.sftpMenuRows(session, view)
+	ids := sftpMenuRowIDs(rows)
+	if !ids[hitSFTPMenuRename] || !ids[hitSFTPMenuDelete] || !ids[hitSFTPMenuSend] {
+		t.Fatalf("file tree menu lacks entry actions: %+v", ids)
+	}
+}
+
+func TestSFTPPanelDirectoryTreeFollowsHiddenFiles(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := t.TempDir()
+	for _, name := range []string{"visible", ".config"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, filepath.Join(root, "visible"))] != nil
+	})
+	hidden := directoryTreePathKey(true, filepath.Join(root, ".config"))
+	if view.directoryTree[0].nodes[hidden] != nil {
+		t.Fatal("the directory tree shows a hidden folder while hidden files are off")
+	}
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	// The hidden-files toggle is a header bar tool: click it directly.
+	historyDriverClick(t, driver, hitSFTPHiddenToggle)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.lfolder.showHidden {
+		t.Fatal("the panel hidden-files control did not show hidden directories")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[hidden] != nil
+	})
+}
+
+func TestSFTPPanelDirectoryTreeAcceptsSystemDrop(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
+	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
+	remote.mu.Unlock()
+	view := session.files
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[1].nodes[directoryTreePathKey(false, "/home/test/docs")] != nil
+	})
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	tree := &view.directoryTree[1]
+	index := -1
+	for i, row := range tree.visible {
+		if sameDirectoryTreePath(false, row.node.path, "/home/test/docs") {
+			index = i
+			break
+		}
+	}
+	target, ok := hitByID(&canvas, tree.tree.RowID(index))
+	if !ok {
+		t.Fatal("the destination directory is not painted in the panel tree")
+	}
+	external := filepath.Join(t.TempDir(), "tree-drop.txt")
+	if err := os.WriteFile(external, []byte("tree drop"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	point := sftpHitCenter(target)
+	over := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: point.X, Y: point.Y, Target: target.ID, Paths: []string{external}})
+	if !over.Handled {
+		t.Fatal("the panel tree refused a system file hover")
+	}
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, size)
+	if !canvasHasText(&canvas, state.messages.Tools.DropUploadHint) {
+		t.Fatal("the tree drop destination has no hover hint")
+	}
+	result := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: point.X, Y: point.Y, Target: target.ID, Paths: []string{external}})
+	if !result.Handled {
+		t.Fatal("the panel tree refused a system file drop")
+	}
+	waitTransfersDone(t, state, session, 1)
+	remote.mu.Lock()
+	got := string(remote.files["/home/test/docs/tree-drop.txt"])
+	remote.mu.Unlock()
+	if got != "tree drop" {
+		t.Fatalf("the tree destination holds %q", got)
+	}
+}
+
+func TestSFTPPanelDirectoryTreeEmptyAreaShowsDropHint(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
+	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
+	remote.mu.Unlock()
+	view := session.files
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[1].nodes[directoryTreePathKey(false, "/home/test/docs")] != nil
+	})
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	bounds := state.chrome.sftpPanel.tree.Rect()
+	point := gfx.Point{X: bounds.X + bounds.Width/2, Y: bounds.Y + bounds.Height - 8}
+	result := state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: point.X, Y: point.Y, Paths: []string{"dropped.txt"}})
+	if !result.Handled {
+		t.Fatal("the panel tree refused a system file hover over its empty area")
+	}
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, size)
+	if !canvasHasText(&canvas, state.messages.Tools.DropUploadHint) {
+		t.Fatal("the tree's empty area has no current-directory drop hint")
+	}
+}
+
+func TestSFTPPanelRemoteDirectoryTreeFollowsHiddenFiles(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
+	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
+	remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{name: ".config", mode: os.ModeDir | 0o755})
+	remote.mu.Unlock()
+	view := session.files
+	view.sftpFolder.showHidden = false
+	state.toggleSFTPDirectoryTree(view)
+	hidden := directoryTreePathKey(false, "/home/test/.config")
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[1].nodes[directoryTreePathKey(false, "/home/test/docs")] != nil
+	})
+	if view.directoryTree[1].nodes[hidden] != nil {
+		t.Fatal("the remote tree shows a hidden folder while hidden files are off")
+	}
+	state.clickSFTPFilter(view, hitSFTPHiddenToggle)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[1].nodes[hidden] != nil
+	})
+	state.clickSFTPFilter(view, hitSFTPHiddenToggle)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[1].nodes[hidden] == nil
+	})
+}
+
+func TestSFTPPanelDirectoryTreeDisclosureExpandsAndCollapses(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := t.TempDir()
+	for _, directory := range []string{"alpha", "alpha/nested", "beta"} {
+		if err := os.MkdirAll(filepath.Join(root, directory), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, filepath.Join(root, "beta"))] != nil
+	})
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	tree := &view.directoryTree[0]
+	index := -1
+	for i, row := range tree.visible {
+		if sameDirectoryTreePath(true, row.node.path, filepath.Join(root, "alpha")) {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the alpha branch is not visible")
+	}
+	historyDriverClick(t, driver, tree.tree.DisclosureID(index))
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, filepath.Join(root, "alpha", "nested"))] != nil
+	})
+	branch := tree.nodes[directoryTreePathKey(true, filepath.Join(root, "alpha"))]
+	if branch == nil || !branch.expanded {
+		t.Fatal("the disclosure did not expand the branch")
+	}
+	historyDriverClick(t, driver, tree.tree.DisclosureID(index))
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if branch.expanded {
+		t.Fatal("the disclosure did not collapse the branch")
+	}
+}
+
+func TestSFTPPanelDirectoryTreeRightClickReusesFolderMenu(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := t.TempDir()
+	for _, name := range []string{"alpha", "beta"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, filepath.Join(root, "beta"))] != nil
+	})
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	tree := &view.directoryTree[0]
+	index := -1
+	for i, row := range tree.visible {
+		if sameDirectoryTreePath(true, row.node.path, filepath.Join(root, "alpha")) {
+			index = i
+			break
+		}
+	}
+	row, ok := hitByIDSnapshot(driver.Snapshot().Hits, tree.tree.RowID(index))
+	if !ok {
+		t.Fatal("the alpha directory is not painted in the panel tree")
+	}
+	if err := driver.ClickButton(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	// The tree node is the menu's subject; the folder it names stays the row's
+	// parent, as the list's folder is always the parent of its selected rows.
+	if !state.sftpMenu.open || selectedSFTPCount(view) != 1 || view.lfolder.path != root {
+		t.Fatalf("right-clicking the tree node did not open its folder menu: open=%t count=%d path=%q",
+			state.sftpMenu.open, selectedSFTPCount(view), view.lfolder.path)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role != gfx.RoleMenuItem || hit.Label != state.messages.SFTPNewDirectory || hit.Disabled {
+			continue
+		}
+		if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if view.dialog != sftpDialogCreateDirectory || view.lfolder.path != root {
+			t.Fatalf("new-folder action = %v in %q", view.dialog, view.lfolder.path)
+		}
+		return
+	}
+	t.Fatal("the reused folder menu has no enabled New Folder action")
+}
+
+func TestSFTPPanelDirectoryTreeRowNavigates(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/"] = []os.FileInfo{workbenchFileInfo{name: "home", mode: os.ModeDir | 0o755}}
+	remote.entries["/home"] = []os.FileInfo{workbenchFileInfo{name: "test", mode: os.ModeDir | 0o755}}
+	remote.mu.Unlock()
+	view := session.files
+	state.toggleSFTPDirectoryTree(view)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[1].nodes[directoryTreePathKey(false, "/home/test/docs")] != nil
+	})
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	tree := &view.directoryTree[1]
+	index := -1
+	for i, row := range tree.visible {
+		if sameDirectoryTreePath(false, row.node.path, "/home/test/docs") {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the docs directory is not visible in the panel tree")
+	}
+	// A single click only selects, like the file list; a double click enters.
+	historyDriverDoubleClick(t, driver, tree.tree.RowID(index))
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
+}
+
+func TestSFTPPanelDirectoryTreeToggleUsesSharedSetting(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := localFixture(t)
+	child := filepath.Join(root, "tree-child")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	view := openLocalPane(t, state, session, root)
+	driver := sftpPathFocusDriver(t, state)
+	hasFilterItem := func() bool {
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Role == gfx.RoleMenuItem && hit.Label == state.messages.Tools.FilesFilterLabel {
+				return true
+			}
+		}
+		return false
+	}
+	historyDriverClick(t, driver, contextID(hitSFTPHeaderMore))
+	if !hasFilterItem() {
+		t.Fatal("list mode has no filter item in the More menu")
+	}
+	treeItem := gfx.Hit{}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleMenuItem && hit.Label == state.messages.SFTPWindow.ShowDirectoryTree {
+			treeItem = hit
+			break
+		}
+	}
+	if treeItem.ID.IsZero() {
+		t.Fatal("the panel More menu has no directory-tree toggle")
+	}
+	if err := driver.Click(treeItem.Bounds.X+treeItem.Bounds.Width/2, treeItem.Bounds.Y+treeItem.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if !state.sftpDirectoryTree || !view.directoryTree[0].enabled {
+		t.Fatal("the panel toggle did not update the shared directory-tree setting")
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	loaded := false
+	for time.Now().Before(deadline) {
+		state.Wake()
+		if view.directoryTree[0].nodes[directoryTreePathKey(true, child)] != nil {
+			loaded = true
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !loaded {
+		t.Fatal("the panel directory tree did not load the current folder's children")
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	historyDriverClick(t, driver, contextID(hitSFTPHeaderMore))
+	if hasFilterItem() {
+		t.Fatal("tree mode still exposes the ineffective list filter")
+	}
+	treeItem = gfx.Hit{}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleMenuItem && hit.Label == state.messages.SFTPWindow.ShowDirectoryTree {
+			treeItem = hit
+			break
+		}
+	}
+	if treeItem.ID.IsZero() {
+		t.Fatal("the panel More menu has no directory-tree item while tree mode is on")
+	}
+	if err := driver.Click(treeItem.Bounds.X+treeItem.Bounds.Width/2, treeItem.Bounds.Y+treeItem.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.sftpDirectoryTree || view.directoryTree[0].enabled {
+		t.Fatal("the panel toggle did not disable the shared directory tree")
+	}
+	if _, ok := findSnapshotHit(driver.Snapshot(), contextID(hitSFTPListBackground)); !ok {
+		t.Fatal("disabling tree mode did not restore the file list")
+	}
+	historyDriverClick(t, driver, contextID(hitSFTPHeaderMore))
+	if !hasFilterItem() {
+		t.Fatal("list mode did not restore the filter item in the More menu")
+	}
+}
 
 func TestSFTPPanelBackgroundMenuOpensNewFolder(t *testing.T) {
 	for _, local := range []bool{false, true} {
