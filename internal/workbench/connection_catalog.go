@@ -791,7 +791,19 @@ func connectionKeepAlive(saved savedState) time.Duration {
 // catalogFromSaved is the catalog a saved state describes, built the way the
 // window builds it when it starts, but with nothing to draw and no sessions.
 func catalogFromSaved(saved savedState, systemUser string, messages keyMessages) hostCatalog {
-	hosts, _ := decodeHosts(saved.Hosts, nil, 1)
+	return catalogFromSavedKeeping(saved, systemUser, messages, nil)
+}
+
+// catalogFromSavedKeeping is catalogFromSaved for a reload: a host of previous
+// keeps its run-local number, and the others are numbered after the highest.
+func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMessages, previous []Host) hostCatalog {
+	known := make(map[string]uint32, len(previous))
+	next := uint32(1)
+	for _, host := range previous {
+		known[host.CatalogID] = host.ID
+		next = max(next, host.ID+1)
+	}
+	hosts, _ := decodeHosts(saved.Hosts, known, next)
 	catalog := hostCatalog{
 		hosts:         hosts,
 		proxies:       decodeProxies(saved.Proxies, hosts),

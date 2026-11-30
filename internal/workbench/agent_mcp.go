@@ -211,6 +211,13 @@ func mergeTransferRoots(first, extra []string) []string {
 // readAgentCatalog reads the saved state without changing it and builds the
 // catalog of the hosts in it.
 func readAgentCatalog(statePath string) (hostCatalog, error) {
+	return readAgentCatalogKeeping(statePath, nil)
+}
+
+// readAgentCatalogKeeping is readAgentCatalog for a server that is already
+// running: a host of previous keeps the run-local number it has, and a host new
+// to the state is numbered after the highest one in use.
+func readAgentCatalogKeeping(statePath string, previous []Host) (hostCatalog, error) {
 	entries, local, err := configstore.ReadOnly(statePath, configFormat)
 	var tooNew *configstore.TooNewError
 	switch {
@@ -225,18 +232,17 @@ func readAgentCatalog(statePath string) (hostCatalog, error) {
 	if err != nil {
 		return hostCatalog{}, fmt.Errorf("the saved hosts are damaged: %w", err)
 	}
-	return catalogFromSaved(saved, systemLogin(), keyMessagesIn(i18n.For(i18n.English))), nil
+	return catalogFromSavedKeeping(saved, systemLogin(), keyMessagesIn(i18n.For(i18n.English)), previous), nil
 }
 
 // agentBackend is gate.Backend over the hosts opened to agents. A host connects
 // the first time a call needs it and stays connected while calls keep coming.
 type agentBackend struct {
-	catalog hostCatalog
-	// allHosts is every host in the catalog, permitted or not. Never hand it to
-	// a tool: currentHosts is the only way out, because it applies the
-	// permission set.
-	allHosts []Host
-	options  AgentOptions
+	// view is the catalog of every host in the saved state, permitted or not.
+	// Never hand its hosts to a tool: currentHosts is the only way out, because
+	// it applies the permission set. RefreshPermissions replaces it as a whole.
+	view    atomic.Pointer[hostCatalog]
+	options AgentOptions
 
 	mu                sync.Mutex
 	refreshMu         sync.Mutex
@@ -276,8 +282,6 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 	ctx, cancel := context.WithCancel(context.Background())
 	roots, rootError := validateTransferRoots(options.TransferRoots)
 	backend := &agentBackend{
-		catalog:           catalog,
-		allHosts:          catalog.hosts,
 		options:           options,
 		entries:           make(map[string]*agentEntry),
 		transferCtx:       ctx,
@@ -294,21 +298,24 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 		}
 	}
 	backend.permitted.Store(&initial)
+	backend.view.Store(&catalog)
 	_, statErr := os.Stat(options.StatePath)
 	backend.stateKnown = statErr == nil
 	return backend
 }
 
-// currentHosts returns the hosts of the catalog this server started with that
-// are still open to agents. The catalog stays as read at startup, so the
-// run-local number a host was given stays the same and a jump route keeps
-// pointing at the same host; a host created after the server started is picked
-// up when the client restarts it. It reads no file: RefreshPermissions does
-// that once per tool call.
+// snapshot is the catalog as of the last refresh.
+func (b *agentBackend) snapshot() hostCatalog { return *b.view.Load() }
+
+// currentHosts returns the hosts of the catalog that are open to agents right
+// now. A host keeps its run-local number for as long as this server runs, so a
+// jump route keeps pointing at the same host. It reads no file:
+// RefreshPermissions does that once per tool call.
 func (b *agentBackend) currentHosts() []Host {
 	permitted := *b.permitted.Load()
-	hosts := make([]Host, 0, len(b.allHosts))
-	for _, host := range b.allHosts {
+	all := b.snapshot().hosts
+	hosts := make([]Host, 0, len(all))
+	for _, host := range all {
 		if host.isSSH() && permitted[host.CatalogID] {
 			hosts = append(hosts, host)
 		}
@@ -361,6 +368,7 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 		permitted = map[string]bool{}
 	}
 	b.permitted.Store(&permitted)
+	b.refreshCatalog()
 	// Enforce the new set right away: a poll or stop call that never lists hosts
 	// must not leave a closed host's command running.
 	dropped := b.closeUnpermitted(permitted)
@@ -370,6 +378,25 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 	b.refreshMu.Unlock()
 	b.finishClosing(dropped)
 	return nil
+}
+
+// refreshCatalog re-reads the hosts themselves, so a host created or edited in
+// Motty after this server started is seen by an agent client that keeps the
+// server running for days. It holds refreshMu. A read that fails keeps the last
+// catalog: the permission set above is what decides who may be used, and a
+// host this server cannot describe is simply not listed.
+func (b *agentBackend) refreshCatalog() {
+	if !b.stateKnown {
+		return
+	}
+	catalog, err := readAgentCatalogKeeping(b.options.StatePath, b.snapshot().hosts)
+	if err != nil {
+		if b.options.Log != nil {
+			fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts read earlier: %v\n", err)
+		}
+		return
+	}
+	b.view.Store(&catalog)
 }
 
 // closeUnpermitted closes a host that is no longer open to agents: its jobs and
@@ -650,11 +677,12 @@ func (entry *agentEntry) dropFiles() {
 
 func (b *agentBackend) Sessions(context.Context) ([]gate.SessionInfo, error) {
 	listed := b.currentHosts()
+	catalog := b.snapshot()
 	sessions := make([]gate.SessionInfo, len(listed))
 	for index, host := range listed {
 		sessions[index] = gate.SessionInfo{
 			ID: host.CatalogID, Title: host.Label, Ready: true,
-			Address: b.catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
+			Address: catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
 		}
 	}
 	return sessions, nil
@@ -662,11 +690,12 @@ func (b *agentBackend) Sessions(context.Context) ([]gate.SessionInfo, error) {
 
 func (b *agentBackend) Hosts(context.Context) ([]gate.HostInfo, error) {
 	listed := b.currentHosts()
+	catalog := b.snapshot()
 	hosts := make([]gate.HostInfo, 0, len(listed))
 	for _, host := range listed {
 		hosts = append(hosts, gate.HostInfo{
 			ID: host.CatalogID, Title: host.Label,
-			Address: b.catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
+			Address: catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
 		})
 	}
 	return hosts, nil
@@ -799,7 +828,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	if secrets != nil {
 		env.Passwords = secrets
 	}
-	catalog := b.catalog
+	catalog := b.snapshot()
 	if secrets != nil {
 		// The keys kept in the vault are the agent's to use like the key files.
 		stored := storedIdentities(secrets, uint32(len(catalog.identities))+1, keyMessagesIn(i18n.For(i18n.English)))
@@ -875,7 +904,8 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if !isPasswordQuestion(status.Questions) {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
-		password, err := lookup(b.catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
+		catalog := b.snapshot()
+		password, err := lookup(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
 		if err != nil {
 			return err
 		}
