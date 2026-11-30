@@ -398,7 +398,7 @@ func (state *State) paintBackgroundSettings(page *settingsPage) {
 			components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonOutline})
 		page.toggleRow(m.BgHideApplication, m.BgHideApplicationDescription, bg.hideApplicationBackground, hitBgHideApplication)
-		page.lineFor(hitBgVisibility, m.BgVisibility, "", 182, func() {
+		page.lineFor(gfx.ID{}, m.BgVisibility, "", 182, func() {
 			ui.Row(page.c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
 				slider := &bg.visibility
 				wasDragging := slider.Dragging()
