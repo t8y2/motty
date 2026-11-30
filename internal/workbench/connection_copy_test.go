@@ -25,6 +25,7 @@ type fakeClipboard struct {
 func (clip *fakeClipboard) bind(options *Options) {
 	options.SetClipboardText = clip.setPlain
 	options.SetSensitiveClipboardText = clip.setSensitive
+	options.SensitiveClipboard = func() bool { return true }
 }
 
 func (clip *fakeClipboard) setPlain(value string) error {
@@ -510,5 +511,145 @@ func TestCopyConnectionInfoDoesNotProbeKeystoreUntilConfirmedClick(t *testing.T)
 	state.Click(hitCopyCredentialConfirmOK)
 	if ks.loads != 1 {
 		t.Fatalf("keystore Load calls after confirm = %d, want 1", ks.loads)
+	}
+}
+
+// A platform whose clipboard cannot keep a secret out of history and sync
+// (SetSensitiveClipboardText would only fail) never offers to copy a password:
+// neither the host menu nor the session tab menu shows the item, while the
+// plain copy rows stay.
+func TestCopyConnectionInfoIsOmittedWithoutASensitiveClipboard(t *testing.T) {
+	clip := &fakeClipboard{}
+	options := testOptions(t)
+	clip.bind(&options)
+	options.SensitiveClipboard = func() bool { return false }
+	state := newTestState(t, options)
+	target := state.hosts[1]
+	secretName, _ := hostPasswordSecretName(target)
+	if err := state.secrets.vault.Set(secretName, "unsupported-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	rightClickHost(state, target.ID)
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitHostMenuCopyInfo); ok {
+		t.Fatal("host menu offered to copy a password without a sensitive clipboard")
+	}
+	if _, ok := hitByID(canvas, hitHostMenuName); !ok {
+		t.Fatal("host menu lost its plain copy row")
+	}
+	state.hostMenu.open = false
+
+	state.newHostSession(target)
+	workspace := state.deck.ActiveWorkspace()
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	canvas, _ = paintedTexts(state)
+	if _, ok := hitByID(canvas, hitTabMenuCopyInfo); ok {
+		t.Fatal("tab menu offered to copy a password without a sensitive clipboard")
+	}
+	if clip.sensitiveCalls != 0 {
+		t.Fatalf("sensitive clipboard written %d times", clip.sensitiveCalls)
+	}
+}
+
+// A clear that fails (another program holds the clipboard open) must not strand
+// the password: the handle is kept and tried again until it clears, and the
+// retries stop once it has.
+func TestCopiedCredentialClearRetriesAfterAFailure(t *testing.T) {
+	clip := &fakeClipboard{}
+	options := testOptions(t)
+	clip.bind(&options)
+	failures := 2
+	options.SetSensitiveClipboardText = func(value string) (func() (bool, error), error) {
+		clear, err := clip.setSensitive(value)
+		if err != nil {
+			return nil, err
+		}
+		return func() (bool, error) {
+			if failures > 0 {
+				failures--
+				return false, fmt.Errorf("clipboard busy")
+			}
+			return clear()
+		}, nil
+	}
+	var timers []*scheduledTimer
+	options.PostAfter = func(delay time.Duration, fn func()) func() {
+		entry := &scheduledTimer{delay: delay, fire: fn}
+		timers = append(timers, entry)
+		return func() { entry.stopped = true }
+	}
+	state := newTestState(t, options)
+	target := state.hosts[1]
+	secretName, _ := hostPasswordSecretName(target)
+	if err := state.secrets.vault.Set(secretName, "busy-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	rightClickHost(state, target.ID)
+	chooseMenu(t, state, hitHostMenuCopyInfo)
+	state.Click(hitCopyCredentialConfirmOK)
+	if len(timers) != 1 || !strings.Contains(clip.text, "busy-secret") {
+		t.Fatalf("after copy: timers=%d clipboard=%q", len(timers), clip.text)
+	}
+	for fired := 0; fired < len(timers); fired++ {
+		if fired > 10 {
+			t.Fatal("clear retried without bound")
+		}
+		timers[fired].fire()
+	}
+	if len(timers) != 3 {
+		t.Fatalf("timers = %d, want the expiry and one retry per failure", len(timers))
+	}
+	if clip.text != "" || state.status != state.messages.CopyCredentialCleared {
+		t.Fatalf("after retries: clipboard=%q status=%q, want the secret cleared", clip.text, state.status)
+	}
+}
+
+// When the window closes while a failed clear is waiting for its retry, the
+// kept handle gets one more try instead of leaving the password behind.
+func TestClosingRetriesAFailedCredentialClear(t *testing.T) {
+	clip := &fakeClipboard{}
+	options := testOptions(t)
+	clip.bind(&options)
+	failures := 1
+	options.SetSensitiveClipboardText = func(value string) (func() (bool, error), error) {
+		clear, err := clip.setSensitive(value)
+		if err != nil {
+			return nil, err
+		}
+		return func() (bool, error) {
+			if failures > 0 {
+				failures--
+				return false, fmt.Errorf("clipboard busy")
+			}
+			return clear()
+		}, nil
+	}
+	var timers []*scheduledTimer
+	options.PostAfter = func(delay time.Duration, fn func()) func() {
+		entry := &scheduledTimer{delay: delay, fire: fn}
+		timers = append(timers, entry)
+		return func() { entry.stopped = true }
+	}
+	state := newTestState(t, options)
+	target := state.hosts[1]
+	secretName, _ := hostPasswordSecretName(target)
+	if err := state.secrets.vault.Set(secretName, "close-secret"); err != nil {
+		t.Fatal(err)
+	}
+	rightClickHost(state, target.ID)
+	chooseMenu(t, state, hitHostMenuCopyInfo)
+	state.Click(hitCopyCredentialConfirmOK)
+	timers[0].fire()
+	if !strings.Contains(clip.text, "close-secret") {
+		t.Fatalf("failed clear changed the clipboard: %q", clip.text)
+	}
+	state.clearSecretClipboardNow()
+	if clip.text != "" {
+		t.Fatalf("closing left the secret on the clipboard: %q", clip.text)
+	}
+	if len(timers) < 2 || !timers[len(timers)-1].stopped {
+		t.Fatal("closing left a clear retry scheduled")
 	}
 }

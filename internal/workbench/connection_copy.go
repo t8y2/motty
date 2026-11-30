@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -27,6 +28,14 @@ var (
 // clipboard before Motty clears it (provided nothing else replaced it).
 const defaultSecretClipboardTTL = 30 * time.Second
 
+// A clear that fails (another program holds the clipboard open) settles
+// nothing, so it is tried again a few times before the secret is given up on;
+// the bound keeps a clipboard that never frees from turning into polling.
+const (
+	secretClipboardClearRetryDelay = time.Second
+	secretClipboardClearRetries    = 5
+)
+
 // copyCredentialConfirm remembers the pending copy while the confirmation
 // dialog is open. No vault or keystore read happens until the user confirms.
 type copyCredentialConfirm struct {
@@ -37,10 +46,11 @@ type copyCredentialConfirm struct {
 // sensitive text placed on the system clipboard through Viva's
 // SetSensitiveClipboardText. No plaintext or hash is retained in State.
 type secretClipboardState struct {
-	clear  func() (bool, error)
-	stop   func()
-	serial uint64
-	active bool
+	clear   func() (bool, error)
+	stop    func()
+	serial  uint64
+	retries int
+	active  bool
 }
 
 // connectionCopyUsername is the account name included when copying connection
@@ -85,11 +95,16 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 	return hostPasswordSecretName(host)
 }
 
-// hostSupportsPasswordCopy reports whether a host's configuration can hold a
-// saved password that "Copy Connection Info (with Password)" offers to copy.
-// Private-key, agent, Kerberos, Telnet, Serial, WSL, and local hosts return
-// false so their menus omit the item altogether.
+// hostSupportsPasswordCopy reports whether "Copy Connection Info (with
+// Password)" can be offered for host: the platform clipboard must take a secret
+// with its privacy hints, and the host's configuration must hold a saved
+// password. Private-key, agent, Kerberos, Telnet, Serial, WSL, and local hosts
+// return false so their menus omit the item altogether, as does every host where
+// the clipboard cannot keep a secret out of history and sync.
 func (state *State) hostSupportsPasswordCopy(host Host) bool {
+	if state.options.SensitiveClipboard == nil || !state.options.SensitiveClipboard() {
+		return false
+	}
 	_, ok := state.hostPasswordSecretNameForCopy(host)
 	return ok
 }
@@ -266,7 +281,7 @@ func (state *State) copySecretClipboardText(title, value string) {
 	}
 	clearFn, err := state.options.SetSensitiveClipboardText(value)
 	if err != nil {
-		state.showActionError(title, err.Error())
+		state.showActionFailure(title, err, state.messages.ActionFeedback.ClipboardFailed)
 		return
 	}
 	state.stopSecretClipboardClear()
@@ -285,17 +300,37 @@ func (state *State) copySecretClipboardText(title, value string) {
 
 // expireSecretClipboard invokes the platform clear handle if this timer is
 // still current. The platform handle checks clipboard sequence/ownership before
-// clearing, without reading back clipboard plaintext.
+// clearing, without reading back clipboard plaintext. A clear that fails keeps
+// the handle and tries again shortly, a bounded number of times.
 func (state *State) expireSecretClipboard(serial uint64) {
+	state.clearSecretClipboard(serial, true)
+}
+
+// clearSecretClipboard runs the clear handle of the copy serial names. A failed
+// clear keeps the handle: with retry it is tried again after a short delay, and
+// either way clearSecretClipboardNow can still use it when the window closes.
+func (state *State) clearSecretClipboard(serial uint64, retry bool) {
 	if !state.secretClipboard.active || state.secretClipboard.serial != serial {
 		return
 	}
 	clearFn := state.secretClipboard.clear
-	state.stopSecretClipboardClear()
 	if clearFn == nil {
+		state.stopSecretClipboardClear()
 		return
 	}
-	if cleared, err := clearFn(); err == nil && cleared {
+	cleared, err := clearFn()
+	if err != nil {
+		log.Printf("motty: clear copied credential: %v", err)
+		if retry && state.options.PostAfter != nil && state.secretClipboard.retries < secretClipboardClearRetries {
+			state.secretClipboard.retries++
+			state.secretClipboard.stop = state.options.PostAfter(secretClipboardClearRetryDelay, func() {
+				state.expireSecretClipboard(serial)
+			})
+		}
+		return
+	}
+	state.stopSecretClipboardClear()
+	if cleared {
 		state.status = state.messages.CopyCredentialCleared
 	}
 }
@@ -305,8 +340,7 @@ func (state *State) expireSecretClipboard(serial uint64) {
 // when the window closes so copied plaintext never outlives the window.
 func (state *State) clearSecretClipboardNow() {
 	if state.secretClipboard.active {
-		state.expireSecretClipboard(state.secretClipboard.serial)
-		return
+		state.clearSecretClipboard(state.secretClipboard.serial, false)
 	}
 	state.stopSecretClipboardClear()
 }
@@ -319,5 +353,6 @@ func (state *State) stopSecretClipboardClear() {
 		state.secretClipboard.stop = nil
 	}
 	state.secretClipboard.clear = nil
+	state.secretClipboard.retries = 0
 	state.secretClipboard.active = false
 }

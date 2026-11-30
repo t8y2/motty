@@ -370,6 +370,10 @@ type Options struct {
 	// ownership or sequence number has not changed. Nil uses
 	// app.SetSensitiveClipboardText.
 	SetSensitiveClipboardText func(string) (func() (bool, error), error)
+	// SensitiveClipboard reports whether SetSensitiveClipboardText can keep a
+	// secret out of clipboard history and sync on this platform; without it a
+	// password is never offered for copying. Nil asks Viva for the capability.
+	SensitiveClipboard func() bool
 	// ClipboardText reads the system clipboard for an explicit paste shortcut.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
@@ -517,6 +521,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetSensitiveClipboardText == nil {
 		options.SetSensitiveClipboardText = app.SetSensitiveClipboardText
+	}
+	if options.SensitiveClipboard == nil {
+		options.SensitiveClipboard = func() bool { return app.Supports(app.CapabilityClipboardSensitive) }
 	}
 	if options.Executable == nil {
 		options.Executable = executableOf

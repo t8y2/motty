@@ -414,6 +414,7 @@ func newWorld(t testing.TB) (*world, Options) {
 		SetSensitiveClipboardText: func(string) (func() (bool, error), error) {
 			return func() (bool, error) { return false, nil }, nil
 		},
+		SensitiveClipboard: func() bool { return true },
 		Dial: func(config sshconn.Config) Connection {
 			fake := &fakeConn{}
 			if known.onDial != nil {

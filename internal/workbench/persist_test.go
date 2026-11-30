@@ -54,6 +54,7 @@ func freshOptions(t testing.TB) Options {
 		SetSensitiveClipboardText: func(string) (func() (bool, error), error) {
 			return func() (bool, error) { return false, nil }, nil
 		},
+		SensitiveClipboard: func() bool { return true },
 	}
 }
 
