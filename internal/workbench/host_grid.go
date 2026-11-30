@@ -556,7 +556,7 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 		state.hostRowEvents(canvas, id, host)
 	}
 	if canvas.FocusVisible() == id {
-		canvas.RoundedBorder(card, radius.surface, 1.5, pal.accent, gfx.Color{})
+		canvas.RoundedBorder(card, radius.surface, 1.5, pal.focus, gfx.Color{})
 	}
 
 	// The avatar and the two lines of text share the card's vertical center with

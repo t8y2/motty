@@ -816,7 +816,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 	}
 	box := row.Element.Height(sftpRowHeight).Shrink(0).Width(rowWidth).Gap(8).PadX(8).Items(ui.Center).Background(background).Radius(cornerPx(4))
 	if row.Focused() {
-		box = box.Border(1, pal.accent)
+		box = box.Border(1, pal.focus)
 	}
 	sizeWidth, modifiedWidth := float32(62), w.dateWidth(paneWidth)
 	resizable := w.owner.sftpColumnResizeAvailable()

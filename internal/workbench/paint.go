@@ -2188,7 +2188,7 @@ func (state *State) declareFilterChip(c ui.C, chip filterChip) ui.Box {
 	chipBox := ui.ButtonBase(c, chip.label).Radius(999).Shrink(0).PadSides(0, 14, 0, 12).Gap(6).Items(ui.Center).
 		Background(fill).
 		HitWith(chip.id, chip.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: chip.chosen}).
-		Focus(ui.Look{}.Ring(1.5, pal.accent))
+		Focus(ui.Look{}.Ring(1.5, pal.focus))
 	if !chip.chosen {
 		chipBox = chipBox.Hover(ui.Look{}.Background(pal.surfaceSoft)).
 			Pressed(ui.Look{}.Background(pal.surfaceHot))

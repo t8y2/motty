@@ -791,7 +791,7 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 	box.Children(func() {
 		inner := ui.Row(c).Fill().Items(ui.Center).PadX(8).Background(background).Radius(radius.control)
 		if focused {
-			inner.Border(1.5, pal.accent)
+			inner.Border(1.5, pal.focus)
 		}
 		inner.Children(contents)
 	})

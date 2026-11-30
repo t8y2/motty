@@ -76,7 +76,7 @@ func (state *State) declareTransferTaskRow(c ui.C, row ui.Box, rowID gfx.ID, ind
 	}
 	row.Children(func() {
 		name := ui.Row(c).Grow(1).MinWidth(32).Height(30).Gap(8).Items(ui.Center).Radius(radius.control).
-			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.accent, 0.55))).
+			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.55))).
 			HitWith(id, entry.title, gfx.HitOptions{Role: gfx.RoleButton, Description: state.messages.Transfers.Details})
 		name.Children(func() {
 			if entry.typeIcon.ready() {
@@ -125,7 +125,7 @@ func (state *State) declareTransferGroup(row ui.ListRow, group int) {
 		chevron = lucideIcons[iconChevronRight]
 	}
 	row.Element.Radius(radius.control).Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.5))).
-		Focus(ui.Look{}.Ring(1.5, withAlpha(pal.accent, 0.55))).
+		Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.55))).
 		HitWith(hitTransfersGroup.At(group), section.label, gfx.HitOptions{Role: gfx.RoleButton, Expanded: !section.collapsed}).
 		Children(func() {
 			ui.Icon(c, chevron).Size(14, 14).Color(pal.muted)

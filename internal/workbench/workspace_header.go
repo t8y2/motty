@@ -212,7 +212,7 @@ func (state *State) paintWorkspaceBroadcast(canvas *gfx.Canvas, bounds gfx.Rect,
 	}
 	canvas.Rounded(bounds, radius.control, background)
 	if canvas.FocusVisible() == hitWorkspaceHeaderBroadcast {
-		canvas.RoundedBorder(bounds, radius.control, 1.5, pal.accent, background)
+		canvas.RoundedBorder(bounds, radius.control, 1.5, pal.focus, background)
 	}
 	canvas.DrawIcon(lucideIcons[iconRadio], gfx.Rect{X: bounds.X + 9, Y: bounds.Y + 7, Width: 16, Height: 16}, foreground)
 	canvas.Label(label, gfx.Rect{X: bounds.X + 30, Y: bounds.Y, Width: max(0, bounds.Width-36), Height: bounds.Height},
