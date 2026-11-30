@@ -247,7 +247,7 @@ func (state *State) exportedHosts() []Host {
 func savedHostFromHost(host Host) savedHost {
 	return savedHost{
 		ID: host.CatalogID, Label: host.Label, Group: host.Group,
-		Tags: splitHostTags(host), Icon: host.Icon.String(), Color: host.Color,
+		Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 		Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
 		savedTransport: host.transport(),
 	}
@@ -634,10 +634,11 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	icon, iconOK := parseHostIcon(entry.Icon)
 	color, colorOK := normalizeHostColor(entry.Color)
 	tags, tagsOK := normalizeHostTags(entry.Tags)
-	if !iconOK || !tagsOK || !colorOK {
+	if !iconOK || !tagsOK || !colorOK || !validHostNotes(entry.Notes) {
 		return Host{}, false
 	}
 	host.CatalogID, host.Label, host.Group, host.Icon = entry.ID, entry.Label, strings.TrimSpace(entry.Group), icon
+	host.Notes = normalizeHostNotes(entry.Notes)
 	host.Color = color
 	host.Address, host.User, host.Port, host.System = entry.Address, entry.User, entry.Port, sshconn.ParseRemoteSystem(entry.System)
 	if !validWSLEndpoint(host) {

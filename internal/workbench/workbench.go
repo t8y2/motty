@@ -3257,7 +3257,7 @@ func isHostTagsTarget(id gfx.ID) bool {
 func isDialogField(id gfx.ID) bool {
 	switch id {
 	case hitDialogLabel, hitDialogAddress, hitDialogUser, hitDialogPassword, hitDialogPassphrase, hitDialogGroup, hitDialogPort, hitDialogTags,
-		hitDialogIdleInterval, hitDialogIdleCustomInput, hitDialogResolution:
+		hitDialogIdleInterval, hitDialogIdleCustomInput, hitDialogResolution, hitDialogNotes:
 		return true
 	}
 	return false
@@ -3286,6 +3286,8 @@ func fieldForDialogHit(id gfx.ID) hostField {
 		return fieldIdleInputCustom
 	case hitDialogResolution:
 		return fieldResolution
+	case hitDialogNotes:
+		return fieldNotes
 	default:
 		return fieldPort
 	}
@@ -3555,7 +3557,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result := state.hostKeyDeployKey(event); result.Handled {
 		return result
 	}
-	if state.modal == modalNewHost && event.Key == gfx.KeyEnter && event.Modifiers == 0 && event.Target != hitDialogLoginCommand && state.EditorFor(event.Target) != nil {
+	if state.modal == modalNewHost && event.Key == gfx.KeyEnter && event.Modifiers == 0 && event.Target != hitDialogLoginCommand && event.Target != hitDialogNotes && state.EditorFor(event.Target) != nil {
 		_, composing := state.EditorFor(event.Target).Composition()
 		if !event.Repeat && !composing {
 			state.submitHostDialog()

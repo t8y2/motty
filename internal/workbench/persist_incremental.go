@@ -292,7 +292,7 @@ const kindHost = "host"
 // and a visited map per call, three hundred times per save on a large catalog.
 func sameSavedHost(left, right savedHost) bool {
 	return left.Color == right.Color && left.ID == right.ID && left.Label == right.Label &&
-		left.Group == right.Group && slices.Equal(left.Tags, right.Tags) && left.Icon == right.Icon &&
+		left.Group == right.Group && slices.Equal(left.Tags, right.Tags) && left.Notes == right.Notes && left.Icon == right.Icon &&
 		left.Address == right.Address && left.User == right.User && left.Port == right.Port &&
 		left.System == right.System &&
 		left.Protocol == right.Protocol && left.Encoding == right.Encoding &&

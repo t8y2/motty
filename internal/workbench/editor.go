@@ -23,6 +23,7 @@ type hostEditor struct {
 	label   text.Editor
 	address text.Editor
 	user    text.Editor
+	notes   text.Editor
 	// password is the value shown in this dialog: what was typed, or the saved one
 	// read back from the vault. It is never copied into Host; a successful submit
 	// stores it separately.
@@ -180,6 +181,7 @@ const (
 	fieldIdleInterval
 	fieldIdleInputCustom
 	fieldResolution
+	fieldNotes
 	fieldCount
 )
 
@@ -214,6 +216,8 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.resolutionCustom
 	case fieldIdleInputCustom:
 		return &editor.idleInputCustom
+	case fieldNotes:
+		return &editor.notes
 	default:
 		return &editor.port
 	}
@@ -223,10 +227,14 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 // carry them.
 func (editor *hostEditor) value(field hostField) string {
 	raw := editor.field(field).String()
-	if field == fieldLoginCommand {
+	switch field {
+	case fieldLoginCommand:
 		return normalizeLoginCommand(raw)
+	case fieldNotes:
+		return normalizeHostNotes(raw)
+	default:
+		return strings.TrimSpace(raw)
 	}
-	return strings.TrimSpace(raw)
 }
 
 // moshTerminal reports whether the form describes a mosh session, whose
@@ -354,6 +362,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	if _, ok := normalizeHostColor(editor.value(fieldColor)); !ok {
 		return messages.ErrHostColorInvalid
 	}
+	if !validHostNotes(editor.value(fieldNotes)) {
+		return messages.ErrHostNotesInvalid
+	}
 	candidate := editor.host(0)
 	for _, host := range hosts {
 		if host.ID != ignoreID && sameHost(host, candidate) && sameHostGroup(host, candidate) {
@@ -370,6 +381,8 @@ var serialPorts = serial.Ports
 func (editor *hostEditor) load(host Host) {
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
+	editor.notes = text.Editor{}
+	editor.notes.Insert(host.Notes)
 	editor.color = text.Editor{}
 	editor.color.Insert(host.Color)
 	editor.label = text.Editor{}
@@ -476,6 +489,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		ID:       id,
 		Label:    editor.value(fieldLabel),
 		Group:    editor.value(fieldGroup),
+		Notes:    editor.value(fieldNotes),
 		Icon:     editor.icon,
 		Address:  editor.value(fieldAddress),
 		User:     editor.value(fieldUser),
@@ -571,6 +585,7 @@ func (editor *hostEditor) host(id uint32) Host {
 func (editor *hostEditor) reset() {
 	editor.loadWSL(Host{})
 	editor.form = hostFormScroll{}
+	editor.notes = text.Editor{}
 	editor.color = text.Editor{}
 	editor.label = text.Editor{}
 	editor.address = text.Editor{}

@@ -20,6 +20,7 @@ type Host struct {
 	Label     string
 	Group     string
 	Tags      string
+	Notes     string
 	Icon      hostIcon
 	Color     string // optional #RRGGBB connection accent
 	Address   string
@@ -162,6 +163,10 @@ type Host struct {
 	// target is how the address column shows the destination: the host name,
 	// plus the port when it is not the default. Built once, not per paint.
 	target string
+	// notesTip and notesTipSource cache the truncated hover tooltip of Notes so
+	// warm host-catalog paints perform no allocations. Built in finish.
+	notesTipSource string
+	notesTip       string
 }
 
 type reuseHostPolicy struct {
@@ -250,6 +255,12 @@ func (host *Host) finish() {
 		host.CatalogID = catalogIDFor(*host)
 	}
 	host.target = hostTarget(*host)
+	if host.Notes == "" {
+		host.notesTipSource, host.notesTip = "", ""
+		return
+	}
+	host.notesTipSource = host.Notes
+	host.notesTip = truncateHostNotesTooltip(normalizeHostNotes(host.Notes))
 }
 
 // Session is one terminal tab. Transport and terminal state stay separate from

@@ -43,6 +43,7 @@ var (
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
 	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
 	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
+	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
 	hitDialogAdvanced             = tree.ID(hostProtocolUiHits, "dialog-advanced")
 	hitDialogForwardX11           = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
 	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
@@ -689,11 +690,16 @@ func (state *State) hostPassphraseHint() string {
 	return state.messages.FieldPasswordHint
 }
 
+// hostNotesAreaHeight matches the login command textarea so multiline notes fit
+// directly inside the host form alongside the host's general metadata.
+const hostNotesAreaHeight = loginCommandAreaHeight
+
 // Size the body from its rows; short viewports scroll instead of shrinking them.
-// The fixed rows are Label/Color, Group/Tags and the Icon row, which carries the
-// file transfer mode and, on a protocol with a shell, the encoding.
+// The fixed rows are Label/Color, Group/Tags, the Icon row (which carries the
+// file transfer mode and, on a protocol with a shell, the encoding), and the
+// multiline Notes field.
 func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+(3+state.hostEndpointRows())*hostFormRowHeight) + state.hostDialogExtra()
+	height := float32(2+44+(3+state.hostEndpointRows())*hostFormRowHeight) + hostNotesAreaHeight + state.hostDialogExtra()
 	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL {
 		height += hostFormRowHeight
 	}
