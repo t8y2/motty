@@ -319,7 +319,7 @@ func (state *State) settingsLoginEnabled() bool {
 // paintLoginSetting is the start-at-login row, in the first group of the page.
 func (state *State) paintLoginSetting(page *settingsPage) {
 	m := state.messages.Tools
-	page.toggleRow(m.GeneralLogin, m.GeneralLoginDescription, state.loginOn, hitSettingsLoginToggle)
+	page.toggleRow(m.GeneralLogin, "", state.loginOn, hitSettingsLoginToggle)
 }
 
 // paintTrayIconSetting is the status-area icon row, under start at login.

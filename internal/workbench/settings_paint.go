@@ -359,9 +359,9 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			terminalOnly := state.terminalOnly
 			settingsChoiceRow(page, messages.SettingsInterface, "", &terminalOnly, settingsInterfaceChoices[:], state.settingsInterfaceLabel,
 				func() { state.chooseTerminalOnly(terminalOnly) }, nil)
-			settingsSelectRow(page, messages.SettingsTabDoubleClick, messages.SettingsTabDoubleClickDescription, &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
+			settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
 				func() { state.save() })
-			page.toggleRow(messages.SettingsTabNumbers, messages.SettingsTabNumbersDescription, state.tabNumbers, hitSettingsTabNumbers)
+			page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
 			numberKey := state.tabNumberChoice()
 			settingsChoiceRow(page, messages.SettingsTabNumberKeys, messages.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,
 				func() { state.setTabNumberModifier(numberKey.id()); state.save() }, nil)
@@ -373,13 +373,13 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 				state.paintTrayIconSetting(page)
 			}
 			if state.closeActionVisible() {
-				settingsChoiceRow(page, messages.Tools.GeneralClose, messages.Tools.GeneralCloseDescription, &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
+				settingsChoiceRow(page, messages.Tools.GeneralClose, "", &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
 					func() { state.save() }, nil)
 			}
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
 			if state.options.NewWindow != nil {
-				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, messages.Tools.GeneralRelaunchDescription, &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
+				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
 			}
 			// The toolbars and the sidebar are not in the terminal-only window,
@@ -399,14 +399,14 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		page.group("", func() {
 			settingsChoiceRow(page, messages.SettingsAppearance, "", &state.appearanceMode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
 				func() { state.chooseAppearanceMode(state.appearanceMode); state.save() }, nil)
-			page.toggleRow(messages.SettingsAppearanceFollowTerminal, messages.SettingsAppearanceFollowTerminalDescription, state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
+			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
 			if state.terminalTransparent() {
 				state.paintTerminalTransparencySetting(page)
 			}
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
-			page.actionRow(messages.SettingsTextSize, messages.SettingsTextSizeDescription, false,
+			page.actionRow(messages.SettingsTextSize, "", false,
 				components.ButtonAction{ID: hitSettingsTextSizeDown, Label: "−", Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSettingsTextSizeReset, Label: state.interfaceTextSizeLabel(), Variant: components.ButtonGhost},
 				components.ButtonAction{ID: hitSettingsTextSizeUp, Label: "+", Variant: components.ButtonOutline})
@@ -420,7 +420,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
 					func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
 			}
-			settingsChoiceRow(page, messages.SettingsTabOrientation, messages.SettingsTabOrientationDescription, &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
+			settingsChoiceRow(page, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
 				func() { state.applyTabOrientation(); state.save() }, nil)
 			if state.tabOrientation == tabsVertical {
 				page.toggleRow(messages.SettingsTabsAutoHide, messages.SettingsTabsAutoHideDescription, state.verticalTabs.autoHide, hitSettingsVerticalTabsAutoHide)
@@ -461,7 +461,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 				func() { state.setCompletionMode(completion); state.save() }, nil)
-			page.toggleRow(messages.Completion.AcceptHintRow, messages.Completion.AcceptHintDescription, !state.history.acceptHintOff, hitSettingsCompletionHint)
+			page.toggleRow(messages.Completion.AcceptHintRow, "", !state.history.acceptHintOff, hitSettingsCompletionHint)
 			page.toggleRow(messages.History.SettingsRow, messages.History.SettingsDescription, state.history.on, hitSettingsHistoryToggle)
 			page.actionRow(messages.History.ClearRow, messages.History.ClearDescription, false,
 				components.ButtonAction{ID: hitSettingsHistoryClear, Label: messages.History.Clear, Variant: components.ButtonOutline})
@@ -469,7 +469,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 		page.group("", func() {
 			settingsChoiceRow(page, messages.SettingsTerminalOption, messages.SettingsTerminalOptionDescription, &state.terminalOption, settingsOptionChoices[:], state.settingsOptionLabel,
 				func() { state.save() }, nil)
-			page.actionRow(messages.SettingsTerminalFontSize, messages.SettingsTerminalFontSizeDescription, false,
+			page.actionRow(messages.SettingsTerminalFontSize, "", false,
 				components.ButtonAction{ID: hitSettingsFontSizeDown, Label: "−", Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSettingsFontSizeReset, Label: state.fontSizeLabel(), Variant: components.ButtonGhost},
 				components.ButtonAction{ID: hitSettingsFontSizeUp, Label: "+", Variant: components.ButtonOutline})
@@ -481,10 +481,10 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 			settingsChoiceRow(page, state.messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
 				func() { state.applyTerminalPadding(); state.save() }, nil)
-			settingsChoiceRow(page, state.messages.Tools.GutterRow, state.messages.Tools.GutterDescription, &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
+			settingsChoiceRow(page, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 				func() { state.applyTerminalGutter(); state.save() }, nil)
 			page.toggleRow(state.messages.Tools.CursorRow, state.messages.Tools.CursorDescription, !state.terminalCursorSteady, hitSettingsCursorToggle)
-			settingsChoiceRow(page, state.messages.Tools.CursorShapeRow, state.messages.Tools.CursorShapeDescription, &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
+			settingsChoiceRow(page, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
 				func() { state.applyTerminalCursorStyle(); state.save() }, nil)
 			page.toggleRow(state.messages.Tools.CursorProgramRow, state.messages.Tools.CursorProgramDescription, !state.terminalCursorProgram, hitSettingsCursorProgram)
 			settingsChoiceRow(page, state.messages.Tools.CursorThicknessRow, "", &state.terminalCursorThickness, settingsCursorThicknessChoices[:], state.settingsCursorThicknessLabel,
@@ -496,7 +496,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsTerminalClipboard, messages.SettingsTerminalClipboardDescription, &state.terminalClipboard, settingsClipboardChoices[:], state.settingsClipboardLabel,
 				func() { state.save() }, nil)
-			page.toggleRow(state.messages.Tools.CopyOnSelectRow, state.messages.Tools.CopyOnSelectDescription, state.terminalCopyOnSelect, hitSettingsCopyOnSelect)
+			page.toggleRow(state.messages.Tools.CopyOnSelectRow, "", state.terminalCopyOnSelect, hitSettingsCopyOnSelect)
 			page.wordSeparatorsRow()
 			page.toggleRow(state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
 			page.toggleRow(state.messages.Tools.InputClickRow, state.messages.Tools.InputClickDescription, !state.terminalInputClickOff, hitSettingsInputClick)
@@ -512,8 +512,8 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.LatencyRow, state.messages.Tools.LatencyDescription, state.terminalShowLatency, hitSettingsLatencyToggle)
 			page.toggleRow(state.messages.Tools.PasteImageRow, state.messages.Tools.PasteImageDescription, !state.pasteImageOff, hitSettingsPasteImageToggle)
 			page.toggleRow(state.messages.Tools.PasteConfirmRow, state.messages.Tools.PasteConfirmDescription, !state.pasteConfirmOff, hitSettingsPasteConfirmToggle)
-			page.toggleRow(state.messages.Tools.CloseConfirmRow, state.messages.Tools.CloseConfirmDescription, !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
-			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, state.messages.Tools.CloseWindowConfirmDescription, !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
+			page.toggleRow(state.messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
+			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
 			state.paintLocalStartSetting(page)
@@ -533,7 +533,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		page.group("", func() {
 			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
 				func() { state.save() }, nil)
-			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, messages.SettingsConnectionKeepAliveDescription, &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
+			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
 				func() { state.applyReconnectPolicy(); state.save() }, nil)

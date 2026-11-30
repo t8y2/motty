@@ -153,23 +153,23 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsTabDoubleClick, m.SettingsTabDoubleClickDescription)
-	row(settingsGeneral, m.SettingsTabNumbers, m.SettingsTabNumbersDescription)
+	row(settingsGeneral, m.SettingsTabDoubleClick, "")
+	row(settingsGeneral, m.SettingsTabNumbers, "")
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 
 	if state.options.StartAtLogin != nil {
-		row(settingsGeneral, tools.GeneralLogin, tools.GeneralLoginDescription)
+		row(settingsGeneral, tools.GeneralLogin, "")
 	}
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
 	}
 	if state.closeActionVisible() {
-		row(settingsGeneral, tools.GeneralClose, tools.GeneralCloseDescription)
+		row(settingsGeneral, tools.GeneralClose, "")
 	}
 	row(settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindowsDescription)
 	if state.options.NewWindow != nil {
-		row(settingsGeneral, tools.GeneralRelaunch, tools.GeneralRelaunchDescription)
+		row(settingsGeneral, tools.GeneralRelaunch, "")
 	}
 	if !state.terminalOnly {
 		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
@@ -184,7 +184,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
 	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
-	row(settingsAppearance, m.SettingsTextSize, m.SettingsTextSizeDescription)
+	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
@@ -192,25 +192,25 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if !state.terminalOnly {
 		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
 	}
-	row(settingsAppearance, m.SettingsTabOrientation, m.SettingsTabOrientationDescription)
+	row(settingsAppearance, m.SettingsTabOrientation, "")
 	if state.tabOrientation == tabsVertical {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
-	row(settingsTerminal, m.SettingsTerminalFontSize, m.SettingsTerminalFontSizeDescription)
-	row(settingsTerminal, m.SettingsTerminalFontFamily, tools.FontPickerDescription)
+	row(settingsTerminal, m.SettingsTerminalFontSize, "")
+	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.LineHeightRow, "")
-	row(settingsTerminal, tools.GutterRow, tools.GutterDescription)
+	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
 	row(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription)
-	row(settingsTerminal, tools.CopyOnSelectRow, tools.CopyOnSelectDescription)
+	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
@@ -219,8 +219,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
-	row(settingsTerminal, tools.CloseConfirmRow, tools.CloseConfirmDescription)
-	row(settingsTerminal, tools.CloseWindowConfirmRow, tools.CloseWindowConfirmDescription)
+	row(settingsTerminal, tools.CloseConfirmRow, "")
+	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
@@ -231,7 +231,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.Completion.Group, m.Completion.Group, "")
 	row(settingsTerminal, m.Completion.CatalogRow, "")
 	row(settingsTerminal, state.messages.History.SuggestRow, state.messages.History.SuggestDescription)
-	row(settingsTerminal, m.Completion.AcceptHintRow, m.Completion.AcceptHintDescription)
+	row(settingsTerminal, m.Completion.AcceptHintRow, "")
 	row(settingsTerminal, state.messages.History.SettingsRow, state.messages.History.SettingsDescription)
 	row(settingsTerminal, state.messages.History.ClearRow, state.messages.History.ClearDescription)
 	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
@@ -257,7 +257,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.language != i18n.English {
 		keepAliveAlias = "SSH 保活"
 	}
-	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, m.SettingsConnectionKeepAliveDescription, keepAliveAlias)
+	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
@@ -271,8 +271,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsConnection, m.HostTags.Group, m.HostTags.Group, "")
 
 	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")
-	row(settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpenDescription)
-	row(settingsFiles, tools.FilesTransferAutoOpen, tools.FilesTransferAutoOpenDescription)
+	row(settingsFiles, tools.FilesPanelAutoOpen, "")
+	row(settingsFiles, tools.FilesTransferAutoOpen, "")
 	row(settingsFiles, tools.FilesClearUploads, tools.FilesClearUploadsDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
@@ -280,7 +280,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsFiles, tools.FilesWindowGroup, tools.FilesWindowGroup, "")
 	row(settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrderDescription)
 	row(settingsFiles, tools.FilesOpenMode, tools.FilesOpenModeDescription)
-	row(settingsFiles, tools.FilesDirectoryTree, tools.FilesDirectoryTreeDescription)
+	row(settingsFiles, tools.FilesDirectoryTree, "")
 	group(settingsFiles, tools.FilesCommonGroup, tools.FilesCommonGroup, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
@@ -310,9 +310,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
 		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
 		{tools.SyncScopeNotes, tools.SyncScopeNotesDescription},
-		{tools.SyncScopeSnippets, tools.SyncScopeSnippetsDescription},
-		{tools.SyncScopeRoutes, tools.SyncScopeRoutesDescription},
-		{tools.SyncScopeForwards, tools.SyncScopeForwardsDescription},
+		{tools.SyncScopeSnippets, ""},
+		{tools.SyncScopeRoutes, ""},
+		{tools.SyncScopeForwards, ""},
 		{tools.SyncScopeWorkspaces, tools.SyncScopeWorkspacesDescription},
 		{tools.SyncScopeCredentials, tools.SyncScopeCredentialsDescription},
 		{tools.SyncScopeKeys, tools.SyncScopeKeysDescription},
@@ -357,18 +357,18 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAbout, about.Platform, facts.platform)
 	row(settingsAbout, about.Build, facts.buildText(about))
 	row(settingsAbout, about.Runtime, facts.runtime)
-	group(settingsAbout, about.InfoTitle, about.CopyRow, about.CopyDescription)
+	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
 	group(settingsAbout, about.UpdateTitle, about.UpdateTitle, "")
 	row(settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
 	row(settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
 	row(settingsAbout, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	row(settingsAbout, about.QQ, about.QQDescription)
 	row(settingsAbout, about.WeChat, about.WeChatDescription)
-	row(settingsAbout, about.Discord, about.DiscordDescription)
-	row(settingsAbout, about.Issues, about.IssuesDescription)
-	row(settingsAbout, about.Repo, about.RepoDescription)
-	row(settingsAbout, about.Docs, about.DocsDescription)
-	row(settingsAbout, about.Viva, about.VivaDescription)
+	row(settingsAbout, about.Discord, "")
+	row(settingsAbout, about.Issues, "")
+	row(settingsAbout, about.Repo, "")
+	row(settingsAbout, about.Docs, "")
+	row(settingsAbout, about.Viva, "")
 }
 
 // openSettingsResult leaves the search and opens the category of a result,

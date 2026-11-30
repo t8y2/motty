@@ -1075,11 +1075,11 @@ func (state *State) syncCategoryText(category syncCategory) (label, description 
 	case syncCategoryNotes:
 		return m.SyncScopeNotes, m.SyncScopeNotesDescription
 	case syncCategorySnippets:
-		return m.SyncScopeSnippets, m.SyncScopeSnippetsDescription
+		return m.SyncScopeSnippets, ""
 	case syncCategoryRoutes:
-		return m.SyncScopeRoutes, m.SyncScopeRoutesDescription
+		return m.SyncScopeRoutes, ""
 	case syncCategoryForwards:
-		return m.SyncScopeForwards, m.SyncScopeForwardsDescription
+		return m.SyncScopeForwards, ""
 	case syncCategoryWorkspaces:
 		return m.SyncScopeWorkspaces, m.SyncScopeWorkspacesDescription
 	case syncCategoryCredentials:
