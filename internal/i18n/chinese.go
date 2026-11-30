@@ -1594,7 +1594,9 @@ var chineseAIPanel = AIPanelMessages{
 	AnswerTruncated:     "回答达到了模型的输出上限，末尾被截断。",
 
 	MenuAskSelection:  "就所选内容询问助手",
+	MenuAskMessage:    "就这条消息询问助手",
 	MenuExplainOutput: "解释最近的输出",
+	MenuCopyMessage:   "复制整条消息",
 	PromptSelectionFn: "关于终端中的这一段:",
 	PromptExplain:     "请解释这个终端最近的输出,并指出其中的问题。",
 }
