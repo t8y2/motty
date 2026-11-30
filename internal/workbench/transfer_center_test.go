@@ -56,6 +56,70 @@ func populateTransferPreview(state *State) {
 	state.describeTransferSummary()
 }
 
+func TestTransferCenterHoverPreviewWaitsAndLingers(t *testing.T) {
+	state := transferPreviewState(t)
+	state.transfers.close()
+	state.activeSection = sectionTerminal
+	size := gfx.Size{Width: 900, Height: 600}
+	paint := func(now time.Duration, hovered gfx.ID) *gfx.Canvas {
+		t.Helper()
+		var canvas gfx.Canvas
+		canvas.SetClock(func() time.Duration { return now })
+		canvas.BeginFrame()
+		canvas.SetInteraction(hovered, gfx.ID{}, gfx.ID{}, false)
+		state.Paint(&canvas, size)
+		canvas.EndFrame()
+		return &canvas
+	}
+
+	first := paint(0, gfx.ID{})
+	trigger, found := hitByID(first, hitTransferCenter)
+	if !found {
+		t.Fatal("transfer center trigger missing")
+	}
+	start := time.Second
+	paint(start, trigger.ID)
+	if state.transfers.hoverOpen || state.transfers.hoverTarget != hitTransferCenter {
+		t.Fatal("hovering the trigger did not arm the preview delay")
+	}
+	paint(start+transferHoverOpenDelay-time.Millisecond, trigger.ID)
+	if state.transfers.hoverOpen {
+		t.Fatal("preview opened before its hover delay")
+	}
+	opened := paint(start+transferHoverOpenDelay, trigger.ID)
+	if !state.transfers.hoverOpen || state.transfers.open || state.transfers.compact {
+		t.Fatal("hover delay did not open an independent compact preview")
+	}
+	if _, ok := hitByID(opened, hitTransfersExpand); !ok {
+		t.Fatal("hover preview did not reuse the compact card")
+	}
+	card, ok := hitByID(opened, hitTransfersHoverCard)
+	if !ok {
+		t.Fatal("hover preview has no pointer surface")
+	}
+
+	onCard := start + transferHoverOpenDelay + 100*time.Millisecond
+	paint(onCard, card.ID)
+	paint(onCard+transferHoverCloseDelay, card.ID)
+	if !state.transfers.hoverOpen {
+		t.Fatal("resting on the card closed the preview")
+	}
+	left := onCard + transferHoverCloseDelay + time.Millisecond
+	paint(left, gfx.ID{})
+	// The leave is recorded at the end of its paint; the next paint starts the
+	// close delay, just as the runtime's hit test updates the hovered control.
+	closing := left + 16*time.Millisecond
+	paint(closing, gfx.ID{})
+	paint(closing+transferHoverCloseDelay-time.Millisecond, gfx.ID{})
+	if !state.transfers.hoverOpen {
+		t.Fatal("preview closed before its leave delay")
+	}
+	paint(closing+transferHoverCloseDelay, gfx.ID{})
+	if state.transfers.hoverOpen || !state.transfers.hoverTarget.IsZero() {
+		t.Fatal("leaving the trigger and card did not close and reset the preview")
+	}
+}
+
 func TestCompactTransferRowsIncludeEveryTaskRegardlessOfSavedFilters(t *testing.T) {
 	state := transferPreviewState(t)
 	state.transfers.filter = transferFilterFailed
