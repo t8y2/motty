@@ -545,6 +545,7 @@ func TestHandlerSetLocalClipboard(t *testing.T) {
 		sent = append(sent, cp)
 		return nil
 	}, testLog)
+	h.ready = true
 	h.localImage = createTestPNG(t, 2, 2) // a picture copied before
 
 	if err := h.SetLocalClipboard("test"); err != nil {
@@ -590,6 +591,7 @@ func TestHandlerSetLocalImage(t *testing.T) {
 		sent = append(sent, cp)
 		return nil
 	}, testLog)
+	h.ready = true
 	h.localText = "text copied before"
 	picture := createTestPNG(t, 2, 2)
 
@@ -922,4 +924,57 @@ func createTestPNG(t *testing.T, w, h int) []byte {
 		t.Fatalf("png.Encode: %v", err)
 	}
 	return buf.Bytes()
+}
+
+// A copy made before the server's CB_MONITOR_READY is not announced early,
+// which strict gateways answer by closing the connection, and is not lost
+// either: the handshake sends the client capabilities and then a format list
+// with the latest copy. Updates after that are announced at once.
+func TestCopyBeforeMonitorReadyIsAnnouncedAfterTheHandshake(t *testing.T) {
+	var sent [][]byte
+	h := NewHandler(func(data []byte) error {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		sent = append(sent, cp)
+		return nil
+	}, testLog)
+	picture := createTestPNG(t, 2, 2)
+
+	if err := h.SetLocalImage(picture); err != nil {
+		t.Fatalf("SetLocalImage before ready: %v", err)
+	}
+	if err := h.SetLocalClipboard("hello"); err != nil {
+		t.Fatalf("SetLocalClipboard before ready: %v", err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("sent %d PDUs before monitor ready, want 0", len(sent))
+	}
+
+	h.ProcessPDU(encodeCapsPDU(CBCapsVersion2, CBUseLongFormatNames))
+	h.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
+	if len(sent) != 2 {
+		t.Fatalf("sent %d PDUs for the handshake, want caps and a format list", len(sent))
+	}
+	if msgType, _, _, err := decodePDU(sent[0]); err != nil || msgType != CBClipCaps {
+		t.Fatalf("first PDU = (0x%04X, %v), want the client capabilities", msgType, err)
+	}
+	msgType, _, payload, err := decodePDU(sent[1])
+	if err != nil || msgType != CBFormatList {
+		t.Fatalf("second PDU = (0x%04X, %v), want CB_FORMAT_LIST", msgType, err)
+	}
+	if formats := decodeFormatListLong(payload); len(formats) != 1 || formats[0].FormatID != CFUnicodeText {
+		t.Fatalf("initial format list = %+v, want the text copied last", formats)
+	}
+
+	sent = nil
+	if err := h.SetLocalImage(picture); err != nil {
+		t.Fatalf("SetLocalImage after ready: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %d PDUs for a copy after ready, want 1", len(sent))
+	}
+	msgType, _, payload, _ = decodePDU(sent[0])
+	if formats := decodeFormatListLong(payload); msgType != CBFormatList || len(formats) != 1 || formats[0].FormatID != CFDIB {
+		t.Fatalf("format list after ready = 0x%04X %+v, want CF_DIB alone", msgType, formats)
+	}
 }
