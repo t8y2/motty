@@ -715,10 +715,13 @@ func (state *State) syncClipboard(view *desktopView) {
 		if text == view.sentClip {
 			return
 		}
+		if err := view.session.SetClipboard(text); err != nil {
+			view.sentClip = ""
+			return
+		}
 		view.sentClip = text
 		view.sentImage = imageDigest{}
 		view.files.dropped = false
-		_ = view.session.SetClipboard(text)
 		return
 	}
 	// The clipboard holds no words, and some systems answer a text request on a

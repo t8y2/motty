@@ -3,6 +3,7 @@ package cliprdr
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -545,6 +546,7 @@ func TestHandlerSetLocalClipboard(t *testing.T) {
 		sent = append(sent, cp)
 		return nil
 	}, testLog)
+	h.ready = true
 	h.localImage = createTestPNG(t, 2, 2) // a picture copied before
 
 	if err := h.SetLocalClipboard("test"); err != nil {
@@ -590,6 +592,7 @@ func TestHandlerSetLocalImage(t *testing.T) {
 		sent = append(sent, cp)
 		return nil
 	}, testLog)
+	h.ready = true
 	h.localText = "text copied before"
 	picture := createTestPNG(t, 2, 2)
 
@@ -922,4 +925,50 @@ func createTestPNG(t *testing.T, w, h int) []byte {
 		t.Fatalf("png.Encode: %v", err)
 	}
 	return buf.Bytes()
+}
+
+// TestSetLocalClipboardAndImageRequireReady ensures local text and images are
+// not advertised before the server sends CB_MONITOR_READY.
+func TestSetLocalClipboardAndImageRequireReady(t *testing.T) {
+	var sent [][]byte
+	h := NewHandler(func(data []byte) error {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		sent = append(sent, cp)
+		return nil
+	}, testLog)
+	picture := createTestPNG(t, 2, 2)
+
+	if err := h.SetLocalClipboard("hello"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("SetLocalClipboard before ready = %v, want ErrNotReady", err)
+	}
+	if err := h.SetLocalImage(picture); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("SetLocalImage before ready = %v, want ErrNotReady", err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("sent %d PDUs before ready, want 0", len(sent))
+	}
+	if h.localText != "" || h.localImage != nil {
+		t.Fatalf("clipboard state mutated before ready: text=%q image=%d", h.localText, len(h.localImage))
+	}
+
+	// Once the server finishes the monitor-ready handshake, updates succeed.
+	h.ProcessPDU(encodeCapsPDU(CBCapsVersion2, CBUseLongFormatNames))
+	h.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
+	sent = nil
+
+	if err := h.SetLocalClipboard("hello"); err != nil {
+		t.Fatalf("SetLocalClipboard after ready: %v", err)
+	}
+	if err := h.SetLocalImage(picture); err != nil {
+		t.Fatalf("SetLocalImage after ready: %v", err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("sent %d PDUs after ready, want 2", len(sent))
+	}
+	for i, pdu := range sent {
+		if msgType, _, _, err := decodePDU(pdu); err != nil || msgType != CBFormatList {
+			t.Fatalf("pdu[%d] = (0x%04X, %v), want CBFormatList", i, msgType, err)
+		}
+	}
 }

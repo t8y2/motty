@@ -842,6 +842,10 @@ func (h *Handler) SetLocalClipboard(text string) error {
 		h.mu.Unlock()
 		return nil
 	}
+	if !h.ready {
+		h.mu.Unlock()
+		return ErrNotReady
+	}
 	h.localText = text
 	h.localImage = nil
 	h.dropFilesLocked()
@@ -859,6 +863,10 @@ func (h *Handler) SetLocalImage(pngData []byte) error {
 	if !h.enabled {
 		h.mu.Unlock()
 		return nil
+	}
+	if !h.ready {
+		h.mu.Unlock()
+		return ErrNotReady
 	}
 	h.localImage = pngData
 	h.localText = ""

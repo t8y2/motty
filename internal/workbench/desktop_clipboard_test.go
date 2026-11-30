@@ -16,13 +16,17 @@ type clippingDesktop struct {
 	*followingDesktop
 	mu    sync.Mutex
 	given []string
+	err   error
 }
 
 func (s *clippingDesktop) SetClipboard(text string) error {
 	s.mu.Lock()
-	s.given = append(s.given, text)
+	err := s.err
+	if err == nil {
+		s.given = append(s.given, text)
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (s *clippingDesktop) offered() []string {
@@ -38,20 +42,27 @@ type imagingDesktop struct {
 	mu     sync.Mutex
 	given  []string
 	images [][]byte
+	err    error
 }
 
 func (s *imagingDesktop) SetClipboard(text string) error {
 	s.mu.Lock()
-	s.given = append(s.given, text)
+	err := s.err
+	if err == nil {
+		s.given = append(s.given, text)
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (s *imagingDesktop) SetClipboardImage(png []byte) error {
 	s.mu.Lock()
-	s.images = append(s.images, append([]byte(nil), png...))
+	err := s.err
+	if err == nil {
+		s.images = append(s.images, append([]byte(nil), png...))
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (s *imagingDesktop) offered() []string {
@@ -466,5 +477,55 @@ func TestMenuBarCopyAndPasteWorkOnFocusedRDPDesktop(t *testing.T) {
 	}
 	if !remote.pasted() {
 		t.Fatalf("menu Paste did not press Ctrl+V: %+v", remote.keys)
+	}
+}
+
+// TestClipboardTextAndImageSyncAgainAfterNotReady verifies that when the
+// clipboard channel is still handshaking, syncClipboard does not cache text or
+// image as sent so the next sync offers them once the channel is ready.
+func TestClipboardTextAndImageSyncAgainAfterNotReady(t *testing.T) {
+	state, front, _ := clipboardStateWithTwoDesktops(t)
+	frontView := state.sessions[0].desk
+
+	front.mu.Lock()
+	front.err = desktop.ErrClipboardNotReady
+	front.mu.Unlock()
+
+	state.syncClipboard(frontView)
+	if offered := front.offered(); len(offered) != 0 {
+		t.Fatalf("text offered while not ready = %v, want empty", offered)
+	}
+
+	front.mu.Lock()
+	front.err = nil
+	front.mu.Unlock()
+
+	state.syncClipboard(frontView)
+	if offered := front.offered(); len(offered) != 1 || offered[0] != "pasted text" {
+		t.Fatalf("text offered after ready = %v, want [\"pasted text\"]", offered)
+	}
+
+	picture := redSquarePNG(t)
+	imgState, imgRemote := pictureDesktopState(t,
+		func() (string, error) { return "", nil },
+		func() ([]byte, error) { return picture, nil })
+	imgView := imgState.sessions[0].desk
+
+	imgRemote.mu.Lock()
+	imgRemote.err = desktop.ErrClipboardNotReady
+	imgRemote.mu.Unlock()
+
+	imgState.syncClipboard(imgView)
+	if images := imgRemote.offeredImages(); len(images) != 0 {
+		t.Fatalf("image offered while not ready = %d, want 0", len(images))
+	}
+
+	imgRemote.mu.Lock()
+	imgRemote.err = nil
+	imgRemote.mu.Unlock()
+
+	imgState.syncClipboard(imgView)
+	if images := imgRemote.offeredImages(); len(images) != 1 || !bytes.Equal(images[0], picture) {
+		t.Fatalf("image offered after ready = %d, want 1 matching PNG", len(images))
 	}
 }
