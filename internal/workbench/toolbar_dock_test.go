@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"motty/internal/configstore"
@@ -235,8 +234,9 @@ func TestToolbarDockHidesTerminalSideRailWithoutVisibleContent(t *testing.T) {
 	}
 	for _, position := range []terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight} {
 		state.terminalToolbarPosition = position
+		// In a rail, the files tools stand opposite the session's (panel_side.go).
+		state.moveToolbarDockTool(hitSFTPOpen, state.railToolbarDockZoneFor(toolbarTerminal, "files"), gfx.ID{}, false)
 		state.Resize(size)
-		// The files tools stand opposite the session's (panel_side.go).
 		left := toolbarDockLeft(state.toolbarDockZoneFor(toolbarTerminal, "files"))
 		if left == (position == terminalToolbarLeft) {
 			t.Fatalf("the Files action shares the %s session rail", position)
@@ -1204,34 +1204,39 @@ func TestToolbarDockBottomLeftAndRightGroups(t *testing.T) {
 	toolbarDockShot(t, view, "14-bottom-groups-overflow")
 }
 
-// TestToolbarDockZoneButtonFitsItsLabel keeps the dock zone control as wide as
-// its own label. A fixed 98px box held the Chinese "顶部" and left the English
-// "Bottom (right)" wider than the button's own padding, so the caption gives up
-// the room instead.
-func TestToolbarDockZoneButtonFitsItsLabel(t *testing.T) {
-	dir := t.TempDir()
-	state := newTestState(t, Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")})
-	state.setLanguage(i18n.English)
-	state.Click(hitLocalTerminal)
-	state.Wake()
-	state.moveToolbarDockTool(hitPaneClose, toolbarDockBottomRight, hitBroadcast, true)
-	state.openToolbarSettings(toolbarTerminal)
-	view, err := headless.Open(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize}, nil, headless.Options{ReferenceText: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.Close()
-	if err := view.Rest(); err != nil {
-		t.Fatal(err)
-	}
-	label := state.messages.Toolbars.BottomRight
-	hit, ok := view.Hit(label)
-	if !ok {
-		t.Fatalf("%q has no dock zone control", label)
-	}
-	need := components.BeginButton(&gfx.Canvas{}, state.Theme(), gfx.ID{}, gfx.Rect{}).SizeToFit(label).BoundsWidth()
-	if hit.Bounds.Width+0.5 < need {
-		t.Fatalf("%q needs %.1fpx in a %.1fpx button: the label overflows its padding", label, need, hit.Bounds.Width)
+// TestToolbarDockZoneSelectFitsEveryLabel keeps the dock zone dropdown wide
+// enough for the longest zone name, in each language: a fixed width held the
+// Chinese "顶部" and cut off the English "Bottom (right)".
+func TestToolbarDockZoneSelectFitsEveryLabel(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		dir := t.TempDir()
+		state := newTestState(t, Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")})
+		state.setLanguage(language)
+		state.Click(hitLocalTerminal)
+		state.Wake()
+		// Give the rows different zones so every label is painted.
+		for i, spec := range toolbarCatalog[toolbarTerminal] {
+			state.moveToolbarDockTool(spec.id, toolbarZoneChoices[i%len(toolbarZoneChoices)], gfx.ID{}, false)
+		}
+		state.openToolbarSettings(toolbarTerminal)
+		view, err := headless.Open(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize}, nil, headless.Options{ReferenceText: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			view.Close()
+			t.Fatal(err)
+		}
+		labels := map[string]bool{}
+		for _, zone := range toolbarZoneChoices {
+			labels[state.toolbarDockZoneLabel(zone)] = true
+		}
+		for _, problem := range headless.CheckLayout(view.Snapshot()) {
+			if labels[problem.Text] {
+				t.Errorf("%s: %q is %s in its dropdown: %s", language, problem.Text, problem.Kind, problem.Detail)
+			}
+		}
+		view.Close()
 	}
 }
 
@@ -1242,6 +1247,8 @@ func TestToolbarDockPresenceMatchesThePaintedTerminalTools(t *testing.T) {
 			state, _, _, _ := liveSession(t)
 			state.activeSection = sectionTerminal
 			state.terminalToolbarPosition = terminalToolbarRight
+			// The side rails are what this test reads, so the Files tools take one.
+			state.moveToolbarDockTool(spec.id, state.railToolbarDockZoneFor(toolbarTerminal, spec.key), gfx.ID{}, false)
 			entries := state.toolbars.customize(toolbarTerminal)
 			for index := range entries {
 				entries[index].Enabled = entries[index].Key == spec.key

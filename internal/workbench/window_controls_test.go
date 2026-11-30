@@ -49,6 +49,10 @@ func TestWindowBarStaysClearOfTheWindowButtons(t *testing.T) {
 // toolbar size, not by the rail's presence.
 func TestTheWindowBarDoesNotShiftWhenASessionConnects(t *testing.T) {
 	state := newTestState(t, testOptions(t))
+	// Session tools in the bar come with the session by design; this is about the
+	// rail's column, so the Files tools, which start in the bar, stand in a rail.
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+	state.toolbarDockChanged()
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
@@ -74,6 +78,10 @@ func TestTheWindowBarDoesNotShiftWhenASessionConnects(t *testing.T) {
 func TestTheWindowBarEndsOverTheSideRail(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	inTerminal(t, state)
+	// The bar's last control is the settings button unless tools of the session
+	// stand in the bar after it; the Files tools start there, so put them in a rail.
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+	state.toolbarDockChanged()
 	for _, size := range [...]terminalToolbarSize{terminalToolbarSmall, terminalToolbarMedium, terminalToolbarLarge} {
 		state.setTerminalToolbarSize(size)
 		var canvas gfx.Canvas

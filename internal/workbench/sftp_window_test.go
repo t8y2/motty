@@ -629,6 +629,10 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					}
 				}
 			}
+			// The entry stands below the file control in a rail; the files tools
+			// start in the top bar, so put them in one.
+			state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+			state.toolbarDockChanged()
 			var canvas gfx.Canvas
 			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 			var entry, files gfx.Rect

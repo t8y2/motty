@@ -308,7 +308,7 @@ func TestChangingAToolZoneKeepsTheCustomizeOrder(t *testing.T) {
 		before := slices.Clone(state.toolbars.entries(group))
 		moved := before[2].Key
 		was := state.toolbarDockZoneFor(group, moved)
-		state.clickToolbarSettings(hitToolbarPositions.At(toolbarEntryIndex(group, moved)))
+		state.moveToolbarDockTool(toolbarSpecID(group, moved), nextToolbarZone(was), gfx.ID{}, false)
 		if got := state.toolbarDockZoneFor(group, moved); got == was {
 			t.Fatalf("group %d: %q stayed in zone %s", group, moved, got)
 		}
@@ -345,7 +345,7 @@ func TestDraggingAToolAfterAPlacementKeepsTheOtherRows(t *testing.T) {
 	if len(before) < 4 {
 		t.Skipf("the terminal group has only %d entries", len(before))
 	}
-	state.clickToolbarSettings(hitToolbarPositions.At(toolbarEntryIndex(group, before[1].Key)))
+	state.moveToolbarDockTool(toolbarSpecID(group, before[1].Key), nextToolbarZone(state.toolbarDockZoneFor(group, before[1].Key)), gfx.ID{}, false)
 	if got := state.toolbars.entries(group); !sameToolbarKeys(got, before) {
 		t.Fatalf("a plain placement reordered the list: got %v, want %v", toolbarKeys(got), toolbarKeys(before))
 	}
@@ -373,6 +373,14 @@ func TestDraggingAToolAfterAPlacementKeepsTheOtherRows(t *testing.T) {
 	if got, want := toolbarKeysWithout(after, dragged), toolbarKeysWithout(before, dragged); !slices.Equal(got, want) {
 		t.Fatalf("dragging %q moved other rows: got %v, want %v", dragged, got, want)
 	}
+}
+
+// nextToolbarZone is a zone other than zone, for a test that moves a tool.
+func nextToolbarZone(zone toolbarDockZone) toolbarDockZone {
+	if zone == toolbarDockLeftTop {
+		return toolbarDockSideTop
+	}
+	return toolbarDockLeftTop
 }
 
 func toolbarKeys(entries []toolbarEntry) []string {
@@ -503,5 +511,26 @@ func assertRailsFollowLists(t *testing.T, state *State) {
 				previous = rank
 			}
 		}
+	}
+}
+
+// Issue #1868: the Files tools start in the top bar with the window's other
+// ways in, and the panel they open stays at its default side. A tool the reader
+// put in a rail still follows the toolbar position to the side opposite the
+// session's tools.
+func TestFilesToolsStartInTheTopBarAndFollowTheToolbarPositionInARail(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	for _, key := range []string{"files", "file-transfer"} {
+		if got := state.toolbarDockZoneFor(toolbarTerminal, key); got != toolbarDockTop {
+			t.Fatalf("%s starts in %s, want the top bar", key, got)
+		}
+	}
+	if !state.panelOnLeft(sidePanelFiles) {
+		t.Fatal("the files panel left its default side")
+	}
+	state.moveToolbarDockTool(toolbarSpecID(toolbarTerminal, "files"), toolbarDockLeftTop, gfx.ID{}, false)
+	state.setTerminalToolbarPosition(terminalToolbarLeft)
+	if got := state.toolbarDockZoneFor(toolbarTerminal, "files"); got != toolbarDockSideTop {
+		t.Fatalf("files in a rail is in %s with the session's tools at the left, want the right rail", got)
 	}
 }

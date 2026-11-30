@@ -48,16 +48,23 @@ func TestAPanelFollowsItsToolBetweenTheRails(t *testing.T) {
 	}
 }
 
-// By default the files panel's tools stand in a rail of their own at the left,
-// where the panel docks, and the other session tools at the right; the terminal
+// By default the files panel's tools stand in the top bar, so the panel keeps
+// its default side at the left, and the other session tools at the right. Put in
+// a rail, the files tools stand opposite the session's tools: the terminal
 // toolbar position mirrors the two, and a tool moved by hand keeps its place.
 func TestTheFilesToolsStandOppositeTheSessionTools(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	side := func(key string) bool { return toolbarDockLeft(state.toolbarDockZoneFor(toolbarTerminal, key)) }
-	if !side("files") || !side("file-transfer") || side("resources") || side("notes") {
-		t.Fatal("the default rails do not put the files tools at the left and the rest at the right")
+	for _, key := range []string{"files", "file-transfer"} {
+		if got := state.toolbarDockZoneFor(toolbarTerminal, key); got != toolbarDockTop {
+			t.Fatalf("%s starts in %s, want the top bar", key, got)
+		}
+	}
+	if side("resources") || side("notes") || !state.panelOnLeft(sidePanelFiles) {
+		t.Fatal("the other session tools are not at the right, or the files panel left its default side")
 	}
 	state.ensureToolbarDock()
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
 	for _, position := range []terminalToolbarPosition{terminalToolbarLeft, terminalToolbarLeft, terminalToolbarRight} {
 		state.terminalToolbarPosition = position
 		state.applyTerminalToolbarPosition()

@@ -20,6 +20,8 @@ func TestSharedTerminalToolbarStaysAtWorkspaceOuterEdge(t *testing.T) {
 			state, _ := monitorFixture(t)
 			session := &state.sessions[0]
 			state.terminalToolbarPosition = position
+			// The Files tools stand in the top bar by default; this test is of the rail.
+			state.moveToolbarDockTool(hitSFTPOpen, state.railToolbarDockZoneFor(toolbarTerminal, "files"), gfx.ID{}, false)
 			id := state.deck.ActiveWorkspace()
 			context, _ := state.deck.Context(id)
 			context.MonitorOpen = true

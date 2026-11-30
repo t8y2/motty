@@ -44,9 +44,20 @@ func (state *State) defaultToolbarDockZone(group toolbarGroup) toolbarDockZone {
 }
 
 // defaultToolbarDockZoneFor is where one tool sits until the user moves it. The
-// tools of the files panel stand in the rail opposite the session's other
-// tools, since the panel they open docks at the other side (see panel_side.go).
+// tools of the files panel stand in the top bar, with the window's other ways
+// in: the panel they open stays at its default side (see panel_side.go).
 func (state *State) defaultToolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
+	if group == toolbarTerminal && filesSideTool(key) {
+		return toolbarDockTop
+	}
+	return state.defaultToolbarDockZone(group)
+}
+
+// railToolbarDockZoneFor is the rail a tool takes when the terminal toolbar
+// position puts the session's tools in one. The tools of the files panel take
+// the rail opposite the session's other tools, since the panel they open docks
+// at the other side.
+func (state *State) railToolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
 	zone := state.defaultToolbarDockZone(group)
 	if group == toolbarTerminal && filesSideTool(key) {
 		return mirrorToolbarDockZone(zone)

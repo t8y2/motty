@@ -3388,7 +3388,7 @@ var traditionalAbout = AboutMessages{
 
 var traditionalToolbars = ToolbarMessages{
 	Window: "視窗工具列", Terminal: "終端機工具列", SFTP: "SFTP 工具列",
-	Description: "自訂圖示入口的顯示、位置和順序。", Customize: "自訂", Hint: "拖曳手柄或用方向鍵排序；點選位置切換停靠區域。修改即時生效。", EnabledFmt: "已開啟 %d / %d 項",
+	Description: "自訂圖示入口的顯示、位置和順序。", Customize: "自訂", Hint: "拖曳手柄或用方向鍵排序。修改即時生效。", EnabledFmt: "已開啟 %d / %d 項",
 	EnableAll: "全部開啟", DisableAll: "全部關閉", Reset: "恢復預設", Close: "完成",
 	DragFmt: "調整 %s 的順序", LocalRemote: "切換本機 / 伺服器", PanelSide: "切換面板左右位置",
 	MoveTop: "移到頂部", MoveSideTop: "移到右側上組", MoveSideBottom: "移到右側下組",

@@ -3388,7 +3388,7 @@ var chineseAbout = AboutMessages{
 
 var chineseToolbars = ToolbarMessages{
 	Window: "窗口工具栏", Terminal: "终端工具栏", SFTP: "SFTP 工具栏",
-	Description: "自定义图标入口的显示、位置和顺序。", Customize: "自定义", Hint: "拖动手柄或用方向键排序；点击位置切换停靠区域。修改即时生效。", EnabledFmt: "已开启 %d / %d 项",
+	Description: "自定义图标入口的显示、位置和顺序。", Customize: "自定义", Hint: "拖动手柄或用方向键排序。修改即时生效。", EnabledFmt: "已开启 %d / %d 项",
 	EnableAll: "全部开启", DisableAll: "全部关闭", Reset: "恢复默认", Close: "完成",
 	DragFmt: "调整 %s 的顺序", LocalRemote: "切换本机 / 服务器", PanelSide: "切换面板左右位置",
 	MoveTop: "移到顶部", MoveSideTop: "移到右侧上组", MoveSideBottom: "移到右侧下组",

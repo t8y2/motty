@@ -3388,7 +3388,7 @@ var englishAbout = AboutMessages{
 
 var englishToolbars = ToolbarMessages{
 	Window: "Window toolbar", Terminal: "Terminal toolbar", SFTP: "SFTP toolbar",
-	Description: "Customize shortcut visibility, placement and order.", Customize: "Customize", Hint: "Drag a handle or use arrow keys to reorder. Click a position to change the dock area. Changes apply immediately.", EnabledFmt: "%d / %d enabled",
+	Description: "Customize shortcut visibility, placement and order.", Customize: "Customize", Hint: "Drag a handle or use arrow keys to reorder. Changes apply immediately.", EnabledFmt: "%d / %d enabled",
 	EnableAll: "Enable all", DisableAll: "Disable all", Reset: "Restore defaults", Close: "Done",
 	DragFmt: "Reorder %s", LocalRemote: "Switch local / remote files", PanelSide: "Move panel left / right",
 	MoveTop: "Move to top", MoveSideTop: "Move to right (upper)", MoveSideBottom: "Move to right (lower)",
