@@ -349,6 +349,7 @@ var TraditionalMessages = Messages{
 	VerticalTabsPin:                        "固定展開分頁列",
 	VerticalTabsAutoHide:                   "自動收起分頁列",
 	VerticalTabsScrollbar:                  "工作階段清單捲軸",
+	VerticalTabsResize:                     "調整工作階段側欄寬度",
 	TabStripScrollbar:                      "工作階段分頁列捲軸",
 	TabStripScrollLeft:                     "向左捲動工作階段分頁",
 	TabStripScrollRight:                    "向右捲動工作階段分頁",

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -419,4 +420,85 @@ func steadyAllocs(paint func()) float64 {
 		best = min(best, testing.AllocsPerRun(50, paint))
 	}
 	return best
+}
+
+// The separator at the edge of the session list moves the live terminal with
+// a pinned sidebar and leaves it in place when the sidebar overlays the pane.
+func TestVerticalTabsResizeFromTheSidebarEdge(t *testing.T) {
+	for _, mode := range []string{"pinned", "auto-hide"} {
+		t.Run(mode, func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			state.setTabOrientation(tabsVertical)
+			autoHide := mode == "auto-hide"
+			state.setVerticalTabsAutoHide(autoHide)
+			size := gfx.Size{Width: 1400, Height: 900}
+			view := verticalTabsWindow(t, state, size)
+			driver := view.Driver()
+			separatorID := hitVerticalTabsResize
+			if autoHide {
+				if _, ok := hitByIDSnapshot(view.Snapshot().Hits, separatorID); ok {
+					t.Fatal("the collapsed rail has a resize handle")
+				}
+				if err := driver.Move(20, 250); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Advance(500 * time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const adjustment = 120
+			separator, ok := hitByIDSnapshot(view.Snapshot().Hits, separatorID)
+			if !ok || separator.Role != gfx.RoleSeparator || separator.Cursor != gfx.PointerCursorResizeHorizontal {
+				t.Fatalf("the sidebar edge has no horizontal resize handle: %+v", separator)
+			}
+			startWidth := state.verticalTabs.bounds.Width
+			before := state.workspacePixelBounds(size)
+			x, y := separator.Bounds.X+1, separator.Bounds.Y+400
+			if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Move(x-40, y); err != nil {
+				t.Fatal(err)
+			}
+			if got := state.verticalTabs.bounds.Width; got != startWidth-40 {
+				t.Fatalf("sidebar width after dragging left = %v, want %v", got, startWidth-40)
+			}
+			if err := driver.Move(x+adjustment, y); err != nil {
+				t.Fatal(err)
+			}
+			if got := state.verticalTabs.bounds.Width; got != startWidth+adjustment {
+				t.Fatalf("sidebar width during the drag = %v, want %v", got, startWidth+adjustment)
+			}
+			if err := driver.Release(x+adjustment, y, gfx.PointerButtonPrimary); err != nil {
+				t.Fatal(err)
+			}
+			want := before
+			if !autoHide {
+				want.X += adjustment
+				want.Width -= adjustment
+			}
+			if got := state.workspacePixelBounds(size); got != want {
+				t.Fatalf("terminal rectangle after resizing = %+v, want %+v", got, want)
+			}
+			restored := newTestState(t, state.options)
+			restored.setVerticalTabsAutoHide(false)
+			if got := restored.verticalTabsColumn(size); got != startWidth+adjustment {
+				t.Fatalf("reopened settings gave width %v, want %v", got, startWidth+adjustment)
+			}
+			if got := restored.verticalTabsColumn(gfx.Size{Width: 600, Height: size.Height}); got != 240 {
+				t.Fatalf("narrow window gave width %v, want 240", got)
+			}
+			if got := restored.verticalTabsColumn(size); got != startWidth+adjustment {
+				t.Fatalf("preferred width after growing again = %v, want %v", got, startWidth+adjustment)
+			}
+			if !autoHide {
+				if err := driver.Key(gfx.KeyLeft, 0); err != nil {
+					t.Fatal(err)
+				}
+				if got := state.verticalTabs.bounds.Width; got != startWidth+adjustment-16 {
+					t.Fatalf("width after pressing Left on the divider = %v, want %v", got, startWidth+adjustment-16)
+				}
+			}
+		})
+	}
 }

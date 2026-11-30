@@ -329,6 +329,7 @@ type Messages struct {
 	VerticalTabsPin                        string
 	VerticalTabsAutoHide                   string
 	VerticalTabsScrollbar                  string
+	VerticalTabsResize                     string
 	TabStripScrollbar                      string
 	TabStripScrollLeft                     string
 	TabStripScrollRight                    string

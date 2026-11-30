@@ -2996,6 +2996,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if state.trackVerticalTabs(event) {
 		defer func() { outcome.Repaint = true }()
 	}
+	if result := state.verticalTabsResizePointer(event); result.Handled {
+		return result
+	}
 	if result, handled := state.verticalTabsScrollPointer(event); handled {
 		return result
 	}
@@ -3354,6 +3357,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		}
 	}
 	if result, handled := state.modalFilePropertiesKey(event); handled {
+		return result
+	}
+	if result := state.verticalTabsResizeKey(event); result.Handled {
 		return result
 	}
 	var mount gfx.Scope
