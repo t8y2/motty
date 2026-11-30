@@ -215,6 +215,21 @@ func (state *State) openEditHost() {
 	state.openEditHostID(host.ID)
 }
 
+// editableHostRow resolves the focused row on each page that offers the host menu.
+func (state *State) editableHostRow(target gfx.ID) (Host, bool) {
+	if state.terminalPage() {
+		if target.Scope() != hitNewTabHostList {
+			return state.hostsPanelHostFromHit(target)
+		}
+		if index := item(target); index < len(state.hosts) {
+			return state.hosts[index], true
+		}
+	} else if state.activeSection == sectionHosts && !state.hostSort.enabled {
+		return state.hostForRow(target)
+	}
+	return Host{}, false
+}
+
 func (state *State) openEditHostID(id uint32) {
 	host, ok := state.hostByID(id)
 	if !ok {
@@ -1113,6 +1128,14 @@ func (state *State) pruneHostSelections() {
 
 func (state *State) hostManagementKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if event.Key == gfx.KeyF2 && event.Modifiers == 0 && !event.Repeat && !event.Release && state.modal == modalNone {
+		host, ok := state.editableHostRow(event.Target)
+		// The row menu also disables editing a checked host in a multiple selection.
+		if ok && !(len(state.hostSelections) > 1 && state.hostSelected(host.ID)) {
+			state.openEditHostID(host.ID)
+			return handled, true
+		}
+	}
 	if state.hostSort.enabled && state.activeSection == sectionHosts && state.modal == modalNone {
 		move, result := state.hostSort.grid.Key(event)
 		if result.Handled {
