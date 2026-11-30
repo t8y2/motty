@@ -940,6 +940,10 @@ type ToolsMessages struct {
 	RepofileErrFields               string
 	RepofileErrRepository           string
 	MenuSaveOutput                  string
+	MenuEncoding                    string
+	EncodingTipFmt                  string
+	StatusEncodingFmt               string
+	EncodingPaletteFmt              string
 	MenuSearchSelection             string
 	OutputSaveTitle                 string
 	OutputSavedFmt                  string

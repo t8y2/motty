@@ -119,6 +119,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	}
 	tools = append(tools, barTool{id: hitTerminalRecord, icon: recordIcon, hint: recordHint, disabled: session.term.shell == nil, style: recordStyle})
 	tools = append(tools, barTool{id: hitTerminalSaveOutput, icon: iconSave, hint: state.messages.Tools.MenuSaveOutput, style: iconButtonQuiet})
+	tools = append(tools, barTool{
+		id:       hitTerminalEncoding,
+		icon:     iconGlobe,
+		hint:     state.encodingToolHint(session),
+		disabled: !state.sessionSupportsEncoding(session),
+		style:    iconButtonQuiet,
+	})
 	if hint, style, offered := state.remoteStatsToggle(session); offered {
 		tools = append(tools, barTool{id: hitRemoteStats, icon: iconGauge, hint: hint, style: style})
 	}

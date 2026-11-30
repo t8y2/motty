@@ -372,6 +372,7 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitBroadcastAll:
 		state.toggleBroadcastAll()
 	case state.clickBroadcastMenu(id):
+	case state.clickTerminalEncoding(id):
 	case id.Scope() == hitSettingsSchemeList || id.Scope() == hitSchemeDrawerList:
 		index := item(id)
 		if index < state.schemeTotal() {

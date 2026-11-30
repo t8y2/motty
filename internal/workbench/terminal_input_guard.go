@@ -260,7 +260,7 @@ func (state *State) inputOwnerAfterDrain(id uint32, owner *terminal) *Session {
 }
 
 func (state *State) inputLocaleRepairReady(session *Session) bool {
-	return state.inputGuardAvailable(session) && session.term.promptReady && !session.term.promptDirty &&
+	return state.inputGuardAvailable(session) && session.term.encoding == "" && session.term.promptReady && !session.term.promptDirty &&
 		session.term.inputGuard.environment.Charset == "other" && session.term.inputGuard.environment.Locale != ""
 }
 
