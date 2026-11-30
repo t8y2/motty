@@ -30,37 +30,13 @@ func tabColored(color string) bool {
 	return hostAccent(color).Alpha > 0
 }
 
-// A tab's colour answers "which machine is this", so every coloured tab carries
-// it as a mark beside the name, as the host cards do, whatever its state.
-const (
-	// tabColorLead is the room before a coloured tab's icon: the mark and a gap.
-	tabColorLead = float32(9)
-	tabLead      = float32(4)
-)
-
-// tabLeadPad is the left padding of a tab whose colour is color.
-func tabLeadPad(color string) float32 {
-	if tabColored(color) {
-		return tabColorLead
-	}
-	return tabLead
-}
-
-// declareTabColorMark declares the colour mark at the leading edge of a coloured
-// tab, out of the tab's flow so it takes no room of its own.
-func declareTabColorMark(c ui.C, color string) {
-	if accent := hostAccent(color); accent.Alpha > 0 {
-		ui.Slot(c).Absolute().Left(3).Top(10).Bottom(10).Width(3).Radius(1.5).Background(accent)
-	}
-}
-
 const (
 	// A coloured tab at rest or under the pointer keeps the palette's quiet fill
-	// with a faint wash of its colour, so the colour is a mark and the tab stays
-	// recessed. The open tab is the one tab that shows its colour at full
-	// strength: a solid fill with a border close to the pure colour. The two are
-	// far apart because the rest of the tabs are held back, not because the
-	// open one is pushed brighter, which a bright colour has no room for.
+	// with a faint wash of its colour, so the tab stays recessed. The open tab is
+	// the one tab that shows its colour at full strength: a solid fill with a
+	// border close to the pure colour. The two are far apart because the rest of
+	// the tabs are held back, not because the open one is pushed brighter, which
+	// a bright colour has no room for.
 	tabColorWash       = float32(.12)
 	tabColorActiveTint = float32(.46)
 	tabColorBorderTint = float32(.55)

@@ -1038,9 +1038,8 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							label := state.sftpFileTabTitle(fileTab)
 							entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
 							entry.box = ui.Row(c).Size(geometry.tabWidth, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
-								Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, tabLeadPad(color)).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+								Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 								HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
-								declareTabColorMark(c, color)
 								entry.badge = ui.Slot(c).Size(20, 20).MarginSides(0, 7, 0, 0)
 								if state.tabNumbers && entry.number != "" {
 									// File tabs follow the session tabs in the number row,
@@ -1158,9 +1157,8 @@ func (state *State) declareWorkspaceTab(c ui.C, workspace layoutcore.WorkspaceIn
 	row.Glide(tabGlideMotion, scroll)
 	entry.box, entry.glided, entry.glideScroll = row, true, scroll
 	row.
-		PadSides(0, 3, 0, tabLeadPad(color)).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+		PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 		HitWith(id, label, tabOptions).Children(func() {
-		declareTabColorMark(c, color)
 		if compact {
 			ui.Spacer(c)
 			entry.badge = ui.Slot(c).Size(20, 20).Shrink(0)

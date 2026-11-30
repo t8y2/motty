@@ -608,7 +608,7 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 		}
 		width := m.tabStrip.tabWidth
 		row := ui.Row(c).Size(width, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
-			PadSides(0, 3, 0, tabLeadPad(color)).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+			PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 			HitWith(id, label, gfx.HitOptions{
 				Role: gfx.RoleTab, Selected: active, Hint: hint,
 			})
@@ -621,7 +621,6 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 			})
 		}
 		row.Children(func() {
-			declareTabColorMark(c, color)
 			ui.Row(c).Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
 				if d.busy {
 					ui.Spinner(c).Size(14, 14)

@@ -887,8 +887,7 @@ func (state *State) drawTabGhost(canvas *gfx.Canvas, bounds gfx.Rect, title stri
 	pal := state.pal
 	fill := tabFill(pal, pal.tabActive, color, true)
 	canvas.RoundedBorder(bounds, radius.item, 1, tabBorderColor(pal, color, true), fill)
-	paintHostColorMark(canvas, bounds, color)
-	badge := gfx.Rect{X: bounds.X + tabLeadPad(color), Y: bounds.Y + (bounds.Height-20)/2, Width: 20, Height: 20}
+	badge := gfx.Rect{X: bounds.X + 4, Y: bounds.Y + (bounds.Height-20)/2, Width: 20, Height: 20}
 	if hasHost {
 		state.paintHostCatalogIcon(canvas, host, badge, fill)
 	} else {
