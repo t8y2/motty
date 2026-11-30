@@ -55,6 +55,7 @@ type savedState struct {
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
+	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
 	FullscreenBarAutoHide      bool                    `json:"desktop_fullscreen_bar_auto_hide,omitempty"`
 	FullscreenBarDock          string                  `json:"desktop_fullscreen_bar_dock,omitempty"`
 	FullscreenBarX             float64                 `json:"desktop_fullscreen_bar_x,omitempty"`
@@ -600,6 +601,7 @@ func (state *State) snapshot() savedState {
 		TerminalOnly:               state.terminalOnly,
 		VerticalTabsAutoHide:       state.verticalTabs.autoHide,
 		VerticalTabsGrouping:       state.verticalTabs.grouping,
+		VerticalTabsWidth:          state.verticalTabs.width,
 		FullscreenBarAutoHide:      state.desktopBar.autoHide,
 		FullscreenBarDock:          state.desktopBar.dock.String(),
 		FullscreenBarX:             float64(state.desktopBar.at.X),
@@ -1185,6 +1187,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setTerminalOnly(saved.TerminalOnly)
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
+	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
 	state.localShell = saved.LocalShell

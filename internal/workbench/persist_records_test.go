@@ -61,6 +61,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"tab_double_click":        true,
 		"tab_numbers":             true,
 		"vertical_tabs_grouping":  true,
+		"vertical_tabs_width":     true,
 		"workspace_layouts":       true,
 		"sftp_local_bookmarks":    true,
 		"sftp_download_directory": true, "default_editor": true, "custom_editor_path": true,

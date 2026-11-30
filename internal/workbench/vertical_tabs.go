@@ -16,17 +16,20 @@ var (
 	hitSettingsVerticalTabsGrouping = tree.ID(settingsHits, "vertical-tabs-grouping")
 	hitVerticalTabs                 = tree.ID(shellHits, "vertical-tabs")
 	hitVerticalTabsBar              = tree.ID(shellHits, "vertical-tabs-scrollbar")
+	hitVerticalTabsResize           = tree.ID(shellHits, "vertical-tabs-resize")
 	hitVerticalTabsPin              = tree.ID(shellHits, "vertical-tabs-pin")
 	hitVerticalTabsNew              = tree.ID(shellHits, "vertical-tabs-new")
 	hitVerticalTabGroups            = tree.Sub(shellHits, tree.Name("vertical-tab-group"))
 )
 
 const (
-	verticalTabsWidth  = navigationWidth
-	verticalTabsRail   = float32(48)
-	verticalTabHeight  = float32(34)
-	verticalTabsHeader = float32(40)
-	verticalTabsFooter = float32(42)
+	verticalTabsWidth    = navigationWidth
+	verticalTabsMinWidth = float32(140)
+	verticalTabsGrip     = float32(8)
+	verticalTabsRail     = float32(48)
+	verticalTabHeight    = float32(34)
+	verticalTabsHeader   = float32(40)
+	verticalTabsFooter   = float32(42)
 	// verticalTabsNavInset is the room the sidebar list keeps from each side of
 	// the navigation rail when it is declared inside it.
 	verticalTabsNavInset = float32(9)
@@ -64,6 +67,12 @@ type verticalTabs struct {
 	over     bool
 	barDrag  bool
 	barGrab  float32
+
+	width       float32 // preferred expanded width, zero for the default
+	resizing    bool
+	resizeX     float32
+	resizeWidth float32
+
 	// barGeometry and bounds are what the last paint laid out: the scrollbar the
 	// pointer drags, and the sidebar the wheel and the file tab's rail test.
 	barGeometry components.ScrollAreaGeometry
@@ -105,7 +114,7 @@ func (state *State) setTabOrientation(orientation tabOrientation) bool {
 func (state *State) applyTabOrientation() {
 	state.tabStrip = tabStrip{vertical: state.tabOrientation == tabsVertical}
 	state.chrome.geometry.valid = false
-	state.verticalTabs.over, state.verticalTabs.barDrag = false, false
+	state.verticalTabs.over, state.verticalTabs.barDrag, state.verticalTabs.resizing = false, false, false
 	state.windowBarScroll = windowBarScroll{}
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
@@ -116,7 +125,7 @@ func (state *State) setVerticalTabsAutoHide(autoHide bool) bool {
 		return false
 	}
 	state.verticalTabs.autoHide = autoHide
-	state.verticalTabs.over = false
+	state.verticalTabs.over, state.verticalTabs.resizing = false, false
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 	return true
@@ -144,11 +153,99 @@ func (state *State) verticalTabsColumn(size gfx.Size) float32 {
 	if state.tabOrientation != tabsVertical {
 		return 0
 	}
-	width := verticalTabsWidth
 	if state.verticalTabs.autoHide {
-		width = verticalTabsRail
+		return min(verticalTabsRail, size.Width*0.4)
 	}
-	return min(width, size.Width*0.4)
+	return state.expandedVerticalTabsWidth(size)
+}
+
+func (state *State) verticalTabsWidthLimits(size gfx.Size) (float32, float32) {
+	maximum := size.Width * 0.4
+	if state.verticalTabs.autoHide {
+		maximum = size.Width * 0.6
+	}
+	return min(verticalTabsMinWidth, maximum), maximum
+}
+
+func (state *State) expandedVerticalTabsWidth(size gfx.Size) float32 {
+	width := state.verticalTabs.width
+	if width <= 0 {
+		width = verticalTabsWidth
+	}
+	least, most := state.verticalTabsWidthLimits(size)
+	return min(max(width, least), most)
+}
+
+func (state *State) setVerticalTabsWidth(width float32) {
+	before := state.verticalTabsColumn(state.viewport)
+	state.verticalTabs.width = width
+	if state.verticalTabsColumn(state.viewport) != before {
+		state.Resize(state.viewport)
+	}
+}
+
+func (state *State) resizeVerticalTabs(width float32, size gfx.Size) {
+	least, most := state.verticalTabsWidthLimits(size)
+	width = min(max(width, least), most)
+	if width != state.expandedVerticalTabsWidth(size) {
+		state.setVerticalTabsWidth(width)
+	}
+}
+
+// verticalTabsResizePointer follows the captured pointer after it leaves the
+// divider. Save once at the end so a drag only writes one preference.
+func (state *State) verticalTabsResizePointer(event gfx.PointerEvent) gfx.EventResult {
+	view := &state.verticalTabs
+	if view.resizing && (event.Kind == gfx.PointerExit || event.Target != hitVerticalTabsResize ||
+		event.Kind == gfx.PointerMove && !event.Captured) {
+		view.resizing = false
+		state.save()
+	}
+	if event.Target != hitVerticalTabsResize || state.modal != modalNone {
+		return gfx.EventResult{}
+	}
+	switch event.Kind {
+	case gfx.PointerDown:
+		if event.Button != gfx.PointerButtonPrimary {
+			return gfx.EventResult{}
+		}
+		view.resizing = true
+		view.resizeX, view.resizeWidth = event.X, view.bounds.Width
+	case gfx.PointerMove, gfx.PointerUp:
+		if !view.resizing {
+			return gfx.EventResult{}
+		}
+		state.resizeVerticalTabs(view.resizeWidth+event.X-view.resizeX, event.Viewport)
+		if event.Kind == gfx.PointerUp {
+			view.resizing = false
+			state.save()
+		}
+	default:
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+func (state *State) verticalTabsResizeKey(event gfx.KeyEvent) gfx.EventResult {
+	if event.Target != hitVerticalTabsResize || event.Release || event.Modifiers != 0 || state.modal != modalNone {
+		return gfx.EventResult{}
+	}
+	width := state.expandedVerticalTabsWidth(state.viewport)
+	switch event.Key {
+	case gfx.KeyLeft:
+		width -= 16
+	case gfx.KeyRight:
+		width += 16
+	case gfx.KeyHome:
+		width, _ = state.verticalTabsWidthLimits(state.viewport)
+	case gfx.KeyEnd:
+		_, width = state.verticalTabsWidthLimits(state.viewport)
+	default:
+		return gfx.EventResult{}
+	}
+	state.resizeVerticalTabs(width, state.viewport)
+	state.save()
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 // trackVerticalTabs records whether the pointer is over the sidebar. The
@@ -163,7 +260,7 @@ func (state *State) trackVerticalTabs(event gfx.PointerEvent) bool {
 	over := view.over
 	switch event.Kind {
 	case gfx.PointerDown, gfx.PointerMove:
-		over = pointInRect(event.X, event.Y, view.bounds)
+		over = event.Target == hitVerticalTabsResize || pointInRect(event.X, event.Y, view.bounds)
 	case gfx.PointerExit:
 		over = false
 	}
@@ -224,7 +321,7 @@ func (state *State) fileTabVerticalRailAt(x, y float32) bool {
 // pin the sidebar open.
 func verticalTabsKeyboardFocused(canvas *gfx.Canvas) bool {
 	focus := canvas.FocusVisible()
-	return focus.Scope() == hitTabList || focus.Scope() == hitVerticalTabGroups || focus == hitVerticalTabsPin || focus == hitVerticalTabsNew
+	return focus.Scope() == hitTabList || focus.Scope() == hitVerticalTabGroups || focus == hitVerticalTabsPin || focus == hitVerticalTabsNew || focus == hitVerticalTabsResize
 }
 
 // declareVerticalTabsOverlay declares the sidebar as a page overlay over the
@@ -247,7 +344,9 @@ func (state *State) declareVerticalTabsOverlay(c ui.C) {
 	view := &state.verticalTabs
 	size := gfx.Size{Width: c.Bounds().Width, Height: c.Bounds().Height}
 	width := state.verticalTabsReserve(size)
-	compact := view.autoHide && !view.over && !state.tabMenu.open && !state.tabDrag.pressed && !verticalTabsKeyboardFocused(c.Canvas()) && !state.tabInlineActive()
+	compact := view.autoHide && !view.over && !view.resizing && !state.tabMenu.open && !state.tabDrag.pressed &&
+		!verticalTabsKeyboardFocused(c.Canvas()) && !state.tabInlineActive()
+	resizable := !view.autoHide
 	if view.autoHide {
 		// The sidebar overlays the workspace, so its width may move without
 		// resizing a PTY: it opens and closes with a spring that keeps its
@@ -256,9 +355,16 @@ func (state *State) declareVerticalTabsOverlay(c ui.C) {
 		// it narrows.
 		target := width
 		if !compact {
-			target = min(verticalTabsWidth, size.Width*0.6)
+			target = state.expandedVerticalTabsWidth(size)
 		}
-		width = c.Canvas().Animate(hitVerticalTabs, verticalTabsWidthSlot, target, verticalTabsSlideMotion)
+		motion := verticalTabsSlideMotion
+		if view.resizing {
+			motion = gfx.Motion{}
+		}
+		width = c.Canvas().Animate(hitVerticalTabs, verticalTabsWidthSlot, target, motion)
+		// Start a drag from the settled edge so pressing it never snaps the
+		// opening animation to a different width.
+		resizable = !compact && width >= target-0.5 && width <= target+0.5
 		compact = compact && width <= target+0.5
 	}
 	if width <= 0 {
@@ -268,15 +374,25 @@ func (state *State) declareVerticalTabsOverlay(c ui.C) {
 	bounds := gfx.Rect{Y: windowBarHeight, Width: width, Height: max(size.Height-windowBarHeight, 0)}
 	view.bounds, view.pageTerminal, view.pageSideRail = bounds, terminal, true
 	view.ensureDraws(state)
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: bounds}).
-		Background(state.pal.shell).Clip().Children(func() {
-		ui.Stack(c).Fill().Children(func() {
+	overlay := bounds
+	if resizable {
+		// Most of the grab strip is outside the sidebar, clear of its
+		// scrollbar and tab controls. The line itself is part of the grip.
+		overlay.Width += verticalTabsGrip - 1
+	}
+	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: overlay}).Children(func() {
+		ui.Stack(c).Width(width).FillHeight().Background(state.pal.shell).Clip().Children(func() {
 			// The group is declared first, so the rows and chrome after it win
 			// their own presses; SkipFocus keeps the rail out of Tab.
 			ui.Slot(c).Fill().HitWith(hitVerticalTabs, state.messages.TrayTitle,
 				gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 			state.declareVerticalTabsContent(c, bounds.Width, bounds.Height, gfx.Point{X: bounds.X, Y: bounds.Y}, 0, compact)
 		})
+		if resizable {
+			ui.Slot(c).Absolute().Left(width-1).Top(0).Width(verticalTabsGrip).Height(bounds.Height).
+				HitWith(hitVerticalTabsResize, state.messages.VerticalTabsResize,
+					gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal})
+		}
 	})
 }
 
@@ -505,7 +621,11 @@ func (state *State) drawVerticalTabsSeparator(d *ui.DrawContext) {
 		state.tabStrip.max = max(view.content-list.Height, -lead)
 	}
 	if view.pageSideRail {
-		d.Canvas.Fill(gfx.Rect{X: bounds.X + bounds.Width - 1, Y: bounds.Y, Width: 1, Height: bounds.Height}, pal.line)
+		line := pal.line
+		if view.resizing || d.Canvas.Hovered() == hitVerticalTabsResize || d.Canvas.FocusVisible() == hitVerticalTabsResize {
+			line = pal.accent
+		}
+		d.Canvas.Fill(gfx.Rect{X: bounds.X + bounds.Width - 1, Y: bounds.Y, Width: 1, Height: bounds.Height}, line)
 	}
 }
 

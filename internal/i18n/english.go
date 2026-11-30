@@ -349,6 +349,7 @@ var EnglishMessages = Messages{
 	VerticalTabsPin:                        "Keep tabs expanded",
 	VerticalTabsAutoHide:                   "Auto-hide tabs",
 	VerticalTabsScrollbar:                  "Session list scrollbar",
+	VerticalTabsResize:                     "Resize session sidebar",
 	TabStripScrollbar:                      "Session tabs scrollbar",
 	TabStripScrollLeft:                     "Scroll session tabs left",
 	TabStripScrollRight:                    "Scroll session tabs right",

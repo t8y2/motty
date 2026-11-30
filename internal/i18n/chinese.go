@@ -349,6 +349,7 @@ var ChineseMessages = Messages{
 	VerticalTabsPin:                        "固定展开标签栏",
 	VerticalTabsAutoHide:                   "自动收起标签栏",
 	VerticalTabsScrollbar:                  "会话列表滚动条",
+	VerticalTabsResize:                     "调整会话栏宽度",
 	TabStripScrollbar:                      "会话标签栏滚动条",
 	TabStripScrollLeft:                     "向左滚动会话标签",
 	TabStripScrollRight:                    "向右滚动会话标签",
