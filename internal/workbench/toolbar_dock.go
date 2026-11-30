@@ -361,27 +361,49 @@ func (state *State) moveToolbarDockTool(id gfx.ID, zone toolbarDockZone, before 
 	state.toolbarDockChanged()
 }
 
-// moveToolbarEntryToList moves one tool in its customize list to the place the
-// dock says it was dropped, leaving every other tool where the reader put it.
-// index is where the tool sits in the dock list.
+// moveToolbarEntryToList moves one tool in its customize list to match where it
+// was dropped on its rail, leaving every other tool where the reader put it.
+// index is where the tool sits in the dock list. Only the rows of the same
+// group on the same rail say where that is: the tool goes just before the next
+// of them, else just after the previous one, and a tool alone on its rail keeps
+// its place. A row on another rail, or from another group, says nothing about
+// this rail's order, and anchoring on one would make the rail and the list
+// disagree.
 func (state *State) moveToolbarEntryToList(entry toolbarDockEntry, index int) {
 	ordered := state.toolbars.customize(entry.Group)
 	moved := slices.IndexFunc(ordered, func(preference toolbarEntry) bool { return preference.Key == entry.Key })
 	if moved < 0 {
 		return
 	}
-	preference := ordered[moved]
-	ordered = slices.Delete(ordered, moved, moved+1)
-	at := len(ordered)
-	for _, placed := range state.toolbars.dock[index+1:] {
-		if placed.Group != entry.Group {
-			continue
+	neighbour := func(placed toolbarDockEntry) int {
+		if placed.Zone != entry.Zone || placed.Group != entry.Group {
+			return -1
 		}
-		if next := slices.IndexFunc(ordered, func(other toolbarEntry) bool { return other.Key == placed.Key }); next >= 0 {
+		return slices.IndexFunc(ordered, func(other toolbarEntry) bool { return other.Key == placed.Key })
+	}
+	at := -1
+	for _, placed := range state.toolbars.dock[index+1:] {
+		if next := neighbour(placed); next >= 0 {
 			at = next
 			break
 		}
 	}
+	if at < 0 {
+		for i := index - 1; i >= 0; i-- {
+			if previous := neighbour(state.toolbars.dock[i]); previous >= 0 {
+				at = previous + 1
+				break
+			}
+		}
+	}
+	if at < 0 {
+		return
+	}
+	preference := ordered[moved]
+	if moved < at {
+		at--
+	}
+	ordered = slices.Delete(ordered, moved, moved+1)
 	state.toolbars.layouts[entry.Group] = slices.Insert(ordered, at, preference)
 }
 

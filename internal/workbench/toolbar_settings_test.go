@@ -437,3 +437,71 @@ func toolbarSpecID(group toolbarGroup, key string) gfx.ID {
 	}
 	return gfx.ID{}
 }
+
+// #1854: a drag reorders the customize list only against the rows of its own
+// group on the rail it lands on. Dropped where none of them are, the tool keeps
+// its row; dropped before another group's tool, it still lines up with its own
+// neighbours, so every rail keeps showing its rows in list order.
+func TestDraggingAToolKeepsEveryRailInListOrder(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	group := toolbarTerminal
+	state.ensureToolbarDock()
+	before := slices.Clone(state.toolbars.entries(group))
+	if len(before) < 3 {
+		t.Skipf("the terminal group has only %d entries", len(before))
+	}
+
+	// A rail holding no terminal row: the drop says nothing about the list.
+	var empty toolbarDockZone
+	for _, zone := range toolbarDockZones {
+		if !slices.ContainsFunc(state.toolbars.dock, func(placed toolbarDockEntry) bool {
+			return placed.Zone == zone && placed.Group == group
+		}) {
+			empty = zone
+			break
+		}
+	}
+	if empty == "" {
+		t.Skip("every rail holds a terminal row")
+	}
+	first := before[0].Key
+	state.moveToolbarDockTool(toolbarSpecID(group, first), empty, gfx.ID{}, true)
+	if got := state.toolbars.entries(group); !sameToolbarKeys(got, before) {
+		t.Fatalf("a drop onto a rail without terminal rows reordered the list: got %v, want %v", toolbarKeys(got), toolbarKeys(before))
+	}
+	assertRailsFollowLists(t, state)
+
+	// The end of that rail, after the tool just placed there: the list follows.
+	last := before[len(before)-1].Key
+	state.moveToolbarDockTool(toolbarSpecID(group, last), empty, gfx.ID{}, true)
+	assertRailsFollowLists(t, state)
+	entries := state.toolbars.entries(group)
+	if state.toolbarEntryRank(group, last) != state.toolbarEntryRank(group, first)+1 {
+		t.Fatalf("a drop after %q did not follow it in the list: %v", first, toolbarKeys(entries))
+	}
+
+	// Before a window tool sharing the rail: only terminal rows anchor.
+	state.moveToolbarDockTool(hitTheme, empty, gfx.ID{}, true)
+	middle := before[1].Key
+	state.moveToolbarDockTool(toolbarSpecID(group, middle), empty, hitTheme, true)
+	assertRailsFollowLists(t, state)
+}
+
+func assertRailsFollowLists(t *testing.T, state *State) {
+	t.Helper()
+	for _, zone := range toolbarDockZones {
+		for group := toolbarWindow; group <= toolbarTerminal; group++ {
+			previous := -1
+			for _, placed := range state.toolbars.dock {
+				if placed.Zone != zone || placed.Group != group {
+					continue
+				}
+				rank := state.toolbarEntryRank(group, placed.Key)
+				if rank < previous {
+					t.Fatalf("group %d on %s: %q (row %d) comes after row %d; list %v", group, zone, placed.Key, rank, previous, toolbarKeys(state.toolbars.entries(group)))
+				}
+				previous = rank
+			}
+		}
+	}
+}
