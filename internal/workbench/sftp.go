@@ -156,6 +156,10 @@ type sftpView struct {
 	detached  *sftpWindow // optional native dual-pane owner; transport/navigation stay per view
 	worker    *sftpclient.Worker
 	openFiles func() (sftpclient.Remote, error) // the server's files again, outside the worker's queue; nil when unavailable
+	// shared is the one subsystem this panel's documents read through (see
+	// sftpclient.Shared): a window with eight documents holds one SSH channel,
+	// not eight, on servers that bound the sessions one connection may carry.
+	shared *sftpclient.Shared
 	// transport is the SSH connection this panel's worker opens files on: the
 	// session's own or, when the server refused another channel there, the
 	// panel's separate connection (see sftp_connection.go).
@@ -359,6 +363,7 @@ func (state *State) openSFTP(session *Session) {
 		if session.files.worker == nil {
 			connection, transfer := session.conn, session.host.Transfer
 			session.files.transport = &filesTransport{conn: connection}
+			session.files.resetSharedFiles()
 			session.files.openFiles = func() (sftpclient.Remote, error) {
 				return openRemoteFiles(session.files.transport.connection(), transfer)
 			}
@@ -454,6 +459,29 @@ func (state *State) closeSFTP(session *Session) {
 	session.files.sudo = false
 	state.forgetTerminalUploads(session.files)
 	session.files = nil
+}
+
+// acquireFiles is the opener a document window's worker uses: a lease on the
+// subsystem every document of this panel shares, opened on first use. The pool
+// is created against openFiles at the moment the first document opens, so it
+// follows the transport the panel is using then.
+func (view *sftpView) acquireFiles() func() (sftpclient.Remote, error) {
+	if view.shared == nil {
+		view.shared = sftpclient.NewShared(view.openFiles)
+	}
+	return view.shared.Acquire
+}
+
+// resetSharedFiles drops the subsystem the documents share. A caller that
+// replaces openFiles with one on another transport or privilege calls it so the
+// next document opens where the panel now reads, never on the connection it
+// left.
+func (view *sftpView) resetSharedFiles() {
+	shared := view.shared
+	view.shared = nil
+	if shared != nil {
+		_ = shared.Close()
+	}
 }
 
 // filesPanelShown reports whether the file panel is open in the active

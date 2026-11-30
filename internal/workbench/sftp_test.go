@@ -418,6 +418,20 @@ func (remote *workbenchSFTPRemote) Close() error {
 	return nil
 }
 
+// Share lets a document pool serve this backend to many documents at once, as
+// the real SFTP backend does: a lease closes without closing the fixture, and
+// the fixture closes with the last one.
+func (remote *workbenchSFTPRemote) Share(pool *sftpclient.Shared) sftpclient.Remote {
+	return &sharedWorkbenchSFTPRemote{workbenchSFTPRemote: remote, pool: pool}
+}
+
+type sharedWorkbenchSFTPRemote struct {
+	*workbenchSFTPRemote
+	pool *sftpclient.Shared
+}
+
+func (remote *sharedWorkbenchSFTPRemote) Close() error { return remote.pool.Release() }
+
 type workbenchFileInfo struct {
 	name string
 	size int64
