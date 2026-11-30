@@ -183,6 +183,46 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 			t.Fatalf("Escape: modal %v, sent %q", state.modal, shell.typed())
 		}
 	})
+	t.Run("Arrows choose a footer action before Enter", func(t *testing.T) {
+		state, preview, shell := open(t)
+		// The initially focused button needs a visible outline even before
+		// the first keystroke. Sample just outside its top edge.
+		if err := preview.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		button := driverHit(t, preview.Driver(), state.messages.PasteReview.Whole, gfx.RoleButton)
+		img, err := preview.Image()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scale := float32(img.Bounds().Dx()) / float32(preview.Snapshot().Width)
+		x := int((button.Bounds.X + button.Bounds.Width/2) * scale)
+		if img.RGBAAt(x, int((button.Bounds.Y-1)*scale)) == img.RGBAAt(x, int((button.Bounds.Y-5)*scale)) {
+			t.Fatalf("the default Paste button has no visible focus ring: bounds %+v, scale %v, top sample %v", button.Bounds, scale, img.RGBAAt(x, int((button.Bounds.Y-1)*scale)))
+		}
+		for _, step := range []struct {
+			key  gfx.Key
+			want gfx.ID
+		}{
+			{gfx.KeyLeft, hitPasteReviewLines},
+			{gfx.KeyLeft, hitPasteReviewCancel},
+			{gfx.KeyLeft, hitPasteReviewWhole},
+			{gfx.KeyRight, hitPasteReviewCancel},
+		} {
+			if err := preview.Driver().Key(step.key, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := preview.Snapshot().Focused; got != step.want {
+				t.Fatalf("after %v: focus = %v, want %v", step.key, got, step.want)
+			}
+		}
+		if err := preview.Driver().Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if state.modal != modalNone || shell.typed() != "" {
+			t.Fatalf("Enter on Cancel: modal %v, sent %q", state.modal, shell.typed())
+		}
+	})
 	t.Run("Enter in the preview edits", func(t *testing.T) {
 		state, preview, shell := open(t)
 		if err := preview.ClickLabel(state.messages.PasteReview.EditorLabel); err != nil {
