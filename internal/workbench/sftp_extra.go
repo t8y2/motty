@@ -49,7 +49,7 @@ var (
 	hitSettingsPathInput            = tree.ID(sftpHits, "settings-path-input")
 	hitSettingsFollowSetup          = tree.ID(sftpHits, "settings-follow-setup")
 	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
-	hitSettingsClearUploads         = tree.ID(sftpHits, "settings-clear-uploads")
+	hitSettingsClearCompleted       = tree.ID(sftpHits, "settings-clear-completed")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
 	hitSettingsDirectoryTree        = tree.ID(sftpHits, "settings-directory-tree")
 	hitSettingsPanelLeft            = tree.ID(sftpHits, "settings-panel-left")
@@ -413,7 +413,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 		page.group(m.FilesPanelGroup, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
-			page.toggleRow(m.FilesClearUploads, m.FilesClearUploadsDescription, state.sftpClearUploads, hitSettingsClearUploads)
+			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
 			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
@@ -489,8 +489,8 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsTransferAutoOpen:
 		state.sftpTransferAutoOpenOff = !state.sftpTransferAutoOpenOff
 		state.save()
-	case hitSettingsClearUploads:
-		state.sftpClearUploads = !state.sftpClearUploads
+	case hitSettingsClearCompleted:
+		state.sftpClearCompleted = !state.sftpClearCompleted
 		state.save()
 	case hitSettingsDirectoryTree:
 		state.sftpDirectoryTree = !state.sftpDirectoryTree
@@ -645,7 +645,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
-	state.sftpClearUploads = saved.SFTPClearUploads
+	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
 	state.sftpShowHidden = !saved.SFTPHiddenOff

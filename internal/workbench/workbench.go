@@ -927,7 +927,7 @@ type State struct {
 	sftpWindowOrder     sftpWindowOrder
 	sftpOpenMode        sftpOpenMode
 
-	sftpClearUploads        bool
+	sftpClearCompleted      bool
 	sftpTransferAutoOpenOff bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.

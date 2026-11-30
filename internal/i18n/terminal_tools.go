@@ -1283,8 +1283,8 @@ type ToolsMessages struct {
 	FilesDownloadAskSaved                string
 	FilesDownloadDirectoryUnavailableFmt string
 
-	FilesTransferAutoOpen                           string
-	FilesClearUploads, FilesClearUploadsDescription string
+	FilesTransferAutoOpen                               string
+	FilesClearCompleted, FilesClearCompletedDescription string
 
 	FilesPanelGroup  string
 	FilesWindowGroup string

@@ -479,10 +479,11 @@ func (state *State) syncTransfers(view *sftpView) {
 		}
 	}
 	state.settleTerminalUploads(view)
-	if state.sftpClearUploads {
+	if state.sftpClearCompleted {
 		for index := len(center.entries) - 1; index >= 0; index-- {
 			entry := &center.entries[index]
-			if !entry.removed && entry.owner == view && entry.snapshot.Operation == sftpclient.OperationUpload && entry.snapshot.State == sftpclient.TransferCompleted {
+			if !entry.removed && entry.owner == view && entry.snapshot.State == sftpclient.TransferCompleted &&
+				(entry.snapshot.Operation == sftpclient.OperationUpload || entry.snapshot.Operation == sftpclient.OperationDownload) {
 				state.removeTransfer(index)
 				changed = true
 			}
