@@ -501,7 +501,7 @@ type barGeometry struct {
 	numbers           bool
 	orientation       tabOrientation
 	leading, trailing float32
-	padRight          float32
+	padLeft, padRight float32
 	valid             bool
 	area, row         gfx.Rect
 	tabWidth          float32
@@ -693,6 +693,20 @@ func (state *State) windowFrameColor() gfx.Color {
 	return state.pal.shell
 }
 
+// windowBarLeftPad keeps the bar's first control centred over the left side
+// rail's column, as windowBarRightPad does at the other end, so the home button
+// and the tools under it read as one line. Where the platform draws the window
+// buttons at the start of the strip (macOS's traffic lights) their inset owns
+// the space and the bar keeps its own margin.
+func (state *State) windowBarLeftPad() float32 {
+	leading, _ := state.windowTitlebarInsets()
+	centred := state.terminalToolbarMetrics().railExtent/2 - barButtonSize/2
+	if centred <= leading {
+		return leading + barMargin
+	}
+	return centred
+}
+
 // windowBarRightPad keeps the bar's last control centred over the side rail's
 // column, where that rail puts its tools. The rail comes and goes with the
 // session, so the pad follows the toolbar size rather than the rail itself:
@@ -828,7 +842,7 @@ func (state *State) declareShell(c ui.C) {
 func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeometry {
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
-	padRight := state.windowBarRightPad()
+	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
 	buttons := state.windowBarButtons()
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
 	locked := false
@@ -842,7 +856,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		geometry.locked == locked &&
 		geometry.numbers == state.tabNumbers &&
 		geometry.leading == leading && geometry.trailing == trailing &&
-		geometry.padRight == padRight {
+		geometry.padLeft == padLeft && geometry.padRight == padRight {
 		return *geometry
 	}
 	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers}
@@ -852,7 +866,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	}
 	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
 	*geometry = barGeometry{
-		width: width, tabCount: tabCount, barButtons: buttons, leading: leading, trailing: trailing, padRight: padRight, valid: true,
+		width: width, tabCount: tabCount, barButtons: buttons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
 		locked:      locked,
 		numbers:     state.tabNumbers,
 		orientation: state.tabOrientation,
@@ -881,7 +895,6 @@ func (state *State) declareProbeBar(c ui.C) {
 // window. With probe set only the places are declared, for windowBarGeometry.
 func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop bool, geometry barGeometry, scroll float32) {
 	m, pal, chrome := state.messages, state.pal, &state.chrome
-	leading, _ := state.windowTitlebarInsets()
 	visibleFileTabs := 0
 	for _, tab := range state.sftpTabs {
 		if tab != nil && !tab.closed {
@@ -897,7 +910,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 	if probe {
 		chrome.probeTabs = chrome.probeTabs[:0]
 	}
-	row := ui.Row(c).Height(windowBarHeight).PadSides(0, state.windowBarRightPad(), 0, leading+barMargin).Items(ui.Center)
+	row := ui.Row(c).Height(windowBarHeight).PadSides(0, state.windowBarRightPad(), 0, state.windowBarLeftPad()).Items(ui.Center)
 	if !probe {
 		// The bar is where the window is moved from; its buttons and tabs, declared
 		// after it, take their own presses.

@@ -102,3 +102,31 @@ func TestTheWindowBarEndsOverTheSideRail(t *testing.T) {
 		}
 	}
 }
+
+// The bar's first control sits over the left side rail's column like its last
+// one sits over the right's, so the home button and the tools below it read as
+// one vertical line, where no window buttons cover the bar's start.
+func TestTheWindowBarStartsOverTheLeftSideRail(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	inTerminal(t, state)
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+	state.toolbarDockChanged()
+	for _, size := range [...]terminalToolbarSize{terminalToolbarSmall, terminalToolbarMedium, terminalToolbarLarge} {
+		state.setTerminalToolbarSize(size)
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		home, ok := hitByID(&canvas, hitHome)
+		if !ok {
+			t.Fatalf("%v: no home button in the bar", size)
+		}
+		tool, ok := hitByID(&canvas, hitSFTPOpen)
+		if !ok || tool.Bounds.Y < windowBarHeight {
+			t.Fatalf("%v: no Files tool in the left rail", size)
+		}
+		homeCenter := home.Bounds.X + home.Bounds.Width/2
+		toolCenter := tool.Bounds.X + tool.Bounds.Width/2
+		if homeCenter < toolCenter-0.5 || homeCenter > toolCenter+0.5 {
+			t.Fatalf("%v: the home button centres at %.1f, the rail's tools at %.1f", size, homeCenter, toolCenter)
+		}
+	}
+}
