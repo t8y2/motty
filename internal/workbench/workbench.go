@@ -46,6 +46,7 @@ var (
 	hitSearch                  = tree.ID(shellHits, "search")
 	hitConnect                 = tree.ID(shellHits, "connect")
 	hitAddHost                 = tree.ID(shellHits, "add-host")
+	hitHostsLocalTerminal      = tree.ID(shellHits, "hosts-local-terminal")
 	hitAddHostEmpty            = tree.ID(shellHits, "add-host-empty")
 	hitImportSSHConfig         = tree.ID(shellHits, "import-ssh-config")
 	hitEditHost                = tree.ID(shellHits, "edit-host")
@@ -2341,7 +2342,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.importSSHConfig()
 	case id == hitLocalTerminalElevated:
 		state.startElevatedTerminal("")
-	case id == hitLocalTerminal || id == hitWindowLocalTerminal:
+	case id == hitLocalTerminal || id == hitWindowLocalTerminal || id == hitHostsLocalTerminal:
 		state.openLocalTerminal()
 	case id == hitGitHub:
 		state.openExternal(aboutRepoURL)

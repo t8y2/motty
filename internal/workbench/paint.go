@@ -1506,6 +1506,8 @@ type hostsHeaderAction struct {
 type hostsHeaderPlan struct {
 	condensed                    bool
 	connectWidth, importWidth    float32
+	localWidth                   float32
+	localIcon                    uint8
 	newHostWidth                 float32
 	connectIcon, importIcon      uint8
 	newHostIcon                  uint8
@@ -1717,10 +1719,12 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
 	labeled := searchLeast + buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
 	plan.condensed = labeled > layout.pageWidth-2*toolbarMargin
 	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, m.Connect, 0, iconPlug, plan.condensed)
+	plan.localWidth, plan.localIcon = toolbarButtonLayout(canvas, m.LocalTerminal, iconTerminal, iconTerminal, plan.condensed)
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
 	plan.anySelected = layout.anySelected
@@ -1824,6 +1828,8 @@ func (state *State) declareHostsToolbar(c ui.C, width float32, plan hostsHeaderP
 		})
 		b.connect = state.declareButtonSized(c, hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer(c)
+		state.declareButtonSized(c, hitHostsLocalTerminal, m.LocalTerminal, plan.localIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.localWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
+		state.openLocalShellPickerOn(c.Canvas(), hitHostsLocalTerminal, false)
 		b.importButton = state.declareButtonSized(c, hitImportMenu, m.ImportMenu, plan.importIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.importWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		state.declareImportMenu(c, b.importButton)
 		b.newHost = state.declareButtonSized(c, hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
