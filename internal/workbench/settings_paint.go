@@ -21,7 +21,22 @@ const (
 	settingsValueMax = float32(180)
 	// settingsChoiceMax is the largest number of options a choice row offers.
 	settingsChoiceMax = 4
+	// settingsWordsMin is the room a row's name and explanation need beside its
+	// control; a row that would leave them less puts the control under them.
+	settingsWordsMin = float32(150)
+	// settingsNarrowArea is the width of the content beside the category list
+	// below which the page's side margins shrink to half.
+	settingsNarrowArea = float32(480)
 )
+
+// settingsPageMargin is the page's margin on each side: a narrow window (the
+// assistant open beside the settings) keeps the room for the rows.
+func settingsPageMargin(areaWidth float32) float32 {
+	if areaWidth < settingsNarrowArea {
+		return 16
+	}
+	return 32
+}
 
 // settingsControlKind is how a recorded control is painted.
 type settingsControlKind uint8
@@ -160,7 +175,8 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	}
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
-	page := settingsPage{state: state, c: c, width: min(settingsColumnMax, max(areaWidth-64, 0)), rowHeight: settingsRowHeight}
+	margin := settingsPageMargin(areaWidth)
+	page := settingsPage{state: state, c: c, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
@@ -176,7 +192,7 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 				ScrollbarIDs(hitSettingsPageBar, gfx.ID{}).ScrollbarLabels(title, "").
 				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
 			page.scroll.Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, 32, settingsPageBottom, 32).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
 					page.header(title, searching)
 					if searching {
 						state.paintSettingsResults(&page)
@@ -672,21 +688,23 @@ func (page *settingsPage) lineForLines(labelFor gfx.ID, label, description strin
 // what a wrapping control measures itself against.
 func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, descLines int, wrapping bool, inside func()) ui.Box {
 	c, pal := page.c, page.state.pal
-	controlWidth = min(controlWidth, max(page.width-60, 0))
+	const padX, gap = float32(18), float32(24)
+	inner := max(page.width-2*padX, 0)
+	// A control that leaves the name less than settingsWordsMin goes under the
+	// name instead of squeezing it out of the card. Without a width of its own the
+	// control is estimated at the share it may take.
+	estimate := controlWidth
+	if estimate <= 0 {
+		estimate = page.width * 0.6
+	}
+	stacked := inner-gap-estimate < settingsWordsMin
 	var control ui.Box
 	var row ui.Box
-	if descLines == 0 || wrapping {
-		row = page.growRow()
-	} else {
-		row = page.rowOf(page.rowHeight)
+	words := func() {
+		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+		ui.Paragraph(c, description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
 	}
-	page.matchAnchor(label, row, 0)
-	row.PadX(18).Gap(24).Children(func() {
-		words := ui.Column(c).Grow(1).Children(func() {
-			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
-			ui.Paragraph(c, description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
-		})
-		page.labels(labelFor, words, label, false)
+	slot := func(limit float32) {
 		control = ui.Row(c).Shrink(0).Justify(ui.End).Items(ui.Center)
 		if wrapping {
 			control.MinHeight(34)
@@ -694,10 +712,37 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 			control.Height(34)
 		}
 		if controlWidth > 0 {
-			control.Width(controlWidth)
+			control.Width(min(controlWidth, limit))
 		} else {
-			control.MaxWidth(page.width * 0.6) // the buttons' own width, as far as the words allow
+			control.MaxWidth(limit) // the buttons' own width, as far as the words allow
 		}
+	}
+	if stacked {
+		page.separator()
+		row = ui.Column(c).MinHeight(page.rowHeight).PadSides(8, padX, 8, padX).Gap(6)
+		page.matchAnchor(label, row, 0)
+		row.Children(func() {
+			text := ui.Column(c).FillWidth().Children(words)
+			page.labels(labelFor, text, label, false)
+			slot(inner)
+			control.FillWidth()
+			if inside != nil {
+				control.Children(inside)
+			}
+		})
+		return control
+	}
+	controlWidth = min(controlWidth, max(page.width-60, 0))
+	if descLines == 0 || wrapping {
+		row = page.growRow()
+	} else {
+		row = page.rowOf(page.rowHeight)
+	}
+	page.matchAnchor(label, row, 0)
+	row.PadX(padX).Gap(gap).Children(func() {
+		text := ui.Column(c).Grow(1).Children(words)
+		page.labels(labelFor, text, label, false)
+		slot(page.width * 0.6)
 		if inside != nil {
 			control.Children(inside)
 		}

@@ -1472,7 +1472,7 @@ var chineseAIPanel = AIPanelMessages{
 	TargetNone:         "未选择连接（普通问答）",
 	TargetConnected:    "已连接",
 	TargetLocked:       "本轮锁定",
-	TargetHint:         "可勾选多个连接，第一个是固定的默认目标，切换标签页不会改变它；其余连接的终端内容会一并发给 AI，也可明确指定在其中操作。@也可引用会话；跨连接执行命令或修改文件时，卡片会显示实际目标，是否先确认由审批范围决定。",
+	TargetHint:         "没选时，AI 跟着你当前所在的标签页\n选过之后就固定下来，切换标签页也不会变\n可以勾选多台，AI 能看到它们的终端输出\n命令默认在勾选的第一台上执行\n在消息里输入 @ 也能指定会话",
 	TargetGroupFmt:     "%s · 整个标签页（%d）",
 	TargetLimitFmt:     "最多同时选择 %d 个连接",
 	TargetDisconnected: "已断开",
