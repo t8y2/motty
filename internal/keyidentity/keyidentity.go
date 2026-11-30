@@ -121,6 +121,13 @@ func InspectData(name string, data []byte) (Info, error) {
 		info.Encrypted = true
 		return info, nil
 	}
+	if block := encryptedPEM(data); block != nil {
+		if _, err := parsePEMCipher(block); err != nil {
+			return Info{}, fmt.Errorf("inspect SSH private key: %w", err)
+		}
+		info.Encrypted = true
+		return info, nil
+	}
 	if public, encrypted, err := openSSHPublicKey(data); err == nil && public != nil && IsSecurityKey(public) {
 		// A security key's public half is in the clear even when the private
 		// half is passphrase-protected, so the key can be named before the
@@ -217,6 +224,9 @@ func Parse(data, passphrase []byte) (ssh.Signer, error) {
 	}
 	if block := encryptedPKCS8(data); block != nil {
 		return loadEncryptedPKCS8(block, passphrase)
+	}
+	if block := encryptedPEM(data); block != nil {
+		return loadEncryptedPEM(block, passphrase)
 	}
 	if public, _, err := openSSHPublicKey(data); err == nil && public != nil && IsSecurityKey(public) {
 		return nil, &SecurityKeyError{PublicKey: public}

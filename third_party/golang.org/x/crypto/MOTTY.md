@@ -22,8 +22,17 @@ supported methods remain" (Motty issue #1226).
 `ssh/client_auth_keyquery_test.go` covers it against a scripted server: it fails
 on the unpatched client with the error above.
 
+`ssh/keys.go`: `passphraseProtectedOpenSSHKey` is extended to decrypt additional
+OpenSSH private-key ciphers (`3des-cbc`, `blowfish-cbc`, `aes128-cbc`,
+`aes192-cbc`, `rijndael-cbc@lysator.liu.se`, `aes128-ctr`, `aes192-ctr`,
+`aes128-gcm@openssh.com`, `aes256-gcm@openssh.com`, and
+`chacha20-poly1305@openssh.com`) in addition to `aes256-ctr` and `aes256-cbc`.
+`ssh/openssh_key_ciphers_test.go` covers these ciphers with encrypted test keys
+and wrong-passphrase handling.
+
 ## Removal
 
 Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
-a client that handles the partial success flag on the key query. The change is
-meant to go upstream; nothing else in this tree differs from v0.59.0.
+both changes (handling the partial success flag on the key query, and
+decrypting the full set of OpenSSH private-key ciphers). Nothing else in this
+tree differs from v0.59.0.
