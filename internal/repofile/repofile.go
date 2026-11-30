@@ -1,8 +1,10 @@
 // Package repofile keeps the encrypted backup as one file of a repository on a
-// self-hosted git service — Gitea (also Forgejo and Gogs, which share its API)
-// or GitLab — through the service's REST API: test the token, upload and
-// download. Every upload is a commit, so the repository's history keeps the
-// earlier versions of the backup; only that one file is ever touched.
+// git service — Gitea (also Forgejo and Gogs, which share its API), GitLab or
+// CNB — test the token, upload and download. Gitea and GitLab are reached
+// through their REST API; CNB's has no call that makes a commit, so it is reached
+// through git's own HTTP protocol (package gitsmart). Every upload is a commit,
+// so the repository's history keeps the earlier versions of the backup; only
+// that one file is ever touched.
 package repofile
 
 import (
@@ -20,6 +22,7 @@ import (
 	"sync"
 
 	"motty/internal/cloudsync"
+	"motty/internal/gitsmart"
 )
 
 // Provider is the service that holds the repository.
@@ -31,12 +34,19 @@ const (
 	Gitea Provider = iota
 	// GitLab is GitLab: the repository files API under /api/v4.
 	GitLab
+	// CNB is Cloud Native Build (cnb.cool): the repository is read and a commit
+	// pushed over git's smart HTTP protocol, with the access token as the
+	// password of the user "cnb".
+	CNB
 )
 
 // String names the provider in the settings state and messages.
 func (provider Provider) String() string {
-	if provider == GitLab {
+	switch provider {
+	case GitLab:
 		return "GitLab"
+	case CNB:
+		return "CNB"
 	}
 	return "Gitea"
 }
@@ -50,10 +60,11 @@ type Config struct {
 	// the API address itself loses that prefix harmlessly.
 	Server string
 	// Token is a personal access token that may read and write the repository (Gitea:
-	// the write:repository scope; GitLab: write_repository), and nothing else.
+	// the write:repository scope; GitLab: write_repository; CNB: repo-code:rw), and
+	// nothing else.
 	Token string
-	// Repository names it: owner/name on Gitea, or on GitLab the full project path
-	// (group/subgroup/name) or its numeric id.
+	// Repository names it: owner/name on Gitea, or on GitLab and CNB the full path
+	// (group/subgroup/name; GitLab also takes the numeric id).
 	Repository string
 	// Branch is the one the file lives on; empty is the repository's default branch.
 	Branch string
@@ -84,6 +95,8 @@ type Client struct {
 	config Config
 	base   *url.URL
 	http   *http.Client
+	// smart reaches a CNB repository; nil for the other providers.
+	smart *gitsmart.Repo
 	// branchName is the branch to use: the configured one, or the repository's
 	// default branch once it has been looked up.
 	mu         sync.Mutex
@@ -97,7 +110,7 @@ var nameSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // New checks the configuration. A nil http client does not follow redirects to
 // another host. The caller controls the request deadline through its context.
 func New(config Config, client *http.Client) (*Client, error) {
-	if config.Provider != Gitea && config.Provider != GitLab {
+	if config.Provider != Gitea && config.Provider != GitLab && config.Provider != CNB {
 		return nil, errors.New("repofile: unknown provider")
 	}
 	config.Token = strings.TrimSpace(config.Token)
@@ -135,28 +148,40 @@ func New(config Config, client *http.Client) (*Client, error) {
 		return nil, errors.New("repofile: that is not a file path")
 	}
 	branch := config.Branch
-	return &Client{config: config, base: base, http: cloudsync.HTTPClient(client, config.AllowInsecureHTTP), branchName: branch}, nil
+	repo := &Client{config: config, base: base, http: cloudsync.HTTPClient(client, config.AllowInsecureHTTP), branchName: branch}
+	if config.Provider == CNB {
+		address := *base
+		address.Path = strings.TrimRight(address.Path, "/") + "/" + config.Repository
+		repo.smart = &gitsmart.Repo{URL: &address, User: cnbUser, Token: config.Token, HTTP: repo.http, Agent: "motty"}
+	}
+	return repo, nil
 }
 
 // DefaultServerFor is the provider's public service.
 func DefaultServerFor(provider Provider) string {
-	if provider == GitLab {
+	switch provider {
+	case GitLab:
 		return "https://gitlab.com"
+	case CNB:
+		return "https://cnb.cool"
 	}
 	return "https://gitea.com"
 }
 
 // apiPrefix is the path the provider's API lives under, on base.
 func apiPrefix(provider Provider) string {
-	if provider == GitLab {
+	switch provider {
+	case GitLab:
 		return "/api/v4"
+	case CNB:
+		return "" // not a REST service
 	}
 	return "/api/v1"
 }
 
 // validRepository keeps the repository to path segments a git service accepts,
-// so it can go into the API route as it is: name segments only, and on Gitea
-// exactly owner and name.
+// so it can go into the API route as it is: name segments only, on Gitea
+// exactly owner and name, and on CNB at least an organization and a name.
 func validRepository(provider Provider, repository string) error {
 	segments := strings.Split(repository, "/")
 	for _, segment := range segments {
@@ -164,7 +189,7 @@ func validRepository(provider Provider, repository string) error {
 			return fmt.Errorf("%w: %q", ErrNotRepository, repository)
 		}
 	}
-	if provider == Gitea && len(segments) != 2 {
+	if provider == Gitea && len(segments) != 2 || provider == CNB && len(segments) < 2 {
 		return fmt.Errorf("%w: %q", ErrNotRepository, repository)
 	}
 	return nil
@@ -333,12 +358,18 @@ func (client *Client) branch(ctx context.Context) (string, error) {
 // Test checks that the service answers, accepts the token and knows the
 // repository. A file that is not there yet is fine.
 func (client *Client) Test(ctx context.Context) error {
+	if client.smart != nil {
+		return client.cnbTest(ctx)
+	}
 	_, err := client.branch(ctx)
 	return err
 }
 
 // Get downloads the backup. The tag identifies this revision of the file.
 func (client *Client) Get(ctx context.Context) (data []byte, tag string, err error) {
+	if client.smart != nil {
+		return client.cnbGet(ctx)
+	}
 	branch, err := client.branch(ctx)
 	if err != nil {
 		return nil, "", err
@@ -415,6 +446,9 @@ func (client *Client) raw(ctx context.Context, branch string) (string, error) {
 // commit then carries that revision too, so a write that lands between the read
 // and the commit is refused by the service and is ErrChanged as well.
 func (client *Client) Put(ctx context.Context, data []byte, previous string) (tag string, err error) {
+	if client.smart != nil {
+		return client.cnbPut(ctx, data, previous)
+	}
 	branch, err := client.branch(ctx)
 	if err != nil {
 		return "", err

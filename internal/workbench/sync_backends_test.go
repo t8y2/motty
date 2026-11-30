@@ -700,3 +700,50 @@ func TestSwitchingBetweenGiteaAndGitLabForgetsTheOtherToken(t *testing.T) {
 		t.Fatalf("the provider was not saved: %+v", saved.Sync)
 	}
 }
+
+// fakeCNB answers the advertisement of an empty repository to the one login it
+// knows: enough for the form, whose saving and switching is under test.
+func newFakeCNB(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, ok := r.BasicAuth(); !ok || user != "cnb" || password != "cnb_token" {
+			w.WriteHeader(401)
+			return
+		}
+		if r.URL.Path != "/alice/backups/info/refs" {
+			w.WriteHeader(404)
+			return
+		}
+		service := r.URL.Query().Get("service")
+		w.Header().Set("Content-Type", "application/x-"+service+"-advertisement")
+		line := "0000000000000000000000000000000000000000 capabilities^{}\x00report-status side-band-64k"
+		fmt.Fprintf(w, "%04x# service=%s\n0000%04x%s\n0000", len("# service=")+len(service)+5, service, len(line)+5, line)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestCNBSettingsAreSavedWithTheirOwnToken(t *testing.T) {
+	cnb := newFakeCNB(t)
+	state, _, _ := backupTestState(t)
+	state.Click(hitSyncConfigureCNB)
+	fillForm(state, "cnb_token", cnb.URL, "alice/backups", "", testBackupPassword)
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the CNB settings were refused: %q", state.form.dialogError)
+	}
+	waitFor(t, state, func() bool { return state.status == state.messages.Tools.SyncTestOK })
+	if state.sync.repofile.provider != repofile.CNB {
+		t.Fatalf("the provider was not kept: %+v", state.sync.repofile)
+	}
+	if _, found, _ := state.secrets.vault.Get(cnbTokenSecret); !found {
+		t.Fatal("the CNB token was not kept")
+	}
+	saved, _, _ := loadState(state.options.StatePath)
+	if saved.Sync == nil || saved.Sync.Repofile == nil || saved.Sync.Repofile.Provider != savedProviderCNB {
+		t.Fatalf("the provider was not saved: %+v", saved.Sync)
+	}
+	if !excludedFromBackup(cnbTokenSecret) {
+		t.Fatal("the CNB token must stay out of backups")
+	}
+}

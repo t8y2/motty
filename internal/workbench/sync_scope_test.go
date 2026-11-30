@@ -40,7 +40,7 @@ func TestEveryVaultSecretFamilyHasASyncCategory(t *testing.T) {
 			t.Errorf("%q maps to %q, want %q", entry.name, got, entry.want)
 		}
 	}
-	for _, name := range []string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, backupPasswordSecret} {
+	for _, name := range []string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret} {
 		if !excludedFromBackup(name) {
 			t.Errorf("the sync login %q is not excluded from every backup", name)
 		}
