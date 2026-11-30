@@ -48,6 +48,7 @@ var (
 	hitImportXPipe           = tree.ID(sessionImportHits, "import-xpipe")
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
+	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -102,6 +103,8 @@ func importClientName(client sessionimport.Client) string {
 		return "Tabby"
 	case sessionimport.WinSCP:
 		return "WinSCP"
+	case sessionimport.RDM:
+		return "Remote Desktop Manager"
 	}
 	return "MobaXterm"
 }
@@ -132,6 +135,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importTabby()
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
+	case hitImportRDM:
+		state.importSessions(sessionimport.RDM)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -380,6 +385,7 @@ func (state *State) declareImportSessions(c ui.C) {
 		{hitImportXPipe, "XPipe"},
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
+		{hitImportRDM, "Remote Desktop Manager"},
 	}
 	const columns = 2
 	gap := theme.Metrics.GapItem
