@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
@@ -154,11 +155,10 @@ type terminal struct {
 	railIDs               [maxBarTools]gfx.ID // ordered controls for roving keyboard focus
 	railEnabled           [maxBarTools]bool   // disabled actions stay visible but leave the keyboard order
 	railCount             int
-	barDragging           bool          // the scrollbar thumb is held
-	barGrab               float32       // where on the thumb it was taken
-	barOffset             int           // view offset the scrollbar last saw, to notice the view moving
-	barSince              time.Duration // when the scrollbar was last lit
-	barLit                bool          // the scrollbar is lit or still lingering
+	scrollDrag            base.ScrollState // the bar's gesture, driven by viva's scrollbar drag
+	barOffset             int              // view offset the scrollbar last saw, to notice the view moving
+	barSince              time.Duration    // when the scrollbar was last lit
+	barLit                bool             // the scrollbar is lit or still lingering
 
 	// label is the accessible name of the terminal, rebuilt only when the
 	// language or the address it is made from changes.

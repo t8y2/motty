@@ -9,6 +9,7 @@ import (
 	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
@@ -291,13 +292,9 @@ func (panel *aiPanel) textPointAt(point gfx.Point) (ui.TextPoint, bool) {
 // pointer gesture. dragGeometry stays fixed while content streams beneath it.
 type aiScrollbarState struct {
 	geometry     components.MessageScrollerGeometry
-	dragGeometry components.MessageScrollerGeometry
 	value        string
 	percent      int
 	valueHistory bool
-	dragging     bool
-	history      bool
-	grab         float32
 }
 
 // aiPanel is what the panel keeps beyond the conversation itself: layout caches,
@@ -589,7 +586,6 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.history = false
 		ai.panel.modelMenu = false
 		ai.panel.autoMenu = false
-		ai.panel.scrollbar.dragging = false
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
@@ -652,7 +648,6 @@ func (state *State) aiPanelReset() {
 	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.history = false
 	panel.copied = ""
-	panel.scrollbar.dragging = false
 	panel.clearAITextSelection()
 }
 
@@ -955,79 +950,46 @@ func aiTextTarget(id gfx.ID) (row int, part aiTextPart, ok bool) {
 	}
 }
 
-// aiPanelScrollbarPointer drags the active message or history thumb and pages
-// when its track is pressed. Painting owns the geometry; the page owns the
-// offset.
-func (state *State) aiPanelScrollbarPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
+// aiScrollbarGeometry turns the message scroller's painted geometry into the
+// scroll area geometry viva's scrollbar gesture reads.
+func aiScrollbarGeometry(g components.MessageScrollerGeometry) base.ScrollAreaGeometry {
+	return base.ScrollAreaGeometry{
+		Bounds:        g.Bounds,
+		Viewport:      g.Viewport,
+		Content:       g.Content,
+		VerticalTrack: g.Track,
+		VerticalThumb: g.Thumb,
+		OffsetY:       g.Offset,
+		MaxOffsetY:    g.MaxOffset,
+	}
+}
+
+// dragAIScrollbar hands the press on the panel's bar to viva's scrollbar: a press
+// on the thumb drags it, and a press beside it pages towards the pointer, one page
+// at a time, repeating while it is held and stopping when the thumb reaches the
+// pointer. The panel keeps only the policy that a conversation being held must not
+// be dragged to its end by streaming.
+func (state *State) dragAIScrollbar(canvas *gfx.Canvas, scroll *ui.ScrollState, bar gfx.ID, g components.MessageScrollerGeometry, history bool) {
+	if scroll == nil || g.MaxOffset <= 0 || g.Viewport.Height <= 0 {
+		return
+	}
+	scroll.Content, scroll.Viewport, scroll.Offset = g.Content.Height, g.Viewport.Height, g.Offset
+	frame := base.Frame{Surface: canvas}
+	frame.DragScrollbar(scroll, bar, aiScrollbarGeometry(g), base.AxisY)
+	if history {
+		return
+	}
 	panel := &state.ai.panel
-	bar := &panel.scrollbar
-	// A window that deactivates mid-drag (Cmd-Tab) never delivers the PointerUp.
-	// Cancel on a press elsewhere and let that press through, so the panel does
-	// not answer every later click with the stale gesture.
-	if event.Kind == gfx.PointerDown && bar.dragging &&
-		event.Target != hitAIMessageBar && event.Target != hitAIHistoryBar {
-		bar.dragging = false
-		return gfx.EventResult{}, false
+	if scroll.Dragging() {
+		// A held conversation stays where the reader put it: streaming must not
+		// drag it to the end under their hand.
+		panel.followSuppressed = true
+		scroll.Follow(false)
+		return
 	}
-	history := event.Target == hitAIHistoryBar
-	if event.Kind == gfx.PointerDown && (history || event.Target == hitAIMessageBar) {
-		primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
-		geometry := bar.geometry
-		if !primary || history != panel.listing || geometry.MaxOffset <= 0 {
-			return gfx.EventResult{}, false
-		}
-		page := gfx.ScrollPage(panel.list.Height)
-		switch {
-		case event.Y < geometry.Thumb.Y:
-			return state.aiPanelScrollBy(-page), true
-		case event.Y >= geometry.Thumb.Y+geometry.Thumb.Height:
-			return state.aiPanelScrollBy(page), true
-		}
-		result := gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}
-		if geometry.Track.Height <= geometry.Thumb.Height {
-			return result, true
-		}
-		if !history {
-			// A held thumb holds the conversation where it is: streaming must not
-			// drag it to the end under the reader's hand. The List reads whether it
-			// follows when it is declared, before the Follow(false) of that paint
-			// reaches it, so stop following on the state now.
-			panel.followSuppressed = true
-			if scroll, _ := state.aiActiveScroll(); scroll != nil {
-				scroll.Follow(false)
-			}
-		}
-		bar.dragging = true
-		bar.history = history
-		bar.grab = event.Y - geometry.Thumb.Y
-		bar.dragGeometry = geometry
-		return result, true
+	if scroll.AtEnd() {
+		panel.followSuppressed = false
 	}
-	if !bar.dragging {
-		return gfx.EventResult{}, false
-	}
-	if event.Kind == gfx.PointerExit {
-		bar.dragging = false
-		return gfx.EventResult{Handled: true, Repaint: true}, true
-	}
-	if bar.history != panel.listing || !state.aiPanelVisible() {
-		bar.dragging = false
-		return gfx.EventResult{Handled: true}, true
-	}
-	if event.Kind == gfx.PointerUp {
-		// Moves already applied the gesture. Recomputing on Up would jump if the
-		// content extent changed while the pointer stayed still.
-		bar.dragging = false
-		return gfx.EventResult{Handled: true}, true
-	}
-	if event.Kind == gfx.PointerMove && !event.Captured {
-		return gfx.EventResult{}, false
-	}
-	if event.Kind != gfx.PointerMove {
-		return gfx.EventResult{Handled: true}, true
-	}
-	offset := bar.dragGeometry.OffsetForThumb(event.Y - bar.grab)
-	return state.aiPanelScrollTo(offset), true
 }
 
 // aiPanelPointer moves the focus to the message box when an example is released,
@@ -1062,9 +1024,6 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// Called by the page for a press while a chip menu is open: the menu owns
 		// the window and the press goes nowhere.
 		return gfx.EventResult{Handled: true}, true
-	}
-	if result, handled := state.aiPanelScrollbarPointer(event); handled {
-		return result, true
 	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {

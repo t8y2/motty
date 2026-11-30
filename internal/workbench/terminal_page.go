@@ -135,7 +135,9 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 	}
 	if part, ok := event.Target.In(session.term.parts); ok {
 		if part == terminalPartScrollbar {
-			return state.terminalScrollbarPointer(session, event)
+			// The bar's press belongs to viva's scrollbar gesture, which runs while
+			// the grid is painted; the pointer routing leaves it to that paint.
+			return gfx.EventResult{}
 		}
 		if part == terminalPartGhostHint {
 			return state.terminalGhostHintPointer(session, event)
