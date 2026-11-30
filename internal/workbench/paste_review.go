@@ -212,21 +212,13 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 		})
 	})
 	dialog.Footer(func() {
-		focus := components.ButtonRecipe(*c.Theme(), components.ButtonDefault, gfx.State{FocusVisible: true})
-		for _, action := range state.pasteReviewActions() {
-			dialogButton(c, action.Label, action.Variant, action.Disabled).Hit(action.ID, action.Label).
-				Focused(ui.Look{}.Ring(focus.RingWidth, focus.Ring))
-		}
+		disabled := !state.pasteReviewCanSend()
+		state.dialogActionFooter(c,
+			components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonOutline, Disabled: disabled},
+			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonDefault, Disabled: disabled},
+		)
 	})
-}
-
-func (state *State) pasteReviewActions() [3]components.ButtonAction {
-	disabled := !state.pasteReviewCanSend()
-	return [3]components.ButtonAction{
-		{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-		{ID: hitPasteReviewLines, Label: state.messages.PasteReview.Lines, Variant: components.ButtonOutline, Disabled: disabled},
-		{ID: hitPasteReviewWhole, Label: state.messages.PasteReview.Whole, Variant: components.ButtonDefault, Disabled: disabled},
-	}
 }
 
 func (state *State) drawPasteReviewPreview(d *ui.DrawContext) {
@@ -309,8 +301,8 @@ func (state *State) finishStalePasteReview() {
 	state.status = state.messages.PasteReview.Stale
 }
 
-// pasteReviewKey routes arrows within the footer or the editable preview.
-// The editor keeps text input, Enter and the input method. Tab stays with the focus scope.
+// pasteReviewKey leaves footer navigation to the dialog and handles movement
+// within the wrapped preview. The editor keeps text input, Enter and the input method.
 func (state *State) pasteReviewKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalPasteReview {
 		return gfx.EventResult{}, false
@@ -333,20 +325,19 @@ func (state *State) pasteReviewKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
-	if !event.Repeat && !event.Release && event.Modifiers == 0 {
-		if event.Key == gfx.KeyEscape {
-			state.clickPasteReview(hitPasteReviewCancel)
-		} else if event.Target == hitPasteReviewWhole || event.Target == hitPasteReviewLines || event.Target == hitPasteReviewCancel {
-			switch event.Key {
-			case gfx.KeyLeft, gfx.KeyRight:
-				actions := state.pasteReviewActions()
-				var options [len(actions)]components.TabOption
-				for i, action := range actions {
-					options[i] = components.TabOption{ID: action.ID, Disabled: action.Disabled}
-				}
-				next, _ := components.TabsKeyDown(event.Target, options[:], components.TabsHorizontal, components.DirectionLTR, event.Key)
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: next, FocusVisible: true}, true
-			case gfx.KeyEnter, gfx.KeySpace:
+	if !event.Release && event.Modifiers == 0 {
+		footer := event.Target == hitPasteReviewWhole || event.Target == hitPasteReviewLines || event.Target == hitPasteReviewCancel
+		switch event.Key {
+		case gfx.KeyLeft, gfx.KeyRight, gfx.KeyHome, gfx.KeyEnd:
+			if footer {
+				return gfx.EventResult{}, true
+			}
+		case gfx.KeyEscape:
+			if !event.Repeat {
+				state.clickPasteReview(hitPasteReviewCancel)
+			}
+		case gfx.KeyEnter, gfx.KeySpace:
+			if footer && !event.Repeat {
 				state.clickPasteReview(event.Target)
 			}
 		}

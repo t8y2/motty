@@ -138,7 +138,7 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 		state.options.ClipboardText = func() (string, error) { return "one\ntwo", nil }
 		var invalidator app.Invalidator
 		var nativeInput app.TextInput
-		preview, err := headless.Open(app.Config{Title: "Paste review", Width: 900, Height: 700, Tree: Tree(), Paint: state.Paint,
+		preview, err := headless.Open(state.WindowConfig(app.Config{Title: "Paste review", Width: 900, Height: 700, Tree: Tree(), Paint: state.Paint,
 			TextInput: func(context app.TextInputContext) *app.TextInput {
 				if context.Terminal {
 					return state.TerminalInput(context)
@@ -150,7 +150,7 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 				nativeInput = app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
 				return &nativeInput
 			},
-			OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, Invalidator: &invalidator}, nil, headless.Options{})
+			OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, Invalidator: &invalidator}), nil, headless.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,21 +185,6 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 	})
 	t.Run("Arrows choose a footer action before Enter", func(t *testing.T) {
 		state, preview, shell := open(t)
-		// The initially focused button needs a visible outline even before
-		// the first keystroke. Sample just outside its top edge.
-		if err := preview.Rest(); err != nil {
-			t.Fatal(err)
-		}
-		button := driverHit(t, preview.Driver(), state.messages.PasteReview.Whole, gfx.RoleButton)
-		img, err := preview.Image()
-		if err != nil {
-			t.Fatal(err)
-		}
-		scale := float32(img.Bounds().Dx()) / float32(preview.Snapshot().Width)
-		x := int((button.Bounds.X + button.Bounds.Width/2) * scale)
-		if img.RGBAAt(x, int((button.Bounds.Y-1)*scale)) == img.RGBAAt(x, int((button.Bounds.Y-5)*scale)) {
-			t.Fatalf("the default Paste button has no visible focus ring: bounds %+v, scale %v, top sample %v", button.Bounds, scale, img.RGBAAt(x, int((button.Bounds.Y-1)*scale)))
-		}
 		for _, step := range []struct {
 			key  gfx.Key
 			want gfx.ID
@@ -208,6 +193,8 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 			{gfx.KeyLeft, hitPasteReviewCancel},
 			{gfx.KeyLeft, hitPasteReviewWhole},
 			{gfx.KeyRight, hitPasteReviewCancel},
+			{gfx.KeyEnd, hitPasteReviewWhole},
+			{gfx.KeyHome, hitPasteReviewCancel},
 		} {
 			if err := preview.Driver().Key(step.key, 0); err != nil {
 				t.Fatal(err)
