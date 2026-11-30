@@ -82,6 +82,36 @@ func TestHostsPanelConnectsAHostOnDoubleClick(t *testing.T) {
 	}
 }
 
+// A triple click on a host row in the session manager opens that host once:
+// the panel stays beside the new tab, so the third press lands on the same
+// row, and it only selects it there instead of connecting again (#1921).
+func TestHostsPanelTripleClickConnectsOnce(t *testing.T) {
+	state := hostsPanelFixture(t)
+	row, ok := hostsPanelRowOf(state, "beta")
+	if !ok {
+		t.Fatalf("beta is not listed: %+v", state.hostsPanel.rows)
+	}
+	target := state.hostsPanel.tree.RowID(row)
+	before := len(state.sessions)
+	for clicks := 1; clicks <= 3; clicks++ {
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: clicks, Target: target, Viewport: panelWide})
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, ClickCount: clicks, Target: target, Viewport: panelWide})
+		state.Paint(&gfx.Canvas{}, panelWide)
+	}
+	if !state.hostsPanel.open {
+		t.Fatal("connecting closed the panel")
+	}
+	if got := len(state.sessions); got != before+1 {
+		t.Fatalf("a triple click on beta left %d sessions, want %d", got, before+1)
+	}
+	if session := state.sessions[len(state.sessions)-1]; session.HostID != 2 {
+		t.Fatalf("the new session is for host %d, want 2", session.HostID)
+	}
+	if state.hostsPanel.selected != 2 {
+		t.Fatalf("the third press left host %d selected, want 2", state.hostsPanel.selected)
+	}
+}
+
 // The panel filters by its own search box: what the hosts page's search says
 // does not narrow it, and the panel's search does not narrow the page.
 func TestHostsPanelSearchIsItsOwn(t *testing.T) {
