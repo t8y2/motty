@@ -881,6 +881,12 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutNewWindow:
 		state.openNewWindow()
 	case shortcutFind:
+		if hasSession && session.desk != nil {
+			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+				session.desk.remoteControlChord('f')
+			}
+			break
+		}
 		if hasSession && session.term != nil {
 			return state.openTerminalFind(session)
 		}
