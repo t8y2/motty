@@ -300,6 +300,9 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 		return
 	}
 	host := state.hosts[entry.HostIndex]
+	if tip := state.hostNotesTooltip(host); tip != "" {
+		d.Canvas.HintSince(gfx.Mark{}, state.hostsPanel.tree.RowID(index), tip)
+	}
 	room := d.Rect
 	pal := state.pal
 	badge := gfx.Rect{X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2, Width: hostsPanelBadge, Height: hostsPanelBadge}

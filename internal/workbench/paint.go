@@ -2669,6 +2669,9 @@ func (state *State) paintHostListRow(ctx *ui.DrawContext, d *hostRowDrawer) {
 	case hostTreeHost:
 		host := state.hosts[entry.HostIndex]
 		list := &state.hostList
+		if tip := state.hostNotesTooltip(host); tip != "" {
+			canvas.HintSince(gfx.Mark{}, list.tree.RowID(i), tip)
+		}
 		hovered := canvas.Hovered() == list.tree.RowID(i) || canvas.Hovered() == list.tree.DisclosureID(i)
 		background := state.paintHostTreeRow(canvas, row, content, host, hovered)
 		state.paintHostTreeRowControls(canvas, row, host, d, background)
@@ -3410,6 +3413,8 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 						state.declareHostEncodingPicker(c, b.encoding, rowHeight)
 					}
 				})
+				b.notes = ui.Slot(c).Height(hostNotesAreaHeight)
+				state.declareHostTextAreaField(c, b.notes, &form.fieldNotes, hitDialogNotes, &editor.notes, state.messages.FieldHostNotes, state.messages.FieldHostNotesPlaceholder, hostNotesAreaHeight)
 				if networkHost {
 					// The proxy is its own row: sharing the icon row clipped both the
 					// icon value and the proxy summary on VNC, RDP and Telnet.

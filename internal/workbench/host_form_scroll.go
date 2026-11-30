@@ -35,7 +35,7 @@ type hostFormScroll struct {
 	fieldLabel, fieldAddress, fieldUser, fieldPassphrase, fieldPort dialogField
 	fieldIdleInterval, fieldIdleCustomInput                         dialogField
 	fieldAlgoCustom, fieldLoginCommand, fieldOTP                    dialogField
-	fieldResolution                                                 dialogField
+	fieldResolution, fieldNotes                                     dialogField
 	wslUserField, wslDirectoryField, wslCommandField                dialogField
 	wslDistroField                                                  ui.FormFieldState
 	wslDistroBox                                                    ui.Box
@@ -129,11 +129,11 @@ type hostFormChoiceIDs struct {
 // hostFormBody is where the host form's body put each control: the slots it
 // paints by hand and the Box each page Choice was declared in.
 type hostFormBody struct {
-	protocol, label, endpoint, group, tags, encoding       ui.Box
-	iconField, colorField, transfer, proxy, jump, advanced ui.Box
-	vncRows                                                ui.Box
-	flow, algo                                             ui.Box
-	backspace                                              ui.Box
+	protocol, label, endpoint, group, tags, notes, encoding ui.Box
+	iconField, colorField, transfer, proxy, jump, advanced  ui.Box
+	vncRows                                                 ui.Box
+	flow, algo                                              ui.Box
+	backspace                                               ui.Box
 	// proxyRow and jumpRow are the controls the proxy and jump fields place,
 	// and proxyAction and jumpAction the slots their buttons are painted in.
 	proxyRow, jumpRow       ui.Box
@@ -145,7 +145,7 @@ type hostFormBody struct {
 	advancedHeader, advancedHeaderIcon ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
-	fields     [10]hostFormFieldRef
+	fields     [16]hostFormFieldRef
 	fieldCount int
 }
 

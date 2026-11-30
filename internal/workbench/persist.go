@@ -341,6 +341,7 @@ type savedHost struct {
 	Label   string   `json:"label"`
 	Group   string   `json:"group,omitempty"`
 	Tags    []string `json:"tags,omitempty"`
+	Notes   string   `json:"notes,omitempty"`
 	Icon    string   `json:"icon,omitempty"`
 	Address string   `json:"address"`
 	User    string   `json:"user,omitempty"`
@@ -789,7 +790,7 @@ func (state *State) snapshot() savedState {
 	saved.AgentHostMode = state.agentHostMode.saved()
 	for _, host := range state.hosts {
 		saved.Hosts = append(saved.Hosts, savedHost{
-			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Icon: host.Icon.String(), Color: host.Color,
+			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
 			savedTransport: host.transport(),
 		})

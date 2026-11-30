@@ -603,6 +603,8 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	FieldHostNotes                       string
+	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string
 	HostGroupsEmpty                      string
 	HostGroupCreatePrefix                string
@@ -645,6 +647,7 @@ type Messages struct {
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
 	ErrHostTagsInvalid                   string
+	ErrHostNotesInvalid                  string
 	Cancel                               string
 	AddHost                              string
 	SaveHost                             string
