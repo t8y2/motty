@@ -2593,7 +2593,9 @@ func (state *State) closeActivePane() {
 // terminal on show (the host list, with or without tabs open behind it) has
 // nothing of that kind to close, so the window closes instead.
 func (state *State) closeActivePaneOrTab() {
-	if state.settingsTabActive() {
+	// The page in front, not its bar tab: with the tabs in the sidebar the bar
+	// shows none, yet the page is still what Command+W closes.
+	if state.activeSection == sectionSettings {
 		state.closeSettingsTab()
 		return
 	}
