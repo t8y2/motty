@@ -30,6 +30,7 @@ type DesktopMessages struct {
 	ConsoleSession            string
 	RemoteAudio               string
 	Microphone                string
+	AllMonitors               string
 	StandardSecurity          string
 	StandardSecurityNote      string
 	LegacyTLS                 string

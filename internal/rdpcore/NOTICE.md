@@ -126,3 +126,8 @@ Changed:
 * `disp.Handler.Resize` and `ResizeMulti` compute physical monitor dimensions at
   96 DPI (100% scale) instead of 75 DPI, matching `ResizeWithDPI` and the
   `TS_UD_CS_CORE` handshake calculation (rounded to the nearest millimeter).
+* `Client.ResizeMulti` sizes the desktop as the box around the monitors, so a
+  monitor left of or above the primary one (which is at the origin) counts,
+  refuses more monitors than the server's display control capabilities allow
+  (`MaxMonitors`), takes `displayMu` as `ResizeDisplay` does, and keeps the
+  primary monitor's scale as the session's.

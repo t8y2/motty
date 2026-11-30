@@ -3288,6 +3288,7 @@ var chineseDesktop = DesktopMessages{
 	CaptureKeyboard:           "键盘交给远程桌面",
 	RemoteAudio:               "播放远程音频",
 	Microphone:                "转发本地麦克风",
+	AllMonitors:               "将我的所有监视器用于远程会话",
 	ConsoleSession:            "连接控制台（管理员）会话",
 	StandardSecurity:          "使用标准 RDP 安全层（不使用 TLS/NLA）",
 	StandardSecurityNote:      "仅在服务器要求时使用。标准 RDP 安全层使用服务器从未证明其持有的密钥加密，网络中的任何人都能读取或篡改会话内容，包括你的密码。状态栏会显示为未加密。",

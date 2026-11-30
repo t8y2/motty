@@ -52,9 +52,18 @@ The host's **Forward local microphone** switch (off by default) redirects this
 computer's default input device to the remote session over `AUDIO_INPUT` (16-bit
 PCM).
 
+## Multiple monitors
+
+The host's **Use all my monitors for the remote session** switch (off by
+default) makes a fullscreen session cover every monitor of this computer. The
+server needs to accept that many monitors in a running session; otherwise, and
+where the window cannot span monitors (a Wayland desktop, or macOS with
+"Displays have separate Spaces" on), fullscreen uses one monitor.
+
 ## Not supported
 
-Drive, printer, smartcard and USB redirection, multiple monitors, dynamic
+Drive, printer, smartcard and USB redirection, multiple monitors outside
+fullscreen, dynamic
 resolution change from the client, RD Gateway, Kerberos or certificate logon (NTLM
 only), file transfer, and clipboard formats other than text.
 

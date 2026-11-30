@@ -3288,6 +3288,7 @@ var traditionalDesktop = DesktopMessages{
 	CaptureKeyboard:           "鍵盤交給遠端桌面",
 	RemoteAudio:               "播放遠端音訊",
 	Microphone:                "轉發本機麥克風",
+	AllMonitors:               "將我的所有螢幕用於遠端工作階段",
 	ConsoleSession:            "連線控制檯（管理員）工作階段",
 	StandardSecurity:          "使用標準 RDP 安全層（不使用 TLS/NLA）",
 	StandardSecurityNote:      "僅在伺服器要求時使用。標準 RDP 安全層使用伺服器從未證明其持有的金鑰加密，網路中的任何人都能讀取或篡改工作階段內容，包括你的密碼。狀態列會顯示為未加密。",

@@ -102,6 +102,13 @@ type desktopView struct {
 	// resizer is the session when its server can change the picture's size to
 	// follow the pane, nil for one that cannot (VNC).
 	resizer desktop.Resizer
+	// span is the displays a fullscreen window covers when the remote desktop
+	// is made of several monitors, nil when it is one picture of the window;
+	// spanSent says the server was last given such a layout, so that leaving
+	// fullscreen asks for the pane's single desktop again even when its size
+	// happens to be the same.
+	span     []app.Monitor
+	spanSent bool
 	// followScale says the server is asked for the display's scale, not 100%:
 	// the host follows this display, by choice or by the platform's default
 	// (Host.followsDisplayScale). It is fixed
@@ -1792,7 +1799,8 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	// A display of another scale is a new target only for a host that follows
 	// it; at 100% the pane's logical size is what the server is given.
 	target := desktopTargetFor(view.area, scale)
-	if target.width <= 0 || target.height <= 0 || target == view.asked {
+	leavingSpan := view.spanSent && view.span == nil
+	if target.width <= 0 || target.height <= 0 || target == view.asked && !leavingSpan {
 		view.settling = false
 		return
 	}
@@ -1806,6 +1814,12 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	}
 	view.settling = false
 	view.asked = target
+	if monitors, ok := view.resizer.(desktop.MonitorResizer); ok && view.span != nil {
+		view.spanSent = true
+		_ = monitors.ResizeMonitors(desktopMonitorLayout(view.span, target.scale/view.displayScale(), target.scale))
+		return
+	}
+	view.spanSent = false
 	_ = view.resizer.Resize(target.width, target.height, target.scale)
 }
 

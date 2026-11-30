@@ -130,7 +130,10 @@ type Host struct {
 	// one. NoAudio is an RDP host's too: the server is asked for no audio, and
 	// this computer opens no output device for the session. Microphone is an
 	// RDP host's too: this computer's default microphone is redirected to the
-	// server when a remote application records. StandardSecurity is
+	// server when a remote application records. AllMonitors is an RDP host's
+	// too: a fullscreen session covers every monitor of this computer, as
+	// the Windows client's "Use all my monitors" does, when the server accepts
+	// several monitors. StandardSecurity is
 	// an RDP host's as well: the connection uses Standard RDP Security alone,
 	// with no TLS or NLA, for a server that requires it. LegacyTLS is an RDP
 	// host's too: the TLS offer includes the RSA key exchange suites (AES-CBC
@@ -142,6 +145,7 @@ type Host struct {
 	Console          bool
 	NoAudio          bool
 	Microphone       bool
+	AllMonitors      bool
 	StandardSecurity bool
 	LegacyTLS        bool
 	Chromeless       bool
@@ -189,6 +193,7 @@ type reuseHostPolicy struct {
 	console          bool
 	noAudio          bool
 	microphone       bool
+	allMonitors      bool
 	standardSecurity bool
 	legacyTLS        bool
 	interactiveOnly  bool
@@ -204,7 +209,7 @@ type reuseHostPolicy struct {
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
-		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, standardSecurity: host.StandardSecurity,
+		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}

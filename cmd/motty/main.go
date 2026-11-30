@@ -660,6 +660,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		state.SetWindow(mainWindow.Frame, func() bool { return !mainWindow.Hidden() && !mainWindow.Closed() })
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)
+		state.SetMonitorControl(mainWindow.Monitors, mainWindow.SetFullscreenAllMonitors)
 		if !elevatedRun {
 			hub.Add(state, mainWindow.Show)
 		}

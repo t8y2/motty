@@ -370,6 +370,26 @@ the pane at the host's remote scaling (1600x900 only when the caller supplies
 no size). A server with the RDPEDISP display-control channel follows the pane
 in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
 
+### Multiple monitors
+
+The host's **Use all my monitors for the remote session** switch (RDP only, off
+by default) makes a fullscreen session cover every monitor of this computer,
+as the Windows client's switch of the same name does. Entering fullscreen
+(`Ctrl+Alt+Enter` or the toolbar button) asks Viva for a window over the box
+around all monitors (`Window.SetFullscreenAllMonitors`, `Window.Monitors`) and
+gives the server the monitors through the RDPEDISP monitor layout
+(`MS-RDPEDISP` `DISPLAYCONTROL_MONITOR_LAYOUT`, `Session.ResizeMonitors`): the
+primary monitor at the origin, the others at their places around it, each at
+the host's remote scaling. Leaving fullscreen asks for the pane's single desktop
+again. The layout is sent in the running session, not in the handshake, so it
+needs a server whose display channel announces room for that many monitors
+(`Session.MaxMonitors`); a Windows 10 server accepted two monitors, one left
+of the primary, and made a desktop the size of their bounding box. Without
+that, with one monitor, or where the window cannot span (a Wayland compositor,
+or macOS with "Displays have separate Spaces" on) the session is fullscreen on
+one monitor as before. Only a picture that follows the window (Fit mode) is
+given the monitors.
+
 ### The pointer
 
 The server names the pointer's shape and Motty shows it as this system's
@@ -579,7 +599,7 @@ than leaving a paste that looks complete.
 ### Limits
 
 Drive, printer, smartcard and USB redirection,
-multiple monitors, dynamic resolution change from the client, RD Gateway,
+multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,
 H.264, clipboard formats other than text, images and files, the auto-reconnect

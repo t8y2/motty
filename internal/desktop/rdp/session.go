@@ -20,6 +20,7 @@ import (
 
 	"motty/internal/desktop"
 	rdpcore "motty/internal/rdpcore"
+	"motty/internal/rdpcore/protocol/disp"
 )
 
 // ErrAuthFailed is returned by Open when the server refused the account or the
@@ -429,6 +430,35 @@ func (session *Session) CanResize() bool { return session.client.CanResize() }
 func (session *Session) Resize(width, height int, scale float32) error {
 	width, height = clampSize(width, height)
 	return session.client.ResizeDisplay(width, height, scalePercent(scale))
+}
+
+var _ desktop.MonitorResizer = (*Session)(nil)
+
+// MaxMonitors is how many monitors the server's display channel accepts, zero
+// until it is open.
+func (session *Session) MaxMonitors() int { return session.client.MaxMonitors() }
+
+// ResizeMonitors asks the server for a desktop of several monitors, keeping the
+// session. A monitor's sides are held to what the display channel accepts and
+// its width made even, as Resize does a single desktop's; the monitors keep
+// the places they were given.
+func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
+	if len(monitors) == 0 {
+		return errors.New("rdp: no monitors")
+	}
+	layout := make([]disp.MonitorLayout, len(monitors))
+	for index, monitor := range monitors {
+		width, height := clampSize(monitor.Width, monitor.Height)
+		layout[index] = disp.MonitorLayout{
+			Left: int32(monitor.X), Top: int32(monitor.Y),
+			Width: uint32(width), Height: uint32(height),
+			DesktopScaleFactor: scalePercent(monitor.Scale),
+		}
+		if monitor.Primary {
+			layout[index].Flags = disp.MonitorLayoutPrimary
+		}
+	}
+	return session.client.ResizeMulti(layout)
 }
 
 // translate turns the library's authentication failure into this package's.
