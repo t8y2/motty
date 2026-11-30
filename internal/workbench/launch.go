@@ -137,6 +137,13 @@ func (state *State) launchReady() bool {
 }
 
 func (state *State) openLaunch(args []string) {
+	if shell, ok := ParseElevatedTerminal(args); ok && state.elevated {
+		if state.options.Raise != nil {
+			state.options.Raise()
+		}
+		state.openElevatedShell(shell)
+		return
+	}
 	if path, ok := xshellLaunchPath(args); ok {
 		if state.options.Raise != nil {
 			state.options.Raise()

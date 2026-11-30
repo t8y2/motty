@@ -552,7 +552,11 @@ type State struct {
 	// terminals and leaves out every page, panel and tool of host management
 	// (see terminal_only.go). It covers the other preferences without changing
 	// them, so turning it off brings the window back as it was.
-	terminalOnly       bool
+	terminalOnly bool
+	// elevated is set for the window of an elevated copy of the program, and
+	// elevatedShell is the shell its first terminal still has to start (elevated.go).
+	elevated           bool
+	elevatedShell      string
 	sidebarEditor      sidebarSettingsUI
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
@@ -1359,6 +1363,8 @@ func New(options Options) *State {
 		post:               options.Post,
 		setMenuBar:         options.SetMenuBar,
 		windowID:           max(1, options.WindowID),
+		elevated:           options.Elevated,
+		elevatedShell:      options.StartShell,
 		revealResults:      make(chan revealResult, 1),
 		nextSessionID:      1,
 		nextHostID:         1,
@@ -1398,6 +1404,7 @@ func New(options Options) *State {
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
 	state.localShellMenu.defaultWSLDistro = localshell.DefaultWSLDistro()
+	state.localShellMenu.discover = options.InstalledShells
 	state.fonts.symbol = state.options.TerminalSymbolFont
 	state.refreshEditMenu()
 	// The command drawer shows by default; a saved state may close it.
@@ -1441,7 +1448,9 @@ func New(options Options) *State {
 // loadApplicationProfile runs once per window, after the profile can be read.
 func (state *State) loadApplicationProfile() {
 	state.initKnownHosts()
-	state.initSecrets()
+	if !state.elevated {
+		state.initSecrets()
+	}
 	state.starting = true
 	// A fresh window's completion is the automatic list: the menu opens as the
 	// user types, and the inline suggestion is a choice in Settings. Capturing
@@ -1452,7 +1461,7 @@ func (state *State) loadApplicationProfile() {
 	state.initForwardList()
 	state.initProxyList()
 	state.configDefaults = defaultsOf(state.snapshot())
-	config, saved, configBase, report, err := openConfig(state.options.StatePath, state.windowID)
+	config, saved, configBase, report, err := state.openProfile()
 	state.config, state.configBase = config, configBase
 	if config != nil && state.secrets.vault != nil {
 		state.secrets.vault.SetStamper(func() (string, error) {
@@ -1476,13 +1485,16 @@ func (state *State) loadApplicationProfile() {
 	// against, so they are read before the saved state.
 	state.loadDirSchemes()
 	state.restore(saved)
+	state.limitToElevatedTerminals()
 	state.migrateSecretsToHosts(false)
-	if report.outcome == loadOK && err == nil {
+	if report.outcome == loadOK && err == nil && !state.elevated {
 		backupState(state.options.StatePath, saved)
 	}
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
-	state.initSessionLogs()
+	if !state.elevated {
+		state.initSessionLogs()
+	}
 	// Dialing waits for the first Wake: the window does not exist yet, so the
 	// connection's wake-ups would have nowhere to go and its progress would
 	// never reach the screen.
@@ -1993,7 +2005,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTerminalInput(id) {
 		return
 	}
-	if state.clickLocalShellPickerSetup(id) {
+	if state.clickLocalShellPickerSetup(id) || state.clickLocalShellPickerElevated(id) {
 		return
 	}
 	switch state.modal {
@@ -2325,6 +2337,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openHostDialog()
 	case id == hitImportSSHConfig:
 		state.importSSHConfig()
+	case id == hitLocalTerminalElevated:
+		state.startElevatedTerminal("")
 	case id == hitLocalTerminal || id == hitWindowLocalTerminal:
 		state.openLocalTerminal()
 	case id == hitGitHub:

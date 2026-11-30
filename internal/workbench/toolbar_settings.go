@@ -107,6 +107,9 @@ func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
 }
 
 func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
+	if state.elevated && elevatedHidesTool(id) {
+		return false
+	}
 	// The terminal-only window has no tool rails, and of the window bar's tools
 	// keeps only the way to the settings. The layouts themselves are untouched.
 	if state.terminalOnly && (group == toolbarTerminal || group == toolbarWindow && !terminalOnlyWindowTool(id)) {

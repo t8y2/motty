@@ -616,6 +616,9 @@ func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:
 // it only controls panel visibility, preserving the current page and tab.
 func (state *State) toggleAIPanel() {
+	if state.elevated {
+		return // no agent belongs in an administrator's shell
+	}
 	if state.aiPanelVisible() {
 		state.setAIPanelOpen(false)
 		return

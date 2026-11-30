@@ -249,6 +249,22 @@ type Options struct {
 	// StartAtLogin reads and changes starting the program at login. Nil hides
 	// the setting.
 	StartAtLogin *LoginStart
+	// StartElevated starts a copy of the program with administrator rights,
+	// given the arguments the copy is launched with (ElevatedTerminalArgs). Nil
+	// hides every way to ask for one: this system has none, or the program
+	// already runs with the rights.
+	StartElevated func(args []string) error
+	// Elevated makes this an elevated window: one of the copy that
+	// StartElevated started. It shows the user's own look and nothing else of the
+	// profile, and writes none of it; see elevated.go.
+	Elevated bool
+	// InstalledShells lists the shells this computer offers for a local terminal.
+	// Nil looks at the computer.
+	InstalledShells func() []localshell.Choice
+	// StartShell is the shell the first terminal of an elevated window runs: a
+	// program path, or "wsl:" and a distribution. A request the computer's own
+	// shells do not include starts the default one. Empty is the default.
+	StartShell string
 	// StatusArea reports whether the application has an icon in the status
 	// area, which is what makes "stay there on close" a choice. Nil, or false,
 	// hides the setting.

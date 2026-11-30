@@ -139,6 +139,8 @@ const (
 	iconSquareTerminal
 	// The file rows' cut, beside copy and paste.
 	iconScissors
+	// iconShield marks what runs with an administrator's rights.
+	iconShield
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -909,6 +911,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 		if !state.terminalOnly {
 			state.barButton(c, probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
 		}
+		state.declareElevatedBadge(c)
 		if state.tabOrientation == tabsVertical {
 			if probe {
 				ui.Spacer(c)
@@ -2950,6 +2953,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPencil:          icons.Pencil,
 	iconTrash:           icons.Trash2,
 	iconLock:            icons.Lock,
+	iconShield:          icons.Shield,
 	iconRefresh:         icons.RotateCw,
 	iconArrowUp:         icons.ArrowUp,
 	iconFolderOpen:      icons.FolderOpen,

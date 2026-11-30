@@ -30,6 +30,11 @@ func logDirectory() string {
 			return ""
 		}
 	}
+	if elevatedRun {
+		// The user's copy may be running and owns the files of its own directory:
+		// opening them again would take its live crash report for a past one.
+		return filepath.Join(crashlog.Dir(dir), "elevated")
+	}
 	return crashlog.Dir(dir)
 }
 

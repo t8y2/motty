@@ -370,6 +370,10 @@ type Messages struct {
 	ShellEyeHide                           string
 	ShellEyeShow                           string
 	LocalShellChoose                       string
+	LocalShellElevated                     string
+	LocalTerminalElevated                  string
+	Administrator                          string
+	StatusElevatedFailedFmt                string
 	SettingsTerminalFontSize               string
 	SettingsTerminalFontFamily             string
 	SettingsTerminalLigatures              string

@@ -50,6 +50,9 @@ func (state *State) setTerminalOnly(on bool) bool {
 // hides much of the window at once, so it asks first and says what goes and
 // how to come back; going back to the full window needs no question.
 func (state *State) chooseTerminalOnly(on bool) {
+	if state.elevated {
+		return // an elevated window is only ever a terminal
+	}
 	if !on {
 		if state.setTerminalOnly(false) {
 			state.save()
@@ -139,7 +142,13 @@ func (state *State) openTerminalOnlyHome() {
 	if !state.terminalOnlyEmpty() {
 		return
 	}
-	if session := state.openLocalTerminal(); session != nil {
+	var session *Session
+	if state.elevated {
+		session = state.openLocalTerminalWith(state.elevatedShellChoice(state.takeElevatedShell()))
+	} else {
+		session = state.openLocalTerminal()
+	}
+	if session != nil {
 		state.ActivatePane(session.ID)
 		state.pendingFocus = state.activeTerminalFocusHit()
 	}
