@@ -297,3 +297,143 @@ func TestWindowToolbarChangesRelayoutTheTabStrip(t *testing.T) {
 		}
 	}
 }
+
+// Issue #1854: changing where a tool lives must not move it in the customize
+// list, or the reader cannot find the tool they just moved.
+func TestChangingAToolZoneKeepsTheCustomizeOrder(t *testing.T) {
+	options := testOptions(t)
+	for group := toolbarWindow; group <= toolbarTerminal; group++ {
+		state := newTestState(t, options)
+		state.openToolbarSettings(group)
+		before := slices.Clone(state.toolbars.entries(group))
+		moved := before[2].Key
+		was := state.toolbarDockZoneFor(group, moved)
+		state.clickToolbarSettings(hitToolbarPositions.At(toolbarEntryIndex(group, moved)))
+		if got := state.toolbarDockZoneFor(group, moved); got == was {
+			t.Fatalf("group %d: %q stayed in zone %s", group, moved, got)
+		}
+		after := state.toolbars.entries(group)
+		if len(after) != len(before) {
+			t.Fatalf("group %d: the list changed size from %d to %d", group, len(before), len(after))
+		}
+		for i := range before {
+			if before[i].Key != after[i].Key {
+				t.Fatalf("group %d: moving %q reordered the list at row %d: got %q, want %q", group, moved, i, after[i].Key, before[i].Key)
+			}
+		}
+		reopened := newTestState(t, options)
+		if got, want := reopened.toolbars.entries(group), after; len(got) != len(want) {
+			t.Fatalf("group %d: reopened list has %d entries, want %d", group, len(got), len(want))
+		} else {
+			for i := range want {
+				if got[i].Key != want[i].Key {
+					t.Fatalf("group %d: reopened list reordered at row %d: got %q, want %q", group, i, got[i].Key, want[i].Key)
+				}
+			}
+		}
+	}
+}
+
+// #1854: a plain placement leaves the list alone, and a later drag moves only
+// the dragged tool instead of carrying the earlier placement's other rows along.
+func TestDraggingAToolAfterAPlacementKeepsTheOtherRows(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	group := toolbarTerminal
+	state.openToolbarSettings(group)
+	before := slices.Clone(state.toolbars.entries(group))
+	if len(before) < 4 {
+		t.Skipf("the terminal group has only %d entries", len(before))
+	}
+	state.clickToolbarSettings(hitToolbarPositions.At(toolbarEntryIndex(group, before[1].Key)))
+	if got := state.toolbars.entries(group); !sameToolbarKeys(got, before) {
+		t.Fatalf("a plain placement reordered the list: got %v, want %v", toolbarKeys(got), toolbarKeys(before))
+	}
+
+	dragged := before[2].Key
+	zone := state.defaultToolbarDockZoneFor(group, dragged)
+	for _, other := range toolbarDockZones {
+		if other != zone {
+			zone = other
+			break
+		}
+	}
+	var id gfx.ID
+	for _, spec := range toolbarCatalog[group] {
+		if spec.key == dragged {
+			id = spec.id
+		}
+	}
+	state.moveToolbarDockTool(id, zone, gfx.ID{}, true)
+
+	after := state.toolbars.entries(group)
+	if len(after) != len(before) {
+		t.Fatalf("the list changed size from %d to %d", len(before), len(after))
+	}
+	if got, want := toolbarKeysWithout(after, dragged), toolbarKeysWithout(before, dragged); !slices.Equal(got, want) {
+		t.Fatalf("dragging %q moved other rows: got %v, want %v", dragged, got, want)
+	}
+}
+
+func toolbarKeys(entries []toolbarEntry) []string {
+	keys := make([]string, len(entries))
+	for i, entry := range entries {
+		keys[i] = entry.Key
+	}
+	return keys
+}
+
+func sameToolbarKeys(got, want []toolbarEntry) bool {
+	return slices.Equal(toolbarKeys(got), toolbarKeys(want))
+}
+
+// toolbarKeysWithout drops one key, to compare the rows a drag must leave alone.
+func toolbarKeysWithout(entries []toolbarEntry, skip string) []string {
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Key != skip {
+			keys = append(keys, entry.Key)
+		}
+	}
+	return keys
+}
+
+// #1854: a zone holds rows from more than one group, so a plain placement must
+// read neighbours from the tool's own list only. Comparing a terminal row's
+// place in the terminal list with a window row's place in the window list would
+// slot the tool against numbers that mean nothing to each other.
+func TestAPlacementReadsNeighboursFromItsOwnGroup(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.openToolbarSettings(toolbarTerminal)
+	before := slices.Clone(state.toolbars.entries(toolbarTerminal))
+	moved := before[len(before)-1].Key
+	state.moveToolbarDockTool(toolbarSpecID(toolbarTerminal, moved), toolbarDockSideTop, gfx.ID{}, false)
+
+	if got := state.toolbars.entries(toolbarTerminal); !sameToolbarKeys(got, before) {
+		t.Fatalf("a placement reordered the terminal list: got %v, want %v", toolbarKeys(got), toolbarKeys(before))
+	}
+	// The terminal rows in the zone must appear in list order, whatever other
+	// groups' rows share the zone.
+	rankOf := func(key string) int { return state.toolbarEntryRank(toolbarTerminal, key) }
+	previous := -1
+	for _, placed := range state.toolbars.dock {
+		if placed.Group != toolbarTerminal || placed.Zone != toolbarDockSideTop {
+			continue
+		}
+		rank := rankOf(placed.Key)
+		if rank < previous {
+			t.Fatalf("terminal rows in %s are out of list order: %q has rank %d after rank %d", toolbarDockSideTop, placed.Key, rank, previous)
+		}
+		previous = rank
+	}
+}
+
+func toolbarSpecID(group toolbarGroup, key string) gfx.ID {
+	for _, spec := range toolbarCatalog[group] {
+		if spec.key == key {
+			return spec.id
+		}
+	}
+	return gfx.ID{}
+}

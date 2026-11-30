@@ -65,10 +65,10 @@ func TestToolbarDockSizesKeepMixedActionsReachableAcrossScales(t *testing.T) {
 	for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			state, view, options := toolbarDockViewAtScale(t, scale)
-			state.moveToolbarDockTool(hitSFTPOpen, toolbarDockLeftTop, gfx.ID{})
-			state.moveToolbarDockTool(hitTheme, toolbarDockLeftBottom, gfx.ID{})
-			state.moveToolbarDockTool(hitConnExport, toolbarDockBottom, gfx.ID{})
-			state.moveToolbarDockTool(hitWindowSettings, toolbarDockBottomRight, gfx.ID{})
+			state.moveToolbarDockTool(hitSFTPOpen, toolbarDockLeftTop, gfx.ID{}, true)
+			state.moveToolbarDockTool(hitTheme, toolbarDockLeftBottom, gfx.ID{}, true)
+			state.moveToolbarDockTool(hitConnExport, toolbarDockBottom, gfx.ID{}, true)
+			state.moveToolbarDockTool(hitWindowSettings, toolbarDockBottomRight, gfx.ID{}, true)
 			wantDock := state.toolbars.snapshot()
 			for _, width := range []int{760, 1200} {
 				previousButtonSize := float32(0)
@@ -246,7 +246,7 @@ func TestToolbarDockHidesTerminalSideRailWithoutVisibleContent(t *testing.T) {
 		}
 	}
 
-	state.moveToolbarDockTool(hitSFTPOpen, toolbarDockTop, gfx.ID{})
+	state.moveToolbarDockTool(hitSFTPOpen, toolbarDockTop, gfx.ID{}, true)
 	for _, position := range []terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight} {
 		state.terminalToolbarPosition = position
 		state.Resize(size)
@@ -310,8 +310,8 @@ func TestToolbarDockStripsKeepTheWindowActions(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.activeSection = sectionTerminal
 	size := gfx.Size{Width: 1200, Height: 800}
-	state.moveToolbarDockTool(hitTheme, toolbarDockBottom, gfx.ID{})
-	state.moveToolbarDockTool(hitAIToggle, toolbarDockSideBottom, gfx.ID{})
+	state.moveToolbarDockTool(hitTheme, toolbarDockBottom, gfx.ID{}, true)
+	state.moveToolbarDockTool(hitAIToggle, toolbarDockSideBottom, gfx.ID{}, true)
 	state.Resize(size)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
@@ -372,7 +372,7 @@ func TestToolbarDockManagedCompactionUsesActualVisibleSide(t *testing.T) {
 	for index := range entries {
 		entries[index].Enabled = entries[index].Key == "export-log"
 	}
-	state.moveToolbarDockTool(hitConnExport, toolbarDockSideTop, gfx.ID{})
+	state.moveToolbarDockTool(hitConnExport, toolbarDockSideTop, gfx.ID{}, true)
 	state.Resize(size)
 	if reserve := state.toolbarDockSideReserveFor(true, true); reserve != state.terminalToolbarMetrics().railExtent {
 		t.Fatalf("managed menu did not reserve the terminal default side: %.1f", reserve)
@@ -389,7 +389,7 @@ func TestToolbarDockManagedCompactionUsesActualVisibleSide(t *testing.T) {
 	for index := range entries {
 		entries[index].Enabled = entries[index].Key == "files"
 	}
-	state.moveToolbarDockTool(hitSFTPOpen, toolbarDockSideTop, gfx.ID{})
+	state.moveToolbarDockTool(hitSFTPOpen, toolbarDockSideTop, gfx.ID{}, true)
 	state.Resize(size)
 	if reserve := state.toolbarDockSideReserveFor(true, true); reserve != 0 {
 		t.Fatalf("compactable action reserved its old side: %.1f", reserve)
@@ -448,7 +448,7 @@ func TestToolbarDockIgnoresUnavailableToolsOnSide(t *testing.T) {
 	for index := range entries {
 		entries[index].Enabled = entries[index].Key == "broadcast"
 	}
-	state.moveToolbarDockTool(hitBroadcast, toolbarDockLeftTop, gfx.ID{})
+	state.moveToolbarDockTool(hitBroadcast, toolbarDockLeftTop, gfx.ID{}, true)
 	state.terminalToolbarPosition = terminalToolbarRight
 	state.Resize(gfx.Size{Width: 1200, Height: 800})
 
@@ -679,7 +679,7 @@ func TestToolbarDockCancelMenuAndOverflow(t *testing.T) {
 	}
 
 	for _, spec := range toolbarCatalog[toolbarTerminal] {
-		state.moveToolbarDockTool(spec.id, toolbarDockTop, gfx.ID{})
+		state.moveToolbarDockTool(spec.id, toolbarDockTop, gfx.ID{}, true)
 	}
 	if err := view.Resize(640, 420); err != nil {
 		t.Fatal(err)
@@ -794,7 +794,7 @@ func TestToolbarDockLatencyReadoutReachesEveryZone(t *testing.T) {
 			return b.Y >= size.Height-state.terminalToolbarMetrics().railExtent && b.X >= size.Width/2
 		}},
 	} {
-		state.moveToolbarDockTool(hitToolbarLatency, test.zone, gfx.ID{})
+		state.moveToolbarDockTool(hitToolbarLatency, test.zone, gfx.ID{}, true)
 		var canvas gfx.Canvas
 		state.Paint(&canvas, size)
 		hit, ok := hitByID(&canvas, hitToolbarLatency)
@@ -826,7 +826,7 @@ func TestToolbarDockTopLatencyHighRTTCompleteDisplay(t *testing.T) {
 	state.activeSection = sectionTerminal
 	size := gfx.Size{Width: 1200, Height: 800}
 	state.Resize(size)
-	state.moveToolbarDockTool(hitToolbarLatency, toolbarDockTop, gfx.ID{})
+	state.moveToolbarDockTool(hitToolbarLatency, toolbarDockTop, gfx.ID{}, true)
 
 	for _, ms := range []int64{288, 1250} {
 		atomic.StoreInt64(&session.rttMs, ms)
@@ -914,7 +914,7 @@ func TestToolbarDockMovedActionFollowsTheActiveLocalSplit(t *testing.T) {
 	if !state.dockWorkspace(secondWorkspace, firstPane, dockRight) {
 		t.Fatal("could not dock real local terminals")
 	}
-	state.moveToolbarDockTool(hitTerminalRecord, toolbarDockTop, gfx.ID{})
+	state.moveToolbarDockTool(hitTerminalRecord, toolbarDockTop, gfx.ID{}, true)
 	for _, id := range []uint32{first, second} {
 		state.ActivatePane(id)
 		if err := view.Resize(int(state.viewport.Width), int(state.viewport.Height)); err != nil {
@@ -1014,10 +1014,10 @@ func TestToolbarDockVerticalTabsSideAndBottom(t *testing.T) {
 	state.ai.open = false
 	// Scroll a bottom strip that is deliberately narrower than its real actions.
 	for _, spec := range toolbarCatalog[toolbarTerminal] {
-		state.moveToolbarDockTool(spec.id, toolbarDockBottom, gfx.ID{})
+		state.moveToolbarDockTool(spec.id, toolbarDockBottom, gfx.ID{}, true)
 	}
 	for _, spec := range toolbarCatalog[toolbarWindow] {
-		state.moveToolbarDockTool(spec.id, toolbarDockBottom, gfx.ID{})
+		state.moveToolbarDockTool(spec.id, toolbarDockBottom, gfx.ID{}, true)
 	}
 	if err := view.Resize(560, 420); err != nil {
 		t.Fatal(err)
@@ -1185,10 +1185,10 @@ func TestToolbarDockBottomLeftAndRightGroups(t *testing.T) {
 	}
 	// Both groups overflow independently in a narrow window.
 	for _, spec := range toolbarCatalog[toolbarTerminal] {
-		state.moveToolbarDockTool(spec.id, toolbarDockBottom, gfx.ID{})
+		state.moveToolbarDockTool(spec.id, toolbarDockBottom, gfx.ID{}, true)
 	}
 	for _, spec := range toolbarCatalog[toolbarWindow] {
-		state.moveToolbarDockTool(spec.id, toolbarDockBottomRight, gfx.ID{})
+		state.moveToolbarDockTool(spec.id, toolbarDockBottomRight, gfx.ID{}, true)
 	}
 	if err := view.Resize(560, 420); err != nil {
 		t.Fatal(err)
@@ -1214,7 +1214,7 @@ func TestToolbarDockZoneButtonFitsItsLabel(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitLocalTerminal)
 	state.Wake()
-	state.moveToolbarDockTool(hitPaneClose, toolbarDockBottomRight, hitBroadcast)
+	state.moveToolbarDockTool(hitPaneClose, toolbarDockBottomRight, hitBroadcast, true)
 	state.openToolbarSettings(toolbarTerminal)
 	view, err := headless.Open(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize}, nil, headless.Options{ReferenceText: true})
 	if err != nil {
@@ -1410,7 +1410,7 @@ func TestToolbarDockDisabledToolMenuAndDrag(t *testing.T) {
 func TestToolbarDockTopDisabledToolWindowAndInteraction(t *testing.T) {
 	now := time.Second
 	state, _, _ := liveRecordingSession(t, &now)
-	state.moveToolbarDockTool(hitTerminalRecordingExport, toolbarDockTop, gfx.ID{})
+	state.moveToolbarDockTool(hitTerminalRecordingExport, toolbarDockTop, gfx.ID{}, true)
 	var invalidator app.Invalidator
 	state.options.Invalidate = invalidator.Invalidate
 	view, err := headless.Open(app.Config{
@@ -1446,7 +1446,7 @@ func TestToolbarDockTopDisabledToolWindowAndInteraction(t *testing.T) {
 	}
 
 	// Move back to top and test dragging.
-	state.moveToolbarDockTool(hitTerminalRecordingExport, toolbarDockTop, gfx.ID{})
+	state.moveToolbarDockTool(hitTerminalRecordingExport, toolbarDockTop, gfx.ID{}, true)
 	if err := view.Resize(1200, 800); err != nil {
 		t.Fatal(err)
 	}
@@ -1472,7 +1472,7 @@ func TestToolbarDockTopDisabledToolWindowAndInteraction(t *testing.T) {
 	}
 
 	// Test simple click at top bar without moving: should not move window, should not move tool.
-	state.moveToolbarDockTool(hitTerminalRecordingExport, toolbarDockTop, gfx.ID{})
+	state.moveToolbarDockTool(hitTerminalRecordingExport, toolbarDockTop, gfx.ID{}, true)
 	if err := view.Resize(1200, 800); err != nil {
 		t.Fatal(err)
 	}
