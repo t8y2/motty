@@ -38,6 +38,30 @@ func logDirectory() string {
 	return crashlog.Dir(dir)
 }
 
+// logWriters forwards each write to every destination and ignores per-writer
+// errors. On Windows, a GUI process without a console has an invalid stderr
+// handle, which makes io.MultiWriter stop before reaching later writers.
+type logWriters []io.Writer
+
+func (writers logWriters) Write(p []byte) (int, error) {
+	for _, writer := range writers {
+		if writer != nil {
+			_, _ = writer.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func logOutput(writers ...io.Writer) io.Writer {
+	out := make(logWriters, 0, len(writers))
+	for _, writer := range writers {
+		if writer != nil {
+			out = append(out, writer)
+		}
+	}
+	return out
+}
+
 // startLogging keeps what the program logs, and what the Go runtime prints when
 // it dies, in the data directory. A Windows program has no standard error and a
 // crashed one leaves no system report, so without these files a user can only
@@ -53,7 +77,7 @@ func startLogging() {
 		return
 	}
 	logSession = session
-	log.SetOutput(io.MultiWriter(os.Stderr, recentLog, session))
+	log.SetOutput(logOutput(os.Stderr, recentLog, session))
 	app.SetFaultHandler(func(fault app.Fault) {
 		log.Printf("motty: caught a panic in %s: %s\n%s", fault.Where, fault.Message, fault.Stack)
 	})

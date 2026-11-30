@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"io"
 	"log"
 	"math"
 	"os"
@@ -55,7 +54,7 @@ func main() {
 	// the time app.RunApplication locks later, the scheduler may already have
 	// moved main to another OS thread.
 	runtime.LockOSThread()
-	log.SetOutput(io.MultiWriter(os.Stderr, recentLog))
+	log.SetOutput(logOutput(os.Stderr, recentLog))
 	logFrameworkEvents()
 	// OpenSSH runs SSH_ASKPASS as a child of ssh-add or ssh-sk-helper. Such a
 	// launch carries this marker and must answer the prompt, not claim the
