@@ -29,10 +29,14 @@ func (state *State) vncProtection(info desktop.Info) string {
 	if info.ProtocolEncrypted {
 		return m.StripVNCEncrypted
 	}
-	if info.Security == "RA2ne" || info.Security == "RA256ne" || info.Security == "ARD" {
+	switch info.Security {
+	case "ARD":
+		return m.SecurityCredentialsOnly
+	case "RA2ne", "RA256ne":
 		return m.SecurityAuthOnly
+	default:
+		return m.StripPlain
 	}
-	return m.StripPlain
 }
 
 // vncSecurityStatus formats stable connection metadata only when it or the

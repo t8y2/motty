@@ -3308,6 +3308,7 @@ var traditionalDesktop = DesktopMessages{
 	SecurityProtection:        "VNC 保護",
 	SecurityAuthNone:          "無需登入資訊",
 	SecurityAuthOnly:          "登入加密，桌面明文",
+	SecurityCredentialsOnly:   "僅加密登入帳密，桌面明文",
 	SecurityNotReported:       "未報告",
 	SecurityCopy:              "複製詳情",
 	SecurityCopied:            "已複製 VNC 安全詳情。",

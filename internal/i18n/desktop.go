@@ -33,6 +33,7 @@ type DesktopMessages struct {
 	SecurityProtection        string
 	SecurityAuthNone          string
 	SecurityAuthOnly          string
+	SecurityCredentialsOnly   string
 	SecurityNotReported       string
 	SecurityCopy              string
 	SecurityCopied            string

@@ -33,22 +33,26 @@ func TestVNCSecurityStatusSeparatesProtocolAndTunnelProtection(t *testing.T) {
 			{"VNC Authentication", false, true, false, m.StripPlain},
 			{"RA2", true, false, false, m.StripVNCEncrypted},
 			{"RA256ne", false, true, false, m.SecurityAuthOnly},
-			{"ARD", false, false, false, m.SecurityAuthOnly},
-			{"ARD", false, true, false, m.SecurityAuthOnly},
+			{"ARD", false, false, false, m.SecurityCredentialsOnly},
+			{"ARD", false, true, false, m.SecurityCredentialsOnly},
 			{"X509None", true, false, false, m.StripVNCEncrypted},
 			{"None", false, false, true, m.StripPlain},
 			{"RA256ne", false, false, true, m.SecurityAuthOnly},
-			{"ARD", false, false, true, m.SecurityAuthOnly},
+			{"ARD", false, false, true, m.SecurityCredentialsOnly},
 			{"X509None", true, false, true, m.StripVNCEncrypted},
 		} {
 			view := &desktopView{session: &securityDesktop{info: desktop.Info{Security: test.mode, ProtocolEncrypted: test.encrypted, Encrypted: test.encrypted || test.tunnel || test.route}}}
-			session := &Session{host: Host{Protocol: protocolVNC, ViaSSH: test.tunnel}, desktopTunnel: test.route}
+			session := &Session{host: Host{Protocol: protocolVNC, ViaSSH: test.tunnel}, desktopTunnel: test.route, desk: view}
 			line := state.desktopStripLeft(view, session)
-			if !strings.Contains(line, test.mode) || !strings.Contains(line, test.protection) {
+			if test.protection == "" || !strings.Contains(line, test.mode) || !strings.Contains(line, test.protection) {
 				t.Fatalf("mode %s: status %q does not describe its protocol protection", test.mode, line)
 			}
 			if strings.Contains(line, m.StripEncrypted) != (test.tunnel || test.route) {
 				t.Fatalf("mode %s: status %q misreports SSH protection", test.mode, line)
+			}
+			details := state.vncSecurityDetails(session)
+			if !strings.Contains(details, m.SecurityProtection+": "+test.protection+"\n") {
+				t.Fatalf("mode %s: details %q omit protocol protection", test.mode, details)
 			}
 		}
 	}
@@ -126,12 +130,15 @@ func TestVNCSecurityDetailsAreReachableWithHiddenBarsAndCopyFullValues(t *testin
 		}
 	}
 	session.desk.chromeless = true
-	rightClickTab(state, hitTabList.At(int(state.deck.ActiveWorkspace())))
+	if result := rightClickTab(state, hitTabList.At(int(state.deck.ActiveWorkspace()))); !result.Handled {
+		t.Fatal("right-clicking the VNC workspace tab did not open its menu")
+	}
 	canvas = paintDesk(state)
-	if hit, ok := hitByID(canvas, hitTabMenuSecurity); !ok || hit.Disabled {
+	label := state.messages.Desktop.SecurityDetails
+	if hit, ok := canvasMenuHit(canvas, label); !ok || hit.Disabled {
 		t.Fatal("hidden bars make security details unreachable in the tab menu")
 	}
-	state.Click(hitTabMenuSecurity)
+	clickPageMenuRow(t, state, label)
 	if state.modal != modalDesktopSecurity || !session.desk.released {
 		t.Fatal("security details did not release captured remote input")
 	}

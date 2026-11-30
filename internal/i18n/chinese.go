@@ -3308,6 +3308,7 @@ var chineseDesktop = DesktopMessages{
 	SecurityProtection:        "VNC 保护",
 	SecurityAuthNone:          "无需登录信息",
 	SecurityAuthOnly:          "登录加密，桌面明文",
+	SecurityCredentialsOnly:   "仅加密登录凭据，桌面明文",
 	SecurityNotReported:       "未报告",
 	SecurityCopy:              "复制详情",
 	SecurityCopied:            "已复制 VNC 安全详情。",

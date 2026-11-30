@@ -50,7 +50,9 @@ func TestVNCAuthOnlyConsentIsExplicitSavedAndProtocolSpecific(t *testing.T) {
 		t.Fatal("VNC encryption permission lost on persistence")
 	}
 	state.editor.load(restored)
-	if !state.editor.host(0).VNCAuthOnly {
+	canvas = paintDesktopOptions()
+	hit, ok = hitByID(canvas, hitDialogVNCAuthOnly)
+	if !ok || !hit.Checked || !state.editor.host(0).VNCAuthOnly {
 		t.Fatal("editing/copying a VNC host lost its explicit permission")
 	}
 	state.editor.form.scrollTo(0)

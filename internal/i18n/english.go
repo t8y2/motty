@@ -3308,6 +3308,7 @@ var englishDesktop = DesktopMessages{
 	SecurityProtection:        "VNC protection",
 	SecurityAuthNone:          "No credentials",
 	SecurityAuthOnly:          "Encrypted login; unencrypted desktop",
+	SecurityCredentialsOnly:   "Only login credentials encrypted, desktop unencrypted",
 	SecurityNotReported:       "Not reported",
 	SecurityCopy:              "Copy details",
 	SecurityCopied:            "VNC security details copied.",
