@@ -40,4 +40,4 @@
 
 ## 组件依赖
 
-实时色盘使用 Viva 的 `ui.ColorPicker(...).Live(true)`，组件变更见 [vivaui/viva#501](https://github.com/vivaui/viva/pull/501)。该组件变更已合并到 Viva。CI 固定到包含实时色盘和主干所需文本选择 API 的 `1ae779f95d3daab7593d2b8b3d80e9748230f111`，本地验证使用同一提交。
+实时色盘使用 Viva 的 `ui.ColorPicker(...).Live(true)`（[vivaui/viva#501](https://github.com/vivaui/viva/pull/501)，已合并）。本次修改还依赖 [vivaui/viva#514](https://github.com/vivaui/viva/pull/514)，修复滚动表单内取色盘弹层被裁切的问题，确保完整绘制和点击。CI 固定到该 PR 的 `52af37f89dab02c39d898ccb401c33d44a399438`；本地构建需要同一提交或包含该修复的后续版本。

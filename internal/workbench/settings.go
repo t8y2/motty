@@ -485,6 +485,9 @@ func networkProxyModeFromString(value string) networkProxyMode {
 }
 
 func (state *State) openSettings() {
+	if state.elevated {
+		return // its changes would be kept nowhere: the user's window is where they are made
+	}
 	if localShellSettingVisible() && state.settingsCategory == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}

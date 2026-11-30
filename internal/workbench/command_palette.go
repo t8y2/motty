@@ -175,17 +175,22 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(state.navPageLabel(page.page), page.id)
 		}
 	}
-	palette.add(messages.NavSettings, hitSettings)
-	if full {
-		palette.add(messages.SettingsInterfaceTerminalOnlyOn, hitTerminalOnlyToggle)
-	} else {
-		palette.add(messages.SettingsInterfaceTerminalOnlyOff, hitTerminalOnlyToggle)
+	if !state.elevated {
+		palette.add(messages.NavSettings, hitSettings)
+		if full {
+			palette.add(messages.SettingsInterfaceTerminalOnlyOn, hitTerminalOnlyToggle)
+		} else {
+			palette.add(messages.SettingsInterfaceTerminalOnlyOff, hitTerminalOnlyToggle)
+		}
 	}
 	state.devAddPaletteCommands(palette)
 	if state.options.NewWindow != nil {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
 	palette.add(messages.LocalTerminal, hitLocalTerminal)
+	if state.canStartElevated() {
+		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
+	}
 	if full {
 		palette.add(messages.NewHost, hitAddHost)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
@@ -195,7 +200,9 @@ func (state *State) rebuildCommandPalette() {
 		if full {
 			palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
 		}
-		palette.add(messages.AIPanel.Toggle, hitAIToggle)
+		if !state.elevated {
+			palette.add(messages.AIPanel.Toggle, hitAIToggle)
+		}
 	}
 	if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 		palette.add(messages.PanePrevious, hitPanePrevious)
@@ -398,6 +405,9 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 		if state.clickSnippetSend(id) {
 			return
 		}
+		if (id == hitConnectPickLocalElevated || id.Scope() == hitConnectPickShellElevated) && state.startElevatedFromPicker(id) {
+			return
+		}
 		if id == hitConnectPickShellPicker {
 			state.setLocalShellsExpanded(!state.commandPalette.localShells)
 			state.rebuildCommandPalette()
@@ -515,6 +525,14 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	_, inItems := event.Target.In(hitCommandPaletteItems)
 	if !inSearch && !inItems {
 		return gfx.EventResult{}, false
+	}
+	// Shift+Enter opens the chosen shell with administrator rights, as the
+	// shield beside the row does.
+	if palette.connect && event.Key == gfx.KeyEnter && event.Modifiers&gfx.ModifierShift != 0 && !event.Repeat &&
+		palette.selected >= 0 && palette.selected < len(palette.visible) {
+		if state.startElevatedFromPicker(palette.entries[palette.visible[palette.selected]].target) {
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.modalReturnFocus()}, true
+		}
 	}
 	if inSearch && event.Key == gfx.KeyEnter && !event.Repeat {
 		state.executeCommandPalette(palette.selected)

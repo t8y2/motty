@@ -133,7 +133,7 @@ func TestGeneratedKeyIsStoredAndItsPublicKeyIsCopied(t *testing.T) {
 
 	// The copy button gives the same line again, from any later time.
 	copied = ""
-	state.Click(hitKeysCopyPublic)
+	chooseKeyAction(t, state, state.messages.KeyCopyPublic)
 	if !strings.HasPrefix(copied, key.PublicKey) {
 		t.Fatalf("Copy Public Key copied %q, want %q", copied, key.PublicKey)
 	}
@@ -181,7 +181,7 @@ func TestThePassphraseOfAGeneratedKeyCanBeSaved(t *testing.T) {
 	}
 
 	// A passphrase that does not open the key is refused, as it is for a file.
-	state.Click(hitKeysPassphrase)
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
 	if state.modal != modalForm {
 		t.Fatalf("the passphrase form did not open: modal %d", state.modal)
 	}

@@ -29,3 +29,15 @@ settle 500
 expect text "添加你的主机"
 shot /tmp/issue1775-hosts-untouched.png
 layout
+# Issue 1844: with the tabs in the sidebar the bar has no settings tab, and
+# Command+W still closes the settings page rather than the window.
+click "设置"
+settle 800
+click "外观"
+settle 500
+click "垂直"
+settle 600
+expect text "界面文字大小"
+key cmd+w
+settle 800
+expect no-text "界面文字大小"

@@ -21,7 +21,6 @@ type CompletionMessages struct {
 	AcceptHintAction      string
 	AcceptHintBadge       string
 	AcceptHintRow         string
-	AcceptHintDescription string
 	AcceptHintCustom      string
 	AcceptHintTurnOff     string
 	Group                 string

@@ -64,6 +64,7 @@ func (state *State) declareLocalShellPicker(c ui.C) {
 	selected := state.localShellSelected()
 	icon := lucideIcons[iconTerminal]
 	var rows menuRows
+	elevated := state.canStartElevated()
 	for index, choice := range menuState.choices {
 		if state.shellHidden(choice) {
 			continue // hidden here, still listed in the setting itself
@@ -73,8 +74,16 @@ func (state *State) declareLocalShellPicker(c ui.C) {
 			item.Shortcut = m.LocalShellDefault
 		}
 		rows.add(item)
-		setup := hitLocalShellPickerSetup.At(index)
-		rows.trailing(30, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) {
+		setup, administrator := hitLocalShellPickerSetup.At(index), hitLocalShellPickerElevated.At(index)
+		width := float32(30)
+		if elevated {
+			width *= 2 // the shield, then the gear
+		}
+		rows.trailing(width, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) {
+			if elevated {
+				state.paintLocalShellElevated(canvas, administrator, gfx.Rect{X: slot.X, Y: slot.Y, Width: slot.Width / 2, Height: slot.Height})
+				slot = gfx.Rect{X: slot.X + slot.Width/2, Y: slot.Y, Width: slot.Width / 2, Height: slot.Height}
+			}
 			state.paintLocalStartupGear(canvas, setup, slot)
 		})
 	}

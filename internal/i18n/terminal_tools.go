@@ -262,7 +262,6 @@ type ToolsMessages struct {
 	LineHeightNormal           string
 	LineHeightRoomy            string
 	GutterRow                  string
-	GutterDescription          string
 	GutterOff                  string
 	GutterNumbers              string
 	GutterTime                 string
@@ -280,7 +279,6 @@ type ToolsMessages struct {
 	CursorNormal               string
 	CursorThick                string
 	CursorShapeRow             string
-	CursorShapeDescription     string
 	CursorShapeBlock           string
 	CursorShapeBar             string
 	CursorShapeUnderline       string
@@ -288,7 +286,6 @@ type ToolsMessages struct {
 	CursorProgramDescription   string
 	ScrollbarLabel             string
 	CopyOnSelectRow            string
-	CopyOnSelectDescription    string
 	WordSeparatorsRow          string
 	WordSeparatorsDescription  string
 	WordSeparatorsPlaceholder  string
@@ -313,7 +310,6 @@ type ToolsMessages struct {
 	FontCurrentFmt          string
 	FontMissingFmt          string
 	FontPickerTitle         string
-	FontPickerDescription   string
 	FontPickerPlaceholder   string
 	FontPickerLoading       string
 	FontPickerEmpty         string
@@ -351,11 +347,9 @@ type ToolsMessages struct {
 	PasswordHintRow         string
 	PasswordHintDescription string
 	CloseConfirmRow         string
-	CloseConfirmDescription string
 
 	// Closing a window that still has sessions.
-	CloseWindowConfirmRow         string
-	CloseWindowConfirmDescription string
+	CloseWindowConfirmRow string
 
 	// The outbound proxy.
 	ProxyRow                    string
@@ -542,9 +536,7 @@ type ToolsMessages struct {
 	// The file panel.
 	CatFiles                      string
 	FilesPanelAutoOpen            string
-	FilesPanelAutoOpenDescription string
 	FilesDirectoryTree            string
-	FilesDirectoryTreeDescription string
 	FilesPreviewLimit             string
 	FilesPreviewLimitDescription  string
 	FilesWindowOrder              string
@@ -724,11 +716,9 @@ type ToolsMessages struct {
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name
 	GeneralLogin                    string
-	GeneralLoginDescription         string
 	GeneralTrayIcon                 string
 	GeneralTrayIconDescription      string
 	GeneralClose                    string
-	GeneralCloseDescription         string
 	GeneralCloseTray                string
 	GeneralCloseQuit                string
 	GeneralKeepWindows              string
@@ -741,7 +731,6 @@ type ToolsMessages struct {
 	QuitKeepWindowsKeep             string
 	QuitKeepWindowsDiscard          string
 	GeneralRelaunch                 string
-	GeneralRelaunchDescription      string
 	GeneralRelaunchRaise            string
 	GeneralRelaunchNewWindow        string
 	GeneralUpdate                   string
@@ -896,11 +885,8 @@ type ToolsMessages struct {
 	SyncScopeNotes                  string
 	SyncScopeNotesDescription       string
 	SyncScopeSnippets               string
-	SyncScopeSnippetsDescription    string
 	SyncScopeRoutes                 string
-	SyncScopeRoutesDescription      string
 	SyncScopeForwards               string
-	SyncScopeForwardsDescription    string
 	SyncScopeWorkspaces             string
 	SyncScopeWorkspacesDescription  string
 	SyncScopeCredentials            string
@@ -1289,8 +1275,8 @@ type ToolsMessages struct {
 	FilesDownloadAskSaved                string
 	FilesDownloadDirectoryUnavailableFmt string
 
-	FilesTransferAutoOpen, FilesTransferAutoOpenDescription string
-	FilesClearUploads, FilesClearUploadsDescription         string
+	FilesTransferAutoOpen                           string
+	FilesClearUploads, FilesClearUploadsDescription string
 
 	FilesPanelGroup  string
 	FilesWindowGroup string

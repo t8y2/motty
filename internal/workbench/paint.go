@@ -139,6 +139,8 @@ const (
 	iconSquareTerminal
 	// The file rows' cut, beside copy and paste.
 	iconScissors
+	// iconShield marks what runs with an administrator's rights.
+	iconShield
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -909,6 +911,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 		if !state.terminalOnly {
 			state.barButton(c, probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
 		}
+		state.declareElevatedBadge(c)
 		if state.tabOrientation == tabsVertical {
 			if probe {
 				ui.Spacer(c)
@@ -1674,11 +1677,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		toolbarMargin      = float32(18)  // the toolbar row's own margin inside the section card
 		buttonGap          = float32(10)  // the air between the search box and the buttons
 		searchLeast        = float32(140) // the narrowest the search box stays a search box at
-		toggleWidth        = float32(82)
 		rowPad             = float32(18)
 		actionGap          = float32(4)
 		groupControlsWidth = float32(56)
 	)
+	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
@@ -1691,8 +1694,6 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
 	plan.anySelected = layout.anySelected
-	// While something is checked the first label lines up with the list's left
-	// edge, so the button's padding hangs outside it (a negative margin).
 	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
 		{hitExportHosts, m.ExportHosts, iconFileDown, len(state.hosts) > 0, false},
@@ -1720,11 +1721,18 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 				plan.actions[i].enabled = state.dashboardCanAddHosts()
 			}
 		}
-		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + 2*hostHeaderRowGap
+		// The actions take the chips' place in the header, beside the select-all
+		// box and the view controls, so the list below keeps its position.
+		checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+		room := layout.main.Width - rowPad - hostCheckLead
+		if !layout.compact {
+			room -= checkWidth + 12 + viewControlsWidth + 2 + 2*hostHeaderRowGap
+		}
+		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + hostHeaderRowGap
 		for _, action := range plan.actions {
 			used += canvas.TextWidthWeight(action.label, metrics.FontSizeS, gfx.WeightSemibold) + 4 + 2*quietPadding + actionGap
 		}
-		plan.actionsCondensed = used > layout.main.Width-2*rowPad
+		plan.actionsCondensed = used > room
 		for index, action := range plan.actions {
 			plan.actionWidths[index] = canvas.TextWidthWeight(action.label, metrics.FontSizeS, gfx.WeightSemibold) + 4 + 2*quietPadding
 		}
@@ -1737,10 +1745,9 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// The tree takes the group filter's place while it is shown; in a window
 	// too narrow for both panes the chips come back over the list.
 	plan.sideVisible = layout.sideVisible
-	plan.showChips = state.hasHostFilter() && !layout.sideVisible
+	plan.showChips = state.hasHostFilter() && !layout.sideVisible && !plan.anySelected
 	plan.showGroupControls = plan.showChips && !state.hostFilterOn
 	plan.compactHostControls = layout.compact
-	viewControlsWidth := toggleWidth + 6 + 26 + 6 + 26
 	if plan.showChips {
 		// A short window keeps the chips on a row of their own, above the
 		// select-all box and the controls.
@@ -1823,26 +1830,29 @@ func hostsDangerButtonRecipe(t gfx.Theme, variant components.ButtonVariant, stat
 // window too narrow for one row puts the chips above them, so neither has to
 // give way.
 func (state *State) declareHostsRightHeader(c ui.C, layout hostsLayout, plan hostsHeaderPlan) {
-	pal := state.pal
 	chrome := &state.chrome
 	b := &chrome.headerBoxes
 	const (
 		rowPad    = float32(18)
 		actionGap = float32(4)
-		leftPad   = float32(12)
+		leftPad   = hostCheckLead // the select-all box centres over the rows' checkboxes
 	)
-	quietPadding := float32(12)
+	checkWidth, _ := components.CheckboxHitExtent(state.Theme())
 	ui.Column(c).Absolute().Left(layout.rightHeader.X).Top(layout.rightHeader.Y).
 		Width(layout.rightHeader.Width).Height(layout.rightHeader.Height).Children(func() {
 		if plan.compactHostControls {
 			ui.Row(c).Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				if plan.showChips {
-					state.declareHostChips(c)
+				if plan.anySelected {
+					state.declareHostBatchBar(c, plan)
+				} else {
+					if plan.showChips {
+						state.declareHostChips(c)
+					}
+					ui.Spacer(c)
 				}
-				ui.Spacer(c)
 			})
 			ui.Row(c).Height(hostHeaderRowHeight).MarginSides(hostHeaderRowGap, 0, 0, 0).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot(c).Size(40, hostHeaderRowHeight).Shrink(0)
+				b.selectAll = ui.Slot(c).Size(checkWidth, hostHeaderRowHeight).Shrink(0)
 				state.declareHostScopeCheck(c, b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
 				state.declareHostGroupControls(c, plan)
 				ui.Spacer(c)
@@ -1850,32 +1860,34 @@ func (state *State) declareHostsRightHeader(c ui.C, layout hostsLayout, plan hos
 			})
 		} else {
 			ui.Row(c).Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot(c).Size(40, hostHeaderRowHeight).Shrink(0)
+				b.selectAll = ui.Slot(c).Size(checkWidth, hostHeaderRowHeight).Shrink(0)
 				state.declareHostScopeCheck(c, b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
-				if plan.showChips {
-					state.declareHostChips(c)
+				if plan.anySelected {
+					state.declareHostBatchBar(c, plan)
+				} else {
+					if plan.showChips {
+						state.declareHostChips(c)
+					}
+					ui.Spacer(c)
+					state.declareHostGroupControls(c, plan)
 				}
-				ui.Spacer(c)
-				state.declareHostGroupControls(c, plan)
 				state.declareHostViewControls(c)
 			})
 		}
-		if plan.anySelected {
-			ui.Row(c).Height(hostHeaderRowHeight).MarginSides(hostHeaderRowGap, 0, 0, 0).PadSides(0, rowPad, 0, leftPad).Gap(hostHeaderRowGap).Items(ui.Center).Children(func() {
-				actionsLeft := -quietPadding
-				if plan.actionsCondensed {
-					actionsLeft = 0
-				}
-				ui.Row(c).Gap(actionGap).MarginSides(0, 0, 0, actionsLeft).Children(func() {
-					for index, action := range plan.actions {
-						b.buttons[index] = state.declareHostBatchAction(c, action, plan.actionWidths[index], plan.actionsCondensed)
-					}
-				})
-				ui.Spacer(c)
-				ui.Text(c, state.hostSelectionText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().Shrink(1)
-			})
+	})
+}
+
+// declareHostBatchBar declares the batch actions over the checked hosts and
+// their count, in the place the group chips take while nothing is checked.
+func (state *State) declareHostBatchBar(c ui.C, plan hostsHeaderPlan) {
+	const actionGap = float32(4)
+	ui.Row(c).Gap(actionGap).Children(func() {
+		for index, action := range plan.actions {
+			state.chrome.headerBoxes.buttons[index] = state.declareHostBatchAction(c, action, plan.actionWidths[index], plan.actionsCondensed)
 		}
 	})
+	ui.Spacer(c)
+	ui.Text(c, state.hostSelectionText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).Ellipsis().Shrink(1)
 }
 
 // declareHostChips declares the group chips that stand in for the tree in the
@@ -2579,9 +2591,9 @@ func (state *State) declareHostTreeRow(c ui.C, d *hostRowDrawer, rowWidth, left 
 					// Flex measures a checkbox by its full desktop interaction
 					// region, not by the 16px square it paints. Reserve that exact
 					// box for the grip so every following column stays pixel-stable.
-					d.grip = ui.Slot(c).Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, 10)
+					d.grip = ui.Slot(c).Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
 				} else {
-					d.check = ui.Slot(c).Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, 10)
+					d.check = ui.Slot(c).Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
 					state.declareHostRowCheck(c, d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
 				}
 				d.avatar = ui.Slot(c).Size(hostAvatarSize, hostAvatarSize).MarginSides(0, 12, 0, 3)
@@ -2685,6 +2697,10 @@ const (
 	hostSubtitleLeading = 18
 	// The header's rows, shared by its paint and by the page that gives it
 	// room: the filter line and, while hosts are checked, the batch actions.
+	// hostCheckLead is the air left of a host row's checkbox; the select-all box
+	// over the list starts at the same distance so the two line up.
+	hostCheckLead = 10
+
 	hostHeaderRowHeight = 28
 	hostHeaderRowGap    = 12
 )
@@ -2937,6 +2953,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPencil:          icons.Pencil,
 	iconTrash:           icons.Trash2,
 	iconLock:            icons.Lock,
+	iconShield:          icons.Shield,
 	iconRefresh:         icons.RotateCw,
 	iconArrowUp:         icons.ArrowUp,
 	iconFolderOpen:      icons.FolderOpen,

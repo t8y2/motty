@@ -255,13 +255,27 @@ func appendPathPart(path, part string) string {
 	return path + string(os.PathSeparator) + part
 }
 
+// elevatedClaimSuffix names the claim of the elevated copy of the program (see
+// workbench.ElevatedTerminalFlag). That copy is another program instance with its own
+// windows, and must neither hand its launch to the user's copy nor take theirs:
+// the user's copy would open it as a window of its own rights.
+const elevatedClaimSuffix = ".elevated"
+
 // claimLaunch decides whether this process may open shared storage. A failed
 // claim must stop an ordinary launch; while a copy already owns the directory,
 // its launch is delivered there and this process exits.
 func claimLaunch(dataDir string, args []string, onLaunch func([]string)) (primary bool, claim *singleinstance.Instance, err error) {
+	return claimLaunchAs(dataDir, false, args, onLaunch)
+}
+
+// claimLaunchAs is claimLaunch for the user's copy, or for the elevated one.
+func claimLaunchAs(dataDir string, elevated bool, args []string, onLaunch func([]string)) (primary bool, claim *singleinstance.Instance, err error) {
 	id, err := claimInstanceID(dataDir)
 	if err != nil {
 		return false, nil, fmt.Errorf("single instance: %w", err)
+	}
+	if elevated {
+		id += elevatedClaimSuffix
 	}
 	claim, primary, err = singleinstance.SingleInstance(id, args, onLaunch)
 	if err != nil {
@@ -365,8 +379,21 @@ func launchArguments(args []string) (rest []string, background bool) {
 	return rest, background
 }
 
+// elevatedStarter is the workbench's way to open an elevated terminal: nil where
+// the system has no consent prompt for it, and where this copy already runs with
+// the rights, since every shell it starts has them.
+func elevatedStarter() func([]string) error {
+	if !app.Supports(app.CapabilityElevatedLaunch) || app.Elevated() {
+		return nil
+	}
+	return func(args []string) error { return app.StartElevated(args...) }
+}
+
 // loginStart is the settings page's way to start the program at login.
 func loginStart() *workbench.LoginStart {
+	if elevatedRun {
+		return nil // the login entry belongs to the user's own copy
+	}
 	return &workbench.LoginStart{
 		Enabled: func() (bool, error) { return app.AutostartEnabled(applicationID) },
 		Set: func(on bool) error {

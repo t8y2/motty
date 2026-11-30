@@ -116,8 +116,15 @@ func positionBytes(position uint32) [4]byte {
 }
 
 // needsEscape reports whether byte b has to be sent as ZDLE and b^0x40, given
-// the byte sent before it.
-func needsEscape(b, previous byte) bool {
+// the byte sent before it. control is the receiver's request to escape every
+// control character.
+func needsEscape(b, previous byte, control bool) bool {
+	if control && b&0x60 == 0 {
+		// The receiver asked for every control character (0x00-0x1f and
+		// 0x80-0x9f) to be escaped, because something between us takes some of
+		// them for its own.
+		return true
+	}
 	switch b {
 	case zdle, 0x10, 0x90, xon, 0x91, xoff, 0x93:
 		return true
@@ -130,11 +137,16 @@ func needsEscape(b, previous byte) bool {
 
 // appendEscaped appends data with ZDLE escaping. previous is the byte that
 // precedes it in the stream, and the one that precedes the next call is returned.
-func appendEscaped(dst, data []byte, previous byte) ([]byte, byte) {
+func appendEscaped(dst, data []byte, previous byte, control bool) ([]byte, byte) {
 	for _, b := range data {
-		if needsEscape(b, previous) {
+		switch {
+		case control && (b == 0x7f || b == 0xff):
+			// DEL has no b^0x40 form that reads back as itself: ZDLE 'l' and
+			// 'm' are its names.
+			dst = append(dst, zdle, 'l'+(b>>7))
+		case needsEscape(b, previous, control):
 			dst = append(dst, zdle, b^0x40)
-		} else {
+		default:
 			dst = append(dst, b)
 		}
 		previous = b
@@ -168,41 +180,41 @@ func appendHexHeader(dst []byte, kind byte, args [4]byte) []byte {
 }
 
 // appendBinaryHeader appends a binary header with a 16- or 32-bit check.
-func appendBinaryHeader(dst []byte, kind byte, args [4]byte, wide bool) []byte {
+func appendBinaryHeader(dst []byte, kind byte, args [4]byte, wide, control bool) []byte {
 	dst = append(dst, zpad, zdle)
 	body := [5]byte{kind, args[0], args[1], args[2], args[3]}
 	var previous byte
 	if wide {
 		dst = append(dst, zbin32)
-		dst, previous = appendEscaped(dst, body[:], 0)
+		dst, previous = appendEscaped(dst, body[:], 0, control)
 		crc := crc32Update(0, body[:])
 		sum := [4]byte{byte(crc), byte(crc >> 8), byte(crc >> 16), byte(crc >> 24)}
-		dst, _ = appendEscaped(dst, sum[:], previous)
+		dst, _ = appendEscaped(dst, sum[:], previous, control)
 		return dst
 	}
 	dst = append(dst, zbin)
-	dst, previous = appendEscaped(dst, body[:], 0)
+	dst, previous = appendEscaped(dst, body[:], 0, control)
 	crc := crc16Fast(0, body[:])
 	sum := [2]byte{byte(crc >> 8), byte(crc)}
-	dst, _ = appendEscaped(dst, sum[:], previous)
+	dst, _ = appendEscaped(dst, sum[:], previous, control)
 	return dst
 }
 
 // appendSubpacket appends one data subpacket: the escaped data, the ending and
 // the check over both.
-func appendSubpacket(dst, data []byte, end byte, wide bool) []byte {
+func appendSubpacket(dst, data []byte, end byte, wide, control bool) []byte {
 	var previous byte
-	dst, previous = appendEscaped(dst, data, 0)
+	dst, previous = appendEscaped(dst, data, 0, control)
 	dst = append(dst, zdle, end)
 	if wide {
 		crc := crc32Update(crc32Update(0, data), []byte{end})
 		sum := [4]byte{byte(crc), byte(crc >> 8), byte(crc >> 16), byte(crc >> 24)}
-		dst, _ = appendEscaped(dst, sum[:], 0)
+		dst, _ = appendEscaped(dst, sum[:], 0, control)
 		return dst
 	}
 	crc := crc16Fast(crc16Fast(0, data), []byte{end})
 	sum := [2]byte{byte(crc >> 8), byte(crc)}
-	dst, _ = appendEscaped(dst, sum[:], previous)
+	dst, _ = appendEscaped(dst, sum[:], previous, control)
 	return dst
 }
 

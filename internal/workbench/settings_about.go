@@ -307,21 +307,21 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 					page.linkCard(hitAboutWeChat, aboutWeChatMark, m.About.WeChat, m.About.WeChatDescription)
 				})
 				page.pair(func() {
-					page.linkCard(hitAboutDiscord, aboutDiscordMark, m.About.Discord, m.About.DiscordDescription)
+					page.linkCard(hitAboutDiscord, aboutDiscordMark, m.About.Discord, "")
 				}, func() {
-					page.linkCard(hitAboutIssues, aboutIssuesMark, m.About.Issues, m.About.IssuesDescription)
+					page.linkCard(hitAboutIssues, aboutIssuesMark, m.About.Issues, "")
 				})
 			})
 		})
 		page.group(m.About.ProjectTitle, func() {
 			page.tileBox(func() {
 				page.pair(func() {
-					page.linkCard(hitAboutRepo, aboutRepoMark, m.About.Repo, m.About.RepoDescription)
+					page.linkCard(hitAboutRepo, aboutRepoMark, m.About.Repo, "")
 				}, func() {
-					page.linkCard(hitAboutDocs, aboutDocsMark, m.About.Docs, m.About.DocsDescription)
+					page.linkCard(hitAboutDocs, aboutDocsMark, m.About.Docs, "")
 				})
 				page.pair(func() {
-					page.linkCard(hitAboutViva, aboutVivaMark, m.About.Viva, m.About.VivaDescription)
+					page.linkCard(hitAboutViva, aboutVivaMark, m.About.Viva, "")
 				}, func() {})
 			})
 		})
