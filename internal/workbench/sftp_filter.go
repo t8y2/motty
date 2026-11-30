@@ -292,7 +292,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 				continue
 			}
 		} else {
-			start, end, ok := sftpFilterMatch(row.entry.Name, query)
+			start, end, ok := sftpFilterMatch(row.filenameLabel(), query)
 			if row.hidden && !folder.showHidden {
 				folder.hiddenMatch = folder.hiddenMatch || ok
 				continue

@@ -668,7 +668,7 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 			}
 			requests = append(requests, sftpDownloadRequest{
 				view: w.view, remoteDir: sourceDir, entry: entry,
-				localPath: filepath.Join(targetDir, safeLocalName(entry.Name)),
+				localPath: filepath.Join(targetDir, safeLocalName(w.folder(false).displayFilename(entry.Name))),
 			})
 		}
 		queued := w.owner.queueSFTPDownloads(w.view, requests)

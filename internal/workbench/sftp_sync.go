@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"motty/internal/charset"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -224,21 +225,23 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	if ok && session.term != nil && session.term.takeOutput != nil {
 		session.term.takeOutput()
 	}
-	ready, command := false, "builtin cd -- "+shellQuote(directory)+"\r"
+	argument := view.displayFilename(directory)
+	raw, encodeErr := charset.EncodeFilename(argument, view.filenameEncoding)
+	ready, command := false, "builtin cd -- "+shellQuote(argument)+"\r"
 	if ok && session.term != nil {
 		ready = state.terminalDirectoryReady(session)
 		if locate {
 			ready = state.terminalLocateReady(session)
 			if !session.term.folderIntegrationSeen {
 				// POSIX sh/dash do not have Bash's `builtin` command.
-				command = "command cd -- " + shellQuote(directory) + "\r"
+				command = "command cd -- " + shellQuote(argument) + "\r"
 				ready = ready && session.term.screen.Version() == view.terminalScreenVersion
 			}
 		}
 	}
 	// Output was drained above; a second drain after validating the snapshot
 	// could change the prompt between checking and sending the command.
-	if !ready || session.term.promptVersion != version || session.term.transferHoldsInput ||
+	if !ready || encodeErr != nil || raw != directory || session.term.promptVersion != version || session.term.transferHoldsInput ||
 		!session.term.sendInput([]byte(command), false, true) {
 		view.status = state.terminalFollowSkippedText(view)
 		if locate {

@@ -157,7 +157,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	if state.fileWindows.documents == nil {
 		state.fileWindows.documents = make(map[string]*fileDocument)
 	}
-	name := path.Base(location)
+	name := view.displayFilename(path.Base(location))
 	source := session.Title + " · " + session.Address
 	if local {
 		name = filepath.Base(location)

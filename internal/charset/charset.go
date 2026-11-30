@@ -5,7 +5,9 @@
 package charset
 
 import (
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -126,6 +128,41 @@ func codec(name string) encoding.Encoding {
 		return charmap.KOI8R
 	}
 	return nil
+}
+
+// DecodeFilename converts a complete filename or path for display. Callers
+// retain the original bytes for addressing entries on the server.
+func DecodeFilename(raw, name string) string {
+	if enc := codec(name); enc != nil {
+		for index := range len(raw) {
+			if raw[index] < utf8.RuneSelf {
+				continue
+			}
+			decoded, err := enc.NewDecoder().String(raw)
+			if err == nil {
+				return decoded
+			}
+			break
+		}
+	}
+	return raw
+}
+
+// EncodeFilename converts a path typed in UTF-8 to its remote bytes. An
+// unrepresentable filename is an error so a write cannot silently target a
+// different character set or a substituted name.
+func EncodeFilename(text, name string) (string, error) {
+	if enc := codec(name); enc != nil {
+		if !utf8.ValidString(text) {
+			return "", fmt.Errorf("cannot encode filename as %s: invalid UTF-8", name)
+		}
+		encoded, err := enc.NewEncoder().String(text)
+		if err != nil {
+			return "", fmt.Errorf("cannot encode filename as %s: %w", name, err)
+		}
+		return encoded, nil
+	}
+	return text, nil
 }
 
 // Decoder turns a remote byte stream into UTF-8. It is safe to call Append with
