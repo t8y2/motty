@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,6 +16,8 @@ func TestTheKeychainOpensADeploymentDialogForAStoredKey(t *testing.T) {
 	host := Host{ID: 9, CatalogID: "deploy-host", Label: "Deploy target", Address: "127.0.0.1", Port: 2222, User: "me", Auth: authPassword, System: sshconn.SystemLinux}
 	host.finish()
 	state.hosts = []Host{host}
+	state.visible = nil
+	state.refreshHostGroups()
 	if message := state.addStoredKey("Deploy key", []byte(identityPEM(t, "")), func(identityRecord) {}); message != "" {
 		t.Fatalf("the key was not stored: %s", message)
 	}
@@ -51,6 +54,56 @@ func TestTheKeychainOpensADeploymentDialogForAStoredKey(t *testing.T) {
 	state.Click(hitHostKeyDeployClose)
 	if state.modal != modalNone {
 		t.Fatal("the dialog did not close")
+	}
+}
+
+func TestTheDeploymentDialogListsHostsUnderTheirGroupsAndFoldsThem(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.activeSection = sectionKeys
+	var hosts []Host
+	for id, group := range map[uint32]string{1: "prod", 2: "prod/db", 3: "staging", 4: ""} {
+		host := Host{ID: id, CatalogID: fmt.Sprintf("host-%d", id), Label: fmt.Sprintf("Host %d", id), Address: "127.0.0.1", Port: 22, User: "me", Auth: authPassword, System: sshconn.SystemLinux, Group: group}
+		host.finish()
+		hosts = append(hosts, host)
+	}
+	state.hosts = hosts
+	state.visible = nil
+	state.refreshHostGroups()
+	if message := state.addStoredKey("Deploy key", []byte(identityPEM(t, "")), func(identityRecord) {}); message != "" {
+		t.Fatalf("the key was not stored: %s", message)
+	}
+	state.openHostKeyDeployment()
+	if state.modal != modalHostKeyDeploy {
+		t.Fatalf("modal = %v, want the deployment dialog", state.modal)
+	}
+	v := &state.hostKeyDeployView
+	groups, listed := 0, 0
+	for _, row := range v.rows {
+		if row.Kind == hostTreeGroup {
+			groups++
+		} else {
+			listed++
+		}
+	}
+	if groups == 0 || listed != len(hosts) {
+		t.Fatalf("rows = %d groups and %d hosts, want groups with all %d hosts", groups, listed, len(hosts))
+	}
+
+	prod := state.hostGroupIndex("prod")
+	state.toggleHostKeyDeployGroup(prod)
+	for _, row := range v.rows {
+		if row.Kind == hostTreeHost && strings.HasPrefix(strings.TrimSpace(state.hosts[row.HostIndex].Group), "prod") {
+			t.Fatalf("host %q is listed under a folded group", state.hosts[row.HostIndex].Label)
+		}
+	}
+	if !state.hostGroups[prod].Expanded {
+		t.Fatal("folding a group in the dialog folded it on the hosts page")
+	}
+	state.toggleHostKeyDeployGroup(prod)
+	state.hostKeyDeployView.started = true
+	state.toggleHostKeyDeployGroup(prod)
+	if state.hostKeyDeployView.collapsed["prod"] {
+		t.Fatal("a group was folded after the deployment started")
 	}
 }
 

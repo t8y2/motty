@@ -174,7 +174,7 @@ func (state *State) rebuildHostsPanelRows() {
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "")
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "", hostGroupExpanded)
 }
 
 // hostsPanelExpansionActions says which of expand-all and collapse-all would

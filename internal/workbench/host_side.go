@@ -376,7 +376,7 @@ func (state *State) rebuildHostSideRows() {
 		}
 		visible = kept
 	}
-	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "")
+	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "", hostGroupExpanded)
 	for _, entry := range treeRows {
 		kind := hostSideRowGroup
 		if entry.Kind == hostTreeHost {
