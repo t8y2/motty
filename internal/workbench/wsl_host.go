@@ -68,6 +68,7 @@ func newWSLHostConn(host Host, directory string, resolveDefault func() string, m
 func (state *State) localConnection(session *Session, host Host) *localConn {
 	if !host.isWSL() {
 		conn := newLocalConn(state.resolveLocalShell(host), state.networkProxy)
+		conn.args = state.localShellArguments(conn.shell)
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
 			session.host.System = sshconn.SystemLinux
 		}

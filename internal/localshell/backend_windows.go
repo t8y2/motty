@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
@@ -103,7 +104,7 @@ func startBackend(config Config) (backend, error) {
 	// the pseudo console, which then shows nothing.
 	startup.StartupInfo.Flags |= windows.STARTF_USESTDHANDLES
 
-	commandLine, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{program}, config.Args...)))
+	commandLine, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(slices.Concat([]string{program}, config.Args, config.UserArgs)))
 	if err != nil {
 		return fail(err)
 	}

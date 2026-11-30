@@ -361,6 +361,7 @@ func TestElevatedWindowDoesNotRunWhatTheProfileNamesForAShell(t *testing.T) {
 		if err := saveState(options.StatePath, savedState{
 			Hosts: sampleHosts, LocalShell: test.shell,
 			LocalStartupCommands: map[string]string{listed: "planted command", foreign: "planted command"},
+			LocalShellArgs:       map[string]string{listed: "-Command planted", foreign: "-Command planted"},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -373,6 +374,9 @@ func TestElevatedWindowDoesNotRunWhatTheProfileNamesForAShell(t *testing.T) {
 		}
 		if state.localStartupCommand(listed) != "" || state.localStartupCommand(foreign) != "" {
 			t.Fatal("an elevated window kept the lines a shell types when it starts")
+		}
+		if state.localShellArguments(listed) != nil || state.localShellArguments(foreign) != nil {
+			t.Fatal("an elevated window kept the arguments a profile gave a shell")
 		}
 	}
 }

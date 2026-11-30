@@ -365,6 +365,8 @@ type Messages struct {
 	SettingsLocalStartupCommands           string
 	SettingsLocalStartupDescription        string
 	SettingsLocalStartupCommand            string
+	SettingsLocalStartupArgs               string
+	SettingsLocalStartupArgsInvalid        string
 	SettingsLocalStartupEdit               string
 	SettingsLocalStartupSave               string
 	SettingsLocalStartupInvalid            string

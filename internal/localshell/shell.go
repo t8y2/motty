@@ -56,6 +56,10 @@ type Config struct {
 	// Args starts a specific local executable without interpreting a shell
 	// command. Nil preserves the platform's normal interactive shell behavior.
 	Args []string
+	// UserArgs are arguments the user chose for this program. They follow the
+	// program's own startup arguments (Args, or a login shell's -l on Unix); a
+	// PowerShell that stays interactive keeps Motty's directory reports.
+	UserArgs []string
 	// Dir is the working directory. Empty means the user's home directory.
 	Dir string
 	// DirectoryToken enables prompt directory reports for supported local shells.

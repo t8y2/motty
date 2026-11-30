@@ -837,6 +837,9 @@ type State struct {
 	// It is this computer's own: another computer runs other shells, and the
 	// commands set up its character set and the like.
 	localStartupCommands map[string]string
+	// localShellArgs is the line of launch arguments each local shell program
+	// starts with, by the same key; this computer's own, like the commands.
+	localShellArgs map[string]string
 	// localStartupDialog is the popup that edits one shell's startup command.
 	localStartupDialog localStartupDialog
 	// desktopResolution is the popup that types a custom remote resolution for
@@ -1755,8 +1758,11 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.desktopResolution.editor
 		}
 	case modalLocalStartupCommand:
-		if hit == hitLocalStartupField {
+		switch hit {
+		case hitLocalStartupField:
 			return &state.localStartupDialog.editor
+		case hitLocalStartupArgsField:
+			return &state.localStartupDialog.argsEditor
 		}
 	case modalAIRename:
 		if hit == hitAIRenameField {
