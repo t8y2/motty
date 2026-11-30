@@ -325,6 +325,11 @@ func (state *State) submitHostDialog() {
 		if !candidate.isWSL() && !previous.isWSL() {
 			candidate.System = previous.System
 		}
+		// What a server did is a fact about that server: another address or
+		// port is not it.
+		if candidate.Protocol == previous.Protocol && candidate.Address == previous.Address && candidate.Port == previous.Port {
+			candidate.ProbesAnswered = previous.ProbesAnswered
+		}
 	} else {
 		used := make(map[string]struct{}, len(state.hosts))
 		for _, host := range state.hosts {

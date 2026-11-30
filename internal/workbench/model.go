@@ -73,6 +73,12 @@ type Host struct {
 	// It is how a gateway that permits only an interactive login is reached,
 	// and is learned from the server that refuses the first probe.
 	InteractiveOnly bool
+	// ProbesAnswered records that this host's server has run one of the
+	// client's command probes, so it permits command sessions. It is what tells
+	// a connection that ended during a probe on a poor link from a gateway that
+	// refuses probes, and keeps the first from being saved as InteractiveOnly.
+	// It is learned from connections, not set in the host form.
+	ProbesAnswered bool
 	// DeviceConsole says this host's interactive session is a network device's
 	// command line, not a shell: commands typed for the user go in as they are
 	// and end at the device's prompt, with no exit status. A device takes

@@ -570,6 +570,45 @@ func TestAProbeRefusalKeepsTheHostToItsInteractiveSession(t *testing.T) {
 	}
 }
 
+// A server that ran one of the client's probes permits them, so a connection
+// that a poor link ended in the middle of a later probe must not leave the host
+// confined to its interactive session: that would keep it from RTT, the system
+// badge and shell integration for good.
+func TestAHostThatAnsweredAProbeIsNotConfinedByALaterDroppedProbe(t *testing.T) {
+	world, options := newWorld(t)
+	now := 10 * time.Second
+	options.Now = func() time.Duration { return now }
+	state := newTestState(t, options)
+	state.connectionReconnect = reconnectThree
+	connection := connect(t, state, world)
+	connection.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ProbesAnswered = true
+	})
+	state.Wake()
+	if !state.hosts[0].ProbesAnswered || !state.sessions[0].host.ProbesAnswered {
+		t.Fatal("the host did not record that its server ran a probe")
+	}
+	connection.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = fmt.Errorf("%w: read: connection reset by peer", sshconn.ErrDisconnected)
+		status.ProbeRefused = true
+	})
+	state.Wake()
+	if state.hosts[0].InteractiveOnly || state.sessions[0].host.InteractiveOnly {
+		t.Fatal("a host whose server ran a probe was confined to its interactive session")
+	}
+	if screen := state.sessions[0].term.screen.Text(); strings.Contains(screen, state.messages.ConnProbeRefused) {
+		t.Fatalf("the user was told the host was confined when it was not: %q", screen)
+	}
+
+	again := New(state.options)
+	defer again.Close()
+	if len(again.hosts) == 0 || !again.hosts[0].ProbesAnswered {
+		t.Fatal("what the server did did not survive a restart")
+	}
+}
+
 func TestHostKeyDialogAnswersTrustOnceRejectAndDismiss(t *testing.T) {
 	for _, test := range []struct {
 		name    string

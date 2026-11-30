@@ -1074,6 +1074,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.method = status.Method
 	}
 	state.adoptSystem(session, status)
+	state.adoptProbesAnswered(session, status)
 	state.adoptProbeRefusal(session, status)
 	switch {
 	case status.EndpointRole == sshconn.EndpointProxyJump && status.Phase != sshconn.PhaseConnected:
@@ -1274,11 +1275,39 @@ func shouldAdoptSystem(known, reported sshconn.RemoteSystem, provisional bool) b
 // client's own probes to the interactive session, the only kind it permits. The
 // retry that follows, automatic or by Enter, then opens a shell instead of
 // asking the server the same question again.
+//
+// A server that has run one of the client's probes permits them, so a close
+// that follows a failed probe is the link's, not the server's: a poor network
+// ends connections in the middle of a probe just as a gateway does. Such a host
+// is never saved as interactive-only for it.
 func (state *State) adoptProbeRefusal(session *Session, status sshconn.Status) {
-	if !status.ProbeRefused || !session.host.isSSH() || session.host.interactiveOnly() {
+	if !status.ProbeRefused || session.host.ProbesAnswered || !session.host.isSSH() || session.host.interactiveOnly() {
 		return
 	}
 	state.setHostInteractiveOnly(session)
+}
+
+// adoptProbesAnswered records on the host that its server ran a command probe,
+// for this tab, the saved host and every other tab open on it.
+func (state *State) adoptProbesAnswered(session *Session, status sshconn.Status) {
+	if !status.ProbesAnswered || session.host.ProbesAnswered {
+		return
+	}
+	session.host.ProbesAnswered = true
+	if session.HostID != 0 {
+		for index := range state.hosts {
+			if state.hosts[index].ID == session.HostID {
+				state.hosts[index].ProbesAnswered = true
+				break
+			}
+		}
+		for index := range state.sessions {
+			if state.sessions[index].HostID == session.HostID {
+				state.sessions[index].host.ProbesAnswered = true
+			}
+		}
+	}
+	state.save()
 }
 
 func (state *State) setHostInteractiveOnly(session *Session) {
@@ -1382,7 +1411,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	default:
 		t.say(sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
 	}
-	if status.ProbeRefused {
+	if status.ProbeRefused && session.host.interactiveOnly() {
 		t.say(sgrWarn, m.ConnProbeRefused)
 	}
 	if session.reconnectPending {

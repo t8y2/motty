@@ -219,6 +219,11 @@ type Status struct {
 	// were evidently not the whole of what it accepts. The owner should retry
 	// with Config.InteractiveOnly, which is what such a server requires.
 	ProbeRefused bool
+	// ProbesAnswered reports that the server ran one of the client's optional
+	// command probes, so it permits command sessions. A close of such a
+	// connection is never a probe refusal, and neither is one of the host's
+	// later connections.
+	ProbesAnswered bool
 	// Negotiated is what the last endpoint agreed on, once its handshake is done.
 	Negotiated Negotiated
 	// Skipped names identity files not offered to the server: those the user
