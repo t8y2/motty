@@ -364,6 +364,12 @@ type Options struct {
 	// SetClipboardText replaces the system clipboard after the configured OSC
 	// 52 policy permits it. Nil uses app.SetClipboardText.
 	SetClipboardText func(string) error
+	// SetSensitiveClipboardText writes a secret to the system clipboard with
+	// platform privacy hints (excluding clipboard history and cloud sync where
+	// supported) and returns a callback that clears the clipboard only when its
+	// ownership or sequence number has not changed. Nil uses
+	// app.SetSensitiveClipboardText.
+	SetSensitiveClipboardText func(string) (func() (bool, error), error)
 	// ClipboardText reads the system clipboard for an explicit paste shortcut.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
@@ -509,6 +515,9 @@ func (options Options) withDefaults() Options {
 	if options.SetClipboardText == nil {
 		options.SetClipboardText = app.SetClipboardText
 	}
+	if options.SetSensitiveClipboardText == nil {
+		options.SetSensitiveClipboardText = app.SetSensitiveClipboardText
+	}
 	if options.Executable == nil {
 		options.Executable = executableOf
 	}
@@ -636,6 +645,7 @@ const (
 	modalHostKeyDeploy
 	modalAppLock
 	modalRecordingPlayback
+	modalCopyCredentialConfirm
 )
 
 // tone colors a session's headline.

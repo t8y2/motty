@@ -411,6 +411,9 @@ func newWorld(t testing.TB) (*world, Options) {
 		WatchSystemAppearance: func(func()) func() { return func() {} },
 		WatchNetworkChanges:   func(func(linkwatch.Change)) func() { return func() {} },
 		SetNativeAppearance:   func(app.Appearance) {},
+		SetSensitiveClipboardText: func(string) (func() (bool, error), error) {
+			return func() (bool, error) { return false, nil }, nil
+		},
 		Dial: func(config sshconn.Config) Connection {
 			fake := &fakeConn{}
 			if known.onDial != nil {

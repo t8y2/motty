@@ -1254,6 +1254,10 @@ type State struct {
 	localProxyUI       localProxyUI
 	localProxyOnce     sync.Once
 	localProxyFallback *localProxyManager
+	// Pending credential copy confirmation and clipboard auto-clear state.
+	copyCredentialConfirm copyCredentialConfirm
+	secretClipboard       secretClipboardState
+	secretClipboardTTL    time.Duration
 	// callbacksClosed prevents process-owned workers from reading UI-thread
 	// close state when they wake windows after their owner has gone away.
 	callbacksClosed atomic.Bool
@@ -1314,6 +1318,7 @@ func (state *State) Close() {
 	// save still waiting is dropped rather than fired after the store closes.
 	state.stopTerminalZoomSave()
 	state.stopInlineSnippetSave()
+	state.clearSecretClipboardNow()
 	state.closeAI()
 	state.closeHistory()
 	state.stopSyncTimer()
@@ -2197,6 +2202,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalLocalProxy:
 		state.clickLocalProxy(id)
+		return
+	case modalCopyCredentialConfirm:
+		state.clickCopyCredentialConfirmDialog(id)
 		return
 	}
 	if state.clickHostOrder(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
@@ -3586,6 +3594,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.sessionLinkKey(event); handled {
+		return result
+	}
+	if result, handled := state.copyCredentialConfirmKey(event); handled {
 		return result
 	}
 	if result, handled := state.terminalFindKey(event); handled {

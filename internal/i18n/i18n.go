@@ -466,6 +466,15 @@ type Messages struct {
 	CopyHostAddress                        string
 	CopyAddressAndPort                     string
 	CopyConnectionName                     string
+	CopyConnectionInfoWithPassword         string
+	CopyInfoFieldName                      string
+	CopyInfoFieldProtocol                  string
+	CopyCredentialInfoConfirmTitle         string
+	CopyCredentialConfirmDescriptionFmt    string
+	CopyCredentialConfirmAction            string
+	CopyCredentialCopiedAutoClearFmt       string
+	CopyCredentialCleared                  string
+	CopyCredentialMissing                  string
 	MenuPaste                              string
 	MenuPasteSelection                     string
 	MenuSelectAll                          string
