@@ -1279,6 +1279,7 @@ var EnglishMessages = Messages{
 	SFTPDirectoryCreatedFmt:     "Created folder %s",
 	SFTPNewName:                 "New name",
 	SFTPErrRenameInvalid:        "Enter a valid name. It cannot be . or .., or contain / or \\.",
+	SFTPErrNameEncodingFmt:      "%s has characters the server's %s file names cannot hold.",
 	SFTPRenamingFmt:             "Renaming %s…",
 	SFTPRenamedFmt:              "Renamed %s to %s",
 	SFTPMoveTitle:               "Move to folder",

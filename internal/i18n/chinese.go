@@ -1279,6 +1279,7 @@ var ChineseMessages = Messages{
 	SFTPDirectoryCreatedFmt:     "已创建文件夹 %s",
 	SFTPNewName:                 "新名称",
 	SFTPErrRenameInvalid:        "请输入有效名称；名称不能是 . 或 ..，也不能包含 / 或 \\。",
+	SFTPErrNameEncodingFmt:      "%s 中有服务器的 %s 文件名无法表示的字符。",
 	SFTPRenamingFmt:             "正在重命名 %s…",
 	SFTPRenamedFmt:              "已将 %s 重命名为 %s",
 	SFTPMoveTitle:               "移动到文件夹",

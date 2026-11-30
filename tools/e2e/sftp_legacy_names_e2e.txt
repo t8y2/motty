@@ -1,0 +1,62 @@
+# End to end: a server whose file names are GBK bytes (#1853), next to a folder
+# a newer tool named in UTF-8. With the host's remote encoding set to GBK the
+# panel shows both kinds by their names, and what Motty writes there (a new
+# folder, an uploaded file, an uploaded folder's contents, a rename) is written
+# in GBK, which the fixture logs as hex:
+#
+#   cd tools/e2esshd && go build -o /tmp/e2esshd . && cd ../..
+#   E2E_SFTP_GBK=1 /tmp/e2esshd 2291 > /tmp/e2esshd-gbk.log 2>&1 &
+#   mkdir -p /tmp/gbk-up/资料/子目录 && echo up > /tmp/gbk-up/报告2.txt && echo doc > /tmp/gbk-up/资料/子目录/说明.md
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/sftp_legacy_names_e2e.txt
+#   grep legacy-write /tmp/e2esshd-gbk.log
+#
+# Expect `Mkdir 2f...2fb9e9b5b5` (归档), `put ...b1a8b8e632...` (报告2.txt) and
+# `Mkdir ...d7cac1cf2fd7d3c4bfc2bc` (资料/子目录); no write carries the UTF-8
+# bytes e5..., and no garbled twin of a name appears in the listing.
+
+# lang: zh-CN
+resize 1400 900
+settle 500
+click "新建主机"
+settle 600
+click id:shell/dialog-label
+type gbk-box
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-port
+key cmd+a
+type 2291
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-password
+type secret
+# The remote encoding picker.
+click 885 514
+settle 500
+type GBK
+key enter
+click "添加主机"
+settle 800
+dblclick 600 159
+waitfor "信任" 5000
+click "信任并保存"
+settle 3000
+key cmd+shift+s
+waitfor "报告.txt" 8000
+expect text "中文资料"
+expect text "新建文件夹"
+# New folder, upload a file, upload a folder (toolbar buttons).
+click 148 90
+settle 400
+type 归档
+key enter
+waitfor "归档" 5000
+openfiles /tmp/gbk-up/报告2.txt
+click 64 90
+waitfor "报告2.txt" 8000
+opendirectory /tmp/gbk-up/资料
+click 92 90
+waitfor "资料" 8000
+settle 1500
+shot /tmp/sftp-legacy-names.png

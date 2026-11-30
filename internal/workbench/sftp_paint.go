@@ -1080,14 +1080,14 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		submitLabel = messages.SFTPMoveSubmit
 	case sftpDialogDelete:
 		title = messages.SFTPDeleteFileTitle
-		description = fmt.Sprintf(messages.SFTPDeleteDescriptionFmt, view.dialogEntry.Name)
+		description = fmt.Sprintf(messages.SFTPDeleteDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
 		if len(view.dialogEntries) > 1 {
 			title = messages.SFTPDeleteSelectionTitle
 			description = fmt.Sprintf(messages.SFTPDeleteSelectionFmt, len(view.dialogEntries))
 		} else if view.dialogEntry.IsDir() && !view.dialogEntry.IsLink() {
 			// A folder goes with everything in it; the confirmation says so.
 			title = messages.SFTPDeleteDirectoryTitle
-			description = fmt.Sprintf(messages.SFTPDeleteFolderContentsFmt, view.dialogEntry.Name)
+			description = fmt.Sprintf(messages.SFTPDeleteFolderContentsFmt, view.active().displayFilename(view.dialogEntry.Name))
 		}
 		submitLabel = messages.SFTPDeleteConfirm
 		initialFocus = hitSFTPDialogCancel
@@ -1114,12 +1114,12 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		submitLabel = messages.Tools.LinkCreate
 	case sftpDialogExtract:
 		title = messages.Tools.ExtractTitle
-		description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.dialogEntry.Name)
+		description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
 		fieldLabel = messages.Tools.ExtractFolder
 		submitLabel = messages.Tools.ExtractConfirm
 	case sftpDialogCompress:
 		title = messages.Tools.CompressTitle
-		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, view.dialogEntry.Name)
+		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
 		fieldLabel = messages.Tools.CompressName
 		submitLabel = messages.Tools.CompressConfirm
 	case sftpDialogDiscardEdit:

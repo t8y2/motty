@@ -191,6 +191,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 		view.openFiles = func() (sftpclient.Remote, error) { return opener.OpenSudoSFTP(password) }
 	}
 	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(session, view))
+	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
 	// The tree prefetch must run on the replacement worker: the unelevated
 	// worker is closed, and prefetching there would mark every expanded node

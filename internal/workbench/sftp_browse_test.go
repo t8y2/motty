@@ -39,7 +39,7 @@ func TestSFTPBrowseMapsComponentsAcrossDifferentRoots(t *testing.T) {
 		{false, "/srv/web/../other", "", false},
 	} {
 		t.Run(fmt.Sprintf("%v/%s", tc.local, tc.input), func(t *testing.T) {
-			got, ok := browseCounterpart(tc.local, roots, tc.input)
+			got, ok := browseCounterpart(tc.local, roots, tc.input, "")
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("mapped to %q, %v; want %q, %v", got, ok, tc.want, tc.ok)
 			}
@@ -47,11 +47,11 @@ func TestSFTPBrowseMapsComponentsAcrossDifferentRoots(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		for _, remote := range []string{"/srv/web/CON", "/srv/web/a:b", `/srv/web/a\b`, "/srv/web/bad?name", "/srv/web/trailing.", "/srv/web/trailing "} {
-			if _, ok := browseCounterpart(false, roots, remote); ok {
+			if _, ok := browseCounterpart(false, roots, remote, ""); ok {
 				t.Fatal("unsafe Windows mapping", remote)
 			}
 		}
-		if _, ok := browseCounterpart(true, [2]string{`C:\web`, "/srv/web"}, `D:\web\images`); ok {
+		if _, ok := browseCounterpart(true, [2]string{`C:\web`, "/srv/web"}, `D:\web\images`, ""); ok {
 			t.Fatal("cross-volume mapping accepted")
 		}
 	}

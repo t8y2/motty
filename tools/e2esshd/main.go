@@ -548,6 +548,12 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, channel ssh.C
 			request.Reply(true, nil)
 			login.discard("subsystem")
 			log.Printf("sftp subsystem opened")
+			if legacyNamesEnabled() {
+				serveLegacyNames(channel)
+				sftpSessionDone()
+				log.Printf("sftp subsystem closed")
+				return
+			}
 			server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(sftpRoot))
 			if err != nil {
 				sftpSessionDone()
