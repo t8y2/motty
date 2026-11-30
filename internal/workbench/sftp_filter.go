@@ -22,6 +22,7 @@ var (
 	hitSFTPHeaderFollow = tree.ID(sftpHits, "sftp-header-follow")
 	hitSFTPHeaderEditor = tree.ID(sftpHits, "sftp-header-editor")
 	hitSFTPCoverage     = tree.ID(sftpHits, "sftp-local-coverage")
+	hitSFTPErrorCopy    = tree.ID(sftpHits, "sftp-error-copy")
 )
 
 const sftpFilterMaxRunes = 256

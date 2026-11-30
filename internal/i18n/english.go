@@ -1237,6 +1237,8 @@ var EnglishMessages = Messages{
 	SFTPSaveCanceled:            "Download canceled before transfer",
 	SFTPEmpty:                   "This directory is empty",
 	SFTPErrorFmt:                "SFTP error: %s",
+	SFTPErrorCopied:             "Error copied to the clipboard",
+	SFTPErrorCopyHint:           "Click to copy",
 	SFTPDedicatedConnecting:     "The server does not allow another session on this connection. Connecting separately for files…",
 	SFTPDedicatedFailedFmt:      "The file panel could not connect separately: %s",
 	SFTPDedicatedCanceled:       "Connecting separately for files was canceled",

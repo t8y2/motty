@@ -1253,6 +1253,10 @@ type Messages struct {
 	SFTPSaveCanceled     string
 	SFTPEmpty            string
 	SFTPErrorFmt         string
+	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
+	// SFTPErrorCopyHint is what the line's tooltip says a click does.
+	SFTPErrorCopied   string
+	SFTPErrorCopyHint string
 	// SFTPDedicatedConnecting is the panel's status while the connection it
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come

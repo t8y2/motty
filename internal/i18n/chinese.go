@@ -1237,6 +1237,8 @@ var ChineseMessages = Messages{
 	SFTPSaveCanceled:            "下载已在传输前取消",
 	SFTPEmpty:                   "此目录为空",
 	SFTPErrorFmt:                "SFTP 错误:%s",
+	SFTPErrorCopied:             "错误信息已复制",
+	SFTPErrorCopyHint:           "点击复制",
 	SFTPDedicatedConnecting:     "服务器不允许在此连接上再打开会话，正在为文件面板单独连接…",
 	SFTPDedicatedFailedFmt:      "文件面板无法单独连接:%s",
 	SFTPDedicatedCanceled:       "已取消为文件面板单独连接",

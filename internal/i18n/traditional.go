@@ -1237,6 +1237,8 @@ var TraditionalMessages = Messages{
 	SFTPSaveCanceled:            "下載已在傳輸前取消",
 	SFTPEmpty:                   "此目錄為空",
 	SFTPErrorFmt:                "SFTP 錯誤：%s",
+	SFTPErrorCopied:             "錯誤訊息已複製",
+	SFTPErrorCopyHint:           "點擊複製",
 	SFTPDedicatedConnecting:     "伺服器不允許在此連線上再開啟工作階段，正在為檔案面板單獨連線…",
 	SFTPDedicatedFailedFmt:      "檔案面板無法單獨連線：%s",
 	SFTPDedicatedCanceled:       "已取消為檔案面板單獨連線",

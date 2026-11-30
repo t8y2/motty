@@ -463,7 +463,9 @@ func (state *State) declareSFTPPanel(c ui.C) {
 			if view.busy || local && view.localBusy {
 				ui.Spinner(c).Size(16, 16)
 			}
-			if folder.searching() {
+			if view.errorText != "" {
+				state.declareSFTPError(c, view, status)
+			} else if folder.searching() {
 				ui.Paragraph(c, status, 3).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(statusColor).Grow(1).MarginSides(4, 0, 4, 0)
 			} else {
 				ui.Text(c, status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(statusColor).Ellipsis().Grow(1)
@@ -1026,7 +1028,11 @@ func (state *State) declareSFTPEditor(c ui.C) {
 			if view.busy {
 				ui.Spinner(c).Size(16, 16)
 			}
-			ui.Text(c, status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(statusColor).Ellipsis().Grow(1)
+			if view.errorText != "" {
+				state.declareSFTPError(c, view, status)
+			} else {
+				ui.Text(c, status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(statusColor).Ellipsis().Grow(1)
+			}
 			if view.busy {
 				// With the file list's own place for it: in the header it did not
 				// fit beside the other three in a panel this narrow.
@@ -1037,6 +1043,31 @@ func (state *State) declareSFTPEditor(c ui.C) {
 			}
 		})
 	})
+}
+
+// declareSFTPError declares the error line of the files panel. An error names
+// the path and the system's reason, which a panel this narrow cuts short, so
+// the line's tooltip shows it whole and a click copies it whole.
+func (state *State) declareSFTPError(c ui.C, view *sftpView, message string) {
+	m := state.messages
+	line := ui.Text(c, message).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).Ellipsis().Grow(1).
+		HitWith(hitSFTPErrorCopy, message, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Hint: m.SFTPErrorCopyHint}).
+		Tooltip(message + "\n" + m.SFTPErrorCopyHint)
+	if line.Clicked() {
+		state.copySFTPError(view, message)
+	}
+}
+
+// copySFTPError puts the error line on the clipboard and says that it did.
+func (state *State) copySFTPError(view *sftpView, message string) {
+	if state.options.SetClipboardText == nil {
+		return
+	}
+	if err := state.options.SetClipboardText(message); err != nil {
+		state.fileOpenNotice(view.detached, state.messages.SFTPFiles, err.Error(), components.ToastError)
+		return
+	}
+	state.fileOpenNotice(view.detached, state.messages.SFTPFiles, state.messages.SFTPErrorCopied, components.ToastSuccess)
 }
 
 // declareSFTPDialog declares the open file dialog in the page that hosts the
