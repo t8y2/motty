@@ -1015,6 +1015,9 @@ func (c *Client) handshakeSchannel(minVersion, maxVersion uint16) (net.Conn, tls
 		ServerName:         host,
 		MinVersion:         minVersion,
 		MaxVersion:         maxVersion,
+		// Windows does not split the first record of a TLS 1.0 CBC connection,
+		// and a Windows Server 2008 R2 left at TLS 1.0 drops one that is split.
+		DisableCBCRecordSplitting: true,
 		VerifyConnection: func(cs utls.ConnectionState) error {
 			return c.verifyServerCertificate(cs.PeerCertificates)
 		},
