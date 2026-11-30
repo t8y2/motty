@@ -431,13 +431,17 @@ func TestSplitScrollbarUsesPaintedPaneCoordinates(t *testing.T) {
 	geometry := state.terminalScrollGeometry(session, state.layoutForSession(session.ID).area)
 	x := bar.Bounds.X + bar.Bounds.Width/2
 	grab := geometry.VerticalThumb.Y + geometry.VerticalThumb.Height/2
-	result := state.Pointer(gfx.PointerEvent{
+	barID := terminalControlParts(session.ID).At(terminalPartScrollbar)
+	event := gfx.PointerEvent{
 		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
-		Target: terminalControlParts(session.ID).At(terminalPartScrollbar),
-		X:      x, Y: grab, Viewport: size,
+		Target: barID, X: x, Y: grab, Viewport: size,
+	}
+	canvas.DeliverPointer(event, size, func(c *gfx.Canvas, paintSize gfx.Size) {
+		c.SetInteraction(gfx.ID{}, barID, gfx.ID{}, false)
+		state.Paint(c, paintSize)
 	})
-	if !result.Handled || !session.term.barDragging {
-		t.Fatalf("scrollbar press=%+v dragging=%v", result, session.term.barDragging)
+	if !session.term.scrollDrag.Dragging() {
+		t.Fatal("a press on the thumb did not start the scrollbar drag")
 	}
 }
 

@@ -495,9 +495,6 @@ func (state *State) aiPanelBeginPaint() {
 	panel.paintedHistory = panel.paintedHistory[:0]
 	panel.copySlots = panel.copySlots[:0]
 	panel.rowSlots = panel.rowSlots[:0]
-	if !state.aiPanelVisible() {
-		panel.scrollbar.dragging = false
-	}
 	panel.declared = false
 	panel.menusShown = false
 	panel.copyCount = 0
@@ -1051,6 +1048,7 @@ func (state *State) paintAIHistoryChrome(d *ui.DrawContext) {
 	scroller := components.BeginMessageScroller(canvas, state.aiScrollbarTheme(), d.Rect, scroll.Content, scroll.Offset).
 		Scrollbar(hitAIHistoryBar, m.HistoryScrollbarLabel, state.aiScrollbarValue(true, scroll.Offset, scroll.Max()))
 	panel.scrollbar.geometry = scroller.EndContent()
+	state.dragAIScrollbar(canvas, scroll, hitAIHistoryBar, panel.scrollbar.geometry, true)
 }
 
 // intersectRect is the part of a that lies inside b.
@@ -1133,7 +1131,7 @@ func (state *State) declareAIMessages(c ui.C) {
 		list.Follow(false)
 		scroll.ScrollTo(panel.restoreOffset)
 		panel.restoreMessage, panel.followSuppressed = false, true
-	case panel.followSuppressed || panel.scrollbar.dragging:
+	case panel.followSuppressed || scroll.Dragging():
 		list.Follow(false)
 	default:
 		list.Follow(true)
@@ -1289,6 +1287,7 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			Scrollbar(hitAIMessageBar, m.ScrollbarLabel, state.aiScrollbarValue(false, scroll.Offset, scroll.Max())).
 			Buttons(gfx.ID{}, "", hitAIToEnd, m.ScrollToEnd)
 		panel.scrollbar.geometry = scroller.EndContent()
+		state.dragAIScrollbar(canvas, scroll, hitAIMessageBar, panel.scrollbar.geometry, false)
 	}
 }
 
