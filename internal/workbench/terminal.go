@@ -326,6 +326,8 @@ type terminalSync struct {
 	lines               []term.Row
 	cursor              term.Cursor
 	cols, visible, rows int
+	scrollback          int
+	viewOffset          int
 	alt                 bool
 }
 
@@ -372,6 +374,7 @@ func (t *terminal) holdSync(on bool) {
 	cols, rows := t.screen.Size()
 	held := &t.syncBuf
 	held.cols, held.cursor, held.alt = cols, t.screen.Cursor(), t.screen.Modes().AltScreen
+	held.scrollback, held.viewOffset = t.screen.Scrollback(), t.screen.ViewOffset()
 	// The snapshot keeps the context the live view would read around its
 	// edges, so a held frame highlights wrapped lines as the live one does.
 	first, last := t.screen.ViewLine(0), t.screen.ViewLine(rows-1)
@@ -432,6 +435,22 @@ func (t *terminal) presentedAltScreen() bool {
 		return t.sync.alt
 	}
 	return t.screen.Modes().AltScreen
+}
+
+// presentedScrollback 返回当前展示帧（含同步更新快照）的历史滚动行数。
+func (t *terminal) presentedScrollback() int {
+	if t.sync != nil {
+		return t.sync.scrollback
+	}
+	return t.screen.Scrollback()
+}
+
+// presentedViewOffset 返回当前展示帧（含同步更新快照）相对底部的回滚偏移行数。
+func (t *terminal) presentedViewOffset() int {
+	if t.sync != nil {
+		return t.sync.viewOffset
+	}
+	return t.screen.ViewOffset()
 }
 
 func (t *terminal) presentedRow(row int) term.Row {

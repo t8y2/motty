@@ -198,3 +198,105 @@ func TestTerminalScrollbarLingersWhenTheKeyboardScrolls(t *testing.T) {
 		t.Fatalf("the scrollbar never goes away (%v)", got)
 	}
 }
+
+func TestTerminalScrollbarStaysVisibleAndSteadyDuringSynchronizedUpdate(t *testing.T) {
+	state, session, geometry := selectionState()
+	for line := 0; line < 10; line++ {
+		session.term.write([]byte(fmt.Sprintf("line %d\r\n", line)))
+	}
+	now := time.Duration(0)
+	session.term.clock = func() time.Duration { return now }
+	session.term.screen.SetSyncHold(session.term.holdSync)
+
+	var canvas gfx.Canvas
+	over := terminalTestHit(state, session)
+
+	// 先让滚动条在鼠标悬停下完全点亮。
+	barAlpha(&canvas, state, session, geometry, time.Second, over)
+	now = time.Minute
+	if got := barAlpha(&canvas, state, session, geometry, now, over); got != 1 {
+		t.Fatalf("scrollbar fade before sync = %v, want 1", got)
+	}
+	heldGeometry := state.terminalScrollGeometry(session, geometry.area)
+
+	// 进入 DEC 2026 同步更新并追加大量历史行（不发送 ESU）。
+	session.term.write([]byte("\x1b[?2026h"))
+	var extra strings.Builder
+	for line := 0; line < 40; line++ {
+		fmt.Fprintf(&extra, "sync line %d\r\n", line)
+	}
+	session.term.write([]byte(extra.String()))
+	if session.term.sync == nil {
+		t.Fatal("synchronized update did not hold snapshot")
+	}
+
+	now += 16 * time.Millisecond
+	if got := barAlpha(&canvas, state, session, geometry, now, over); got != 1 {
+		t.Fatalf("scrollbar fade during sync = %v, want 1 (must not flicker or reset)", got)
+	}
+	if _, ok := hitByID(&canvas, terminalTestScrollbar(session)); !ok {
+		t.Fatal("scrollbar disappeared during synchronized update")
+	}
+	if got := state.terminalScrollGeometry(session, geometry.area); got != heldGeometry {
+		t.Fatalf("scrollbar geometry leaked live scrollback during sync: got %+v, want %+v", got, heldGeometry)
+	}
+
+	// 结束同步更新后，滚动条应随最新历史行数更新滑块尺寸。
+	session.term.write([]byte("\x1b[?2026l"))
+	if session.term.sync != nil {
+		t.Fatal("synchronized update did not release snapshot on ESU")
+	}
+	now += 16 * time.Millisecond
+	if got := barAlpha(&canvas, state, session, geometry, now, over); got != 1 {
+		t.Fatalf("scrollbar fade after sync = %v, want 1", got)
+	}
+	afterGeometry := state.terminalScrollGeometry(session, geometry.area)
+	if afterGeometry.VerticalThumb.Height >= heldGeometry.VerticalThumb.Height {
+		t.Fatalf("scrollbar thumb did not shrink after new scrollback: after=%v, before=%v",
+			afterGeometry.VerticalThumb.Height, heldGeometry.VerticalThumb.Height)
+	}
+}
+
+func TestTerminalScrollbarDragSurvivesSynchronizedUpdate(t *testing.T) {
+	state, session, _ := historyState()
+	now := time.Duration(0)
+	session.term.clock = func() time.Duration { return now }
+	session.term.screen.SetSyncHold(session.term.holdSync)
+
+	chrome, ok := state.terminalChromeForSession(session.ID)
+	if !ok {
+		t.Fatal("terminal chrome was not found")
+	}
+	actualGeometry := terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, state.padding())
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, actualGeometry)
+	bar, ok := hitByID(&canvas, terminalTestScrollbar(session))
+	if !ok {
+		t.Fatal("a terminal with history paints no scrollbar")
+	}
+	x := bar.Bounds.X + bar.Bounds.Width/2
+	area := state.terminalScrollGeometry(session, actualGeometry.area)
+	grab := area.VerticalThumb.Y + area.VerticalThumb.Height/2
+
+	barPointer(state, session, gfx.PointerDown, x, grab)
+	if !session.term.barDragging {
+		t.Fatal("pointer down did not start dragging")
+	}
+
+	// 拖拽途中遇到 DEC 2026 同步更新，拖拽状态不能被打断，且仍可继续拖动。
+	session.term.write([]byte("\x1b[?2026hprogress\r"))
+	if session.term.sync == nil {
+		t.Fatal("synchronized update did not hold snapshot")
+	}
+	result := barPointer(state, session, gfx.PointerMove, x, bar.Bounds.Y)
+	if !session.term.barDragging {
+		t.Fatal("synchronized update interrupted scrollbar dragging")
+	}
+	if !result.Handled || !result.Repaint {
+		t.Fatalf("dragging thumb during sync = %+v, want Handled && Repaint", result)
+	}
+	if session.term.screen.ViewOffset() == 0 {
+		t.Fatal("dragging thumb during sync did not scroll the view")
+	}
+	barPointer(state, session, gfx.PointerUp, x, bar.Bounds.Y)
+}
