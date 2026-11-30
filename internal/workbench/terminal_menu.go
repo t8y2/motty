@@ -284,6 +284,14 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
+	if state.sessionSupportsEncoding(session) {
+		rows.addSubmenu(components.ContextMenuItem{
+			Label: state.encodingToolHint(session),
+			Icon:  icon(iconGlobe),
+		}, func(sub *ui.MenuItems) {
+			state.declareEncodingSubmenu(c, sub, session)
+		})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitRight, Label: messages.PaneSplitHorizontal, Icon: icon(iconColumns2)})
 	rows.chord(chord(shortcutPaneSplitHorizontal))

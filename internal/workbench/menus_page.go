@@ -17,5 +17,6 @@ func (state *State) declareMenus(c ui.C) {
 	state.declareSnippetMenu(c)
 	state.declareLocalShellPicker(c)
 	state.declareBroadcastMenu(c)
+	state.declareEncodingMenu(c)
 	state.declareWorkspaceTemplateMenu(c)
 }

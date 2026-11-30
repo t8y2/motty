@@ -43,6 +43,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
 		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
 		{"save-output", hitTerminalSaveOutput, iconSave},
+		{"encoding", hitTerminalEncoding, iconGlobe},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
 		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
@@ -281,6 +282,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.TipRecordStart
 	case hitTerminalSaveOutput:
 		return m.Tools.MenuSaveOutput
+	case hitTerminalEncoding:
+		return m.Tools.MenuEncoding
 	case hitTerminalRecordingExport:
 		return m.RecordingExport
 	case hitConnExport:

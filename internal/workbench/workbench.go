@@ -1155,6 +1155,7 @@ type State struct {
 	// broadcastTabs narrows broadcastAll to some tabs; nil is every tab.
 	broadcastTabs []layoutcore.WorkspaceID
 	broadcastMenu broadcastMenu
+	encodingMenu  encodingMenu
 
 	// wrapped is scratch for text broken into lines while painting.
 	wrapped [failureLines]string

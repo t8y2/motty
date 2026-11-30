@@ -90,8 +90,11 @@ type terminal struct {
 	// encoding is the remote charset of this shell; empty is UTF-8. decoder
 	// streams its bytes to UTF-8, keeping a partial multibyte character until
 	// the next read completes it. It is nil for a UTF-8 shell.
-	encoding string
-	decoder  *charset.Decoder
+	encoding         string
+	decoder          *charset.Decoder
+	encodingHintFmt  string
+	encodingHintKey  string
+	encodingHintText string
 	// backspace is the byte the Backspace key sends: DEL unless the session's
 	// host chose Ctrl+H. Zero is that default, which a terminal with no session
 	// of its own (the AI CLI sign-in) sends.
@@ -761,15 +764,16 @@ func (t *terminal) powerShellLineEditorOwnsInput() bool {
 	return !t.folderIntegrationSeen || t.inputLine
 }
 
-// setEncoding chooses the charset of the shell's byte stream. It is called once
-// the shell is attached, before its first output is drained. A UTF-8 (or empty)
-// encoding needs no decoder at all.
+// setEncoding chooses the charset of the shell's byte stream. It is called when
+// a shell is attached and may also be called while the session is live to
+// switch encodings on the fly. A UTF-8 (or empty) encoding needs no decoder.
 func (t *terminal) setEncoding(encoding string) {
+	encoding = hostEncoding(encoding)
 	if encoding == t.encoding && (encoding == "" || t.decoder != nil) {
 		return
 	}
 	t.encoding = encoding
-	if encoding == "" || encoding == charset.UTF8 {
+	if encoding == "" {
 		t.decoder = nil
 		return
 	}
