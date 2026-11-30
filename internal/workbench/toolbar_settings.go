@@ -49,6 +49,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"remote-tools", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
+		{"mux", hitMuxToggle, iconPanelsTopLeft},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -278,6 +279,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.RemoteLogs.Title
 	case hitNotesPanel:
 		return state.noteText("Notes", "笔记")
+	case hitMuxToggle:
+		return m.Mux.Title
 	case hitTerminalRecord:
 		return m.TipRecordStart
 	case hitTerminalSaveOutput:

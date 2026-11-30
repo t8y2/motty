@@ -46,6 +46,14 @@ func (state *State) toolbarDockContentBounds(size gfx.Size, includeTerminal bool
 			}
 			bounds.Width = max(bounds.Width-extent, 0)
 		}
+		// The multiplexer panel stands beside the session manager and takes its
+		// room before the commands bar does.
+		if extent := state.muxPanelExtent(bounds.Width - state.hostsPanelExtent(bounds.Width)); extent > 0 {
+			if state.panelOnLeft(sidePanelMux) {
+				bounds.X += extent
+			}
+			bounds.Width = max(bounds.Width-extent, 0)
+		}
 		sidebar := state.commandsSidebarExtent(size)
 		if state.commands.sidebarLeft {
 			bounds.X += sidebar

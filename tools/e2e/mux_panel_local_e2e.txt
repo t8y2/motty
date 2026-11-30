@@ -1,0 +1,18 @@
+# End to end: the terminal multiplexer panel works in a local terminal too.
+#
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   export TMUX_TMPDIR=$(mktemp -d); tmux new-session -d -s api; tmux new-session -d -s db
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/mux_panel_local_e2e.txt
+#
+# lang: en
+resize 1280 800
+click "Local Terminal"
+settle 1500
+click id:mux-panel/toggle
+waitfor "api" 6000
+expect text "db"
+expect layout clean
+shot /tmp/mux-local-1.png
+click id:mux-panel/open/#0
+settle 1500
+shot /tmp/mux-local-2-attached.png

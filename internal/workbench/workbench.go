@@ -645,6 +645,7 @@ type State struct {
 	hostSide           hostCatalogSide
 	systemUserHint     systemUserHintCache
 	hostsPanel         hostsPanel
+	mux                muxPanel
 	hostSideRows       []hostSideRow
 	hostTreeRows       []hostTreeRow
 	hostList           hostCatalogList
@@ -2221,7 +2222,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openLocalProxy(session)
 		return
 	}
-	if state.clickRemoteStats(id) {
+	if state.clickRemoteStats(id) || state.clickMux(id) {
 		return
 	}
 	if state.clickMonitor(id) {
@@ -2961,6 +2962,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.hostsPanelPointer(event); handled {
+		return result
+	}
+	if result, handled := state.muxPointer(event); handled {
 		return result
 	}
 	// A mouse toggle changes input routing; return typing to its source terminal.

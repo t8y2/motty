@@ -68,6 +68,7 @@ func ChineseVariant(tag string) Language {
 type Messages struct {
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
+	Mux            MuxMessages
 	HostsPanel     HostsPanelMessages
 	ActionFeedback ActionFeedbackMessages
 	Monitor        MonitorMessages

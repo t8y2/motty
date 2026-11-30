@@ -51,6 +51,7 @@ var EnglishMessages = Messages{
 		Minimum:              "Use at least 6 characters for your master password.",
 	},
 	RemoteLogs:     remoteLogsEnglish,
+	Mux:            muxEnglish,
 	HostsPanel:     hostsPanelEnglish,
 	ActionFeedback: englishActionFeedback,
 	Monitor:        englishMonitor,

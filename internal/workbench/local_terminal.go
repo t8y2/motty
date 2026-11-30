@@ -72,7 +72,7 @@ func (conn *localConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if conn.startErr != nil {
 		return nil, conn.startErr
 	}
-	if config.Command != "" {
+	if config.Command != "" && runtime.GOOS == "windows" {
 		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
 			return nil, errNoLocalContainerShell
 		}
@@ -125,6 +125,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		// starts the distribution's /bin/sh with it, and exec leaves the
 		// terminal and its signals to the container's shell.
 		shell.Args = []string{"/bin/sh", "-c", "exec " + config.Command}
+		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
+			// A program on this computer is started by the shell itself, not
+			// handed to the user's shell as a script to read.
+			shell.Shell, shell.Args = "/bin/sh", []string{"-c", "exec " + config.Command}
+		}
 		return shell
 	}
 	if config.IntegrateShell && goos == "windows" {

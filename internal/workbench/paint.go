@@ -141,6 +141,8 @@ const (
 	iconScissors
 	// iconShield marks what runs with an administrator's rights.
 	iconShield
+	// iconPanelsTopLeft is the terminal multiplexer panel's glyph.
+	iconPanelsTopLeft
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -777,6 +779,7 @@ func (state *State) declareShell(c ui.C) {
 			state.declareRemoteLogs(c)
 			state.declareContextPanel(c)
 			state.declareHostsPanel(c)
+			state.declareMuxPanel(c)
 			state.declareNoteSidebar(c)
 		} else {
 			// The file-manager tab is part of the page like the panes.
@@ -2984,6 +2987,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconTrash:           icons.Trash2,
 	iconLock:            icons.Lock,
 	iconShield:          icons.Shield,
+	iconPanelsTopLeft:   icons.PanelsTopLeft,
 	iconRefresh:         icons.RotateCw,
 	iconArrowUp:         icons.ArrowUp,
 	iconFolderOpen:      icons.FolderOpen,

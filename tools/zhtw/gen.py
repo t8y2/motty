@@ -25,6 +25,7 @@ SIDE_CATALOGS = [
     "hosts_panel.go",
     "local_proxy.go",
     "monitor.go",
+    "mux.go",
     "remote_logs.go",
     "session_logs.go",
     "ssh_sync.go",
@@ -32,6 +33,7 @@ SIDE_CATALOGS = [
 
 # Applied in order after OpenCC, so a longer phrase must come before its parts.
 TERMS = [
+    ("重複使用器", "多工器"),
     ("髮送", "發送"),
     ("回車執行", "按 Enter 執行"),
     ("賬號", "帳號"),

@@ -133,6 +133,9 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)
 	}
+	if tool, ok := state.muxRailTool(session); ok {
+		tools = append(tools, tool)
+	}
 	inSplit := state.paneInSplit(session.ID)
 	if inSplit {
 		tools = append(tools, barTool{id: hitPaneClose, icon: iconClose, hint: state.messages.PaneClose, style: iconButtonQuiet, groupEnd: true})

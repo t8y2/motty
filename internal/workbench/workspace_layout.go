@@ -314,8 +314,12 @@ func (state *State) syncActiveSession() {
 		state.activeSessionID = 0
 		return
 	}
+	previous := state.activeSessionID
 	state.activeSessionID = uint32(pane.SessionID)
 	state.ensureContextSFTP()
+	if previous != state.activeSessionID {
+		state.syncMux()
+	}
 }
 
 // syncCachedWorkspacePane keeps the tab strip's workspace snapshots aligned

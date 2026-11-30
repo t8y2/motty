@@ -23,6 +23,21 @@ func (state *State) openContainerTab(sourceID uint32, name, command string) erro
 	if source.isLocal() {
 		return state.openLocalContainerTab(source, name, command)
 	}
+	label := ""
+	if remotetools.ValidName(name) {
+		label = name
+	}
+	return state.openCommandTab(source, label, command)
+}
+
+// openCommandTab runs command in a new tab of source's host. A server's tab
+// borrows the source's authenticated transport, never another matching host or
+// a new login; a local one starts the same shell on this computer. A non-empty
+// label follows the host's name in the tab's title.
+func (state *State) openCommandTab(source *Session, label, command string) error {
+	if source.isLocal() {
+		return state.openLocalCommandTab(source, label, command)
+	}
 	lender, ok := source.conn.(sharer)
 	if !ok {
 		return errors.New("this SSH connection cannot open another terminal")
@@ -42,9 +57,8 @@ func (state *State) openContainerTab(sourceID uint32, name, command string) erro
 		conn.Cancel()
 		return errors.New("unable to create a new terminal tab")
 	}
-	if remotetools.ValidName(name) {
-		label := title + " · " + name
-		state.renameSession(created, label)
+	if label != "" {
+		state.renameSession(created, title+" · "+label)
 		state.rebuildTabOptions()
 		state.save()
 	}
@@ -55,18 +69,29 @@ func (state *State) openContainerTab(sourceID uint32, name, command string) erro
 // with command as its shell. Only a distribution is a container environment: a
 // plain local terminal has none to enter.
 func (state *State) openLocalContainerTab(source *Session, name, command string) error {
-	distro := source.wslDistro()
-	if distro == "" {
+	if source.wslDistro() == "" {
 		return errors.New("container shells need a WSL distribution")
 	}
+	label := ""
+	if remotetools.ValidName(name) {
+		label = name
+	}
+	return state.openLocalCommandTab(source, label, command)
+}
+
+// openLocalCommandTab starts a new tab on this computer, or in the WSL
+// distribution source runs in, with command as its shell.
+func (state *State) openLocalCommandTab(source *Session, label, command string) error {
 	title := source.Title
 	host, address := source.host, source.Address
-	if host.isWSL() {
-		// Pin the tab to the distribution the source named, even when the host
-		// follows this computer's default.
-		host.Address = distro
-	} else {
-		host.localShell = localshell.WSLShell(distro)
+	if distro := source.wslDistro(); distro != "" {
+		if host.isWSL() {
+			// Pin the tab to the distribution the source named, even when the host
+			// follows this computer's default.
+			host.Address = distro
+		} else {
+			host.localShell = localshell.WSLShell(distro)
+		}
 	}
 	pendingWorkspace, pendingPane := state.pendingWorkspace, state.pendingPane
 	state.pendingWorkspace, state.pendingPane = 0, 0
@@ -75,9 +100,8 @@ func (state *State) openLocalContainerTab(source *Session, name, command string)
 		state.pendingWorkspace, state.pendingPane = pendingWorkspace, pendingPane
 		return errors.New("unable to create a new terminal tab")
 	}
-	if remotetools.ValidName(name) {
-		label := title + " · " + name
-		state.renameSession(created, label)
+	if label != "" {
+		state.renameSession(created, title+" · "+label)
 		state.rebuildTabOptions()
 		state.save()
 	}

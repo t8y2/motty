@@ -21,6 +21,7 @@ const (
 	sidePanelMonitor
 	sidePanelNotes
 	sidePanelAssistant
+	sidePanelMux
 )
 
 // tool is the dock entry that opens the panel.
@@ -34,6 +35,8 @@ func (panel sidePanel) tool() (toolbarGroup, string) {
 		return toolbarTerminal, "resources"
 	case sidePanelNotes:
 		return toolbarTerminal, "notes"
+	case sidePanelMux:
+		return toolbarTerminal, "mux"
 	}
 	return toolbarWindow, "assistant"
 }

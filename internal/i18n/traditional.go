@@ -51,6 +51,7 @@ var TraditionalMessages = Messages{
 		Minimum:              "主密碼至少需要 8 個字元。",
 	},
 	RemoteLogs:     traditionalRemoteLogs,
+	Mux:            traditionalMux,
 	HostsPanel:     traditionalHostsPanel,
 	ActionFeedback: traditionalActionFeedback,
 	Monitor:        traditionalMonitor,
@@ -3809,4 +3810,21 @@ var traditionalSSHSync = SSHSyncMessages{
 	WarnChangedMeanwhile: "同步時 SSH 設定發生了變化，將再試一次。",
 	WarnFileMissing:      "SSH 設定檔不存在，因此沒有做任何更改。需要時會重新增立。",
 	WarnNoneLeftFmt:      "SSH 設定中已找不到任何一台已同步的主機(共 %d 台),因此保持原樣。",
+}
+
+var traditionalMux = MuxMessages{
+	Title: "終端機多工器", New: "新增工作階段", Refresh: "重新整理", Close: "關閉終端機多工器",
+	Resize: "調整終端機多工器寬度", Search: "搜尋工作階段",
+	Open: "開啟工作階段", Rename: "重新命名工作階段", End: "結束工作階段", Remove: "移除工作階段",
+	Name: "名稱", NamePlaceholder: "選填", Create: "建立",
+	RenameTitle: "重新命名工作階段", RenameSubmit: "重新命名",
+	EndTitle: "結束工作階段？", EndFmt: "「%s」及其中執行的程式將被終止。", EndSubmit: "結束工作階段",
+	RemoveTitle: "移除工作階段？", RemoveFmt: "「%s」儲存的版面配置將被刪除。",
+	NotInstalledFmt: "此主機未安裝 %s。", Empty: "沒有工作階段。", Unavailable: "此終端機無法使用。",
+	ErrorFmt: "無法列出工作階段：%s", ActionFailed: "工作階段指令執行失敗", Loading: "正在讀取工作階段…",
+	NameInvalid:     "名稱不可包含控制字元，也不可以「-」開頭。",
+	NameInvalidTmux: "tmux 的工作階段名稱不可包含「:」或「.」。",
+	NameExists:      "已有同名的工作階段。",
+	WindowOne:       "1 個視窗", WindowsFmt: "%d 個視窗", AgeFmt: "%s前",
+	Attached: "已連線", Ended: "已結束",
 }

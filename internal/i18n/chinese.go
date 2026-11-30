@@ -51,6 +51,7 @@ var ChineseMessages = Messages{
 		Minimum:              "主密码至少需要 8 个字符。",
 	},
 	RemoteLogs:     chineseRemoteLogs,
+	Mux:            chineseMux,
 	HostsPanel:     chineseHostsPanel,
 	ActionFeedback: chineseActionFeedback,
 	Monitor:        chineseMonitor,
