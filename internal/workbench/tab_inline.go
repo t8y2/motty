@@ -73,12 +73,21 @@ func (state *State) cancelTabInline() {
 	state.tabInline = tabInline{}
 }
 
-// tabInlineKey ends the rename from the keyboard: Escape keeps the old name,
+// tabInlineKey starts renaming the focused workspace tab with F2. Escape keeps the old name,
 // Enter and Tab apply the drafted one, and both give the keyboard back to the
 // tab so the roving among tabs continues from it. While an input method
 // composes, the keys belong to the method, not the field.
 func (state *State) tabInlineKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if !state.tabInlineActive() || state.modal != modalNone || event.Release || event.Repeat {
+	if state.modal != modalNone || event.Release || event.Repeat {
+		return gfx.EventResult{}, false
+	}
+	if !state.tabInlineActive() {
+		if event.Key == gfx.KeyF2 && event.Modifiers == 0 && event.Target.Scope() == hitTabList {
+			state.beginTabInline(layoutcore.WorkspaceID(item(event.Target)))
+			if state.tabInlineActive() {
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: hitTabInline}, true
+			}
+		}
 		return gfx.EventResult{}, false
 	}
 	if r, ok := state.tabInline.editor.Composition(); ok && r.Start != r.End {
