@@ -623,7 +623,10 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Button != gfx.PointerButtonPrimary {
 		return gfx.EventResult{}
 	}
-	if event.ClickCount >= 2 {
+	// Only the second press of a run opens the row. The click count keeps
+	// rising while presses follow quickly, so a third lands on the folder just
+	// entered and is an ordinary press there, not another double click (#1921).
+	if event.ClickCount == 2 {
 		w.openEntry(local, index)
 		return handled
 	}

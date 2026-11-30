@@ -3633,6 +3633,13 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || session.files == nil {
 		return gfx.EventResult{}, false
 	}
+	// Only the second press of a run opens the row. The click count keeps
+	// rising while presses follow quickly, so a third lands on the folder just
+	// entered and is an ordinary press there, not another double click (#1921).
+	clicks := event.ClickCount
+	if clicks > 2 {
+		clicks = 1
+	}
 	view := session.files
 	folder := view.active()
 	index, listRow := folder.listRow(event.Target)
@@ -3646,7 +3653,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true}, true
 	}
 	var preSelect []int
-	if event.Button == gfx.PointerButtonPrimary && event.ClickCount == 1 && !folder.searching() &&
+	if event.Button == gfx.PointerButtonPrimary && clicks == 1 && !folder.searching() &&
 		folder.rows[index].selected && event.Modifiers == 0 && selectedSFTPCount(view) > 1 {
 		for i := range folder.rows {
 			if folder.rows[i].selected {
@@ -3654,7 +3661,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 			}
 		}
 	}
-	if listRow && event.ClickCount == 1 {
+	if listRow && clicks == 1 {
 		// The List's embedded canvas does not receive ClickInfo, so the panel
 		// keeps applying the click modifiers itself, as before the List.
 		if folder.searching() {
@@ -3675,10 +3682,10 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if folder.searching() {
-		state.pressSFTPSearchResult(view, folder, index, event.ClickCount)
+		state.pressSFTPSearchResult(view, folder, index, clicks)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if event.ClickCount == 1 {
+	if clicks == 1 {
 		// A press, not yet half of a double click. Handling it here keeps the
 		// runtime from also sending a click that would toggle the row again.
 		folder.selectRow(index, event.Modifiers)
