@@ -155,8 +155,11 @@ func (state *State) terminalScrollbarPointer(session *Session, event gfx.Pointer
 		}
 		offset := geometry.VerticalOffsetForThumb(event.Y - t.barGrab)
 		line := int(math.Round(float64(offset / state.cellHeight)))
-		scrollback := t.presentedScrollback()
-		result := state.scrollTerminalView(t, scrollback-line-t.screen.ViewOffset())
+		// The thumb is laid out on the presented frame, but the line it
+		// selects is counted from the top of history, which the live view
+		// follows; scroll the live view so lines appended during a
+		// synchronized update do not shift the target.
+		result := state.scrollTerminalView(t, t.screen.Scrollback()-line-t.screen.ViewOffset())
 		if event.Kind == gfx.PointerUp {
 			t.barDragging = false
 		}

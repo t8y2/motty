@@ -437,7 +437,8 @@ func (t *terminal) presentedAltScreen() bool {
 	return t.screen.Modes().AltScreen
 }
 
-// presentedScrollback 返回当前展示帧（含同步更新快照）的历史滚动行数。
+// presentedScrollback reports the scrollback of the frame on screen,
+// which is the synchronized-update snapshot while one is held.
 func (t *terminal) presentedScrollback() int {
 	if t.sync != nil {
 		return t.sync.scrollback
@@ -445,7 +446,8 @@ func (t *terminal) presentedScrollback() int {
 	return t.screen.Scrollback()
 }
 
-// presentedViewOffset 返回当前展示帧（含同步更新快照）相对底部的回滚偏移行数。
+// presentedViewOffset reports how far the frame on screen is scrolled
+// back from the bottom, using the snapshot while one is held.
 func (t *terminal) presentedViewOffset() int {
 	if t.sync != nil {
 		return t.sync.viewOffset
