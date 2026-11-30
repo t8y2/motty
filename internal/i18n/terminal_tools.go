@@ -1085,6 +1085,11 @@ type ToolsMessages struct {
 	RemoteImageField                  string
 	RemoteImagePlaceholder            string
 	RemoteBadImage                    string
+	RemoteExport                      string
+	RemoteExportTitle                 string
+	RemoteExportDescription           string
+	RemoteExportPathField             string
+	RemoteBadExportPath               string
 	RemoteCreate                      string
 	RemoteCreateVolumeTitle           string
 	RemoteCreateVolumeDescription     string

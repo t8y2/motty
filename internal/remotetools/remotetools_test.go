@@ -613,3 +613,23 @@ func TestPullCommandIsOnlyBuiltForAnImageReference(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveCommandQuotesThePathAndRefusesWhatEndsTheLine(t *testing.T) {
+	for path, want := range map[string]string{
+		"nginx.tar":         "docker save -o nginx.tar nginx:1",
+		"~/my images/a.tar": "docker save -o ~/'my images/a.tar' nginx:1",
+		"/tmp/a'b.tar":      `docker save -o '/tmp/a'\''b.tar' nginx:1`,
+	} {
+		if command, ok := SaveCommand(RuntimeDocker, "nginx:1", path); !ok || command != want {
+			t.Errorf("SaveCommand(%q) = %q, %v; want %q", path, command, ok, want)
+		}
+	}
+	for _, path := range []string{"", "~", "dir/", "-x.tar", "a\rrm -rf x", "a\nb"} {
+		if command, ok := SaveCommand(RuntimeDocker, "nginx:1", path); ok {
+			t.Errorf("SaveCommand(%q) = %q, want refusal", path, command)
+		}
+	}
+	if _, ok := SaveCommand(RuntimeDocker, "nginx;1", "a.tar"); ok {
+		t.Error("an invalid reference must be refused")
+	}
+}
