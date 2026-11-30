@@ -924,6 +924,7 @@ type Messages struct {
 	KeyDescription              string
 	KeyImport                   string
 	KeyRemove                   string
+	KeyMore                     string
 	KeyColumnName               string
 	KeyColumnType               string
 	KeyColumnProtection         string

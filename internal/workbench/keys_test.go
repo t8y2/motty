@@ -204,8 +204,7 @@ func TestKeyExportWritesTheKeyAsKeptAndWorksAfterItsFileIsGone(t *testing.T) {
 	if err := os.Remove(locked); err != nil {
 		t.Fatal(err)
 	}
-	state.Click(hitKeysExport)
-	clickPageMenuRow(t, state, state.messages.KeyExport)
+	chooseKeyAction(t, state, state.messages.KeyExport)
 	got, err := os.ReadFile(destination)
 	if err != nil || string(got) != string(original) {
 		t.Fatalf("exported key differs from the imported one: %v", err)
@@ -370,14 +369,14 @@ func TestKeychainSavesAndForgetsAKeyPassphrase(t *testing.T) {
 	state.Click(hitKeysImport)
 
 	state.selectedIdentityID = state.identities[0].ID
-	state.Click(hitKeysPassphrase)
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
 	if state.modal != modalNone {
 		t.Fatal("a key without a passphrase offered to save one")
 	}
 
 	state.selectedIdentityID = state.identities[1].ID
 	locked = state.identities[1].Path
-	state.Click(hitKeysPassphrase)
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
 	if state.modal != modalForm {
 		t.Fatal("the encrypted key did not open the passphrase form")
 	}
@@ -399,7 +398,7 @@ func TestKeychainSavesAndForgetsAKeyPassphrase(t *testing.T) {
 		t.Fatalf("saved passphrase = %q, %v, %v", value, found, err)
 	}
 
-	state.Click(hitKeysPassphrase)
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
 	state.form.set(0, "")
 	state.Click(hitFormSubmit)
 	if _, found, _ := state.secrets.vault.Get(passphraseSecretName(locked)); found {

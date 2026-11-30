@@ -149,18 +149,12 @@ func (state *State) restoreCredentials(saved savedState) {
 var credentialHits = tree.Feature("credentials")
 
 var (
-	hitSettingsCredentialAdd = tree.ID(credentialHits, "settings-credential-add")
-	hitCredentialName        = tree.ID(credentialHits, "credential-name")
-	hitCredentialUser        = tree.ID(credentialHits, "credential-user")
-	hitCredentialPassword    = tree.ID(credentialHits, "credential-password")
-	hitCredentialSubmit      = tree.ID(credentialHits, "credential-submit")
-	hitCredentialCancel      = tree.ID(credentialHits, "credential-cancel")
-	hitCredentialClose       = tree.ID(credentialHits, "credential-close")
-)
-
-var (
-	hitCredentialEditList   = tree.Sub(credentialHits, tree.Name("credential-edit"))   // + credential index
-	hitCredentialDeleteList = tree.Sub(credentialHits, tree.Name("credential-delete")) // + credential index
+	hitCredentialName     = tree.ID(credentialHits, "credential-name")
+	hitCredentialUser     = tree.ID(credentialHits, "credential-user")
+	hitCredentialPassword = tree.ID(credentialHits, "credential-password")
+	hitCredentialSubmit   = tree.ID(credentialHits, "credential-submit")
+	hitCredentialCancel   = tree.ID(credentialHits, "credential-cancel")
+	hitCredentialClose    = tree.ID(credentialHits, "credential-close")
 )
 
 // credentialUI is the dialog that adds or edits a shared password.
@@ -383,43 +377,6 @@ func (state *State) credentialField(c ui.C, id gfx.ID, field *ui.Field, title, p
 			}
 		}
 	})
-}
-
-func (state *State) paintCredentialSettings(page *settingsPage) {
-	m := state.messages.Credentials
-	page.group(m.Group, func() {
-		for index, entry := range state.credentials {
-			uses := m.UsedByNone
-			if count := state.credentialUses(entry.ID); count > 0 {
-				uses = fmt.Sprintf(m.UsedByFmt, count)
-			}
-			if entry.User != "" {
-				uses = entry.User + " · " + uses
-			}
-			page.actionRow(entry.Name, uses, false,
-				components.ButtonAction{ID: hitCredentialEditList.At(index), Label: m.Edit, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitCredentialDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
-		}
-		page.actionRow(m.Row, m.RowDescription, len(state.credentials) >= maxCredentials,
-			components.ButtonAction{ID: hitSettingsCredentialAdd, Label: m.Add, Variant: components.ButtonOutline})
-	})
-}
-
-// clickCredentialSettings handles the Settings group's buttons.
-func (state *State) clickCredentialSettings(id gfx.ID) bool {
-	switch {
-	case id == hitSettingsCredentialAdd:
-		state.openCredentialDialog("")
-	case id.Scope() == hitCredentialEditList:
-		if index := item(id); index >= 0 && index < len(state.credentials) {
-			state.openCredentialDialog(state.credentials[index].ID)
-		}
-	case id.Scope() == hitCredentialDeleteList:
-		state.askDeleteCredential(item(id))
-	default:
-		return false
-	}
-	return true
 }
 
 // ---------------------------------------------------------------------------

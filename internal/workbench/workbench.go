@@ -185,6 +185,9 @@ var (
 	hitKeysCopyPublic  = tree.ID(keysHits, "keys-copy-public")
 	hitKeysCopyPrivate = tree.ID(keysHits, "keys-copy-private")
 	hitKeysExport      = tree.ID(keysHits, "keys-export")
+	hitKeysMore        = tree.ID(keysHits, "keys-more")
+	hitKeysDeploy      = tree.ID(keysHits, "keys-deploy")
+	hitKeysMenuDismiss = tree.ID(keysHits, "keys-menu-dismiss")
 	hitKeysEdit        = tree.ID(keysHits, "keys-edit")
 	hitKeysRemove      = tree.ID(keysHits, "keys-remove")
 	hitKeysPassphrase  = tree.ID(keysHits, "keys-passphrase")
@@ -580,6 +583,14 @@ type State struct {
 	forwardList        ui.ListState
 	forwardRowDecl     func(ui.ListRow)
 	keysTable          ui.TableState
+	credentialsTable   ui.TableState
+	credentialRows     credentialTableSource
+	credentialColumns  [3]components.TableColumn
+	// keychainTab is the Keychain page's tab; selectedCredentialID is the
+	// identity its table has selected.
+	keychainTab, keychainChoice uint8
+	keychainTabLabel            func(uint8) string
+	selectedCredentialID        string
 	// hostKeyDeploy runs one batch of public-key installs; its view is the
 	// dialog's selection and results.
 	hostKeyDeploy     hostKeyDeployment
@@ -668,17 +679,18 @@ type State struct {
 	importMenu      bool
 	// keysMenu is the open menu under the Keychain page's Add Key button.
 	keysMenu bool
-	// keysExportMenu is the open menu under the Keychain page's Export button:
-	// exporting the private half or deploying its public half to hosts.
-	keysExportMenu    bool
-	hostsBounds       gfx.Rect // the hosts page as last painted; the menus anchor to it
-	hostsGridViewport gfx.Rect // the card grid's absolute viewport as last painted
-	terminalMenu      terminalMenu
-	ghostMenu         ghostMenu
-	hostGroupEditor   text.Editor
-	groupActions      hostGroupActions
-	tabRename         tabRename
-	tabInline         tabInline
+	// keysMore is the open menu under the Keychain page's More button, and
+	// keysRowMenu the one a right click opened on a key's row, at keysRowMenuAt.
+	keysMore, keysRowMenu bool
+	keysRowMenuAt         gfx.Point
+	hostsBounds           gfx.Rect // the hosts page as last painted; the menus anchor to it
+	hostsGridViewport     gfx.Rect // the card grid's absolute viewport as last painted
+	terminalMenu          terminalMenu
+	ghostMenu             ghostMenu
+	hostGroupEditor       text.Editor
+	groupActions          hostGroupActions
+	tabRename             tabRename
+	tabInline             tabInline
 	// pendingFocus asks the click that just ran for the keyboard, for a click
 	// that opened a field of its own and has no event result to carry it out.
 	pendingFocus      gfx.ID
@@ -2396,6 +2408,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case tree.Within(id.Scope(), proxiesHits):
 		state.clickProxies(id)
 	case state.clickSnippetsPage(id):
+	case state.clickCredentialPage(id):
 	case id == hitInterfaceFontChoose:
 		state.openInterfaceFontPicker()
 	case id == hitSettingsIconColorChoose:

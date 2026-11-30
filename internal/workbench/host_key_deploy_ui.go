@@ -131,7 +131,7 @@ func (state *State) hostKeyDeployKey(event gfx.KeyEvent) gfx.EventResult {
 	}
 	state.closeModal()
 	state.hostKeyDeployView = hostKeyDeployView{}
-	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitKeysExport}
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitKeysMore}
 }
 
 func (state *State) declareHostKeyDeployment(c ui.C) {

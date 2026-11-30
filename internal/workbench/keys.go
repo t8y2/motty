@@ -180,8 +180,12 @@ func (state *State) clickKeys(id gfx.ID) {
 		state.copySelectedPublicKey()
 	case id == hitKeysCopyPrivate:
 		state.copySelectedPrivateKey()
+	case id == hitKeysMore:
+		state.keysMore = true
 	case id == hitKeysExport:
-		state.keysExportMenu = true
+		state.exportSelectedKey()
+	case id == hitKeysDeploy:
+		state.openHostKeyDeployment()
 	case id == hitKeysEdit:
 		state.editSelectedKey()
 	case id == hitKeysRemove:

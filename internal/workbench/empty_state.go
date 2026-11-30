@@ -19,6 +19,7 @@ const (
 type sectionBodies struct {
 	forwards         forwardSectionUI
 	keys             keysSectionUI
+	credentials      credentialsSectionUI
 	knownHosts       knownHostsSectionUI
 	proxies          proxySectionUI
 	snippets         snippetsSectionUI

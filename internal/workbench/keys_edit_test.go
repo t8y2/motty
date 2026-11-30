@@ -37,6 +37,14 @@ func textField(canvas *gfx.Canvas, label string) gfx.Hit {
 }
 
 // keyPageHit is the control of an identity on the canvas, zero when there is none.
+// chooseKeyAction does what the user does for an action that is not on the
+// toolbar: opens the More menu and picks the row.
+func chooseKeyAction(t testing.TB, state *State, label string) {
+	t.Helper()
+	state.Click(hitKeysMore)
+	clickPageMenuRow(t, state, label)
+}
+
 func keyPageHit(canvas *gfx.Canvas, id gfx.ID) gfx.Hit {
 	for _, found := range canvas.Hits() {
 		if found.ID == id {
@@ -342,12 +350,12 @@ func TestCopyPrivateKeyPutsTheKeptTextOnTheClipboard(t *testing.T) {
 	options.SetClipboardText = func(text string) error { copied = text; return nil }
 	state := newTestState(t, options)
 	addKeyByHand(t, state, string(identityPEM(t, "")), "work")
-	state.Click(hitKeysCopyPrivate)
+	chooseKeyAction(t, state, state.messages.KeyCopyPrivate)
 	if copied != storedRecord(t, state, state.identities[0].Path).Key || state.status != fmt.Sprintf(state.messages.KeyPrivateCopiedFmt, "work") {
 		t.Fatalf("copied %q, status %q", copied, state.status)
 	}
 	addKeyByHand(t, state, string(identityPEM(t, "locked")), "laptop")
-	state.Click(hitKeysCopyPrivate)
+	chooseKeyAction(t, state, state.messages.KeyCopyPrivate)
 	if copied != storedRecord(t, state, identityNamed(state, "laptop").Path).Key {
 		t.Fatalf("copied %q", copied)
 	}
@@ -365,16 +373,45 @@ func TestEditAndCopyPrivateKeyWaitForAKeptKey(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.Click(hitKeychain)
 	canvas, _ := paintAt(state, keyPageSize())
-	for _, id := range []gfx.ID{hitKeysEdit, hitKeysCopyPrivate} {
-		if got := keyPageHit(canvas, id); got.ID.IsZero() || !got.Disabled {
-			t.Fatalf("with no key %v is %+v", id, got)
-		}
+	if got := keyPageHit(canvas, hitKeysEdit); got.ID.IsZero() || !got.Disabled {
+		t.Fatalf("with no key Edit is %+v", got)
+	}
+	if state.keyCan(keyActionCopyPrivate) {
+		t.Fatal("with no key Copy Private Key is offered")
 	}
 	addKeyByHand(t, state, string(identityPEM(t, "")), "work")
 	canvas, _ = paintAt(state, keyPageSize())
-	for _, id := range []gfx.ID{hitKeysEdit, hitKeysCopyPrivate} {
-		if got := keyPageHit(canvas, id); got.ID.IsZero() || got.Disabled {
-			t.Fatalf("with a stored key %v is %+v", id, got)
+	if got := keyPageHit(canvas, hitKeysEdit); got.ID.IsZero() || got.Disabled {
+		t.Fatalf("with a stored key Edit is %+v", got)
+	}
+	if !state.keyCan(keyActionCopyPrivate) {
+		t.Fatal("with a stored key Copy Private Key is not offered")
+	}
+}
+
+// A right click on a key's row selects that key and opens its menu, which
+// offers what the toolbar's More menu does, with Edit and Remove added.
+func TestRightClickOnAKeyRowSelectsItAndOpensItsMenu(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	addKeyByHand(t, state, string(identityPEM(t, "")), "first")
+	addKeyByHand(t, state, string(identityPEM(t, "")), "second")
+	first := identityNamed(state, "first")
+	state.selectedIdentityID = identityNamed(state, "second").ID
+	state.Click(hitKeychain)
+	paintAt(state, keyPageSize())
+
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitKeyRowList.At(0)})
+	if state.selectedIdentityID != first.ID || !state.keysRowMenu {
+		t.Fatalf("selected %d, row menu open %v", state.selectedIdentityID, state.keysRowMenu)
+	}
+	canvas, _ := paintAt(state, keyPageSize())
+	for _, label := range []string{state.messages.KeyEdit, state.messages.KeyCopyPublic, state.messages.KeyRemove} {
+		found := false
+		for _, hit := range canvas.Hits() {
+			found = found || hit.Role == gfx.RoleMenuItem && hit.Label == label
+		}
+		if !found {
+			t.Fatalf("the row menu has no %q", label)
 		}
 	}
 }

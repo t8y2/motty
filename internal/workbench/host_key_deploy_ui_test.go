@@ -20,12 +20,11 @@ func TestTheKeychainOpensADeploymentDialogForAStoredKey(t *testing.T) {
 	}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitKeysExport); !ok {
-		t.Fatal("the keychain has no Export button for a stored key")
+	if _, ok := hitByID(&canvas, hitKeysMore); !ok {
+		t.Fatal("the keychain has no More button for a stored key")
 	}
 
-	state.Click(hitKeysExport)
-	clickPageMenuRow(t, state, state.messages.KeyDeploy)
+	chooseKeyAction(t, state, state.messages.KeyDeploy)
 	if state.modal != modalHostKeyDeploy {
 		t.Fatalf("modal = %v, want the deployment dialog", state.modal)
 	}
