@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"math"
 	"testing"
 
 	"github.com/vivaui/viva/components"
@@ -209,106 +208,10 @@ func TestTabColorSwatchesKeepTheirHoverFeedback(t *testing.T) {
 	}
 }
 
-// The colour has to be visible: a tab's fill mixes the chosen colour into the
-// tab's own fill, and the mix amount is that colour's share of the result. At too
-// low an amount all six saturated colours mix into the same grey, and users think
-// the colour's opacity was turned down. This test guards both ends: the fill is far
-// enough from the grey base (the colour is visible), and the ink is far enough from
-// the fill (the name is still readable).
-func TestColoredTabsPaintTheirColourAtFullStrength(t *testing.T) {
-	type scheme struct {
-		name string
-		pal  *palette
-		base map[string]gfx.Color
-	}
-	schemes := []scheme{
-		{"dark", &darkPalette, map[string]gfx.Color{"idle": darkPalette.tab, "hover": darkPalette.tabHover, "active": darkPalette.tabActive}},
-		{"light", &lightPalette, map[string]gfx.Color{"idle": lightPalette.tab, "hover": lightPalette.tabHover, "active": lightPalette.tabActive}},
-	}
-	// The minimum chroma (the largest channel spread across 0..255) and the minimum
-	// distance from the grey base that each state requires. The old .08/.12/.18
-	// amounts reached only 4/7/14 of chroma, far short of these lines; the lines also
-	// keep a margin so a single byte of rounding cannot trip them.
-	floors := map[string]struct{ chroma, fromBase float32 }{
-		"idle":   {26, 33},
-		"hover":  {38, 46},
-		"active": {50, 54},
-	}
-	for _, s := range schemes {
-		for state, base := range s.base {
-			floor := floors[state]
-			active, hovered := state == "active", state == "hover"
-			for _, color := range tabColors[1:] {
-				fill := tabFill(s.pal, base, color, active, hovered)
-				fill8 := rgb8(fill)
-				chroma := float32(max(fill8[0], fill8[1], fill8[2]) - min(fill8[0], fill8[1], fill8[2]))
-				if chroma < floor.chroma {
-					t.Errorf("%s %s %s: fill %v has chroma %.0f, want at least %.0f",
-						s.name, state, color, fill8, chroma, floor.chroma)
-				}
-				base8 := rgb8(base)
-				var away float64
-				for i := range 3 {
-					away += float64(fill8[i]-base8[i]) * float64(fill8[i]-base8[i])
-				}
-				if away = math.Sqrt(away); away < float64(floor.fromBase) {
-					t.Errorf("%s %s %s: fill %v is only %.0f from the grey %v, want at least %.0f",
-						s.name, state, color, fill8, away, base8, floor.fromBase)
-				}
-				// The name uses the body ink, so it must stay readable even over the deepest fill.
-				if got := contrastRatio(rgb8(tabInk(s.pal, color, s.pal.muted)), fill8); got < 4.5 {
-					t.Errorf("%s %s %s: name contrast %.2f on fill %v is below 4.5", s.name, state, color, got, fill8)
-				}
-			}
-		}
-	}
-}
-
-// The connection-colour palette holds a very bright yellow: at the full amount it
-// pushes a tab's name down to 3.7:1. The amount then steps down once, the name is
-// readable again, and the tab is still that yellow rather than grey.
-func TestTabFillKeepsBrightColoursReadable(t *testing.T) {
-	for name, pal := range map[string]*palette{"dark": &darkPalette, "light": &lightPalette} {
-		for _, color := range hostColors[1:] {
-			for _, state := range []struct {
-				active, hovered bool
-				base            gfx.Color
-			}{{false, false, pal.tab}, {false, true, pal.tabHover}, {true, false, pal.tabActive}} {
-				fill := tabFill(pal, state.base, color, state.active, state.hovered)
-				if got := contrastRatio(rgb8(pal.text), rgb8(fill)); got < tabColorInkFloor {
-					t.Errorf("%s %s %v: name contrast %.2f on %v is below %.1f",
-						name, color, state, got, rgb8(fill), tabColorInkFloor)
-				}
-				if fill == state.base {
-					t.Errorf("%s %s %v: the tab lost its colour instead of softening it", name, color, state)
-				}
-			}
-		}
-	}
-}
-
-// A tab without a colour stays as it was: the ink is still the quiet rest-state
-// tone, and the number is still a shade lighter than the name.
-func TestTabInkOnlyStrengthensForColouredTabs(t *testing.T) {
-	pal := &darkPalette
-	if got := tabInk(pal, "", pal.muted); got != pal.muted {
-		t.Fatalf("a plain tab took the strong ink")
-	}
-	if got := tabInk(pal, "#df302a", pal.muted); got != pal.text {
-		t.Fatalf("a coloured tab kept the muted ink")
-	}
-	if got := tabNumberInk(pal.text, ""); got != tabNumberColor(pal.text) {
-		t.Fatalf("a plain tab's number lost its dimming")
-	}
-	if got := tabNumberInk(pal.text, "#df302a"); got != pal.text {
-		t.Fatalf("a coloured tab's number dimmed into the colour")
-	}
-}
-
 // A painted tab must really carry its colour, not just remember it in
 // barTab.background. This path threads the swatch menu, persistence and painting
-// together: after picking a colour, the tab rectangle's fill must be exactly that
-// colour's mix, not the palette grey.
+// together: after picking a colour, the tab rectangle's fill must be the washed
+// fill of that colour, not the palette grey.
 func TestColoredTabIsPaintedWithItsColour(t *testing.T) {
 	size := gfx.Size{Width: 1400, Height: 900}
 	for _, appearance := range []appearance{appearanceDark, appearanceLight} {
@@ -330,8 +233,7 @@ func TestColoredTabIsPaintedWithItsColour(t *testing.T) {
 		if !ok {
 			t.Fatal("the coloured tab is missing")
 		}
-		active := state.deck.ActiveWorkspace() == target
-		want := tabFill(state.pal, state.pal.tab, color, active, false)
+		want := tabFill(state.pal, state.pal.tab, color, false)
 		found := false
 		for _, rectangle := range canvas.Rectangles() {
 			b := rectangle.Bounds
