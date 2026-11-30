@@ -184,8 +184,6 @@ type terminal struct {
 	paintGeometry                             terminalGeometry
 	paintFind                                 findBarSlots
 	paintSpinner, paintLight                  ui.Box
-	// paintConnectionBar is the connection bar's hand-painted content slot.
-	paintConnectionBar ui.Box
 
 	// zoomWheel is the precise (trackpad) primary+wheel travel of this pane not yet
 	// worth one font-size point; see terminalZoomScroll. It is the pane's own, like

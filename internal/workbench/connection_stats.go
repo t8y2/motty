@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 
 	"motty/internal/remotestats"
 	"motty/internal/workbench/icons"
@@ -71,37 +72,51 @@ func localAccountName(value string) string {
 	return value
 }
 
+// connectionStatsLabels are the words the compact reading uses. They come from
+// the active language so the accessibility hint agrees with the interface
+// instead of carrying English words in every locale.
+type connectionStatsLabels struct{ cpu, ram, disk string }
+
+// connectionStatsLabels returns the active language's words for the reading.
+func (state *State) connectionStatsLabels() connectionStatsLabels {
+	return connectionStatsLabels{
+		cpu:  state.messages.ConnectionStatsCPU,
+		ram:  state.messages.ConnectionStatsRAM,
+		disk: state.messages.ConnectionStatsDisk,
+	}
+}
+
 // connectionStatsLine is the compact reading the accessibility hint and tests
 // use: CPU with its core count, memory, the primary disk, network rates and the
-// existing latency. The bar itself paints each figure beside its icon.
-func connectionStatsLine(sample remotestats.Sample, details remotestats.Details, haveDetails bool, latency string) string {
+// existing latency. The bar itself shows each figure beside its icon.
+func connectionStatsLine(labels connectionStatsLabels, sample remotestats.Sample, details remotestats.Details, haveDetails bool, latency string) string {
 	var parts []string
 	if sample.CPUUnavailable {
-		parts = append(parts, "CPU —")
+		parts = append(parts, labels.cpu+" —")
 	} else {
 		cores := len(sample.Cores)
 		if haveDetails && details.CPUCount > 0 {
 			cores = details.CPUCount
 		}
 		if cores > 0 {
-			parts = append(parts, fmt.Sprintf("CPU %.0f%% (%dC)", sample.CPUPercent, cores))
+			parts = append(parts, fmt.Sprintf("%s %.0f%% (%dC)", labels.cpu, sample.CPUPercent, cores))
 		} else {
-			parts = append(parts, fmt.Sprintf("CPU %.0f%%", sample.CPUPercent))
+			parts = append(parts, fmt.Sprintf("%s %.0f%%", labels.cpu, sample.CPUPercent))
 		}
 	}
 	if sample.MemoryTotalBytes == 0 {
-		parts = append(parts, "RAM —")
+		parts = append(parts, labels.ram+" —")
 	} else {
-		parts = append(parts, "RAM "+formatMemory(sample.MemoryUsedBytes, sample.MemoryTotalBytes))
+		parts = append(parts, labels.ram+" "+formatMemory(sample.MemoryUsedBytes, sample.MemoryTotalBytes))
 	}
 	if disk, ok := primaryDisk(details); haveDetails && ok && disk.Total > 0 {
 		percent := disk.Percent
 		if percent == 0 && disk.Used > 0 {
 			percent = float64(disk.Used) * 100 / float64(disk.Total)
 		}
-		parts = append(parts, fmt.Sprintf("Disk %s (%.0f%%)", formatMemory(disk.Used, disk.Total), percent))
+		parts = append(parts, fmt.Sprintf("%s %s (%.0f%%)", labels.disk, formatMemory(disk.Used, disk.Total), percent))
 	} else {
-		parts = append(parts, "Disk —")
+		parts = append(parts, labels.disk+" —")
 	}
 	if sample.NetworkUnavailable {
 		parts = append(parts, "↓— ↑—")
@@ -234,7 +249,7 @@ func (state *State) connectionStatsText(session *Session) string {
 	if text, _, ok := state.latencyInfo(session); ok {
 		latency = strings.TrimPrefix(text, "RTT ")
 	}
-	return connectionStatsLine(session.stats.panel.sample, session.stats.panel.data, session.stats.panel.haveDetails, latency)
+	return connectionStatsLine(state.connectionStatsLabels(), session.stats.panel.sample, session.stats.panel.data, session.stats.panel.haveDetails, latency)
 }
 
 // copyConnectionStatsAddress copies the bar's address and leaves the success
@@ -261,33 +276,35 @@ type connectionBarMetric struct {
 	water bool
 }
 
-// connectionBandColor is the water colour for a percentage: green through 25%,
-// yellow through 50%, orange through 75%, red above.
-func connectionBandColor(percent float64) gfx.Color {
+// connectionBandColor is the water colour for a percentage: success through
+// 25%, warning through 50%, a warning/danger mix through 75%, and danger above.
+func (state *State) connectionBandColor(percent float64) gfx.Color {
+	pal := state.pal
 	switch {
 	case percent <= 25:
-		return gfx.RGB(34, 197, 94)
+		return pal.success
 	case percent <= 50:
-		return gfx.RGB(234, 179, 8)
+		return pal.warning
 	case percent <= 75:
-		return gfx.RGB(249, 115, 22)
+		return pal.warning.Mix(pal.danger, 0.5)
 	default:
-		return gfx.RGB(239, 68, 68)
+		return pal.danger
 	}
 }
 
-// connectionPingColor follows the latency bands: green through 50ms, yellow
-// through 100ms, orange through 200ms, red above.
-func connectionPingColor(ms int64) gfx.Color {
+// connectionPingColor follows the latency bands: success through 50ms, warning
+// through 100ms, a warning/danger mix through 200ms, danger above.
+func (state *State) connectionPingColor(ms int64) gfx.Color {
+	pal := state.pal
 	switch {
 	case ms <= 50:
-		return gfx.RGB(34, 197, 94)
+		return pal.success
 	case ms <= 100:
-		return gfx.RGB(234, 179, 8)
+		return pal.warning
 	case ms <= 200:
-		return gfx.RGB(249, 115, 22)
+		return pal.warning.Mix(pal.danger, 0.5)
 	default:
-		return gfx.RGB(239, 68, 68)
+		return pal.danger
 	}
 }
 
@@ -314,14 +331,14 @@ func (state *State) connectionBarMetrics(session *Session) [barMetricCount]conne
 			metrics[0].value = fmt.Sprintf("%.0f%%", sample.CPUPercent)
 		}
 		metrics[0].level = sample.CPUPercent
-		metrics[0].color = connectionBandColor(sample.CPUPercent)
+		metrics[0].color = state.connectionBandColor(sample.CPUPercent)
 	} else {
 		metrics[0].water = false
 	}
 	if sample.MemoryTotalBytes > 0 {
 		metrics[1].value = formatMemory(sample.MemoryUsedBytes, sample.MemoryTotalBytes)
 		metrics[1].level = float64(sample.MemoryUsedBytes) * 100 / float64(sample.MemoryTotalBytes)
-		metrics[1].color = connectionBandColor(metrics[1].level)
+		metrics[1].color = state.connectionBandColor(metrics[1].level)
 	} else {
 		metrics[1].water = false
 	}
@@ -332,7 +349,7 @@ func (state *State) connectionBarMetrics(session *Session) [barMetricCount]conne
 		}
 		metrics[2].value = fmt.Sprintf("%s (%.0f%%)", formatMemory(disk.Used, disk.Total), percent)
 		metrics[2].level = percent
-		metrics[2].color = connectionBandColor(percent)
+		metrics[2].color = state.connectionBandColor(percent)
 	} else {
 		metrics[2].water = false
 	}
@@ -346,23 +363,23 @@ func (state *State) connectionBarMetrics(session *Session) [barMetricCount]conne
 		ms := atomic.LoadInt64(&session.rttMs)
 		metrics[5].value = fmt.Sprintf("%dms", ms)
 		metrics[5].level = min(float64(ms)*100/200, 100)
-		metrics[5].color = connectionPingColor(ms)
+		metrics[5].color = state.connectionPingColor(ms)
 	} else {
 		metrics[5].water = false
 	}
 	return metrics
 }
 
-// paintConnectionTopBar paints the address and actions, then the six metrics
-// when the setting is on. It only runs for a terminal pane: the host page and
-// the empty connect page have no bar.
-func (state *State) paintConnectionTopBar(canvas *gfx.Canvas, rect gfx.Rect, session *Session) {
-	if session == nil || session.term == nil || rect.Width <= 0 || rect.Height <= 0 {
+// declareConnectionBar lays out a single terminal's connection bar: the
+// copyable address, the connection actions and, when the setting is on, the six
+// figures. A split pane keeps its own bar with the session name, so this runs
+// only for a terminal that fills its workspace.
+func (state *State) declareConnectionBar(c ui.C, session *Session, width float32) {
+	if session == nil || session.term == nil || width <= 0 {
 		return
 	}
+	canvas := c.Canvas()
 	pal := state.pal
-	left, right := rect.X+10, rect.X+rect.Width-10
-	mid := rect.Y + rect.Height/2
 	address := state.connectionBarAddress(session)
 
 	copied, feedback := false, time.Duration(0)
@@ -372,90 +389,90 @@ func (state *State) paintConnectionTopBar(canvas *gfx.Canvas, rect gfx.Rect, ses
 			canvas.RequestFrameIn(feedback)
 		}
 	}
-	addressWidth := canvas.TextWidthWeight(address, metrics.FontSizeS, gfx.WeightMedium) + 2
 	// Keep the address and its three actions whole, and reserve the six metric
 	// icons when the setting is on; only then let the address elide.
 	metricReserve := float32(0)
 	if state.connectionStats {
 		metricReserve = barMetricCount * (14 + 10)
 	}
-	addressMax := min(addressWidth, max(rect.Width-20-3*22-metricReserve, 0))
-	if address != "" && addressMax >= 24 && left+addressMax <= right {
-		bounds := gfx.Rect{X: left, Y: rect.Y, Width: addressMax, Height: rect.Height}
-		color := pal.text
-		if copied {
-			color = pal.success
-		}
-		canvas.Label(elide(canvas, address, metrics.FontSizeS, gfx.WeightMedium, addressMax), bounds,
-			gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: color})
-		canvas.HitWithOptions(hitConnectionStatsAddress.At(int(session.ID)), bounds, address,
-			gfx.HitOptions{Role: gfx.RoleButton, Value: address, Hint: state.messages.CopyConnectionAddress})
-		left += addressMax + 6
-	}
+	addressWidth := canvas.TextWidthWeight(address, metrics.FontSizeS, gfx.WeightMedium) + 2
+	addressMax := min(addressWidth, max(width-20-3*22-metricReserve, 0))
+	right := width - 10
 
-	action := func(id gfx.ID, icon gfx.Icon, label, hint string, enabled bool) {
-		if left+18 > right {
+	ui.Row(c).FillHeight().PadSides(0, 10, 0, 10).Items(ui.Center).Children(func() {
+		left := float32(10)
+		if address != "" && addressMax >= 24 && left+addressMax <= right {
+			color := pal.text
+			if copied {
+				color = pal.success
+			}
+			ui.Text(c, address).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).LineHeight(20).
+				Width(addressMax).Ellipsis().Shrink(1).MarginSides(0, 6, 0, 0).
+				HitWith(hitConnectionStatsAddress.At(int(session.ID)), address,
+					gfx.HitOptions{Role: gfx.RoleButton, Value: address, Hint: state.messages.CopyConnectionAddress})
+			left += addressMax + 6
+		}
+		action := func(id gfx.ID, icon uint8, hint string, disabled bool) {
+			if left+18 > right {
+				return
+			}
+			state.declareIconButtonWithOptions(c, id, icon, hint, disabled, iconButtonQuiet, 14, gfx.HitOptions{}).
+				Size(18, 18).MarginSides(0, 4, 0, 0)
+			left += 22
+		}
+		action(hitConnectionStatsCopy.At(int(session.ID)), iconCopy, state.messages.CopyConnectionAddress, address == "")
+		action(hitConnectionStatsDisconnect.At(int(session.ID)), iconStop, state.messages.MenuDisconnect, !state.canDisconnect(session))
+		action(hitConnectionStatsRestart.At(int(session.ID)), iconRefresh, state.messages.MenuReconnect,
+			!(state.canReconnect(session) || state.canReconnectLive(session)))
+		if !state.connectionStats {
 			return
 		}
-		bounds := gfx.Rect{X: left, Y: mid - 9, Width: 18, Height: 18}
-		if enabled && (canvas.Hovered() == id || canvas.Pressed() == id) {
-			canvas.Rounded(bounds, 4, withAlpha(pal.text, 0.10))
+		figures := state.connectionBarMetrics(session)
+		// Try the values first; if they do not fit, keep the icons and drop the
+		// values. The water layer stays either way.
+		fullWidth := float32(0)
+		for _, metric := range figures {
+			fullWidth += 14 + 4 + canvas.TextWidthWeight(metric.value, metrics.FontSizeS, gfx.WeightMedium) + 10
 		}
-		color := pal.muted
-		if !enabled {
-			color = pal.faint
-		}
-		canvas.DrawIcon(icon, gfx.Rect{X: bounds.X + 2, Y: bounds.Y + 2, Width: 14, Height: 14}, color)
-		canvas.HitWithOptions(id, bounds, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: hint, Disabled: !enabled})
-		left += 22
-	}
-	action(hitConnectionStatsCopy.At(int(session.ID)), icons.Copy, state.messages.CopyConnectionAddress,
-		state.messages.CopyConnectionAddress, address != "")
-	action(hitConnectionStatsDisconnect.At(int(session.ID)), icons.CircleStop, state.messages.MenuDisconnect,
-		state.messages.MenuDisconnect, state.canDisconnect(session))
-	action(hitConnectionStatsRestart.At(int(session.ID)), icons.RotateCw, state.messages.MenuReconnect,
-		state.messages.MenuReconnect, state.canReconnect(session) || state.canReconnectLive(session))
-
-	if !state.connectionStats {
-		return
-	}
-	figures := state.connectionBarMetrics(session)
-	// Try the values first; if they do not fit, keep the icons and drop the
-	// values. The water layer stays either way.
-	fullWidth := float32(0)
-	for _, metric := range figures {
-		fullWidth += 14 + 4 + canvas.TextWidthWeight(metric.value, metrics.FontSizeS, gfx.WeightMedium) + 10
-	}
-	showValues := left+fullWidth <= right
-	for index, metric := range figures {
-		width := float32(14)
-		if showValues {
-			width += 4 + canvas.TextWidthWeight(metric.value, metrics.FontSizeS, gfx.WeightMedium)
-		}
-		if left+width > right {
-			break
-		}
-		iconRect := gfx.Rect{X: left, Y: mid - 7, Width: 14, Height: 14}
-		canvas.DrawIcon(metric.icon, iconRect, pal.muted)
-		if metric.water && metric.level >= 0 {
-			level := min(max(metric.level, 0), 100) / 100
-			fill := iconRect.Height * float32(level)
-			if fill > 0 {
-				canvas.Fill(gfx.Rect{X: iconRect.X, Y: iconRect.Y + iconRect.Height - fill, Width: iconRect.Width, Height: fill},
-					withAlpha(metric.color, 0.45))
-				canvas.Fill(gfx.Rect{X: iconRect.X, Y: iconRect.Y + iconRect.Height - fill, Width: iconRect.Width, Height: 1},
-					withAlpha(metric.color, 0.9))
+		showValues := left+fullWidth <= right
+		for index, metric := range figures {
+			cell := float32(14)
+			if showValues {
+				cell += 4 + canvas.TextWidthWeight(metric.value, metrics.FontSizeS, gfx.WeightMedium)
 			}
+			if left+cell > right {
+				break
+			}
+			state.declareConnectionMetric(c, session, index, metric, showValues)
+			left += cell + 10
 		}
-		metricID := hitConnectionStatsMetric.At(int(session.ID)*barMetricCount + index)
-		canvas.HitWithOptions(metricID, iconRect, metric.value, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: metric.value})
-		left += 14
+	})
+}
+
+// declareConnectionMetric is one figure of the bar: the icon with its water
+// level and, when the row has room, the value beside it. The hit is a status
+// reading, so assistive tools can announce the figure without taking a tab stop.
+func (state *State) declareConnectionMetric(c ui.C, session *Session, index int, metric connectionBarMetric, showValues bool) {
+	pal := state.pal
+	id := hitConnectionStatsMetric.At(int(session.ID)*barMetricCount + index)
+	ui.Row(c).Items(ui.Center).Shrink(0).MarginSides(0, 10, 0, 0).
+		HitWith(id, metric.value, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: metric.value}).Children(func() {
+		ui.Stack(c).Size(14, 14).Shrink(0).Children(func() {
+			// The water rises from the icon's bottom; a brighter line marks its
+			// top so a small reading still shows.
+			if metric.water && metric.level >= 0 {
+				fill := 14 * float32(min(max(metric.level, 0), 100)) / 100
+				if fill > 0 {
+					ui.Column(c).FillWidth().Height(fill).Self(ui.End).Background(withAlpha(metric.color, 0.45)).Children(func() {
+						ui.Row(c).FillWidth().Height(1).Background(withAlpha(metric.color, 0.9))
+					})
+				}
+			}
+			ui.Icon(c, metric.icon).Size(14, 14).Color(pal.muted)
+		})
 		if showValues {
-			valueWidth := canvas.TextWidthWeight(metric.value, metrics.FontSizeS, gfx.WeightMedium)
-			canvas.Label(metric.value, gfx.Rect{X: left + 4, Y: rect.Y, Width: valueWidth + 1, Height: rect.Height},
-				gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: pal.muted})
-			left += 4 + valueWidth
+			ui.Text(c, metric.value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).
+				LineHeight(20).MarginSides(4, 0, 0, 0)
 		}
-		left += 10
-	}
+	})
 }

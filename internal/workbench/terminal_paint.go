@@ -60,9 +60,6 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	t := session.term
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
-	if t.paintConnectionBar.Valid() {
-		state.paintConnectionTopBar(canvas, t.paintConnectionBar.Rect(), session)
-	}
 	switch {
 	case t.paintFinding:
 		state.paintFindBarSlots(canvas, session, t.paintFind)
@@ -368,12 +365,17 @@ func (state *State) paintAIMarking(canvas *gfx.Canvas, geometry terminalGeometry
 // starts with a status light; inactive panes use the terminal icon so the light
 // remains a reliable focus marker. Both show the name and connection state, and
 // the active bar is the only one that can carry a busy spinner in that slot.
-// Resource readings stay in the dedicated monitor surface.
-func (state *State) declarePaneBar(c ui.C, width float32, status string, session *Session, active bool) (spinner, light ui.Box) {
+// The connection reading belongs to a single terminal's own bar; a pane's bar
+// keeps the session name, which is how the active pane is told apart.
+func (state *State) declarePaneBar(c ui.C, width float32, title, status string, session *Session, active bool) (spinner, light ui.Box) {
 	pal := state.pal
 	readout := status
 	if state.workspaceManaged(state.deck.ActiveWorkspace()) && session.quietOK() {
 		readout = ""
+	}
+	gap := float32(29) // from the name to the reading
+	if session.busy {
+		gap = 6
 	}
 	// A local pane running a coding agent shows its mark in place of the
 	// terminal icon.
@@ -387,17 +389,23 @@ func (state *State) declarePaneBar(c ui.C, width float32, status string, session
 		if active {
 			light = ui.Slot(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0)
 		} else {
-			// The idle marker keeps the light's 16 point box, so the connection
-			// bar beside it does not move when the pane gains or loses the
-			// keyboard.
+			// The idle marker keeps the light's 16 point box, so the name and
+			// the reading beside it do not move when the pane gains or loses
+			// the keyboard.
 			ui.Row(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0).Center().Children(func() {
 				ui.Icon(c, mark).Size(14, 14).Color(tint)
 			})
 		}
-		// The pane's own bar is the connection bar: address, actions and, when
-		// the setting is on, the six figures.
-		session.term.paintConnectionBar = ui.Slot(c).Grow(1).Shrink(1).MinWidth(0).FillHeight()
-		if !state.connectionStatsBarShown(session) {
+		titleColor := pal.muted
+		if active {
+			titleColor = pal.text
+		}
+		ui.Text(c, title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
+			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
+		// The tag follows the latency row's own switch. The resource setting
+		// samples RTT for its PING figure, but a pane bar shows no figures, so
+		// that sampling must not add a badge the user did not ask for.
+		if state.terminalShowLatency {
 			state.declareLatencyTag(c, session)
 		}
 		if session.busy {

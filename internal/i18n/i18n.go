@@ -466,6 +466,9 @@ type Messages struct {
 	CopyHostAddress                        string
 	CopyAddressAndPort                     string
 	CopyConnectionAddress                  string
+	ConnectionStatsCPU                     string
+	ConnectionStatsRAM                     string
+	ConnectionStatsDisk                    string
 	CopyConnectionName                     string
 	MenuPaste                              string
 	MenuPasteSelection                     string

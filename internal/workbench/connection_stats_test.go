@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 
+	"motty/internal/i18n"
 	"motty/internal/remotestats"
 )
 
@@ -49,7 +51,8 @@ func TestConnectionStatsLineFollowsTheMonitor(t *testing.T) {
 		PrimaryDisk: "/",
 		Disks:       []remotestats.Disk{{Path: "/", Used: 38556742410, Total: 207939940352, Percent: 19}},
 	}
-	got := connectionStatsLine(sample, details, true, "223ms")
+	english := connectionStatsLabels{cpu: "CPU", ram: "RAM", disk: "Disk"}
+	got := connectionStatsLine(english, sample, details, true, "223ms")
 	want := "CPU 1% (4C)  RAM 1.8/23.4G  Disk 35.9/193.7G (19%)  ↓6.9K/s ↑4.4K/s  223ms"
 	if got != want {
 		t.Fatalf("stats line = %q, want %q", got, want)
@@ -63,7 +66,23 @@ func TestConnectionStatsLineMarksUnavailableReadings(t *testing.T) {
 		MemoryUsedBytes:    1932735283,
 		MemoryTotalBytes:   25125558681,
 	}
-	if got, want := connectionStatsLine(sample, remotestats.Details{}, false, ""), "CPU —  RAM 1.8/23.4G  Disk —  ↓— ↑—"; got != want {
+	english := connectionStatsLabels{cpu: "CPU", ram: "RAM", disk: "Disk"}
+	if got, want := connectionStatsLine(english, sample, remotestats.Details{}, false, ""), "CPU —  RAM 1.8/23.4G  Disk —  ↓— ↑—"; got != want {
 		t.Fatalf("stats line = %q, want %q", got, want)
+	}
+}
+
+// The compact line uses the active language rather than English words: the
+// settings search and the accessibility hint never show a mix of languages.
+func TestConnectionStatsLineFollowsTheLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	sample := remotestats.Sample{CPUPercent: 1, MemoryUsedBytes: 1, MemoryTotalBytes: 2}
+	got := connectionStatsLine(state.connectionStatsLabels(), sample, remotestats.Details{}, false, "")
+	if !strings.Contains(got, "内存") || !strings.Contains(got, "磁盘") {
+		t.Fatalf("stats line = %q, want the Chinese labels", got)
+	}
+	if strings.Contains(got, "RAM") || strings.Contains(got, "Disk") {
+		t.Fatalf("stats line = %q, still carries English words", got)
 	}
 }

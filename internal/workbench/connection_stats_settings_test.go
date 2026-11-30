@@ -51,7 +51,7 @@ func TestConnectionStatsSettingPersists(t *testing.T) {
 func TestConnectionStatsSettingControlsTheMonitor(t *testing.T) {
 	state, _ := panelState(t, nil)
 	state.openSettings()
-	state.selectSettingsCategory(settingsConnection)
+	state.selectSettingsCategory(settingsTerminal)
 	if state.connectionStats {
 		t.Fatal("resource stats start on by default")
 	}

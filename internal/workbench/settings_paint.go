@@ -510,6 +510,9 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 				func() { state.tabTitleMode = tabTitle; state.save() },
 				func() { state.tabTitleMode = tabTitle; state.save() })
 			page.toggleRow(state.messages.Tools.LatencyRow, state.messages.Tools.LatencyDescription, state.terminalShowLatency, hitSettingsLatencyToggle)
+			// The terminal bar's readings sit beside the latency readout: both
+			// control what the terminal shows, not how a connection is made.
+			page.toggleRow(messages.SettingsConnectionStats, messages.SettingsConnectionStatsDescription, state.connectionStats, hitSettingsConnectionStatsToggle)
 			page.toggleRow(state.messages.Tools.PasteImageRow, state.messages.Tools.PasteImageDescription, !state.pasteImageOff, hitSettingsPasteImageToggle)
 			page.toggleRow(state.messages.Tools.PasteConfirmRow, state.messages.Tools.PasteConfirmDescription, !state.pasteConfirmOff, hitSettingsPasteConfirmToggle)
 			page.toggleRow(state.messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
@@ -550,9 +553,6 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		state.paintProxyProfileSettings(page)
 		state.paintSSHSyncSettings(page)
 		state.paintHostTagSettings(page)
-		page.group("", func() {
-			page.toggleRow(messages.SettingsConnectionStats, messages.SettingsConnectionStatsDescription, state.connectionStats, hitSettingsConnectionStatsToggle)
-		})
 	})
 }
 
