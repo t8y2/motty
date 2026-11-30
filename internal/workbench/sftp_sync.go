@@ -79,7 +79,8 @@ func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 func (state *State) navigateSFTPDirectoryNavigation(view *sftpView, directory string, kind sftpNavigationKind, index int) {
 	directory = path.Clean(directory)
 	nav := state.beginSFTPNavigation(view, false, directory, kind, index)
-	state.requestTerminalDirectory(view, directory)
+	// A reveal that began at the terminal's own text must not type into it.
+	state.prepareTerminalDirectory(view, directory, false, nav.reveal.shellStays)
 	if view.terminalPath != "" {
 		// A cached listing is optimistic UI, not proof that this directory
 		// still exists. Reverse commands require a fresh successful read.
@@ -99,10 +100,10 @@ func validSyncDirectory(directory string) bool {
 // Only explicit navigation or the locate action owns a reverse request.
 // Refreshes and shell reports cannot form a feedback loop.
 func (state *State) requestTerminalDirectory(view *sftpView, directory string) {
-	state.prepareTerminalDirectory(view, directory, false)
+	state.prepareTerminalDirectory(view, directory, false, false)
 }
 
-func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate bool) {
+func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, ok := state.sftpSession(view)
 	if !ok || view.local || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
@@ -110,7 +111,7 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 	}
 	t := session.term
 	t.followPath = ""
-	if !state.sftpTerminalFollow && !locate {
+	if !locate && (!state.sftpTerminalFollow || shellStays) {
 		return
 	}
 	if t.takeOutput != nil {
@@ -183,7 +184,7 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 	if !state.canLocateSFTPTerminal(view) {
 		return
 	}
-	state.prepareTerminalDirectory(view, view.path, true)
+	state.prepareTerminalDirectory(view, view.path, true, false)
 	if view.terminalPath == "" {
 		view.terminalSyncSkipped = false
 		view.status = state.messages.Tools.FilesLocateTerminalSkipped

@@ -319,6 +319,9 @@ type sftpView struct {
 	downloadPending       []sftpDownloadRequest
 	downloadConflictName  string
 	downloadConflictCount int
+
+	// revealed is what the latest reveal came to, until settleReveal reads it.
+	revealed sftpRevealed
 }
 
 // sftpListing is one folder as it was last read.
@@ -1249,6 +1252,7 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 		return
 	}
 	changed := !sameDirectoryTreePath(false, view.path, remotePath)
+	defer state.settleReveal(view)
 	place, restore := view.sftpFolder.acceptNavigation(remotePath, nav)
 	if changed {
 		view.sftpFolder.leaveFilter()
