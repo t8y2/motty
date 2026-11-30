@@ -258,6 +258,11 @@ func (p *anthropic) buildBody(req Request) ([]byte, error) {
 			// refuses a tool turn that continues without its blocks.
 			if out.Thinking != nil {
 				for _, t := range m.Thinking {
+					// A block another API wrote has no signature, and this
+					// API refuses what it did not sign.
+					if !t.Redacted && t.Signature == "" {
+						continue
+					}
 					if t.Redacted {
 						blocks = append(blocks, anBlock{Type: "redacted_thinking", Data: t.Data})
 					} else {

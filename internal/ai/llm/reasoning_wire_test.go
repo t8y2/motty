@@ -130,3 +130,83 @@ func TestAnthropicThinkingBudgetStaysBelowMaxTokens(t *testing.T) {
 		t.Fatalf("max_tokens %d, budget %d: the caller's limit must hold and the budget stay under it", raw.MaxTokens, raw.Thinking.Budget)
 	}
 }
+
+// A thinking-mode provider writes its chain of thought into reasoning_content
+// and reads it back from the assistant turn that follows a tool call; without
+// it DeepSeek refuses the request and others lose their plan mid-task. The
+// stream must therefore hand the thought to the caller, and the next request
+// must return it on the turn it belongs to.
+func TestOpenAIReasoningContentRoundTrip(t *testing.T) {
+	stream := `data: {"choices":[{"delta":{"reasoning_content":"check "}}]}` + "\n\n" +
+		`data: {"choices":[{"delta":{"reasoning_content":"the disk"}}]}` + "\n\n" +
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"run","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	srv := sseServer(t, stream, false, nil)
+	var calls []ToolCall
+	var thought []ThinkingBlock
+	ch, err := NewOpenAI(Config{BaseURL: srv.URL}).Stream(bg, simpleReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range collect(t, ch) {
+		switch ev.Kind {
+		case EventToolCall:
+			calls = append(calls, *ev.ToolCall)
+		case EventThinking:
+			thought = append(thought, *ev.Thinking)
+		}
+	}
+	if len(thought) != 1 || thought[0].Text != "check the disk" {
+		t.Fatalf("thinking = %+v", thought)
+	}
+
+	history := []Message{
+		{Role: RoleUser, Text: "go"},
+		{Role: RoleAssistant, ToolCalls: calls, Thinking: thought},
+		{Role: RoleTool, ToolCallID: "c1", Text: "ok"},
+	}
+	body, err := (&openAI{}).buildBody(Request{Model: "m", Messages: history})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Messages []struct {
+			Role             string `json:"role"`
+			ReasoningContent string `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Messages) != 3 || raw.Messages[1].ReasoningContent != "check the disk" ||
+		raw.Messages[0].ReasoningContent != "" || raw.Messages[2].ReasoningContent != "" {
+		t.Fatalf("messages = %+v", raw.Messages)
+	}
+}
+
+// Thinking another API wrote is not the provider's own and must not leak into
+// its request, and an unsigned block must not reach the Messages API, which
+// rejects what it did not sign.
+func TestThinkingFromAnotherProviderIsNotReplayed(t *testing.T) {
+	turn := func(b ThinkingBlock) []Message {
+		return []Message{
+			{Role: RoleUser, Text: "go"},
+			{Role: RoleAssistant, Text: "a", Thinking: []ThinkingBlock{b}},
+			{Role: RoleUser, Text: "more"},
+		}
+	}
+	body, err := (&openAI{}).buildBody(Request{Model: "m", Messages: turn(ThinkingBlock{Text: "t", Signature: "sig"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "reasoning_content") {
+		t.Fatalf("a signed Anthropic block went to a Chat Completions provider: %s", body)
+	}
+	body, err = (&anthropic{}).buildBody(Request{Model: "m", ReasoningEffort: "medium", Messages: turn(ThinkingBlock{Text: "t"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `"type":"thinking"`) {
+		t.Fatalf("an unsigned block went to the Messages API: %s", body)
+	}
+}
