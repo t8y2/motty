@@ -2261,8 +2261,9 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 }
 
 // terminalKey encodes keys left unclaimed by the application shortcut routes.
-// Unclaimed Command chords are forwarded after kitty keyboard negotiation;
-// macOS Command line edits keep their existing behavior.
+// Unclaimed Command chords are forwarded after kitty keyboard negotiation. On
+// macOS, before that, Command+Left, Command+Right and Command+Backspace are
+// line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	t := session.term
 	handled := gfx.EventResult{Handled: true}
@@ -2291,8 +2292,26 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			t.noteAcceptedKey(event)
 			return handled
 		}
-		if letter, ok := term.CommandLineEdit(event.Key, event.Modifiers); ok && keymap.Primary == gfx.ModifierMeta {
-			event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyUnknown, gfx.ModifierControl, letter, ""
+		if letter, ok := term.CommandLineEdit(event.Key, event.Modifiers); ok && keymap.Primary == gfx.ModifierMeta &&
+			t.screen.KeyboardFlags() == 0 {
+			// The macOS line edit applies only where the program negotiated no
+			// keyboard protocol; one that did receives the real Super chord
+			// below. A shell reads them as the Control chords it binds. A
+			// full-screen program has no such convention (Ctrl+A and Ctrl+E mean
+			// something else in vim, Ctrl+U in less and nano), but every one of
+			// them knows Home and End.
+			switch {
+			case !t.screen.Modes().AltScreen:
+				event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyUnknown, gfx.ModifierControl, letter, ""
+			case event.Key == gfx.KeyLeft:
+				event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyHome, 0, "", ""
+			case event.Key == gfx.KeyRight:
+				event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyEnd, 0, "", ""
+			default:
+				// No key stands for deleting back to the line start there, so
+				// the chord stays with the application like any other.
+				return handled
+			}
 		} else if t.screen.KeyboardFlags() == 0 || state.shortcutBound(event) {
 			// A chord the application has bound belongs to it even where the
 			// action does not apply: the router has already declined it for this
