@@ -333,17 +333,7 @@ func (state *State) declareFormDialogBody(c ui.C) {
 	form := &state.form
 	column := ui.Column(c).Fill().PadSides(4, 4, 0, 4)
 	column.Children(func() {
-		for index := 0; index < form.count; index++ {
-			field := &form.fields[index]
-			if field.multiline {
-				height := form.slotHeight(c.Theme(), index) - 4
-				ui.Column(c).Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
-					field.area.declare(c, state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
-				})
-			} else {
-				state.declareFormField(c, index)
-			}
-		}
+		state.declareFormFields(c)
 		if form.checkLabel != "" {
 			ui.Column(c).Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
 				ui.Row(c).Height(24).Items(ui.Center).Children(func() {
@@ -357,6 +347,24 @@ func (state *State) declareFormDialogBody(c ui.C) {
 			ui.Paragraph(c, form.testNote, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.success).LineHeight(formProblemLine)
 		}
 	})
+}
+
+// declareFormFields declares the form's fields, each in the slot slotHeight
+// reserves for it. Every surface that shows a form declares them here, so a field
+// is the same labelled row wherever the form opens.
+func (state *State) declareFormFields(c ui.C) {
+	form := &state.form
+	for index := 0; index < form.count; index++ {
+		field := &form.fields[index]
+		if field.multiline {
+			height := form.slotHeight(c.Theme(), index) - 4
+			ui.Column(c).Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
+				field.area.declare(c, state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
+			})
+		} else {
+			state.declareFormField(c, index)
+		}
+	}
 }
 
 // declareFormField declares a single-line field i of the form: a labelled row around a page
