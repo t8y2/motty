@@ -512,6 +512,9 @@ type State struct {
 	config         *configstore.Store
 	configBase     *configBase
 	configDefaults configDefaults
+	// pristine is what a state with nothing saved holds, read before any profile
+	// is: the values Restore defaults puts back.
+	pristine savedState
 	// lastSaved is the last state written, to skip a save that would write the
 	// same bytes. hasSaved tells a zero value from no save yet.
 	lastSaved savedState
@@ -1479,7 +1482,8 @@ func (state *State) loadApplicationProfile() {
 	state.keysRows.records = &state.identities
 	state.initForwardList()
 	state.initProxyList()
-	state.configDefaults = defaultsOf(state.snapshot())
+	state.pristine = state.snapshot()
+	state.configDefaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
 	state.config, state.configBase = config, configBase
 	if config != nil && state.secrets.vault != nil {
@@ -2355,6 +2359,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitShortcutClearAll:
 		state.shortcuts.unbindAll()
 		state.save()
+	case id == hitSettingsRestoreDefaults:
+		state.confirmRestoreSettingsDefaults()
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
 		state.dropSnippetChordsTaken()

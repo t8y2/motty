@@ -309,6 +309,8 @@ func (page *settingsPage) header(title string, searching bool) {
 			return
 		}
 		switch page.state.settingsCategory {
+		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
+			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonOutline})
 		case settingsShortcuts:
 			messages := page.state.messages
 			page.headerButtons(

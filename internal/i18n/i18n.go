@@ -319,6 +319,9 @@ type Messages struct {
 	SettingsInterfaceConfirmTitle          string
 	SettingsInterfaceConfirmBody           string
 	SettingsInterfaceConfirm               string
+	SettingsRestoreDefaults                string
+	SettingsRestoreDefaultsTitle           string
+	SettingsRestoreDefaultsBody            string
 	SettingsInterfaceFull                  string
 	SettingsInterfaceTerminalOnly          string
 	SettingsInterfaceTerminalOnlyOn        string
