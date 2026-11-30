@@ -24,7 +24,19 @@ type sudoRemote struct {
 	session *sshconn.SudoSession
 }
 
+// Share returns a copy of this remote that releases pool instead of closing the
+// privileged subsystem when it is closed.
+func (client sudoRemote) Share(pool *Shared) Remote {
+	client.remote.shared = pool
+	return client
+}
+
 func (client sudoRemote) Close() error {
+	if client.remote.shared != nil {
+		// A lease only gives the subsystem back; the pool closes the session
+		// with the last one.
+		return client.remote.shared.Release()
+	}
 	err := client.remote.Close()
 	return errors.Join(err, client.session.Close())
 }

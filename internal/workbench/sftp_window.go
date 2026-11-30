@@ -381,10 +381,13 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
 
+	// The window connected again, possibly to another host: the documents must
+	// not keep a lease on the subsystem of the connection it left.
+	w.view.resetSharedFiles()
 	for _, document := range state.fileWindows.documents {
 		if document.view == w.view && !document.local && !document.closed && document.worker != nil {
 			document.worker.Close()
-			document.openRemoteWorker(w.view.openFiles)
+			document.openRemoteWorker(w.view.acquireFiles())
 		}
 	}
 	if w.view.lfolder.path == "" {

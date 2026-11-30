@@ -180,7 +180,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.SFTPUnavailable, components.ToastError)
 		return
 	}
-	d.openRemoteWorker(view.openFiles)
+	d.openRemoteWorker(view.acquireFiles())
 	if !d.worker.OpenDocument(location, d.previewLimitBytes()) {
 		delete(state.fileWindows.documents, key)
 		d.worker.Close()
