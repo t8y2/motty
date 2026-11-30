@@ -592,7 +592,7 @@ func (state *State) downloadHere(view *sftpView) {
 	for _, row := range selected {
 		requests = append(requests, sftpDownloadRequest{
 			view: view, remoteDir: view.path, entry: row.entry,
-			localPath: filepath.Join(view.lfolder.path, safeLocalName(row.entry.Name)),
+			localPath: filepath.Join(view.lfolder.path, safeLocalName(row.filenameLabel())),
 		})
 	}
 	state.queueSFTPDownloads(view, requests)

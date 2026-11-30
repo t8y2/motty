@@ -1283,6 +1283,7 @@ var TraditionalMessages = Messages{
 	SFTPDirectoryCreatedFmt:     "已建立資料夾 %s",
 	SFTPNewName:                 "新名稱",
 	SFTPErrRenameInvalid:        "請輸入有效名稱；名稱不能是 . 或 ..，也不能包含 / 或 \\。",
+	SFTPErrNameEncodingFmt:      "%s 中有伺服器的 %s 檔名無法表示的字元。",
 	SFTPRenamingFmt:             "正在重新命名 %s…",
 	SFTPRenamedFmt:              "已將 %s 重新命名為 %s",
 	SFTPMoveTitle:               "移動到資料夾",

@@ -449,6 +449,9 @@ type Worker struct {
 	dropTimes    bool // the zero value keeps times
 	handles      *handleBudget
 	largeUploads chan struct{}
+	// filenames is the encoding the server's file names are in, set by
+	// SetFilenameEncoding; nil or "" means UTF-8.
+	filenames atomic.Pointer[string]
 }
 
 func NewWorker(open func() (Remote, error), notify func()) *Worker {
@@ -1944,7 +1947,11 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 		if worker.stopped(generation, next.id) {
 			return 0, 0, 0, ErrCanceled
 		}
-		remotePath, err := joinRemoteWithin(next.remote, item.relative)
+		relative, err := worker.remoteRelative(item.relative)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		remotePath, err := joinRemoteWithin(next.remote, relative)
 		if err != nil {
 			return 0, 0, 0, err
 		}
@@ -1957,7 +1964,11 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 			}
 			levels[depth] = append(levels[depth], remotePath)
 		case item.link != "":
-			links = append(links, plannedLink{remote: remotePath, target: item.link})
+			target, err := worker.remoteRelative(item.link)
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			links = append(links, plannedLink{remote: remotePath, target: target})
 		default:
 			filesPlan = append(filesPlan, plannedUpload{local: item.local, remote: remotePath, info: item.info})
 		}
@@ -3476,7 +3487,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		}
 		localPath := next.local
 		if rootIsDirectory && item.relative != "." {
-			localPath, err = joinLocalWithin(next.local, item.relative)
+			localPath, err = joinLocalWithin(next.local, worker.localRelative(item.relative))
 			if err != nil {
 				return files, bytes, resumed, err
 			}
@@ -3488,7 +3499,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			continue
 		}
 		if item.link != "" {
-			if err := putLocalLink(localPath, item.link, next.policy); err != nil {
+			if err := putLocalLink(localPath, worker.localRelative(item.link), next.policy); err != nil {
 				return files, bytes, resumed, err
 			}
 			continue

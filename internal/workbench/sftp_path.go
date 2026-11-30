@@ -34,7 +34,7 @@ func (folder *sftpFolder) pathInput() *text.Editor {
 
 func (folder *sftpFolder) resetPathInput() {
 	folder.pathField.path = folder.path
-	folder.pathField.editor = *text.NewEditor(folder.path)
+	folder.pathField.editor = *text.NewEditor(folder.displayFilename(folder.path))
 }
 
 func (state *State) sftpPathVisible(folder *sftpFolder) bool {
@@ -134,14 +134,34 @@ func (state *State) submitSFTPPath(view *sftpView) {
 		state.fileOpenNotice(view.detached, state.messages.Tools.FilesPathErrorTitle, state.messages.Tools.FilesPathRequired, components.ToastError)
 		return
 	}
+	if !view.local {
+		raw, err := folder.remotePathFromInput(destination)
+		if err != nil {
+			state.showSFTPPathErrorAt(view, destination, err)
+			return
+		}
+		destination = raw
+	}
+	state.navigateSFTPPath(view, destination)
+}
+
+// navigateSFTPPath takes server bytes, including paths from history and
+// bookmarks. Only text that came from the editor needs to be encoded.
+func (state *State) navigateSFTPPath(view *sftpView, destination string) {
+	folder := view.active()
+	view.errorText = ""
 	view.bookmarksOpen = false
+	if !view.local {
+		if !path.IsAbs(destination) {
+			destination = path.Join(folder.path, destination)
+		}
+		destination = path.Clean(destination)
+	}
 	if view.detached != nil {
 		if view.local {
 			if !filepath.IsAbs(destination) {
 				destination = filepath.Join(folder.path, destination)
 			}
-		} else if !path.IsAbs(destination) {
-			destination = path.Join(folder.path, destination)
 		}
 		if !view.local && !view.detached.navigationBusy() {
 			view.pathRequest = path.Clean(destination)
@@ -173,10 +193,6 @@ func (state *State) submitSFTPPath(view *sftpView) {
 		}
 		return
 	}
-	if !path.IsAbs(destination) {
-		destination = path.Join(folder.path, destination)
-	}
-	destination = path.Clean(destination)
 	if view.worker == nil {
 		state.showSFTPPathErrorAt(view, destination, errors.New(state.messages.SFTPUnavailable))
 		return

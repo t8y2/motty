@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -76,8 +77,8 @@ type sftpSearch struct {
 // a search keeps up to maxSearchEntries of them. dir is its folder relative to
 // the root with "/" between folders, "" for the root itself.
 type sftpSearchItem struct {
-	dir, name, folded string
-	mode              os.FileMode
+	dir, name, label, folded string
+	mode                     os.FileMode
 }
 
 // searching reports whether the folder's list shows search results instead of
@@ -174,6 +175,7 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 	folder.search = search
 
 	local, showHidden, root, open := folder == &view.lfolder, folder.showHidden, folder.path, view.openFiles
+	encoding := folder.filenameEncoding
 	go func() {
 		var reader sftpclient.DirReader = sftpclient.LocalReader{}
 		options := sftpclient.WalkOptions{
@@ -218,7 +220,8 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 			items := make([]sftpSearchItem, len(found))
 			for index, entry := range found {
 				name := entry.Entry.Name
-				items[index] = sftpSearchItem{dir: dir, name: name, folded: strings.ToLower(name), mode: entry.Entry.Mode}
+				label := charset.DecodeFilename(name, encoding)
+				items[index] = sftpSearchItem{dir: dir, name: name, label: label, folded: strings.ToLower(label), mode: entry.Entry.Mode}
 			}
 			state.handSearch(view, folder, search, items, false, sftpclient.WalkSummary{}, "")
 		})
@@ -297,12 +300,16 @@ func (search *sftpSearch) matchItem(item *sftpSearchItem) {
 	if len(search.rows) >= maxSearchResults {
 		return
 	}
-	start, end, _ := sftpFilterMatch(item.name, search.query)
+	label := item.label
+	if label == "" {
+		label = item.name
+	}
+	start, end, _ := sftpFilterMatch(label, search.query)
 	icon, mono := sftpFileIcon(sftpclient.Entry{Name: item.name, Mode: item.mode})
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
 		matchStart: start, matchEnd: end, where: item.dir,
-		cells: [5]string{1: item.name},
+		cells: [5]string{1: label},
 	})
 }
 

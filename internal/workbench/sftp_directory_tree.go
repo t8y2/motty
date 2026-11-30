@@ -615,8 +615,9 @@ func (w *sftpWindow) setDirectoryTreeChildren(tree *sftpDirectoryTree, local boo
 		key := directoryTreePathKey(local, location)
 		child := existing[key]
 		if child == nil {
-			child = &sftpTreeNode{path: location, name: entry.Name}
+			child = &sftpTreeNode{path: location}
 		}
+		child.name = w.folder(local).displayFilename(entry.Name)
 		tree.nodes[key] = child
 		children = append(children, child)
 		retained[key] = struct{}{}

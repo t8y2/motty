@@ -37,7 +37,7 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 	}
 	for i := range folder.rows {
 		if folder.rows[i].sortName == "" {
-			folder.rows[i].sortName = strings.ToLower(folder.rows[i].entry.Name)
+			folder.rows[i].sortName = strings.ToLower(folder.rows[i].filenameLabel())
 		}
 	}
 	slices.SortStableFunc(folder.rows, func(a, b sftpRow) int {

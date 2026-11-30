@@ -133,7 +133,7 @@ func (state *State) openSFTPLinkDialog(view *sftpView) {
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogError = ""
 	if entry, ok := state.selectedSFTPEntry(view); ok {
-		view.dialogEditor2.Insert(entry.Name) // a link to what is selected is the usual wish
+		view.dialogEditor2.Insert(view.displayFilename(entry.Name)) // a link to what is selected is the usual wish
 	}
 	view.dialog = sftpDialogSymlink
 }
@@ -153,8 +153,18 @@ func (state *State) submitSFTPLink(view *sftpView) bool {
 		view.dialogError = m.LinkErrorTarget
 		return false
 	}
-	linkPath := sftpRemotePath(view.path, name)
-	if !view.worker.Symlink(linkPath, target) {
+	remoteName, err := view.remoteFilename(name)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, name)
+		return false
+	}
+	remoteTarget, err := view.remoteFilename(target)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, target)
+		return false
+	}
+	linkPath := sftpRemotePath(view.path, remoteName)
+	if !view.worker.Symlink(linkPath, remoteTarget) {
 		view.dialogError = state.messages.SFTPUnavailable
 		return false
 	}
@@ -254,7 +264,7 @@ func (state *State) openSFTPExtractDialog(view *sftpView) {
 	view.dialogEntry = entry
 	view.archiveDirectory = view.path
 	view.dialogError = ""
-	view.dialogEditor.Insert(archiveFolderName(entry.Name))
+	view.dialogEditor.Insert(archiveFolderName(view.displayFilename(entry.Name)))
 	view.dialog = sftpDialogExtract
 }
 
@@ -275,11 +285,16 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 	if directory == "" {
 		directory = view.path
 	}
-	command := extractCommand(kind, path.Join(directory, entry.Name), path.Join(directory, folder))
+	remoteFolder, err := view.remoteFilename(folder)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, folder)
+		return false
+	}
+	command := extractCommand(kind, path.Join(directory, entry.Name), path.Join(directory, remoteFolder))
 	if command == "" {
 		return false
 	}
-	state.startSFTPArchive(session, view, directory, entry.Name, folder, command, false)
+	state.startSFTPArchive(session, view, directory, entry.Name, remoteFolder, command, false)
 	return true
 }
 

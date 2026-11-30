@@ -72,7 +72,7 @@ func (d *scpDownloader) Dir(relative string, mode fs.FileMode, _ time.Time) erro
 		d.root = true
 		return ensureLocalRoot(d.next.local, d.next.policy)
 	}
-	local, err := joinLocalWithin(d.next.local, relative)
+	local, err := joinLocalWithin(d.next.local, d.worker.localRelative(relative))
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Tim
 	local := d.next.local
 	if relative != "." {
 		var err error
-		if local, err = joinLocalWithin(d.next.local, relative); err != nil {
+		if local, err = joinLocalWithin(d.next.local, d.worker.localRelative(relative)); err != nil {
 			return nil, err
 		}
 	} else {
@@ -254,12 +254,19 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				if err != nil {
 					return err
 				}
-				destination, err := joinRemoteWithin(target, filepath.ToSlash(relative))
+				remoteRelative, err := worker.remoteRelative(filepath.ToSlash(relative))
+				if err != nil {
+					return err
+				}
+				destination, err := joinRemoteWithin(target, remoteRelative)
 				if err != nil {
 					return err
 				}
 				remoteTarget, err := remoteLinkTargetFromLocal(next.local, local, text, info)
 				if err != nil {
+					return err
+				}
+				if remoteTarget, err = worker.remoteRelative(remoteTarget); err != nil {
 					return err
 				}
 				links = append(links, scpLink{remote: destination, target: remoteTarget})
@@ -294,7 +301,11 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				if err != nil {
 					return err
 				}
-				if err := sendFile(filepath.Join(local, entry.Name()), entry.Name(), childInfo); err != nil {
+				name, err := worker.remoteRelative(entry.Name())
+				if err != nil {
+					return err
+				}
+				if err := sendFile(filepath.Join(local, entry.Name()), name, childInfo); err != nil {
 					return err
 				}
 			}

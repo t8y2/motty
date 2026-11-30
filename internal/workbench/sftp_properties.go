@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -39,6 +40,7 @@ type sftpFileProperties struct {
 	folder     string
 	local      bool
 	entry      sftpclient.Entry
+	encoding   string
 	folderSize string
 	cancelSize context.CancelFunc
 }
@@ -130,7 +132,7 @@ func captureSFTPProperties(folder *sftpFolder, local bool) (sftpFileProperties, 
 	if count != 1 {
 		return sftpFileProperties{}, false
 	}
-	return sftpFileProperties{open: true, folder: folder.path, local: local, entry: entry}, true
+	return sftpFileProperties{open: true, folder: folder.path, local: local, entry: entry, encoding: folder.filenameEncoding}, true
 }
 
 func (state *State) openSFTPProperties(folder *sftpFolder, local bool) bool {
@@ -158,7 +160,7 @@ func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
 		if local {
 			location = filepath.Join(folder.path, row.entry.Name)
 		}
-		locations = append(locations, location)
+		locations = append(locations, folder.displayFilename(location))
 	}
 	return state.options.SetClipboardText(strings.Join(locations, "\n"))
 }
@@ -189,8 +191,8 @@ func (state *State) sftpFilePropertiesRows(properties *sftpFileProperties) []sft
 		modified = entry.ModTime.Local().Format("2006-01-02 15:04:05")
 	}
 	rows := []sftpPropertyRow{
-		{label: m.PropertiesName, value: entry.Name},
-		{label: m.PropertiesPath, value: location},
+		{label: m.PropertiesName, value: charset.DecodeFilename(entry.Name, properties.encoding)},
+		{label: m.PropertiesPath, value: charset.DecodeFilename(location, properties.encoding)},
 		{label: m.PropertiesType, value: kind},
 		{label: m.PropertiesSize, value: size},
 		{label: m.PropertiesModified, value: modified},
@@ -231,10 +233,11 @@ func (state *State) declareSFTPFileProperties(c ui.C, viewport gfx.Rect, propert
 	m := state.messages.SFTPWindow
 	rows := state.sftpFilePropertiesRows(properties)
 	contentWidth := min(float32(640), viewport.Width-32)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, contentWidth, properties.entry.Name,
+	name := charset.DecodeFilename(properties.entry.Name, properties.encoding)
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, contentWidth, name,
 		float32(len(rows))*filePropertiesRowHeight)
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.PropertiesTitle, Description: properties.entry.Name,
+		Title: m.PropertiesTitle, Description: name,
 		Width: contentWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitFilePropertiesDismiss, CloseID: hitFilePropertiesClose, InitialFocusID: hitFilePropertiesClose,
 	})

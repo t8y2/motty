@@ -1296,6 +1296,7 @@ type Messages struct {
 	SFTPDirectoryCreatedFmt     string
 	SFTPNewName                 string
 	SFTPErrRenameInvalid        string
+	SFTPErrNameEncodingFmt      string
 	SFTPRenamingFmt             string
 	SFTPRenamedFmt              string
 	SFTPMoveTitle               string

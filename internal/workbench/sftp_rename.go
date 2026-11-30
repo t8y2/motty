@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -57,8 +58,9 @@ func (state *State) beginSFTPRename(view *sftpView) bool {
 		return false
 	}
 	edit := &sftpInlineRename{directory: folder.path, original: entry.Name, local: view.local, focus: true}
-	edit.editor.Insert(entry.Name)
-	stem := entry.Name
+	name := folder.displayFilename(entry.Name)
+	edit.editor.Insert(name)
+	stem := name
 	if !entry.IsDir() {
 		if dot := strings.LastIndexByte(stem, '.'); dot > 0 && dot < len(stem)-1 {
 			stem = stem[:dot]
@@ -174,7 +176,7 @@ func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) boo
 	} else {
 		folder = &view.sftpFolder
 	}
-	if name == edit.original || folder.path != edit.directory || sftpRowNameIndex(folder.rows, edit.original) < 0 {
+	if name == folder.displayFilename(edit.original) || folder.path != edit.directory || sftpRowNameIndex(folder.rows, edit.original) < 0 {
 		return true
 	}
 	fail := func(detail string) bool {
@@ -186,18 +188,22 @@ func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) boo
 	if strings.TrimSpace(name) == "" || !validRemoteBaseName(name) || strings.ContainsAny(name, "\r\n") {
 		return fail(state.messages.SFTPErrRenameInvalid)
 	}
-	if folder.hasEntry(name) {
+	encoded, err := charset.EncodeFilename(name, folder.filenameEncoding)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if folder.hasEntry(encoded) {
 		return fail(state.messages.SFTPErrDirectoryExists)
 	}
 	if edit.local {
 		return state.submitLocalRename(view, edit, name, fail)
 	}
-	if view.worker == nil || view.busy || !view.worker.Rename(path.Join(edit.directory, edit.original), path.Join(edit.directory, name)) {
+	if view.worker == nil || view.busy || !view.worker.Rename(path.Join(edit.directory, edit.original), path.Join(edit.directory, encoded)) {
 		return fail(state.messages.SFTPUnavailable)
 	}
 	view.busy, view.operation = true, sftpclient.OperationRename
 	view.moveAfterRename = false
-	view.status = fmt.Sprintf(state.messages.SFTPRenamingFmt, edit.original)
+	view.status = fmt.Sprintf(state.messages.SFTPRenamingFmt, folder.displayFilename(edit.original))
 	view.errorText = ""
 	return true
 }

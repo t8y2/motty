@@ -682,9 +682,10 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 	entry := &rows[row.Index]
 	c, canvas := row.C, row.C.Canvas()
 	pal := state.pal
-	name := entry.cells[1]
+	filename := entry.filenameLabel()
+	name := filename
 	if entry.entry.IsLink() && entry.entry.LinkTarget != "" {
-		name = entry.cells[1] + " → " + entry.entry.LinkTarget
+		name = filename + " → " + folder.displayFilename(entry.entry.LinkTarget)
 	}
 	// The name says what the mode says about the file; a broken link says
 	// something more urgent than either tone.
@@ -718,17 +719,17 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 				return
 			}
 			if result {
-				state.declareSFTPResultLabel(c, entry, nameColor, rowWidth)
+				state.declareSFTPResultLabel(c, folder, entry, nameColor, rowWidth)
 				return
 			}
-			if entry.matchEnd > entry.matchStart && entry.matchEnd <= len(entry.entry.Name) {
-				if prefix := entry.entry.Name[:entry.matchStart]; prefix != "" {
+			if entry.matchEnd > entry.matchStart && entry.matchEnd <= len(filename) {
+				if prefix := filename[:entry.matchStart]; prefix != "" {
 					ui.Text(c, prefix).FontSize(metrics.FontSizeM).Color(nameColor).Shrink(0)
 				}
-				state.declareSFTPMatch(c, entry.entry.Name[entry.matchStart:entry.matchEnd])
-				suffix := entry.entry.Name[entry.matchEnd:]
+				state.declareSFTPMatch(c, filename[entry.matchStart:entry.matchEnd])
+				suffix := filename[entry.matchEnd:]
 				if entry.entry.IsLink() && entry.entry.LinkTarget != "" {
-					suffix += " → " + entry.entry.LinkTarget
+					suffix += " → " + folder.displayFilename(entry.entry.LinkTarget)
 				}
 				ui.Text(c, suffix).FontSize(metrics.FontSizeM).Color(nameColor).Ellipsis().Grow(1)
 				return
@@ -810,9 +811,9 @@ func (state *State) declareSFTPMatch(c ui.C, match string) {
 // match marked, then its folder, which gives way when room is short. A folder
 // too long for the room loses its middle, as the first and the last folders say
 // the most about where a file is.
-func (state *State) declareSFTPResultLabel(c ui.C, row *sftpRow, nameColor gfx.Color, rowWidth float32) {
+func (state *State) declareSFTPResultLabel(c ui.C, folder *sftpFolder, row *sftpRow, nameColor gfx.Color, rowWidth float32) {
 	pal, canvas := state.pal, c.Canvas()
-	name := row.entry.Name
+	name := row.filenameLabel()
 	start, end := row.matchStart, row.matchEnd
 	if end <= start || end > len(name) {
 		start, end = 0, 0
@@ -832,7 +833,7 @@ func (state *State) declareSFTPResultLabel(c ui.C, row *sftpRow, nameColor gfx.C
 	// Left for the folder: the row less its padding, the icon, the gaps and the
 	// name, which is a little wider in its heavy match.
 	room := rowWidth - 16 - 30 - 16 - canvas.TextWidth(name, metrics.FontSizeM) - 6
-	where := elideSFTPFolder(row.where, func(text string) bool { return canvas.TextWidth(text, metrics.FontSizeS) <= room })
+	where := elideSFTPFolder(folder.displayFilename(row.where), func(text string) bool { return canvas.TextWidth(text, metrics.FontSizeS) <= room })
 	ui.Text(c, where).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1).MarginSides(0, 0, 0, 8)
 }
 
@@ -1079,14 +1080,14 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		submitLabel = messages.SFTPMoveSubmit
 	case sftpDialogDelete:
 		title = messages.SFTPDeleteFileTitle
-		description = fmt.Sprintf(messages.SFTPDeleteDescriptionFmt, view.dialogEntry.Name)
+		description = fmt.Sprintf(messages.SFTPDeleteDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
 		if len(view.dialogEntries) > 1 {
 			title = messages.SFTPDeleteSelectionTitle
 			description = fmt.Sprintf(messages.SFTPDeleteSelectionFmt, len(view.dialogEntries))
 		} else if view.dialogEntry.IsDir() && !view.dialogEntry.IsLink() {
 			// A folder goes with everything in it; the confirmation says so.
 			title = messages.SFTPDeleteDirectoryTitle
-			description = fmt.Sprintf(messages.SFTPDeleteFolderContentsFmt, view.dialogEntry.Name)
+			description = fmt.Sprintf(messages.SFTPDeleteFolderContentsFmt, view.active().displayFilename(view.dialogEntry.Name))
 		}
 		submitLabel = messages.SFTPDeleteConfirm
 		initialFocus = hitSFTPDialogCancel
@@ -1113,12 +1114,12 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		submitLabel = messages.Tools.LinkCreate
 	case sftpDialogExtract:
 		title = messages.Tools.ExtractTitle
-		description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.dialogEntry.Name)
+		description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
 		fieldLabel = messages.Tools.ExtractFolder
 		submitLabel = messages.Tools.ExtractConfirm
 	case sftpDialogCompress:
 		title = messages.Tools.CompressTitle
-		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, view.dialogEntry.Name)
+		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
 		fieldLabel = messages.Tools.CompressName
 		submitLabel = messages.Tools.CompressConfirm
 	case sftpDialogDiscardEdit:
@@ -1511,7 +1512,7 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 	if len(folder.history.recent) > 0 {
 		rows.add(components.ContextMenuItem{Label: tools.FilesRecent, Disabled: true})
 		for index, directory := range folder.history.recent {
-			rows.add(components.ContextMenuItem{ID: sftpRecentHits.At(index), Label: directory, Hint: directory, Disabled: !ready, Selected: directory == folder.path})
+			rows.add(components.ContextMenuItem{ID: sftpRecentHits.At(index), Label: folder.displayFilename(directory), Hint: folder.displayFilename(directory), Disabled: !ready, Selected: directory == folder.path})
 		}
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
