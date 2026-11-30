@@ -799,7 +799,15 @@ func (state *State) closeAIPanel() {
 
 // newAIConversationFromPanel is the title row's New button: it starts a new
 // conversation, and forgets the layout of the old one when nothing is running.
+// While a request is in flight it stops it first: the run's messages still
+// belong to the old conversation, so the new one begins when the run has
+// finished (aiFinished).
 func (state *State) newAIConversationFromPanel() {
+	if run := state.ai.run; run != nil {
+		state.ai.newAfterRun = true
+		state.aiCancelRun(run)
+		return
+	}
 	state.aiNewConversation()
 	if state.ai.run == nil {
 		state.aiPanelReset()

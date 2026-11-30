@@ -846,7 +846,7 @@ func (state *State) declareAIPanelBody(c ui.C) {
 		ui.Row(c).Height(aiTitleRow).PadX(aiPad).Gap(4).Items(ui.Center).Children(func() {
 			ui.Icon(c, lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
 			ui.Text(c, m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
-			panel.body.newChat = state.declareIconButton(c, hitAINew, iconPlus, m.NewConversation, ai.run != nil, iconButtonQuiet).Size(barToolSize, barToolSize)
+			panel.body.newChat = state.declareIconButton(c, hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 			panel.body.history = state.declareIconButton(c, hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
 			panel.body.close = state.declareIconButton(c, hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 		})
@@ -887,7 +887,7 @@ func (state *State) declareAIPanelBody(c ui.C) {
 			c.After(state.closeAIPanel)
 		case canvas.Clicked(hitAIHistory):
 			c.After(state.toggleAIHistory)
-		case canvas.Clicked(hitAINew) && state.ai.run == nil:
+		case canvas.Clicked(hitAINew):
 			c.After(state.newAIConversationFromPanel)
 		}
 	}

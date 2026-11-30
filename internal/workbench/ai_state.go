@@ -151,10 +151,13 @@ type aiState struct {
 	// question the way @references do, and are only meaningful beside a target.
 	extras    []gate.SessionInfo
 	targetSet bool // false only while a new conversation follows the visible terminal
-	inbox     *aiInbox
-	drained   []func(*State)
-	backend   *aiBackend
-	jobs      map[string]*aiJob // background terminal commands, by id
+	// newAfterRun is set by the New button while a run is being stopped: the
+	// conversation starts over once the run's messages are settled.
+	newAfterRun bool
+	inbox       *aiInbox
+	drained     []func(*State)
+	backend     *aiBackend
+	jobs        map[string]*aiJob // background terminal commands, by id
 
 	open bool
 	mode agent.Mode
@@ -1326,6 +1329,13 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	ai.history = append(ai.history, messages...)
 	state.aiPersist(messages, run.target, run.extras, run.targetKey, run.attachments)
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
+	if ai.newAfterRun {
+		ai.newAfterRun = false
+		if ai.run == nil {
+			state.aiNewConversation()
+			state.aiPanelReset()
+		}
+	}
 }
 
 func (state *State) aiPersist(messages []llm.Message, target gate.SessionInfo, extras []gate.SessionInfo, key string, attachments []aiAttachmentRef) {

@@ -740,12 +740,30 @@ func TestRunningShowsStopAndStopCancels(t *testing.T) {
 	if send.Label != state.messages.AIPanel.Stop || send.Disabled {
 		t.Fatalf("send while running = %+v", send)
 	}
-	if !panelHit(t, canvas, hitAINew).Disabled {
-		t.Error("New conversation is enabled during a run")
+	if panelHit(t, canvas, hitAINew).Disabled {
+		t.Error("New conversation is disabled during a run")
 	}
 	state.Click(hitAISend)
 	if !cancelled {
 		t.Fatal("Stop did not cancel the run")
+	}
+}
+
+func TestNewConversationDuringRunStopsItThenStartsOver(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	state.ai.open = true
+	cancelled := false
+	run := &aiRun{cancel: func() { cancelled = true }, open: -1}
+	state.ai.run = run
+	state.ai.items = []aiItem{{kind: aiUser, text: "hi"}}
+	state.newAIConversationFromPanel()
+	if !cancelled || state.ai.run != run || len(state.ai.items) == 0 {
+		t.Fatalf("New must only stop the run first: cancelled=%v items=%d", cancelled, len(state.ai.items))
+	}
+	state.aiFinished(run, nil, context.Canceled)
+	if state.ai.run != nil || len(state.ai.items) != 0 || state.ai.newAfterRun {
+		t.Fatalf("conversation not restarted after the run ended: items=%d", len(state.ai.items))
 	}
 }
 
