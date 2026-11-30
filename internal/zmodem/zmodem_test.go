@@ -620,3 +620,36 @@ func TestATraceShowsWhereAStalledTransferWaits(t *testing.T) {
 		}
 	}
 }
+
+// The ZFILE subpacket is two null-terminated strings, the name and the file
+// information. Something between the two ends that reads the information up to
+// its null must find one inside the subpacket; and a sender that ends the
+// information early (with only the size, say) still has its size read.
+func TestFileInformationEndsAtItsNull(t *testing.T) {
+	sender := NewSender([]SendFile{{Name: "x.bin", Size: 5000, Source: bytes.NewReader(make([]byte, 5000))}}, SendOptions{})
+	sender.Feed(start())
+	var p parser
+	var info []byte
+	for _, b := range sender.TakeOutput(nil) {
+		switch p.step(b) {
+		case evHeader:
+			if p.hdr.kind == zFILE {
+				p.wantData(p.hdr.crc32)
+			}
+		case evData:
+			info = append(info, p.data...)
+		}
+	}
+	name, rest, ok := bytes.Cut(info, []byte{0})
+	if !ok || string(name) != "x.bin" || !bytes.HasSuffix(rest, []byte{0}) || bytes.IndexByte(rest, 0) != len(rest)-1 {
+		t.Fatalf("file information = %q, want name and information each ending in a null", info)
+	}
+
+	target := &memTarget{}
+	receiver := NewReceiver(target)
+	receiver.Feed(appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, false))
+	receiver.Feed(appendSubpacket(nil, []byte("short.bin\x005000\x00"), zcrcw, true, false))
+	if got := target.infos["short.bin"]; got.Size != 5000 {
+		t.Fatalf("size = %d, want 5000", got.Size)
+	}
+}

@@ -156,9 +156,11 @@ func cleanName(name string) string {
 }
 
 // parseFileInfo reads the subpacket that follows a ZFILE header: the name, then
-// "size mtime mode ..." with the time and the mode in octal.
+// "size mtime mode ..." with the time and the mode in octal. Each ends at a
+// null; a sender that names only the file sends two.
 func parseFileInfo(data []byte) FileInfo {
 	name, rest, _ := strings.Cut(string(data), "\x00")
+	rest, _, _ = strings.Cut(rest, "\x00")
 	info := FileInfo{Name: cleanName(name), Size: -1}
 	fields := strings.Fields(rest)
 	if len(fields) > 0 {
