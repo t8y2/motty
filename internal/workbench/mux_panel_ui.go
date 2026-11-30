@@ -19,25 +19,14 @@ var (
 	hitMuxClose      = tree.ID(muxPanelHits, "close")
 )
 
-// muxPanelBounds is where the panel stands: at the window's edge on its side,
-// inside the session manager when both are on that side.
+// muxPanelBounds is where the panel stands: on the edge it is docked to, inside
+// the session manager when both are on that edge.
 func (state *State) muxPanelBounds() (gfx.Rect, bool) {
-	frame := state.toolbarDockFrame(state.viewport, true)
-	extent := state.muxPanelExtent(state.muxFrameWidth(state.viewport))
-	if extent <= 0 || frame.Height <= 0 {
+	placement := state.windowDockPlan(state.viewport).at[sidePanelMux]
+	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
 		return gfx.Rect{}, false
 	}
-	width := extent - 1
-	left := state.panelOnLeft(sidePanelMux)
-	hosts := state.hostsPanelExtent(frame.Width)
-	if hosts > 0 && state.panelOnLeft(sidePanelHosts) != left {
-		hosts = 0
-	}
-	x := frame.X + frame.Width - hosts - width
-	if left {
-		x = frame.X + hosts
-	}
-	return gfx.Rect{X: x, Y: frame.Y, Width: width, Height: frame.Height}, true
+	return placement.Panel, true
 }
 
 // declareMuxPanel declares the panel in the workbench page: a header with its
@@ -55,11 +44,7 @@ func (state *State) declareMuxPanel(c ui.C) {
 	if offered {
 		data = state.muxData(session)
 	}
-	left := state.panelOnLeft(sidePanelMux)
-	divider := bounds.X + bounds.Width
-	if !left {
-		divider = bounds.X - muxPanelEdge
-	}
+	state.declareDockHandle(c, sidePanelMux, bounds, muxPanelHeader)
 	c.Part("mux-panel")
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.Width, bounds.Height).Clip().Background(pal.workspace).Children(func() {
 		ui.Row(c).Height(muxPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
@@ -105,19 +90,7 @@ func (state *State) declareMuxPanel(c ui.C) {
 		})
 		state.declareMuxBody(c, session, data)
 	})
-	ui.Slot(c).Absolute().Left(divider).Top(bounds.Y).Size(muxPanelEdge, bounds.Height).
-		HitWith(hitMuxDivider, m.Resize, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeHorizontal}).
-		Draw(state.drawMuxEdge)
-}
-
-// drawMuxEdge paints the line between the panel and the terminals, in the pixel
-// of the divider's strip next to the panel.
-func (state *State) drawMuxEdge(d *ui.DrawContext) {
-	x := d.Rect.X
-	if !state.panelOnLeft(sidePanelMux) {
-		x += d.Rect.Width - 1
-	}
-	d.Canvas.Fill(gfx.Rect{X: x, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, state.pal.line)
+	state.declareDockDivider(c, sidePanelMux, m.Resize, state.windowDockPlan(state.viewport).at[sidePanelMux].Divider, gfx.Point{}, true)
 }
 
 // declareMuxNotice declares what stands where the list would: why there is none.

@@ -2457,7 +2457,7 @@ var traditionalTools = ToolsMessages{
 	FilesDownloadDirectorySavedFmt:       "下載檔案將儲存到 %s。",
 	FilesDownloadAskSaved:                "以後每次下載前都會詢問儲存位置。",
 	FilesDownloadDirectoryUnavailableFmt: "預設下載資料夾目前不可用：%s。請重新選擇資料夾後繼續。",
-	FilesMoveLeft:                        "移到左側", FilesMoveRight: "移到右側",
+	PanelMoveLeft:                        "移到左側", PanelMoveRight: "移到右側", PanelMoveBottom: "移到底部",
 	FilesPathLabel:                  "目錄路徑",
 	FilesPathPlaceholder:            "輸入目錄路徑後按Enter",
 	FilesPathRequired:               "請輸入目錄路徑",
@@ -3599,7 +3599,6 @@ var traditionalLocalProxy = LocalProxyMessages{
 }
 
 var traditionalMonitor = MonitorMessages{
-	MoveLeft: "將監控移到左側", MoveRight: "將監控移到右側",
 	AvailableMemory: "可用記憶體", LoadAverages: "負載 · 1 / 5 / 15 分鐘", Uptime: "執行時長",
 	UnsupportedPlatform: "目前監控支援 Linux、macOS 和 Windows，此主機暫不支援。",
 	PrimaryDisk:         "主磁碟",

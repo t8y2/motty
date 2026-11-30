@@ -646,13 +646,26 @@ type State struct {
 	hostSide           hostCatalogSide
 	systemUserHint     systemUserHintCache
 	hostsPanel         hostsPanel
-	mux                muxPanel
-	hostSideRows       []hostSideRow
-	hostTreeRows       []hostTreeRow
-	hostList           hostCatalogList
-	hostGridDrag       hostGridDrag
-	hostsScroll        float32
-	tabDrag            tabDrag
+	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
+	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
+	panelDocks    [sidePanelCount]panelDock
+	dockDragPanel uint8
+	panelDockMenu panelDockMenu
+	panelDockDrag panelDockDrag
+	panelDockDraw func(*ui.DrawContext)
+	// dockDragFrom and dockDragStart are the pointer's position along the drag
+	// and the panel's size across its edge when the press began.
+	dockDragFrom, dockDragStart float32
+	// dockDragWorkspace is the workspace whose panel the drag sizes; a drag does
+	// not follow the user into another one.
+	dockDragWorkspace layoutcore.WorkspaceID
+	mux               muxPanel
+	hostSideRows      []hostSideRow
+	hostTreeRows      []hostTreeRow
+	hostList          hostCatalogList
+	hostGridDrag      hostGridDrag
+	hostsScroll       float32
+	tabDrag           tabDrag
 	// tabGhost is where the dragged tab was last drawn, and tabLanding the tab
 	// just dropped, which slides from there to its slot on the next paint.
 	tabGhost      gfx.Point
@@ -957,10 +970,6 @@ type State struct {
 	monitorRect             gfx.Rect
 	monitorUI               monitorPageUI
 	monitorMenu             bool
-	monitorResizing         bool
-	monitorResizeGrab       float32
-	monitorResizeWorkspace  layoutcore.WorkspaceID
-	monitorResizeSession    uint32
 	monitorMenuSession      uint32
 	monitorWidth            float32
 	sftpPanelWidth          float32
@@ -1206,7 +1215,6 @@ type State struct {
 	paneSplitters                   []paneSplitterUI
 	terminalDrop                    terminalDrop // the terminal that files being dragged over would be uploaded from
 	terminalUploads                 []terminalUploadBatch
-	draggedContextDivider           bool
 	deck                            layoutcore.Deck
 	workspaceViewCacheID            layoutcore.WorkspaceID
 	workspaceViewRevision           uint64
@@ -2973,10 +2981,13 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result := state.toolbarDockPointer(event); result.Handled {
 		return result
 	}
-	if result, handled := state.hostsPanelPointer(event); handled {
+	if result := state.dockHandlePointer(event); result.Handled {
 		return result
 	}
-	if result, handled := state.muxPointer(event); handled {
+	if result, handled := state.dockDividerPointer(event); handled {
+		return result
+	}
+	if result, handled := state.hostsPanelPointer(event); handled {
 		return result
 	}
 	// A mouse toggle changes input routing; return typing to its source terminal.
@@ -3092,9 +3103,6 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		if result, handled := state.sftpTabPointer(event); handled {
 			return result
 		}
-	}
-	if result, handled := state.contextDividerPointer(event); handled {
-		return result
 	}
 	if result, handled := state.monitorPointer(event); handled {
 		return result
@@ -3351,6 +3359,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 			}
 		}
 	}
+	if event.Key == gfx.KeyEscape && !event.Release && state.cancelPanelDockDrag() {
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if result := state.toolbarDockKey(event); result.Handled {
 		return result
 	}
@@ -3481,6 +3492,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.remoteSearchKey(event); result.Handled {
+		return result
+	}
+	if result, handled := state.dockDividerKey(event); handled {
 		return result
 	}
 	if result, handled := state.monitorKey(event); handled {

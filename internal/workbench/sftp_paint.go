@@ -87,7 +87,6 @@ type sftpEmptyScratch struct {
 	canConnect   bool
 	header       ui.Box
 	closeButton  ui.Box
-	sideButton   ui.Box
 	sessionTitle ui.Box
 	openButton   ui.Box
 }
@@ -190,7 +189,6 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	if !local && !view.localOnly {
 		addHeader(hitSFTPLocateTerminal, iconTerminal, messages.Tools.FilesLocateTerminal, !state.canLocateSFTPTerminal(view))
 	}
-	moveIcon, moveHint := state.sftpPanelMoveAction()
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
 	// Reserve More and the gaps on either side of the flexible spacer before
 	// fitting actions. The hidden-files toggle keeps its slot too: a toggle
@@ -237,7 +235,6 @@ func (state *State) declareSFTPPanel(c ui.C) {
 				if session.hasServer() {
 					headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
 				}
-				headerIcon(hitSFTPPanelSide, moveIcon, moveHint, false, iconButtonQuiet)
 				headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
 			})
 		})

@@ -160,7 +160,11 @@ type savedState struct {
 	SFTPLocalShowHidden      bool         `json:"sftp_local_show_hidden,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
-	SFTPPanelSide         string              `json:"sftp_panel_side,omitempty"`
+	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
+	// PanelDocks is the edge each side panel is docked to (ADR 0036). Its
+	// presence, even empty, marks a file written by a build whose panels have
+	// edges of their own; a file without it is migrated once (migratePanelDocks).
+	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"`
 	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`
@@ -896,6 +900,7 @@ func (state *State) snapshot() savedState {
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
 	saved.HostsPanelWidth = state.hostsPanel.width
+	saved.PanelDocks = state.savedPanelDocks()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.HostPrivacy = state.hostPrivacy.enabled
@@ -1122,7 +1127,7 @@ func (state *State) restore(saved savedState) {
 	state.rebuildTabOptions()
 	state.restoreWorkspace(saved.Workspace)
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
-	migratedPanels := state.migratePanelSides(saved)
+	migratedPanels := state.migratePanelDocks(saved)
 	if state.mergedHosts || staleDefaults || migratedPanels {
 		// What was folded into another host is still in the store, and so is the
 		// generation this table was reconciled against: record both so the next
@@ -1268,6 +1273,7 @@ func (state *State) restoreLocal(saved savedState) {
 	if saved.HostsPanelWidth >= hostsPanelMinWidth && saved.HostsPanelWidth <= hostsPanelMaxWidth {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
+	state.restorePanelDocks(saved.PanelDocks)
 	state.mux.open = saved.MuxPanelOpen
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth

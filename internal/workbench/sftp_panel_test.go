@@ -53,7 +53,7 @@ func TestSFTPPanelSettingsPersistAndDoNotMoveExistingWorkspace(t *testing.T) {
 	// what the next start shows.
 	state.ActivatePane(session.ID)
 	view, worker := session.files, session.files.worker
-	state.Click(contextID(hitSFTPPanelSide))
+	state.flipPanelSide(sidePanelFiles)
 	if state.panelOnLeft(sidePanelFiles) || session.files != view || session.files.worker != worker {
 		t.Fatal("moving the panel recreated its file view or worker, or left it at the left")
 	}
@@ -79,7 +79,7 @@ func TestSFTPPanelMovingDoesNotInterruptActiveTransfer(t *testing.T) {
 	}
 	state.Click(hitTransfersClose)
 	for range 4 {
-		state.Click(hitSFTPPanelSide)
+		state.flipPanelSide(sidePanelFiles)
 	}
 	if session.files != files || files.worker != worker {
 		t.Fatal("moving replaced an active worker")
@@ -104,7 +104,7 @@ func TestSFTPPanelInitialDefaultsAreWorkspaceLocalAndNotReappliedOnReconnectOrSp
 	if !context.Open {
 		t.Fatal("new workspace ignored defaults")
 	}
-	state.Click(hitSFTPPanelSide)
+	state.flipPanelSide(sidePanelFiles)
 	state.Click(hitSFTPClose)
 	want, _ := state.deck.Context(workspace)
 	second := state.newHostSession(state.hosts[1])
@@ -183,10 +183,11 @@ func TestSFTPPanelRemembersResizedWidthAcrossWorkspacesAndRestores(t *testing.T)
 	if !ok {
 		t.Fatal("context divider is missing")
 	}
-	base := state.baseWorkspacePixelBounds(size)
-	dragX := base.X + 420 + 0.5
+	pressX := divider.Bounds.X + divider.Bounds.Width/2
+	// The divider follows the pointer from where it was pressed.
+	dragX := pressX + 420 - state.panelExtent(sidePanelFiles, size)
 	y := divider.Bounds.Y + divider.Bounds.Height/2
-	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: divider.Bounds.X, Y: y, Viewport: size})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: pressX, Y: y, Viewport: size})
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: dragX, Y: y, Viewport: size})
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: dragX, Y: y, Viewport: size})
 

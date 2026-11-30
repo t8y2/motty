@@ -252,23 +252,23 @@ func TestMonitorResizeDoesNotChangeFilePresentation(t *testing.T) {
 	before, _ := state.deck.Context(id)
 	state.Paint(&gfx.Canvas{}, size)
 	b := state.monitorRect
-	state.monitorPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitMonitorDivider, Button: gfx.PointerButtonPrimary, X: b.X - 1, Y: 200})
-	state.monitorPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: b.X - 1 - 120, Y: 200})
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitMonitorDivider, Button: gfx.PointerButtonPrimary, X: b.X - 1, Y: 200, Viewport: size})
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: b.X - 1 - 120, Y: 200, Viewport: size})
 	state.Paint(&gfx.Canvas{}, size)
 	if state.monitorRect.Width != 440 {
 		t.Fatalf("drag width=%v", state.monitorRect.Width)
 	}
-	state.monitorPointer(gfx.PointerEvent{Kind: gfx.PointerUp, X: state.monitorRect.X - 1, Y: 200})
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerUp, X: state.monitorRect.X - 1, Y: 200, Viewport: size})
 	after, _ := state.deck.Context(id)
-	if after.Width != before.Width || !after.Open || state.monitorResizing {
+	if after.Width != before.Width || !after.Open || state.dockDragPanel != 0 {
 		t.Fatalf("resize affected files: %+v", after)
 	}
-	state.monitorKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyHome})
+	state.dockDividerKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyHome})
 	state.Paint(&gfx.Canvas{}, size)
 	if state.monitorRect.Width != layoutcore.MinMonitorWidth {
 		t.Fatal("keyboard minimum width failed")
 	}
-	state.monitorKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyEnd})
+	state.dockDividerKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyEnd})
 	state.Paint(&gfx.Canvas{}, size)
 	if state.monitorRect.Width != layoutcore.MaxMonitorWidth {
 		t.Fatal("keyboard maximum width failed")
@@ -289,7 +289,7 @@ func TestMonitorDividerKeysFollowTheDockedSide(t *testing.T) {
 		}
 		state.Paint(&gfx.Canvas{}, size)
 		before := state.monitorRect.Width
-		state.monitorKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyLeft})
+		state.dockDividerKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyLeft})
 		state.Paint(&gfx.Canvas{}, size)
 		after := state.monitorRect.Width
 		// Left always moves the divider left: a right-docked monitor widens and
@@ -338,22 +338,12 @@ func TestMonitorTransientControlsDoNotFollowAnotherConnection(t *testing.T) {
 	state, session := monitorFixture(t)
 	state.Resize(gfx.Size{Width: 1600, Height: 900})
 	state.Paint(&gfx.Canvas{}, state.viewport)
-	state.monitorPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitMonitorDivider, Button: gfx.PointerButtonPrimary, X: state.monitorRect.X, Y: 100})
 	state.Click(hitMonitorInterval)
-	if !state.monitorMenu || !state.monitorResizing {
-		t.Fatal("controls did not start")
+	if !state.monitorMenu {
+		t.Fatal("the refresh popup did not open")
 	}
-	c, _ := state.deck.Context(state.deck.ActiveWorkspace())
 	beforeInterval := session.stats.panel.interval
-	state.activeSessionID++ // equivalent to retargeting a split pane during a drag
-	state.monitorPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 100, Y: 100})
-	if state.monitorResizing {
-		t.Fatal("divider drag followed another connection")
-	}
-	after, _ := state.deck.Context(state.deck.ActiveWorkspace())
-	if after.MonitorWidth != c.MonitorWidth {
-		t.Fatal("stale drag changed the next pane")
-	}
+	state.activeSessionID++ // equivalent to retargeting a split pane
 	state.monitorKey(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitMonitorInterval})
 	if state.monitorMenu {
 		t.Fatal("refresh popup followed another connection")
@@ -361,6 +351,28 @@ func TestMonitorTransientControlsDoNotFollowAnotherConnection(t *testing.T) {
 	state.activeSessionID = session.ID
 	if session.stats.panel.interval != beforeInterval {
 		t.Fatal("stale refresh selection changed a connection")
+	}
+}
+
+// A divider drag sizes the workspace it began in: when another becomes the
+// active one the drag lets go instead of sizing that one's panel.
+func TestADividerDragDoesNotFollowTheUserIntoAnotherWorkspace(t *testing.T) {
+	state, _ := monitorFixture(t)
+	size := gfx.Size{Width: 1600, Height: 900}
+	state.Resize(size)
+	state.Paint(&gfx.Canvas{}, size)
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitMonitorDivider, Button: gfx.PointerButtonPrimary, X: state.monitorRect.X, Y: 100, Viewport: size})
+	if state.dockDragPanel == 0 {
+		t.Fatal("the press on the divider did not start a drag")
+	}
+	id := state.deck.ActiveWorkspace()
+	before, _ := state.deck.Context(id)
+	state.dockDragWorkspace = id + 100 // the drag began in another workspace
+	if _, handled := state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 100, Y: 100, Viewport: size}); handled {
+		t.Fatal("a drag from another workspace was followed")
+	}
+	if after, _ := state.deck.Context(id); after.MonitorWidth != before.MonitorWidth || state.dockDragPanel != 0 {
+		t.Fatal("a stale drag changed this workspace's panel")
 	}
 }
 

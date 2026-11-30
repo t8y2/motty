@@ -515,7 +515,7 @@ func (state *State) beginHostsPaint() {
 // only decides the header's rows and the bar's strip.
 func (state *State) hostsWorkspaceSize() (width, height float32) {
 	width = state.viewport.Width - state.toolbarDockSideReserveFor(true, false) - navigationWidth - state.chrome.shellCardAssistant - state.chrome.shellCardRight - 2*workspaceBorder
-	height = state.viewport.Height - windowBarHeight - state.toolbarDockBottomReserve(false) - sectionCardMargin - 2*workspaceBorder
+	height = state.viewport.Height - windowBarHeight - state.toolbarDockBottomReserve(false) - state.sectionCardBottom() - 2*workspaceBorder
 	return max(width, 0), max(height, 0)
 }
 

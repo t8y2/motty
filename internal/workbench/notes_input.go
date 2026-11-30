@@ -2,32 +2,16 @@ package workbench
 
 import (
 	"github.com/vivaui/viva/gfx"
-	layoutcore "motty/internal/workspace"
 )
 
 var (
-	hitNoteSourceScroll = tree.ID(notesHits, "source-scroll")
-	hitNoteHostsScroll  = tree.ID(notesHits, "hosts-scroll")
-	hitNoteListScroll   = tree.ID(notesHits, "list-scroll")
-	hitNoteLinks        = tree.Sub(notesHits, tree.Name("link"))
+	hitNoteSourceScroll   = tree.ID(notesHits, "source-scroll")
+	hitNoteHostsScroll    = tree.ID(notesHits, "hosts-scroll")
+	hitNoteListScroll     = tree.ID(notesHits, "list-scroll")
+	hitNoteLinks          = tree.Sub(notesHits, tree.Name("link"))
+	hitNoteSidebarDivider = tree.ID(notesHits, "sidebar-divider")
 )
 
-func (s *State) notesPanelWidth(size gfx.Size) float32 {
-	return s.notesPanelWidthFor(s.deck.ActiveWorkspace(), size)
-}
-func (s *State) notesPanelWidthFor(id layoutcore.WorkspaceID, size gfx.Size) float32 {
-	base := s.baseWorkspacePixelBounds(size)
-	if context, ok := s.deck.Context(id); ok && context.Open && size.Width >= contextDrawerAt {
-		base.Width = max(0, base.Width-s.contextPanelWidth(base, context)-1)
-	}
-	base.Width -= s.aiReserve(id, size) + s.independentMonitorReserve(id, size)
-	width := float32(400)
-	if v := s.noteSidebars[id]; v != nil {
-		width = v.width
-	}
-	maximum := max(0, base.Width*.7)
-	return min(max(width, min(280, maximum)), maximum)
-}
 func (s *State) notesVisible() bool {
 	if s.noteTarget != nil && s.noteTarget.windowView {
 		return true

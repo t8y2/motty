@@ -2457,7 +2457,7 @@ var englishTools = ToolsMessages{
 	FilesDownloadDirectorySavedFmt:       "Downloads will be saved to %s.",
 	FilesDownloadAskSaved:                "You will be asked where to save each download.",
 	FilesDownloadDirectoryUnavailableFmt: "The configured download folder is unavailable: %s. Choose another folder to continue.",
-	FilesMoveLeft:                        "Move to the left", FilesMoveRight: "Move to the right",
+	PanelMoveLeft:                        "Move to the left", PanelMoveRight: "Move to the right", PanelMoveBottom: "Move to the bottom",
 	FilesPathLabel:                  "Folder path",
 	FilesPathPlaceholder:            "Enter a folder path, then press Enter",
 	FilesPathRequired:               "Enter a folder path",

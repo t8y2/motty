@@ -603,7 +603,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
 	// to the list instead of solving it.
 	layer := popupLayer
-	if state.aiReserve(state.deck.ActiveWorkspace(), state.viewport) == 0 {
+	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()

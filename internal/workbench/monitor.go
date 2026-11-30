@@ -19,7 +19,6 @@ var monitorHits = tree.Feature("connection-monitor")
 var (
 	hitMonitorDivider       = tree.ID(monitorHits, "divider")
 	hitMonitorClose         = tree.ID(monitorHits, "close")
-	hitMonitorSide          = tree.ID(monitorHits, "side")
 	hitMonitorPause         = tree.ID(monitorHits, "pause")
 	hitMonitorInterval      = tree.ID(monitorHits, "interval")
 	hitMonitorMenuDismiss   = tree.ID(monitorHits, "interval-dismiss")
@@ -66,9 +65,6 @@ func (state *State) syncMonitorTarget() {
 	// from; another session's panel must not show them.
 	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
 		state.closeRemoteProcessDetails()
-	}
-	if state.monitorResizeWorkspace != state.deck.ActiveWorkspace() || state.monitorResizeSession != state.activeSessionID {
-		state.monitorResizing = false
 	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.ensureMonitor(state.contextSession())
@@ -213,22 +209,6 @@ func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
 	c, ok := state.deck.Context(workspace)
 	return ok && c.MonitorOpen
 }
-func (state *State) monitorPanelWidth(workspace layoutcore.WorkspaceID, size gfx.Size) float32 {
-	c, _ := state.deck.Context(workspace)
-	width := c.MonitorWidth
-	if width == 0 {
-		if state.monitorWidth > 0 {
-			width = state.monitorWidth
-		} else {
-			width = monitorWidth
-		}
-	}
-	files := float32(0)
-	if c.Open {
-		files = state.contextPanelExtent(state.baseWorkspacePixelBounds(size), c.Width) + 1
-	}
-	return min(max(width, layoutcore.MinMonitorWidth), min(layoutcore.MaxMonitorWidth, max(layoutcore.MinMonitorWidth, state.baseWorkspacePixelBounds(size).Width-files-minPaneWidth-1)))
-}
 
 // aiPreferredWidth returns the configured or default width of the AI panel,
 // without querying aiPanelLimits or aiSharedWidth (avoiding circular recursion
@@ -243,44 +223,15 @@ func (state *State) aiPreferredWidth(size gfx.Size) float32 {
 // monitorAndAICanCoexist reports whether the workspace has room to dock both the
 // resource monitor and the assistant beside the terminal and context panels.
 func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
-	if size.Width < contextDrawerAt || size.Width < aiDockAt {
-		return false
-	}
-	base := state.baseWorkspacePixelBounds(size)
-	files := float32(0)
-	if c, ok := state.deck.Context(workspace); ok && c.Open && size.Width >= contextDrawerAt {
-		files = state.contextPanelExtent(base, c.Width) + 1
-	}
-	monitorWidth := state.monitorPanelWidth(workspace, size) + 1
-	aiWidth := state.aiPreferredWidth(size) + 1
-	minTerminal := max(minPaneWidth, aiMinTerminal)
-	return base.Width-files-monitorWidth-aiWidth >= minTerminal
+	plan := state.workspaceDockPlanWith(workspace, size, state.baseWorkspacePixelBounds(size), true, true)
+	return plan.docked(sidePanelAssistant) && plan.docked(sidePanelMonitor)
 }
 
-func (state *State) independentMonitorReserve(workspace layoutcore.WorkspaceID, size gfx.Size) float32 {
-	if !state.monitorShown(workspace) || size.Width < contextDrawerAt {
-		return 0
-	}
-	c, _ := state.deck.Context(workspace)
-	files := float32(0)
-	if c.Open {
-		files = state.contextPanelExtent(state.baseWorkspacePixelBounds(size), c.Width) + 1
-	}
-	width := state.monitorPanelWidth(workspace, size)
-	aiWidth := float32(0)
-	if state.aiPanelVisible() {
-		if !state.monitorAndAICanCoexist(workspace, size) {
-			return 0
-		}
-		aiWidth = state.aiPreferredWidth(size) + 1
-	}
-	if state.baseWorkspacePixelBounds(size).Width-files-width-1-aiWidth < minPaneWidth {
-		return 0
-	}
-	return width + 1
-}
+// monitorDrawer reports whether the monitor is open but has no room beside the
+// panes, so it shows as a drawer over them.
 func (state *State) monitorDrawer(size gfx.Size) bool {
-	return state.monitorShown(state.deck.ActiveWorkspace()) && state.independentMonitorReserve(state.deck.ActiveWorkspace(), size) == 0
+	workspace := state.deck.ActiveWorkspace()
+	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
 
 func (state *State) ensureMonitor(session *Session) {
@@ -343,7 +294,6 @@ func (state *State) closeMonitor() {
 	id := state.deck.ActiveWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
-	state.monitorResizing = false
 	_ = state.deck.SetContext(id, c)
 	state.stopRemoteStats(state.contextSession())
 	state.monitorMenu = false
@@ -358,9 +308,6 @@ func (state *State) closeMonitor() {
 
 func (state *State) clickMonitor(id gfx.ID) bool {
 	switch id {
-	case hitMonitorSide:
-		state.toggleMonitorSide()
-		return true
 	case hitMonitorClose:
 		state.closeMonitor()
 		return true
@@ -484,21 +431,6 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		return false
 	}
 	return true
-}
-
-// toggleMonitorSide moves the monitor to the other side, by moving the tool
-// that opens it (panel_side.go).
-func (state *State) toggleMonitorSide() {
-	id := state.deck.ActiveWorkspace()
-	c, ok := state.deck.Context(id)
-	if !ok || !c.MonitorOpen {
-		return
-	}
-	state.monitorResizing = false
-	state.draggedContextDivider = false
-	state.monitorMenu = false
-	state.monitorRect, state.contextRect = gfx.Rect{}, gfx.Rect{}
-	state.movePanelSide(sidePanelMonitor) // refits every workspace and saves
 }
 
 // One bounded, timestamped buffer for every metric; missing observations remain

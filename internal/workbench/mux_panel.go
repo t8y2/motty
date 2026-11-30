@@ -39,7 +39,6 @@ const (
 	// muxPanelMinFrame is the content width below which the panel is not shown.
 	muxPanelMinFrame = float32(760)
 	muxPanelHeader   = float32(40)
-	muxPanelEdge     = float32(6)
 	muxRowHeight     = float32(52)
 	muxOutputLimit   = 256 << 10
 )
@@ -113,15 +112,6 @@ func (state *State) muxSession() *Session {
 	return session
 }
 
-// muxPanelExtent is the width the panel takes from a content area of the given
-// width, its edge included; zero when it is closed or the area is too narrow.
-func (state *State) muxPanelExtent(frameWidth float32) float32 {
-	if !state.mux.open || frameWidth < muxPanelMinFrame || state.terminalOnly {
-		return 0
-	}
-	return state.muxPanelWidth(frameWidth) + 1
-}
-
 func (state *State) muxPanelWidth(frameWidth float32) float32 {
 	width := state.mux.width
 	if width <= 0 {
@@ -130,15 +120,8 @@ func (state *State) muxPanelWidth(frameWidth float32) float32 {
 	return min(max(width, muxPanelMinWidth), min(muxPanelMaxWidth, frameWidth*muxPanelMaxShare))
 }
 
-// muxFrameWidth is the content width the panel shares: what the docks leave
-// less the session manager, which stands nearer the window's edge.
-func (state *State) muxFrameWidth(size gfx.Size) float32 {
-	frame := state.toolbarDockFrame(size, true)
-	return max(frame.Width-state.hostsPanelExtent(frame.Width), 0)
-}
-
 func (state *State) muxPanelVisible() bool {
-	return state.terminalPage() && state.muxPanelExtent(state.muxFrameWidth(state.viewport)) > 0
+	return state.terminalPage() && state.windowDockPlan(state.viewport).docked(sidePanelMux)
 }
 
 func (state *State) toggleMuxPanel() {
@@ -179,50 +162,6 @@ func (state *State) closeMuxPanel() {
 		state.mux.open, state.mux.resizing = false, false
 		state.refitForPanelEdge()
 	}
-}
-
-// muxPointer sizes the panel by its divider.
-func (state *State) muxPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	panel := &state.mux
-	if !panel.open {
-		return gfx.EventResult{}, false
-	}
-	if state.modal != modalNone || !state.terminalPage() {
-		panel.resizing = false
-		return gfx.EventResult{}, false
-	}
-	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
-	if event.Kind == gfx.PointerDown && event.Target == hitMuxDivider && primary {
-		panel.resizing = true
-	}
-	if !panel.resizing {
-		return gfx.EventResult{}, false
-	}
-	frame := state.toolbarDockFrame(event.Viewport, true)
-	hosts := state.hostsPanelExtent(frame.Width)
-	left := state.panelOnLeft(sidePanelMux)
-	inner := frame.Width - hosts
-	switch event.Kind {
-	case gfx.PointerDown, gfx.PointerMove, gfx.PointerUp:
-		offset := float32(0)
-		if hosts > 0 && state.panelOnLeft(sidePanelHosts) == left {
-			offset = hosts
-		}
-		width := event.X - frame.X - offset
-		if !left {
-			width = frame.X + frame.Width - offset - event.X
-		}
-		width = min(max(width, muxPanelMinWidth), min(muxPanelMaxWidth, inner*muxPanelMaxShare))
-		if width != panel.width {
-			panel.width = width
-			state.refitForPanelEdge()
-		}
-	}
-	if event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit {
-		panel.resizing = false
-		state.save()
-	}
-	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
 // muxRunner is where a session's multiplexer commands run. The sudo switch is

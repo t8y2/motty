@@ -534,49 +534,49 @@ type ToolsMessages struct {
 	TransferToFolderFmt           string
 
 	// The file panel.
-	CatFiles                      string
-	FilesPanelAutoOpen            string
-	FilesDirectoryTree            string
-	FilesPreviewLimit             string
-	FilesPreviewLimitDescription  string
-	FilesWindowOrder              string
-	FilesWindowOrderDescription   string
-	FilesWindowLocalLeft          string
-	FilesWindowRemoteLeft         string
-	FilesOpenMode                 string
-	FilesOpenModeDescription      string
-	FilesOpenWindow               string
-	FilesOpenTab                  string
-	FilesMoveLeft, FilesMoveRight string
-	FilesParallel                 string
-	FilesPathInput                string
-	FilesPathStyle                string
-	FilesPathDescription          string
-	FilesPathBreadcrumbs          string
-	FilesPathLabel                string
-	FilesPathPlaceholder          string
-	FilesPathRequired             string
-	FilesPathErrorTitle           string
-	FilesPathNotFoundFmt          string
-	FilesPathFailedFmt            string
-	FilesFilterLabel              string
-	FilesFilterPlaceholder        string
-	FilesFilterClear              string
-	FilesFilterCountFmt           string
-	FilesBack                     string
-	FilesForward                  string
-	FilesRecent                   string
-	FilesLoadedIncompleteFmt      string
-	FilesLoadedFilterOnly         string
-	FilesLoadedLimitFmt           string
-	FilesLoadedSkippedFmt         string
-	FilesLoadedReadErrorFmt       string
-	FilesLoadedEmpty              string
-	FilesLoadedNoneVisible        string
-	FilesLoadedNoMatches          string
-	FilesLoadedMatchesHidden      string
-	FilesMore                     string
-	FilesShowHidden               string
+	CatFiles                                       string
+	FilesPanelAutoOpen                             string
+	FilesDirectoryTree                             string
+	FilesPreviewLimit                              string
+	FilesPreviewLimitDescription                   string
+	FilesWindowOrder                               string
+	FilesWindowOrderDescription                    string
+	FilesWindowLocalLeft                           string
+	FilesWindowRemoteLeft                          string
+	FilesOpenMode                                  string
+	FilesOpenModeDescription                       string
+	FilesOpenWindow                                string
+	FilesOpenTab                                   string
+	PanelMoveLeft, PanelMoveRight, PanelMoveBottom string
+	FilesParallel                                  string
+	FilesPathInput                                 string
+	FilesPathStyle                                 string
+	FilesPathDescription                           string
+	FilesPathBreadcrumbs                           string
+	FilesPathLabel                                 string
+	FilesPathPlaceholder                           string
+	FilesPathRequired                              string
+	FilesPathErrorTitle                            string
+	FilesPathNotFoundFmt                           string
+	FilesPathFailedFmt                             string
+	FilesFilterLabel                               string
+	FilesFilterPlaceholder                         string
+	FilesFilterClear                               string
+	FilesFilterCountFmt                            string
+	FilesBack                                      string
+	FilesForward                                   string
+	FilesRecent                                    string
+	FilesLoadedIncompleteFmt                       string
+	FilesLoadedFilterOnly                          string
+	FilesLoadedLimitFmt                            string
+	FilesLoadedSkippedFmt                          string
+	FilesLoadedReadErrorFmt                        string
+	FilesLoadedEmpty                               string
+	FilesLoadedNoneVisible                         string
+	FilesLoadedNoMatches                           string
+	FilesLoadedMatchesHidden                       string
+	FilesMore                                      string
+	FilesShowHidden                                string
 	// Searching the folders below the current one by name.
 	FilesSearchSubfolders           string
 	FilesSearchPlaceholder          string

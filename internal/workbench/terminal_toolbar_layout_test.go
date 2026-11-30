@@ -25,7 +25,10 @@ func TestSharedTerminalToolbarStaysAtWorkspaceOuterEdge(t *testing.T) {
 			id := state.deck.ActiveWorkspace()
 			context, _ := state.deck.Context(id)
 			context.MonitorOpen = true
-			context.MonitorWidth = 320 // the monitor's tool is with the session's, on that side
+			context.MonitorWidth = 320
+			// The monitor is docked beside the rail that stands at the outer edge
+			// on its side, to check that it keeps clear of the rail.
+			setPanelSide(t, state, sidePanelMonitor, position == terminalToolbarLeft)
 			context.Open = false
 			if err := state.deck.SetContext(id, context); err != nil {
 				t.Fatal(err)

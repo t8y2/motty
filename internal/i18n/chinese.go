@@ -2457,7 +2457,7 @@ var chineseTools = ToolsMessages{
 	FilesDownloadDirectorySavedFmt:       "下载文件将保存到 %s。",
 	FilesDownloadAskSaved:                "以后每次下载前都会询问保存位置。",
 	FilesDownloadDirectoryUnavailableFmt: "默认下载文件夹当前不可用：%s。请重新选择文件夹后继续。",
-	FilesMoveLeft:                        "移到左侧", FilesMoveRight: "移到右侧",
+	PanelMoveLeft:                        "移到左侧", PanelMoveRight: "移到右侧", PanelMoveBottom: "移到底部",
 	FilesPathLabel:                  "目录路径",
 	FilesPathPlaceholder:            "输入目录路径后按回车",
 	FilesPathRequired:               "请输入目录路径",

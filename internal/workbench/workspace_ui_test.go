@@ -524,10 +524,11 @@ func TestContextDividerPersistsWidthAndRestoresTerminalFocus(t *testing.T) {
 	if divider.Cursor != gfx.PointerCursorResizeHorizontal {
 		t.Fatalf("context divider cursor = %v", divider.Cursor)
 	}
-	base := state.baseWorkspacePixelBounds(size)
-	dragX := base.X + 400 + 0.5
+	pressX := divider.Bounds.X + divider.Bounds.Width/2
+	// The divider follows the pointer from where it was pressed.
+	dragX := pressX + 400 - state.panelExtent(sidePanelFiles, size)
 	y := divider.Bounds.Y + divider.Bounds.Height/2
-	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: divider.Bounds.X, Y: y, Viewport: size})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: pressX, Y: y, Viewport: size})
 	move := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: dragX, Y: y, Viewport: size})
 	release := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: dragX, Y: y, Viewport: size})
 	context, _ := state.deck.Context(state.deck.ActiveWorkspace())

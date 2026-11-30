@@ -512,14 +512,6 @@ const (
 	aiPanelDrawer
 )
 
-// aiPanelResize is the edge the panel is dragged by: the window the handle moves
-// in, where it sits in it, and how wide it is.
-type aiPanelResize struct {
-	window gfx.Rect
-	ratio  float32
-	handle float32
-}
-
 // declareAIPanel declares the assistant in the workbench page: one Part-named box
 // over the window, holding the panel at the rect this window gives it and, above
 // it, the open chip menus. The page names them, so pointer, key, wheel and text
@@ -537,10 +529,10 @@ func (state *State) declareAIPanel(c ui.C) {
 	c.Part(aiPanelPart)
 	ui.Stack(c).Absolute().Inset(0).Children(func() {
 		switch {
-		case state.aiSectionReserve(size) > 0:
+		case state.aiSection(size).ok:
 			panel.mode = aiPanelSection
 			state.declareAISectionPanel(c, size)
-		case state.aiReserve(state.deck.ActiveWorkspace(), size) > 0:
+		case state.aiDocked(state.deck.ActiveWorkspace(), size):
 			panel.mode = aiPanelDocked
 			state.declareAIDockedPanel(c, size)
 		default:
@@ -554,71 +546,54 @@ func (state *State) declareAIPanel(c ui.C) {
 // section makes room for, and its body inside it.
 func (state *State) declareAISectionPanel(c ui.C, size gfx.Size) {
 	panel, pal := &state.ai.panel, state.pal
-	reserve := state.aiSectionReserve(size)
-	bounds := gfx.Rect{
-		X: size.Width - reserve + sectionCardMargin, Y: windowBarHeight,
-		Width: reserve - 2*sectionCardMargin, Height: max(size.Height-windowBarHeight-sectionCardMargin-state.toolbarDockBottomReserve(false), 0),
-	}
-	bounds.X -= state.toolbarDockSideReserveFor(false, false)
-	dividerX := bounds.X - (sectionCardMargin+1)/2
-	if state.panelOnLeft(sidePanelAssistant) {
-		// Between the navigation and the section card, which keeps its margin
-		// on this side as well (declareShell).
-		bounds.X = state.toolbarDockSideReserveFor(true, false) + state.navigationRailWidth()
-		if !state.navigationRailShown() {
-			bounds.X += state.chrome.shellCardRight
-		}
-		dividerX = bounds.X + bounds.Width + (sectionCardMargin-1)/2
-	}
+	section := state.aiSection(size)
+	bounds := section.card
 	panel.rect = bounds
-	window := gfx.Rect{Y: bounds.Y, Width: size.Width, Height: bounds.Height}
-	panel.resize = aiPanelResize{window: window, ratio: dividerX / max(window.Width-1, 1), handle: sectionCardMargin}
+	state.declareDockHandle(c, sidePanelAssistant, bounds, aiTitleRow)
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(pal.workspace).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
 		state.declareAIPanelBody(c)
 	})
-	state.declareAIResize(c, gfx.Point{})
+	state.declareDockDivider(c, sidePanelAssistant, state.messages.AIPanel.ResizePanel, section.gap, gfx.Point{}, false)
 }
 
-// declareAIDockedPanel declares the column at the right of a workspace, where the
-// panes left it room.
+// declareAIDockedPanel declares the column beside the panes of a workspace, where
+// the panes left it room.
 func (state *State) declareAIDockedPanel(c ui.C, size gfx.Size) {
 	panel, pal := &state.ai.panel, state.pal
-	reserve := state.aiReserve(state.deck.ActiveWorkspace(), size)
-	inner := state.baseWorkspacePixelBounds(size)
-	bounds := gfx.Rect{
-		X: inner.X + inner.Width - reserve + 1, Y: windowBarHeight,
-		Width: reserve - 1, Height: inner.Height,
-	}
-	divider := inner.Width - reserve // from the panes' side of the window
-	if state.panelOnLeft(sidePanelAssistant) {
-		bounds.X, divider = inner.X, reserve-1
-	}
+	placement := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).at[sidePanelAssistant]
+	bounds := placement.Panel
 	panel.rect = bounds
-	window := gfx.Rect{X: inner.X, Y: windowBarHeight, Width: inner.Width, Height: inner.Height}
-	panel.resize = aiPanelResize{window: window, ratio: divider / max(window.Width-1, 1), handle: 8}
+	state.declareDockHandle(c, sidePanelAssistant, bounds, aiTitleRow)
 	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 		Background(pal.workspace).Children(func() {
 		state.declareAIPanelBody(c)
 	})
-	state.declareAIResize(c, gfx.Point{})
+	state.declareDockDivider(c, sidePanelAssistant, state.messages.AIPanel.ResizePanel, placement.Divider, gfx.Point{}, true)
 }
 
 // Use the workspace viewport so the drawer never covers the native title bar.
 func (state *State) declareAIDrawer(c ui.C, size gfx.Size) {
 	panel := &state.ai.panel
 	viewport := state.visibleWorkspacePixelBounds(size)
-	extent := state.aiPanelExtent(size)
-	drawerExtent := min(extent, size.Width*0.92)
-	contentWidth := min(drawerExtent, viewport.Width)
-	bounds := gfx.Rect{X: viewport.X + viewport.Width - contentWidth, Y: viewport.Y, Width: contentWidth, Height: viewport.Height}
-	side, divider := ui.DrawerRight, bounds.X-viewport.X
-	if state.panelOnLeft(sidePanelAssistant) {
-		bounds.X = viewport.X
-		side, divider = ui.DrawerLeft, contentWidth-1
+	side := state.panelDrawerSide(sidePanelAssistant)
+	extent := state.panelDrawerExtent(sidePanelAssistant, state.aiPreferredWidth(size), size)
+	var bounds, gap gfx.Rect
+	switch side {
+	case ui.DrawerLeft:
+		extent = min(extent, viewport.Width)
+		bounds = gfx.Rect{X: viewport.X, Y: viewport.Y, Width: extent, Height: viewport.Height}
+		gap = gfx.Rect{X: bounds.Right() - 1, Y: bounds.Y, Width: 1, Height: bounds.Height}
+	case ui.DrawerRight:
+		extent = min(extent, viewport.Width)
+		bounds = gfx.Rect{X: viewport.X + viewport.Width - extent, Y: viewport.Y, Width: extent, Height: viewport.Height}
+		gap = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: 1, Height: bounds.Height}
+	default:
+		extent = min(extent, viewport.Height)
+		bounds = gfx.Rect{X: viewport.X, Y: viewport.Y + viewport.Height - extent, Width: viewport.Width, Height: extent}
+		gap = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: 1}
 	}
 	panel.rect = bounds
-	panel.resize = aiPanelResize{window: viewport, ratio: divider / max(viewport.Width-1, 1), handle: 8}
 	// The page Drawer covers the window less its inset, so its scrim and dismiss
 	// target stop at the visible workspace, as the old drawer's viewport did.
 	inset := gfx.Insets{
@@ -627,10 +602,14 @@ func (state *State) declareAIDrawer(c ui.C, size gfx.Size) {
 		Bottom: size.Height - (viewport.Y + viewport.Height),
 	}
 	panel.drawerOpen = true
-	spec := ui.DrawerSpec{Side: side, Size: contentWidth, Inset: inset, NonModal: true}
+	drawerSize := bounds.Width
+	if side == ui.DrawerBottom {
+		drawerSize = bounds.Height
+	}
+	spec := ui.DrawerSpec{Side: side, Size: drawerSize, Inset: inset, NonModal: true}
 	if ui.Drawer(c, &panel.drawerOpen, "", spec, func() {
 		state.declareAIPanelBody(c)
-		state.declareAIResize(c, gfx.Point{X: bounds.X, Y: bounds.Y})
+		state.declareDockDivider(c, sidePanelAssistant, state.messages.AIPanel.ResizePanel, gap, gfx.Point{X: bounds.X, Y: bounds.Y}, false)
 	}, nil) {
 		c.After(state.closeAIPanel)
 	}
@@ -652,79 +631,11 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 		// one request once, so later frames leave the focus the user chose alone.
 		canvas.RequestFocus(hitAIInput)
 	case aiPanelDocked:
-		state.paintAIDockEdge(canvas)
+		state.paintPanelOuterEdge(canvas, sidePanelAssistant, state.ai.panel.rect)
 		state.paintAIDrop(canvas)
 	default:
 		state.paintAIDrop(canvas)
 	}
-}
-
-// paintAIDockEdge draws the docked column's boundary beside the window frame's
-// side rail. The frame takes the panel's workspace surface, so without the line
-// the panel and the empty rail below its tools read as one column. The pane
-// divider draws the same line on the panel's other side, and a panel that ends
-// at the window's own edge keeps the window's edge.
-func (state *State) paintAIDockEdge(canvas *gfx.Canvas) {
-	left := state.panelOnLeft(sidePanelAssistant)
-	if state.toolbarDockSideReserveFor(left, true) > 0 {
-		state.paintPanelSideEdge(canvas, state.ai.panel.rect, left)
-	}
-}
-
-// declareAIResize declares the panel's resize edge. Its resting 1px line is the
-// boundary between the docked column and the panes, as the files panel's
-// divider is; the section card keeps its own border instead. origin is where
-// the parent box's coordinates start, in window pixels.
-func (state *State) declareAIResize(c ui.C, origin gfx.Point) {
-	panel := &state.ai.panel
-	window := panel.resize.window
-	if window.Width <= 0 {
-		return
-	}
-	x := window.X + (window.Width-1)*panel.resize.ratio
-	handle := panel.resize.handle
-	theme := state.Theme()
-	line := gfx.Color{}
-	if panel.mode == aiPanelDocked {
-		line = theme.Border
-	}
-	// The hit strip starts half a pixel left of the resting line, as the
-	// Resizable it replaces did, so the line sits at its first whole pixel.
-	left := x - origin.X - (handle-1)/2
-	edge := (handle - 1) / 2
-	focused := c.Canvas() != nil && c.Canvas().FocusVisible() == hitAIDivider
-	pressed := c.Canvas() != nil && c.Canvas().Pressed() == hitAIDivider
-	hovered := c.Canvas() != nil && c.Canvas().Hovered() == hitAIDivider
-	ui.Column(c).Absolute().
-		Left(left).
-		Top(window.Y-origin.Y).
-		Width(handle).Height(window.Height).
-		HitWith(hitAIDivider, state.messages.AIPanel.ResizePanel, gfx.HitOptions{
-			Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal,
-		}).Children(func() {
-		// The old handle painted the focus ring first, the separator over it,
-		// then the hover or press line: the same order here.
-		if focused {
-			focus := theme.Ring
-			focus.Alpha *= 0.50
-			ui.Slot(c).Absolute().Left(-1).Top(-1).
-				Width(handle + 2).Height(window.Height + 2).
-				Radius(2).Background(focus)
-		}
-		if line.Alpha > 0 {
-			ui.Slot(c).Absolute().Left(edge).Top(0).
-				Width(1).Height(window.Height).Background(line)
-		}
-		if !focused && (hovered || pressed) {
-			accent := theme.Ring
-			if pressed {
-				accent = theme.Primary
-			}
-			ui.Slot(c).Absolute().Left(edge - 1).Top(-1).
-				Width(3).Height(window.Height + 2).
-				Radius(1).Background(accent)
-		}
-	})
 }
 
 // aiMenuOpen reports whether one of the chip menus is showing. A menu whose
@@ -917,12 +828,23 @@ func historyStyle(open bool) iconButtonStyle {
 	return iconButtonQuiet
 }
 
+// aiCompactHeight is the panel height under which the empty state shrinks to its
+// title.
+const aiCompactHeight = float32(480)
+
 // declareAIEmpty declares the panel before the first question: a third of the
 // free room above the icon, the title, the hint and the examples, and two thirds
 // below.
 func (state *State) declareAIEmpty(c ui.C) ui.Box {
 	pal := state.pal
 	title, hint, texts := state.aiEmptyTexts()
+	if state.ai.panel.rect.Height < aiCompactHeight {
+		// A short panel, at the bottom, has no room for the icon, the hint and
+		// the examples: the title says what the panel is for.
+		return ui.Column(c).Grow(1).FillWidth().Items(ui.Center).Justify(ui.Center).PadX(aiPad).Clip().Children(func() {
+			ui.Text(c, title).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.muted).TextCenter().Ellipsis()
+		})
+	}
 	return ui.Column(c).Grow(1).FillWidth().PadX(aiPad).Clip().Children(func() {
 		ui.Spacer(c).MinHeight(8)
 		ui.Column(c).Shrink(0).Children(func() {

@@ -298,16 +298,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	}
 	// The section and assistant are sibling cards, separated by the same margin
-	// the cards keep from the window's edges. The assistant stands on the side
-	// its tool is on (panel_side.go).
-	cardRight, cardAssistant := sectionCardMargin, float32(0)
-	if reserve := state.aiSectionReserve(size); reserve > 0 {
-		if state.panelOnLeft(sidePanelAssistant) {
-			cardAssistant = reserve - sectionCardMargin
-		} else {
-			cardRight = reserve
-		}
-	}
+	// the cards keep from the window's edges. The assistant stands on the edge it
+	// is docked to (dock_plan.go).
+	section := state.aiSection(size)
+	cardRight, cardAssistant, cardBottom := section.right, section.left, section.bottom
 	cardRight += state.toolbarDockSideReserveFor(false, false)
 	chrome.workspaceSlot, chrome.lockup = ui.Box{}, ui.Box{}
 	chrome.shellBackdrop = picture || (terminal && state.desktopTransparency() > 0)
@@ -317,6 +311,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellFullPage = fullPage
 	chrome.shellCardRight = cardRight
 	chrome.shellCardAssistant = cardAssistant
+	chrome.shellCardBottom = cardBottom
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -336,7 +331,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 
 	if terminal {
 		state.paintWorkspacePanes(canvas, size)
-		state.paintIndependentMonitor(canvas, size)
 		state.paintWorkspaceSideRail(canvas, size)
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
@@ -412,21 +406,24 @@ func (state *State) fileManagerPixelBounds(size gfx.Size) gfx.Rect {
 	if state.verticalTabsInRail() {
 		left = state.verticalTabsReserve(size)
 	}
-	right := sectionCardMargin
-	if reserve := state.aiSectionReserve(size); reserve > 0 {
-		if state.panelOnLeft(sidePanelAssistant) {
-			left += reserve - sectionCardMargin
-		} else {
-			right = reserve
-		}
-	}
+	section := state.aiSection(size)
+	right := section.right
+	left += section.left
 	left += state.toolbarDockSideReserveFor(true, false)
 	right += state.toolbarDockSideReserveFor(false, false)
 	return gfx.Rect{
 		X: left, Y: windowBarHeight,
 		Width:  max(size.Width-left-right, 0),
-		Height: max(size.Height-windowBarHeight-state.toolbarDockBottomReserve(false), 0),
+		Height: max(size.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-(section.bottom-sectionCardMargin), 0),
 	}
+}
+
+// sectionCardBottom is the margin under the section card.
+func (state *State) sectionCardBottom() float32 {
+	if state.chrome.shellCardBottom > 0 {
+		return state.chrome.shellCardBottom
+	}
+	return sectionCardMargin
 }
 
 // tooltipGap is the space between a control and the tooltip that names it. The
@@ -763,7 +760,7 @@ func (state *State) declareShell(c ui.C) {
 			} else {
 				cardLeft = chrome.shellCardRight
 			}
-			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, sectionCardMargin, cardLeft+chrome.shellCardAssistant).
+			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
 				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(pal.workspace)
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
@@ -842,6 +839,7 @@ func (state *State) declareShell(c ui.C) {
 	state.declareWorkspaceFocusDragOverlay(c)
 	state.declareWorkspaceCardDragOverlay(c)
 	state.declareToolbarDockDragOverlay(c)
+	state.declarePanelDockDragOverlay(c)
 	state.declareTransferProgressCards(c)
 }
 
@@ -1425,9 +1423,12 @@ type chromeLayout struct {
 	// shellCardAssistant is the room left of the section card that the
 	// assistant's card takes when it docks at the left.
 	shellCardAssistant float32
-	probePage          *ui.Page
-	probeView          func(ui.C)
-	probeInput         barGeometry
+	// shellCardBottom is the margin under the section card, which grows by the
+	// assistant's room when it is docked at the bottom.
+	shellCardBottom float32
+	probePage       *ui.Page
+	probeView       func(ui.C)
+	probeInput      barGeometry
 	// tabDragDropDraw, tabDragGhostDraw, tabDragHintDraw and tabDragEdgeDraw
 	// paint the hitless elements of a tab drag. They are made once, so a warm
 	// repaint declares the overlays without allocating a method value.

@@ -168,7 +168,7 @@ func TestToolbarAllOffHidesOnlyEntriesAndResetRestoresThem(t *testing.T) {
 	if _, ok := hitByID(&canvas, contextID(hitSFTPUp)); !ok {
 		t.Fatal("configuring the header removed path navigation")
 	}
-	for _, id := range []gfx.ID{hitSFTPPanelSide, hitSFTPClose} {
+	for _, id := range []gfx.ID{hitSFTPClose} {
 		if _, ok := hitByID(&canvas, contextID(id)); !ok {
 			t.Fatal("toolbar visibility hid a panel title control")
 		}

@@ -119,11 +119,8 @@ func TestSFTPPanelNativeSwitchKeepsConcurrentUploadAndDownloadAtDisplayScales(t 
 			}
 			defer preview.Close()
 			for range 4 {
-				hit, ok := findSnapshotHit(preview.Snapshot(), contextID(hitSFTPPanelSide))
-				if !ok {
-					t.Fatal("move control is unavailable during transfer")
-				}
-				if err := preview.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				state.flipPanelSide(sidePanelFiles)
+				if err := preview.Resize(1400, 900); err != nil {
 					t.Fatal(err)
 				}
 				if session.conn != conn || session.files != files || files.worker != worker || files.path != "/home/test" {

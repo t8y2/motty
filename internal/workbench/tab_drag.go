@@ -736,7 +736,7 @@ func (state *State) cancelTabDrag() {
 func (state *State) popupMenuOpen() bool {
 	return !state.popups.owner.IsZero() ||
 		state.tabMenu.open || state.terminalMenu.open || state.hostMenu.open ||
-		state.snippetMenu.open || state.localShellPicker.open || state.chipMenu.open
+		state.snippetMenu.open || state.localShellPicker.open || state.chipMenu.open || state.panelDockMenu.open
 }
 
 // dialogOrMenuOpen reports whether a dialog or a popup menu owns the pointer, so
@@ -761,6 +761,7 @@ func (state *State) reconcileDragHosts() {
 		if state.toolbarDock.drag.active {
 			state.toolbarDock.drag = toolbarDockDrag{}
 		}
+		state.panelDockDrag = panelDockDrag{}
 	}
 	if state.workspaceCardDrag.active && !state.workspaceCardDragHostOpen() {
 		state.workspaceCardDrag = workspaceCardDrag{}

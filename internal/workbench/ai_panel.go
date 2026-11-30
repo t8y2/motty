@@ -105,7 +105,6 @@ type aiDragKind uint8
 
 const (
 	aiDragNone aiDragKind = iota
-	aiDragWidth
 	aiDragHeight
 )
 
@@ -355,8 +354,8 @@ type aiPanel struct {
 	maxScroll float32  // largest scroll offset of the message list
 	maxTop    float32  // and of the history list
 
-	// fitted is the width the terminals were last sized for.
-	fitted float32
+	// fitted is the room the panel took when the terminals were last sized.
+	fitted gfx.Rect
 
 	input app.TextInput // the native editor of the message box, reused
 
@@ -424,7 +423,6 @@ type aiPanel struct {
 	// declared whether it declared it at all.
 	mode     aiPanelMode
 	declared bool
-	resize   aiPanelResize
 
 	// overDraw paints what the page's declaration left for the last pass: the
 	// hand-painted controls and the chrome over them. It runs on the page's
@@ -474,85 +472,105 @@ func (state *State) aiPanelVisible() bool {
 	return state.ai.open
 }
 
-// aiSectionReserve is the width the panel takes from the section beside it when
-// no host is open, and zero while a workspace exists: the panel then belongs to
-// the workspace's terminals (aiReserve).
-func (state *State) aiSectionReserve(size gfx.Size) float32 {
-	if state.terminalPage() {
-		return 0
-	}
-	if reserve := state.aiReserve(0, size); reserve > 0 {
-		// Replace the terminal divider with a gap between cards and an outer margin.
-		return reserve - 1 + 2*sectionCardMargin
-	}
-	return 0
+// aiDocked reports whether the open panel has its place beside the panes of the
+// workspace; when it has not, it is a drawer over them.
+func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
-// aiReserve is the width a docked panel takes from the panes of a workspace, its
-// divider included, or zero when the panel is closed or the window is too narrow
-// to share (it is then a drawer over the panes).
-func (state *State) aiReserve(workspaceID layoutcore.WorkspaceID, size gfx.Size) float32 {
-	if !state.ai.open || size.Width < aiDockAt {
-		return 0
-	}
-	panel := state.aiPanelExtent(size) + 1
-	if state.aiSharedWidth(workspaceID, size)-panel < aiMinTerminal {
-		return 0
-	}
-	return panel
+// aiSectionGeometry is how the panel stands beside a section, where it is a card
+// of its own and the section's card makes room for it.
+type aiSectionGeometry struct {
+	// ok is whether the panel stands beside the section; it does not on a
+	// terminal page, where it belongs to the workspace's terminals (aiDocked),
+	// or where there is no room for it.
+	ok bool
+	// card is the panel's card, gap the strip between it and the section's card,
+	// and area the room the two share.
+	card, gap, area gfx.Rect
+	// plan is the panel's place as the dock sees it, for sizing it by its edge.
+	plan dockPlan
+	// The margins the section's card keeps, which grow by the room the panel
+	// takes on the edge it is docked to.
+	right, left, bottom float32
 }
 
-// aiSharedWidth is the width the docked panel divides with the content beside it:
-// the panes of a workspace, which may have a context panel of their own, or a
-// section card, which sits under the fixed navigation rail. A workspace ID of
-// zero names a section, as aiSectionReserve does.
-func (state *State) aiSharedWidth(workspaceID layoutcore.WorkspaceID, size gfx.Size) float32 {
-	base := state.baseWorkspacePixelBounds(size)
-	if workspaceID == 0 {
-		return size.Width - state.navigationRailWidth() - state.toolbarDockSideReserve()
+// aiSection places the panel beside the section when no host is open. Replace the
+// terminal divider with a gap between cards and an outer margin.
+func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
+	m := sectionCardMargin
+	geometry := aiSectionGeometry{right: m, bottom: m}
+	if state.terminalPage() || !state.aiPanelVisible() {
+		return geometry
 	}
-	available := base.Width
-	available -= state.independentMonitorReserve(workspaceID, size)
-	if context, ok := state.deck.Context(workspaceID); ok && context.Open {
-		available -= state.contextPanelWidth(base, context) + 1
+	edge := state.panelEdge(sidePanelAssistant)
+	if size.Width < aiDockAt && edge != components.DockBottom {
+		return geometry
 	}
-	return available
-}
-
-// aiPanelExtent is the width of the docked panel: what the user dragged it to,
-// within the room the window has, or the default.
-func (state *State) aiPanelExtent(size gfx.Size) float32 {
-	if state.ai.panelWidth <= 0 {
-		return min(aiPanelWidth, size.Width*0.42)
+	left, right := state.toolbarDockSideReserveFor(true, false), state.toolbarDockSideReserveFor(false, false)
+	reserve := state.toolbarDockBottomReserve(false)
+	rail := state.navigationRailWidth()
+	area := gfx.Rect{X: left + rail, Y: windowBarHeight, Width: max(size.Width-left-rail-right, 0), Height: max(size.Height-windowBarHeight-reserve, 0)}
+	var level dockLevel
+	spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), area)
+	if edge != components.DockBottom {
+		spec.Min, spec.Keep = aiPanelMin, aiMinTerminal
+		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
-	least, most := state.aiPanelLimits(size)
-	return min(max(state.ai.panelWidth, least), most)
-}
-
-// aiPanelLimits is how narrow and how wide the panel may be: the content beside
-// it keeps its minimum, and nothing else caps it. A wide window therefore gives a
-// panel as wide as the user drags it, which long answers and code blocks need.
-func (state *State) aiPanelLimits(size gfx.Size) (least, most float32) {
-	workspaceID := state.deck.ActiveWorkspace()
-	if !state.terminalPage() {
-		workspaceID = 0
+	level.add(sidePanelAssistant, spec)
+	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	placement := plan.at[sidePanelAssistant]
+	if !placement.Docked {
+		return geometry
 	}
-	shared := state.aiSharedWidth(workspaceID, size) - aiMinTerminal - 1
-	if size.Width < aiDockAt || shared < aiPanelMin {
-		return aiPanelMin, max(size.Width*0.92, aiPanelMin)
+	height := max(size.Height-windowBarHeight-m-reserve, 0)
+	switch edge {
+	case components.DockLeft:
+		extent := placement.Panel.Width
+		x := left + rail
+		if !state.navigationRailShown() {
+			x += m
+		}
+		geometry.card = gfx.Rect{X: x, Y: windowBarHeight, Width: extent, Height: height}
+		geometry.gap = gfx.Rect{X: x + extent, Y: windowBarHeight, Width: m, Height: height}
+		geometry.left = extent + m
+	case components.DockRight:
+		extent := placement.Panel.Width
+		x := size.Width - right - extent - m
+		geometry.card = gfx.Rect{X: x, Y: windowBarHeight, Width: extent, Height: height}
+		geometry.gap = gfx.Rect{X: x - m, Y: windowBarHeight, Width: m, Height: height}
+		geometry.right = extent + 2*m
+	default:
+		extent := placement.Panel.Height
+		x := left + rail
+		if !state.navigationRailShown() {
+			x += m
+		}
+		y := size.Height - reserve - m - extent
+		width := max(size.Width-right-m-x, 0)
+		geometry.card = gfx.Rect{X: x, Y: y, Width: width, Height: extent}
+		geometry.gap = gfx.Rect{X: x, Y: y - m, Width: width, Height: m}
+		geometry.bottom = extent + 2*m
 	}
-	return aiPanelMin, max(shared, aiPanelMin)
+	geometry.ok, geometry.area = true, area
+	geometry.plan = plan
+	geometry.plan.at[sidePanelAssistant].Panel = geometry.card
+	geometry.plan.at[sidePanelAssistant].Divider = geometry.gap
+	return geometry
 }
 
 // aiPanelSync resizes the terminals when the panel's claim on the window
 // changed. Opening, closing and the posted events that open it all go through
 // here, so the rows and columns always follow what the panes are given.
 func (state *State) aiPanelSync() {
-	reserve := state.aiReserve(state.deck.ActiveWorkspace(), state.viewport)
-	if reserve == state.ai.panel.fitted {
+	var claim gfx.Rect
+	if state.aiPanelVisible() {
+		claim = state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).rect(sidePanelAssistant)
+	}
+	if claim == state.ai.panel.fitted {
 		return
 	}
-	state.ai.panel.fitted = reserve
+	state.ai.panel.fitted = claim
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 }
@@ -1051,15 +1069,11 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// user can edit it or press Enter.
 		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
 	}
-	if event.Kind == gfx.PointerDown && (event.Target == hitAIDivider || event.Target == hitAIComposerGrip) {
+	if event.Kind == gfx.PointerDown && event.Target == hitAIComposerGrip {
 		if event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone {
 			return gfx.EventResult{}, true
 		}
-		panel.drag = aiDragWidth
-		panel.dragFrom, panel.dragStart = event.X, panel.rect.Width
-		if event.Target == hitAIComposerGrip {
-			panel.drag, panel.dragFrom, panel.dragStart = aiDragHeight, event.Y, panel.boxHeight
-		}
+		panel.drag, panel.dragFrom, panel.dragStart = aiDragHeight, event.Y, panel.boxHeight
 		return state.aiDrag(event), true
 	}
 	if panel.drag == aiDragNone {
@@ -1088,16 +1102,6 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 func (state *State) aiDrag(event gfx.PointerEvent) gfx.EventResult {
 	ai, panel := &state.ai, &state.ai.panel
 	switch panel.drag {
-	case aiDragWidth:
-		least, most := state.aiPanelLimits(event.Viewport)
-		// The divider is the panel's edge toward the content: its left edge on
-		// the right side, its right edge on the left.
-		moved := panel.dragFrom - event.X
-		if state.panelOnLeft(sidePanelAssistant) {
-			moved = -moved
-		}
-		ai.panelWidth = min(max(panel.dragStart+moved, least), most)
-		state.aiPanelSync()
 	case aiDragHeight:
 		ai.composerHeight = max(panel.dragStart+panel.dragFrom-event.Y, 0)
 	}

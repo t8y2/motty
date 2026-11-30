@@ -562,10 +562,6 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.hideFilesPanel(session)
 		return
 	}
-	if id == hitSFTPPanelSide {
-		state.toggleSFTPPanelSide()
-		return
-	}
 	view := session.files
 	if view == nil {
 		return

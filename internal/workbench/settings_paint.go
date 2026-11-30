@@ -130,7 +130,7 @@ func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 		X:      left + rail,
 		Y:      windowBarHeight,
 		Width:  max(window.Width-left-rail-chrome.shellCardRight, 0),
-		Height: max(window.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-sectionCardMargin, 0),
+		Height: max(window.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-state.sectionCardBottom(), 0),
 	}.Inset(gfx.All(workspaceBorder))
 }
 
