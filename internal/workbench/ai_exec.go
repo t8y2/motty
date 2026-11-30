@@ -263,6 +263,18 @@ func (t *terminal) finishConsoleExec() {
 // because the wait timed out, was canceled, or the user pressed Ctrl-C. The
 // command may still be running on the remote side then, so an interrupt is sent.
 func (t *terminal) finishExec(end execEnd) {
+	t.finishExecShell(end, -1)
+}
+
+// endExecWithShell ends the running command because its shell went away. shellExit
+// is the status the shell exited with, or -1 when it is unknown (the
+// connection closed under it). The command runs in the user's interactive
+// shell, so a command that exits it, or fails under set -e, ends here.
+func (t *terminal) endExecWithShell(shellExit int) {
+	t.finishExecShell(endShell, shellExit)
+}
+
+func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 	timedOut, interrupt := end == endTimeout, end == endTimeout || end == endStop
 	exec := t.exec
 	if exec == nil {
@@ -279,7 +291,11 @@ func (t *terminal) finishExec(end execEnd) {
 	if exec.job != nil {
 		exec.job.finish(end, result.ExitCode)
 	}
-	exec.done <- gate.ExecResult{Output: result.Output, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: timedOut, Retained: result.Retained, RetainLost: result.RetainLost}
+	ended := gate.ExecResult{Output: result.Output, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: timedOut, Retained: result.Retained, RetainLost: result.RetainLost, ShellExitCode: -1}
+	if end == endShell && !result.Done {
+		ended.SessionEnded, ended.ShellExitCode = true, shellExit
+	}
+	exec.done <- ended
 }
 
 // userInterrupts reports whether keyboard input contains Ctrl-C, which ends the

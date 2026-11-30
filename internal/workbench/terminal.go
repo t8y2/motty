@@ -1558,13 +1558,21 @@ func (state *State) shellEnded(session *Session) {
 	}
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
 	err := t.shell.Err()
+	shellExit := -1
+	var exit interface{ ExitStatus() int }
+	switch {
+	case err == nil:
+		shellExit = 0
+	case errors.As(err, &exit):
+		shellExit = exit.ExitStatus()
+	}
 	t.shell.Close()
 	t.shell = nil
 	t.stopIdleKeepAlive()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
-	t.finishExec(endShell)
+	t.endExecWithShell(shellExit)
 	t.releasePromptWait()
 	t.recording.stop()
 	t.ended = true
@@ -1579,9 +1587,8 @@ func (state *State) shellEnded(session *Session) {
 		m := state.messages
 		t.write([]byte("\r\n"))
 		line := m.SessionEnded
-		var exit interface{ ExitStatus() int }
-		if errors.As(err, &exit) && exit.ExitStatus() != 0 {
-			line = fmt.Sprintf(m.SessionEndedStatusFmt, exit.ExitStatus())
+		if shellExit > 0 {
+			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
 		t.say(sgrMuted, line)
 		t.say(sgrMuted, m.SessionReconnectHint)

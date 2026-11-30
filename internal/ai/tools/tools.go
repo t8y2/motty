@@ -93,6 +93,12 @@ func DecodeRequestAgentMode(raw []byte) (RequestAgentModeArgs, error) {
 }
 
 // Tool names.
+// terminalCommandHint describes the command argument of the tools that type
+// into the user's terminal. The command runs in that interactive shell, not in
+// a child, so its state stays for later calls and anything that ends the shell
+// ends the user's session.
+const terminalCommandHint = "The shell command line, typed into the user's interactive shell: cd and variables carry over to later calls, and exit, exec or set -e end the user's session, so run a script that needs them in bash -c '...'."
+
 const (
 	NameListSessions   = "list_sessions"
 	NameListHosts      = "list_hosts"
@@ -170,7 +176,7 @@ var terminalSpecs = []Spec{
 		Description: "Run one command in the user's visible terminal session and return its output and, in a shell, its exit status. The user sees it run and may refuse it. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. Use it for a single non-interactive command; it must finish within the timeout. Do not start interactive programs.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
-			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"The shell command line to run."},` +
+			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"},` +
 			`"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":60,"description":"Give up waiting after this many seconds."}` +
 			`},"required":["command"],"additionalProperties":false}`),
 		Kind: Exec,
@@ -180,7 +186,7 @@ var terminalSpecs = []Spec{
 		Description: "Start one non-interactive shell command in the user's visible terminal without waiting, and return a job_id at once. For builds, installs and log watching that outlive a tool call. The user may refuse it. Read progress with terminal_poll, interrupt with terminal_stop. One job per terminal; it is never re-run automatically.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
-			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"The shell command line to run."}` +
+			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"}` +
 			`},"required":["command"],"additionalProperties":false}`),
 		Kind: Exec,
 	},
@@ -217,7 +223,7 @@ var terminalSpecs = []Spec{
 		Description: "Run the same command on several terminal sessions at once and return each session's output and, in a shell, exit status, labelled by session. Device consoles have none. The user approves the command once, seeing every target. Use it to check or change the same thing across hosts; use terminal_exec for one host. It must finish within the timeout on every host. Do not start interactive programs.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"sessions":{"type":"array","minItems":2,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256},"description":"Session ids from list_sessions, two to eight, each a host that is ready."},` +
-			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"The shell command line to run on every listed session."},` +
+			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"},` +
 			`"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":60,"description":"Give up waiting after this many seconds."}` +
 			`},"required":["sessions","command"],"additionalProperties":false}`),
 		Kind: Exec,
@@ -337,7 +343,10 @@ func Headless(options HeadlessOptions) []Spec {
 		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, IsDesktopTool(spec.Name), isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
 			continue
 		}
-		schema := strings.ReplaceAll(string(spec.Schema), sessionHint, hostHint)
+		// A headless command runs on an exec channel of its own: nothing
+		// carries over and nothing it does can end a terminal.
+		schema := strings.ReplaceAll(string(spec.Schema), terminalCommandHint, "The shell command line to run.")
+		schema = strings.ReplaceAll(schema, sessionHint, hostHint)
 		spec.Schema = json.RawMessage(strings.ReplaceAll(schema, manyHint, "Host ids from list_sessions, two to eight."))
 		switch spec.Name {
 		case NameListSessions:
