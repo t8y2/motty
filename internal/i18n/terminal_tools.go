@@ -943,7 +943,6 @@ type ToolsMessages struct {
 	MenuEncoding                    string
 	EncodingTipFmt                  string
 	StatusEncodingFmt               string
-	EncodingPaletteFmt              string
 	MenuSearchSelection             string
 	OutputSaveTitle                 string
 	OutputSavedFmt                  string

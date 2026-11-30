@@ -30,18 +30,22 @@ func hostEncoding(value string) string {
 	return value
 }
 
-// hostShowsEncoding reports whether the form asks for the remote encoding: it
-// belongs to the byte stream of a shell, which SSH, Telnet and Serial open and
-// the desktop protocols do not.
-func (state *State) hostShowsEncoding() bool {
-	if state.editor.moshTerminal() {
-		return false // mosh-server needs UTF-8
-	}
-	switch state.editor.protocol {
-	case protocolSSH, protocolTelnet, protocolSerial:
+// shellEncodingProtocol reports whether a host of the protocol has a remote
+// byte stream whose charset can be chosen: SSH, Telnet and Serial open a shell,
+// the desktop protocols and WSL do not, and mosh-server needs UTF-8.
+func shellEncodingProtocol(protocol hostProtocol, mosh bool) bool {
+	switch protocol {
+	case protocolSSH:
+		return !mosh
+	case protocolTelnet, protocolSerial:
 		return true
 	}
 	return false
+}
+
+// hostShowsEncoding reports whether the form asks for the remote encoding.
+func (state *State) hostShowsEncoding() bool {
+	return shellEncodingProtocol(state.editor.protocol, state.editor.moshTerminal())
 }
 
 // declareHostEncodingPicker declares the remote encoding as a page combobox:

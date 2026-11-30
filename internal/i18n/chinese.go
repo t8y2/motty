@@ -2837,7 +2837,6 @@ var chineseTools = ToolsMessages{
 	MenuEncoding:                    "终端编码",
 	EncodingTipFmt:                  "终端编码（%s）",
 	StatusEncodingFmt:               "终端编码已切换为 %s",
-	EncodingPaletteFmt:              "终端编码：%s",
 	MenuSearchSelection:             "用网页搜索所选内容",
 	OutputSaveTitle:                 "保存终端输出",
 	OutputSavedFmt:                  "终端输出已保存到 %s。",

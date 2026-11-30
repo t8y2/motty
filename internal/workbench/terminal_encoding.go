@@ -13,9 +13,8 @@ import (
 var encodingHits = tree.Feature("terminal-encoding")
 
 var (
-	hitTerminalEncoding        = tree.ID(encodingHits, "encoding")
-	hitTerminalEncodingMenu    = tree.Sub(encodingHits, tree.Name("encoding-menu-item"))
-	hitTerminalEncodingPalette = tree.Sub(encodingHits, tree.Name("encoding-palette"))
+	hitTerminalEncoding     = tree.ID(encodingHits, "encoding")
+	hitTerminalEncodingMenu = tree.Sub(encodingHits, tree.Name("encoding-menu-item"))
 )
 
 // encodingMenu is the popover under the terminal toolbar's encoding button,
@@ -27,9 +26,10 @@ type encodingMenu struct {
 }
 
 // sessionSupportsEncoding reports whether a terminal session can switch its
-// byte-stream character encoding while running. Mosh requires UTF-8 on the wire.
+// byte-stream character encoding while running: the hosts whose form offers an
+// encoding, so WSL, local shells and mosh (which needs UTF-8) do not.
 func (state *State) sessionSupportsEncoding(session *Session) bool {
-	return session != nil && session.term != nil && !session.host.mosh()
+	return session != nil && session.term != nil && shellEncodingProtocol(session.host.Protocol, session.host.mosh())
 }
 
 // sessionEncodingName is the display name of the encoding currently active on
@@ -59,27 +59,18 @@ func (state *State) encodingToolHint(session *Session) string {
 }
 
 // setSessionEncoding switches the character encoding of a running terminal
-// session immediately. Subsequent output from the shell is decoded with the new
-// charset and subsequent input is encoded with it, so refreshing the screen
-// (for example with Ctrl+L) redraws cleanly in the new encoding.
+// session immediately: later output is decoded and later input is encoded with
+// the new charset. The choice belongs to this tab, which keeps it when its shell
+// reconnects; the saved host is not changed, and neither are other tabs on it.
+// Text already on the screen stays as it was decoded.
 func (state *State) setSessionEncoding(session *Session, encoding string) bool {
 	if !state.sessionSupportsEncoding(session) || !charset.Valid(encoding) {
 		return false
 	}
 	canonical := hostEncoding(encoding)
 	session.term.setEncoding(canonical)
-	if index := state.hostIndex(session.HostID); index >= 0 {
-		updated := state.hosts[index]
-		if updated.Encoding != canonical {
-			updated.Encoding = canonical
-			state.replaceHost(index, state.hosts[index], updated)
-			state.save()
-		}
-	} else {
-		session.host.Encoding = canonical
-	}
+	session.host.Encoding = canonical
 	session.reusePolicy = reusePolicyFor(session.host)
-	state.fitTerminal(session)
 	state.status = fmt.Sprintf(state.messages.Tools.StatusEncodingFmt, pickerEncodingValue(canonical))
 	state.pendingFocus = state.activeTerminalFocusHit()
 	return true
@@ -157,14 +148,6 @@ func (state *State) clickTerminalEncoding(id gfx.ID) bool {
 		state.encodingMenu.open = false
 		if index >= 0 && index < len(charset.Encodings) {
 			if session, found := state.sessionByIDPointer(state.encodingMenu.session); found {
-				state.setSessionEncoding(session, charset.Encodings[index])
-			}
-		}
-		return true
-	}
-	if index, ok := id.In(hitTerminalEncodingPalette); ok {
-		if index >= 0 && index < len(charset.Encodings) {
-			if session, found := state.sessionByIDPointer(state.activeSessionID); found {
 				state.setSessionEncoding(session, charset.Encodings[index])
 			}
 		}

@@ -2837,7 +2837,6 @@ var traditionalTools = ToolsMessages{
 	MenuEncoding:                    "終端機編碼",
 	EncodingTipFmt:                  "終端機編碼（%s）",
 	StatusEncodingFmt:               "終端機編碼已切換為 %s",
-	EncodingPaletteFmt:              "終端機編碼：%s",
 	MenuSearchSelection:             "用網頁搜尋所選內容",
 	OutputSaveTitle:                 "儲存終端機輸出",
 	OutputSavedFmt:                  "終端機輸出已儲存到 %s。",

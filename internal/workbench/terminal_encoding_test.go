@@ -140,7 +140,7 @@ func TestShellConfigKeepsUTF8LocaleByDefault(t *testing.T) {
 	}
 }
 
-func TestLiveEncodingSwitchDecodesAfterCtrlLAndEncodesInput(t *testing.T) {
+func TestLiveEncodingSwitchDecodesAfterRedrawAndEncodesInput(t *testing.T) {
 	state, _, _, shell := encodingLiveSession(t, "")
 	session := &state.sessions[0]
 
@@ -158,8 +158,8 @@ func TestLiveEncodingSwitchDecodesAfterCtrlLAndEncodesInput(t *testing.T) {
 	if session.term.encoding != "GB18030" || session.host.Encoding != "GB18030" {
 		t.Fatalf("session encoding = (%q, %q), want GB18030", session.term.encoding, session.host.Encoding)
 	}
-	if state.hosts[0].Encoding != "GB18030" {
-		t.Fatalf("saved host encoding = %q, want GB18030", state.hosts[0].Encoding)
+	if state.hosts[0].Encoding != "" {
+		t.Fatalf("switching a live session changed the saved host to %q", state.hosts[0].Encoding)
 	}
 	if !strings.Contains(state.status, "GB18030") {
 		t.Fatalf("status = %q, want GB18030 mention", state.status)
@@ -168,7 +168,7 @@ func TestLiveEncodingSwitchDecodesAfterCtrlLAndEncodesInput(t *testing.T) {
 		t.Fatalf("focus was not restored to active terminal after switching encoding")
 	}
 
-	// Simulate Ctrl+L redraw from the remote shell in GB18030.
+	// The remote shell redraws in GB18030.
 	shell.say("\x1b[2J\x1b[H" + string(gbkBytes(t, "总计 中文目录\r\n")))
 	state.Wake()
 	screen := screenText(state, 0)
@@ -290,5 +290,34 @@ func TestMoshSessionDisablesLiveEncodingSwitch(t *testing.T) {
 	tool, ok := offeredTerminalTool(state, hitTerminalEncoding)
 	if !ok || !tool.disabled {
 		t.Fatalf("mosh encoding tool = %+v, want disabled", tool)
+	}
+}
+
+func TestLiveEncodingSwitchOffersOnlyShellHosts(t *testing.T) {
+	state, _, _, _ := encodingLiveSession(t, "")
+	session := &state.sessions[0]
+	for _, protocol := range []hostProtocol{protocolSSH, protocolTelnet, protocolSerial} {
+		session.host.Protocol = protocol
+		if !state.sessionSupportsEncoding(session) {
+			t.Fatalf("protocol %d must offer the live encoding switch", protocol)
+		}
+	}
+	session.host.Protocol = protocolWSL
+	if state.sessionSupportsEncoding(session) || state.setSessionEncoding(session, "GBK") {
+		t.Fatal("a WSL session has no remote charset to switch")
+	}
+}
+
+func TestLiveEncodingSwitchStaysWithItsTab(t *testing.T) {
+	state, _, _, _ := encodingLiveSession(t, "")
+	session := &state.sessions[0]
+	if !state.setSessionEncoding(session, "GBK") {
+		t.Fatal("setSessionEncoding(GBK) returned false")
+	}
+	if session.host.Encoding != "GBK" {
+		t.Fatalf("tab host encoding = %q; a reconnect of the tab would lose the choice", session.host.Encoding)
+	}
+	if state.hosts[0].Encoding != "" {
+		t.Fatalf("saved host encoding = %q, want it untouched", state.hosts[0].Encoding)
 	}
 }

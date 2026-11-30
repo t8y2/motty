@@ -2837,7 +2837,6 @@ var englishTools = ToolsMessages{
 	MenuEncoding:                    "Character encoding",
 	EncodingTipFmt:                  "Character encoding (%s)",
 	StatusEncodingFmt:               "Terminal encoding set to %s",
-	EncodingPaletteFmt:              "Encoding: %s",
 	MenuSearchSelection:             "Search the web for selection",
 	OutputSaveTitle:                 "Save terminal output",
 	OutputSavedFmt:                  "Saved the terminal output to %s.",

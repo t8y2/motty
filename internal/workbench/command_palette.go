@@ -7,8 +7,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
-
-	"motty/internal/charset"
 )
 
 // commandPaletteHits is the place of the controls this file paints.
@@ -236,16 +234,6 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.Completion.Title, hitCompletionOpen)
 		palette.add(messages.ConnRetry, hitConnRetry)
 		palette.add(messages.ConnExportLog, hitConnExport)
-		if session, _ := state.sessionByIDPointer(state.activeSessionID); state.sessionSupportsEncoding(session) {
-			for index, enc := range charset.Encodings {
-				label := fmt.Sprintf(messages.Tools.EncodingPaletteFmt, state.hostEncodingLabel(enc))
-				palette.entries = append(palette.entries, commandPaletteEntry{
-					label:  label,
-					search: strings.ToLower(label + " " + charset.Search(enc)),
-					target: hitTerminalEncodingPalette.At(index),
-				})
-			}
-		}
 		if state.broadcastOn() {
 			palette.add(messages.Tools.BroadcastStop, hitBroadcastTab)
 		} else {
