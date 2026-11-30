@@ -43,7 +43,10 @@ func (state *State) copyConnectionText(value string) {
 	}
 	if err := state.options.SetClipboardText(value); err != nil {
 		state.status = err.Error()
+		return
 	}
+	// A non-sensitive copy replaces whatever secret was scheduled to expire.
+	state.stopSecretClipboardClear()
 }
 
 // contextMenuTheme is the theme the right-click menus are measured and painted
