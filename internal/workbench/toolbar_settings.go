@@ -273,7 +273,10 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 	case hitToolbarLatency:
 		return m.Tools.LatencyRow
 	case hitProcessToolsOpen:
-		return m.Tools.RemoteTabProcesses
+		// The tools panel holds containers as well as processes, and the sidebar
+		// entry names it after both: the toolbar button is the same panel, so the
+		// customization list wears the same name.
+		return m.Tools.RemoteMenu
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:
