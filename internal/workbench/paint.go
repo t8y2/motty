@@ -1136,24 +1136,7 @@ func (state *State) declareWorkspaceTab(c ui.C, workspace layoutcore.WorkspaceIn
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
 	if !editing {
 		// A tooltip must not cover the field the name is being typed in.
-		tabOptions.Hint = label
-		if workspace.Locked {
-			tabOptions.Hint = m.TabLockedHint
-		}
-		if directory := state.tabDirectory(workspace); directory != "" {
-			if tabOptions.Hint != "" && workspace.Locked {
-				tabOptions.Hint += "\n" + directory
-			} else {
-				tabOptions.Hint = directory
-			}
-		}
-		// A desktop keeps its size and protection in the status line under the
-		// picture, which the host may have hidden: the tab says it on hover instead.
-		if session := state.tabSession(workspace); session != nil && session.desk != nil {
-			if hint := state.desktopStripLeft(session.desk, session); hint != "" {
-				tabOptions.Hint = hint
-			}
-		}
+		tabOptions.Hint = state.workspaceTabHint(workspace, label)
 	}
 	if editing {
 		// The tab under the field is not a second focusable control: the field
@@ -1239,6 +1222,39 @@ func (state *State) declareWorkspaceTab(c ui.C, workspace layoutcore.WorkspaceIn
 	})
 	entry.compact = compact
 	return entry
+}
+
+// workspaceTabHint returns the hover tooltip and accessibility hint for a
+// workspace tab, combining lock status, directory path or desktop status
+// without dropping the tab's full name.
+func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
+	hint := label
+	if workspace.Locked {
+		hint = state.messages.TabLockedHint
+	}
+	if directory := state.tabDirectory(workspace); directory != "" {
+		if hint != "" && workspace.Locked {
+			hint += "\n" + directory
+		} else {
+			hint = directory
+		}
+	}
+	// A desktop keeps its size and protection in the status line under the
+	// picture, which the host may have hidden: the tab says it on hover instead,
+	// below the tab's full name.
+	if session := state.tabSession(workspace); session != nil && session.desk != nil {
+		if strip := state.desktopStripLeft(session.desk, session); strip != "" {
+			switch {
+			case workspace.Locked && label != "" && hint != "":
+				hint += "\n" + label + "\n" + strip
+			case hint != "":
+				hint += "\n" + strip
+			default:
+				hint = strip
+			}
+		}
+	}
+	return hint
 }
 
 // barButton declares a square icon button of the window bar. These buttons do not
