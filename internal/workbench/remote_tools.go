@@ -254,7 +254,10 @@ type remoteToolsView struct {
 
 	loading  bool
 	noDocker bool
-	auto     remoteAutoRefresh
+	// needsPrivilege is set when the engine refused the login user's access to
+	// its socket, so the empty state offers the sudo switch.
+	needsPrivilege bool
+	auto           remoteAutoRefresh
 	// serial identifies the request whose answer may be applied; an answer to an
 	// older one is dropped.
 	serial uint32
@@ -732,6 +735,7 @@ func (state *State) refreshRemoteTools() {
 			if tab != remoteProcesses {
 				view.noDocker = errors.Is(err, remotetools.ErrNoContainerRuntime)
 			}
+			view.needsPrivilege = tab != remoteProcesses && errors.Is(err, remotetools.ErrContainerPermission)
 			if err != nil {
 				view.failed, view.status = true, state.remoteErrorText(err)
 				view.stale = !view.collectedAt.IsZero()

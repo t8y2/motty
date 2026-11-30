@@ -633,3 +633,20 @@ func TestSaveCommandQuotesThePathAndRefusesWhatEndsTheLine(t *testing.T) {
 		t.Error("an invalid reference must be refused")
 	}
 }
+
+func TestContainerPermissionDeniedIsRecognizedFromTheEnginesWording(t *testing.T) {
+	for _, output := range []string{
+		"permission denied while trying to connect to the docker API at unix:///var/run/docker.sock\n",
+		"Got permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get ...\n",
+		"Error: permission denied: unix:///run/user/1000/podman/podman.sock\n",
+	} {
+		_, err := Containers(context.Background(), &fixedRunner{output: output, err: errors.New("exit status 1")})
+		if !errors.Is(err, ErrContainerPermission) || errors.Is(err, ErrNoContainerRuntime) {
+			t.Errorf("%q: %v", output, err)
+		}
+	}
+	other := &Failure{Message: "permission denied: /etc/shadow", Err: errors.New("exit status 1")}
+	if errors.Is(other, ErrContainerPermission) {
+		t.Fatal("an unrelated permission error offered privilege")
+	}
+}
