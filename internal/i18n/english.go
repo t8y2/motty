@@ -2482,7 +2482,6 @@ var englishTools = ToolsMessages{
 	FilesLoadedMatchesHidden:        "Matches are hidden; show hidden files to see them",
 	FilesMore:                       "More file actions",
 	FilesShowHidden:                 "Show hidden files",
-	FilesHideHidden:                 "Hide hidden files",
 	FilesSearchSubfolders:           "Include subfolders",
 	FilesSearchPlaceholder:          "Search this folder and its subfolders",
 	FilesSearchScanningFmt:          "Matches %d · read %d…",

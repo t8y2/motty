@@ -18,7 +18,6 @@ var (
 	hitSFTPHiddenToggle = tree.ID(sftpHits, "sftp-hidden-toggle")
 	hitSFTPHeaderMore   = tree.ID(sftpHits, "sftp-header-more")
 	hitSFTPHeaderFilter = tree.ID(sftpHits, "sftp-header-filter")
-	hitSFTPHeaderHidden = tree.ID(sftpHits, "sftp-header-hidden")
 	hitSFTPHeaderFollow = tree.ID(sftpHits, "sftp-header-follow")
 	hitSFTPHeaderEditor = tree.ID(sftpHits, "sftp-header-editor")
 	hitSFTPCoverage     = tree.ID(sftpHits, "sftp-local-coverage")

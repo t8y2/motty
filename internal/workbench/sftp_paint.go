@@ -193,15 +193,11 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	moveIcon, moveHint := state.sftpPanelMoveAction()
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
 	// Reserve More and the gaps on either side of the flexible spacer before
-	// fitting actions. The eye that reports hidden entries on screen keeps its
-	// slot too: it is their status affordance, not just another action.
+	// fitting actions. The hidden-files toggle keeps its slot too: a toggle
+	// stays where it was pressed, and its highlight is the state.
 	const gap = float32(4)
-	hidden := folder.showHidden
 	width := max(s.bounds.Width-2*sftpPad, 0)
-	capacity := max(int((width-sftpHeaderButton-gap)/(sftpHeaderButton+gap)), 0)
-	if hidden {
-		capacity = max(capacity-1, 0)
-	}
+	capacity := max(int((width-sftpHeaderButton-gap)/(sftpHeaderButton+gap))-1, 0)
 	visible := min(len(headerTools), capacity)
 	count := len(headerTools) - visible
 	for i := 0; i < count; i++ {
@@ -209,9 +205,11 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	}
 	s.overflowTools = s.overflow[:count]
 	headerTools = headerTools[:visible]
-	if hidden {
-		headerTools = append(headerTools, barTool{id: hitSFTPHiddenToggle, icon: iconEye, hint: messages.Tools.FilesHideHidden, style: iconButtonActive})
+	hiddenStyle := iconButtonQuiet
+	if folder.showHidden {
+		hiddenStyle = iconButtonActive
 	}
+	headerTools = append(headerTools, barTool{id: hitSFTPHiddenToggle, icon: iconEye, hint: messages.Tools.FilesShowHidden, style: hiddenStyle})
 
 	// icon declares an icon button where it goes; it is painted after Draw.
 	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
@@ -1547,16 +1545,6 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 		}
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
-	// A toggle with a button on the bar is not repeated here: the menu carries
-	// it only while the bar does not. The eye is on the bar while hidden entries
-	// show, so the row is how they are turned on.
-	if !state.sftpHeaderToolShown(hitSFTPHiddenToggle) {
-		hiddenIcon, hiddenLabel := uint8(iconEyeOff), tools.FilesShowHidden
-		if folder.showHidden {
-			hiddenIcon, hiddenLabel = iconEye, tools.FilesHideHidden
-		}
-		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderHidden, Label: hiddenLabel, Icon: lucideIcons[hiddenIcon], Kind: components.ContextMenuCheckbox, Checked: folder.showHidden})
-	}
 	if !state.sftpHeaderToolShown(hitSFTPFollowToggle) {
 		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFollow, Label: tools.FilesFollow, Icon: lucideIcons[iconFollowFolder], Kind: components.ContextMenuCheckbox, Checked: !state.sftpFollowOff})
 	}

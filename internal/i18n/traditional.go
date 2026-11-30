@@ -2482,7 +2482,6 @@ var traditionalTools = ToolsMessages{
 	FilesLoadedMatchesHidden:        "符合項已隱藏，顯示隱藏檔案後可檢視",
 	FilesMore:                       "更多檔案操作",
 	FilesShowHidden:                 "顯示隱藏檔案",
-	FilesHideHidden:                 "隱藏隱藏檔案",
 	FilesSearchSubfolders:           "包含子資料夾",
 	FilesSearchPlaceholder:          "搜尋此資料夾及其子資料夾",
 	FilesSearchScanningFmt:          "符合 %d 項 · 已讀取 %d 項…",

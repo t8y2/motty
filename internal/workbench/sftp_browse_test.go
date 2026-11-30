@@ -581,7 +581,7 @@ func TestSFTPBrowseIntegratesWithIndependentFiltersAndHeaderMenus(t *testing.T) 
 		t.Fatal(err)
 	}
 	dualClickID(t, view, sftpWindowMore[0])
-	for _, id := range []gfx.ID{sftpWindowNewFolder[0], sftpWindowFilterToggle[0], sftpWindowHeaderHidden[0]} {
+	for _, id := range []gfx.ID{sftpWindowNewFolder[0], sftpWindowFilterToggle[0]} {
 		dualHitLabel(t, view, w.headerMenuRowLabel(0, id))
 	}
 	if err := view.Keys("escape"); err != nil {

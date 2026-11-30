@@ -577,7 +577,6 @@ type ToolsMessages struct {
 	FilesLoadedMatchesHidden      string
 	FilesMore                     string
 	FilesShowHidden               string
-	FilesHideHidden               string
 	// Searching the folders below the current one by name.
 	FilesSearchSubfolders           string
 	FilesSearchPlaceholder          string

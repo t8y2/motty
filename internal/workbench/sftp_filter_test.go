@@ -182,12 +182,12 @@ func TestSFTPHiddenLocalDefaultsOffAndToggleHasVisibleState(t *testing.T) {
 	if view.lfolder.showHidden || fmt.Sprint(rowNames(view.lfolder.rows)) != "[visible.txt]" || len(view.lfolder.allRows) != 3 {
 		t.Fatalf("local hidden default=%v rows=%v complete=%v", view.lfolder.showHidden, rowNames(view.lfolder.rows), rowNames(view.lfolder.allRows))
 	}
-	assertSFTPHiddenToggleLabel(t, state, state.messages.Tools.FilesShowHidden)
-	state.Click(contextID(hitSFTPHeaderHidden))
+	assertSFTPHiddenToggle(t, state)
+	state.Click(hitSFTPHiddenToggle)
 	if !view.lfolder.showHidden || len(view.lfolder.rows) != 3 {
 		t.Fatalf("shown hidden=%v rows=%v", view.lfolder.showHidden, rowNames(view.lfolder.rows))
 	}
-	assertSFTPHiddenToggleLabel(t, state, state.messages.Tools.FilesHideHidden)
+	assertSFTPHiddenToggle(t, state)
 	clickSFTPLocalRow(t, state, view, ".secret")
 	state.Click(hitSFTPHiddenToggle)
 	if view.lfolder.showHidden || selectedSFTPCount(view) != 0 || fmt.Sprint(rowNames(view.lfolder.rows)) != "[visible.txt]" {
@@ -265,27 +265,15 @@ func TestSFTPHiddenChoiceSurvivesRestart(t *testing.T) {
 	}
 }
 
-func assertSFTPHiddenToggleLabel(t *testing.T, state *State, want string) {
+// assertSFTPHiddenToggle checks the panel's hidden-files toggle: it is on the
+// bar whether or not hidden entries show, and keeps one name in both states.
+func assertSFTPHiddenToggle(t *testing.T, state *State) {
 	t.Helper()
 	var canvas gfx.Canvas
-	if want == state.messages.Tools.FilesShowHidden {
-		state.Click(contextID(hitSFTPHeaderMore))
-	}
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	if want == state.messages.Tools.FilesShowHidden {
-		session, ok := state.sessionByIDPointer(state.activeSessionID)
-		if !ok || session.files == nil {
-			t.Fatal("no active session")
-		}
-		hit, ok := canvasMenuHit(&canvas, state.panelMenuRowLabel(session.files, contextID(hitSFTPHeaderHidden)))
-		if !ok || hit.Label != want {
-			t.Fatalf("hidden toggle=%+v, present=%v, want label %q", hit, ok, want)
-		}
-		return
-	}
 	hit, ok := hitByID(&canvas, contextID(hitSFTPHiddenToggle))
-	if !ok || hit.Label != want {
-		t.Fatalf("hidden toggle=%+v, present=%v, want label %q", hit, ok, want)
+	if !ok || hit.Label != state.messages.Tools.FilesShowHidden {
+		t.Fatalf("hidden toggle=%+v, present=%v, want label %q", hit, ok, state.messages.Tools.FilesShowHidden)
 	}
 }
 
@@ -368,8 +356,8 @@ func TestSFTPHeaderOverflowUsesMoreMenuForSecondaryFolderControls(t *testing.T) 
 	if _, ok := hitByID(canvas, contextID(hitSFTPFilterToggle)); ok {
 		t.Fatal("filter toggle still consumes the narrow header")
 	}
-	if _, ok := hitByID(canvas, contextID(hitSFTPHiddenToggle)); ok {
-		t.Fatal("disabled hidden toggle still consumes the narrow header")
+	if _, ok := hitByID(canvas, contextID(hitSFTPHiddenToggle)); !ok {
+		t.Fatal("the hidden-files toggle left the narrow header")
 	}
 	if !containsCanvasText(canvas, state.messages.SFTPFiles) {
 		t.Fatal("file panel title was clipped out of the narrow header")
@@ -380,21 +368,20 @@ func TestSFTPHeaderOverflowUsesMoreMenuForSecondaryFolderControls(t *testing.T) 
 	if !containsCanvasHitLabel(canvas, gfx.RoleMenuItem, state.messages.Tools.FilesFilterLabel) {
 		t.Fatal("more menu has no filter action")
 	}
-	if !containsCanvasHitLabel(canvas, gfx.RoleMenuItem, state.messages.Tools.FilesShowHidden) {
-		t.Fatal("more menu has no hidden-file action")
+	if containsCanvasHitLabel(canvas, gfx.RoleMenuItem, state.messages.Tools.FilesShowHidden) {
+		t.Fatal("more menu repeats the hidden-files toggle on the bar")
 	}
 	state.Click(contextID(hitSFTPHeaderFilter))
 	if !session.files.sftpFolder.filterOpen {
 		t.Fatal("more menu filter action did not open the filter")
 	}
-	state.Click(contextID(hitSFTPHeaderMore))
-	state.Click(contextID(hitSFTPHeaderHidden))
+	state.Click(contextID(hitSFTPHiddenToggle))
 	if !session.files.sftpFolder.showHidden {
-		t.Fatal("more menu hidden-file action did not enable hidden entries")
+		t.Fatal("the hidden-files toggle did not enable hidden entries")
 	}
 	canvas, _ = paintedTexts(state)
 	if _, ok := hitByID(canvas, contextID(hitSFTPHiddenToggle)); !ok {
-		t.Fatal("enabled hidden state is not visible in the header")
+		t.Fatal("the hidden-files toggle left the header once pressed")
 	}
 }
 

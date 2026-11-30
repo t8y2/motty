@@ -3689,8 +3689,6 @@ func (state *State) clickSFTPPanelHeaderAction(session *Session, view *sftpView,
 		state.clickSFTPFilter(view, hitSFTPFilterToggle)
 	case hitSFTPHeaderEditor:
 		state.openSFTPInEditor(view)
-	case hitSFTPHeaderHidden:
-		state.clickSFTPFilter(view, hitSFTPHiddenToggle)
 	case hitSFTPHeaderFollow:
 		state.toggleSFTPFollow(session)
 	case hitSFTPCalculateDirectorySize:

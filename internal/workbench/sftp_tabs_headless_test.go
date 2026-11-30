@@ -358,22 +358,19 @@ func TestSFTPFileTabEventsRouteThroughTheWorkbenchPage(t *testing.T) {
 	if !w.view.lfolder.headerMenuOpen {
 		t.Fatal("the tab's More menu did not open")
 	}
-	hidden, ok := snapshotMenuHit(preview, w.headerMenuRowLabel(0, sftpWindowHeaderHidden[0]))
+	filter, ok := snapshotMenuHit(preview, w.headerMenuRowLabel(0, sftpWindowFilterToggle[0]))
 	if !ok {
 		t.Fatal("the tab's More menu is not painted by the workbench page")
 	}
-	wasHidden := w.view.lfolder.showHidden
-	if err := preview.Click(hidden.Bounds.X+hidden.Bounds.Width/2, hidden.Bounds.Y+hidden.Bounds.Height/2); err != nil {
+	wasOpen := w.view.lfolder.filterOpen
+	if err := preview.Click(filter.Bounds.X+filter.Bounds.Width/2, filter.Bounds.Y+filter.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
 	if err := preview.Driver().Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if w.view.lfolder.showHidden == wasHidden || w.view.lfolder.headerMenuOpen {
-		t.Fatalf("the menu row did not act on the tab: hidden=%t->%t open=%t", wasHidden, w.view.lfolder.showHidden, w.view.lfolder.headerMenuOpen)
-	}
-	if state.sftpLocalShowHidden != w.view.lfolder.showHidden {
-		t.Fatalf("the tab's choice was not remembered: saved=%t shown=%t", state.sftpLocalShowHidden, w.view.lfolder.showHidden)
+	if w.view.lfolder.filterOpen == wasOpen || w.view.lfolder.headerMenuOpen {
+		t.Fatalf("the menu row did not act on the tab: filter=%t->%t open=%t", wasOpen, w.view.lfolder.filterOpen, w.view.lfolder.headerMenuOpen)
 	}
 }
 

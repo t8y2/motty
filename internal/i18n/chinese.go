@@ -2482,7 +2482,6 @@ var chineseTools = ToolsMessages{
 	FilesLoadedMatchesHidden:        "匹配项已隐藏，显示隐藏文件后可查看",
 	FilesMore:                       "更多文件操作",
 	FilesShowHidden:                 "显示隐藏文件",
-	FilesHideHidden:                 "隐藏隐藏文件",
 	FilesSearchSubfolders:           "包含子文件夹",
 	FilesSearchPlaceholder:          "搜索此文件夹及其子文件夹",
 	FilesSearchScanningFmt:          "匹配 %d 项 · 已读取 %d 项…",

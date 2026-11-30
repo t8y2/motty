@@ -57,12 +57,11 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 				session.files.active().showHidden = hidden
 				var canvas gfx.Canvas
 				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-				if hidden {
-					// The eye is the status affordance for hidden entries on
-					// screen; narrowing must not take it away with the actions.
-					if _, ok := hitByID(&canvas, contextID(hitSFTPHiddenToggle)); !ok {
-						t.Fatalf("side=%v width=%v: the hidden-files indicator left the toolbar", side, width)
-					}
+				// The hidden-files toggle stays on the bar in both states;
+				// narrowing must not take it away with the actions.
+				toggle, ok := hitByID(&canvas, contextID(hitSFTPHiddenToggle))
+				if !ok || toggle.Label != state.messages.Tools.FilesShowHidden {
+					t.Fatalf("side=%v width=%v hidden=%v: the hidden-files toggle left the toolbar: %+v", side, width, hidden, toggle)
 				}
 				more, ok := hitByID(&canvas, contextID(hitSFTPHeaderMore))
 				if !ok {
@@ -88,10 +87,7 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 				for _, tool := range overflow {
 					id := tool.id
-					switch id {
-					case hitSFTPHiddenToggle:
-						id = hitSFTPHeaderHidden
-					case hitSFTPFollowToggle:
+					if id == hitSFTPFollowToggle {
 						id = hitSFTPHeaderFollow
 					}
 					label := state.panelMenuRowLabel(session.files, id)
@@ -99,15 +95,9 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 						t.Fatalf("side=%v width=%v: overflow action %s missing or has wrong availability: %+v", side, width, tree.Text(id), hit)
 					}
 				}
-				// While hidden entries show, the eye on the bar turns them off and
-				// the menu does not repeat it; otherwise the menu turns them on.
-				show, offered := canvasMenuHit(&canvas, state.messages.Tools.FilesShowHidden)
-				_, repeated := canvasMenuHit(&canvas, state.messages.Tools.FilesHideHidden)
-				if hidden && (offered || repeated) {
-					t.Fatalf("side=%v width=%v: the menu repeats the hidden-files eye", side, width)
-				}
-				if !hidden && (!offered || show.Checked) {
-					t.Fatalf("side=%v width=%v: the menu does not offer to show hidden files: %+v", side, width, show)
+				// The toggle's one entry is the bar's; the menu does not repeat it.
+				if _, repeated := canvasMenuHit(&canvas, state.messages.Tools.FilesShowHidden); repeated {
+					t.Fatalf("side=%v width=%v: the menu repeats the hidden-files toggle", side, width)
 				}
 				session.files.active().headerMenuOpen = false
 			}
