@@ -127,7 +127,7 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 	}
 	for _, merge := range merges {
 		kept := state.resolveMerged(merge.dropped.CatalogID)
-		parts := []string{hostPasswordPart, hostOTPPart}
+		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart}
 		if merge.dropped.Protocol == protocolVNC {
 			prefix := hostSecretName(merge.dropped.CatalogID, "vnc-system-password:")
 			for _, name := range names {

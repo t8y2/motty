@@ -361,7 +361,13 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	loginPasswordChanges, failure := state.hostLoginPasswordChanges(candidate, source)
+	if failure != "" {
+		state.dialogError = failure
+		return
+	}
 	changes := append(passwordChanges, proxyChanges...)
+	changes = append(changes, loginPasswordChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
 	// The vault transaction below saves the host while it holds the vault lock.
@@ -431,7 +437,7 @@ func (state *State) submitHostDialog() {
 		// that call has released the lock, and in the same order as a new host.
 		state.noteOTPCommit(candidate)
 		state.appendStatusNote(proxyNote)
-		state.editor.password, state.editor.passphrase = text.Editor{}, text.Editor{}
+		state.editor.password, state.editor.passphrase, state.editor.loginPassword = text.Editor{}, text.Editor{}, text.Editor{}
 		state.editor.proxyPassword = ""
 		state.cancelHostTest()
 		state.dialogError = ""
@@ -482,7 +488,7 @@ func (state *State) submitHostDialog() {
 		// now read the configuration and the identities the save wrote.
 		state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
 	}
-	state.editor.password, state.editor.passphrase = text.Editor{}, text.Editor{}
+	state.editor.password, state.editor.passphrase, state.editor.loginPassword = text.Editor{}, text.Editor{}, text.Editor{}
 	state.editor.proxyPassword = ""
 	state.cancelHostTest()
 	state.dialogError = ""
@@ -872,7 +878,8 @@ func (state *State) confirmDeleteHosts() {
 			}
 			changes = append(changes,
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true})
+				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
 			for _, name := range names {
 				if strings.HasPrefix(name, prefix) {

@@ -3134,6 +3134,8 @@ var chineseTools = ToolsMessages{
 	LoginCommandPlaceholder:           "每行一条命令，登录后按顺序逐条执行，例如 sudo -i",
 	ErrLoginCommand:                   "登录后命令最多 1000 个字符，且不能包含控制字符",
 	LoginCommandPolicyField:           "登录后命令失败策略",
+	LoginPasswordField:                "登录后命令密码",
+	LoginPasswordPlaceholder:          "登录后命令询问密码时自动填入，如 su",
 	LoginCommandStopOnError:           "失败即停止",
 	LoginCommandContinueOnError:       "忽略失败继续执行",
 	LoginCommandStepSuccessFmt:        "登录后命令 [%d/%d] 执行成功 (退出状态 %d): %s",

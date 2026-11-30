@@ -93,13 +93,20 @@ one-time code, ends as "not verified" instead of failing.
 
 A host's **Command after login** (under Advanced) is typed into each new shell
 once it is ready for input, as if you had typed it, for example `cd /srv/app`
-or `sudo -i`. It is one line, and it stays out of the command history.
+or `sudo -i`. It stays out of the command history.
 
-To switch to root, use `sudo -i` as that command and add an autofill rule for
-the password prompt: **Settings > Terminal > Autofill rules** has a **sudo
-preset** (answers with the host's saved password) and a **su preset** (answers
-with a fixed text kept in the vault, such as root's password). A rule starts
-off, and asks once per session before it first sends anything.
+To switch to root with `su`, put one command per line (for example `su - root`
+and then the command to run as root) and save root's password in **Password for
+login command**, which appears once a line starts with `su`. Motty answers the `Password:` prompt that the login command
+raises, once per command line, and the lines after it run as root. The password
+is kept encrypted in the vault under that host, so every host can have its own.
+It is never sent to `sudo` or nested `ssh` prompts, which belong to other
+accounts.
+
+For `sudo -i`, add an autofill rule for the password prompt: **Settings >
+Terminal > Autofill rules** has a **sudo preset** that answers with the host's
+saved password. A rule starts off, and asks once per session before it first
+sends anything.
 
 ## Organising hosts
 

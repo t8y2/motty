@@ -1718,6 +1718,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogLoginCommand && state.editor.protocol == protocolSSH {
 			return &state.editor.loginCommand
 		}
+		if hit == hitDialogLoginPassword && state.editor.loginPasswordShown() {
+			return &state.editor.loginPassword
+		}
 		if hit == hitDialogOTP && state.editor.protocol == protocolSSH {
 			return &state.editor.otp
 		}

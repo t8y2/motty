@@ -248,6 +248,9 @@ type terminal struct {
 	keyedSincePrompt bool
 	// autofill is what the autofill rules need to know of this terminal.
 	autofill autofill.Watcher
+	// loginPassword is the window in which a login command line may be answered
+	// with the host's login command password (see login_password.go).
+	loginPassword loginPasswordWatch
 	// passwordHint is the recognised account password prompt: set
 	// while that line is still under the cursor and nothing was sent since.
 	passwordHint string
@@ -1447,7 +1450,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 			break
 		}
 	}
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn()) {
+	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
 	switch {
@@ -1551,7 +1554,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn()) {
+	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		t.autofill.Output(state.now())
 	}
 	if !hidden {

@@ -1228,6 +1228,8 @@ type ToolsMessages struct {
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string
 	LoginCommandPolicyField           string
+	LoginPasswordField                string
+	LoginPasswordPlaceholder          string
 	LoginCommandStopOnError           string
 	LoginCommandContinueOnError       string
 	LoginCommandStepSuccessFmt        string

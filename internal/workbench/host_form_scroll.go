@@ -32,14 +32,14 @@ type hostFormScroll struct {
 	// fieldLabel, fieldAddress, fieldUser, fieldPassphrase and fieldPort are the
 	// endpoint text fields the page declares; fieldIdleInterval and
 	// fieldIdleCustomInput are the probe's custom values.
-	fieldLabel, fieldAddress, fieldUser, fieldPassphrase, fieldPort dialogField
-	fieldIdleInterval, fieldIdleCustomInput                         dialogField
-	fieldAlgoCustom, fieldLoginCommand, fieldOTP                    dialogField
-	fieldResolution, fieldNotes                                     dialogField
-	wslUserField, wslDirectoryField, wslCommandField                dialogField
-	wslDistroField                                                  ui.FormFieldState
-	wslDistroBox                                                    ui.Box
-	wslDistroChoices                                                []string
+	fieldLabel, fieldAddress, fieldUser, fieldPassphrase, fieldPort  dialogField
+	fieldIdleInterval, fieldIdleCustomInput                          dialogField
+	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
+	fieldResolution, fieldNotes                                      dialogField
+	wslUserField, wslDirectoryField, wslCommandField                 dialogField
+	wslDistroField                                                   ui.FormFieldState
+	wslDistroBox                                                     ui.Box
+	wslDistroChoices                                                 []string
 	// authField and portsField are the page form fields of the authentication
 	// choice and the detected serial ports; authBox is the choice itself, kept
 	// for the form's tab ring.
@@ -98,6 +98,9 @@ type hostFormScroll struct {
 	// algoLayout is the algorithm mode this frame's advanced rows were laid out
 	// for, before the page's choice writes the mode a click chose.
 	algoLayout algoMode
+	// loginPasswordLayout is whether this frame's rows include the login command
+	// password, decided before this frame's typing can change the login command.
+	loginPasswordLayout bool
 	// layoutProtocol is the protocol this frame's body was laid out for, before
 	// the page's choice writes the protocol a click chose.
 	layoutProtocol hostProtocol

@@ -36,6 +36,11 @@ type hostEditor struct {
 	// passwordSaved says the password field was filled from the vault when the
 	// dialog opened, so that emptying it means taking the password away.
 	passwordSaved bool
+	// loginPassword answers the password prompt of the host's login command
+	// (su, enable). Like password it is read back from the vault when the dialog
+	// opens, and loginPasswordSaved lets an emptied field take it away.
+	loginPassword      text.Editor
+	loginPasswordSaved bool
 	// keyLostError is the dialog error a failed save put up because the vault's key
 	// is gone. The recovery button shows only while that error is still the one
 	// on screen, so a later, unrelated error does not keep offering it.
@@ -177,6 +182,7 @@ const (
 	fieldColor
 	fieldAlgorithms
 	fieldOTP
+	fieldLoginPassword
 	fieldPassphrase
 	fieldLoginCommand
 	fieldIdleInterval
@@ -207,6 +213,8 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.algorithms
 	case fieldOTP:
 		return &editor.otp
+	case fieldLoginPassword:
+		return &editor.loginPassword
 	case fieldPassphrase:
 		return &editor.passphrase
 	case fieldLoginCommand:
@@ -405,6 +413,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode = host.algoMode()
 	editor.auth, editor.identity, editor.credential = host.Auth, host.Identity, host.Credential
 	editor.sshOptions = host.SSHOptions.Clone()
@@ -608,6 +617,7 @@ func (editor *hostEditor) reset() {
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode, editor.auth, editor.identity, editor.credential = algoDefault, authAutomatic, "", ""
 	editor.sshOptions = nil
 	editor.identitiesOnly = false
