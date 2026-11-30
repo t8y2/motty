@@ -161,7 +161,7 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 			} else if zone == toolbarDockLeftBottom {
 				next = toolbarDockTop
 			}
-			state.moveToolbarDockTool(spec.id, next, gfx.ID{})
+			state.moveToolbarDockTool(spec.id, next, gfx.ID{}, false)
 			return
 		}
 	case id == hitToolbarEnableAll || id == hitToolbarDisableAll:

@@ -46,7 +46,7 @@ func TestHeadlessApprovalWithCommandsBar(t *testing.T) {
 							state.commands.shown = shown
 							state.commands.placement = commandsPlacementSide
 							state.ai.needLogin = "test-provider"
-							state.moveToolbarDockTool(hitTheme, toolbarDockBottom, gfx.ID{})
+							state.moveToolbarDockTool(hitTheme, toolbarDockBottom, gfx.ID{}, true)
 							if terminal {
 								if _, _, err := state.deck.Create("approval test"); err != nil {
 									t.Fatal(err)

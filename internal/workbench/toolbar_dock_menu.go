@@ -107,19 +107,19 @@ func (state *State) chooseToolbarDockMenu(id gfx.ID) {
 	sftp := !dock.overflow && sftpToolbarMenuSource(source)
 	switch id {
 	case hitToolbarDockTop:
-		state.moveToolbarDockTool(source, toolbarDockTop, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockTop, gfx.ID{}, false)
 	case hitToolbarDockSideTop:
-		state.moveToolbarDockTool(source, toolbarDockSideTop, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockSideTop, gfx.ID{}, false)
 	case hitToolbarDockSideBottom:
-		state.moveToolbarDockTool(source, toolbarDockSideBottom, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockSideBottom, gfx.ID{}, false)
 	case hitToolbarDockLeftTop:
-		state.moveToolbarDockTool(source, toolbarDockLeftTop, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockLeftTop, gfx.ID{}, false)
 	case hitToolbarDockLeftBottom:
-		state.moveToolbarDockTool(source, toolbarDockLeftBottom, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockLeftBottom, gfx.ID{}, false)
 	case hitToolbarDockBottom:
-		state.moveToolbarDockTool(source, toolbarDockBottom, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockBottom, gfx.ID{}, false)
 	case hitToolbarDockBottomRight:
-		state.moveToolbarDockTool(source, toolbarDockBottomRight, gfx.ID{})
+		state.moveToolbarDockTool(source, toolbarDockBottomRight, gfx.ID{}, false)
 	case hitToolbarDockHide:
 		entry, ok := toolbarDockIdentity(source)
 		if sftp {
