@@ -9,6 +9,15 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
+// The toolbar's tools button opens the panel the sidebar names after containers
+// and processes both, so the customization list says the same of it.
+func TestToolbarToolsPanelEntryWearsTheSidebarsName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if got, want := state.toolbarLabel(hitProcessToolsOpen), state.messages.Tools.RemoteMenu; got != want {
+		t.Fatalf("tools panel entry = %q, want %q", got, want)
+	}
+}
+
 func TestToolbarDefaultsAndAllOffSurvivePersistence(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	if state.toolbars.snapshot() != nil {
