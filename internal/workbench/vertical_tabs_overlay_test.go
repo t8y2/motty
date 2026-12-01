@@ -158,8 +158,10 @@ func TestExpandedVerticalTabsCoverTheWorkspaceAndBlockItsPresses(t *testing.T) {
 				t.Fatalf("the sidebar group is a Tab stop: %+v", group)
 			}
 
-			// Drive the real pointer: the click on the blank surface must leave
-			// the focus where the click on the row put it, not on the pane below.
+			// Drive the real pointer: clicking a live terminal's active tab returns
+			// focus to its terminal (a restored tab has none and keeps focus on the
+			// row), and clicking the blank sidebar surface must not let the press
+			// reach the pane below.
 			view := verticalTabsWindow(t, state, size)
 			driver := view.Driver()
 			if err := driver.Move(rail/2, 300); err != nil {
@@ -168,8 +170,26 @@ func TestExpandedVerticalTabsCoverTheWorkspaceAndBlockItsPresses(t *testing.T) {
 			if err := driver.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
 				t.Fatal(err)
 			}
-			if focused := view.Snapshot().Focused; focused != row.ID {
-				t.Fatalf("clicking the sidebar row focused %v, want %v", focused, row.ID)
+			wantFocus := terminalTestHit(state, &state.sessions[0])
+			if restored {
+				wantFocus = row.ID
+			}
+			if focused := view.Snapshot().Focused; focused != wantFocus {
+				t.Fatalf("clicking the sidebar row focused %v, want %v", focused, wantFocus)
+			}
+			if !restored {
+				// Clear terminal focus via the bare titlebar, then re-hover the rail so
+				// a fall-through click on the blank sidebar surface would visibly steal
+				// focus back to the pane below.
+				if err := driver.Click(size.Width/2, windowBarHeight/2); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Move(rail/2, 300); err != nil {
+					t.Fatal(err)
+				}
+				if view.Snapshot().Focused == wantFocus {
+					t.Fatal("titlebar click did not clear terminal focus before clicking the blank sidebar")
+				}
 			}
 			if err := driver.Click(blank.X, blank.Y); err != nil {
 				t.Fatal(err)

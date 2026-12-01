@@ -260,7 +260,29 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 		state.fitWorkspaceTerminals(id)
 		state.fitSFTP(state.viewport)
 	}
+	state.requestActiveWorkspaceFocus()
 	return true
+}
+
+// requestActiveWorkspaceFocus returns keyboard focus to the active workspace's
+// terminal or remote desktop after activating a workspace tab. Switching to
+// another tab mounts a new terminal control that auto-focuses, whereas clicking
+// the already-active tab moves focus to the tab hit without remounting the
+// terminal; requesting focus here keeps both paths consistent.
+func (state *State) requestActiveWorkspaceFocus() {
+	if state.tabInlineActive() {
+		return
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.restored || state.showsProgress(session) {
+		return
+	}
+	if session.term != nil && session.term.find.open {
+		return
+	}
+	if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
+		state.pendingFocus = focus
+	}
 }
 
 // leaveTerminalSection stops broadcasting when the terminal page is left by a

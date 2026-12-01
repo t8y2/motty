@@ -237,7 +237,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// asks for its first field; let it keep the keyboard. The request is
 		// dropped either way so a later paint does not steal it back.
 		// The terminal has to be the page on screen to take the keyboard too.
-		if state.modal == modalNone && state.terminalPage() {
+		if state.modal == modalNone && state.terminalPage() && !state.tabInlineActive() {
 			canvas.RequestFocusOnce(state.pendingFocus)
 		}
 		state.pendingFocus = gfx.ID{}
