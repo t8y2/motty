@@ -242,6 +242,16 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		state.pendingFocus = gfx.ID{}
 	}
+	// A window with no session opens on the hosts page, where the one thing to
+	// type is the connection the search box names: the keyboard starts there,
+	// not on nothing. It is asked once, as the window opens; a click, a dialog
+	// or a session decides focus from then on.
+	if !state.hostsSearchFocusDone {
+		state.hostsSearchFocusDone = true
+		if len(state.sessions) == 0 && state.paintsHostsPage() {
+			canvas.RequestFocus(hitSearch)
+		}
+	}
 	// A panel closed from inside itself returns the keyboard to the terminal it
 	// covered. The request is made once: a later click decides focus again.
 	if state.ai.panel.focusBack && !state.aiPanelVisible() {
