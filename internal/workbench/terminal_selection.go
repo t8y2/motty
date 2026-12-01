@@ -296,8 +296,8 @@ func (t *terminal) selectedRowBounds(geometry terminalGeometry, row, cols int, c
 	if !ok {
 		return gfx.Rect{}
 	}
-	left := snap(geometry.left + float32(from)*cellWidth)
-	right := snap(geometry.left + float32(to)*cellWidth)
+	left := geometry.left + float32(from)*cellWidth
+	right := geometry.left + float32(to)*cellWidth
 	return intersectRect(gfx.Rect{
 		X: left, Y: geometry.top + float32(row)*cellHeight, Width: right - left, Height: cellHeight,
 	}, geometry.area)

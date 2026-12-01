@@ -560,8 +560,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		entry := t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		y := geometry.top + float32(row)*cellHeight
 		for _, span := range entry.spans {
-			from := snap(geometry.left + float32(span.from)*cellWidth)
-			to := snap(geometry.left + float32(span.to)*cellWidth)
+			// Viva snaps each rectangle to the device pixel grid (Fill), the
+			// same edge the cell glyphs and runs are placed on. Rounding to a
+			// half point here first makes the two disagree at fractional scales.
+			from := geometry.left + float32(span.from)*cellWidth
+			to := geometry.left + float32(span.to)*cellWidth
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
 		if finding {
