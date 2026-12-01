@@ -145,18 +145,22 @@ func TestDarwinMissingDockerMarksTheCommandOutput(t *testing.T) {
 	}
 }
 
-// fakeEngineDir holds a script named after one engine that prints its own name
-// and arguments, so the chain a server would run is executed, not just read.
+// fakeEngineDir holds scripts named after the engines, each printing its own
+// name and arguments, so the chain a server would run is executed, not just read.
 func fakeEngineDir(t *testing.T, names ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range names {
-		script := "#!/bin/sh\necho \"" + name + " $*\"\n"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeFakeEngine(t, dir, name, "#!/bin/sh\necho \""+name+" $*\"\n")
 	}
 	return dir
+}
+
+func writeFakeEngine(t *testing.T, dir, name, script string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type localShellRunner struct{ path string }
@@ -218,6 +222,60 @@ func TestContainerCommandPrefersDockerWhenBothExist(t *testing.T) {
 	}
 	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimeDocker {
 		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+}
+
+// The Docker a WSL distribution inherits from Docker Desktop on Windows is on
+// PATH but reaches no engine there, while Podman runs inside the distribution
+// (#2006). Being installed is not enough: the engine that answers is used.
+func TestContainerCommandSkipsADockerThatReachesNoEngine(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	dir := t.TempDir()
+	writeFakeEngine(t, dir, "docker", "#!/bin/sh\necho 'failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; "+
+		"check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.'\nexit 1\n")
+	writeFakeEngine(t, dir, "podman", "#!/bin/sh\necho \"podman $*\"\n")
+	runner := ForSystem(localShellRunner{path: dir}, "linux")
+	output, err := runner.RunCommand(context.Background(), "docker ps -a", 1024)
+	if err != nil || strings.TrimSpace(string(output)) != "podman ps -a" {
+		t.Fatalf("output=%q err=%v", output, err)
+	}
+	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimePodman {
+		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+}
+
+// With no other engine to use, a Docker that reaches none still runs, so the
+// user reads its own message instead of "not installed".
+func TestContainerCommandRunsASilentEngineWhenItIsTheOnlyOne(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	dir := t.TempDir()
+	writeFakeEngine(t, dir, "docker", "#!/bin/sh\necho 'failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine'\nexit 1\n")
+	runner := ForSystem(localShellRunner{path: dir}, "linux")
+	_, err := Containers(context.Background(), runner)
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Message != "failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine" {
+		t.Fatalf("Containers = %v, want the engine's own message", err)
+	}
+	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimeDocker {
+		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+}
+
+// A socket that refuses the login user is an engine that is there: Docker keeps
+// coming first when Podman is installed too, and its refusal is what surfaces
+// for the sudo switch.
+func TestContainerCommandKeepsADockerThatRefusesTheUser(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	const refused = "Got permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock"
+	dir := t.TempDir()
+	writeFakeEngine(t, dir, "docker", "#!/bin/sh\necho '"+refused+"'\nexit 1\n")
+	writeFakeEngine(t, dir, "podman", "#!/bin/sh\necho \"podman $*\"\n")
+	runner := ForSystem(localShellRunner{path: dir}, "linux")
+	if got, err := DetectRuntime(context.Background(), runner); err != nil || got != RuntimeDocker {
+		t.Fatalf("runtime=%v err=%v", got, err)
+	}
+	if _, err := Containers(context.Background(), runner); !errors.Is(err, ErrContainerPermission) {
+		t.Fatalf("Containers = %v, want the permission refusal", err)
 	}
 }
 

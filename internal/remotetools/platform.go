@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"path"
 	"strings"
 	"unicode/utf16"
 )
@@ -51,10 +52,17 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 	return r.Runner.RunCommand(ctx, command, limit)
 }
 
-// unixContainerCommand runs args with the first engine the server has: Docker,
-// then Podman, each by name on PATH and then at the places a login shell over
-// SSH often lacks (Homebrew and the Docker Desktop bundle on macOS). A probe
-// prints the engine's name instead of running it.
+// unixContainerCommand runs args with the engine the server can actually use.
+// The engines are tried in order, Docker then Podman, each by name on PATH and
+// then at the places a login shell over SSH often lacks (Homebrew and the
+// Docker Desktop bundle on macOS). A CLI counts when its engine answers
+// `version`: one that is installed but reaches no engine, such as the Docker a
+// WSL distribution inherits from Docker Desktop on Windows while Podman runs
+// inside the distribution, is skipped for a later one that works. When none
+// works, the first installed one runs, so its own message is what the user
+// reads. A socket that refuses the login user counts as answering, so Docker
+// still comes first when both are installed and the tools can offer sudo.
+// A probe prints the engine's name instead of running it.
 func unixContainerCommand(system, args string, probe bool) string {
 	type engine struct {
 		name  string
@@ -65,21 +73,37 @@ func unixContainerCommand(system, args string, probe bool) string {
 		engines[0].paths = append(engines[0].paths, "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker")
 		engines[1].paths = append(engines[1].paths, "/opt/homebrew/bin/podman")
 	}
-	var chain strings.Builder
-	keyword := "if"
-	emit := func(condition, program, name string) {
+	// A candidate is a CLI, reached by its name on PATH or by its path, with
+	// the condition under which it is installed.
+	type candidate struct{ condition, program string }
+	var candidates []candidate
+	for _, e := range engines {
+		candidates = append(candidates, candidate{"command -v " + e.name + " >/dev/null 2>&1", e.name})
+		for _, path := range e.paths {
+			candidates = append(candidates, candidate{"[ -x " + path + " ]", path})
+		}
+	}
+	// A candidate whose engine answers version, or whose socket refuses the
+	// login user, is one the server can use.
+	answers := func(c candidate) string {
+		return c.condition + " && { " + c.program + " version >/dev/null 2>&1 || case \"$(" + c.program +
+			" version 2>&1)\" in *\"permission denied\"*) true;; *) false;; esac; }"
+	}
+	installed := func(c candidate) string { return c.condition }
+	emit := func(chain *strings.Builder, keyword, condition, program string) {
 		chain.WriteString(keyword + " " + condition + "; then ")
 		if probe {
-			chain.WriteString("printf '" + name + "\\n'; ")
+			chain.WriteString("printf '" + path.Base(program) + "\\n'; ")
 		} else {
 			chain.WriteString(program + " " + args + "; ")
 		}
-		keyword = "elif"
 	}
-	for _, e := range engines {
-		emit("command -v "+e.name+" >/dev/null 2>&1", e.name, e.name)
-		for _, path := range e.paths {
-			emit("[ -x "+path+" ]", path, e.name)
+	var chain strings.Builder
+	keyword := "if"
+	for _, reach := range []func(candidate) string{answers, installed} {
+		for _, c := range candidates {
+			emit(&chain, keyword, reach(c), c.program)
+			keyword = "elif"
 		}
 	}
 	// The marker must reach standard output: a command runner returns stdout
@@ -104,21 +128,31 @@ const windowsContainerPrelude = `$ErrorActionPreference='Continue'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding=[Console]::OutputEncoding
-$docker=$null
-$engine=$null
+$mottyCandidates=@()
 foreach ($name in @('docker','podman')) {
-  $found=Get-Command ($name+'.exe') -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($found) { $docker=$found.Source; $engine=$name; break }
+  $mottyFound=Get-Command ($name+'.exe') -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($mottyFound) { $mottyCandidates+=$mottyFound.Source }
 }
-if (!$docker) {
-  foreach ($root in @($env:ProgramW6432,$env:ProgramFiles)) {
-    if ($root) {
-      $path=Join-Path $root 'Docker\Docker\resources\bin\docker.exe'
-      if (Test-Path -LiteralPath $path -PathType Leaf) { $docker=$path; $engine='docker'; break }
-      $path=Join-Path $root 'RedHat\Podman\podman.exe'
-      if (Test-Path -LiteralPath $path -PathType Leaf) { $docker=$path; $engine='podman'; break }
-    }
+foreach ($root in @($env:ProgramW6432,$env:ProgramFiles)) {
+  if ($root) {
+    $mottyPath=Join-Path $root 'Docker\Docker\resources\bin\docker.exe'
+    if (Test-Path -LiteralPath $mottyPath -PathType Leaf) { $mottyCandidates+=$mottyPath }
+    $mottyPath=Join-Path $root 'RedHat\Podman\podman.exe'
+    if (Test-Path -LiteralPath $mottyPath -PathType Leaf) { $mottyCandidates+=$mottyPath }
   }
 }
-if (!$docker) { [Console]::WriteLine('motty-docker-missing'); exit 127 }
+$docker=$null
+$engine=$null
+$mottySilent=$null
+foreach ($mottyCli in $mottyCandidates) {
+  if (!$mottySilent) { $mottySilent=$mottyCli }
+  $mottyOut=(& $mottyCli version 2>&1 | Out-String)
+  if ($LASTEXITCODE -eq 0 -or $mottyOut -match 'permission denied') { $docker=$mottyCli; break }
+}
+if (!$docker) { $docker=$mottySilent }
+if ($docker) {
+  $engine=(Split-Path -Leaf $docker) -replace '\.exe$',''
+} else {
+  [Console]::WriteLine('motty-docker-missing'); exit 127
+}
 `

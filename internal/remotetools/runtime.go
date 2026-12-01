@@ -11,7 +11,8 @@ import (
 // the engine the server has.
 type Runtime uint8
 
-// The engines, in the order a server is probed: Docker wins when both exist.
+// The engines, in the order a server is probed: Docker comes first when both
+// are installed and reach an engine.
 const (
 	RuntimeDocker Runtime = iota
 	RuntimePodman
