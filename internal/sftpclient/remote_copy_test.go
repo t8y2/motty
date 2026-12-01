@@ -170,6 +170,9 @@ func TestRemoteCopyPolicies(t *testing.T) {
 	if result := waitTransferResult(t, worker); !errors.Is(result.Err, ErrDestinationExists) {
 		t.Fatalf("fail policy result = %+v", result)
 	}
+	if details := worker.Transfers(nil)[0].UploadConflict; details != nil {
+		t.Fatalf("remote copy reported a local upload conflict: %+v", details)
+	}
 	if got, _ := os.ReadFile(destination); string(got) != "old content" {
 		t.Fatalf("fail policy changed the destination: %q", got)
 	}
