@@ -826,6 +826,7 @@ var EnglishMessages = Messages{
 	PaneNext:                       "Next pane",
 	PaneSplitHorizontal:            "Split Right",
 	PaneSplitVertical:              "Split Down",
+	PaneSplitOtherHost:             "Split to Another Host",
 	PaneMaximize:                   "Maximize pane",
 	PaneRestore:                    "Restore pane",
 	PaneMaximizeToggle:             "Maximize/restore current pane",

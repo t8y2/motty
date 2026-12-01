@@ -822,6 +822,7 @@ type Messages struct {
 	PaneNext            string
 	PaneSplitHorizontal string
 	PaneSplitVertical   string
+	PaneSplitOtherHost  string
 	PaneMaximize        string
 	PaneRestore         string
 	PaneMaximizeToggle  string

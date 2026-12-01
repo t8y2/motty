@@ -826,6 +826,7 @@ var TraditionalMessages = Messages{
 	PaneNext:                       "下一個窗格",
 	PaneSplitHorizontal:            "向右分割畫面",
 	PaneSplitVertical:              "向下分割畫面",
+	PaneSplitOtherHost:             "分割畫面到其他主機",
 	PaneMaximize:                   "最大化分割畫面",
 	PaneRestore:                    "還原分割畫面",
 	PaneMaximizeToggle:             "最大化/還原目前分割畫面",

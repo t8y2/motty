@@ -970,6 +970,15 @@ func (state *State) splitWithCurrentHost(axis layoutcore.Axis) {
 	state.save()
 }
 
+// splitToOtherHost splits the active pane and leaves the new one empty, which
+// shows the places a connection can go: the same page a pane closed on its
+// session shows, so choosing another host needs nothing the user has not seen.
+func (state *State) splitToOtherHost(axis layoutcore.Axis) {
+	if state.splitActivePane(axis) {
+		state.save()
+	}
+}
+
 // paneInSplit reports whether the session's pane shares its tab with another.
 // Such panes connect behind their terminals: a whole connection card in each of
 // several panes is noise, and the shell simply appears when it is ready.

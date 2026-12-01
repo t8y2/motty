@@ -66,7 +66,7 @@ func (state *State) declareNewTabPage(c ui.C, bounds gfx.Rect) {
 					}
 				})
 			})
-			ui.Row(c).Shrink(0).Gap(8).MarginSides(0, 0, newTabFooter-48, 0).Children(func() {
+			ui.Row(c).Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
 				chrome.newTabAdd = state.declareButtonSized(c, hitNewTabHostNew, m.AddHost, 0, false, false, true, 12, false).Size(toolbarButtonWidth(c.Canvas(), m.AddHost, false), 32).Self(ui.Center)
 				chrome.newTabAll = state.declareButtonSized(c, hitPaneChooseHost, m.NewTabAllHosts, 0, false, false, true, 12, false).Size(toolbarButtonWidth(c.Canvas(), m.NewTabAllHosts, false), 32).Self(ui.Center)
 			})

@@ -826,6 +826,7 @@ var ChineseMessages = Messages{
 	PaneNext:                       "下一个窗格",
 	PaneSplitHorizontal:            "向右分屏",
 	PaneSplitVertical:              "向下分屏",
+	PaneSplitOtherHost:             "分屏到其他主机",
 	PaneMaximize:                   "最大化分屏",
 	PaneRestore:                    "还原分屏",
 	PaneMaximizeToggle:             "最大化/还原当前分屏",
