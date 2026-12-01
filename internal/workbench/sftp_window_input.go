@@ -623,7 +623,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Button != gfx.PointerButtonPrimary {
 		return gfx.EventResult{}
 	}
-	if event.ClickCount >= 2 {
+	if event.DoubleClick() {
 		w.openEntry(local, index)
 		return handled
 	}

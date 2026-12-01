@@ -676,7 +676,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 			state.navigateSFTPDirectory(view, view.crumbs[index].path)
 		}
 	case id.Scope() == hitSFTPEntryList && view.searching():
-		state.pressSFTPSearchResult(view, &view.sftpFolder, view.first+item(id), 1)
+		state.pressSFTPSearchResult(view, &view.sftpFolder, view.first+item(id), false)
 	case id.Scope() == hitSFTPEntryList && !view.busy:
 		index := view.first + item(id)
 		if index < len(view.rows) {
@@ -3442,7 +3442,7 @@ func (state *State) sftpListActivateKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	if folder.searching() {
-		state.pressSFTPSearchResult(view, folder, index, 2)
+		state.pressSFTPSearchResult(view, folder, index, true)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if index >= len(folder.rows) {
@@ -3590,7 +3590,7 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			index := folder.first + item(event.Target)
 			if folder.searching() {
 				// Enter on a result is a double click on it.
-				state.pressSFTPSearchResult(view, folder, index, 2)
+				state.pressSFTPSearchResult(view, folder, index, true)
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
 			if index < len(folder.rows) {
@@ -3624,7 +3624,9 @@ func (state *State) sftpPathPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 
 // sftpRowPointer opens the row that was double-clicked: a folder is entered, a
 // file is opened for editing. The first click of the pair has already selected
-// the row, so what opens is what was pointed at.
+// the row, so what opens is what was pointed at. The press after a double click
+// is a new single click, so a triple click enters the folder and then selects the
+// row that is now under the pointer.
 func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	if event.Kind != gfx.PointerDown || event.Button == gfx.PointerButtonSecondary || event.ClickCount < 1 {
 		return gfx.EventResult{}, false
@@ -3646,7 +3648,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true}, true
 	}
 	var preSelect []int
-	if event.Button == gfx.PointerButtonPrimary && event.ClickCount == 1 && !folder.searching() &&
+	if event.Button == gfx.PointerButtonPrimary && !event.DoubleClick() && !folder.searching() &&
 		folder.rows[index].selected && event.Modifiers == 0 && selectedSFTPCount(view) > 1 {
 		for i := range folder.rows {
 			if folder.rows[i].selected {
@@ -3654,11 +3656,11 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 			}
 		}
 	}
-	if listRow && event.ClickCount == 1 {
+	if listRow && !event.DoubleClick() {
 		// The List's embedded canvas does not receive ClickInfo, so the panel
 		// keeps applying the click modifiers itself, as before the List.
 		if folder.searching() {
-			state.pressSFTPSearchResult(view, folder, index, 1)
+			state.pressSFTPSearchResult(view, folder, index, false)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		folder.selectRow(index, event.Modifiers)
@@ -3675,10 +3677,10 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if folder.searching() {
-		state.pressSFTPSearchResult(view, folder, index, event.ClickCount)
+		state.pressSFTPSearchResult(view, folder, index, true)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if event.ClickCount == 1 {
+	if !event.DoubleClick() {
 		// A press, not yet half of a double click. Handling it here keeps the
 		// runtime from also sending a click that would toggle the row again.
 		folder.selectRow(index, event.Modifiers)

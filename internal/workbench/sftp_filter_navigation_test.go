@@ -45,3 +45,31 @@ func TestSFTPFilterIsClearedWhenAnotherFolderIsShown(t *testing.T) {
 		t.Fatalf("the local folder entered shows query %q and %d of %d entries", query, len(view.lfolder.rows), len(view.lfolder.allRows))
 	}
 }
+
+// The press after an opening double click is a new single click: the third press
+// of a triple click on a folder selects what is then under the pointer instead
+// of opening it.
+func TestSFTPTripleClickEntersTheFolderAndOnlySelectsWhatIsUnderIt(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	docs := sftpRowIndex(t, view, "docs")
+	if docs != 0 {
+		t.Fatalf("docs is row %d; the third press needs to land on the first row of the folder", docs)
+	}
+	press := func(clicks int) {
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: clicks,
+			Target: contextID(hitSFTPEntryList.At(docs - view.first)),
+		})
+	}
+	press(1)
+	press(2)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
+	press(3)
+	if view.busy || view.editPath != "" {
+		t.Fatalf("the third press opened the file under the pointer: busy %v, operation %v", view.busy, view.operation)
+	}
+	if len(view.rows) == 0 || !view.rows[0].selected {
+		t.Fatal("the third press did not select the row under the pointer")
+	}
+}
