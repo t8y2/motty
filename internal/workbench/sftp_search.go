@@ -366,13 +366,13 @@ func (state *State) toggleSFTPSearch(view *sftpView) {
 // pressSFTPSearchResult is a press on result index: it selects it, and a second
 // press of a double click leaves the search for it. A server that is busy is
 // left alone, as it is for the folder's rows.
-func (state *State) pressSFTPSearchResult(view *sftpView, folder *sftpFolder, index, clicks int) {
+func (state *State) pressSFTPSearchResult(view *sftpView, folder *sftpFolder, index int, double bool) {
 	if view.busy && !view.local || index < 0 || index >= len(folder.search.rows) {
 		return
 	}
 	folder.search.selectRow(index)
 	folder.listNeedsSeed = true
-	if clicks >= 2 {
+	if double {
 		state.revealSFTPSearchResult(view, folder, index)
 	}
 }

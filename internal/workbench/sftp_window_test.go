@@ -1097,3 +1097,34 @@ func canvasMenuHit(canvas *gfx.Canvas, label string) (gfx.Hit, bool) {
 	}
 	return gfx.Hit{}, false
 }
+
+// The press that follows an opening double click is a fresh click, not a third
+// opening: a triple click on a folder enters it and then selects what lies under
+// the pointer, as Finder and Explorer do.
+func TestSFTPWindowTripleClickEntersOneFolderAndSelectsTheNext(t *testing.T) {
+	state, w, _, host, localDir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	destination := filepath.Join(localDir, "destination")
+	if err := os.MkdirAll(filepath.Join(destination, "inner", "deeper"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	row := dualHit(t, view, dualRow(t, w, true, "destination"))
+	if err := view.Driver().ClickCount(row.X+30, row.Y+row.Height/2, 3); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return w.pendingLocal == "" && w.view.lfolder.path != localDir })
+	// Let a second, unwanted navigation land before looking.
+	for range 50 {
+		state.Wake()
+		if err := view.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := w.view.lfolder.path; got != destination {
+		t.Fatalf("a triple click ended in %q, want it to stay in the first folder %q", got, destination)
+	}
+	if !w.view.lfolder.rows[0].selected {
+		t.Fatal("the press after the opening double click did not select the row under the pointer")
+	}
+}

@@ -492,7 +492,7 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 			state.navigateLocalDirectory(view, folder.crumbs[index].path)
 		}
 	case id.Scope() == hitSFTPEntryList && folder.searching():
-		state.pressSFTPSearchResult(view, folder, folder.first+item(id), 1)
+		state.pressSFTPSearchResult(view, folder, folder.first+item(id), false)
 	case id.Scope() == hitSFTPEntryList:
 		index := folder.first + item(id)
 		if index < len(folder.rows) {
