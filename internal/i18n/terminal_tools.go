@@ -258,9 +258,6 @@ type ToolsMessages struct {
 	PaddingNormal              string
 	PaddingRoomy               string
 	LineHeightRow              string
-	LineHeightCompact          string
-	LineHeightNormal           string
-	LineHeightRoomy            string
 	GutterRow                  string
 	GutterOff                  string
 	GutterNumbers              string
