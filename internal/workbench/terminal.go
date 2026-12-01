@@ -1565,7 +1565,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	state.appendTerminalOutputLog(t, data)
 	t.writeRemote(data, state.now())
 	if wasExec {
-		t.finishConsoleExec()
+		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())

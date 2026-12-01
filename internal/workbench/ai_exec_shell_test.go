@@ -4,9 +4,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/ai/agent"
 	"motty/internal/ai/capture"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/shellkind"
@@ -152,6 +154,177 @@ func TestAssistantExecReplacesAZshRedrawnWrapperEcho(t *testing.T) {
 	for _, leak := range []string{"GOPAI_", "printf", "};", "cursh>"} {
 		if strings.Contains(screen, leak) {
 			t.Fatalf("the capture wrapper leaked %q into the terminal:\n%s", leak, screen)
+		}
+	}
+}
+
+// A device changes the prompt text when a command enters another view:
+// <Switch> becomes [Switch], [Switch] becomes [Switch-GigabitEthernet1/0/1],
+// and so on. The command has returned when that new prompt is on screen even
+// though it is not byte-identical to the one it started from.
+func TestConsoleExecEndsWhenTheViewChangesThePrompt(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	term.shell = kindShell{shell, shellkind.Console}
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "system-view"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	shell.say("system-view\r\n[Switch]")
+	done := make(chan gate.ExecResult, 1)
+	go func() { done <- state.aiExecWait(exec, 5*time.Second, nil) }()
+	var result gate.ExecResult
+	pumpUntil(t, state, "the console command to return at the new prompt", func() bool {
+		select {
+		case result = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if result.TimedOut || result.ExitCode != -1 {
+		t.Fatalf("result = %+v; want the command to return at the new prompt", result)
+	}
+	if result.Output != "" {
+		t.Fatalf("output = %q; want the prompt kept out of it", result.Output)
+	}
+	if typed := shell.typed(); strings.Contains(typed, "\x03") {
+		t.Fatalf("the command sent an interrupt to the device: %q", typed)
+	}
+	if screen := screenText(state, 0); !strings.Contains(screen, "[Switch]") {
+		t.Fatalf("the new prompt is not on screen:\n%s", screen)
+	}
+}
+
+// An interrupt to a device console is not a cancel: on some devices it steps
+// back a view and on the top-level view it closes the session. A timeout must
+// report itself without changing the device's state.
+func TestConsoleExecTimeoutDoesNotInterruptTheDevice(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	term.shell = kindShell{shell, shellkind.Console}
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "show processes", TimeoutSeconds: 1})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	shell.say("show processes\r\n")
+	done := make(chan gate.ExecResult, 1)
+	go func() { done <- state.aiExecWait(exec, time.Second, nil) }()
+	var result gate.ExecResult
+	pumpUntil(t, state, "the console command to time out", func() bool {
+		select {
+		case result = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if !result.TimedOut {
+		t.Fatalf("result = %+v; want a timeout", result)
+	}
+	if typed := shell.typed(); strings.Contains(typed, "\x03") {
+		t.Fatalf("the timeout interrupted the device: %q", typed)
+	}
+}
+
+// A paginated command stops at a "--More--" tail with no prompt on screen. The
+// console answers the pager so the command can run to its prompt, instead of
+// waiting for the timeout and then interrupting the device.
+func TestConsoleExecAdvancesDevicePagination(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	term.shell = kindShell{shell, shellkind.Console}
+	pages := []string{
+		"GigabitEthernet1/0/1 up up 1000",
+		"GigabitEthernet1/0/2 up up 1000",
+		"GigabitEthernet1/0/3 up up 1000",
+	}
+	page := 0
+	shell.onWrite = func(p []byte) {
+		switch {
+		case strings.HasPrefix(string(p), "display interface brief"):
+			shell.say("display interface brief\r\n" + pages[0] + "\r\n  ---- More ----")
+		case string(p) == " ":
+			page++
+			if page < len(pages)-1 {
+				shell.say("\r\x1b[K" + pages[page] + "\r\n  ---- More ----")
+				return
+			}
+			shell.say("\r\x1b[K" + pages[page] + "\r\nSwitch#")
+		}
+	}
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "display interface brief"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	done := make(chan gate.ExecResult, 1)
+	go func() { done <- state.aiExecWait(exec, 5*time.Second, nil) }()
+	var result gate.ExecResult
+	pumpUntil(t, state, "the paginated console command to finish", func() bool {
+		select {
+		case result = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if result.TimedOut || result.ExitCode != -1 {
+		t.Fatalf("result = %+v; want the command to return at its prompt", result)
+	}
+	if typed := shell.typed(); typed != "display interface brief\r  " {
+		t.Fatalf("typed %q; want the command and one space per page", typed)
+	}
+	for _, page := range pages {
+		if !strings.Contains(result.Output, page) {
+			t.Fatalf("output lost %q:\n%s", page, result.Output)
+		}
+	}
+	if strings.Contains(result.Output, "More") {
+		t.Fatalf("the pager tail leaked into the output:\n%s", result.Output)
+	}
+}
+
+func TestConsolePromptMovedBetweenViews(t *testing.T) {
+	tests := []struct {
+		before, after string
+		want          bool
+	}{
+		{"<Switch>", "[Switch]", true},
+		{"<Switch>", "[Switch-GigabitEthernet1/0/1]", true},
+		{"[Switch-GigabitEthernet1/0/1]", "[Switch]", true},
+		{"R1#", "R1(config)#", true},
+		{"R1(config-if)#", "R1(config)#", true},
+		{"R1(config)#", "R1(config-router)#", true},
+		{"[admin@MikroTik] >", "[admin@MikroTik] /interface>", true},
+		{"<Switch>", "Switch uptime is 5 weeks", false},
+		{"<Old>", "<New>", false},
+		{"Router#", "Router uptime is 5 weeks", false},
+	}
+	for _, tc := range tests {
+		if got := consolePromptMoved(tc.before, tc.after); got != tc.want {
+			t.Errorf("consolePromptMoved(%q, %q) = %v; want %v", tc.before, tc.after, got, tc.want)
+		}
+	}
+}
+
+func TestConsolePagerTails(t *testing.T) {
+	for _, tail := range []string{"  ---- More ----", "--More--", "---(more 25%)---", "Press any key to continue"} {
+		if !consolePagerTail(tail) {
+			t.Errorf("consolePagerTail(%q) = false; want a pager tail", tail)
+		}
+	}
+	for _, line := range []string{"<Switch>", "GigabitEthernet1/0/1 up", "More"} {
+		if consolePagerTail(line) {
+			t.Errorf("consolePagerTail(%q) = true; want an ordinary line", line)
 		}
 	}
 }
