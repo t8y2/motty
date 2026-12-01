@@ -2208,8 +2208,6 @@ var traditionalTools = ToolsMessages{
 	LinkPlainClickDescription:  "關閉時，需按住 Cmd（Windows 和 Linux 為 Ctrl）再點選才會開啟連結，單擊只用來選擇和複製。",
 	BellRow:                    "終端機響鈴",
 	BellDescription:            "終端機裡的程式輸出響鈴字元（如 printf '\\a'、tput bel）時，在本機播放系統提示音，可用來提醒遠端指令已完成。",
-	ZmodemTraceRow:             "ZMODEM 詳細日誌",
-	ZmodemTraceDescription:     "把傳輸裡每次讀寫的位元組數、幀類型和前 24 個位元組寫進本機日誌。預設關閉。開啟後從下一次傳輸開始生效。日誌檔是 motty.log。",
 	TabTitleConnection:         "連線名稱",
 	TabTitleTerminal:           "終端機標題",
 	TabTitleDirectory:          "目前路徑",

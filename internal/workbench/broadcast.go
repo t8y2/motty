@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"fmt"
-	"log"
 	"slices"
 
 	layoutcore "motty/internal/workspace"
@@ -414,14 +413,6 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
-		state.save()
-	case id == hitSettingsZmodemTrace:
-		state.zmodemTrace = !state.zmodemTrace
-		if state.zmodemTrace {
-			log.Printf("motty: zmodem: detail log on")
-		} else {
-			log.Printf("motty: zmodem: detail log off")
-		}
 		state.save()
 	case id == hitSettingsLinkPlainClick:
 		state.terminalLinkPlainClick = !state.terminalLinkPlainClick

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"strconv"
 	"time"
 )
@@ -58,9 +57,10 @@ type Sender struct {
 	waitAck bool
 	ackPos  uint32
 	blocks  int
-	// resumeAt is the offset of the resend already queued. lrz sends another
+	// resumeAt is the offset already resent during this Feed. lrz sends another
 	// ZRPOS for every header that is not at the byte it has, and it stops after
-	// 20, so a second copy of the same resend would use up what is left.
+	// 20, so the rest of that one read must not send the window again. The next
+	// read is a new request: the bytes may never have arrived.
 	resumeAt   uint32
 	resumeHeld bool
 	buf        []byte
@@ -152,6 +152,8 @@ func (s *Sender) Cancel() {
 }
 
 func (s *Sender) Feed(data []byte) {
+	// The duplicate ZRPOS ignored below belongs to this read only.
+	s.resumeHeld = false
 	for index, b := range data {
 		if s.finished {
 			switch {
@@ -232,9 +234,10 @@ func (s *Sender) header(h header) {
 			s.fail(fmt.Errorf("zmodem: the receiver asked for byte %d of a %d byte file", h.position, size))
 			return
 		}
-		log.Printf("motty: zmodem: recv ZRPOS state=%s file=%d/%d arg=%d", s.state, s.index+1, len(s.files), h.position)
+		s.detailf("recv ZRPOS state=%s file=%d/%d arg=%d", s.state, s.index+1, len(s.files), h.position)
 		// The receiver repeats one ZRPOS for every header past the byte it has,
-		// and gives up at 20. One resend answers the whole burst.
+		// and gives up at 20. One resend answers that burst. Feed clears
+		// resumeHeld, so a later read that asks for the same offset is sent.
 		if s.state == sData && s.resumeHeld && h.position == s.resumeAt {
 			s.detailf("ignore ZRPOS %d, resend already queued", h.position)
 			return
@@ -320,7 +323,7 @@ func (s *Sender) sendFileHeader() {
 	// subpacket is two C strings. A receiver or a gateway that reads the
 	// information up to its null runs on into whatever follows without it.
 	name := cleanName(file.Name)
-	log.Printf("motty: zmodem: send ZFILE file=%d/%d name=%q size=%d", s.index+1, len(s.files), name, file.Size)
+	s.detailf("send ZFILE file=%d/%d name=%q size=%d", s.index+1, len(s.files), name, file.Size)
 	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d\x00", name, file.Size, mtime, file.Mode&0o7777|0o100000, len(s.files)-s.index, remaining)
 	start := len(s.out)
 	s.out = appendBinaryHeader(s.out, zFILE, [4]byte{0, 0, 0, 1}, s.wide, s.control) // ZF0 = binary transfer

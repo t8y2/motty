@@ -2208,8 +2208,6 @@ var chineseTools = ToolsMessages{
 	LinkPlainClickDescription:  "关闭时，需按住 Cmd（Windows 和 Linux 为 Ctrl）再点击才会打开链接，单击只用来选择和复制。",
 	BellRow:                    "终端响铃",
 	BellDescription:            "终端里的程序输出响铃字符（如 printf '\\a'、tput bel）时，在本机播放系统提示音，可用来提醒远程命令已完成。",
-	ZmodemTraceRow:             "ZMODEM 详细日志",
-	ZmodemTraceDescription:     "把传输里每次读写的字节数、帧类型和前 24 个字节写进本机日志。默认关闭。打开后从下一次传输开始生效。日志文件是 motty.log。",
 	TabTitleConnection:         "连接名称",
 	TabTitleTerminal:           "终端标题",
 	TabTitleDirectory:          "当前路径",

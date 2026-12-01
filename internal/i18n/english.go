@@ -2208,8 +2208,6 @@ var englishTools = ToolsMessages{
 	LinkPlainClickDescription:  "When off, hold Cmd (Ctrl on Windows and Linux) while clicking a link to open it; a plain click only selects and copies.",
 	BellRow:                    "Terminal bell",
 	BellDescription:            "Play the system sound on this machine when a program in the terminal rings the bell (printf '\\a', tput bel), to tell you a remote command is done.",
-	ZmodemTraceRow:             "ZMODEM detail log",
-	ZmodemTraceDescription:     "Write each read and write, the frame type, and the first 24 bytes into the Motty log. Off by default. Applies starting with the next transfer. The file is motty.log.",
 	TabTitleConnection:         "Connection name",
 	TabTitleTerminal:           "Terminal title",
 	TabTitleDirectory:          "Current path",

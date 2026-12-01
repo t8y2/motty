@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -130,7 +129,7 @@ func (b *base) Leftover() []byte { return b.leftover }
 
 func (b *base) fail(err error) {
 	if !b.finished {
-		log.Printf("motty: zmodem: stopped: %v", err)
+		b.detailf("stopped: %v", err)
 		b.err = err
 		b.finished, b.settled = true, true
 	}

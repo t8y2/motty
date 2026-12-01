@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"motty/internal/trzsz"
@@ -287,7 +288,7 @@ func (state *State) feedTransfer(session *Session, rx []byte) []byte {
 		transfer.held = append(transfer.held, rx...)
 		return nil
 	case transferRunning, transferClosing:
-		if state.zmodemTrace && len(rx) > 0 {
+		if zmodemDetailEnabled() && len(rx) > 0 {
 			log.Printf("motty: zmodem: session %d %s read %d bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(rx), zmodemHexPrefix(rx))
 		}
 		transfer.lastActive = state.now()
@@ -309,7 +310,7 @@ func (state *State) afterTransferFeed(session *Session) {
 	transfer := &session.transfer
 	engine := transfer.engine
 	if out := engine.TakeOutput(nil); len(out) > 0 {
-		if state.zmodemTrace {
+		if zmodemDetailEnabled() {
 			log.Printf("motty: zmodem: session %d %s write %d bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(out), zmodemHexPrefix(out))
 		}
 		if session.term.shell == nil || !session.term.shell.Write(out) {
@@ -447,7 +448,9 @@ func (state *State) pumpSessionTransfer(session *Session) {
 		state.publishTransferProgress(session)
 		state.noteRZSZ(session)
 		if transfer.loop != nil && (transfer.phase == transferRunning || transfer.phase == transferClosing) {
-			transfer.loop.clock(state.now())
+			// The loop reads the same clock as the rest of the window. A wake
+			// is how a test's jumped time, or a quiet stretch, reaches it.
+			transfer.loop.wake()
 		}
 		return
 	}
@@ -550,7 +553,7 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	// TRZSZ has no repeating header to fold: what was held is the bytes that
 	// followed the announcement, and the engine starts with its own answer to it.
 	if session.term == nil || session.term.shell == nil {
-		if state.zmodemTrace && len(fed) > 0 {
+		if zmodemDetailEnabled() && len(fed) > 0 {
 			log.Printf("motty: zmodem: session %d %s read %d held bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(fed), zmodemHexPrefix(fed))
 		}
 		engine.Feed(fed)
@@ -579,12 +582,23 @@ func (state *State) attachZmodemDetail(session *Session, engine zmodem.Engine) {
 
 // zmodemDetail is the line writer for one session, or nil while the switch is off.
 func (state *State) zmodemDetail(session *Session) func(string) {
-	if state == nil || !state.zmodemTrace || session == nil {
+	if state == nil || session == nil || !zmodemDetailEnabled() {
 		return nil
 	}
 	id := session.ID
 	return func(msg string) {
 		log.Printf("motty: zmodem: session %d %s %s", id, time.Now().Format("15:04:05.000"), msg)
+	}
+}
+
+// zmodemDetailEnabled is MOTTY_ZMODEM_TRACE. The lines are for a transfer that
+// misbehaves; they are not a setting.
+func zmodemDetailEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MOTTY_ZMODEM_TRACE"))) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
 	}
 }
 

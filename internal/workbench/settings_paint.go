@@ -520,7 +520,6 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.InputClickRow, state.messages.Tools.InputClickDescription, !state.terminalInputClickOff, hitSettingsInputClick)
 			page.toggleRow(state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
 			page.toggleRow(state.messages.Tools.BellRow, state.messages.Tools.BellDescription, !state.terminalBellOff, hitSettingsBellToggle)
-			page.toggleRow(state.messages.Tools.ZmodemTraceRow, state.messages.Tools.ZmodemTraceDescription, state.zmodemTrace, hitSettingsZmodemTrace)
 			tabTitle := state.tabTitleMode
 			if tabTitle != tabTitleTerminal && tabTitle != tabTitleDirectory {
 				tabTitle = tabTitleConnection

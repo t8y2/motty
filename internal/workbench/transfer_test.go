@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -363,14 +364,36 @@ func TestARepeatedReceiveOfferIsAnsweredOnce(t *testing.T) {
 	}
 	state.Click(hitTransferChoose)
 	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
-	// The offer is answered once. A finished file draws one more ready, asking
-	// whether another file is coming; answering the repeated offer as well would
-	// be a third.
-	if got := bytes.Count(sent.Bytes(), []byte("**\x18B01")); got != 2 {
-		t.Fatalf("the sender was answered %d times: %q", got, sent.Bytes())
+	// Two ZRINIT frames: the answer to the one offer that was kept, then the
+	// ready a finished file sends (ZEOF). The repeated ZRQINIT is folded away
+	// before the engine starts, so it is not a third answer. The second '1'
+	// comes after the ZRPOS that accepted the file, and before ZFIN.
+	kinds := hexHeaderKinds(sent.Bytes())
+	if got := bytes.Count(kinds, []byte{'1'}); got != 2 {
+		t.Fatalf("ZRINIT count = %d, headers %q, bytes %q", got, kinds, sent.Bytes())
+	}
+	fileAccepted := bytes.IndexByte(kinds, '9')
+	secondReady := bytes.LastIndexByte(kinds, '1')
+	if fileAccepted < 0 || secondReady < fileAccepted || bytes.IndexByte(kinds, '8') < secondReady {
+		t.Fatalf("headers = %q, want ZRINIT, ZRPOS, ZRINIT, ZFIN", kinds)
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "down.bin")); err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("down.bin = %q, %v", got, err)
+	}
+}
+
+// hexHeaderKinds is the type digit of each hex header, in order. '1' is ZRINIT,
+// '9' is ZRPOS, '8' is ZFIN.
+func hexHeaderKinds(data []byte) []byte {
+	var kinds []byte
+	sig := []byte("**\x18B0")
+	for {
+		at := bytes.Index(data, sig)
+		if at < 0 || at+len(sig) >= len(data) {
+			return kinds
+		}
+		kinds = append(kinds, data[at+len(sig)])
+		data = data[at+len(sig):]
 	}
 }
 
@@ -444,8 +467,8 @@ func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
 	state, session, shell := transferState(t)
 	dir := t.TempDir()
 	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
-	var now int64
-	state.options.Now = func() time.Duration { return time.Duration(now) }
+	var now atomic.Int64
+	state.options.Now = func() time.Duration { return time.Duration(now.Load()) }
 	shell.say(zrqinit)
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
 	state.Click(hitTransferChoose)
@@ -453,7 +476,7 @@ func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
 		t.Fatalf("phase = %d", session.transfer.phase)
 	}
 	for range 20 {
-		now += int64(transferQuiet)
+		now.Add(int64(transferQuiet))
 		state.Wake()
 	}
 	waitUntil(t, state, "the transfer to give up", func() bool {

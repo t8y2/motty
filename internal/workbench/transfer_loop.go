@@ -19,15 +19,19 @@ type progressSlot struct {
 // transferLoop reads one shell and drives its transfer without waiting for the
 // window to paint. The window only hears about progress and the ending.
 type transferLoop struct {
-	state         *State
-	id            uint32
-	shell         Shell
-	engine        zmodem.Engine
-	slot          *progressSlot
-	trace         bool
-	initial       []byte
-	logicalActive time.Duration
-	logical       atomic.Int64
+	state      *State
+	id         uint32
+	shell      Shell
+	engine     zmodem.Engine
+	slot       *progressSlot
+	trace      bool
+	initial    []byte
+	now        func() time.Duration
+	lastActive time.Duration
+	// closedAt is the clock when a finished transfer started waiting for the
+	// closing "OO". closingMarked tells a clock that is still zero from "not yet".
+	closedAt      time.Duration
+	closingMarked bool
 
 	poke     chan struct{}
 	stopCh   chan struct{}
@@ -39,28 +43,27 @@ type transferLoop struct {
 	startOnce   sync.Once
 	releaseOnce sync.Once
 
-	halted        bool
-	completed     bool
-	closingArmed  bool
-	closedAt      time.Time
-	closedLogical time.Duration
+	halted       bool
+	completed    bool
+	closingArmed bool
 }
 
 func newTransferLoop(state *State, session *Session, initial []byte) *transferLoop {
 	return &transferLoop{
-		state:         state,
-		id:            session.ID,
-		shell:         session.term.shell,
-		engine:        session.transfer.engine,
-		slot:          session.transfer.progressSlot,
-		trace:         state.zmodemTrace,
-		initial:       initial,
-		logicalActive: state.now(),
-		poke:          make(chan struct{}, 1),
-		stopCh:        make(chan struct{}),
-		cancelCh:      make(chan struct{}, 1),
-		started:       make(chan struct{}),
-		released:      make(chan struct{}),
+		state:      state,
+		id:         session.ID,
+		shell:      session.term.shell,
+		engine:     session.transfer.engine,
+		slot:       session.transfer.progressSlot,
+		trace:      zmodemDetailEnabled(),
+		initial:    initial,
+		now:        state.now,
+		lastActive: state.now(),
+		poke:       make(chan struct{}, 1),
+		stopCh:     make(chan struct{}),
+		cancelCh:   make(chan struct{}, 1),
+		started:    make(chan struct{}),
+		released:   make(chan struct{}),
 	}
 }
 
@@ -82,18 +85,6 @@ func (loop *transferLoop) cancel() {
 	loop.wake()
 }
 
-// clock reports the window's monotonic time so a test can advance a quiet
-// transfer without waiting for the wall clock. It does not wait for the loop.
-func (loop *transferLoop) clock(now time.Duration) {
-	select {
-	case <-loop.released:
-		return
-	default:
-	}
-	loop.logical.Store(int64(now))
-	loop.wake()
-}
-
 func (loop *transferLoop) wake() {
 	select {
 	case loop.poke <- struct{}{}:
@@ -107,7 +98,6 @@ func (loop *transferLoop) run() {
 	defer loop.markStarted()
 
 	loop.shell.WatchOutput(loop.wake)
-	loop.logical.Store(int64(loop.logicalActive))
 	loop.feed(loop.initial)
 	loop.markStarted()
 
@@ -146,21 +136,18 @@ func (loop *transferLoop) run() {
 
 func (loop *transferLoop) onPoke(timer *time.Timer) {
 	if loop.drainFeed() {
-		loop.logicalActive = time.Duration(loop.logical.Load())
+		loop.lastActive = loop.now()
 		timer.Reset(transferQuiet)
 	}
 	if loop.halted {
 		return
 	}
-	loop.applyLogical(timer)
+	loop.applyQuiet(timer)
 }
 
 func (loop *transferLoop) onWallQuiet(timer *time.Timer) {
-	loop.logicalActive = time.Duration(loop.logical.Load())
 	if !loop.engine.Finished() {
-		loop.engine.Timeout()
-		loop.writeOut()
-		loop.publish()
+		loop.applyQuiet(timer)
 	}
 	if loop.closingArmed {
 		timer.Reset(time.Second)
@@ -169,16 +156,17 @@ func (loop *transferLoop) onWallQuiet(timer *time.Timer) {
 	timer.Reset(transferQuiet)
 }
 
-// applyLogical turns a jump in the window clock into one timeout per quiet
+// applyQuiet turns silence on the workbench clock into one timeout per quiet
 // period. Wakes coalesce, so several missed periods arrive as one reading.
-func (loop *transferLoop) applyLogical(timer *time.Timer) {
-	now := time.Duration(loop.logical.Load())
+// The wall timer only wakes this loop; it is not a second clock.
+func (loop *transferLoop) applyQuiet(timer *time.Timer) {
+	now := loop.now()
 	fired := false
-	for now-loop.logicalActive >= transferQuiet {
+	for now-loop.lastActive >= transferQuiet {
 		if loop.engine.Finished() {
 			break
 		}
-		loop.logicalActive += transferQuiet
+		loop.lastActive += transferQuiet
 		loop.engine.Timeout()
 		loop.writeOut()
 		loop.publish()
@@ -276,16 +264,12 @@ func (loop *transferLoop) readyToFinish() bool {
 	if !loop.engine.Finished() {
 		return false
 	}
-	if loop.closedAt.IsZero() {
-		loop.closedAt = time.Now()
-		loop.closedLogical = time.Duration(loop.logical.Load())
+	if !loop.closingMarked {
+		loop.closingMarked = true
+		loop.closedAt = loop.now()
 		return false
 	}
-	if time.Since(loop.closedAt) >= time.Second {
-		return true
-	}
-	now := time.Duration(loop.logical.Load())
-	return now-loop.closedLogical >= time.Second
+	return loop.now()-loop.closedAt >= time.Second
 }
 
 func (loop *transferLoop) complete() {
