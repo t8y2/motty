@@ -167,6 +167,9 @@ type ToolsMessages struct {
 	SnippetErrorCommand       string
 	SnippetErrorTooLong       string
 	SnippetErrorTooMany       string
+	// SnippetDroppedFmt says how many snippets a restore could not keep
+	// because the list was already at its cap, and how many a workspace keeps.
+	SnippetDroppedFmt         string
 	SnippetSave               string
 	SnippetPaletteFmt         string
 	StatusSnippetSentFmt      string

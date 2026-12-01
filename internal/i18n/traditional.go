@@ -2101,6 +2101,7 @@ var traditionalTools = ToolsMessages{
 	SnippetErrorCommand:       "請輸入要傳送的指令。",
 	SnippetErrorTooLong:       "指令過長，無法儲存，請縮短後重試。",
 	SnippetErrorTooMany:       "快速指令已達上限，請先刪除一條。",
+	SnippetDroppedFmt:         "有 %d 條快速指令未載入：每個工作區保留 %d 條，存檔裡還有更多。",
 	SnippetSave:               "儲存",
 	SnippetPaletteFmt:         "快速指令：%s",
 	StatusSnippetSentFmt:      "已傳送「%s」到「%s」。",

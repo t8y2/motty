@@ -2101,6 +2101,7 @@ var chineseTools = ToolsMessages{
 	SnippetErrorCommand:       "请输入要发送的命令。",
 	SnippetErrorTooLong:       "命令过长，无法保存，请缩短后重试。",
 	SnippetErrorTooMany:       "快捷命令已达上限，请先删除一条。",
+	SnippetDroppedFmt:         "有 %d 条快捷命令未载入：每个工作区保留 %d 条，存档里还有更多。",
 	SnippetSave:               "保存",
 	SnippetPaletteFmt:         "快捷命令：%s",
 	StatusSnippetSentFmt:      "已发送“%s”到“%s”。",

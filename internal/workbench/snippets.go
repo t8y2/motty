@@ -116,6 +116,10 @@ var (
 
 type snippetsUI struct {
 	list []snippet
+	// dropped counts the snippets a restore could not keep because the list was
+	// already at maxSnippets. The page says so: nothing else tells the reader
+	// that the saved state held more than this workspace shows.
+	dropped int
 
 	// The page's group state: the groups there are, how many snippets each
 	// names, and the list indices visible under the active filter/search.
