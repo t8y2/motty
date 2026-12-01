@@ -87,6 +87,7 @@ var (
 	broadcastChord    = defaultBroadcastChord
 	broadcastAllChord = defaultBroadcastAllChord
 	selectAllChord    = defaultSelectAllChord
+	assistantChord    = defaultAssistantChord
 )
 
 func defaultShortcuts() shortcutMap {
@@ -123,7 +124,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutPaneClose, keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'w'})
 	shortcuts.chords.Set(shortcutFilesPath, keymap.Chord{Modifiers: primary, Char: 'l'})
 	shortcuts.chords.Set(shortcutSFTP, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 's'})
-	shortcuts.chords.Set(shortcutAssistant, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'a'})
+	shortcuts.chords.Set(shortcutAssistant, assistantChord())
 	shortcuts.chords.Set(shortcutHostsPanel, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'b'})
 	shortcuts.chords.Set(shortcutZoomIn, keymap.Chord{Modifiers: primary, Char: '='})
 	shortcuts.chords.Set(shortcutZoomOut, keymap.Chord{Modifiers: primary, Char: '-'})
@@ -149,7 +150,7 @@ func defaultShortcuts() shortcutMap {
 // ships. Each device records the generation its table was last reconciled
 // against, so a default a later build changed is replaced once rather than on
 // every start.
-const shortcutDefaultsGeneration = 1
+const shortcutDefaultsGeneration = 2
 
 // legacyPaneSplitChords are the split defaults builds before generation 1
 // shipped. On macOS Command+Alt+H is the menu bar's Hide Others, which an
@@ -158,6 +159,13 @@ func legacyPaneSplitChords() (horizontal, vertical keymap.Chord) {
 	primary := primaryModifier
 	return keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'h'},
 		keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'v'}
+}
+
+// legacyAssistantChord is the Assistant default builds before generation 2
+// shipped. Control+Shift+A is Select All in Windows Terminal and GNOME Terminal,
+// so on Windows and Linux Select All takes it and the Assistant moves.
+func legacyAssistantChord() keymap.Chord {
+	return keymap.Chord{Modifiers: primaryModifier | gfx.ModifierShift, Char: 'a'}
 }
 
 // migrateChangedDefaults replaces the default chords a later generation changed
@@ -174,6 +182,7 @@ func (shortcuts *shortcutMap) migrateChangedDefaults(taken func(keymap.Chord) bo
 	}{
 		{shortcutPaneSplitHorizontal, previousHorizontal, horizontal},
 		{shortcutPaneSplitVertical, previousVertical, vertical},
+		{shortcutAssistant, legacyAssistantChord(), assistantChord()},
 	} {
 		if shortcuts.chords.Chord(change.action) != change.was {
 			continue
@@ -182,6 +191,14 @@ func (shortcuts *shortcutMap) migrateChangedDefaults(taken func(keymap.Chord) bo
 			continue
 		}
 		shortcuts.bind(change.action, change.now)
+	}
+	// Select All arrived with generation 2 and could not take its default while
+	// an older table still held the chord for the Assistant, so it is given
+	// once that chord has moved.
+	if !shortcuts.chords.Chord(shortcutSelectAll).Valid() {
+		if now := selectAllChord(); taken == nil || !taken(now) {
+			shortcuts.bind(shortcutSelectAll, now)
+		}
 	}
 }
 

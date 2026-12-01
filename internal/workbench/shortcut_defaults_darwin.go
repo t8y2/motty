@@ -30,3 +30,7 @@ func defaultBroadcastChord() keymap.Chord {
 func defaultSelectAllChord() keymap.Chord {
 	return keymap.Chord{Modifiers: gfx.ModifierMeta, Char: 'a'}
 }
+
+func defaultAssistantChord() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: 'a'}
+}

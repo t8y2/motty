@@ -842,3 +842,44 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 		t.Fatalf("Select All swallowed released desktop key release: %+v", got)
 	}
 }
+
+// A table saved before the Assistant gave Control+Shift+A to Select All still
+// holds the old Assistant chord and no Select All. Migration moves the
+// Assistant to its new default and gives Select All its own, without two
+// actions ever sharing a chord; a chord the user picked stays.
+func TestMigrationGivesSelectAllTheChordTheAssistantLeaves(t *testing.T) {
+	shortcuts := defaultShortcuts()
+	shortcuts.unbind(shortcutSelectAll)
+	shortcuts.unbind(shortcutAssistant)
+	if conflict, ok := shortcuts.bind(shortcutAssistant, legacyAssistantChord()); !ok {
+		t.Fatalf("saving the old Assistant default was refused by %v", conflict)
+	}
+	shortcuts.migrateChangedDefaults(nil)
+	if got, want := shortcuts.chords.Chord(shortcutAssistant), assistantChord(); got != want {
+		t.Fatalf("Assistant = %s, want %s", chordLabel(got), chordLabel(want))
+	}
+	if got, want := shortcuts.chords.Chord(shortcutSelectAll), selectAllChord(); got != want {
+		t.Fatalf("Select All = %s, want %s", chordLabel(got), chordLabel(want))
+	}
+	for action := shortcutAction(1); action < shortcutActionCount; action++ {
+		chord := shortcuts.chords.Chord(action)
+		if !chord.Valid() {
+			continue
+		}
+		for other := action + 1; other < shortcutActionCount; other++ {
+			if shortcuts.chords.Chord(other) == chord {
+				t.Fatalf("%v and %v share %s", action, other, chordLabel(chord))
+			}
+		}
+	}
+
+	custom := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'x'}
+	shortcuts = defaultShortcuts()
+	if conflict, ok := shortcuts.bind(shortcutAssistant, custom); !ok {
+		t.Fatalf("binding a custom Assistant chord was refused by %v", conflict)
+	}
+	shortcuts.migrateChangedDefaults(nil)
+	if got := shortcuts.chords.Chord(shortcutAssistant); got != custom {
+		t.Fatalf("a custom Assistant chord was migrated away to %s", chordLabel(got))
+	}
+}
