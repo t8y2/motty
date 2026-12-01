@@ -1152,6 +1152,8 @@ func (state *State) restoreSettings(saved savedState) {
 	// The cursor shape and whether a program may change it reach the terminals
 	// this window already has, not only the ones opened later.
 	state.applyTerminalCursorStyle()
+	// restoreShared replaced the hosts: lookups by ID need the new places.
+	state.indexHosts()
 }
 
 // reloadSettings makes this window show the configuration the store now holds,
