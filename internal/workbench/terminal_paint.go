@@ -584,10 +584,8 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		entry := t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		y := geometry.top + float32(row)*cellHeight
-		if from, to, selected := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols); selected {
-			left := snap(geometry.left + float32(from)*cellWidth)
-			right := snap(geometry.left + float32(to)*cellWidth)
-			canvas.Fill(gfx.Rect{X: left, Y: y, Width: right - left, Height: cellHeight}, withAlpha(pal.termFG, 0.25))
+		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
+			canvas.Fill(selected, withAlpha(pal.termFG, 0.25))
 		}
 		if gutterShown && row <= cursor.Y {
 			// Rows below the cursor have not been written yet.
@@ -689,6 +687,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if declareHit {
 		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
+			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {

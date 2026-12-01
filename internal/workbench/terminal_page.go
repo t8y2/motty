@@ -328,6 +328,7 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 			// The pointer follows what the program asked for, so it is read for
 			// each declaration, not once with the handlers.
 			t.handlers.Cursor = t.pointerCursor()
+			t.handlers.TextSelection = t.accessibleSelection(geometry, state.cellWidth, state.cellHeight, false)
 			terminal := ui.Control(c, label, &t.handlers)
 			if session.ID == state.activeSessionID && !t.find.open {
 				terminal.AutoFocus()
