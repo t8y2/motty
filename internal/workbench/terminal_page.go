@@ -278,6 +278,9 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 		barBackground = barBackground.Mix(state.pal.accent, .045)
 		barBorder = state.activePaneRimColor()
 	}
+	// A single terminal's bar continues its tab, custom colour included; a split
+	// pane keeps the neutral bar its workspace gives it.
+	connectionBackground, connectionBorder := state.connectionBarColor(session), state.pal.windowStroke
 	finding := !inactive && session.term.find.open
 	showingInputNotice := !inactive && !finding && state.terminalInputNoticeVisible(session)
 	status, _ := state.sessionStatus(session)
@@ -288,7 +291,6 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 	if title == "" {
 		title = session.Address
 	}
-
 	t.paintFinding, t.paintInSplit, t.paintInactive = finding, inSplit, inactive
 	t.paintCommandNoticeShown = state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding)
 	t.paintBarBackground = barBackground
@@ -302,6 +304,15 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 
 	c.Part(terminalPanePart)
 	ui.Column(c).Fill().Children(func() {
+		// A single terminal gets the connection bar below the tab bar. A split
+		// pane keeps its own bar, where the session name is the identity; whether
+		// that bar also carries the connection reading is the maintainer's call.
+		if !inSplit {
+			ui.Stack(c).Height(infoBarHeight).Shrink(0).Background(connectionBackground).Children(func() {
+				state.declareConnectionBar(c, session, bounds.Width)
+				ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(connectionBorder)
+			})
+		}
 		if inSplit || finding {
 			ui.Stack(c).Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {

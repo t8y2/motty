@@ -400,6 +400,8 @@ type Messages struct {
 	SettingsConnectionReconnectForever     string
 	SettingsShare                          string
 	SettingsShareDescription               string
+	SettingsConnectionStats                string
+	SettingsConnectionStatsDescription     string
 	ConnShareRefusedFmt                    string
 	PasswordSave                           string
 	KeyPassphraseSave                      string
@@ -470,6 +472,10 @@ type Messages struct {
 	MenuView                               string
 	CopyHostAddress                        string
 	CopyAddressAndPort                     string
+	CopyConnectionAddress                  string
+	ConnectionStatsCPU                     string
+	ConnectionStatsRAM                     string
+	ConnectionStatsDisk                    string
 	CopyConnectionName                     string
 	CopyConnectionInfoWithPassword         string
 	CopyInfoFieldName                      string

@@ -375,7 +375,8 @@ func (state *State) paintAIMarking(canvas *gfx.Canvas, geometry terminalGeometry
 // starts with a status light; inactive panes use the terminal icon so the light
 // remains a reliable focus marker. Both show the name and connection state, and
 // the active bar is the only one that can carry a busy spinner in that slot.
-// Resource readings stay in the dedicated monitor surface.
+// The connection reading belongs to a single terminal's own bar; a pane's bar
+// keeps the session name, which is how the active pane is told apart.
 func (state *State) declarePaneBar(c ui.C, width float32, title, status string, session *Session, active bool) (spinner, light ui.Box) {
 	pal := state.pal
 	readout := status
@@ -398,9 +399,9 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 		if active {
 			light = ui.Slot(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0)
 		} else {
-			// The idle marker keeps the light's 16 point box, so the name and the
-			// reading beside it do not move when the pane gains or loses the
-			// keyboard.
+			// The idle marker keeps the light's 16 point box, so the name and
+			// the reading beside it do not move when the pane gains or loses
+			// the keyboard.
 			ui.Row(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0).Center().Children(func() {
 				ui.Icon(c, mark).Size(14, 14).Color(tint)
 			})
@@ -411,7 +412,12 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 		}
 		ui.Text(c, title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
-		state.declareLatencyTag(c, session)
+		// The tag follows the latency row's own switch. The resource setting
+		// samples RTT for its PING figure, but a pane bar shows no figures, so
+		// that sampling must not add a badge the user did not ask for.
+		if state.terminalShowLatency {
+			state.declareLatencyTag(c, session)
+		}
 		if session.busy {
 			spinner = ui.Slot(c).Size(14, 14).MarginSides(0, 9, 0, 0)
 		}

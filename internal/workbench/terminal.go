@@ -1724,6 +1724,11 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if inSplit || finding {
 		chrome.top = infoBarHeight
 	}
+	// A single terminal gets the connection bar below the tab bar. A split pane
+	// merges it into its own pane bar, so the pane keeps one strip there.
+	if !inSplit {
+		chrome.top += infoBarHeight
+	}
 	if state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding) {
 		chrome.top += inputNoticeHeight
 	}

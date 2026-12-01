@@ -173,6 +173,44 @@ func TestActiveSplitPaneBarKeepsConnectionIdentity(t *testing.T) {
 	assertPaneBar(&state.sessions[1])
 }
 
+// The active pane's bar carries the accent tint and rim that tell it apart from
+// the pane beside it. The connection bar is a single terminal's surface and must
+// not replace that identity in a shared workspace.
+func TestActiveSplitPaneBarKeepsItsAccentAndRim(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	if len(state.sessions) < 2 {
+		t.Fatalf("split created only %d sessions", len(state.sessions))
+	}
+	workspace := state.deck.ActiveWorkspace()
+	state.managedWorkspaceLayouts[workspace] = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.Resize(size)
+	active := &state.sessions[0]
+	if !state.ActivatePane(active.ID) {
+		t.Fatalf("activate session %d", active.ID)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	pane := paneBoundsOf(t, state, size, active)
+	tint := state.pal.workspace.Mix(state.pal.accent, .045)
+	rim := state.activePaneRimColor()
+	foundTint, foundRim := false, false
+	for _, rectangle := range canvas.Rectangles() {
+		if rectangle.Bounds.X < pane.X || rectangle.Bounds.X >= pane.X+pane.Width {
+			continue
+		}
+		foundTint = foundTint || rectangle.Bounds.Y == pane.Y &&
+			rectangle.Bounds.Width == pane.Width && rectangle.Bounds.Height == infoBarHeight && rectangle.Color == tint
+		foundRim = foundRim || rectangle.Bounds.Y == pane.Y+infoBarHeight-1 &&
+			rectangle.Bounds.Width == pane.Width && rectangle.Bounds.Height == 1 && rectangle.Color == rim
+	}
+	if !foundTint || !foundRim {
+		t.Fatalf("active pane bar tint=%v rim=%v in %+v", foundTint, foundRim, pane)
+	}
+}
+
 func TestIdleSplitPanesPaintIdentityWithoutAStatusLightSlot(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	openHost(state)
