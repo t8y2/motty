@@ -304,6 +304,24 @@ func openRemoteToolsDialog(t *testing.T) (*State, *remoteServer, *fakeShell) {
 	return state, server, shell
 }
 
+func TestNetworkTableListsTheSubnetBesideEachName(t *testing.T) {
+	state, _, _ := openRemoteToolsDialog(t)
+	state.remote.tab = remoteNetworks
+	state.remote.resources = []remotetools.Resource{
+		{Key: "21ac7f25775c", Cells: []string{"bridge", "172.17.0.0/16", "21ac7f25775c", "bridge", "local"}},
+		{Key: "efa8b6418c02", Cells: []string{"host", "", "efa8b6418c02", "host", "local"}},
+	}
+	state.rebuildRemoteRows()
+	canvas := remoteToolsPaint(t, state)
+	view := &state.remote
+	if view.tableCount != 5 || view.tableHeadings[1] != state.messages.Tools.RemoteColSubnet || view.rows[0].cells[1] != "172.17.0.0/16" {
+		t.Fatalf("network table: count %d, headings %q, first row %+v", view.tableCount, view.tableHeadings, view.rows[0])
+	}
+	if !remoteCanvasHasText(canvas, "172.17.0.0/16") {
+		t.Fatal("the painted network row has no subnet")
+	}
+}
+
 func TestRemoteToolsListProcessesOnceAndNeverPoll(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
 	if len(state.remote.rows) != 3 || state.remote.rows[0].cells[0] != "2211" || state.remote.rows[0].cells[2] != "42.5" {

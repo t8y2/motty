@@ -2915,6 +2915,7 @@ var englishTools = ToolsMessages{
 	RemoteReniceDoneFmt:             "Set the niceness of process %d to %d.",
 	RemoteColSize:                   "Size",
 	RemoteColCreated:                "Created",
+	RemoteColSubnet:                 "Subnet",
 	RemoteColDriver:                 "Driver",
 	RemoteColScope:                  "Scope",
 	RemoteEmptyImages:               "There are no images.",

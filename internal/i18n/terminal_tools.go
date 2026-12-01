@@ -1000,6 +1000,7 @@ type ToolsMessages struct {
 	RemoteReniceDoneFmt             string
 	RemoteColSize                   string
 	RemoteColCreated                string
+	RemoteColSubnet                 string
 	RemoteColDriver                 string
 	RemoteColScope                  string
 	RemoteEmptyImages               string

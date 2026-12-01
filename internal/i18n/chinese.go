@@ -2915,6 +2915,7 @@ var chineseTools = ToolsMessages{
 	RemoteReniceDoneFmt:             "已把进程 %d 的 nice 值设为 %d。",
 	RemoteColSize:                   "大小",
 	RemoteColCreated:                "创建于",
+	RemoteColSubnet:                 "网段",
 	RemoteColDriver:                 "驱动",
 	RemoteColScope:                  "范围",
 	RemoteEmptyImages:               "没有镜像。",

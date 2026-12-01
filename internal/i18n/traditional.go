@@ -2915,6 +2915,7 @@ var traditionalTools = ToolsMessages{
 	RemoteReniceDoneFmt:             "已把程序 %d 的 nice 值設為 %d。",
 	RemoteColSize:                   "大小",
 	RemoteColCreated:                "建立於",
+	RemoteColSubnet:                 "網段",
 	RemoteColDriver:                 "驅動",
 	RemoteColScope:                  "範圍",
 	RemoteEmptyImages:               "沒有映像。",
