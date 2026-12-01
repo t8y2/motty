@@ -747,11 +747,8 @@ func (state *State) hostFormHeight() float32 {
 		// desktops are both reached through one.
 		height += hostFormRowHeight
 	}
-	if state.dialogError != "" {
-		height += 32
-		if state.isHostDialogKeyLost() {
-			height += 38
-		}
+	if state.hostErrorInBody() {
+		height += 32 + 38
 	}
 	return height
 }
@@ -1024,10 +1021,12 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
-// rdpRowsHeight adds the six switches only an RDP host has: the console
-// session, remote audio, microphone, all monitors, Standard RDP Security and
-// legacy TLS.
-const rdpRowsHeight = vncRowsHeight + 6*(12+20)
+// rdpSwitchCount is the switches only an RDP host has: the console session,
+// remote audio, microphone, all monitors, TLS without NLA, legacy TLS and
+// Standard RDP Security.
+const rdpSwitchCount = 7
+
+const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20)
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {

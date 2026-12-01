@@ -3299,7 +3299,7 @@ func (state *State) declareHostDialog(c ui.C) {
 	form.count = 0
 	if form.lastError != state.dialogError {
 		form.lastError = state.dialogError
-		if state.dialogError != "" {
+		if state.hostErrorInBody() {
 			form.offset = state.hostFormHeight()
 		}
 	}
@@ -3339,8 +3339,23 @@ func (state *State) declareHostDialogFooter(c ui.C, cancel, submit string) {
 		}
 		// The message starts half an item gap nearer than the row's gap, as the
 		// painted footer's gap*1.5 from the test button did.
-		chrome.hostTestMessage = ui.Slot(c).Grow(1).MarginLeft(gap / 2)
-		chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
+		failed := state.dialogError != "" && !state.hostErrorInBody()
+		if failed {
+			// The dialog's own error is the footer's status line, over the
+			// test's result, which it hides until the form changes. The slot
+			// stays, empty, for the footer's tab stops.
+			chrome.hostTestMessage = ui.Slot(c).Width(0)
+			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
+			ui.Column(c).Grow(1).Justify(ui.Center).Children(func() {
+				ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
+					ui.Paragraph(c, state.dialogError, 2).FontSize(c.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
+						Color(state.pal.danger).LineHeight(16)
+				})
+			})
+		} else {
+			chrome.hostTestMessage = ui.Slot(c).Grow(1).MarginLeft(gap / 2)
+			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
+		}
 		chrome.hostCancelButton = ui.Button(c, cancel).Secondary().Hit(hitDialogCancel, cancel)
 		chrome.hostSubmitButton = ui.Button(c, submit).Hit(hitDialogSubmit, submit)
 	})
@@ -3511,18 +3526,15 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 					b.vncRows = ui.Slot(c).Height(state.desktopRowsHeight())
 					b.vncRows.Children(func() { state.declareHostVNCRows(c) })
 				}
-				if state.dialogError != "" {
-					// The serial line's error is long: up to two lines.
+				if state.hostErrorInBody() {
 					ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
 						ui.Paragraph(c, state.dialogError, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(16)
 					})
-					if state.isHostDialogKeyLost() {
-						ui.Row(c).Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
-							ui.Button(c, state.messages.SettingsVaultForgetAll).Small().
-								DestructiveOutline().
-								Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
-						})
-					}
+					ui.Row(c).Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
+						ui.Button(c, state.messages.SettingsVaultForgetAll).Small().
+							DestructiveOutline().
+							Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
+					})
 				}
 				// The choices are declared after the rows they sit in: the frame that
 				// delivers a click lays out what it did before it, the choice writes
