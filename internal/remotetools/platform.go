@@ -24,12 +24,21 @@ type systemRunner struct {
 	system string
 }
 
+func systemOf(runner Runner) (*systemRunner, bool) {
+	r, ok := runner.(*systemRunner)
+	return r, ok
+}
+
 func runnerSystem(runner Runner) string {
 	if r, ok := runner.(*systemRunner); ok {
 		return r.system
 	}
 	return ""
 }
+
+// probeMarker starts the probe command, so a caller (and a test server) can
+// tell the one engine discovery apart from the commands that follow it.
+const probeMarker = "# motty-container-runtime"
 
 func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
 	args, isEngine := strings.CutPrefix(command, "docker ")
@@ -52,6 +61,128 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 	return r.Runner.RunCommand(ctx, command, limit)
 }
 
+// ResolveEngine discovers the container engine once and returns a Runner that
+// runs the package's container commands with the CLI that answered, without
+// running the discovery chain again for each command. A tab that lists
+// containers and then samples their usage, or a network listing that then
+// inspects each subnet, otherwise pays for the whole chain — and, on a WSL
+// distribution whose Docker Desktop CLI reaches no engine, two failed
+// `docker version` runs — before every single command. A Runner that does not
+// know the server's system has only the portable Docker command, so it is
+// returned unchanged.
+func ResolveEngine(ctx context.Context, runner Runner) (Runner, Runtime, error) {
+	system, ok := systemOf(runner)
+	if !ok {
+		return runner, RuntimeDocker, nil
+	}
+	output, err := runner.RunCommand(ctx, runtimeProbeCommand, 256)
+	text := strings.TrimSpace(string(output))
+	if err != nil {
+		if missingContainerCLI(output) {
+			return runner, RuntimeDocker, ErrNoContainerRuntime
+		}
+		if line, _, _ := strings.Cut(text, "\n"); line != "" {
+			return runner, RuntimeDocker, &Failure{Message: line, Err: err}
+		}
+		return runner, RuntimeDocker, err
+	}
+	program, runtime, ok := resolveEngineProgram(system.system, text)
+	if !ok {
+		if missingContainerCLI(output) {
+			return runner, RuntimeDocker, ErrNoContainerRuntime
+		}
+		return runner, RuntimeDocker, ErrMalformed
+	}
+	return &engineRunner{Runner: system.Runner, system: system.system, runtime: runtime, program: program}, runtime, nil
+}
+
+// engineRunner runs container commands with the engine ResolveEngine found.
+type engineRunner struct {
+	Runner
+	system  string
+	runtime Runtime
+	program string
+}
+
+func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	if command == runtimeProbeCommand {
+		return []byte(r.program + "\n"), nil
+	}
+	args, isEngine := strings.CutPrefix(command, "docker ")
+	if !isEngine {
+		return r.Runner.RunCommand(ctx, command, limit)
+	}
+	if r.system == "windows" {
+		command = encodePowerShell(windowsEngineCommand(r.runtime, args))
+	} else {
+		command = r.program + " " + args
+	}
+	return r.Runner.RunCommand(ctx, command, limit)
+}
+
+// containerEngine is one CLI the tools run: the name it is reached by, and the
+// extra places a login shell over SSH often lacks.
+type containerEngine struct {
+	name  string
+	paths []string
+}
+
+func containerEngines(system string) []containerEngine {
+	engines := []containerEngine{
+		{name: "docker", paths: []string{"/usr/local/bin/docker"}},
+		{name: "podman", paths: []string{"/usr/local/bin/podman"}},
+	}
+	if system == "darwin" {
+		engines[0].paths = append(engines[0].paths, "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker")
+		engines[1].paths = append(engines[1].paths, "/opt/homebrew/bin/podman")
+	}
+	return engines
+}
+
+// engineCandidate is one way to reach an engine: the condition under which it
+// is installed and the program to run when it is.
+type engineCandidate struct {
+	condition string
+	program   string
+}
+
+func engineCandidates(system string) []engineCandidate {
+	var candidates []engineCandidate
+	for _, engine := range containerEngines(system) {
+		candidates = append(candidates, engineCandidate{"command -v " + engine.name + " >/dev/null 2>&1", engine.name})
+		for _, path := range engine.paths {
+			candidates = append(candidates, engineCandidate{"[ -x " + path + " ]", path})
+		}
+	}
+	return candidates
+}
+
+func engineRuntime(program string) Runtime {
+	if path.Base(program) == "podman" {
+		return RuntimePodman
+	}
+	return RuntimeDocker
+}
+
+// resolveEngineProgram reads the probe's answer: a Unix probe prints the
+// program it would run, and a Windows probe prints the engine name because its
+// prelude finds the executable itself. Anything else is not an answer.
+func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
+	if system == "windows" {
+		switch answer {
+		case "docker", "podman":
+			return answer, engineRuntime(answer), true
+		}
+		return "", 0, false
+	}
+	for _, candidate := range engineCandidates(system) {
+		if answer == candidate.program {
+			return answer, engineRuntime(answer), true
+		}
+	}
+	return "", 0, false
+}
+
 // unixContainerCommand runs args with the engine the server can actually use.
 // The engines are tried in order, Docker then Podman, each by name on PATH and
 // then at the places a login shell over SSH often lacks (Homebrew and the
@@ -64,45 +195,38 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 // still comes first when both are installed and the tools can offer sudo.
 // A probe prints the engine's name instead of running it.
 func unixContainerCommand(system, args string, probe bool) string {
-	type engine struct {
-		name  string
-		paths []string
-	}
-	engines := []engine{{"docker", []string{"/usr/local/bin/docker"}}, {"podman", []string{"/usr/local/bin/podman"}}}
-	if system == "darwin" {
-		engines[0].paths = append(engines[0].paths, "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker")
-		engines[1].paths = append(engines[1].paths, "/opt/homebrew/bin/podman")
-	}
-	// A candidate is a CLI, reached by its name on PATH or by its path, with
-	// the condition under which it is installed.
-	type candidate struct{ condition, program string }
-	var candidates []candidate
-	for _, e := range engines {
-		candidates = append(candidates, candidate{"command -v " + e.name + " >/dev/null 2>&1", e.name})
-		for _, path := range e.paths {
-			candidates = append(candidates, candidate{"[ -x " + path + " ]", path})
-		}
-	}
 	// A candidate whose engine answers version, or whose socket refuses the
-	// login user, is one the server can use.
-	answers := func(c candidate) string {
-		return c.condition + " && { " + c.program + " version >/dev/null 2>&1 || case \"$(" + c.program +
-			" version 2>&1)\" in *\"permission denied\"*) true;; *) false;; esac; }"
+	// login user, is one the server can use. version runs once per candidate and
+	// keeps its answer, because a CLI that reaches no engine can take a second
+	// to fail and a listing must not pay that twice.
+	answers := func(c engineCandidate) string {
+		return c.condition + " && motty_engine_answers " + c.program
 	}
-	installed := func(c candidate) string { return c.condition }
+	installed := func(c engineCandidate) string { return c.condition }
 	emit := func(chain *strings.Builder, keyword, condition, program string) {
 		chain.WriteString(keyword + " " + condition + "; then ")
 		if probe {
-			chain.WriteString("printf '" + path.Base(program) + "\\n'; ")
+			chain.WriteString("printf '%s\\n' '" + program + "'; ")
 		} else {
 			chain.WriteString(program + " " + args + "; ")
 		}
 	}
 	var chain strings.Builder
+	if probe {
+		chain.WriteString(probeMarker + "\n")
+	}
+	chain.WriteString(`motty_engine_answers() {
+motty_version=$("$1" version 2>&1) && return 0
+case "$motty_version" in
+*"permission denied"*) return 0 ;;
+esac
+return 1
+}
+`)
 	keyword := "if"
-	for _, reach := range []func(candidate) string{answers, installed} {
-		for _, c := range candidates {
-			emit(&chain, keyword, reach(c), c.program)
+	for _, reach := range []func(engineCandidate) string{answers, installed} {
+		for _, candidate := range engineCandidates(system) {
+			emit(&chain, keyword, reach(candidate), candidate.program)
 			keyword = "elif"
 		}
 	}
@@ -124,7 +248,9 @@ func encodePowerShell(script string) string {
 	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data)
 }
 
-const windowsContainerPrelude = `$ErrorActionPreference='Continue'
+// windowsCandidatePrelude finds every Docker and Podman CLI a Windows server
+// may have, in the order a command runs them.
+const windowsCandidatePrelude = `$ErrorActionPreference='Continue'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding=[Console]::OutputEncoding
@@ -141,7 +267,9 @@ foreach ($root in @($env:ProgramW6432,$env:ProgramFiles)) {
     if (Test-Path -LiteralPath $mottyPath -PathType Leaf) { $mottyCandidates+=$mottyPath }
   }
 }
-$docker=$null
+`
+
+const windowsContainerPrelude = windowsCandidatePrelude + `$docker=$null
 $engine=$null
 $mottySilent=$null
 foreach ($mottyCli in $mottyCandidates) {
@@ -156,3 +284,13 @@ if ($docker) {
   [Console]::WriteLine('motty-docker-missing'); exit 127
 }
 `
+
+// windowsEngineCommand runs args with the engine ResolveEngine found. The CLI
+// is looked up the same way the probe found it, but it is not asked `version`
+// again.
+func windowsEngineCommand(runtime Runtime, args string) string {
+	return windowsCandidatePrelude + `$mottyEngine='` + runtime.CLI() + `'
+$docker=$mottyCandidates | Where-Object { ((Split-Path -Leaf $_) -replace '\.exe$','') -eq $mottyEngine } | Select-Object -First 1
+if (!$docker) { [Console]::WriteLine('motty-docker-missing'); exit 127 }
+& $docker ` + args + ` | ForEach-Object { [Console]::WriteLine([string]$_) }; exit $LASTEXITCODE`
+}
