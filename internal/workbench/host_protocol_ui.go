@@ -28,6 +28,8 @@ var (
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
+	hitDialogTLSOnly              = tree.ID(hostProtocolUiHits, "dialog-tls-only")
+	hitDialogTLSOnlyHelp          = tree.ID(hostProtocolUiHits, "dialog-tls-only-help")
 	hitDialogLegacyTLS            = tree.ID(hostProtocolUiHits, "dialog-legacy-tls")
 	hitDialogLegacyTLSHelp        = tree.ID(hostProtocolUiHits, "dialog-legacy-tls-help")
 	hitDialogResolution           = tree.ID(hostProtocolUiHits, "dialog-resolution")
@@ -67,13 +69,14 @@ var (
 const maxListedPorts = 12
 
 // hostConnectionType is one entry of the host form's connection-type choice.
-// Mosh is a connection type to the user even though the saved host is an SSH
-// host whose terminal transport is mosh.
+// Mosh and Eternal Terminal are connection types to the user even though the
+// saved host is an SSH host whose terminal transport is theirs.
 type hostConnectionType uint8
 
 const (
 	connectionSSH hostConnectionType = iota
 	connectionMosh
+	connectionET
 	connectionTelnet
 	connectionSerial
 	connectionVNC
@@ -83,7 +86,7 @@ const (
 
 func (kind hostConnectionType) protocol() hostProtocol {
 	switch kind {
-	case connectionMosh, connectionSSH:
+	case connectionMosh, connectionET, connectionSSH:
 		return protocolSSH
 	case connectionTelnet:
 		return protocolTelnet
@@ -100,8 +103,11 @@ func (kind hostConnectionType) protocol() hostProtocol {
 }
 
 func (kind hostConnectionType) terminal() hostTerminal {
-	if kind == connectionMosh {
+	switch kind {
+	case connectionMosh:
 		return terminalMosh
+	case connectionET:
+		return terminalET
 	}
 	return terminalSSH
 }
@@ -109,8 +115,11 @@ func (kind hostConnectionType) terminal() hostTerminal {
 // connectionType is the form's current connection type.
 func (editor *hostEditor) connectionType() hostConnectionType {
 	if editor.protocol == protocolSSH {
-		if editor.terminal == terminalMosh {
+		switch editor.terminal {
+		case terminalMosh:
 			return connectionMosh
+		case terminalET:
+			return connectionET
 		}
 		return connectionSSH
 	}
@@ -132,7 +141,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionMosh, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionMosh, connectionET, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
@@ -142,8 +151,11 @@ var (
 // hostConnectionChoiceLabel names one connection type as the form's choice
 // shows it.
 func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
-	if kind == connectionMosh {
+	switch kind {
+	case connectionMosh:
 		return state.messages.Tools.ProtocolMosh
+	case connectionET:
+		return state.messages.Tools.ProtocolET
 	}
 	return state.hostProtocolChoiceLabel(kind.protocol())
 }
@@ -343,6 +355,10 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 			if state.hostAsksKeyPassphrase() {
 				slots.passphrase = ui.Slot(c).Height(rowHeight)
 				state.declareHostTextField(c, slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
+			}
+			if editor.etTerminal() {
+				slots.etPort = ui.Slot(c).Height(rowHeight)
+				state.declareHostTextField(c, slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
 			}
 		case protocolRDP:
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
@@ -599,6 +615,14 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.allMonitors = !editor.allMonitors
 	case id == hitDialogStandardSecurity:
 		editor.standardSecurity = !editor.standardSecurity
+		if editor.standardSecurity {
+			editor.tlsOnly = false
+		}
+	case id == hitDialogTLSOnly:
+		editor.tlsOnly = !editor.tlsOnly
+		if editor.tlsOnly {
+			editor.standardSecurity = false
+		}
 	case id == hitDialogLegacyTLS:
 		editor.legacyTLS = !editor.legacyTLS
 	case state.clickDesktopQuality(id):
@@ -667,10 +691,14 @@ func (state *State) hostEndpointRows() int {
 	case protocolTelnet:
 		return 2
 	case protocolSSH:
+		rows := 2
 		if state.hostAsksKeyPassphrase() {
-			return 3
+			rows++
 		}
-		return 2
+		if state.editor.etTerminal() {
+			rows++
+		}
+		return rows
 	}
 	return 2
 }
@@ -710,7 +738,7 @@ func (state *State) hostFormHeight() float32 {
 	if state.editor.protocol == protocolSSH {
 		// The terminal transport choice (with its hint when mosh is chosen)
 		// sits under the protocol choice.
-		if state.editor.terminal == terminalMosh {
+		if state.editor.bootTerminal() {
 			height += 36
 		}
 	}
@@ -719,11 +747,8 @@ func (state *State) hostFormHeight() float32 {
 		// desktops are both reached through one.
 		height += hostFormRowHeight
 	}
-	if state.dialogError != "" {
-		height += 32
-		if state.isHostDialogKeyLost() {
-			height += 38
-		}
+	if state.hostErrorInBody() {
+		height += 32 + 38
 	}
 	return height
 }
@@ -780,7 +805,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	if !state.editor.moshTerminal() {
+	if !state.editor.bootTerminal() {
 		rows++
 	}
 	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + otpFieldHeight + otpButtonsRow + state.sshSwitchRowsHeight()
@@ -881,7 +906,7 @@ const (
 
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
-	standardSecurityHelp, legacyTLSHelp ui.Box
+	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp ui.Box
 }
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
@@ -963,7 +988,7 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 			})
 		}
 		heading(m.AdvancedSession)
-		if !editor.moshTerminal() {
+		if !editor.bootTerminal() {
 			b.backspace = hostFormChoice(c, m.FieldBackspace, rowHeight, &editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
 			if b.backspace.Changed() {
 				state.dialogError = ""
@@ -996,10 +1021,12 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
-// rdpRowsHeight adds the six switches only an RDP host has: the console
-// session, remote audio, microphone, all monitors, Standard RDP Security and
-// legacy TLS.
-const rdpRowsHeight = vncRowsHeight + 6*(12+20)
+// rdpSwitchCount is the switches only an RDP host has: the console session,
+// remote audio, microphone, all monitors, TLS without NLA, legacy TLS and
+// Standard RDP Security.
+const rdpSwitchCount = 7
+
+const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20)
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
@@ -1026,6 +1053,7 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 		// After the checkbox, whose words reach to the end of the row, so that
 		// this is the hit on top where the two meet.
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
+		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogStandardSecurityHelp, m.StandardSecurityNote, b.standardSecurityHelp.Rect())
 	}
 }
@@ -1056,6 +1084,7 @@ func (state *State) declareHostVNCRows(c ui.C) {
 			state.declareDialogCheck(c, hitDialogRemoteAudio, m.RemoteAudio, !editor.noAudio, 12, 0)
 			state.declareDialogCheck(c, hitDialogMicrophone, m.Microphone, editor.microphone, 12, 0)
 			state.declareDialogCheck(c, hitDialogAllMonitors, m.AllMonitors, editor.allMonitors, 12, 0)
+			_, b.tlsOnlyHelp = state.declareDialogCheckHelp(c, hitDialogTLSOnly, m.TLSOnly, editor.tlsOnly, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
 			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
 		}

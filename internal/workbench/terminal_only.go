@@ -140,7 +140,7 @@ func (state *State) terminalOnlyEmpty() bool {
 // one: at launch, once the restored tabs are back, and after a page that was
 // the last tab (the settings) goes away.
 func (state *State) openTerminalOnlyHome() {
-	if !state.terminalOnlyEmpty() {
+	if !state.terminalOnlyEmpty() || state.options.InitialLocalTerminal != nil {
 		return
 	}
 	var session *Session

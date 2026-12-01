@@ -524,6 +524,7 @@ type Messages struct {
 	ShortcutPreviousTab                  string
 	ShortcutTabNumber                    string
 	ShortcutClearScreen                  string
+	ShortcutSelectAll                    string
 	RecordingStart                       string
 	RecordingStop                        string
 	RecordingExport                      string
@@ -531,6 +532,13 @@ type Messages struct {
 	RecordingStopped                     string
 	RecordingExportedFmt                 string
 	RecordingExportFailedFmt             string
+	MenuOutputLogFile                    string
+	MenuOutputLogStop                    string
+	OutputLogFileTitle                   string
+	OutputLogSecretNotice                string
+	OutputLogStartedFmt                  string
+	OutputLogStoppedFmt                  string
+	OutputLogFailedFmt                   string
 	RecordingOpen                        string
 	RecordingInvalid                     string
 	RecordingPlay                        string
@@ -815,6 +823,7 @@ type Messages struct {
 	PaneNext            string
 	PaneSplitHorizontal string
 	PaneSplitVertical   string
+	PaneSplitOtherHost  string
 	PaneMaximize        string
 	PaneRestore         string
 	PaneMaximizeToggle  string

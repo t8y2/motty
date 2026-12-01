@@ -8,6 +8,9 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 	if host.mosh() {
 		return state.messages.Tools.ProtocolMosh
 	}
+	if host.et() {
+		return state.messages.Tools.ProtocolET
+	}
 	return state.hostProtocolChoiceLabel(host.Protocol)
 }
 

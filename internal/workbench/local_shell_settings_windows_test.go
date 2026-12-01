@@ -158,7 +158,7 @@ func TestConfiguredShellsRunThroughTheWorkbench(t *testing.T) {
 	paintShellSettings(state)
 	state.Click(hitSettingsLocalShell)
 	clickPageMenuRow(t, state, choices[0].Name)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.term.shell == nil {
 		t.Fatalf("configured CMD did not start: %+v", session)

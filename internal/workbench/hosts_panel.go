@@ -14,6 +14,7 @@ var (
 	hitHostsPanel         = tree.ID(hostsPanelHits, "toggle")
 	hitHostsPanelClose    = tree.ID(hostsPanelHits, "close")
 	hitHostsPanelNew      = tree.ID(hostsPanelHits, "new-host")
+	hitHostsPanelNewGroup = tree.ID(hostsPanelHits, "new-group")
 	hitHostsPanelManage   = tree.ID(hostsPanelHits, "manage")
 	hitHostsPanelSearch   = tree.ID(hostsPanelHits, "search")
 	hitHostsPanelDivider  = tree.ID(hostsPanelHits, "divider")
@@ -319,6 +320,10 @@ func (state *State) declareHostsPanel(c ui.C) {
 			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
 				c.After(state.openHostDialog)
 			}
+			// The press is taken by the click path through the button's own
+			// identity, the way the page's toolbar buttons are: a second
+			// handler here would open the dialog twice for one press.
+			ui.Button(c, m.NewGroup).Hit(hitHostsPanelNewGroup, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup)
 			if ui.Button(c, m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
 				c.After(state.manageHostsFromPanel)
 			}
@@ -575,7 +580,9 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 }
 
 // hostsPanelPointer sizes the panel by its divider, connects a host on a double
-// click and opens its menu on a secondary press.
+// click and opens its menu on a secondary press. Only a double click connects:
+// the panel stays beside the new tab, so the third press of a triple click lands
+// on the same row and would open the host a second time.
 func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	panel := &state.hostsPanel
 	if !panel.open {
@@ -591,7 +598,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	at := gfx.Point{X: event.X, Y: event.Y}
 	if host, ok := state.hostsPanelHostFromHit(event.Target); ok {
 		switch {
-		case event.Button == gfx.PointerButtonPrimary && event.ClickCount >= 2:
+		case event.Button == gfx.PointerButtonPrimary && event.DoubleClick():
 			return state.connectHostsPanelHost(host), true
 		case event.Button == gfx.PointerButtonSecondary:
 			panel.selected = host.ID

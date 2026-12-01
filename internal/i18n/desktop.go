@@ -33,6 +33,8 @@ type DesktopMessages struct {
 	AllMonitors               string
 	StandardSecurity          string
 	StandardSecurityNote      string
+	TLSOnly                   string
+	TLSOnlyNote               string
 	LegacyTLS                 string
 	LegacyTLSNote             string
 	QualityHeading            string

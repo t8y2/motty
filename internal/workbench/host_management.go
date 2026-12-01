@@ -221,9 +221,7 @@ func (state *State) editableHostRow(target gfx.ID) (Host, bool) {
 		if target.Scope() != hitNewTabHostList {
 			return state.hostsPanelHostFromHit(target)
 		}
-		if index := item(target); index < len(state.hosts) {
-			return state.hosts[index], true
-		}
+		return state.newTabHost(item(target))
 	} else if state.activeSection == sectionHosts && !state.hostSort.enabled {
 		return state.hostForRow(target)
 	}
@@ -802,6 +800,11 @@ func (state *State) noteKeyLostError(err error) {
 func (state *State) isHostDialogKeyLost() bool {
 	return state.dialogError != "" && (state.dialogError == state.editor.keyLostError || state.dialogError == state.hostPasswordSaveError(vault.ErrKeyLost))
 }
+
+// hostErrorInBody reports whether the dialog's error lies in the form's body
+// rather than the footer: the key-lost one, which carries the vault's "forget
+// all" button under its text. Every other error is the footer's status line.
+func (state *State) hostErrorInBody() bool { return state.isHostDialogKeyLost() }
 
 func (state *State) hostIndex(id uint32) int {
 	for index := range state.hosts {

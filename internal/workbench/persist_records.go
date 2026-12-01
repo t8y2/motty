@@ -250,6 +250,7 @@ func proxyRecordKey(fields map[string]json.RawMessage) string {
 var syncedSettings = map[string]bool{
 	"host_order":                   true,
 	"hidden_host_tags":             true,
+	"custom_host_tags":             true,
 	"highlight_builtin":            true,
 	"highlight_off":                true,
 	"terminalOption":               true,
@@ -280,6 +281,7 @@ var syncedSettings = map[string]bool{
 	"terminal_gutter":              true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
+	"terminal_line_height_percent": true,
 	"terminal_scrollbar_size":      true,
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,

@@ -115,6 +115,9 @@ func connectionProtocolName(host Host) string {
 		if host.mosh() {
 			return "Mosh"
 		}
+		if host.et() {
+			return "Eternal Terminal"
+		}
 		return "SSH"
 	case protocolTelnet:
 		return "Telnet"

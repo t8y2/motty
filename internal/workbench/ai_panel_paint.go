@@ -357,6 +357,7 @@ const (
 	aiBoxPad          = float32(6)  // around the lines of a tool's command or output
 	aiToolPadY        = float32(8)  // above and below the parts of a tool card
 	aiToolPad         = float32(10) // at the sides of a tool card
+	aiToolAfterHeader = float32(8)  // under the name line, before the target or command that follows it: the card edge's own padding, so the line sits centered
 	aiToolAfterCmd    = float32(6)  // between a tool's command and its output strip
 	aiToolAfterOut    = float32(4)  // under a tool's output
 	aiToolAfterTarget = float32(4)  // under the connection a cross-connection call ran on
@@ -427,6 +428,9 @@ func (state *State) aiLayoutTool(view *aiRowView, item *aiItem, width, cell, cel
 	output.reset("")
 	cols := max(int((width-2*aiToolPad-12)/cell), 8)
 	height := 2*aiToolPadY + aiToolHeader
+	if view.targetLabel != "" || view.detail != "" {
+		height += aiToolAfterHeader
+	}
 	if view.targetLabel != "" {
 		height += aiSizes.smallLine + aiToolAfterTarget
 	}
@@ -1353,7 +1357,11 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 		root.Children(func() {
 			f.Column().Border(1, border).PadSides(aiToolPadY-1, aiToolPad-1, aiToolPadY-1, aiToolPad-1).Background(pal.surface).Radius(radius.control).Children(func() {
 				// The name and the risk at the left, the status at the right.
-				f.Row().Height(aiToolHeader).Items(ui.Center).Children(func() {
+				afterHeader := float32(0)
+				if view.targetLabel != "" || view.detail != "" {
+					afterHeader = aiToolAfterHeader
+				}
+				f.Row().Height(aiToolHeader).MarginSides(0, 0, afterHeader, 0).Items(ui.Center).Children(func() {
 					f.Icon(lucideIcons[aiToolIcon(item.call.Name)]).Size(14, 14).Color(pal.muted).MarginSides(0, 8, 0, 0)
 					f.Text(view.title).FontSize(aiSizes.small).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Ellipsis()
 					if item.call.Name == tools.NameTerminalExec || item.call.Name == tools.NameTerminalExecMany {

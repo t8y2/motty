@@ -55,6 +55,12 @@ type desktopFiles struct {
 	promiseSeq      uint64
 	promiseReleased atomic.Uint64
 
+	// pending is the remote clipboard's file list that is too large to be saved
+	// without asking, while hasPending: the server keeps its data until the user
+	// receives the files or leaves them.
+	pending    pendingRemoteFiles
+	hasPending bool
+
 	mu      sync.Mutex
 	running bool
 	queued  *fileOfferRequest // the latest request made while another was running
@@ -309,14 +315,19 @@ func (state *State) declareDesktopReceiveCard(c ui.C, session *Session, slot int
 	})
 }
 
-// clickDesktopReceiveCancel is the cancel of that card: the files are not saved
-// and this computer's clipboard keeps what it held.
+// clickDesktopReceiveCancel is the cancel of that card, or the dismiss of the
+// card of files waiting to be received: the files are not saved and this
+// computer's clipboard keeps what it held.
 func (state *State) clickDesktopReceiveCancel(id gfx.ID) bool {
 	n, ok := id.In(hitDesktopReceiveCancelFor)
 	if !ok || n <= 0 {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(uint32(n))
+	if ok && session.desk.pendingRemoteFiles() {
+		state.dropPendingRemoteFiles(session.desk)
+		return true
+	}
 	if !ok || !session.desk.receivingFiles() {
 		return true
 	}
@@ -377,10 +388,28 @@ func (state *State) clipboardFilePromises() bool {
 	return app.Supports(app.CapabilityClipboardFilePromise)
 }
 
+// autoReceiveBytes is the most the files a remote desktop copied may add up to
+// for them to be saved at once on a computer whose clipboard cannot hold
+// promised files: a copy there is not a paste, so anything larger waits until
+// the user says to receive it.
+const autoReceiveBytes = 64 << 20
+
+// pendingRemoteFiles is a remote file list waiting for the user's answer.
+type pendingRemoteFiles struct {
+	version uint64
+	// count is the files and folders in the list; bytes their total size, which
+	// is only meaningful while sizeKnown.
+	count     int
+	bytes     int64
+	sizeKnown bool
+}
+
 // pumpDesktopFileList takes the file list the remote system put on its
-// clipboard and promises it to this computer's clipboard, so copying files in
-// the remote session transfers nothing until they are pasted here. When the
-// clipboard no longer holds that promise, the server's data is let go.
+// clipboard. Where this computer's clipboard can hold promised files they go
+// there, so copying files in the remote session transfers nothing until they
+// are pasted here; when the clipboard no longer holds that promise, the
+// server's data is let go. Elsewhere the files cannot be read at a paste, so a
+// small list is saved at once and a large one waits to be received.
 func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLister) {
 	files := &view.files
 	if version := files.promiseReleased.Swap(0); version != 0 && files.promised && version == files.promiseSeq {
@@ -391,12 +420,104 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 	if !ok {
 		return
 	}
+	files.hasPending = false
 	if list.Err != nil {
 		state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, list.Err)
 		lister.ReleaseRemoteFileList(list.Version)
 		return
 	}
-	state.promiseDesktopFiles(view, lister, list)
+	if state.clipboardFilePromises() {
+		state.promiseDesktopFiles(view, lister, list)
+		return
+	}
+	pending := summarizeRemoteFiles(list)
+	if pending.sizeKnown && pending.bytes <= autoReceiveBytes {
+		if err := lister.DownloadRemoteFileList(list.Version); err != nil {
+			state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, err)
+		}
+		return
+	}
+	files.pending, files.hasPending = pending, true
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
+// summarizeRemoteFiles counts what a remote file list holds. A server that did
+// not say how large a file is leaves the total unknown.
+func summarizeRemoteFiles(list desktop.ClipboardFileList) pendingRemoteFiles {
+	pending := pendingRemoteFiles{version: list.Version, count: len(list.Files), sizeKnown: true}
+	for _, file := range list.Files {
+		switch {
+		case file.Dir:
+		case file.Size < 0:
+			pending.sizeKnown = false
+		default:
+			pending.bytes += file.Size
+		}
+	}
+	return pending
+}
+
+// pendingRemoteFiles reports whether the session has a remote file list that
+// waits for the user, which a card shows.
+func (view *desktopView) pendingRemoteFiles() bool {
+	return view != nil && !view.ended && view.files.hasPending && !view.files.isReceiving
+}
+
+// dropPendingRemoteFiles forgets the waiting list and lets the server's data
+// go, because the remote clipboard now holds something else or the user left
+// the files.
+func (state *State) dropPendingRemoteFiles(view *desktopView) {
+	files := &view.files
+	if !files.hasPending {
+		return
+	}
+	files.hasPending = false
+	if lister, ok := view.session.(desktop.FileLister); ok {
+		lister.ReleaseRemoteFileList(files.pending.version)
+	}
+}
+
+// declareDesktopPendingCard is the card of files the remote copied that are
+// waiting to be received: what they are, and the button that saves them.
+func (state *State) declareDesktopPendingCard(c ui.C, session *Session, slot int) {
+	m := state.messages.Tools
+	pending := session.desk.files.pending
+	name := fmt.Sprintf(m.DesktopFilesPendingUnknownFmt, pending.count)
+	if pending.sizeKnown {
+		name = fmt.Sprintf(m.DesktopFilesPendingFmt, pending.count, formatBytes(pending.bytes))
+	}
+	state.declareProgressCard(c, slot, progressCard{
+		title: m.DesktopFilesTitle, address: session.Address, name: name,
+		cancel:      hitDesktopReceiveCancelFor.At(int(session.ID)),
+		accept:      hitDesktopReceiveAcceptFor.At(int(session.ID)),
+		acceptLabel: m.DesktopFilesReceive,
+	})
+}
+
+// clickDesktopReceiveAccept is the card's receive button: the waiting files are
+// saved and put on this computer's clipboard, with the progress card showing
+// how far they are.
+func (state *State) clickDesktopReceiveAccept(id gfx.ID) bool {
+	n, ok := id.In(hitDesktopReceiveAcceptFor)
+	if !ok || n <= 0 {
+		return false
+	}
+	session, ok := state.sessionByIDPointer(uint32(n))
+	if !ok || !session.desk.pendingRemoteFiles() {
+		return true
+	}
+	files := &session.desk.files
+	files.hasPending = false
+	lister, ok := session.desk.session.(desktop.FileLister)
+	if !ok {
+		return true
+	}
+	if err := lister.DownloadRemoteFileList(files.pending.version); err != nil {
+		state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, err)
+	}
+	return true
 }
 
 // promiseDesktopFiles puts the remote list on the local clipboard as a promise.

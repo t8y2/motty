@@ -670,6 +670,83 @@ func TestSecureCRTFolderReadsSessionsWithGroupsAndLeavesPasswordsAlone(t *testin
 	}
 }
 
+// A session that signs in with a SecureCRT credential entry stores no login
+// name of its own; the name lives next to Sessions, under Credentials.
+func TestSecureCRTCredentialManagerFillsMissingLoginNames(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "Config")
+	sessions := filepath.Join(config, "Sessions")
+	credentials := filepath.Join(config, "Credentials")
+	for _, path := range []string{sessions, credentials} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		filepath.Join(credentials, "Ops Login.ini"): "S:\"Username\"=deploy\r\nS:\"Password V2\"=03:00\r\n",
+		filepath.Join(credentials, "lower.ini"):     "S:\"Username\"=admin\r\n",
+		filepath.Join(sessions, "blank.ini"): "S:\"Protocol Name\"=SSH2\r\nS:\"Hostname\"=a.example.test\r\n" +
+			"S:\"Username\"=\r\nS:\"Credential Title\"=OPS LOGIN\r\n",
+		filepath.Join(sessions, "own.ini"): "S:\"Protocol Name\"=SSH2\r\nS:\"Hostname\"=b.example.test\r\n" +
+			"S:\"Username\"=root\r\nS:\"Credential Title\"=lower\r\n",
+		filepath.Join(sessions, "unknown.ini"): "S:\"Protocol Name\"=SSH2\r\nS:\"Hostname\"=c.example.test\r\n" +
+			"S:\"Username\"=\r\nS:\"Credential Title\"=missing\r\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := ParseSecureCRT(sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 3 {
+		t.Fatalf("entries = %+v warnings %v", result.Entries, result.Warnings)
+	}
+	byName := map[string]Entry{}
+	for _, entry := range result.Entries {
+		byName[entry.Name] = entry
+	}
+	if got := byName["blank"].User; got != "deploy" {
+		t.Errorf("blank session user = %q, want the credential's login name", got)
+	}
+	if got := byName["own"].User; got != "root" {
+		t.Errorf("a session's own login name was replaced by its credential's: %q", got)
+	}
+	if got := byName["unknown"].User; got != "" {
+		t.Errorf("an unresolvable credential title made up a login name: %q", got)
+	}
+}
+
+// Choosing the Config folder reads the credentials beside Sessions and does
+// not take their files for sessions of their own.
+func TestSecureCRTConfigFolderReadsCredentialsWithoutImportingThem(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "Config")
+	for _, path := range []string{filepath.Join(config, "Sessions"), filepath.Join(config, "Credentials")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := "S:\"Protocol Name\"=SSH2\r\nS:\"Hostname\"=web.example.test\r\n" +
+		"S:\"Credential Title\"=ops\r\n"
+	credential := "S:\"Username\"=deploy\r\nS:\"Password V2\"=03:00\r\n"
+	if err := os.WriteFile(filepath.Join(config, "Sessions", "web.ini"), []byte(session), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "Credentials", "ops.ini"), []byte(credential), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := ParseSecureCRT(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 1 || result.Entries[0].User != "deploy" {
+		t.Fatalf("entries = %+v warnings %v", result.Entries, result.Warnings)
+	}
+}
+
 func TestSecureCRTChosenConfigFolderDoesNotPutSessionsInAGroup(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "Config")

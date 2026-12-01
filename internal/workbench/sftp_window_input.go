@@ -852,7 +852,7 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 		return nil
 	}
 	if w.view.dialog != sftpDialogNone {
-		if context.ID == hitSFTPDialogField {
+		if context.ID == hitSFTPDialogField && !(w.view.dialog == sftpDialogExtract && w.view.extractIntoCurrent) {
 			w.input = app.TextInput{Editor: &w.view.dialogEditor}
 			return &w.input
 		}
@@ -1083,7 +1083,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit) {
+	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (w.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
 		w.owner.submitSFTPDialog(w.view)
 		return handled
 	}
@@ -1409,6 +1409,11 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 	if index, ok := id.In(sftpWindowMenuActions); ok && index < len(sftpWindowActionIDs) {
 		w.fileAction(w.activeLocal, sftpWindowActionIDs[index])
 		return
+	}
+	if id == hitSFTPWindowMenuCopyName {
+		if err := w.owner.copySFTPNames(w.folder(w.activeLocal)); err != nil {
+			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
+		}
 	}
 	if id == hitSFTPWindowMenuCopy {
 		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), w.activeLocal); err != nil {

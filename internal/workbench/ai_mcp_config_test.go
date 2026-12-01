@@ -27,6 +27,7 @@ func TestMCPClientConfigurationSchemas(t *testing.T) {
 		{aiMCPQoder, []string{"mcpServers", "motty"}, "url", "http"},
 		{aiMCPWorkBuddy, []string{"mcpServers", "motty"}, "url", "http"},
 		{aiMCPPi, []string{"mcpServers", "motty"}, "url", ""},
+		{aiMCPAntigravity, []string{"mcpServers", "motty"}, "serverUrl", ""},
 	} {
 		t.Run(aiMCPClientNames[tc.client], func(t *testing.T) {
 			var config map[string]any
@@ -100,7 +101,7 @@ func TestMCPPreviewHeaderMatchesThePayload(t *testing.T) {
 }
 
 func TestMCPClientSelectAndCompleteCatalog(t *testing.T) {
-	want := []string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent"}
+	want := []string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent", "Antigravity"}
 	if !reflect.DeepEqual(aiMCPClientNames[:], want) {
 		t.Fatalf("clients = %v", aiMCPClientNames)
 	}

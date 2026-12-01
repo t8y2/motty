@@ -259,6 +259,7 @@ type sftpView struct {
 	dialogEntry           sftpclient.Entry
 	dialogEntries         []sftpclient.Entry
 	chmodRecursive        bool
+	extractIntoCurrent    bool
 	deleteMethod          sftpDeleteMethod
 	deleteRemaining       []sftpclient.Entry
 	deleteCompleted       int
@@ -581,6 +582,12 @@ func (state *State) clickSFTP(id gfx.ID) {
 		sftpPlaceBrowser{owner: state, session: session, view: view}.clickDirectoryPlace(id)
 		return
 	}
+	if id == hitSFTPCopyName {
+		if err := state.copySFTPNames(view.active()); err != nil {
+			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
+		}
+		return
+	}
 	if id == hitSFTPCopyPath {
 		if err := state.copySFTPPaths(view.active(), view.local); err != nil {
 			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
@@ -602,8 +609,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPProperties {
-		if state.openSFTPProperties(view.active(), view.local) && canCalculateSFTPFolderSize(view) {
-			state.calculateSFTPFolderSize(view, &state.fileProperties)
+		if folder := view.active(); state.openSFTPProperties(folder, view.local) {
+			state.calculateSFTPPropertiesSize(view, folder, &state.fileProperties)
 		}
 		return
 	}
@@ -728,7 +735,7 @@ func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
 	if hit == hitSFTPDialogField2 && (session.files.dialog == sftpDialogSymlink || session.files.dialog == sftpDialogChown) {
 		return &session.files.dialogEditor2
 	}
-	if hit != hitSFTPDialogField || session.files.dialog == sftpDialogNone || session.files.dialog == sftpDialogDelete || session.files.dialog == sftpDialogDeleteForce || session.files.dialog == sftpDialogDiscardEdit || session.files.dialog == sftpDialogReloadEdit || session.files.dialog == sftpDialogRemoteChanged || session.files.dialog == sftpDialogBrowseCreateDirectory {
+	if hit != hitSFTPDialogField || session.files.dialog == sftpDialogNone || session.files.dialog == sftpDialogDelete || session.files.dialog == sftpDialogDeleteForce || session.files.dialog == sftpDialogDiscardEdit || session.files.dialog == sftpDialogReloadEdit || session.files.dialog == sftpDialogRemoteChanged || session.files.dialog == sftpDialogBrowseCreateDirectory || (session.files.dialog == sftpDialogExtract && session.files.extractIntoCurrent) {
 		return nil
 	}
 	return &session.files.dialogEditor
@@ -1795,6 +1802,15 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 
 func (state *State) uploadSFTP(view *sftpView) {
 	localPaths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
+	state.queuePickedSFTPUploads(view, localPaths, err, false)
+}
+
+func (state *State) uploadSFTPDirectory(view *sftpView) {
+	localPaths, err := state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
+	state.queuePickedSFTPUploads(view, localPaths, err, true)
+}
+
+func (state *State) queuePickedSFTPUploads(view *sftpView, localPaths []string, err error, recursive bool) {
 	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
 		return
 	}
@@ -1802,21 +1818,17 @@ func (state *State) uploadSFTP(view *sftpView) {
 		view.status = state.messages.SFTPUploadCanceled
 		return
 	}
+	var firstError string
 	for _, localPath := range localPaths {
-		state.queueSFTPUpload(view, localPath, false)
+		if id := state.queueSFTPUpload(view, localPath, recursive); id == 0 && firstError == "" {
+			firstError = view.errorText
+		}
 	}
+	view.errorText = firstError
 }
 
-func (state *State) uploadSFTPDirectory(view *sftpView) {
-	localPath, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
-	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
-		return
-	}
-	state.queueSFTPUpload(view, localPath, true)
-}
-
-func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) {
-	state.queueSFTPUploadTo(view, localPath, recursive, view.path)
+func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) uint64 {
+	return state.queueSFTPUploadTo(view, localPath, recursive, view.path)
 }
 
 // queueSFTPUploadTo uploads localPath into the server's folder remoteDir.
@@ -2057,6 +2069,7 @@ func (state *State) openSFTPDialog(view *sftpView, dialog sftpDialogKind) {
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
 	view.chmodRecursive = false
+	view.extractIntoCurrent = false
 	view.dialogError = ""
 	view.deleteMethod = sftpDeleteNormal
 	if dialog != sftpDialogCreateDirectory && dialog != sftpDialogCreateFile {
@@ -2127,6 +2140,7 @@ func (state *State) closeSFTPDialog(view *sftpView) {
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
 	view.chmodRecursive = false
+	view.extractIntoCurrent = false
 	view.deleteMethod = sftpDeleteNormal
 	view.downloadPending = nil
 	view.downloadConflictName = ""
@@ -2402,6 +2416,11 @@ func (state *State) dropSFTPDeletedRows(view *sftpView, folder *sftpFolder, name
 }
 
 func (state *State) clickSFTPDialog(view *sftpView, id gfx.ID) {
+	if view.dialog == sftpDialogExtract && id == hitSFTPExtractDirect {
+		view.extractIntoCurrent = !view.extractIntoCurrent
+		view.dialogError = ""
+		return
+	}
 	if view.dialog == sftpDialogChown {
 		if state.clickSFTPOwnership(view, id) {
 			return
@@ -3534,7 +3553,7 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			state.closeSFTPDialog(view)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case gfx.KeyEnter:
-			if event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit {
+			if event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0) {
 				if view.dialog == sftpDialogCompress || view.dialog == sftpDialogExtract {
 					if editor := state.sftpEditor(event.Target); editor != nil {
 						if _, composing := editor.Composition(); composing {

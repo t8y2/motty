@@ -641,8 +641,8 @@ func TestHostKeyDialogAnswersTrustOnceRejectAndDismiss(t *testing.T) {
 					t.Fatalf("dialog does not show %q: %v", want, texts)
 				}
 			}
-			if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyReject {
-				t.Fatalf("scope=%d initial focus=%d; the safe choice must hold the focus", canvas.TrappedFocusScope(), canvas.InitialFocus())
+			if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyTrust {
+				t.Fatalf("scope=%d initial focus=%d; first host-key prompt must focus Trust and Save", canvas.TrappedFocusScope(), canvas.InitialFocus())
 			}
 			if canvas.EscapeTarget() != hitHostKeyDismiss {
 				t.Fatalf("escape target = %d, want the dismiss action", canvas.EscapeTarget())
@@ -806,7 +806,7 @@ func TestChangedHostKeyDialogShowsBothFingerprintsAndUpdates(t *testing.T) {
 	if state.modal != modalHostKey {
 		t.Fatal("a changed host key did not open the dialog")
 	}
-	_, texts := paintedTexts(state)
+	canvas, texts := paintedTexts(state)
 	for _, want := range []string{
 		state.messages.HostKeyChangedTitle, state.messages.HostKeySavedFingerprint,
 		state.messages.HostKeyUpdateAndContinue, "SHA256:OLD", "SHA256:NEW", "prod.example.com:22",
@@ -814,6 +814,9 @@ func TestChangedHostKeyDialogShowsBothFingerprintsAndUpdates(t *testing.T) {
 		if !contains(texts, want) {
 			t.Fatalf("the changed-key dialog does not show %q: %q", want, texts)
 		}
+	}
+	if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyReject {
+		t.Fatalf("scope=%d initial focus=%d; changed host-key warning must keep Reject focused", canvas.TrappedFocusScope(), canvas.InitialFocus())
 	}
 	state.Click(hitHostKeyTrust)
 	if len(fake.trusted) != 1 || !fake.trusted[0] {

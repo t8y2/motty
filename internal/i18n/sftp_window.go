@@ -21,11 +21,12 @@ type SFTPWindowMessages struct {
 	QueueRejectedFmt                                                                                        string
 	Open, Title, Local, Remote, Path, Name, Size, Modified                                                  string
 	Upload, Download, DragHint, DragOutFailed, DropUpload, DropDownload                                     string
-	SelectedFmt, CopyPath, CopyFiles, CutFiles, PasteFiles                                                  string
+	SelectedFmt, CopyName, CopyPath, CopyFiles, CutFiles, PasteFiles                                        string
 	CalculatingSize, FolderSizeIncompleteFmt, FolderSizePartialFmt                                          string
 	CalculateDirectorySize                                                                                  string
 	PropertiesTitle, PropertiesName, PropertiesPath, PropertiesType, PropertiesSize, PropertiesModified     string
 	PropertiesPermissions, PropertiesOwner, PropertiesGroup, PropertiesLinkTarget                           string
 	PropertiesFolder, PropertiesFile, PropertiesSymlink, PropertiesOther, PropertiesUnknown                 string
+	PropertiesItems, PropertiesTotalSize, PropertiesItemsFmt                                                string
 	CloseTitle, CloseDescription, CloseTabDescription, CloseTransfers, Disconnected                         string
 }

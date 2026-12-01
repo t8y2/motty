@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 91ca1be67fb8aac5e2e36b986a52c1b3097d681e
+  VIVA_REF: 0ccdbe51b802beb4e34db7692cbeb55ac4b533a3
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -134,6 +134,52 @@ jobs:
       - name: Idle and window-thread audit
         working-directory: motty
         run: go run github.com/vivaui/viva/tools/appaudit ./cmd/... ./internal/...
+
+  macos-transparency:
+    name: Transparent terminal (macOS, headless)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ env.VIVA_REF }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+      - name: Test native opacity and transparent screenshots without windows
+        working-directory: viva
+        run: |
+          go test -tags vivahead ./internal/platform/darwin -run '^TestNativeWindowOpacityPreservesBackgroundRedraw$' -count=1
+          go test -tags vivahead ./headless -run '^TestScreenshotPreservesTransparencyAcrossFrames$' -count=1
+      - name: Test transparent terminal redraws over loopback SSH
+        working-directory: motty
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/transparency-sshd" ./tools/e2esshd
+          "$RUNNER_TEMP/transparency-sshd" 2222 > "$RUNNER_TEMP/transparency-sshd.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 100); do
+            if grep -q '^listening on 127.0.0.1:2222$' "$RUNNER_TEMP/transparency-sshd.log"; then
+              break
+            fi
+            if ! kill -0 "$server" 2>/dev/null || [ "$attempt" = 100 ]; then
+              cat "$RUNNER_TEMP/transparency-sshd.log"
+              exit 1
+            fi
+            sleep 0.1
+          done
+          MOTTY_TEST_TRANSPARENCY_SSH_PORT=2222 go test -tags vivahead ./internal/workbench \
+            -run '^TestHeadlessTransparentTerminal(ClearsPreviousFrames|LoopbackSSH)$' -count=1 -timeout 5m
 
   tests:
     name: Unit and integration tests

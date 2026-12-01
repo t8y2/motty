@@ -22,6 +22,7 @@ const (
 	aiMCPQoder
 	aiMCPWorkBuddy
 	aiMCPPi
+	aiMCPAntigravity
 	aiMCPClientCount
 )
 
@@ -30,7 +31,7 @@ const (
 	aiAgentClientSetting = "ai.mcp.stdio.client"
 )
 
-var aiMCPClientKeys = [...]string{"claude", "cursor", "codebuddy", "zcode", "trae", "vscode", "windsurf", "codex", "deepseek", "opencode", "cherry", "qoder", "workbuddy", "pi"}
+var aiMCPClientKeys = [...]string{"claude", "cursor", "codebuddy", "zcode", "trae", "vscode", "windsurf", "codex", "deepseek", "opencode", "cherry", "qoder", "workbuddy", "pi", "antigravity"}
 
 func aiMCPClientFromKey(key string) aiMCPClient {
 	for index, value := range aiMCPClientKeys {
@@ -70,7 +71,7 @@ func (state *State) aiChooseMCPClient(client aiMCPClient, agent bool) {
 }
 
 // aiMCPClientNames name the clients the export select offers, in aiMCPClient order.
-var aiMCPClientNames = [...]string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent"}
+var aiMCPClientNames = [...]string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent", "Antigravity"}
 
 // aiMCPClients are the clients the export select offers.
 var aiMCPClients = func() (clients [aiMCPClientCount]aiMCPClient) {
@@ -105,7 +106,7 @@ func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
 	switch client {
 	case aiMCPZCode, aiMCPTrae, aiMCPVSCode, aiMCPQoder, aiMCPWorkBuddy:
 		server["type"] = "http"
-	case aiMCPWindsurf:
+	case aiMCPWindsurf, aiMCPAntigravity:
 		delete(server, "url")
 		server["serverUrl"] = endpoint
 	case aiMCPOpenCode:

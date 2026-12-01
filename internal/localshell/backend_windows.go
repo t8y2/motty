@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"motty/internal/buildinfo"
 	"motty/internal/termsize"
 )
 
@@ -118,7 +119,12 @@ func startBackend(config Config) (backend, error) {
 			return fail(err)
 		}
 	}
-	for _, entry := range append([]string{"TERM=xterm-256color", "COLORTERM=truecolor"}, config.Env...) {
+	for _, entry := range append([]string{
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"TERM_PROGRAM=" + buildinfo.TerminalProgram,
+		"TERM_PROGRAM_VERSION=" + buildinfo.Version,
+	}, config.Env...) {
 		key, _, _ := strings.Cut(entry, "=")
 		// Windows environment names are case-insensitive. An overridden PROMPT
 		// must replace the inherited entry, rather than create ambiguous twins.

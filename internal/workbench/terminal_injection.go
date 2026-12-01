@@ -113,7 +113,7 @@ func (injection *terminalInjection) queue(p []byte) {
 // integration. Window thread.
 func (state *State) startInjection(session *Session, shell Shell) {
 	t := session.term
-	if t == nil || !t.integrated || session.isLocal() || session.host.mosh() {
+	if t == nil || !t.integrated || session.isLocal() || session.host.bootTerminal() {
 		return
 	}
 	prober, ok := session.conn.(interface {

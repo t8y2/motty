@@ -242,9 +242,9 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 470}, {Width: 150}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteNetworks:
-		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 300}, {Width: 160}, {Width: 150}, {Width: 0}}
-		return view.processColumns[:4], view.columns[:4]
+		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColSubnet, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 260}, {Width: 200}, {Width: 150}, {Width: 120}, {Width: 0}}
+		return view.processColumns[:5], view.columns[:5]
 	default:
 		// Docker's CPU and memory figures sit beside the image, as they do in
 		// docker stats. The status line takes the room a wide window leaves:

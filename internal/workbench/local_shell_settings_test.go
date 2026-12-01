@@ -51,7 +51,7 @@ func TestMissingSavedLocalShellReportsStartupFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || !session.shellFailed || session.err == nil || !strings.Contains(session.err.Error(), "removed-shell") {
 		t.Fatalf("a missing configured shell did not report failure: %+v", session)

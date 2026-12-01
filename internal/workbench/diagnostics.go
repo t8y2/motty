@@ -134,6 +134,7 @@ func (state *State) diagnosticReport() string {
 	report.Fact("appearance", orDefault(state.appearanceMode.saved(), "system"))
 	report.Fact("state file", state.stateFileOutcome)
 	report.Fact("ssh agent", os.Getenv("SSH_AUTH_SOCK") != "")
+	report.Fact("command catalog", state.catalogProvenance())
 
 	saved := state.snapshot()
 	report.Section("Settings")
@@ -159,6 +160,8 @@ func (state *State) diagnosticReport() string {
 		line := fmt.Sprintf("%s protocol=%s port=%d system=%s", aliases[host.ID], protocolOf(host), host.Port, host.System)
 		if host.mosh() {
 			line += " terminal=mosh"
+		} else if host.et() {
+			line += fmt.Sprintf(" terminal=et et-port=%d", host.ETPort)
 		}
 		if host.Algo != nil {
 			line += " custom-algorithms"

@@ -656,6 +656,14 @@ func (state *State) declareSnippetsTree(c ui.C, width float32) {
 	if len(form.list) >= maxSnippets {
 		addBtn.Disabled(true)
 	}
+	if form.dropped > 0 {
+		// The list came back short: the saved state held more snippets than a
+		// workspace keeps. This line is the only sign of it, and it stays true
+		// whether or not a write has since dropped those records.
+		ui.Paragraph(c, fmt.Sprintf(m.SnippetDroppedFmt, form.dropped, maxSnippets), 4).
+			FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).
+			FillWidth().MarginSides(8, 8, 4, 8)
+	}
 	if form.treeSearchOpen {
 		if !form.treeSearchBound {
 			form.treeSearchField.Bind(&form.treeSearch)

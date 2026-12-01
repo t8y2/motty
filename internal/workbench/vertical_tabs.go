@@ -424,7 +424,7 @@ func (state *State) declareVerticalTabsNav(c ui.C) {
 // rail: the page rows and the sessions' title under them.
 func (state *State) navigationLead() float32 {
 	pages := 0
-	for _, item := range sidebarPages {
+	for _, item := range state.navPages() {
 		if state.navPageShown(item.page) {
 			pages++
 		}

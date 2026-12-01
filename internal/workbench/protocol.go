@@ -36,14 +36,17 @@ const (
 	protocolWSL
 )
 
-// hostTerminal is how an SSH host's interactive session is carried. Mosh is
-// not a protocol of its own: it is bootstrapped and authenticated over SSH and
-// then carries the terminal over UDP, so the host keeps every SSH setting.
+// hostTerminal is how an SSH host's interactive session is carried. Mosh and
+// Eternal Terminal are not protocols of their own: each is bootstrapped and
+// authenticated over SSH and then carries the terminal itself (mosh over UDP,
+// Eternal Terminal over a reconnecting TCP connection), so the host keeps every
+// SSH setting.
 type hostTerminal uint8
 
 const (
 	terminalSSH hostTerminal = iota
 	terminalMosh
+	terminalET
 )
 
 // defaultTelnetPort is the port a Telnet host without an explicit one uses,
@@ -53,6 +56,9 @@ const (
 	defaultTelnetPort = 23
 	defaultVNCPort    = 5900
 	defaultRDPPort    = 3389
+	// defaultETPort is where etserver listens; it is not the SSH port the
+	// bootstrap uses.
+	defaultETPort = 2022
 )
 
 // isSSH reports whether the host is reached over SSH.
@@ -70,6 +76,14 @@ func (host Host) isLocal() bool { return host.ID == localHostID || host.isWSL() 
 // The SSH connection is used only for the bootstrap; the session has no SSH
 // server once the terminal is up.
 func (host Host) mosh() bool { return host.Protocol == protocolSSH && host.Terminal == terminalMosh }
+
+// et reports whether this SSH host's interactive terminal runs over Eternal
+// Terminal. The SSH connection is used only for the bootstrap, as with mosh.
+func (host Host) et() bool { return host.Protocol == protocolSSH && host.Terminal == terminalET }
+
+// bootTerminal reports whether the terminal is carried by a transport started
+// over SSH, and so leaves the session with no SSH server.
+func (host Host) bootTerminal() bool { return host.mosh() || host.et() }
 
 func (state *State) sshHostCount() int {
 	count := 0
@@ -130,10 +144,11 @@ func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() 
 func (host Host) tunneled() bool { return host.isDesktop() && host.ViaSSH }
 
 // hasServer reports whether the session talks to an SSH server: the only kind
-// that can list files, forward ports and run commands. A mosh host keeps no SSH
-// connection after its bootstrap, so it has none of those.
+// that can list files, forward ports and run commands. A mosh or Eternal
+// Terminal host keeps no SSH connection after its bootstrap, so it has none of
+// those.
 func (session *Session) hasServer() bool {
-	return !session.isLocal() && session.host.isSSH() && !session.host.mosh()
+	return !session.isLocal() && session.host.isSSH() && !session.host.bootTerminal()
 }
 
 // canBrowseFiles reports whether the session has files to show: the server's
@@ -149,9 +164,12 @@ type savedTransport struct {
 	Protocol     string `json:"protocol,omitempty"` // "telnet", "serial", "vnc", "rdp" or "wsl"
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
-	// Terminal is "mosh" for an SSH host whose interactive session runs over
-	// mosh. Empty is SSH, and a file without it describes the host as before.
+	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
+	// over mosh or Eternal Terminal. Empty is SSH, and a file without it
+	// describes the host as before.
 	Terminal string `json:"terminal,omitempty"`
+	// ETPort is etserver's port for an "et" host; zero is the default.
+	ETPort uint16 `json:"et_port,omitempty"`
 	// Encoding is the charset of the remote shell's byte stream. Empty (or
 	// "UTF-8") is the default; any other value names a charset.Encodings entry.
 	Encoding string `json:"encoding,omitempty"`
@@ -230,6 +248,7 @@ type savedTransport struct {
 	Microphone       bool `json:"microphone,omitempty"`
 	AllMonitors      bool `json:"all_monitors,omitempty"`
 	StandardSecurity bool `json:"standard_security,omitempty"`
+	TLSOnly          bool `json:"tls_only,omitempty"`
 	LegacyTLS        bool `json:"legacy_tls,omitempty"`
 	Chromeless       bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
@@ -282,6 +301,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.StandardSecurity = host.StandardSecurity
+		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
 		transport.ColorDepth = host.ColorDepth
 		transport.Effects = host.Effects
@@ -307,6 +327,11 @@ func (host Host) transport() savedTransport {
 	mode, list := host.savedAlgo()
 	if host.mosh() {
 		transport.Terminal = "mosh"
+	} else if host.et() {
+		transport.Terminal = "et"
+		if host.ETPort != defaultETPort {
+			transport.ETPort = host.ETPort
+		}
 	} else if host.Backspace == backspaceCtrlH {
 		transport.Backspace = "ctrl-h"
 	}
@@ -384,11 +409,22 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			host.Terminal = terminalMosh
 			host.ForwardX11, host.AgentForward = false, false
 			host.InteractiveOnly, host.DeviceConsole = false, false
+		case "et":
+			// The bootstrap is a command session, and the remote shell is
+			// etterminal's, not the SSH pty's: no forwarding. The byte stream is
+			// carried untouched, so any shell encoding applies.
+			host.Terminal = terminalET
+			host.ETPort = transport.ETPort
+			if host.ETPort == 0 {
+				host.ETPort = defaultETPort
+			}
+			host.ForwardX11, host.AgentForward = false, false
+			host.InteractiveOnly, host.DeviceConsole = false, false
 		default:
 			return false
 		}
 		host.Backspace = backspaceDEL
-		if !host.mosh() {
+		if !host.bootTerminal() {
 			host.Backspace = restoredBackspace(transport.Backspace)
 		}
 		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
@@ -408,6 +444,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.StandardSecurity = transport.StandardSecurity
+		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
 		host.ColorDepth = rdpColorDepth(transport.ColorDepth)
 		host.Effects = transport.Effects

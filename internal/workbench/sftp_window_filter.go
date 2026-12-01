@@ -203,7 +203,15 @@ func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
 		}
 		rows := w.headerMenuRows(side, w.ui.panes[side].bounds.Width)
 		w.owner.declareMenuOn(c, &folder.headerMenuOpen, anchors[side], &rows, func(id gfx.ID) {
-			w.clickFilterControl(id)
+			// The menu's rows are the pane's own controls. The filter, its
+			// history and the editor answer to the dispatcher above; the folder
+			// size, New file, New folder, New link, Upload and Download are the
+			// actions the bar's buttons run, so they take the pane's click path.
+			// A page menu takes the press for itself: a row it does not hand on
+			// is a row that does nothing.
+			if !w.clickFilterControl(id) {
+				w.click(id)
+			}
 		})
 	}
 }

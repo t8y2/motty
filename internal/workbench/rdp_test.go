@@ -169,22 +169,37 @@ func TestRDPConsoleSessionIsAnRDPOnlySwitch(t *testing.T) {
 	}
 }
 
-// Standard RDP security is an RDP-only switch: a VNC host cannot ask for it,
-// and the choice is saved with the host.
-func TestRDPStandardSecurityIsAnRDPOnlySwitch(t *testing.T) {
+func TestRDPSecuritySwitchesAreExclusiveAndSavedWithTheHost(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
 	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
-	if _, ok := hitByID(canvas, hitDialogStandardSecurity); ok {
-		t.Fatal("a VNC host was offered standard RDP security")
+	for _, control := range []gfx.ID{hitDialogStandardSecurity, hitDialogTLSOnly} {
+		if _, ok := hitByID(canvas, control); ok {
+			t.Fatal("a VNC host was offered an RDP security setting")
+		}
 	}
 	state.editor.setProtocol(protocolRDP)
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	state.editor.form.scrollTo(100000)
 	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogStandardSecurity); !ok {
 		t.Fatal("an RDP host was not offered standard RDP security")
 	}
+	if _, ok := hitByID(canvas, hitDialogTLSOnly); !ok {
+		t.Fatal("an RDP host was not offered TLS without NLA")
+	}
+	state.Click(hitDialogTLSOnly)
 	state.Click(hitDialogStandardSecurity)
+	if state.editor.tlsOnly || !state.editor.standardSecurity {
+		t.Fatal("selecting standard security did not clear TLS-only mode")
+	}
+	state.Click(hitDialogTLSOnly)
+	if state.editor.standardSecurity || !state.editor.tlsOnly {
+		t.Fatal("selecting TLS-only mode did not clear standard security")
+	}
+	state.editor.form.scrollTo(0)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	typeInto(state, hitDialogLabel, "Legacy")
 	typeInto(state, hitDialogAddress, "legacy.example.com")
 	typeInto(state, hitDialogUser, `CORP\alice`)
@@ -197,11 +212,11 @@ func TestRDPStandardSecurityIsAnRDPOnlySwitch(t *testing.T) {
 		t.Fatal("the RDP host was not added")
 	}
 	host := state.hosts[index]
-	if !host.StandardSecurity {
-		t.Fatal("the standard security switch was not saved with the host")
+	if host.StandardSecurity || !host.TLSOnly {
+		t.Fatal("the TLS-only switch was not saved with the host")
 	}
 	var restored Host
-	if !restored.applyTransport(host.transport()) || !restored.StandardSecurity {
+	if !restored.applyTransport(host.transport()) || !restored.TLSOnly || restored.StandardSecurity {
 		t.Fatalf("restored = %+v", restored)
 	}
 }

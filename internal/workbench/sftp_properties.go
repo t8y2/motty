@@ -21,6 +21,7 @@ var (
 	hitFilePropertiesDismiss = tree.ID(filePropertiesHits, "dismiss")
 	hitFilePropertiesClose   = tree.ID(filePropertiesHits, "close")
 
+	hitSFTPCopyName               = tree.ID(sftpHits, "copy-name")
 	hitSFTPCopyPath               = tree.ID(sftpHits, "copy-path")
 	hitSFTPGoToLink               = tree.ID(sftpHits, "go-to-link")
 	hitSFTPProperties             = tree.ID(sftpHits, "properties")
@@ -43,6 +44,25 @@ type sftpFileProperties struct {
 	encoding   string
 	folderSize string
 	cancelSize context.CancelFunc
+	selection  sftpSelectionProperties
+}
+
+// sftpSelectionProperties describes a dialog opened on more than one row: what
+// the selection holds and, once the server has answered, how big it is.
+type sftpSelectionProperties struct {
+	items, folders, files int
+	size                  int64
+	total                 string
+}
+
+// addSize folds one measured folder into the selection's running total and
+// reports whether that folder was only partly read.
+func (selection *sftpSelectionProperties) addSize(result sftpSizeResult) bool {
+	if result.size < 0 {
+		return true
+	}
+	selection.size += result.size
+	return result.incomplete
 }
 
 func (properties *sftpFileProperties) close() {
@@ -121,18 +141,43 @@ func captureSFTPProperties(folder *sftpFolder, local bool) (sftpFileProperties, 
 	if folder == nil {
 		return sftpFileProperties{}, false
 	}
-	var entry sftpclient.Entry
-	count := 0
+	var selected []sftpclient.Entry
 	for index := range folder.rows {
 		if folder.rows[index].selected {
-			count++
-			entry = folder.rows[index].entry
+			selected = append(selected, folder.rows[index].entry)
 		}
 	}
-	if count != 1 {
+	if len(selected) == 0 {
 		return sftpFileProperties{}, false
 	}
-	return sftpFileProperties{open: true, folder: folder.path, local: local, entry: entry, encoding: folder.filenameEncoding}, true
+	properties := sftpFileProperties{open: true, folder: folder.path, local: local, encoding: folder.filenameEncoding}
+	if len(selected) == 1 {
+		properties.entry = selected[0]
+		return properties, true
+	}
+	// A set of rows has no single name, path or modification time; it has
+	// counts and a total, and only the files in it are already measured.
+	properties.selection.items = len(selected)
+	for _, entry := range selected {
+		// A link that points at a folder is not counted as one, here or in the
+		// measuring below: find does not follow a link as a root where the
+		// local walk does, so counting it would total differently on either
+		// side without saying so.
+		if entry.Mode.Type() == os.ModeDir {
+			properties.selection.folders++
+			continue
+		}
+		properties.selection.files++
+		// A link's own few bytes are not the size of what it names, and the
+		// walk counts only regular files, so summing them would not agree.
+		if entry.Mode.IsRegular() {
+			properties.selection.size += entry.Size
+		}
+	}
+	if properties.selection.folders == 0 {
+		properties.selection.total = formatBytes(properties.selection.size)
+	}
+	return properties, true
 }
 
 func (state *State) openSFTPProperties(folder *sftpFolder, local bool) bool {
@@ -144,6 +189,57 @@ func (state *State) openSFTPProperties(folder *sftpFolder, local bool) bool {
 	state.fileProperties = properties
 	state.modal = modalFileProperties
 	return true
+}
+
+// calculateSFTPPropertiesSize fills in the size the dialog reports: the folder
+// a single selected entry names, or the total of the whole selection, whose
+// folders the server has to walk.
+func (state *State) calculateSFTPPropertiesSize(view *sftpView, folder *sftpFolder, properties *sftpFileProperties) {
+	if properties.selection.items == 0 {
+		if canCalculateSFTPFolderSize(view) {
+			state.calculateSFTPFolderSize(view, properties)
+		}
+		return
+	}
+	if properties.selection.folders == 0 || folder == nil {
+		return
+	}
+	if !properties.local && view.openFiles == nil {
+		// Nothing can walk the server's folders — a connection that closed
+		// under the window, or one that is not ours to open — and the dialog
+		// would sit on "calculating" for ever. Say the size is unknown.
+		properties.selection.total = state.messages.SFTPWindow.PropertiesUnknown
+		return
+	}
+	join := func(dir, name string) string { return path.Join(dir, name) }
+	if properties.local {
+		join = func(dir, name string) string { return filepath.Join(dir, name) }
+	}
+	roots := make(map[string]string)
+	for index := range folder.rows {
+		row := &folder.rows[index]
+		if row.selected && row.entry.Mode.Type() == os.ModeDir {
+			roots[row.entry.Name] = join(folder.path, row.entry.Name)
+		}
+	}
+	if len(roots) == 0 {
+		return
+	}
+	// Results arrive one folder at a time and in no fixed order, so the partial
+	// marking has to outlive a single delivery: a folder that could not be read
+	// keeps the total marked as short even after a readable one follows it.
+	incomplete := false
+	properties.cancelSize = state.calculateSFTPSizes(view, properties.local, roots, func(results map[string]sftpSizeResult) {
+		for _, result := range results {
+			// The partial flag has to survive later deliveries, which is why it
+			// is folded rather than assigned.
+			incomplete = properties.selection.addSize(result) || incomplete
+		}
+		properties.selection.total = formatBytes(properties.selection.size)
+		if incomplete {
+			properties.selection.total = fmt.Sprintf(state.messages.SFTPWindow.FolderSizePartialFmt, properties.selection.total)
+		}
+	})
 }
 
 func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
@@ -165,7 +261,25 @@ func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
 	return state.options.SetClipboardText(strings.Join(locations, "\n"))
 }
 
+// copySFTPNames puts the selected entries' names, one per line, on the
+// clipboard.
+func (state *State) copySFTPNames(folder *sftpFolder) error {
+	if folder == nil {
+		return nil
+	}
+	names := make([]string, 0, len(folder.rows))
+	for index := range folder.rows {
+		if row := &folder.rows[index]; row.selected {
+			names = append(names, folder.displayFilename(row.entry.Name))
+		}
+	}
+	return state.options.SetClipboardText(strings.Join(names, "\n"))
+}
+
 func (state *State) sftpFilePropertiesRows(properties *sftpFileProperties) []sftpPropertyRow {
+	if properties.selection.items > 0 {
+		return state.sftpSelectionPropertiesRows(properties)
+	}
 	entry, m := properties.entry, state.messages.SFTPWindow
 	location := path.Join(properties.folder, entry.Name)
 	if properties.local {
@@ -210,6 +324,32 @@ func (state *State) sftpFilePropertiesRows(properties *sftpFileProperties) []sft
 	return rows
 }
 
+// sftpSelectionPropertiesRows describes a selection: what it holds, where it
+// sits, and how much room it takes, which the server is still measuring.
+func (state *State) sftpSelectionPropertiesRows(properties *sftpFileProperties) []sftpPropertyRow {
+	m, selection := state.messages.SFTPWindow, properties.selection
+	total := selection.total
+	if total == "" {
+		total = m.CalculatingSize
+	}
+	return []sftpPropertyRow{
+		{label: m.PropertiesPath, value: charset.DecodeFilename(properties.folder, properties.encoding)},
+		{label: m.PropertiesItems, value: strconv.Itoa(selection.items)},
+		{label: m.PropertiesFolder, value: strconv.Itoa(selection.folders)},
+		{label: m.PropertiesFile, value: strconv.Itoa(selection.files)},
+		{label: m.PropertiesTotalSize, value: total},
+	}
+}
+
+// sftpPropertiesName is the line under the dialog's title: the entry's own name,
+// or how many rows the dialog describes.
+func (state *State) sftpPropertiesName(properties *sftpFileProperties) string {
+	if properties.selection.items > 0 {
+		return fmt.Sprintf(state.messages.SFTPWindow.PropertiesItemsFmt, properties.selection.items)
+	}
+	return charset.DecodeFilename(properties.entry.Name, properties.encoding)
+}
+
 func ownerPropertyValue(name string, id uint32) string {
 	if name == "" {
 		return strconv.FormatUint(uint64(id), 10)
@@ -233,7 +373,7 @@ func (state *State) declareSFTPFileProperties(c ui.C, viewport gfx.Rect, propert
 	m := state.messages.SFTPWindow
 	rows := state.sftpFilePropertiesRows(properties)
 	contentWidth := min(float32(640), viewport.Width-32)
-	name := charset.DecodeFilename(properties.entry.Name, properties.encoding)
+	name := state.sftpPropertiesName(properties)
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, contentWidth, name,
 		float32(len(rows))*filePropertiesRowHeight)
 	dialog := ui.Dialog(c, ui.DialogSpec{

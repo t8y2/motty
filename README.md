@@ -173,6 +173,13 @@ than typing `wsl` into PowerShell: only a shell Motty starts itself can report
 its folder. The choice stays on this computer and applies to new or reconnected
 local terminals.
 
+From a shell or file manager, run `motty --dir "my project"` to open a local
+terminal in that folder. Relative paths start in the caller's working directory.
+Use `motty --local-shell=powershell --dir "my project"` to pick a shell.
+If the directory is omitted or no longer exists, Motty uses the usual starting
+folder. If a regular Motty instance is already running, it opens the terminal
+in a new window.
+
 ## Features
 
 ### The terminal
@@ -215,7 +222,8 @@ monitor headers use neutral backgrounds.
 
 Search the retained history, open HTTP/HTTPS and OSC 8 links, render
 Kitty/iTerm2/SIXEL images, send snippets, broadcast input across a split tab, or
-record a session explicitly. The terminal ships with more than two hundred
+record a session explicitly, or log the output that follows to a text file.
+The terminal ships with more than two hundred
 colour schemes, keyword highlighting and optional inline command suggestions.
 Settings keeps a short set of quick picks and opens the rest in a left-hand
 drawer; X resources files in the data folder's `schemes` directory join the

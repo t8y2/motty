@@ -178,7 +178,7 @@ func (state *State) hostKeyDeployLabel(i int) string {
 }
 
 func deployHostSupported(host Host) bool {
-	return host.isSSH() && !host.mosh() && !host.tunnel && !host.interactiveOnly() &&
+	return host.isSSH() && !host.bootTerminal() && !host.tunnel && !host.interactiveOnly() &&
 		host.CatalogID != "" && host.Address != "" && host.System != sshconn.SystemWindows
 }
 

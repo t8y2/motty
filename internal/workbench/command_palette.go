@@ -2,11 +2,15 @@ package workbench
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+
+	"motty/internal/fuzzy"
 )
 
 // commandPaletteHits is the place of the controls this file paints.
@@ -26,9 +30,11 @@ var (
 
 type commandPaletteEntry struct {
 	label       string
+	primary     string // original-case primary name ranked ahead of prefixes, groups and commands
 	recency     string
 	recencyHint string
 	detail      string // shown after the label, muted (a host's address)
+	command     string // snippet command text searched alongside label and detail
 	search      string
 	target      gfx.ID
 	// searchOnly rows answer the search without appearing in the unfiltered
@@ -68,6 +74,7 @@ type commandPalette struct {
 	// long as the saved snippets or hosts costs nothing once it is closed.
 	entries []commandPaletteEntry
 	visible []int
+	matches []commandPaletteMatch
 	// selected is a logical row in visible; scroll is the pixel offset the
 	// rows are shown at, and scrollState the page scroll area that holds it.
 	selected    int
@@ -135,6 +142,7 @@ func (state *State) closeCommandPalette() {
 	state.commandPalette.filtered = false
 	state.commandPalette.entries = nil
 	state.commandPalette.visible = nil
+	state.commandPalette.matches = nil
 	state.commandPalette.selected = 0
 	state.commandPalette.scroll = 0
 }
@@ -171,7 +179,7 @@ func (state *State) rebuildCommandPalette() {
 	// and panel commands: only the terminal's own, and the way back.
 	full := !state.terminalOnly
 	if full {
-		for _, page := range sidebarPages {
+		for _, page := range state.navPages() {
 			palette.add(state.navPageLabel(page.page), page.id)
 		}
 	}
@@ -187,12 +195,13 @@ func (state *State) rebuildCommandPalette() {
 	if state.options.NewWindow != nil {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
-	palette.add(messages.LocalTerminal, hitLocalTerminal)
+	palette.add(messages.LocalTerminal, hitHostsLocalTerminal)
 	if state.canStartElevated() {
 		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
 	}
 	if full {
 		palette.add(messages.NewHost, hitAddHost)
+		palette.add(messages.NewGroup, hitNewHostGroup)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
 		palette.add(messages.Tools.ImportSessions, hitImportSessions)
 	}
@@ -250,11 +259,15 @@ func (state *State) rebuildCommandPalette() {
 				break
 			}
 			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), snippetDetail(&entry), hitSnippetSendList.At(index))
+			last := &palette.entries[len(palette.entries)-1]
+			last.primary = entry.Name
+			last.setCommand(entry.Command)
 		}
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		palette.add(fmt.Sprintf(messages.CommandSwitchSessionFmt, session.Title), hitCommandSessionList.At(int(session.ID)))
+		palette.entries[len(palette.entries)-1].primary = session.Title
 	}
 	palette.rawQuery = ""
 	palette.query = ""
@@ -268,8 +281,15 @@ func (palette *commandPalette) add(label string, target gfx.ID) {
 
 func (palette *commandPalette) addDetailed(label, detail string, target gfx.ID) {
 	palette.entries = append(palette.entries, commandPaletteEntry{
-		label: label, detail: detail, search: strings.ToLower(label + " " + detail), target: target,
+		label: label, primary: label, detail: detail, search: strings.ToLower(label + " " + detail), target: target,
 	})
+}
+
+func (entry *commandPaletteEntry) setCommand(command string) {
+	entry.command = command
+	if command != "" {
+		entry.search += " " + strings.ToLower(command)
+	}
 }
 
 // addCandidate adds a row of the new-tab picker, keeping whether a search is
@@ -286,6 +306,83 @@ func (palette *commandPalette) addHeader(label, detail string) {
 	palette.entries = append(palette.entries, commandPaletteEntry{label: label, detail: detail, header: true})
 }
 
+type paletteMatchTier uint8
+
+const (
+	paletteMatchExtra   paletteMatchTier = 1
+	paletteMatchDetail  paletteMatchTier = 2
+	paletteMatchPrimary paletteMatchTier = 3
+)
+
+type commandPaletteMatch struct {
+	index  int
+	tier   paletteMatchTier
+	score  int
+	length int
+}
+
+// paletteQueryMinScore returns the minimum fuzzy score accepted for a query so
+// widely scattered non-boundary character hits (for example matching "beta"
+// across a 50-character sentence) are excluded while literal substring and
+// boundary/acronym matches still pass.
+func paletteQueryMinScore(rawQuery string) int {
+	const basePerRune = 16
+	count := 0
+	for _, r := range rawQuery {
+		if !unicode.IsSpace(r) {
+			count++
+		}
+	}
+	return count * basePerRune
+}
+
+// scorePaletteField scores one original-case field against the compiled fuzzy query
+// and accepts either strong fuzzy matches or multi-word literal substring hits.
+func scorePaletteField(index int, field string, tier paletteMatchTier, compiled fuzzy.Query, minScore int, words []string) (commandPaletteMatch, bool) {
+	if field == "" {
+		return commandPaletteMatch{}, false
+	}
+	score, ok := compiled.Score(field)
+	if !ok {
+		return commandPaletteMatch{}, false
+	}
+	if score >= minScore || matchesSearchWords(strings.ToLower(field), words) {
+		return commandPaletteMatch{index: index, tier: tier, score: score, length: len(field)}, true
+	}
+	return commandPaletteMatch{}, false
+}
+
+// scorePaletteEntry matches a non-connect entry against a non-empty query.
+// Primary names (without wrapper prefixes such as "Snippet: ") rank above group
+// or shortcut details, which rank above command bodies and full-label fallbacks.
+func scorePaletteEntry(index int, entry *commandPaletteEntry, compiled fuzzy.Query, minScore int, words []string) (commandPaletteMatch, bool) {
+	primary := entry.primary
+	if primary == "" {
+		primary = entry.label
+	}
+	if match, ok := scorePaletteField(index, primary, paletteMatchPrimary, compiled, minScore, words); ok {
+		return match, true
+	}
+	if match, ok := scorePaletteField(index, entry.detail, paletteMatchDetail, compiled, minScore, words); ok {
+		return match, true
+	}
+	wordHit := matchesSearchWords(entry.search, words)
+	if entry.command != "" {
+		if score, ok := compiled.Score(entry.command); ok && (score >= minScore || wordHit) {
+			if wordHit {
+				// Keep literal substring/word hits inside long commands ahead of
+				// scattered subsequence-only matches and cross-field fallbacks.
+				score = max(score, 0) + 100
+			}
+			return commandPaletteMatch{index: index, tier: paletteMatchExtra, score: score, length: len(entry.command)}, true
+		}
+	}
+	if wordHit {
+		return commandPaletteMatch{index: index, tier: paletteMatchExtra, score: 0, length: len(entry.search)}, true
+	}
+	return commandPaletteMatch{}, false
+}
+
 func (state *State) refreshCommandPalette() {
 	palette := &state.commandPalette
 	rawQuery := strings.TrimSpace(palette.search.String())
@@ -298,13 +395,20 @@ func (state *State) refreshCommandPalette() {
 	}
 	query := strings.ToLower(rawQuery)
 	var keywords []string
-	if palette.connect {
+	var compiled fuzzy.Query
+	var minScore int
+	if query != "" {
 		keywords = strings.Fields(query)
+		if !palette.connect {
+			compiled = fuzzy.Compile(rawQuery)
+			minScore = paletteQueryMinScore(rawQuery)
+		}
 	}
 	palette.rawQuery = rawQuery
 	palette.query = query
 	palette.filtered = true
 	palette.visible = palette.visible[:0]
+	palette.matches = palette.matches[:0]
 	for index := range palette.entries {
 		entry := &palette.entries[index]
 		if entry.header {
@@ -319,16 +423,38 @@ func (state *State) refreshCommandPalette() {
 			continue
 		}
 		if query != "" {
-			search := entry.search
 			if palette.connect {
-				if !matchesSearchWords(search, keywords) {
+				if !matchesSearchWords(entry.search, keywords) {
 					continue
 				}
-			} else if !strings.Contains(search, query) {
+			} else {
+				match, ok := scorePaletteEntry(index, entry, compiled, minScore, keywords)
+				if !ok {
+					continue
+				}
+				palette.matches = append(palette.matches, match)
 				continue
 			}
 		}
 		palette.visible = append(palette.visible, index)
+	}
+	if query != "" && !palette.connect && len(palette.matches) > 0 {
+		sort.SliceStable(palette.matches, func(i, j int) bool {
+			a, b := palette.matches[i], palette.matches[j]
+			if a.tier != b.tier {
+				return a.tier > b.tier
+			}
+			if a.score != b.score {
+				return a.score > b.score
+			}
+			if a.length != b.length {
+				return a.length < b.length
+			}
+			return a.index < b.index
+		})
+		for _, match := range palette.matches {
+			palette.visible = append(palette.visible, match.index)
+		}
 	}
 	palette.selected = max(palette.choiceAt(0, 1), 0)
 	palette.scroll = 0

@@ -64,6 +64,9 @@ type hostEditor struct {
 	// port is the port of an SSH or Telnet host and the line settings of a serial
 	// one ("115200 8N1").
 	port text.Editor
+	// etPort is etserver's port of an Eternal Terminal host, beside the SSH
+	// port the bootstrap uses.
+	etPort text.Editor
 
 	// algoMode is the SSH algorithm choice; algorithms holds the custom list.
 	algoMode     algoMode
@@ -147,12 +150,12 @@ type hostEditor struct {
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
 	// viaSSH, clipboard and chromeless are the switches of a VNC or RDP host;
-	// console, noAudio, microphone, allMonitors, standardSecurity and legacyTLS
+	// console, noAudio, microphone, allMonitors and the security switches
 	// are RDP's own: the server's console (administrative) session, muting
 	// remote sound, forwarding the local microphone, covering every monitor
-	// when fullscreen, Standard RDP Security without TLS or NLA,
-	// and the RSA key exchange TLS suites an old server needs.
-	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, legacyTLS, chromeless bool
+	// when fullscreen, Standard RDP Security, TLS without NLA and the legacy
+	// TLS suites an old server needs.
+	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, chromeless bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -178,6 +181,7 @@ const (
 	fieldPassword
 	fieldGroup
 	fieldPort
+	fieldETPort
 	fieldTags
 	fieldColor
 	fieldAlgorithms
@@ -227,6 +231,8 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.idleInputCustom
 	case fieldNotes:
 		return &editor.notes
+	case fieldETPort:
+		return &editor.etPort
 	default:
 		return &editor.port
 	}
@@ -250,6 +256,30 @@ func (editor *hostEditor) value(field hostField) string {
 // settings are narrower than an SSH session's.
 func (editor *hostEditor) moshTerminal() bool {
 	return editor.protocol == protocolSSH && editor.terminal == terminalMosh
+}
+
+// etTerminal reports whether the form describes an Eternal Terminal session.
+func (editor *hostEditor) etTerminal() bool {
+	return editor.protocol == protocolSSH && editor.terminal == terminalET
+}
+
+// bootTerminal reports whether the form describes a terminal carried by a
+// transport started over SSH: its session has no SSH server, no X11 or agent
+// forwarding and no SSH pty to configure.
+func (editor *hostEditor) bootTerminal() bool { return editor.moshTerminal() || editor.etTerminal() }
+
+// etPortNumber returns the etserver port the form describes and whether it is
+// valid. An empty field means the default.
+func (editor *hostEditor) etPortNumber() (uint16, bool) {
+	value := editor.value(fieldETPort)
+	if value == "" {
+		return defaultETPort, true
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return uint16(port), true
 }
 
 // portNumber returns the port the form describes and whether it is valid. An empty
@@ -351,6 +381,19 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		editor.advancedOpen = true
 		return messages.Tools.ErrMoshInteractive
 	}
+	if editor.etTerminal() {
+		if _, ok := editor.etPortNumber(); !ok {
+			return messages.Tools.ErrETPort
+		}
+		if editor.forwardX11 || editor.agentForward {
+			editor.advancedOpen = true
+			return messages.Tools.ErrETForwarding
+		}
+		if editor.interactiveOnly || editor.deviceConsole {
+			editor.advancedOpen = true
+			return messages.Tools.ErrETInteractive
+		}
+	}
 	if idleKeepAliveProtocol(editor.protocol) {
 		if _, ok := editor.idleKeepAliveDuration(); !ok {
 			editor.advancedOpen = true
@@ -406,6 +449,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.encoding = host.Encoding
 	editor.icon = hostIconAuto
 	editor.port = text.Editor{}
+	editor.etPort = text.Editor{}
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
@@ -454,7 +498,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
-	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity
+	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
+	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 	editor.resolution, editor.resolutionCustom, editor.desktopScale = desktopSize{}, text.Editor{}, desktopScaleDefault
@@ -476,6 +521,11 @@ func (editor *hostEditor) load(host Host) {
 		return
 	}
 	editor.port.Insert(strconv.Itoa(int(host.Port)))
+	etPort := host.ETPort
+	if etPort == 0 {
+		etPort = defaultETPort
+	}
+	editor.etPort.Insert(strconv.Itoa(int(etPort)))
 }
 
 func (editor *hostEditor) loadWSL(host Host) {
@@ -519,6 +569,9 @@ func (editor *hostEditor) host(id uint32) Host {
 	} else {
 		host.Port, _ = editor.portNumber()
 	}
+	if editor.etTerminal() {
+		host.ETPort, _ = editor.etPortNumber()
+	}
 	if hostAsksBackspace(editor.protocol, editor.terminal) {
 		host.Backspace = editor.backspace
 	}
@@ -531,6 +584,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Microphone = editor.microphone
 		host.AllMonitors = editor.allMonitors
 		host.StandardSecurity = editor.standardSecurity
+		host.TLSOnly = editor.tlsOnly
 		host.LegacyTLS = editor.legacyTLS
 		host.ColorDepth = rdpColorDepth(editor.colorDepth)
 		if size, ok := editor.resolutionSize(); ok {
@@ -629,9 +683,12 @@ func (editor *hostEditor) reset() {
 	editor.proxy, editor.proxyPassword = nil, ""
 	editor.advancedOpen = false
 	editor.port.Insert(strconv.Itoa(defaultPort))
+	editor.etPort = text.Editor{}
+	editor.etPort.Insert(strconv.Itoa(defaultETPort))
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
-	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.standardSecurity, editor.legacyTLS, editor.chromeless = false, false, false, false, false, false, false, false, false
+	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
+	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS = false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
 
@@ -694,6 +751,10 @@ func (editor *hostEditor) applyConnection(previous hostConnectionType) {
 		// or agent forwarding.
 		editor.forwardX11, editor.agentForward = false, false
 		editor.encoding = ""
+	}
+	if terminal == terminalET {
+		// An Eternal Terminal session carries no X11 or agent forwarding.
+		editor.forwardX11, editor.agentForward = false, false
 	}
 }
 
