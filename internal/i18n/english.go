@@ -84,6 +84,7 @@ var EnglishMessages = Messages{
 		PropertiesTitle: "File properties", PropertiesName: "Name", PropertiesPath: "Full path", PropertiesType: "Type", PropertiesSize: "Size", PropertiesModified: "Modified",
 		PropertiesPermissions: "Permissions", PropertiesOwner: "Owner", PropertiesGroup: "Group", PropertiesLinkTarget: "Link target",
 		PropertiesFolder: "Folder", PropertiesFile: "File", PropertiesSymlink: "Symbolic link", PropertiesOther: "Other", PropertiesUnknown: "—",
+		PropertiesItems: "Items", PropertiesTotalSize: "Total size", PropertiesItemsFmt: "%d selected",
 		CalculatingSize: "Calculating…", FolderSizeIncompleteFmt: "%s (incomplete, %d unreadable folders)", FolderSizePartialFmt: "%s (incomplete, some folders were unreadable)",
 		CalculateDirectorySize: "Calculate subdirectory sizes",
 		Open:                   "File transfer", Title: "File transfer", Local: "Local", Remote: "Server", Path: "Directory path", Name: "Name", Size: "Size", Modified: "Modified",
