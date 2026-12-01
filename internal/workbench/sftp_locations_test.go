@@ -75,14 +75,49 @@ func TestSFTPDirectoryFavoritesAndProfilesPersistIndependently(t *testing.T) {
 	}
 }
 
+// The star is the only directory-favorites control: one press opens the menu
+// the old chevron opened, at the star, without bookmarking anything.
+func TestSFTPDirectoryStarOpensPlacesAtTheStar(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	star := dualHit(t, view, hitSFTPLocalStar)
+	if err := view.Click(star.X+star.Width/2, star.Y+star.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.bookmarksOpen {
+		t.Fatal("the press did not open the places menu")
+	}
+	if w.directoryFavorite(true) {
+		t.Fatal("opening the places menu bookmarked the folder")
+	}
+	row := dualHitLabel(t, view, state.messages.SFTPWindow.FavoriteAdd)
+	if row.X+row.Width < star.X {
+		t.Fatalf("the menu opened away from the star: row=%v star=%v", row, star)
+	}
+	// A key or a command still bookmarks in one step.
+	if err := view.Keys("escape"); err != nil {
+		t.Fatal(err)
+	}
+	w.click(hitSFTPLocalStar)
+	if !w.directoryFavorite(true) {
+		t.Fatal("activation of the star did not bookmark the folder")
+	}
+}
+
 func TestSFTPLocalPlacesNavigationAndMissingFavoritesUseGlobalNotices(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1.25)
 	state.setLanguage(i18n.Chinese)
 	view := host.windows[0].view
-	dualClickID(t, view, hitSFTPLocalStar)
+	// The window's star activation bookmarks the local folder; the menu itself
+	// is opened below and navigates the same pane.
+	w.click(hitSFTPLocalStar)
 	w.navigate(true, filepath.Join(dir, "tree"))
 	dualWait(t, state, w, view, func() bool { return !w.navigationBusy() })
-	dualClickID(t, view, hitSFTPLocalPlaces)
+	w.openDirectoryPlaces(true)
+	w.window.Invalidate()
 	if err := view.Driver().Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +130,11 @@ func TestSFTPLocalPlacesNavigationAndMissingFavoritesUseGlobalNotices(t *testing
 	}
 	missing := filepath.Join(dir, "missing-directory")
 	state.sftpLocalBookmarks = append(state.sftpLocalBookmarks, missing)
-	dualClickID(t, view, hitSFTPLocalPlaces)
+	w.openDirectoryPlaces(true)
+	w.window.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
 	dualClickMenuLabel(t, view, missing)
 	if w.view.lfolder.path != dir || len(w.notices.items) == 0 || w.view.errorText != "" {
 		t.Fatal("missing local favorite did not preserve its pane and show a global notice")
@@ -136,7 +175,11 @@ func TestSFTPLocalPlacesLayoutAtDifferentScales(t *testing.T) {
 			w.window.Invalidate()
 			view.Driver().Pump()
 			view.Rest()
-			dualClickID(t, view, hitSFTPLocalPlaces)
+			w.openDirectoryPlaces(true)
+			w.window.Invalidate()
+			if err := view.Driver().Pump(); err != nil {
+				t.Fatal(err)
+			}
 			seen := map[gfx.ID]bool{}
 			for _, hit := range view.Snapshot().Hits {
 				if hit.ID.IsZero() || hit.Block {

@@ -14,7 +14,6 @@ import (
 )
 
 var (
-	hitSFTPLocalPlaces      = tree.ID(sftpHits, "local-places")
 	hitSFTPLocalStar        = tree.ID(sftpHits, "local-favorite")
 	sftpLocalFavorites      = tree.Sub(sftpHits, tree.Name("local-favorites"))
 	sftpLocalFavoriteRemove = tree.Sub(sftpHits, tree.Name("local-favorite-remove"))
@@ -201,6 +200,18 @@ func (w sftpPlaceBrowser) toggleDirectoryFavorite(local bool) {
 	}
 }
 
+// clickDirectoryFavoriteStar applies one activation of the star. A press from
+// the pointer opens the places menu the old chevron opened, at the star; a key
+// or a command keeps the star's one-step bookmark.
+func (state *State) clickDirectoryFavoriteStar(session *Session, view *sftpView, local bool) {
+	places := sftpPlaceBrowser{owner: state, session: session, view: view}
+	if state.clickFromPointer {
+		places.openDirectoryPlaces(local)
+		return
+	}
+	places.toggleDirectoryFavorite(local)
+}
+
 func (w sftpPlaceBrowser) openDirectoryPlaces(local bool) {
 	w.cancelDrag()
 	w.closeHeaderMenu()
@@ -260,7 +271,7 @@ func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 	w.view.bookmarksOpen = false
 }
 
-// declareDirectoryPlaces declares the places menu under the address bar as a
+// declareDirectoryPlaces declares the places menu at the directory star as a
 // page menu: the favorite action, the folders kept, and, on this computer, the
 // common folders and drives. The rows carry the identities the browser's click
 // handler dispatches, and the remove buttons are trailing controls that do not

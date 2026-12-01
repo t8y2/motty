@@ -127,6 +127,7 @@ type sftpWindowScratch struct {
 	local   bool
 	header  ui.Box
 	address ui.Box
+	starBox ui.Box
 	// addressWidth is the width the path got in the last paint: the path folds
 	// against the room it actually has, as the painted slot was measured.
 	addressWidth float32
@@ -169,9 +170,7 @@ func sideIndex(local bool) int {
 
 func (w *sftpWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.SetTree(&tree)
-	if id, ok := canvas.ClickTarget(); ok {
-		canvas.AfterPaint(func() { w.click(id) })
-	}
+	w.owner.noteCanvasClick(canvas, w)
 	w.ui.size = size
 	w.ui.bounds = w.windowBodyBounds()
 	theme := w.owner.Theme()
@@ -449,9 +448,9 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	folder := w.folder(local)
 	theme, m := w.owner.Theme(), w.owner.messages
 	if !local {
-		w.view.places.anchors[1] = s.address.Rect()
+		w.view.places.anchors[1] = s.starBox.Rect()
 	} else {
-		w.view.places.anchors[0] = s.address.Rect()
+		w.view.places.anchors[0] = s.starBox.Rect()
 	}
 	if path := s.address.Rect(); path.Width > 0 {
 		s.addressWidth = path.Width
@@ -554,9 +553,11 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 		}
 		w.ui.columnWidths[side] = [3]float32{columns.name, columns.size, columns.modified}
 	}
-	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(c, id, glyph, hint, disabled, style).Size(28, 28), id: id}
+	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := w.owner.declareIconButton(c, id, glyph, hint, disabled, style).Size(28, 28)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	ui.Column(c).Fill().Pad(8).Gap(6).Children(func() {
 		ui.Row(c).Height(28).Gap(4).Items(ui.Center).Children(func() {
@@ -615,23 +616,22 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				folder.resetPathInput()
 			}
 			// The path collapses against the room the crumbs actually get: the
-			// pane's padding, the two side buttons and the row's gaps, as the
-			// painted slot was measured.
-			addressWidth := max(bounds.Width-2*8-2*sftpButton-2*2, 80)
+			// pane's padding, the star and the row's gaps, as the painted slot was
+			// measured.
+			addressWidth := max(bounds.Width-2*8-sftpButton-2*2, 80)
 			if s.addressWidth > 0 {
 				addressWidth = s.addressWidth
 			}
 			s.address = w.owner.declareSFTPAddress(c, folder, sftpWindowPath[side], sftpWindowPathEdit[side], sftpWindowBreadcrumbs[side], addressWidth, !local && w.view.busy, folder.displayFilename(folder.path)).Height(32).Grow(1)
-			listID, starID, listHint := hitSFTPBookmarkList, hitSFTPBookmarkToggle, m.SFTPWindow.DirectoryFavorites
+			starID := hitSFTPBookmarkToggle
 			if local {
-				listID, starID, listHint = hitSFTPLocalPlaces, hitSFTPLocalStar, m.SFTPWindow.LocalPlaces
+				starID = hitSFTPLocalStar
 			}
-			icon(listID, iconChevronDown, listHint, false, iconButtonQuiet)
-			star, hint := uint8(iconStar), m.SFTPWindow.FavoriteAdd
+			star := uint8(iconStar)
 			if w.directoryFavorite(local) {
-				star, hint = iconStarSolid, m.SFTPWindow.FavoriteRemove
+				star = iconStarSolid
 			}
-			icon(starID, star, hint, folder.path == "" || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected() || w.session.host.CatalogID == ""), iconButtonQuiet)
+			s.starBox = icon(starID, star, m.SFTPWindow.DirectoryFavorites, false, iconButtonQuiet)
 		})
 		if folder.filterOpen {
 			filter := w.owner.declareSFTPFilterField(c, folder, sftpWindowFilter[side], func() {
@@ -913,17 +913,17 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 	return rows
 }
 
-// declarePlacesMenu declares the places menu under the address bar of the side
+// declarePlacesMenu declares the places menu at the directory star of the side
 // that opened it.
 func (w *sftpWindow) declarePlacesMenu(c ui.C) {
 	if !w.view.bookmarksOpen {
 		return
 	}
 	s := &w.ui.panes[sideIndex(w.view.local)]
-	if !s.address.Valid() {
+	if !s.starBox.Valid() {
 		return
 	}
-	w.placeBrowser().declareDirectoryPlaces(c, s.address)
+	w.placeBrowser().declareDirectoryPlaces(c, s.starBox)
 }
 
 // declareWindowMenu declares the file list's right-click menu, open at the point

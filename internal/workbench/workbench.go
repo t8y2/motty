@@ -996,6 +996,11 @@ type State struct {
 	terminalClipboard       terminalClipboardPolicy
 	terminalIntense         terminalIntense
 
+	// clickFromPointer says the click State.Click is applying came from the
+	// pointer, not a key or a command, so the directory star can open its menu
+	// on a press and keep its one-step bookmark on activation.
+	clickFromPointer bool
+
 	terminalDirectoryDirty bool
 	// terminalCursorSteady keeps the terminal cursor from blinking.
 	terminalCursorSteady bool

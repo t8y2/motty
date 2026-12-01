@@ -168,6 +168,26 @@ func (state *State) paintsHostsPage() bool {
 	return true
 }
 
+// noteCanvasClick applies the click the event pass is delivering, if any, and
+// records that the pointer made it. A key or a command synthesizes a click with
+// no pointer count, so the directory star can open its menu on a press and keep
+// its one-step bookmark on activation.
+func (state *State) noteCanvasClick(canvas *gfx.Canvas, window *sftpWindow) {
+	state.clickFromPointer = false
+	id, ok := canvas.ClickTarget()
+	if !ok {
+		return
+	}
+	if info, ok := canvas.ClickInfo(); ok && info.Clicks > 0 {
+		state.clickFromPointer = true
+	}
+	if window == nil {
+		canvas.AfterPaint(func() { state.Click(id) })
+		return
+	}
+	canvas.AfterPaint(func() { window.click(id) })
+}
+
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.discardBlurredStartupText(canvas.Focused())
@@ -187,9 +207,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	// target here; the handler runs once this paint has returned, outside it,
 	// because it may open a native dialog or block. The repaint that follows
 	// shows the result. Asking also makes the runtime deliver clicks at all.
-	if id, ok := canvas.ClickTarget(); ok {
-		canvas.AfterPaint(func() { state.Click(id) })
-	}
+	state.noteCanvasClick(canvas, nil)
 	defer state.claimDesktopFocus(canvas)
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
