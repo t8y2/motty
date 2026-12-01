@@ -791,16 +791,26 @@ func (state *State) pruneCommandBlocks(sessionID uint32) {
 	current.term.selection.trim(current.term.screen)
 }
 
-// setCommandBlocks turns the command-block view on or off. Turning it off also
-// turns the context-menu switch off and drops every block, because a block that
-// is no longer shown must not answer a menu or a hover.
+// setCommandBlocks turns the command-block view on or off for every open
+// terminal as well as new ones. Turning it on starts recording at the next
+// command: what already ran has no markers behind it. Turning it off drops every
+// block, because a block that is no longer shown must not answer a menu or a
+// hover.
 func (state *State) setCommandBlocks(on bool) bool {
 	if state.terminalCommandBlocks == on {
 		return false
 	}
 	state.terminalCommandBlocks = on
-	// configureTerminal snapshots this for each new terminal; open terminals
-	// keep the mode they started with, in both directions.
+	for index := range state.sessions {
+		t := state.sessions[index].term
+		if t == nil {
+			continue
+		}
+		t.blocksEnabled = on
+		if !on {
+			clearTerminalCommandBlocks(t)
+		}
+	}
 	return true
 }
 

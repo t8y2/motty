@@ -1041,43 +1041,38 @@ func TestCommandBlockSettingsPersist(t *testing.T) {
 	}
 }
 
-func TestOpenTerminalsKeepCommandBlocksWhenTheDefaultChanges(t *testing.T) {
+func TestTurningCommandBlocksOnAppliesToOpenTerminals(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session := &state.sessions[0]
 	state.setCommandBlocks(false)
 	startBlockPrompt(state, shell, session)
-	shell.say("echo kept\r\n")
+	shell.say("echo before\r\n")
 	state.Wake()
 	sayMarkers(state, shell, session, blockMarker(session, "C"))
-	shell.say("kept\r\n")
-	state.Wake()
-	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
-	if len(session.term.blocks) != 1 {
-		t.Fatalf("an open terminal stopped making blocks: %d", len(session.term.blocks))
-	}
-	if !session.term.blocksEnabled {
-		t.Fatal("the open terminal lost the mode it started with")
-	}
-
-	// Configuring a terminal now is what opening a new one does; only that
-	// terminal sees the default that was turned off.
-	state.configureTerminal(session)
-	if session.term.blocksEnabled {
-		t.Fatal("a newly configured terminal picked up the old mode")
-	}
-	startBlockPrompt(state, shell, session)
-	shell.say("echo hidden\r\n")
-	state.Wake()
-	sayMarkers(state, shell, session, blockMarker(session, "C"))
-	shell.say("hidden\r\n")
+	shell.say("before\r\n")
 	state.Wake()
 	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
 	if len(session.term.blocks) != 0 {
-		t.Fatalf("a new terminal made %d blocks while the default is off", len(session.term.blocks))
+		t.Fatalf("a terminal made %d blocks while the setting was off", len(session.term.blocks))
+	}
+
+	state.setCommandBlocks(true)
+	if !session.term.blocksEnabled {
+		t.Fatal("the open terminal did not follow the setting")
+	}
+	startBlockPrompt(state, shell, session)
+	shell.say("echo after\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say("after\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	if len(session.term.blocks) != 1 {
+		t.Fatalf("the open terminal made %d blocks after the setting was turned on, want 1", len(session.term.blocks))
 	}
 }
 
-func TestCommandBlockMenuRowsFollowTheOpenTerminal(t *testing.T) {
+func TestTurningCommandBlocksOffDropsTheOpenTerminalsBlocks(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session := &state.sessions[0]
 	startBlockPrompt(state, shell, session)
@@ -1087,50 +1082,18 @@ func TestCommandBlockMenuRowsFollowTheOpenTerminal(t *testing.T) {
 	shell.say("hi\r\n")
 	state.Wake()
 	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
-
-	state.setCommandBlocks(false)
-	state.openTerminalMenuAt(session, term.Position{Row: 0, Column: 0})
-	_, texts := paintedTexts(state)
-	if !contains(texts, state.messages.Blocks.CopyCommand) {
-		t.Fatalf("an open terminal with blocks lost its menu rows:\n%v", texts)
-	}
-
-	state.configureTerminal(session)
-	state.openTerminalMenuAt(session, term.Position{Row: 0, Column: 0})
-	_, texts = paintedTexts(state)
-	if contains(texts, state.messages.Blocks.CopyCommand) {
-		t.Fatalf("a terminal with blocks disabled shows block menu rows:\n%v", texts)
-	}
-}
-
-func TestChangingTheCommandBlockDefaultKeepsExistingBlocks(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	session := &state.sessions[0]
-	startBlockPrompt(state, shell, session)
-	shell.say("echo hi\r\n")
-	state.Wake()
-	sayMarkers(state, shell, session, blockMarker(session, "C"))
-	shell.say("one\r\ntwo\r\n")
-	state.Wake()
-	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
 	if len(session.term.blocks) != 1 {
 		t.Fatalf("blocks = %d, want 1", len(session.term.blocks))
 	}
-	block := &session.term.blocks[0]
-	state.setCommandBlocks(false)
-	if len(session.term.blocks) != 1 || !session.term.blocksEnabled {
-		t.Fatalf("changing the default removed the open terminal's block: %d, enabled %v", len(session.term.blocks), session.term.blocksEnabled)
-	}
-	if !state.toggleBlock(session, block) || !block.collapsed {
-		t.Fatal("the open terminal could not fold after the default changed")
-	}
-	if !state.toggleBlock(session, block) || block.collapsed {
-		t.Fatal("the open terminal could not unfold after the default changed")
-	}
 
-	state.configureTerminal(session)
+	state.setCommandBlocks(false)
 	if session.term.blocksEnabled || len(session.term.blocks) != 0 {
-		t.Fatalf("a newly configured terminal kept the old mode: enabled %v, blocks %d", session.term.blocksEnabled, len(session.term.blocks))
+		t.Fatalf("an open terminal kept its blocks: enabled %v, blocks %d", session.term.blocksEnabled, len(session.term.blocks))
+	}
+	state.openTerminalMenuAt(session, term.Position{Row: 0, Column: 0})
+	_, texts := paintedTexts(state)
+	if contains(texts, state.messages.Blocks.CopyCommand) {
+		t.Fatalf("a terminal with blocks off shows block menu rows:\n%v", texts)
 	}
 }
 

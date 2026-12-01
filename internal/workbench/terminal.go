@@ -229,8 +229,8 @@ type terminal struct {
 	blockCopied         blockAction
 	blockCopiedAt       time.Duration
 	blockAlt            bool
-	// blocksEnabled is the master switch as it stood when this terminal was
-	// configured. Turning the switch on later applies to new terminals only.
+	// blocksEnabled mirrors the master switch; setCommandBlocks keeps every open
+	// terminal in step with it.
 	blocksEnabled bool
 	display       []displayEntry
 	// displayOffset is how many visible display lines the view is scrolled
