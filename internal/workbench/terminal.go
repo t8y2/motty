@@ -219,6 +219,9 @@ type terminal struct {
 	openLink  func(string)
 	clock     func() time.Duration
 	recording terminalRecording
+
+	selectionSnapshotKey terminalSelectionKey
+	selectionSnapshot    *gfx.TextSelection
 	// outputLog streams this terminal's output, stripped of control sequences,
 	// to a file the user picked; see terminal_output_log.go.
 	outputLog terminalOutputLog
