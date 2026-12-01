@@ -2557,6 +2557,7 @@ var traditionalTools = ToolsMessages{
 	ExtractTitle:                    "解壓縮壓縮包",
 	ExtractDescriptionFmt:           "把 %s 解壓縮到一個新目錄，不會覆蓋已有內容。",
 	ExtractCurrentDescriptionFmt:    "把 %s 直接解壓縮到目前目錄，同名檔案可能會被覆蓋。",
+	ExtractCurrentZipDescriptionFmt: "把 %s 直接解壓縮到目前目錄，同名檔案會被略過。",
 	ExtractDirect:                   "直接解壓縮到目前目錄",
 	ExtractFolder:                   "目錄名",
 	ExtractConfirm:                  "解壓縮",

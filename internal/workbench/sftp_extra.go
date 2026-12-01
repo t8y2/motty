@@ -306,7 +306,7 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 		if command == "" {
 			return false
 		}
-		state.startSFTPArchive(session, view, directory, entry.Name, directory, command, false)
+		state.startSFTPArchive(session, view, directory, entry.Name, path.Base(directory), command, false)
 		return true
 	}
 	folder := strings.TrimSpace(view.dialogEditor.String())

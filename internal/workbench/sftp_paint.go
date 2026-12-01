@@ -1141,7 +1141,12 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 	case sftpDialogExtract:
 		title = messages.Tools.ExtractTitle
 		if view.extractIntoCurrent {
-			description = fmt.Sprintf(messages.Tools.ExtractCurrentDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
+			format := messages.Tools.ExtractCurrentDescriptionFmt
+			if archiveKindOf(view.dialogEntry.Name) == archiveZip {
+				// unzip -n skips what already exists instead of replacing it.
+				format = messages.Tools.ExtractCurrentZipDescriptionFmt
+			}
+			description = fmt.Sprintf(format, view.active().displayFilename(view.dialogEntry.Name))
 			initialFocus = hitSFTPExtractDirect
 		} else {
 			description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
