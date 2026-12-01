@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -551,4 +552,114 @@ func commandPaletteRow(t testing.TB, state *State, target gfx.ID) int {
 	}
 	t.Fatalf("command palette target %d is not listed", target)
 	return -1
+}
+
+func setCommandPaletteQuery(state *State, query string) []string {
+	state.commandPalette.search = text.Editor{}
+	if query != "" {
+		app.TextEvent{Kind: app.TextInsert, Text: query}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	}
+	state.refreshCommandPalette()
+	primaries := make([]string, 0, len(state.commandPalette.visible))
+	for _, index := range state.commandPalette.visible {
+		entry := &state.commandPalette.entries[index]
+		name := entry.primary
+		if name == "" {
+			name = entry.label
+		}
+		primaries = append(primaries, name)
+	}
+	return primaries
+}
+
+func TestCommandPaletteFuzzyAndAcronymMatching(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sessions = append(state.sessions,
+		Session{ID: 1, Title: "Prod-Web", restored: true},
+		Session{ID: 2, Title: "Dev-API", restored: true},
+	)
+	state.activeSessionID, state.nextSessionID = 1, 3
+	state.snippets.list = []snippet{
+		{Name: "deploy production", Command: "echo deploy"},
+		{Name: "delete pod", Command: "kubectl delete pod"},
+		{Name: "dp", Command: "kubectl get ns"},
+		{Name: "delete-pod", Command: "kubectl delete pod -l app=web"},
+		{Name: "delete_pod", Command: "kubectl delete pod -l app=api"},
+		{Name: "deletePod", Command: "kubectl delete pod -l app=job"},
+		{Name: "restart nginx", Command: "systemctl restart nginx"},
+		{Name: "rollout status", Group: "dp-ops", Command: "kubectl rollout status"},
+		{Name: "inspect cluster", Command: "echo dp-check"},
+	}
+
+	// Verify both Command Palette and Snippet Picker share fuzzy + acronym ranking.
+	state.openCommandPalette()
+
+	// Built-in commands and open sessions also support acronym / subsequence matching.
+	if got := setCommandPaletteQuery(state, "stgs"); len(got) == 0 || state.commandPalette.entries[state.commandPalette.visible[0]].target != hitSettings {
+		t.Fatalf(`query "stgs" = %v; want Settings first`, got)
+	}
+	if got := setCommandPaletteQuery(state, "pw"); !slices.Contains(got, "Prod-Web") {
+		t.Fatalf(`query "pw" did not match session "Prod-Web" in %v`, got)
+	}
+
+	// Wrapper prefixes ("Snippet: ") must not trigger false-positive acronym hits.
+	if got := setCommandPaletteQuery(state, "snp"); slices.Contains(got, "delete pod") {
+		t.Fatalf(`query "snp" spuriously matched snippet via wrapper prefix: %v`, got)
+	}
+
+	// Exact match ranks above shorter/higher-scoring boundary match ("delete pod"),
+	// which ranks above "deploy production", above detail match, above command body.
+	dpUpper := setCommandPaletteQuery(state, "DP")
+	dpLower := setCommandPaletteQuery(state, "dp")
+	if !slices.Equal(dpLower, dpUpper) {
+		t.Fatalf(`case sensitivity mismatch: "dp"=%v vs "DP"=%v`, dpLower, dpUpper)
+	}
+	wantEntries := []string{
+		"dp",
+		"delete pod",
+		"delete-pod",
+		"delete_pod",
+		"deletePod",
+		"deploy production",
+		"rollout status",
+		"inspect cluster",
+	}
+	for _, want := range wantEntries {
+		if !slices.Contains(dpLower, want) {
+			t.Fatalf(`query "dp" missed %q in %v`, want, dpLower)
+		}
+	}
+	assertBefore := func(results []string, first, second string) {
+		t.Helper()
+		i, j := slices.Index(results, first), slices.Index(results, second)
+		if i < 0 || j < 0 || i >= j {
+			t.Fatalf("expected %q before %q in %v", first, second, results)
+		}
+	}
+	assertBefore(dpLower, "dp", "delete pod")
+	assertBefore(dpLower, "delete pod", "deploy production")
+	assertBefore(dpLower, "deploy production", "rollout status")
+	assertBefore(dpLower, "rollout status", "inspect cluster")
+
+	// Subsequence / acronym / space-tolerant queries from issue #1408.
+	for _, q := range []string{"do", "del pod", "dlepo", "dpo"} {
+		got := setCommandPaletteQuery(state, q)
+		if !slices.Contains(got, "delete pod") {
+			t.Fatalf("query %q did not match %q in %v", q, "delete pod", got)
+		}
+	}
+	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
+		t.Fatalf(`query "rn" did not match "restart nginx" in %v`, got)
+	}
+
+	// Snippet picker preserves the exact same fuzzy matching and ranking rules.
+	state.openSnippetPicker()
+	pickerResults := setCommandPaletteQuery(state, "dp")
+	assertBefore(pickerResults, "dp", "delete pod")
+	assertBefore(pickerResults, "delete pod", "deploy production")
+	assertBefore(pickerResults, "deploy production", "rollout status")
+	assertBefore(pickerResults, "rollout status", "inspect cluster")
+	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
+		t.Fatalf(`snippet picker query "rn" did not match "restart nginx" in %v`, got)
+	}
 }
