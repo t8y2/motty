@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -51,7 +52,13 @@ type fakeServer struct {
 func newFakeServer(t *testing.T) (*httptest.Server, *fakeServer) {
 	t.Helper()
 	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(state.handler())
+	t.Cleanup(server.Close)
+	return server, state
+}
+
+func (state *fakeServer) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.requests = append(state.requests, r.Method+" "+r.URL.Path)
@@ -107,9 +114,7 @@ func newFakeServer(t *testing.T) (*httptest.Server, *fakeServer) {
 			w.Header().Set("ETag", `"v`+strconv.Itoa(state.version)+`"`)
 			w.Write(body)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server, state
+	})
 }
 
 func client(t *testing.T, server *httptest.Server, mutate func(*Config)) *Client {
@@ -299,5 +304,136 @@ func TestAFirstUploadDoesNotOverwriteAFileAnotherComputerCreatedFirst(t *testing
 	}
 	if data, _, _ := c.Get(ctx); string(data) != "mine" {
 		t.Fatalf("the server holds %q", data)
+	}
+}
+
+// rawReply is what rawServer answers with: the status line, whether it reads
+// the request body first, and whether it offers to keep the connection up.
+type rawReply struct {
+	status   string
+	readBody bool
+	keep     bool
+}
+
+// rawServer answers each request from its request line alone and then closes
+// the connection, as a firewall or a server without the method does when it
+// refuses: bytes it never read turn that close into a TCP reset. received
+// reports the body length the PUT handler read, before it answers.
+func rawServer(t *testing.T, replies map[string]rawReply) (*Client, <-chan int64) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	received := make(chan int64, 1)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				method, length := "", int64(0)
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if method == "" {
+						method = strings.Fields(line)[0]
+					}
+					if strings.HasPrefix(strings.ToLower(line), "content-length:") {
+						length, _ = strconv.ParseInt(strings.TrimSpace(line[len("content-length:"):]), 10, 64)
+					}
+					if line == "\r\n" {
+						break
+					}
+				}
+				reply := replies[method]
+				if reply.status == "" {
+					reply.status = "404 Not Found"
+				}
+				if reply.readBody {
+					n, _ := io.CopyN(io.Discard, reader, length)
+					if method == http.MethodPut {
+						received <- n
+					}
+				}
+				connection := "close"
+				if reply.keep {
+					connection = "keep-alive"
+				}
+				conn.Write([]byte("HTTP/1.1 " + reply.status + "\r\nConnection: " + connection + "\r\nContent-Length: 0\r\n\r\n"))
+			}(conn)
+		}
+	}()
+	c, err := New(Config{URL: "http://" + listener.Addr().String() + "/dav", Path: "motty/backup.mottybak"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, received
+}
+
+// A server without PUT, or one whose body limit refuses the file, answers from
+// the headers and never reads the file. Sending the file anyway turned the
+// refusal into "connection reset by peer"; the upload lets the server answer
+// first, so the status that says why is what the user sees.
+func TestAnUploadTheServerRefusesFromTheHeadersSaysWhy(t *testing.T) {
+	hello := map[string]rawReply{"PROPFIND": {status: "207 Multi-Status"}, "MKCOL": {status: "201 Created"}}
+	for name, refusal := range map[string]rawReply{
+		"no PUT, connection closed":     {status: "405 Method Not Allowed"},
+		"no PUT, connection offered":    {status: "405 Method Not Allowed", keep: true},
+		"file too large for the server": {status: "413 Payload Too Large"},
+	} {
+		replies := map[string]rawReply{"PROPFIND": hello["PROPFIND"], "MKCOL": hello["MKCOL"], "PUT": refusal}
+		c, _ := rawServer(t, replies)
+		_, err := c.Put(context.Background(), []byte(strings.Repeat("x", 8<<20)), "")
+		if err == nil || !strings.Contains(err.Error(), refusal.status) {
+			t.Errorf("%s: the refusal was lost: %v", name, err)
+		}
+	}
+}
+
+// A server that ignores Expect gets the file after the wait for 100 Continue.
+func TestAnUploadToAServerThatIgnoresExpectStillArrives(t *testing.T) {
+	replies := map[string]rawReply{"PROPFIND": {status: "207 Multi-Status"}, "MKCOL": {status: "201 Created"}, "PUT": {status: "201 Created", readBody: true}}
+	c, received := rawServer(t, replies)
+	if _, err := c.Put(context.Background(), []byte(strings.Repeat("x", 1<<20)), ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-received; n != 1<<20 {
+		t.Fatalf("the server read %d of %d bytes", n, 1<<20)
+	}
+}
+
+// HTTPS is how a WebDAV server is reached, HTTP/2 how most of them answer.
+func TestUploadAndDownloadRunOverHTTPSWithHTTP2(t *testing.T) {
+	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
+	server := httptest.NewUnstartedServer(state.handler())
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	c, err := New(Config{URL: server.URL + "/dav", User: "alice", Password: "s3cret", Path: "motty/backup.mottybak"}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := server.Client().Get(server.URL + "/dav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Body.Close()
+	if probe.ProtoMajor != 2 {
+		t.Fatalf("the fixture negotiated %s", probe.Proto)
+	}
+	ctx := context.Background()
+	tag, err := c.Put(ctx, []byte("sealed bytes"), "")
+	if err != nil || tag == "" {
+		t.Fatalf("put: %q, %v", tag, err)
+	}
+	if got, gotTag, err := c.Get(ctx); err != nil || string(got) != "sealed bytes" || gotTag != tag {
+		t.Fatalf("get: %q %q, %v", got, gotTag, err)
 	}
 }

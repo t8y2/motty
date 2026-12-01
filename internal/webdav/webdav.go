@@ -95,6 +95,13 @@ func (client *Client) do(ctx context.Context, method, address string, body []byt
 	for key, value := range header {
 		request.Header.Set(key, value)
 	}
+	// A request the server may answer before the body (Expect: 100-continue)
+	// closes the connection afterwards. The transport otherwise sends the body
+	// even after a final answer, into a server that has already closed without
+	// reading it, and the write error hides what the server said.
+	if request.Header.Get("Expect") == "100-continue" {
+		request.Close = true
+	}
 	response, err := client.http.Do(request)
 	if err != nil {
 		return nil, err
@@ -205,7 +212,14 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 		return "", err
 	}
 	parts := strings.Split(client.config.Path, "/")
-	header := map[string]string{"Content-Type": "application/octet-stream"}
+	// The upload waits for the server's 100 Continue before sending the file. A
+	// server or firewall that refuses the upload from the request headers alone
+	// (no PUT, a body size limit, a rule) answers without reading the body, and
+	// the unread bytes turn its close into a TCP reset that hides the answer:
+	// "connection reset by peer" instead of the 405, 413 or 403 that says why.
+	// A server that ignores Expect costs one ExpectContinueTimeout, then gets
+	// the file anyway.
+	header := map[string]string{"Content-Type": "application/octet-stream", "Expect": "100-continue"}
 	if previous != "" {
 		header["If-Match"] = previous
 	} else {
