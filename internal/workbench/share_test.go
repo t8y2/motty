@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -127,6 +128,17 @@ func TestANewTabOnAConnectedHostSharesToo(t *testing.T) {
 	}
 }
 
+// sudoLender is a lending connection whose session turned the tools' sudo
+// switch on, so a container shell can borrow that authorization.
+type sudoLender struct{ *lender }
+
+func (*sudoLender) RunSudoCommand(context.Context, string, string, int) ([]byte, error) {
+	return nil, nil
+}
+
+// TestContainerTabSharesOnlyItsSourceAndOpensIndependentPTY checks the tab
+// borrows only its source's transport and starts the container command as the
+// login user when no sudo authorization exists.
 func TestContainerTabSharesOnlyItsSourceAndOpensIndependentPTY(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
@@ -148,11 +160,50 @@ func TestContainerTabSharesOnlyItsSourceAndOpensIndependentPTY(t *testing.T) {
 		len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != command || len(original.configs) != 1 || original.configs[0].Command != "" {
 		t.Fatalf("container tab=%+v shared configs=%+v original configs=%+v", newTab, world.shared[0].configs, original.configs)
 	}
+	if config := world.shared[0].configs[0]; config.Sudo || config.SudoPassword != "" {
+		t.Fatalf("a terminal without an authorization started privileged: %+v", config)
+	}
 	if newTab.Title != "Production · web" || len(state.deck.Workspaces(nil)) != 2 || state.tabOptions[1].Label != newTab.Title {
 		t.Fatalf("container tab has no distinct target label: title=%q tabs=%+v", newTab.Title, state.tabOptions)
 	}
 	if state.canReconnect(newTab) {
 		t.Fatal("command tab must not silently redial its source as a normal host")
+	}
+}
+
+func TestContainerTabStartsUnderTheSudoTheToolsAlreadyHave(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	original := world.connectFirst(t, state)
+	source, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("no active source session")
+	}
+	source.term.live = true
+	lending, ok := source.conn.(*lender)
+	if !ok {
+		t.Fatalf("the source is not a lending connection: %T", source.conn)
+	}
+	source.conn = &sudoLender{lender: lending}
+	source.sudoCommands, source.sudoPassword = true, "secret"
+	sourceID := source.ID
+	const command = "docker exec -it 0f1e2d3c4b5a sh"
+	if err := state.openContainerTab(sourceID, "web", command); err != nil {
+		t.Fatal(err)
+	}
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || len(original.configs) != 1 {
+		t.Fatalf("shared=%d shared shells=%+v original shells=%+v", len(world.shared), world.shared, original.configs)
+	}
+	config := world.shared[0].configs[0]
+	if config.Command != command || !config.Sudo || config.SudoPassword != "secret" {
+		t.Fatalf("the container terminal did not borrow the authorization: %+v", config)
+	}
+	if tab := &state.sessions[1]; tab.containerSudo || tab.containerSudoPassword != "" {
+		t.Fatalf("the tab kept the privilege after its shell started: %+v", tab)
+	}
+	checked, ok := state.sessionByIDPointer(sourceID)
+	if !ok || !checked.sudoCommands || checked.sudoPassword != "secret" {
+		t.Fatal("starting the tab changed the source's authorization")
 	}
 }
 

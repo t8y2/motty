@@ -27,6 +27,16 @@ func (state *State) openContainerTab(sourceID uint32, name, command string) erro
 	if remotetools.ValidName(name) {
 		label = name
 	}
+	// The tools' sudo switch is the authorization this terminal borrows: the
+	// engine's socket refused the login user, so the command starts under sudo
+	// with the password the switch already holds, without asking again. The
+	// session that opens takes both, and clears them once its shell starts.
+	if source.sudoCommands && sudoCommandsAvailable(source) {
+		state.pendingContainerSudo, state.pendingContainerSudoPassword = true, source.sudoPassword
+		defer func() {
+			state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
+		}()
+	}
 	return state.openCommandTab(source, label, command)
 }
 

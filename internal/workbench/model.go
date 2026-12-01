@@ -359,6 +359,11 @@ type Session struct {
 	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// containerSudo starts containerCommand under sudo, with containerSudoPassword
+	// as the answer, when the tools' sudo switch authorized it. Both last only
+	// until the shell starts.
+	containerSudo         bool
+	containerSudoPassword string
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool

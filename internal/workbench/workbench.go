@@ -1243,6 +1243,11 @@ type State struct {
 	// split from the directory of the pane it came from, taken by the session
 	// that opens in the new pane.
 	pendingDirectory string
+	// pendingContainerSudo is the sudo authorization the next command tab starts
+	// with: set by a container shell while the tools' switch holds one, taken by
+	// the session that opens. A tab clears it once its shell starts or fails.
+	pendingContainerSudo         bool
+	pendingContainerSudoPassword string
 
 	// Prompt state, filled when a connection asks a question.
 	hostKeyDescription          string
@@ -3887,6 +3892,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingWorkspace, state.pendingPane = 0, 0
 	directory := state.pendingDirectory
 	state.pendingDirectory = ""
+	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
+	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
@@ -3899,6 +3906,9 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		return nil
 	}
 	session.setStartDirectory(directory)
+	if command != "" && sudo {
+		session.containerSudo, session.containerSudoPassword = true, sudoPassword
+	}
 	state.activeSessionID = session.ID
 	state.setActiveSection(sectionTerminal)
 	state.status = state.messages.StatusOpened + session.Title

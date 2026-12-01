@@ -37,6 +37,15 @@ type ShellConfig struct {
 	Term string
 	// Command starts in this PTY instead of the remote login shell when nonempty.
 	Command string
+	// Sudo starts Command under sudo, for a command that needs a privilege the
+	// login user lacks, such as a container engine's socket. Command must be
+	// nonempty: a login shell is never started this way.
+	Sudo bool
+	// SudoPassword answers sudo's prompt for Sudo; empty is a sudo that asks
+	// for none. Echo is off while it is sent, so it never reaches the host's
+	// shell command line or the terminal, and it is not kept after the command
+	// starts.
+	SudoPassword string
 	// IntegrateShell asks the caller to install folder and prompt reporting in
 	// this shell. A local shell receives a startup wrapper; an SSH shell starts
 	// as a plain login session and the caller injects the hooks afterwards
@@ -117,6 +126,14 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// for (ADR 0025).
 	defer conn.releasePrimaryShell()
 	command := config.Command
+	if config.Sudo && command == "" {
+		return nil, errors.New("sshconn: a command started under sudo needs a command")
+	}
+	if config.Sudo && hasTerminalControl(config.SudoPassword) {
+		// The password goes through a pty's line discipline: its signal, erase
+		// and kill characters would act on the line instead of reaching sudo.
+		return nil, errors.New("sshconn: the sudo password contains a terminal control character")
+	}
 	// What the shell is decides how a command can be typed into it. A command
 	// of the user's own starts something nobody can name from here. A network
 	// device's CLI is known before it starts, from the host's setting or from
@@ -170,18 +187,30 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	}
 	shell.output.init(shell.wake)
 	shell.input.init()
-	session.Stdout = outputWriter{shell}
-	session.Stderr = outputWriter{shell}
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		shell.releaseX11()
 		session.Close()
 		return nil, fmt.Errorf("open stdin: %w", err)
 	}
-	var startErr error
-	if command == "" {
-		startErr = session.Shell()
+	var startup *sudoShellStartup
+	if config.Sudo {
+		startup = &sudoShellStartup{
+			stdin: stdin, password: config.SudoPassword, forward: outputWriter{shell},
+			ready: make(chan struct{}), failed: make(chan struct{}),
+		}
+		session.Stdout, session.Stderr = startup, startup
 	} else {
+		session.Stdout = outputWriter{shell}
+		session.Stderr = outputWriter{shell}
+	}
+	var startErr error
+	switch {
+	case command == "":
+		startErr = session.Shell()
+	case config.Sudo:
+		startErr = session.Start(sudoShellCommand(command))
+	default:
 		startErr = session.Start(command)
 	}
 	if startErr != nil {
@@ -192,7 +221,6 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		}
 		return nil, fmt.Errorf("start command: %w", startErr)
 	}
-	go shell.sendLoop(stdin)
 	go func() {
 		err := session.Wait()
 		shell.releaseX11()
@@ -204,6 +232,13 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		close(shell.done)
 		shell.wake()
 	}()
+	if startup != nil {
+		if err := startup.handshake(shell.done, sudoShellStartupTimeout); err != nil {
+			session.Close()
+			return nil, err
+		}
+	}
+	go shell.sendLoop(stdin)
 	return shell, nil
 }
 
