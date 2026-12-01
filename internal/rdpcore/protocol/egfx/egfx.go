@@ -959,8 +959,8 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 	case CodecPlanar:
 		// RDP 6.0 Planar Codec. In EGFX, planar wire data is already
 		// top-down (FreeRDP gfx.c passes vFlip=FALSE). DecompressPlanar
-		// preserves wire order, so no flip is needed here. The bottom-up
-		// flip is only required for legacy bitmap updates (client.go).
+		// preserves wire order, so no flip is needed here. Legacy bitmap
+		// updates are bottom-up on the wire and need no flip either (client.go).
 		var err error
 		h.codecBuf, err = rle.DecompressPlanar(h.codecBuf[:0], w, hh, bitmapData)
 		if err != nil {

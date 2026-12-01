@@ -5477,7 +5477,9 @@ func (c *Client) processBitmapRects(rects []pdu.BitmapData) {
 			}
 			data = c.decompBuf
 		} else if bpp == 32 {
-			// Uncompressed 32bpp wire data is top-down BGRX — convert to bottom-up RGBA.
+			// Uncompressed rows are bottom-up on the wire, like the framebuffer and
+			// the decompressors' output (MS-RDPBCGR 2.2.9.1.1.3.1.2.2): only the
+			// pixel order changes, BGRX to RGBA.
 			w := int(r.Width)
 			h := int(r.Height)
 			need := w * h * 4
@@ -5486,45 +5488,16 @@ func (c *Client) processBitmapRects(rects []pdu.BitmapData) {
 			} else {
 				c.decompBuf = c.decompBuf[:need]
 			}
-			rowBytes := w * 4
-			for sy := 0; sy < h; sy++ {
-				srcOff := sy * rowBytes
-				dstOff := (h - 1 - sy) * rowBytes
-				for px := 0; px < w; px++ {
-					si := srcOff + px*4
-					di := dstOff + px*4
-					if si+3 < len(data) {
-						c.decompBuf[di] = data[si+2]   // R
-						c.decompBuf[di+1] = data[si+1] // G
-						c.decompBuf[di+2] = data[si]   // B
-						c.decompBuf[di+3] = 0xFF       // A
-					}
-				}
+			for si := 0; si+3 < len(data) && si+3 < need; si += 4 {
+				c.decompBuf[si] = data[si+2]   // R
+				c.decompBuf[si+1] = data[si+1] // G
+				c.decompBuf[si+2] = data[si]   // B
+				c.decompBuf[si+3] = 0xFF       // A
 			}
 			data = c.decompBuf
-		} else {
-			// Uncompressed non-32bpp wire data is top-down — flip to bottom-up.
-			w := int(r.Width)
-			h := int(r.Height)
-			bytesPP := bppToBytes(bpp)
-			if bytesPP > 0 {
-				rowBytes := w * bytesPP
-				need := h * rowBytes
-				if cap(c.decompBuf) < need {
-					c.decompBuf = make([]byte, need)
-				} else {
-					c.decompBuf = c.decompBuf[:need]
-				}
-				for sy := 0; sy < h; sy++ {
-					srcOff := sy * rowBytes
-					dstOff := (h - 1 - sy) * rowBytes
-					if srcOff+rowBytes <= len(data) {
-						copy(c.decompBuf[dstOff:dstOff+rowBytes], data[srcOff:srcOff+rowBytes])
-					}
-				}
-				data = c.decompBuf
-			}
 		}
+		// Other uncompressed depths are bottom-up as well and need no conversion
+		// here: the framebuffer reads them in place.
 
 		// Crop bitmap to destination rect (MS-RDPBCGR 2.2.9.1.1.3.1.2.2):
 		// Width/Height are the bitmap data dimensions (stride), while
