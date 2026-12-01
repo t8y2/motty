@@ -105,12 +105,6 @@ func TestMCPClientSelectAndCompleteCatalog(t *testing.T) {
 	if !reflect.DeepEqual(aiMCPClientNames[:], want) {
 		t.Fatalf("clients = %v", aiMCPClientNames)
 	}
-	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
-		m := i18n.For(language).AISettings
-		if m.MCPConfig != m.AgentConfig {
-			t.Fatalf("%s MCP client section titles differ: %q vs %q", language, m.MCPConfig, m.AgentConfig)
-		}
-	}
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	state.selectSettingsCategory(settingsMCP)
@@ -121,9 +115,8 @@ func TestMCPClientSelectAndCompleteCatalog(t *testing.T) {
 		canvas, _ := world.paint()
 		found := false
 		for _, hit := range canvas.Hits() {
-			if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.MCPConfig {
-				found = hit.Value == name && !hit.Expanded
-				break
+			if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.MCPConfig && hit.Value == name && !hit.Expanded {
+				found = true
 			}
 		}
 		if !found {

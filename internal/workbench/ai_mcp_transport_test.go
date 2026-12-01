@@ -93,16 +93,12 @@ func TestAgentClientSelectKeyboardAndInvalidPreferences(t *testing.T) {
 	state.selectSettingsCategory(settingsMCP)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1000, Height: 2400})
-	var lastCombobox gfx.Hit
-	comboboxes := 0
+	found := false
 	for _, hit := range canvas.Hits() {
-		if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.AgentConfig {
-			comboboxes++
-			lastCombobox = hit
-		}
+		found = found || hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.AgentConfig && hit.Value == "Claude Code"
 	}
-	if comboboxes < 2 || lastCombobox.Value != "Claude Code" {
-		t.Fatalf("stdio has no visible client selector: comboboxes=%d last=%+v", comboboxes, lastCombobox)
+	if !found {
+		t.Fatal("stdio has no visible client selector")
 	}
 	chooseMCPClient(t, state, true, aiMCPCursor)
 	if state.ai.cfg.agentClient != aiMCPCursor || state.ai.cfg.mcpClient != aiMCPClaude {

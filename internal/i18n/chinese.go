@@ -1875,7 +1875,7 @@ var chineseAISettings = AISettingsMessages{
 	MCPOff:                   "已关闭",
 	MCPCommand:               "命令",
 	MCPCopy:                  "复制配置",
-	MCPConfig:                "接入客户端",
+	MCPConfig:                "客户端配置",
 	MCPClientLabel:           "客户端",
 	MCPConfigDesc:            "选择客户端并复制 HTTP 配置。上方访问权限对所有通过 HTTP 接入的客户端生效。",
 	MCPCopyURL:               "复制地址",

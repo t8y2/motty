@@ -1875,7 +1875,7 @@ var englishAISettings = AISettingsMessages{
 	MCPOff:                   "Off",
 	MCPCommand:               "Command",
 	MCPCopy:                  "Copy configuration",
-	MCPConfig:                "Connect a client",
+	MCPConfig:                "Client configuration",
 	MCPClientLabel:           "Client",
 	MCPConfigDesc:            "Choose a client and copy its HTTP configuration. The access level above applies to every HTTP client.",
 	MCPCopyURL:               "Copy URL",

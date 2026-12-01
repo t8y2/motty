@@ -1875,7 +1875,7 @@ var traditionalAISettings = AISettingsMessages{
 	MCPOff:                   "已關閉",
 	MCPCommand:               "指令",
 	MCPCopy:                  "複製設定",
-	MCPConfig:                "接入用戶端",
+	MCPConfig:                "用戶端設定",
 	MCPClientLabel:           "用戶端",
 	MCPConfigDesc:            "選擇用戶端並複製 HTTP 設定。上方存取權限對所有透過 HTTP 接入的用戶端生效。",
 	MCPCopyURL:               "複製位址",
