@@ -42,6 +42,7 @@ const (
 	giteeTokenSecret  = "gitee:token"
 	giteaTokenSecret  = "gitea:token"
 	gitlabTokenSecret = "gitlab:token"
+	cnbTokenSecret    = "cnb:token"
 )
 
 // savedAuthGitHubCLI is how the state file says the GitHub token is read from
@@ -56,6 +57,9 @@ const savedProviderGitee = "gitee"
 // savedProviderGitLab is how the state file names GitLab; an empty provider is
 // Gitea, which came first.
 const savedProviderGitLab = "gitlab"
+
+// savedProviderCNB is how the state file names CNB.
+const savedProviderCNB = "cnb"
 
 // s3Settings is the bucket and the key's public half. The secret half is in the
 // vault.
@@ -152,24 +156,33 @@ type savedRepofile struct {
 
 func (saved *savedRepofile) settings() repofileSettings {
 	provider := repofile.Gitea
-	if saved.Provider == savedProviderGitLab {
+	switch saved.Provider {
+	case savedProviderGitLab:
 		provider = repofile.GitLab
+	case savedProviderCNB:
+		provider = repofile.CNB
 	}
 	return repofileSettings{provider: provider, server: saved.Server, repository: saved.Repository, path: saved.Path}
 }
 
 func (settings repofileSettings) saved() *savedRepofile {
 	saved := &savedRepofile{Server: settings.server, Repository: settings.repository, Path: settings.path}
-	if settings.provider == repofile.GitLab {
+	switch settings.provider {
+	case repofile.GitLab:
 		saved.Provider = savedProviderGitLab
+	case repofile.CNB:
+		saved.Provider = savedProviderCNB
 	}
 	return saved
 }
 
 // tokenSecretName is the vault entry of the service's access token.
 func (settings repofileSettings) tokenSecretName() string {
-	if settings.provider == repofile.GitLab {
+	switch settings.provider {
+	case repofile.GitLab:
 		return gitlabTokenSecret
+	case repofile.CNB:
+		return cnbTokenSecret
 	}
 	return giteaTokenSecret
 }
@@ -545,17 +558,22 @@ func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog
 	return ""
 }
 
-// --- Gitea and GitLab -----------------------------------------------------
+// --- Gitea, GitLab and CNB -----------------------------------------------------
 
 func (state *State) openGiteaConfigure() { state.openRepositoryConfigure(repofile.Gitea) }
 
 func (state *State) openGitLabConfigure() { state.openRepositoryConfigure(repofile.GitLab) }
 
+func (state *State) openCNBConfigure() { state.openRepositoryConfigure(repofile.CNB) }
+
 func (state *State) openRepositoryConfigure(provider repofile.Provider) {
 	m := state.messages.Tools
 	title, description := m.GiteaDialogTitle, m.GiteaDialogDescription
-	if provider == repofile.GitLab {
+	switch provider {
+	case repofile.GitLab:
 		title, description = m.GitLabDialogTitle, m.GitLabDialogDescription
+	case repofile.CNB:
+		title, description = m.CNBDialogTitle, m.CNBDialogDescription
 	}
 	form := state.openForm(formDialog{
 		title: title, description: description, submit: m.SyncSave,

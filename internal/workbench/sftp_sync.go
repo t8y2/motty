@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"motty/internal/charset"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -78,7 +79,8 @@ func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 func (state *State) navigateSFTPDirectoryNavigation(view *sftpView, directory string, kind sftpNavigationKind, index int) {
 	directory = path.Clean(directory)
 	nav := state.beginSFTPNavigation(view, false, directory, kind, index)
-	state.requestTerminalDirectory(view, directory)
+	// A reveal that began at the terminal's own text must not type into it.
+	state.prepareTerminalDirectory(view, directory, false, nav.reveal.shellStays)
 	if view.terminalPath != "" {
 		// A cached listing is optimistic UI, not proof that this directory
 		// still exists. Reverse commands require a fresh successful read.
@@ -98,10 +100,10 @@ func validSyncDirectory(directory string) bool {
 // Only explicit navigation or the locate action owns a reverse request.
 // Refreshes and shell reports cannot form a feedback loop.
 func (state *State) requestTerminalDirectory(view *sftpView, directory string) {
-	state.prepareTerminalDirectory(view, directory, false)
+	state.prepareTerminalDirectory(view, directory, false, false)
 }
 
-func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate bool) {
+func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, ok := state.sftpSession(view)
 	if !ok || view.local || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
@@ -109,7 +111,7 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 	}
 	t := session.term
 	t.followPath = ""
-	if !state.sftpTerminalFollow && !locate {
+	if !locate && (!state.sftpTerminalFollow || shellStays) {
 		return
 	}
 	if t.takeOutput != nil {
@@ -182,7 +184,7 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 	if !state.canLocateSFTPTerminal(view) {
 		return
 	}
-	state.prepareTerminalDirectory(view, view.path, true)
+	state.prepareTerminalDirectory(view, view.path, true, false)
 	if view.terminalPath == "" {
 		view.terminalSyncSkipped = false
 		view.status = state.messages.Tools.FilesLocateTerminalSkipped
@@ -224,21 +226,23 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	if ok && session.term != nil && session.term.takeOutput != nil {
 		session.term.takeOutput()
 	}
-	ready, command := false, "builtin cd -- "+shellQuote(directory)+"\r"
+	argument := view.displayFilename(directory)
+	raw, encodeErr := charset.EncodeFilename(argument, view.filenameEncoding)
+	ready, command := false, "builtin cd -- "+shellQuote(argument)+"\r"
 	if ok && session.term != nil {
 		ready = state.terminalDirectoryReady(session)
 		if locate {
 			ready = state.terminalLocateReady(session)
 			if !session.term.folderIntegrationSeen {
 				// POSIX sh/dash do not have Bash's `builtin` command.
-				command = "command cd -- " + shellQuote(directory) + "\r"
+				command = "command cd -- " + shellQuote(argument) + "\r"
 				ready = ready && session.term.screen.Version() == view.terminalScreenVersion
 			}
 		}
 	}
 	// Output was drained above; a second drain after validating the snapshot
 	// could change the prompt between checking and sending the command.
-	if !ready || session.term.promptVersion != version || session.term.transferHoldsInput ||
+	if !ready || encodeErr != nil || raw != directory || session.term.promptVersion != version || session.term.transferHoldsInput ||
 		!session.term.sendInput([]byte(command), false, true) {
 		view.status = state.terminalFollowSkippedText(view)
 		if locate {

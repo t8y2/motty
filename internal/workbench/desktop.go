@@ -102,6 +102,13 @@ type desktopView struct {
 	// resizer is the session when its server can change the picture's size to
 	// follow the pane, nil for one that cannot (VNC).
 	resizer desktop.Resizer
+	// span is the displays a fullscreen window covers when the remote desktop
+	// is made of several monitors, nil when it is one picture of the window;
+	// spanSent says the server was last given such a layout, so that leaving
+	// fullscreen asks for the pane's single desktop again even when its size
+	// happens to be the same.
+	span     []app.Monitor
+	spanSent bool
 	// followScale says the server is asked for the display's scale, not 100%:
 	// the host follows this display, by choice or by the platform's default
 	// (Host.followsDisplayScale). It is fixed
@@ -715,10 +722,13 @@ func (state *State) syncClipboard(view *desktopView) {
 		if text == view.sentClip {
 			return
 		}
+		if err := view.session.SetClipboard(text); err != nil {
+			view.sentClip = ""
+			return
+		}
 		view.sentClip = text
 		view.sentImage = imageDigest{}
 		view.files.dropped = false
-		_ = view.session.SetClipboard(text)
 		return
 	}
 	// The clipboard holds no words, and some systems answer a text request on a
@@ -899,7 +909,7 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 
 // remoteControlChord presses Ctrl+<r> on the remote side and lets go of it.
 // When the local Command/Meta key is held down on the remote (from macOS
-// Command+C / Command+V), releasing it after pressing Control masks the bare
+// Command+A/C/F/V/X/Z), releasing it after pressing Control masks the bare
 // Windows/Super release so the remote does not open its Start menu or overview,
 // and drops it from view.held so the later physical release is ignored.
 func (view *desktopView) remoteControlChord(r rune) {
@@ -918,6 +928,25 @@ func (view *desktopView) remoteControlChord(r rune) {
 // copyChord presses Ctrl+C on the remote side and lets go of it.
 func (view *desktopView) copyChord() {
 	view.remoteControlChord('c')
+}
+
+// macOSRDPControlRune maps a single-letter Command chord that macOS users
+// expect to behave as Ctrl+<letter> inside a Windows RDP session (Select All,
+// Copy, Find, Cut, Undo) instead of firing as Win+<letter> or triggering a
+// local menu action.
+func macOSRDPControlRune(text string) (rune, bool) {
+	if len(text) != 1 {
+		return 0, false
+	}
+	r := rune(text[0])
+	if r >= 'A' && r <= 'Z' {
+		r += 'a' - 'A'
+	}
+	switch r {
+	case 'a', 'c', 'f', 'x', 'z':
+		return r, true
+	}
+	return 0, false
 }
 
 // releaseMetaBeforeTyping lets go of a held Meta/Command key before SendText
@@ -1065,16 +1094,18 @@ func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.E
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	// On macOS, Command+C on an RDP session translates to the remote desktop's
-	// Ctrl+C and claims the chord so the application Edit -> Copy menu entry
-	// does not swallow it into an empty terminal copy.
-	if !event.Release && !view.ended && view.isRDP() &&
-		primaryModifier == gfx.ModifierMeta && event.Modifiers == gfx.ModifierMeta &&
-		strings.EqualFold(event.Text, "c") {
-		if !event.Repeat {
-			view.copyChord()
+	// On macOS, standard editing and find Command chords on an RDP session
+	// translate to the remote desktop's Ctrl+<letter> so they do not fire as
+	// Win+<letter> (e.g. Win+A opening Windows Notification Center) or fall
+	// through to local menu entries.
+	if !event.Release && !view.released && !view.ended && view.isRDP() &&
+		primaryModifier == gfx.ModifierMeta && event.Modifiers == gfx.ModifierMeta {
+		if r, ok := macOSRDPControlRune(event.Text); ok {
+			if !event.Repeat {
+				view.remoteControlChord(r)
+			}
+			return gfx.EventResult{Handled: true}
 		}
-		return gfx.EventResult{Handled: true}
 	}
 	// The paste shortcut of this computer, when what is to be pasted is files: the
 	// text system would paste text (and nothing at all from a clipboard that has
@@ -1789,7 +1820,8 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	// A display of another scale is a new target only for a host that follows
 	// it; at 100% the pane's logical size is what the server is given.
 	target := desktopTargetFor(view.area, scale)
-	if target.width <= 0 || target.height <= 0 || target == view.asked {
+	leavingSpan := view.spanSent && view.span == nil
+	if target.width <= 0 || target.height <= 0 || target == view.asked && !leavingSpan {
 		view.settling = false
 		return
 	}
@@ -1803,6 +1835,12 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	}
 	view.settling = false
 	view.asked = target
+	if monitors, ok := view.resizer.(desktop.MonitorResizer); ok && view.span != nil {
+		view.spanSent = true
+		_ = monitors.ResizeMonitors(desktopMonitorLayout(view.span, target.scale/view.displayScale(), target.scale))
+		return
+	}
+	view.spanSent = false
 	_ = view.resizer.Resize(target.width, target.height, target.scale)
 }
 

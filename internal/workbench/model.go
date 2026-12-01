@@ -20,6 +20,7 @@ type Host struct {
 	Label     string
 	Group     string
 	Tags      string
+	Notes     string
 	Icon      hostIcon
 	Color     string // optional #RRGGBB connection accent
 	Address   string
@@ -72,6 +73,12 @@ type Host struct {
 	// It is how a gateway that permits only an interactive login is reached,
 	// and is learned from the server that refuses the first probe.
 	InteractiveOnly bool
+	// ProbesAnswered records that this host's server has run one of the
+	// client's command probes, so it permits command sessions. It is what tells
+	// a connection that ended during a probe on a poor link from a gateway that
+	// refuses probes, and keeps the first from being saved as InteractiveOnly.
+	// It is learned from connections, not set in the host form.
+	ProbesAnswered bool
 	// DeviceConsole says this host's interactive session is a network device's
 	// command line, not a shell: commands typed for the user go in as they are
 	// and end at the device's prompt, with no exit status. A device takes
@@ -123,7 +130,10 @@ type Host struct {
 	// one. NoAudio is an RDP host's too: the server is asked for no audio, and
 	// this computer opens no output device for the session. Microphone is an
 	// RDP host's too: this computer's default microphone is redirected to the
-	// server when a remote application records. StandardSecurity is
+	// server when a remote application records. AllMonitors is an RDP host's
+	// too: a fullscreen session covers every monitor of this computer, as
+	// the Windows client's "Use all my monitors" does, when the server accepts
+	// several monitors. StandardSecurity is
 	// an RDP host's as well: the connection uses Standard RDP Security alone,
 	// with no TLS or NLA, for a server that requires it. LegacyTLS is an RDP
 	// host's too: the TLS offer includes the RSA key exchange suites (AES-CBC
@@ -135,6 +145,7 @@ type Host struct {
 	Console          bool
 	NoAudio          bool
 	Microphone       bool
+	AllMonitors      bool
 	StandardSecurity bool
 	LegacyTLS        bool
 	Chromeless       bool
@@ -162,6 +173,10 @@ type Host struct {
 	// target is how the address column shows the destination: the host name,
 	// plus the port when it is not the default. Built once, not per paint.
 	target string
+	// notesTip and notesTipSource cache the truncated hover tooltip of Notes so
+	// warm host-catalog paints perform no allocations. Built in finish.
+	notesTipSource string
+	notesTip       string
 }
 
 type reuseHostPolicy struct {
@@ -178,6 +193,7 @@ type reuseHostPolicy struct {
 	console          bool
 	noAudio          bool
 	microphone       bool
+	allMonitors      bool
 	standardSecurity bool
 	legacyTLS        bool
 	interactiveOnly  bool
@@ -193,7 +209,7 @@ type reuseHostPolicy struct {
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
-		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, standardSecurity: host.StandardSecurity,
+		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -250,6 +266,12 @@ func (host *Host) finish() {
 		host.CatalogID = catalogIDFor(*host)
 	}
 	host.target = hostTarget(*host)
+	if host.Notes == "" {
+		host.notesTipSource, host.notesTip = "", ""
+		return
+	}
+	host.notesTipSource = host.Notes
+	host.notesTip = truncateHostNotesTooltip(normalizeHostNotes(host.Notes))
 }
 
 // Session is one terminal tab. Transport and terminal state stay separate from

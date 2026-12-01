@@ -200,6 +200,55 @@ func (state *State) workspaceInsertIndex(slot int, source layoutcore.WorkspaceID
 	return index
 }
 
+// settingsPlaceAfterWorkspaceDrop returns the settings tab's display index
+// after a workspace drop on the horizontal bar moves source (or inserts a new
+// workspace tab when source is zero) to drop.slot.
+func (state *State) settingsPlaceAfterWorkspaceDrop(drop tabDrop, source layoutcore.WorkspaceID) (int, bool) {
+	if drop.kind != dropReorder || !drop.hasSlot {
+		return -1, false
+	}
+	place := state.settingsTabPlace()
+	if place < 0 {
+		return -1, false
+	}
+	if source == 0 {
+		if drop.slot <= place {
+			place++
+		}
+		return place, true
+	}
+	sourceSlot := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(source)})
+	if sourceSlot < 0 {
+		return -1, false
+	}
+	switch {
+	case sourceSlot < place && drop.slot > place:
+		place--
+	case sourceSlot > place && drop.slot <= place:
+		place++
+	}
+	return place, true
+}
+
+// placeSettingsTab anchors the settings tab so it sits at gap place among
+// the current base tabs.
+func (state *State) placeSettingsTab(place int) bool {
+	if place <= 0 {
+		state.settingsTabAnchor = windowTab{kind: windowTabStart}
+		return true
+	}
+	// Preserve an unanchored settings tab when it stays at the very end.
+	if state.settingsTabAnchor.kind == windowTabNone && place == state.baseTabCount() {
+		return true
+	}
+	anchor, ok := state.baseTabAt(place - 1)
+	if !ok {
+		return false
+	}
+	state.settingsTabAnchor = anchor
+	return true
+}
+
 // moveSettingsTab puts the settings tab at gap slot in the bar.
 func (state *State) moveSettingsTab(slot int) bool {
 	place := state.settingsTabPlace()
@@ -210,16 +259,7 @@ func (state *State) moveSettingsTab(slot int) bool {
 	if at > place {
 		at--
 	}
-	if at == 0 {
-		state.settingsTabAnchor = windowTab{kind: windowTabStart}
-		return true
-	}
-	anchor, ok := state.baseTabAt(at - 1)
-	if !ok {
-		return false
-	}
-	state.settingsTabAnchor = anchor
-	return true
+	return state.placeSettingsTab(at)
 }
 
 // windowTabOptions lists the bar's tabs in display order, for the arrow keys

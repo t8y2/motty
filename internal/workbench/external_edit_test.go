@@ -182,9 +182,74 @@ func TestAnEditOfTheSameFileIsNotOpenedTwice(t *testing.T) {
 	state, session, _, opened := externalEditSetup(t)
 	startExternalEditOf(t, state, session, "notes.txt")
 	state.Click(hitSFTPEditExternal)
-	if len(state.edits.list) != 1 || len(opened.paths) != 2 || opened.paths[0] != opened.paths[1] {
+	waitFor(t, state, func() bool { return len(opened.paths) == 2 })
+	if len(state.edits.list) != 1 || opened.paths[0] != opened.paths[1] {
 		t.Fatalf("%d edits, opened %v", len(state.edits.list), opened.paths)
 	}
+}
+
+// Asking for a file again reads it again: the copy made earlier is only what the
+// server had then. The copy being replaced is not a save, so nothing goes back.
+func TestOpeningAnIdleEditAgainBringsItUpToDate(t *testing.T) {
+	state, session, remote, opened := externalEditSetup(t)
+	edit := startExternalEditOf(t, state, session, "notes.txt")
+	local := edit.local
+	remote.mu.Lock()
+	remote.files["/home/test/notes.txt"] = []byte("changed on the server\n")
+	remote.mu.Unlock()
+
+	state.Click(hitSFTPEditExternal)
+	waitFor(t, state, func() bool { return len(opened.paths) == 2 })
+	if len(state.edits.list) != 1 || opened.paths[1] != local {
+		t.Fatalf("%d edits, opened %v", len(state.edits.list), opened.paths)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != "changed on the server\n" {
+		t.Fatalf("the copy was not refreshed: %q, %v", data, err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	state.Wake()
+	if state.modal != modalNone || state.edits.list[0].saving || state.edits.list[0].dirty ||
+		remoteText(remote, "/home/test/notes.txt") != "changed on the server\n" {
+		t.Fatalf("refreshing was taken for a save: modal %d, remote %q", state.modal, remoteText(remote, "/home/test/notes.txt"))
+	}
+
+	// The refreshed copy is the base of the next save.
+	if err := os.WriteFile(local, []byte("after refresh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, state, func() bool { return remoteText(remote, "/home/test/notes.txt") == "after refresh\n" })
+	if state.modal != modalNone {
+		t.Fatalf("modal %d", state.modal)
+	}
+}
+
+// A copy the user deleted must not leave the file unopenable: asking again
+// downloads it again instead of handing the editor a path that is gone.
+func TestOpeningAnEditWhoseCopyWasDeletedDownloadsItAgain(t *testing.T) {
+	state, session, remote, opened := externalEditSetup(t)
+	edit := startExternalEditOf(t, state, session, "notes.txt")
+	if err := os.Remove(edit.local); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	state.Wake()
+
+	state.Click(hitSFTPEditExternal)
+	waitFor(t, state, func() bool { return len(opened.paths) == 2 || session.files.errorText != "" })
+	if session.files.errorText != "" || len(state.edits.list) != 1 {
+		t.Fatalf("error %q, %d edits", session.files.errorText, len(state.edits.list))
+	}
+	local := state.edits.list[0].local
+	if opened.paths[1] != local {
+		t.Fatalf("opened %v, edit at %q", opened.paths, local)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != "hello world" {
+		t.Fatalf("downloaded copy %q, %v", data, err)
+	}
+	if err := os.WriteFile(local, []byte("saved again\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, state, func() bool { return remoteText(remote, "/home/test/notes.txt") == "saved again\n" })
 }
 
 func TestLocalNamesKeepTheExtensionAndDropTheDangerousCharacters(t *testing.T) {

@@ -100,7 +100,12 @@ func (state *State) offerActionsAt(session *Session, position term.Position) {
 	}
 	token := session.term.screen.TokenAt(position)
 	found := classifyToken(token, user)
-	if session.isLocal() && session.wslDistro() == "" && !offersPlace(found) {
+	if link, ok := session.term.screen.LinksAt(terminalLinkPosition(session.term.screen, position)); ok {
+		// A link says what it points at; plain text is read for what it looks like.
+		found = state.linkActions(session, link.Target)
+	} else if name, ok := underlinedFileTarget(session, position); ok {
+		found = state.fileActions(name, true)
+	} else if session.isLocal() && session.wslDistro() == "" && !offersPlace(found) {
 		// A path in a local terminal is an entry of this computer, so the
 		// system's file manager shows it where the text says it is; the file
 		// panel stays the transfer surface it is, one menu row away.
@@ -143,11 +148,11 @@ func (state *State) localRevealTarget(session *Session, token string) (string, b
 func (state *State) actionAvailable(session *Session, item detected) bool {
 	switch item.kind {
 	case actionFiles:
-		// A local terminal's paths are this computer's, unless they are a WSL
-		// distribution's: those are reached through the panel that maps them.
-		return session.wslDistro() != "" || session.conn != nil && session.hasServer()
+		return state.filesReachable(session)
 	case actionReveal:
 		return session.isLocal() && session.wslDistro() == ""
+	case actionDownload:
+		return !session.isLocal() && state.filesReachable(session)
 	case actionExtract:
 		return session.term.shell != nil && session.host.System != sshconn.SystemWindows && !(session.isLocal() && runtime.GOOS == "windows")
 	}
@@ -171,6 +176,8 @@ func (state *State) actionLabel(item detected) string {
 		format = m.ActionFilesFmt
 	case actionReveal:
 		format = m.ActionRevealFmt
+	case actionDownload:
+		format = m.ActionDownloadFmt
 	case actionExtract:
 		format = m.ActionExtractFmt
 	}
@@ -200,33 +207,59 @@ func (state *State) runAction(session *Session, item detected) {
 			state.status = err.Error()
 		}
 	case actionFiles:
-		state.showInFiles(session, item.target)
+		state.showInFiles(session, item.target, sftpReveal{search: item.search, shellStays: item.link})
 	case actionReveal:
 		m := state.messages.Tools
 		state.revealLocalPath(item.target, m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
+	case actionDownload:
+		state.showInFiles(session, item.target, sftpReveal{download: true, shellStays: item.link})
 	case actionExtract:
 		// Typed, not run: the user reads the line and presses Enter.
 		state.typed(session, []byte(item.target))
 	}
 }
 
-// showInFiles opens the file panel on the folder that holds a path.
-func (state *State) showInFiles(session *Session, target string) {
-	dir := path.Dir(target)
-	if strings.HasSuffix(target, "/") {
-		dir = path.Clean(target)
-	}
+// showInFiles opens the file panel on the folder that holds a path and selects
+// the path there. how says what else to do once it is listed: download it, or
+// search the subfolders for its name when it is not there. A path that ends in
+// a slash is a folder to open rather than an entry to select.
+func (state *State) showInFiles(session *Session, target string, how sftpReveal) {
 	// Showing a folder only ever opens the panel: a panel that is already up
 	// keeps the view it has, and the navigation below runs on it.
 	state.showFilesPanel(session)
 	view := session.files
-	switch {
-	case view == nil:
-	case view.local:
-		state.navigateLocalDirectory(view, filepath.FromSlash(dir))
-	default:
-		state.navigateSFTPDirectory(view, dir)
+	if view == nil {
+		return
 	}
+	if session.term != nil {
+		session.term.followPath = "" // the panel goes where it was sent, not to the shell's folder
+	}
+	folder := &view.sftpFolder
+	if view.localOnly {
+		folder = &view.lfolder
+	} else if view.local {
+		state.toggleSFTPPane(view) // the path is on the server
+	}
+	how.dir, how.name = revealPlace(target, view.localOnly)
+	state.revealSFTPEntry(view, folder, how)
+}
+
+// revealPlace is the folder a path is shown in and the entry to select there,
+// on a server or on this computer. A path that ends in a separator, or a root,
+// is a folder to open.
+func revealPlace(target string, local bool) (dir, name string) {
+	clean, dirOf, baseOf := path.Clean, path.Dir, path.Base
+	trailing := strings.HasSuffix(target, "/")
+	if local {
+		clean, dirOf, baseOf = filepath.Clean, filepath.Dir, filepath.Base
+		target = filepath.FromSlash(target)
+		trailing = strings.HasSuffix(target, string(filepath.Separator))
+	}
+	target = clean(target)
+	if trailing || dirOf(target) == target {
+		return target, ""
+	}
+	return dirOf(target), baseOf(target)
 }
 
 // terminalMenuSession is the session an open menu acts on, if it is still there.
@@ -284,6 +317,14 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
+	if state.sessionSupportsEncoding(session) {
+		rows.addSubmenu(components.ContextMenuItem{
+			Label: state.encodingToolHint(session),
+			Icon:  icon(iconGlobe),
+		}, func(sub *ui.MenuItems) {
+			state.declareEncodingSubmenu(c, sub, session)
+		})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitRight, Label: messages.PaneSplitHorizontal, Icon: icon(iconColumns2)})
 	rows.chord(chord(shortcutPaneSplitHorizontal))
@@ -346,6 +387,8 @@ func actionIcon(kind actionKind) uint8 {
 		return iconFolderOpen
 	case actionReveal:
 		return iconFolderOpen
+	case actionDownload:
+		return iconDownload
 	case actionExtract:
 		return iconArchive
 	}

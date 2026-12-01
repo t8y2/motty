@@ -18,6 +18,7 @@ import (
 	"motty/internal/configstore"
 	"motty/internal/i18n"
 	"motty/internal/monitoring"
+	"motty/internal/muxsession"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -57,6 +58,7 @@ type savedState struct {
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
+	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
 	FullscreenBarAutoHide      bool                    `json:"desktop_fullscreen_bar_auto_hide,omitempty"`
 	FullscreenBarDock          string                  `json:"desktop_fullscreen_bar_dock,omitempty"`
 	FullscreenBarX             float64                 `json:"desktop_fullscreen_bar_x,omitempty"`
@@ -65,6 +67,7 @@ type savedState struct {
 	TerminalOption             string                  `json:"terminalOption,omitempty"`
 	LocalShell                 string                  `json:"local_shell,omitempty"`
 	LocalStartupCommands       map[string]string       `json:"local_startup_commands,omitempty"` // the line each shell types when it starts, by choice path; this computer's own
+	LocalShellArgs             map[string]string       `json:"local_shell_args,omitempty"`       // the launch arguments of each shell program, by choice path; this computer's own
 	HiddenShells               []string                `json:"hidden_shells,omitempty"`
 	LocalStart                 string                  `json:"local_start,omitempty"`
 	LastLocalDirectory         string                  `json:"last_local_directory,omitempty"`
@@ -153,14 +156,18 @@ type savedState struct {
 	SFTPTerminalFollow       bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput            bool         `json:"sftp_path_input,omitempty"`
 	SFTPPanelAutoOpen        bool         `json:"sftp_panel_auto_open,omitempty"`
-	SFTPClearUploads         bool         `json:"sftp_clear_uploads,omitempty"`
+	SFTPClearCompleted       bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPTransferAutoOpenOff  bool         `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree        bool         `json:"sftp_directory_tree,omitempty"`
 	SFTPHiddenOff            bool         `json:"sftp_hidden_off,omitempty"`
 	SFTPLocalShowHidden      bool         `json:"sftp_local_show_hidden,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
-	SFTPPanelSide         string              `json:"sftp_panel_side,omitempty"`
+	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
+	// PanelDocks is the edge each side panel is docked to (ADR 0036). Its
+	// presence, even empty, marks a file written by a build whose panels have
+	// edges of their own; a file without it is migrated once (migratePanelDocks).
+	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"`
 	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`
@@ -253,6 +260,9 @@ type savedState struct {
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
 	HostsPanelWidth        float32          `json:"hosts_panel_width,omitempty"`
+	MuxPanelOpen           bool             `json:"mux_panel_open,omitempty"`
+	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
+	MuxKind                uint8            `json:"mux_kind,omitempty"`
 	HiddenHostTags         []string         `json:"hidden_host_tags,omitempty"`
 	HostPrivacy            bool             `json:"host_privacy,omitempty"`
 	HostPrivacyShowName    bool             `json:"host_privacy_show_name,omitempty"`
@@ -343,11 +353,15 @@ type savedHost struct {
 	Label   string   `json:"label"`
 	Group   string   `json:"group,omitempty"`
 	Tags    []string `json:"tags,omitempty"`
+	Notes   string   `json:"notes,omitempty"`
 	Icon    string   `json:"icon,omitempty"`
 	Address string   `json:"address"`
 	User    string   `json:"user,omitempty"`
 	Port    uint16   `json:"port,omitempty"`
 	System  string   `json:"system,omitempty"`
+	// ProbesAnswered is what connections learned about the host, saved beside
+	// System rather than with how it is reached.
+	ProbesAnswered bool `json:"probes_answered,omitempty"`
 	savedTransport
 }
 
@@ -604,6 +618,7 @@ func (state *State) snapshot() savedState {
 		TerminalOnly:               state.terminalOnly,
 		VerticalTabsAutoHide:       state.verticalTabs.autoHide,
 		VerticalTabsGrouping:       state.verticalTabs.grouping,
+		VerticalTabsWidth:          state.verticalTabs.width,
 		FullscreenBarAutoHide:      state.desktopBar.autoHide,
 		FullscreenBarDock:          state.desktopBar.dock.String(),
 		FullscreenBarX:             float64(state.desktopBar.at.X),
@@ -613,6 +628,7 @@ func (state *State) snapshot() savedState {
 		TerminalOption:             state.terminalOption.String(),
 		LocalShell:                 state.localShell,
 		LocalStartupCommands:       maps.Clone(state.localStartupCommands),
+		LocalShellArgs:             maps.Clone(state.localShellArgs),
 		HiddenShells:               slices.Clone(state.hiddenShells),
 		LocalStart:                 state.localStart.String(),
 		LastLocalDirectory:         state.lastLocalDirectory,
@@ -691,7 +707,7 @@ func (state *State) snapshot() savedState {
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
 		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
-		SFTPClearUploads:           state.sftpClearUploads,
+		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
 		// Stored negated so a state written before the choice was remembered
@@ -793,8 +809,9 @@ func (state *State) snapshot() savedState {
 	saved.AgentHostMode = state.agentHostMode.saved()
 	for _, host := range state.hosts {
 		saved.Hosts = append(saved.Hosts, savedHost{
-			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Icon: host.Icon.String(), Color: host.Color,
+			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
+			ProbesAnswered: host.ProbesAnswered,
 			savedTransport: host.transport(),
 		})
 	}
@@ -889,6 +906,8 @@ func (state *State) snapshot() savedState {
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
 	saved.HostsPanelWidth = state.hostsPanel.width
+	saved.PanelDocks = state.savedPanelDocks()
+	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.HostPrivacy = state.hostPrivacy.enabled
 	saved.HostPrivacyShowName = !state.hostPrivacy.maskName
@@ -1114,7 +1133,7 @@ func (state *State) restore(saved savedState) {
 	state.rebuildTabOptions()
 	state.restoreWorkspace(saved.Workspace)
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
-	migratedPanels := state.migratePanelSides(saved)
+	migratedPanels := state.migratePanelDocks(saved)
 	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {
 		// What was folded into another host is still in the store, and so is the
 		// generation this table was reconciled against: record both so the next
@@ -1189,10 +1208,12 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setTerminalOnly(saved.TerminalOnly)
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
+	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
 	state.localShell = saved.LocalShell
 	state.localStartupCommands = cleanLocalStartupCommands(saved.LocalStartupCommands)
+	state.localShellArgs = cleanLocalShellArgs(saved.LocalShellArgs)
 	state.hiddenShells = cleanShellPaths(saved.HiddenShells)
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
@@ -1258,6 +1279,14 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hostsPanel.open, state.hostsPanel.stale = saved.HostsPanelOpen, true
 	if saved.HostsPanelWidth >= hostsPanelMinWidth && saved.HostsPanelWidth <= hostsPanelMaxWidth {
 		state.hostsPanel.width = saved.HostsPanelWidth
+	}
+	state.restorePanelDocks(saved.PanelDocks)
+	state.mux.open = saved.MuxPanelOpen
+	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
+		state.mux.width = saved.MuxPanelWidth
+	}
+	if int(saved.MuxKind) < len(muxsession.Kinds) {
+		state.mux.kind = muxsession.Kind(saved.MuxKind)
 	}
 	state.hostPrivacy.enabled = saved.HostPrivacy
 	state.hostPrivacy.maskName = !saved.HostPrivacyShowName

@@ -1,0 +1,42 @@
+# lang: zh-CN
+# macOS/Linux：独立 home，真实本地 Zsh/Bash；默认 Shell 带启动参数。
+# go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+# python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/local_shell_args_e2e.txt
+click id:shell/window-settings
+wait 300
+click id:settings-search/settings-search
+type 参数
+wait 200
+click id:settings-search/settings-result/#0
+wait 300
+# 设置页一行“Shell 启动”打开对话框：参数在前，启动后命令在后。
+click id:settings/settings-local-startup-open
+wait 300
+click id:settings/local-startup-args-field
+type -f
+expect editor "-f"
+click id:settings/local-startup-field
+type [[ -o norcs ]] && echo NORCS_$((6*7))
+shot /tmp/motty-1906-dialog.png
+layout
+# 引号没有闭合：对话框留在原处，错误显示在参数框下。
+click id:settings/local-startup-args-field
+type  "oops
+click id:settings/local-startup-submit
+wait 200
+shot /tmp/motty-1906-invalid.png
+layout
+# 删掉多余的引号和字符，改回合法的参数后保存。
+click id:settings/local-startup-args-field
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+expect editor "-f"
+click id:settings/local-startup-submit
+wait 200
+# zsh -f 不读用户启动文件（NORCS 打开）；输出里的 42 只有命令真的执行才会出现。
+click id:terminal-menu/local-terminal
+expect text NORCS_42 within 10000
+shot /tmp/motty-1906-terminal.png

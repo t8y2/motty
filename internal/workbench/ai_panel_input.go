@@ -287,7 +287,7 @@ func (state *State) declareAISendButton(c ui.C, running, disabled bool) {
 	}
 	ui.Stack(c).Size(aiSendSize, aiSendSize).Shrink(0).Children(func() {
 		if !disabled && canvas != nil && canvas.FocusVisible() == hitAISend {
-			ui.Column(c).Fill().Margin(-2).Background(withAlpha(pal.accent, 0.5)).Radius(aiSendSize/2 + 2)
+			ui.Column(c).Fill().Margin(-2).Background(withAlpha(pal.focus, 0.5)).Radius(aiSendSize/2 + 2)
 		}
 		ui.Column(c).Fill().Center().Background(fill).Radius(aiSendSize/2).
 			HitWith(hitAISend, label, gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: label}).Children(func() {

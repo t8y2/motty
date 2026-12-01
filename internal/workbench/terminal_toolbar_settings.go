@@ -112,7 +112,7 @@ func (state *State) applyTerminalToolbarPosition() {
 				continue
 			}
 			lower := entry.Zone == toolbarDockSideBottom || entry.Zone == toolbarDockLeftBottom
-			entry.Zone = state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
+			entry.Zone = state.railToolbarDockZoneFor(entry.Group, entry.Key)
 			if lower && toolbarDockLeft(entry.Zone) {
 				entry.Zone = toolbarDockLeftBottom
 			} else if lower {

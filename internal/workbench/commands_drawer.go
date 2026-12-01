@@ -272,7 +272,7 @@ func (state *State) commandsSidebarExtent(size gfx.Size) float32 {
 		return 0
 	}
 	frameWidth := state.toolbarDockFrame(size, true).Width
-	least, most := state.commandsSidebarWidthLimits(frameWidth)
+	least, most := state.commandsSidebarWidthLimits(state.windowDockPlan(size).content.Width)
 	width := state.commands.width
 	if width <= 0 {
 		width = min(commandsSidebarWidth, frameWidth*0.24)
@@ -280,8 +280,10 @@ func (state *State) commandsSidebarExtent(size gfx.Size) float32 {
 	return min(max(width, least), most)
 }
 
-func (state *State) commandsSidebarWidthLimits(frameWidth float32) (least, most float32) {
-	available := max(frameWidth-state.hostsPanelExtent(frameWidth), 0)
+// commandsSidebarWidthLimits is how narrow and how wide the bar may be in the
+// room the window's panels leave.
+func (state *State) commandsSidebarWidthLimits(available float32) (least, most float32) {
+	available = max(available, 0)
 	least = min(commandsSidebarMin, available)
 	return least, max(available-commandsMinContent, least)
 }
@@ -294,19 +296,12 @@ func (state *State) commandsSidebarBounds(size gfx.Size) gfx.Rect {
 	if width <= 0 {
 		return gfx.Rect{}
 	}
-	frame := state.toolbarDockFrame(size, true)
-	// The session manager keeps the edge on its side; the bar stands inside it.
-	hosts := state.hostsPanelExtent(frame.Width)
-	x := frame.X + frame.Width - width
+	// The window's panels keep the edges they are docked to; the bar stands
+	// inside them.
+	content := state.windowDockPlan(size).content
+	x := content.Right() - width
 	if state.commands.sidebarLeft {
-		x = frame.X
-	}
-	if state.commands.sidebarLeft == state.panelOnLeft(sidePanelHosts) {
-		if state.commands.sidebarLeft {
-			x += hosts
-		} else {
-			x -= hosts
-		}
+		x = content.X
 	}
 	return gfx.Rect{
 		X: x, Y: windowBarHeight,
@@ -1424,7 +1419,7 @@ func (state *State) commandsDrawerResize(event gfx.PointerEvent) gfx.EventResult
 			}
 			break
 		}
-		least, most := state.commandsSidebarWidthLimits(state.toolbarDockFrame(event.Viewport, true).Width)
+		least, most := state.commandsSidebarWidthLimits(state.windowDockPlan(event.Viewport).content.Width)
 		delta := event.X - commands.dragFrom
 		if !commands.sidebarLeft {
 			delta = -delta

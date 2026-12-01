@@ -22,44 +22,7 @@ const (
 	// item, with the swatches centred vertically inside it.
 	tabColorFooterRows   = 1
 	tabColorFooterHeight = contextMenuRow * tabColorFooterRows
-
-	// A tab's tint is its colour mixed with the tab's own fill, and the mix
-	// amount is the share of the pure colour in the result. The old amounts were
-	// 8%/12%/18%, which mixed all six saturated colours into the same grey — users
-	// read that as the colour having been faded out. Every state is now clearly
-	// higher, so a tab really shows which colour was picked. The ceiling comes from
-	// ink contrast: with coloured tabs taking the strong ink, the worst of the six
-	// offered colours still clears 4.5:1, and brighter connection colours lose one
-	// step of colour in tabFill to stay readable.
-	tabColorIdleTint   = float32(.24)
-	tabColorHoverTint  = float32(.34)
-	tabColorActiveTint = float32(.46)
-	// The border sits closer to the pure colour than the fill does, so the tab's
-	// outline stays the darkest stroke of that colour.
-	tabColorBorderTint = float32(.55)
-
-	// tabColorInkFloor is the least contrast a tab's name may fall to over its
-	// tint. Painted names are small and medium weight, where 4.5:1 is the
-	// readable floor. tabColorSoftening is the step a too-bright colour is mixed
-	// in less by, and the steps bound how far that search runs.
-	tabColorInkFloor       = float32(4.5)
-	tabColorSoftening      = float32(.85)
-	tabColorSofteningSteps = 12
 )
-
-// tabColorAmount is how much of a tab's colour its fill shows. The states stay
-// apart — a hovered or active tab shows more of its colour, so a pointer and the
-// current tab still read — but every state shows enough that the tab is the
-// colour the user picked rather than a grey with a hint of it.
-func tabColorAmount(active, hovered bool) float32 {
-	switch {
-	case active:
-		return tabColorActiveTint
-	case hovered:
-		return tabColorHoverTint
-	}
-	return tabColorIdleTint
-}
 
 // tabColored reports whether a tab draws a colour at all. An unset or malformed
 // colour leaves the tab in the palette's ordinary greys.
@@ -67,28 +30,39 @@ func tabColored(color string) bool {
 	return hostAccent(color).Alpha > 0
 }
 
-func tabBorderColor(pal *palette, color string, active bool) gfx.Color {
-	base := pal.line
-	if active {
-		base = pal.windowStroke
-	}
-	return tintHostSurface(base, color, tabColorBorderTint)
-}
+const (
+	// A coloured tab at rest or under the pointer keeps the palette's quiet fill
+	// with a faint wash of its colour, so the tab stays recessed. The open tab is
+	// the one tab that shows its colour at full strength: a solid fill with a
+	// border close to the pure colour. The two are far apart because the rest of
+	// the tabs are held back, not because the open one is pushed brighter, which
+	// a bright colour has no room for.
+	tabColorWash       = float32(.12)
+	tabColorActiveTint = float32(.46)
+	tabColorBorderTint = float32(.55)
 
-// tabFill is the painted fill of a tab in a state whose ordinary fill is base:
-// the tab's colour mixed into base by the state's amount.
-//
-// A name sits on that fill with the palette's strong ink, so a colour bright
-// enough to sink the name below tabColorInkFloor is mixed in a step at a time
-// less. Tinting a tab is for telling tabs apart; a tab whose name cannot be read
-// tells the user less than the grey it replaced. Every colour the tab menu offers
-// stays at full amount in both palettes, so this only softens the brightest
-// connection colours.
-func tabFill(pal *palette, base gfx.Color, color string, active, hovered bool) gfx.Color {
+	// tabColorInkFloor is the least contrast a tab's name may fall to over its
+	// fill. Painted names are small and medium weight, where 4.5:1 is the
+	// readable floor. tabColorSoftening is the step a too-bright colour is mixed
+	// in less by, and the steps bound how far that search runs.
+	tabColorInkFloor       = float32(4.5)
+	tabColorSoftening      = float32(.85)
+	tabColorSofteningSteps = 12
+)
+
+// tabFill is the painted fill of a tab whose plain fill is base. A tab at rest
+// or hovered gets the wash. The open tab gets its colour at full amount, mixed
+// in a step at a time less when the colour is bright enough to sink the name
+// below tabColorInkFloor: the tab then shows the colour it was given in the
+// strongest form its name can be read over.
+func tabFill(pal *palette, base gfx.Color, color string, active bool) gfx.Color {
 	if !tabColored(color) {
 		return base
 	}
-	amount := tabColorAmount(active, hovered)
+	if !active {
+		return tintHostSurface(base, color, tabColorWash)
+	}
+	amount := tabColorActiveTint
 	for range tabColorSofteningSteps {
 		fill := tintHostSurface(base, color, amount)
 		if inkContrast(fill, pal.text) >= tabColorInkFloor {
@@ -99,31 +73,27 @@ func tabFill(pal *palette, base gfx.Color, color string, active, hovered bool) g
 	return base
 }
 
-// tabInk is the ink of a tab's name over fill. A coloured tab takes the strong
-// ink in every state, not the muted rest-state one: the tinted fills of the light
-// palette are too bright for muted ink to stay readable, and the colour already
-// says which tab the user is on, so the name does not have to stay quiet.
-func tabInk(pal *palette, color string, rest gfx.Color) gfx.Color {
-	if tabColored(color) {
-		return pal.text
+// tabBorderColor is the outline of a tab: quiet at rest, and for the open tab
+// the strong stroke close to its colour.
+func tabBorderColor(pal *palette, color string, active bool) gfx.Color {
+	if !active {
+		return pal.line
 	}
-	return rest
+	return tintHostSurface(pal.windowStroke, color, tabColorBorderTint)
 }
 
-// tabNumberInk dims a tab's number beside its name, which keeps the number
-// quiet. A coloured tab has no contrast to spare for that: the fill already caps
-// what the ink can reach, so the number keeps the name's ink instead of fading
-// into it.
-func tabNumberInk(foreground gfx.Color, color string) gfx.Color {
-	if tabColored(color) {
+// tabNumberInk dims a tab's number beside its name. The open coloured tab has
+// no contrast to spare for that, so its number keeps the name's ink.
+func tabNumberInk(foreground gfx.Color, color string, active bool) gfx.Color {
+	if active && tabColored(color) {
 		return foreground
 	}
 	return tabNumberColor(foreground)
 }
 
 // inkContrast is the WCAG contrast of two colours, which is how a name over a
-// tinted tab is judged. It compares the painted 8-bit colours, so a threshold
-// means the same thing here as it does to an eye on the screen.
+// tab is judged. It compares the painted 8-bit colours, so a threshold means the
+// same thing here as it does to an eye on the screen.
 func inkContrast(a, b gfx.Color) float32 {
 	return contrastRatio(rgb8(a), rgb8(b))
 }

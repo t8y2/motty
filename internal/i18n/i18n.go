@@ -69,6 +69,7 @@ type Messages struct {
 	Themes         ThemeMessages
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
+	Mux            MuxMessages
 	HostsPanel     HostsPanelMessages
 	ActionFeedback ActionFeedbackMessages
 	Monitor        MonitorMessages
@@ -319,6 +320,9 @@ type Messages struct {
 	SettingsInterfaceConfirmTitle          string
 	SettingsInterfaceConfirmBody           string
 	SettingsInterfaceConfirm               string
+	SettingsRestoreDefaults                string
+	SettingsRestoreDefaultsTitle           string
+	SettingsRestoreDefaultsBody            string
 	SettingsInterfaceFull                  string
 	SettingsInterfaceTerminalOnly          string
 	SettingsInterfaceTerminalOnlyOn        string
@@ -330,6 +334,7 @@ type Messages struct {
 	VerticalTabsPin                        string
 	VerticalTabsAutoHide                   string
 	VerticalTabsScrollbar                  string
+	VerticalTabsResize                     string
 	TabStripScrollbar                      string
 	TabStripScrollLeft                     string
 	TabStripScrollRight                    string
@@ -364,6 +369,8 @@ type Messages struct {
 	SettingsLocalStartupCommands           string
 	SettingsLocalStartupDescription        string
 	SettingsLocalStartupCommand            string
+	SettingsLocalStartupArgs               string
+	SettingsLocalStartupArgsInvalid        string
 	SettingsLocalStartupEdit               string
 	SettingsLocalStartupSave               string
 	SettingsLocalStartupInvalid            string
@@ -465,6 +472,15 @@ type Messages struct {
 	CopyHostAddress                        string
 	CopyAddressAndPort                     string
 	CopyConnectionName                     string
+	CopyConnectionInfoWithPassword         string
+	CopyInfoFieldName                      string
+	CopyInfoFieldProtocol                  string
+	CopyCredentialInfoConfirmTitle         string
+	CopyCredentialConfirmDescriptionFmt    string
+	CopyCredentialConfirmAction            string
+	CopyCredentialCopiedAutoClearFmt       string
+	CopyCredentialCleared                  string
+	CopyCredentialMissing                  string
 	MenuPaste                              string
 	MenuPasteSelection                     string
 	MenuSelectAll                          string
@@ -604,6 +620,8 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	FieldHostNotes                       string
+	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string
 	HostGroupsEmpty                      string
 	HostGroupCreatePrefix                string
@@ -646,6 +664,7 @@ type Messages struct {
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
 	ErrHostTagsInvalid                   string
+	ErrHostNotesInvalid                  string
 	Cancel                               string
 	AddHost                              string
 	SaveHost                             string
@@ -1250,6 +1269,10 @@ type Messages struct {
 	SFTPSaveCanceled     string
 	SFTPEmpty            string
 	SFTPErrorFmt         string
+	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
+	// SFTPErrorCopyHint is what the line's tooltip says a click does.
+	SFTPErrorCopied   string
+	SFTPErrorCopyHint string
 	// SFTPDedicatedConnecting is the panel's status while the connection it
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
@@ -1293,6 +1316,7 @@ type Messages struct {
 	SFTPDirectoryCreatedFmt     string
 	SFTPNewName                 string
 	SFTPErrRenameInvalid        string
+	SFTPErrNameEncodingFmt      string
 	SFTPRenamingFmt             string
 	SFTPRenamedFmt              string
 	SFTPMoveTitle               string

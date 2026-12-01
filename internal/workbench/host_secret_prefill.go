@@ -15,6 +15,12 @@ func (state *State) savedHostSecretName(field hostField) (string, bool) {
 			return "", false
 		}
 		return hostPasswordSecretName(host)
+	case fieldLoginPassword:
+		host, ok := state.hostByID(state.hostDialogID)
+		if !ok || state.hostDialogMode == hostDialogAdd || !host.isSSH() {
+			return "", false
+		}
+		return hostLoginPasswordName(host), true
 	case fieldPassphrase:
 		if !state.hostAsksKeyPassphrase() {
 			return "", false
@@ -45,8 +51,11 @@ func (state *State) loadSavedHostSecret(field hostField) {
 	}
 	if editor := state.editor.field(field); editor.String() == "" {
 		editor.Insert(value)
-		if field == fieldPassword {
+		switch field {
+		case fieldPassword:
 			state.editor.passwordSaved = true
+		case fieldLoginPassword:
+			state.editor.loginPasswordSaved = true
 		}
 	}
 }
@@ -55,6 +64,7 @@ func (state *State) loadSavedHostSecret(field hostField) {
 // passphrase of its key, if the vault opens without being asked.
 func (state *State) prefillHostSecrets() {
 	state.loadSavedHostSecret(fieldPassword)
+	state.loadSavedHostSecret(fieldLoginPassword)
 	state.prefillKeyPassphrase()
 }
 

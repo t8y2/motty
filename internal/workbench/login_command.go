@@ -683,6 +683,7 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 // armInitialization freezes both commands for this shell, independently of later edits.
 func (t *terminal) armInitialization(state *State, session *Session) {
 	t.login = loginCommand{}
+	t.loginPassword = loginPasswordWatch{}
 	if session != nil {
 		session.loginResults = nil
 		session.loginAborted = ""
@@ -743,6 +744,9 @@ func (state *State) sendInitializationCommand(t *terminal) {
 			state.showActionWarning(state.messages.Tools.LoginCommandField, state.messages.TerminalInput.SendFailed)
 		}
 		return
+	}
+	if !login.local && !login.isWorkspaceStep && isSuCommand(login.line) {
+		t.loginPassword.arm(state.now())
 	}
 	if login.local || login.isWorkspaceStep || singleLine {
 		t.login = loginCommand{results: t.login.results}

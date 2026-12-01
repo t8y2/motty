@@ -595,11 +595,8 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 			fill, foreground = pal.tabHover, pal.text
 		}
 		color := d.hostColor()
+		fill = tabFill(pal, fill, color, active)
 		edge := tabBorderColor(pal, color, active)
-		if color != "" {
-			fill = tabFill(pal, fill, color, active, hovered)
-			foreground = tabInk(pal, color, foreground)
-		}
 		label := m.tabLabel(d)
 		hint, icon := d.source+" · "+d.location, lucideIcons[iconFile]
 		if d.note != nil {

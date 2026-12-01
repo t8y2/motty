@@ -138,12 +138,12 @@ func TestRDPConsoleSessionIsAnRDPOnlySwitch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
-	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogConsole); ok {
 		t.Fatal("a VNC host was offered a console session")
 	}
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogConsole); !ok {
 		t.Fatal("an RDP host was not offered a console session")
 	}
@@ -175,12 +175,12 @@ func TestRDPStandardSecurityIsAnRDPOnlySwitch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
-	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogStandardSecurity); ok {
 		t.Fatal("a VNC host was offered standard RDP security")
 	}
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogStandardSecurity); !ok {
 		t.Fatal("an RDP host was not offered standard RDP security")
 	}
@@ -212,12 +212,12 @@ func TestRDPLegacyTLSIsAnRDPOnlySwitch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
-	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogLegacyTLS); ok {
 		t.Fatal("a VNC host was offered legacy TLS")
 	}
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogLegacyTLS); !ok {
 		t.Fatal("an RDP host was not offered legacy TLS")
 	}
@@ -414,14 +414,14 @@ func TestRDPRemoteAudioIsAnRDPOnlySwitch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
-	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogRemoteAudio); ok {
 		t.Fatal("a VNC host was offered remote audio")
 	}
 
 	// A new RDP host plays the server's sound.
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogRemoteAudio); !ok {
 		t.Fatal("an RDP host was not offered remote audio")
 	}
@@ -448,7 +448,7 @@ func TestRDPRemoteAudioIsAnRDPOnlySwitch(t *testing.T) {
 	// Turning it off is saved with the host.
 	state.openHostDialog()
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	state.Click(hitDialogRemoteAudio)
 	typeInto(state, hitDialogLabel, "Quiet")
 	typeInto(state, hitDialogAddress, "quiet.example.com")
@@ -477,14 +477,14 @@ func TestRDPMicrophoneIsAnRDPOnlySwitch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.setProtocol(protocolVNC)
-	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogMicrophone); ok {
 		t.Fatal("a VNC host was offered microphone forwarding")
 	}
 
 	// A new RDP host leaves microphone forwarding off by default.
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogMicrophone); !ok {
 		t.Fatal("an RDP host was not offered microphone forwarding")
 	}
@@ -511,7 +511,7 @@ func TestRDPMicrophoneIsAnRDPOnlySwitch(t *testing.T) {
 	// Turning it on is saved with the host and survives incremental persistence.
 	state.openHostDialog()
 	state.editor.setProtocol(protocolRDP)
-	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1000})
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	state.Click(hitDialogMicrophone)
 	typeInto(state, hitDialogLabel, "LiveMic")
 	typeInto(state, hitDialogAddress, "live-mic.example.com")
@@ -530,6 +530,41 @@ func TestRDPMicrophoneIsAnRDPOnlySwitch(t *testing.T) {
 	}
 	var restored Host
 	if !restored.applyTransport(live.transport()) || !restored.Microphone {
+		t.Fatalf("restored = %+v", restored)
+	}
+}
+
+// Using all monitors is an RDP-only switch, off by default, saved with the host.
+func TestRDPAllMonitorsIsAnRDPOnlySwitchSavedWithTheHost(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolVNC)
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	if _, ok := hitByID(canvas, hitDialogAllMonitors); ok {
+		t.Fatal("a VNC host was offered all monitors")
+	}
+	state.editor.setProtocol(protocolRDP)
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	if _, ok := hitByID(canvas, hitDialogAllMonitors); !ok {
+		t.Fatal("an RDP host was not offered all monitors")
+	}
+	if state.editor.allMonitors {
+		t.Fatal("a new RDP host uses all monitors by default")
+	}
+	state.Click(hitDialogAllMonitors)
+	typeInto(state, hitDialogLabel, "Wide")
+	typeInto(state, hitDialogAddress, "wide.example.com")
+	typeInto(state, hitDialogUser, `CORP\alice`)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone || state.dialogError != "" {
+		t.Fatalf("submit: modal=%d error=%q", state.modal, state.dialogError)
+	}
+	index := state.hostIndexByEndpoint(Host{Protocol: protocolRDP, Address: "wide.example.com", User: `CORP\alice`, Port: 3389})
+	if index < 0 || !state.hosts[index].AllMonitors {
+		t.Fatal("the all monitors switch was not saved with the host")
+	}
+	var restored Host
+	if !restored.applyTransport(state.hosts[index].transport()) || !restored.AllMonitors {
 		t.Fatalf("restored = %+v", restored)
 	}
 }

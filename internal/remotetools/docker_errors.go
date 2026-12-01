@@ -18,3 +18,15 @@ func missingContainerCLI(output []byte) bool {
 	}
 	return false
 }
+
+// containerPermissionDenied reports the engine's own refusal of the login
+// user's access to its socket, in the wording of Docker (both its API and
+// daemon-socket forms) and Podman.
+func containerPermissionDenied(message string) bool {
+	text := strings.ToLower(message)
+	if !strings.Contains(text, "permission denied") {
+		return false
+	}
+	return strings.Contains(text, "docker.sock") || strings.Contains(text, "podman.sock") ||
+		strings.Contains(text, "docker daemon socket") || strings.Contains(text, "docker api")
+}

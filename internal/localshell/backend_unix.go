@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"syscall"
 
 	"github.com/creack/pty"
@@ -31,6 +32,7 @@ func startBackend(config Config) (backend, error) {
 	if args == nil {
 		args = []string{"-l"}
 	}
+	args = append(slices.Clone(args), config.UserArgs...)
 	cmd := exec.Command(program, args...)
 	cmd.Dir = config.Dir
 	if cmd.Dir == "" {

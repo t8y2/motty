@@ -27,7 +27,6 @@ var (
 	sftpWindowTreeViewport       = [2]gfx.ID{tree.ID(sftpWindowLocal, "tree"), tree.ID(sftpWindowRemote, "tree")}
 	sftpWindowTreeBar            = [2]gfx.ID{tree.ID(sftpWindowLocal, "tree-scroll"), tree.ID(sftpWindowRemote, "tree-scroll")}
 	hitSFTPWindowCoverage        = tree.ID(sftpWindowLocal, "coverage")
-	sftpWindowHeaderHidden       = [2]gfx.ID{tree.ID(sftpWindowLocal, "header-hidden"), tree.ID(sftpWindowRemote, "header-hidden")}
 	sftpWindowHeaderEditor       = [2]gfx.ID{tree.ID(sftpWindowLocal, "header-editor"), tree.ID(sftpWindowRemote, "header-editor")}
 	sftpWindowHidden             = [2]gfx.ID{tree.ID(sftpWindowLocal, "hidden"), tree.ID(sftpWindowRemote, "hidden")}
 	sftpWindowMore               = [2]gfx.ID{tree.ID(sftpWindowLocal, "more"), tree.ID(sftpWindowRemote, "more")}
@@ -590,9 +589,11 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				icon(sftpWindowUp[sideIndex(local)], iconSFTPUp, m.SFTPUp, folder.path == "" || !local && (w.view.busy || !w.connected()), iconButtonQuiet)
 				icon(sftpWindowRefresh[sideIndex(local)], iconRefresh, m.SFTPRefresh, !local && (w.view.busy || (!w.connected() && !w.canReconnectOwned())), iconButtonQuiet)
 			}
+			hiddenStyle := iconButtonQuiet
 			if folder.showHidden {
-				icon(sftpWindowHidden[sideIndex(local)], iconEye, m.Tools.FilesHideHidden, false, iconButtonActive)
+				hiddenStyle = iconButtonActive
 			}
+			icon(sftpWindowHidden[sideIndex(local)], iconEye, m.Tools.FilesShowHidden, false, hiddenStyle)
 			if local {
 				icon(hitSFTPLocationProfiles, iconSFTPProfiles, m.SFTPWindow.BookmarkTitle, w.browse.pending != nil, iconButtonQuiet)
 				icon(hitSFTPProfileQuick, iconChevronDown, m.SFTPWindow.ProfileChoose, w.browse.pending != nil || w.visibleProfileCount() == 0, iconButtonQuiet)
@@ -620,7 +621,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 			if s.addressWidth > 0 {
 				addressWidth = s.addressWidth
 			}
-			s.address = w.owner.declareSFTPAddress(c, folder, sftpWindowPath[side], sftpWindowPathEdit[side], sftpWindowBreadcrumbs[side], addressWidth, !local && w.view.busy, folder.path).Height(32).Grow(1)
+			s.address = w.owner.declareSFTPAddress(c, folder, sftpWindowPath[side], sftpWindowPathEdit[side], sftpWindowBreadcrumbs[side], addressWidth, !local && w.view.busy, folder.displayFilename(folder.path)).Height(32).Grow(1)
 			listID, starID, listHint := hitSFTPBookmarkList, hitSFTPBookmarkToggle, m.SFTPWindow.DirectoryFavorites
 			if local {
 				listID, starID, listHint = hitSFTPLocalPlaces, hitSFTPLocalStar, m.SFTPWindow.LocalPlaces
@@ -815,7 +816,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 	}
 	box := row.Element.Height(sftpRowHeight).Shrink(0).Width(rowWidth).Gap(8).PadX(8).Items(ui.Center).Background(background).Radius(cornerPx(4))
 	if row.Focused() {
-		box = box.Border(1, pal.accent)
+		box = box.Border(1, pal.focus)
 	}
 	sizeWidth, modifiedWidth := float32(62), w.dateWidth(paneWidth)
 	resizable := w.owner.sftpColumnResizeAvailable()
@@ -825,7 +826,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 	box.Children(func() {
 		w.owner.declareSFTPRowIcon(c, entry, tint)
 		if !w.owner.declareSFTPRename(c, w.view, row.ID, entry.entry, side == 0) {
-			name := ui.Text(c, entry.entry.Name).Color(color).Ellipsis().Grow(1)
+			name := ui.Text(c, entry.filenameLabel()).Color(color).Ellipsis().Grow(1)
 			// The row spends its padding, the icon and the gaps before the name text;
 			// a name wider than what is left is the one the tooltip is for.
 			available := rowWidth - 16 - sftpColumnIconWidth - 3*sftpColumnNameGap - sizeWidth - modifiedWidth
@@ -842,8 +843,8 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 					}
 				}
 			}
-			if available > 0 && c.Canvas().TextWidth(entry.entry.Name, metrics.FontSizeM) > available {
-				name = name.HitWith(row.ID, entry.entry.Name, gfx.HitOptions{Hint: entry.entry.Name, SkipFocus: true})
+			if available > 0 && c.Canvas().TextWidth(entry.filenameLabel(), metrics.FontSizeM) > available {
+				name = name.HitWith(row.ID, entry.filenameLabel(), gfx.HitOptions{Hint: entry.filenameLabel(), SkipFocus: true})
 			}
 		}
 		for _, column := range w.owner.sftpColumns.entries[1:] {

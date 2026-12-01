@@ -468,8 +468,12 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 		added = append(added, session.ID)
 	}
 	index := len(state.workspaceTabs)
+	newPlace, hasNewPlace := -1, false
 	if drop.kind == dropReorder {
 		index = drop.boundary
+		if !docking {
+			newPlace, hasNewPlace = state.settingsPlaceAfterWorkspaceDrop(drop, 0)
+		}
 	}
 	id, err := state.deck.Import(payload.dto, renamed, index)
 	if err != nil {
@@ -517,6 +521,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()
+	if hasNewPlace {
+		state.placeSettingsTab(newPlace)
+	}
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(id)
 	state.fitSFTP(state.viewport)

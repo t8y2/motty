@@ -19,21 +19,36 @@ var (
 	hitLocalStartupCancel       = tree.ID(settingsHits, "local-startup-cancel")
 	hitLocalStartupSubmit       = tree.ID(settingsHits, "local-startup-submit")
 	hitLocalStartupField        = tree.ID(settingsHits, "local-startup-field")
+	hitLocalStartupArgsField    = tree.ID(settingsHits, "local-startup-args-field")
 )
 
-// localStartupDialog edits one shell's startup command: the line typed into a
-// new or reconnected shell of that kind once it is ready. It is a dialog rather
-// than rows of the settings page so the page stays short, and so the command is
-// changed in one place from either entry: the terminal settings and the Local
-// Terminal menu.
+// localStartupDialog edits how one shell starts: the arguments it is launched
+// with, and the line typed into a new or reconnected shell of that kind once it
+// is ready. It is a dialog rather than rows of the settings page so the page
+// stays short, and so both are changed in one place from either entry: the
+// terminal settings and the Local Terminal menu.
 type localStartupDialog struct {
 	shell localshell.Choice
-	// editor is the draft. It is not restricted: an invalid line stays visible
-	// with an error instead of being silently rewritten, and Save refuses it.
+	// editor and args are the drafts. They are not restricted: an invalid line
+	// stays visible with an error instead of being silently rewritten, and Save
+	// refuses it.
 	editor text.Editor
 	form   ui.FormFieldState
 	input  ui.Field
 	bound  bool
+	// argsEditor is the arguments draft, shown in args.
+	argsEditor text.Editor
+	args       dialogField
+	// argsWrong says the dialog's error belongs to the arguments field.
+	argsWrong bool
+}
+
+// takesArguments reports whether the dialog's shell is started as a program
+// with arguments. A WSL distribution is started by wsl.exe, which owns how its
+// login shell begins, so it has none to set.
+func (dialog *localStartupDialog) takesArguments() bool {
+	_, wsl := localshell.WSLDistro(dialog.shell.Path)
+	return !wsl
 }
 
 // localStartupKey names a shell's command in the saved map. Windows executable
@@ -101,6 +116,77 @@ func cleanLocalStartupCommands(commands map[string]string) map[string]string {
 	return kept
 }
 
+// localShellArgsLine is the line of launch arguments saved for program, or "".
+func (state *State) localShellArgsLine(program string) string {
+	line := state.localShellArgs[localStartupKey(program)]
+	if _, err := localshell.ParseUserArgs(line); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(line)
+}
+
+// localShellArguments is the argv a new shell of program is launched with on
+// top of its own startup arguments. A shell Motty starts through wsl.exe has
+// none, whatever a saved line says.
+func (state *State) localShellArguments(program string) []string {
+	if _, wsl := localshell.WSLDistro(program); wsl {
+		return nil
+	}
+	args, err := localshell.ParseUserArgs(state.localShellArgsLine(program))
+	if err != nil {
+		return nil
+	}
+	return args
+}
+
+// setLocalShellArgs stores the argument line for program, or forgets it when
+// empty. A line that is not valid arguments, or a program that cannot take
+// them, changes nothing.
+func (state *State) setLocalShellArgs(program, line string) {
+	if _, wsl := localshell.WSLDistro(program); wsl || !validLocalShell(program) {
+		return
+	}
+	if _, err := localshell.ParseUserArgs(line); err != nil {
+		return
+	}
+	program, line = localStartupKey(program), strings.TrimSpace(line)
+	if state.localShellArgs[program] == line {
+		return
+	}
+	if line == "" {
+		delete(state.localShellArgs, program)
+	} else {
+		if state.localShellArgs == nil {
+			state.localShellArgs = make(map[string]string)
+		}
+		state.localShellArgs[program] = line
+	}
+	state.save()
+}
+
+// cleanLocalShellArgs keeps the argument lines that could have come from the
+// dialog, for programs, not distributions. As with the startup commands, a shell
+// this computer no longer lists is kept: it may be installed again.
+func cleanLocalShellArgs(lines map[string]string) map[string]string {
+	var kept map[string]string
+	for program, line := range lines {
+		if _, wsl := localshell.WSLDistro(program); wsl || !validLocalShell(program) {
+			continue
+		}
+		if _, err := localshell.ParseUserArgs(line); err != nil {
+			continue
+		}
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if kept == nil {
+			kept = make(map[string]string)
+		}
+		kept[localStartupKey(program)] = line
+	}
+	return kept
+}
+
 // localShellSettingChoice is the shell the Default local shell row shows: the
 // configured one when it is set, else this computer's detected default.
 func (state *State) localShellSettingChoice() localshell.Choice {
@@ -144,8 +230,11 @@ func (state *State) openLocalStartupCommandDialog(shell localshell.Choice) {
 		shell = state.defaultShellChoice()
 	}
 	state.localStartupDialog = localStartupDialog{shell: shell}
-	state.localStartupDialog.editor.Insert(state.localStartupCommand(shell.Path))
-	state.localStartupDialog.editor.SetSelection(text.Range{End: state.localStartupDialog.editor.RuneCount()})
+	dialog := &state.localStartupDialog
+	dialog.editor.Insert(state.localStartupCommand(shell.Path))
+	dialog.editor.SetSelection(text.Range{End: dialog.editor.RuneCount()})
+	dialog.argsEditor.Insert(state.localShellArgsLine(shell.Path))
+	dialog.argsEditor.SetSelection(text.Range{End: dialog.argsEditor.RuneCount()})
 	state.localShellMenu.startup = shell
 	state.dialogError = ""
 	state.modal = modalLocalStartupCommand
@@ -157,9 +246,19 @@ func (state *State) openLocalStartupCommandDialog(shell localshell.Choice) {
 func (state *State) submitLocalStartupCommandDialog() {
 	dialog := &state.localStartupDialog
 	command := strings.TrimSpace(dialog.editor.String())
+	args := strings.TrimSpace(dialog.argsEditor.String())
+	if _, err := localshell.ParseUserArgs(args); dialog.takesArguments() && err != nil {
+		dialog.argsWrong = true
+		state.dialogError = state.messages.SettingsLocalStartupArgsInvalid
+		return
+	}
 	if !validSingleLineCommand(command) {
+		dialog.argsWrong = false
 		state.dialogError = state.messages.SettingsLocalStartupInvalid
 		return
+	}
+	if dialog.takesArguments() {
+		state.setLocalShellArgs(dialog.shell.Path, args)
 	}
 	state.setLocalStartupCommand(dialog.shell.Path, command)
 	state.localShellMenu.startup = dialog.shell
@@ -177,12 +276,12 @@ func (state *State) clickLocalStartupCommandDialog(id gfx.ID) {
 	}
 }
 
-// localStartupCommandKey makes Enter in the field, or on the button, save.
+// localStartupCommandKey makes Enter in either field, or on the button, save.
 func (state *State) localStartupCommandKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalLocalStartupCommand || event.Key != gfx.KeyEnter || event.Repeat {
 		return gfx.EventResult{}, false
 	}
-	if event.Target != hitLocalStartupField && event.Target != hitLocalStartupSubmit {
+	if event.Target != hitLocalStartupField && event.Target != hitLocalStartupArgsField && event.Target != hitLocalStartupSubmit {
 		return gfx.EventResult{}, false
 	}
 	state.clickLocalStartupCommandDialog(hitLocalStartupSubmit)
@@ -196,21 +295,36 @@ func (state *State) declareLocalStartupCommandDialog(c ui.C) {
 	if description == "" {
 		description = dialog.shell.Path
 	}
+	rows, focus := float32(1), hitLocalStartupField
+	if dialog.takesArguments() {
+		rows, focus = 2, hitLocalStartupArgsField
+	}
 	// No scrim dismiss: a press beside the form must not discard its input.
 	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, dialogRowHeight(c.Theme()))
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, description, withError(rows*dialogRowHeight(c.Theme()), state.dialogError))
 	box := ui.Dialog(c, ui.DialogSpec{
 		Title: messages.SettingsLocalStartupCommands, Description: description,
 		Width: 480, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitLocalStartupClose, InitialFocusID: hitLocalStartupField,
+		Scope: dialogScope, CloseID: hitLocalStartupClose, InitialFocusID: focus,
 	})
 	box.Body(func() {
 		if !dialog.bound {
 			dialog.input.Bind(&dialog.editor)
 			dialog.bound = true
 		}
-		dialog.form.For, dialog.form.Error, dialog.form.Invalid = hitLocalStartupField, state.dialogError, state.dialogError != ""
-		ui.FormField(c, &dialog.form, messages.SettingsLocalStartupCommand).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
+		argsError, commandError := "", state.dialogError
+		if dialog.argsWrong {
+			argsError, commandError = state.dialogError, ""
+		}
+		if dialog.takesArguments() {
+			dialog.args.declare(c, state, &dialog.argsEditor, dialogFieldSpec{
+				ID: hitLocalStartupArgsField, Label: messages.SettingsLocalStartupArgs,
+				Placeholder: startupArgsExample(dialog.shell.Path), Error: argsError,
+				Height: withError(dialogRowHeight(c.Theme()), argsError),
+			})
+		}
+		dialog.form.For, dialog.form.Error, dialog.form.Invalid = hitLocalStartupField, commandError, commandError != ""
+		ui.FormField(c, &dialog.form, messages.SettingsLocalStartupCommand).FillWidth().Height(withError(dialogRowHeight(c.Theme()), commandError)).Children(func() {
 			ui.TextField(c, &dialog.input, messages.SettingsLocalStartupCommand, startupCommandExample(dialog.shell.Path), ui.WithID(hitLocalStartupField))
 		})
 	})
@@ -249,6 +363,22 @@ func (state *State) paintLocalStartupGear(canvas *gfx.Canvas, id gfx.ID, slot gf
 	state.paintIconButton(canvas, id, iconSettings,
 		gfx.Rect{X: slot.X + (slot.Width-24)/2, Y: slot.Y + (slot.Height-22)/2, Width: 24, Height: 22},
 		state.messages.SettingsLocalStartupCommands, false, iconButtonQuiet, state.pal.surface)
+}
+
+// startupArgsExample is the placeholder of the arguments field: a switch of
+// that shell, so the field shows it takes the program's own options.
+func startupArgsExample(program string) string {
+	switch shellkind.FromProgram(program) {
+	case shellkind.PowerShell:
+		return "-NoProfile"
+	case shellkind.Cmd:
+		return "/D"
+	case shellkind.Fish:
+		return "--no-config"
+	case shellkind.Nushell:
+		return "--no-config-file"
+	}
+	return "--norc"
 }
 
 // startupCommandExample is the placeholder the dialog shows: a command in the

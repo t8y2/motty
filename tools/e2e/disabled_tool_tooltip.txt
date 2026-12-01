@@ -1,0 +1,22 @@
+# End to end for #1883: a disabled rail icon still shows its tooltip on hover.
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/disabled_tool_tooltip.txt
+# lang: en
+resize 1200 800
+click "Local Terminal"
+settle 1200
+expect state id:broadcast/broadcast disabled
+expect state id:shell/terminal-recording-export disabled
+move 1180 96
+wait 1500
+settle 800
+expect text "Broadcast input"
+shot /tmp/t1883-after-broadcast.png
+move 1180 280
+wait 1500
+settle 800
+expect text "Export recording"
+shot /tmp/t1883-after-export.png
+# Clicking a disabled icon still does nothing.
+click id:shell/terminal-recording-export
+settle 300
+expect layout clean

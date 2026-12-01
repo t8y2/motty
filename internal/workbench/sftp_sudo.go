@@ -191,6 +191,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 		view.openFiles = func() (sftpclient.Remote, error) { return opener.OpenSudoSFTP(password) }
 	}
 	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(session, view))
+	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
 	// The tree prefetch must run on the replacement worker: the unelevated
 	// worker is closed, and prefetching there would mark every expanded node
@@ -198,10 +199,13 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	if window := view.detached; window != nil {
 		window.loadExpandedDirectoryTree(false)
 	}
+	// The privileges this window reads under just changed: the documents must
+	// not keep a lease on the subsystem opened before the switch.
+	view.resetSharedFiles()
 	for _, document := range state.fileWindows.documents {
 		if document.view == view && !document.local && !document.closed && document.worker != nil {
 			document.worker.Close()
-			document.openRemoteWorker(view.openFiles)
+			document.openRemoteWorker(view.acquireFiles())
 		}
 	}
 	view.listings = nil

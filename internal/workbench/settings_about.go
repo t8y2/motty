@@ -226,7 +226,7 @@ func (page *settingsPage) linkCard(id gfx.ID, mark linkMark, label, description 
 	}
 	border := withAlpha(pal.line, 0.85)
 	if canvas.Focused() == id {
-		border = pal.accent
+		border = pal.focus
 	}
 	card := ui.Column(c).FillWidth().Height(86).PadSides(12, 12, 12, 12).Gap(5).Justify(ui.Center).Background(background).Radius(radius.control).Border(1, border)
 	page.matchAnchor(label, card, 0)
@@ -269,12 +269,22 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 		page.group("", func() {
 			// The wordmark is a picture, so it keeps a slot the page paints
 			// once it is laid out, as the sidebar header does.
-			row := ui.Row(c).Height(96).PadX(18).Gap(16).Items(ui.Center)
-			row.Children(func() {
+			// A narrow page puts the copy button under the wordmark.
+			head := func() {
 				ui.Column(c).Grow(1).Children(func() {
 					page.add(settingsControl{kind: controlLogo, slot: ui.Slot(c).Size(lockupWidth, lockupHeight).Shrink(0)})
 					ui.Paragraph(c, m.About.Tagline, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16).MarginSides(6, 0, 0, 0)
 				})
+			}
+			if page.width < aboutTwoColumnMin-120 {
+				ui.Column(c).FillWidth().MinHeight(96).PadSides(14, 18, 14, 18).Gap(10).Children(func() {
+					head()
+					page.button(hitAboutCopyInfo, copyAction, aiButtonOutline, false).Shrink(0)
+				})
+				return
+			}
+			ui.Row(c).Height(96).PadX(18).Gap(16).Items(ui.Center).Children(func() {
+				head()
 				page.button(hitAboutCopyInfo, copyAction, aiButtonOutline, false).Shrink(0)
 			})
 		})

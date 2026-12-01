@@ -192,13 +192,12 @@ func TestSFTPWindowMoreMenuHiddenAndClearArePerSide(t *testing.T) {
 		t.Fatalf("missing side %t action %q", local, label)
 	}
 	before := remote.readCount(w.view.path)
-	clickSide(true, state.messages.Tools.FilesMore)
 	clickSide(true, state.messages.Tools.FilesShowHidden)
 	if !w.view.lfolder.showHidden || len(w.view.lfolder.rows) != 4 || !w.view.showHidden {
 		t.Fatal("local hidden action changed wrong side")
 	}
 	dualClickID(t, view, dualRow(t, w, true, ".secret"))
-	clickSide(true, state.messages.Tools.FilesHideHidden)
+	clickSide(true, state.messages.Tools.FilesShowHidden)
 	if w.canTransfer(true) {
 		t.Fatal("hidden local selection remained transferable")
 	}
@@ -206,7 +205,7 @@ func TestSFTPWindowMoreMenuHiddenAndClearArePerSide(t *testing.T) {
 		t.Fatal("Eye did not hide local entries")
 	}
 	dualClickID(t, view, dualRow(t, w, false, ".env"))
-	clickSide(false, state.messages.Tools.FilesHideHidden)
+	clickSide(false, state.messages.Tools.FilesShowHidden)
 	if w.canTransfer(false) {
 		t.Fatal("hidden remote selection remained transferable")
 	}
@@ -358,7 +357,7 @@ func TestSFTPWindowFilterLayoutVariants(t *testing.T) {
 					dualText(t, view, fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, 1, 3))
 					dualText(t, view, fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, 1, 2))
 					dualClickID(t, view, sftpWindowMore[1])
-					dualHitLabel(t, view, w.headerMenuRowLabel(1, sftpWindowHeaderHidden[1]))
+					dualHitLabel(t, view, w.headerMenuRowLabel(1, sftpWindowFilterToggle[1]))
 					if err := view.Rest(); err != nil {
 						t.Fatal(err)
 					}

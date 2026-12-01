@@ -43,7 +43,10 @@ func (state *State) copyConnectionText(value string) {
 	}
 	if err := state.options.SetClipboardText(value); err != nil {
 		state.status = err.Error()
+		return
 	}
+	// A non-sensitive copy replaces whatever secret was scheduled to expire.
+	state.stopSecretClipboardClear()
 }
 
 // contextMenuTheme is the theme the right-click menus are measured and painted
@@ -85,7 +88,7 @@ type menuEntry struct {
 // size follows its content: the widest row sets the width, and a language whose
 // labels are longer gets a wider menu, not cut-off words. It lives on the stack.
 type menuRows struct {
-	entries [32]menuEntry
+	entries [36]menuEntry
 	count   int
 }
 

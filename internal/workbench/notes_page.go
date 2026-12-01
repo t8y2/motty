@@ -680,7 +680,7 @@ func (s *State) noteIconButton(c ui.C, id gfx.ID, icon gfx.Icon, hint string, si
 	button := ui.ButtonBase(c, hint).Radius(radius.control).Size(size, size).Shrink(0).
 		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.7)).Color(pal.text)).
 		Pressed(ui.Look{}.Background(pal.surfaceHot).Color(pal.text)).
-		Focus(ui.Look{}.Ring(1.5, withAlpha(pal.accent, 0.5))).Hit(id, hint)
+		Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5))).Hit(id, hint)
 	button.Children(func() {
 		ui.Icon(c, icon).Color(pal.muted).StateFrom(button).
 			Hover(ui.Look{}.Color(pal.text)).Pressed(ui.Look{}.Color(pal.text))

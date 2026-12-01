@@ -1,0 +1,51 @@
+# End to end: keep the encrypted backup in a CNB repository, through the real
+# settings page and git's smart HTTP protocol.
+#
+# The service is tools/fakecnb on loopback: real `git http-backend` behind one
+# login (user cnb, token cnb-e2e) serving one repository (alice/backups); each
+# upload is a commit pushed to it, and every request is logged. The headless build keeps secrets in memory, so the
+# vault here is not the operating system's keychain.
+#
+#   go build -o /tmp/fakecnb ./tools/fakecnb && /tmp/fakecnb 19002 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   export MOTTY_LANG=en
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/cnb_e2e.txt
+#
+# The run ends with the settings page showing where the backup is kept; the fake
+# service's log shows the commit that carried it.
+
+click "Settings"
+settle 300
+click "Backup & sync"
+settle 300
+click "CNB"
+settle 400
+type cnb-e2e
+click "textfield:Server address (optional)"
+type http://127.0.0.1:19002
+click textfield:Repository
+type alice/backups
+click "textfield:Backup password"
+type correct horse battery
+click "Save"
+# Setting the service up tests the login and starts a first sync by itself.
+settle 6500
+click "Hosts"
+click "New Host"
+settle 500
+type Alpha from CNB
+click textfield:Address
+type alpha.example.com
+click textfield:User
+type root
+click "Add Host"
+settle 300
+# No "Sync now": the change starts a sync by itself after a few seconds.
+settle 7500
+click "Settings"
+click "Backup & sync"
+settle 300
+texts alice/backups/motty/backup.mottybak
+texts Last synced
+layout
+shot /tmp/cnb-sync.png

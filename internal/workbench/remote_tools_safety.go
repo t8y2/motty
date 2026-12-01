@@ -11,7 +11,7 @@ var hitRemoteSnapshotStatus = tree.ID(remoteToolsHits, "snapshot-status")
 
 func remoteMutation(id gfx.ID) bool {
 	return id == hitRemoteTerminate || id == hitRemoteKill || id == hitRemoteNiceLower || id == hitRemoteNiceNormal || id == hitRemoteNiceHigher ||
-		id == hitRemoteStart || id == hitRemoteStop || id == hitRemoteRestart || id == hitRemoteDown || id == hitRemoteRemove || id == hitRemotePull || id == hitRemoteCreate || id == hitRemoteShell || id == hitRemoteLogs
+		id == hitRemoteStart || id == hitRemoteStop || id == hitRemoteRestart || id == hitRemoteDown || id == hitRemoteRemove || id == hitRemotePull || id == hitRemoteExport || id == hitRemoteCreate || id == hitRemoteShell || id == hitRemoteLogs
 }
 
 // Confirmation captures the complete instance and source, never a row index or

@@ -46,14 +46,14 @@ func TestHostsPanelSharesTheContentAreaWithTheTerminals(t *testing.T) {
 	if !state.hostsPanel.open || open.X <= closed.X || open.Width >= closed.Width {
 		t.Fatalf("open panel left the terminals %+v, was %+v", open, closed)
 	}
-	if got := open.X - closed.X; got != state.hostsPanelExtent(closed.Width) {
-		t.Errorf("the terminals start %v in, the panel takes %v", got, state.hostsPanelExtent(closed.Width))
+	if got, want := open.X-closed.X, state.windowDockPlan(panelWide).at[sidePanelHosts].Divider.Right()-closed.X; got != want {
+		t.Errorf("the terminals start %v in, the panel and its divider take %v", got, want)
 	}
 	if open.X+open.Width != closed.X+closed.Width {
 		t.Errorf("the panel moved the terminals' far edge: %+v vs %+v", open, closed)
 	}
 	narrow := gfx.Size{Width: hostsPanelMinFrame - 1, Height: 900}
-	if state.hostsPanelExtent(narrow.Width) != 0 {
+	if state.windowDockPlan(narrow).docked(sidePanelHosts) {
 		t.Error("a window too narrow to share still shows the panel")
 	}
 	state.Click(hitHostsPanel)

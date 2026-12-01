@@ -466,3 +466,18 @@ func TestLocalTerminalOpensOffTheWindowWhenNeeded(t *testing.T) {
 		t.Fatalf("a missing shell opened as %v, %v", shell, err)
 	}
 }
+
+// A shell the user gave arguments starts as itself with them: the startup
+// script that reports a Bash or Zsh folder owns the shell's arguments, so it
+// stays out of the way instead of dropping them.
+func TestLocalShellWithUserArgsStartsWithoutTheIntegrationScript(t *testing.T) {
+	report := sshconn.ShellConfig{IntegrateShell: true, IntegrationToken: "token"}
+	plain := (&localConn{shell: "/bin/bash"}).shellConfig(report, "linux")
+	if plain.Shell != "/bin/sh" {
+		t.Fatalf("without arguments Bash starts through %q, want the integration script", plain.Shell)
+	}
+	custom := (&localConn{shell: "/bin/bash", args: []string{"--norc"}}).shellConfig(report, "linux")
+	if custom.Shell != "/bin/bash" || !slices.Equal(custom.UserArgs, []string{"--norc"}) {
+		t.Fatalf("with arguments Bash starts as %q %q, want itself with the user's arguments", custom.Shell, custom.UserArgs)
+	}
+}

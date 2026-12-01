@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"github.com/vivaui/viva/components"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -24,54 +25,24 @@ type monitorPageUI struct {
 	contentTop float32
 }
 
-// monitorBaseBounds is the docked monitor's rectangle. Drawer mode uses the
-// whole window edge and reports false.
+// monitorBaseBounds is the monitor's rectangle: its place beside the panes when
+// it is docked, or its drawer's, which uses the whole window edge, and reports
+// true then.
 func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
-	base := state.baseWorkspacePixelBounds(size)
-	reserve := state.independentMonitorReserve(state.deck.ActiveWorkspace(), size)
-	if reserve == 0 {
-		extent := min(state.monitorPanelWidth(state.deck.ActiveWorkspace(), size), size.Width*.82)
-		x := max(size.Width-extent, 0)
-		if state.panelOnLeft(sidePanelMonitor) {
-			x = 0
-		}
-		return gfx.Rect{X: x, Y: 0, Width: extent, Height: size.Height}, true
+	workspace := state.deck.ActiveWorkspace()
+	plan := state.workspaceDockPlan(workspace, size)
+	if plan.docked(sidePanelMonitor) {
+		return plan.rect(sidePanelMonitor), false
 	}
-	// The assistant docks nearer the window's edge when it is on the same side.
-	left := state.panelOnLeft(sidePanelMonitor)
-	ai := float32(0)
-	if state.panelOnLeft(sidePanelAssistant) == left {
-		ai = state.aiReserve(state.deck.ActiveWorkspace(), size)
+	context, _ := state.deck.Context(workspace)
+	extent := state.panelDrawerExtent(sidePanelMonitor, state.monitorPreferredWidth(context), size)
+	switch state.panelEdge(sidePanelMonitor) {
+	case components.DockLeft:
+		return gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
+	case components.DockRight:
+		return gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
 	}
-	if left {
-		base.X += ai
-	} else {
-		base.X += base.Width - ai - reserve + 1
-	}
-	base.Width = reserve - 1
-	return base, false
-}
-
-// paintIndependentMonitor paints only the divider of a docked monitor; its
-// panel is the page's. Drawer mode draws nothing here.
-func (state *State) paintIndependentMonitor(canvas *gfx.Canvas, size gfx.Size) {
-	if !state.monitorShown(state.deck.ActiveWorkspace()) || state.monitorDrawer(size) {
-		return
-	}
-	base := state.monitorRect
-	if base.Width <= 0 {
-		return
-	}
-	dividerX := base.X + base.Width
-	if !state.panelOnLeft(sidePanelMonitor) {
-		dividerX = base.X - 1
-	}
-	canvas.Fill(gfx.Rect{X: dividerX, Y: base.Y, Width: 1, Height: base.Height}, state.pal.line)
-	divider := gfx.Rect{X: dividerX - paneDividerHitWidth/2, Y: base.Y, Width: paneDividerHitWidth, Height: base.Height}
-	if canvas.Hovered() == hitMonitorDivider || state.monitorResizing {
-		canvas.Fill(gfx.Rect{X: dividerX - 1, Y: base.Y, Width: 2, Height: base.Height}, state.pal.line)
-	}
-	canvas.HitWithOptions(hitMonitorDivider, divider, state.messages.Monitor.Title, gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal})
+	return gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
 }
 
 // declareIndependentMonitor declares the monitor panel in the workbench page:
@@ -84,12 +55,13 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 	base, drawer := state.monitorBaseBounds(size)
 	state.monitorRect = base
 	if drawer {
-		side := ui.DrawerRight
-		if state.panelOnLeft(sidePanelMonitor) {
-			side = ui.DrawerLeft
-		}
+		side := state.panelDrawerSide(sidePanelMonitor)
 		open := true
-		ui.Drawer(c, &open, "", ui.DrawerSpec{Side: side, Size: base.Width, InitialFocus: hitMonitorClose}, func() {
+		drawerSize := base.Width
+		if side == ui.DrawerBottom {
+			drawerSize = base.Height
+		}
+		ui.Drawer(c, &open, "", ui.DrawerSpec{Side: side, Size: drawerSize, InitialFocus: hitMonitorClose}, func() {
 			ui.Column(c).Fill().Draw(func(d *ui.DrawContext) {
 				// The drawer's content is the panel: its own header, body and
 				// footer, not the chrome and padding the drawer adds beside it.
@@ -104,12 +76,14 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 		}
 		return
 	}
+	state.declareDockHandle(c, sidePanelMonitor, base, infoBarHeight)
 	ui.Column(c).Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
 		Draw(func(d *ui.DrawContext) {
 			state.monitorRect = d.Rect
 			state.paintMonitorSurface(d.Canvas, d.Rect)
 		}).
 		Children(func() { state.declareMonitorContent(c, base.Width, base.Height) })
+	state.declareDockDivider(c, sidePanelMonitor, state.messages.Monitor.Title, state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).at[sidePanelMonitor].Divider, gfx.Point{}, true)
 }
 
 // monitorLabel paints a one-line label with a width-aware ellipsis.
@@ -169,11 +143,6 @@ func (state *State) declareMonitorContent(c ui.C, width, height float32) {
 				state.declareIconButton(c, hitMonitorPause, pause, hint, false, iconButtonQuiet).Size(24, 24).MarginLeft(4)
 				ui.Spacer(c)
 			}
-			moveIcon, moveHint := uint8(iconChevronRight), m.MoveRight
-			if !state.panelOnLeft(sidePanelMonitor) {
-				moveIcon, moveHint = iconChevronLeft, m.MoveLeft
-			}
-			state.declareIconButton(c, hitMonitorSide, moveIcon, moveHint, false, iconButtonQuiet).Size(24, 24)
 			state.declareIconButton(c, hitMonitorClose, iconClose, state.messages.LabelCloseTab, false, iconButtonQuiet).
 				Size(24, 24).MarginLeft(6)
 		})

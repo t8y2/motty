@@ -223,6 +223,9 @@ func (state *State) rebuildCommandPalette() {
 			if session.canViewRemoteLogs() {
 				palette.add(messages.RemoteLogs.Title, hitServerLogs)
 			}
+			if muxHost(session) {
+				palette.add(messages.Mux.Title, hitMuxToggle)
+			}
 			if _, ok := state.localProxyTarget(session); ok && !session.host.isDesktop() {
 				palette.addDetailed(messages.LocalProxy.Title, state.sessionAddress(session.host), hitLocalProxyOpen)
 			}

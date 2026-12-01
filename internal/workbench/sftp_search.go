@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -76,8 +77,8 @@ type sftpSearch struct {
 // a search keeps up to maxSearchEntries of them. dir is its folder relative to
 // the root with "/" between folders, "" for the root itself.
 type sftpSearchItem struct {
-	dir, name, folded string
-	mode              os.FileMode
+	dir, name, label, folded string
+	mode                     os.FileMode
 }
 
 // searching reports whether the folder's list shows search results instead of
@@ -174,6 +175,7 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 	folder.search = search
 
 	local, showHidden, root, open := folder == &view.lfolder, folder.showHidden, folder.path, view.openFiles
+	encoding := folder.filenameEncoding
 	go func() {
 		var reader sftpclient.DirReader = sftpclient.LocalReader{}
 		options := sftpclient.WalkOptions{
@@ -218,7 +220,8 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 			items := make([]sftpSearchItem, len(found))
 			for index, entry := range found {
 				name := entry.Entry.Name
-				items[index] = sftpSearchItem{dir: dir, name: name, folded: strings.ToLower(name), mode: entry.Entry.Mode}
+				label := charset.DecodeFilename(name, encoding)
+				items[index] = sftpSearchItem{dir: dir, name: name, label: label, folded: strings.ToLower(label), mode: entry.Entry.Mode}
 			}
 			state.handSearch(view, folder, search, items, false, sftpclient.WalkSummary{}, "")
 		})
@@ -297,12 +300,16 @@ func (search *sftpSearch) matchItem(item *sftpSearchItem) {
 	if len(search.rows) >= maxSearchResults {
 		return
 	}
-	start, end, _ := sftpFilterMatch(item.name, search.query)
+	label := item.label
+	if label == "" {
+		label = item.name
+	}
+	start, end, _ := sftpFilterMatch(label, search.query)
 	icon, mono := sftpFileIcon(sftpclient.Entry{Name: item.name, Mode: item.mode})
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
 		matchStart: start, matchEnd: end, where: item.dir,
-		cells: [5]string{1: item.name},
+		cells: [5]string{1: label},
 	})
 }
 
@@ -359,13 +366,13 @@ func (state *State) toggleSFTPSearch(view *sftpView) {
 // pressSFTPSearchResult is a press on result index: it selects it, and a second
 // press of a double click leaves the search for it. A server that is busy is
 // left alone, as it is for the folder's rows.
-func (state *State) pressSFTPSearchResult(view *sftpView, folder *sftpFolder, index, clicks int) {
+func (state *State) pressSFTPSearchResult(view *sftpView, folder *sftpFolder, index int, double bool) {
 	if view.busy && !view.local || index < 0 || index >= len(folder.search.rows) {
 		return
 	}
 	folder.search.selectRow(index)
 	folder.listNeedsSeed = true
-	if clicks >= 2 {
+	if double {
 		state.revealSFTPSearchResult(view, folder, index)
 	}
 }
@@ -390,33 +397,80 @@ func (state *State) revealSFTPSearchResult(view *sftpView, folder *sftpFolder, i
 	}
 	// The result is in another folder; the search is over, and a new one starts
 	// from wherever the person goes next.
+	state.revealSFTPEntry(view, folder, sftpReveal{dir: target, name: name})
+}
+
+// revealSFTPEntry goes to the folder of a reveal and selects its entry once the
+// folder is listed. The filter is cleared first: what it hid could be the entry.
+func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
 	folder.clearFilter()
 	stopSFTPSearch(folder)
 	state.applySFTPFilter(view, folder, false)
-	folder.reveal = sftpReveal{dir: target, name: name}
-	if local {
-		_ = state.navigateLocalDirectory(view, target)
+	folder.reveal = reveal
+	if folder == &view.lfolder {
+		_ = state.navigateLocalDirectory(view, reveal.dir)
 	} else {
-		state.navigateSFTPDirectory(view, target)
+		state.navigateSFTPDirectory(view, reveal.dir)
 	}
 	// A navigation that was not started leaves nothing behind to claim it.
 	folder.reveal = sftpReveal{}
 }
 
-// sftpReveal is the entry to select once the folder a result led to is listed.
+// sftpReveal is the entry to select once the folder a search result or a
+// terminal link led to is listed. download asks for it to be downloaded then;
+// search, for a name that may be in a folder further down, asks for the
+// subfolders to be searched for it when it is not in this one.
 type sftpReveal struct {
-	dir, name string
+	dir, name        string
+	download, search bool
+	// shellStays says the reveal began at the terminal's own text, so with the
+	// panel following the shell it must not type a cd into it.
+	shellStays bool
 }
 
-// applyReveal selects the entry a search result led to, when the listing that
-// arrived is the folder it is in, and brings it into view.
-func (folder *sftpFolder) applyReveal(reveal sftpReveal) {
+// sftpRevealed is what a reveal came to when its folder was listed, kept until
+// the listing has written the panel's status (see settleReveal).
+type sftpRevealed struct {
+	sftpReveal
+	found, local bool
+}
+
+// applyReveal selects the entry a reveal is for, when the listing that arrived
+// is the folder it is in, and brings it into view. It reports whether the
+// listing was that folder, and whether the entry was in it.
+func (folder *sftpFolder) applyReveal(reveal sftpReveal) (landed, found bool) {
 	if reveal.name == "" || reveal.dir != folder.path {
-		return
+		return false, false
 	}
 	index := sftpRowNameIndex(folder.rows, reveal.name)
 	if index < 0 {
-		return
+		return true, false
 	}
 	folder.restorePlace(sftpPlace{current: reveal.name, anchor: reveal.name, selected: []string{reveal.name}, first: index - folder.visibleRows/2})
+	return true, true
+}
+
+// settleReveal finishes a reveal once its listing has written the panel's
+// status: it says so when the entry was not in its folder, and starts the
+// download that was asked for, as the panel's Download would.
+func (state *State) settleReveal(view *sftpView) {
+	revealed := view.revealed
+	if revealed.name == "" {
+		return
+	}
+	view.revealed = sftpRevealed{}
+	folder := &view.sftpFolder
+	if revealed.local {
+		folder = &view.lfolder
+	}
+	switch {
+	case !revealed.found && revealed.search && sftpSearchAvailable(view, revealed.local):
+		folder.setFilter(revealed.name)
+		folder.filterOpen, folder.deep = true, true
+		state.applySFTPFilter(view, folder, false)
+	case !revealed.found:
+		view.status = fmt.Sprintf(state.messages.Tools.FilesRevealMissingFmt, revealed.name)
+	case revealed.download && !revealed.local:
+		state.downloadSFTP(view)
+	}
 }

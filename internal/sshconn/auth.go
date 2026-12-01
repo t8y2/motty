@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"bytes"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"motty/internal/keyidentity"
+	"motty/internal/ppk"
 )
 
 // defaultIdentities are the private keys OpenSSH tries without configuration.
@@ -456,13 +458,13 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 			if public == nil {
 				// Without the public half the key cannot be offered until it
 				// is unlocked, so the passphrase is needed now.
-				var accepted bool
-				signer, accepted, err = conn.unlockIdentity(path)
+				var skippedEntry string
+				signer, skippedEntry, err = conn.unlockIdentity(path)
 				if err != nil {
 					return nil, skipped, err
 				}
-				if !accepted {
-					skipped = append(skipped, path)
+				if signer == nil {
+					skipped = append(skipped, skippedEntry)
 					continue
 				}
 			} else {
@@ -563,21 +565,25 @@ func (conn *Conn) loadKey(ref string, passphrase []byte) (ssh.Signer, error) {
 	return keyidentity.Parse(data, passphrase)
 }
 
-func (conn *Conn) unlockIdentity(path string) (ssh.Signer, bool, error) {
+func isWrongPassphraseError(err error) bool {
+	return errors.Is(err, x509.IncorrectPasswordError) || errors.Is(err, ppk.ErrWrongPassphrase)
+}
+
+func (conn *Conn) unlockIdentity(path string) (signer ssh.Signer, skippedEntry string, err error) {
 	for attempt := 1; attempt <= maxPasswordAttempts; attempt++ {
 		response, err := conn.ask(PhaseKeyPassphrasePrompt, func(status *Status) {
 			status.Attempt = attempt
 			status.IdentityPath = path
 		})
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		if !response.accept {
 			conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
-			return nil, false, nil
+			return nil, path, nil
 		}
 		if len(response.answers) != 1 {
-			return nil, false, fmt.Errorf("sshconn: %d answers for a key passphrase", len(response.answers))
+			return nil, "", fmt.Errorf("sshconn: %d answers for a key passphrase", len(response.answers))
 		}
 		passphrase := []byte(response.answers[0])
 		signer, parseErr := conn.loadKey(path, passphrase)
@@ -585,11 +591,15 @@ func (conn *Conn) unlockIdentity(path string) (ssh.Signer, bool, error) {
 		response.answers[0] = ""
 		if parseErr == nil {
 			conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
-			return signer, true, nil
+			return signer, "", nil
+		}
+		if !isWrongPassphraseError(parseErr) {
+			conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
+			return nil, fmt.Sprintf("%s (%v)", path, parseErr), nil
 		}
 	}
 	conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
-	return nil, false, nil
+	return nil, path, nil
 }
 
 // errKeyLocked ends public-key authentication for a key the user declined to
@@ -644,13 +654,15 @@ func (identity *lockedIdentity) Algorithms() []string {
 	if multi, ok := signer.(ssh.MultiAlgorithmSigner); ok {
 		return multi.Algorithms()
 	}
-	switch identity.public.Type() {
-	case ssh.KeyAlgoRSA:
+	pub := identity.public
+	if cert, ok := pub.(*ssh.Certificate); ok && cert.Key != nil {
+		pub = cert.Key
+	}
+	switch pub.Type() {
+	case ssh.KeyAlgoRSA, ssh.CertAlgoRSAv01:
 		return []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA}
-	case ssh.CertAlgoRSAv01:
-		return []string{ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSAv01}
 	default:
-		return []string{identity.public.Type()}
+		return []string{pub.Type()}
 	}
 }
 
@@ -660,12 +672,12 @@ func (identity *lockedIdentity) unlock() (ssh.Signer, error) {
 	if identity.signer != nil {
 		return identity.signer, nil
 	}
-	signer, accepted, err := identity.conn.unlockIdentity(identity.path)
+	signer, skippedEntry, err := identity.conn.unlockIdentity(identity.path)
 	if err != nil {
 		return nil, err
 	}
-	if !accepted {
-		identity.conn.update(func(status *Status) { status.Skipped = append(status.Skipped, identity.path) })
+	if signer == nil {
+		identity.conn.update(func(status *Status) { status.Skipped = append(status.Skipped, skippedEntry) })
 		return nil, errKeyLocked
 	}
 	identity.signer = signer

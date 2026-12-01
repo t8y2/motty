@@ -15,6 +15,10 @@ const (
 func (state *State) declareTransferCenter(c ui.C) {
 	center := &state.transfers
 	center.details.beginPaint()
+	state.updateTransferHover(c.Canvas())
+	if center.hoverOpen {
+		state.declareTransferHover(c)
+	}
 	if view := state.transferConflictView(); view != nil && view.detached == nil {
 		defer state.declareTransferConflict(c, view)
 	}
@@ -105,6 +109,80 @@ func (state *State) transferCenterArea() gfx.Rect {
 	return area
 }
 
+// declareTransferHover reuses the compact card's rows and scrolling, but keeps
+// its own open state and dismissal policy. A rect-backed Slot lets the preview
+// follow the hand-painted side and bottom tools as well as the top bar's boxes.
+func (state *State) declareTransferHover(c ui.C) {
+	center, m := &state.transfers, state.messages.Transfers
+	area := state.transferCenterArea()
+	anchor := center.anchor
+	if area.Width <= 0 || area.Height <= 0 || anchor.Width <= 0 || anchor.Height <= 0 {
+		center.closeHover()
+		return
+	}
+	padding := c.Theme().Metrics.PadSurface
+	width := max(0, min(360, area.Width-2*transferCenterInset))
+	height := center.compactPreferredHeight()
+	side, align := components.PopoverBottom, ui.End
+	room := area.Y + area.Height - transferCenterInset - anchor.Y - anchor.Height - transferCenterGap
+	switch {
+	case toolbarDockVertical(center.anchorZone):
+		align = ui.Center
+		room = area.Height - 2*transferCenterInset
+		if toolbarDockLeft(center.anchorZone) {
+			side = components.PopoverRight
+			width = min(width, max(0, area.X+area.Width-transferCenterInset-anchor.X-anchor.Width-transferCenterGap))
+		} else {
+			side = components.PopoverLeft
+			width = min(width, max(0, anchor.X-transferCenterGap-area.X-transferCenterInset))
+		}
+	case toolbarDockAtBottom(center.anchorZone):
+		side = components.PopoverTop
+		room = anchor.Y - transferCenterGap - area.Y - transferCenterInset
+		if center.anchorZone == toolbarDockBottom {
+			align = ui.Start
+		}
+	}
+	height = max(0, min(height, room-2*padding))
+	if width <= 0 || height <= 0 {
+		center.closeHover()
+		return
+	}
+	origin := ui.Slot(c).Absolute().Left(anchor.X).Top(anchor.Y).Width(anchor.Width).Height(anchor.Height)
+	// Viva keeps popovers inside the window; this preview belongs to the visible
+	// workspace instead. Shift its cross-axis before Viva's final window clamp so
+	// a side or bottom toolbar cannot pull it over a panel or the pane header.
+	outerHeight := height + 2*padding
+	cross, natural, roomForCross, crossOrigin := anchor.X, anchor.X, area.Width-2*transferCenterInset-width, area.X+transferCenterInset
+	switch align {
+	case ui.End:
+		natural = anchor.X + anchor.Width - width
+	case ui.Center:
+		natural = anchor.X + (anchor.Width-width)/2
+	}
+	cross = natural
+	if toolbarDockVertical(center.anchorZone) {
+		natural = anchor.Y + (anchor.Height-outerHeight)/2
+		cross, crossOrigin = natural, area.Y+transferCenterInset
+		roomForCross = area.Height - 2*transferCenterInset - outerHeight
+	}
+	cross = min(max(cross, crossOrigin), crossOrigin+max(roomForCross, 0))
+	shift := cross - natural
+	spec := ui.PopoverSpec{
+		Scope: hitTransfersScope, Side: side, Align: align, Offset: transferCenterGap,
+		Width: width, Margin: transferCenterInset, NoDismiss: true, AlignOffset: shift,
+	}
+	if ui.Popover(c, origin, &center.hoverOpen, spec, func() {
+		ui.Column(c).FillWidth().Height(height).
+			HitWith(hitTransfersHoverCard, m.Title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
+			HitOutset(padding, padding, padding, padding).Children(func() {
+			state.declareTransferCompact(c, height)
+		})
+	}) {
+		center.closeHover()
+	}
+}
+
 // declareTransferCompact keeps transfers visible without opening the full
 // history. Three rows fit in the notice; the list scrolls through every record.
 func (state *State) declareTransferCompact(c ui.C, height float32) {
@@ -133,7 +211,7 @@ func (state *State) declareTransferCompact(c ui.C, height float32) {
 			}
 		})
 		ui.Row(c).Height(26).Shrink(0).FillWidth().Gap(4).Items(ui.Center).
-			Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.accent)).
+			Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.focus)).
 			HitWith(hitTransfersExpand, m.Details, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.Details}).Children(func() {
 			ui.Text(c, m.Details).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1)
 			ui.Icon(c, lucideIcons[iconChevronRight]).Size(14, 14).Color(pal.muted).Shrink(0)
@@ -234,7 +312,7 @@ func (state *State) declareTransferTab(c ui.C, index int, label string) {
 	ui.Row(c).MinWidth(0).MaxWidth(126).Grow(1).Height(28).PadX(8).Gap(6).Center().
 		Radius(radius.control).Background(background).
 		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.22).Over(background))).
-		Focus(ui.Look{}.Ring(1.5, pal.accent)).
+		Focus(ui.Look{}.Ring(1.5, pal.focus)).
 		HitWith(hitTransfersFilter.At(index), label, gfx.HitOptions{
 			Role: gfx.RoleTab, Selected: selected, Value: center.groups[index].count,
 		}).Children(func() {
@@ -335,7 +413,7 @@ func (state *State) declareTransferAction(c ui.C, id gfx.ID, icon uint8, label s
 		ink, fill, edge = pal.faint, withAlpha(fill, fill.Alpha*0.45), withAlpha(edge, edge.Alpha*0.45)
 	}
 	ui.ButtonBase(c, label).Height(29).Shrink(0).PadX(8).Gap(6).Radius(radius.control).Background(fill).Border(1, edge).
-		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.4).Over(fill))).Focus(ui.Look{}.Ring(1.5, pal.accent)).
+		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.4).Over(fill))).Focus(ui.Look{}.Ring(1.5, pal.focus)).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled}).Children(func() {
 		ui.Icon(c, lucideIcons[icon]).Size(14, 14).Color(ink)
 		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(ink)

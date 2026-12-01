@@ -281,7 +281,10 @@ func (s *Sender) sendFileHeader() {
 	if !file.ModTime.IsZero() {
 		mtime = file.ModTime.Unix()
 	}
-	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d", cleanName(file.Name), file.Size, mtime, file.Mode&0o7777|0o100000, len(s.files)-s.index, remaining)
+	// The name and the file information are each terminated by a null: the
+	// subpacket is two C strings. A receiver or a gateway that reads the
+	// information up to its null runs on into whatever follows without it.
+	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d\x00", cleanName(file.Name), file.Size, mtime, file.Mode&0o7777|0o100000, len(s.files)-s.index, remaining)
 	start := len(s.out)
 	s.out = appendBinaryHeader(s.out, zFILE, [4]byte{0, 0, 0, 1}, s.wide, s.control) // ZF0 = binary transfer
 	s.out = appendSubpacket(s.out, []byte(info), zcrcw, s.wide, s.control)

@@ -343,6 +343,32 @@ type Resizer interface {
 	Resize(width, height int, scale float32) error
 }
 
+// Monitor is one display of a multi-monitor desktop, in the pixels of the
+// remote desktop. The primary monitor's top-left corner is the origin, so a
+// monitor left of or above it has a negative X or Y.
+type Monitor struct {
+	X, Y, Width, Height int
+	// Scale is the interface scale the server draws this monitor at (see
+	// Options.Scale).
+	Scale float32
+	// Primary marks the monitor the origin is on; exactly one is primary.
+	Primary bool
+}
+
+// MonitorResizer is a Resizer whose server can show several monitors as one
+// desktop, as the RDP display channel does. A Resize afterwards returns the
+// desktop to one monitor.
+type MonitorResizer interface {
+	Resizer
+	// MaxMonitors is how many monitors the server accepts: zero until its
+	// display channel is open, one for a server that takes a single monitor.
+	MaxMonitors() int
+	// ResizeMonitors asks for the desktop the monitors make together, kept
+	// in the running session. The new size arrives through Present, when the
+	// server has made it.
+	ResizeMonitors(monitors []Monitor) error
+}
+
 // QualityAdjuster is a Session whose colour depth and encoding can change while
 // it runs, without a new connection (VNC). RDP fixes both in its handshake and
 // is not one: a change there needs the session opened again.

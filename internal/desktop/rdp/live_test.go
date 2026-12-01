@@ -459,3 +459,53 @@ func TestLiveDroppedConnectionsDoNotAccumulate(t *testing.T) {
 		t.Fatalf("%d dropped sessions grew the heap by %d MiB; one session holds %d MiB", rounds-1, growth>>20, session>>20)
 	}
 }
+
+// TestLiveMultiMonitor asks a running session for two monitors, the second left
+// of the primary one, and then for one desktop again, and checks the picture the
+// server makes each time is the box around what was asked for.
+func TestLiveMultiMonitor(t *testing.T) {
+	config := liveEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	session, err := Open(ctx, direct, config.address, desktop.Options{
+		Username: config.user, Domain: config.domain, Password: config.password,
+		VerifyCertificate: func(string, []byte) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer session.Close()
+	view := &screen{}
+	if !pump(t, session, view, 40*time.Second, func() bool { return view.colors(64) >= 16 && session.CanResize() }) {
+		t.Fatalf("no picture or no display channel (session ended: %v)", session.Err())
+	}
+	t.Logf("the server accepts %d monitors", session.MaxMonitors())
+	if session.MaxMonitors() < 2 {
+		t.Skip("the server accepts one monitor")
+	}
+	layout := []desktop.Monitor{
+		{Width: 1280, Height: 720, Scale: 1, Primary: true},
+		{X: -1024, Y: 100, Width: 1024, Height: 768, Scale: 1},
+	}
+	if err := session.ResizeMonitors(layout); err != nil {
+		t.Fatal(err)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { w, h := session.Size(); return w == 2304 && h == 868 }) {
+		w, h := session.Size()
+		t.Fatalf("two monitors made a %dx%d desktop, want the box around them, 2304x868", w, h)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { return view.colors(64) >= 16 }) {
+		t.Fatal("the desktop of two monitors was never drawn")
+	}
+	pump(t, session, view, 6*time.Second, func() bool { return false })
+	if config.png != "" {
+		view.savePNG(t, config.png+"-monitors.png")
+	}
+	if err := session.Resize(1280, 720, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { w, h := session.Size(); return w == 1280 && h == 720 }) {
+		w, h := session.Size()
+		t.Fatalf("one desktop again made %dx%d, want 1280x720", w, h)
+	}
+}

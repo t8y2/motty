@@ -151,6 +151,7 @@ func (w *sftpWindow) startBrowser() {
 	// window showing a completed upload as still running until some other
 	// event invalidates it (closing the file window used to be that event).
 	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
+	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
 	state.listLocal(w.view, w.initialLocal)
 	state.listSFTP(w.view, w.initialRemote)
@@ -377,12 +378,16 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 	w.boundConn = connection
 	w.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
+	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
 
+	// The window connected again, possibly to another host: the documents must
+	// not keep a lease on the subsystem of the connection it left.
+	w.view.resetSharedFiles()
 	for _, document := range state.fileWindows.documents {
 		if document.view == w.view && !document.local && !document.closed && document.worker != nil {
 			document.worker.Close()
-			document.openRemoteWorker(w.view.openFiles)
+			document.openRemoteWorker(w.view.acquireFiles())
 		}
 	}
 	if w.view.lfolder.path == "" {
@@ -668,7 +673,7 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 			}
 			requests = append(requests, sftpDownloadRequest{
 				view: w.view, remoteDir: sourceDir, entry: entry,
-				localPath: filepath.Join(targetDir, safeLocalName(entry.Name)),
+				localPath: filepath.Join(targetDir, safeLocalName(w.folder(false).displayFilename(entry.Name))),
 			})
 		}
 		queued := w.owner.queueSFTPDownloads(w.view, requests)
@@ -685,12 +690,17 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 		if entry.LinkBroken {
 			continue
 		}
-		if _, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, entry.Name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+		name, err := w.view.remoteFilename(entry.Name)
+		if err != nil {
+			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(w.view, entry.Name), components.ToastError)
+			continue
+		}
+		if _, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
 			queued++
 		}
 	}
 	if queued > 0 {
-		w.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, targetDir))
+		w.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, w.view.displayFilename(targetDir)))
 		w.view.errorText = ""
 		w.owner.refreshSFTPTransfers(w.view)
 	}

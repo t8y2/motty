@@ -98,7 +98,7 @@ func (state *State) openSFTPCompressDialog(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry, view.archiveDirectory = entry, view.path
 	view.dialogError = ""
-	view.dialogEditor.Insert(entry.Name + ".tar.gz")
+	view.dialogEditor.Insert(view.displayFilename(entry.Name) + ".tar.gz")
 	view.dialog = sftpDialogCompress
 }
 
@@ -112,12 +112,21 @@ func (state *State) submitSFTPCompress(view *sftpView) bool {
 	if directory == "" {
 		directory = view.path
 	}
-	command := compressCommand(path.Join(directory, view.dialogEntry.Name), path.Join(directory, name))
-	if name == "" || strings.ContainsAny(name, "/\\\x00\r\n") || command == "" {
+	if name == "" || strings.ContainsAny(name, "/\\\x00\r\n") {
 		view.dialogError = state.messages.Tools.CompressErrorName
 		return false
 	}
-	state.startSFTPArchive(session, view, directory, view.dialogEntry.Name, name, command, true)
+	remoteName, err := view.remoteFilename(name)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, name)
+		return false
+	}
+	command := compressCommand(path.Join(directory, view.dialogEntry.Name), path.Join(directory, remoteName))
+	if command == "" {
+		view.dialogError = state.messages.Tools.CompressErrorName
+		return false
+	}
+	state.startSFTPArchive(session, view, directory, view.dialogEntry.Name, remoteName, command, true)
 	return true
 }
 
@@ -126,9 +135,9 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 	view.busy, view.extracting = true, true
 	view.operation = sftpclient.OperationList
 	view.errorText, view.refreshStatus = "", ""
-	view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)
+	view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, view.displayFilename(source))
 	if compress {
-		view.status = fmt.Sprintf(state.messages.Tools.CompressRunningFmt, source)
+		view.status = fmt.Sprintf(state.messages.Tools.CompressRunningFmt, view.displayFilename(source))
 	}
 	view.archiveSequence++
 	sequence, connection := view.archiveSequence, view.fileConnection(session)
@@ -159,7 +168,7 @@ func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence
 			title, format = m.CompressFailedTitle, m.CompressFailedFmt
 		}
 		if errors.Is(err, context.Canceled) {
-			state.fileOpenNotice(view.detached, state.messages.SFTPCanceled, fmt.Sprintf(m.ArchiveCanceledFmt, path.Join(directory, source)), components.ToastInfo)
+			state.fileOpenNotice(view.detached, state.messages.SFTPCanceled, fmt.Sprintf(m.ArchiveCanceledFmt, view.displayFilename(path.Join(directory, source))), components.ToastInfo)
 			return
 		}
 		reason := strings.TrimSpace(string(output))
@@ -169,17 +178,17 @@ func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence
 			tool, _, _ = strings.Cut(tool, "\n")
 			reason = fmt.Sprintf(m.ArchiveToolMissingFmt, strings.TrimSpace(tool))
 		case strings.Contains(reason, archiveExists):
-			reason = fmt.Sprintf(m.ArchiveDestinationExistsFmt, path.Join(directory, target))
+			reason = fmt.Sprintf(m.ArchiveDestinationExistsFmt, view.displayFilename(path.Join(directory, target)))
 		case reason == "":
 			reason = err.Error()
 		}
-		state.fileOpenPathReason(view.detached, title, format, path.Join(directory, source), firstLines(reason, 3), components.ToastError)
+		state.fileOpenPathReason(view.detached, title, format, view.displayFilename(path.Join(directory, source)), firstLines(reason, 3), components.ToastError)
 		return
 	}
 	view.forgetListings()
-	view.refreshStatus = fmt.Sprintf(m.ExtractDoneFmt, source, target)
+	view.refreshStatus = fmt.Sprintf(m.ExtractDoneFmt, view.displayFilename(source), view.displayFilename(target))
 	if compress {
-		view.refreshStatus = fmt.Sprintf(m.CompressDoneFmt, source, target)
+		view.refreshStatus = fmt.Sprintf(m.CompressDoneFmt, view.displayFilename(source), view.displayFilename(target))
 	}
 	if view.path == directory {
 		state.listSFTP(view, directory)

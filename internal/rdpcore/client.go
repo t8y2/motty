@@ -220,6 +220,9 @@ type Client struct {
 	// dispReady is set once the server's display control capabilities have
 	// arrived: from then on Resize changes the desktop without reconnecting.
 	dispReady atomic.Bool
+	// dispMaxMonitors is how many monitors the server's display control
+	// capabilities allow, zero until they arrive.
+	dispMaxMonitors atomic.Uint32
 	// displayMu guards the desktop size and scale in opts and the queued resize
 	// against the receive goroutine, which reads and writes them when the server
 	// resets its graphics or reactivates the session.
@@ -1012,6 +1015,9 @@ func (c *Client) handshakeSchannel(minVersion, maxVersion uint16) (net.Conn, tls
 		ServerName:         host,
 		MinVersion:         minVersion,
 		MaxVersion:         maxVersion,
+		// Windows does not split the first record of a TLS 1.0 CBC connection,
+		// and a Windows Server 2008 R2 left at TLS 1.0 drops one that is split.
+		DisableCBCRecordSplitting: true,
 		VerifyConnection: func(cs utls.ConnectionState) error {
 			return c.verifyServerCertificate(cs.PeerCertificates)
 		},
@@ -1414,6 +1420,9 @@ func (c *Client) mcsConnect() error {
 			c.dispHandler.OnReady(func() {
 				if c.dispHandler == nil {
 					return
+				}
+				if caps := c.dispHandler.Caps(); caps != nil {
+					c.dispMaxMonitors.Store(caps.MaxNumMonitors)
 				}
 				c.dispReady.Store(true)
 				c.displayMu.Lock()
@@ -2858,6 +2867,7 @@ func (c *Client) resetForReconnect() {
 	}
 	c.dispHandler = nil
 	c.dispReady.Store(false)
+	c.dispMaxMonitors.Store(0)
 	c.vcReassembly = nil
 	c.vcReassemblyTotal = 0
 	c.pendingResizeW = 0
@@ -5467,7 +5477,9 @@ func (c *Client) processBitmapRects(rects []pdu.BitmapData) {
 			}
 			data = c.decompBuf
 		} else if bpp == 32 {
-			// Uncompressed 32bpp wire data is top-down BGRX — convert to bottom-up RGBA.
+			// Uncompressed rows are bottom-up on the wire, like the framebuffer and
+			// the decompressors' output (MS-RDPBCGR 2.2.9.1.1.3.1.2.2): only the
+			// pixel order changes, BGRX to RGBA.
 			w := int(r.Width)
 			h := int(r.Height)
 			need := w * h * 4
@@ -5476,45 +5488,16 @@ func (c *Client) processBitmapRects(rects []pdu.BitmapData) {
 			} else {
 				c.decompBuf = c.decompBuf[:need]
 			}
-			rowBytes := w * 4
-			for sy := 0; sy < h; sy++ {
-				srcOff := sy * rowBytes
-				dstOff := (h - 1 - sy) * rowBytes
-				for px := 0; px < w; px++ {
-					si := srcOff + px*4
-					di := dstOff + px*4
-					if si+3 < len(data) {
-						c.decompBuf[di] = data[si+2]   // R
-						c.decompBuf[di+1] = data[si+1] // G
-						c.decompBuf[di+2] = data[si]   // B
-						c.decompBuf[di+3] = 0xFF       // A
-					}
-				}
+			for si := 0; si+3 < len(data) && si+3 < need; si += 4 {
+				c.decompBuf[si] = data[si+2]   // R
+				c.decompBuf[si+1] = data[si+1] // G
+				c.decompBuf[si+2] = data[si]   // B
+				c.decompBuf[si+3] = 0xFF       // A
 			}
 			data = c.decompBuf
-		} else {
-			// Uncompressed non-32bpp wire data is top-down — flip to bottom-up.
-			w := int(r.Width)
-			h := int(r.Height)
-			bytesPP := bppToBytes(bpp)
-			if bytesPP > 0 {
-				rowBytes := w * bytesPP
-				need := h * rowBytes
-				if cap(c.decompBuf) < need {
-					c.decompBuf = make([]byte, need)
-				} else {
-					c.decompBuf = c.decompBuf[:need]
-				}
-				for sy := 0; sy < h; sy++ {
-					srcOff := sy * rowBytes
-					dstOff := (h - 1 - sy) * rowBytes
-					if srcOff+rowBytes <= len(data) {
-						copy(c.decompBuf[dstOff:dstOff+rowBytes], data[srcOff:srcOff+rowBytes])
-					}
-				}
-				data = c.decompBuf
-			}
 		}
+		// Other uncompressed depths are bottom-up as well and need no conversion
+		// here: the framebuffer reads them in place.
 
 		// Crop bitmap to destination rect (MS-RDPBCGR 2.2.9.1.1.3.1.2.2):
 		// Width/Height are the bitmap data dimensions (stride), while
@@ -6153,6 +6136,10 @@ func (c *Client) Resize(width, height int) error {
 // starting the channel) would only reconnect.
 func (c *Client) CanResize() bool { return c.dispReady.Load() }
 
+// MaxMonitors is how many monitors the server accepts in ResizeMulti: what its
+// display control channel announced, zero while the channel is not open.
+func (c *Client) MaxMonitors() int { return int(c.dispMaxMonitors.Load()) }
+
 // ErrResizeUnsupported is returned by ResizeDisplay when the server does not
 // support changing the desktop's size in a running session.
 var ErrResizeUnsupported = errors.New("rdp: the server cannot change the desktop size in a running session")
@@ -6224,29 +6211,33 @@ func (c *Client) ResizeMulti(monitors []disp.MonitorLayout) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
+	if limit := c.MaxMonitors(); limit > 0 && len(monitors) > limit {
+		return fmt.Errorf("rdp: %d monitors asked for, the server accepts %d", len(monitors), limit)
+	}
+	c.displayMu.Lock()
+	defer c.displayMu.Unlock()
 
-	// Compute bounding box and update stored dimensions.
-	// Propagate DPI scale from opts so resize preserves desktop scaling.
-	var maxRight, maxBottom int32
+	// The desktop is the box around the monitors: another monitor may lie left
+	// of or above the primary one, which is at the origin. Propagate DPI scale
+	// from opts so resize preserves desktop scaling.
+	var minLeft, minTop, maxRight, maxBottom int32
 	for i := range monitors {
 		m := &monitors[i]
-		r := m.Left + int32(m.Width)
-		b := m.Top + int32(m.Height)
-		if r > maxRight {
-			maxRight = r
-		}
-		if b > maxBottom {
-			maxBottom = b
-		}
+		minLeft, minTop = min(minLeft, m.Left), min(minTop, m.Top)
+		maxRight = max(maxRight, m.Left+int32(m.Width))
+		maxBottom = max(maxBottom, m.Top+int32(m.Height))
 		if c.opts.DesktopScaleFactor > 0 && m.DesktopScaleFactor == 0 {
 			m.DesktopScaleFactor = c.opts.DesktopScaleFactor
 		}
 		if c.opts.DeviceScaleFactor > 0 && m.DeviceScaleFactor == 0 {
 			m.DeviceScaleFactor = c.opts.DeviceScaleFactor
 		}
+		if m.Flags&disp.MonitorLayoutPrimary != 0 && m.DesktopScaleFactor > 0 {
+			c.opts.DesktopScaleFactor = m.DesktopScaleFactor
+		}
 	}
-	c.opts.Width = uint16(maxRight)
-	c.opts.Height = uint16(maxBottom)
+	c.opts.Width = uint16(maxRight - minLeft)
+	c.opts.Height = uint16(maxBottom - minTop)
 
 	if c.dispHandler == nil {
 		// Server doesn't support DISP (pre-Win8): reconnect with new dimensions.

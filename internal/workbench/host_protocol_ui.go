@@ -25,6 +25,7 @@ var (
 	hitDialogConsole              = tree.ID(hostProtocolUiHits, "dialog-console")
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
+	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogLegacyTLS            = tree.ID(hostProtocolUiHits, "dialog-legacy-tls")
@@ -43,6 +44,7 @@ var (
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
 	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
 	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
+	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
 	hitDialogAdvanced             = tree.ID(hostProtocolUiHits, "dialog-advanced")
 	hitDialogForwardX11           = tree.ID(hostProtocolUiHits, "dialog-forward-x11")
 	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
@@ -53,6 +55,7 @@ var (
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
 	hitDialogAgentAccess          = tree.ID(hostProtocolUiHits, "dialog-agent-access")
 	hitDialogAgentAccessHelp      = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
+	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
 	hitDialogOTP                  = tree.ID(hostProtocolUiHits, "dialog-otp")
 	hitDialogOTPRemove            = tree.ID(hostProtocolUiHits, "dialog-otp-remove")
 	hitDialogOTPScan              = tree.ID(hostProtocolUiHits, "dialog-otp-scan")
@@ -592,6 +595,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.noAudio = !editor.noAudio
 	case id == hitDialogMicrophone:
 		editor.microphone = !editor.microphone
+	case id == hitDialogAllMonitors:
+		editor.allMonitors = !editor.allMonitors
 	case id == hitDialogStandardSecurity:
 		editor.standardSecurity = !editor.standardSecurity
 	case id == hitDialogLegacyTLS:
@@ -689,11 +694,16 @@ func (state *State) hostPassphraseHint() string {
 	return state.messages.FieldPasswordHint
 }
 
+// hostNotesAreaHeight matches the login command textarea so multiline notes fit
+// directly inside the host form alongside the host's general metadata.
+const hostNotesAreaHeight = loginCommandAreaHeight
+
 // Size the body from its rows; short viewports scroll instead of shrinking them.
-// The fixed rows are Label/Color, Group/Tags and the Icon row, which carries the
-// file transfer mode and, on a protocol with a shell, the encoding.
+// The fixed rows are Label/Color, Group/Tags, the Icon row (which carries the
+// file transfer mode and, on a protocol with a shell, the encoding), and the
+// multiline Notes field.
 func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+(3+state.hostEndpointRows())*hostFormRowHeight) + state.hostDialogExtra()
+	height := float32(2+44+(3+state.hostEndpointRows())*hostFormRowHeight) + hostNotesAreaHeight + state.hostDialogExtra()
 	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL {
 		height += hostFormRowHeight
 	}
@@ -773,7 +783,11 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if !state.editor.moshTerminal() {
 		rows++
 	}
-	return rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + otpFieldHeight + otpButtonsRow + state.sshSwitchRowsHeight()
+	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + otpFieldHeight + otpButtonsRow + state.sshSwitchRowsHeight()
+	if state.editor.loginPasswordShown() {
+		height += hostFormRowHeight
+	}
+	return height
 }
 
 // idleAdvancedRowsHeight is the room of the idle keepalive rows: a heading, the
@@ -872,8 +886,8 @@ type hostVNCRowsBody struct {
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
-	algo, custom, login, loginPolicy, backspace, otp, scan, paste, remove ui.Box
-	identitiesOnlyHelp, agentHelp                                         ui.Box
+	algo, custom, login, loginPolicy, loginPassword, backspace, otp, scan, paste, remove ui.Box
+	identitiesOnlyHelp, agentHelp                                                        ui.Box
 }
 
 // paintAlgorithmRows draws the SSH algorithm choice and, for a custom one, the
@@ -915,6 +929,10 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 		b.loginPolicy = hostFormChoice(c, m.LoginCommandPolicyField, rowHeight, &editor.loginFailurePolicy, hostLoginPolicyChoices[:], state.hostLoginPolicyChoiceLabel)
 		if b.loginPolicy.Changed() {
 			state.dialogError = ""
+		}
+		if form.loginPasswordLayout {
+			b.loginPassword = ui.Slot(c).Height(rowHeight)
+			state.declareHostTextField(c, b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
 		}
 		ui.Row(c).Height(otpFieldHeight).Gap(8).Children(func() {
 			b.otp = ui.Slot(c).Grow(1)
@@ -978,9 +996,10 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
-// rdpRowsHeight adds the five switches only an RDP host has: the console
-// session, remote audio, microphone, Standard RDP Security and legacy TLS.
-const rdpRowsHeight = vncRowsHeight + 5*(12+20)
+// rdpRowsHeight adds the six switches only an RDP host has: the console
+// session, remote audio, microphone, all monitors, Standard RDP Security and
+// legacy TLS.
+const rdpRowsHeight = vncRowsHeight + 6*(12+20)
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
@@ -1036,6 +1055,7 @@ func (state *State) declareHostVNCRows(c ui.C) {
 			state.declareDialogCheck(c, hitDialogConsole, m.ConsoleSession, editor.console, 12, 0)
 			state.declareDialogCheck(c, hitDialogRemoteAudio, m.RemoteAudio, !editor.noAudio, 12, 0)
 			state.declareDialogCheck(c, hitDialogMicrophone, m.Microphone, editor.microphone, 12, 0)
+			state.declareDialogCheck(c, hitDialogAllMonitors, m.AllMonitors, editor.allMonitors, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
 			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
 		}

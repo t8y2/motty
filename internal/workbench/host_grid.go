@@ -550,11 +550,13 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 	canvas.RoundedBorder(card, radius.surface, edgeWidth, edge, background)
 	paintHostColorMark(canvas, card, host.Color)
 	if !state.hostSort.enabled {
-		canvas.HitWithOptions(id, card, state.hostPrivacySemanticLabel(host), gfx.HitOptions{Role: gfx.RoleButton, Selected: selected})
+		canvas.HitWithOptions(id, card, state.hostPrivacySemanticLabel(host), gfx.HitOptions{
+			Role: gfx.RoleButton, Selected: selected, Hint: state.hostNotesTooltip(host),
+		})
 		state.hostRowEvents(canvas, id, host)
 	}
 	if canvas.FocusVisible() == id {
-		canvas.RoundedBorder(card, radius.surface, 1.5, pal.accent, gfx.Color{})
+		canvas.RoundedBorder(card, radius.surface, 1.5, pal.focus, gfx.Color{})
 	}
 
 	// The avatar and the two lines of text share the card's vertical center with

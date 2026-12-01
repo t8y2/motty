@@ -43,6 +43,7 @@ var (
 	hitSyncConfigureGitee  = tree.ID(backupUiHits, "sync-configure-gitee")
 	hitSyncConfigureGitea  = tree.ID(backupUiHits, "sync-configure-gitea")
 	hitSyncConfigureGitLab = tree.ID(backupUiHits, "sync-configure-gitlab")
+	hitSyncConfigureCNB    = tree.ID(backupUiHits, "sync-configure-cnb")
 	hitSyncNow             = tree.ID(backupUiHits, "sync-now")
 	hitSyncRestore         = tree.ID(backupUiHits, "sync-restore")
 	hitSyncAuto            = tree.ID(backupUiHits, "sync-auto")
@@ -187,7 +188,7 @@ func (state *State) savedSyncValue() *savedSync {
 // logins that reach the backup itself.
 func excludedFromBackup(name string) bool {
 	switch name {
-	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, backupPasswordSecret:
+	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret:
 		return true
 	}
 	return false
@@ -681,7 +682,7 @@ func (state *State) clearSync() {
 	state.syncEpoch++
 	state.sync = syncState{}
 	if opened := state.secrets.vault; opened != nil {
-		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, backupPasswordSecret} {
+		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret} {
 			_ = opened.Delete(name)
 		}
 	}
@@ -959,6 +960,8 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 		state.openGiteaConfigure()
 	case hitSyncConfigureGitLab:
 		state.openGitLabConfigure()
+	case hitSyncConfigureCNB:
+		state.openCNBConfigure()
 	case hitSyncNow:
 		if state.sync.configured() {
 			state.syncNow()
@@ -1038,7 +1041,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			)
 		})
 		page.group(m.BackupGroupSync, func() {
-			// The services are six buttons: in a narrow card they fold under one
+			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
 			page.actionRowFlow(m.SyncRow, row, false,
 				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
@@ -1047,6 +1050,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonOutline},
 			)
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,

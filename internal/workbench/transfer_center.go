@@ -19,8 +19,14 @@ import (
 
 var transferCenterHits = tree.Feature("transfer-center")
 
+const (
+	transferHoverOpenDelay  = 500 * time.Millisecond
+	transferHoverCloseDelay = 250 * time.Millisecond
+)
+
 var (
 	hitTransferCenter     = tree.ID(transferCenterHits, "toggle")
+	hitTransfersHoverCard = tree.ID(transferCenterHits, "hover-card")
 	hitTransfersDismiss   = tree.ID(transferCenterHits, "dismiss")
 	hitTransfersClose     = tree.ID(transferCenterHits, "close")
 	hitTransfersExpand    = tree.ID(transferCenterHits, "expand")
@@ -152,6 +158,7 @@ type transferCenter struct {
 	bodyDraw      func(*ui.DrawContext)
 	listWidth     float32
 	anchor        gfx.Rect
+	anchorZone    toolbarDockZone
 	scrollSynced  float32
 	surface, list gfx.Rect
 	// scroll is the offset the application asked the List for; scrollSynced is
@@ -160,6 +167,14 @@ type transferCenter struct {
 	count  int
 
 	compact bool // a newly queued transfer opens the small progress card first
+
+	// The hover preview is independent of the pinned center: it never takes
+	// keyboard focus and never changes the full/compact presentation state.
+	hoverOpen        bool
+	hoverCardHovered bool
+	hoverLeftAt      time.Duration
+	hoverTarget      gfx.ID
+	hoverSince       time.Duration
 
 	compactRows      []int
 	compactListState ui.ListState
@@ -479,10 +494,11 @@ func (state *State) syncTransfers(view *sftpView) {
 		}
 	}
 	state.settleTerminalUploads(view)
-	if state.sftpClearUploads {
+	if state.sftpClearCompleted {
 		for index := len(center.entries) - 1; index >= 0; index-- {
 			entry := &center.entries[index]
-			if !entry.removed && entry.owner == view && entry.snapshot.Operation == sftpclient.OperationUpload && entry.snapshot.State == sftpclient.TransferCompleted {
+			if !entry.removed && entry.owner == view && entry.snapshot.State == sftpclient.TransferCompleted &&
+				(entry.snapshot.Operation == sftpclient.OperationUpload || entry.snapshot.Operation == sftpclient.OperationDownload) {
 				state.removeTransfer(index)
 				changed = true
 			}
@@ -869,7 +885,9 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 	}
 	switch id {
 	case hitTransferCenter:
-		center.open = !center.open
+		wasHover := center.hoverOpen
+		center.closeHover()
+		center.open = !center.open || wasHover
 		if center.open {
 			center.compact = false
 			state.rebuildTransferCenter()
@@ -878,11 +896,16 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 		}
 		return true
 	case hitTransfersExpand:
-		center.compact = false
+		center.closeHover()
+		center.open, center.compact = true, false
 		state.rebuildTransferCenter()
 		return true
 	case hitTransfersDismiss, hitTransfersClose:
-		center.close()
+		if center.open {
+			center.close()
+		} else {
+			center.closeHover()
+		}
 		return true
 	case hitTransfersDetailDismiss:
 		center.details.dismiss()
@@ -933,8 +956,90 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 
 func (center *transferCenter) close() {
 	center.open, center.compact = false, false
+	center.closeHover()
 	center.batch = transferBatch{}
 	center.details.dismiss()
+}
+
+// closeHover forgets both a pending open and a visible preview. It is separate
+// from close so the preview's close button never closes an unrelated pinned
+// center, and opening the full center cannot leave a hover timer behind.
+func (center *transferCenter) closeHover() {
+	center.hoverOpen, center.hoverCardHovered, center.hoverLeftAt = false, false, 0
+	center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+}
+
+// updateTransferHover is paint-driven: the runtime asks for another frame at
+// the open or close deadline, so a resting pointer needs no worker or goroutine.
+func (state *State) updateTransferHover(canvas *gfx.Canvas) {
+	center := &state.transfers
+	if center.open || state.transferConflictView() != nil || !state.transferCenterAvailable() || !state.toolbarVisible(toolbarWindow, hitTransferCenter) || center.anchor.Width <= 0 {
+		center.closeHover()
+		return
+	}
+	hovered := canvas.Hovered()
+	over := hovered == hitTransferCenter || center.pointerOnHoverCard()
+	if over {
+		center.hoverLeftAt = 0
+		if center.hoverOpen {
+			center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+			return
+		}
+		if !canvas.Pressed().IsZero() {
+			center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+			return
+		}
+		now := canvas.Now()
+		if center.hoverTarget != hitTransferCenter {
+			center.hoverTarget, center.hoverSince = hitTransferCenter, now
+		}
+		if wait := transferHoverOpenDelay - (now - center.hoverSince); wait > 0 {
+			canvas.RequestFrameIn(wait)
+			return
+		}
+		center.hoverOpen = true
+		center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+		return
+	}
+	center.hoverTarget, center.hoverSince = gfx.ID{}, 0
+	if !center.hoverOpen {
+		return
+	}
+	now := canvas.Now()
+	if !canvas.Pressed().IsZero() {
+		center.closeHover()
+		return
+	}
+	if center.hoverLeftAt == 0 {
+		center.hoverLeftAt = now + transferHoverCloseDelay
+	}
+	if wait := center.hoverLeftAt - now; wait > 0 {
+		canvas.RequestFrameIn(wait)
+		return
+	}
+	center.closeHover()
+}
+
+// pointerOnHoverCard reads the previous paint's front-most hit. Hits are rebuilt
+// during Paint, so the hover declaration itself cannot inspect the new card.
+func (center *transferCenter) pointerOnHoverCard() bool {
+	return center.hoverOpen && center.hoverCardHovered
+}
+
+// recordHoverPointer remembers whether the pointer is on the preview's padding
+// or any interactive child. The Popover gives all of them its focus scope; the
+// next paint uses this before its own hit list has been rebuilt.
+func (center *transferCenter) recordHoverPointer(canvas *gfx.Canvas) {
+	center.hoverCardHovered = false
+	if !center.hoverOpen || canvas.Hovered().IsZero() {
+		return
+	}
+	for _, hit := range canvas.Hits() {
+		if hit.ID == canvas.Hovered() && !hit.Block && hit.Scope == hitTransfersScope {
+			center.hoverCardHovered = true
+			return
+		}
+	}
 }
 
 // Bulk controls apply to the current filters, including tasks in collapsed

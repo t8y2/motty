@@ -1,7 +1,6 @@
 package i18n
 
 type MonitorMessages struct {
-	MoveLeft, MoveRight                                                               string
 	AvailableMemory, LoadAverages, Uptime                                             string
 	UnsupportedPlatform                                                               string
 	PrimaryDisk                                                                       string
@@ -31,7 +30,6 @@ type MonitorMessages struct {
 }
 
 var chineseMonitor = MonitorMessages{
-	MoveLeft: "将监控移到左侧", MoveRight: "将监控移到右侧",
 	AvailableMemory: "可用内存", LoadAverages: "负载 · 1 / 5 / 15 分钟", Uptime: "运行时长",
 	UnsupportedPlatform: "当前监控支持 Linux、macOS 和 Windows，此主机暂不支持。",
 	PrimaryDisk:         "主磁盘",
@@ -60,7 +58,6 @@ var chineseMonitor = MonitorMessages{
 }
 
 var englishMonitor = MonitorMessages{
-	MoveLeft: "Move monitor left", MoveRight: "Move monitor right",
 	AvailableMemory: "Available memory", LoadAverages: "Load · 1 / 5 / 15 min", Uptime: "Uptime",
 	UnsupportedPlatform: "Monitoring supports Linux, macOS and Windows. This host is not supported yet.",
 	PrimaryDisk:         "System disk",

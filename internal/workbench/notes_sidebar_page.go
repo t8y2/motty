@@ -32,74 +32,29 @@ func (s *State) declareNoteSidebar(c ui.C) {
 	s.noteTokensFor(&n.view)
 	p := s.ensureNotePage(n, noteSurfaceSidebar)
 	p.c = c
-	frame := s.workspacePixelBounds(s.viewport)
-	base := s.baseWorkspacePixelBounds(s.viewport)
-	// The panel and the terminals share one row, split by the panel's divider;
-	// the panel is the row's first part when its tool is on the left.
-	left := s.panelOnLeft(sidePanelNotes)
-	b := gfx.Rect{X: frame.X + frame.Width, Y: base.Y, Width: s.notesPanelWidth(s.viewport), Height: base.Height}
-	rowX := frame.X
-	if left {
-		b.X, rowX = frame.X-b.Width, frame.X-b.Width
+	placement := s.workspaceDockPlan(s.deck.ActiveWorkspace(), s.viewport).at[sidePanelNotes]
+	if !placement.Docked {
+		v.bounds = gfx.Rect{}
+		return
 	}
+	b := placement.Panel
 	v.bounds = b
 	n.sourceBounds, n.previewBounds = gfx.Rect{}, gfx.Rect{}
 	s.syncNoteSidebar()
 	s.noteTreeRows(n, true)
-	total := max(0, frame.Width+b.Width)
-	if p.panelLeft != left {
-		p.panel.Pos, p.panelLeft = 0, left
-	}
-	if p.panel.Pos == 0 {
-		p.panel.Pos = notesSplitPos(left, total, b.Width)
-	}
-	maxWidth := max(0, total*.7)
-	minFirst, minSecond := max(0, total-1-maxWidth), min(280, maxWidth)
-	if left {
-		minFirst, minSecond = minSecond, minFirst
-	}
-	terminals := func() { ui.Slot(c).Grow(1) }
-	row := ui.Row(c).Absolute().Left(rowX).Top(b.Y).Width(total).Height(b.Height)
-	row.Children(func() {
-		if !left {
-			terminals()
-		}
-		// The old handles' FractionForKey moved them 5% of the room per arrow.
-		p.panel.StepFraction = .05
-		if left {
-			s.declareNoteSidebarColumn(c, n, b, maxWidth)
-		}
-		ui.Splitter(c, &p.panel).SplitterThickness(1).Mins(minFirst, minSecond).Label(s.noteText("Resize notes panel", "调整笔记侧栏宽度"))
-		if left {
-			terminals()
-			return
-		}
-		s.declareNoteSidebarColumn(c, n, b, maxWidth)
+	s.declareDockHandle(c, sidePanelNotes, b, infoBarHeight)
+	column := ui.Column(c).Absolute().Left(b.X).Top(b.Y).Width(b.Width).Height(b.Height)
+	column.DrawOver(p.afterLayout)
+	column.Children(func() {
+		s.declareNoteSidebarColumn(c, n, b, b.Width)
 	})
-	row.DrawOver(p.afterLayout)
+	s.declareDockDivider(c, sidePanelNotes, s.noteText("Resize notes panel", "调整笔记侧栏宽度"), placement.Divider, gfx.Point{}, true)
 	if focus := n.view.focus; !focus.IsZero() {
 		// A one-shot request: the terminal beside the panel asks for the keyboard
 		// on every paint, and a repeated request would take the title's back.
 		c.Canvas().RequestFocusOnce(focus)
 		n.view.focus = gfx.ID{}
 	}
-}
-
-// notesSplitPos is where the row's divider stands for a panel of width beside
-// the terminals: the first part's width.
-func notesSplitPos(left bool, total, width float32) float32 {
-	if left {
-		return width
-	}
-	return max(0, total-1-width)
-}
-
-// notesSplitWidth is the panel's width the divider's position gives.
-func notesSplitWidth(left bool, total, pos float32) float32 {
-	if left {
-		return pos
-	}
-	return total - 1 - pos
 }
 
 // declareNoteSidebarColumn declares the panel itself: the note tree, and the
@@ -292,24 +247,6 @@ func (s *State) noteSidebarWheel(event gfx.ScrollEvent) (gfx.EventResult, bool) 
 func (s *State) noteSidebarAfterLayout(n *notesUI) {
 	p := &n.page
 	base := s.baseWorkspacePixelBounds(s.viewport)
-	frame := s.workspacePixelBounds(s.viewport)
-	total := max(0, frame.Width+s.notesPanelWidth(s.viewport))
-	if p.panel.Pos != 0 {
-		maximum := max(0, total*.7)
-		width := min(max(notesSplitWidth(p.panelLeft, total, p.panel.Pos), min(280, maximum)), maximum)
-		if width != s.notesPanelWidth(s.viewport) {
-			if panel := s.noteSidebars[s.deck.ActiveWorkspace()]; panel != nil {
-				panel.width = width
-				s.fitWorkspaceTerminals(s.deck.ActiveWorkspace())
-			}
-		}
-		if p.panel.Dragging() {
-			p.panelWasDragging = true
-		} else if p.panelWasDragging {
-			p.panelWasDragging = false
-			s.save()
-		}
-	}
 	if p.side.Pos != 0 {
 		side := s.noteSidebarState()
 		usable := max(1, base.Height-3)

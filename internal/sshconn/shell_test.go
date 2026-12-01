@@ -699,4 +699,55 @@ func TestTimedOutShellProbeBeforeNetworkDropDoesNotReportProbeRefused(t *testing
 	}
 }
 
+// A server that has run one probe permits them. A later probe that fails on a
+// poor link, followed by the link dropping, is the network's doing and must not
+// be reported as the server refusing probes.
+func TestTransportEndingAfterAnAnsweredProbeDoesNotReportProbeRefused(t *testing.T) {
+	var serverConn atomic.Pointer[ssh.ServerConn]
+	var commands atomic.Int32
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.shell = echoShell
+		server.request = func(conn *ssh.ServerConn, request *ssh.Request) {
+			serverConn.Store(conn)
+			_ = request.Reply(true, nil)
+		}
+		server.refuseCommand = func(command string) bool {
+			return command != remoteSystemCommand && commands.Add(1) > 1
+		}
+		server.command = func(_ string, channel ssh.Channel) {
+			_, _ = channel.Write([]byte("sh\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+			_ = channel.Close()
+		}
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	if _, err := h.conn.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+
+	// The command ran and exited non-zero: still an answer.
+	h.conn.ProbeShell(context.Background())
+	if !h.conn.Status().ProbesAnswered {
+		t.Fatal("a probe the server ran was not reported as answered")
+	}
+	// The next one fails, then the link goes.
+	h.conn.ProbeShell(context.Background())
+	if conn := serverConn.Load(); conn != nil {
+		_ = conn.Close()
+	} else {
+		t.Fatal("serverConn was not captured")
+	}
+	status := h.phase(PhaseClosed)
+	if status.ProbeRefused {
+		t.Fatalf("a link that dropped after an answered probe was reported as a probe refusal: %+v", status)
+	}
+}
+
 var _ = io.EOF

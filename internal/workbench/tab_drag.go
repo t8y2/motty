@@ -56,10 +56,11 @@ type tabDrop struct {
 	// boundary is the deck index a reorder drop goes into.
 	boundary int
 	// slot is the gap among the bar's tabs, settings included, the insertion
-	// bar is drawn in.
-	slot int
-	pane layoutcore.PaneID
-	edge dockEdge
+	// bar is drawn in; hasSlot reports whether the drop targets a strip gap.
+	slot    int
+	hasSlot bool
+	pane    layoutcore.PaneID
+	edge    dockEdge
 	// moveUnit says the drop moves the dragged tab, or the whole group of tabs
 	// it stands for, to stand before the tab at the deck index boundary, rather
 	// than reordering it among tabs of its own group.
@@ -432,22 +433,23 @@ func (state *State) tabDropAt(at gfx.Point, source layoutcore.WorkspaceID, panes
 		}
 		if !strip.vertical {
 			// The top strip carries workspace, file-manager and settings tabs in
-			// one row, so the gap under the pointer counts them all. The deck only
-			// holds workspaces; workspaceInsertIndex turns that gap into the place
-			// the dragged tab takes there.
-			slot := min(max(int((positionOnAxis-strip.origin+strip.offset)/strip.pitch+0.5), 0), state.windowTabCount())
-			position := -1
-			for index, tab := range state.workspaceTabs {
-				if tab.ID == source {
-					position = index
+			// one row, and workspaces always stand ahead of file managers. Clamp
+			// the gap to the workspace prefix (including settings when it stands
+			// there) so the drop mark matches where the tab actually lands.
+			maxSlot := len(state.workspaceTabs)
+			if place := state.settingsTabPlace(); place >= 0 && place <= maxSlot {
+				maxSlot++
+			}
+			slot := min(max(int((positionOnAxis-strip.origin+strip.offset)/strip.pitch+0.5), 0), maxSlot)
+			if source != 0 {
+				sourceSlot := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(source)})
+				if sourceSlot < 0 || slot == sourceSlot || slot == sourceSlot+1 {
+					return tabDrop{}
 				}
 			}
 			boundary := state.workspaceInsertIndex(slot, 0)
-			if source != 0 && (position < 0 || boundary == position || boundary == position+1) {
-				return tabDrop{}
-			}
 			x := strip.origin - strip.offset + float32(slot)*strip.pitch - barGap/2
-			return tabDrop{kind: dropReorder, boundary: boundary, slot: slot, zone: state.tabInsertion(x)}
+			return tabDrop{kind: dropReorder, boundary: boundary, slot: slot, hasSlot: true, zone: state.tabInsertion(x)}
 		}
 		count := len(state.workspaceTabs)
 		boundary := min(max(int((positionOnAxis-strip.origin+strip.offset)/strip.pitch+0.5), 0), count)
@@ -533,7 +535,10 @@ func (state *State) dropTab(drag tabDrag) {
 	if drag.pane != 0 {
 		switch drag.drop.kind {
 		case dropReorder:
-			state.undockPane(drag.workspace, drag.pane, drag.drop.boundary)
+			newPlace, hasNewPlace := state.settingsPlaceAfterWorkspaceDrop(drag.drop, 0)
+			if state.undockPane(drag.workspace, drag.pane, drag.drop.boundary) && hasNewPlace {
+				state.placeSettingsTab(newPlace)
+			}
 		case dropDock:
 			state.movePaneBeside(drag.workspace, drag.pane, drag.drop)
 		}
@@ -579,11 +584,15 @@ func (state *State) dropTab(drag tabDrag) {
 		if final > position {
 			final--
 		}
+		newPlace, hasNewPlace := state.settingsPlaceAfterWorkspaceDrop(drag.drop, drag.workspace)
 		if state.deck.MoveWorkspace(drag.workspace, final) == nil {
 			if state.tabOrientation == tabsHorizontal && !drag.outside {
 				state.tabLanding = hitTabList.At(int(drag.workspace))
 			}
 			state.rebuildTabOptions()
+			if hasNewPlace {
+				state.placeSettingsTab(newPlace)
+			}
 			state.activateWorkspace(drag.workspace)
 			state.save()
 		}
@@ -727,7 +736,7 @@ func (state *State) cancelTabDrag() {
 func (state *State) popupMenuOpen() bool {
 	return !state.popups.owner.IsZero() ||
 		state.tabMenu.open || state.terminalMenu.open || state.hostMenu.open ||
-		state.snippetMenu.open || state.localShellPicker.open || state.chipMenu.open
+		state.snippetMenu.open || state.localShellPicker.open || state.chipMenu.open || state.panelDockMenu.open
 }
 
 // dialogOrMenuOpen reports whether a dialog or a popup menu owns the pointer, so
@@ -752,6 +761,7 @@ func (state *State) reconcileDragHosts() {
 		if state.toolbarDock.drag.active {
 			state.toolbarDock.drag = toolbarDockDrag{}
 		}
+		state.panelDockDrag = panelDockDrag{}
 	}
 	if state.workspaceCardDrag.active && !state.workspaceCardDragHostOpen() {
 		state.workspaceCardDrag = workspaceCardDrag{}
@@ -885,9 +895,8 @@ func tabGhostWidth(canvas *gfx.Canvas, title string) float32 {
 // drawTabGhost draws a tab in bounds as the active tab of the bar looks.
 func (state *State) drawTabGhost(canvas *gfx.Canvas, bounds gfx.Rect, title string, host Host, hasHost bool, color string) {
 	pal := state.pal
-	fill := tabFill(pal, pal.tabActive, color, true, false)
-	edge := tabBorderColor(pal, color, true)
-	canvas.RoundedBorder(bounds, radius.item, 1, edge, fill)
+	fill := tabFill(pal, pal.tabActive, color, true)
+	canvas.RoundedBorder(bounds, radius.item, 1, tabBorderColor(pal, color, true), fill)
 	badge := gfx.Rect{X: bounds.X + 4, Y: bounds.Y + (bounds.Height-20)/2, Width: 20, Height: 20}
 	if hasHost {
 		state.paintHostCatalogIcon(canvas, host, badge, fill)

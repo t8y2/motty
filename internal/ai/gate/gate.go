@@ -60,6 +60,14 @@ type ExecResult struct {
 	TimedOut   bool
 	Retained   string
 	RetainLost bool
+	// SessionEnded means the terminal's shell went away before the command
+	// printed its completion marker: the shell exited, or the connection
+	// closed. ExitCode is then unknown, and nothing more can run in the
+	// session until the user reconnects.
+	SessionEnded bool
+	// ShellExitCode is the status the shell itself exited with when
+	// SessionEnded is set and the shell reported one, and -1 otherwise.
+	ShellExitCode int
 }
 
 // FileEntry is one SFTP directory entry.
@@ -380,7 +388,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 				}
 			}
 		}
-		response := Result{Text: text, IsError: result.TimedOut}
+		response := Result{Text: text, IsError: result.TimedOut || result.SessionEnded}
 		if args.RetainOutput {
 			fields := struct {
 				Preview          string `json:"preview"`
@@ -388,9 +396,10 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 				ExitCode         int    `json:"exit_code"`
 				Truncated        bool   `json:"truncated"`
 				TimedOut         bool   `json:"timed_out"`
+				SessionEnded     bool   `json:"session_ended"`
 				SourceOutputLost bool   `json:"source_output_lost"`
 				TotalBytes       *int   `json:"total_bytes,omitempty"`
-			}{Preview: result.Output, OutputID: outputID, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: result.TimedOut, SourceOutputLost: result.Truncated && outputID == ""}
+			}{Preview: result.Output, OutputID: outputID, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: result.TimedOut, SessionEnded: result.SessionEnded, SourceOutputLost: result.Truncated && outputID == ""}
 			if !result.Truncated {
 				total := len(result.Output)
 				fields.TotalBytes = &total
@@ -577,7 +586,7 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 			text.WriteString("[error: " + outcomes[index].err.Error() + "]")
 			continue
 		}
-		if outcomes[index].result.TimedOut {
+		if outcomes[index].result.TimedOut || outcomes[index].result.SessionEnded {
 			failed++
 		}
 		text.WriteString(formatExec(outcomes[index].result))
@@ -736,6 +745,10 @@ func formatExec(r ExecResult) string {
 	switch {
 	case r.TimedOut:
 		b.WriteString("[timed out; the command may still be running on the host]")
+	case r.SessionEnded && r.ShellExitCode >= 0:
+		fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+	case r.SessionEnded:
+		b.WriteString("[the terminal session ended before the command finished: the connection closed or the shell exited. Nothing more can run there until the user reconnects]")
 	case r.ExitCode < 0 && r.Truncated:
 		b.WriteString("[output truncated] [exit status unknown: the command returned to the prompt]")
 	case r.ExitCode < 0:

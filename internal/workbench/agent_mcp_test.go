@@ -343,6 +343,45 @@ func TestAgentHostsAreOnlyTheOnesOpenedToAgents(t *testing.T) {
 	}
 }
 
+// TestListHostsSeesAHostCreatedAfterStart covers a client that keeps the server
+// running for days: a host created in Motty after the server started is listed
+// and usable without restarting the client, and the hosts already known keep
+// their run-local numbers.
+func TestListHostsSeesAHostCreatedAfterStart(t *testing.T) {
+	world := newAgentWorld(t)
+	other := savedHost{ID: "host_old", Label: "old", Address: "127.0.0.1", User: "ops", Port: world.server.port, savedTransport: savedTransport{Authentication: "password"}}
+	saveAgentHosts(t, world, []savedHost{other}, []string{"host_old"})
+	catalog, err := readAgentCatalog(world.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newAgentBackend(catalog, world.options.withDefaults())
+	t.Cleanup(backend.Close)
+	list := func() string {
+		return (gate.Gate{Backend: backend}).Run(context.Background(), tools.NameListHosts, []byte(`{}`)).Text
+	}
+	if got := list(); !strings.Contains(got, "host_old") || strings.Contains(got, "host_web") {
+		t.Fatalf("before the new host exists, list_hosts = %q", got)
+	}
+	oldNumber := backend.snapshot().hosts[0].ID
+
+	web := savedHost{ID: "host_web", Label: "web", Address: "127.0.0.1", User: "ops", Port: world.server.port, savedTransport: savedTransport{Authentication: "password"}}
+	// The new record is saved ahead of the old one, so numbering by position
+	// would give it the old host's number.
+	saveAgentHosts(t, world, []savedHost{web, other}, []string{"host_web", "host_old"})
+	if got := list(); !strings.Contains(got, "host_web: web ") || !strings.Contains(got, "host_old") {
+		t.Fatalf("after a host is created, list_hosts = %q", got)
+	}
+	for _, host := range backend.snapshot().hosts {
+		if host.CatalogID == "host_old" && host.ID != oldNumber {
+			t.Fatalf("a known host was renumbered from %d to %d", oldNumber, host.ID)
+		}
+	}
+	if _, err := backend.Exec(context.Background(), tools.TerminalExecArgs{Session: "host_web", Command: "echo hello"}); err != nil {
+		t.Fatalf("the host created after start cannot run a command: %v", err)
+	}
+}
+
 func TestAgentHostListEmptyWithoutPermission(t *testing.T) {
 	world := newAgentWorld(t)
 	world.catalog.agentHosts = nil
@@ -452,7 +491,7 @@ func TestClosingAHostCancelsItsJobsAndTransfers(t *testing.T) {
 	}
 	backend := newAgentBackend(catalog, world.options.withDefaults())
 	t.Cleanup(backend.Close)
-	host := backend.allHosts[0]
+	host := backend.snapshot().hosts[0]
 	entry := &agentEntry{backend: backend, host: host}
 	backend.entries[host.CatalogID] = entry
 	jobCanceled, transferCanceled := false, false
@@ -482,7 +521,7 @@ func TestWorkIsCanceledEvenWithoutAnEntry(t *testing.T) {
 	}
 	backend := newAgentBackend(catalog, world.options.withDefaults())
 	t.Cleanup(backend.Close)
-	host := backend.allHosts[0]
+	host := backend.snapshot().hosts[0]
 	jobCanceled, transferCanceled := false, false
 	backend.jobs = map[string]*agentJob{"job": {
 		entry:  &agentEntry{backend: backend, host: host},
@@ -779,15 +818,19 @@ func (w *syncWriter) Write(data []byte) (int, error) {
 // application does, with the host opened to agents.
 func saveAgentState(t *testing.T, world *agentWorld, open bool) {
 	t.Helper()
-	saved := savedState{
-		Hosts: []savedHost{{
-			ID: "host_web", Label: "web", Address: "127.0.0.1", User: "ops", Port: world.server.port,
-			savedTransport: savedTransport{Authentication: "password"},
-		}},
-	}
+	var opened []string
 	if open {
-		saved.AgentHosts = []string{"host_web"}
+		opened = []string{"host_web"}
 	}
+	saveAgentHosts(t, world, []savedHost{{
+		ID: "host_web", Label: "web", Address: "127.0.0.1", User: "ops", Port: world.server.port,
+		savedTransport: savedTransport{Authentication: "password"},
+	}}, opened)
+}
+
+func saveAgentHosts(t *testing.T, world *agentWorld, hosts []savedHost, opened []string) {
+	t.Helper()
+	saved := savedState{Hosts: hosts, AgentHosts: opened}
 	entries, local, _, err := splitState(saved, newConfigBase(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -829,10 +829,10 @@ func (state *State) keyShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if _, view := state.focusedDesktop(event.Target); view != nil && !view.released {
 		return gfx.EventResult{}, false
 	}
-	// A terminal owns Command chords: terminalKey drives the tabs and the
-	// program's line edits with them, so the application table does not take
-	// them first.
-	if event.Modifiers&gfx.ModifierMeta != 0 && state.terminalHasMetaChords(event.Target) {
+	// A terminal owns the Command chords nobody bound: terminalKey turns them
+	// into the program's line edits or forwards them. A chord the user bound
+	// belongs to the application table, as any other binding does.
+	if event.Modifiers&gfx.ModifierMeta != 0 && !state.shortcutBound(event) && state.terminalHasMetaChords(event.Target) {
 		return gfx.EventResult{}, false
 	}
 	result := state.shortcut(event, chord)
@@ -881,6 +881,12 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutNewWindow:
 		state.openNewWindow()
 	case shortcutFind:
+		if hasSession && session.desk != nil {
+			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+				session.desk.remoteControlChord('f')
+			}
+			break
+		}
 		if hasSession && session.term != nil {
 			return state.openTerminalFind(session)
 		}

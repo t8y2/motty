@@ -42,8 +42,6 @@ const (
 	hostsPanelIndent   = float32(20)
 	hostsPanelBadge    = float32(16)
 	hostsPanelLight    = float32(10)
-	// hostsPanelEdge is the strip the divider takes beside the panel's own line.
-	hostsPanelEdge = float32(6)
 )
 
 // hostsPanel is the session manager's state. The rows are the group hierarchy
@@ -91,17 +89,6 @@ type hostsPanelRowDrawer struct {
 
 func (d *hostsPanelRowDrawer) paint(ctx *ui.DrawContext) { d.owner.paintHostsPanelRow(ctx, d.index) }
 
-// hostsPanelExtent is the width the panel takes from a content area of the
-// given width, its edge included; zero when it is closed or the area is too
-// narrow to share.
-func (state *State) hostsPanelExtent(frameWidth float32) float32 {
-	panel := &state.hostsPanel
-	if !panel.open || frameWidth < hostsPanelMinFrame {
-		return 0
-	}
-	return state.hostsPanelWidth(frameWidth) + 1
-}
-
 // hostsPanelWidth is the panel's width inside a content area of the given width.
 func (state *State) hostsPanelWidth(frameWidth float32) float32 {
 	width := state.hostsPanel.width
@@ -113,7 +100,7 @@ func (state *State) hostsPanelWidth(frameWidth float32) float32 {
 
 // hostsPanelVisible reports whether the window shows the panel now.
 func (state *State) hostsPanelVisible() bool {
-	return state.terminalPage() && state.hostsPanelExtent(state.toolbarDockFrame(state.viewport, true).Width) > 0
+	return state.terminalPage() && state.windowDockPlan(state.viewport).docked(sidePanelHosts)
 }
 
 func (state *State) toggleHostsPanel() {
@@ -174,7 +161,7 @@ func (state *State) rebuildHostsPanelRows() {
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "")
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "", hostGroupExpanded)
 }
 
 // hostsPanelExpansionActions says which of expand-all and collapse-all would
@@ -300,6 +287,9 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 		return
 	}
 	host := state.hosts[entry.HostIndex]
+	if tip := state.hostNotesTooltip(host); tip != "" {
+		d.Canvas.HintSince(gfx.Mark{}, state.hostsPanel.tree.RowID(index), tip)
+	}
 	room := d.Rect
 	pal := state.pal
 	badge := gfx.Rect{X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2, Width: hostsPanelBadge, Height: hostsPanelBadge}
@@ -315,22 +305,15 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 // it, so the divider's strip takes the presses that fall on it.
 func (state *State) declareHostsPanel(c ui.C) {
 	panel := state.hostsPanelFns()
-	frame := state.toolbarDockFrame(state.viewport, true)
-	extent := state.hostsPanelExtent(frame.Width)
-	if extent <= 0 || frame.Height <= 0 {
+	placement := state.windowDockPlan(state.viewport).at[sidePanelHosts]
+	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
 		return
 	}
-	width := extent - 1
 	m, pal := state.messages, state.pal
-	x, divider := frame.X, frame.X+width
-	if !state.panelOnLeft(sidePanelHosts) {
-		// The divider's strip reaches into the terminals on either side; here
-		// it ends on the panel's line, the pixel before the panel.
-		x = frame.X + frame.Width - width
-		divider = x - hostsPanelEdge
-	}
+	x, y, width, height := placement.Panel.X, placement.Panel.Y, placement.Panel.Width, placement.Panel.Height
+	state.declareDockHandle(c, sidePanelHosts, placement.Panel, hostsPanelHeader)
 	c.Part("hosts-panel")
-	ui.Column(c).Absolute().Left(x).Top(frame.Y).Size(width, frame.Height).Clip().Background(pal.workspace).Children(func() {
+	ui.Column(c).Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
 		ui.Row(c).Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(c, m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
 			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
@@ -377,26 +360,14 @@ func (state *State) declareHostsPanel(c ui.C) {
 				c.After(func() { state.setHostGroupsExpanded(false) })
 			}
 		})
-		panel.bounds = gfx.Rect{X: x, Y: frame.Y, Width: width, Height: frame.Height}
+		panel.bounds = placement.Panel
 		panel.body = gfx.Rect{
-			X: x, Y: frame.Y + hostsPanelHeader + hostsPanelSearch,
-			Width: width, Height: max(frame.Height-hostsPanelHeader-hostsPanelSearch, 0),
+			X: x, Y: y + hostsPanelHeader + hostsPanelSearch,
+			Width: width, Height: max(height-hostsPanelHeader-hostsPanelSearch, 0),
 		}
 		state.declareHostsPanelBody(c, panel)
 	})
-	ui.Slot(c).Absolute().Left(divider).Top(frame.Y).Size(hostsPanelEdge, frame.Height).
-		HitWith(hitHostsPanelDivider, m.HostsPanel.Resize, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeHorizontal}).
-		Draw(state.drawHostsPanelEdge)
-}
-
-// drawHostsPanelEdge paints the line between the panel and the terminals, in the
-// pixel of the divider's strip next to the panel.
-func (state *State) drawHostsPanelEdge(d *ui.DrawContext) {
-	x := d.Rect.X
-	if !state.panelOnLeft(sidePanelHosts) {
-		x += d.Rect.Width - 1
-	}
-	d.Canvas.Fill(gfx.Rect{X: x, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, state.pal.line)
+	state.declareDockDivider(c, sidePanelHosts, m.HostsPanel.Resize, placement.Divider, gfx.Point{}, true)
 }
 
 // declareHostsPanelBody declares the host tree, or what stands in its place
@@ -614,26 +585,6 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		panel.resizing = false
 		return gfx.EventResult{}, false
 	}
-	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
-	if event.Kind == gfx.PointerDown && event.Target == hitHostsPanelDivider && primary {
-		panel.resizing = true
-	}
-	if panel.resizing {
-		frame := state.toolbarDockFrame(event.Viewport, true)
-		switch event.Kind {
-		case gfx.PointerDown, gfx.PointerMove, gfx.PointerUp:
-			width := event.X - frame.X
-			if !state.panelOnLeft(sidePanelHosts) {
-				width = frame.X + frame.Width - event.X
-			}
-			state.resizeHostsPanel(frame, width)
-		}
-		if event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit {
-			panel.resizing = false
-			state.save()
-		}
-		return gfx.EventResult{Handled: true, Repaint: true}, true
-	}
 	if event.Kind != gfx.PointerDown {
 		return gfx.EventResult{}, false
 	}
@@ -667,18 +618,6 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return gfx.EventResult{}, false
-}
-
-// resizeHostsPanel sets the panel's width to the pointer's distance from the
-// content area's edge, within what the panel and the terminals can spare.
-func (state *State) resizeHostsPanel(frame gfx.Rect, width float32) {
-	panel := &state.hostsPanel
-	width = min(max(width, hostsPanelMinWidth), min(hostsPanelMaxWidth, frame.Width*hostsPanelMaxShare))
-	if width == panel.width {
-		return
-	}
-	panel.width = width
-	state.refitForHostsPanel()
 }
 
 // hostsPanelKeyPress connects the host row the keyboard is on when Enter is pressed;

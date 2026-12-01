@@ -212,11 +212,6 @@ func TestNotesSidebarResizeScrollAndSelectionAreIndependent(t *testing.T) {
 	if !hasSeparator(&c, s.noteText("Resize note browser sections", "调整笔记上下区域")) {
 		t.Fatal("section splitter missing")
 	}
-	base := s.baseWorkspacePixelBounds(gfx.Size{Width: 1200, Height: 800})
-	width := func() float32 { return base.Width - 1 - n.page.panel.Pos }
-	if width() != v.bounds.Width {
-		t.Fatalf("splitter position %v does not match the width %v", width(), v.bounds.Width)
-	}
 	b := n.previewBounds
 	config := s.WindowConfig(app.Config{OnScroll: s.Scroll})
 	config.OnScroll(gfx.ScrollEvent{X: b.X + 20, Y: b.Y + 20, DeltaY: 100})
@@ -376,7 +371,7 @@ func TestNotesSidebarSitsAfterADockedContextPanel(t *testing.T) {
 	frame := state.workspacePixelBounds(size)
 	splitter := noteSplitterHit(t, canvas, state.noteText("Resize notes panel", "调整笔记侧栏宽度"))
 	center := splitter.Bounds.X + splitter.Bounds.Width/2
-	if want := frame.X + frame.Width - 0.5; center < want-0.01 || center > want+0.01 {
+	if want := frame.X + frame.Width + 0.5; center < want-0.01 || center > want+0.01 {
 		t.Fatalf("notes divider centre %v, want the workspace's right edge %v", center, want)
 	}
 }

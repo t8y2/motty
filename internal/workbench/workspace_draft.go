@@ -1060,7 +1060,7 @@ func (state *State) paintWorkspaceDraftHost(d *ui.DrawContext, host Host, id gfx
 	}
 	canvas.Rounded(header, radius.control, background)
 	if canvas.FocusVisible() == id {
-		canvas.RoundedBorder(header, radius.control, 1.5, pal.accent, background)
+		canvas.RoundedBorder(header, radius.control, 1.5, pal.focus, background)
 	}
 	state.paintHostCatalogIcon(canvas, host, gfx.Rect{X: header.X + 10, Y: header.Y + 16, Width: 24, Height: 24}, background)
 	width := max(0, header.Width-86)

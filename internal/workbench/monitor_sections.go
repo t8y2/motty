@@ -281,7 +281,7 @@ func (s *State) monitorSection(c *gfx.Canvas, id gfx.ID, b gfx.Rect, label strin
 	}
 	c.Rounded(b, cornerPx(9), bg)
 	if c.FocusVisible() == id {
-		c.RoundedBorder(b, cornerPx(9), 1.5, p.cpu, bg)
+		c.RoundedBorder(b, cornerPx(9), 1.5, s.pal.focus, bg)
 	}
 	c.DrawIcon(icon, gfx.Rect{X: b.X + 10, Y: b.Y + (b.Height-14)/2, Width: 14, Height: 14}, tint)
 	monitorLabel(c, label, gfx.Rect{X: b.X + 31, Y: b.Y, Width: b.Width - 62, Height: b.Height}, 12, p.text, gfx.WeightSemibold)

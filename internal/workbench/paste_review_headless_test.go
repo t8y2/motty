@@ -138,7 +138,7 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 		state.options.ClipboardText = func() (string, error) { return "one\ntwo", nil }
 		var invalidator app.Invalidator
 		var nativeInput app.TextInput
-		preview, err := headless.Open(app.Config{Title: "Paste review", Width: 900, Height: 700, Tree: Tree(), Paint: state.Paint,
+		preview, err := headless.Open(state.WindowConfig(app.Config{Title: "Paste review", Width: 900, Height: 700, Tree: Tree(), Paint: state.Paint,
 			TextInput: func(context app.TextInputContext) *app.TextInput {
 				if context.Terminal {
 					return state.TerminalInput(context)
@@ -150,7 +150,7 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 				nativeInput = app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
 				return &nativeInput
 			},
-			OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, Invalidator: &invalidator}, nil, headless.Options{})
+			OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, Invalidator: &invalidator}), nil, headless.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,6 +181,33 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 		}
 		if state.modal != modalNone || shell.typed() != "" {
 			t.Fatalf("Escape: modal %v, sent %q", state.modal, shell.typed())
+		}
+	})
+	t.Run("Arrows choose a footer action before Enter", func(t *testing.T) {
+		state, preview, shell := open(t)
+		for _, step := range []struct {
+			key  gfx.Key
+			want gfx.ID
+		}{
+			{gfx.KeyLeft, hitPasteReviewLines},
+			{gfx.KeyLeft, hitPasteReviewCancel},
+			{gfx.KeyLeft, hitPasteReviewWhole},
+			{gfx.KeyRight, hitPasteReviewCancel},
+			{gfx.KeyEnd, hitPasteReviewWhole},
+			{gfx.KeyHome, hitPasteReviewCancel},
+		} {
+			if err := preview.Driver().Key(step.key, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := preview.Snapshot().Focused; got != step.want {
+				t.Fatalf("after %v: focus = %v, want %v", step.key, got, step.want)
+			}
+		}
+		if err := preview.Driver().Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if state.modal != modalNone || shell.typed() != "" {
+			t.Fatalf("Enter on Cancel: modal %v, sent %q", state.modal, shell.typed())
 		}
 	})
 	t.Run("Enter in the preview edits", func(t *testing.T) {

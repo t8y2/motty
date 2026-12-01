@@ -121,7 +121,8 @@ type externalEdits struct {
 	list []externalEdit
 	next uint32
 	// opening is the read that starts an edit, or, with replace set, the one that
-	// refreshes the revision of an edit the user chose to send over a conflict.
+	// refreshes the revision of an edit the user chose to send over a conflict,
+	// or, with refresh set, the one that brings an idle copy up to date.
 	// worker is what it was asked of, so a read whose connection ended cannot
 	// keep every later edit of the run waiting for an answer.
 	opening struct {
@@ -130,6 +131,9 @@ type externalEdits struct {
 		session uint32
 		remote  string
 		replace uint32
+		// refresh is the edit already open whose copy the read brings up to date
+		// before the editor is shown it again.
+		refresh uint32
 		// binary says the text read was refused and the file is being read as bytes.
 		binary bool
 		worker *sftpclient.Worker
@@ -173,30 +177,113 @@ func (state *State) startExternalEdit(session *Session, view *sftpView) {
 		return
 	}
 	remote := path.Join(view.path, entry.Name)
-	if existing := state.editForRemote(session.ID, remote); existing != nil {
-		// Already open: bring the editor back to it instead of making a copy.
-		// When a save from that copy never reached the server, say so: what the
-		// editor shows is then not what the server has.
-		if externalEditHeldLocally(existing) {
-			message := fmt.Sprintf(state.messages.Tools.ExtEditUnsentFmt, existing.name)
-			view.errorText = message
-			state.fileOpenNotice(view.detached, existing.name, message, components.ToastWarning)
-		}
-		if err := state.openWithConfiguredEditor(existing.local, view.detached); err != nil {
-			view.errorText = fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, entry.Name, err)
-		}
+	existing := state.editForRemote(session.ID, remote)
+	if existing != nil && !externalEditCopyExists(existing) {
+		// The copy was deleted under the editor. There is nothing left to keep
+		// or to bring up to date: forget the edit and read the file anew.
+		state.removeExternalEdit(existing.id)
+		existing = nil
+	}
+	if existing != nil && !externalEditIdle(existing) {
+		// Already open and the copy is not what the server has, or a send is
+		// still on its way: bring the editor back to the copy rather than
+		// replace it. When a save from that copy never reached the server, say
+		// so: what the editor shows is then not what the server has.
+		state.openExistingExternalEdit(existing, view, entry.Name)
 		return
 	}
 	if !view.worker.OpenText(remote) {
 		view.errorText = state.messages.SFTPUnavailable
 		return
 	}
-	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, session.ID, remote, 0
-	state.edits.opening.binary = false
-	state.edits.opening.origin = view.detached
-	state.edits.opening.worker = view.worker
+	opening := &state.edits.opening
+	opening.active, opening.session, opening.remote, opening.replace, opening.refresh = true, session.ID, remote, 0, 0
+	if existing != nil {
+		// The copy is what the server had when it was made; the server may have
+		// moved on since, so asking again reads it again.
+		opening.refresh = existing.id
+	}
+	opening.binary = false
+	opening.origin = view.detached
+	opening.worker = view.worker
 	view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, entry.Name)
 	view.errorText = ""
+}
+
+// openExistingExternalEdit hands the editor the copy an edit already holds,
+// warning first when that copy has content the server does not.
+func (state *State) openExistingExternalEdit(edit *externalEdit, view *sftpView, name string) {
+	if externalEditHeldLocally(edit) {
+		message := fmt.Sprintf(state.messages.Tools.ExtEditUnsentFmt, edit.name)
+		view.errorText = message
+		state.fileOpenNotice(view.detached, edit.name, message, components.ToastWarning)
+	}
+	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+		view.errorText = fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, name, err)
+	}
+}
+
+// externalEditCopyExists reports whether the edit's local file is still there.
+func externalEditCopyExists(edit *externalEdit) bool {
+	_, err := os.Lstat(edit.local)
+	return err == nil
+}
+
+// externalEditIdle reports whether nothing of the edit is in flight or ahead of
+// the server, so its copy can be replaced by the server's current file without
+// losing anything: no unseen write, no send, no conflict, no refused content.
+func externalEditIdle(edit *externalEdit) bool {
+	switch {
+	case edit.saving, edit.dirty, edit.forceSend, edit.conflicted, edit.asking,
+		edit.invalid, edit.badFile, edit.remoteDiverged, edit.looking, !edit.lookAt.IsZero():
+		return false
+	}
+	return !externalEditHeldLocally(edit)
+}
+
+// removeExternalEdit ends one edit and removes its temporary folder.
+func (state *State) removeExternalEdit(id uint32) {
+	index := slices.IndexFunc(state.edits.list, func(edit externalEdit) bool { return edit.id == id })
+	if index < 0 {
+		return
+	}
+	closeExternalEdit(&state.edits.list[index])
+	_ = os.RemoveAll(state.edits.list[index].dir)
+	state.edits.list = slices.Delete(state.edits.list, index, index+1)
+}
+
+// refreshExternalEdit takes the server's current file for an edit that is
+// being opened again. The copy is rewritten only while it is still idle, and
+// the digest the server has is moved first, so the write it makes is not taken
+// for a save of the editor's.
+func (state *State) refreshExternalEdit(view *sftpView, id uint32, content []byte, revision sftpclient.Revision, binary bool) {
+	edit := state.editByID(id)
+	if edit == nil {
+		return
+	}
+	if !externalEditIdle(edit) {
+		state.openExistingExternalEdit(edit, view, edit.name)
+		return
+	}
+	sum := sha256.Sum256(content)
+	if sum != edit.synced {
+		if err := os.WriteFile(edit.local, content, 0o600); err != nil {
+			view.errorText = fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err)
+			return
+		}
+		edit.synced, edit.seenSum = sum, sum
+		if info, err := os.Stat(edit.local); err == nil {
+			edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
+		}
+		edit.kept = [sha256.Size]byte{}
+	}
+	edit.revision, edit.binary = revision, binary
+	edit.bom = !binary && bytes.HasPrefix(content, externalEditBOM)
+	view.status = fmt.Sprintf(state.messages.Tools.ExtEditOpenedFmt, edit.name)
+	view.errorText = ""
+	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+		view.errorText = fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err)
+	}
 }
 
 // externalEditReady reports whether a new edit may start. A read whose worker
@@ -239,8 +326,8 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			opening.binary = true
 			return true
 		}
-		replace, binary := opening.replace, opening.binary
-		opening.active, opening.replace, opening.binary, opening.worker = false, 0, false, nil
+		replace, refresh, binary := opening.replace, opening.refresh, opening.binary
+		opening.active, opening.replace, opening.refresh, opening.binary, opening.worker = false, 0, 0, false, nil
 		if result.Err != nil {
 			if replace != 0 {
 				if edit := state.editByID(replace); edit != nil {
@@ -270,6 +357,10 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 				content = append(content, externalEditBOM...)
 			}
 			content = append(content, result.Document.Text...)
+		}
+		if refresh != 0 {
+			state.refreshExternalEdit(view, refresh, content, revision, binary)
+			return true
 		}
 		state.openInSystemEditor(session, view, result.Path, content, revision, binary)
 		return true
@@ -756,6 +847,7 @@ func (state *State) replaceOverConflict(id uint32) {
 		return
 	}
 	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, id
+	state.edits.opening.refresh = 0
 	state.edits.opening.binary = edit.binary
 	state.edits.opening.origin = edit.origin
 	state.edits.opening.worker = session.files.worker

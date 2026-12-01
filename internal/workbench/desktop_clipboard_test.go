@@ -16,13 +16,17 @@ type clippingDesktop struct {
 	*followingDesktop
 	mu    sync.Mutex
 	given []string
+	err   error
 }
 
 func (s *clippingDesktop) SetClipboard(text string) error {
 	s.mu.Lock()
-	s.given = append(s.given, text)
+	err := s.err
+	if err == nil {
+		s.given = append(s.given, text)
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (s *clippingDesktop) offered() []string {
@@ -38,20 +42,27 @@ type imagingDesktop struct {
 	mu     sync.Mutex
 	given  []string
 	images [][]byte
+	err    error
 }
 
 func (s *imagingDesktop) SetClipboard(text string) error {
 	s.mu.Lock()
-	s.given = append(s.given, text)
+	err := s.err
+	if err == nil {
+		s.given = append(s.given, text)
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (s *imagingDesktop) SetClipboardImage(png []byte) error {
 	s.mu.Lock()
-	s.images = append(s.images, append([]byte(nil), png...))
+	err := s.err
+	if err == nil {
+		s.images = append(s.images, append([]byte(nil), png...))
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (s *imagingDesktop) offered() []string {
@@ -466,5 +477,233 @@ func TestMenuBarCopyAndPasteWorkOnFocusedRDPDesktop(t *testing.T) {
 	}
 	if !remote.pasted() {
 		t.Fatalf("menu Paste did not press Ctrl+V: %+v", remote.keys)
+	}
+}
+
+// TestClipboardTextAndImageSyncAgainAfterNotReady verifies that when the
+// clipboard channel is still handshaking, syncClipboard does not cache text or
+// image as sent so the next sync offers them once the channel is ready.
+func TestClipboardTextAndImageSyncAgainAfterNotReady(t *testing.T) {
+	state, front, _ := clipboardStateWithTwoDesktops(t)
+	frontView := state.sessions[0].desk
+
+	front.mu.Lock()
+	front.err = desktop.ErrClipboardNotReady
+	front.mu.Unlock()
+
+	state.syncClipboard(frontView)
+	if offered := front.offered(); len(offered) != 0 {
+		t.Fatalf("text offered while not ready = %v, want empty", offered)
+	}
+
+	front.mu.Lock()
+	front.err = nil
+	front.mu.Unlock()
+
+	state.syncClipboard(frontView)
+	if offered := front.offered(); len(offered) != 1 || offered[0] != "pasted text" {
+		t.Fatalf("text offered after ready = %v, want [\"pasted text\"]", offered)
+	}
+
+	picture := redSquarePNG(t)
+	imgState, imgRemote := pictureDesktopState(t,
+		func() (string, error) { return "", nil },
+		func() ([]byte, error) { return picture, nil })
+	imgView := imgState.sessions[0].desk
+
+	imgRemote.mu.Lock()
+	imgRemote.err = desktop.ErrClipboardNotReady
+	imgRemote.mu.Unlock()
+
+	imgState.syncClipboard(imgView)
+	if images := imgRemote.offeredImages(); len(images) != 0 {
+		t.Fatalf("image offered while not ready = %d, want 0", len(images))
+	}
+
+	imgRemote.mu.Lock()
+	imgRemote.err = nil
+	imgRemote.mu.Unlock()
+
+	imgState.syncClipboard(imgView)
+	if images := imgRemote.offeredImages(); len(images) != 1 || !bytes.Equal(images[0], picture) {
+		t.Fatalf("image offered after ready = %d, want 1 matching PNG", len(images))
+	}
+}
+
+// TestMacOSCommandEditingChordsInRDPTranslateToControlChords reproduces issue
+// #1851 and guards sibling macOS editing/find chords in RDP sessions:
+// previously desktopShortcut only translated Cmd+C, so Cmd+A fell through to
+// desktopKey while desktop.KeyMeta was still held and sent Win+A (opening the
+// Windows Action/Notification Center) instead of Ctrl+A; similarly Cmd+X,
+// Cmd+Z and Cmd+F failed to translate to Ctrl+X, Ctrl+Z and Ctrl+F (with
+// Cmd+F falling through to openTerminalFind on macOS).
+func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
+	savedPrimary := primaryModifier
+	primaryModifier = gfx.ModifierMeta
+	t.Cleanup(func() { primaryModifier = savedPrimary })
+
+	for _, tc := range []struct {
+		text string
+		want rune
+	}{
+		{"a", 'a'},
+		{"A", 'a'},
+		{"c", 'c'},
+		{"f", 'f'},
+		{"x", 'x'},
+		{"z", 'z'},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			remote := newFileDesktop()
+			state, session := fileDesktopState(t, remote, true, Options{})
+			hit := state.activeTerminalFocusHit()
+
+			// Viva delivers flagsChanged (Command down), then Shortcut, falling back
+			// to raw Key only when Shortcut returns Handled == false.
+			state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierMeta, Target: hit})
+			chord := gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: tc.text, Target: hit}
+			result := state.Shortcut(chord)
+			if !result.Handled {
+				state.Key(chord)
+			}
+			wantKeys := []desktop.KeyEvent{
+				{Key: desktop.KeyMeta, Down: true},
+				{Key: desktop.KeyControl, Down: true},
+				{Key: desktop.KeyMeta, Down: false},
+				{Rune: tc.want, Down: true},
+				{Rune: tc.want, Down: false},
+				{Key: desktop.KeyControl, Down: false},
+			}
+			if !result.Handled || !slices.Equal(remote.keys, wantKeys) {
+				t.Fatalf("macOS Cmd+%s on RDP handled=%v keys=%+v, want handled=true keys=%+v",
+					tc.text, result.Handled, remote.keys, wantKeys)
+			}
+
+			// Key repeat is swallowed without sending a second Ctrl chord.
+			repeatChord := chord
+			repeatChord.Repeat = true
+			if rep := state.Shortcut(repeatChord); !rep.Handled || len(remote.keys) != len(wantKeys) {
+				t.Fatalf("repeat Cmd+%s = %+v, keys = %+v", tc.text, rep, remote.keys)
+			}
+
+			// Physical Command release sends nothing extra.
+			state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Release: true, Target: hit})
+			if len(remote.keys) != len(wantKeys) {
+				t.Fatalf("physical Meta release sent extra keys: %+v", remote.keys[len(wantKeys):])
+			}
+
+			// Holding Command across two consecutive chords (e.g. Cmd+A then Cmd+C)
+			// sends both without a stray Meta up.
+			beforeSecond := len(remote.keys)
+			state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierMeta, Target: hit})
+			if r1 := state.Shortcut(chord); !r1.Handled {
+				t.Fatalf("first consecutive Cmd+%s not handled", tc.text)
+			}
+			if r2 := state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: "c", Target: hit}); !r2.Handled {
+				t.Fatal("second consecutive Cmd+C not handled")
+			}
+			state.Key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Release: true, Target: hit})
+			wantConsecutive := []desktop.KeyEvent{
+				{Key: desktop.KeyMeta, Down: true},
+				{Key: desktop.KeyControl, Down: true},
+				{Key: desktop.KeyMeta, Down: false},
+				{Rune: tc.want, Down: true},
+				{Rune: tc.want, Down: false},
+				{Key: desktop.KeyControl, Down: false},
+				{Key: desktop.KeyControl, Down: true},
+				{Rune: 'c', Down: true},
+				{Rune: 'c', Down: false},
+				{Key: desktop.KeyControl, Down: false},
+			}
+			if !slices.Equal(remote.keys[beforeSecond:], wantConsecutive) {
+				t.Fatalf("consecutive Cmd+%s -> Cmd+C keys = %+v, want %+v",
+					tc.text, remote.keys[beforeSecond:], wantConsecutive)
+			}
+
+			// Releasing keyboard capture stops sending the chord to the remote
+			// (chords bound in Motty's own shortcut table like Cmd+C / Cmd+F return
+			// to Motty rather than reaching the remote).
+			state.toggleCapture(session.desk)
+			before := len(remote.keys)
+			res := state.Shortcut(chord)
+			if len(remote.keys) != before {
+				t.Fatalf("released desktop still sent Cmd+%s to remote: %+v", tc.text, remote.keys[before:])
+			}
+			if tc.want != 'c' && tc.want != 'f' && res.Handled {
+				t.Fatalf("released desktop intercepted unbound Cmd+%s: %+v", tc.text, res)
+			}
+			state.toggleCapture(session.desk)
+
+			// Ending the desktop stops translating the chord.
+			session.desk.ended = true
+			if res := state.Shortcut(chord); res.Handled || len(remote.keys) != before {
+				t.Fatalf("ended desktop intercepted Cmd+%s: %+v, keys=%+v", tc.text, res, remote.keys[before:])
+			}
+			session.desk.ended = false
+		})
+	}
+
+	// Extra modifiers (Cmd+Shift+A) and Windows-key chords (Cmd+R, Cmd+E, Cmd+D)
+	// remain unhandled so they pass through to the remote as Win chords.
+	remote := newFileDesktop()
+	state, _ := fileDesktopState(t, remote, true, Options{})
+	hit := state.activeTerminalFocusHit()
+	for _, pass := range []gfx.KeyEvent{
+		{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Text: "a", Target: hit},
+		{Modifiers: gfx.ModifierMeta, Text: "r", Target: hit},
+		{Modifiers: gfx.ModifierMeta, Text: "e", Target: hit},
+		{Modifiers: gfx.ModifierMeta, Text: "d", Target: hit},
+	} {
+		if res := state.Shortcut(pass); res.Handled || len(remote.keys) != 0 {
+			t.Fatalf("non-editing chord %+v was intercepted: %+v, keys=%+v", pass, res, remote.keys)
+		}
+	}
+
+	// On Windows/Linux (Control primary), Win+A/F/X/Z pass through to the remote.
+	primaryModifier = gfx.ModifierControl
+	for _, letter := range []string{"a", "f", "x", "z"} {
+		if res := state.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: letter, Target: hit}); res.Handled || len(remote.keys) != 0 {
+			t.Fatalf("Win+%s on non-macOS was intercepted: %+v, keys=%+v", letter, res, remote.keys)
+		}
+	}
+
+	// On VNC, Cmd+A/F/X/Z stay Meta chords for macOS VNC servers.
+	primaryModifier = gfx.ModifierMeta
+	vncRemote := &vncProtocolDesktop{fileDesktop: newFileDesktop()}
+	vncState, _ := fileDesktopState(t, vncRemote, true, Options{})
+	vncHit := vncState.activeTerminalFocusHit()
+	for _, letter := range []string{"a", "f", "x", "z"} {
+		if res := vncState.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: letter, Target: vncHit}); res.Handled || len(vncRemote.keys) != 0 {
+			t.Fatalf("Cmd+%s on VNC was intercepted: %+v, keys=%+v", letter, res, vncRemote.keys)
+		}
+	}
+}
+
+// TestMenuBarFindOnFocusedDesktopDoesNotOpenTerminalFind checks that choosing
+// Edit -> Find from the macOS menu bar sends Ctrl+F to a focused RDP desktop
+// (and does nothing on VNC) instead of opening the terminal find bar.
+func TestMenuBarFindOnFocusedDesktopDoesNotOpenTerminalFind(t *testing.T) {
+	remote := newFileDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{})
+
+	state.MenuBar()[1].Items[3].OnSelect()
+	if session.term.find.open {
+		t.Fatal("menu Find opened the terminal find bar on a focused RDP desktop")
+	}
+	wantFind := []desktop.KeyEvent{
+		{Key: desktop.KeyControl, Down: true},
+		{Rune: 'f', Down: true},
+		{Rune: 'f', Down: false},
+		{Key: desktop.KeyControl, Down: false},
+	}
+	if !slices.Equal(remote.keys, wantFind) {
+		t.Fatalf("menu Find keys = %+v, want %+v", remote.keys, wantFind)
+	}
+
+	vncRemote := &vncProtocolDesktop{fileDesktop: newFileDesktop()}
+	vncState, vncSession := fileDesktopState(t, vncRemote, true, Options{})
+	vncState.MenuBar()[1].Items[3].OnSelect()
+	if vncSession.term.find.open || len(vncRemote.keys) != 0 {
+		t.Fatalf("menu Find on VNC opened=%v keys=%+v, want false/empty", vncSession.term.find.open, vncRemote.keys)
 	}
 }

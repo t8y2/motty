@@ -43,10 +43,12 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"host_view":                    true, "host_privacy": true, "host_privacy_show_name": true,
 		"host_privacy_show_address": true, "host_privacy_show_user": true,
 		// The host tree's width and whether it is open are this computer's own
-		// layout, like the file panel's width below. The session manager beside
-		// the terminals is the same kind of layout.
+		// layout, like the file panel's width below. The session manager and the
+		// terminal multiplexer panel beside the terminals are the same kind of
+		// layout.
 		"host_side_width": true, "host_tree_open": true,
 		"hosts_panel_open": true, "hosts_panel_width": true,
+		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"background": true, "snippet_shortcuts": true,
 		"background_output_alerts": true,
 		"tab_orientation":          true, "vertical_tabs_auto_hide": true,
@@ -62,6 +64,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"tab_double_click":        true,
 		"tab_numbers":             true,
 		"vertical_tabs_grouping":  true,
+		"vertical_tabs_width":     true,
 		"workspace_layouts":       true,
 		"sftp_local_bookmarks":    true,
 		"sftp_download_directory": true, "default_editor": true, "custom_editor_path": true,

@@ -399,7 +399,7 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 func (state *State) aiTargetOptions() []components.SelectItem {
 	m := state.messages.AIPanel
 	selected := state.aiSelectedIDs()
-	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0}}
+	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0, Icon: lucideIcons[iconTerminal]}}
 	for _, tab := range state.workspaceTabs {
 		ids := state.aiTabTerminals(tab.ID)
 		if len(ids) < 2 {
@@ -573,7 +573,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 			suffix = more
 			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + " · " + status
 		}
-		hint += ". " + m.TargetHint
+		hint += "\n" + m.TargetHint
 	}
 	const targetChromeWidth = float32(66) // select text insets, leading icon and chevron
 	// The selector sits in the composer among pills that are one type step below
@@ -603,7 +603,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
 	// to the list instead of solving it.
 	layer := popupLayer
-	if state.aiReserve(state.deck.ActiveWorkspace(), state.viewport) == 0 {
+	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()

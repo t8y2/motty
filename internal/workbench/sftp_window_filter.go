@@ -59,7 +59,7 @@ func (w *sftpWindow) targetSide(id gfx.ID) (bool, bool) {
 		if _, ok := id.In(sftpWindowActions[side]); ok {
 			return side == 0, true
 		}
-		for _, ids := range [][2]gfx.ID{sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore, sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden, sftpWindowHeaderHidden, sftpWindowRefresh, sftpWindowUp, sftpWindowNewFile, sftpWindowNewFolder, sftpWindowTreeBar} {
+		for _, ids := range [][2]gfx.ID{sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore, sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden, sftpWindowRefresh, sftpWindowUp, sftpWindowNewFile, sftpWindowNewFolder, sftpWindowTreeBar} {
 			if id == ids[side] {
 				return side == 0, true
 			}
@@ -106,7 +106,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 			w.activeLocal, w.view.local = local, local
 			w.owner.openSFTPInEditor(w.view)
 			return true
-		case sftpWindowHidden[side], sftpWindowHeaderHidden[side]:
+		case sftpWindowHidden[side]:
 			w.activeLocal, w.view.local = local, local
 			folder.showHidden = !folder.showHidden
 			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
@@ -166,11 +166,6 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: sftpWindowFilterToggle[side], Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
-	hiddenIcon, hiddenLabel := uint8(iconEyeOff), tools.FilesShowHidden
-	if folder.showHidden {
-		hiddenIcon, hiddenLabel = iconEye, tools.FilesHideHidden
-	}
-	rows.add(components.ContextMenuItem{ID: sftpWindowHeaderHidden[side], Label: hiddenLabel, Icon: lucideIcons[hiddenIcon], Kind: components.ContextMenuCheckbox, Checked: folder.showHidden})
 	if label, disabled := w.owner.sftpEditorItem(w.view, folder); label != "" {
 		rows.add(components.ContextMenuItem{ID: sftpWindowHeaderEditor[side], Label: label, Icon: lucideIcons[iconExternal], Disabled: disabled})
 	}

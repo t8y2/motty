@@ -17,7 +17,6 @@ var (
 	hitToolbarDisableAll      = tree.ID(toolbarSettingsHits, "disable-all")
 	hitToolbarReset           = tree.ID(toolbarSettingsHits, "reset")
 	hitToolbarToggles         = tree.Sub(toolbarSettingsHits, tree.Name("toggle"))
-	hitToolbarPositions       = tree.Sub(toolbarSettingsHits, tree.Name("position"))
 	hitToolbarHandles         = tree.Sub(toolbarSettingsHits, tree.Name("handle"))
 )
 
@@ -35,9 +34,15 @@ type toolbarSettingsUI struct {
 	// body and footer declare the dialog's parts, and current is the C they
 	// declare with. They are made once, when the editor opens, so a paint does
 	// not allocate them again; current is only read while the page declares.
-	body, footer   func()
-	current        ui.C
-	rowDecl        func(ui.ListRow)
+	body, footer func()
+	current      ui.C
+	rowDecl      func(ui.ListRow)
+	// zones holds each entry's dock zone for its Select to write, and zoneLabel
+	// names a zone. A Select keeps its open list by the address of its value, so
+	// every entry has a value of its own that outlives a paint, and the label
+	// func is made once so a row's paint does not allocate one.
+	zones          []toolbarDockZone
+	zoneLabel      func(toolbarDockZone) string
 	bodyWidth      float32
 	controlsHeight float32
 	bodyHeight     float32
@@ -117,6 +122,8 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor.body = func() { state.declareToolbarSettingsBody(editor.current) }
 	editor.footer = func() { state.declareToolbarSettingsFooter(editor.current) }
 	editor.rowDecl = state.declareToolbarEntry
+	editor.zoneLabel = state.toolbarDockZoneLabel
+	editor.zones = make([]toolbarDockZone, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
 	editor.rows.Key = func(i int) int { return toolbarEntryIndex(group, state.toolbars.entries(group)[i].Key) }
 	editor.rows.Label = func(i int) string {
 		spec, _ := toolbarSpecFor(group, state.toolbars.entries(group)[i].Key)
@@ -139,30 +146,6 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 		state.resetToolbarDockGroup(editor.group)
 		if editor.group == toolbarTerminal {
 			state.terminalToolbarSize = terminalToolbarSmall
-		}
-	case id.Scope() == hitToolbarPositions && editor.group <= toolbarTerminal:
-		index := item(id)
-		for _, spec := range toolbarCatalog[editor.group] {
-			if toolbarEntryIndex(editor.group, spec.key) != index {
-				continue
-			}
-			zone := state.toolbarDockZoneFor(editor.group, spec.key)
-			next := toolbarDockSideTop
-			if zone == toolbarDockSideTop {
-				next = toolbarDockSideBottom
-			} else if zone == toolbarDockSideBottom {
-				next = toolbarDockBottom
-			} else if zone == toolbarDockBottom {
-				next = toolbarDockBottomRight
-			} else if zone == toolbarDockBottomRight {
-				next = toolbarDockLeftTop
-			} else if zone == toolbarDockLeftTop {
-				next = toolbarDockLeftBottom
-			} else if zone == toolbarDockLeftBottom {
-				next = toolbarDockTop
-			}
-			state.moveToolbarDockTool(spec.id, next, gfx.ID{})
-			return
 		}
 	case id == hitToolbarEnableAll || id == hitToolbarDisableAll:
 		entries := state.toolbars.customize(editor.group)
@@ -354,8 +337,7 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 				ui.Icon(c, lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
 				ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
 				if editor.group <= toolbarTerminal {
-					zone := state.toolbarDockZoneLabel(state.toolbarDockZoneFor(editor.group, entry.Key))
-					ui.Button(c, zone).Hit(hitToolbarPositions.At(index), zone).Outline().Shrink(0)
+					state.declareToolbarEntryZone(c, spec, label, index)
 				}
 				checked := entry.Enabled
 				if editor.group == toolbarTerminal && entry.Key == "latency" {
@@ -366,4 +348,27 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 			})
 		})
 	})
+}
+
+// toolbarZoneChoices are the zones an entry's dropdown offers, grouped by the
+// edge they lie along.
+var toolbarZoneChoices = [...]toolbarDockZone{
+	toolbarDockTop,
+	toolbarDockLeftTop, toolbarDockLeftBottom,
+	toolbarDockSideTop, toolbarDockSideBottom,
+	toolbarDockBottom, toolbarDockBottomRight,
+}
+
+// declareToolbarEntryZone declares the dropdown that places one entry. The
+// entry keeps its row in the list, so what the reader just moved stays where
+// they are looking (#1854).
+func (state *State) declareToolbarEntryZone(c ui.C, spec toolbarSpec, label string, index int) {
+	editor := &state.toolbarEditor
+	// index counts the entries of the groups before this one, so it is unique.
+	zone := &editor.zones[index]
+	*zone = state.toolbarDockZoneFor(editor.group, spec.key)
+	if ui.Select(c, zone, toolbarZoneChoices[:], editor.zoneLabel).Small().Width(150).Shrink(0).Label(label).Changed() {
+		target := *zone
+		c.After(func() { state.moveToolbarDockTool(spec.id, target, gfx.ID{}, false) })
+	}
 }

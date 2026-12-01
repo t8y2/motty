@@ -38,6 +38,7 @@ var (
 	hitRemoteShell         = tree.ID(remoteToolsHits, "remote-shell")
 	hitRemoteRemove        = tree.ID(remoteToolsHits, "remote-remove")
 	hitRemotePull          = tree.ID(remoteToolsHits, "remote-pull")
+	hitRemoteExport        = tree.ID(remoteToolsHits, "remote-export")
 	hitRemoteCreate        = tree.ID(remoteToolsHits, "remote-create")
 	hitRemoteRefresh       = tree.ID(remoteToolsHits, "remote-refresh")
 	hitRemoteSudo          = tree.ID(remoteToolsHits, "remote-sudo")
@@ -253,7 +254,10 @@ type remoteToolsView struct {
 
 	loading  bool
 	noDocker bool
-	auto     remoteAutoRefresh
+	// needsPrivilege is set when the engine refused the login user's access to
+	// its socket, so the empty state offers the sudo switch.
+	needsPrivilege bool
+	auto           remoteAutoRefresh
 	// serial identifies the request whose answer may be applied; an answer to an
 	// older one is dropped.
 	serial uint32
@@ -427,6 +431,8 @@ func (state *State) clickRemoteTools(id gfx.ID) {
 		})
 	case id == hitRemotePull:
 		state.askPullImage()
+	case id == hitRemoteExport:
+		state.askExportImage()
 	case id == hitRemoteCreate:
 		state.askCreateResource()
 	case id == hitRemoteRemove && view.tab != remoteContainers:
@@ -555,6 +561,58 @@ func (state *State) askPullImage() {
 	}, formField{label: m.RemoteImageField, placeholder: m.RemoteImagePlaceholder})
 }
 
+// selectedResource is the selected image, volume or network row.
+func (state *State) selectedResource() (remotetools.Resource, bool) {
+	for _, candidate := range state.remote.resources {
+		if candidate.Key == state.remote.selected {
+			return candidate, true
+		}
+	}
+	return remotetools.Resource{}, false
+}
+
+// askExportImage asks where on the server to write the selected image, then
+// types the export into the terminal, as the pull is: an archive is as large as
+// the image and the user may want to stop it. Getting the file to this computer
+// is the Files panel's download.
+func (state *State) askExportImage() {
+	m := state.messages.Tools
+	image, ok := state.selectedResource()
+	if !ok {
+		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
+		return
+	}
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
+	form := state.openForm(formDialog{
+		title: m.RemoteExportTitle, description: m.RemoteExportDescription, submit: m.RemoteExport,
+		run: func(state *State, form *formDialog) string {
+			if state.remote.stale || state.remote.loading || state.remote.collectedAt.IsZero() {
+				return m.RemoteRefreshRequired
+			}
+			target := strings.TrimSpace(form.value(0))
+			if !remotetools.ValidSavePath(target) {
+				return m.RemoteBadExportPath
+			}
+			state.runContainerTerminalAction(remoteImages, "",
+				func(_ context.Context, _ remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+					command, _ := remotetools.SaveCommand(runtime, image.Key, target)
+					return command, nil
+				},
+				func(state *State, session *Session, command string) error {
+					if !state.typeRemoteCommand(session, command) {
+						return errors.New(state.messages.History.StatusNotConnected)
+					}
+					state.status = command
+					return nil
+				})
+			back(state)
+			return ""
+		},
+		cancel: back,
+	}, formField{label: m.RemoteExportPathField})
+	form.set(0, remotetools.SaveFileName(image.Key))
+}
+
 // askCreateResource asks for a name, then creates the volume or network.
 func (state *State) askCreateResource() {
 	m := state.messages.Tools
@@ -593,13 +651,7 @@ func (state *State) removeSelectedResource() {
 	if !ok {
 		return
 	}
-	var resource remotetools.Resource
-	found := false
-	for _, candidate := range view.resources {
-		if candidate.Key == view.selected {
-			resource, found = candidate, true
-		}
-	}
+	resource, found := state.selectedResource()
 	if !found {
 		view.status, view.failed = m.RemoteNeedSelection, true
 		return
@@ -683,6 +735,7 @@ func (state *State) refreshRemoteTools() {
 			if tab != remoteProcesses {
 				view.noDocker = errors.Is(err, remotetools.ErrNoContainerRuntime)
 			}
+			view.needsPrivilege = tab != remoteProcesses && errors.Is(err, remotetools.ErrContainerPermission)
 			if err != nil {
 				view.failed, view.status = true, state.remoteErrorText(err)
 				view.stale = !view.collectedAt.IsZero()
@@ -953,6 +1006,8 @@ func (state *State) remoteToolActions() (actions [8]components.ButtonAction, cou
 	} else if _, isResource := view.tab.kind(); isResource {
 		if view.tab == remoteImages {
 			add(components.ButtonAction{ID: hitRemotePull, Label: m.RemotePull, Variant: components.ButtonOutline})
+			_, selected := state.selectedResource()
+			add(components.ButtonAction{ID: hitRemoteExport, Label: m.RemoteExport, Variant: components.ButtonOutline, Disabled: !selected})
 		} else {
 			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonOutline})
 		}

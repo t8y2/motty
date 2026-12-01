@@ -49,7 +49,7 @@ var (
 	hitSettingsPathInput            = tree.ID(sftpHits, "settings-path-input")
 	hitSettingsFollowSetup          = tree.ID(sftpHits, "settings-follow-setup")
 	hitSettingsPanelAutoOpen        = tree.ID(sftpHits, "settings-panel-auto-open")
-	hitSettingsClearUploads         = tree.ID(sftpHits, "settings-clear-uploads")
+	hitSettingsClearCompleted       = tree.ID(sftpHits, "settings-clear-completed")
 	hitSettingsTransferAutoOpen     = tree.ID(sftpHits, "settings-transfer-auto-open")
 	hitSettingsDirectoryTree        = tree.ID(sftpHits, "settings-directory-tree")
 	hitSettingsPanelLeft            = tree.ID(sftpHits, "settings-panel-left")
@@ -133,7 +133,7 @@ func (state *State) openSFTPLinkDialog(view *sftpView) {
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogError = ""
 	if entry, ok := state.selectedSFTPEntry(view); ok {
-		view.dialogEditor2.Insert(entry.Name) // a link to what is selected is the usual wish
+		view.dialogEditor2.Insert(view.displayFilename(entry.Name)) // a link to what is selected is the usual wish
 	}
 	view.dialog = sftpDialogSymlink
 }
@@ -153,8 +153,18 @@ func (state *State) submitSFTPLink(view *sftpView) bool {
 		view.dialogError = m.LinkErrorTarget
 		return false
 	}
-	linkPath := sftpRemotePath(view.path, name)
-	if !view.worker.Symlink(linkPath, target) {
+	remoteName, err := view.remoteFilename(name)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, name)
+		return false
+	}
+	remoteTarget, err := view.remoteFilename(target)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, target)
+		return false
+	}
+	linkPath := sftpRemotePath(view.path, remoteName)
+	if !view.worker.Symlink(linkPath, remoteTarget) {
 		view.dialogError = state.messages.SFTPUnavailable
 		return false
 	}
@@ -254,7 +264,7 @@ func (state *State) openSFTPExtractDialog(view *sftpView) {
 	view.dialogEntry = entry
 	view.archiveDirectory = view.path
 	view.dialogError = ""
-	view.dialogEditor.Insert(archiveFolderName(entry.Name))
+	view.dialogEditor.Insert(archiveFolderName(view.displayFilename(entry.Name)))
 	view.dialog = sftpDialogExtract
 }
 
@@ -275,11 +285,16 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 	if directory == "" {
 		directory = view.path
 	}
-	command := extractCommand(kind, path.Join(directory, entry.Name), path.Join(directory, folder))
+	remoteFolder, err := view.remoteFilename(folder)
+	if err != nil {
+		view.dialogError = state.sftpNameEncodingError(view, folder)
+		return false
+	}
+	command := extractCommand(kind, path.Join(directory, entry.Name), path.Join(directory, remoteFolder))
 	if command == "" {
 		return false
 	}
-	state.startSFTPArchive(session, view, directory, entry.Name, folder, command, false)
+	state.startSFTPArchive(session, view, directory, entry.Name, remoteFolder, command, false)
 	return true
 }
 
@@ -398,7 +413,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 		page.group(m.FilesPanelGroup, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
-			page.toggleRow(m.FilesClearUploads, m.FilesClearUploadsDescription, state.sftpClearUploads, hitSettingsClearUploads)
+			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
 			page.toggleRow(m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.toggleRow(m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
@@ -474,8 +489,8 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsTransferAutoOpen:
 		state.sftpTransferAutoOpenOff = !state.sftpTransferAutoOpenOff
 		state.save()
-	case hitSettingsClearUploads:
-		state.sftpClearUploads = !state.sftpClearUploads
+	case hitSettingsClearCompleted:
+		state.sftpClearCompleted = !state.sftpClearCompleted
 		state.save()
 	case hitSettingsDirectoryTree:
 		state.sftpDirectoryTree = !state.sftpDirectoryTree
@@ -630,7 +645,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
-	state.sftpClearUploads = saved.SFTPClearUploads
+	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
 	state.sftpShowHidden = !saved.SFTPHiddenOff

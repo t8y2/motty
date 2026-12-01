@@ -109,8 +109,8 @@ func TestConnectionColorChromeAtDifferentScales(t *testing.T) {
 					t.Fatal("file header actions are clipped or misaligned")
 				}
 				for move := 0; move < 2; move++ {
-					button := dualHit(t, view, contextID(hitSFTPPanelSide))
-					if err := view.Click(button.X+button.Width/2, button.Y+button.Height/2); err != nil {
+					state.flipPanelSide(sidePanelFiles)
+					if err := view.Resize(1400, 900); err != nil {
 						t.Fatal(err)
 					}
 					current := dualHit(t, view, contextID(hitSFTPRefresh))

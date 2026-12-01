@@ -86,11 +86,8 @@ func TestMonitorOuterPanelLayoutsAndResizeAtDisplayScales(t *testing.T) {
 					}
 					check()
 					left = !left
-					hint := state.messages.Monitor.MoveRight
-					if left {
-						hint = state.messages.Monitor.MoveLeft
-					}
-					if err = view.ClickLabel(hint); err != nil {
+					state.flipPanelSide(sidePanelMonitor)
+					if err = view.Resize(1600, 900); err != nil {
 						t.Fatal(err)
 					}
 					check()
@@ -98,8 +95,8 @@ func TestMonitorOuterPanelLayoutsAndResizeAtDisplayScales(t *testing.T) {
 					if state.panelOnLeft(sidePanelFiles) != (side == layoutcore.ContextLeft) || state.panelOnLeft(sidePanelMonitor) != left || after.Width != c.Width || !after.Open || after.MonitorWidth != monitorWidth+40 || state.contextSession().stats != original {
 						t.Fatal("moving panels changed content or widths")
 					}
-					_, fileHint := state.sftpPanelMoveAction()
-					if err = view.ClickLabel(fileHint); err != nil {
+					state.flipPanelSide(sidePanelFiles)
+					if err = view.Resize(1600, 900); err != nil {
 						t.Fatal(err)
 					}
 					side = layoutcore.ContextRight - side

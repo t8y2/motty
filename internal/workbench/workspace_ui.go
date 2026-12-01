@@ -38,14 +38,10 @@ func (state *State) visibleWorkspacePixelBounds(size gfx.Size) gfx.Rect {
 func (state *State) toolbarDockContentBounds(size gfx.Size, includeTerminal bool) gfx.Rect {
 	bounds := state.toolbarDockFrame(size, includeTerminal)
 	if includeTerminal {
-		// The session manager stands at the edge of the terminals' room its tool
-		// is on, nearer that edge than everything else docked there.
-		if extent := state.hostsPanelExtent(bounds.Width); extent > 0 {
-			if state.panelOnLeft(sidePanelHosts) {
-				bounds.X += extent
-			}
-			bounds.Width = max(bounds.Width-extent, 0)
-		}
+		// The session manager and the multiplexer panel stand on the edges their
+		// users docked them to, nearer those edges than everything else docked
+		// there; the commands bar takes its room from what they leave.
+		bounds = state.windowDockPlan(size).content
 		sidebar := state.commandsSidebarExtent(size)
 		if state.commands.sidebarLeft {
 			bounds.X += sidebar
@@ -104,23 +100,9 @@ func (state *State) workspacePixelBoundsFor(workspaceID layoutcore.WorkspaceID, 
 }
 
 func (state *State) workspaceBoundsAboveLogs(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
-	bounds := state.baseWorkspacePixelBounds(size)
-	// Each docked panel takes its width from the side its tool is on.
-	reserve := func(panel sidePanel, width float32) {
-		if state.panelOnLeft(panel) {
-			bounds.X += width
-		}
-		bounds.Width = max(0, bounds.Width-width)
-	}
-	context, ok := state.deck.Context(workspaceID)
-	if ok && context.Open && size.Width >= contextDrawerAt {
-		reserve(sidePanelFiles, state.contextPanelWidth(bounds, context)+1)
-	}
-	reserve(sidePanelMonitor, state.independentMonitorReserve(workspaceID, size))
-	reserve(sidePanelAssistant, state.aiReserve(workspaceID, size))
-	if state.notesPanelOpenFor(workspaceID) {
-		reserve(sidePanelNotes, state.notesPanelWidthFor(workspaceID, size))
-	}
+	// Each docked panel takes its room from the edge it is docked to; the panes
+	// keep what the plan leaves.
+	bounds := state.workspaceDockPlan(workspaceID, size).content
 	if state.workspaceManaged(workspaceID) {
 		reserve := workspaceHeaderHeight
 		if state.workspaceTabbed(workspaceID) && !state.deck.PaneMaximized(workspaceID) {
@@ -136,10 +118,6 @@ func (state *State) contextPanelExtent(workspace gfx.Rect, preferred float32) fl
 	maximum := min(layoutcore.MaxContextWidth, workspace.Width*0.45)
 	minimum := min(layoutcore.MinContextWidth, maximum)
 	return min(max(preferred, minimum), maximum)
-}
-
-func (state *State) contextPanelWidth(workspace gfx.Rect, context layoutcore.ContextState) float32 {
-	return state.contextPanelExtent(workspace, context.Width)
 }
 
 func pixelBounds(frame gfx.Rect, bounds FractionBounds) gfx.Rect {
@@ -270,7 +248,6 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	if len(state.panes) == 0 {
 		state.paintEmptyWorkspace(canvas, frame)
-		state.paintContextPanel(canvas, size, frame)
 		return
 	}
 	for index := range state.panes {
@@ -305,7 +282,6 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintActivePaneGlow(canvas, frame, size)
 	}
 	state.paintTerminalDrop(canvas)
-	state.paintContextPanel(canvas, size, frame)
 }
 
 // windowCornerRadius is the radius the window's own content area is clipped to
@@ -450,12 +426,14 @@ func (state *State) declareContextPanel(c ui.C) {
 	state.contextPanelDocked = false
 	state.contextDrawerOpen = false
 	size := state.viewport
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
+	workspace := state.deck.ActiveWorkspace()
+	context, ok := state.deck.Context(workspace)
 	if !ok || !context.Open || state.monitorDrawer(size) || context.Kind != layoutcore.ContextSFTP {
 		return
 	}
 	session := state.contextSession()
-	if size.Width < contextDrawerAt {
+	plan := state.workspaceDockPlan(workspace, size)
+	if !plan.docked(sidePanelFiles) {
 		// A narrow window shows the panel as a drawer over the workspace. The
 		// page declares its chrome, its body and the panel between them, so the
 		// panel paints after the surface and inside its focus and layer.
@@ -464,11 +442,8 @@ func (state *State) declareContextPanel(c ui.C) {
 		if session != nil {
 			description = session.Title
 		}
-		side := ui.DrawerLeft
-		if !state.panelOnLeft(sidePanelFiles) {
-			side = ui.DrawerRight
-		}
-		extent := min(context.Width, size.Width*0.82)
+		side := state.panelDrawerSide(sidePanelFiles)
+		extent := state.panelDrawerExtent(sidePanelFiles, context.Width, size)
 		body := drawerPanelBody(c, viewport, side, extent, description)
 		state.contextDrawerOpen = true
 		closed := ui.Drawer(c, &state.contextDrawerOpen, state.messages.SFTPFiles, ui.DrawerSpec{
@@ -495,10 +470,10 @@ func (state *State) declareContextPanel(c ui.C) {
 		}
 		return
 	}
-	base, width, _, _ := state.contextPanelLayout(size, context)
-	panel, _ := contextPanelRect(base, width, state.panelContextSide(sidePanelFiles))
 	state.contextPanelDocked = true
-	state.declareContextPanelBody(c, panel, gfx.Point{}, session)
+	state.declareDockHandle(c, sidePanelFiles, plan.rect(sidePanelFiles), infoBarHeight)
+	state.declareContextPanelBody(c, plan.rect(sidePanelFiles), gfx.Point{}, session)
+	state.declareDockDivider(c, sidePanelFiles, state.messages.SFTPFiles, plan.at[sidePanelFiles].Divider, gfx.Point{}, true)
 	state.contextPanelScope = tree.Sub(tree.Feature(shellPageRoot), tree.Name(contextPanelPart))
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
 		state.declareSFTPDialog(c, gfx.Rect{Width: size.Width, Height: size.Height}, session.files)
@@ -560,7 +535,7 @@ func (state *State) drawContextPanelBody(d *ui.DrawContext) {
 	if !state.contextPanelDocked {
 		return
 	}
-	state.paintContextPanelOuterEdge(d.Canvas, state.viewport, state.contextRect)
+	state.paintPanelOuterEdge(d.Canvas, sidePanelFiles, state.contextRect)
 }
 
 // drawerPanelBody is the body rectangle ui.Drawer gives a side drawer, worked
@@ -569,15 +544,24 @@ func (state *State) drawContextPanelBody(d *ui.DrawContext) {
 // It follows components.Drawer's layout, the one the page paints.
 func drawerPanelBody(c ui.C, viewport gfx.Rect, side ui.DrawerSide, extent float32, description string) gfx.Rect {
 	metrics := c.Theme().Metrics
-	width := min(extent, viewport.Width)
-	if width <= 0 {
-		return gfx.Rect{}
+	var content gfx.Rect
+	if side == ui.DrawerBottom {
+		height := min(extent, viewport.Height)
+		if height <= 0 {
+			return gfx.Rect{}
+		}
+		content = gfx.Rect{X: viewport.X, Y: viewport.Y + viewport.Height - height, Width: viewport.Width, Height: height}
+	} else {
+		width := min(extent, viewport.Width)
+		if width <= 0 {
+			return gfx.Rect{}
+		}
+		x := viewport.X
+		if side == ui.DrawerRight {
+			x = viewport.X + viewport.Width - width
+		}
+		content = gfx.Rect{X: x, Y: viewport.Y, Width: width, Height: viewport.Height}
 	}
-	x := viewport.X
-	if side == ui.DrawerRight {
-		x = viewport.X + viewport.Width - width
-	}
-	content := gfx.Rect{X: x, Y: viewport.Y, Width: width, Height: viewport.Height}
 	inner := content.Inset(gfx.All(metrics.PadSurface))
 	lineHeight := metrics.FontSizeM + 7
 	header := lineHeight
@@ -599,38 +583,6 @@ func (state *State) paintContextPanelBody(canvas *gfx.Canvas) {
 		state.paintSFTPEditorDetails(canvas)
 	case contextPanelEmpty:
 		state.paintEmptyContextPanelDetails(canvas)
-	}
-}
-
-// paintPanelSideEdge draws a docked panel's 1px boundary on the side where a
-// side rail of the window frame stands. The frame takes the panel's own
-// workspace surface, so without the line the panel and the rail read as one
-// column; the pane divider draws the same line on the panel's other side, and an
-// edge that ends at the window's own boundary keeps the window's edge.
-func (state *State) paintPanelSideEdge(canvas *gfx.Canvas, rect gfx.Rect, left bool) {
-	if canvas == nil || rect.Width <= 0 || rect.Height <= 0 {
-		return
-	}
-	x := rect.X + rect.Width - 1
-	if left {
-		x = rect.X
-	}
-	canvas.Fill(gfx.Rect{X: x, Y: rect.Y, Width: 1, Height: rect.Height}, state.pal.line)
-}
-
-// paintContextPanelOuterEdge draws the docked files panel's outside edge where a
-// side rail stands beside it. The assistant or the monitor, docked nearer the
-// edge on the same side, keeps that edge for itself, and its divider is the
-// panel's line there.
-func (state *State) paintContextPanelOuterEdge(canvas *gfx.Canvas, size gfx.Size, rect gfx.Rect) {
-	left := state.panelOnLeft(sidePanelFiles)
-	workspace := state.deck.ActiveWorkspace()
-	if state.panelOnLeft(sidePanelAssistant) == left && state.aiReserve(workspace, size) > 0 ||
-		state.panelOnLeft(sidePanelMonitor) == left && state.independentMonitorReserve(workspace, size) > 0 {
-		return
-	}
-	if state.toolbarDockSideReserveFor(left, true) > 0 {
-		state.paintPanelSideEdge(canvas, rect, left)
 	}
 }
 
@@ -659,40 +611,6 @@ func (state *State) contextPanelSession(id gfx.ID) (*Session, bool) {
 		return nil, false
 	}
 	return state.sessionByIDPointer(state.activeSessionID)
-}
-
-// paintContextPanel paints what belongs to the window rather than the panel: a
-// dialog it raised. The panel itself is part of the workbench page.
-func (state *State) paintContextPanel(canvas *gfx.Canvas, size gfx.Size, workspace gfx.Rect) {
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || state.monitorDrawer(size) {
-		return
-	}
-	if context.Kind != layoutcore.ContextSFTP {
-		return
-	}
-	if size.Width >= contextDrawerAt {
-		// The divider between the panel and the workspace is the window's, not
-		// the panel's: paint its line and its drag target here, after the page.
-		base, width, _, _ := state.contextPanelLayout(size, context)
-		_, handleX := contextPanelRect(base, width, state.panelContextSide(sidePanelFiles))
-		thickness, color := float32(1), state.pal.line
-		if canvas.Pressed() == hitContextDivider {
-			thickness, color = 3, state.pal.accent
-		} else if canvas.Hovered() == hitContextDivider {
-			thickness, color = 3, state.pal.accent
-		}
-		line := gfx.Rect{X: handleX + (1-thickness)/2, Y: base.Y, Width: thickness, Height: base.Height}
-		if thickness > 1 {
-			canvas.Rounded(line, 1, color)
-		} else {
-			canvas.Fill(line, color)
-		}
-		hit := gfx.Rect{X: handleX - (paneDividerHitWidth-1)/2, Y: base.Y, Width: paneDividerHitWidth, Height: base.Height}
-		canvas.HitWithOptions(hitContextDivider, hit, state.messages.SFTPFiles, gfx.HitOptions{
-			Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal,
-		})
-	}
 }
 
 // paintEmptyContextPanelDetails paints the panel before a file list exists: the
@@ -725,8 +643,6 @@ func (state *State) declareEmptyContextSFTP(c ui.C) {
 			s.header = ui.Row(c).FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Gap(8).Items(ui.Center)
 			s.header.Children(func() {
 				ui.Text(c, messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
-				moveIcon, moveHint := state.sftpPanelMoveAction()
-				s.sideButton = state.declareIconButton(c, hitSFTPPanelSide, moveIcon, moveHint, false, iconButtonQuiet).Size(sftpHeaderButton, sftpHeaderButton)
 				s.closeButton = state.declareIconButton(c, hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet).Size(sftpHeaderButton, sftpHeaderButton)
 			})
 			if session != nil {
@@ -857,66 +773,6 @@ func (state *State) applyPaneSplitRatio(node layoutcore.NodeID, ratio float32) {
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
 	state.fitSFTP(state.viewport)
-}
-
-func (state *State) contextDividerPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if event.Kind == gfx.PointerDown && event.Target == hitContextDivider {
-		if event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone {
-			return gfx.EventResult{}, true
-		}
-		context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-		if !ok || !context.Open || event.Viewport.Width < contextDrawerAt {
-			return gfx.EventResult{}, true
-		}
-		state.draggedContextDivider = true
-		return state.dragContextDivider(event), true
-	}
-	if !state.draggedContextDivider {
-		return gfx.EventResult{}, false
-	}
-	switch event.Kind {
-	case gfx.PointerMove:
-		if event.Captured {
-			return state.dragContextDivider(event), true
-		}
-	case gfx.PointerUp:
-		result := state.dragContextDivider(event)
-		state.draggedContextDivider = false
-		state.save()
-		result.Handled = true
-		result.Focus = state.activeTerminalFocusHit()
-		return result, true
-	case gfx.PointerExit:
-		state.draggedContextDivider = false
-		return gfx.EventResult{Handled: true, Focus: state.activeTerminalFocusHit()}, true
-	}
-	return gfx.EventResult{Handled: true}, true
-}
-
-func (state *State) dragContextDivider(event gfx.PointerEvent) gfx.EventResult {
-	workspaceID := state.deck.ActiveWorkspace()
-	context, ok := state.deck.Context(workspaceID)
-	if !ok || !context.Open || event.Viewport.Width < contextDrawerAt {
-		return gfx.EventResult{Handled: true}
-	}
-	base, _, minimum, maximum := state.contextPanelLayout(event.Viewport, context)
-	width := event.X - base.X
-	if !state.panelOnLeft(sidePanelFiles) {
-		width = base.X + base.Width - 1 - event.X
-	}
-	width = min(max(width, minimum), maximum)
-	if width == context.Width {
-		return gfx.EventResult{Handled: true}
-	}
-	context.Width = min(max(width, layoutcore.MinContextWidth), layoutcore.MaxContextWidth)
-	state.sftpPanelWidth = context.Width
-	if state.deck.SetContext(workspaceID, context) != nil {
-		return gfx.EventResult{Handled: true}
-	}
-	state.refreshWorkspaceViews()
-	state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
-	state.fitSFTP(state.viewport)
-	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 // paneGroundFocus is where the keyboard goes when a pane's own ground — its bar,

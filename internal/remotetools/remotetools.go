@@ -26,6 +26,9 @@ var (
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
 	// ErrNoContainerRuntime means the server has neither Docker nor Podman.
 	ErrNoContainerRuntime = errors.New("remotetools: neither docker nor podman is installed")
+	// ErrContainerPermission means the engine is installed but its socket
+	// refuses the login user, which a privileged run can get past.
+	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
 	// ErrNoShell means none of the supported interactive shells could start.
 	ErrNoShell = errors.New("remotetools: no supported shell inside this container")
 	// ErrMalformed means the output was not what the command prints.
@@ -40,6 +43,12 @@ type Failure struct {
 
 func (failure *Failure) Error() string { return failure.Message }
 func (failure *Failure) Unwrap() error { return failure.Err }
+
+// Is lets errors.Is(err, ErrContainerPermission) recognize an engine that
+// refused the login user's access to its socket, whichever command hit it.
+func (failure *Failure) Is(target error) bool {
+	return target == ErrContainerPermission && containerPermissionDenied(failure.Message)
+}
 
 const (
 	maxOutput    = 1 << 20

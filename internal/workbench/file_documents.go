@@ -157,7 +157,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	if state.fileWindows.documents == nil {
 		state.fileWindows.documents = make(map[string]*fileDocument)
 	}
-	name := path.Base(location)
+	name := view.displayFilename(path.Base(location))
 	source := session.Title + " · " + session.Address
 	if local {
 		name = filepath.Base(location)
@@ -180,7 +180,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.SFTPUnavailable, components.ToastError)
 		return
 	}
-	d.openRemoteWorker(view.openFiles)
+	d.openRemoteWorker(view.acquireFiles())
 	if !d.worker.OpenDocument(location, d.previewLimitBytes()) {
 		delete(state.fileWindows.documents, key)
 		d.worker.Close()

@@ -93,13 +93,20 @@ one-time code, ends as "not verified" instead of failing.
 
 A host's **Command after login** (under Advanced) is typed into each new shell
 once it is ready for input, as if you had typed it, for example `cd /srv/app`
-or `sudo -i`. It is one line, and it stays out of the command history.
+or `sudo -i`. It stays out of the command history.
 
-To switch to root, use `sudo -i` as that command and add an autofill rule for
-the password prompt: **Settings > Terminal > Autofill rules** has a **sudo
-preset** (answers with the host's saved password) and a **su preset** (answers
-with a fixed text kept in the vault, such as root's password). A rule starts
-off, and asks once per session before it first sends anything.
+To switch to root with `su`, put one command per line (for example `su - root`
+and then the command to run as root) and save root's password in **Password for
+login command**, which appears once a line starts with `su`. Motty answers the `Password:` prompt that the login command
+raises, once per command line, and the lines after it run as root. The password
+is kept encrypted in the vault under that host, so every host can have its own.
+It is never sent to `sudo` or nested `ssh` prompts, which belong to other
+accounts.
+
+For `sudo -i`, add an autofill rule for the password prompt: **Settings >
+Terminal > Autofill rules** has a **sudo preset** that answers with the host's
+saved password. A rule starts off, and asks once per session before it first
+sends anything.
 
 ## Organising hosts
 
@@ -110,9 +117,9 @@ Hosts can be grouped, tagged and searched.
 Open **Import > Import from** and choose the client, then the file or folder it
 saved.
 Motty takes each session's name, folder, address, port and user; protocols it
-cannot open are counted as skipped. Electerm and Netcatty exports may also
-contain readable SSH login passwords. When they do, Motty asks whether to save
-them in its vault or import connections only. See the Tabby options below for
+cannot open are counted as skipped. Electerm, Netcatty and Remote Desktop
+Manager exports may also contain readable SSH login passwords. When they do,
+Motty asks whether to save them in its vault or import connections only. See the Tabby options below for
 importing keys and unlocking the Vault. A host whose name, address, user and
 port are already saved is not duplicated. Imported passwords fill missing
 values and preserve any saved password.
@@ -121,6 +128,7 @@ values and preserve any saved password.
 | --- | --- |
 | OpenSSH config | `~/.ssh/config` (**Import > Import SSH Config**) |
 | WinSCP | `WinSCP.ini` (**Import/Export > Import from > WinSCP**) |
+| Remote Desktop Manager | The JSON file exported from Remote Desktop Manager. |
 | PuTTY | On Windows, a registry export: `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`. On Linux and macOS, the files in `~/.putty/sessions`. |
 | Xshell | The `.xsh` session files, or the `.xts` archive Xshell exports. |
 | MobaXterm | The `.mxtsessions` file exported from the sessions panel, or `MobaXterm.ini`. |
@@ -149,6 +157,8 @@ reads SSH login passwords. Keys and passphrases stored only inside the
 Tabby Vault require separate setup.
 
 Electerm and Netcatty write saved passwords into the export in clear text.
+Remote Desktop Manager obfuscates them with a key built into every copy of the
+app, so Motty reads them back the same way.
 Choosing to save passwords encrypts eligible SSH passwords in Motty's vault,
 but does not erase the export. Protect or delete the file when you are done.
 Xterminal and XPipe encrypt their saved passwords and keys, so importing their
@@ -159,6 +169,12 @@ silently dropping characters. If a BOM-less file can be read as both UTF-8 and
 GB18030, Motty shows the differing names and asks you to choose before saving
 any hosts. If several selected files have an encoding ambiguity, import them
 one at a time so each can be decoded correctly.
+
+Remote Desktop Manager import reads SSH Shell entries and keeps their names,
+folders, addresses, ports and users. Entries of other types are counted as
+skipped. An entry that uses a private key is imported without a password. A
+password that Remote Desktop Manager stores in any other protected form cannot
+be read and is left out.
 
 WinSCP import reads SFTP and SCP sites from the INI file and keeps their names,
 folders, addresses, users, ports, and local key paths. A site that uses a SOCKS5 or HTTP proxy keeps it as an outbound proxy, and a

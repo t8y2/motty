@@ -74,6 +74,8 @@ const (
 const (
 	hostPasswordPart = "password"
 	hostOTPPart      = "otp"
+	// hostLoginPasswordPart answers the password prompt of a login command.
+	hostLoginPasswordPart = "login-password"
 )
 
 func hostSecretName(catalogID, part string) string { return "host:" + catalogID + ":" + part }

@@ -1,0 +1,41 @@
+# lang: en
+# End to end (issue #1889): the error line of the files panel is cut to one
+# line, so its tooltip shows it whole and a click copies it whole. A directory with no
+# permissions makes the local listing fail with a long path in the message.
+#
+#   mkdir -p /tmp/i1889-locked/khglreport/WEB-INF/classes/com/example/report/very-long-dir-name
+#   chmod 000 /tmp/i1889-locked/khglreport/WEB-INF/classes/com/example/report/very-long-dir-name
+#   cd tools/e2esshd && go build -o /tmp/e2esshd . && /tmp/e2esshd 2889
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   MOTTY_HEAD=/tmp/motty-head python3 tools/headless_drive.py "$(mktemp -d)" \
+#     tools/e2e/sftp_error_copy_e2e.txt
+click "Search"
+type tester@127.0.0.1:2889
+click "Connect"
+waitfor "Trust this host" 5000
+click "Connect Once"
+waitfor "Password" 5000
+type secret
+key enter
+settle 2500
+key cmd+shift+s
+settle 1500
+click "Show this computer's files"
+settle 800
+click "Folder path"
+key cmd+a
+type /private/tmp/i1889-locked/khglreport/WEB-INF/classes/com/example/report
+key enter
+settle 1000
+dblclick "very-long-dir-name"
+settle 1500
+shot /tmp/i1889-after.png
+expect text "SFTP error: open /private/tmp/i1889-locked/khglrep"
+move 60 880
+settle 1200
+shot /tmp/i1889-after-tooltip.png
+click 60 880
+settle 300
+expect text "Error copied to the clipboard"
+clip
+shot /tmp/i1889-after-copied.png

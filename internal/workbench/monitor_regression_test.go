@@ -479,18 +479,8 @@ func TestMonitorHeaderOrderAndWidths(t *testing.T) {
 	if !ok {
 		t.Fatal("close action is missing")
 	}
-	moveHit, ok := canvasHitByID(&canvas, hitMonitorSide)
-	if !ok {
-		t.Fatal("move action is missing")
-	}
-	if closeHit.Bounds.X <= moveHit.Bounds.X {
-		t.Fatalf("close %v is not right of move %v", closeHit.Bounds, moveHit.Bounds)
-	}
 	if closeHit.Bounds.X != b.X+b.Width-34 || closeHit.Bounds.Width != 24 {
 		t.Fatalf("close at %v, want the right edge %v", closeHit.Bounds, b.X+b.Width-34)
-	}
-	if moveHit.Bounds.X != b.X+b.Width-64 || moveHit.Bounds.Width != 24 {
-		t.Fatalf("move at %v, want %v", moveHit.Bounds, b.X+b.Width-64)
 	}
 	title, ok := canvasTextIn(&canvas, state.messages.Monitor.Title, gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: infoBarHeight})
 	if !ok {

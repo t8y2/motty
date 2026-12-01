@@ -43,11 +43,13 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
 		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
 		{"save-output", hitTerminalSaveOutput, iconSave},
+		{"encoding", hitTerminalEncoding, iconGlobe},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
 		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"remote-tools", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
+		{"mux", hitMuxToggle, iconPanelsTopLeft},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -272,15 +274,22 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 	case hitToolbarLatency:
 		return m.Tools.LatencyRow
 	case hitProcessToolsOpen:
-		return m.Tools.RemoteTabProcesses
+		// The tools panel holds containers as well as processes, and the sidebar
+		// entry names it after both: the toolbar button is the same panel, so the
+		// customization list wears the same name.
+		return m.Tools.RemoteMenu
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:
 		return state.noteText("Notes", "笔记")
+	case hitMuxToggle:
+		return m.Mux.Title
 	case hitTerminalRecord:
 		return m.TipRecordStart
 	case hitTerminalSaveOutput:
 		return m.Tools.MenuSaveOutput
+	case hitTerminalEncoding:
+		return m.Tools.MenuEncoding
 	case hitTerminalRecordingExport:
 		return m.RecordingExport
 	case hitConnExport:

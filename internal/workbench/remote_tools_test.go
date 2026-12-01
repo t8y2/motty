@@ -46,6 +46,9 @@ type remoteServer struct {
 	mu       sync.Mutex
 	commands []string
 	failures map[string]error
+	// psFailureOutput is what a failing docker ps prints; empty means the
+	// missing-docker line.
+	psFailureOutput string
 	// containers replaces the default container fixture when non-empty, so a
 	// test can show a container appearing while a tool window stays open.
 	containers           string
@@ -187,6 +190,9 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 		return []byte(processFixture), nil
 	case strings.Contains(command, "docker ps -a"):
 		if err := server.failures["docker ps"]; err != nil {
+			if server.psFailureOutput != "" {
+				return []byte(server.psFailureOutput), err
+			}
 			return []byte("sh: 1: docker: not found"), err
 		}
 		if server.containers != "" {
@@ -878,5 +884,22 @@ func TestRemoteToolsOpensOnTheContainersTab(t *testing.T) {
 	}
 	if remoteTabChoices[0] != remoteContainers || remoteTabChoices[len(remoteTabChoices)-1] != remoteProcesses {
 		t.Fatalf("tab strip order is %v", remoteTabChoices)
+	}
+}
+
+func TestRemoteToolsOfferSudoWhenTheDockerSocketRefusesTheUser(t *testing.T) {
+	state, server, _ := openRemoteToolsDialog(t)
+	server.failures["docker ps"] = errors.New("exit status 1")
+	server.psFailureOutput = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock\n"
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if !state.remote.failed || !state.remote.needsPrivilege || state.remote.noDocker {
+		t.Fatalf("failed %v, needsPrivilege %v, noDocker %v", state.remote.failed, state.remote.needsPrivilege, state.remote.noDocker)
+	}
+	server.psFailureOutput = ""
+	state.refreshRemoteToolsExplicit()
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if state.remote.needsPrivilege || !state.remote.noDocker {
+		t.Fatalf("a missing docker kept the privilege offer: %v", state.remote.needsPrivilege)
 	}
 }

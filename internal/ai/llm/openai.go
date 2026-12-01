@@ -130,6 +130,11 @@ type oaMessage struct {
 	Content    oaContent    `json:"content"`
 	ToolCalls  []oaToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string       `json:"tool_call_id,omitempty"`
+	// ReasoningContent returns an assistant turn's chain of thought to the
+	// provider that wrote it. Thinking-mode providers (DeepSeek, Moonshot)
+	// read the next step of a tool turn from it, and DeepSeek refuses a
+	// request that carries tools without it.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type oaTool struct {
@@ -207,6 +212,7 @@ func (p *openAI) buildBody(req Request) ([]byte, error) {
 			if m.Text != "" || len(m.ToolCalls) == 0 {
 				om.Content = oaContent{text: str(m.Text)}
 			}
+			om.ReasoningContent = reasoningContent(m.Thinking)
 			for _, tc := range m.ToolCalls {
 				args, err := validateArgs(tc.Arguments)
 				if err != nil {
@@ -236,6 +242,21 @@ func (p *openAI) buildBody(req Request) ([]byte, error) {
 			Function: oaToolFunc{Name: t.Name, Description: t.Description, Parameters: schema}})
 	}
 	return json.Marshal(out)
+}
+
+// reasoningContent is the chain of thought a Chat Completions stream
+// reported, joined for the next request. Blocks that came from another API,
+// where the text is only a summary, carry a signature or are redacted and are
+// not the provider's own words.
+func reasoningContent(blocks []ThinkingBlock) string {
+	var parts []string
+	for _, b := range blocks {
+		if b.Redacted || b.Signature != "" || b.Text == "" {
+			continue
+		}
+		parts = append(parts, b.Text)
+	}
+	return strings.Join(parts, "")
 }
 
 func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) {
@@ -370,6 +391,9 @@ type oaHandler struct {
 	// (or called natively) never runs twice.
 	reasoning      dsmlFilter
 	reasoningCalls []ToolCall
+	// thought is the thinking channel as the provider wrote it, kept to be
+	// sent back with the turn.
+	thought strings.Builder
 	// toolSent says a tool call already left this turn, and texted says the
 	// content channel published prose.
 	toolSent bool
@@ -451,6 +475,13 @@ func (h *oaHandler) finish(em *emitter) error {
 	}
 	if h.recovered && (h.stop == "" || h.stop == "stop") {
 		h.stop = "tool_calls"
+	}
+	if h.thought.Len() > 0 {
+		block := ThinkingBlock{Text: h.thought.String()}
+		h.thought.Reset()
+		if err := em.send(Event{Kind: EventThinking, Thinking: &block}); err != nil {
+			return err
+		}
 	}
 	return em.send(Event{Kind: EventDone, Usage: h.usage, StopReason: h.stop})
 }
@@ -586,6 +617,7 @@ func (h *oaHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		r = ch.Delta.Reasoning
 	}
 	if r != "" {
+		h.thought.WriteString(r)
 		if err := h.reasoningText(r, em); err != nil {
 			return false, err
 		}

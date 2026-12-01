@@ -301,9 +301,8 @@ func (state *State) finishStalePasteReview() {
 	state.status = state.messages.PasteReview.Stale
 }
 
-// pasteReviewKey routes the dialog's keys. The editor keeps every key the text
-// system needs (characters, Enter, the input method); only movement inside the
-// wrapped preview is handled here. Tab is always left to the focus scope.
+// pasteReviewKey leaves footer navigation to the dialog and handles movement
+// within the wrapped preview. The editor keeps text input, Enter and the input method.
 func (state *State) pasteReviewKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalPasteReview {
 		return gfx.EventResult{}, false
@@ -326,13 +325,21 @@ func (state *State) pasteReviewKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
-	if !event.Repeat && !event.Release && event.Modifiers == 0 {
-		switch {
-		case event.Key == gfx.KeyEscape:
-			state.clickPasteReview(hitPasteReviewCancel)
-		case (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) &&
-			(event.Target == hitPasteReviewWhole || event.Target == hitPasteReviewLines || event.Target == hitPasteReviewCancel):
-			state.clickPasteReview(event.Target)
+	if !event.Release && event.Modifiers == 0 {
+		footer := event.Target == hitPasteReviewWhole || event.Target == hitPasteReviewLines || event.Target == hitPasteReviewCancel
+		switch event.Key {
+		case gfx.KeyLeft, gfx.KeyRight, gfx.KeyHome, gfx.KeyEnd:
+			if footer {
+				return gfx.EventResult{}, true
+			}
+		case gfx.KeyEscape:
+			if !event.Repeat {
+				state.clickPasteReview(hitPasteReviewCancel)
+			}
+		case gfx.KeyEnter, gfx.KeySpace:
+			if footer && !event.Repeat {
+				state.clickPasteReview(event.Target)
+			}
 		}
 	}
 	return gfx.EventResult{Handled: event.Key != gfx.KeyTab, Repaint: true}, true

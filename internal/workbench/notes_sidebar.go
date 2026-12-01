@@ -291,11 +291,6 @@ func (s *State) noteSidebarKey(e gfx.KeyEvent) gfx.EventResult {
 	v := s.noteSidebarState()
 	n := &v.content
 	p := &n.page
-	if result := p.panel.Key(e); result.Handled {
-		s.noteSidebarAfterLayout(n)
-		s.save()
-		return result
-	}
 	if result := p.side.Key(e); result.Handled {
 		s.noteSidebarAfterLayout(n)
 		s.save()

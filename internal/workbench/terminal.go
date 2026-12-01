@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
@@ -90,8 +91,11 @@ type terminal struct {
 	// encoding is the remote charset of this shell; empty is UTF-8. decoder
 	// streams its bytes to UTF-8, keeping a partial multibyte character until
 	// the next read completes it. It is nil for a UTF-8 shell.
-	encoding string
-	decoder  *charset.Decoder
+	encoding         string
+	decoder          *charset.Decoder
+	encodingHintFmt  string
+	encodingHintKey  string
+	encodingHintText string
 	// backspace is the byte the Backspace key sends: DEL unless the session's
 	// host chose Ctrl+H. Zero is that default, which a terminal with no session
 	// of its own (the AI CLI sign-in) sends.
@@ -151,11 +155,10 @@ type terminal struct {
 	railIDs               [maxBarTools]gfx.ID // ordered controls for roving keyboard focus
 	railEnabled           [maxBarTools]bool   // disabled actions stay visible but leave the keyboard order
 	railCount             int
-	barDragging           bool          // the scrollbar thumb is held
-	barGrab               float32       // where on the thumb it was taken
-	barOffset             int           // view offset the scrollbar last saw, to notice the view moving
-	barSince              time.Duration // when the scrollbar was last lit
-	barLit                bool          // the scrollbar is lit or still lingering
+	scrollDrag            base.ScrollState // the bar's gesture, driven by viva's scrollbar drag
+	barOffset             int              // view offset the scrollbar last saw, to notice the view moving
+	barSince              time.Duration    // when the scrollbar was last lit
+	barLit                bool             // the scrollbar is lit or still lingering
 
 	// label is the accessible name of the terminal, rebuilt only when the
 	// language or the address it is made from changes.
@@ -245,6 +248,9 @@ type terminal struct {
 	keyedSincePrompt bool
 	// autofill is what the autofill rules need to know of this terminal.
 	autofill autofill.Watcher
+	// loginPassword is the window in which a login command line may be answered
+	// with the host's login command password (see login_password.go).
+	loginPassword loginPasswordWatch
 	// passwordHint is the recognised account password prompt: set
 	// while that line is still under the cursor and nothing was sent since.
 	passwordHint string
@@ -326,6 +332,8 @@ type terminalSync struct {
 	lines               []term.Row
 	cursor              term.Cursor
 	cols, visible, rows int
+	scrollback          int
+	viewOffset          int
 	alt                 bool
 }
 
@@ -372,6 +380,7 @@ func (t *terminal) holdSync(on bool) {
 	cols, rows := t.screen.Size()
 	held := &t.syncBuf
 	held.cols, held.cursor, held.alt = cols, t.screen.Cursor(), t.screen.Modes().AltScreen
+	held.scrollback, held.viewOffset = t.screen.Scrollback(), t.screen.ViewOffset()
 	// The snapshot keeps the context the live view would read around its
 	// edges, so a held frame highlights wrapped lines as the live one does.
 	first, last := t.screen.ViewLine(0), t.screen.ViewLine(rows-1)
@@ -432,6 +441,24 @@ func (t *terminal) presentedAltScreen() bool {
 		return t.sync.alt
 	}
 	return t.screen.Modes().AltScreen
+}
+
+// presentedScrollback reports the scrollback of the frame on screen,
+// which is the synchronized-update snapshot while one is held.
+func (t *terminal) presentedScrollback() int {
+	if t.sync != nil {
+		return t.sync.scrollback
+	}
+	return t.screen.Scrollback()
+}
+
+// presentedViewOffset reports how far the frame on screen is scrolled
+// back from the bottom, using the snapshot while one is held.
+func (t *terminal) presentedViewOffset() int {
+	if t.sync != nil {
+		return t.sync.viewOffset
+	}
+	return t.screen.ViewOffset()
 }
 
 func (t *terminal) presentedRow(row int) term.Row {
@@ -530,7 +557,8 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptToken(session.term.folderToken)
 	session.term.screen.SetDefaultCursor(state.terminalCursorStyle.termCursorStyle())
 	session.term.screen.SetCursorFromProgram(state.terminalCursorProgram)
-	session.term.openLink = state.openTerminalLink
+	sessionID := session.ID
+	session.term.openLink = func(target string) { state.openSessionLink(sessionID, target) }
 	session.term.clock = state.now
 	session.term.adoptIdleClock()
 	// An image decoded off the window thread asks for the frame that shows it.
@@ -540,7 +568,6 @@ func (state *State) configureTerminal(session *Session) {
 	state.stampTerminal(session.term)
 	state.reportTerminalColors(session.term)
 	state.installTerminalHandlers(session)
-	sessionID := session.ID
 	session.term.screen.SetSyncHold(func(on bool) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			current.term.holdSync(on)
@@ -740,15 +767,16 @@ func (t *terminal) powerShellLineEditorOwnsInput() bool {
 	return !t.folderIntegrationSeen || t.inputLine
 }
 
-// setEncoding chooses the charset of the shell's byte stream. It is called once
-// the shell is attached, before its first output is drained. A UTF-8 (or empty)
-// encoding needs no decoder at all.
+// setEncoding chooses the charset of the shell's byte stream. It is called when
+// a shell is attached and may also be called while the session is live to
+// switch encodings on the fly. A UTF-8 (or empty) encoding needs no decoder.
 func (t *terminal) setEncoding(encoding string) {
+	encoding = hostEncoding(encoding)
 	if encoding == t.encoding && (encoding == "" || t.decoder != nil) {
 		return
 	}
 	t.encoding = encoding
-	if encoding == "" || encoding == charset.UTF8 {
+	if encoding == "" {
 		t.decoder = nil
 		return
 	}
@@ -1422,7 +1450,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 			break
 		}
 	}
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn()) {
+	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
 	switch {
@@ -1526,7 +1554,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn()) {
+	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		t.autofill.Output(state.now())
 	}
 	if !hidden {
@@ -1558,13 +1586,21 @@ func (state *State) shellEnded(session *Session) {
 	}
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
 	err := t.shell.Err()
+	shellExit := -1
+	var exit interface{ ExitStatus() int }
+	switch {
+	case err == nil:
+		shellExit = 0
+	case errors.As(err, &exit):
+		shellExit = exit.ExitStatus()
+	}
 	t.shell.Close()
 	t.shell = nil
 	t.stopIdleKeepAlive()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
-	t.finishExec(endShell)
+	t.endExecWithShell(shellExit)
 	t.releasePromptWait()
 	t.recording.stop()
 	t.ended = true
@@ -1579,9 +1615,8 @@ func (state *State) shellEnded(session *Session) {
 		m := state.messages
 		t.write([]byte("\r\n"))
 		line := m.SessionEnded
-		var exit interface{ ExitStatus() int }
-		if errors.As(err, &exit) && exit.ExitStatus() != 0 {
-			line = fmt.Sprintf(m.SessionEndedStatusFmt, exit.ExitStatus())
+		if shellExit > 0 {
+			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
 		t.say(sgrMuted, line)
 		t.say(sgrMuted, m.SessionReconnectHint)
@@ -2226,8 +2261,9 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 }
 
 // terminalKey encodes keys left unclaimed by the application shortcut routes.
-// Unclaimed Command chords are forwarded after kitty keyboard negotiation;
-// macOS Command line edits keep their existing behavior.
+// Unclaimed Command chords are forwarded after kitty keyboard negotiation. On
+// macOS, before that, Command+Left, Command+Right and Command+Backspace are
+// line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	t := session.term
 	handled := gfx.EventResult{Handled: true}
@@ -2256,8 +2292,26 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			t.noteAcceptedKey(event)
 			return handled
 		}
-		if letter, ok := term.CommandLineEdit(event.Key, event.Modifiers); ok && keymap.Primary == gfx.ModifierMeta {
-			event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyUnknown, gfx.ModifierControl, letter, ""
+		if letter, ok := term.CommandLineEdit(event.Key, event.Modifiers); ok && keymap.Primary == gfx.ModifierMeta &&
+			t.screen.KeyboardFlags() == 0 {
+			// The macOS line edit applies only where the program negotiated no
+			// keyboard protocol; one that did receives the real Super chord
+			// below. A shell reads them as the Control chords it binds. A
+			// full-screen program has no such convention (Ctrl+A and Ctrl+E mean
+			// something else in vim, Ctrl+U in less and nano), but every one of
+			// them knows Home and End.
+			switch {
+			case !t.screen.Modes().AltScreen:
+				event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyUnknown, gfx.ModifierControl, letter, ""
+			case event.Key == gfx.KeyLeft:
+				event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyHome, 0, "", ""
+			case event.Key == gfx.KeyRight:
+				event.Key, event.Modifiers, event.Text, event.Typed = gfx.KeyEnd, 0, "", ""
+			default:
+				// No key stands for deleting back to the line start there, so
+				// the chord stays with the application like any other.
+				return handled
+			}
 		} else if t.screen.KeyboardFlags() == 0 || state.shortcutBound(event) {
 			// A chord the application has bound belongs to it even where the
 			// action does not apply: the router has already declined it for this

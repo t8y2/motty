@@ -517,7 +517,7 @@ func TestCommandSidebarMovesBesideHostsAndRemembersItsSide(t *testing.T) {
 	}
 	size := state.viewport
 	frame := state.toolbarDockFrame(size, true)
-	hostEdge := frame.X + state.hostsPanelExtent(frame.Width)
+	hostEdge := state.windowDockPlan(size).at[sidePanelHosts].Divider.Right()
 	right := state.commands.bar
 	if right.X+right.Width != frame.X+frame.Width {
 		t.Fatalf("existing preferences should open on the right: %+v", right)

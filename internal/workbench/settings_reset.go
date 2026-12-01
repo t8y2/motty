@@ -1,0 +1,186 @@
+package workbench
+
+import (
+	"reflect"
+	"strings"
+	"sync"
+)
+
+// Restore defaults puts one settings page's options back to what a state with
+// nothing saved holds (State.pristine). It is the page's options only: the
+// records a page also lists (hosts, credentials, highlight and autofill rules,
+// proxy profiles, snippets, shortcuts) are the user's data, and the proxy
+// settings carry an address and a password, so none of them is touched.
+
+var hitSettingsRestoreDefaults = tree.ID(settingsHits, "restore-defaults")
+
+// settingsDefaults names what a page's Restore defaults resets: the saved
+// fields by their keys in savedState, and the few options that share a record
+// with something the page keeps (extra).
+type settingsDefaults struct {
+	fields []string
+	extra  func(saved *savedState, pristine *savedState)
+}
+
+var (
+	generalDefaults = settingsDefaults{
+		fields: []string{
+			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav",
+			"background_output_alerts", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
+		},
+		extra: func(saved, pristine *savedState) {
+			// The tools' layout and docking go back; where the terminal's tools sit
+			// is Appearance's choice and stays in the same record.
+			layout := savedToolbars{PanelSides: true}
+			if pristine.Toolbars != nil {
+				layout = *pristine.Toolbars
+			}
+			if saved.Toolbars != nil {
+				layout.Position, layout.Size = saved.Toolbars.Position, saved.Toolbars.Size
+			}
+			saved.Toolbars = &layout
+		},
+	}
+	appearanceDefaults = settingsDefaults{
+		fields: []string{
+			"theme", "appearance_follow_terminal", "terminal_transparency", "corners", "icon_color",
+			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
+			"toast_position", "terminal_toolbar_position", "tab_orientation",
+			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
+		},
+		extra: func(saved, pristine *savedState) {
+			if saved.Toolbars != nil && pristine.Toolbars != nil {
+				saved.Toolbars.Position = pristine.Toolbars.Position
+			}
+		},
+	}
+	terminalDefaults = settingsDefaults{fields: []string{
+		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
+		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
+		"terminal_line_height", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
+		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
+		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
+		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
+		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
+		"terminal_paste_confirm_off", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
+		"terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
+		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
+		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode",
+	}}
+	connectionDefaults = settingsDefaults{fields: []string{
+		"connection_timeout_seconds", "connection_keepalive_seconds", "connection_keepalive_off",
+		"connection_reconnect", "restore_connect", "share_connections", "startup_local", "startup_shell",
+		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
+		"ssh_browser",
+	}}
+	filesDefaults = settingsDefaults{fields: []string{
+		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
+		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
+		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
+		"default_editor", "custom_editor_path",
+	}}
+)
+
+// settingsDefaultsFor is what a category's Restore defaults resets; the other
+// categories have no such button.
+func settingsDefaultsFor(category settingsCategory) (*settingsDefaults, bool) {
+	switch category {
+	case settingsGeneral:
+		return &generalDefaults, true
+	case settingsAppearance:
+		return &appearanceDefaults, true
+	case settingsTerminal:
+		return &terminalDefaults, true
+	case settingsConnection:
+		return &connectionDefaults, true
+	case settingsFiles:
+		return &filesDefaults, true
+	}
+	return nil, false
+}
+
+// savedFieldIndex maps a savedState field's key to its place in the struct.
+var savedFieldIndex = sync.OnceValue(func() map[string]int {
+	kind := reflect.TypeFor[savedState]()
+	index := make(map[string]int, kind.NumField())
+	for field := range kind.NumField() {
+		name, _, _ := strings.Cut(kind.Field(field).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			index[name] = field
+		}
+	}
+	return index
+})
+
+// apply puts the category's options in saved back to those of pristine.
+func (defaults *settingsDefaults) apply(saved, pristine *savedState) {
+	index := savedFieldIndex()
+	target, source := reflect.ValueOf(saved).Elem(), reflect.ValueOf(pristine).Elem()
+	for _, name := range defaults.fields {
+		if field, ok := index[name]; ok {
+			target.Field(field).Set(source.Field(field))
+		}
+	}
+	if defaults.extra != nil {
+		defaults.extra(saved, pristine)
+	}
+}
+
+// confirmRestoreSettingsDefaults asks before the shown page's options are
+// replaced: they are many, and a choice made over a long time is not coming back.
+func (state *State) confirmRestoreSettingsDefaults() {
+	category := state.settingsCategory
+	if _, ok := settingsDefaultsFor(category); !ok {
+		return
+	}
+	m := state.messages
+	state.openForm(formDialog{
+		title: m.SettingsRestoreDefaultsTitle, description: m.SettingsRestoreDefaultsBody, submit: m.SettingsRestoreDefaults,
+		run: func(state *State, _ *formDialog) string {
+			state.restoreSettingsDefaults(category)
+			return ""
+		},
+	})
+}
+
+// restoreSettingsDefaults replaces the category's options with the defaults and
+// applies them as a settings reload would, then saves. Everything else in the
+// state goes through unchanged.
+func (state *State) restoreSettingsDefaults(category settingsCategory) {
+	defaults, ok := settingsDefaultsFor(category)
+	if !ok {
+		return
+	}
+	language, position := state.language, state.terminalToolbarPosition
+	saved := state.snapshot()
+	defaults.apply(&saved, &state.pristine)
+	if state.elevated {
+		saved.TerminalOnly = state.terminalOnly // an elevated window is only ever a terminal
+	}
+	state.restoreSettings(saved)
+	state.validateTerminalFont()
+	state.validateInterfaceFont()
+	// The page's own choices apply what they wrote to what is already open; so
+	// does the page's restore.
+	if state.language != language {
+		state.applyLanguage()
+	}
+	if state.terminalToolbarPosition != position {
+		state.applyTerminalToolbarPosition()
+	}
+	switch category {
+	case settingsGeneral:
+		if state.options.SetTrayIcon != nil {
+			state.options.SetTrayIcon(!state.trayIconOff)
+		}
+	case settingsTerminal:
+		state.applyTerminalPadding()
+		state.applyTerminalGutter()
+	case settingsConnection:
+		state.applyReconnectPolicy()
+	case settingsFiles:
+		state.applySFTPSettings()
+		state.invalidateSFTPWindows()
+	}
+	state.save()
+}

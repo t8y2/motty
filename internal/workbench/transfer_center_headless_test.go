@@ -186,6 +186,210 @@ func TestTransferCenterCompactCardDoesNotStealFocusOrConsumeOutsidePress(t *test
 	}
 }
 
+func TestTransferCenterHoverPreviewPreservesFocusAndClickSemantics(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	populateTransferPreview(state)
+	state.transfers.close()
+	state.activeSection = sectionTerminal
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 900, Height: 600, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Wait(100 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	terminalID := state.activeTerminalFocusHit()
+	if terminalID.IsZero() || view.Snapshot().Focused != terminalID {
+		t.Fatalf("fixture did not start with terminal focus: focused=%v terminal=%v", view.Snapshot().Focused, terminalID)
+	}
+	trigger, ok := findSnapshotHit(view.Snapshot(), hitTransferCenter)
+	if !ok || trigger.Hint == "" || trigger.Label == "" {
+		t.Fatalf("transfer trigger lost its accessible name or hint: %+v", trigger)
+	}
+	move := func(hit gfx.Hit) {
+		t.Helper()
+		if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click := func(hit gfx.Hit) {
+		t.Helper()
+		if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Wait(16 * time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hover := func() {
+		t.Helper()
+		move(trigger)
+		if err := view.Wait(transferHoverOpenDelay + 100*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if !state.transfers.hoverOpen || state.transfers.open {
+			t.Fatal("hovering the transfer tool did not open its preview")
+		}
+		if view.Snapshot().Focused != terminalID {
+			t.Fatalf("hover preview stole terminal focus: focused=%v terminal=%v", view.Snapshot().Focused, terminalID)
+		}
+	}
+
+	hover()
+	card, ok := findSnapshotHit(view.Snapshot(), hitTransfersHoverCard)
+	if !ok {
+		t.Fatal("hover preview has no card hit")
+	}
+	move(card)
+	if err := view.Wait(transferHoverCloseDelay + 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !state.transfers.hoverOpen {
+		t.Fatal("moving from the tool into the card closed the preview")
+	}
+	expand, ok := findSnapshotHit(view.Snapshot(), hitTransfersExpand)
+	if !ok {
+		t.Fatal("hover preview has no details action")
+	}
+	click(expand)
+	if !state.transfers.open || state.transfers.compact || state.transfers.hoverOpen {
+		t.Fatal("details action did not open the full transfer center")
+	}
+	close, ok := findSnapshotHit(view.Snapshot(), hitTransfersClose)
+	if !ok {
+		t.Fatal("full transfer center has no close action")
+	}
+	click(close)
+
+	hover()
+	click(trigger)
+	if !state.transfers.open || state.transfers.compact || state.transfers.hoverOpen {
+		t.Fatal("clicking the tool while previewing toggled the preview closed instead of opening the center")
+	}
+	close, _ = findSnapshotHit(view.Snapshot(), hitTransfersClose)
+	click(close)
+
+	hover()
+	previewClose, ok := findSnapshotHit(view.Snapshot(), hitTransfersClose)
+	if !ok {
+		t.Fatal("hover preview has no close action")
+	}
+	click(previewClose)
+	if state.transfers.open || state.transfers.hoverOpen {
+		t.Fatal("preview close action did not close only the preview")
+	}
+
+	hover()
+	if err := view.Driver().Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Wait(16 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if state.transfers.hoverOpen {
+		t.Fatal("Escape did not close the hover preview")
+	}
+}
+
+func TestTransferCenterHoverPreviewFollowsToolbarDock(t *testing.T) {
+	for _, test := range []struct {
+		zone   toolbarDockZone
+		side   string
+		width  int
+		height int
+	}{
+		{toolbarDockTop, "top", 900, 700},
+		{toolbarDockSideTop, "right", 900, 700},
+		{toolbarDockSideBottom, "right", 560, 420},
+		{toolbarDockLeftTop, "left", 560, 420},
+		{toolbarDockLeftBottom, "left", 560, 420},
+		{toolbarDockBottom, "bottom", 560, 420},
+		{toolbarDockBottomRight, "bottom", 560, 420},
+	} {
+		t.Run(string(test.zone), func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			populateTransferPreview(state)
+			state.transfers.close()
+			state.activeSection = sectionTerminal
+			// Keep the trigger visible even in the narrow fixture, whose bars
+			// otherwise move later actions into their overflow menu.
+			before := gfx.ID{}
+			for _, placed := range state.toolbars.dock {
+				if placed.Zone == test.zone {
+					if spec, ok := toolbarSpecFor(placed.Group, placed.Key); ok {
+						before = spec.id
+						break
+					}
+				}
+			}
+			state.moveToolbarDockTool(hitTransferCenter, test.zone, before, true)
+			size := gfx.Size{Width: float32(test.width), Height: float32(test.height)}
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Title: "Motty", Width: int(size.Width), Height: int(size.Height), Tree: Tree(),
+				Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll,
+			}), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			if err := view.Wait(100 * time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			trigger, ok := findSnapshotHit(view.Snapshot(), hitTransferCenter)
+			if !ok {
+				t.Fatalf("transfer tool missing from %s dock", test.zone)
+			}
+			if err := view.Move(trigger.Bounds.X+trigger.Bounds.Width/2, trigger.Bounds.Y+trigger.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Wait(transferHoverOpenDelay + 120*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			if !state.transfers.hoverOpen {
+				t.Fatalf("hover preview did not open from %s dock", test.zone)
+			}
+			card := state.transfers.surface
+			area := state.transferCenterArea()
+			writeTransferPreview(t, view, card, fmt.Sprintf("transfer-hover-%s.png", test.zone))
+			if card.Width <= 0 || card.Height <= 0 || card.X < area.X-1 || card.Y < area.Y-1 ||
+				card.X+card.Width > area.X+area.Width+1 || card.Y+card.Height > area.Y+area.Height+1 {
+				t.Fatalf("preview leaves workspace: card=%+v area=%+v", card, area)
+			}
+			switch test.side {
+			case "top":
+				if card.Y < trigger.Bounds.Y+trigger.Bounds.Height {
+					t.Fatalf("top preview is not below its trigger: card=%+v trigger=%+v", card, trigger.Bounds)
+				}
+			case "bottom":
+				if card.Y+card.Height > trigger.Bounds.Y {
+					t.Fatalf("bottom preview is not above its trigger: card=%+v trigger=%+v", card, trigger.Bounds)
+				}
+			case "left":
+				if card.X < trigger.Bounds.X+trigger.Bounds.Width {
+					t.Fatalf("left preview is not right of its trigger: card=%+v trigger=%+v", card, trigger.Bounds)
+				}
+			case "right":
+				if card.X+card.Width > trigger.Bounds.X {
+					t.Fatalf("right preview is not left of its trigger: card=%+v trigger=%+v", card, trigger.Bounds)
+				}
+			}
+			if err := view.Move(card.X+card.Width/2, card.Y+card.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Wait(transferHoverCloseDelay + 80*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			if !state.transfers.hoverOpen {
+				t.Fatalf("preview from %s dock closed while the pointer was inside it", test.zone)
+			}
+		})
+	}
+}
+
 func TestTransferCenterCompactCardExpandsAndFitsSmallWindows(t *testing.T) {
 	for _, size := range []gfx.Size{{Width: 900, Height: 600}, {Width: 560, Height: 420}} {
 		t.Run(fmt.Sprintf("%dx%d", int(size.Width), int(size.Height)), func(t *testing.T) {

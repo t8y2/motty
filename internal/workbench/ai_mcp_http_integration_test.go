@@ -107,6 +107,53 @@ func TestMCPHTTPConsentControlsRealToolCallsAndRevocation(t *testing.T) {
 	}
 }
 
+// An MCP command runs in the user's interactive shell, so one that fails under
+// set -e takes the shell with it (issue #1873). The agent must hear that the
+// session ended and with what status, not that the command came back to a
+// prompt it can type at again.
+func TestMCPHTTPExecReportsTheShellExitingUnderTheCommand(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	conn := connect(t, state, world)
+	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	shell := conn.shell(t)
+	shell.say("\x1b[0m")
+	state.Wake()
+	shell.onWrite = func(input []byte) {
+		shell.say(string(input) + "\r\n--- FAIL: TestSnapshot (0.03s)\r\nFAIL\r\n")
+		shell.end(&exitStatus{code: 1})
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+	hub := NewAIHub(options.AIStorePath)
+	t.Cleanup(hub.Close)
+	hub.Add(state, nil)
+	state.options.AISettingsChanged = func() {
+		if err := hub.Reconfigure(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Click(hitAISetMCPEnabled)
+	state.Wake()
+	clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll)
+	state.Click(hitAISetConfirmAction)
+	state.Wake()
+
+	result := mcpHTTPToolCall(t, state, hub.Address(), state.ai.mcpToken, "terminal_exec", `{"command":"set -e; go test ./..."}`)
+	text := result.Content[0].Text
+	if !result.IsError || !strings.Contains(text, "FAIL") || !strings.Contains(text, "exited with status 1") ||
+		strings.Contains(text, "returned to the prompt") {
+		t.Fatalf("error=%t, text=%s", result.IsError, text)
+	}
+	if screen := screenText(state, 0); !strings.Contains(screen, state.messages.SessionReconnectHint) {
+		t.Fatalf("the terminal does not say the session ended:\n%s", screen)
+	}
+}
+
 type mcpHTTPTestResult struct {
 	IsError bool `json:"isError"`
 	Content []struct {

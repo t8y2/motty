@@ -18,10 +18,10 @@ var (
 	hitSFTPHiddenToggle = tree.ID(sftpHits, "sftp-hidden-toggle")
 	hitSFTPHeaderMore   = tree.ID(sftpHits, "sftp-header-more")
 	hitSFTPHeaderFilter = tree.ID(sftpHits, "sftp-header-filter")
-	hitSFTPHeaderHidden = tree.ID(sftpHits, "sftp-header-hidden")
 	hitSFTPHeaderFollow = tree.ID(sftpHits, "sftp-header-follow")
 	hitSFTPHeaderEditor = tree.ID(sftpHits, "sftp-header-editor")
 	hitSFTPCoverage     = tree.ID(sftpHits, "sftp-local-coverage")
+	hitSFTPErrorCopy    = tree.ID(sftpHits, "sftp-error-copy")
 )
 
 const sftpFilterMaxRunes = 256
@@ -36,8 +36,11 @@ func (folder *sftpFolder) filterInputEditor() *text.Editor {
 	return &folder.filterEditor
 }
 
-func (folder *sftpFolder) clearFilter() {
-	folder.filterEditor = *text.NewEditor("")
+func (folder *sftpFolder) clearFilter() { folder.setFilter("") }
+
+// setFilter puts a query in the folder's filter.
+func (folder *sftpFolder) setFilter(query string) {
+	folder.filterEditor = *text.NewEditor(query)
 	folder.filterEditor.Restrict(sftpFilterRune, sftpFilterMaxRunes)
 	folder.filterReady = true
 }
@@ -292,7 +295,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 				continue
 			}
 		} else {
-			start, end, ok := sftpFilterMatch(row.entry.Name, query)
+			start, end, ok := sftpFilterMatch(row.filenameLabel(), query)
 			if row.hidden && !folder.showHidden {
 				folder.hiddenMatch = folder.hiddenMatch || ok
 				continue

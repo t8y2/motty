@@ -74,12 +74,15 @@ TOTP 和 HOTP 种子可以存进保险库，服务器要求验证码时自动填
 ## 登录之后
 
 主机的「登录后命令」（在高级选项里）会在每个新终端准备好接收输入后自动输入，效果和
-你手动输入一样，例如 `cd /srv/app` 或 `sudo -i`。它只能是一行，不会进入命令历史。
+你手动输入一样，例如 `cd /srv/app` 或 `sudo -i`。它不会进入命令历史。
 
-要切换到 root，可以把 `sudo -i` 设为登录后命令，再为密码提示添加自动填充规则：
-「设置 > 终端 > 自动填充规则」里有「sudo 预设」（用该主机已保存的密码回答）和
-「su 预设」（用保险库里的固定文本回答，例如 root 密码）。规则默认关闭，每个会话第一次
-发送之前会先询问一次。
+用 `su` 切换到 root：登录后命令每行一条（例如先写 `su - root`，再写要以 root 执行的命令），
+并在「登录后命令密码」（有一行以 `su` 开头时才会出现）里保存 root 密码。登录后命令触发 `Password:` 提示时，Motty 会为每
+一行命令自动回答一次，之后的命令以 root 身份执行。密码加密保存在保险库中、按主机独立，
+每台服务器可以不同。它不会用于 `sudo` 或嵌套 `ssh` 的密码提示，因为那些属于其他账户。
+
+使用 `sudo -i` 时，可以为密码提示添加自动填充规则：「设置 > 终端 > 自动填充规则」里有
+「sudo 预设」（用该主机已保存的密码回答）。规则默认关闭，每个会话第一次发送之前会先询问一次。
 
 ## 整理主机
 
@@ -88,8 +91,8 @@ TOTP 和 HOTP 种子可以存进保险库，服务器要求验证码时自动填
 ### 导入
 
 点击**导入 > 从其他软件导入**，选择来源客户端，再选取它保存的文件或文件夹。Motty 读取每个
-会话的名称、文件夹、地址、端口和用户；打不开的协议会计入“已跳过”。Electerm 和
-Netcatty 的导出还可能含可读取的 SSH 登录密码，此时可以选择存入 Motty 保险库，
+会话的名称、文件夹、地址、端口和用户；打不开的协议会计入“已跳过”。Electerm、
+Netcatty 和 Remote Desktop Manager 的导出还可能含可读取的 SSH 登录密码，此时可以选择存入 Motty 保险库，
 或只导入连接。Tabby 的私钥和保险库导入方式见下文。名称、地址、用户和端口均相同的
 主机只会创建一次。导入的密码只补齐空缺，已有密码会保留。
 
@@ -102,6 +105,7 @@ Netcatty 的导出还可能含可读取的 SSH 登录密码，此时可以选择
 | MobaXterm | 从会话面板导出的 `.mxtsessions` 文件，或 `MobaXterm.ini`。 |
 | WindTerm | WindTerm 配置目录下 `terminal` 文件夹里的 `user.sessions`。 |
 | Electerm | 在 Electerm 书签管理里导出的书签 JSON。 |
+| Remote Desktop Manager | Remote Desktop Manager 导出的 JSON 文件。 |
 | Netcatty | Netcatty 主机页**导出**按钮得到的 CSV。Netcatty 自己的保险库是加密的，只有这份导出能被读取。 |
 | FinalShell | FinalShell 的数据文件夹：Linux 为 `~/.finalshell`，macOS 为 `~/Library/FinalShell`，Windows 上通常是 FinalShell 的安装目录。 |
 | Xterminal | Xterminal 的数据文件夹：macOS 为 `~/Library/Application Support/XTerminal`，Windows 为 `%APPDATA%\XTerminal`，Linux 为 `~/.config/XTerminal`；免安装版的数据在 `xt_data\userData` 下。 |
@@ -117,13 +121,15 @@ Tabby 导入会保留 SSH 主机和多级分组。使用跳板或代理的主机
 Motty 会预览可保存的 SSH 登录密码数量，只补齐匹配主机的空缺密码。
 Tabby Vault 内的私钥和私钥口令需要另行配置。
 
-Electerm 和 Netcatty 会把已保存的密码以明文写进导出文件。选择保存密码后，
+Electerm 和 Netcatty 会把已保存的密码以明文写进导出文件。Remote Desktop Manager 用内置于每份软件的固定密钥混淆密码，Motty 同样能还原。选择保存密码后，
 合格的 SSH 密码进入 Motty 保险库，但源文件不会被删除；用完请妥善保管或删除。
 Xterminal 和 XPipe 会加密已保存的密码和密钥，因此导入它们的数据文件夹只会得到连接，不会带走密码或密钥。
 MobaXterm 的 UTF-8、带 BOM 的 UTF-16 和 GB18030 文本可读取；
 不支持或损坏的编码会报错，不会静默丢字。无 BOM 文件若同时符合 UTF-8 和
 GB18030，Motty 会先展示两种名称供选择，在确认前不会保存主机。
 多文件中出现编码歧义时，请逐个导入，以便分别选择正确的编码。
+
+Remote Desktop Manager 导入会读取 SSH Shell 条目，保留名称、文件夹、地址、端口和用户，其他类型的条目计入“已跳过”。使用私钥的条目导入时不带密码；Remote Desktop Manager 以其他受保护形式存放的密码无法读取，会被省略。
 
 WinSCP 导入会读取 INI 中的 SFTP 和 SCP 站点，保留名称、文件夹、地址、用户、端口和本地密钥路径。使用 SOCKS5 或 HTTP 代理的站点会保留为出站代理，隧道会变成一台名为“站点 → 跳板主机”的额外跳板主机。WinSCP 保存的密码，包括代理和隧道的密码，都留在原文件里。
 

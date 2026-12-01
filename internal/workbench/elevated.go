@@ -123,9 +123,9 @@ func (state *State) limitToElevatedTerminals() {
 	state.closeAction = closeQuits
 	// The profile is a file any process of the user's can write, so nothing in it
 	// may choose what runs with the administrator's rights: the lines a shell types
-	// when it starts are dropped, and the default shell stands only when it is one
-	// the computer lists itself.
-	state.localStartupCommands = nil
+	// when it starts and the arguments it is launched with are dropped, and the
+	// default shell stands only when it is one the computer lists itself.
+	state.localStartupCommands, state.localShellArgs = nil, nil
 	if state.elevatedShellChoice(state.localShell).Path == "" {
 		state.localShell = ""
 	}

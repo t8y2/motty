@@ -435,7 +435,7 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 	case hitSFTPDetach:
 		return session.hasServer()
 	case hitSFTPOpen, hitConnExport, hitTerminalRecordingExport, hitTerminalRecord,
-		hitTerminalSaveOutput, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
+		hitTerminalSaveOutput, hitTerminalEncoding, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
 		hitTerminalSnippets:
 		return true
 	case hitLocalProxyOpen:
@@ -445,6 +445,8 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 		return offered
 	case hitServerLogs:
 		return session.remoteLogHost()
+	case hitMuxToggle:
+		return muxHost(session)
 	case hitToolbarLatency:
 		return state.latencyAvailable(session)
 	case hitPaneClose:
@@ -933,7 +935,7 @@ func (state *State) toolbarDockPointer(event gfx.PointerEvent) gfx.EventResult {
 		drop := state.toolbarDockDropAt(gfx.Point{X: event.X, Y: event.Y})
 		dock.drag = toolbarDockDrag{}
 		if drop.valid {
-			state.moveToolbarDockTool(finished.tool.id, drop.zone, drop.before)
+			state.moveToolbarDockTool(finished.tool.id, drop.zone, drop.before, true)
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}

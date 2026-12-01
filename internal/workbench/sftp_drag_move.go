@@ -185,7 +185,7 @@ func (state *State) moveSFTPEntries(view *sftpView, sourceDir string, entries []
 		destination := path.Join(dstDir, entries[0].Name)
 		queued = view.worker.Rename(source, destination)
 		operation = sftpclient.OperationRename
-		status = fmt.Sprintf(state.messages.SFTPMovingFmt, entries[0].Name)
+		status = fmt.Sprintf(state.messages.SFTPMovingFmt, view.displayFilename(entries[0].Name))
 		view.moveAfterRename = queued
 	}
 	if !queued {

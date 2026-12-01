@@ -343,6 +343,9 @@ func (state *State) paintHostSideRow(ctx *ui.DrawContext, index int) {
 		return
 	}
 	host := state.hosts[row.HostIndex]
+	if tip := state.hostNotesTooltip(host); tip != "" {
+		ctx.Canvas.HintSince(gfx.Mark{}, state.hostSide.tree.RowID(index), tip)
+	}
 	room := ctx.Rect
 	badge := gfx.Rect{X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2, Width: hostsPanelBadge, Height: hostsPanelBadge}
 	state.paintHostCatalogIcon(ctx.Canvas, host, badge, state.pal.workspace)
@@ -373,7 +376,7 @@ func (state *State) rebuildHostSideRows() {
 		}
 		visible = kept
 	}
-	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "")
+	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "", hostGroupExpanded)
 	for _, entry := range treeRows {
 		kind := hostSideRowGroup
 		if entry.Kind == hostTreeHost {

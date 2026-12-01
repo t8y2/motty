@@ -334,7 +334,7 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	probes.begin()
 	session, err := client.NewSession()
 	if err != nil {
-		probes.end(probeFailure(nil, conn.ctx, err))
+		conn.endProbeCommand(probeOutcome(nil, conn.ctx, err))
 		return guess, false
 	}
 	type answer struct {
@@ -356,14 +356,14 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	var probe answer
 	select {
 	case probe = <-answered:
-		probes.end(probeFailure(nil, conn.ctx, probe.err))
+		conn.endProbeCommand(probeOutcome(nil, conn.ctx, probe.err))
 	case <-timer.C:
 		// The channel is left to the server and released with the connection.
-		probes.end(nil)
+		conn.endProbeCommand(nil, false)
 		conn.addCloser(session)
 		return guess, false
 	case <-conn.ctx.Done():
-		probes.end(nil)
+		conn.endProbeCommand(nil, false)
 		conn.addCloser(session)
 		return guess, false
 	}

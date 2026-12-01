@@ -215,6 +215,21 @@ func (state *State) openEditHost() {
 	state.openEditHostID(host.ID)
 }
 
+// editableHostRow resolves the focused row on each page that offers the host menu.
+func (state *State) editableHostRow(target gfx.ID) (Host, bool) {
+	if state.terminalPage() {
+		if target.Scope() != hitNewTabHostList {
+			return state.hostsPanelHostFromHit(target)
+		}
+		if index := item(target); index < len(state.hosts) {
+			return state.hosts[index], true
+		}
+	} else if state.activeSection == sectionHosts && !state.hostSort.enabled {
+		return state.hostForRow(target)
+	}
+	return Host{}, false
+}
+
 func (state *State) openEditHostID(id uint32) {
 	host, ok := state.hostByID(id)
 	if !ok {
@@ -325,6 +340,11 @@ func (state *State) submitHostDialog() {
 		if !candidate.isWSL() && !previous.isWSL() {
 			candidate.System = previous.System
 		}
+		// What a server did is a fact about that server: another address or
+		// port is not it.
+		if candidate.Protocol == previous.Protocol && candidate.Address == previous.Address && candidate.Port == previous.Port {
+			candidate.ProbesAnswered = previous.ProbesAnswered
+		}
 	} else {
 		used := make(map[string]struct{}, len(state.hosts))
 		for _, host := range state.hosts {
@@ -356,7 +376,13 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	loginPasswordChanges, failure := state.hostLoginPasswordChanges(candidate, source)
+	if failure != "" {
+		state.dialogError = failure
+		return
+	}
 	changes := append(passwordChanges, proxyChanges...)
+	changes = append(changes, loginPasswordChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
 	// The vault transaction below saves the host while it holds the vault lock.
@@ -426,7 +452,7 @@ func (state *State) submitHostDialog() {
 		// that call has released the lock, and in the same order as a new host.
 		state.noteOTPCommit(candidate)
 		state.appendStatusNote(proxyNote)
-		state.editor.password, state.editor.passphrase = text.Editor{}, text.Editor{}
+		state.editor.password, state.editor.passphrase, state.editor.loginPassword = text.Editor{}, text.Editor{}, text.Editor{}
 		state.editor.proxyPassword = ""
 		state.cancelHostTest()
 		state.dialogError = ""
@@ -477,7 +503,7 @@ func (state *State) submitHostDialog() {
 		// now read the configuration and the identities the save wrote.
 		state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
 	}
-	state.editor.password, state.editor.passphrase = text.Editor{}, text.Editor{}
+	state.editor.password, state.editor.passphrase, state.editor.loginPassword = text.Editor{}, text.Editor{}, text.Editor{}
 	state.editor.proxyPassword = ""
 	state.cancelHostTest()
 	state.dialogError = ""
@@ -867,7 +893,8 @@ func (state *State) confirmDeleteHosts() {
 			}
 			changes = append(changes,
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true})
+				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
 			for _, name := range names {
 				if strings.HasPrefix(name, prefix) {
@@ -1101,6 +1128,14 @@ func (state *State) pruneHostSelections() {
 
 func (state *State) hostManagementKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if event.Key == gfx.KeyF2 && event.Modifiers == 0 && !event.Repeat && !event.Release && state.modal == modalNone {
+		host, ok := state.editableHostRow(event.Target)
+		// The row menu also disables editing a checked host in a multiple selection.
+		if ok && !(len(state.hostSelections) > 1 && state.hostSelected(host.ID)) {
+			state.openEditHostID(host.ID)
+			return handled, true
+		}
+	}
 	if state.hostSort.enabled && state.activeSection == sectionHosts && state.modal == modalNone {
 		move, result := state.hostSort.grid.Key(event)
 		if result.Handled {

@@ -235,3 +235,35 @@ func TestANamedKeyNeverBecomesASnippetShortcut(t *testing.T) {
 		t.Fatalf("valid=%v validForSnippet=%v", chord.Valid(), validForSnippet(chord))
 	}
 }
+
+// A Command chord on a named key is an application binding like any other:
+// the terminal keeps Command for its own line edits, but not a chord the user
+// bound to switching tabs.
+func TestTabSwitchBoundToACommandArrowChordRunsInATerminal(t *testing.T) {
+	state, _ := threeTabs(t)
+	next := keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Key: gfx.KeyRight}
+	previous := keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Key: gfx.KeyLeft}
+	if _, ok := state.shortcuts.bind(shortcutNextTab, next); !ok {
+		t.Fatal("the next-tab chord was refused")
+	}
+	if _, ok := state.shortcuts.bind(shortcutPreviousTab, previous); !ok {
+		t.Fatal("the previous-tab chord was refused")
+	}
+	event := func(chord keymap.Chord) gfx.KeyEvent {
+		return gfx.KeyEvent{Key: chord.Key, Modifiers: chord.Modifiers, Target: state.activeTerminalFocusHit()}
+	}
+	for _, want := range []int{0, 1, 2} {
+		if result := state.Key(event(next)); !result.Handled {
+			t.Fatalf("the next-tab chord was not handled: %+v", result)
+		}
+		if got := tabIndex(state); got != want {
+			t.Fatalf("after the next-tab chord tab = %d, want %d", got, want)
+		}
+	}
+	for _, want := range []int{1, 0, 2} {
+		state.Key(event(previous))
+		if got := tabIndex(state); got != want {
+			t.Fatalf("after the previous-tab chord tab = %d, want %d", got, want)
+		}
+	}
+}

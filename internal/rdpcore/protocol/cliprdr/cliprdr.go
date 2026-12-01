@@ -224,6 +224,12 @@ type Handler struct {
 	sendFn func([]byte) error
 	log    *slog.Logger
 
+	// offerMu orders what this side announces: the client capabilities and
+	// every CB_FORMAT_LIST are encoded and sent under it, so the server sees
+	// the capabilities first and the lists in the order the clipboard changed.
+	// It is taken before mu and is held while those PDUs are sent.
+	offerMu sync.Mutex
+
 	mu                 sync.Mutex
 	serverCaps         uint32                   // generalFlags from server
 	useLongFormatNames bool                     // both sides negotiated CB_USE_LONG_FORMAT_NAMES
@@ -565,9 +571,10 @@ func (h *Handler) handleCaps(payload []byte) {
 const clientCaps = CBUseLongFormatNames | CBStreamFileclipEnabled | CBFileclipNoFilePaths | CBCanLockClipData | CBHugeFileSupportEnabled
 
 func (h *Handler) handleMonitorReady() {
+	h.offerMu.Lock()
+	defer h.offerMu.Unlock()
 	h.mu.Lock()
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "monitor ready", util.Hex8("serverCaps", h.serverCaps))
-	h.ready = true
 
 	// Negotiate long format names if server supports it (MS-RDPECLIP 2.2.2.2).
 	// Modern Windows servers with CB_USE_LONG_FORMAT_NAMES silently reject
@@ -577,15 +584,25 @@ func (h *Handler) handleMonitorReady() {
 	}
 	h.mu.Unlock()
 
-	// Send CB_CLIP_CAPS with our supported flags.
+	// Send CB_CLIP_CAPS with our supported flags. The channel is ready only
+	// once they are out: a format list must not reach the server before them
+	// (MS-RDPECLIP 1.3.2.1).
 	capsPDU := encodeCapsPDU(CBCapsVersion2, clientCaps)
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "sending client caps", slog.Int("version", 2), util.Hex8("flags", clientCaps))
 	if err := h.sendFn(capsPDU); err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "failed to send caps", slog.Any("error", err))
 	}
 
-	// Send the initial format list.
-	h.sendFormatList()
+	// The initial format list announces what was copied before the channel
+	// was ready, so nothing copied during the handshake is lost.
+	h.mu.Lock()
+	h.ready = true
+	fmtList := h.encodeFormatListLocked(h.advertisedFormatsLocked())
+	h.mu.Unlock()
+	h.log.LogAttrs(context.Background(), slog.LevelDebug, "sending format list", slog.Int("bytes", len(fmtList)))
+	if err := h.sendFn(fmtList); err != nil {
+		h.log.LogAttrs(context.Background(), slog.LevelError, "failed to send format list", slog.Any("error", err))
+	}
 }
 
 // advertisedFormatsLocked returns what the format list announces: the file
@@ -609,16 +626,18 @@ func (h *Handler) advertisedFormatsLocked() []FormatListEntry {
 	return formats
 }
 
-// formatListPDU is the CB_FORMAT_LIST for what the clipboard holds now.
-func (h *Handler) formatListPDU() []byte {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.encodeFormatListLocked(h.advertisedFormatsLocked())
-}
-
-// sendFormatList sends a CB_FORMAT_LIST PDU with our advertised formats.
+// sendFormatList announces what the clipboard holds now, once the channel is
+// ready; before that the handshake's initial list carries it.
 func (h *Handler) sendFormatList() {
-	fmtList := h.formatListPDU()
+	h.offerMu.Lock()
+	defer h.offerMu.Unlock()
+	h.mu.Lock()
+	if !h.ready || !h.enabled {
+		h.mu.Unlock()
+		return
+	}
+	fmtList := h.encodeFormatListLocked(h.advertisedFormatsLocked())
+	h.mu.Unlock()
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "sending format list", slog.Int("bytes", len(fmtList)))
 	if err := h.sendFn(fmtList); err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "failed to send format list", slog.Any("error", err))
@@ -837,6 +856,8 @@ func (h *Handler) handleFormatDataResponse(flags uint16, payload []byte) {
 // tells the server. A picture it held before is no longer what was copied, so it
 // is dropped rather than left for the server to paste.
 func (h *Handler) SetLocalClipboard(text string) error {
+	h.offerMu.Lock()
+	defer h.offerMu.Unlock()
 	h.mu.Lock()
 	if !h.enabled {
 		h.mu.Unlock()
@@ -845,6 +866,11 @@ func (h *Handler) SetLocalClipboard(text string) error {
 	h.localText = text
 	h.localImage = nil
 	h.dropFilesLocked()
+	if !h.ready {
+		// Held for the initial format list the handshake sends.
+		h.mu.Unlock()
+		return nil
+	}
 	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
 	h.mu.Unlock()
 	return h.sendFn(pdu)
@@ -855,6 +881,8 @@ func (h *Handler) SetLocalClipboard(text string) error {
 // before is no longer what was copied, so it is dropped rather than left for the
 // server to paste.
 func (h *Handler) SetLocalImage(pngData []byte) error {
+	h.offerMu.Lock()
+	defer h.offerMu.Unlock()
 	h.mu.Lock()
 	if !h.enabled {
 		h.mu.Unlock()
@@ -863,6 +891,11 @@ func (h *Handler) SetLocalImage(pngData []byte) error {
 	h.localImage = pngData
 	h.localText = ""
 	h.dropFilesLocked()
+	if !h.ready {
+		// Held for the initial format list the handshake sends.
+		h.mu.Unlock()
+		return nil
+	}
 	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
 	h.mu.Unlock()
 	return h.sendFn(pdu)

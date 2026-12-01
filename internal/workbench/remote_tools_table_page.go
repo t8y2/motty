@@ -4,6 +4,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 )
 
@@ -410,6 +411,14 @@ func (state *State) declareRemoteTablePlaceholder(c ui.C, tab remoteTab) {
 	ui.Column(c).Grow(1).FillWidth().Justify(ui.Center).Items(ui.Center).Children(func() {
 		ui.Wrap(c, message).FontSize(theme.Metrics.FontSizeM).LineHeight(theme.Metrics.FontSizeM * 1.625).
 			MaxWidth(384).Color(color).TextCenter()
+		if session, ok := state.remoteSession(); ok && !view.loading && view.failed && view.needsPrivilege &&
+			!session.sudoCommands && !session.isLocal() && commandSystem(session) != sshconn.SystemWindows {
+			// The engine is there but its socket refuses this user: the same
+			// switch as the toolbar's lock, offered where the refusal shows.
+			if ui.Button(c, state.messages.SudoCommandsEnable).Variant(components.ButtonOutline).MarginTop(theme.Metrics.GapItem * 2).Clicked() {
+				c.After(func() { state.toggleSudoCommands(session, true) })
+			}
+		}
 	})
 }
 

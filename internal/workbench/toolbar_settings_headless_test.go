@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -298,5 +299,65 @@ func TestToolbarSettingsScrollReachesTheWholeLastRow(t *testing.T) {
 		if err := view.Screenshot(filepath.Join(dir, "toolbar-scroll-end.png")); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Issue #1868: an entry is placed from a dropdown. Choosing a zone moves the
+// tool and leaves the list as it was, so the reader keeps the row they used.
+func TestToolbarSettingsZoneDropdownPlacesTheToolWithoutReordering(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitLocalTerminal)
+	state.Wake()
+	state.openToolbarSettings(toolbarTerminal)
+	view, err := headless.Open(state.WindowConfig(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	before := toolbarKeys(state.toolbars.entries(toolbarTerminal))
+	key := before[2]
+	spec, _ := toolbarSpecFor(toolbarTerminal, key)
+	label := state.toolbarLabel(spec.id)
+	was := state.toolbarDockZoneFor(toolbarTerminal, key)
+	target := toolbarDockLeftBottom
+	if was == target {
+		target = toolbarDockSideBottom
+	}
+	find := func(role gfx.Role, name string) gfx.Rect {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.Role == role && hit.Label == name {
+				return hit.Bounds
+			}
+		}
+		t.Fatalf("no %v named %q", role, name)
+		return gfx.Rect{}
+	}
+	trigger := find(gfx.RoleCombobox, label)
+	if err := view.Click(trigger.X+trigger.Width/2, trigger.Y+trigger.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	option := find(gfx.RoleOption, state.toolbarDockZoneLabel(target))
+	if err := view.Click(option.X+option.Width/2, option.Y+option.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.toolbarDockZoneFor(toolbarTerminal, key); got != target {
+		t.Fatalf("%q is in %s after choosing %s", key, got, target)
+	}
+	if after := toolbarKeys(state.toolbars.entries(toolbarTerminal)); !slices.Equal(after, before) {
+		t.Fatalf("choosing a zone reordered the list: got %v, want %v", after, before)
+	}
+	if shown := find(gfx.RoleCombobox, label); shown.Y != trigger.Y {
+		t.Fatalf("the row moved from y=%v to y=%v", trigger.Y, shown.Y)
 	}
 }

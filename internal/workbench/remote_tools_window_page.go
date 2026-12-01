@@ -334,27 +334,17 @@ func (w *remoteToolsWindow) declareFormDialog(c ui.C) {
 	}
 	form := &w.ui.form
 	bodyHeight := form.bodyHeight(c.Theme()) + w.ui.formProblemHeight(c.Canvas(), form.formProblem())
+	initial := hitFormSubmit
+	if form.count > 0 {
+		initial = hitFormFieldList.At(0)
+	}
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: form.title, Description: form.description, Width: formWidth,
-		Layer: dialogLayer, Scope: dialogScope, CloseID: hitFormClose,
+		Layer: dialogLayer, Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
 		ui.Column(c).Height(bodyHeight).PadSides(4, 4, 0, 4).Children(func() {
-			for index := 0; index < form.count; index++ {
-				field := &form.fields[index]
-				if !field.pageBound {
-					field.pageField.Bind(&field.editor)
-					field.pageBound = true
-				}
-				box := ui.TextField(c, &field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(index))).
-					Height(62).FillWidth().MarginBottom(4)
-				if field.secure {
-					box.Secure()
-				}
-				if index == 0 {
-					box.AutoFocus()
-				}
-			}
+			w.ui.declareFormFields(c)
 			if form.dialogError != "" {
 				ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
 					ui.Paragraph(c, form.dialogError, 0).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).

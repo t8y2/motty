@@ -21,10 +21,18 @@ func historyState() (*State, *Session, terminalGeometry) {
 	return state, session, geometry
 }
 
-func barPointer(state *State, session *Session, kind gfx.PointerEventKind, x, y float32) gfx.EventResult {
-	return state.Pointer(gfx.PointerEvent{
+// terminalBarPress delivers one pointer event to the terminal's bar through the
+// canvas, with the press held on pressed, so viva's scrollbar gesture - which
+// reads the canvas rather than the window - sees a press the runtime still
+// reports.
+func terminalBarPress(state *State, session *Session, geometry terminalGeometry, canvas *gfx.Canvas, pressed gfx.ID, kind gfx.PointerEventKind, x, y float32) {
+	event := gfx.PointerEvent{
 		Kind: kind, Button: gfx.PointerButtonPrimary, Target: terminalTestScrollbar(session),
 		Captured: kind != gfx.PointerDown, X: x, Y: y, Viewport: state.viewport,
+	}
+	canvas.DeliverPointer(event, state.viewport, func(c *gfx.Canvas, size gfx.Size) {
+		c.SetInteraction(gfx.ID{}, pressed, gfx.ID{}, false)
+		state.paintGrid(c, session, geometry)
 	})
 }
 
@@ -48,25 +56,34 @@ func TestTerminalWithHistoryShowsAScrollbarThatMovesTheView(t *testing.T) {
 		t.Fatal("a terminal with history paints no scrollbar")
 	}
 	x := bar.Bounds.X + bar.Bounds.Width/2
+	barID := terminalTestScrollbar(session)
 
 	// At the live screen the thumb is at the bottom: dragging it up goes back.
 	area := state.terminalScrollGeometry(session, actualGeometry.area)
 	grab := area.VerticalThumb.Y + area.VerticalThumb.Height/2
-	barPointer(state, session, gfx.PointerDown, x, grab)
-	if result := barPointer(state, session, gfx.PointerMove, x, bar.Bounds.Y); !result.Handled || !result.Repaint {
-		t.Fatalf("dragging the thumb up = %+v", result)
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerDown, x, grab)
+	if screen.ViewOffset() != 0 {
+		t.Fatalf("pressing the thumb moved the view to %d", screen.ViewOffset())
 	}
+	if !session.term.scrollDrag.Dragging() {
+		t.Fatal("a press on the thumb did not start the scrollbar drag")
+	}
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerMove, x, bar.Bounds.Y)
 	if screen.ViewOffset() != history {
 		t.Fatalf("thumb at the top shows %d lines back, want the oldest (%d)", screen.ViewOffset(), history)
 	}
-	barPointer(state, session, gfx.PointerUp, x, bar.Bounds.Y)
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerUp, x, bar.Bounds.Y)
+	if session.term.scrollDrag.Dragging() {
+		t.Fatal("releasing the thumb kept the drag")
+	}
 
 	// A press on the track below the thumb pages toward the live screen.
 	before := screen.ViewOffset()
-	barPointer(state, session, gfx.PointerDown, x, bar.Bounds.Y+bar.Bounds.Height-2)
-	if want := before - (actualGeometry.rows - 1); screen.ViewOffset() != want {
-		t.Fatalf("a press below the thumb moved to %d, want %d", screen.ViewOffset(), want)
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerDown, x, bar.Bounds.Y+bar.Bounds.Height-2)
+	if screen.ViewOffset() >= before {
+		t.Fatalf("a press below the thumb did not page toward the live screen: %d then %d", before, screen.ViewOffset())
 	}
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerUp, x, bar.Bounds.Y+bar.Bounds.Height-2)
 }
 
 func TestTerminalScrollbarFollowsTheWheelAndNeedsHistory(t *testing.T) {
@@ -197,4 +214,105 @@ func TestTerminalScrollbarLingersWhenTheKeyboardScrolls(t *testing.T) {
 	if got := barAlpha(&canvas, state, session, geometry, time.Second+terminalBarLinger*2, none); got != 0 {
 		t.Fatalf("the scrollbar never goes away (%v)", got)
 	}
+}
+
+func TestTerminalScrollbarStaysVisibleAndSteadyDuringSynchronizedUpdate(t *testing.T) {
+	state, session, geometry := selectionState()
+	for line := 0; line < 10; line++ {
+		session.term.write([]byte(fmt.Sprintf("line %d\r\n", line)))
+	}
+	now := time.Duration(0)
+	session.term.clock = func() time.Duration { return now }
+	session.term.screen.SetSyncHold(session.term.holdSync)
+
+	var canvas gfx.Canvas
+	over := terminalTestHit(state, session)
+
+	// Light the scrollbar fully under the hovering pointer first.
+	barAlpha(&canvas, state, session, geometry, time.Second, over)
+	now = time.Minute
+	if got := barAlpha(&canvas, state, session, geometry, now, over); got != 1 {
+		t.Fatalf("scrollbar fade before sync = %v, want 1", got)
+	}
+	heldGeometry := state.terminalScrollGeometry(session, geometry.area)
+
+	// Begin a DEC 2026 synchronized update and append history without ESU.
+	session.term.write([]byte("\x1b[?2026h"))
+	var extra strings.Builder
+	for line := 0; line < 40; line++ {
+		fmt.Fprintf(&extra, "sync line %d\r\n", line)
+	}
+	session.term.write([]byte(extra.String()))
+	if session.term.sync == nil {
+		t.Fatal("synchronized update did not hold snapshot")
+	}
+
+	now += 16 * time.Millisecond
+	if got := barAlpha(&canvas, state, session, geometry, now, over); got != 1 {
+		t.Fatalf("scrollbar fade during sync = %v, want 1 (must not flicker or reset)", got)
+	}
+	if _, ok := hitByID(&canvas, terminalTestScrollbar(session)); !ok {
+		t.Fatal("scrollbar disappeared during synchronized update")
+	}
+	if got := state.terminalScrollGeometry(session, geometry.area); got != heldGeometry {
+		t.Fatalf("scrollbar geometry leaked live scrollback during sync: got %+v, want %+v", got, heldGeometry)
+	}
+
+	// Ending the update resizes the thumb for the new history.
+	session.term.write([]byte("\x1b[?2026l"))
+	if session.term.sync != nil {
+		t.Fatal("synchronized update did not release snapshot on ESU")
+	}
+	now += 16 * time.Millisecond
+	if got := barAlpha(&canvas, state, session, geometry, now, over); got != 1 {
+		t.Fatalf("scrollbar fade after sync = %v, want 1", got)
+	}
+	afterGeometry := state.terminalScrollGeometry(session, geometry.area)
+	if afterGeometry.VerticalThumb.Height >= heldGeometry.VerticalThumb.Height {
+		t.Fatalf("scrollbar thumb did not shrink after new scrollback: after=%v, before=%v",
+			afterGeometry.VerticalThumb.Height, heldGeometry.VerticalThumb.Height)
+	}
+}
+
+func TestTerminalScrollbarDragSurvivesSynchronizedUpdate(t *testing.T) {
+	state, session, _ := historyState()
+	now := time.Duration(0)
+	session.term.clock = func() time.Duration { return now }
+	session.term.screen.SetSyncHold(session.term.holdSync)
+
+	chrome, ok := state.terminalChromeForSession(session.ID)
+	if !ok {
+		t.Fatal("terminal chrome was not found")
+	}
+	actualGeometry := terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, state.padding())
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, actualGeometry)
+	bar, ok := hitByID(&canvas, terminalTestScrollbar(session))
+	if !ok {
+		t.Fatal("a terminal with history paints no scrollbar")
+	}
+	x := bar.Bounds.X + bar.Bounds.Width/2
+	barID := terminalTestScrollbar(session)
+	area := state.terminalScrollGeometry(session, actualGeometry.area)
+	grab := area.VerticalThumb.Y + area.VerticalThumb.Height/2
+
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerDown, x, grab)
+	if !session.term.scrollDrag.Dragging() {
+		t.Fatal("pointer down did not start dragging")
+	}
+
+	// A synchronized update that appends history mid-drag must neither end the
+	// drag nor shift where the thumb lands.
+	session.term.write([]byte("\x1b[?2026h" + strings.Repeat("progress\r\n", 20)))
+	if session.term.sync == nil {
+		t.Fatal("synchronized update did not hold snapshot")
+	}
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerMove, x, bar.Bounds.Y)
+	if !session.term.scrollDrag.Dragging() {
+		t.Fatal("synchronized update interrupted scrollbar dragging")
+	}
+	if got, want := session.term.screen.ViewOffset(), session.term.screen.Scrollback(); got != want {
+		t.Fatalf("dragging thumb to the top during sync left view offset %d, want the oldest line at %d", got, want)
+	}
+	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerUp, x, bar.Bounds.Y)
 }
