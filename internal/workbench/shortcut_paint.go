@@ -83,6 +83,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.Tools.BroadcastAllStart
 	case shortcutAppLock:
 		return messages.AppLock.Lock
+	case shortcutSelectAll:
+		return messages.ShortcutSelectAll
 	default:
 		return ""
 	}

@@ -544,6 +544,7 @@ var EnglishMessages = Messages{
 	ShortcutPreviousTab:                    "Previous tab",
 	ShortcutTabNumber:                      "Jump to tab 1–9",
 	ShortcutClearScreen:                    "Clear screen",
+	ShortcutSelectAll:                      "Select all",
 	RecordingStart:                         "Record",
 	RecordingStop:                          "Stop recording",
 	RecordingExport:                        "Export recording",

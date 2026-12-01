@@ -524,6 +524,7 @@ type Messages struct {
 	ShortcutPreviousTab                  string
 	ShortcutTabNumber                    string
 	ShortcutClearScreen                  string
+	ShortcutSelectAll                    string
 	RecordingStart                       string
 	RecordingStop                        string
 	RecordingExport                      string

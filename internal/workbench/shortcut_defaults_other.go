@@ -28,3 +28,7 @@ func defaultBroadcastAllChord() keymap.Chord {
 func defaultBroadcastChord() keymap.Chord {
 	return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'i'}
 }
+
+func defaultSelectAllChord() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Char: 'a'}
+}

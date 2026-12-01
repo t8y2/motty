@@ -314,6 +314,7 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutPaste))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSelectAll, Label: messages.MenuSelectAll, Icon: icon(iconSelectAll)})
+	rows.chord(chord(shortcutSelectAll))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClearScreen, Label: messages.MenuClearScreen, Icon: icon(iconEraser), Disabled: session.term.screen.Modes().AltScreen})
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
@@ -425,10 +426,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuPasteSelection:
 		state.pasteSelectionIntoTerminal(session)
 	case hitTerminalMenuSelectAll:
-		cols, rows := session.term.screen.Size()
-		session.term.selection.selectRange(
-			session.term.screen.PointAt(term.Position{}),
-			session.term.screen.PointAt(term.Position{Row: rows - 1, Column: cols - 1}))
+		session.term.selectAll()
 	case hitTerminalMenuClearScreen:
 		session.term.clearScreen(state.messages)
 	case hitTerminalMenuClear:

@@ -53,6 +53,7 @@ const (
 	shortcutBroadcast
 	shortcutBroadcastAll
 	shortcutAppLock
+	shortcutSelectAll
 	shortcutActionCount
 )
 
@@ -85,6 +86,7 @@ var (
 	paneSplitChords   = defaultPaneSplitChords
 	broadcastChord    = defaultBroadcastChord
 	broadcastAllChord = defaultBroadcastAllChord
+	selectAllChord    = defaultSelectAllChord
 )
 
 func defaultShortcuts() shortcutMap {
@@ -138,6 +140,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutBroadcast, broadcastChord())
 	shortcuts.chords.Set(shortcutBroadcastAll, broadcastAllChord())
 	shortcuts.chords.Set(shortcutAppLock, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'l'})
+	shortcuts.chords.Set(shortcutSelectAll, selectAllChord())
 	shortcuts.refreshLabels()
 	return shortcuts
 }
@@ -438,6 +441,8 @@ func (action shortcutAction) String() string {
 		return "broadcast_input_all"
 	case shortcutAppLock:
 		return "lock_application"
+	case shortcutSelectAll:
+		return "select_all"
 	default:
 		return ""
 	}
@@ -596,13 +601,16 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 			return gfx.EventResult{}
 		}
 	}
-	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
-		if action.clipboard() || action == shortcutNone {
+	if state.notesOverlayOpen() {
+		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
 	}
 	if event.Release {
+		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
+			return gfx.EventResult{}
+		}
 		// Swallow the release of every press this routing consumed, a snippet
 		// chord included, so a terminal that asked for releases is not sent the
 		// end of a press it never saw.
@@ -675,6 +683,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	}
 	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
 		return result
+	}
+	if action == shortcutSelectAll {
+		return state.runSelectAllShortcut(event)
 	}
 	if action == shortcutCut {
 		// Only file rows cut. Anywhere else the chord belongs to what has the
@@ -1002,8 +1013,56 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 		state.toggleBroadcastAll()
+	case shortcutSelectAll:
+		session = state.selectAllTerminalSession(gfx.ID{})
+		if session == nil || !session.term.selectAll() {
+			return gfx.EventResult{}
+		}
 	}
 	return result
+}
+
+func (state *State) notesOverlayOpen() bool {
+	return state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "")
+}
+
+// selectAllTerminalSession returns the live terminal eligible for Select All for
+// target, yielding when focus belongs to non-terminal controls or desktops.
+func (state *State) selectAllTerminalSession(target gfx.ID) *Session {
+	if state.activeSection != sectionTerminal || state.modal != modalNone || state.notesOverlayOpen() {
+		return nil
+	}
+	if _, local, embedded := state.decodePaneHit(target); embedded {
+		target = local
+	}
+	if state.shortcutTextInput(target) {
+		return nil
+	}
+	session := state.terminalSession(target)
+	if session == nil {
+		session = state.terminalPageSession(target)
+	}
+	if session == nil && (target.IsZero() || target.Scope() == hitTabList) {
+		session, _ = state.sessionByIDPointer(state.activeSessionID)
+	}
+	if session == nil || session.desk != nil || session.term == nil || session.term.screen == nil {
+		return nil
+	}
+	return session
+}
+
+func (state *State) runSelectAllShortcut(event gfx.KeyEvent) gfx.EventResult {
+	session := state.selectAllTerminalSession(event.Target)
+	if session == nil {
+		return gfx.EventResult{}
+	}
+	if event.Repeat {
+		return gfx.EventResult{Handled: true}
+	}
+	if !session.term.selectAll() {
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 func encodeTerminalPaste(value string, terminal *terminal) []byte {
