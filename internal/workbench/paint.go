@@ -40,6 +40,7 @@ const (
 	iconCheck
 	iconPause
 	iconFile
+	iconFilePen
 	iconLink
 	iconUpload
 	iconDownload
@@ -2991,6 +2992,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPause:          icons.Pause,
 
 	iconFile:            icons.File,
+	iconFilePen:         icons.FilePenLine,
 	iconLink:            icons.Link,
 	iconUpload:          icons.Upload,
 	iconDownload:        icons.Download,

@@ -1352,6 +1352,12 @@ func (state *State) Close() {
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
 		state.stopRemoteStats(session)
+		if session.term != nil {
+			// The window is going away without another pump pass: hand the
+			// output log its buffered tail and close the file here, or the
+			// shell's release below would drop the last chunks unwritten.
+			state.stopTerminalOutputLog(session.term)
+		}
 		if session.term != nil && session.term.shell != nil {
 			releaseShell(session.term.shell)
 		}
@@ -2562,6 +2568,9 @@ func (state *State) closeSession(id uint32) {
 	if session.term != nil && session.term.shell != nil {
 		session.term.recording.stop()
 		releaseShell(session.term.shell)
+	}
+	if session.term != nil {
+		state.stopTerminalOutputLog(session.term)
 	}
 	session.term.abandonShell()
 	session.term.stopIdleKeepAlive()

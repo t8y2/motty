@@ -711,6 +711,7 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 	}
 	if session.term != nil {
 		session.term.recording.stop()
+		state.stopTerminalOutputLog(session.term)
 	}
 	if !automatic {
 		state.cancelReconnect(session)
@@ -1254,6 +1255,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 		}
 		if len(output) > 0 {
 			terminal.recording.append(state.now(), terminalRecordingOutput, output)
+			state.appendTerminalOutputLog(terminal, output)
 			terminal.write(output)
 			state.goLive(session)
 		}
@@ -1268,6 +1270,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()
+	state.stopTerminalOutputLog(terminal)
 	terminal.ended = true
 	terminal.pasteQueue = terminalPasteQueue{}
 	terminal.preedit = app.TextState{}
