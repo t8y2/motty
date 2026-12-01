@@ -12,10 +12,13 @@ import (
 // Session output logging: what SecureCRT calls "log session". While a
 // terminal's log is active every byte of remote output, with the control
 // sequences stripped, is appended to a file the user chose; stopping the log,
-// the shell's end or the tab's close closes the file. Unlike the in-memory
-// recording (terminal_recording.go) nothing is buffered for later export, and
-// unlike saving the screen (terminal_output.go) what is kept is everything
-// that arrives from now on, not what the buffer still holds.
+// the shell's end or the tab's close closes the file. Chunks pile into a
+// bounded buffer and reach the disk in one write per pump pass, so a slow
+// volume cannot stall frames. Unlike the in-memory recording
+// (terminal_recording.go) nothing is kept for later export, and unlike saving
+// the screen (terminal_output.go) what is written is everything that arrives
+// from now on, not what the buffer still holds. The only entry point is the
+// terminal's context menu, where mature clients put "log session".
 
 // outputLogStripper turns a stream of terminal output into the text it leaves
 // on the screen: printable characters (the bytes arrive already decoded to
@@ -103,8 +106,18 @@ type terminalOutputLog struct {
 	path   string
 	active bool
 	strip  outputLogStripper
-	buf    []byte // scratch for the stripped chunk
+	// pending is stripped text waiting for the pump to hand it to the file.
+	// applyOutput runs inside the frame's parse budget, so it must not touch
+	// the disk: one write per pump pass keeps a slow drive, network share or
+	// FUSE mount from stalling frames.
+	pending []byte
 }
+
+// outputLogMaxPending bounds the buffer between pump passes. A pump drains at
+// most the shell's bounded backlog (maxPumpBacklog) and flushes every pass, so
+// the pending text stays far under this; reaching it means a caller appended
+// without pumping, and the write moves here rather than lose the bytes.
+const outputLogMaxPending = 4 << 20
 
 func (state *State) toggleTerminalOutputLog(session *Session) {
 	if session == nil || session.term == nil || session.term.shell == nil {
@@ -129,49 +142,78 @@ func (state *State) toggleTerminalOutputLog(session *Session) {
 		state.showActionFailure(m.OutputLogFileTitle, err, state.messages.ActionFeedback.FilePickerFailed)
 		return
 	}
-	// The log holds whatever the screen showed, secrets included, so it joins
-	// the other exported files at owner-only permissions.
+	// The log holds whatever the screen showed, secrets included. The file
+	// this action creates is set to owner-only 0600 with an explicit chmod, so
+	// the mode does not depend on the process umask; an existing file the user
+	// picked keeps the permissions it had, and the warning says the log is
+	// plaintext.
+	created := false
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		created = true
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		state.showFileSaveFailure(m.OutputLogFileTitle, err)
 		return
 	}
+	if created {
+		_ = os.Chmod(path, 0o600)
+	}
 	t.outputLog = terminalOutputLog{file: file, path: path, active: true}
+	state.showActionWarning(m.OutputLogFileTitle, m.OutputLogSecretNotice)
 	state.status = fmt.Sprintf(m.OutputLogStartedFmt, path)
 }
 
-// appendTerminalOutputLog keeps the stripped chunk as the shell delivered it.
-// A write failure stops the log at once: retrying every frame on a full disk
-// or a deleted file only buries the one message that says what happened.
+// appendTerminalOutputLog keeps the stripped chunk as the shell delivered it,
+// in the buffer until the pump's flush.
 func (state *State) appendTerminalOutputLog(t *terminal, data []byte) {
 	logger := &t.outputLog
 	if !logger.active || len(data) == 0 {
 		return
 	}
-	text := logger.strip.append(logger.buf[:0], data)
-	if len(text) > 0 {
-		if _, err := logger.file.Write(text); err != nil {
-			state.stopTerminalOutputLog(t)
-			state.status = fmt.Sprintf(state.messages.OutputLogFailedFmt, err)
-			return
-		}
+	logger.pending = logger.strip.append(logger.pending, data)
+	if len(logger.pending) >= outputLogMaxPending {
+		state.flushTerminalOutputLog(t)
 	}
-	logger.buf = text
 }
 
-// stopTerminalOutputLog closes the file. It is quiet when no log was open; a
-// session that ends while logging says so in the status line, because the
-// user's next question is where the file is.
+// flushTerminalOutputLog hands the buffered text to the file. The pump calls it
+// once per pass; a write failure stops the log at once: retrying every frame on
+// a full disk or a deleted file only buries the one message that says what
+// happened.
+func (state *State) flushTerminalOutputLog(t *terminal) {
+	logger := &t.outputLog
+	if !logger.active || len(logger.pending) == 0 {
+		return
+	}
+	if _, err := logger.file.Write(logger.pending); err != nil {
+		state.stopTerminalOutputLog(t)
+		state.status = fmt.Sprintf(state.messages.OutputLogFailedFmt, err)
+		return
+	}
+	logger.pending = logger.pending[:0]
+}
+
+// stopTerminalOutputLog closes the file, writing whatever the buffer still
+// holds: output that arrived after the last pump belongs in the log the user
+// asked for. It is quiet when no log was open; a session that ends while
+// logging says so in the status line, because the user's next question is where
+// the file is.
 func (state *State) stopTerminalOutputLog(t *terminal) {
 	logger := &t.outputLog
 	if !logger.active {
 		return
 	}
 	path := logger.path
+	if len(logger.pending) > 0 {
+		// Best effort: the file is going away either way, and a failure here
+		// loses no more than the last chunk.
+		_, _ = logger.file.Write(logger.pending)
+	}
 	_ = logger.file.Close()
 	logger.file, logger.path, logger.active = nil, "", false
 	logger.strip = outputLogStripper{}
-	logger.buf = nil
+	logger.pending = nil
 	state.status = fmt.Sprintf(state.messages.OutputLogStoppedFmt, path)
 }
 

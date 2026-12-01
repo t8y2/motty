@@ -3,12 +3,12 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 )
 
 func TestOutputLogStripperKeepsTextAndDropsSequences(t *testing.T) {
@@ -87,7 +87,7 @@ func TestTerminalOutputLogAppendsToAnExistingFile(t *testing.T) {
 	state, _, shell := liveRecordingSession(t, &now)
 	session := &state.sessions[0]
 	path := filepath.Join(t.TempDir(), "session.log")
-	if err := os.WriteFile(path, []byte("earlier\r\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("earlier\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
@@ -103,6 +103,18 @@ func TestTerminalOutputLogAppendsToAnExistingFile(t *testing.T) {
 	}
 	if want := "earlier\r\nlater\r\n"; string(data) != want {
 		t.Fatalf("log = %q, want %q", data, want)
+	}
+	// An existing file is the user's: the log keeps its permissions instead of
+	// rewriting a mode the picker never asked for. (Windows modes are not
+	// Unix permission bits; the chmod path is only checked on Unix.)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o644 {
+			t.Fatalf("existing file mode = %v, want it left at 0644", info.Mode().Perm())
+		}
 	}
 }
 
@@ -177,27 +189,22 @@ func TestTerminalOutputLogCancellingThePickerChangesNothing(t *testing.T) {
 	}
 }
 
-func TestTerminalOutputLogToolbarAndMenuToggleIt(t *testing.T) {
+func TestTerminalOutputLogMenuRowTogglesIt(t *testing.T) {
 	now := time.Second
 	state, _, _ := liveRecordingSession(t, &now)
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	path := filepath.Join(t.TempDir(), "session.log")
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
 
-	// The toolbar button starts a log, and its hint changes while one runs.
-	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
-	state.click(hitTerminalLog, false)
+	// The context-menu row is the entry point: choosing it starts the log.
+	rightClick(state, session, 400, 300)
+	chooseMenu(t, state, hitTerminalMenuLog)
 	if !session.term.outputLog.active {
-		t.Fatal("the toolbar button did not start a log")
-	}
-	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	hit, ok := hitByID(&canvas, hitTerminalLog)
-	if !ok || hit.Hint != state.messages.TipOutputLogStop {
-		t.Fatalf("logging button = %+v, %v; want hint %q", hit, ok, state.messages.TipOutputLogStop)
+		t.Fatal("the menu row did not start a log")
 	}
 
-	// The menu row names the way out, and choosing it closes the file.
+	// With one running, the row names the way out, and choosing it closes the
+	// file: reopening the menu offers the start label again.
 	rightClick(state, session, 400, 300)
 	chooseMenu(t, state, hitTerminalMenuLog)
 	if session.term.outputLog.active {
@@ -205,5 +212,31 @@ func TestTerminalOutputLogToolbarAndMenuToggleIt(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("the log file is missing: %v", err)
+	}
+}
+
+// A window that closes releases its shells without another pump pass, so the
+// log's buffered tail must reach the file before it closes.
+func TestTerminalOutputLogWindowCloseWritesTheBufferedTail(t *testing.T) {
+	now := time.Second
+	state, _, _ := liveRecordingSession(t, &now)
+	session := &state.sessions[0]
+	path := filepath.Join(t.TempDir(), "session.log")
+	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
+	state.toggleTerminalOutputLog(session)
+	// Text that arrived after the last flush: it sits in the buffer now.
+	state.appendTerminalOutputLog(session.term, []byte("last\x1b[0m words\r\n"))
+
+	state.Close()
+
+	if session.term.outputLog.active {
+		t.Fatal("closing the window left the log active")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "last words\r\n"; string(data) != want {
+		t.Fatalf("log = %q, want %q", data, want)
 	}
 }

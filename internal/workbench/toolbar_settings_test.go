@@ -241,7 +241,7 @@ func TestTerminalToolbarDefaultOrderMatchesTheRail(t *testing.T) {
 	want := []string{
 		"notes", "close-pane", "broadcast", "snippets",
 		"split-horizontal", "split-vertical",
-		"record", "log-output", "export-recording", "save-output", "encoding", "export-log",
+		"record", "export-recording", "save-output", "encoding", "export-log",
 		"resources", "files", "local-proxy", "file-transfer", "remote-tools", "remote-logs", "mux",
 	}
 	if !slices.Equal(got, want) {

@@ -137,7 +137,6 @@ var (
 	hitShortcutCaptureReset    = tree.ID(shellHits, "shortcut-capture-reset")
 	hitShortcutCaptureDelete   = tree.ID(shellHits, "shortcut-capture-delete")
 	hitTerminalRecord          = tree.ID(shellHits, "terminal-record")
-	hitTerminalLog             = tree.ID(shellHits, "terminal-output-log")
 	hitTerminalSaveOutput      = tree.ID(shellHits, "terminal-save-output")
 	hitTerminalRecordingExport = tree.ID(shellHits, "terminal-recording-export")
 	hitStateNoticeDismiss      = tree.ID(shellHits, "state-notice-dismiss")
@@ -1349,6 +1348,12 @@ func (state *State) Close() {
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
 		state.stopRemoteStats(session)
+		if session.term != nil {
+			// The window is going away without another pump pass: hand the
+			// output log its buffered tail and close the file here, or the
+			// shell's release below would drop the last chunks unwritten.
+			state.stopTerminalOutputLog(session.term)
+		}
 		if session.term != nil && session.term.shell != nil {
 			releaseShell(session.term.shell)
 		}
@@ -2288,10 +2293,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitTerminalRecord:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.toggleTerminalRecording(session)
-		}
-	case id == hitTerminalLog:
-		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-			state.toggleTerminalOutputLog(session)
 		}
 	case id == hitTerminalSaveOutput:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {

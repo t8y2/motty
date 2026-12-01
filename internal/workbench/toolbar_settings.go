@@ -41,7 +41,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
-		{"record", hitTerminalRecord, iconRecord}, {"log-output", hitTerminalLog, iconFilePen}, {"export-recording", hitTerminalRecordingExport, iconFilm},
+		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
 		{"save-output", hitTerminalSaveOutput, iconSave},
 		{"encoding", hitTerminalEncoding, iconGlobe},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
@@ -286,8 +286,6 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Mux.Title
 	case hitTerminalRecord:
 		return m.TipRecordStart
-	case hitTerminalLog:
-		return m.TipOutputLogStart
 	case hitTerminalSaveOutput:
 		return m.Tools.MenuSaveOutput
 	case hitTerminalEncoding:
