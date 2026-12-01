@@ -201,6 +201,7 @@ func (state *State) rebuildCommandPalette() {
 	}
 	if full {
 		palette.add(messages.NewHost, hitAddHost)
+		palette.add(messages.NewGroup, hitNewHostGroup)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
 		palette.add(messages.Tools.ImportSessions, hitImportSessions)
 	}

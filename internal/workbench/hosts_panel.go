@@ -14,6 +14,7 @@ var (
 	hitHostsPanel         = tree.ID(hostsPanelHits, "toggle")
 	hitHostsPanelClose    = tree.ID(hostsPanelHits, "close")
 	hitHostsPanelNew      = tree.ID(hostsPanelHits, "new-host")
+	hitHostsPanelNewGroup = tree.ID(hostsPanelHits, "new-group")
 	hitHostsPanelManage   = tree.ID(hostsPanelHits, "manage")
 	hitHostsPanelSearch   = tree.ID(hostsPanelHits, "search")
 	hitHostsPanelDivider  = tree.ID(hostsPanelHits, "divider")
@@ -319,6 +320,10 @@ func (state *State) declareHostsPanel(c ui.C) {
 			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
 				c.After(state.openHostDialog)
 			}
+			// The press is taken by the click path through the button's own
+			// identity, the way the page's toolbar buttons are: a second
+			// handler here would open the dialog twice for one press.
+			ui.Button(c, m.NewGroup).Hit(hitHostsPanelNewGroup, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup)
 			if ui.Button(c, m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
 				c.After(state.manageHostsFromPanel)
 			}
