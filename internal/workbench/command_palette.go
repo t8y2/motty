@@ -179,7 +179,7 @@ func (state *State) rebuildCommandPalette() {
 	// and panel commands: only the terminal's own, and the way back.
 	full := !state.terminalOnly
 	if full {
-		for _, page := range sidebarPages {
+		for _, page := range state.navPages() {
 			palette.add(state.navPageLabel(page.page), page.id)
 		}
 	}

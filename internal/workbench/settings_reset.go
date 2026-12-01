@@ -25,7 +25,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav",
+			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order",
 			"background_output_alerts", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
 		},
 		extra: func(saved, pristine *savedState) {

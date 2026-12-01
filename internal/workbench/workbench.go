@@ -553,6 +553,9 @@ type State struct {
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
 	hiddenNav navHidden
+	// navRows is the sidebar's pages in the order the user arranged them in
+	// Settings. nil is the order sidebarPages declares, which writes nothing.
+	navRows []sidebarPage
 	// terminalOnly is the terminal-only interface: the window keeps its local
 	// terminals and leaves out every page, panel and tool of host management
 	// (see terminal_only.go). It covers the other preferences without changing
@@ -3528,6 +3531,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.toolbarSettingsKey(event); result.Handled {
+		return result
+	}
+	if result := state.sidebarSettingsKey(event); result.Handled {
 		return result
 	}
 	if result := state.sftpColumnSettingsKey(event); result.Handled {
