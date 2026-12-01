@@ -485,10 +485,24 @@ func TestTheKeyboardRevealsAPageRowInTheShortSidebar(t *testing.T) {
 	canvas.Reset()
 	state.Paint(&canvas, size)
 	area := state.tabStrip.area
-	last := sidebarPages[len(sidebarPages)-1].id
-	row, ok := hitByID(&canvas, last)
-	if !ok || row.Bounds.Height >= navigationItemHeight {
-		t.Fatalf("the last page row is whole at this height: %+v in %+v", row.Bounds, area)
+	// The page rows outgrow the short sidebar, so the lowest ones are cut off at
+	// the bottom. Reach for the lowest page row that is only partly shown: the
+	// keyboard must scroll it wholly into the list.
+	last := gfx.ID{}
+	row := gfx.Hit{}
+	for index := len(sidebarPages) - 1; index >= 0; index-- {
+		candidate := sidebarPages[index].id
+		hit, ok := hitByID(&canvas, candidate)
+		if !ok || hit.Bounds.Height <= 0 {
+			continue
+		}
+		if hit.Bounds.Height < navigationItemHeight {
+			last, row = candidate, hit
+			break
+		}
+	}
+	if last.IsZero() {
+		t.Fatalf("no partly shown page row at this height: %+v in %+v", row.Bounds, area)
 	}
 
 	before := state.tabStrip.offset
@@ -502,8 +516,8 @@ func TestTheKeyboardRevealsAPageRowInTheShortSidebar(t *testing.T) {
 	canvas.Reset()
 	state.Paint(&canvas, size)
 	area = state.tabStrip.area
-	row, ok = hitByID(&canvas, last)
-	if !ok || row.Bounds.Height < navigationItemHeight || row.Bounds.Y < area.Y || row.Bounds.Y+row.Bounds.Height > area.Y+area.Height {
+	row, shown := hitByID(&canvas, last)
+	if !shown || row.Bounds.Height < navigationItemHeight || row.Bounds.Y < area.Y || row.Bounds.Y+row.Bounds.Height > area.Y+area.Height {
 		t.Fatalf("the page row the keyboard reached is not whole in the list: %+v in %+v", row.Bounds, area)
 	}
 }

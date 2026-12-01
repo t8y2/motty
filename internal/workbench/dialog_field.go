@@ -226,6 +226,48 @@ func (a *dialogArea) declare(c ui.C, state *State, id gfx.ID, editor *text.Edito
 				state.declareIconButton(c, button, icon, hint, false, iconButtonQuiet).Size(24, 24)
 			})
 		}
-		ui.TextArea(c, &a.input, label, placeholder, ui.WithID(id)).FillWidth().Grow(1)
+		area := ui.TextArea(c, &a.input, label, placeholder, ui.WithID(id)).FillWidth().Grow(1)
+		area.DrawOver(func(d *ui.DrawContext) { state.paintDialogAreaScrollbar(d, &a.input) })
 	})
+}
+
+// paintDialogAreaScrollbar draws a thin bar over a multiline field so the reader
+// knows where in a long text the visible rows sit. A TextArea scrolls itself
+// without drawing a bar, so the dialog paints one over it.
+func (state *State) paintDialogAreaScrollbar(d *ui.DrawContext, field *ui.Field) {
+	layout := field.GetArea()
+	if layout == nil || !layout.Painted || d.Rect.Height <= 0 {
+		return
+	}
+	// Content is the visible box; the text's height is its rows together.
+	viewport := layout.Content.Height
+	if viewport <= 0 {
+		viewport = d.Rect.Height
+	}
+	content := float32(len(layout.Rows)) * layout.LineHeight
+	if layout.LineHeight <= 0 || content <= viewport+0.5 {
+		return
+	}
+	const barWidth, inset = float32(4), float32(3)
+	track := gfx.Rect{
+		X:      d.Rect.X + d.Rect.Width - barWidth - inset,
+		Y:      d.Rect.Y + inset,
+		Width:  barWidth,
+		Height: max(d.Rect.Height-2*inset, 1),
+	}
+	thumbHeight := max(float32(24), track.Height*viewport/content)
+	if thumbHeight > track.Height {
+		thumbHeight = track.Height
+	}
+	fraction := float32(0)
+	if maxScroll := content - viewport; maxScroll > 0 {
+		fraction = min(1, max(0, layout.Scroll/maxScroll))
+	}
+	thumb := gfx.Rect{
+		X:      track.X,
+		Y:      track.Y + fraction*(track.Height-thumbHeight),
+		Width:  barWidth,
+		Height: thumbHeight,
+	}
+	d.Canvas.Rounded(thumb, barWidth/2, state.pal.muted)
 }

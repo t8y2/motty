@@ -653,6 +653,15 @@ const (
 	modalAppLock
 	modalRecordingPlayback
 	modalCopyCredentialConfirm
+	// modalPathCommandEdit is the Paths & Commands page's snippet editor, and
+	// modalPathFavoriteEdit and modalPathLogEdit the editors of its other two
+	// tabs. They and the batch dialogs below come last so existing modal values
+	// stay stable.
+	modalPathCommandEdit
+	modalPathCommandMove
+	modalPathCommandDelete
+	modalPathFavoriteEdit
+	modalPathLogEdit
 )
 
 // tone colors a session's headline.
