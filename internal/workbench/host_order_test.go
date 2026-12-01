@@ -65,16 +65,55 @@ func clickPageLabelIn(t testing.TB, state *State, window gfx.Size, role gfx.Role
 	t.Fatalf("no %v named %q is painted", role, label)
 }
 
+// clickPageLabelOccurrence clicks the first or last painted element matching role
+// and label. When last is true and two controls share a label (such as the HTTP
+// and stdio MCP client selects), minMatches ensures a short viewport does not
+// stop after finding only the first one.
+func clickPageLabelOccurrence(t testing.TB, state *State, role gfx.Role, label string, last bool, minMatches int) {
+	t.Helper()
+	for _, size := range []gfx.Size{state.viewport, {Width: 1000, Height: 6000}} {
+		if size.Width == 0 {
+			size = gfx.Size{Width: 1400, Height: 900}
+		}
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		var target gfx.Hit
+		matches := 0
+		for _, hit := range canvas.Hits() {
+			if hit.Role == role && hit.Label == label {
+				matches++
+				if matches == 1 || last {
+					target = hit
+				}
+			}
+		}
+		if target.ID.IsZero() || matches < minMatches {
+			continue
+		}
+		canvas = gfx.Canvas{}
+		canvas.BeginEventPass(target.ID, gfx.ClickInfo{})
+		state.Paint(&canvas, size)
+		canvas.EndEventPass()
+		canvas.RunAfterPaint()
+		return
+	}
+	t.Fatalf("no %v named %q is painted", role, label)
+}
+
 // chooseMCPClient picks the client the assistant's export block shows, in the
 // HTTP block or, with agent, the stdio one.
 func chooseMCPClient(t testing.TB, state *State, agent bool, client aiMCPClient) {
 	t.Helper()
 	m := state.messages.AISettings
-	title := m.MCPConfig
+	title, minMatches := m.MCPConfig, 1
 	if agent {
 		title = m.AgentConfig
+		if m.MCPConfig == m.AgentConfig {
+			minMatches = 2
+		}
 	}
-	chooseSelectOption(t, state, title, aiMCPClientName(client))
+	clickPageLabelOccurrence(t, state, gfx.RoleCombobox, title, agent, minMatches)
+	clickPageLabel(t, state, gfx.RoleOption, aiMCPClientName(client))
 }
 
 // hasLabel reports whether the canvas paints a hit with the role named label.

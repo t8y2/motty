@@ -270,6 +270,7 @@ type AISettingsMessages struct {
 	MCPConfigDesc      string
 	MCPCopyURL         string
 	MCPCopyToken       string
+	MCPAntigravityHint string
 	MCPClaudeHint      string
 	MCPCursorHint      string
 	MCPCodexHint       string

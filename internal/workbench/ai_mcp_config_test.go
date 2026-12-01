@@ -27,6 +27,7 @@ func TestMCPClientConfigurationSchemas(t *testing.T) {
 		{aiMCPQoder, []string{"mcpServers", "motty"}, "url", "http"},
 		{aiMCPWorkBuddy, []string{"mcpServers", "motty"}, "url", "http"},
 		{aiMCPPi, []string{"mcpServers", "motty"}, "url", ""},
+		{aiMCPAntigravity, []string{"mcpServers", "motty"}, "serverUrl", ""},
 	} {
 		t.Run(aiMCPClientNames[tc.client], func(t *testing.T) {
 			var config map[string]any
@@ -100,9 +101,15 @@ func TestMCPPreviewHeaderMatchesThePayload(t *testing.T) {
 }
 
 func TestMCPClientSelectAndCompleteCatalog(t *testing.T) {
-	want := []string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent"}
+	want := []string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent", "Antigravity"}
 	if !reflect.DeepEqual(aiMCPClientNames[:], want) {
 		t.Fatalf("clients = %v", aiMCPClientNames)
+	}
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		m := i18n.For(language).AISettings
+		if m.MCPConfig != m.AgentConfig {
+			t.Fatalf("%s MCP client section titles differ: %q vs %q", language, m.MCPConfig, m.AgentConfig)
+		}
 	}
 	world := newSettingsWorld(t, newLister())
 	state := world.state
@@ -114,8 +121,9 @@ func TestMCPClientSelectAndCompleteCatalog(t *testing.T) {
 		canvas, _ := world.paint()
 		found := false
 		for _, hit := range canvas.Hits() {
-			if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.MCPConfig && hit.Value == name && !hit.Expanded {
-				found = true
+			if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.MCPConfig {
+				found = hit.Value == name && !hit.Expanded
+				break
 			}
 		}
 		if !found {

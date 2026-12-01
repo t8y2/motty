@@ -109,12 +109,17 @@ func TestMCPTransportSectionsAndConsentThroughNativeInput(t *testing.T) {
 					t.Fatal("confirmation changed the wrong MCP service")
 				}
 				shot("stdio-enabled")
+				var stdioSelect gfx.Hit
 				for _, hit := range view.Snapshot().Hits {
 					if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.AISettings.AgentConfig {
-						if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
-							t.Fatal(err)
-						}
+						stdioSelect = hit
 					}
+				}
+				if stdioSelect.ID.IsZero() {
+					t.Fatal("missing stdio client selector")
+				}
+				if err := view.Click(stdioSelect.Bounds.X+stdioSelect.Bounds.Width/2, stdioSelect.Bounds.Y+stdioSelect.Bounds.Height/2); err != nil {
+					t.Fatal(err)
 				}
 				if err := view.Rest(); err != nil {
 					t.Fatal(err)
