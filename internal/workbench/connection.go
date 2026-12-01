@@ -247,6 +247,8 @@ type Options struct {
 	// OpenDirectory chooses one local directory for recursive transfers. Nil
 	// uses app.OpenDirectory.
 	OpenDirectory func(app.OpenDirectoryOptions) (string, error)
+	// OpenDirectories chooses local folders for a single batch upload.
+	OpenDirectories func(app.OpenDirectoryOptions) ([]string, error)
 	// Raise brings this window to the front, for a request from outside (a link,
 	// or a second launch). Nil leaves the window where it is.
 	Raise func()
@@ -475,6 +477,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.OpenDirectory == nil {
 		options.OpenDirectory = app.OpenDirectory
+	}
+	if options.OpenDirectories == nil {
+		options.OpenDirectories = app.OpenDirectories
 	}
 	if options.OpenPath == nil {
 		options.OpenPath = app.OpenPath

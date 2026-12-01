@@ -1274,7 +1274,7 @@ var EnglishMessages = Messages{
 	SFTPUploadedFmt:             "Uploaded %s to %s",
 	SFTPCopiedFmt:               "Copied %s to %s",
 	SFTPCopiedCountFmt:          "Copied %d items to %s",
-	SFTPUploadDirectoryTitle:    "Choose folder to upload",
+	SFTPUploadDirectoryTitle:    "Choose folders to upload",
 	SFTPDownloadDirectoryTitle:  "Choose download folder",
 	SFTPTransferQueue:           "Transfer queue",
 	SFTPQueuedFmt:               "Queued · %s",

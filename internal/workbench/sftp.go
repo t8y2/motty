@@ -1802,6 +1802,15 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 
 func (state *State) uploadSFTP(view *sftpView) {
 	localPaths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
+	state.queuePickedSFTPUploads(view, localPaths, err, false)
+}
+
+func (state *State) uploadSFTPDirectory(view *sftpView) {
+	localPaths, err := state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
+	state.queuePickedSFTPUploads(view, localPaths, err, true)
+}
+
+func (state *State) queuePickedSFTPUploads(view *sftpView, localPaths []string, err error, recursive bool) {
 	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
 		return
 	}
@@ -1809,21 +1818,17 @@ func (state *State) uploadSFTP(view *sftpView) {
 		view.status = state.messages.SFTPUploadCanceled
 		return
 	}
+	var firstError string
 	for _, localPath := range localPaths {
-		state.queueSFTPUpload(view, localPath, false)
+		if id := state.queueSFTPUpload(view, localPath, recursive); id == 0 && firstError == "" {
+			firstError = view.errorText
+		}
 	}
+	view.errorText = firstError
 }
 
-func (state *State) uploadSFTPDirectory(view *sftpView) {
-	localPath, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
-	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
-		return
-	}
-	state.queueSFTPUpload(view, localPath, true)
-}
-
-func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) {
-	state.queueSFTPUploadTo(view, localPath, recursive, view.path)
+func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) uint64 {
+	return state.queueSFTPUploadTo(view, localPath, recursive, view.path)
 }
 
 // queueSFTPUploadTo uploads localPath into the server's folder remoteDir.
