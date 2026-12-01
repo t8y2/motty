@@ -1286,7 +1286,9 @@ func (state *State) completionMove(delta int) {
 	case delta == -1 && list.selected == 0:
 		list.selected = last
 	default:
-		list.selected += delta
+		// Clamp upward steps at the first row; clamp() treats negative indices
+		// as the unselected sentinel for fresh automatic popups.
+		list.selected = max(list.selected+delta, 0)
 	}
 	list.clamp()
 }
