@@ -647,6 +647,9 @@ type ToolsMessages struct {
 	Extract                         string
 	ExtractTitle                    string
 	ExtractDescriptionFmt           string
+	ExtractCurrentDescriptionFmt    string
+	ExtractCurrentZipDescriptionFmt string
+	ExtractDirect                   string
 	ExtractFolder                   string
 	ExtractConfirm                  string
 	ExtractErrorFolder              string
