@@ -49,6 +49,8 @@ type dialogFieldSpec struct {
 	Label, Description, Placeholder, Error string
 	Secret, Invalid, Disabled, Multiline   bool
 	Height                                 float32
+	Trailing                               func()
+	Anchor                                 *gfx.Rect
 }
 
 // declare declares the field over editor, the one the application reads, and
@@ -73,17 +75,36 @@ func (f *dialogField) declare(c ui.C, state *State, editor *text.Editor, spec di
 		return
 	}
 	ui.FormField(c, &f.row, spec.Label).FillWidth().Height(spec.Height).Children(func() {
-		box := ui.TextField(c, &f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID))
-		f.box = box
-		if spec.Secret {
-			icon, name := lucideIcons[iconEye], state.messages.ShowSecret
-			if f.shown {
-				icon, name = lucideIcons[iconEyeOff], state.messages.HideSecret
+		declareField := func(grow bool) {
+			box := ui.TextField(c, &f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID))
+			if grow {
+				box = box.Grow(1)
 			}
-			box.Action(icon, name)
-			if box.ActionClicked() {
-				f.shown = !f.shown
+			f.box = box
+			if spec.Secret {
+				icon, name := lucideIcons[iconEye], state.messages.ShowSecret
+				if f.shown {
+					icon, name = lucideIcons[iconEyeOff], state.messages.HideSecret
+				}
+				box.Action(icon, name)
+				if box.ActionClicked() {
+					f.shown = !f.shown
+				}
 			}
+		}
+		if spec.Trailing == nil {
+			declareField(false)
+			return
+		}
+		ctrlH := c.Theme().Metrics.ControlHeight
+		controlRow := ui.Row(c).FillWidth().Height(ctrlH).Gap(6).Items(ui.Center).Children(func() {
+			declareField(true)
+			spec.Trailing()
+		})
+		if spec.Anchor != nil {
+			controlRow.DrawOver(func(d *ui.DrawContext) {
+				*spec.Anchor = d.Rect
+			})
 		}
 	})
 }

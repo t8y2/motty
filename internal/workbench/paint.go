@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -3981,7 +3982,8 @@ func hostIconChoices() []hostIcon {
 }
 
 // declareHostKeyDialog declares the host-key question as a dialog of the
-// workbench page. The safe choice, Reject, holds the initial focus.
+// workbench page. A first connection focuses Trust and Save so Enter accepts;
+// a changed-key warning keeps the safe choice, Reject, focused.
 func (state *State) declareHostKeyDialog(c ui.C) {
 	m := state.messages
 	session := state.promptSession()
@@ -3989,9 +3991,9 @@ func (state *State) declareHostKeyDialog(c ui.C) {
 		return
 	}
 	changed := session.hostKey.Changed
-	title, trustLabel := m.HostKeyTitle, m.HostKeyTrust
+	title, trustLabel, initialFocus := m.HostKeyTitle, m.HostKeyTrust, hitHostKeyTrust
 	if changed {
-		title, trustLabel = m.HostKeyChangedTitle, m.HostKeyUpdateAndContinue
+		title, trustLabel, initialFocus = m.HostKeyChangedTitle, m.HostKeyUpdateAndContinue, hitHostKeyReject
 	}
 	saved := 0
 	if changed {
@@ -4003,7 +4005,7 @@ func (state *State) declareHostKeyDialog(c ui.C) {
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: title, Description: state.hostKeyDescription,
 		Width: 540, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, DismissID: hitHostKeyDismiss, CloseID: hitHostKeyClose, InitialFocusID: hitHostKeyReject,
+		Scope: dialogScope, DismissID: hitHostKeyDismiss, CloseID: hitHostKeyClose, InitialFocusID: initialFocus,
 	})
 	dialog.Body(func() { state.declareHostKeyBody(c) })
 	dialog.Footer(func() {
@@ -4065,13 +4067,17 @@ func (state *State) declarePasswordDialog(c ui.C) {
 	viewport := dialogViewport(c)
 	bodyHeight := state.passwordBodyHeight()
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, state.passwordDescription, bodyHeight)
+	initialFocus := hitPasswordField
+	if state.passwordCredential != "" && passwordQuestionIndex(state.passwordQuestions) == 0 {
+		initialFocus = hitPasswordCredentialValue
+	}
 	// No scrim dismiss: a press beside the dialog must not discard typed
 	// credentials or cancel an active MFA/password prompt. Cancel, the close
 	// button and Escape still cancel it.
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: m.PasswordTitle, Description: state.passwordDescription,
 		Width: 460, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitPasswordClose, InitialFocusID: hitPasswordField,
+		Scope: dialogScope, CloseID: hitPasswordClose, InitialFocusID: initialFocus,
 	})
 	dialog.Body(func() { state.declarePasswordBody(c) })
 	dialog.Footer(func() {
@@ -4082,6 +4088,7 @@ func (state *State) declarePasswordDialog(c ui.C) {
 			c.After(func() { state.clickPassword(hitPasswordSubmit) })
 		}
 	})
+	state.declarePasswordCredentialMenu(c)
 }
 
 // declarePasswordBody lays out one field per question, the hint and error under
@@ -4093,6 +4100,8 @@ func (state *State) declarePasswordBody(c ui.C) {
 		state.passwordInputs = make([]dialogField, len(state.passwordQuestions))
 	}
 	state.chrome.passwordSave = ui.Box{}
+	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	hasCredentials := len(state.credentials) > 0
 	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
 		for index, question := range state.passwordQuestions {
@@ -4100,10 +4109,50 @@ func (state *State) declarePasswordBody(c ui.C) {
 			if label == "" {
 				label = state.messages.PasswordLabel
 			}
-			ui.Column(c.KeyInt(index)).Height(62).MarginSides(0, 0, 4, 0).Children(func() {
+			isPasswordRow := index == passwordIndex && hasCredentials
+			row := ui.Column(c.KeyInt(index)).Height(62).MarginSides(0, 0, 4, 0)
+			if !isPasswordRow {
+				row.Children(func() {
+					state.passwordInputs[index].declare(c, state, &state.passwordFields[index], dialogFieldSpec{
+						ID: hitPasswordFields.At(index + 1), Label: label, Secret: question.Secret,
+						Invalid: state.passwordError != "", Height: 62,
+					})
+				})
+				continue
+			}
+			if entry, ok := state.credentialByID(state.passwordCredential); ok && state.passwordCredential != "" {
+				theme := c.Theme()
+				m := state.messages.Credentials
+				invalid := state.passwordError != ""
+				row.Gap(theme.Metrics.GapItem / 2).Children(func() {
+					ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(theme.Metrics.FontSizeM + 4).Ellipsis().LabelFor(hitPasswordCredentialValue)
+					slot := ui.Slot(c).FillWidth().Height(theme.Metrics.ControlHeight)
+					slot.Draw(func(d *ui.DrawContext) {
+						state.passwordCredentialAnchor = d.Rect
+						components.PaintInputGroup(d.Canvas, state.Theme(), d.Rect, components.InputGroupSnapshot{
+							ID: hitPasswordCredentialValue, Label: label, Value: entry.Name, ReadOnly: true, Invalid: invalid,
+							InlineStart: components.InputGroupSlot{
+								Kind: components.InputGroupSlotButton, ID: hitPasswordCredentialClear, Icon: lucideIcons[iconClose], Label: m.SourceOwn,
+								ButtonSize: components.InputGroupButtonIconXS,
+							},
+							InlineEnd: components.InputGroupSlot{
+								Kind: components.InputGroupSlotButton, ID: hitPasswordCredential, Icon: lucideIcons[iconChevronDown], Label: m.FieldSource,
+								ButtonSize: components.InputGroupButtonIconXS,
+							},
+						})
+					})
+				})
+				continue
+			}
+			row.Children(func() {
+				ctrlH := c.Theme().Metrics.ControlHeight
 				state.passwordInputs[index].declare(c, state, &state.passwordFields[index], dialogFieldSpec{
 					ID: hitPasswordFields.At(index + 1), Label: label, Secret: question.Secret,
 					Invalid: state.passwordError != "", Height: 62,
+					Anchor: &state.passwordCredentialAnchor,
+					Trailing: func() {
+						ui.Button(c, state.messages.Credentials.FieldSource).Outline().Icon(lucideIcons[iconChevronDown]).IconOnly().Size(ctrlH, ctrlH).Hit(hitPasswordCredential, state.messages.Credentials.FieldSource)
+					},
 				})
 			})
 		}
@@ -4119,6 +4168,42 @@ func (state *State) declarePasswordBody(c ui.C) {
 				state.declareSaveBox(c, hitPasswordSave, state.messages.PasswordSave, state.passwordHintText(), hitPasswordHint)
 			})
 		}
+	})
+}
+
+// declarePasswordCredentialMenu 在连接密码弹窗上方声明已保存共享凭证的下拉选择菜单。
+func (state *State) declarePasswordCredentialMenu(c ui.C) {
+	if !state.passwordCredentialOpen || len(state.credentials) == 0 {
+		return
+	}
+	anchor := state.passwordCredentialAnchor
+	if anchor.Width <= 0 {
+		return
+	}
+	session := state.promptSession()
+	m := state.messages.Credentials
+	candidates := state.passwordCredentialCandidates(session)
+	var rows menuRows
+	rows.add(components.ContextMenuItem{
+		ID: hitPasswordCredentialOwn, Label: m.SourceOwn, Kind: components.ContextMenuRadio,
+		Checked: state.passwordCredential == "", Selected: state.passwordCredential == "",
+	})
+	for index, entry := range candidates {
+		label := entry.Name
+		if entry.User != "" {
+			label = fmt.Sprintf("%s (%s)", entry.Name, entry.User)
+		}
+		rows.add(components.ContextMenuItem{
+			ID: hitPasswordCredentialItems.At(index), Label: label, Kind: components.ContextMenuRadio,
+			Checked: entry.ID == state.passwordCredential, Selected: entry.ID == state.passwordCredential,
+		})
+	}
+	ui.PopupLayer(c, dialogLayer)
+	ui.MenuAt(c, &state.passwordCredentialOpen, anchor, func(menu *ui.MenuItems) {
+		menu.WidthRange(anchor.Width, anchor.Width)
+		rows.declare(c, menu, func(id gfx.ID) {
+			state.clickPassword(id)
+		})
 	})
 }
 

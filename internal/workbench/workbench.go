@@ -99,6 +99,11 @@ var (
 	hitHostKeyDismiss          = tree.ID(shellHits, "host-key-dismiss")
 	hitPasswordFields          = tree.Sub(shellHits, tree.Name("password-fields"))
 	hitPasswordField           = hitPasswordFields.At(1)
+	hitPasswordCredential      = tree.ID(shellHits, "password-credential")
+	hitPasswordCredentialValue = tree.ID(shellHits, "password-credential-value")
+	hitPasswordCredentialClear = tree.ID(shellHits, "password-credential-clear")
+	hitPasswordCredentialOwn   = tree.ID(shellHits, "password-credential-own")
+	hitPasswordCredentialItems = tree.Sub(shellHits, tree.Name("password-credential-item"))
 	hitPasswordSubmit          = tree.ID(shellHits, "password-submit")
 	hitPasswordCancel          = tree.ID(shellHits, "password-cancel")
 	hitPasswordClose           = tree.ID(shellHits, "password-close")
@@ -1241,6 +1246,9 @@ type State struct {
 	passwordQuestions           []sshconn.Question
 	passwordError               string
 	passwordDescription         string
+	passwordCredential          string
+	passwordCredentialOpen      bool
+	passwordCredentialAnchor    gfx.Rect
 	keyPassphrase               text.Editor
 	keyPassphraseError          string
 	keyPassphraseErrorSelection ui.TextSelectionState // what the user selected of keyPassphraseError, to copy it
@@ -3673,7 +3681,8 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		state.submitForwardDialog()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.modal == modalPassword && event.Key == gfx.KeyEnter && !event.Repeat && event.Target.Scope() == hitPasswordFields {
+	if state.modal == modalPassword && event.Key == gfx.KeyEnter && !event.Repeat &&
+		(event.Target.Scope() == hitPasswordFields || (event.Target == hitPasswordCredentialValue && !state.passwordCredentialOpen)) {
 		state.submitPassword()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
