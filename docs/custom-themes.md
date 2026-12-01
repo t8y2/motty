@@ -40,4 +40,4 @@
 
 ## 组件依赖
 
-实时色盘使用 Viva 的 `ui.ColorPicker(...).Live(true)`（[vivaui/viva#501](https://github.com/vivaui/viva/pull/501)，已合并）。本次修改还依赖 [vivaui/viva#514](https://github.com/vivaui/viva/pull/514)，修复滚动表单内取色盘弹层被裁切的问题，确保完整绘制和点击。CI 固定到该 PR 的 `751d957faa6f15c3b4e96c900b1435c1ede9012f`；本地构建需要同一提交或包含该修复的后续版本。
+实时色盘使用 Viva 的 `ui.ColorPicker(...).Live(true)`（[vivaui/viva#501](https://github.com/vivaui/viva/pull/501)，已合并）。[vivaui/viva#514](https://github.com/vivaui/viva/pull/514) 也已合并，修复滚动表单内取色盘弹层被裁切的问题，确保完整绘制和点击。CI 固定到 Viva 上游提交 `dd0526bacc43ec07866785a0b1e9488b858573cc`，同时包含上述修复及 Motty main 所需的 Dock API；本地构建需要该版本或兼容的后续版本。
