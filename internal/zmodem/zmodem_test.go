@@ -511,6 +511,36 @@ func FuzzSender(f *testing.F) {
 	})
 }
 
+// FuzzSenderAcrossReads splits a reply at every width, including a ZRPOS and a
+// ZNAK. A header that arrives in pieces has to resume the same way a whole one does.
+func FuzzSenderAcrossReads(f *testing.F) {
+	zrpos := appendHexHeader(nil, zRPOS, positionBytes(0))
+	znak := appendHexHeader(nil, zNAK, [4]byte{})
+	f.Add(append(append([]byte{}, zrpos...), znak...), byte(1))
+	f.Add(append(append([]byte{}, znak...), zrpos...), byte(3))
+	f.Fuzz(func(t *testing.T, data []byte, width byte) {
+		payload := bytes.Repeat([]byte{0x11}, 8192)
+		sender := NewSender([]SendFile{{
+			Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+		}}, SendOptions{BlockSize: 1024, Window: 4096})
+		sender.Feed(start())
+		sender.TakeOutput(nil)
+		chunk := int(width)%8 + 1
+		for len(data) > 0 {
+			n := min(chunk, len(data))
+			sender.Feed(data[:n])
+			if len(sender.TakeOutput(nil)) > 8<<20 {
+				t.Fatal("one read produced an unbounded answer")
+			}
+			data = data[n:]
+			if sender.Finished() {
+				return
+			}
+		}
+		sender.Progress()
+	})
+}
+
 // fileHeaderCount counts ZFILE headers, the frame that offers one file.
 func fileHeaderCount(data []byte) int {
 	return bytes.Count(data, []byte{'*', 0x18, 'A', zFILE}) + bytes.Count(data, []byte{'*', 0x18, 'C', zFILE})
@@ -559,6 +589,94 @@ func TestARepeatedReadyBetweenFilesOffersTheNextFileOnce(t *testing.T) {
 	if got := fileHeaderCount(sender.TakeOutput(nil)); got != 1 {
 		t.Fatalf("a timeout offered the waiting file %d times", got)
 	}
+}
+
+// lrz counts every header that is not at the byte it has, and stops at 20.
+// A window keeps a header every 2 KiB, and one read of that burst resends the
+// window once.
+func TestABurstOfZRPOSResendsOneWindow(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x11}, 20000)
+	sender := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	sender.Feed(start())
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("a window's headers = %v", got)
+	}
+
+	complain := appendHexHeader(nil, zRPOS, positionBytes(0))
+	// The resend was already taken. A later read asking for the same offset
+	// has to send it again: the first copy may have been lost.
+	sender.Feed(complain)
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("a later read of the same ZRPOS produced data headers %v", got)
+	}
+
+	again := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	again.Feed(start())
+	again.TakeOutput(nil)
+	var burst []byte
+	for range 20 {
+		burst = append(burst, complain...)
+	}
+	again.Feed(burst)
+	if got := dataPositions(again.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("one read of 20 ZRPOS produced data headers %v", got)
+	}
+
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(4096)))
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{4096, 6144}) {
+		t.Fatalf("a later offset produced data headers %v", got)
+	}
+}
+
+// A ZRPOS or a ZNAK can arrive cut between two reads. Either way it resends
+// one window, and the two halves do not resend it twice.
+func TestAResumeSplitAcrossReadsResendsOnce(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x11}, 20000)
+	frames := []struct {
+		name string
+		raw  []byte
+		want []uint32
+	}{
+		{"ZRPOS", appendHexHeader(nil, zRPOS, positionBytes(2048)), []uint32{2048, 4096}},
+		{"ZNAK", appendHexHeader(nil, zNAK, [4]byte{}), []uint32{4096, 6144}},
+	}
+	for _, frame := range frames {
+		for cut := 0; cut <= len(frame.raw); cut++ {
+			sender := NewSender([]SendFile{{
+				Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+			}}, SendOptions{BlockSize: 1024, Window: 4096})
+			sender.Feed(start())
+			sender.TakeOutput(nil)
+			sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+			sender.TakeOutput(nil)
+			var got []uint32
+			sender.Feed(frame.raw[:cut])
+			got = append(got, dataPositions(sender.TakeOutput(nil))...)
+			sender.Feed(frame.raw[cut:])
+			got = append(got, dataPositions(sender.TakeOutput(nil))...)
+			if fmt.Sprint(got) != fmt.Sprint(frame.want) {
+				t.Fatalf("%s cut %d/%d produced data headers %v", frame.name, cut, len(frame.raw), got)
+			}
+		}
+	}
+}
+
+// dataPositions is the file offset in each ZDATA header.
+func dataPositions(data []byte) []uint32 {
+	var p parser
+	var got []uint32
+	for _, b := range data {
+		if p.step(b) == evHeader && p.hdr.kind == zDATA {
+			got = append(got, p.hdr.position)
+		}
+	}
+	return got
 }
 
 func TestASilentPeerEndsTheTransferAfterEnoughTimeouts(t *testing.T) {

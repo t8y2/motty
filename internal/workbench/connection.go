@@ -1248,6 +1248,12 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	if terminal == nil || terminal.shell == nil {
 		return
 	}
+	// The transfer goroutine owns these bytes until it stops. Waiting here keeps
+	// a binary file off the screen; drawing it would ring the bell for every 0x07.
+	if session.transfer.loop != nil {
+		session.transfer.loop.stop()
+		session.transfer.ownsRead = false
+	}
 	pending := terminal.shell.Drain(terminal.rx[:0])
 	terminal.rx = terminal.rx[:0]
 	// These bytes belong to the transfer. Drawing them rings the bell for every

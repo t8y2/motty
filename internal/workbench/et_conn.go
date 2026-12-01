@@ -155,6 +155,8 @@ type etShell struct{ client *et.Client }
 
 func (shell *etShell) Drain(dst []byte) []byte { return shell.client.Drain(dst) }
 
+func (shell *etShell) WatchOutput(fn func()) { shell.client.WatchOutput(fn) }
+
 func (shell *etShell) Write(p []byte) bool { return shell.client.Write(p) }
 
 func (shell *etShell) Resize(size termsize.Size) {

@@ -90,6 +90,19 @@ type base struct {
 	leftover []byte
 	// badRun counts damaged frames in a row.
 	badRun int
+	// detail, when set, receives one line per protocol event. Nil stays quiet.
+	detail func(string)
+}
+
+// SetDetail turns per-event lines on. Nil turns them off. The owner writes the
+// line, so this package does not need to know which session it belongs to.
+func (b *base) SetDetail(fn func(string)) { b.detail = fn }
+
+func (b *base) detailf(format string, args ...any) {
+	if b.detail == nil {
+		return
+	}
+	b.detail(fmt.Sprintf(format, args...))
 }
 
 const maxBadRun = 30
@@ -116,6 +129,7 @@ func (b *base) Leftover() []byte { return b.leftover }
 
 func (b *base) fail(err error) {
 	if !b.finished {
+		b.detailf("stopped: %v", err)
 		b.err = err
 		b.finished, b.settled = true, true
 	}
@@ -235,7 +249,9 @@ func (r *Receiver) Progress() Progress {
 }
 
 func (r *Receiver) reply(kind byte, args [4]byte) {
-	r.trace.tx(kind, uint32(args[0])|uint32(args[1])<<8|uint32(args[2])<<16|uint32(args[3])<<24)
+	position := uint32(args[0]) | uint32(args[1])<<8 | uint32(args[2])<<16 | uint32(args[3])<<24
+	r.detailf("tx %s %d", frameName(kind), position)
+	r.trace.tx(kind, position)
 	start := len(r.out)
 	r.out = appendHexHeader(r.out, kind, args)
 	r.last = append(r.last[:0], r.out[start:]...)
@@ -306,6 +322,7 @@ func (r *Receiver) Feed(data []byte) {
 				r.badData()
 			}
 		case evCancel:
+			r.detailf("rx cancel")
 			r.trace.note("rx cancel", 0)
 			r.Close()
 			r.skipBS = true
@@ -320,6 +337,7 @@ func (r *Receiver) Timeout() {
 		return
 	}
 	r.timeouts++
+	r.detailf("timeout %d state=%s position=%d", r.timeouts, r.state, r.position)
 	r.trace.add(traceEntry{kind: traceTimeout, note: "in state: " + r.state.String()})
 	if r.timeouts > maxTimeouts {
 		r.Close()
@@ -340,6 +358,7 @@ func (r *Receiver) Timeout() {
 }
 
 func (r *Receiver) header(h header) {
+	r.detailf("rx %s state=%s arg=%d", frameName(h.kind), r.state, h.position)
 	switch h.kind {
 	case zRQINIT:
 		r.Close()
@@ -461,6 +480,7 @@ func (r *Receiver) subpacket() {
 }
 
 func (r *Receiver) badData() {
+	r.detailf("bad data state=%s position=%d", r.state, r.position)
 	switch r.state {
 	case rData:
 		// Ask for everything from the last good byte on, and ignore what the

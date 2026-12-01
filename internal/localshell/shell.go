@@ -14,6 +14,7 @@ import (
 	"motty/internal/termsize"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,6 +128,8 @@ type Shell struct {
 	input   chan []byte
 	pending int
 	closed  bool
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 
 	resizeWake chan struct{}
 	resizeMu   sync.Mutex
@@ -170,8 +173,41 @@ func Start(config Config) (*Shell, error) {
 }
 
 func (shell *Shell) wake() {
+	if watch := shell.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if shell.notify != nil {
 		shell.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (shell *Shell) WatchOutput(fn func()) {
+	if fn == nil {
+		shell.watch.Store(nil)
+		shell.mu.Lock()
+		pending := len(shell.data) > 0
+		shell.mu.Unlock()
+		if pending && shell.notify != nil {
+			shell.notify()
+		}
+		return
+	}
+	shell.watch.Store(&fn)
+	shell.mu.Lock()
+	pending := len(shell.data) > 0
+	shell.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-shell.done:
+		fn()
+	default:
 	}
 }
 

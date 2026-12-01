@@ -238,12 +238,27 @@ type fakeShell struct {
 	// onWrite, when set, is called with each write after it was accepted: a
 	// test shell that answers what it is typed.
 	onWrite func([]byte)
+	watch   func()
 }
 
 func (shell *fakeShell) say(text string) {
 	shell.mu.Lock()
 	shell.output = append(shell.output, text...)
+	watch := shell.watch
 	shell.mu.Unlock()
+	if watch != nil {
+		watch()
+	}
+}
+
+func (shell *fakeShell) WatchOutput(fn func()) {
+	shell.mu.Lock()
+	shell.watch = fn
+	pending := fn != nil && len(shell.output) > 0
+	shell.mu.Unlock()
+	if pending {
+		fn()
+	}
 }
 
 func (shell *fakeShell) Drain(dst []byte) []byte {
