@@ -1595,7 +1595,7 @@ func (state *State) verticalTabsInRail() bool {
 func (state *State) declareNavigationPages(c ui.C) {
 	pitch := navigationItemHeight + navigationItemGap
 	row := 0
-	for _, item := range sidebarPages {
+	for _, item := range state.navPages() {
 		if !state.navPageShown(item.page) {
 			continue
 		}
