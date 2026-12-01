@@ -252,6 +252,7 @@ var (
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
+	hitSettingsZmodemTrace              = tree.ID(settingsHits, "settings-zmodem-trace")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
 	hitSettingsVaultForget              = tree.ID(settingsHits, "settings-vault-forget")
 	hitSettingsVaultConvert             = tree.ID(settingsHits, "settings-vault-convert")
@@ -1285,6 +1286,9 @@ type State struct {
 	// when the user disabled metadata capture in the settings.
 	sessionLogs    sessionLogs
 	sessionLogsOff bool
+	// zmodemTrace writes a line for each ZMODEM read, write, and frame. Off
+	// until the user turns it on; the choice is kept on this computer.
+	zmodemTrace bool
 	// ai is the built-in assistant; see ai_state.go.
 	ai                 aiState
 	localProxyPort     uint16

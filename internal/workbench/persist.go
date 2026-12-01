@@ -214,7 +214,10 @@ type savedState struct {
 	NoteFolders           []savedNoteFolder  `json:"note_folders,omitempty"`
 	// SessionLogsOff stops the local session journal. Unset means capture is on;
 	// it belongs to this computer and is never synced.
-	SessionLogsOff          bool                  `json:"session_logs_off,omitempty"`
+	SessionLogsOff bool `json:"session_logs_off,omitempty"`
+	// ZmodemTrace writes per-frame transfer lines into the local log. Unset means
+	// off; it belongs to this computer and is never synced.
+	ZmodemTrace             bool                  `json:"zmodem_trace,omitempty"`
 	SessionLogsView         *savedSessionLogsView `json:"session_logs_view,omitempty"`
 	CommandInlineSuggestOff bool                  `json:"command_inline_suggest_off,omitempty"`
 	LocalProxyPort          int                   `json:"local_proxy_port,omitempty"`
@@ -699,6 +702,7 @@ func (state *State) snapshot() savedState {
 		CommandCompletionMode:      state.completionMode().persistName(),
 		CommandAcceptHintOff:       state.history.acceptHintOff,
 		SessionLogsOff:             state.sessionLogsOff,
+		ZmodemTrace:                state.zmodemTrace,
 		SessionLogsView:            state.snapshotSessionLogsView(),
 		CommandInlineSuggestOff:    state.history.inlineOff,
 		SFTPParallel:               state.sftpParallel,
@@ -1221,6 +1225,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.localShellsExpanded = saved.LocalShellsExpanded
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sessionLogsOff = saved.SessionLogsOff
+	state.zmodemTrace = saved.ZmodemTrace
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
 	state.localProxyPortSet = false

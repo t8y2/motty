@@ -561,6 +561,59 @@ func TestARepeatedReadyBetweenFilesOffersTheNextFileOnce(t *testing.T) {
 	}
 }
 
+// lrz counts every header that is not at the byte it has, and stops at 20.
+// A window keeps a header every 2 KiB, and one read of that burst resends the
+// window once.
+func TestABurstOfZRPOSResendsOneWindow(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x11}, 20000)
+	sender := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	sender.Feed(start())
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("a window's headers = %v", got)
+	}
+
+	complain := appendHexHeader(nil, zRPOS, positionBytes(0))
+	sender.Feed(complain)
+	if got := dataPositions(sender.TakeOutput(nil)); len(got) != 0 {
+		t.Fatalf("a repeated ZRPOS produced data headers %v", got)
+	}
+
+	again := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	again.Feed(start())
+	again.TakeOutput(nil)
+	var burst []byte
+	for range 20 {
+		burst = append(burst, complain...)
+	}
+	again.Feed(burst)
+	if got := dataPositions(again.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("one read of 20 ZRPOS produced data headers %v", got)
+	}
+
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(4096)))
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{4096, 6144}) {
+		t.Fatalf("a later offset produced data headers %v", got)
+	}
+}
+
+// dataPositions is the file offset in each ZDATA header.
+func dataPositions(data []byte) []uint32 {
+	var p parser
+	var got []uint32
+	for _, b := range data {
+		if p.step(b) == evHeader && p.hdr.kind == zDATA {
+			got = append(got, p.hdr.position)
+		}
+	}
+	return got
+}
+
 func TestASilentPeerEndsTheTransferAfterEnoughTimeouts(t *testing.T) {
 	for name, engine := range map[string]Engine{
 		"receiver": NewReceiver(&memTarget{}),

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"motty/internal/shellkind"
 	"motty/internal/termsize"
@@ -151,6 +152,9 @@ type Session struct {
 
 	input   chan []byte
 	pending int
+
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 }
 
 // Start opens the port and starts its reader and writer.
@@ -174,8 +178,41 @@ func newSession(port io.ReadWriteCloser, notify func()) *Session {
 }
 
 func (session *Session) wake() {
+	if watch := session.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if session.notify != nil {
 		session.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (session *Session) WatchOutput(fn func()) {
+	if fn == nil {
+		session.watch.Store(nil)
+		session.mu.Lock()
+		pending := len(session.data) > 0
+		session.mu.Unlock()
+		if pending && session.notify != nil {
+			session.notify()
+		}
+		return
+	}
+	session.watch.Store(&fn)
+	session.mu.Lock()
+	pending := len(session.data) > 0
+	session.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-session.done:
+		fn()
+	default:
 	}
 }
 

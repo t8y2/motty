@@ -2,12 +2,14 @@ package workbench
 
 import (
 	"fmt"
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
+	"log"
 	"slices"
 
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 // Broadcast input: while a tab is broadcasting, what the user types into one of
@@ -412,6 +414,14 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
+		state.save()
+	case id == hitSettingsZmodemTrace:
+		state.zmodemTrace = !state.zmodemTrace
+		if state.zmodemTrace {
+			log.Printf("motty: zmodem: detail log on")
+		} else {
+			log.Printf("motty: zmodem: detail log off")
+		}
 		state.save()
 	case id == hitSettingsLinkPlainClick:
 		state.terminalLinkPlainClick = !state.terminalLinkPlainClick

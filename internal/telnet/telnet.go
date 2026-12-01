@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"motty/internal/shellkind"
@@ -91,6 +92,8 @@ type Session struct {
 	pendingBytes int
 	wake         chan struct{}
 	done         chan struct{}
+	// watch, while set, receives output wakes instead of Notify.
+	watch atomic.Pointer[func()]
 }
 
 // Start runs a session over an open connection.
@@ -108,8 +111,41 @@ func Start(socket net.Conn, config Config) *Session {
 }
 
 func (session *Session) notify() {
+	if watch := session.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if session.config.Notify != nil {
 		session.config.Notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (session *Session) WatchOutput(fn func()) {
+	if fn == nil {
+		session.watch.Store(nil)
+		session.mu.Lock()
+		pending := len(session.output) > 0
+		session.mu.Unlock()
+		if pending {
+			session.notify()
+		}
+		return
+	}
+	session.watch.Store(&fn)
+	session.mu.Lock()
+	pending := len(session.output) > 0
+	session.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-session.done:
+		fn()
+	default:
 	}
 }
 
