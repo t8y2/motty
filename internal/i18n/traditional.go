@@ -1882,6 +1882,7 @@ var traditionalAISettings = AISettingsMessages{
 	MCPConfigDesc:            "選擇用戶端並複製 HTTP 設定。上方存取權限對所有透過 HTTP 接入的用戶端生效。",
 	MCPCopyURL:               "複製位址",
 	MCPCopyToken:             "複製權杖",
+	MCPAntigravityHint:       "合併到使用者級的 ~/.gemini/config/mcp_config.json（或不會提交的工作區 .agents/mcp_config.json），保留已有的其他伺服器設定。",
 	MCPClaudeHint:            "在私有終端機執行，將 Motty 註冊到 Claude Code。指令含權杖，會進入 shell 歷史。",
 	MCPCursorHint:            "合併到使用者級的 ~/.cursor/mcp.json（或不會提交的專案檔案），保留已有的其他伺服器設定。",
 	MCPCodexHint:             "新增到 ~/.codex/config.toml（或 CODEX_HOME 下的 config.toml），取代已有的 motty 設定項。",

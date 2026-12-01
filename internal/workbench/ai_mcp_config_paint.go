@@ -119,6 +119,8 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 		hint = m.MCPWorkBuddyHint
 	case aiMCPPi:
 		hint = m.MCPPiHint
+	case aiMCPAntigravity:
+		hint = m.MCPAntigravityHint
 	}
 	preview := endpoint // The off / not-running state, not a runnable example.
 	if ready {

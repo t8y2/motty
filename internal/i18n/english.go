@@ -1882,6 +1882,7 @@ var englishAISettings = AISettingsMessages{
 	MCPConfigDesc:            "Choose a client and copy its HTTP configuration. The access level above applies to every HTTP client.",
 	MCPCopyURL:               "Copy URL",
 	MCPCopyToken:             "Copy token",
+	MCPAntigravityHint:       "Merge into your user-level ~/.gemini/config/mcp_config.json (or a workspace .agents/mcp_config.json you do not commit), preserving existing servers.",
 	MCPClaudeHint:            "Run in a private terminal to register Motty with Claude Code. The command contains the token, so it enters shell history.",
 	MCPCursorHint:            "Merge into your user-level ~/.cursor/mcp.json (or a project file you do not commit), preserving existing servers.",
 	MCPCodexHint:             "Add to ~/.codex/config.toml (or config.toml in CODEX_HOME). Replace any existing motty entry.",

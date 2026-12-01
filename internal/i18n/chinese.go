@@ -1882,6 +1882,7 @@ var chineseAISettings = AISettingsMessages{
 	MCPConfigDesc:            "选择客户端并复制 HTTP 配置。上方访问权限对所有通过 HTTP 接入的客户端生效。",
 	MCPCopyURL:               "复制地址",
 	MCPCopyToken:             "复制令牌",
+	MCPAntigravityHint:       "合并到用户级的 ~/.gemini/config/mcp_config.json（或不会提交的工作区 .agents/mcp_config.json），保留已有的其他服务器配置。",
 	MCPClaudeHint:            "在私有终端执行，将 Motty 注册到 Claude Code。命令含令牌，会进入 shell 历史。",
 	MCPCursorHint:            "合并到用户级的 ~/.cursor/mcp.json（或不会提交的项目文件），保留已有的其他服务器配置。",
 	MCPCodexHint:             "添加到 ~/.codex/config.toml（或 CODEX_HOME 下的 config.toml），替换已有的 motty 配置项。",
