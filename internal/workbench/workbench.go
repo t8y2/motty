@@ -1015,8 +1015,9 @@ type State struct {
 	terminalWordSeparators                        string
 	terminalWordEditor                            text.Editor
 	// hiddenHostTags are the keys of the built-in tag suggestions deleted in
-	// Settings; see host_tag_settings.go.
-	hiddenHostTags []string
+	// Settings, and customHostTags the tags added there, which are suggested
+	// whether or not a host has them; see host_tag_settings.go.
+	hiddenHostTags, customHostTags []string
 	// tabTitleMode selects the dynamic label without changing the stored name.
 	tabTitleMode           tabTitleMode
 	backgroundOutputAlerts bool
