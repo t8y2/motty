@@ -116,6 +116,10 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 	state.Click(hitSFTPOpenEntry)
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
 	state.Click(hitSFTPBookmarkToggle)
+	if !view.bookmarksOpen {
+		t.Fatal("the star did not open the places menu")
+	}
+	state.Click(hitSFTPBookmarkNew)
 	if marks := (sftpPlaceBrowser{owner: state, session: session, view: view}).directoryFavorites(); len(marks) != 1 || marks[0].path != "/home/test/docs" {
 		t.Fatalf("bookmarks = %v", marks)
 	}
@@ -133,9 +137,10 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 	}
 
 	// Going up and choosing it from the list returns to it.
+	view.bookmarksOpen = false
 	state.Click(hitSFTPUp)
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test" })
-	state.Click(hitSFTPBookmarkList)
+	sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(false)
 	if !view.bookmarksOpen {
 		t.Fatal("the list did not open")
 	}
@@ -166,6 +171,10 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 
 	// The star again removes it.
 	state.Click(hitSFTPBookmarkToggle)
+	if !view.bookmarksOpen {
+		t.Fatal("the star did not reopen the places menu")
+	}
+	state.Click(hitSFTPBookmarkNew)
 	if marks := (sftpPlaceBrowser{owner: state, session: session, view: view}).directoryFavorites(); len(marks) != 0 {
 		t.Fatalf("bookmarks after removing = %v", marks)
 	}

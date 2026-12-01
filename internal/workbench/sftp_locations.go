@@ -14,7 +14,6 @@ import (
 )
 
 var (
-	hitSFTPLocalPlaces      = tree.ID(sftpHits, "local-places")
 	hitSFTPLocalStar        = tree.ID(sftpHits, "local-favorite")
 	sftpLocalFavorites      = tree.Sub(sftpHits, tree.Name("local-favorites"))
 	sftpLocalFavoriteRemove = tree.Sub(sftpHits, tree.Name("local-favorite-remove"))
@@ -260,14 +259,13 @@ func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 	w.view.bookmarksOpen = false
 }
 
-// declareDirectoryPlaces declares the places menu under the trigger that opened
-// it as a page menu: the favorite action, the folders kept, and, on this
-// computer, the common folders and drives. align lines the menu's edge up with
-// the trigger's across it: the file transfer window passes End so a menu hanging
-// off the chevron at the right end of the address row opens under the pointer
-// instead of back across the path field. The rows carry the identities the
-// browser's click handler dispatches, and the remove buttons are trailing
-// controls that do not choose their row.
+// declareDirectoryPlaces declares the places menu at the directory star as a
+// page menu: the favorite action, the folders kept, and, on this computer, the
+// common folders and drives. align lines the menu's edge up with the trigger's
+// across it: the file transfer window passes End so a menu at the star opens
+// under the pointer instead of back across the path field. The rows carry the
+// identities the browser's click handler dispatches, and the remove buttons are
+// trailing controls that do not choose their row.
 func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align) {
 	m := w.owner.messages.SFTPWindow
 	local := w.view.places.local

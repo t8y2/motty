@@ -113,7 +113,6 @@ type sftpWindowUI struct {
 	queueDetails      transferDetails
 	sort              [2]sftpWindowSort
 	headerAnchor      [2]ui.Box
-	placesAnchor      [2]ui.Box
 	selection         [2]sftpWindowSelection
 	profileQuickOpen  bool
 	profileQuickFocus bool
@@ -131,6 +130,7 @@ type sftpWindowScratch struct {
 	scrollX float32
 	header  ui.Box
 	address ui.Box
+	starBox ui.Box
 	// addressWidth is the width the path got in the last paint: the path folds
 	// against the room it actually has, as the painted slot was measured.
 	addressWidth float32
@@ -484,9 +484,9 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	folder := w.folder(local)
 	theme, m := w.owner.Theme(), w.owner.messages
 	if !local {
-		w.view.places.anchors[1] = s.address.Rect()
+		w.view.places.anchors[1] = s.starBox.Rect()
 	} else {
-		w.view.places.anchors[0] = s.address.Rect()
+		w.view.places.anchors[0] = s.starBox.Rect()
 	}
 	if path := s.address.Rect(); path.Width > 0 {
 		s.addressWidth = path.Width
@@ -621,9 +621,11 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 		maxScrollX = contentRowWidth - viewportRowWidth
 	}
 	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
-	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(28, 28), id: id}
+	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(28, 28)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	ui.Column().Fill().Pad(8).Gap(6).Children(func() {
 		ui.Row().Height(28).Gap(4).Items(ui.Center).Children(func() {
@@ -682,23 +684,22 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 				folder.resetPathInput()
 			}
 			// The path collapses against the room the crumbs actually get: the
-			// pane's padding, the two side buttons and the row's gaps, as the
-			// painted slot was measured.
-			addressWidth := max(bounds.Width-2*8-2*sftpButton-2*2, 80)
+			// pane's padding, the star and the row's gaps, as the painted slot was
+			// measured.
+			addressWidth := max(bounds.Width-2*8-sftpButton-2*2, 80)
 			if s.addressWidth > 0 {
 				addressWidth = s.addressWidth
 			}
 			s.address = w.owner.declareSFTPAddress(folder, sftpWindowPath[side], sftpWindowPathEdit[side], sftpWindowBreadcrumbs[side], addressWidth, !local && w.view.busy, folder.displayFilename(folder.path)).Height(32).Grow(1)
-			listID, starID, listHint := hitSFTPBookmarkList, hitSFTPBookmarkToggle, m.SFTPWindow.DirectoryFavorites
+			starID := hitSFTPBookmarkToggle
 			if local {
-				listID, starID, listHint = hitSFTPLocalPlaces, hitSFTPLocalStar, m.SFTPWindow.LocalPlaces
+				starID = hitSFTPLocalStar
 			}
-			icon(listID, iconChevronDown, listHint, false, iconButtonQuiet)
-			star, hint := uint8(iconStar), m.SFTPWindow.FavoriteAdd
+			star := uint8(iconStar)
 			if w.directoryFavorite(local) {
-				star, hint = iconStarSolid, m.SFTPWindow.FavoriteRemove
+				star = iconStarSolid
 			}
-			icon(starID, star, hint, folder.path == "" || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected() || w.session.host.CatalogID == ""), iconButtonQuiet)
+			s.starBox = icon(starID, star, m.SFTPWindow.DirectoryFavorites, false, iconButtonQuiet)
 		})
 		if folder.filterOpen {
 			filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
@@ -845,8 +846,6 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 			w.ui.headerAnchor[side] = button.box
 		case hitSFTPProfileQuick:
 			w.ui.profileQuickBox = button.box
-		case hitSFTPBookmarkList, hitSFTPLocalPlaces:
-			w.ui.placesAnchor[side] = button.box
 		}
 	}
 }
@@ -975,17 +974,17 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 	return rows
 }
 
-// declarePlacesMenu declares the places menu under the trigger that opened it,
-// on the side that did.
+// declarePlacesMenu declares the places menu at the directory star of the side
+// that opened it.
 func (w *sftpWindow) declarePlacesMenu() {
 	if !w.view.bookmarksOpen {
 		return
 	}
-	side := sideIndex(w.view.local)
-	if !w.ui.placesAnchor[side].Valid() {
+	s := &w.ui.panes[sideIndex(w.view.local)]
+	if !s.starBox.Valid() {
 		return
 	}
-	w.placeBrowser().declareDirectoryPlaces(w.ui.placesAnchor[side], ui.End)
+	w.placeBrowser().declareDirectoryPlaces(s.starBox, ui.End)
 }
 
 // declareWindowMenu declares the file list's right-click menu, open at the point

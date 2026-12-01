@@ -60,7 +60,7 @@ type sftpPanelScratch struct {
 	buttonCount       int
 	headerButtonCount int
 
-	header, crumbs, listHeader, listSlot, moreButton ui.Box
+	header, crumbs, starBox, listHeader, listSlot, moreButton ui.Box
 	// How the List's rows were declared this paint: the column widths, the
 	// visible width of a row and the horizontal scroll offset the header used.
 	rowWidth     float32
@@ -111,7 +111,7 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	state.paintSFTPList(canvas, s, session, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	state.paintSFTPPanelColumnReorder(canvas)
-	view.places.anchors[sideIndex(local)] = s.crumbs.Rect()
+	view.places.anchors[sideIndex(local)] = s.starBox.Rect()
 	state.paintSFTPPanelDrag(canvas, s, view)
 }
 
@@ -137,9 +137,9 @@ func (state *State) declareSFTPPanel() {
 	one := selectedCount == 1
 	places := sftpPlaceBrowser{owner: state, session: session, view: view}
 	starred := places.directoryFavorite(local)
-	starIcon, starHint := uint8(iconStar), messages.SFTPWindow.FavoriteAdd
+	starIcon, starHint := uint8(iconStar), messages.SFTPWindow.DirectoryFavorites
 	if starred {
-		starIcon, starHint = iconStarSolid, messages.SFTPWindow.FavoriteRemove
+		starIcon = iconStarSolid
 	}
 	paneIcon, paneHint := uint8(iconHardDrive), messages.Tools.PaneLocal
 	if local {
@@ -213,9 +213,11 @@ func (state *State) declareSFTPPanel() {
 	headerTools = append(headerTools, barTool{id: hitSFTPHiddenToggle, icon: iconEye, hint: messages.Tools.FilesShowHidden, style: hiddenStyle})
 
 	// icon declares an icon button where it goes; it is painted after Draw.
-	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side), id: id}
+	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	// A header button stays the target of a secondary press while disabled, so its
 	// visibility menu still opens; the other icons keep ordinary disabled hits.
@@ -258,8 +260,8 @@ func (state *State) declareSFTPPanel() {
 		}
 
 		// Where we are: one level up, then the tail of the path as many folders as
-		// fit. The bookmark controls close the row on the right: the list of the
-		// folders kept, and a star for this one.
+		// fit. The star closes the row on the right and opens the folders kept and
+		// this computer's places.
 		ui.Row().Height(sftpButton).Shrink(0).Gap(4).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
 			icon(sftpButton, hitSFTPUp, iconSFTPUp, messages.SFTPUp, !local && view.busy || folder.path == "/" || folder.path == "", iconButtonQuiet)
 			height := float32(24)
@@ -267,26 +269,24 @@ func (state *State) declareSFTPPanel() {
 				height = sftpButton
 			}
 			// The path collapses against the room the crumbs actually get: the
-			// panel's padding, the up button, the two side buttons and their
-			// gaps, as the painted slot was measured.
-			// The painted row folded against the panel less its header buttons,
-			// as the hand-painted path did; the up button and the side buttons
-			// sit inside that room and the overspill is where the last crumb
-			// goes.
-			addressWidth := max(s.bounds.Width-3*sftpButton-6, 80)
+			// panel's padding, the up button, the star and their gaps, as the
+			// painted slot was measured. The painted row folded against the panel
+			// less its header buttons, as the hand-painted path did; the up button
+			// and the star sit inside that room and the overspill is where the last
+			// crumb goes.
+			addressWidth := max(s.bounds.Width-2*sftpButton-6, 80)
 			var panelDrag *sftpPanelDrag
 			if state.sftpPanelCanDrag(view, folder) {
 				panelDrag = state.ensureSFTPPanelDrag(view)
 			}
 			s.crumbs = state.declareSFTPAddressWithDrag(folder, hitSFTPPath, hitSFTPPathEdit, hitSFTPBreadcrumbList, addressWidth, !local && view.busy, messages.Tools.FilesPathPlaceholder, panelDrag).Height(height).Grow(1)
-			listID, starID, hint := hitSFTPBookmarkList, hitSFTPBookmarkToggle, messages.SFTPWindow.DirectoryFavorites
+			starID := hitSFTPBookmarkToggle
 			if local {
-				listID, starID, hint = hitSFTPLocalPlaces, hitSFTPLocalStar, messages.SFTPWindow.LocalPlaces
+				starID = hitSFTPLocalStar
 			}
-			ui.Row().Gap(2).Shrink(0).Children(func() {
-				icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
-				icon(sftpButton, starID, starIcon, starHint, folder.path == "" || !local && (view.busy || !places.connected() || session.host.CatalogID == ""), iconButtonQuiet)
-			})
+			// The star opens the menu even while a listing is busy or disconnected, as
+			// the chevron it replaced did; the menu disables what cannot run.
+			s.starBox = icon(sftpButton, starID, starIcon, starHint, false, iconButtonQuiet)
 		})
 		if folder.filterOpen {
 			// The filter, and the switch that takes it into the subfolders.
@@ -509,7 +509,7 @@ func (state *State) declareSFTPPanel() {
 	}
 	if view.bookmarksOpen {
 		places := sftpPlaceBrowser{owner: state, session: session, view: view}
-		places.declareDirectoryPlaces(s.crumbs, ui.Start)
+		places.declareDirectoryPlaces(s.starBox, ui.Start)
 	}
 }
 
