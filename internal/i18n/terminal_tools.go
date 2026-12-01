@@ -492,6 +492,17 @@ type ToolsMessages struct {
 	MoshUDPUnreachable     string
 	MoshWaiting            string
 	MoshBootstrapFailedFmt string
+	// Eternal Terminal hosts: an SSH host whose terminal runs over etserver.
+	ProtocolET             string
+	ETHint                 string
+	FieldETPort            string
+	ErrETPort              string
+	ErrETForwarding        string
+	ErrETInteractive       string
+	ETServerMissing        string
+	ETBootstrapFailedFmt   string
+	ETUnreachableFmt       string
+	ETJumpUnsupported      string
 	FieldDevice            string
 	FieldDevicePlaceholder string
 	FieldLine              string

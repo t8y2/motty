@@ -101,7 +101,7 @@ func (state *State) declareHostMenu(c ui.C) {
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several})
-	if host, ok := state.hostByID(state.hostMenu.host); ok && host.isSSH() && !host.mosh() {
+	if host, ok := state.hostByID(state.hostMenu.host); ok && host.isSSH() && !host.bootTerminal() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
 	rows.separate()

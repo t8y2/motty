@@ -87,7 +87,7 @@ func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 	}
 	tunnel.retryPending = false
 	tunnel.retryDue = 0
-	if !tunnel.host.isSSH() || tunnel.host.mosh() {
+	if !tunnel.host.isSSH() || tunnel.host.bootTerminal() {
 		state.failForwardTunnel(tunnel, errors.New(state.messages.ForwardHostUnavailable))
 		return
 	}

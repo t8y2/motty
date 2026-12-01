@@ -3429,8 +3429,12 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 			}
 			content.Children(func() {
 				b.protocol = ui.Slot(c).Height(34).MarginSides(0, 0, 10, 0)
-				if editor.moshTerminal() {
-					ui.Paragraph(c, state.messages.Tools.MoshHint, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(16)
+				if editor.bootTerminal() {
+					hint := state.messages.Tools.MoshHint
+					if editor.etTerminal() {
+						hint = state.messages.Tools.ETHint
+					}
+					ui.Paragraph(c, hint, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(16)
 				}
 				ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 					b.label = ui.Slot(c).Grow(1)
@@ -3452,7 +3456,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 				ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 					b.iconField = ui.Slot(c).Grow(1)
 					state.declareHostIconPicker(c, b.iconField, rowHeight)
-					if ssh && !editor.moshTerminal() {
+					if ssh && !editor.bootTerminal() {
 						b.transfer = ui.Slot(c).Grow(1)
 					}
 					if state.hostShowsEncoding() {
@@ -3545,7 +3549,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 						})
 					})
 				}
-				if ssh && !editor.moshTerminal() {
+				if ssh && !editor.bootTerminal() {
 					transfer := b.transfer
 					transfer.Children(func() {
 						b.transfer = state.declareHostTransferChoice(c)
