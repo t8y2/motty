@@ -3512,6 +3512,8 @@ var traditionalCodeEditor = CodeEditorMessages{
 	PositionFmt: "行 %d，列 %d", SelectedFmt: "已選 %d",
 	IndentTabs: "定位字元", IndentSpaces: "空格：%d",
 	WrapOn: "自動換行", WrapOff: "不換行",
+	SyntaxLanguage: "語法語言", SyntaxAuto: "自動辨識", SyntaxPlain: "純文字",
+	Overview: "文件總覽", ShowOverview: "顯示總覽", HideOverview: "隱藏總覽",
 	Format: "格式化", Formatted: "已格式化", FormatNoChanges: "格式已規範",
 	FormatErrorFmt: "格式化失敗（第 %d 行，第 %d 列）：%s",
 	FoldCollapse:   "摺疊程式碼塊", FoldExpand: "展開程式碼塊",

@@ -13,7 +13,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/text/find"
-	"motty/internal/configformat"
 	"motty/internal/i18n"
 )
 
@@ -48,9 +47,11 @@ const codeBarLayer = uint16(100)
 // documentEditing is what the window keeps of editing code beyond the editor
 // itself.
 type documentEditing struct {
-	options text.CodeOptions
-	noWrap  bool
-	folds   documentFolds
+	options      text.CodeOptions
+	noWrap       bool
+	folds        documentFolds
+	syntax       documentSyntax
+	hideOverview bool
 
 	find      find.Session
 	findOpen  bool
@@ -133,7 +134,11 @@ func editingLanguage(name string) string {
 // codeOptionsFor is how the file called name, whose text is value, is edited:
 // the language's rules, and the file's own indentation when it shows one.
 func codeOptionsFor(name, value string) text.CodeOptions {
-	rules := codeRulesFor(editingLanguage(name))
+	return codeOptionsForLanguage(editingLanguage(name), value)
+}
+
+func codeOptionsForLanguage(language, value string) text.CodeOptions {
+	rules := codeRulesFor(language)
 	options := text.CodeOptions{
 		TabWidth: 4, AutoIndent: true, AutoClose: rules.code,
 		IndentAfter: rules.indentAfter, LineComment: rules.comment, HardTabs: rules.hardTabs,
@@ -175,10 +180,9 @@ func lineEnd(value string) int {
 func (d *fileDocument) loadEditor(value string) {
 	d.editor = *text.NewEditor(value)
 	d.editor.SetSelection(text.Range{})
-	d.edit.options = codeOptionsFor(d.name, value)
-	d.editor.SetCode(d.edit.options)
-	d.edit.folds.reset(configformat.DetectKind(editingLanguage(d.name)))
+	d.applyDocumentLanguage(value)
 	d.ui.code = components.CodeEditor{}
+	d.ui.overview = documentOverview{}
 	d.edit.notice = ""
 }
 
@@ -197,6 +201,13 @@ func (d *fileDocument) codeBarsAvailable() bool {
 func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
 	m, code := d.owner.messages.FileWindow, d.owner.messages.CodeEditor
 	value := d.editor.String()
+	var overview gfx.Rect
+	if d.ready && !d.edit.hideOverview && bounds.Width >= 300 && bounds.Height >= 64 {
+		width := min(96, bounds.Width*.16)
+		bounds.Width -= width + 4
+		overview = gfx.Rect{X: bounds.X + bounds.Width + 4, Y: bounds.Y, Width: width, Height: bounds.Height}
+	}
+	d.ui.editorBounds = bounds
 	selection := d.editor.Selection()
 	start, end, caret := d.editor.ByteOffset(selection.Start), d.editor.ByteOffset(selection.End), d.editor.ByteOffset(d.editor.Caret())
 	focused := canvas.Focused() == hitDocumentInput
@@ -208,7 +219,7 @@ func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, boun
 		CaretColor: d.owner.pal.cursor,
 		FontSize:   d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,
 		Wrap: !d.edit.noWrap, LineNumbers: true, CurrentLine: true, MatchBrackets: true,
-		Language: documentLanguage(d.name), Highlight: d.ui.highlighter,
+		Language: d.syntaxLanguage(), Highlight: d.ui.highlighter,
 		ScrollbarID: hitDocumentScroll, HorizontalScrollbarID: hitDocumentEditorScrollX,
 	}
 	d.edit.folds.sync(value)
@@ -229,6 +240,7 @@ func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, boun
 		}
 	}
 	d.ui.code.Paint(canvas, theme, bounds, snapshot)
+	d.paintDocumentOverview(canvas, theme, overview, value)
 
 	area := gfx.Rect{X: bounds.X + 8, Y: bounds.Y + 6, Width: bounds.Width - 16 - 14}
 	switch {
@@ -497,6 +509,8 @@ func (d *fileDocument) clickCode(id gfx.ID) bool {
 		d.replaceAll()
 	case hitDocumentWrap:
 		d.edit.noWrap = !d.edit.noWrap
+	case hitDocumentOverviewToggle:
+		d.edit.hideOverview = !d.edit.hideOverview
 	case hitDocumentFormat:
 		d.formatDocument()
 	default:
