@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -120,18 +120,18 @@ func TestDebugCaretBlinksAndThenRests(t *testing.T) {
 	if !paintDebug(&canvas, 0) {
 		t.Fatal("the caret is dark on the first focused frame")
 	}
-	if !paintDebug(&canvas, components.CaretBlinkHalf/2) {
+	if !paintDebug(&canvas, base.CaretBlinkHalf/2) {
 		t.Fatal("the caret went dark inside the first half period")
 	}
-	if paintDebug(&canvas, components.CaretBlinkHalf+time.Millisecond) {
+	if paintDebug(&canvas, base.CaretBlinkHalf+time.Millisecond) {
 		t.Fatal("the caret is still lit a half period after it was drawn")
 	}
-	if !paintDebug(&canvas, 2*components.CaretBlinkHalf+time.Millisecond) {
+	if !paintDebug(&canvas, 2*base.CaretBlinkHalf+time.Millisecond) {
 		t.Fatal("the caret did not come back a full period after it was drawn")
 	}
 
 	// Left alone past the span the caret stays lit and the canvas comes to rest.
-	if !paintDebug(&canvas, components.CaretBlinkSpan+time.Hour) {
+	if !paintDebug(&canvas, base.CaretBlinkHalf+time.Hour) {
 		t.Fatal("the idle caret is dark")
 	}
 	if _, ok := canvas.NextFrame(); ok {
