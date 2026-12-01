@@ -731,9 +731,15 @@ func TestAConfiguredQuickCommandIsOfferedByTheList(t *testing.T) {
 		if candidate.Desc != w.state.messages.Tools.SnippetsTitle {
 			t.Fatalf("desc = %q, want the quick commands' own name", candidate.Desc)
 		}
+		if !candidate.Snippet {
+			t.Fatal("the quick command is not marked for its own glyph")
+		}
 	}
 	if index < 0 {
 		t.Fatalf("the quick command is not in the list: %v", listTexts(w))
+	}
+	if !w.state.completionShowsIcons() {
+		t.Fatal("a quick command did not reserve the glyph column")
 	}
 	// Before the catalog: the user's own list outranks public syntax.
 	for i := 0; i < index; i++ {
@@ -774,6 +780,9 @@ func TestAQuickCommandIsOfferedByItsName(t *testing.T) {
 		}
 		if candidate.Desc != "Deploy prod" {
 			t.Fatalf("desc = %q, want the quick command's name", candidate.Desc)
+		}
+		if !candidate.Snippet {
+			t.Fatal("a name match is not marked for the quick command's glyph")
 		}
 	}
 	if index < 0 {
@@ -818,8 +827,8 @@ func TestAQuickCommandPrefixOutranksItsName(t *testing.T) {
 	if found == nil {
 		t.Fatalf("the quick command is not listed: %v", listTexts(w))
 	}
-	if found.ReplaceLine || found.Insert != "etch --all" {
-		t.Fatalf("candidate = %+v, want a plain suffix", *found)
+	if found.ReplaceLine || found.Insert != "etch --all" || !found.Snippet {
+		t.Fatalf("candidate = %+v, want a plain suffix of a quick command", *found)
 	}
 }
 

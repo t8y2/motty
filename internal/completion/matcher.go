@@ -49,6 +49,11 @@ type Candidate struct {
 	// text before typing Insert, so the matcher never produces such a row; only
 	// the application's own candidates do.
 	ReplaceLine bool
+	// Snippet marks a row that came from the user's configured quick commands.
+	// The workbench draws its own glyph for it, the same one the sidebar uses
+	// for them; the matcher never sets it, and it says nothing about how the
+	// row is accepted.
+	Snippet bool
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package

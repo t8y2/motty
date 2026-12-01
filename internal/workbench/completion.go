@@ -1149,10 +1149,11 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 		switch {
 		case snippetHintCandidate(line, entry.Command):
 			add(completion.Candidate{
-				Text:   entry.Command,
-				Insert: entry.Command[len(line):],
-				Desc:   state.messages.Tools.SnippetsTitle,
-				Kind:   completion.KindCommand,
+				Text:    entry.Command,
+				Insert:  entry.Command[len(line):],
+				Desc:    state.messages.Tools.SnippetsTitle,
+				Kind:    completion.KindCommand,
+				Snippet: true,
 			})
 		case snippetNameCandidate(line, entry):
 			add(completion.Candidate{
@@ -1161,6 +1162,7 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 				Desc:        entry.Name,
 				Kind:        completion.KindCommand,
 				ReplaceLine: true,
+				Snippet:     true,
 			})
 		}
 	}
@@ -1502,10 +1504,18 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 			// focus to this row and take the terminal's keys with it.
 			Role: gfx.RoleOption, SkipTab: true, SkipFocus: true, Selected: selected, Cursor: gfx.PointerCursorHand,
 		})
-		if candidate.Kind == completion.KindPath {
-			icon := lucideIcons[iconFile]
-			if candidate.Dir {
-				icon = lucideIcons[iconFolderOpen]
+		if candidate.Kind == completion.KindPath || candidate.Snippet {
+			// A path and a quick command each carry the glyph their row stands
+			// for: the file or folder, or the lightning the sidebar uses for the
+			// user's quick commands. A command or option borrowed from history
+			// or the catalog gets no invented glyph, and the column they leave
+			// empty keeps every row's text on one line.
+			icon := lucideIcons[iconSnippets]
+			if candidate.Kind == completion.KindPath {
+				icon = lucideIcons[iconFile]
+				if candidate.Dir {
+					icon = lucideIcons[iconFolderOpen]
+				}
 			}
 			iconColor := state.pal.faint
 			switch {
@@ -1561,12 +1571,12 @@ func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
 	return min(width, completionMaxWidth)
 }
 
-// completionShowsIcons reserves the glyph column only when the list has a path
-// row. A command or option gets no invented glyph, and a list without paths
-// keeps its text at the nearer edge.
+// completionShowsIcons reserves the glyph column when any row has one: a path,
+// or one of the user's quick commands. A command or option gets no invented
+// glyph, and a list without any keeps its text at the nearer edge.
 func (state *State) completionShowsIcons() bool {
 	for _, candidate := range state.completion.list.candidates {
-		if candidate.Kind == completion.KindPath {
+		if candidate.Kind == completion.KindPath || candidate.Snippet {
 			return true
 		}
 	}
