@@ -887,7 +887,8 @@ func (w *sftpWindow) declareDirectoryTreePane(c ui.C, side int, width float32) u
 		}
 		tree.revealSelected = false
 	}
-	frame := ui.Column(c).Width(width).Grow(1).Pad(2).Radius(cornerPx(6))
+	frame := ui.Column(c).Width(width).Grow(1).Pad(2).Background(theme.Background).Radius(cornerPx(6)).
+		Border(1, theme.Border.Mix(theme.MutedForeground, .35))
 	frame.Children(func() {
 		if len(rows) == 0 {
 			ui.Column(c).Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
@@ -1113,16 +1114,12 @@ func (w *sftpWindow) openTreeEntryMenu(node *sftpTreeNode, side int, at gfx.Poin
 	}
 	w.cancelDrag()
 	w.activeLocal, w.view.local = local, local
-	folder := w.folder(local)
-	w.view.menuEntry, w.view.menuEntrySet, w.view.menuEntryPanel = node.row, true, false
 	tree := &w.view.directoryTree[side]
 	tree.selectedPath, tree.revealSelected = node.path, false
-	directory := path.Dir(node.path)
-	if !sameDirectoryTreePath(local, folder.path, directory) {
-		folder.path = directory
-	}
-	folder.clearSelection()
-	w.selectionChanged(local)
+	// The menu acts in the row's parent (see the panel's openSFTPContextMenu):
+	// the folder's own path and selection stay untouched.
+	w.view.menuEntry, w.view.menuEntrySet, w.view.menuEntryPanel = node.row, true, false
+	w.view.menuDirectory[side] = path.Dir(node.path)
 	w.ui.menuOpen, w.ui.menuAt = true, at
 	w.invalidate()
 	return handled

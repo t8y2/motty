@@ -127,7 +127,7 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		if view.dialog != sftpDialogNone || view.busy && !view.local {
 			return gfx.EventResult{Handled: true}, true
 		}
-		// The tree node is the menu's subject: make it the selection so every
+		// The tree node is the menu's subject: make it the menu's entry so every
 		// entry action (open, download, rename, delete, ...) applies to that
 		// file or folder, just as a right-click on the row in the list would.
 		view.menuEntry, view.menuEntrySet, view.menuEntryPanel = node.row, true, true
@@ -135,16 +135,12 @@ func (state *State) sftpMenuPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		// Highlight the clicked row but don't scroll: the row is already under
 		// the pointer, and scrolling is what made the tree appear to jump.
 		tree.selectedPath, tree.revealSelected = node.path, false
-		// Point the folder at the node's parent, as the list's folder always is
-		// the parent of its selected rows: every entry action builds the node's
-		// own path as folder.path + name, without navigating. Navigating is
+		// The list's actions build a row's path as folder.path + name; the tree
+		// lends the menu the row's parent through menuDirectory instead, so the
+		// folder's own path and selection stay untouched: refresh, upload and
+		// paste keep targeting the directory the panel shows. Navigating is
 		// what made the tree jump; the tree's structure and scroll stay put.
-		directory := path.Dir(node.path)
-		if !sameDirectoryTreePath(view.local, folder.path, directory) {
-			folder.path = directory
-		}
-		folder.clearSelection()
-		view.setItemCountStatus(state.messages.SFTPItemsFmt, 1)
+		view.menuDirectory[side] = path.Dir(node.path)
 		state.sftpMenu = sftpMenu{open: true, session: session.ID, at: state.terminalMenu.pointer,
 			treeEntry: node, treeSide: side}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -196,6 +192,7 @@ func (state *State) clearSFTPMenuEntry() {
 	for index := range state.sessions {
 		if view := state.sessions[index].files; view != nil && view.menuEntryPanel {
 			view.menuEntrySet, view.menuEntryPanel = false, false
+			view.menuDirectory = [2]string{}
 		}
 	}
 }

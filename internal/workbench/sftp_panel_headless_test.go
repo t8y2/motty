@@ -709,3 +709,146 @@ func TestSFTPPanelDockingThroughNativeInputAtDisplayScales(t *testing.T) {
 		})
 	}
 }
+
+// waitExpandLocalTreePath walks the local panel tree down to target, loading
+// each ancestor on the way, and returns the target's node.
+func waitExpandLocalTreePath(t *testing.T, state *State, view *sftpView, target string) *sftpTreeNode {
+	t.Helper()
+	waitSFTP(t, state, sessionOf(t, state), func(view *sftpView) bool {
+		return len(view.directoryTree[0].nodes) > 0
+	})
+	parts := []string{}
+	for part := target; part != "/" && part != "."; part = filepath.Dir(part) {
+		parts = append([]string{filepath.Base(part)}, parts...)
+	}
+	current := "/"
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		var node *sftpTreeNode
+		waitSFTP(t, state, sessionOf(t, state), func(view *sftpView) bool {
+			node = view.directoryTree[0].nodes[directoryTreePathKey(true, current)]
+			return node != nil
+		})
+		if current == target {
+			return node
+		}
+		node.expanded = true
+		view.loadDirectoryTreeNode(0, node)
+	}
+	t.Fatalf("the tree never reached %q", target)
+	return nil
+}
+
+func sessionOf(t *testing.T, state *State) *Session {
+	t.Helper()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.files == nil {
+		t.Fatal("no active SFTP session")
+	}
+	return session
+}
+
+func TestSFTPPanelDirectoryTreeRightClickLeavesThePanelFolderAlone(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := filepath.Join("/tmp", fmt.Sprintf("motty-tree-right-click-%d", os.Getpid()))
+	nested := filepath.Join(root, "nested", "deep")
+	t.Cleanup(func() { os.RemoveAll(root) })
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "leaf.txt"), []byte("leaf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	// The tree roots at "/": load every ancestor of the nested row down to it.
+	tree := &view.directoryTree[0]
+	leafPath := filepath.Join(nested, "leaf.txt")
+	node := waitExpandLocalTreePath(t, state, view, nested)
+	node.expanded = true
+	view.loadDirectoryTreeNode(0, node)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, leafPath)] != nil
+	})
+	if view.lfolder.path != root {
+		t.Fatalf("the panel is not on the fixture root: lfolder=%q", view.lfolder.path)
+	}
+	folder := view.active()
+	folderPathBefore := folder.path
+	crumbsBefore := make([]string, len(view.crumbs))
+	for index := range view.crumbs {
+		crumbsBefore[index] = view.crumbs[index].path
+	}
+
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	index := -1
+	for i, row := range tree.visible {
+		if sameDirectoryTreePath(true, row.node.path, filepath.Join(nested, "leaf.txt")) {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the nested leaf is not a visible tree row")
+	}
+	fileRow, ok := hitByIDSnapshot(driver.Snapshot().Hits, tree.tree.RowID(index))
+	if !ok {
+		t.Fatal("the nested leaf row is not painted")
+	}
+	if err := driver.ClickButton(fileRow.Bounds.X+fileRow.Bounds.Width/2, fileRow.Bounds.Y+fileRow.Bounds.Height/2, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	if !state.sftpMenu.open || !view.menuEntrySet || view.menuEntry.entry.Name != "leaf.txt" {
+		t.Fatalf("right-click did not open the nested row's menu: open=%t set=%t entry=%q",
+			state.sftpMenu.open, view.menuEntrySet, view.menuEntry.entry.Name)
+	}
+	if view.lfolder.path != folderPathBefore {
+		t.Fatalf("right-clicking a nested tree row moved the panel: folder=%q want %q",
+			view.lfolder.path, folderPathBefore)
+	}
+	if len(view.crumbs) != len(crumbsBefore) {
+		t.Fatalf("the breadcrumbs changed size: %d want %d", len(view.crumbs), len(crumbsBefore))
+	}
+	for index := range crumbsBefore {
+		if view.crumbs[index].path != crumbsBefore[index] {
+			t.Fatalf("breadcrumb %d moved to %q, want %q", index, view.crumbs[index].path, crumbsBefore[index])
+		}
+	}
+	// The menu's actions act in the row's own parent, not the panel's folder.
+	properties, ok := captureSFTPProperties(view, folder, true)
+	if !ok {
+		t.Fatal("the nested row has no properties")
+	}
+	if properties.folder != nested || properties.entry.Name != "leaf.txt" {
+		t.Fatalf("properties act in %q for %q, want %q/leaf.txt", properties.folder, properties.entry.Name, nested)
+	}
+	// A refresh still reloads the folder the panel shows, not the nested one.
+	if err := state.listLocal(view, view.lfolder.path); err != nil {
+		t.Logf("listLocal error: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		state.Wake()
+		folder := view.active()
+		names := []string{}
+		for _, row := range folder.rows {
+			names = append(names, row.entry.Name)
+		}
+		if len(names) > 0 {
+			t.Logf("after refresh: local=%t active.path=%q rows=%v", view.local, folder.path, names)
+			if folder.path == root {
+				for _, name := range names {
+					if name == "leaf.txt" {
+						t.Fatal("the refresh listed the nested row's leaf in the panel folder")
+					}
+				}
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("the refresh did not settle: local=%t active.path=%q lfolder=%q view.path=%q", view.local, view.active().path, view.lfolder.path, view.path)
+}

@@ -282,7 +282,7 @@ func (state *State) openSFTPExtractDialog(view *sftpView) {
 	}
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = entry
-	view.archiveDirectory = view.path
+	view.archiveDirectory = view.menuEntryDirectory(view.local, view.path)
 	view.extractIntoCurrent = false
 	view.dialogError = ""
 	view.dialogEditor.Insert(archiveFolderName(view.displayFilename(entry.Name)))

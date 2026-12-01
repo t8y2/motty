@@ -906,6 +906,7 @@ func (w *sftpWindow) declareWindowMenu(c ui.C) {
 		// menu is gone. The panel's override is the panel's to clear.
 		if w.view.menuEntrySet && !w.view.menuEntryPanel {
 			w.view.menuEntrySet = false
+			w.view.menuDirectory = [2]string{}
 		}
 		return
 	}

@@ -646,9 +646,10 @@ func (w *sftpWindow) openEntry(local bool, index int) {
 // openEntryEntry opens one entry of a side without touching the list's
 // selection: the context menu's tree entry is the subject, not a selected row.
 func (w *sftpWindow) openEntryEntry(local bool, entry sftpclient.Entry) {
-	location := path.Join(w.folder(local).path, entry.Name)
+	directory := w.view.menuEntryDirectory(local, w.folder(local).path)
+	location := path.Join(directory, entry.Name)
 	if local {
-		location = filepath.Join(w.folder(local).path, entry.Name)
+		location = filepath.Join(directory, entry.Name)
 	}
 	if entry.IsDir() {
 		w.navigate(local, location)

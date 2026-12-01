@@ -171,7 +171,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 	case hitSFTPGoToLink:
 		if !local {
 			if entry, ok := w.owner.selectedSFTPEntry(w.view); ok && sftpLinkJumpable(entry) {
-				w.navigate(false, sftpLinkDestination(w.folder(false).path, entry))
+				w.navigate(false, sftpLinkDestination(w.view.menuEntryDirectory(false, w.folder(false).path), entry))
 			}
 		}
 	case hitSFTPRename:

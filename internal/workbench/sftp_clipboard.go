@@ -107,7 +107,7 @@ func (state *State) copySFTPSelection(view *sftpView) (bool, error) {
 	}
 	if !view.local {
 		state.setSFTPRemoteClipboard(sftpClipboard{
-			view: view, sourceDir: folder.path, server: view.transferServer, address: view.transferAddress,
+			view: view, sourceDir: view.menuEntryDirectory(view.local, folder.path), server: view.transferServer, address: view.transferAddress,
 			open: view.openFiles, entries: entries,
 		})
 		return true, nil
@@ -115,7 +115,7 @@ func (state *State) copySFTPSelection(view *sftpView) (bool, error) {
 	state.setSFTPRemoteClipboard(sftpClipboard{})
 	paths := make([]string, len(entries))
 	for index, entry := range entries {
-		paths[index] = filepath.Join(folder.path, entry.Name)
+		paths[index] = filepath.Join(view.menuEntryDirectory(view.local, folder.path), entry.Name)
 	}
 	return true, state.options.SetClipboardFiles(paths)
 }
@@ -139,7 +139,7 @@ func (state *State) cutSFTPSelection(view *sftpView) bool {
 	if len(entries) == 0 {
 		return false
 	}
-	state.setSFTPRemoteClipboard(sftpClipboard{local: true, cut: true, sourceDir: folder.path, entries: entries})
+	state.setSFTPRemoteClipboard(sftpClipboard{local: true, cut: true, sourceDir: view.menuEntryDirectory(true, folder.path), entries: entries})
 	return true
 }
 

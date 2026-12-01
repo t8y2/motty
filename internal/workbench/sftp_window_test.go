@@ -1176,5 +1176,71 @@ func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
 	state.sftpFollowOff = true
 	if w := open(); w.view.path != "/home/test" {
 		t.Fatalf("with following off the window opened in %q, want the server's start /home/test", w.view.path)
+// waitExpandWindowTreePath walks the window's tree down to target, loading each
+// ancestor on the way, and returns the target's node.
+func waitExpandWindowTreePath(t *testing.T, state *State, w *sftpWindow, target string) *sftpTreeNode {
+	t.Helper()
+	parts := []string{}
+	for part := target; part != "/" && part != "."; part = filepath.Dir(part) {
+		parts = append([]string{filepath.Base(part)}, parts...)
+	}
+	current := "/"
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		var node *sftpTreeNode
+		waitWindowTree(t, state, w, func() bool {
+			node = directoryTreeTestNode(w, true, current)
+			return node != nil
+		})
+		if current == target {
+			return node
+		}
+		node.expanded = true
+		w.view.loadDirectoryTreeNode(0, node)
+	}
+	t.Fatalf("the window tree never reached %q", target)
+	return nil
+}
+
+// waitWindowTree waits for a window tree state, pumping the window so its
+// background loads land.
+func waitWindowTree(t *testing.T, state *State, w *sftpWindow, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitBudget())
+	for time.Now().Before(deadline) {
+		state.Wake()
+		w.window.Invalidate()
+		if ready() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("the window tree did not settle (target branch)")
+}
+
+func TestSFTPWindowDirectoryTreeRightClickLeavesTheFolderAlone(t *testing.T) {
+	state, w, _, _, localDir := dualSFTPFixture(t, 1)
+	w.click(sftpWindowTreeToggle[0])
+	branch := filepath.Join(localDir, "tree")
+	node := waitExpandWindowTreePath(t, state, w, branch)
+	node.expanded = true
+	w.view.loadDirectoryTreeNode(0, node)
+	leafPath := filepath.Join(branch, "leaf.txt")
+	waitWindowTree(t, state, w, func() bool {
+		return directoryTreeTestNode(w, true, leafPath) != nil
+	})
+	node = directoryTreeTestNode(w, true, leafPath)
+	folderBefore := w.folder(true).path
+	w.openTreeEntryMenu(node, 0, gfx.Point{}, gfx.EventResult{})
+	if !w.view.menuEntrySet || w.view.menuEntry.entry.Name != "leaf.txt" {
+		t.Fatalf("the window tree menu did not take the row: set=%t entry=%q",
+			w.view.menuEntrySet, w.view.menuEntry.entry.Name)
+	}
+	if w.folder(true).path != folderBefore {
+		t.Fatalf("right-clicking a nested tree row moved the window folder: %q want %q",
+			w.folder(true).path, folderBefore)
+	}
+	if directory := w.view.menuEntryDirectory(true, w.folder(true).path); directory != branch {
+		t.Fatalf("the window menu acts in %q, want %q", directory, branch)
 	}
 }

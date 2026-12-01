@@ -158,7 +158,7 @@ func captureSFTPProperties(view *sftpView, folder *sftpFolder, local bool) (sftp
 	if len(selected) == 0 {
 		return sftpFileProperties{}, false
 	}
-	properties := sftpFileProperties{open: true, folder: folder.path, local: local, encoding: folder.filenameEncoding}
+	properties := sftpFileProperties{open: true, folder: view.menuEntryDirectory(local, folder.path), local: local, encoding: folder.filenameEncoding}
 	if len(selected) == 1 {
 		properties.entry = selected[0]
 		return properties, true
@@ -275,7 +275,7 @@ func (state *State) copySFTPPaths(view *sftpView, folder *sftpFolder, local bool
 	// A context menu opened from a directory-tree row acts on that row, which
 	// the folder's (hidden) selection does not carry.
 	if view != nil && view.menuEntrySet {
-		return state.copySFTPEntryPaths(folder, local, view.menuEntry.entry.Name)
+		return state.copySFTPEntryPaths(view.menuEntryDirectory(local, folder.path), local, view.menuEntry.entry.Name)
 	}
 	locations := make([]string, 0, len(folder.rows))
 	for index := range folder.rows {
@@ -290,9 +290,14 @@ func (state *State) copySFTPPaths(view *sftpView, folder *sftpFolder, local bool
 
 // copySFTPNames puts the selected entries' names, one per line, on the
 // clipboard.
-func (state *State) copySFTPNames(folder *sftpFolder) error {
+func (state *State) copySFTPNames(view *sftpView, folder *sftpFolder) error {
 	if folder == nil {
 		return nil
+	}
+	// A context menu opened from a directory-tree row acts on that row, which
+	// the folder's (hidden) selection does not carry.
+	if view != nil && view.menuEntrySet {
+		return state.options.SetClipboardText(folder.displayFilename(view.menuEntry.entry.Name))
 	}
 	names := make([]string, 0, len(folder.rows))
 	for index := range folder.rows {
@@ -303,11 +308,11 @@ func (state *State) copySFTPNames(folder *sftpFolder) error {
 	return state.copySFTPText(strings.Join(names, "\n"))
 }
 
-// copySFTPEntryPaths copies one entry's location within folder.
-func (state *State) copySFTPEntryPaths(folder *sftpFolder, local bool, names ...string) error {
+// copySFTPEntryPaths copies entries' locations within directory.
+func (state *State) copySFTPEntryPaths(directory string, local bool, names ...string) error {
 	locations := make([]string, 0, len(names))
 	for _, name := range names {
-		locations = append(locations, folder.displayFilename(sftpRowLocation(folder.path, name, local)))
+		locations = append(locations, sftpRowLocation(directory, name, local))
 	}
 	return state.options.SetClipboardText(strings.Join(locations, "\n"))
 }

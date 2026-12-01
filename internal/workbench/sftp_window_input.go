@@ -1484,7 +1484,7 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPWindowMenuCopyName {
-		if err := w.owner.copySFTPNames(w.folder(w.activeLocal)); err != nil {
+		if err := w.owner.copySFTPNames(w.view, w.folder(w.activeLocal)); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
 	}

@@ -44,7 +44,8 @@ func (state *State) beginSFTPRename(view *sftpView) bool {
 	} else if view.worker == nil {
 		return false
 	}
-	if view.rename != nil || busy || folder.path == "" || folder.searching() ||
+	directory := view.menuEntryDirectory(view.local, folder.path)
+	if view.rename != nil || busy || directory == "" || folder.searching() ||
 		view.dialog != sftpDialogNone || view.editPath != "" {
 		return false
 	}
@@ -61,7 +62,7 @@ func (state *State) beginSFTPRename(view *sftpView) bool {
 	if !ok {
 		return false
 	}
-	edit := &sftpInlineRename{directory: folder.path, original: entry.Name, local: view.local, focus: true}
+	edit := &sftpInlineRename{directory: directory, original: entry.Name, local: view.local, focus: true}
 	name := folder.displayFilename(entry.Name)
 	edit.editor.Insert(name)
 	stem := name
@@ -96,7 +97,7 @@ func (view *sftpView) reconcileSFTPRename(canvas *gfx.Canvas, blocked bool) {
 		folder, busy = &view.lfolder, view.localBusy
 	}
 	if blocked || busy || view.local != edit.local || view.dialog != sftpDialogNone ||
-		edit.directory != folder.path || folder.searching() ||
+		edit.directory != folder.path && !view.directoryTreeHasEntry(edit.local, edit.directory, edit.original) || folder.searching() ||
 		(!edit.focus && canvas.Focused() != hitSFTPInlineRename) ||
 		sftpRowNameIndex(folder.rows, edit.original) < 0 && !view.directoryTreeHasEntry(edit.local, edit.directory, edit.original) {
 		view.rename = nil
@@ -249,7 +250,7 @@ func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) boo
 	} else {
 		folder = &view.sftpFolder
 	}
-	if name == folder.displayFilename(edit.original) || folder.path != edit.directory ||
+	if name == folder.displayFilename(edit.original) || folder.path != edit.directory && !view.directoryTreeHasEntry(edit.local, edit.directory, edit.original) ||
 		sftpRowNameIndex(folder.rows, edit.original) < 0 && !view.directoryTreeHasEntry(edit.local, edit.directory, edit.original) {
 		return true
 	}

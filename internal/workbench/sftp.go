@@ -186,6 +186,8 @@ type sftpView struct {
 	menuEntry         sftpRow
 	menuEntryPanel    bool
 	menuEntrySet      bool
+	menuDirectory     [2]string // while the entry menu is open on a tree row, per side: that row's parent, the directory its actions act in
+	dialogDirectory   string    // the directory the entry dialog's subject came from; a tree row's parent, else the panel's path
 	local             bool
 	localOnly         bool   // a local terminal's panel: no server, no worker, no other side to switch to
 	localSeq          uint64 // the latest local listing; an older answer is dropped
@@ -600,7 +602,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPCopyName {
-		if err := state.copySFTPNames(view.active()); err != nil {
+		if err := state.copySFTPNames(view, view.active()); err != nil {
 			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
 		}
 		return
@@ -684,7 +686,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.openSelectedSFTP(view)
 	case id == hitSFTPGoToLink && !view.busy:
 		if entry, ok := state.selectedSFTPEntry(view); ok && sftpLinkJumpable(entry) {
-			state.navigateSFTPDirectory(view, sftpLinkDestination(view.path, entry))
+			state.navigateSFTPDirectory(view, sftpLinkDestination(view.menuEntryDirectory(view.local, view.path), entry))
 		}
 	case id == hitSFTPEditExternal && !view.busy:
 		state.startExternalEdit(session, view)
@@ -760,6 +762,20 @@ func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
 		return nil
 	}
 	return &session.files.dialogEditor
+}
+
+// menuEntryDirectory is the directory an action on the menu's subject builds
+// its path in: while the entry menu came from a directory-tree row, that row's
+// parent — the folder's own path and selection stay untouched, so refresh,
+// upload and paste keep targeting the directory the panel shows; otherwise the
+// action's own directory, as before.
+func (view *sftpView) menuEntryDirectory(local bool, own string) string {
+	if view != nil && view.menuEntrySet {
+		if directory := view.menuDirectory[sideIndex(local)]; directory != "" {
+			return directory
+		}
+	}
+	return own
 }
 
 func (state *State) selectedSFTPEntry(view *sftpView) (sftpclient.Entry, bool) {
@@ -1048,7 +1064,7 @@ func (state *State) openSelectedSFTP(view *sftpView) {
 	if !ok {
 		return
 	}
-	remotePath := path.Join(view.path, entry.Name)
+	remotePath := path.Join(view.menuEntryDirectory(view.local, view.path), entry.Name)
 	if entry.IsDir() {
 		state.navigateSFTPDirectory(view, remotePath)
 		return
@@ -1633,7 +1649,7 @@ func (state *State) downloadSFTP(view *sftpView) {
 		requests := make([]sftpDownloadRequest, 0, len(selected))
 		for index := range selected {
 			requests = append(requests, sftpDownloadRequest{
-				view: view, remoteDir: view.path, entry: selected[index].entry,
+				view: view, remoteDir: view.menuEntryDirectory(view.local, view.path), entry: selected[index].entry,
 				localPath: filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
 			})
 		}
@@ -1666,7 +1682,7 @@ func (state *State) downloadSFTP(view *sftpView) {
 	requests := make([]sftpDownloadRequest, 0, len(selected))
 	for index := range selected {
 		requests = append(requests, sftpDownloadRequest{
-			view: view, remoteDir: view.path, entry: selected[index].entry,
+			view: view, remoteDir: view.menuEntryDirectory(view.local, view.path), entry: selected[index].entry,
 			localPath: filepath.Join(localDirectory, safeLocalName(selected[index].filenameLabel())),
 		})
 	}
@@ -2136,10 +2152,20 @@ func (state *State) openSFTPDialog(view *sftpView, dialog sftpDialogKind) {
 		} else {
 			view.dialogEntry = entry
 		}
+		// The dialog submits after the menu has closed, so the subject's
+		// directory must be captured now: a tree row's parent, else the side's
+		// own path.
+		if view.local {
+			view.dialogDirectory = view.menuEntryDirectory(true, view.lfolder.path)
+		} else {
+			view.dialogDirectory = view.menuEntryDirectory(false, view.path)
+		}
+	} else {
+		view.dialogDirectory = ""
 	}
 	switch dialog {
 	case sftpDialogMove:
-		view.dialogEditor.Insert(view.displayFilename(view.path))
+		view.dialogEditor.Insert(view.displayFilename(view.dialogDirectory))
 	case sftpDialogChmod:
 		view.dialogEditor.Restrict(func(value rune) bool { return value >= '0' && value <= '7' }, 3)
 		// A single mode is safe to prefill. With mixed modes the field stays
@@ -2231,7 +2257,7 @@ func (state *State) startSFTPDelete(view *sftpView, force bool) {
 		return
 	}
 	entry := entries[0]
-	remotePath := path.Join(view.path, entry.Name)
+	remotePath := path.Join(view.dialogDirectory, entry.Name)
 	var queued bool
 	if entry.IsDir() && !entry.IsLink() {
 		if force {
@@ -2276,7 +2302,7 @@ func (state *State) resetSFTPDelete(view *sftpView) {
 
 func (state *State) queueNextSFTPDelete(view *sftpView) bool {
 	entry := view.deleteRemaining[0]
-	remotePath := path.Join(view.path, entry.Name)
+	remotePath := path.Join(view.dialogDirectory, entry.Name)
 	var queued bool
 	if entry.IsDir() && !entry.IsLink() {
 		if view.deleteForce {
@@ -2361,7 +2387,7 @@ func (state *State) finishSFTPDelete(view *sftpView, result sftpclient.Result) {
 	removed := view.deleteRemoved
 	failedPath := result.Path
 	if result.Err == nil && remaining > 0 {
-		failedPath = path.Join(view.path, view.deleteRemaining[0].Name)
+		failedPath = path.Join(view.dialogDirectory, view.deleteRemaining[0].Name)
 	}
 	state.resetSFTPDelete(view)
 	if result.Err != nil || remaining > 0 {
@@ -2904,14 +2930,14 @@ func (state *State) submitSFTPDialog(view *sftpView) {
 			view.dialogError = state.sftpNameEncodingError(view, value)
 			return
 		}
-		folder := sftpRemotePath(view.path, typed)
-		if path.Clean(folder) == path.Clean(view.path) {
+		folder := sftpRemotePath(view.dialogDirectory, typed)
+		if path.Clean(folder) == path.Clean(view.dialogDirectory) {
 			view.dialogError = state.messages.SFTPErrMoveSame
 			return
 		}
 		sources := make([]string, 0, len(view.dialogEntries))
 		for _, entry := range view.dialogEntries {
-			source := path.Join(view.path, entry.Name)
+			source := path.Join(view.dialogDirectory, entry.Name)
 			if entry.IsDir() && !entry.IsLink() && (folder == source || strings.HasPrefix(folder, source+"/")) {
 				view.dialogError = state.messages.SFTPErrMoveInside
 				return
@@ -2924,7 +2950,7 @@ func (state *State) submitSFTPDialog(view *sftpView) {
 			status = fmt.Sprintf(state.messages.SFTPMovingCountFmt, len(sources))
 			break
 		}
-		source := path.Join(view.path, view.dialogEntry.Name)
+		source := path.Join(view.dialogDirectory, view.dialogEntry.Name)
 		destination := path.Join(folder, view.dialogEntry.Name)
 		queued = view.worker.Rename(source, destination)
 		operation = sftpclient.OperationRename
@@ -2963,7 +2989,7 @@ func (state *State) submitSFTPDialog(view *sftpView) {
 		}
 		sources := make([]string, 0, len(entries))
 		for _, entry := range entries {
-			sources = append(sources, path.Join(view.path, entry.Name))
+			sources = append(sources, path.Join(view.dialogDirectory, entry.Name))
 		}
 		if len(sources) > 1 || recursive {
 			queued = view.worker.ChmodSelection(sources, os.FileMode(mode), recursive)
@@ -2985,7 +3011,7 @@ func (state *State) submitSFTPDialog(view *sftpView) {
 			view.dialogError = state.messages.SFTPErrOwnershipInvalid
 			return
 		}
-		remotePath := path.Join(view.path, view.dialogEntry.Name)
+		remotePath := path.Join(view.dialogDirectory, view.dialogEntry.Name)
 		queued = view.worker.Chown(remotePath, owner, group)
 		operation = sftpclient.OperationChown
 		status = fmt.Sprintf(state.messages.SFTPChangingOwnershipFmt, view.displayFilename(view.dialogEntry.Name))

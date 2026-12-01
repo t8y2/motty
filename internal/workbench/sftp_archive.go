@@ -96,7 +96,7 @@ func (state *State) openSFTPCompressDialog(view *sftpView) {
 	}
 	entry, _ := state.selectedSFTPEntry(view)
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
-	view.dialogEntry, view.archiveDirectory = entry, view.path
+	view.dialogEntry, view.archiveDirectory = entry, view.menuEntryDirectory(view.local, view.path)
 	view.dialogError = ""
 	view.dialogEditor.Insert(view.displayFilename(entry.Name) + ".tar.gz")
 	view.dialog = sftpDialogCompress
