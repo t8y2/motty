@@ -484,6 +484,8 @@ type Options struct {
 	// session; the backend reports the connection as not encrypted. VNC chooses
 	// its security types with the server and ignores this.
 	StandardSecurity bool
+	// TLSOnly makes an RDP connection use TLS without CredSSP.
+	TLSOnly bool
 	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key
 	// exchange (with AES-CBC, AES-GCM or 3DES) to a server that offers nothing newer.
 	// They have no forward secrecy and CBC has known weaknesses, so this is an

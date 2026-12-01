@@ -3329,6 +3329,8 @@ var traditionalDesktop = DesktopMessages{
 	AllMonitors:               "將我的所有螢幕用於遠端工作階段",
 	ConsoleSession:            "連線控制檯（管理員）工作階段",
 	StandardSecurity:          "使用標準 RDP 安全層（不使用 TLS/NLA）",
+	TLSOnly:                   "使用 TLS（不啟用 NLA）",
+	TLSOnlyNote:               "適用於允許在建立 RDP 連線後登入的伺服器。Motty 仍會驗證伺服器憑證，並透過 TLS 加密整個工作階段。",
 	StandardSecurityNote:      "僅在伺服器要求時使用。標準 RDP 安全層使用伺服器從未證明其持有的金鑰加密，網路中的任何人都能讀取或篡改工作階段內容，包括你的密碼。狀態列會顯示為未加密。",
 	LegacyTLS:                 "TLS 相容模式（允許舊版 TLS / TLS 1.0）",
 	LegacyTLSNote:             "用於僅支援 TLS 1.0/1.1 或 RSA 金鑰交換的舊版 Windows 伺服器。RSA 金鑰交換沒有前向保密，AES-CBC 與 3DES 也有已知弱點；日後取得伺服器金鑰的被動攻擊者可以解密本次工作階段。較新的密碼套件仍會保留在協商清單中。",
