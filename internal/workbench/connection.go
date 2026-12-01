@@ -1175,6 +1175,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.sudoCommands, session.sudoPassword = false, ""
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
+		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1192,6 +1193,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.sudoCommands, session.sudoPassword = false, ""
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
+		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1683,6 +1685,9 @@ func (state *State) closeModal() {
 	state.passwordInputs = nil
 	state.passwordQuestions = nil
 	state.passwordError = ""
+	state.passwordCredential = ""
+	state.passwordCredentialOpen = false
+	state.passwordCredentialAnchor = gfx.Rect{}
 	state.keyPassphrase = text.Editor{}
 	state.keyPassphraseError = ""
 	state.secrets.unlock = text.Editor{}
@@ -1751,6 +1756,9 @@ func (state *State) clickHostKey(id gfx.ID) {
 // clickPassword handles the password dialog. Cancel and the close button
 // cancel the connection.
 func (state *State) clickPassword(id gfx.ID) {
+	if state.clickPasswordCredential(id) {
+		return
+	}
 	switch id {
 	case hitPasswordSave:
 		state.secrets.save = !state.secrets.save

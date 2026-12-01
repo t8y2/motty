@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -282,14 +283,47 @@ func (state *State) offerToSave() {
 // server has accepted it: a wrong password is not worth saving.
 func (state *State) stageSecret(session *Session, name, value string) {
 	session.pendingSecretName, session.pendingSecretValue = "", ""
+	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 	if state.secrets.canSave && state.secrets.save && value != "" {
 		session.pendingSecretName, session.pendingSecretValue = name, value
+	}
+}
+
+// stageCredentialBinding 暂存待绑定到主机的共享凭证，待服务器认证通过后正式生效。
+func (state *State) stageCredentialBinding(session *Session, hostID uint32, credID string) {
+	session.pendingSecretName, session.pendingSecretValue = "", ""
+	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+	if state.secrets.canSave && state.secrets.save && hostID != 0 && credID != "" {
+		session.pendingCredentialHostID, session.pendingCredentialID = hostID, credID
 	}
 }
 
 // rememberSecret saves what the user asked to be saved, once the server has
 // accepted it. A failure is told, and never stops the connection.
 func (state *State) rememberSecret(session *Session) {
+	hostID, credID := session.pendingCredentialHostID, session.pendingCredentialID
+	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+	if hostID != 0 && credID != "" {
+		session.pendingSecretName, session.pendingSecretValue = "", ""
+		if entry, ok := state.credentialByID(credID); ok {
+			if hostIndex := slices.IndexFunc(state.hosts, func(h Host) bool { return h.ID == hostID }); hostIndex >= 0 {
+				previous := state.hosts[hostIndex]
+				if previous.Credential != credID {
+					updated := previous
+					updated.Credential = credID
+					state.replaceHost(hostIndex, previous, updated)
+					if session.host.ID == hostID {
+						session.host.Credential = credID
+						session.dialedHostCredential = credID
+					}
+					state.hostDataChanged()
+					state.save()
+					state.showActionInfo(state.messages.PasswordSave, fmt.Sprintf(state.messages.VaultSavedFmt, entry.Name))
+				}
+			}
+		}
+		return
+	}
 	name, value := session.pendingSecretName, session.pendingSecretValue
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	if name == "" || state.secrets.vault == nil {

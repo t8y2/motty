@@ -375,10 +375,12 @@ type Session struct {
 	// filledSecret is the saved secret the last question was answered with, to be
 	// forgotten if the server refuses it. pendingSecret* is what the user asked
 	// to save, kept until the server accepts it.
-	filledSecret       string
-	pendingSecretName  string
-	pendingSecretValue string
-	term               *terminal
+	filledSecret            string
+	pendingSecretName       string
+	pendingSecretValue      string
+	pendingCredentialHostID uint32
+	pendingCredentialID     string
+	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
