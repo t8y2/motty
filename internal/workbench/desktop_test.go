@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"strconv"
 	"strings"
@@ -30,6 +31,9 @@ type vncFixture struct {
 	messages [][]byte // client input messages: pointer (6 bytes) and key (8 bytes)
 	accepted int
 	conns    []net.Conn
+	// ard makes the fixture authenticate the account instead of a VNC password,
+	// as macOS Screen Sharing does by default.
+	ard bool
 }
 
 func startVNCFixture(t *testing.T, password string) *vncFixture {
@@ -63,6 +67,16 @@ func startVNCFixture(t *testing.T, password string) *vncFixture {
 	return fixture
 }
 
+// startARDFixture is the loopback server macOS Screen Sharing stands in for: it
+// authenticates a system account (Apple Remote Desktop authentication) instead
+// of a VNC password.
+func startARDFixture(t *testing.T) *vncFixture {
+	t.Helper()
+	fixture := startVNCFixture(t, "")
+	fixture.ard = true
+	return fixture
+}
+
 func (fixture *vncFixture) serve(conn net.Conn, password string) {
 	defer conn.Close()
 	read := func(n int) []byte {
@@ -76,22 +90,29 @@ func (fixture *vncFixture) serve(conn net.Conn, password string) {
 	if read(12) == nil {
 		return
 	}
-	conn.Write([]byte{1, 2})
-	read(1)
-	challenge := [16]byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6}
-	conn.Write(challenge[:])
-	got := read(16)
-	if got == nil {
-		return
+	if fixture.ard {
+		if !fixture.authenticateARD(conn, read) {
+			return
+		}
 	}
-	// The expected answer is computed by the client's own routine through a
-	// second handshake-free path: the fixture only checks the password was typed
-	// by looking at what the client sent for the known challenge.
-	if !rfbResponseMatches(challenge, password, got) {
-		conn.Write([]byte{0, 0, 0, 1, 0, 0, 0, 4, 'n', 'o', 'p', 'e'})
-		return
+	if !fixture.ard {
+		conn.Write([]byte{1, 2})
+		read(1)
+		challenge := [16]byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6}
+		conn.Write(challenge[:])
+		got := read(16)
+		if got == nil {
+			return
+		}
+		// The expected answer is computed by the client's own routine through a
+		// second handshake-free path: the fixture only checks the password was typed
+		// by looking at what the client sent for the known challenge.
+		if !rfbResponseMatches(challenge, password, got) {
+			conn.Write([]byte{0, 0, 0, 1, 0, 0, 0, 4, 'n', 'o', 'p', 'e'})
+			return
+		}
+		conn.Write([]byte{0, 0, 0, 0})
 	}
-	conn.Write([]byte{0, 0, 0, 0})
 	read(1)
 	init := []byte{0, 200, 0, 100, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 4}
 	conn.Write(append(init, "test"...))
@@ -128,6 +149,52 @@ func (fixture *vncFixture) serve(conn net.Conn, password string) {
 			return
 		}
 	}
+}
+
+// authenticateARD answers Apple Remote Desktop authentication (RFB security type
+// 30) the way macOS does: it offers its Diffie-Hellman parameters, takes the
+// encrypted account and the client's public key, and accepts them.
+func (fixture *vncFixture) authenticateARD(conn net.Conn, read func(int) []byte) bool {
+	if _, err := conn.Write([]byte{1, 30}); err != nil {
+		return false
+	}
+	if choice := read(1); choice == nil || choice[0] != 30 {
+		return false
+	}
+	parameters := make([]byte, 4+2*128)
+	binary.BigEndian.PutUint16(parameters[0:], 2)
+	binary.BigEndian.PutUint16(parameters[2:], 128)
+	prime := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 1023), big.NewInt(1))
+	prime.FillBytes(parameters[4:132])
+	big.NewInt(2).FillBytes(parameters[132:])
+	if _, err := conn.Write(parameters); err != nil {
+		return false
+	}
+	if read(2*128) == nil { // the encrypted account and password, then the public key
+		return false
+	}
+	_, err := conn.Write([]byte{0, 0, 0, 0})
+	return err == nil
+}
+
+// typedText is the ASCII text of the key presses the client sent, with Return
+// written as a carriage return.
+func (fixture *vncFixture) typedText() string {
+	var out strings.Builder
+	for _, message := range fixture.got() {
+		if len(message) != 8 || message[0] != 4 || message[1] == 0 {
+			continue // pointer messages and key releases
+		}
+		switch keysym := binary.BigEndian.Uint32(message[4:]); keysym {
+		case 0xff0d:
+			out.WriteByte('\r')
+		default:
+			if keysym < 0x80 {
+				out.WriteByte(byte(keysym))
+			}
+		}
+	}
+	return out.String()
 }
 
 func (fixture *vncFixture) record(message []byte) {

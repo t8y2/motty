@@ -33,6 +33,8 @@ type DesktopMessages struct {
 	AllMonitors               string
 	StandardSecurity          string
 	StandardSecurityNote      string
+	TLSOnly                   string
+	TLSOnlyNote               string
 	LegacyTLS                 string
 	LegacyTLSNote             string
 	QualityHeading            string
@@ -86,6 +88,7 @@ type DesktopMessages struct {
 	LatencyUnavailable        string
 	LatencyHintFmt            string
 	CtrlAltDel                string
+	TypeLoginPassword         string
 	StripCaptured             string
 	StripReleased             string
 	StripSizeFmt              string

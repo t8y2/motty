@@ -17,11 +17,14 @@ type ToolsMessages struct {
 	SchemeQuickPicks        string
 	SchemeMoreFmt           string
 	SchemeAll               string
-	SchemeCountFmt          string
-	SchemeBuiltin           string
-	SchemeCommunity         string
-	SchemeMine              string
-	SchemeResultsFmt        string
+	// SchemeSearchInFmt is the drawer's search placeholder: the search and how
+	// many schemes it searches, so the count needs no line of its own. The
+	// field's accessible name stays SchemeSearchPlaceholder.
+	SchemeSearchInFmt string
+	SchemeBuiltin     string
+	SchemeCommunity   string
+	SchemeMine        string
+	SchemeResultsFmt  string
 
 	// Keyword highlighting.
 	HighlightGroup               string
@@ -167,6 +170,9 @@ type ToolsMessages struct {
 	SnippetErrorCommand       string
 	SnippetErrorTooLong       string
 	SnippetErrorTooMany       string
+	// SnippetDroppedFmt says how many snippets a restore could not keep
+	// because the list was already at its cap, and how many a workspace keeps.
+	SnippetDroppedFmt         string
 	SnippetSave               string
 	SnippetPaletteFmt         string
 	StatusSnippetSentFmt      string
@@ -712,6 +718,9 @@ type ToolsMessages struct {
 	DesktopFilesNotReady            string
 	DesktopFilesNothing             string
 	DesktopFilesTooManyFmt          string // limit
+	DesktopFilesPendingFmt          string // count, size
+	DesktopFilesPendingUnknownFmt   string // count
+	DesktopFilesReceive             string
 	DesktopFilesPathTooLongFmt      string // path
 	DesktopFilesFailedFmt           string // error
 	DesktopFilesReceivedFmt         string // count, size
@@ -991,6 +1000,7 @@ type ToolsMessages struct {
 	RemoteReniceDoneFmt             string
 	RemoteColSize                   string
 	RemoteColCreated                string
+	RemoteColSubnet                 string
 	RemoteColDriver                 string
 	RemoteColScope                  string
 	RemoteEmptyImages               string

@@ -270,6 +270,7 @@ type Terminal struct {
 	// reset, so a live identity is never reused.
 	nextLogical uint64
 	version     uint64
+	viewVersion uint64
 	// generation counts the structural changes that make line numbers name
 	// other text; see BufferGeneration.
 	generation uint64
@@ -305,7 +306,11 @@ func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
 
 // Version changes whenever anything visible may have changed: written bytes,
 // resizes and scrolling the view. The owner can skip repainting while it holds.
-func (t *Terminal) Version() uint64 { return t.version }
+func (t *Terminal) Version() uint64 { return t.version + t.viewVersion }
+
+// BufferVersion changes when the retained content may have changed, including
+// a resize or discarded history. Scrolling the viewport alone leaves it alone.
+func (t *Terminal) BufferVersion() uint64 { return t.version }
 
 // BufferGeneration changes when the retained line numbers stop naming the text
 // they named before: a reset, and entering or leaving the alternate screen.
@@ -490,7 +495,7 @@ func (t *Terminal) Scroll(lines int) bool {
 		return false
 	}
 	t.view = view
-	t.version++
+	t.viewVersion++
 	return true
 }
 

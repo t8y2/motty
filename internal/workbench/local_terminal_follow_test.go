@@ -33,7 +33,7 @@ func localFilesPanelFollowsShell(t *testing.T, name string) {
 	t.Setenv("ZDOTDIR", home)
 	state := newTestState(t, testOptions(t))
 	state.options.Invalidate = func() {}
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
 		t.Fatal("no local session opened")

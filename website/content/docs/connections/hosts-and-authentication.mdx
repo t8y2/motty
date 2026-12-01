@@ -118,7 +118,7 @@ Open **Import > Import from** and choose the client, then the file or folder it
 saved.
 Motty takes each session's name, folder, address, port and user; protocols it
 cannot open are counted as skipped. Electerm, Netcatty and Remote Desktop
-Manager exports may also contain readable SSH login passwords. When they do,
+Manager exports may also contain readable login passwords. When they do,
 Motty asks whether to save them in its vault or import connections only. See the Tabby options below for
 importing keys and unlocking the Vault. A host whose name, address, user and
 port are already saved is not duplicated. Imported passwords fill missing
@@ -159,7 +159,7 @@ Tabby Vault require separate setup.
 Electerm and Netcatty write saved passwords into the export in clear text.
 Remote Desktop Manager obfuscates them with a key built into every copy of the
 app, so Motty reads them back the same way.
-Choosing to save passwords encrypts eligible SSH passwords in Motty's vault,
+Choosing to save passwords encrypts eligible login passwords in Motty's vault,
 but does not erase the export. Protect or delete the file when you are done.
 Xterminal and XPipe encrypt their saved passwords and keys, so importing their
 data folders takes the connections but never a secret.
@@ -170,11 +170,12 @@ GB18030, Motty shows the differing names and asks you to choose before saving
 any hosts. If several selected files have an encoding ambiguity, import them
 one at a time so each can be decoded correctly.
 
-Remote Desktop Manager import reads SSH Shell entries and keeps their names,
-folders, addresses, ports and users. Entries of other types are counted as
-skipped. An entry that uses a private key is imported without a password. A
-password that Remote Desktop Manager stores in any other protected form cannot
-be read and is left out.
+Remote Desktop Manager import reads SSH Shell and RDP entries and keeps their
+names, folders, addresses, ports and logins; an RDP entry's Windows domain is
+kept with its login. Entries of other types are counted as skipped. An SSH
+Shell entry that uses a private key is imported without a password. A password
+that Remote Desktop Manager stores in any other protected form cannot be read
+and is left out.
 
 WinSCP import reads SFTP and SCP sites from the INI file and keeps their names,
 folders, addresses, users, ports, and local key paths. A site that uses a SOCKS5 or HTTP proxy keeps it as an outbound proxy, and a

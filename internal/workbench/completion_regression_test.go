@@ -444,3 +444,75 @@ func TestBroadcastInputKeepsEachSessionsAutoHold(t *testing.T) {
 		t.Fatalf("auto holds = %v, want only the second session held", state.completion.autoHold)
 	}
 }
+
+func TestCompletionPageUpClampsToFirstRow(t *testing.T) {
+	t.Run("automatic list", func(t *testing.T) {
+		w, _ := newPathWorld(t)
+		w.type_("ls ")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if !list.auto || list.selected != -1 || len(list.candidates) < 2 {
+			t.Fatalf("unexpected auto list state: auto=%v selected=%d candidates=%d", list.auto, list.selected, len(list.candidates))
+		}
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		if list.selected != 1 {
+			t.Fatalf("selected after two Downs = %d, want 1", list.selected)
+		}
+		for range 2 {
+			w.state.Key(gfx.KeyEvent{Key: gfx.KeyPageUp, Target: target})
+			if list.selected != 0 || list.top != 0 {
+				t.Fatalf("after PageUp: selected=%d top=%d, want 0, 0", list.selected, list.top)
+			}
+		}
+		wantInsert := list.candidates[0].Insert
+		before := w.shell.typed()
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		if list.active {
+			t.Fatal("completion list stayed open after Enter")
+		}
+		if got := w.shell.typed()[len(before):]; got != wantInsert {
+			t.Fatalf("Enter after PageUp sent %q, want candidate %q (must not submit line to shell)", got, wantInsert)
+		}
+	})
+
+	t.Run("manual multi-page list", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.type_("git ")
+		w.state.openCompletions()
+		list := &w.state.completion.list
+		if !list.active || list.auto || len(list.candidates) <= completionRows {
+			t.Fatalf("unexpected manual list state: active=%v auto=%v candidates=%d", list.active, list.auto, len(list.candidates))
+		}
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyPageUp, Target: target})
+		if list.selected != 0 || list.top != 0 {
+			t.Fatalf("PageUp at row 0: selected=%d top=%d, want 0, 0", list.selected, list.top)
+		}
+		for range 3 {
+			w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		}
+		if list.selected != 3 {
+			t.Fatalf("selected after three Downs = %d, want 3", list.selected)
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyPageUp, Target: target})
+		if list.selected != 0 || list.top != 0 {
+			t.Fatalf("PageUp from row 3: selected=%d top=%d, want 0, 0", list.selected, list.top)
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyPageDown, Target: target})
+		if list.selected != completionRows {
+			t.Fatalf("selected after PageDown = %d, want %d", list.selected, completionRows)
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyPageUp, Target: target})
+		if list.selected != 0 || list.top != 0 {
+			t.Fatalf("PageUp from second page: selected=%d top=%d, want 0, 0", list.selected, list.top)
+		}
+		wantInsert := list.candidates[0].Insert
+		before := w.shell.typed()
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		if got := w.shell.typed()[len(before):]; got != wantInsert {
+			t.Fatalf("Enter after PageUp sent %q, want %q", got, wantInsert)
+		}
+	})
+}

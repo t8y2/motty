@@ -79,6 +79,29 @@ func (state *State) sendSuggestion(session *Session, suffix string, fromCatalog 
 	}
 }
 
+// sendReplacement types a whole line in place of the text the prompt shows:
+// Ctrl+U deletes back to the start of the line, then the line is typed as the
+// user's own keys. Readline and zle bind Ctrl+U without any setup — it is the
+// key Command+Backspace already stands for at a shell prompt (see
+// term.CommandLineEdit) — and the caller proved a prompt with the cursor at the
+// end of its line, so no full-screen program sees the chord. Only a row that
+// named the typed text reaches here, a quick command's name, so what is deleted
+// is exactly the label that was matched.
+func (state *State) sendReplacement(session *Session, line string) {
+	if line == "" || len(line) > cmdhistory.MaxCommand || !utf8.ValidString(line) {
+		return
+	}
+	if strings.IndexFunc(line, unicode.IsControl) >= 0 {
+		return
+	}
+	input := make([]byte, 0, len(line)+1)
+	input = append(input, 0x15) // Ctrl+U: delete back to the start of the line.
+	input = append(input, line...)
+	if session.term.sendInput(input, false, true) {
+		session.term.suggestionPending = &suggestionEcho{line: line, token: session.term.folderToken, epoch: session.term.inputGuard.epoch}
+	}
+}
+
 // An accepted suffix must be echoed before the same screen can supply another
 // suggestion. Otherwise two quick acceptance keys can append the suffix twice.
 type suggestionEcho struct {

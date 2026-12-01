@@ -359,6 +359,9 @@ func reportStarted(err error) {
 // not bring the window to the front.
 func handoffArguments(args []string, background bool) []string {
 	if !background {
+		if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
+			return request.Arguments()
+		}
 		return args
 	}
 	return append(slices.Clone(args), "--background")

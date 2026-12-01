@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -113,6 +114,10 @@ type Client struct {
 	lostTimer    *time.Timer
 	lost         bool
 	killAck      chan struct{}
+
+	// watch, while set, takes the wakes about output and the session's end in
+	// place of Config.Notify (see WatchOutput).
+	watch atomic.Pointer[func()]
 
 	done chan struct{}
 }
@@ -389,12 +394,51 @@ func (c *Client) finish(err error) {
 		conn.Close()
 	}
 	close(c.done)
-	c.notify()
+	c.notifyOwner()
 }
 
 func (c *Client) notify() {
 	if c.cfg.Notify != nil {
 		c.cfg.Notify()
+	}
+}
+
+// notifyOwner wakes whoever is reading the output: the watcher while one is
+// set, otherwise Config.Notify.
+func (c *Client) notifyOwner() {
+	if watch := c.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
+	c.notify()
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (c *Client) WatchOutput(fn func()) {
+	if fn == nil {
+		c.watch.Store(nil)
+		c.mu.Lock()
+		pending := len(c.output) > 0
+		c.mu.Unlock()
+		if pending {
+			c.notify()
+		}
+		return
+	}
+	c.watch.Store(&fn)
+	c.mu.Lock()
+	pending := len(c.output) > 0
+	c.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-c.done:
+		fn()
+	default:
 	}
 }
 
@@ -616,7 +660,7 @@ func (c *Client) accept(header byte, payload []byte) error {
 	}
 	c.mu.Unlock()
 	if header == packetTerminalBuffer && len(data) > 0 {
-		c.notify()
+		c.notifyOwner()
 	}
 	return nil
 }

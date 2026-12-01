@@ -459,3 +459,41 @@ func TestPasswordDialogKeepsInputAndConnectionWhenPressedOutside(t *testing.T) {
 		}
 	})
 }
+
+func TestHostKeyDialogEnterAcceptsFirstConnectionAndRejectsChangedKey(t *testing.T) {
+	t.Run("first connection trusts and saves on Enter", func(t *testing.T) {
+		world, options := newWorld(t)
+		state := newTestState(t, options)
+		fake := connect(t, state, world)
+		fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseHostKeyPrompt; s.HostKey = testHostKey })
+		state.Wake()
+
+		driver := modalEventDriver(t, state)
+		if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if state.modal != modalNone || len(fake.trusted) != 1 || !fake.trusted[0] || fake.rejected != 0 {
+			t.Fatalf("Enter on first host-key prompt: modal=%d trusted=%v rejected=%d, want trusted=[true]", state.modal, fake.trusted, fake.rejected)
+		}
+	})
+
+	t.Run("changed host key rejects on Enter", func(t *testing.T) {
+		world, options := newWorld(t)
+		state := newTestState(t, options)
+		fake := connect(t, state, world)
+		changed := sshconn.HostKeyInfo{
+			Address: "prod.example.com:22", Type: "ssh-ed25519", Fingerprint: "SHA256:NEW",
+			Changed: true, Known: []string{"SHA256:OLD"}, File: "/tmp/known_hosts",
+		}
+		fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseHostKeyPrompt; s.HostKey = changed })
+		state.Wake()
+
+		driver := modalEventDriver(t, state)
+		if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if state.modal != modalNone || len(fake.trusted) != 0 || fake.rejected != 1 {
+			t.Fatalf("Enter on changed host-key prompt: modal=%d trusted=%v rejected=%d, want rejected=1", state.modal, fake.trusted, fake.rejected)
+		}
+	})
+}

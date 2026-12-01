@@ -29,7 +29,9 @@ const (
 )
 
 // Candidate is one possible continuation. Text is the complete token; Insert is
-// the suffix that is appended to the current word, which is never rewritten.
+// the suffix that is appended to the current word, which is never rewritten,
+// unless ReplaceLine marks a row that names the typed text instead of continuing
+// it, where Insert is the whole line to type in its place.
 type Candidate struct {
 	Text   string
 	Insert string
@@ -42,6 +44,16 @@ type Candidate struct {
 	// Dir marks a KindPath candidate that names a folder. It has no meaning for
 	// the other kinds and is used only to choose the row's glyph.
 	Dir bool
+	// ReplaceLine marks a candidate the typed line names rather than continues,
+	// a quick command's own name for example. The workbench clears the typed
+	// text before typing Insert, so the matcher never produces such a row; only
+	// the application's own candidates do.
+	ReplaceLine bool
+	// Snippet marks a row that came from the user's configured quick commands.
+	// The workbench draws its own glyph for it, the same one the sidebar uses
+	// for them; the matcher never sets it, and it says nothing about how the
+	// row is accepted.
+	Snippet bool
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package

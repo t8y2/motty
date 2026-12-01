@@ -58,6 +58,18 @@ func TestAgentConfigurationStartsMottyMcpServeForEveryClient(t *testing.T) {
 	if server := opencode.MCP["motty-hosts"]; server.Type != "local" || len(server.Command) != 2 || server.Command[0] != exe {
 		t.Fatalf("OpenCode = %+v", opencode)
 	}
+	var antigravity struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(aiAgentConfig(aiMCPAntigravity, exe)), &antigravity); err != nil {
+		t.Fatal(err)
+	}
+	if server := antigravity.MCPServers["motty-hosts"]; server.Command != exe || len(server.Args) != 1 || server.Args[0] != "mcp-serve" {
+		t.Fatalf("Antigravity = %+v", antigravity)
+	}
 }
 
 func TestAProgramPathWithASpaceSurvivesTheClientCommandLine(t *testing.T) {

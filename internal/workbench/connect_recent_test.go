@@ -157,7 +157,7 @@ func TestRecentPickerLocalInstancesShareSuccessfulStartupTime(t *testing.T) {
 	state.networkProxy = networkProxyDirect
 	state.localShell = "/bin/sh"
 	closeLocalShells(t, state)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Click(hitNewTab)
 	clickSettingsChoice(t, state, state.messages.NewTabSortRecent)
 	first := pickerRowLabels(state)
@@ -166,7 +166,7 @@ func TestRecentPickerLocalInstancesShareSuccessfulStartupTime(t *testing.T) {
 	}
 	clickCommandPaletteClose(t, state)
 	now = now.Add(time.Hour)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Click(hitNewTab)
 	clickSettingsChoice(t, state, state.messages.NewTabSortRecent)
 	canvas, _ := paintedTexts(state)
@@ -177,7 +177,7 @@ func TestRecentPickerLocalInstancesShareSuccessfulStartupTime(t *testing.T) {
 	clickCommandPaletteClose(t, state)
 	state.localShell = "/does-not-exist/motty-test-shell"
 	now = now.Add(time.Hour)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Click(hitNewTab)
 	clickSettingsChoice(t, state, state.messages.NewTabSortRecent)
 	canvas, _ = paintedTexts(state)

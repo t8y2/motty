@@ -307,7 +307,7 @@ func TestToolbarSettingsScrollReachesTheWholeLastRow(t *testing.T) {
 func TestToolbarSettingsZoneDropdownPlacesTheToolWithoutReordering(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Wake()
 	state.openToolbarSettings(toolbarTerminal)
 	view, err := headless.Open(state.WindowConfig(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize}), nil, headless.Options{})

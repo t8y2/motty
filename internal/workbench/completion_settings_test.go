@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -440,44 +441,49 @@ func TestCompletionUpdateWithoutANewVersionStaysUpToDate(t *testing.T) {
 	}
 }
 
-func TestCompletionCatalogStatusShowsProvenance(t *testing.T) {
+// The settings row names the release and, once a check has run, that the
+// catalog is current and when that was learned; the repository, commit, counts
+// and origin it was built from are the diagnostics report's. A placeholder
+// commit is no provenance anywhere, and a legacy catalog still says its
+// statistics are unknown.
+func TestCompletionCatalogStatusShowsTheReleaseAndTheReportTheProvenance(t *testing.T) {
 	w := newCompletionWorld(t)
 	state := w.state
 	m := state.messages.Completion
-	status, err := state.completionCatalogStatus()
-	if err != nil {
-		t.Fatal(err)
-	}
 	builtin := state.completion.catalog
-	repo := fmt.Sprintf(m.CatalogRepoFmt, completion.RepositoryOwner+"/"+completion.RepositoryName, builtin.Commit[:12])
-	if !strings.Contains(status, repo) || !strings.Contains(status, m.CatalogOriginBuiltin) {
-		t.Fatalf("status %q lacks built-in provenance %q", status, repo)
-	}
-	if !strings.Contains(status, builtin.Release) {
-		t.Fatalf("status %q lost the release", status)
-	}
-
-	placeholder, err := completion.NewCatalog(completion.RepositoryName, "v9.9.9", "c", "MIT", []*completion.Node{{Token: "tool"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.completion.catalog = placeholder
 	state.completion.updateStats = completion.ImportStats{}
-	status, err = state.completionCatalogStatus()
-	if err != nil {
-		t.Fatal(err)
+	if status, err := state.completionCatalogStatus(); err != nil || status != builtin.Release {
+		t.Fatalf("unchecked status = %q, %v, want the release alone %q", status, err, builtin.Release)
 	}
-	if want := fmt.Sprintf(m.CatalogDescriptionFmt, "v9.9.9", 1, 0) + " · " + m.RecoveryStatsUnknown; status != want {
-		t.Fatalf("placeholder commit status = %q, want %q", status, want)
+	repo := completion.RepositoryOwner + "/" + completion.RepositoryName + "@" + builtin.Commit
+	if report := state.diagnosticReport(); !strings.Contains(report, builtin.Release+" "+repo) || !strings.Contains(report, "origin=built-in") ||
+		!strings.Contains(report, fmt.Sprintf("commands=%d options=%d", builtin.RootCount(), builtin.FlagCount())) {
+		t.Fatalf("the diagnostics lack the built-in provenance %s:\n%s", repo, report)
 	}
 
-	nonhex, err := completion.NewCatalog(completion.RepositoryName, "v9.9.9", strings.Repeat("z", 40), "MIT", []*completion.Node{{Token: "tool"}})
-	if err != nil {
-		t.Fatal(err)
+	checked := time.Date(2026, 12, 1, 17, 26, 0, 0, time.Local)
+	state.completion.checked = checked
+	want := fmt.Sprintf(m.CheckedFmt, builtin.Release+" · "+m.CatalogLatest, checked.Format("2006-01-02 15:04"))
+	if status, err := state.completionCatalogStatus(); err != nil || status != want {
+		t.Fatalf("checked status = %q, %v, want %q", status, err, want)
 	}
-	state.completion.catalog = nonhex
-	if status, err = state.completionCatalogStatus(); err != nil || strings.Contains(status, "@") {
-		t.Fatalf("non-hex commit status = %q, %v", status, err)
+
+	state.completion.checked = time.Time{}
+	for name, commit := range map[string]string{"placeholder": "c", "non-hex": strings.Repeat("z", 40)} {
+		catalog, err := completion.NewCatalog(completion.RepositoryName, "v9.9.9", commit, "MIT", []*completion.Node{{Token: "tool"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.completion.catalog = catalog
+		state.completion.updateStats = completion.ImportStats{}
+		if want := "v9.9.9 · " + m.RecoveryStatsUnknown; true {
+			if status, err := state.completionCatalogStatus(); err != nil || status != want {
+				t.Fatalf("%s commit status = %q, %v, want %q", name, status, err, want)
+			}
+		}
+		if status := state.diagnosticReport(); strings.Contains(status, "@") || !strings.Contains(status, "v9.9.9 commands=1 options=0 origin=downloaded") {
+			t.Fatalf("%s commit diagnostics = %q", name, status)
+		}
 	}
 }
 

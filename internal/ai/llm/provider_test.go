@@ -698,6 +698,52 @@ func TestOpenAIRequestGolden(t *testing.T) {
 	}`)
 }
 
+// TestOpenAIOutputCapFieldFollowsModel pins which name carries the output cap.
+// OpenAI rejects max_tokens on its o-series and gpt-5 models and names the
+// replacement in the error; every other OpenAI-compatible endpoint is sent the
+// legacy name, which is the one they document and the only one some accept.
+func TestOpenAIOutputCapFieldFollowsModel(t *testing.T) {
+	cases := []struct {
+		model string
+		field string
+	}{
+		{"gpt-4o", "max_tokens"},
+		{"gpt-4.1-mini", "max_tokens"},
+		{"gpt-3.5-turbo", "max_tokens"},
+		{"deepseek-chat", "max_tokens"},
+		{"qwen-max", "max_tokens"},
+		{"chatgpt-4o-latest", "max_tokens"},
+		{"gpt-oss-120b", "max_tokens"},
+		{"o1", "max_completion_tokens"},
+		{"o1-mini", "max_completion_tokens"},
+		{"o3-pro", "max_completion_tokens"},
+		{"o4-mini", "max_completion_tokens"},
+		{"gpt-5", "max_completion_tokens"},
+		{"gpt-5.1-codex", "max_completion_tokens"},
+		{"openai/gpt-5-mini", "max_completion_tokens"},
+		{"openai/o3", "max_completion_tokens"},
+	}
+	p := NewOpenAI(Config{BaseURL: "https://example.test/v1", APIKey: testKey}).(*openAI)
+	for _, tc := range cases {
+		body, err := p.buildBody(Request{Model: tc.model, Messages: simpleReq.Messages, MaxTokens: 1})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+		_, hasLegacy := raw["max_tokens"]
+		_, hasNew := raw["max_completion_tokens"]
+		if tc.field == "max_tokens" && (!hasLegacy || hasNew) {
+			t.Errorf("%s: body %s, want max_tokens only", tc.model, body)
+		}
+		if tc.field == "max_completion_tokens" && (!hasNew || hasLegacy) {
+			t.Errorf("%s: body %s, want max_completion_tokens only", tc.model, body)
+		}
+	}
+}
+
 func TestAnthropicRequestGolden(t *testing.T) {
 	var got []byte
 	var hdr http.Header

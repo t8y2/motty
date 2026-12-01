@@ -124,8 +124,8 @@ func terminalFindSpan(match term.SearchMatch, line, cols int) cellSpan {
 }
 
 func (state *State) terminalFindBounds(geometry terminalGeometry, row int, span cellSpan) gfx.Rect {
-	left := snap(geometry.left + float32(span.from)*state.cellWidth)
-	right := snap(geometry.left + float32(span.to)*state.cellWidth)
+	left := geometry.left + float32(span.from)*state.cellWidth
+	right := geometry.left + float32(span.to)*state.cellWidth
 	return gfx.Rect{X: left, Y: geometry.top + float32(row)*state.cellHeight, Width: right - left, Height: state.cellHeight}
 }
 

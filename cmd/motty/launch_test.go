@@ -13,6 +13,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/vault"
+	"motty/internal/workbench"
 )
 
 func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
@@ -22,6 +23,18 @@ func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
 	}
 	if rest, background := launchArguments(nil); background || len(rest) != 0 {
 		t.Fatalf("rest %q background %v", rest, background)
+	}
+}
+
+func TestHandoffKeepsLocalDirectoryRelativeToCaller(t *testing.T) {
+	caller := t.TempDir()
+	t.Chdir(caller)
+	args := handoffArguments([]string{"--dir", "项目 A"}, false)
+	t.Chdir(t.TempDir()) // The running copy started in a different directory.
+	want := filepath.Join(caller, "项目 A")
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Directory != want {
+		t.Fatalf("forwarded directory = %q, want %q", request.Directory, want)
 	}
 }
 

@@ -193,7 +193,9 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	config.DesktopScaleFactor = scalePercent(opts.Scale)
 	config.Clipboard = opts.Clipboard
 	config.ConsoleSession = opts.Console
-	if opts.StandardSecurity {
+	if opts.TLSOnly {
+		config.Security = rdpcore.SecurityTLSOnly
+	} else if opts.StandardSecurity {
 		config.Security = rdpcore.SecurityStandard
 	}
 	config.LegacyTLS = opts.LegacyTLS
@@ -230,7 +232,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// PDU, with no certificate to check first and therefore no handshake step
 	// to ask at. Ask before connecting; the switch has already said that this
 	// layer does not authenticate the server.
-	if opts.StandardSecurity && config.Password == "" {
+	if config.Security == rdpcore.SecurityStandard && config.Password == "" {
 		if err := asking(func() error {
 			password, err := opts.AskPassword()
 			config.Password = password
@@ -311,7 +313,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	}
 	// Standard RDP Security is requested explicitly, so a connected session
 	// that asked for it has only RC4 under an unauthenticated server key.
-	session.info = desktop.Info{Protocol: "RDP", Name: host, Encrypted: !opts.StandardSecurity}
+	session.info = desktop.Info{Protocol: "RDP", Name: host, Encrypted: config.Security != rdpcore.SecurityStandard}
 	return session, nil
 }
 

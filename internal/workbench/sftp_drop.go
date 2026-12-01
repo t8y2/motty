@@ -128,6 +128,13 @@ func (state *State) dropFolderRow(view *sftpView, target gfx.ID) int {
 	return index
 }
 
+// terminalPathDrop is a terminal a file dragged from a file window would type
+// its path into: the pane it fills and the session the path belongs to.
+type terminalPathDrop struct {
+	session uint32
+	bounds  gfx.Rect
+}
+
 // terminalDrop is a terminal that files dragged over it would be uploaded
 // from: the pane it fills and the folder on the server they would go into.
 type terminalDrop struct {
@@ -263,6 +270,9 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 			label = state.messages.Tools.DropDesktopFiles
 		}
 		state.paintSFTPDropOverlay(canvas, drop.bounds, label)
+	}
+	if drop := state.terminalPathDrop; drop.session != 0 {
+		state.paintSFTPDropOverlayWithIcon(canvas, drop.bounds, state.messages.SFTPInsertPath, iconTerminal)
 	}
 }
 
@@ -454,6 +464,14 @@ func (state *State) clearDropPanels() bool {
 func (state *State) clearTerminalDrop() bool {
 	changed := state.terminalDrop != terminalDrop{}
 	state.terminalDrop = terminalDrop{}
+	return changed
+}
+
+// clearTerminalPathDrop ends the highlight of a file window's drag over a
+// terminal of this window and reports whether anything showed it.
+func (state *State) clearTerminalPathDrop() bool {
+	changed := state.terminalPathDrop != terminalPathDrop{}
+	state.terminalPathDrop = terminalPathDrop{}
 	return changed
 }
 
