@@ -4,8 +4,8 @@
 // fields Motty keeps. It reads files or folders the user chose and never
 // executes, resolves or contacts anything in them.
 //
-// Only connection fields, a session's command after login and readable SSH
-// login password candidates are taken. The caller decides whether to save
+// Only connection fields, a session's command after login and readable SSH and
+// RDP login password candidates are taken. The caller decides whether to save
 // those candidates in a vault. Tabby may also carry local private-key paths.
 // Other clients' encrypted credentials and private key contents are not read.
 package sessionimport
