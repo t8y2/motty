@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
@@ -210,4 +211,39 @@ func TestPasswordDialogCredentialMissingSecretAndMultiField(t *testing.T) {
 			t.Fatalf("MFA answers = %v, want [pw-mfa 654321]", fake.answers[0])
 		}
 	})
+}
+
+// Choosing a shared credential swaps the password field for a read-only
+// group; Enter must still submit from there without clicking anything first.
+func TestPasswordDialogEnterSubmitsTheChosenCredential(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	addCredentialWithUser(t, state, "DeployKey", "deploy", "pw-deploy")
+	fake := connect(t, state, world)
+	askStagingForPassword(state, fake, 1)
+	driver := modalEventDriver(t, state)
+	clickPaintedHit(t, driver, hitPasswordCredential)
+	if err := driver.Advance(500 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleMenuItem && hit.Label == "DeployKey (deploy)" {
+			if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if state.passwordCredential == "" || state.modal != modalPassword {
+		t.Fatalf("choosing a credential: id=%q modal=%d", state.passwordCredential, state.modal)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.modal != modalNone {
+		t.Fatalf("Enter did not submit the chosen credential: modal=%d", state.modal)
+	}
+	if len(fake.answers) != 1 || len(fake.answers[0]) != 1 || fake.answers[0][0] != "pw-deploy" {
+		t.Fatalf("submitted answers = %v, want [[pw-deploy]]", fake.answers)
+	}
 }
