@@ -50,8 +50,8 @@ func TestPasswordDialogCredentialOrderingAndSelection(t *testing.T) {
 
 	// 打开下拉菜单并检查显示文本包含用户名提示，同时验证下拉按钮与密码框垂直对齐。
 	canvas, _ := paintedTexts(state)
-	fieldRect, okField := canvas.HitRect(hitPasswordField)
-	btnRect, okBtn := canvas.HitRect(hitPasswordCredential)
+	fieldRect, okField := canvas.HitBounds(hitPasswordField)
+	btnRect, okBtn := canvas.HitBounds(hitPasswordCredential)
 	if !okField || !okBtn {
 		t.Fatalf("missing hit rect: field=%v btn=%v", okField, okBtn)
 	}
