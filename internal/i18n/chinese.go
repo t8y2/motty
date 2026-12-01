@@ -544,6 +544,7 @@ var ChineseMessages = Messages{
 	ShortcutPreviousTab:                    "上一个标签页",
 	ShortcutTabNumber:                      "跳到第 1–9 个标签页",
 	ShortcutClearScreen:                    "清空屏幕",
+	ShortcutSelectAll:                      "全选",
 	RecordingStart:                         "录制",
 	RecordingStop:                          "停止录制",
 	RecordingExport:                        "导出录制",

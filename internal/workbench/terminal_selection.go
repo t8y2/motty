@@ -259,6 +259,27 @@ func (selection *terminalSelection) selectRange(anchor, focus term.Point) {
 	selection.unit = unitCell
 	selection.block = false
 	selection.edge = selectionEdge{}
+	selection.copied = ""
+}
+
+// selectAll highlights the terminal's complete retained output, including
+// scrollback history and the active screen.
+func (t *terminal) selectAll() bool {
+	if t == nil || t.screen == nil {
+		return false
+	}
+	cols, _ := t.screen.Size()
+	count := t.screen.RetainedLines()
+	firstLine, ok := t.screen.RetainedFrom()
+	if !ok || cols <= 0 || count <= 0 {
+		return false
+	}
+	lastLine := t.screen.RetainedLine(count - 1)
+	t.selection.selectRange(
+		term.Point{Line: firstLine, Column: 0},
+		term.Point{Line: lastLine, Column: cols - 1},
+	)
+	return true
 }
 
 // text is the selected text, wherever in the retained buffer it lies.

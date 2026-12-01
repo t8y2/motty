@@ -15,6 +15,7 @@ import (
 // one.
 func (state *State) MenuBar() []app.Menu {
 	hasSession := state.menuBarHasSession()
+	hasTerminal := state.menuBarHasTerminal()
 	item := func(action shortcutAction, disabled bool) app.MenuBarItem {
 		return app.MenuBarItem{
 			Title:    state.shortcutActionLabel(action),
@@ -50,6 +51,8 @@ func (state *State) MenuBar() []app.Menu {
 			item(shortcutPaste, !hasSession),
 			{Separator: true},
 			item(shortcutFind, !hasSession),
+			{Separator: true},
+			item(shortcutSelectAll, !hasTerminal),
 		}},
 		{Title: state.messages.MenuView, Items: view},
 	}
@@ -63,7 +66,7 @@ func (state *State) syncMenuBar() {
 	if state.setMenuBar == nil {
 		return
 	}
-	signature := fmt.Sprintf("%t|%t|%t|%d|%s|%d", state.appAccessBlocked(), state.terminalOnly, state.menuBarHasSession(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision)
+	signature := fmt.Sprintf("%t|%t|%t|%t|%d|%s|%d", state.appAccessBlocked(), state.terminalOnly, state.menuBarHasSession(), state.menuBarHasTerminal(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision)
 	if signature == state.menuBarSig {
 		return
 	}
@@ -73,9 +76,22 @@ func (state *State) syncMenuBar() {
 	}
 }
 
-func (state *State) menuBarHasSession() bool {
+func (state *State) menuBarSession() (*Session, bool) {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	return ok && session.term != nil
+	if !ok || session.term == nil {
+		return nil, false
+	}
+	return session, true
+}
+
+func (state *State) menuBarHasSession() bool {
+	_, ok := state.menuBarSession()
+	return ok
+}
+
+func (state *State) menuBarHasTerminal() bool {
+	session, ok := state.menuBarSession()
+	return ok && session.desk == nil
 }
 
 // runMenuAction runs one of the window's own shortcut actions from a menu

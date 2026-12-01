@@ -544,6 +544,7 @@ var TraditionalMessages = Messages{
 	ShortcutPreviousTab:                    "上一個分頁",
 	ShortcutTabNumber:                      "跳到第 1–9 個分頁",
 	ShortcutClearScreen:                    "清空螢幕",
+	ShortcutSelectAll:                      "全選",
 	RecordingStart:                         "錄製",
 	RecordingStop:                          "停止錄製",
 	RecordingExport:                        "匯出錄製",
