@@ -2401,8 +2401,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.save()
 	case state.clickNotes(id):
 	case id == hitSnippets:
+		// The old snippets page is retired: its entry points land on the new one.
 		state.clearBroadcast()
-		state.setActiveSection(sectionSnippets)
+		state.setActiveSection(sectionPathCommands)
 		state.save()
 	case id == hitPathCommands:
 		state.clearBroadcast()

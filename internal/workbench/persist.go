@@ -1605,7 +1605,8 @@ func (state *State) restoreWorkspace(workspace string) {
 	case "notes":
 		state.activeSection = sectionNotes
 	case "snippets":
-		state.activeSection = sectionSnippets
+		// The old snippets page is gone; a window saved on it opens the new page.
+		state.activeSection = sectionPathCommands
 	case "path-commands":
 		state.activeSection = sectionPathCommands
 	case "settings":
