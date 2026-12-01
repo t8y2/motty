@@ -574,6 +574,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
 		state.discardBlurredStartupText(gfx.ID{})
+		// A confirmation that was already waiting when the user looked away
+		// must still be able to reach them through the desktop.
+		state.requestApprovalAttention()
 		if deactivate != nil {
 			return deactivate()
 		}

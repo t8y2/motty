@@ -516,11 +516,21 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		PreferredLanguages: preferredLanguages,
 		TerminalSymbolFont: terminalSymbolFontFamily,
 		Raise:              func() { mainWindow.Show() },
-		StartAtLogin:       loginStart(),
-		StartElevated:      elevatedStarter(),
-		Elevated:           elevatedRun,
-		StartShell:         elevatedShell,
-		StatusArea:         status.hasStatusArea,
+		RequestAttention: func() {
+			if mainWindow == nil {
+				return
+			}
+			// The window already knows whether it is the active one; a desktop
+			// without this capability should not make an approval fail.
+			if err := mainWindow.RequestAttention(); err != nil && !errors.Is(err, app.ErrUnsupported) {
+				log.Printf("motty: request attention: %v", err)
+			}
+		},
+		StartAtLogin:  loginStart(),
+		StartElevated: elevatedStarter(),
+		Elevated:      elevatedRun,
+		StartShell:    elevatedShell,
+		StatusArea:    status.hasStatusArea,
 		SetAppIcon: func(icon app.WindowIcon) {
 			icon = desktopWindowIcon(icon)
 			if mainWindow != nil {

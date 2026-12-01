@@ -642,7 +642,7 @@ func (state *State) aiApplyScope() {
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
-		s.ai.approvals = append(s.ai.approvals, approval)
+		s.aiQueueApproval(approval)
 		// Opening the panel through its own path also reconciles with an open
 		// monitor: a narrow window shows one panel, not two stacked drawers.
 		s.setAIPanelOpen(true)
@@ -656,6 +656,28 @@ func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool,
 	case <-ctx.Done():
 		state.aiPost(func(s *State) { s.dropApproval(approval) })
 		return false, "", ctx.Err()
+	}
+}
+
+// aiQueueApproval adds a question to the panel's queue. The first waiting
+// question asks the desktop for the user's attention when the window is in the
+// background; another question behind it does not start a second flash or
+// bounce while the user still has to answer the first.
+func (state *State) aiQueueApproval(approval *aiApproval) {
+	first := len(state.ai.approvals) == 0
+	state.ai.approvals = append(state.ai.approvals, approval)
+	if first {
+		state.requestApprovalAttention()
+	}
+}
+
+// requestApprovalAttention asks the desktop to draw the user's attention to a
+// window that may be in the background. Viva ignores the request while the
+// window is active, so it is safe to call when a question starts waiting and
+// again when a window with a waiting question loses the focus.
+func (state *State) requestApprovalAttention() {
+	if state.options.RequestAttention != nil && len(state.ai.approvals) > 0 {
+		state.options.RequestAttention()
 	}
 }
 
@@ -1212,7 +1234,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 				return
 			}
 		}
-		ai.approvals = append(ai.approvals, &aiApproval{request: request, escalation: true})
+		state.aiQueueApproval(&aiApproval{request: request, escalation: true})
 		state.aiMessagesToEnd()
 	case agent.EventDone:
 		if llm.StopsAtLimit(event.StopReason) {
