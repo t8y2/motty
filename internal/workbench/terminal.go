@@ -2588,6 +2588,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
+	if state.modal == modalHostKeyDeploy {
+		// The deployment dialog's host tree is a page scroll area: the page scrolls
+		// it, and the dialog keeps the wheel from the window behind it.
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	if state.modal == modalForm {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
