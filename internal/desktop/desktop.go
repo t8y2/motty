@@ -194,6 +194,20 @@ type Session interface {
 	Close() error
 }
 
+// AccountSource is a Session whose server authenticated a system account and
+// still holds the password that account was let in with. Authentication signs
+// in the connection, not the user's session: macOS Screen Sharing accepts the
+// account with ARD and then shows its own login window, where the same account
+// still has to be signed in by hand. The workbench types that password when the
+// user asks it to, because the protocol cannot do it for them. A session that
+// authenticated no account (a password-only VNC server) does not implement it.
+type AccountSource interface {
+	Session
+	// Account returns the account the server accepted and its password; ok is
+	// false when the session no longer holds them.
+	Account() (username, password string, ok bool)
+}
+
 // FileClipboard is a Session that can give files from this computer to the
 // remote system's clipboard, so that the remote user pastes them: RDP does, as
 // a clipboard file transfer; VNC has no such transfer and does not implement it.

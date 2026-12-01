@@ -3393,6 +3393,7 @@ var chineseDesktop = DesktopMessages{
 	LatencyUnavailable:        "RDP 服务端尚未报告网络 RTT 测量值。",
 	LatencyHintFmt:            "服务端于 %s 报告的最近网络 RTT；不是输入到画面的延迟。",
 	CtrlAltDel:                "Ctrl+Alt+Del",
+	TypeLoginPassword:         "输入登录密码",
 	StripCaptured:             "键盘已交给桌面 · %s 释放",
 	StripReleased:             "键盘留在 Motty · %s 捕获",
 	StripSizeFmt:              "%d × %d",

@@ -3393,6 +3393,7 @@ var traditionalDesktop = DesktopMessages{
 	LatencyUnavailable:        "RDP 服務端尚未報告網路 RTT 測量值。",
 	LatencyHintFmt:            "服務端於 %s 報告的最近網路 RTT；不是輸入到畫面的延遲。",
 	CtrlAltDel:                "Ctrl+Alt+Del",
+	TypeLoginPassword:         "輸入登入密碼",
 	StripCaptured:             "鍵盤已交給桌面 · %s 釋放",
 	StripReleased:             "鍵盤留在 Motty · %s 捕獲",
 	StripSizeFmt:              "%d × %d",

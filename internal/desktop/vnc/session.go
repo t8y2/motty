@@ -34,11 +34,17 @@ type Session struct {
 	lastY          int
 	lastButtons    desktop.Buttons
 	hasPointer     bool
+	// accountUsername and accountPassword are the system account the server
+	// authenticated, kept for the login window macOS shows after it (see
+	// desktop.AccountSource). Both empty when no account was authenticated.
+	accountUsername string
+	accountPassword string
 }
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
+var _ desktop.AccountSource = (*Session)(nil)
 
 // SetQuality changes the colour depth and the preferred encoding of the
 // running connection.
@@ -62,6 +68,20 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		AskPassword: opts.AskPassword, AskCredentials: opts.AskCredentials,
 		PixelFormat: pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
 	}
+	// Keep the system account the server accepts: macOS Screen Sharing shows its
+	// own login window after authenticating it, and the workbench types this
+	// password there when the user asks (see desktop.AccountSource). Only the
+	// account credentials are kept; a password-only server names none.
+	var accountUsername, accountPassword string
+	if ask := config.AskCredentials; ask != nil {
+		config.AskCredentials = func() (string, string, error) {
+			username, password, err := ask()
+			if err == nil {
+				accountUsername, accountPassword = username, password
+			}
+			return username, password, err
+		}
+	}
 	if opts.VerifyServerKey != nil {
 		config.VerifyServerKey = func(publicKeyDER []byte) error {
 			return opts.VerifyServerKey(address, publicKeyDER)
@@ -83,6 +103,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		pointerKind: desktop.PointerSystem, pointerVersion: 1,
 	}
 	session.frame = desktop.NewFrame(nil)
+	session.accountUsername, session.accountPassword = accountUsername, accountPassword
 	session.info = desktop.Info{Protocol: "VNC", Name: client.Name, Encrypted: opts.Encrypted || client.Encrypted}
 	go session.run(conn)
 	return session, nil
@@ -183,6 +204,7 @@ func (session *Session) run(conn net.Conn) {
 	session.pointerShape = desktop.PointerShape{}
 	session.pointerVersion++
 	session.err = err
+	session.accountUsername, session.accountPassword = "", ""
 	session.mu.Unlock()
 	close(session.done)
 	session.wake()
@@ -193,6 +215,16 @@ func (session *Session) PointerShape() (desktop.PointerKind, desktop.PointerShap
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return session.pointerKind, session.pointerShape, session.pointerVersion
+}
+
+// Account implements desktop.AccountSource: the system account the server
+// accepted and the password it was let in with, which macOS still asks for at
+// its own login window after the connection is authenticated.
+func (session *Session) Account() (username, password string, ok bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.accountUsername, session.accountPassword,
+		session.accountUsername != "" && session.accountPassword != ""
 }
 
 func (session *Session) Info() desktop.Info                 { return session.info }
