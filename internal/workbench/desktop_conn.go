@@ -115,6 +115,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		options.Microphone = host.Microphone
 		options.Console = host.Console
 		options.StandardSecurity = host.StandardSecurity
+		options.TLSOnly = host.TLSOnly
 		options.LegacyTLS = host.LegacyTLS
 		effects := host.desktopEffects()
 		options.Effects = &effects

@@ -150,6 +150,7 @@ type Host struct {
 	Microphone       bool
 	AllMonitors      bool
 	StandardSecurity bool
+	TLSOnly          bool // use TLS without CredSSP
 	LegacyTLS        bool
 	Chromeless       bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
@@ -198,6 +199,7 @@ type reuseHostPolicy struct {
 	microphone       bool
 	allMonitors      bool
 	standardSecurity bool
+	tlsOnly          bool
 	legacyTLS        bool
 	interactiveOnly  bool
 	deviceConsole    bool
@@ -213,7 +215,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {

@@ -805,9 +805,12 @@ func (c *Client) negotiateX224WithFallback() error {
 	}
 	// Protocol sets to try, in order of preference.
 	var attempts []attempt
-	if c.opts.Security == SecurityStandard {
+	switch c.opts.Security {
+	case SecurityStandard:
 		attempts = []attempt{{x224.ProtocolRDP, "RDP Security", 0}}
-	} else {
+	case SecurityTLSOnly:
+		attempts = []attempt{{x224.ProtocolSSL, "TLS", 0}}
+	default:
 		if c.redirectionHoldsCookie() {
 			// The reference clients answer such a redirection with RDSTLS, and
 			// a server that sets the password aside for it (GNOME Remote
@@ -900,6 +903,9 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	if cc.Type == x224.TypeRDPNegFail {
 		return fmt.Errorf("%w: %s", ErrNegotiationFailed, x224.FailureReason(cc.FailureCode))
+	}
+	if c.opts.Security == SecurityTLSOnly && cc.SelectedProto != x224.ProtocolSSL {
+		return fmt.Errorf("%w: TLS without NLA was requested, but the server selected %s", ErrNegotiationFailed, x224.ProtocolName(cc.SelectedProto))
 	}
 
 	c.selectedProtocol = cc.SelectedProto
@@ -1839,7 +1845,7 @@ func (c *Client) securityExchange() error {
 
 // sendClientInfo sends the Client Info PDU.
 // With Standard RDP Security, the info PDU is encrypted.
-// With TLS, this is a no-op (credentials are sent via CredSSP or not at all).
+// With TLS, the PDU is sent over the encrypted transport.
 func (c *Client) sendClientInfo() error {
 	c.log.LogAttrs(context.Background(), slog.LevelInfo, "sending Client Info PDU")
 

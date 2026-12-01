@@ -3332,6 +3332,8 @@ var chineseDesktop = DesktopMessages{
 	AllMonitors:               "将我的所有监视器用于远程会话",
 	ConsoleSession:            "连接控制台（管理员）会话",
 	StandardSecurity:          "使用标准 RDP 安全层（不使用 TLS/NLA）",
+	TLSOnly:                   "使用 TLS（不启用 NLA）",
+	TLSOnlyNote:               "用于允许在建立 RDP 连接后登录的服务器。Motty 仍会验证服务器证书，并通过 TLS 加密整个会话。",
 	StandardSecurityNote:      "仅在服务器要求时使用。标准 RDP 安全层使用服务器从未证明其持有的密钥加密，网络中的任何人都能读取或篡改会话内容，包括你的密码。状态栏会显示为未加密。",
 	LegacyTLS:                 "TLS 兼容模式（允许旧版 TLS / TLS 1.0）",
 	LegacyTLSNote:             "用于仅支持 TLS 1.0/1.1 或 RSA 密钥交换的旧版 Windows 服务器。RSA 密钥交换没有前向保密，AES-CBC 与 3DES 也有已知弱点；日后取得服务器密钥的被动攻击者可以解密本次会话。较新的密码套件仍会保留在协商列表中。",

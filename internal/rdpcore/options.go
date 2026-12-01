@@ -36,6 +36,9 @@ const (
 	// unauthenticated server key, so it is not protection against an attacker
 	// on the path.
 	SecurityStandard
+	// SecurityTLSOnly uses TLS without CredSSP. The server must allow sign-in
+	// over TLS after the RDP connection is established.
+	SecurityTLSOnly
 )
 
 // Options configures the RDP client connection.
