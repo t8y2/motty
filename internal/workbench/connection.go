@@ -216,6 +216,10 @@ type Options struct {
 	// NewWindow creates another independent workbench window through Viva's
 	// application lifecycle. Nil means the host did not enable multi-window.
 	NewWindow func() error
+	// InitialLocalTerminal asks this window to open a local shell after unlock.
+	InitialLocalTerminal *LocalTerminalLaunch
+	// NewLocalTerminalWindow opens a separate window for a command-line request.
+	NewLocalTerminalWindow func(LocalTerminalLaunch) error
 	// OpenContentWindow is Viva's reusable native content-window factory.
 	OpenContentWindow func(app.Config, *gfx.Canvas) (*app.ContentWindow, error)
 	// CloseWindow closes this window the way its close button does. Command+W
@@ -998,7 +1002,9 @@ func (state *State) Wake() {
 		// bound on how many connections one restore opens.
 		state.startRestoredLocalSessions()
 		state.connectRestoredSessions()
-		state.openStartupSessions()
+		if state.options.InitialLocalTerminal == nil {
+			state.openStartupSessions()
+		}
 	}
 	state.applyLinkChange()
 	state.advanceReconnects()

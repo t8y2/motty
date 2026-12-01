@@ -144,6 +144,10 @@ CMD、Git Bash 等已安装的 Shell，并把每个已安装的 WSL 发行版列
 并跟随终端所在目录，资源监控也读取发行版内部的数据。请在这里选择发行版，而不是在
 PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所在目录。此配置仅保存在本机，对新建或重连的本地终端生效。
 
+从命令行或文件管理器运行 `motty --dir "项目 A"`，即可在指定目录打开本地终端。
+相对路径以调用方的工作目录为准。也可以用 `motty --local-shell=powershell --dir "项目 A"`
+指定 Shell。省略目录或目录不存在时，沿用原有起始目录设置。已有普通权限的 Motty 实例时，终端会在新窗口打开。
+
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
 | 命令面板 | Command+Shift+P | Control+Shift+P |

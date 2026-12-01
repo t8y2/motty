@@ -103,7 +103,10 @@ func main() {
 	// Only the copy that owns the data directory writes its files.
 	startLogging()
 	defer stopLogging()
-	if len(args) > 0 {
+	var firstLocal *workbench.LocalTerminalLaunch
+	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok && !background {
+		firstLocal = &request
+	} else if len(args) > 0 {
 		windows.launch(args)
 	}
 	// The hub is how an agent reaches the sessions of a window. An elevated window
@@ -150,9 +153,13 @@ func main() {
 			background = false
 			first := firstWindow
 			firstWindow = false
+			place := placement{windowID: id, rememberFrame: first && !elevatedRun}
+			if first {
+				place.localTerminal = firstLocal
+			}
 			return openWorkbenchWindow(application, status, hub, func() error {
 				return openWindowAt(nextWindowID())
-			}, hidden, placement{windowID: id, rememberFrame: first && !elevatedRun})
+			}, hidden, place)
 		}
 		if !elevatedRun {
 			if err := hub.Reconfigure(); err != nil {
@@ -177,12 +184,12 @@ func main() {
 		// login, open a single window: autostart must not put a screenful of
 		// hidden windows up.
 		restored := 1
-		if !background && len(args) == 0 && !elevatedRun {
+		if !elevatedRun {
 			count, err := workbench.RestoreWindowCount(stateDatabasePath())
 			if err != nil {
 				log.Printf("motty: windows of the last run: %v", err)
 			} else {
-				restored = count
+				restored = reserveStartupWindows(count, !background && len(args) == 0)
 			}
 		}
 		err := openWindowAt(1)
@@ -376,9 +383,10 @@ var windowGroup = workbench.NewGroup()
 // placement says how a window is opened when it is not the usual new window: a
 // torn-off tab opens one where the pointer let go, empty but for the tab.
 type placement struct {
-	origin *gfx.Point
-	adopt  func(*workbench.State)
-	blank  bool
+	origin        *gfx.Point
+	adopt         func(*workbench.State)
+	blank         bool
+	localTerminal *workbench.LocalTerminalLaunch
 	// windowID is which window of this run it is. Zero takes the next number,
 	// which is what a torn-off window and the New Window command want; a window
 	// restored at start is given the number its record is filed under.
@@ -393,6 +401,16 @@ type placement struct {
 // each other's. Windows are made on the event-loop thread, so a plain counter
 // is enough.
 var windowIDs int
+
+// Even when a launch opens only the first window, a later --dir request
+// needs a fresh number so it cannot write over a saved window's tabs.
+func reserveStartupWindows(count int, restoreAll bool) int {
+	windowIDs = max(windowIDs, count)
+	if restoreAll {
+		return count
+	}
+	return 1
+}
 
 // nextWindowID is the number for a window that was not given one.
 func nextWindowID() int {
@@ -460,7 +478,15 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	if !elevatedRun {
 		setTrayIcon = func(visible bool) { status.setVisible(application, visible) }
 	}
+	// A forwarded command line may come from a process with fewer rights.
+	var newLocalWindow func(workbench.LocalTerminalLaunch) error
+	if !elevatedRun && !app.Elevated() {
+		newLocalWindow = func(request workbench.LocalTerminalLaunch) error {
+			return openWorkbenchWindow(application, status, hub, newWindow, false, placement{blank: true, localTerminal: &request})
+		}
+	}
 	state = workbench.New(workbench.Options{
+		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
 		DevelopmentSource:    importSource,
 		TerminalTransparency: app.Supports(app.CapabilityTransparentWindow),
 		Invalidate:           invalidate, Invalidator: &invalidator, NewWindow: newWindow,
