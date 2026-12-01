@@ -1455,7 +1455,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	}
 	// The output log reaches the disk once per pump pass, outside the per-chunk
 	// loop, so a slow drive, network share or FUSE mount costs this pass one
-	// write instead of stalling frames (t8y2/motty#1943 review).
+	// write instead of stalling frames.
 	state.flushTerminalOutputLog(t)
 	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)

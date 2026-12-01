@@ -9,7 +9,7 @@ import (
 	"github.com/vivaui/viva/app"
 )
 
-// Session output logging: what SecureCRT calls "log session". While a
+// Session output logging: commonly called "log session" in terminal clients. While a
 // terminal's log is active every byte of remote output, with the control
 // sequences stripped, is appended to a file the user chose; stopping the log,
 // the shell's end or the tab's close closes the file. Chunks pile into a
