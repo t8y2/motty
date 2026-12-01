@@ -80,7 +80,7 @@ var EnglishMessages = Messages{
 		Authenticate:  "Authenticate in main window", AuthenticationHint: "Confirm the host key or complete authentication in the main window.",
 		DropUploadHint: "Drop here to upload", DropDownloadHint: "Drop here to download", DropCopyHint: "Drop here to copy", DropMoveHint: "Drop here to move",
 		QueueRejectedFmt: "%d items could not be queued. Try again later.",
-		SelectedFmt:      "%d selected", CopyPath: "Copy full path", CopyFiles: "Copy files", CutFiles: "Cut files", PasteFiles: "Paste files",
+		SelectedFmt:      "%d selected", CopyName: "Copy file name", CopyPath: "Copy full path", CopyFiles: "Copy files", CutFiles: "Cut files", PasteFiles: "Paste files",
 		PropertiesTitle: "File properties", PropertiesName: "Name", PropertiesPath: "Full path", PropertiesType: "Type", PropertiesSize: "Size", PropertiesModified: "Modified",
 		PropertiesPermissions: "Permissions", PropertiesOwner: "Owner", PropertiesGroup: "Group", PropertiesLinkTarget: "Link target",
 		PropertiesFolder: "Folder", PropertiesFile: "File", PropertiesSymlink: "Symbolic link", PropertiesOther: "Other", PropertiesUnknown: "—",

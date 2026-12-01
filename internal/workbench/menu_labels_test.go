@@ -310,6 +310,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.SFTPUploadDirectory
 	case hitSFTPNewLink:
 		return t.TipNewLink
+	case hitSFTPCopyName:
+		return w.CopyName
 	case hitSFTPCopyPath:
 		return w.CopyPath
 	case hitSFTPProperties:

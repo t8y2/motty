@@ -1410,6 +1410,11 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		w.fileAction(w.activeLocal, sftpWindowActionIDs[index])
 		return
 	}
+	if id == hitSFTPWindowMenuCopyName {
+		if err := w.owner.copySFTPNames(w.folder(w.activeLocal)); err != nil {
+			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
+		}
+	}
 	if id == hitSFTPWindowMenuCopy {
 		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), w.activeLocal); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)

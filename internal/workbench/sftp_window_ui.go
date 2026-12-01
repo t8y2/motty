@@ -53,6 +53,7 @@ var (
 	hitSFTPWindowExternalKeep    = tree.ID(sftpWindowHits, "external-keep")
 	hitSFTPWindowMenuDismiss     = tree.ID(sftpWindowHits, "menu-dismiss")
 	hitSFTPWindowMenuCopy        = tree.ID(sftpWindowHits, "menu-copy")
+	hitSFTPWindowMenuCopyName    = tree.ID(sftpWindowHits, "menu-copy-name")
 	sftpWindowQueueActions       = tree.Sub(sftpWindowHits, tree.Name("queue-actions"))
 	sftpWindowQueueRows          = tree.Sub(sftpWindowHits, tree.Name("queue-rows"))
 	sftpWindowQueueStatus        = tree.Sub(sftpWindowHits, tree.Name("queue-status"))
@@ -896,6 +897,10 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 		action := item.ID
 		if mapped, ok := sftpMenuAction(action); ok {
 			action = mapped
+		}
+		if action == hitSFTPCopyName {
+			item.ID = hitSFTPWindowMenuCopyName
+			continue
 		}
 		if action == hitSFTPCopyPath {
 			item.ID = hitSFTPWindowMenuCopy
