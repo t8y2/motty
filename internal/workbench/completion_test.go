@@ -752,6 +752,104 @@ func TestAConfiguredQuickCommandIsOfferedByTheList(t *testing.T) {
 	}
 }
 
+// A quick command is also recognised by the name the user gave it, as other
+// terminal clients offer their snippets: typing the name lists the command, and
+// accepting the row replaces the label with the command instead of continuing
+// it (#2020).
+func TestAQuickCommandIsOfferedByItsName(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode, the default
+	w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: "e2e-snippet-2020 --run"}}
+	w.type_("Deplo")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	index := -1
+	for i, candidate := range list.candidates {
+		if candidate.Text != "e2e-snippet-2020 --run" {
+			continue
+		}
+		index = i
+		if !candidate.ReplaceLine || candidate.Insert != candidate.Text {
+			t.Fatalf("name candidate = %+v, want the whole line typed in place", candidate)
+		}
+		if candidate.Desc != "Deploy prod" {
+			t.Fatalf("desc = %q, want the quick command's name", candidate.Desc)
+		}
+	}
+	if index < 0 {
+		t.Fatalf("the quick command is not named in the list: %v", listTexts(w))
+	}
+	before := w.shell.typed()
+	list.selected = index
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	// Ctrl+U clears the typed label; the command follows it as the user's keys.
+	if got, want := w.shell.typed(), before+"\x15e2e-snippet-2020 --run"; got != want {
+		t.Fatalf("typed %q, want %q", got, want)
+	}
+}
+
+// A name is a label, not the start of the command, so the inline ghost — which
+// only continues text — has nothing to draw for it. The list is where a named
+// quick command is offered (#2020).
+func TestAQuickCommandNameIsNotAnInlineSuggestion(t *testing.T) {
+	h := ghostWorld(t, "ls -la")
+	h.state.snippets.list = []snippet{{Name: "Deploy prod", Command: "e2e-snippet-2020 --run"}}
+	h.prompt("$ ")
+	h.type_("Deplo")
+	if rest, ok := h.ghost(); ok {
+		t.Fatalf("a quick command's name suggests %q", rest)
+	}
+}
+
+// When the line starts a quick command's command and its name alike, the row
+// continues the line: nothing the user typed is rewritten (#2020).
+func TestAQuickCommandPrefixOutranksItsName(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippets.list = []snippet{{Name: "git fetch all", Command: "git fetch --all"}}
+	w.type_("git f")
+	waitCompletionList(t, w)
+	var found *completion.Candidate
+	for i := range w.state.completion.list.candidates {
+		if candidate := &w.state.completion.list.candidates[i]; candidate.Text == "git fetch --all" {
+			found = candidate
+		}
+	}
+	if found == nil {
+		t.Fatalf("the quick command is not listed: %v", listTexts(w))
+	}
+	if found.ReplaceLine || found.Insert != "etch --all" {
+		t.Fatalf("candidate = %+v, want a plain suffix", *found)
+	}
+}
+
+// The name of a quick command that cannot be typed as one line is not offered
+// either: the list would promise a line it could not type (#2020).
+func TestAnUntypableQuickCommandIsNotOfferedByName(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{"templated", "git {{branch}}"},
+		{"multi-line", "git log\nstatus"},
+		{"secret", "git clone https://user:token@example.com/repo"},
+		{"leading blank", " git status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCompletionWorld(t)
+			w.state.history.inlineOff = true // automatic-list mode
+			w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: tc.command}}
+			w.type_("Deplo")
+			w.state.openCompletions()
+			for _, candidate := range w.state.completion.list.candidates {
+				if candidate.Text == tc.command || candidate.ReplaceLine {
+					t.Fatalf("an untypable quick command is offered by name: %+v", candidate)
+				}
+			}
+		})
+	}
+}
+
 // The ghost stays quiet when two quick commands share a prefix, because it
 // would have to guess. The list names both, so the same ambiguity is resolved
 // where there is room for it (#1200).
