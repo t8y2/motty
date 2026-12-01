@@ -770,7 +770,17 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 		// An SSH host whose terminal runs over mosh: the SSH connection is the
 		// bootstrap, and the session has no SSH server once it is up.
 		config, _ := state.sshConfigFor(session, host)
-		session.conn = state.newMoshConn(session, host, config)
+		session.conn = state.newBootConn(session, host, config, "mosh", launchMosh)
+		state.finishStartingConnection(session, automatic)
+		return
+	}
+	if host.et() {
+		// An SSH host whose terminal runs over Eternal Terminal: the SSH
+		// connection starts etterminal, and the session has no SSH server once
+		// the terminal is up.
+		config, _ := state.sshConfigFor(session, host)
+		launch := launchET(etDialer(host, state.proxyForHost(host)), session.jumpPath != "")
+		session.conn = state.newBootConn(session, host, config, "et", launch)
 		state.finishStartingConnection(session, automatic)
 		return
 	}

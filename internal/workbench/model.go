@@ -34,7 +34,10 @@ type Host struct {
 	// value is SSH itself; terminalMosh bootstraps mosh-server over SSH and
 	// carries the terminal over UDP. It is meaningful only for protocolSSH.
 	Terminal hostTerminal
-	Line     serial.Settings
+	// ETPort is etserver's port for an Eternal Terminal host: it differs from
+	// the SSH port, which the bootstrap uses.
+	ETPort uint16
+	Line   serial.Settings
 	// Backspace is the byte the Backspace key sends: DEL, or Ctrl+H for a
 	// console whose line editor erases on BS alone, or an SSH server that
 	// expects BS. It is also the pty's erase character for an SSH host.
@@ -224,10 +227,10 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 // for the erase character, so a console whose line editor erases on BS alone
 // needs the choice made per host. An SSH host has the choice too, for a server
 // whose terminals erase with Ctrl+H; a mosh terminal runs on mosh-server, not on
-// the SSH pty, so it has none.
+// the SSH pty, so it has none; the same holds for Eternal Terminal.
 func hostAsksBackspace(protocol hostProtocol, terminal hostTerminal) bool {
 	if protocol == protocolSSH {
-		return terminal != terminalMosh
+		return terminal == terminalSSH
 	}
 	return protocol == protocolSerial || protocol == protocolTelnet
 }

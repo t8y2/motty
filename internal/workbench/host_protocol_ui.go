@@ -67,13 +67,14 @@ var (
 const maxListedPorts = 12
 
 // hostConnectionType is one entry of the host form's connection-type choice.
-// Mosh is a connection type to the user even though the saved host is an SSH
-// host whose terminal transport is mosh.
+// Mosh and Eternal Terminal are connection types to the user even though the
+// saved host is an SSH host whose terminal transport is theirs.
 type hostConnectionType uint8
 
 const (
 	connectionSSH hostConnectionType = iota
 	connectionMosh
+	connectionET
 	connectionTelnet
 	connectionSerial
 	connectionVNC
@@ -83,7 +84,7 @@ const (
 
 func (kind hostConnectionType) protocol() hostProtocol {
 	switch kind {
-	case connectionMosh, connectionSSH:
+	case connectionMosh, connectionET, connectionSSH:
 		return protocolSSH
 	case connectionTelnet:
 		return protocolTelnet
@@ -100,8 +101,11 @@ func (kind hostConnectionType) protocol() hostProtocol {
 }
 
 func (kind hostConnectionType) terminal() hostTerminal {
-	if kind == connectionMosh {
+	switch kind {
+	case connectionMosh:
 		return terminalMosh
+	case connectionET:
+		return terminalET
 	}
 	return terminalSSH
 }
@@ -109,8 +113,11 @@ func (kind hostConnectionType) terminal() hostTerminal {
 // connectionType is the form's current connection type.
 func (editor *hostEditor) connectionType() hostConnectionType {
 	if editor.protocol == protocolSSH {
-		if editor.terminal == terminalMosh {
+		switch editor.terminal {
+		case terminalMosh:
 			return connectionMosh
+		case terminalET:
+			return connectionET
 		}
 		return connectionSSH
 	}
@@ -132,7 +139,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionMosh, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionMosh, connectionET, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
@@ -142,8 +149,11 @@ var (
 // hostConnectionChoiceLabel names one connection type as the form's choice
 // shows it.
 func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
-	if kind == connectionMosh {
+	switch kind {
+	case connectionMosh:
 		return state.messages.Tools.ProtocolMosh
+	case connectionET:
+		return state.messages.Tools.ProtocolET
 	}
 	return state.hostProtocolChoiceLabel(kind.protocol())
 }
@@ -343,6 +353,10 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 			if state.hostAsksKeyPassphrase() {
 				slots.passphrase = ui.Slot(c).Height(rowHeight)
 				state.declareHostTextField(c, slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
+			}
+			if editor.etTerminal() {
+				slots.etPort = ui.Slot(c).Height(rowHeight)
+				state.declareHostTextField(c, slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
 			}
 		case protocolRDP:
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
@@ -667,10 +681,14 @@ func (state *State) hostEndpointRows() int {
 	case protocolTelnet:
 		return 2
 	case protocolSSH:
+		rows := 2
 		if state.hostAsksKeyPassphrase() {
-			return 3
+			rows++
 		}
-		return 2
+		if state.editor.etTerminal() {
+			rows++
+		}
+		return rows
 	}
 	return 2
 }
@@ -710,7 +728,7 @@ func (state *State) hostFormHeight() float32 {
 	if state.editor.protocol == protocolSSH {
 		// The terminal transport choice (with its hint when mosh is chosen)
 		// sits under the protocol choice.
-		if state.editor.terminal == terminalMosh {
+		if state.editor.bootTerminal() {
 			height += 36
 		}
 	}
@@ -780,7 +798,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	if !state.editor.moshTerminal() {
+	if !state.editor.bootTerminal() {
 		rows++
 	}
 	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + otpFieldHeight + otpButtonsRow + state.sshSwitchRowsHeight()
@@ -963,7 +981,7 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 			})
 		}
 		heading(m.AdvancedSession)
-		if !editor.moshTerminal() {
+		if !editor.bootTerminal() {
 			b.backspace = hostFormChoice(c, m.FieldBackspace, rowHeight, &editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
 			if b.backspace.Changed() {
 				state.dialogError = ""

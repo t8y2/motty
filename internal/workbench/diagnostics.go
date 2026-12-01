@@ -159,6 +159,8 @@ func (state *State) diagnosticReport() string {
 		line := fmt.Sprintf("%s protocol=%s port=%d system=%s", aliases[host.ID], protocolOf(host), host.Port, host.System)
 		if host.mosh() {
 			line += " terminal=mosh"
+		} else if host.et() {
+			line += fmt.Sprintf(" terminal=et et-port=%d", host.ETPort)
 		}
 		if host.Algo != nil {
 			line += " custom-algorithms"

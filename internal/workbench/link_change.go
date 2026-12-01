@@ -37,10 +37,11 @@ func (state *State) linkWatchNeeded() bool {
 		if session.isLocal() {
 			continue
 		}
-		if session.host.mosh() {
-			// The mosh client owns its UDP path: it keeps the session through
-			// an address change and retries by itself. Nothing here can verify
-			// or revive it, and a 2-second poll would be pure idle work.
+		if session.host.bootTerminal() {
+			// The mosh and Eternal Terminal clients own their connections: they
+			// keep the session through an address change and retry by
+			// themselves. Nothing here can verify or revive them, and a
+			// 2-second poll would be pure idle work.
 			continue
 		}
 		if session.reconnectPending || session.reconnectExhausted {

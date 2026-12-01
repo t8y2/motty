@@ -37,6 +37,7 @@ func TestArchiveCommandsOverSSH(t *testing.T) {
 			source := path.Join(root, "-目录 it's here; $literal")
 			target, zipTarget := path.Join(root, "tar output.tar.gz"), path.Join(root, "中文 output.zip")
 			extracted, zipExtracted := path.Join(root, "tar unpacked"), path.Join(root, "zip unpacked")
+			directExtracted := path.Join(root, "tar direct")
 			file := path.Join(source, "中文.txt")
 			var script strings.Builder
 			script.WriteString("set -eu\nmkdir -- " + shellQuote(root) + "\ntrap " + shellQuote("rm -rf -- "+shellQuote(root)) + " 0\n")
@@ -44,6 +45,8 @@ func TestArchiveCommandsOverSSH(t *testing.T) {
 			script.WriteString(compressCommand(source, target) + "\n")
 			script.WriteString(extractCommand(archiveTar, target, extracted) + "\n")
 			script.WriteString("cmp -- " + shellQuote(file) + " " + shellQuote(path.Join(extracted, path.Base(source), "中文.txt")) + "\ntest -d " + shellQuote(path.Join(extracted, path.Base(source), "empty")) + "\n")
+			script.WriteString("mkdir -- " + shellQuote(directExtracted) + "\n" + extractCurrentCommand(archiveTar, target, directExtracted) + "\n")
+			script.WriteString("cmp -- " + shellQuote(file) + " " + shellQuote(path.Join(directExtracted, path.Base(source), "中文.txt")) + "\ntest -d " + shellQuote(path.Join(directExtracted, path.Base(source), "empty")) + "\n")
 			script.WriteString("before=$(cksum -- " + shellQuote(target) + ")\nset +e\noutput=$( " + compressCommand(source, target) + ")\nresult=$?\nset -e\ntest \"$result\" -eq 17\ntest \"$before\" = \"$(cksum -- " + shellQuote(target) + ")\"\n")
 			symlink := path.Join(root, "existing.tar.gz")
 			script.WriteString("ln -s -- nowhere " + shellQuote(symlink) + "\nset +e\noutput=$( " + compressCommand(source, symlink) + ")\nresult=$?\nset -e\ntest \"$result\" -eq 17\ntest -L " + shellQuote(symlink) + "\n")

@@ -543,7 +543,7 @@ func (state *State) forwardHostChoices() []uint32 {
 	editor := &state.forwardEditor
 	choices := editor.hostChoices[:0]
 	for _, host := range state.hosts {
-		if host.isSSH() && !host.mosh() {
+		if host.isSSH() && !host.bootTerminal() {
 			choices = append(choices, host.ID)
 		}
 	}
@@ -565,10 +565,10 @@ func (state *State) openForwardDialog() {
 		return
 	}
 	hostID := state.selectedHostID
-	if host, ok := state.hostByID(hostID); !ok || !host.isSSH() || host.mosh() {
+	if host, ok := state.hostByID(hostID); !ok || !host.isSSH() || host.bootTerminal() {
 		hostID = 0
 		for _, host := range state.hosts {
-			if host.isSSH() && !host.mosh() {
+			if host.isSSH() && !host.bootTerminal() {
 				hostID = host.ID
 				break
 			}

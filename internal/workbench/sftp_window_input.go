@@ -852,7 +852,7 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 		return nil
 	}
 	if w.view.dialog != sftpDialogNone {
-		if context.ID == hitSFTPDialogField {
+		if context.ID == hitSFTPDialogField && !(w.view.dialog == sftpDialogExtract && w.view.extractIntoCurrent) {
 			w.input = app.TextInput{Editor: &w.view.dialogEditor}
 			return &w.input
 		}
@@ -1083,7 +1083,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit) {
+	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (w.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
 		w.owner.submitSFTPDialog(w.view)
 		return handled
 	}

@@ -575,7 +575,9 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 }
 
 // hostsPanelPointer sizes the panel by its divider, connects a host on a double
-// click and opens its menu on a secondary press.
+// click and opens its menu on a secondary press. Only a double click connects:
+// the panel stays beside the new tab, so the third press of a triple click lands
+// on the same row and would open the host a second time.
 func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	panel := &state.hostsPanel
 	if !panel.open {
@@ -591,7 +593,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	at := gfx.Point{X: event.X, Y: event.Y}
 	if host, ok := state.hostsPanelHostFromHit(event.Target); ok {
 		switch {
-		case event.Button == gfx.PointerButtonPrimary && event.ClickCount >= 2:
+		case event.Button == gfx.PointerButtonPrimary && event.DoubleClick():
 			return state.connectHostsPanelHost(host), true
 		case event.Button == gfx.PointerButtonSecondary:
 			panel.selected = host.ID
