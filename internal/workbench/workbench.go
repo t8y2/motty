@@ -2042,7 +2042,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickTransferCenter(id) {
 		return
 	}
-	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) {
+	if state.clickRunningTransfer(id) || state.clickDesktopReceiveCancel(id) || state.clickDesktopReceiveAccept(id) {
 		return
 	}
 	if state.aiClick(id) {

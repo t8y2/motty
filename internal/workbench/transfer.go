@@ -44,6 +44,9 @@ var (
 	// hitDesktopReceiveCancelFor cancels the files a remote desktop's session
 	// is saving from its clipboard, one per session.
 	hitDesktopReceiveCancelFor = tree.Sub(transferHits, tree.Name("desktop-receive-cancel-for"))
+	// hitDesktopReceiveAcceptFor receives the files a remote desktop's session
+	// copied that were too large to be saved without asking, one per session.
+	hitDesktopReceiveAcceptFor = tree.Sub(transferHits, tree.Name("desktop-receive-accept-for"))
 )
 
 // maxHeldTransferBytes bounds what is kept while the user decides: a sender
@@ -920,7 +923,7 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 	running := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.transfer.phase == transferRunning || session.desk.receivingFiles() {
+		if session.transfer.phase == transferRunning || session.desk.receivingFiles() || session.desk.pendingRemoteFiles() {
 			running++
 		}
 	}
@@ -936,6 +939,8 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 			state.declareOneTransferCard(c, session, slot)
 		case session.desk.receivingFiles():
 			state.declareDesktopReceiveCard(c, session, slot)
+		case session.desk.pendingRemoteFiles():
+			state.declareDesktopPendingCard(c, session, slot)
 		default:
 			continue
 		}
@@ -963,6 +968,10 @@ type progressCard struct {
 	title, address, name, line string
 	fraction                   float32
 	cancel                     gfx.ID
+	// accept, when set, makes the card a question rather than a progress report:
+	// it shows no bar, and acceptLabel names the button that answers it.
+	accept      gfx.ID
+	acceptLabel string
 }
 
 // progressFraction is how much of size done is, zero while size is not known.
@@ -1029,11 +1038,16 @@ func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
 			}
 			ui.Text(c, name).Height(20).LineHeight(20).FillWidth().Ellipsis().
 				FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
-			ui.Progress(c, spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
+			if spec.acceptLabel == "" {
+				ui.Progress(c, spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
+			}
 			ui.Row(c).Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(c, spec.line).Grow(1).Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
 				ui.Button(c, cancel).Small().Secondary().Hit(spec.cancel, cancel)
+				if spec.acceptLabel != "" {
+					ui.Button(c, spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)
+				}
 			})
 		})
 }

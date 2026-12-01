@@ -715,6 +715,9 @@ type ToolsMessages struct {
 	DesktopFilesNotReady            string
 	DesktopFilesNothing             string
 	DesktopFilesTooManyFmt          string // limit
+	DesktopFilesPendingFmt          string // count, size
+	DesktopFilesPendingUnknownFmt   string // count
+	DesktopFilesReceive             string
 	DesktopFilesPathTooLongFmt      string // path
 	DesktopFilesFailedFmt           string // error
 	DesktopFilesReceivedFmt         string // count, size
