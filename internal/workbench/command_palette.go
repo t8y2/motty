@@ -195,7 +195,7 @@ func (state *State) rebuildCommandPalette() {
 	if state.options.NewWindow != nil {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
-	palette.add(messages.LocalTerminal, hitLocalTerminal)
+	palette.add(messages.LocalTerminal, hitHostsLocalTerminal)
 	if state.canStartElevated() {
 		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
 	}

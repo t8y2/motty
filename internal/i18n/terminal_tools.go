@@ -17,11 +17,14 @@ type ToolsMessages struct {
 	SchemeQuickPicks        string
 	SchemeMoreFmt           string
 	SchemeAll               string
-	SchemeCountFmt          string
-	SchemeBuiltin           string
-	SchemeCommunity         string
-	SchemeMine              string
-	SchemeResultsFmt        string
+	// SchemeSearchInFmt is the drawer's search placeholder: the search and how
+	// many schemes it searches, so the count needs no line of its own. The
+	// field's accessible name stays SchemeSearchPlaceholder.
+	SchemeSearchInFmt string
+	SchemeBuiltin     string
+	SchemeCommunity   string
+	SchemeMine        string
+	SchemeResultsFmt  string
 
 	// Keyword highlighting.
 	HighlightGroup               string

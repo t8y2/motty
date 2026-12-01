@@ -134,6 +134,7 @@ func (state *State) diagnosticReport() string {
 	report.Fact("appearance", orDefault(state.appearanceMode.saved(), "system"))
 	report.Fact("state file", state.stateFileOutcome)
 	report.Fact("ssh agent", os.Getenv("SSH_AUTH_SOCK") != "")
+	report.Fact("command catalog", state.catalogProvenance())
 
 	saved := state.snapshot()
 	report.Section("Settings")

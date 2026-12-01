@@ -17,7 +17,7 @@ func TestPaneMaximizePersistsIndependentTabs(t *testing.T) {
 	state.togglePaneMaximized(0)
 	panes := state.deck.Panes(first, nil)
 	state.selectWorkspaceFocusTab(panes[0].ID, true)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	second := state.deck.ActiveWorkspace()
 	if first == second {
 		t.Fatal("new terminal did not open a workspace")

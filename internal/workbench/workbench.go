@@ -376,7 +376,6 @@ var (
 	hitTerminalMenuClosePane      = tree.ID(terminalMenuHits, "terminal-menu-close-pane")
 	hitTerminalMenuFiles          = tree.ID(terminalMenuHits, "terminal-menu-files")
 	hitTerminalMenuStats          = tree.ID(terminalMenuHits, "terminal-menu-stats")
-	hitLocalTerminal              = tree.ID(terminalMenuHits, "local-terminal")
 	hitTerminalMenuReconnect      = tree.ID(terminalMenuHits, "terminal-menu-reconnect")
 	hitTerminalMenuRestart        = tree.ID(terminalMenuHits, "terminal-menu-restart")
 	hitTerminalMenuDisconnect     = tree.ID(terminalMenuHits, "terminal-menu-disconnect")
@@ -2402,7 +2401,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.importSSHConfig()
 	case id == hitLocalTerminalElevated:
 		state.startElevatedTerminal("")
-	case id == hitLocalTerminal || id == hitWindowLocalTerminal || id == hitHostsLocalTerminal:
+	case id == hitWindowLocalTerminal || id == hitHostsLocalTerminal:
 		state.openLocalTerminal()
 	case id == hitGitHub:
 		state.openExternal(aboutRepoURL)

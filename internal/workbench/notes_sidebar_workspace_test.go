@@ -214,7 +214,7 @@ func TestNoteSidebarIdleLocalShellDoesNotAlertOnTabSwitch(t *testing.T) {
 	s, _ := openLocal(t)
 	s.Resize(gfx.Size{Width: 1200, Height: 800})
 	first := s.deck.ActiveWorkspace()
-	s.Click(hitLocalTerminal)
+	s.Click(hitHostsLocalTerminal)
 	second := s.deck.ActiveWorkspace()
 	settle := func() {
 		deadline := time.Now().Add(time.Second)

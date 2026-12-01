@@ -566,7 +566,9 @@ func (state *State) updateCompletionsWithClient(client *http.Client) {
 }
 
 // completionCatalogStatus is the settings description of the installed catalog:
-// its real version and counts, or what the last attempt said.
+// its release, that the last check found it current and when that was, or what
+// the last attempt said. The repository, commit, counts and origin it was built
+// from are the diagnostics report's (diagnosticReport).
 func (state *State) completionCatalogStatus() (string, error) {
 	c := &state.completion
 	m := state.messages.Completion
@@ -585,19 +587,11 @@ func (state *State) completionCatalogStatus() (string, error) {
 		}
 		return m.CatalogLoading, nil
 	}
-	status := fmt.Sprintf(m.CatalogDescriptionFmt, c.catalog.Release, c.catalog.RootCount(), c.catalog.FlagCount())
-	// A full commit hash is the only provenance worth showing: a cache or a
-	// test catalog with a placeholder commit falls back to the plain version.
-	// The repository is a constant, never catalog data, so a tampered cache
-	// cannot label itself as another project.
-	if validCommit(c.catalog.Commit) {
-		origin := m.CatalogOriginInstalled
-		if builtin, err := completion.Builtin(); err == nil && c.catalog == builtin {
-			origin = m.CatalogOriginBuiltin
-		}
-		status = fmt.Sprintf(m.CatalogProvenanceFmt, c.catalog.Release,
-			fmt.Sprintf(m.CatalogRepoFmt, completion.RepositoryOwner+"/"+completion.RepositoryName, c.catalog.Commit[:12]),
-			c.catalog.RootCount(), c.catalog.FlagCount(), origin)
+	status := c.catalog.Release
+	// A check that ended without an error leaves the newest release in place,
+	// whether it installed one or found nothing newer.
+	if !c.checked.IsZero() {
+		status = fmt.Sprintf(m.CheckedFmt, status+" · "+m.CatalogLatest, c.checked.Format("2006-01-02 15:04"))
 	}
 	if warnings := c.catalog.AuditWarnings(); warnings > 0 {
 		status += " · " + fmt.Sprintf(m.AuditWarningsFmt, warnings)
@@ -611,10 +605,32 @@ func (state *State) completionCatalogStatus() (string, error) {
 	if _, known := c.catalog.ImportStats(); !known {
 		status += " · " + m.RecoveryStatsUnknown
 	}
-	if !c.checked.IsZero() {
-		status = fmt.Sprintf(m.CheckedFmt, status, c.checked.Format("2006-01-02 15:04"))
-	}
 	return completionStatusText(status), nil
+}
+
+// catalogProvenance is the command catalog as the diagnostics report names it:
+// release, repository at a full commit when the catalog records one, its counts,
+// where it came from and the content audit's findings.
+func (state *State) catalogProvenance() string {
+	c := &state.completion
+	catalog := c.catalog
+	if catalog == nil {
+		return "not loaded"
+	}
+	provenance := catalog.Release
+	// A full commit hash is the only provenance worth naming: a cache or a test
+	// catalog with a placeholder commit falls back to the plain version. The
+	// repository is a constant, never catalog data, so a tampered cache cannot
+	// label itself as another project.
+	if validCommit(catalog.Commit) {
+		provenance += " " + completion.RepositoryOwner + "/" + completion.RepositoryName + "@" + catalog.Commit
+	}
+	provenance += fmt.Sprintf(" commands=%d options=%d", catalog.RootCount(), catalog.FlagCount())
+	origin := "downloaded"
+	if builtin, err := completion.Builtin(); err == nil && catalog == builtin {
+		origin = "built-in"
+	}
+	return fmt.Sprintf("%s origin=%s audit=%d", provenance, origin, catalog.AuditWarnings())
 }
 
 // refreshOpenCompletion rebuilds a list that was assembled before a newly

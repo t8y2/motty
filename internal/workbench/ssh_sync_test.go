@@ -110,7 +110,7 @@ func (state *State) hostByLabel(label string) (Host, bool) {
 func TestSSHSyncOffTouchesNothing(t *testing.T) {
 	state, path := newSyncState(t, "Host mine\n    HostName mine.example\n")
 	addSyncHost(t, state, "web", "web.example", "deploy", 22)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	if len(state.hosts) != 1 || readSyncFile(t, path) != "Host mine\n    HostName mine.example\n" {
 		t.Fatalf("hosts=%+v file=%q", state.hosts, readSyncFile(t, path))
 	}
@@ -177,7 +177,7 @@ func TestSSHSyncCarriesEditsBothWays(t *testing.T) {
 	// A change made in the file, and a new host there, come in at the next click.
 	writeSyncFile(t, path, strings.Replace(readSyncFile(t, path), "web2.example", "web3.example", 1)+"\nHost extra\n    HostName extra.example\n    User root\n")
 	state.sshSync.checked = time.Time{}
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	if web := syncedHost(t, state, "web"); web.Address != "web3.example" || web.Port != 2200 {
 		t.Fatalf("web after the file changed = %+v", web)
 	}

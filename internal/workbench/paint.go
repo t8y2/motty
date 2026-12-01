@@ -1548,10 +1548,12 @@ type hostToggleBoxes struct {
 }
 
 // declareNavigation declares the sidebar: the name of the application over the
-// pages, and the way to a shell on this computer and to the settings at the bottom.
-// A page the user hid from Settings keeps everything but its row here. With the
-// tabs down the sidebar, the page rows are part of the session list below them,
-// which declares them itself: the two scroll together, so a window too short for
+// pages, and the way to the settings at the bottom. A shell on this computer
+// has its entry on the hosts page's toolbar, on every window's new-tab page
+// and in the command palette, so the sidebar does not repeat it. A page the
+// user hid from Settings keeps everything but its row here. With the tabs down
+// the sidebar, the page rows are part of the session list below them, which
+// declares them itself: the two scroll together, so a window too short for
 // both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation(c ui.C) {
 	m := state.messages
@@ -1566,14 +1568,12 @@ func (state *State) declareNavigation(c ui.C) {
 		} else {
 			ui.Spacer(c)
 		}
-		// A shell on this computer needs no host, so its way in is always at hand:
-		// above the Settings, at the bottom of the sidebar. A dev build also puts
-		// the component gallery there (see devDeclareNavigation).
+		// Above the Settings, at the bottom of the sidebar, the lock when the
+		// application has one. A dev build also puts the component gallery there
+		// (see devDeclareNavigation).
 		if state.appLockEnabled() {
 			state.navigationItem(c, hitAppLock, iconLock, m.AppLock.Lock, false, 4)
 		}
-		state.navigationItem(c, hitLocalTerminal, iconTerminal, m.LocalTerminal, false, 4)
-		state.openLocalShellPickerOn(c.Canvas(), hitLocalTerminal, false)
 		state.devDeclareNavigation(c)
 		state.navigationItem(c, hitSettings, iconSettings, m.NavSettings, state.activeSection == sectionSettings, 16)
 	})
