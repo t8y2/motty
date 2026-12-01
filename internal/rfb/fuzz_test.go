@@ -3,7 +3,10 @@ package rfb
 import (
 	"bufio"
 	"bytes"
+	"crypto/rsa"
+	"errors"
 	"io"
+	"math/big"
 	"net"
 	"testing"
 	"time"
@@ -38,16 +41,22 @@ func (s *nullSink) ServerText(string)                          {}
 func (s *nullSink) Flush()                                     {}
 func (s *nullSink) Cursor(int, int, int, int, []byte)          {}
 
-type discardConn struct{ net.Conn }
+type discardConn struct{ reader *bytes.Reader }
 
 func (discardConn) Write(p []byte) (int, error)      { return len(p), nil }
 func (discardConn) Close() error                     { return nil }
 func (discardConn) SetDeadline(t time.Time) error    { return nil }
-func (c discardConn) Read(p []byte) (int, error)     { return 0, io.EOF }
 func (discardConn) LocalAddr() net.Addr              { return nil }
 func (discardConn) RemoteAddr() net.Addr             { return nil }
 func (discardConn) SetReadDeadline(time.Time) error  { return nil }
 func (discardConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (conn discardConn) Read(p []byte) (int, error) {
+	if conn.reader == nil {
+		return 0, io.EOF
+	}
+	return conn.reader.Read(p)
+}
 
 func clientOver(data []byte, width, height int) *Client {
 	return &Client{conn: discardConn{}, r: bufio.NewReader(bytes.NewReader(data)), width: width, height: height, active: true}
@@ -128,14 +137,35 @@ func FuzzZRLETiles(f *testing.F) {
 
 // FuzzHandshake feeds arbitrary bytes to the handshake.
 func FuzzHandshake(f *testing.F) {
-	f.Add([]byte("RFB 003.008\n\x01\x01\x00\x00\x00\x00\x00\x0a\x00\x0a\x20\x18\x00\x01\x00\xff\x00\xff\x00\xff\x10\x08\x00\x00\x00\x00\x00\x00\x00\x01x"))
-	f.Add([]byte("RFB 003.003\n\x00\x00\x00\x02" + string(make([]byte, 16)) + "\x00\x00\x00\x00"))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		a, b := net.Pipe()
-		defer a.Close()
-		defer b.Close()
-		go func() { _, _ = io.Copy(io.Discard, b) }()
-		go func() { _, _ = b.Write(data); b.Close() }()
-		_, _ = Connect(a, Config{Password: "x", Timeout: time.Second})
+	const banner = "RFB 003.008\n"
+	f.Add([]byte(banner+"\x01\x01\x00\x00\x00\x00\x00\x0a\x00\x0a\x20\x18\x00\x01\x00\xff\x00\xff\x00\xff\x10\x08\x00\x00\x00\x00\x00\x00\x00\x01x"), false)
+	f.Add([]byte("RFB 003.003\n\x00\x00\x00\x02"+string(make([]byte, 16))+"\x00\x00\x00\x00"), false)
+
+	// VeNCrypt 0.2 acknowledges the version before listing its TLS subtypes.
+	veNCrypt := append([]byte(banner), 1, 19, 0, 2, 0, 3)
+	veNCrypt = append(veNCrypt, u32(int(vencryptX509None), int(vencryptX509Vnc), int(vencryptX509Plain))...)
+	f.Add(veNCrypt, false)
+
+	// This deterministic parser fixture does not need a private key.
+	modulus := new(big.Int).SetBit(big.NewInt(3), 1023, 1)
+	key := ra2PublicKeyWire(&rsa.PublicKey{N: modulus, E: 65537})
+	for _, mode := range []byte{129, 6, 130} {
+		seed := append([]byte(banner), 1, mode)
+		seed = append(seed, key...)
+		f.Add(seed, false)
+		if mode == 6 || mode == 130 {
+			f.Add(seed, true)
+		}
+	}
+
+	// Reach RSA key parsing without generating a fresh client key per input.
+	untrustedKey := errors.New("fuzz: untrusted RSA-AES key")
+	f.Fuzz(func(t *testing.T, data []byte, allowUnencrypted bool) {
+		// A finite input stream can return EOF while still accepting client writes.
+		conn := discardConn{reader: bytes.NewReader(data)}
+		_, _ = Connect(conn, Config{
+			Password: "x", ServerName: "fuzz.example.test", AllowUnencrypted: allowUnencrypted,
+			VerifyServerKey: func([]byte) error { return untrustedKey },
+		})
 	})
 }
