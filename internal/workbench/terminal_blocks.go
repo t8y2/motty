@@ -220,6 +220,7 @@ func (state *State) blockCommandStart(session *Session) {
 	}
 	t.blocks = append(t.blocks, block)
 	t.blockActive = len(t.blocks) - 1
+	t.blockHoverSeen = false
 	t.markFoldsDirty()
 	t.trimBlockTexts()
 	t.pruneBlocks()
@@ -461,19 +462,93 @@ func (t *terminal) blockPromptBoundary(index int, block *commandBlock) (uint64, 
 	return 0, false
 }
 
+// blockRangeEntry is one block's owned physical rows, as blockRange reports.
+type blockRangeEntry struct {
+	start, stop uint64
+	ok          bool
+}
+
+// blockRangesKey is everything a block's range reads besides the block itself:
+// the retained window, the reflow generation, the prompt anchors, the live
+// cursor row and the newest block's progress. A range computed under an equal
+// key is still right, so painting a frame, a hit test and a copy share one pass
+// over the blocks instead of each walking the whole list again.
+type blockRangesKey struct {
+	base, epoch       uint64
+	prompt, input     blockAnchor
+	active, count     int
+	cursor            uint64
+	cursorOK          bool
+	last              blockStatus
+	lastExec, lastEnd blockAnchor
+}
+
+func (t *terminal) currentBlockRangesKey() (blockRangesKey, bool) {
+	base, ok := t.screen.RetainedFrom()
+	if !ok {
+		return blockRangesKey{}, false
+	}
+	key := blockRangesKey{
+		base: base, epoch: t.screen.ReflowEpoch(), prompt: t.blockPrompt, input: t.blockCommand,
+		active: t.blockActive, count: len(t.blocks),
+	}
+	if point, ok := t.screen.CursorPoint(); ok {
+		key.cursor, key.cursorOK = point.Line, true
+	}
+	if last := len(t.blocks) - 1; last >= 0 {
+		key.last, key.lastExec, key.lastEnd = t.blocks[last].status, t.blocks[last].exec, t.blocks[last].end
+	}
+	return key, true
+}
+
+// ensureBlockRanges refreshes the cached ranges in one forward pass: a block's
+// start depends on the previous block's stop, so computing them in order is
+// linear where asking each block for its predecessor recursively was quadratic.
+func (t *terminal) ensureBlockRanges() {
+	key, ok := t.currentBlockRangesKey()
+	if ok && t.blockRangesValid && t.blockRangesKey == key && len(t.blockRanges) == len(t.blocks) {
+		return
+	}
+	t.blockRanges = t.blockRanges[:0]
+	for index := range t.blocks {
+		t.blockRanges = append(t.blockRanges, t.computeBlockRange(index, &t.blocks[index]))
+	}
+	t.blockRangesKey, t.blockRangesValid = key, ok
+}
+
 // blockRange is the block's owned physical row range. start includes the
 // prompt/command; stop is exclusive and leaves D's next-prompt row to the next
 // block. A running block owns the live screen below its start.
 func (t *terminal) blockRange(index int, block *commandBlock) (uint64, uint64, bool) {
-	if block == nil || !block.exec.ok {
-		return 0, 0, false
+	if index >= 0 && index < len(t.blocks) && block == &t.blocks[index] {
+		t.ensureBlockRanges()
+		if index < len(t.blockRanges) {
+			entry := t.blockRanges[index]
+			return entry.start, entry.stop, entry.ok
+		}
 	}
-	first := t.blockDisplayStartAt(index)
+	entry := t.computeBlockRange(index, block)
+	return entry.start, entry.stop, entry.ok
+}
+
+// computeBlockRange derives one range from the block and its predecessor's
+// already computed range; ensureBlockRanges fills the slice in block order, so
+// the predecessor is always current when it is read here.
+func (t *terminal) computeBlockRange(index int, block *commandBlock) blockRangeEntry {
+	if block == nil || !block.exec.ok {
+		return blockRangeEntry{}
+	}
+	first := t.blockDisplayStart(block)
+	if index > 0 && index-1 < len(t.blockRanges) {
+		if previous := t.blockRanges[index-1]; previous.ok && previous.stop > first {
+			first = previous.stop
+		}
+	}
 	if block.status == blockRunning {
-		return first, ^uint64(0), true
+		return blockRangeEntry{start: first, stop: ^uint64(0), ok: true}
 	}
 	if !block.end.ok {
-		return 0, 0, false
+		return blockRangeEntry{}
 	}
 	last := block.end.line
 	if block.end.column > 0 {
@@ -485,7 +560,7 @@ func (t *terminal) blockRange(index int, block *commandBlock) (uint64, uint64, b
 			last++
 		}
 	}
-	return first, last, last >= first
+	return blockRangeEntry{start: first, stop: last, ok: last >= first}
 }
 
 // blockCommandBounds is the prompt/command part of a block: from its physical

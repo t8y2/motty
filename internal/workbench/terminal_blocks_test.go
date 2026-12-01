@@ -980,8 +980,8 @@ func TestTheToolbarFollowsTheNextBlockWhenThePreviousOneIsFolded(t *testing.T) {
 		t.Fatal("the second block's toolbar is missing")
 	}
 	rowTop := geometry.top + float32(row)*state.cellHeight
-	if hit.Bounds.Y < rowTop || hit.Bounds.Y >= rowTop+state.cellHeight {
-		t.Fatalf("toolbar y = %.1f, want within the block row [%.1f, %.1f)", hit.Bounds.Y, rowTop, rowTop+state.cellHeight)
+	if centre := hit.Bounds.Y + hit.Bounds.Height/2; centre < rowTop || centre >= rowTop+state.cellHeight {
+		t.Fatalf("toolbar centre y = %.1f, want within the block row [%.1f, %.1f)", centre, rowTop, rowTop+state.cellHeight)
 	}
 }
 
@@ -1378,8 +1378,8 @@ func TestClickingSelectsABlockAndClickingTheInputLineClearsIt(t *testing.T) {
 	hit := terminalTestHit(state, session)
 	at := gfx.Point{X: geometry.left + 8, Y: geometry.top + 4}
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hit, X: at.X, Y: at.Y})
-	if session.term.blockSelected != -1 {
-		t.Fatal("moving the pointer selected a block")
+	if session.term.blockSelected != 0 {
+		t.Fatalf("hovering the block selected %d, want 0", session.term.blockSelected)
 	}
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit, X: at.X, Y: at.Y})
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, X: at.X, Y: at.Y})
@@ -2966,8 +2966,10 @@ func TestSelectingANewBlockAfterExpandingThePreviousOneUsesTheNewRow(t *testing.
 		t.Fatal("the new block toolbar is missing")
 	}
 	wantTop := geometry.top + float32(row)*state.cellHeight
-	if hit.Bounds.Y < wantTop || hit.Bounds.Y >= wantTop+state.cellHeight {
+	// The bar may be taller than the row, so it is the centre that has to sit on
+	// the new block's row.
+	if centre := hit.Bounds.Y + hit.Bounds.Height/2; centre < wantTop || centre >= wantTop+state.cellHeight {
 		t.Logf("selected=%d start=%d topLine=%d row=%d display=%v first=%d exec=%d start=%d", terminal.blockSelected, start, terminal.screen.LineNumber(0), row, terminal.display, second.startLine(), second.exec.line, start)
-		t.Fatalf("toolbar y = %.1f, want inside the new block row [%.1f, %.1f)", hit.Bounds.Y, wantTop, wantTop+state.cellHeight)
+		t.Fatalf("toolbar centre y = %.1f, want inside the new block row [%.1f, %.1f)", centre, wantTop, wantTop+state.cellHeight)
 	}
 }

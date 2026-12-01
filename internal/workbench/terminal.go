@@ -224,6 +224,8 @@ type terminal struct {
 	blockPendingPrompt  bool
 	blockPendingCommand bool
 	blockSelected       int
+	blockHoverLine      uint64
+	blockHoverSeen      bool
 	blockCopied         blockAction
 	blockCopiedAt       time.Duration
 	blockAlt            bool
@@ -246,6 +248,10 @@ type terminal struct {
 	foldsPrompt      blockAnchor
 	foldsCommand     blockAnchor
 	foldsBlockActive int
+	// blockRanges caches every block's owned rows under blockRangesKey.
+	blockRanges      []blockRangeEntry
+	blockRangesKey   blockRangesKey
+	blockRangesValid bool
 	// lineIndex is reused by remapBlocks so a window resize does not allocate a
 	// new map of every retained line identity each frame.
 	lineIndex map[uint64]uint64
@@ -970,6 +976,7 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 	if typing {
 		t.selection.clear()
 		t.blockSelected = -1
+		t.blockHoverSeen = false
 		t.scrollToBottomView()
 	}
 	if unknown {

@@ -408,12 +408,13 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		return gfx.EventResult{Handled: true, Repaint: selection.begin(terminal.displayPoint(position)) || linkChanged || selectedChanged}
 	case gfx.PointerMove:
 		if !selection.dragging || !event.Captured {
+			blockChanged := state.hoverBlockAt(session, position)
 			if !linksEnabled {
-				return gfx.EventResult{Repaint: terminal.links.clear()}
+				return gfx.EventResult{Repaint: terminal.links.clear() || blockChanged}
 			}
 			changed := terminal.links.hover(terminal.screen, linkPosition)
 			_, hovered := terminal.links.hoveredLink(terminal.screen)
-			return gfx.EventResult{Handled: hovered, Repaint: changed}
+			return gfx.EventResult{Handled: hovered, Repaint: changed || blockChanged}
 		}
 		changed := selection.extendUnit(terminal.screen, terminal.displayPoint(position))
 		state.armSelectionScroll(session, event, position.Column)

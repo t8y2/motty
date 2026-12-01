@@ -189,12 +189,15 @@ func (t *terminal) blockDisplayStartAt(index int) uint64 {
 	if index < 0 || index >= len(t.blocks) {
 		return 0
 	}
-	block := &t.blocks[index]
-	start := t.blockDisplayStart(block)
+	start, _, ok := t.blockRange(index, &t.blocks[index])
+	if ok {
+		return start
+	}
+	// A block with no range still has a start: its own, clamped below the
+	// previous block's stop the way a ranged block is.
+	start = t.blockDisplayStart(&t.blocks[index])
 	if index > 0 {
-		previous := &t.blocks[index-1]
-		_, previousStop, ok := t.blockRange(index-1, previous)
-		if ok && previousStop > start {
+		if _, previousStop, ok := t.blockRange(index-1, &t.blocks[index-1]); ok && previousStop > start {
 			start = previousStop
 		}
 	}

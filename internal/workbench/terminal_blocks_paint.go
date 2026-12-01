@@ -37,14 +37,20 @@ func (state *State) blockStatusColor(status blockStatus) gfx.Color {
 func (state *State) paintBlockRow(canvas *gfx.Canvas, session *Session, geometry terminalGeometry, line uint64, row int, cellHeight, cellWidth float32) {
 	terminal := session.term
 	index := terminal.blockAtLine(line)
-	if index < 0 {
-		return
-	}
-	block := &terminal.blocks[index]
 	pal := &state.termPal
 	y := geometry.top + float32(row)*cellHeight
 	left := geometry.left
 	right := geometry.left + float32(geometry.cols)*cellWidth
+	if index < 0 {
+		// The prompt waiting for input is not a block until its command runs, but
+		// it starts the next one: the rule above it keeps the blocks apart.
+		if row > 0 && len(terminal.blocks) > 0 && terminal.blockPendingPrompt &&
+			terminal.blockPrompt.ok && terminal.blockPrompt.line == line {
+			canvas.Fill(gfx.Rect{X: left, Y: y, Width: right - left, Height: 1}, withAlpha(pal.termFG, 0.12))
+		}
+		return
+	}
+	block := &terminal.blocks[index]
 	start := terminal.blockDisplayStartAt(index)
 	if line == start && row > 0 {
 		canvas.Fill(gfx.Rect{X: left, Y: y, Width: right - left, Height: 1}, withAlpha(pal.termFG, 0.12))
@@ -77,6 +83,23 @@ func (state *State) selectBlockAt(session *Session, position term.Position) bool
 	}
 	terminal.blockSelected = selected
 	return true
+}
+
+// hoverBlockAt moves the selection to the block under the pointer, so the
+// toolbar follows it without a click. The lookup walks the block list, so it
+// runs only when the pointer enters another row, never per motion event, and a
+// move over no block (or a program that owns the mouse) drops the selection.
+func (state *State) hoverBlockAt(session *Session, position term.Position) bool {
+	terminal := session.term
+	if !terminal.blocksEnabled || terminal.screen.Modes().Mouse != term.MouseOff {
+		return false
+	}
+	line := terminal.displayLine(position.Row)
+	if terminal.blockHoverSeen && terminal.blockHoverLine == line {
+		return false
+	}
+	terminal.blockHoverSeen, terminal.blockHoverLine = true, line
+	return state.selectBlockAt(session, position)
 }
 
 // blockTruncated reports a folded block whose head no longer names the whole
@@ -193,11 +216,10 @@ func (state *State) paintBlockToolbar(canvas *gfx.Canvas, session *Session, geom
 	if state.cellWidth <= 0 {
 		return
 	}
-	height := min(cellHeight, 22)
-	if height < 14 {
-		return
-	}
-	size := min(float32(11), height-6)
+	// The bar floats over the right edge, so it may be taller than the command
+	// row it sits on: a pointer target of a text line is too small to hit.
+	height := max(cellHeight, 26)
+	size := float32(12)
 	pal := &state.termPal
 	label := blockToolbarStatus(state, block)
 	labelWidth := float32(0)
@@ -216,7 +238,7 @@ func (state *State) paintBlockToolbar(canvas *gfx.Canvas, session *Session, geom
 		return
 	}
 	x := right - width
-	y := geometry.top + float32(firstRow)*cellHeight + (cellHeight-height)/2
+	y := max(geometry.top, geometry.top+float32(firstRow)*cellHeight+(cellHeight-height)/2)
 	box := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Rounded(box, 5, withAlpha(pal.shell, 0.97))
 	canvas.RoundedBorder(box, 5, 1, withAlpha(pal.termFG, 0.18), gfx.Color{})
@@ -249,7 +271,7 @@ func (state *State) paintBlockToolbar(canvas *gfx.Canvas, session *Session, geom
 		if canvas.Hovered() == part {
 			canvas.Rounded(button, 4, withAlpha(pal.termFG, 0.10))
 		}
-		iconSize := min(height-8, 14)
+		iconSize := min(height-8, 16)
 		canvas.DrawIcon(lucideIcons[iconAlert], gfx.Rect{
 			X: button.X + (button.Width-iconSize)/2, Y: button.Y + (button.Height-iconSize)/2,
 			Width: iconSize, Height: iconSize,
@@ -286,7 +308,7 @@ func (state *State) paintBlockToolbar(canvas *gfx.Canvas, session *Session, geom
 				canvas.RequestFrameIn(remaining)
 			}
 		}
-		iconSize := min(height-8, 14)
+		iconSize := min(height-8, 16)
 		canvas.DrawIcon(lucideIcons[glyph], gfx.Rect{
 			X: button.X + (button.Width-iconSize)/2, Y: button.Y + (button.Height-iconSize)/2,
 			Width: iconSize, Height: iconSize,
