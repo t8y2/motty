@@ -109,57 +109,58 @@ type savedState struct {
 	// sessions at launch switches to an existing session in this window. It
 	// is off by default, so a state without this key opens a separate session
 	// each time; the older negated "startup_no_reuse" key is no longer read.
-	StartupReuse             bool         `json:"startup_reuse,omitempty"`
-	TerminalClipboard        string       `json:"terminal_clipboard,omitempty"`
-	TerminalCursorSteady     bool         `json:"terminal_cursor_steady,omitempty"`
-	TerminalCursorThickness  string       `json:"terminal_cursor_thickness,omitempty"`
-	TerminalCopyOnSelect     bool         `json:"terminal_copy_on_select,omitempty"`
-	TerminalWordSeparators   string       `json:"terminal_word_separators,omitempty"`
-	TerminalRightClickPaste  bool         `json:"terminal_right_click_paste,omitempty"`
-	TabTitleMode             tabTitleMode `json:"tab_title_mode,omitempty"`
-	TerminalTabTitle         bool         `json:"terminal_tab_title,omitempty"`
-	TerminalShowLatency      bool         `json:"terminal_show_latency,omitempty"`
-	TerminalToolbarPosition  string       `json:"terminal_toolbar_position,omitempty"`
-	ToastPlacement           string       `json:"toast_position,omitempty"`
-	TerminalToolbarSize      string       `json:"terminal_toolbar_size,omitempty"`
-	TerminalBellOff          bool         `json:"terminal_bell_off,omitempty"`
-	TerminalLigaturesOff     bool         `json:"terminal_ligatures_off,omitempty"`
-	TerminalPasteConfirmOff  bool         `json:"terminal_paste_confirm_off,omitempty"`
-	TerminalInputClickOff    bool         `json:"terminal_input_click_off,omitempty"`
-	TerminalLinkPlainClick   bool         `json:"terminal_link_plain_click,omitempty"`
-	AIPanelWidth             float32      `json:"ai_panel_width,omitempty"`
-	AIComposerHeight         float32      `json:"ai_composer_height,omitempty"`
-	MonitorPanelWidth        float32      `json:"monitor_panel_width,omitempty"`
-	WindowX                  int          `json:"window_x,omitempty"`
-	WindowY                  int          `json:"window_y,omitempty"`
-	WindowWidth              int          `json:"window_width,omitempty"`
-	WindowHeight             int          `json:"window_height,omitempty"`
-	WindowMaximized          bool         `json:"window_maximized,omitempty"`
-	TerminalScheme           string       `json:"terminal_scheme,omitempty"` // read only: before the scheme was kept per look
-	TerminalSchemeDark       string       `json:"terminal_scheme_dark,omitempty"`
-	TerminalSchemeLight      string       `json:"terminal_scheme_light,omitempty"`
-	AppearanceFollowTerminal bool         `json:"appearance_follow_terminal,omitempty"`
-	TerminalPadding          string       `json:"terminal_padding,omitempty"`
-	TerminalGutter           string       `json:"terminal_gutter,omitempty"`
-	TerminalIntense          string       `json:"terminal_intense,omitempty"`
-	TerminalLineHeight       string       `json:"terminal_line_height,omitempty"`
-	TerminalScrollbarSize    string       `json:"terminal_scrollbar_size,omitempty"`
-	TerminalNotifications    string       `json:"terminal_notifications,omitempty"`
-	TerminalPasteImage       string       `json:"terminal_paste_image,omitempty"`
-	TerminalPasswordHint     string       `json:"terminal_password_hint,omitempty"`
-	TerminalCloseConfirm     string       `json:"terminal_close_confirm,omitempty"`
-	CloseWindowConfirm       string       `json:"close_window_confirm,omitempty"`
-	SFTPParallel             int          `json:"sftp_parallel,omitempty"`
-	SFTPKeepTimes            string       `json:"sftp_keep_times,omitempty"`
-	SFTPFollow               string       `json:"sftp_follow,omitempty"`
-	SFTPTerminalFollow       bool         `json:"sftp_terminal_follow,omitempty"`
-	SFTPPathInput            bool         `json:"sftp_path_input,omitempty"`
-	SFTPPanelAutoOpen        bool         `json:"sftp_panel_auto_open,omitempty"`
-	SFTPClearCompleted       bool         `json:"sftp_clear_uploads,omitempty"`
-	SFTPTransferAutoOpenOff  bool         `json:"sftp_transfer_auto_open_off,omitempty"`
-	SFTPDirectoryTree        bool         `json:"sftp_directory_tree,omitempty"`
-	SFTPHiddenOff            bool         `json:"sftp_hidden_off,omitempty"`
-	SFTPLocalShowHidden      bool         `json:"sftp_local_show_hidden,omitempty"`
+	StartupReuse              bool         `json:"startup_reuse,omitempty"`
+	TerminalClipboard         string       `json:"terminal_clipboard,omitempty"`
+	TerminalCursorSteady      bool         `json:"terminal_cursor_steady,omitempty"`
+	TerminalCursorThickness   string       `json:"terminal_cursor_thickness,omitempty"`
+	TerminalCopyOnSelect      bool         `json:"terminal_copy_on_select,omitempty"`
+	TerminalWordSeparators    string       `json:"terminal_word_separators,omitempty"`
+	TerminalRightClickPaste   bool         `json:"terminal_right_click_paste,omitempty"`
+	TabTitleMode              tabTitleMode `json:"tab_title_mode,omitempty"`
+	TerminalTabTitle          bool         `json:"terminal_tab_title,omitempty"`
+	TerminalShowLatency       bool         `json:"terminal_show_latency,omitempty"`
+	TerminalToolbarPosition   string       `json:"terminal_toolbar_position,omitempty"`
+	ToastPlacement            string       `json:"toast_position,omitempty"`
+	TerminalToolbarSize       string       `json:"terminal_toolbar_size,omitempty"`
+	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
+	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
+	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
+	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
+	TerminalLinkPlainClick    bool         `json:"terminal_link_plain_click,omitempty"`
+	AIPanelWidth              float32      `json:"ai_panel_width,omitempty"`
+	AIComposerHeight          float32      `json:"ai_composer_height,omitempty"`
+	MonitorPanelWidth         float32      `json:"monitor_panel_width,omitempty"`
+	WindowX                   int          `json:"window_x,omitempty"`
+	WindowY                   int          `json:"window_y,omitempty"`
+	WindowWidth               int          `json:"window_width,omitempty"`
+	WindowHeight              int          `json:"window_height,omitempty"`
+	WindowMaximized           bool         `json:"window_maximized,omitempty"`
+	TerminalScheme            string       `json:"terminal_scheme,omitempty"` // read only: before the scheme was kept per look
+	TerminalSchemeDark        string       `json:"terminal_scheme_dark,omitempty"`
+	TerminalSchemeLight       string       `json:"terminal_scheme_light,omitempty"`
+	AppearanceFollowTerminal  bool         `json:"appearance_follow_terminal,omitempty"`
+	TerminalPadding           string       `json:"terminal_padding,omitempty"`
+	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
+	TerminalIntense           string       `json:"terminal_intense,omitempty"`
+	TerminalLineHeight        string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
+	TerminalLineHeightPercent int          `json:"terminal_line_height_percent,omitempty"`
+	TerminalScrollbarSize     string       `json:"terminal_scrollbar_size,omitempty"`
+	TerminalNotifications     string       `json:"terminal_notifications,omitempty"`
+	TerminalPasteImage        string       `json:"terminal_paste_image,omitempty"`
+	TerminalPasswordHint      string       `json:"terminal_password_hint,omitempty"`
+	TerminalCloseConfirm      string       `json:"terminal_close_confirm,omitempty"`
+	CloseWindowConfirm        string       `json:"close_window_confirm,omitempty"`
+	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
+	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
+	SFTPFollow                string       `json:"sftp_follow,omitempty"`
+	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
+	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
+	SFTPPanelAutoOpen         bool         `json:"sftp_panel_auto_open,omitempty"`
+	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
+	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
+	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
+	SFTPHiddenOff             bool         `json:"sftp_hidden_off,omitempty"`
+	SFTPLocalShowHidden       bool         `json:"sftp_local_show_hidden,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
 	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
@@ -685,7 +686,7 @@ func (state *State) snapshot() savedState {
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalIntense:            state.terminalIntense.String(),
-		TerminalLineHeight:         state.terminalLineHeight.String(),
+		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
 		TerminalScrollbarSize:      state.terminalScrollbarSize.String(),
 		TerminalNotifications:      notifyString(state.notifyOff),
 		TerminalPasteImage:         notifyString(state.pasteImageOff),
@@ -1382,7 +1383,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalPad = terminalPadFromString(saved.TerminalPadding)
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
-	state.terminalLineHeight = lineHeightFromString(saved.TerminalLineHeight)
+	state.restoreTerminalLineHeight(saved)
 	state.terminalScrollbarSize = scrollbarSizeFromString(saved.TerminalScrollbarSize)
 	state.appearanceFollowTerminal = saved.AppearanceFollowTerminal
 	state.rebuildTerminalLook()

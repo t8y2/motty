@@ -909,7 +909,6 @@ func (state *State) settingsRelaunchLabel(action relaunchAction) string {
 // binds.
 var (
 	settingsOptionChoices          = [...]terminalOptionMode{terminalOptionText, terminalOptionMeta}
-	settingsLineHeightChoices      = [...]lineHeight{lineHeightCompact, lineHeightNormal, lineHeightRoomy}
 	settingsScrollbarSizeChoices   = [...]scrollbarSize{scrollbarThin, scrollbarMedium, scrollbarWide}
 	settingsPaddingChoices         = [...]terminalPad{padCompact, padNormal, padRoomy}
 	settingsGutterChoices          = [...]terminalGutter{gutterOff, gutterNumbers, gutterTime, gutterBoth}
@@ -941,17 +940,6 @@ func (state *State) settingsScrollbarSizeLabel(size scrollbarSize) string {
 	default:
 		return state.messages.SettingsTerminalScrollbarWide
 	}
-}
-
-func (state *State) settingsLineHeightLabel(mode lineHeight) string {
-	m := state.messages.Tools
-	switch mode {
-	case lineHeightCompact:
-		return m.LineHeightCompact
-	case lineHeightRoomy:
-		return m.LineHeightRoomy
-	}
-	return m.LineHeightNormal
 }
 
 func (state *State) settingsPaddingLabel(pad terminalPad) string {
