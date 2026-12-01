@@ -40,6 +40,7 @@ const (
 	iconCheck
 	iconPause
 	iconFile
+	iconFilePen
 	iconLink
 	iconUpload
 	iconDownload
@@ -1595,7 +1596,7 @@ func (state *State) verticalTabsInRail() bool {
 func (state *State) declareNavigationPages(c ui.C) {
 	pitch := navigationItemHeight + navigationItemGap
 	row := 0
-	for _, item := range sidebarPages {
+	for _, item := range state.navPages() {
 		if !state.navPageShown(item.page) {
 			continue
 		}
@@ -2991,6 +2992,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPause:          icons.Pause,
 
 	iconFile:            icons.File,
+	iconFilePen:         icons.FilePenLine,
 	iconLink:            icons.Link,
 	iconUpload:          icons.Upload,
 	iconDownload:        icons.Download,

@@ -289,7 +289,7 @@ func DecodeDesktopAct(raw []byte) (DesktopActArgs, error) {
 	}
 	if w.SettleMS != nil {
 		if *w.SettleMS < 0 || *w.SettleMS > MaxDesktopSettleMS {
-			return a, fmt.Errorf("settle_ms must be between 0 and %d", MaxDesktopSettleMS)
+			return a, fmt.Errorf("settle_ms must be between 0 and %d; to wait longer, add a wait step", MaxDesktopSettleMS)
 		}
 		a.SettleMS = *w.SettleMS
 	}

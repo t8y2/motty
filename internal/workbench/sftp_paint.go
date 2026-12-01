@@ -428,9 +428,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 					}
 					add(hitSFTPCopyFiles, iconCopy, messages.SFTPWindow.CopyFiles, false)
 					addIcon(hitSFTPPasteFiles, iconPaste, messages.SFTPWindow.PasteFiles, opBusy || !pasteReady, false)
-					if one {
-						add(hitSFTPProperties, iconInfo, messages.SFTPWindow.PropertiesTitle, false)
-					}
+					add(hitSFTPProperties, iconInfo, messages.SFTPWindow.PropertiesTitle, false)
 					add(hitSFTPDelete, iconTrash, messages.SFTPDelete, true)
 				})
 				details := ""

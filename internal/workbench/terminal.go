@@ -254,6 +254,9 @@ type terminal struct {
 	openLink  func(string)
 	clock     func() time.Duration
 	recording terminalRecording
+	// outputLog streams this terminal's output, stripped of control sequences,
+	// to a file the user picked; see terminal_output_log.go.
+	outputLog terminalOutputLog
 	// sync holds the screen as it looked when DECSET 2026 began. While it is
 	// set the grid paints the held screen, not the live one, so a program's
 	// full redraw appears in one frame.
@@ -1496,6 +1499,10 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 			break
 		}
 	}
+	// The output log reaches the disk once per pump pass, outside the per-chunk
+	// loop, so a slow drive, network share or FUSE mount costs this pass one
+	// write instead of stalling frames.
+	state.flushTerminalOutputLog(t)
 	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
@@ -1594,6 +1601,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	}
 	state.receiveBackgroundOutput(session)
 	t.recording.append(state.now(), terminalRecordingOutput, data)
+	state.appendTerminalOutputLog(t, data)
 	t.writeRemote(data, state.now())
 	if wasExec {
 		t.finishConsoleExec()
@@ -1628,6 +1636,7 @@ func (state *State) shellEnded(session *Session) {
 	// decoder. Flush it to the screen before the session-local closing lines.
 	if tail := t.flushRemoteDecoder(); len(tail) > 0 {
 		t.recording.append(state.now(), terminalRecordingOutput, tail)
+		state.appendTerminalOutputLog(t, tail)
 		t.writeScreen(tail)
 	}
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
@@ -1649,6 +1658,7 @@ func (state *State) shellEnded(session *Session) {
 	t.endExecWithShell(shellExit)
 	t.releasePromptWait()
 	t.recording.stop()
+	state.stopTerminalOutputLog(t)
 	t.ended = true
 	t.pasteQueue = terminalPasteQueue{}
 	t.prediction.reset()
@@ -2606,6 +2616,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalToolbarSettings {
 		return state.toolbarSettingsScroll(event)
+	}
+	if state.modal == modalSidebarSettings {
+		return state.sidebarSettingsScroll(event)
 	}
 	if state.modal == modalNewHost && state.editor.tagPicker.control.Open {
 		p := &state.editor.tagPicker

@@ -603,8 +603,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPProperties {
-		if state.openSFTPProperties(view.active(), view.local) && canCalculateSFTPFolderSize(view) {
-			state.calculateSFTPFolderSize(view, &state.fileProperties)
+		if folder := view.active(); state.openSFTPProperties(folder, view.local) {
+			state.calculateSFTPPropertiesSize(view, folder, &state.fileProperties)
 		}
 		return
 	}

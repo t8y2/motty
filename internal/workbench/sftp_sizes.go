@@ -128,9 +128,15 @@ func parseSFTPSizeResults(stdout string, count int) ([]sftpSizeResult, error) {
 }
 
 type sftpSizeResult struct {
-	size       int64
-	text       string
+	size int64
+	text string
+	// incomplete says the size is not the folder's whole size, so whoever adds
+	// up several results knows the sum is a partial one.
 	incomplete bool
+	// textFinal says the text already explains itself — it names the folders
+	// that could not be read, or the error — so publishing leaves it alone
+	// instead of wrapping it in the partial note.
+	textFinal bool
 }
 
 type sftpSizeTask struct {
@@ -149,7 +155,9 @@ func (task *sftpSizeTask) publish(index int, result sftpSizeResult) bool {
 	if result.text == "" {
 		result.text = formatBytes(result.size)
 	}
-	if result.incomplete {
+	// A text that already carries its own note is not wrapped again: the
+	// walker's note counts the folders it lost, and an error is not a size.
+	if result.incomplete && !result.textFinal {
 		result.text = fmt.Sprintf(task.partial, result.text)
 	}
 	return task.post(func(state *State) { task.apply(map[string]sftpSizeResult{task.names[index]: result}) })
@@ -205,7 +213,7 @@ func (walker *sftpSizeWalker) walk(ctx context.Context, root string) (result sft
 	if !walker.local {
 		remote, err := walker.open()
 		if err != nil {
-			return sftpSizeResult{text: err.Error()}
+			return sftpSizeResult{text: err.Error(), incomplete: true, textFinal: true}
 		}
 		reader = remote
 		if sftpclient.IsSCP(remote) {
@@ -224,8 +232,12 @@ func (walker *sftpSizeWalker) walk(ctx context.Context, root string) (result sft
 	result.text = formatBytes(result.size)
 	switch {
 	case summary.RootErr != nil:
+		// The size the walk reached is not the folder's, so whoever adds up
+		// several of these has to know the sum is a partial one.
+		result.incomplete, result.textFinal = true, true
 		result.text = summary.RootErr.Error()
 	case summary.Failed > 0:
+		result.incomplete, result.textFinal = true, true
 		result.text = fmt.Sprintf(walker.incomplete, result.text, summary.Failed)
 	}
 	return result

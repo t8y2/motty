@@ -558,6 +558,9 @@ type State struct {
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
 	hiddenNav navHidden
+	// navRows is the sidebar's pages in the order the user arranged them in
+	// Settings. nil is the order sidebarPages declares, which writes nothing.
+	navRows []sidebarPage
 	// terminalOnly is the terminal-only interface: the window keeps its local
 	// terminals and leaves out every page, panel and tool of host management
 	// (see terminal_only.go). It covers the other preferences without changing
@@ -1358,6 +1361,12 @@ func (state *State) Close() {
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
 		state.stopRemoteStats(session)
+		if session.term != nil {
+			// The window is going away without another pump pass: hand the
+			// output log its buffered tail and close the file here, or the
+			// shell's release below would drop the last chunks unwritten.
+			state.stopTerminalOutputLog(session.term)
+		}
 		if session.term != nil && session.term.shell != nil {
 			releaseShell(session.term.shell)
 		}
@@ -2569,6 +2578,9 @@ func (state *State) closeSession(id uint32) {
 		session.term.recording.stop()
 		releaseShell(session.term.shell)
 	}
+	if session.term != nil {
+		state.stopTerminalOutputLog(session.term)
+	}
 	session.term.abandonShell()
 	session.term.stopIdleKeepAlive()
 	state.dropExternalEdits(session.ID)
@@ -3537,6 +3549,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.toolbarSettingsKey(event); result.Handled {
+		return result
+	}
+	if result := state.sidebarSettingsKey(event); result.Handled {
 		return result
 	}
 	if result := state.sftpColumnSettingsKey(event); result.Handled {
