@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -55,10 +54,7 @@ func (state *State) chooseHostBlankMenu(id gfx.ID) {
 	case hitHostBlankNewHost:
 		state.openHostDialog()
 	case hitHostBlankNewGroup:
-		state.groupActions = hostGroupActions{op: hostGroupCreateRoot}
-		state.hostGroupEditor = text.Editor{}
-		state.dialogError = ""
-		state.modal = modalMoveHostGroup
+		state.openNewHostGroupDialog()
 	case hitHostBlankPaste:
 		state.pasteHostsInto("")
 	}

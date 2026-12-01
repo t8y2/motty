@@ -77,8 +77,15 @@ func (state *State) hostGroupsManaged() bool {
 	return state.activeSection == sectionHosts || state.hostsPanelVisible()
 }
 
-// createHostRootGroup makes a group at the top level, as the empty part of the
-// session manager asks. A root group has no parent to be checked against.
+func (state *State) openNewHostGroupDialog() {
+	state.groupActions = hostGroupActions{op: hostGroupCreateRoot}
+	state.hostGroupEditor = text.Editor{}
+	state.dialogError = ""
+	state.modal = modalMoveHostGroup
+}
+
+// createHostRootGroup makes a group at the top level. A root group has no
+// parent to be checked against.
 func (state *State) createHostRootGroup(name string) bool {
 	name = strings.TrimSpace(name)
 	if !validHostGroupSegment(name) {

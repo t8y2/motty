@@ -319,6 +319,9 @@ func (state *State) declareHostsPanel(c ui.C) {
 			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
 				c.After(state.openHostDialog)
 			}
+			if ui.Button(c, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup).Clicked() {
+				c.After(state.openNewHostGroupDialog)
+			}
 			if ui.Button(c, m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
 				c.After(state.manageHostsFromPanel)
 			}
