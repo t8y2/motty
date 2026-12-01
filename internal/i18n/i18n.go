@@ -531,6 +531,14 @@ type Messages struct {
 	RecordingStopped                     string
 	RecordingExportedFmt                 string
 	RecordingExportFailedFmt             string
+	TipOutputLogStart                    string
+	TipOutputLogStop                     string
+	MenuOutputLogFile                    string
+	MenuOutputLogStop                    string
+	OutputLogFileTitle                   string
+	OutputLogStartedFmt                  string
+	OutputLogStoppedFmt                  string
+	OutputLogFailedFmt                   string
 	RecordingOpen                        string
 	RecordingInvalid                     string
 	RecordingPlay                        string

@@ -215,7 +215,8 @@ monitor headers use neutral backgrounds.
 
 Search the retained history, open HTTP/HTTPS and OSC 8 links, render
 Kitty/iTerm2/SIXEL images, send snippets, broadcast input across a split tab, or
-record a session explicitly. The terminal ships with more than two hundred
+record a session explicitly, or log the output that follows to a text file.
+The terminal ships with more than two hundred
 colour schemes, keyword highlighting and optional inline command suggestions.
 Settings keeps a short set of quick picks and opens the rest in a left-hand
 drawer; X resources files in the data folder's `schemes` directory join the

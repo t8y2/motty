@@ -137,6 +137,7 @@ var (
 	hitShortcutCaptureReset    = tree.ID(shellHits, "shortcut-capture-reset")
 	hitShortcutCaptureDelete   = tree.ID(shellHits, "shortcut-capture-delete")
 	hitTerminalRecord          = tree.ID(shellHits, "terminal-record")
+	hitTerminalLog             = tree.ID(shellHits, "terminal-output-log")
 	hitTerminalSaveOutput      = tree.ID(shellHits, "terminal-save-output")
 	hitTerminalRecordingExport = tree.ID(shellHits, "terminal-recording-export")
 	hitStateNoticeDismiss      = tree.ID(shellHits, "state-notice-dismiss")
@@ -2288,6 +2289,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.toggleTerminalRecording(session)
 		}
+	case id == hitTerminalLog:
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			state.toggleTerminalOutputLog(session)
+		}
 	case id == hitTerminalSaveOutput:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.saveTerminalOutput(session)
@@ -2558,6 +2563,9 @@ func (state *State) closeSession(id uint32) {
 	if session.term != nil && session.term.shell != nil {
 		session.term.recording.stop()
 		releaseShell(session.term.shell)
+	}
+	if session.term != nil {
+		state.stopTerminalOutputLog(session.term)
 	}
 	session.term.abandonShell()
 	session.term.stopIdleKeepAlive()

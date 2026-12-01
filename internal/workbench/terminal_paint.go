@@ -118,6 +118,11 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		recordIcon, recordHint, recordStyle = iconRecordStop, state.messages.TipRecordStop, iconButtonDanger
 	}
 	tools = append(tools, barTool{id: hitTerminalRecord, icon: recordIcon, hint: recordHint, disabled: session.term.shell == nil, style: recordStyle})
+	logIcon, logHint, logStyle := uint8(iconFilePen), state.messages.TipOutputLogStart, iconButtonQuiet
+	if session.term.outputLog.active {
+		logIcon, logHint, logStyle = iconRecordStop, state.messages.TipOutputLogStop, iconButtonDanger
+	}
+	tools = append(tools, barTool{id: hitTerminalLog, icon: logIcon, hint: logHint, disabled: session.term.shell == nil, style: logStyle})
 	tools = append(tools, barTool{id: hitTerminalSaveOutput, icon: iconSave, hint: state.messages.Tools.MenuSaveOutput, style: iconButtonQuiet})
 	tools = append(tools, barTool{
 		id:       hitTerminalEncoding,
