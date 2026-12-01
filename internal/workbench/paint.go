@@ -1486,6 +1486,9 @@ type chromeLayout struct {
 	lockup ui.Box
 	// newTabBadges are the places of the systems' badges on the new-tab page.
 	newTabBadges []ui.Box
+	// newTabOrder is the saved hosts the page lists, as indexes into state.hosts,
+	// in the order its rows are painted.
+	newTabOrder []int
 	// newTabShells is the arrow beside the Local Terminal row that opens the
 	// shell menu, kept to place that menu under it.
 	newTabShells ui.Box

@@ -221,9 +221,7 @@ func (state *State) editableHostRow(target gfx.ID) (Host, bool) {
 		if target.Scope() != hitNewTabHostList {
 			return state.hostsPanelHostFromHit(target)
 		}
-		if index := item(target); index < len(state.hosts) {
-			return state.hosts[index], true
-		}
+		return state.newTabHost(item(target))
 	} else if state.activeSection == sectionHosts && !state.hostSort.enabled {
 		return state.hostForRow(target)
 	}
