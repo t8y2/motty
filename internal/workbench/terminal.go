@@ -212,7 +212,11 @@ type terminal struct {
 	gutterHeads   []bool
 	// rowIDs are the visible rows' line identities, kept between paints so an
 	// image can find its row without scanning the whole scrollback.
-	rowIDs    []uint64
+	rowIDs []uint64
+	// paintRuns holds a row's runs shifted right by one blank cell during paint
+	// so glyphs in column 0 that overhang left of their cell are not clipped at
+	// the label texture's left edge.
+	paintRuns []gfx.TextRun
 	selection terminalSelection
 	find      terminalFind
 	links     terminalLinks

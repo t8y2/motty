@@ -34,11 +34,12 @@ type barTool struct {
 const maxBarTools = 32 // includes relocated window actions
 
 const (
-	terminalToolRailExtent = float32(40)
-	barToolSize            = float32(24)
-	barToolGap             = float32(4)
-	terminalBarToolSize    = float32(32)
-	terminalBarToolGap     = float32(4)
+	terminalToolRailExtent    = float32(40)
+	barToolSize               = float32(24)
+	barToolGap                = float32(4)
+	terminalBarToolSize       = float32(32)
+	terminalBarToolGap        = float32(4)
+	terminalLeftOverhangCells = 1
 )
 
 // paintTerminalPaneDetails paints what the pane declares but the page does not
@@ -613,7 +614,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 					runs = t.find.paintRuns
 				}
 			}
-			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
+			t.paintRuns = shiftTextRuns(t.paintRuns, runs, terminalLeftOverhangCells)
+			leftPad := float32(terminalLeftOverhangCells) * cellWidth
+			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left - leftPad, Y: y, Width: rowWidth + leftPad, Height: cellHeight}, style, cellWidth, t.paintRuns)
 		}
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)
@@ -770,4 +773,19 @@ func coveredOn(covered cellSpan, onRow bool) cellSpan {
 		return covered
 	}
 	return cellSpan{}
+}
+
+// shiftTextRuns copies src into dst with each run's column offset by delta,
+// reusing dst's backing array so painting rows allocates nothing.
+func shiftTextRuns(dst, src []gfx.TextRun, delta int32) []gfx.TextRun {
+	if cap(dst) < len(src) {
+		dst = make([]gfx.TextRun, len(src))
+	} else {
+		dst = dst[:len(src)]
+	}
+	for index, run := range src {
+		run.Column += delta
+		dst[index] = run
+	}
+	return dst
 }
