@@ -236,6 +236,9 @@ func (state *State) submitPassword() {
 	} else if passwordIndex >= 0 && passwordIndex < len(answers) {
 		state.stageSecret(session, state.passwordName(session), answers[passwordIndex])
 	}
+	if passwordIndex >= 0 && passwordIndex < len(answers) {
+		session.typedPendingName, session.typedPendingValue = state.passwordName(session), answers[passwordIndex]
+	}
 	if otpQuestionIndex(state.passwordQuestions) >= 0 {
 		// A refused code is the user's to retype, not one to refill.
 		session.otpSent = true

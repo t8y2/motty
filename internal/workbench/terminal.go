@@ -1279,6 +1279,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
 		session.avoidShare = true
+		if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
+			session.inheritedPasswordName, session.inheritedPassword = lender.typedPasswordName, lender.typedPassword
+		}
 		state.startConnectionMode(session, session.host, false)
 		return
 	}

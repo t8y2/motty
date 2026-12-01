@@ -800,8 +800,8 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 	// terminal (ADR 0025).
 	config.PrimaryShell = true
 	if valid && state.shareConnections == shareConnectionsOn && !avoidShare {
-		if shared, _ := state.shareFrom(session, host); shared != nil {
-			session.conn, session.shared = shared, true
+		if shared, lender := state.shareFrom(session, host); shared != nil {
+			session.conn, session.shared, session.sharedFrom = shared, true, lender.ID
 			state.finishStartingConnection(session, automatic)
 			// Nothing will report that it is connected, so say so now: the shell
 			// starts here instead of on a wake nobody would send.
@@ -1152,6 +1152,11 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	case sshconn.PhaseConnected:
 		session.tone = toneOK
 		session.filledSecret = ""
+		session.inheritedPasswordName, session.inheritedPassword = "", ""
+		if session.typedPendingValue != "" {
+			session.typedPasswordName, session.typedPassword = session.typedPendingName, session.typedPendingValue
+			session.typedPendingName, session.typedPendingValue = "", ""
+		}
 		if previousPhase != sshconn.PhaseConnected {
 			state.tell(session, toldBanner, status)
 			state.sayStreamOpened(session)
@@ -1176,6 +1181,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1194,6 +1200,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)

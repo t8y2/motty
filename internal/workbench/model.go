@@ -362,6 +362,18 @@ type Session struct {
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool
+	// sharedFrom is the tab whose connection this one borrows. Where the server
+	// refuses the borrowed shell, the tab connects on its own and asks that tab
+	// for the password it was let in with, so the same account is not typed twice.
+	sharedFrom uint32
+	// typedPassword is the account password this tab's connection was answered
+	// with, kept in memory for as long as the connection stands: typedPending*
+	// is the answer still waiting for the server's acceptance. inheritedPassword
+	// is what a tab borrowed from the tab it shared with; it answers one
+	// question and is dropped.
+	typedPasswordName, typedPassword         string
+	typedPendingName, typedPendingValue      string
+	inheritedPasswordName, inheritedPassword string
 	// fileConnectionSeparate says the server refused a session channel on this
 	// terminal's transport, so the file panel opens its own connection instead
 	// of asking it again. A new terminal connection forgets it.

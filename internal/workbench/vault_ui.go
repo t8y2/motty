@@ -203,8 +203,21 @@ func (state *State) autofill(session *Session) autofillResult {
 		password := session.host.linkPassword
 		session.host.linkPassword = ""
 		session.conn.SubmitPassword(password)
+		session.typedPendingName, session.typedPendingValue = state.passwordName(session), password
 		session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
 		return autofillSent
+	}
+	if session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.inheritedPassword != "" && isPasswordQuestion(session.questions) {
+		// The tab this one shared a connection with was let in with this
+		// password: it answers the same account once, and a refusal asks the user.
+		name, password := session.inheritedPasswordName, session.inheritedPassword
+		session.inheritedPasswordName, session.inheritedPassword = "", ""
+		if name == state.passwordName(session) {
+			session.conn.SubmitPassword(password)
+			session.typedPendingName, session.typedPendingValue = name, password
+			session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+			return autofillSent
+		}
 	}
 	name, _ := state.promptSecret(session)
 	vaultFile := state.secrets.vault
@@ -219,6 +232,7 @@ func (state *State) autofill(session *Session) autofillResult {
 	switch session.phase {
 	case sshconn.PhasePasswordPrompt:
 		session.conn.SubmitPassword(value)
+		session.typedPendingName, session.typedPendingValue = name, value
 	case sshconn.PhaseKeyPassphrasePrompt:
 		session.conn.SubmitKeyPassphrase(value)
 	}
@@ -281,6 +295,13 @@ func (state *State) offerToSave() {
 
 // stageSecret keeps what the user typed, if the box to save it is ticked, until the
 // server has accepted it: a wrong password is not worth saving.
+// forgetTypedPassword drops the password kept for a tab to lend its siblings.
+func (session *Session) forgetTypedPassword() {
+	session.typedPasswordName, session.typedPassword = "", ""
+	session.typedPendingName, session.typedPendingValue = "", ""
+	session.inheritedPasswordName, session.inheritedPassword = "", ""
+}
+
 func (state *State) stageSecret(session *Session, name, value string) {
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""

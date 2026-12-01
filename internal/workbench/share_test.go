@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -716,5 +718,47 @@ func TestBastionHostsWithSharedCredentialShareEachHostsOwnFileWindowConnection(t
 	}
 	if got := secondWin.session.conn.Status().ConnectionGeneration; got != 2 {
 		t.Fatalf("second host file window generation = %d, want 2", got)
+	}
+}
+
+// A host that refuses a second shell on the connection makes the split connect
+// on its own. The account it was let in with is the same one, so the split is
+// answered with the password the first tab already typed instead of asking.
+func TestASplitThatCannotShareIsAnsweredWithThePasswordAlreadyTyped(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	first := world.connectFirst(t, state)
+	first.set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Questions = []sshconn.Question{{Text: "Password:", Secret: true}}
+	})
+	state.Wake()
+	if state.modal != modalPassword {
+		t.Fatalf("modal = %d, want the password dialog", state.modal)
+	}
+	app.TextEvent{Kind: app.TextInsert, Text: "hunter2"}.Apply(state.EditorFor(hitPasswordField))
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitPasswordField})
+	first.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected; status.ConnectionGeneration = 1 })
+	state.Wake()
+
+	state.Click(hitPaneSplitHorizontal)
+	split, _ := state.sessionByIDPointer(state.activeSessionID)
+	if !split.shared {
+		t.Fatal("the split was not shared")
+	}
+	state.shellOpened(split, nil, errors.New("refused"))
+	if len(world.conns) != 2 || split.shared {
+		t.Fatalf("dials = %d, shared = %t: the split did not connect on its own", len(world.conns), split.shared)
+	}
+	world.conns[1].set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Questions = []sshconn.Question{{Text: "Password:", Secret: true}}
+	})
+	state.Wake()
+	world.conns[1].mu.Lock()
+	answers := append([][]string(nil), world.conns[1].answers...)
+	world.conns[1].mu.Unlock()
+	if state.modal != modalNone || len(answers) != 1 || answers[0][0] != "hunter2" {
+		t.Fatalf("modal = %d, answers = %v: the password was asked again", state.modal, answers)
 	}
 }
