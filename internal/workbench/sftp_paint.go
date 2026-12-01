@@ -1140,7 +1140,12 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		submitLabel = messages.Tools.LinkCreate
 	case sftpDialogExtract:
 		title = messages.Tools.ExtractTitle
-		description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
+		if view.extractIntoCurrent {
+			description = fmt.Sprintf(messages.Tools.ExtractCurrentDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
+			initialFocus = hitSFTPExtractDirect
+		} else {
+			description = fmt.Sprintf(messages.Tools.ExtractDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
+		}
 		fieldLabel = messages.Tools.ExtractFolder
 		submitLabel = messages.Tools.ExtractConfirm
 	case sftpDialogCompress:
@@ -1204,6 +1209,8 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		if sftpChmodRecursiveAvailable(view) {
 			body += 8 + c.Theme().Metrics.ControlHeight
 		}
+	case view.dialog == sftpDialogExtract:
+		body = withError(6+dialogRowHeight(c.Theme())+8+c.Theme().Metrics.ControlHeight, view.dialogError)
 	case fieldDialog:
 		body = 6 + dialogRowHeight(c.Theme())
 	}
@@ -1285,15 +1292,22 @@ func (state *State) declareSFTPDialogField(c ui.C, view *sftpView, i int, label 
 	if i == 1 {
 		id = hitSFTPDialogField2
 	}
-	invalid := i == 0 && view.dialogError != ""
+	disabled := i == 0 && view.dialog == sftpDialogExtract && view.extractIntoCurrent
+	invalid := !disabled && i == 0 && view.dialogError != ""
 	row := &view.dialogRows[i]
 	row.Invalid = invalid
 	row.Error = ""
-	if i == 0 {
+	if i == 0 && !disabled {
 		row.Error = view.dialogError
 	}
-	ui.FormField(c, row, label).FillWidth().Height(dialogRowHeight(c.Theme())).Shrink(0).Children(func() {
-		ui.TextField(c, &view.dialogTexts[i], label, "", ui.WithID(id))
+	view.dialogTexts[i].Disabled = disabled
+	view.dialogTexts[i].Invalid = invalid
+	height := dialogRowHeight(c.Theme())
+	if view.dialog == sftpDialogExtract {
+		height = withError(height, row.Error)
+	}
+	ui.FormField(c, row, label).FillWidth().Height(height).Shrink(0).Children(func() {
+		ui.TextField(c, &view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled)
 	})
 }
 
@@ -1444,6 +1458,10 @@ func (state *State) declareSFTPDialogBody(c ui.C, view *sftpView) {
 						ui.Checkbox(c, state.pageFlag(view.chmodRecursive), state.messages.SFTPPermissionsRecursive).
 							Hit(hitSFTPChmodRecursive, state.messages.SFTPPermissionsRecursive).Grow(1)
 					}
+				}
+				if view.dialog == sftpDialogExtract {
+					ui.Checkbox(c, state.pageFlag(view.extractIntoCurrent), state.messages.Tools.ExtractDirect).
+						Hit(hitSFTPExtractDirect, state.messages.Tools.ExtractDirect).Grow(1)
 				}
 			})
 			if view.dialog == sftpDialogChown {

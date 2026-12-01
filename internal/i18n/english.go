@@ -2556,6 +2556,8 @@ var englishTools = ToolsMessages{
 	Extract:                         "Extract here",
 	ExtractTitle:                    "Extract archive",
 	ExtractDescriptionFmt:           "Unpack %s into a new folder. Nothing is overwritten.",
+	ExtractCurrentDescriptionFmt:    "Unpack %s directly into the current folder. Matching files may be overwritten.",
+	ExtractDirect:                   "Extract directly into current folder",
 	ExtractFolder:                   "Folder",
 	ExtractConfirm:                  "Extract",
 	ExtractErrorFolder:              "Enter a folder name without slashes.",

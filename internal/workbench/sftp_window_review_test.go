@@ -290,6 +290,70 @@ func TestSFTPWindowArchivesUseBoundConnectionViewAndNotices(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowExtractIntoCurrentDirectory(t *testing.T) {
+	state, w, remote, host, _ := dualSFTPFixture(t, 1.25)
+	view := host.windows[0].view
+	remote.mu.Lock()
+	remote.entries[w.view.path] = append(remote.entries[w.view.path], workbenchFileInfo{name: "pack.zip", size: 10, mode: 0o644})
+	remote.files["/home/test/pack.zip"] = []byte("archive")
+	remote.mu.Unlock()
+	w.refresh(false)
+	dualWait(t, state, w, view, func() bool { return !w.view.busy && len(w.view.rows) == 3 })
+
+	var command string
+	conn := w.session.conn.(*fakeConn)
+	conn.mu.Lock()
+	conn.runCommand = func(_ context.Context, value string, _ int) ([]byte, error) {
+		command = value
+		return nil, nil
+	}
+	conn.mu.Unlock()
+
+	for i := range w.view.rows {
+		if w.view.rows[i].entry.Name == "pack.zip" {
+			w.view.sftpFolder.selectRow(i, 0)
+		}
+	}
+	w.fileAction(false, hitSFTPExtract)
+	if w.view.dialog != sftpDialogExtract || w.view.extractIntoCurrent {
+		t.Fatalf("dialog=%d direct=%t", w.view.dialog, w.view.extractIntoCurrent)
+	}
+	w.window.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	dualClickID(t, view, hitSFTPExtractDirect)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.extractIntoCurrent {
+		t.Fatal("direct extract checkbox did not toggle in detached SFTP window")
+	}
+	if w.textInput(app.TextInputContext{ID: hitSFTPDialogField}) != nil {
+		t.Fatal("disabled folder field still exposed a TextInput in detached SFTP window")
+	}
+	field, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPDialogField)
+	if !ok || !field.Disabled {
+		t.Fatalf("folder field not disabled in detached SFTP window: %+v ok=%t", field, ok)
+	}
+	direct, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPExtractDirect)
+	if !ok || !direct.Checked {
+		t.Fatalf("direct extract checkbox not checked in detached SFTP window: %+v ok=%t", direct, ok)
+	}
+
+	if res := w.key(gfx.KeyEvent{Target: hitSFTPExtractDirect, Key: gfx.KeyEnter}); !res.Handled {
+		t.Fatal("Enter on direct extract checkbox did not submit in detached SFTP window")
+	}
+	dualWait(t, state, w, view, func() bool { return !w.view.extracting && !w.view.busy })
+	if !strings.Contains(command, "cd -- '/home/test'") || !strings.Contains(command, "unzip -q -n -- '/home/test/pack.zip'") || strings.Contains(command, "mkdir --") {
+		t.Fatalf("detached direct extract command = %q", command)
+	}
+}
+
 func TestSFTPWindowExternalEditorConflictAndCloseStayInOrigin(t *testing.T) {
 	state, w, remote, host, _ := dualSFTPFixture(t, 1.25)
 	view := host.windows[0].view

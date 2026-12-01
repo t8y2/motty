@@ -2556,6 +2556,8 @@ var chineseTools = ToolsMessages{
 	Extract:                         "在此解压",
 	ExtractTitle:                    "解压压缩包",
 	ExtractDescriptionFmt:           "把 %s 解压到一个新目录，不会覆盖已有内容。",
+	ExtractCurrentDescriptionFmt:    "把 %s 直接解压到当前目录，同名文件可能会被覆盖。",
+	ExtractDirect:                   "直接解压到当前目录",
 	ExtractFolder:                   "目录名",
 	ExtractConfirm:                  "解压",
 	ExtractErrorFolder:              "请输入不含斜杠的目录名。",
