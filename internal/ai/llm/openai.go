@@ -149,10 +149,47 @@ type oaRequest struct {
 	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options,omitempty"`
-	Tools           []oaTool `json:"tools,omitempty"`
-	MaxTokens       int      `json:"max_tokens,omitempty"`
-	Temperature     *float64 `json:"temperature,omitempty"`
-	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Tools []oaTool `json:"tools,omitempty"`
+	// The output cap has two names. OpenAI's reasoning models reject
+	// max_tokens and require max_completion_tokens; the other
+	// OpenAI-compatible endpoints document max_tokens, and some only know that
+	// one. Exactly one is sent, chosen by the model in buildBody.
+	MaxTokens           int      `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int      `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64 `json:"temperature,omitempty"`
+	ReasoningEffort     string   `json:"reasoning_effort,omitempty"`
+}
+
+// requiresMaxCompletionTokens reports whether a model rejects max_tokens.
+// OpenAI's o-series and gpt-5 and later generations only accept
+// max_completion_tokens; older models and OpenAI-compatible endpoints keep the
+// legacy name. A model identifier may carry a gateway's routing prefix, so only
+// the last path segment is read.
+func requiresMaxCompletionTokens(model string) bool {
+	name := strings.ToLower(strings.TrimSpace(model))
+	if slash := strings.LastIndexByte(name, '/'); slash >= 0 {
+		name = name[slash+1:]
+	}
+	// o1, o1-mini, o1-preview, o3-pro, o4-mini, o5: "o" and one generation
+	// digit, then the end or a suffix. This keeps names such as o200k_base out.
+	if len(name) >= 2 && name[0] == 'o' && name[1] >= '1' && name[1] <= '9' {
+		rest := name[2:]
+		if rest == "" || rest[0] == '-' || rest[0] == '.' || rest[0] == ':' {
+			return true
+		}
+	}
+	// gpt-5 and later major generations, including gpt-5.1, gpt-5-mini and
+	// gpt-5.1-codex. gpt-4o and gpt-4.1 still take max_tokens.
+	if rest, ok := strings.CutPrefix(name, "gpt-"); ok {
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if major, err := strconv.Atoi(rest[:digits]); err == nil && major >= 5 {
+			return true
+		}
+	}
+	return false
 }
 
 // toolImagesNote introduces the pictures tool calls returned, which Chat
@@ -166,9 +203,15 @@ func (p *openAI) buildBody(req Request) ([]byte, error) {
 	out := oaRequest{
 		Model:           req.Model,
 		Stream:          true,
-		MaxTokens:       req.MaxTokens,
 		Temperature:     req.Temperature,
 		ReasoningEffort: req.ReasoningEffort,
+	}
+	if req.MaxTokens > 0 {
+		if requiresMaxCompletionTokens(req.Model) {
+			out.MaxCompletionTokens = req.MaxTokens
+		} else {
+			out.MaxTokens = req.MaxTokens
+		}
 	}
 	if out.ReasoningEffort == "default" {
 		out.ReasoningEffort = ""

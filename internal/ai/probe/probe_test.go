@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -12,6 +13,41 @@ import (
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 )
+
+// TestProbeOpenAIReasoningModelSendsTheAcceptedCap reproduces the answer OpenAI
+// gives when a probe caps output with max_tokens: a 400 that names
+// max_completion_tokens as the replacement.
+func TestProbeOpenAIReasoningModelSendsTheAcceptedCap(t *testing.T) {
+	var sawNewCap atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, legacy := body["max_tokens"]; legacy {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","param":"max_tokens","code":"unsupported_parameter"}}`)
+			return
+		}
+		if _, current := body["max_completion_tokens"]; current {
+			sawNewCap.Store(true)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer ts.Close()
+
+	client := llm.NewOpenAI(llm.Config{BaseURL: ts.URL, APIKey: "test-key"})
+	res := ProbeModel(context.Background(), store.Provider{BaseURL: ts.URL}, "gpt-5", client, 2*time.Second)
+	if res.Status != StatusSuccess {
+		t.Fatalf("probe = %v: %s", res.Status, res.Error)
+	}
+	if !sawNewCap.Load() {
+		t.Fatal("the probe did not send max_completion_tokens")
+	}
+}
 
 func TestProbeEmbeddingUsesTheProviderProxy(t *testing.T) {
 	var seen atomic.Bool
