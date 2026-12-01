@@ -152,6 +152,13 @@ func TestWorkerUploadRequiresConfirmationAndResumesMatchingPartial(t *testing.T)
 	if err := os.WriteFile(finalPath, []byte("stable remote"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	localTime, remoteTime := time.Unix(1_700_000_000, 0), time.Unix(1_800_000_000, 0)
+	if err := os.Chtimes(localPath, localTime, localTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(finalPath, remoteTime, remoteTime); err != nil {
+		t.Fatal(err)
+	}
 	partialPath := filepath.Join(root, remotePartialPath("upload.bin", localPath))
 	prefix := content[:7]
 	if err := os.WriteFile(partialPath, prefix, 0o600); err != nil {
@@ -162,6 +169,11 @@ func TestWorkerUploadRequiresConfirmationAndResumesMatchingPartial(t *testing.T)
 	if !errors.Is(result.Err, ErrDestinationExists) {
 		t.Fatalf("upload conflict = %+v", result)
 	}
+	details := worker.Transfers(nil)[0].UploadConflict
+	if details == nil || details.RemotePath != "upload.bin" || details.LocalSize != int64(len(content)) || details.RemoteSize != int64(len("stable remote")) ||
+		!details.LocalModTime.Equal(localTime) || !details.RemoteModTime.Equal(remoteTime) {
+		t.Fatalf("upload conflict metadata = %+v", details)
+	}
 	if got, err := os.ReadFile(finalPath); err != nil || string(got) != "stable remote" {
 		t.Fatalf("remote final changed before confirmation: %q, %v", got, err)
 	}
@@ -171,6 +183,9 @@ func TestWorkerUploadRequiresConfirmationAndResumesMatchingPartial(t *testing.T)
 	result = waitResult(t, worker)
 	if result.Err != nil || result.Resumed != int64(len(prefix)) || result.Bytes != int64(len(content)) {
 		t.Fatalf("upload resume result = %+v", result)
+	}
+	if details := worker.Transfers(nil)[0].UploadConflict; details != nil {
+		t.Fatalf("retried upload kept conflict metadata: %+v", details)
 	}
 	if got, err := os.ReadFile(finalPath); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("remote final = %q, %v", got, err)

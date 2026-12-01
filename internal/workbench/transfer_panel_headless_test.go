@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -86,7 +88,16 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 				}
 				state.sftpTransferAutoOpenOff = true
 				source := filepath.Join(t.TempDir(), "notes.txt")
-				if err := os.WriteFile(source, []byte("replacement"), 0o600); err != nil {
+				replacement := strings.Repeat("x", 1025)
+				if err := os.WriteFile(source, []byte(replacement), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				localModified := time.Date(2025, 4, 8, 10, 15, 30, 0, time.Local)
+				if err := os.Chtimes(source, localModified, localModified); err != nil {
+					t.Fatal(err)
+				}
+				existing, err := remote.Lstat("/home/test/notes.txt")
+				if err != nil {
 					t.Fatal(err)
 				}
 				state.queueSFTPUploadTo(browser, source, false, "/home/test")
@@ -107,6 +118,29 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 				defer view.Close()
 				if err := view.Rest(); err != nil {
 					t.Fatal(err)
+				}
+				dialogText := make(map[string]gfx.Rect)
+				for _, text := range view.Snapshot().Texts {
+					if text.Layer >= dialogLayer {
+						dialogText[text.Value] = text.Bounds
+					}
+				}
+				m := state.messages.SFTPWindow
+				for _, label := range []string{m.PropertiesSize, m.PropertiesModified} {
+					if _, ok := dialogText[label]; !ok {
+						t.Errorf("upload conflict dialog is missing %q", label)
+					}
+				}
+				for _, row := range [][2]string{
+					{m.Local, m.Remote},
+					{fmt.Sprintf("%d B", len(replacement)), fmt.Sprintf("%d B", existing.Size())},
+					{localModified.Format(time.DateTime), existing.ModTime().Local().Format(time.DateTime)},
+				} {
+					local, hasLocal := dialogText[row[0]]
+					server, hasServer := dialogText[row[1]]
+					if !hasLocal || !hasServer || local.X >= server.X {
+						t.Errorf("conflict row should show local %q then server %q, got %+v and %+v", row[0], row[1], local, server)
+					}
 				}
 				lastRight := float32(0)
 				for _, id := range []gfx.ID{hitTransferConflictCancel, hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace} {
@@ -151,7 +185,7 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 				remote.mu.Lock()
 				contents := string(remote.files["/home/test/notes.txt"])
 				remote.mu.Unlock()
-				if contents != "replacement" {
+				if contents != replacement {
 					t.Fatalf("one-click overwrite = %q", contents)
 				}
 			})
