@@ -268,7 +268,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if count > 0 {
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyPath, Label: messages.SFTPWindow.CopyPath, Icon: icon(iconCopy)})
 	}
-	if one {
+	if count > 0 {
+		// The dialog describes one entry, or a whole selection by its counts and
+		// its total size.
 		rows.add(components.ContextMenuItem{ID: hitSFTPProperties, Label: messages.SFTPWindow.PropertiesTitle, Icon: icon(iconInfo)})
 	}
 	if sudoSFTPAvailable(session, view) {

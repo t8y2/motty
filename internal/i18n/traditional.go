@@ -84,6 +84,7 @@ var TraditionalMessages = Messages{
 		PropertiesTitle: "檔案屬性", PropertiesName: "名稱", PropertiesPath: "完整路徑", PropertiesType: "類型", PropertiesSize: "大小", PropertiesModified: "修改時間",
 		PropertiesPermissions: "權限", PropertiesOwner: "所有者", PropertiesGroup: "所屬組", PropertiesLinkTarget: "連結目標",
 		PropertiesFolder: "資料夾", PropertiesFile: "檔案", PropertiesSymlink: "符號連結", PropertiesOther: "其他", PropertiesUnknown: "—",
+		PropertiesItems: "項目", PropertiesTotalSize: "合計大小", PropertiesItemsFmt: "已選 %d 項",
 		CalculatingSize: "正在計算…", FolderSizeIncompleteFmt: "%s（不完整，%d 個資料夾無法讀取）", FolderSizePartialFmt: "%s（不完整，部分資料夾無法讀取）",
 		CalculateDirectorySize: "計算各子目錄大小",
 		Open:                   "檔案傳輸", Title: "檔案傳輸", Local: "本機", Remote: "伺服器", Path: "目錄路徑", Name: "名稱", Size: "大小", Modified: "修改時間",
