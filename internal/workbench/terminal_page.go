@@ -349,6 +349,17 @@ func (state *State) drawTerminalControl(d *ui.DrawContext, sessionID uint32) {
 	session.term.expireSync()
 	geometry := terminalGeometryForArea(d.Rect, state.cellWidth, state.cellHeight, state.paddingFor(session.term))
 	state.paintGridControl(d.Canvas, session, geometry, terminalGridFocused(d.Canvas, session, d.State.Focused))
+	// A row dragged from the docked file panel types its path here instead of
+	// moving a file, so the terminal offers itself as a target and says so while
+	// the row is over it.
+	if drag := state.sftpPanelPathDrag(); drag != nil {
+		session.term.pageIdentity(session.ID)
+		target := session.term.controlID
+		d.DropTarget(&drag.state, target, d.Rect, drag.accept, drag.drop)
+		if drag.state.Target() == target {
+			state.paintSFTPDropOverlayWithIcon(d.Canvas, d.Rect, state.messages.SFTPInsertPath, iconTerminal)
+		}
+	}
 }
 
 // terminalGridFocused reports whether the keyboard is on the terminal control

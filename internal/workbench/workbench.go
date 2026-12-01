@@ -1235,7 +1235,8 @@ type State struct {
 	panes                           []Pane
 	paneSplits                      []PaneSplit
 	paneSplitters                   []paneSplitterUI
-	terminalDrop                    terminalDrop // the terminal that files being dragged over would be uploaded from
+	terminalDrop                    terminalDrop     // the terminal that files being dragged over would be uploaded from
+	terminalPathDrop                terminalPathDrop // the terminal a file window's drag would type the row's path into
 	terminalUploads                 []terminalUploadBatch
 	deck                            layoutcore.Deck
 	workspaceViewCacheID            layoutcore.WorkspaceID
