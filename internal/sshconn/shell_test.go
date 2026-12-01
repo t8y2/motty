@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"motty/internal/buildinfo"
 	"motty/internal/termsize"
 )
 
@@ -156,6 +157,9 @@ func TestAGatewayThatRejectsLocaleRequestsStillStartsAShell(t *testing.T) {
 	if value, ok := env["COLORTERM"]; ok {
 		t.Fatalf("the gateway was sent COLORTERM=%q", value)
 	}
+	if value, ok := env["TERM_PROGRAM"]; ok {
+		t.Fatalf("the gateway was sent TERM_PROGRAM=%q", value)
+	}
 	if !w.shell.Write([]byte("exit\r")) {
 		t.Fatal("writing to the shell failed")
 	}
@@ -268,6 +272,10 @@ func TestShellRunsOnAPtyAndCarriesDataBothWays(t *testing.T) {
 	if env["COLORTERM"] != "truecolor" {
 		t.Errorf("COLORTERM = %q, want truecolor", env["COLORTERM"])
 	}
+	if env["TERM_PROGRAM"] != buildinfo.TerminalProgram || env["TERM_PROGRAM_VERSION"] != buildinfo.Version {
+		t.Errorf("TERM_PROGRAM = %q %q, want %q %q",
+			env["TERM_PROGRAM"], env["TERM_PROGRAM_VERSION"], buildinfo.TerminalProgram, buildinfo.Version)
+	}
 
 	if !w.shell.Write([]byte("ls\r")) {
 		t.Fatal("Write refused")
@@ -317,6 +325,9 @@ func TestARemoteCharsetHostStillGetsTheColorDepth(t *testing.T) {
 	}
 	if env["COLORTERM"] != "truecolor" {
 		t.Fatalf("COLORTERM = %q, want truecolor", env["COLORTERM"])
+	}
+	if env["TERM_PROGRAM"] != buildinfo.TerminalProgram {
+		t.Fatalf("TERM_PROGRAM = %q, want %q", env["TERM_PROGRAM"], buildinfo.TerminalProgram)
 	}
 	if !w.shell.Write([]byte("exit\r")) {
 		t.Fatal("writing to the shell failed")

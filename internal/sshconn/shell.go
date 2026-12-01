@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
 	"motty/internal/termsize"
 	"motty/internal/x11fwd"
@@ -156,12 +157,17 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
-	// about the color depth, so COLORTERM is asked for either way.
+	// about the color depth, so COLORTERM is asked for either way. TERM_PROGRAM
+	// says which terminal this is: a program that reaches the desktop only
+	// through the terminal, such as a multiplexer forwarding a notification,
+	// has to tell one terminal from another.
 	if !conn.config.interactiveOnly() && standardImplementation(conn.Status().ServerVersion) {
 		if !config.SkipUTF8Locale {
 			_ = session.Setenv("LANG", utf8Locale())
 		}
 		_ = session.Setenv("COLORTERM", "truecolor")
+		_ = session.Setenv("TERM_PROGRAM", buildinfo.TerminalProgram)
+		_ = session.Setenv("TERM_PROGRAM_VERSION", buildinfo.Version)
 	}
 	term := config.Term
 	if term == "" {
