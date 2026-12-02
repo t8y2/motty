@@ -37,7 +37,8 @@ func (model quietModel) Stream(context.Context, llm.Request) (<-chan llm.Event, 
 	return out, nil
 }
 
-func (quietModel) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (quietModel) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 // panelState is a window with one live session and the assistant pointed at a
 // temporary database, painted once at the wide size. It has no model yet.

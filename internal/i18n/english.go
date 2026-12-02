@@ -1769,6 +1769,8 @@ var englishAISettings = AISettingsMessages{
 	CLIDefaultModel:          "CLI default model",
 	CLIModelsNote:            "Default/manual CLI models are configured locally, not remotely verified.",
 	CLIModelsCheck:           "Check CLI",
+	CodexModelsRefresh:       "Refresh models",
+	CodexModelsUnavailable:   "Codex could not list models. Check the CLI version and configuration, then retry.",
 
 	DeleteTitle:   "Delete provider?",
 	DeleteBodyFmt: "\"%s\", its models and its saved key will be removed.",

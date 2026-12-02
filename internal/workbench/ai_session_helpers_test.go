@@ -35,7 +35,8 @@ func (model *scriptedModel) Stream(ctx context.Context, request llm.Request) (<-
 	return out, nil
 }
 
-func (model *scriptedModel) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (model *scriptedModel) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 func toolTurn(name, arguments string) []llm.Event {
 	return []llm.Event{{Kind: llm.EventToolCall, ToolCall: &llm.ToolCall{ID: "c1", Name: name, Arguments: arguments}}}

@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/risk"
+	"motty/internal/ai/store"
 )
 
 const (
@@ -661,8 +662,8 @@ type aiMenuProvider struct {
 
 // aiMenuModel is a model the chip offers.
 type aiMenuModel struct {
-	name    string
-	current bool
+	name, label string
+	current     bool
 }
 
 // aiMenuProviders lists the enabled providers and the models switched on in the
@@ -687,10 +688,12 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 			}
 			current := selected && model.Name == ai.modelName
 			listed = listed || current
-			entry.models = append(entry.models, aiMenuModel{name: model.Name, current: current})
+			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, model)
+			entry.models = append(entry.models, aiMenuModel{name: model.Name, label: label, current: current})
 		}
 		if selected && !listed {
-			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, current: true})
+			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, store.Model{Name: ai.modelName})
+			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, label: label, current: true})
 		}
 		if len(entry.models) > 0 {
 			list = append(list, entry)
@@ -733,14 +736,14 @@ func (state *State) declareAIModelMenu(c ui.C, anchor ui.Box) {
 			provider := &providers[index]
 			var modelsWidth float32
 			for _, model := range provider.models {
-				modelsWidth = max(modelsWidth, textWidth(model.name))
+				modelsWidth = max(modelsWidth, textWidth(model.label))
 			}
 			modelsMenuWidth := aiMenuWidth(modelsWidth)
 			menu.Sub(provider.name, func(to *ui.MenuItems) {
 				to.WidthRange(modelsMenuWidth, modelsMenuWidth)
 				for row := range provider.models {
 					model := &provider.models[row]
-					if to.Item(model.name).Chosen(model.current).Clicked() {
+					if to.Item(model.label).Chosen(model.current).Clicked() {
 						state.aiChooseModel(index, row)
 					}
 				}
