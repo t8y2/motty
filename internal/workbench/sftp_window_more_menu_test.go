@@ -125,3 +125,40 @@ func TestTheTransferWindowMoreMenuQueuesFromANarrowPane(t *testing.T) {
 		}
 	})
 }
+
+// A transfer started from a detached transfer window opens the main window's
+// compact transfer center. That main-window popover (and any main-window modal)
+// must not block the detached window's own More menu.
+func TestTheTransferWindowMoreMenuOpensAfterADownload(t *testing.T) {
+	for _, side := range []int{0, 1} {
+		name := "local"
+		if side == 1 {
+			name = "remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			state, w, _, host, _ := dualSFTPFixture(t, 1)
+			view := host.windows[0].view
+			dualClickID(t, view, dualRow(t, w, false, "notes.txt"))
+			dualClickID(t, view, hitSFTPWindowDownload)
+			dualWait(t, state, w, view, func() bool {
+				return !sftpTransfersActive(w.view.transfers) && !w.localRefresh
+			})
+			if !state.transfers.open {
+				t.Fatal("expected the queued download to open the main window transfer center")
+			}
+			dualClickID(t, view, sftpWindowMore[side])
+			if !w.folder(side == 0).headerMenuOpen {
+				t.Fatalf("the pane %d More menu did not open after a download while main-window transfers.open=%v", side, state.transfers.open)
+			}
+		})
+	}
+	t.Run("main window modal", func(t *testing.T) {
+		state, w, _, host, _ := dualSFTPFixture(t, 1)
+		view := host.windows[0].view
+		state.modal = modalToolbarSettings
+		dualClickID(t, view, sftpWindowMore[1])
+		if !w.folder(false).headerMenuOpen {
+			t.Fatal("the detached transfer window More menu was blocked by a main-window modal")
+		}
+	})
+}

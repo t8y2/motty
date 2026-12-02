@@ -187,6 +187,21 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	return rows
 }
 
+// headerMenuAvailable reports whether this transfer window can display its
+// pane More menu. An embedded file tab lives inside the main window and yields
+// to main-window modals and the transfer center; a detached transfer window is
+// its own OS window and only checks its own blocking dialogs.
+func (w *sftpWindow) headerMenuAvailable() bool {
+	if w.view == nil || w.view.dialog != sftpDialogNone || w.view.editPath != "" ||
+		w.closeConfirm || w.externalConflict != 0 || w.bookmark.open || w.fileProperties.open || w.transferConflictOpen() {
+		return false
+	}
+	if w.window == nil {
+		return w.owner.sftpHeaderMenuAvailable(w.view)
+	}
+	return true
+}
+
 // declareHeaderMenus declares each pane's open More menu over the page, so its
 // backdrop covers the window bar too. The menu hangs off the More button's own
 // box: the page places it from the rectangle the control is laid out at, not the
@@ -197,7 +212,7 @@ func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
 		if !folder.headerMenuOpen {
 			continue
 		}
-		if !w.owner.sftpHeaderMenuAvailable(w.view) || !anchors[side].Valid() {
+		if !w.headerMenuAvailable() || !anchors[side].Valid() {
 			folder.headerMenuOpen = false
 			continue
 		}
