@@ -124,11 +124,11 @@ func pointLess(left, right Point) bool {
 // WordBounds returns the inclusive run of like cells around position. Letters,
 // numbers, underscores and the punctuation that appears inside paths, addresses
 // and versions form words; spaces and the rest of the punctuation form their own
-// runs.
+// runs. The range follows soft wraps within the view.
 func (t *Terminal) WordBounds(position Position) (Position, Position) {
-	position = t.clampPosition(position)
-	start, end := t.wordColumns(t.Row(position.Row), position.Column)
-	return Position{Row: position.Row, Column: start}, Position{Row: position.Row, Column: end}
+	top := t.LineNumber(0)
+	start, end := t.wordRange(t.PointAt(t.clampPosition(position)), top, t.LineNumber(t.rows-1))
+	return Position{Row: int(start.Line - top), Column: start.Column}, Position{Row: int(end.Line - top), Column: end.Column}
 }
 
 // WordRange is WordBounds for a point of the retained buffer, which may lie
@@ -138,9 +138,7 @@ func (t *Terminal) WordRange(point Point) (Point, Point) {
 	if count == 0 {
 		return point, point
 	}
-	point = t.clampPoint(point, base, count)
-	start, end := t.wordColumns(t.rowOf(t.bufferLine(int(point.Line-base))), point.Column)
-	return Point{Line: point.Line, Column: start}, Point{Line: point.Line, Column: end}
+	return t.wordRange(t.clampPoint(point, base, count), base, base+count-1)
 }
 
 // LineRange is the whole logical line holding point: every row the terminal
@@ -157,8 +155,55 @@ func (t *Terminal) LineRange(point Point) (Point, Point) {
 	return Point{Line: base + uint64(first)}, Point{Line: base + uint64(last), Column: t.cols - 1}
 }
 
-// wordColumns is the inclusive column range of the run of like cells around column.
-func (t *Terminal) wordColumns(row Row, column int) (int, int) {
+// wordRange extends a row's word onto the adjoining rows while the same
+// kind of cells continues across a soft wrap, within first..last.
+func (t *Terminal) wordRange(point Point, first, last uint64) (Point, Point) {
+	base := t.lineBase()
+	rowAt := func(line uint64) Row { return t.rowOf(t.bufferLine(int(line - base))) }
+	row := rowAt(point.Line)
+	left, right, kind := t.wordColumns(row, point.Column)
+	start, end := Point{Line: point.Line, Column: left}, Point{Line: point.Line, Column: right}
+	firstRow, lastRow := row, row
+	for start.Column == 0 && start.Line > first {
+		previous := rowAt(start.Line - 1)
+		if !previous.Wrapped {
+			break
+		}
+		left, _, previousKind := t.wordColumns(previous, t.wordWrapEnd(previous, firstRow))
+		if previousKind != kind {
+			break
+		}
+		start = Point{Line: start.Line - 1, Column: left}
+		firstRow = previous
+	}
+	for end.Line < last && lastRow.Wrapped && end.Column >= t.cols-2 {
+		next := rowAt(end.Line + 1)
+		if end.Column < t.wordWrapEnd(lastRow, next) {
+			break
+		}
+		_, right, nextKind := t.wordColumns(next, 0)
+		if nextKind != kind {
+			break
+		}
+		end = Point{Line: end.Line + 1, Column: right}
+		lastRow = next
+	}
+	return start, end
+}
+
+// wordWrapEnd skips the one unwritten cell a wide character can leave when
+// it moves to the next row. Other blank cells at the wrap separate words.
+func (t *Terminal) wordWrapEnd(before, after Row) int {
+	end := t.cols - 1
+	if end > 0 && len(after.Cells) > 0 && after.Cells[0].Attr&WideHead != 0 &&
+		(end >= len(before.Cells) || before.Cells[end].R == 0 && before.Cells[end].Attr&WideTail == 0) {
+		return end - 1
+	}
+	return end
+}
+
+// wordColumns is the inclusive column range and kind of the run around column.
+func (t *Terminal) wordColumns(row Row, column int) (int, int, cellKind) {
 	if column < len(row.Cells) && row.Cells[column].Attr&WideTail != 0 && column > 0 {
 		column--
 	}
@@ -183,7 +228,7 @@ func (t *Terminal) wordColumns(row Row, column int) (int, int) {
 		end = next
 	}
 	end += selectedCellWidth(row.Cells, end) - 1
-	return start, min(end, t.cols-1)
+	return start, min(end, t.cols-1), kind
 }
 
 func (t *Terminal) clampPosition(position Position) Position {
