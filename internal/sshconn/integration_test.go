@@ -153,6 +153,31 @@ func TestIntegrationCommandStartMarkerMatchesScripts(t *testing.T) {
 	}
 }
 
+// Zsh themes such as Powerlevel10k overwrite PROMPT after __motty_report runs,
+// stripping the PS1 133;B suffix. Verify that both startup and WSL scripts
+// install the tokenized zle-line-init fallback gated on CONTEXT=start.
+func TestZshIntegrationEmitsPromptReadyFromZleLineInit(t *testing.T) {
+	const token = "zle-token"
+	wantMarker := `\033]133;B;motty=` + token + `\007`
+	for name, script := range map[string]string{
+		"local-zsh": integrationScript("/bin/zsh", token),
+		"wsl":       WSLIntegrationScript(token, "MOTTY_CD"),
+	} {
+		if !strings.Contains(script, wantMarker) {
+			t.Errorf("%s script does not emit %q from zle-line-init", name, wantMarker)
+		}
+		if !strings.Contains(script, "${CONTEXT-} == start") {
+			t.Errorf("%s script does not guard zle-line-init on CONTEXT=start", name)
+		}
+		if !strings.Contains(script, "add-zle-hook-widget line-init __motty_zle_line_init") {
+			t.Errorf("%s script does not preserve add-zle-hook-widget", name)
+		}
+		if strings.Contains(script, "__MOTTY_SUFFIX__") {
+			t.Errorf("%s script has unreplaced __MOTTY_SUFFIX__", name)
+		}
+	}
+}
+
 // The shell family decides how the assistant may type a command. It is asked
 // after the interactive shell is open, over a command channel that therefore
 // cannot consume the connection's login message (ADR 0025).
