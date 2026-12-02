@@ -582,15 +582,32 @@ func (session *Session) markDirty(x, y, width, height int) {
 	if width <= 0 || height <= 0 {
 		return
 	}
+	rect := desktop.Rect{X: x, Y: y, Width: width, Height: height}
 	session.pictureMu.Lock()
+	// A rectangle already covered adds nothing, and one that covers others
+	// replaces them: repeated full-screen updates stay a single read.
+	for _, other := range session.dirty {
+		if other.Contains(rect) {
+			session.pictureMu.Unlock()
+			session.wake()
+			return
+		}
+	}
+	kept := session.dirty[:0]
+	for _, other := range session.dirty {
+		if !rect.Contains(other) {
+			kept = append(kept, other)
+		}
+	}
+	session.dirty = kept
 	if len(session.dirty) >= maxDirty {
-		union := desktop.Rect{X: x, Y: y, Width: width, Height: height}
+		union := rect
 		for _, other := range session.dirty {
 			union = union.Union(other)
 		}
 		session.dirty = append(session.dirty[:0], union)
 	} else {
-		session.dirty = append(session.dirty, desktop.Rect{X: x, Y: y, Width: width, Height: height})
+		session.dirty = append(session.dirty, rect)
 	}
 	session.pictureMu.Unlock()
 	session.wake()

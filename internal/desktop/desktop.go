@@ -18,6 +18,12 @@ type Rect struct{ X, Y, Width, Height int }
 // Empty reports whether the rectangle covers nothing.
 func (r Rect) Empty() bool { return r.Width <= 0 || r.Height <= 0 }
 
+// Contains reports whether other lies entirely inside r.
+func (r Rect) Contains(other Rect) bool {
+	return other.X >= r.X && other.Y >= r.Y &&
+		other.X+other.Width <= r.X+r.Width && other.Y+other.Height <= r.Y+r.Height
+}
+
 // Union is the smallest rectangle holding both.
 func (r Rect) Union(other Rect) Rect {
 	switch {

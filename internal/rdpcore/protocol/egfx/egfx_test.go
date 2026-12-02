@@ -1226,3 +1226,63 @@ func testProgressiveRegion(tileType uint16, tileBody []byte) []byte {
 	region = append(region, tile...)
 	return testProgressiveBlock(testProgressiveRegionBlock, region)
 }
+
+// A server that codes the whole surface and names only the changed part sends
+// a picture addressed in surface coordinates: the rectangle's pixels must come
+// from where the rectangle lies, not from the picture's top-left corner.
+func TestAVC420SurfaceSizedPictureIsReadAtTheRegion(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	const size = 8
+	pix := make([]byte, size*size*4)
+	for i := 0; i < len(pix); i += 4 {
+		pix[i], pix[i+3] = byte(i/4), 255
+	}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		return &fakeH264Decoder{pix: pix, stride: size * 4, width: size, height: size}, nil
+	})
+	type update struct{ x, y, w, h int }
+	var updates []update
+	h.OnStridedBitmap(func(_ uint16, x, y, w, hh int, _ []byte, _ int) { updates = append(updates, update{x, y, w, hh}) })
+	createData := make([]byte, 7)
+	binary.LittleEndian.PutUint16(createData[0:2], 1)
+	binary.LittleEndian.PutUint16(createData[2:4], size)
+	binary.LittleEndian.PutUint16(createData[4:6], size)
+	createData[6] = PixelFormatXRGB8888
+	h.handleCreateSurface(createData)
+
+	// Destination (2,3)-(6,7), one region (4,4)-(6,6) inside it.
+	nal := []byte{0, 0, 0, 1, 0x65, 0xAA}
+	meta := make([]byte, 14+len(nal))
+	binary.LittleEndian.PutUint32(meta[0:4], 1)
+	for i, v := range []uint16{4, 4, 6, 6} {
+		binary.LittleEndian.PutUint16(meta[4+i*2:], v)
+	}
+	copy(meta[14:], nal)
+	wire := make([]byte, 17+len(meta))
+	binary.LittleEndian.PutUint16(wire[0:2], 1)
+	binary.LittleEndian.PutUint16(wire[2:4], CodecAVC420)
+	wire[4] = PixelFormatXRGB8888
+	for i, v := range []uint16{2, 3, 6, 7} {
+		binary.LittleEndian.PutUint16(wire[5+i*2:], v)
+	}
+	binary.LittleEndian.PutUint32(wire[13:17], uint32(len(meta)))
+	copy(wire[17:], meta)
+	h.handleWireToSurface1(wire)
+
+	if len(updates) != 1 || updates[0] != (update{4, 4, 2, 2}) {
+		t.Fatalf("updates = %v, want one at 4,4 2x2", updates)
+	}
+	surf := h.surfaces[1]
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			got := surf.Data[(y*size+x)*4]
+			inside := x >= 4 && x < 6 && y >= 4 && y < 6
+			if inside && got != pix[(y*size+x)*4] {
+				t.Fatalf("pixel %d,%d = %d, want the picture's own %d", x, y, got, pix[(y*size+x)*4])
+			}
+			if !inside && got != 0xFF {
+				t.Fatalf("pixel %d,%d outside the region was modified", x, y)
+			}
+		}
+	}
+}

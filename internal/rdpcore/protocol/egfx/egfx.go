@@ -390,7 +390,7 @@ func (h *Handler) SetH264DecoderFactory(factory H264DecoderFactory) {
 // decodeAVC420 decodes one AVC420 access unit and blits the picture into its
 // surface, so the picture takes the same surface-to-output and dirty-rectangle
 // path as every other codec.
-func (h *Handler) decodeAVC420(surfID uint16, left, top, right, bottom int, accessUnit []byte) {
+func (h *Handler) decodeAVC420(surfID uint16, left, top, right, bottom int, regions []H264Region, accessUnit []byte) {
 	surf := h.surfaces[surfID]
 	if surf == nil || len(accessUnit) == 0 {
 		return
@@ -416,31 +416,60 @@ func (h *Handler) decodeAVC420(surfID uint16, left, top, right, bottom int, acce
 	if width <= 0 || height <= 0 || len(pix) == 0 {
 		return
 	}
-	// The decoded picture covers the PDU's destination rectangle. Clip to it
-	// and to the surface; a picture of another size is kept to the top-left
-	// of that rectangle rather than stretched.
-	w := min(width, right-left, int(surf.Width)-left)
-	hh := min(height, bottom-top, int(surf.Height)-top)
-	if w <= 0 || hh <= 0 {
-		return
-	}
-	if stride < w*4 || len(pix) < stride*hh {
+	// A picture reaching the destination rectangle's far edge is addressed in
+	// surface coordinates (MS-RDPEGFX 2.2.4.4): the encoder codes the whole
+	// surface and the PDU names the part that changed, so the rectangle is
+	// read from the picture where it lies. Anything smaller can only be the
+	// rectangle's own content and is placed at its top-left corner.
+	if stride < width*4 || len(pix) < stride*height {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "H.264 picture buffer too short",
-			slog.Int("stride", stride), slog.Int("width", w), slog.Int("height", hh), slog.Int("bytes", len(pix)))
+			slog.Int("stride", stride), slog.Int("width", width), slog.Int("height", height), slog.Int("bytes", len(pix)))
 		return
 	}
-	if width != right-left || height != bottom-top {
-		h.log.LogAttrs(context.Background(), slog.LevelDebug, "H.264 picture size differs from its destination rectangle",
-			slog.Int("surfaceId", int(surfID)), slog.Int("width", width), slog.Int("height", height),
-			slog.Int("destWidth", right-left), slog.Int("destHeight", bottom-top))
+	dest := clipRect(left, top, right, bottom, int(surf.Width), int(surf.Height))
+	if width >= right && height >= bottom {
+		if len(regions) == 0 {
+			h.blitAVCRect(surfID, surf, pix, stride, width, height, 0, 0, dest)
+			return
+		}
+		for _, r := range regions {
+			// Regions that fall outside the rectangle are not part of this update.
+			rect := clipRect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), dest.right, dest.bottom)
+			rect.left, rect.top = max(rect.left, dest.left), max(rect.top, dest.top)
+			h.blitAVCRect(surfID, surf, pix, stride, width, height, 0, 0, rect)
+		}
+		return
+	}
+	h.log.LogAttrs(context.Background(), slog.LevelDebug, "H.264 picture is local to its destination rectangle",
+		slog.Int("surfaceId", int(surfID)), slog.Int("width", width), slog.Int("height", height),
+		slog.Int("destWidth", right-left), slog.Int("destHeight", bottom-top))
+	h.blitAVCRect(surfID, surf, pix, stride, width, height, left, top, dest)
+}
+
+// avcRect is a half-open rectangle in surface coordinates.
+type avcRect struct{ left, top, right, bottom int }
+
+// clipRect limits a rectangle to [0,maxX) x [0,maxY).
+func clipRect(left, top, right, bottom, maxX, maxY int) avcRect {
+	return avcRect{max(left, 0), max(top, 0), min(right, maxX), min(bottom, maxY)}
+}
+
+// blitAVCRect copies rect from the decoded picture into the surface. The
+// picture's pixel for surface point (x, y) sits at (x-originX, y-originY).
+func (h *Handler) blitAVCRect(surfID uint16, surf *Surface, pix []byte, stride, width, height, originX, originY int, rect avcRect) {
+	x1, y1 := max(rect.left, originX), max(rect.top, originY)
+	x2, y2 := min(rect.right, originX+width), min(rect.bottom, originY+height)
+	if x2 <= x1 || y2 <= y1 {
+		return
 	}
 	dstStride := int(surf.Width) * 4
-	for row := 0; row < hh; row++ {
-		dstOff := (top+row)*dstStride + left*4
-		srcOff := row * stride
-		copy(surf.Data[dstOff:dstOff+w*4], pix[srcOff:srcOff+w*4])
+	n := (x2 - x1) * 4
+	for y := y1; y < y2; y++ {
+		dstOff := y*dstStride + x1*4
+		srcOff := (y-originY)*stride + (x1-originX)*4
+		copy(surf.Data[dstOff:dstOff+n], pix[srcOff:srcOff+n])
 	}
-	h.notifyBitmap(surfID, left, top, w, hh)
+	h.notifyBitmap(surfID, x1, y1, x2-x1, y2-y1)
 }
 
 // dropH264Decoder closes and forgets a surface's decoder. The caller holds
@@ -1173,7 +1202,7 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 			return
 		}
 		if h.h264Factory != nil {
-			h.decodeAVC420(surfId, left, top, right, bottom, nalData)
+			h.decodeAVC420(surfId, left, top, right, bottom, regions, nalData)
 			return
 		}
 		if h.onH264Frame == nil {

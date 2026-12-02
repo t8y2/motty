@@ -103,3 +103,25 @@ func TestAudioOptionsReachTheRDPClient(t *testing.T) {
 		t.Fatalf("enabled audio options missing callbacks: Sound=%v AudioInput=%v", config.Sound != nil, config.AudioInput != nil)
 	}
 }
+
+func TestMarkDirtyKeepsOnlyUncoveredRects(t *testing.T) {
+	session := &Session{}
+	full := desktop.Rect{Width: 100, Height: 100}
+	for range 20 {
+		session.markDirty(0, 0, 100, 100)
+	}
+	if len(session.dirty) != 1 || session.dirty[0] != full {
+		t.Fatalf("repeated full updates = %v, want one", session.dirty)
+	}
+	session.markDirty(10, 10, 5, 5)
+	if len(session.dirty) != 1 {
+		t.Fatalf("a covered rect was kept: %v", session.dirty)
+	}
+	session = &Session{}
+	session.markDirty(10, 10, 5, 5)
+	session.markDirty(30, 30, 5, 5)
+	session.markDirty(0, 0, 100, 100)
+	if len(session.dirty) != 1 || session.dirty[0] != full {
+		t.Fatalf("covering rect left %v", session.dirty)
+	}
+}
