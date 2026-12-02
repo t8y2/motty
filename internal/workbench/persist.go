@@ -748,13 +748,7 @@ func (state *State) snapshot() savedState {
 	if state.localProxyPortSet {
 		saved.LocalProxyPort = int(state.localProxyPort)
 	}
-	if frame, ok := state.savedWindowFrame(); ok {
-		saved.WindowX = int(math.Round(float64(frame.X)))
-		saved.WindowY = int(math.Round(float64(frame.Y)))
-		saved.WindowWidth = int(math.Round(float64(frame.Width)))
-		saved.WindowHeight = int(math.Round(float64(frame.Height)))
-	}
-	saved.WindowMaximized = state.savedWindowMaximized()
+	state.saveWindowPlacement(&saved)
 	saved.HighlightOff = state.highlighting.off
 	saved.Highlights = state.savedHighlightRules()
 	saved.Autofill = state.savedAutofillRules()
@@ -1299,6 +1293,16 @@ func (state *State) restoreLocal(saved savedState) {
 	if !state.profileDeferred {
 		state.restoreWindowPlacement(saved)
 	}
+}
+
+func (state *State) saveWindowPlacement(saved *savedState) {
+	if frame, ok := state.savedWindowFrame(); ok {
+		saved.WindowX = int(math.Round(float64(frame.X)))
+		saved.WindowY = int(math.Round(float64(frame.Y)))
+		saved.WindowWidth = int(math.Round(float64(frame.Width)))
+		saved.WindowHeight = int(math.Round(float64(frame.Height)))
+	}
+	saved.WindowMaximized = state.savedWindowMaximized()
 }
 
 func (state *State) restoreWindowPlacement(saved savedState) {

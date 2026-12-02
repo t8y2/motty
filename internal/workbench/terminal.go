@@ -2058,7 +2058,7 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	}
 	geometry := state.layoutForSession(session.ID)
 	cursor := t.screen.Cursor()
-	if _, _, cells, ok := t.prediction.overlay(state.now()); ok {
+	if _, cells, ok := t.prediction.overlay(state.now()); ok {
 		cursor.X += cells
 	}
 	cells := 1

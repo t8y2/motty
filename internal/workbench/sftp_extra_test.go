@@ -337,7 +337,7 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	if saved.SFTPParallel != 4 || saved.SFTPKeepTimes != "off" || saved.SFTPFollow != "" ||
-		saved.SFTPColumns != "name:1,size:0,modified:1" || saved.SFTPDownloadDirectory != downloadDirectory {
+		saved.SFTPColumns != "name:1,size:0,modified:1,owner:0,group:0,permissions:0" || saved.SFTPDownloadDirectory != downloadDirectory {
 		t.Fatalf("saved = %d %q %q %q %q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow, saved.SFTPColumns, saved.SFTPDownloadDirectory)
 	}
 	restarted := newTestState(t, state.options)
@@ -370,7 +370,7 @@ func TestSFTPColumnSettingsReorderFromTheKeyboardAndSave(t *testing.T) {
 	if !result.Handled || result.Focus != row.ID {
 		t.Fatalf("keyboard move = %+v", result)
 	}
-	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1"; got != want {
+	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1,owner:0,group:0,permissions:0"; got != want {
 		t.Fatalf("column order = %q, want %q", got, want)
 	}
 	saved, _, err := loadState(state.options.StatePath)

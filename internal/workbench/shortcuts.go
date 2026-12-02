@@ -243,14 +243,14 @@ func labelFor(action shortcutAction, chord keymap.Chord) string {
 	return chordLabel(chord)
 }
 
-// validForSnippet is Valid with one more rule. Control alone is how a terminal
-// reads its own keys (Ctrl+R searches history, Ctrl+D ends input), so where
-// Command is not the modifier a snippet chord needs Shift or Alt as well.
+// validForSnippet is Valid with one more rule: a snippet shortcut needs a
+// modifier, because a bare character would replace typing in the terminal.
+// Control, Alt and Command all qualify. Which of those keys a shell also reads
+// is the user's call: the editor warns when the chord is one the terminal would
+// otherwise receive, rather than refusing it.
 func validForSnippet(chord keymap.Chord) bool {
-	printable := chord.Char >= 'a' && chord.Char <= 'z' || chord.Char >= '0' && chord.Char <= '9' || chord.Char == '=' || chord.Char == '-'
-	return chord.Valid() && printable && chord.Key == gfx.KeyUnknown &&
-		chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 &&
-		chord.Modifiers&(gfx.ModifierMeta|gfx.ModifierShift|gfx.ModifierAlt) != 0
+	return chord.Valid() && chord.Key == gfx.KeyUnknown &&
+		chord.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt|gfx.ModifierMeta) != 0
 }
 
 // validForAcceptSuggestion is Valid with the rule the terminal's key path adds:

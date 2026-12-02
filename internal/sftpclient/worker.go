@@ -461,9 +461,9 @@ type Worker struct {
 	// cancelGrace is how long a canceled upload may take to stop on its own
 	// before the connection is dropped (uploadCancelGrace).
 	cancelGrace time.Duration
-	// finalizeTimeout bounds each request that commits an upload: flush, close,
-	// chmod, times and rename. A server that never answers one of them must not
-	// leave the transfer at "finishing" forever.
+	// finalizeTimeout bounds each request that commits an upload: close, chmod,
+	// times and rename. A server that never answers one of them must not leave
+	// the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
 	// ids are the user and group names the server's account files gave, read
 	// once, on the first listing.
@@ -2741,8 +2741,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 			}
 		}
 		opts := uploadStreamOptions{
-			skipSync: true,
-			stop:     stop,
+			stop: stop,
 		}
 		if !retrying {
 			if gate != nil {
@@ -2994,7 +2993,6 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 }
 
 type uploadStreamOptions struct {
-	skipSync      bool
 	stop          <-chan struct{}
 	onBackoff     func()
 	finalInfo     os.FileInfo
@@ -3177,15 +3175,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			finalizeTimer.Stop()
 		}
 	}()
-	// fsync@openssh.com only asks the server to commit to disk early; close
-	// still reports a failed write and OpenSSH's sftp does not fsync a put by
-	// default. Directory batch uploads skip per-file fsync so thousands of
-	// small files do not each pay an extra round trip and journal barrier.
-	if !opts.skipSync {
-		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "flush", destination.Sync); errors.Is(err, ErrUploadFinalizeTimeout) {
-			return written, resumed, err
-		}
-	}
+	// The upload commits with close and rename; it does not ask the server to
+	// fsync. OpenSSH's sftp does not fsync a put either, and fsync@openssh.com
+	// is an optional extension a gateway can advertise without ever answering:
+	// pkg/sftp waits for that reply with no way to cancel only that request, so
+	// asking for it turns a completed upload into a finalization timeout whose
+	// only escape is discarding the whole subsystem.
 	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "close", destination.Close); err != nil {
 		return written, resumed, err
 	}

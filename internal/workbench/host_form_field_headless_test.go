@@ -94,3 +94,56 @@ func TestHostFormProxyAndJumpRowsHeadlessGeometry(t *testing.T) {
 		})
 	}
 }
+
+func TestClearHostJumpRoutePersistsDirectConnection(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	target := hostByLabel(t, state, "Production")
+	jump := hostByLabel(t, state, "Staging")
+	other := hostByLabel(t, state, "Router")
+	addProxyRoute(t, state, target.ID, jump.ID)
+	otherRoute := addProxyRoute(t, state, other.ID, jump.ID)
+	state.Click(hitHosts)
+	state.openEditHostID(target.ID)
+	view := openPickerView(t, state, 1)
+	focusFormHit(t, state, view, hitHostJumpConfigure)
+	clickFormHit(t, view, hitHostJumpConfigure)
+
+	clear := func() {
+		t.Helper()
+		if err := view.ClickLabel("Clear jump host"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear()
+	clickFormHit(t, view, hitProxyDeleteConfirmCancel)
+	if _, exists := state.proxyRouteForTarget(target.ID); !exists {
+		t.Fatal("canceling cleared the route")
+	}
+	clear()
+	clickFormHit(t, view, hitProxyDeleteConfirmSubmit)
+	if state.modal != modalNewHost || state.hostDialogID != target.ID {
+		t.Fatal("clearing did not return to the target host form")
+	}
+	clickFormHit(t, view, hitDialogCancel)
+
+	reopened := newTestState(t, options)
+	reopened.openEditHostID(target.ID)
+	view = openPickerView(t, reopened, 1)
+	focusFormHit(t, reopened, view, hitHostJumpConfigure)
+	if err := view.Expect("text", "Direct: no other host in between."); err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.proxies) != 1 || reopened.proxies[0].ID != otherRoute.ID {
+		t.Fatalf("persisted routes = %+v, want only route %d", reopened.proxies, otherRoute.ID)
+	}
+	clickFormHit(t, view, hitDialogCancel)
+	reopened.selectedHostID = target.ID
+	openHost(reopened)
+	if len(world.configs) != 1 || world.configs[0].Host != target.Address || len(world.configs[0].ProxyJumps) != 0 {
+		t.Fatalf("connection configs = %+v, want one direct connection to %s", world.configs, target.Address)
+	}
+}

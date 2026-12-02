@@ -474,7 +474,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
-	predictionText, predictionRuns, predictionCells, predicting := t.prediction.overlay(state.now())
+	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -550,6 +550,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
 	}
+	var predictedRow *rowEntry
+	if predicting && cursor.Y < rows {
+		cursorCol := -1
+		if block {
+			cursorCol = caretX
+		}
+		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+	}
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
@@ -557,7 +565,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		line := t.presentedRow(row)
 		t.rowIDs[row] = line.ID
-		entry := t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+		var entry *rowEntry
+		if predictedRow != nil && row == cursor.Y {
+			entry = predictedRow
+		} else {
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+		}
 		y := geometry.top + float32(row)*cellHeight
 		for _, span := range entry.spans {
 			// Viva snaps each rectangle to the device pixel grid (Fill), the
@@ -585,7 +598,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block && row == cursor.Y {
 			column = caretX
 		}
-		entry := t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+		var entry *rowEntry
+		if predictedRow != nil && row == cursor.Y {
+			entry = predictedRow
+		} else {
+			entry = t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+		}
 		y := geometry.top + float32(row)*cellHeight
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
 			canvas.Fill(selected, withAlpha(pal.termFG, 0.25))
@@ -627,20 +645,6 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		state.paintTerminalImages(canvas, t, geometry, false, t.rowIDs)
 	}
 	t.cache.end(rows)
-	if predicting && cursor.Y < rows {
-		// Typed text the server has not echoed yet, drawn at once over the cursor
-		// cell and the cells after it in the terminal's own color, so the echo
-		// that replaces it changes nothing a reader could see. The block cursor
-		// stays visible past the text. It never enters the terminal's own buffer.
-		x := geometry.left + float32(cursor.X)*cellWidth
-		y := geometry.top + float32(cursor.Y)*cellHeight
-		width := float32(predictionCells) * cellWidth
-		canvas.Fill(gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}, pal.terminal)
-		for index := range predictionRuns {
-			predictionRuns[index].Color = pal.termFG
-		}
-		canvas.LabelRuns(predictionText, gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}, style, cellWidth, predictionRuns)
-	}
 
 	if cursor.Visible && cursor.Y < rows {
 		cursorColor := pal.cursor

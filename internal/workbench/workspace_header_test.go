@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -174,6 +175,43 @@ func TestWorkspaceHeaderNarrowWindowKeepsControlsInsideBounds(t *testing.T) {
 			hit.Bounds.Y < windowBarHeight || hit.Bounds.Y+hit.Bounds.Height > windowBarHeight+workspaceHeaderHeight {
 			t.Fatalf("narrow header control %d is outside its bar: %+v", id, hit.Bounds)
 		}
+	}
+}
+
+func TestWorkspaceHeaderActionButtonsDoNotClipLabels(t *testing.T) {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		t.Run(lang.String(), func(t *testing.T) {
+			_, options := newWorld(t)
+			state := newTestState(t, options)
+			state.messages = i18n.For(lang)
+			launchTemporaryWorkspace(t, state, 0, 1)
+
+			canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+			wantLabels := []string{
+				state.messages.WorkspaceDraftSave,
+				state.messages.WorkspaceHeaderBroadcast,
+				state.messages.WorkspaceHeaderLayout,
+			}
+			for _, label := range wantLabels {
+				found := false
+				for _, text := range canvas.Texts() {
+					if text.Value != label {
+						continue
+					}
+					found = true
+					if text.HasClip {
+						t.Fatalf("header button label %q was clipped: %+v", label, text)
+					}
+					need := canvas.TextWidthWeight(text.Value, text.Style.Size, text.Style.Weight)
+					if text.Bounds.Width+0.01 < need {
+						t.Fatalf("header button label %q width %.2f < needed %.2f", label, text.Bounds.Width, need)
+					}
+				}
+				if !found {
+					t.Fatalf("header button label %q not rendered in canvas texts", label)
+				}
+			}
+		})
 	}
 }
 

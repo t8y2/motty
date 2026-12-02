@@ -289,6 +289,71 @@ func TestAProgramPromptStillRefusesWithoutShellIntegration(t *testing.T) {
 	}
 }
 
+// An integrated shell whose theme uses a bare ">" prompt (such as Powerlevel10k
+// in ASCII mode) still has authoritative OSC 133;A/B ownership, so automatic
+// completion, the shortcut and inline ghost all work across prompts without
+// weakening ProgramPrompt("> ") for unintegrated REPLs or PS2 continuations
+// (issue #1445).
+func TestIntegratedAnglePromptOffersCompletionsAcrossPrompts(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.on = true
+	w.state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(w.session): {{Command: "git status"}},
+	}
+	sendAnglePrompt := func() {
+		w.shell.say(folderSyncMarker(w.session, "D;0") + folderSyncMarker(w.session, "A") + "\r\n> " + folderSyncMarker(w.session, "B"))
+		w.state.Wake()
+	}
+
+	// First and second commands at an integrated "> " prompt.
+	sendAnglePrompt()
+	w.type_("git s")
+	if !w.state.completionEligible(w.session) {
+		t.Fatal("first integrated '>' prompt is not eligible for completion")
+	}
+	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "tatus" {
+		t.Fatalf("first prompt ghost = %q, %v; want %q, true", rest, ok, "tatus")
+	}
+	w.type_("\r")
+	w.shell.say(folderSyncMarker(w.session, "C"))
+	w.state.Wake()
+
+	// Second prompt: list mode + shortcut + ghost all keep working.
+	sendAnglePrompt()
+	w.state.history.inlineOff = true
+	w.type_("git s")
+	waitCompletionList(t, w)
+	if !w.state.completion.list.auto {
+		t.Fatal("second integrated '>' prompt did not open automatic list")
+	}
+	w.state.closeCompletionList()
+	w.state.openCompletions()
+	if !w.state.completion.list.active {
+		t.Fatal("second integrated '>' prompt did not open shortcut list")
+	}
+	w.state.closeCompletionList()
+	w.state.history.inlineOff = false
+	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "tatus" {
+		t.Fatalf("second prompt ghost = %q, %v; want %q, true", rest, ok, "tatus")
+	}
+
+	// A bare "> " without 133;B (e.g. Node REPL or PS2) is still refused.
+	w.type_("\r")
+	w.shell.say(folderSyncMarker(w.session, "C") + "\r\n> ")
+	w.state.Wake()
+	w.type_("git s")
+	if w.state.completionEligible(w.session) {
+		t.Fatal("bare '>' without 133;B was taken for a shell prompt")
+	}
+	w.state.openCompletions()
+	if w.state.completion.list.active {
+		t.Fatal("the list opened at an unintegrated '>' prompt")
+	}
+	if rest, ok := w.state.commandGhost(w.session); ok {
+		t.Fatalf("the ghost offered %q at an unintegrated '>' prompt", rest)
+	}
+}
+
 func TestCompletionListInsertsOnlyTheSuffix(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.type_("git s")

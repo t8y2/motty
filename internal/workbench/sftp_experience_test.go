@@ -102,7 +102,7 @@ func TestSFTPColumnOrderAppliesToSidebarAndDetachedWindow(t *testing.T) {
 	if !state.sftpColumns.moveOptional(1, 2) {
 		t.Fatal("the size column did not move after modified time")
 	}
-	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1"; got != want {
+	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1,owner:0,group:0,permissions:0"; got != want {
 		t.Fatalf("column order = %q, want %q", got, want)
 	}
 
@@ -126,7 +126,7 @@ func TestSFTPColumnOrderAppliesToSidebarAndDetachedWindow(t *testing.T) {
 
 func TestSFTPColumnPreferencesKeepNameFirstAndIgnoreInvalidEntries(t *testing.T) {
 	columns := restoreSFTPColumnPreferences("modified:false,size:true,name:false,size:true,unknown:true")
-	if got, want := columns.String(), "name:1,modified:0,size:1"; got != want {
+	if got, want := columns.String(), "name:1,modified:0,size:1,owner:0,group:0,permissions:0"; got != want {
 		t.Fatalf("normalized columns = %q, want %q", got, want)
 	}
 	if !columns.enabled(sftpColumnName) || columns.enabled(sftpColumnModified) || !columns.enabled(sftpColumnSize) {
@@ -145,7 +145,7 @@ func TestSFTPColumnAndDownloadSettingsPersistAndUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.SFTPColumns != "name:1,size:0,modified:1" || saved.SFTPDownloadDirectory != state.sftpDownloadDirectory {
+	if saved.SFTPColumns != "name:1,size:0,modified:1,owner:0,group:0,permissions:0" || saved.SFTPDownloadDirectory != state.sftpDownloadDirectory {
 		t.Fatalf("saved columns=%q directory=%q", saved.SFTPColumns, saved.SFTPDownloadDirectory)
 	}
 	restored, _, err := loadState(options.StatePath)

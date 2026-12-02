@@ -5,7 +5,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/term"
 )
 
@@ -94,9 +93,7 @@ type terminalPrediction struct {
 	echo  time.Duration
 	shown bool
 
-	text     string
-	runs     [maxTerminalPredictionBytes]gfx.TextRun
-	runCount int
+	text string
 
 	// inputID is the newest input event this guess carries, and ackedInput the
 	// newest the transport's server acknowledged. linkAlive says the transport
@@ -117,7 +114,6 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.confirmed = 0
 	prediction.trustedUntil = 0
 	prediction.text = ""
-	prediction.runCount = 0
 	prediction.inputID = 0
 	return changed
 }
@@ -205,11 +201,11 @@ func (prediction *terminalPrediction) expiry(now time.Duration) (time.Duration, 
 	return prediction.staleAfter() - (now - prediction.chunkAt[0]), true
 }
 
-func (prediction *terminalPrediction) overlay(now time.Duration) (string, []gfx.TextRun, int, bool) {
+func (prediction *terminalPrediction) overlay(now time.Duration) (string, int, bool) {
 	if !prediction.visibleAt(now) {
-		return "", nil, 0, false
+		return "", 0, false
 	}
-	return prediction.text, prediction.runs[:prediction.runCount], prediction.cells, true
+	return prediction.text, prediction.cells, true
 }
 
 // input records accepted printable input; proof says the shell's prompt proof
@@ -366,18 +362,6 @@ func (prediction *terminalPrediction) judgeLink() {
 
 func (prediction *terminalPrediction) rebuild() {
 	prediction.text = string(prediction.data[:prediction.length])
-	prediction.runCount = 0
-	column := 0
-	for offset := 0; offset < prediction.length; {
-		r, size := utf8.DecodeRune(prediction.data[offset:prediction.length])
-		width := term.Width(r)
-		prediction.runs[prediction.runCount] = gfx.TextRun{
-			Column: int32(column), Bytes: int32(size), Cells: int32(width),
-		}
-		prediction.runCount++
-		offset += size
-		column += width
-	}
 }
 
 func predictionContextSafe(screen *term.Terminal) bool {

@@ -48,11 +48,17 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 			return 1
 		}
 		result := 0
-		switch order.column {
-		case 1:
+		switch sftpColumnKey(order.column) {
+		case sftpColumnSize:
 			result = cmp.Compare(a.entry.Size, b.entry.Size)
-		case 2:
+		case sftpColumnModified:
 			result = a.entry.ModTime.Compare(b.entry.ModTime)
+		case sftpColumnOwner:
+			result = compareSFTPOwnership(a.entry.Owner, b.entry.Owner, a.entry.UID, b.entry.UID, a.entry.HasOwner, b.entry.HasOwner)
+		case sftpColumnGroup:
+			result = compareSFTPOwnership(a.entry.Group, b.entry.Group, a.entry.GID, b.entry.GID, a.entry.HasOwner, b.entry.HasOwner)
+		case sftpColumnPermissions:
+			result = strings.Compare(a.columnText(sftpColumnPermissions), b.columnText(sftpColumnPermissions))
 		default:
 			result = strings.Compare(a.sortName, b.sortName)
 		}
@@ -107,4 +113,17 @@ func (state *State) sftpSession(view *sftpView) (*Session, bool) {
 		}
 	}
 	return nil, false
+}
+
+func compareSFTPOwnership(a, b string, aid, bid uint32, aKnown, bKnown bool) int {
+	if aKnown != bKnown {
+		if aKnown {
+			return 1
+		}
+		return -1
+	}
+	if a != b {
+		return strings.Compare(a, b)
+	}
+	return cmp.Compare(aid, bid)
 }
