@@ -268,16 +268,14 @@ func TestMultilineLoginCommandWaitsPastSuEchoAndAuthDelayAndStopsOnAuthFailure(t
 }
 
 func TestSwitchesInteractiveShellClassification(t *testing.T) {
-	for _, cmd := range []string{"su", "su -", "su - root", "command su - root", "builtin su root", "sudo -i", "sudo -s", "sudo --login", "sudo -u root -i", "sudo -u root su -"} {
+	for _, cmd := range []string{"su", "su -", "su - root", "command su - root", "builtin su root", "sudo -i", "sudo -s", "sudo --login", "sudo -u root -i", "sudo -u root su -", "sudo -is", "sudo -u root -s", "sudo -i -u root"} {
 		if !switchesInteractiveShell(cmd) {
 			t.Fatalf("switchesInteractiveShell(%q) = false, want true", cmd)
 		}
 	}
-	for _, cmd := range []string{"su -c id", "su - root -c 'ls /root'", "su --command=whoami", "sudo ls -la", "sudo -u root su -c id", "cd /srv", "echo su"} {
+	for _, cmd := range []string{"su -c id", "su - root -c 'ls /root'", "su --command=whoami", "sudo ls -la", "sudo -u root su -c id", "sudo -i ls", "sudo -s id -u", "sudo --login whoami", "sudo -usam ls", "sudo -i -- ls", "cd /srv", "echo su"} {
 		if switchesInteractiveShell(cmd) {
 			t.Fatalf("switchesInteractiveShell(%q) = true, want false", cmd)
 		}
 	}
 }
-
-

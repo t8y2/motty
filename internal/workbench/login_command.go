@@ -335,7 +335,12 @@ func suHasCommandFlag(args []string) bool {
 	return false
 }
 
+// sudoStartsInteractiveShell reports whether a sudo command line leaves the user
+// in an interactive shell: -i, -s, --login or --shell with no command after the
+// options, or "sudo su" without a command flag. "sudo -i ls" runs one command
+// and returns to the integrated shell.
 func sudoStartsInteractiveShell(args []string) bool {
+	interactive := false
 	takesValue := false
 	for i, arg := range args {
 		if takesValue {
@@ -343,28 +348,36 @@ func sudoStartsInteractiveShell(args []string) bool {
 			continue
 		}
 		if arg == "--" {
-			return false
+			return interactive && i+1 >= len(args)
 		}
 		if strings.HasPrefix(arg, "--") {
 			if arg == "--login" || arg == "--shell" {
-				return true
+				interactive = true
 			}
 			continue
 		}
 		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
 			flags := arg[1:]
-			if strings.ContainsAny(flags, "is") {
-				return true
-			}
-			last := flags[len(flags)-1]
-			if strings.ContainsRune("uUgCpTh", rune(last)) {
-				takesValue = true
+			for at, flag := range flags {
+				if flag == 'i' || flag == 's' {
+					interactive = true
+					continue
+				}
+				if strings.ContainsRune("uUgCpTh", flag) {
+					// The rest of the word is this option's value; at the end
+					// of the word the next word is.
+					takesValue = at == len(flags)-1
+					break
+				}
 			}
 			continue
 		}
+		if interactive {
+			return false // a command follows the shell flag
+		}
 		return arg == "su" && !suHasCommandFlag(args[i+1:])
 	}
-	return false
+	return interactive
 }
 
 func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
