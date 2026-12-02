@@ -166,6 +166,7 @@ type ToolsMessages struct {
 	SnippetShortcutRecording  string
 	SnippetShortcutClear      string
 	SnippetShortcutInvalid    string
+	SnippetShortcutWarn       string // the terminal reads the bound key too
 	SnippetErrorName          string
 	SnippetErrorCommand       string
 	SnippetErrorTooLong       string

@@ -14,6 +14,9 @@ const (
 	sftpColumnName sftpColumnKey = iota
 	sftpColumnSize
 	sftpColumnModified
+	sftpColumnOwner
+	sftpColumnGroup
+	sftpColumnPermissions
 	sftpColumnCount
 )
 
@@ -33,6 +36,7 @@ func defaultSFTPColumnPreferences() sftpColumnPreferences {
 		{Key: sftpColumnName, Enabled: true},
 		{Key: sftpColumnSize, Enabled: true},
 		{Key: sftpColumnModified, Enabled: true},
+		{Key: sftpColumnOwner}, {Key: sftpColumnGroup}, {Key: sftpColumnPermissions},
 	}}
 }
 
@@ -112,26 +116,17 @@ func (prefs sftpColumnPreferences) String() string {
 	return strings.Join(values[:], ",")
 }
 
+var sftpColumnNames = [sftpColumnCount]string{"name", "size", "modified", "owner", "group", "permissions"}
+
 func sftpColumnKeyName(key sftpColumnKey) string {
-	switch key {
-	case sftpColumnName:
-		return "name"
-	case sftpColumnSize:
-		return "size"
-	case sftpColumnModified:
-		return "modified"
-	}
-	return ""
+	return sftpColumnNames[key]
 }
 
 func sftpColumnKeyFromName(value string) (sftpColumnKey, bool) {
-	switch value {
-	case "name":
-		return sftpColumnName, true
-	case "size":
-		return sftpColumnSize, true
-	case "modified":
-		return sftpColumnModified, true
+	for key, name := range sftpColumnNames {
+		if name == value {
+			return sftpColumnKey(key), true
+		}
 	}
 	return 0, false
 }
@@ -179,7 +174,7 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 	if recognized == 0 {
 		return defaultSFTPColumnPreferences()
 	}
-	for _, key := range [...]sftpColumnKey{sftpColumnSize, sftpColumnModified} {
+	for key := sftpColumnSize; key < sftpColumnCount; key++ {
 		if seen[key] {
 			continue
 		}

@@ -148,9 +148,10 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 	if _, err = worker.copy(temporary, bytes.NewReader(content), generation, 0, 0, 0, 0); err != nil {
 		return err
 	}
-	if err = temporary.Sync(); err != nil && !isUnsupportedSFTP(err) {
-		return err
-	}
+	// Close and rename publish the new bytes; the save does not ask the server
+	// to fsync. fsync@openssh.com is optional and a gateway can advertise it
+	// without answering, which would stall this worker with no request to
+	// cancel, as it did for uploads.
 	if err = temporary.Close(); err != nil {
 		return err
 	}
@@ -194,9 +195,6 @@ func (worker *Worker) replaceDocumentInPlace(client Remote, advanced transferRem
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	if _, err = worker.copy(file, bytes.NewReader(content), generation, 0, 0, 0, 0); err != nil {
-		return err
-	}
-	if err = file.Sync(); err != nil && !isUnsupportedSFTP(err) {
 		return err
 	}
 	return nil

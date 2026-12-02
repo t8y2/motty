@@ -29,8 +29,22 @@ func (state *State) sftpColumnLabel(key sftpColumnKey) string {
 		return m.FilesColumnSize
 	case sftpColumnModified:
 		return m.FilesColumnModified
+	case sftpColumnOwner:
+		return state.messages.SFTPWindow.PropertiesOwner
+	case sftpColumnGroup:
+		return state.messages.SFTPWindow.PropertiesGroup
+	case sftpColumnPermissions:
+		return state.messages.SFTPWindow.PropertiesPermissions
 	}
 	return ""
+}
+
+// The file list calls its first column "Name"; the settings dialog may be more descriptive.
+func (state *State) sftpColumnHeaderLabel(key sftpColumnKey) string {
+	if key == sftpColumnName {
+		return state.messages.SFTPWindow.Name
+	}
+	return state.sftpColumnLabel(key)
 }
 
 func (state *State) openSFTPColumnSettings() {

@@ -59,7 +59,7 @@ func TestHeadlessTerminalPredictionAppearsAfterVerifiedRemoteEcho(t *testing.T) 
 	if err := session.Type("deploy"); err != nil {
 		t.Fatal(err)
 	}
-	if !containsExact(session.Texts(), "deploy") {
+	if !containsExact(session.Texts(), "abcdeploy") {
 		t.Fatalf("headless texts do not contain the prediction: %q", session.Texts())
 	}
 
@@ -69,8 +69,11 @@ func TestHeadlessTerminalPredictionAppearsAfterVerifiedRemoteEcho(t *testing.T) 
 	if err := session.Driver().Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if !containsExact(session.Texts(), "ploy") {
-		t.Fatalf("headless surface did not reconcile partial echo: %q", session.Texts())
+	if guess, _, predicting := state.sessions[0].term.prediction.overlay(state.now()); !predicting || guess != "ploy" {
+		t.Fatalf("headless surface did not reconcile partial echo: %q (predicting=%v)", guess, predicting)
+	}
+	if !containsExact(session.Texts(), "abcdeploy") {
+		t.Fatalf("headless surface broke the painted row: %q", session.Texts())
 	}
 
 	shell.say("\r\nPassword: ")
@@ -81,7 +84,7 @@ func TestHeadlessTerminalPredictionAppearsAfterVerifiedRemoteEcho(t *testing.T) 
 	if err := session.Type("secret"); err != nil {
 		t.Fatal(err)
 	}
-	if containsExact(session.Texts(), "secret") {
+	if containsSubstring(session.Texts(), "secret") {
 		t.Fatal("headless surface exposed unverified password input")
 	}
 }
@@ -136,14 +139,14 @@ func TestHeadlessTerminalPredictionKeepsCommandAcrossEnter(t *testing.T) {
 	if err := view.Type("ps"); err != nil {
 		t.Fatal(err)
 	}
-	if !containsExact(view.Texts(), "ps") {
+	if !containsExact(view.Texts(), "root@vultr:~# docker ps") {
 		t.Fatalf("headless surface did not show predicted suffix before Enter: %q", view.Texts())
 	}
 
 	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
 	}
-	if !containsExact(view.Texts(), "ps") {
+	if !containsExact(view.Texts(), "root@vultr:~# docker ps") {
 		t.Fatalf("headless surface withdrew predicted text on Enter: %q", view.Texts())
 	}
 
@@ -153,8 +156,13 @@ func TestHeadlessTerminalPredictionKeepsCommandAcrossEnter(t *testing.T) {
 	if err := view.Driver().Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if !containsExact(view.Texts(), "s") {
-		t.Fatalf("headless surface did not keep remaining sealed prediction: %q", view.Texts())
+	// The sealed guess is part of the cursor row now, so the row reads the same
+	// before and after the partial echo; the guess that is left is the proof.
+	if guess, _, predicting := state.sessions[0].term.prediction.overlay(state.now()); !predicting || guess != "s" {
+		t.Fatalf("headless surface did not keep remaining sealed prediction: %q (predicting=%v)", guess, predicting)
+	}
+	if !containsExact(view.Texts(), "root@vultr:~# docker ps") {
+		t.Fatalf("headless surface lost the painted row: %q", view.Texts())
 	}
 
 	advance(50 * time.Millisecond)
@@ -163,7 +171,7 @@ func TestHeadlessTerminalPredictionKeepsCommandAcrossEnter(t *testing.T) {
 	if err := view.Driver().Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if containsExact(view.Texts(), "s") {
+	if _, _, predicting := state.sessions[0].term.prediction.overlay(state.now()); predicting {
 		t.Fatalf("headless surface left sealed prediction after newline: %q", view.Texts())
 	}
 }
