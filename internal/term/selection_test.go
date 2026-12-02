@@ -59,6 +59,40 @@ func TestWordBoundsRespectWideCharactersAndWordClasses(t *testing.T) {
 	}
 }
 
+func TestWordRangeAcrossWrappedRowsInScrollback(t *testing.T) {
+	// A wide glyph wraps before the final column. The middle row ends
+	// on a wide tail; the first two rows have already scrolled out of view.
+	screen := New(5, 2, 10)
+	screen.Write([]byte("abcd世e界fg\r\nnext"))
+	for _, at := range []Point{{Line: 1, Column: 1}, {Line: 2, Column: 4}, {Line: 3}} {
+		from, to := screen.WordRange(at)
+		if got := screen.SelectedRange(from, to); got != "abcd世e界fg" {
+			t.Errorf("word at %+v = %q, want abcd世e界fg", at, got)
+		}
+	}
+	screen.Scroll(2)
+	from, to := screen.WordBounds(Position{Row: 1, Column: 4})
+	if got := screen.SelectedText(from, to); got != "abcd世e界" {
+		t.Errorf("visible word = %q, want abcd世e界", got)
+	}
+}
+
+func TestWordRangeStopsAtBlanksAtAWrap(t *testing.T) {
+	for _, input := range []string{"foo   NEXT", "foobarNEXT\x1b[1;4H\x1b[3X"} {
+		screen := New(6, 2, 0)
+		screen.Write([]byte(input))
+		for _, test := range []struct {
+			at   Point
+			want string
+		}{{Point{Line: 1}, "foo"}, {Point{Line: 2}, "NEXT"}} {
+			from, to := screen.WordRange(test.at)
+			if got := screen.SelectedRange(from, to); got != test.want {
+				t.Errorf("input %q, word at %+v = %q, want %q", input, test.at, got, test.want)
+			}
+		}
+	}
+}
+
 func TestCustomWordSeparatorsKeepPathsTogetherAndPreserveWideCells(t *testing.T) {
 	screen := New(30, 2, 0)
 	screen.Write([]byte("path/to-file 世界!next"))

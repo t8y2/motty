@@ -335,12 +335,14 @@ func (state *State) submitHostDialog() {
 	candidate := state.editor.host(candidateID)
 	if previous != nil {
 		candidate.CatalogID = previous.CatalogID
-		if !candidate.isWSL() && !previous.isWSL() {
-			candidate.System = previous.System
-		}
-		// What a server did is a fact about that server: another address or
-		// port is not it.
-		if candidate.Protocol == previous.Protocol && candidate.Address == previous.Address && candidate.Port == previous.Port {
+		// What a server is and did is a fact about that server: another
+		// address or port is not it. A host that now points somewhere else
+		// keeps no system badge until the new endpoint answers, and starts
+		// over with what it has learned about probes.
+		if sameDestination(candidate, *previous) {
+			if !candidate.isWSL() && !previous.isWSL() {
+				candidate.System = previous.System
+			}
 			candidate.ProbesAnswered = previous.ProbesAnswered
 		}
 	} else {
