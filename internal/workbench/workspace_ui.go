@@ -700,28 +700,23 @@ func (state *State) declarePaneSplitters(c ui.C, frame gfx.Rect) {
 	state.paneSplitters = state.paneSplitters[:used]
 }
 
-// paneSplitterLimits bounds the child minimums passed to ui.Splitter so they
-// never exceed the available span or push the divider off the deck's live seam
-// when a narrow window or wide side panel compresses a split workspace.
+// paneSplitterLimits caps the pane minimums handed to ui.Splitter at the seam
+// the deck actually drew. The deck keeps every pane a fraction of the frame, so
+// after the workspace narrows a pane may sit under its minimum; the divider has
+// to stay on that seam, and a minimum above it would pull the divider off the
+// panes it separates. The cap leaves a drag its usual limits whenever the panes
+// meet them.
 func paneSplitterLimits(bounds gfx.Rect, axis layoutcore.Axis, first, second, ratio float32) (minFirst, minSecond float32) {
 	span := bounds.Width
 	if axis == layoutcore.Vertical {
 		span = bounds.Height
 	}
-	usable := max(span-1, 0)
-	if usable <= 0 {
-		return 0, 0
+	room := max(span-1, 0) // the divider is one pixel thick
+	seam := ratio * room
+	if seam <= 0 || seam >= room {
+		return first, second
 	}
-	if total := first + second; total > usable {
-		scale := usable / total
-		first *= scale
-		second *= scale
-	}
-	if seam := ratio * usable; seam > 0 && seam < usable {
-		first = min(first, seam)
-		second = min(second, usable-seam)
-	}
-	return first, second
+	return min(first, seam), min(second, room-seam)
 }
 
 // paneSplitterAt returns the SplitterState kept for a split, reusing the entry
@@ -766,7 +761,6 @@ func (state *State) syncPaneSplittersFromKeyboard() {
 }
 
 func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split PaneSplit, entry *paneSplitterUI, minFirst, minSecond float32) {
-	id := hitPaneDividerList.At(splitterIndex(state.paneSplits, split.NodeID))
 	container := ui.Row(c)
 	if split.Axis == layoutcore.Vertical {
 		container = ui.Column(c)
@@ -781,8 +775,7 @@ func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split Pa
 			slot.Width(entry.state.Pos)
 		}
 		ui.Splitter(c, &entry.state).SplitterThickness(1).Mins(minFirst, minSecond).
-			Hit(id, state.messages.PaneResize)
-		entry.state.ID = id
+			Hit(hitPaneDividerList.At(splitterIndex(state.paneSplits, split.NodeID)), state.messages.PaneResize)
 		ui.Slot(c).Grow(1)
 	})
 	// A drag is handled by the Splitter while the page paints, after this
@@ -800,8 +793,8 @@ func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split Pa
 				state.save()
 				// The drag took the keyboard: give it back to the terminal the
 				// workspace was typing in, as the old divider did on release.
-				if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
-					c.Canvas().RequestFocus(focus)
+				if id := state.activeTerminalFocusHit(); !id.IsZero() {
+					c.Canvas().RequestFocus(id)
 				}
 			}
 			splitter.dragging = false
