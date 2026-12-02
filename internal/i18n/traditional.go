@@ -2647,6 +2647,7 @@ var traditionalTools = ToolsMessages{
 	LaunchWarning:                   "其他程式請求了這次連線。僅在你預期它時才連線。",
 	LaunchPasswordWarning:           "連結還帶有密碼。它只用於這次連線，不會被儲存。",
 	LaunchFTPUnsupported:            "Motty 只支援 SFTP 連結，不支援純 FTP。",
+	LaunchJMSUnsupportedFmt:         "Motty 暫不支援從 JumpServer 連結開啟 %s 連線。",
 	LaunchConnect:                   "連線",
 	LaunchXshellFailedFmt:           "無法開啟 %s：%v",
 	LaunchXshellEmptyFmt:            "%s 裡沒有可開啟的 SSH 或 Telnet 工作階段。",

@@ -2647,6 +2647,7 @@ var chineseTools = ToolsMessages{
 	LaunchWarning:                   "其他程序请求了这次连接。仅在你预期它时才连接。",
 	LaunchPasswordWarning:           "链接还带有密码。它只用于这次连接，不会被保存。",
 	LaunchFTPUnsupported:            "Motty 只支持 SFTP 链接，不支持纯 FTP。",
+	LaunchJMSUnsupportedFmt:         "Motty 暂不支持从 JumpServer 链接打开 %s 连接。",
 	LaunchConnect:                   "连接",
 	LaunchXshellFailedFmt:           "无法打开 %s：%v",
 	LaunchXshellEmptyFmt:            "%s 里没有可打开的 SSH 或 Telnet 会话。",

@@ -733,6 +733,7 @@ type ToolsMessages struct {
 	LaunchFilesDescriptionFmt       string // user@host:port
 	LaunchPasswordWarning           string
 	LaunchFTPUnsupported            string
+	LaunchJMSUnsupportedFmt         string // protocol name
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name

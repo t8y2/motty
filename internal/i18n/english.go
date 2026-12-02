@@ -2647,6 +2647,7 @@ var englishTools = ToolsMessages{
 	LaunchWarning:                   "Another program asked for this connection. Connect only if you expect it.",
 	LaunchPasswordWarning:           "The link also carries a password. It is used once for this connection and is not saved.",
 	LaunchFTPUnsupported:            "Motty opens SFTP links; plain FTP is not supported.",
+	LaunchJMSUnsupportedFmt:         "Motty does not open %s connections from JumpServer links.",
 	LaunchConnect:                   "Connect",
 	LaunchXshellFailedFmt:           "Could not open %s: %v",
 	LaunchXshellEmptyFmt:            "%s has no SSH or Telnet session to open.",

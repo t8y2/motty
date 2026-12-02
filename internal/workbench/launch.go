@@ -91,7 +91,7 @@ func launchText(args []string) (text string, link bool) {
 		strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
-		strings.HasPrefix(lower, "xftp://")
+		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
 	return text, link
 }
 
@@ -191,9 +191,13 @@ func (state *State) openLaunch(args []string) {
 	parsed, err := parseConnection(text)
 	if err != nil {
 		state.setActiveSection(sectionHosts)
-		if errors.Is(err, errUnsupportedLink) {
+		var jmsProtocol jmsProtocolError
+		switch {
+		case errors.Is(err, errUnsupportedLink):
 			state.status = state.messages.Tools.LaunchFTPUnsupported
-		} else {
+		case errors.As(err, &jmsProtocol):
+			state.status = fmt.Sprintf(state.messages.Tools.LaunchJMSUnsupportedFmt, strings.ToUpper(jmsProtocol.protocol))
+		default:
 			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, redactLaunchText(text))
 		}
 		return
@@ -211,7 +215,12 @@ func (state *State) openLaunch(args []string) {
 func (state *State) launchDescription() string {
 	target := state.launchTarget
 	where := net.JoinHostPort(target.host, strconv.Itoa(int(target.port)))
-	if target.user != "" {
+	switch {
+	case target.label != "":
+		// A named link logs in with a token account, not a name the user
+		// would recognize: name what it opens and where it connects.
+		where = target.label + " (" + where + ")"
+	case target.user != "":
 		where = target.user + "@" + where
 	}
 	if target.files {
