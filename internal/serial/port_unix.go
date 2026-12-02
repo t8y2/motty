@@ -55,9 +55,24 @@ func open(device string, settings Settings) (io.ReadWriteCloser, error) {
 		unix.Close(pipe[1])
 		return nil, fmt.Errorf("serial: configuring %s: %w", device, err)
 	}
-	// Lines can be left in whatever state the last user had them; start clean.
+	// A terminal program tells the device the host is ready and drops only what
+	// an earlier user left to send, never what the device already sent: a console
+	// may hold its boot log or login prompt in the receive queue.
+	raiseModemLines(fd)
 	flush(fd)
 	return &port{fd: fd, wakeRead: pipe[0], wakeWrite: pipe[1]}, nil
+}
+
+// raiseModemLines asserts DTR and RTS, the two lines a terminal raises to say
+// the host is ready. A driver may already have done this on open; asking again
+// keeps that guarantee for the ones that have not, and a pseudo-terminal has no
+// modem lines at all, so a failure here is not an open failure.
+func raiseModemLines(fd int) {
+	bits, err := unix.IoctlGetInt(fd, unix.TIOCMGET)
+	if err != nil {
+		return
+	}
+	_ = unix.IoctlSetPointerInt(fd, unix.TIOCMSET, bits|unix.TIOCM_DTR|unix.TIOCM_RTS)
 }
 
 func (p *port) Read(buffer []byte) (int, error) {
@@ -159,7 +174,7 @@ func makeRaw(termios *unix.Termios, settings Settings) error {
 	termios.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON | unix.IXOFF | unix.IXANY
 	termios.Oflag &^= unix.OPOST
 	termios.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
-	termios.Cflag &^= unix.CSIZE | unix.PARENB | unix.PARODD | unix.CSTOPB
+	termios.Cflag &^= unix.CSIZE | unix.PARENB | unix.PARODD | unix.CSTOPB | unix.HUPCL
 	termios.Cflag |= unix.CREAD | unix.CLOCAL
 	switch settings.DataBits {
 	case 5:
