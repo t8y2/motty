@@ -1232,6 +1232,8 @@ type State struct {
 	panes                           []Pane
 	paneSplits                      []PaneSplit
 	paneSplitters                   []paneSplitterUI
+	paneRatioUnsaved                bool             // a keyboard resize changed a pane ratio the store does not have yet
+	paneRatioChangedAt              time.Duration    // when the last keyboard resize changed it
 	terminalDrop                    terminalDrop     // the terminal that files being dragged over would be uploaded from
 	terminalPathDrop                terminalPathDrop // the terminal a file window's drag would type the row's path into
 	terminalUploads                 []terminalUploadBatch
