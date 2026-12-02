@@ -48,7 +48,7 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 		anchor, focus = focus, anchor
 	}
 
-	var result strings.Builder
+	result := selectionText{preserveTabs: true}
 	result.Grow(int(min(focus.Line-anchor.Line+1, 1<<16)) * (t.cols + 1))
 	for line := anchor.Line; line <= focus.Line; line++ {
 		from, to := 0, t.cols-1
@@ -59,11 +59,13 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 			to = focus.Column
 		}
 		row := t.rowOf(t.bufferLine(int(line - base)))
-		writeSelectedCells(&result, row, from, to)
+		result.writeCells(row, from, to)
 		if line < focus.Line && !row.Wrapped {
+			result.flushPartialTab()
 			result.WriteByte('\n')
 		}
 	}
+	result.flushPartialTab()
 	return result.String()
 }
 
@@ -85,7 +87,7 @@ func (t *Terminal) BlockRange(anchor, focus Point) string {
 	}
 	from, to := min(anchor.Column, focus.Column), max(anchor.Column, focus.Column)
 
-	var result strings.Builder
+	var result selectionText
 	result.Grow(int(min(focus.Line-anchor.Line+1, 1<<16)) * (to - from + 1))
 	for line := anchor.Line; line <= focus.Line; line++ {
 		if line > anchor.Line {
@@ -96,7 +98,7 @@ func (t *Terminal) BlockRange(anchor, focus Point) string {
 		if start > 0 && start < len(row.Cells) && row.Cells[start].Attr&WideTail != 0 {
 			start--
 		}
-		writeSelectedCells(&result, row, start, to)
+		result.writeCells(row, start, to)
 	}
 	return result.String()
 }
@@ -194,12 +196,51 @@ func positionLess(left, right Position) bool {
 	return left.Row < right.Row || left.Row == right.Row && left.Column < right.Column
 }
 
-func writeSelectedCells(result *strings.Builder, row Row, from, to int) {
-	to = selectedRowEnd(row, from, to)
+type selectionText struct {
+	strings.Builder
+	preserveTabs bool
+	tabWidth     int
+	tabCells     int
+}
+
+// A complete tab may span two rows after reflow. Hold its blanks until the
+// last cell arrives; a cut selection or an overwrite copies just the spaces.
+func (result *selectionText) writeTabCell(tag int16) {
+	if tag > 0 || result.tabWidth == 0 || int(tag) != -result.tabCells {
+		result.flushPartialTab()
+		if tag < 0 {
+			result.WriteByte(' ')
+			return
+		}
+		result.tabWidth = int(tag)
+	}
+	result.tabCells++
+	if result.tabCells == result.tabWidth {
+		result.WriteByte('\t')
+		result.tabCells, result.tabWidth = 0, 0
+	}
+}
+
+func (result *selectionText) flushPartialTab() {
+	for ; result.tabCells > 0; result.tabCells-- {
+		result.WriteByte(' ')
+	}
+	result.tabWidth = 0
+}
+
+func (result *selectionText) writeCells(row Row, from, to int) {
+	to = selectedRowEnd(row, from, to, result.preserveTabs)
 	mark := 0
 	for column := from; column <= to; column++ {
 		for mark < len(row.Marks) && int(row.Marks[mark].Col) < column {
 			mark++
+		}
+		if result.preserveTabs && column < len(row.Cells) && row.Cells[column].tab != 0 {
+			result.writeTabCell(row.Cells[column].tab)
+			continue
+		}
+		if result.tabCells != 0 {
+			result.flushPartialTab()
 		}
 		if column >= len(row.Cells) {
 			result.WriteByte(' ')
@@ -221,13 +262,16 @@ func writeSelectedCells(result *strings.Builder, row Row, from, to int) {
 	}
 }
 
-func selectedRowEnd(row Row, from, to int) int {
+func selectedRowEnd(row Row, from, to int, preserveTabs bool) int {
 	for to >= from {
 		if to >= len(row.Cells) {
 			to--
 			continue
 		}
 		cell := row.Cells[to]
+		if preserveTabs && cell.tab != 0 {
+			return to
+		}
 		if cell.Attr&WideTail != 0 {
 			if to > from && selectedCellContent(row, to-1) {
 				return to

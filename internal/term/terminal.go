@@ -814,7 +814,7 @@ func (t *Terminal) pushScreenToHistory() {
 }
 
 // lineHasContent reports whether a row holds something a clear would destroy: a
-// character other than a space, a combining mark, or an image anchored to it.
+// character other than a space, a tab, a combining mark, or an image anchored to it.
 // A background color alone is not content, as in Windows Terminal.
 func (t *Terminal) lineHasContent(l *line) bool {
 	cells := l.cells
@@ -822,7 +822,7 @@ func (t *Terminal) lineHasContent(l *line) bool {
 		cells = cells[:t.cols]
 	}
 	for _, c := range cells {
-		if c.R != 0 && c.R != ' ' {
+		if c.R != 0 && c.R != ' ' || c.tab != 0 {
 			return true
 		}
 	}
