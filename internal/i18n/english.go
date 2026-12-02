@@ -3405,6 +3405,7 @@ var englishDesktop = DesktopMessages{
 	StripEncrypted:            "Through SSH",
 	StripPlain:                "Not encrypted",
 	StripClipboard:            "Clipboard shared",
+	StripClipboardShare:       "Share clipboard",
 	Disconnected:              "Disconnected",
 	DisconnectedFmt:           "The remote desktop ended the connection: %s",
 	Reconnect:                 "Reconnect",

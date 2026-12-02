@@ -3405,6 +3405,7 @@ var chineseDesktop = DesktopMessages{
 	StripEncrypted:            "经 SSH",
 	StripPlain:                "未加密",
 	StripClipboard:            "剪贴板已共享",
+	StripClipboardShare:       "共享剪贴板",
 	Disconnected:              "已断开",
 	DisconnectedFmt:           "远程桌面结束了连接：%s",
 	Reconnect:                 "重新连接",

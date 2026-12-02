@@ -22,6 +22,7 @@ type followingDesktop struct {
 	height  int
 	shown   [2]int
 	can     bool
+	sharing bool
 	resizes []desktopTarget
 	pointer [][2]int
 }
@@ -54,11 +55,21 @@ func (s *followingDesktop) SendWheel(int, int, desktop.Wheel, desktop.Buttons) e
 func (s *followingDesktop) SendKey(desktop.KeyEvent) error                           { return nil }
 func (s *followingDesktop) SendText(string) error                                    { return nil }
 func (s *followingDesktop) SetClipboard(string) error                                { return nil }
-func (s *followingDesktop) RemoteClipboard() (string, bool)                          { return "", false }
-func (s *followingDesktop) Bells() int                                               { return 0 }
-func (s *followingDesktop) SetActive(bool)                                           {}
-func (s *followingDesktop) Close() error                                             { s.once.Do(func() { close(s.done) }); return nil }
-func (s *followingDesktop) CanResize() bool                                          { return s.can }
+func (s *followingDesktop) SetClipboardSharing(shared bool) {
+	s.mu.Lock()
+	s.sharing = shared
+	s.mu.Unlock()
+}
+func (s *followingDesktop) sharedClipboard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sharing
+}
+func (s *followingDesktop) RemoteClipboard() (string, bool) { return "", false }
+func (s *followingDesktop) Bells() int                      { return 0 }
+func (s *followingDesktop) SetActive(bool)                  {}
+func (s *followingDesktop) Close() error                    { s.once.Do(func() { close(s.done) }); return nil }
+func (s *followingDesktop) CanResize() bool                 { return s.can }
 func (s *followingDesktop) Resize(width, height int, scale float32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

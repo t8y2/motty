@@ -138,8 +138,11 @@ type Session interface {
   and the keys go to the remote. `Ctrl+Alt+G` releases the keyboard (the status
   line says so) and takes it again. The shortcut handler returns before any
   configured shortcut sees the chord.
-* The status line: remote size, scale, "Through SSH" or "Not encrypted", clipboard
-  sharing, and the escape chord. A host that chose "the picture alone" (its
+* The status line: remote size, scale, "Through SSH" or "Not encrypted", the
+  clipboard switch, and the escape chord. The switch shows whether the
+  clipboard crosses; when it is off it offers to turn it on, and a click turns
+  the exchange on or off in the running session and saves the choice with the
+  host, as its editor's switch does. A host that chose "the picture alone" (its
   editor switch, or the tab menu's checkbox) drops the bar above the picture and
   this line: their room goes to the picture, and nothing is laid over it, so
   the remote's own taskbar and panels along its edges stay visible and
@@ -526,7 +529,8 @@ system, or drop them on the picture and paste. The paste shortcut of this comput
 Ctrl+V; a file manager also leaves the files' names on the clipboard as text, and
 those are not typed instead. The files dropped stay the remote clipboard until
 something new is copied here. The host's clipboard
-sharing must be on and the server must negotiate file transfer; a drop on a
+sharing must be on (the status line's clipboard switch turns it on) and the
+server must negotiate file transfer; a drop on a
 connection that cannot take files says why in a notice.
 
 Nothing is sent when the files are copied. Motty announces `FileGroupDescriptorW`
@@ -561,7 +565,8 @@ text, so an application that takes pictures gets the image and one that takes on
 text finds nothing. The PNG is turned into a DIB when the server's application asks
 for it, and the same picture is not announced again by every click. Text or files
 copied afterwards replace the picture on the remote clipboard, and copying the
-same picture again offers it again. The host's clipboard sharing must be on.
+same picture again offers it again. The host's clipboard sharing must be on, or
+turned on from the status line's clipboard switch.
 
 The picture is read as a PNG of at most 32 MiB (`app.MaxClipboardImageBytes`); a
 larger one is not offered. A picture copied on the server does not come back to

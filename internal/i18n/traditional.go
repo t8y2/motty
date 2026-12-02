@@ -3405,6 +3405,7 @@ var traditionalDesktop = DesktopMessages{
 	StripEncrypted:            "經 SSH",
 	StripPlain:                "未加密",
 	StripClipboard:            "剪貼簿已共享",
+	StripClipboardShare:       "共享剪貼簿",
 	Disconnected:              "已中斷",
 	DisconnectedFmt:           "遠端桌面結束了連線：%s",
 	Reconnect:                 "重新連線",
