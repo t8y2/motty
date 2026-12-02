@@ -2391,6 +2391,13 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		t.noteAcceptedKey(event)
 		return handled
 	}
+	// Delete and Backspace take the selected input text away, as they do in an
+	// editor; anywhere the shell cannot be told to delete it they keep their
+	// ordinary meaning.
+	if (event.Key == gfx.KeyBackspace || event.Key == gfx.KeyDelete) && event.Modifiers == 0 &&
+		!event.Release && !event.Repeat && !t.preedit.Composing && state.deleteInputSelection(session) {
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	var bytes []byte
 	win32Key := false
 	if modes.Win32Input {

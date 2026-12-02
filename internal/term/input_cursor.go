@@ -81,12 +81,18 @@ func (t *Terminal) markInputStart(own bool) {
 // Characters are counted, not cells, because that is what cursor keys step
 // over: the second cell of a wide character is skipped.
 func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
-	if !t.inputStartSet || t.onAlt || t.pend ||
-		position.Row < 0 || position.Row >= t.rows || position.Column < 0 || position.Column >= t.cols {
+	if position.Row < 0 || position.Row >= t.rows || position.Column < 0 || position.Column >= t.cols {
+		return 0, false
+	}
+	return t.inputMoveTo(t.PointAt(position))
+}
+
+// inputMoveTo is InputMove for a buffer point rather than a view cell.
+func (t *Terminal) inputMoveTo(target Point) (moves int, ok bool) {
+	if !t.inputStartSet || t.onAlt || t.pend {
 		return 0, false
 	}
 	base, count := t.lineBase(), uint64(t.bufferLineCount())
-	target := t.PointAt(position)
 	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
 	start := t.inputStart
 	last := max(target.Line, cursor.Line)
@@ -123,6 +129,62 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 		return 0, false
 	}
 	return sign * moves, true
+}
+
+// InputDelete is what removing the selected text from start through end takes:
+// moves is how far the shell's cursor has to travel to stand after the
+// selection, negative to the left, and characters is the number of backspaces
+// that then delete it. ok is false whenever the selection is not text on the
+// editable input line: it includes the prompt, crosses a hard line break, lies
+// on the alternate screen, or the line moved under it. Selecting past the end
+// of the text deletes only the text there.
+//
+// Wide characters count once, as they do for InputMove. A selection that
+// starts on the trailing cell of one starts on the character it belongs to.
+func (t *Terminal) InputDelete(start, end Point) (moves, characters int, ok bool) {
+	if !t.inputStartSet || t.onAlt || t.pend || start.Column < 0 || end.Column < 0 || pointLess(end, start) {
+		return 0, 0, false
+	}
+	base, count := t.lineBase(), uint64(t.bufferLineCount())
+	if start.Line < base || end.Line >= base+count || pointLess(start, t.inputStart) {
+		return 0, 0, false
+	}
+	from, row := t.bufferLine(int(start.Line-base)), t.bufferLine(int(end.Line-base))
+	if from == nil || row == nil || len(row.cells) == 0 {
+		return 0, 0, false
+	}
+	// A selection past the text ends at the last character, not in the blanks
+	// after it: backspaces would otherwise delete text the user never selected.
+	limit := len(row.cells)
+	for limit > 0 {
+		cell := row.cells[limit-1]
+		if cell.R != 0 || cell.Attr&(WideHead|WideTail) != 0 {
+			break
+		}
+		limit--
+	}
+	if limit == 0 {
+		return 0, 0, false
+	}
+	end.Column = min(end.Column, limit-1)
+	if start.Column > 0 && start.Column < len(from.cells) && from.cells[start.Column].Attr&WideTail != 0 {
+		start.Column--
+	}
+	if pointLess(end, start) {
+		return 0, 0, false
+	}
+	moves, ok = t.inputMoveTo(Point{Line: end.Line, Column: end.Column + 1})
+	if !ok {
+		return 0, 0, false
+	}
+	characters = t.charactersBetween(start, end, base)
+	if row.cells[end.Column].Attr&WideTail == 0 {
+		characters++
+	}
+	if characters > maxInputMove {
+		return 0, 0, false
+	}
+	return moves, characters, true
 }
 
 // charactersBetween counts the characters from one buffer point up to, not

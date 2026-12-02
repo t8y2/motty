@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/term"
 )
 
 func inputClickState(t *testing.T) (*State, *Session, *fakeShell, terminalGeometry) {
@@ -55,6 +56,36 @@ func TestPlainClickMovesTheCursorButADragDoesNot(t *testing.T) {
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true, X: x1, Y: y, Viewport: state.viewport})
 	if got := shell.typed(); got != "\x1b[D\x1b[D" {
 		t.Fatalf("a drag sent keys: %q", got)
+	}
+}
+
+func TestBackspaceDeletesTheSelectedInputText(t *testing.T) {
+	state, session, shell, _ := inputClickState(t) // "hello", cursor at column 7
+	for _, key := range []gfx.Key{gfx.KeyBackspace, gfx.KeyDelete} {
+		session.term.selection.selectRange(term.Point{Line: 1, Column: 2}, term.Point{Line: 1, Column: 3})
+		if result := state.terminalKey(session, gfx.KeyEvent{Key: key}); !result.Handled || !result.Repaint {
+			t.Fatalf("%v = %+v", key, result)
+		}
+		// Three cursor keys reach the end of the selection, then two deletes.
+		if got, want := shell.typed(), "\x1b[D\x1b[D\x1b[D\x7f\x7f"; got != want {
+			t.Fatalf("%v sent %q, want %q", key, got, want)
+		}
+		if session.term.selection.selected {
+			t.Fatalf("%v kept the selection", key)
+		}
+		shell.mu.Lock()
+		shell.input = nil
+		shell.mu.Unlock()
+	}
+}
+
+func TestDeleteSelectionFallsThroughWhereTheShellCannotBeTold(t *testing.T) {
+	state, session, shell, _ := inputClickState(t)
+	session.term.commandReporting = false // a shell that never reports commands may be running one
+	session.term.selection.selectRange(term.Point{Line: 1, Column: 2}, term.Point{Line: 1, Column: 3})
+	state.terminalKey(session, gfx.KeyEvent{Key: gfx.KeyBackspace})
+	if got, want := shell.typed(), "\x7f"; got != want {
+		t.Fatalf("sent %q, want the ordinary backspace %q", got, want)
 	}
 }
 

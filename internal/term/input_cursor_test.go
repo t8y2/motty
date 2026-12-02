@@ -62,6 +62,82 @@ func TestInputMoveAcrossSoftWrap(t *testing.T) {
 	}
 }
 
+func TestInputDeleteRemovesTheSelectedInputText(t *testing.T) {
+	term := promptTerminal(40, "abc efg") // "$ " is columns 0-1, the text 2-8, the cursor 9
+	if moves, characters, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); !ok || moves != -4 || characters != 3 {
+		t.Errorf("from the end: moves %d, characters %d, %v; want -4, 3, true", moves, characters, ok)
+	}
+	term.Write([]byte("\x1b[6D")) // the shell's cursor on b, column 3
+	if moves, characters, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); !ok || moves != 2 || characters != 3 {
+		t.Errorf("from the middle: moves %d, characters %d, %v; want 2, 3, true", moves, characters, ok)
+	}
+	// A selection past the end of the text deletes only the text.
+	if moves, characters, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 39}); !ok || moves != 6 || characters != 7 {
+		t.Errorf("past the end: moves %d, characters %d, %v; want 6, 7, true", moves, characters, ok)
+	}
+}
+
+func TestInputDeleteKeepsTheTextAfterTheSelection(t *testing.T) {
+	// abcdef with abc selected: three backspaces after moving past c leave def.
+	term := promptTerminal(40, "abcdef") // "$ " is columns 0-1, the text 2-7, the cursor 8
+	if moves, characters, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); !ok || moves != -3 || characters != 3 {
+		t.Errorf("moves %d, characters %d, %v; want -3, 3, true", moves, characters, ok)
+	}
+	term.Write([]byte("\x1b[5D")) // the shell's cursor on b, column 3
+	if moves, characters, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); !ok || moves != 2 || characters != 3 {
+		t.Errorf("from the middle: moves %d, characters %d, %v; want 2, 3, true", moves, characters, ok)
+	}
+}
+
+func TestInputDeleteCountsWideCharactersOnce(t *testing.T) {
+	term := promptTerminal(40, "a你好b") // a=2, 你=3-4, 好=5-6, b=7, cursor=8
+	if moves, characters, ok := term.InputDelete(Point{Line: 1, Column: 3}, Point{Line: 1, Column: 6}); !ok || moves != -1 || characters != 2 {
+		t.Errorf("moves %d, characters %d, %v; want -1, 2, true", moves, characters, ok)
+	}
+}
+
+func TestInputDeleteRefusesWhatItCannotRemove(t *testing.T) {
+	// The prompt is not the shell's text.
+	term := promptTerminal(40, "abc")
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 1}, Point{Line: 1, Column: 3}); ok {
+		t.Error("deleted part of the prompt")
+	}
+	// A line that ends with a hard newline is two editable lines.
+	term = promptTerminal(40, "echo \\\r\n> more")
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 2, Column: 5}); ok {
+		t.Error("deleted across a hard line break")
+	}
+	// An empty input line holds nothing to delete.
+	term = promptTerminal(40, "")
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 2}); ok {
+		t.Error("deleted from an empty input line")
+	}
+	// A command is running.
+	term = promptTerminal(40, "sleep 9")
+	term.Write([]byte(inputMarkC))
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); ok {
+		t.Error("deleted while a command runs")
+	}
+	// The full-screen program's screen is not the shell's line.
+	term = promptTerminal(40, "vim")
+	term.Write([]byte("\x1b[?1049h"))
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); ok {
+		t.Error("deleted on the alternate screen")
+	}
+	// Markers without this shell's token, such as ones a program printed.
+	term = New(40, 6, 100)
+	term.Write([]byte("\x1b]133;A\a$ \x1b]133;B\ahello"))
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); ok {
+		t.Error("deleted on a prompt nobody vouched for")
+	}
+	// Reflow moves the line.
+	term = promptTerminal(40, "echo hello")
+	term.Resize(20, 6)
+	if _, _, ok := term.InputDelete(Point{Line: 1, Column: 2}, Point{Line: 1, Column: 4}); ok {
+		t.Error("deleted after a resize")
+	}
+}
+
 func TestInputMoveRefusesWhatItCannotPlace(t *testing.T) {
 	click := Position{Row: 0, Column: 4}
 	// A line that ends with a hard newline is not one editable line.

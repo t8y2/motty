@@ -49,3 +49,43 @@ func (state *State) moveInputCursor(session *Session, position term.Position) bo
 	terminal.send(bytes.Repeat(press, moves))
 	return true
 }
+
+// deleteInputSelection removes the selected text from the shell's editable line
+// by sending its line editor the cursor moves and the backspaces that take the
+// text away. It reports whether the keys were sent; a selection the shell
+// cannot own, such as one that includes the prompt, is left to the usual key.
+func (state *State) deleteInputSelection(session *Session) bool {
+	terminal := session.term
+	if terminal.shell == nil || terminal.ended || !terminal.commandReporting ||
+		!terminal.selection.selected || terminal.selection.block || terminal.transferHoldsInput ||
+		terminal.screen.Modes().AltScreen {
+		return false
+	}
+	// Output still in flight can move the text the selection names.
+	if terminal.takeOutput != nil {
+		terminal.takeOutput()
+	}
+	start, end := terminal.selection.anchor, terminal.selection.focus
+	if pointBefore(end, start) {
+		start, end = end, start
+	}
+	moves, characters, ok := terminal.screen.InputDelete(start, end)
+	if !ok || characters == 0 {
+		return false
+	}
+	modes := terminal.screen.Modes()
+	keys := make([]byte, 0, 16)
+	if moves != 0 {
+		key := gfx.KeyRight
+		if moves < 0 {
+			key, moves = gfx.KeyLeft, -moves
+		}
+		keys = append(keys, bytes.Repeat(term.EncodeKey(key, 0, "", modes.AppCursorKeys, term.DeleteByte), moves)...)
+	}
+	backspace := term.EncodeKey(gfx.KeyBackspace, 0, "", modes.AppCursorKeys, terminal.backspace.byte())
+	keys = append(keys, bytes.Repeat(backspace, characters)...)
+	terminal.send(keys)
+	terminal.selection.clear()
+	terminal.prediction.reset()
+	return true
+}
