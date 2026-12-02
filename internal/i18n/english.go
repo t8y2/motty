@@ -2289,6 +2289,7 @@ var englishTools = ToolsMessages{
 	HostProxyPasswordNotCarried: "The saved proxy password was not copied because saved passwords are locked.",
 
 	HostJumpRow:                           "Jump route",
+	HostJumpClear:                         "Clear jump host",
 	HostJumpDescriptionDirect:             "Direct: no other host in between.",
 	HostJumpDescriptionFmt:                "Through %s.",
 	HostJumpDescriptionUnsaved:            "Save the host to add a jump route.",

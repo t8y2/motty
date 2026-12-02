@@ -437,6 +437,11 @@ func (state *State) declareProxyDialog(c ui.C) {
 	})
 	dialog.Body(func() { state.declareProxyDialogBody(c) })
 	dialog.Footer(func() {
+		if state.proxyEditor.editing && state.proxyEditor.fromHostForm {
+			if dialogButton(c, messages.Tools.HostJumpClear, components.ButtonDestructive, false).Clicked() {
+				c.After(func() { state.openProxyDeleteConfirm(state.proxyEditor.routeID, true) })
+			}
+		}
 		if dialogButton(c, messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			c.After(func() { state.clickProxyDialog(hitProxyDialogCancel) })
 		}
@@ -546,7 +551,7 @@ func (state *State) proxyRelayNote() string {
 func (state *State) declareProxyDeleteConfirmDialog(c ui.C) {
 	route, ok := state.proxyByID(state.proxyPendingDeleteID)
 	if !ok {
-		state.modal = modalNone
+		state.closeProxyDeleteConfirm(true)
 		return
 	}
 	messages := state.messages
