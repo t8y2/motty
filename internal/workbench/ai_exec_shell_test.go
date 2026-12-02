@@ -529,3 +529,35 @@ func TestAssistantExecDoesNotMarkTheUsersOutputWhileItWaits(t *testing.T) {
 		t.Fatalf("the command was typed before the prompt was ready: %q", typed)
 	}
 }
+
+func TestASecondAssistantCommandCanFollowTheFirst(t *testing.T) {
+	state, _ := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = true
+	term.folderIntegrationSeen = true
+	term.promptStarted = true
+	term.promptReady = true
+	term.promptDirty = false
+	term.inputLine = true
+	term.submittedLines = 0
+	token := term.folderToken
+
+	first, err := state.beginExec(tools.TerminalExecArgs{Command: "echo first"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	term.screen.Write([]byte("\x1b]133;C;motty=" + token + "\x07"))
+	term.finishExec(endMarker)
+	term.screen.Write([]byte("\x1b]133;D;0;motty=" + token + "\x07"))
+	term.screen.Write([]byte("\x1b]133;A;motty=" + token + "\x07$ "))
+	term.screen.Write([]byte("\x1b]133;B;motty=" + token + "\x07"))
+	if !term.promptIdle() {
+		t.Fatalf("the shell is not idle after the first command: submitted=%d dirty=%v ready=%v", term.submittedLines, term.promptDirty, term.promptReady)
+	}
+
+	second, err := state.beginExec(tools.TerminalExecArgs{Command: "echo second"})
+	if err != nil || second == nil || !second.sent {
+		t.Fatalf("second beginExec = %v, %v; want it sent", second, err)
+	}
+}
