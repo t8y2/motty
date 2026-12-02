@@ -719,7 +719,9 @@ func (worker *Worker) SaveText(remotePath, value string, revision Revision, utf8
 
 func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	worker.mu.Lock()
-	if worker.closedLocked() || !worker.makeTransferRoomLocked() {
+	// A selection can enqueue more uploads than fit in the transfer history.
+	// Keep those uploads queued. The scheduler still limits how many can run.
+	if worker.closedLocked() || (!worker.makeTransferRoomLocked() && next.operation != OperationUpload) {
 		worker.mu.Unlock()
 		return 0, false
 	}
@@ -1197,7 +1199,7 @@ func (worker *Worker) ForgetTransfer(id uint64) bool {
 	return false
 }
 
-// Transfers copies the bounded transfer history into dst.
+// Transfers copies the pending and recent finished transfers into dst.
 func (worker *Worker) Transfers(dst []TransferSnapshot) []TransferSnapshot {
 	worker.mu.Lock()
 	count := len(worker.transfers)
