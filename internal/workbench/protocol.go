@@ -238,7 +238,8 @@ type savedTransport struct {
 	// LegacyTLS is an RDP host's too: offer the RSA key exchange TLS suites
 	// that an old server requires. RawNTLM is an RDP host's as well: start
 	// CredSSP with unwrapped NTLM tokens for a server whose SPNEGO support is
-	// broken.
+	// broken. NoH264 is an RDP host's as well: do not offer H.264 to the
+	// server, which then paints with RemoteFX or ClearCodec.
 	// Chromeless is a desktop host's: its page shows the picture without the
 	// bars around it.
 	// The password is never here: it is asked for, and kept in the vault only if
@@ -253,6 +254,7 @@ type savedTransport struct {
 	TLSOnly          bool `json:"tls_only,omitempty"`
 	LegacyTLS        bool `json:"legacy_tls,omitempty"`
 	RawNTLM          bool `json:"raw_ntlm,omitempty"`
+	NoH264           bool `json:"no_h264,omitempty"`
 	Chromeless       bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
@@ -307,6 +309,7 @@ func (host Host) transport() savedTransport {
 		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
 		transport.RawNTLM = host.RawNTLM
+		transport.NoH264 = host.NoH264
 		transport.ColorDepth = host.ColorDepth
 		transport.Effects = host.Effects
 		transport.DesktopWidth, transport.DesktopHeight = savedDesktopSize(host.DesktopWidth, host.DesktopHeight)
@@ -451,6 +454,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
 		host.RawNTLM = transport.RawNTLM
+		host.NoH264 = transport.NoH264
 		host.ColorDepth = rdpColorDepth(transport.ColorDepth)
 		host.Effects = transport.Effects
 		host.DesktopWidth, host.DesktopHeight = savedDesktopSize(transport.DesktopWidth, transport.DesktopHeight)

@@ -45,3 +45,34 @@ func TestH264DecoderDecodesAPicture(t *testing.T) {
 		t.Fatalf("first pixel alpha = %d, want 255", pix[3])
 	}
 }
+
+// The picture is the platform decoder's own memory, handed out without a copy
+// and given back at the next Decode: a long run must keep producing pictures
+// instead of starving the decoder of frames.
+func TestH264DecoderKeepsDecodingWhileHoldingItsPicture(t *testing.T) {
+	if !h264Supported() {
+		t.Skip("no hardware H.264 decoder on this machine")
+	}
+	stream, err := os.ReadFile("testdata/idr.h264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := newH264Decoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pictures := 0
+	for range 300 {
+		pix, _, _, _, err := decoder.Decode(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pix != nil {
+			pictures++
+		}
+	}
+	decoder.Close()
+	if pictures < 100 {
+		t.Fatalf("only %d pictures out of 300 access units", pictures)
+	}
+}

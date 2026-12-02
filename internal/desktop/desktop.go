@@ -529,6 +529,10 @@ type Options struct {
 	// NTLMv2 MIC/channel binding and the CredSSP public-key check stay in
 	// force. VNC ignores this.
 	RawNTLM bool
+	// NoH264 keeps an RDP connection from offering H.264 (AVC) to the server,
+	// which then paints with RemoteFX or ClearCodec, for a machine that decodes
+	// it slowly or a server whose H.264 stream is wrong. VNC ignores this.
+	NoH264 bool
 	// ColorDepth is the bits per pixel to ask the server for, to spend less
 	// bandwidth at the cost of colours: 32, 16 or 8 for VNC, 32, 24 or 16 for
 	// RDP. Zero, and any depth the protocol has no format for, is 32. An RDP

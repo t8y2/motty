@@ -34,6 +34,8 @@ var (
 	hitDialogLegacyTLSHelp        = tree.ID(hostProtocolUiHits, "dialog-legacy-tls-help")
 	hitDialogRawNTLM              = tree.ID(hostProtocolUiHits, "dialog-raw-ntlm")
 	hitDialogRawNTLMHelp          = tree.ID(hostProtocolUiHits, "dialog-raw-ntlm-help")
+	hitDialogH264                 = tree.ID(hostProtocolUiHits, "dialog-h264")
+	hitDialogH264Help             = tree.ID(hostProtocolUiHits, "dialog-h264-help")
 	hitDialogResolution           = tree.ID(hostProtocolUiHits, "dialog-resolution")
 	hitDialogEffectWallpaper      = tree.ID(hostProtocolUiHits, "dialog-effect-wallpaper")
 	hitDialogEffectFontSmoothing  = tree.ID(hostProtocolUiHits, "dialog-effect-font-smoothing")
@@ -629,6 +631,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.legacyTLS = !editor.legacyTLS
 	case id == hitDialogRawNTLM:
 		editor.rawNTLM = !editor.rawNTLM
+	case id == hitDialogH264:
+		editor.noH264 = !editor.noH264
 	case state.clickDesktopQuality(id):
 		// An RDP effect switch flipped its own setting.
 	case id == hitDialogWSLUseUser:
@@ -910,7 +914,7 @@ const (
 
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
-	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp ui.Box
+	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help ui.Box
 }
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
@@ -1026,9 +1030,9 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
 // rdpSwitchCount is the switches only an RDP host has: the console session,
-// remote audio, microphone, all monitors, TLS without NLA, legacy TLS, raw
+// remote audio, H.264, microphone, all monitors, TLS without NLA, legacy TLS, raw
 // NTLM tokens and Standard RDP Security.
-const rdpSwitchCount = 8
+const rdpSwitchCount = 9
 
 const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20)
 
@@ -1057,6 +1061,7 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 	if editor.form.layoutProtocol == protocolRDP {
 		// After the checkbox, whose words reach to the end of the row, so that
 		// this is the hit on top where the two meet.
+		state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1088,6 +1093,7 @@ func (state *State) declareHostVNCRows(c ui.C) {
 		if editor.protocol == protocolRDP {
 			state.declareDialogCheck(c, hitDialogConsole, m.ConsoleSession, editor.console, 12, 0)
 			state.declareDialogCheck(c, hitDialogRemoteAudio, m.RemoteAudio, !editor.noAudio, 12, 0)
+			_, b.h264Help = state.declareDialogCheckHelp(c, hitDialogH264, m.H264, !editor.noH264, 12, 0)
 			state.declareDialogCheck(c, hitDialogMicrophone, m.Microphone, editor.microphone, 12, 0)
 			state.declareDialogCheck(c, hitDialogAllMonitors, m.AllMonitors, editor.allMonitors, 12, 0)
 			_, b.tlsOnlyHelp = state.declareDialogCheckHelp(c, hitDialogTLSOnly, m.TLSOnly, editor.tlsOnly, 12, 0)

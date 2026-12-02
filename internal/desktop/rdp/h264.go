@@ -44,16 +44,23 @@ func newH264Decoder() (egfx.H264Decoder, error) {
 // serialized against Decode by the pipeline handler.
 type h264Decoder struct {
 	decoder hwmediacodec.Decoder
-	// picture is the reusable buffer the last decoded picture is copied into.
-	// The pipeline blits it before the next Decode call, so the platform
-	// decoder's own buffers are released immediately.
-	picture       []byte
-	stride        int
-	width, height int
+	// held is the picture Decode last returned. Its pixels are the platform
+	// decoder's own, handed out without a copy: the pipeline blits them before
+	// the next Decode, which is when they are given back.
+	held *hwmediacodec.Frame
+}
+
+// releaseHeld gives the last returned picture back to the platform decoder.
+func (d *h264Decoder) releaseHeld() {
+	if d.held != nil {
+		d.held.Release()
+		d.held = nil
+	}
 }
 
 // Decode feeds one access unit and returns the picture it produced, if any.
 func (d *h264Decoder) Decode(accessUnit []byte) ([]byte, int, int, int, error) {
+	d.releaseHeld()
 	if len(accessUnit) == 0 {
 		return nil, 0, 0, 0, nil
 	}
@@ -71,6 +78,12 @@ func (d *h264Decoder) Decode(accessUnit []byte) ([]byte, int, int, int, error) {
 			return nil, 0, 0, 0, recvErr
 		}
 		pix, stride, width, height = p, s, w, h
+		// The decoder needs this picture back before it takes another unit,
+		// so the one in hand is the last it will give for it.
+		if pix != nil {
+			pix = append([]byte(nil), pix...)
+			d.releaseHeld()
+		}
 		err = d.decoder.Send(ctx, packet)
 	}
 	if errors.Is(err, io.EOF) {
@@ -89,10 +102,10 @@ func (d *h264Decoder) Decode(accessUnit []byte) ([]byte, int, int, int, error) {
 	return pix, stride, width, height, nil
 }
 
-// receive copies the newest picture the decoder has into the reusable buffer.
-// Frames older than the newest one, which a reordering stream can deliver in
-// the same call, are released without a copy: a remote desktop shows the latest
-// picture, not every intermediate one.
+// receive keeps the newest picture the decoder has in d.held and returns its
+// pixels. Frames older than the newest one, which a reordering stream can
+// deliver in the same call, are released unread: a remote desktop shows the
+// latest picture, not every intermediate one.
 func (d *h264Decoder) receive(ctx context.Context) ([]byte, int, int, int, error) {
 	var pix []byte
 	var stride, width, height int
@@ -118,20 +131,15 @@ func (d *h264Decoder) receive(ctx context.Context) ([]byte, int, int, int, error
 			frame.Release()
 			return nil, 0, 0, 0, fmt.Errorf("h264: picture plane holds %d bytes, need %d", len(frame.Planes[0]), need)
 		}
-		if cap(d.picture) >= need {
-			d.picture = d.picture[:need]
-		} else {
-			d.picture = make([]byte, need)
-		}
-		copy(d.picture, frame.Planes[0][:need])
-		d.stride, d.width, d.height = stride, frame.Width, frame.Height
-		pix, width, height = d.picture, frame.Width, frame.Height
-		frame.Release()
+		d.releaseHeld()
+		d.held = frame
+		pix, width, height = frame.Planes[0][:need], frame.Width, frame.Height
 	}
 	return pix, stride, width, height, nil
 }
 
 // Close releases the platform decoder.
 func (d *h264Decoder) Close() {
+	d.releaseHeld()
 	_ = d.decoder.Close()
 }

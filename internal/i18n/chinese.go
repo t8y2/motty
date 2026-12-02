@@ -3353,6 +3353,8 @@ var chineseDesktop = DesktopMessages{
 	LegacyTLSNote:             "用于仅支持 TLS 1.0/1.1 或 RSA 密钥交换的旧版 Windows 服务器。RSA 密钥交换没有前向保密，AES-CBC 与 3DES 也有已知弱点；日后取得服务器密钥的被动攻击者可以解密本次会话。较新的密码套件仍会保留在协商列表中。",
 	RawNTLM:                   "CredSSP 兼容模式（裸 NTLM）",
 	RawNTLMNote:               "仅用于 SPNEGO 支持有问题的服务器：CredSSP 令牌不再包在 SPNEGO 中。TLS、证书校验、NTLMv2 通道绑定与 CredSSP 公钥校验仍会生效。要求 SPNEGO 的服务器会拒绝此模式。",
+	H264:                      "H.264 视频编码",
+	H264Note:                  "关闭后服务器改用 RemoteFX 或 ClearCodec 绘制，不再发送 H.264。画面错乱或本机解码卡顿时可关闭，代价是占用更多带宽。",
 	QualityHeading:            "画质与带宽",
 	Quality:                   "画质",
 	QualityReconnectNote:      "更改后将重新连接此会话",

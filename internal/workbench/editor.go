@@ -156,7 +156,7 @@ type hostEditor struct {
 	// when fullscreen, Standard RDP Security, TLS without NLA, raw NTLM tokens
 	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
 	// server needs.
-	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, chromeless bool
+	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -503,6 +503,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
 	editor.rawNTLM = host.Protocol == protocolRDP && host.RawNTLM
+	editor.noH264 = host.Protocol == protocolRDP && host.NoH264
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 	editor.resolution, editor.resolutionCustom, editor.desktopScale = desktopSize{}, text.Editor{}, desktopScaleDefault
 	switch host.Protocol {
@@ -589,6 +590,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.TLSOnly = editor.tlsOnly
 		host.LegacyTLS = editor.legacyTLS
 		host.RawNTLM = editor.rawNTLM
+		host.NoH264 = editor.noH264
 		host.ColorDepth = rdpColorDepth(editor.colorDepth)
 		if size, ok := editor.resolutionSize(); ok {
 			host.DesktopWidth, host.DesktopHeight = savedDesktopSize(size.width, size.height)
@@ -691,7 +693,7 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
-	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM = false, false, false, false
+	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
 

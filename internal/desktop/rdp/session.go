@@ -217,7 +217,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
-	if h264Supported() {
+	if !opts.NoH264 && h264Supported() {
 		config.H264DecoderFactory = newH264Decoder
 	}
 	config.Dial = transport.dialConn

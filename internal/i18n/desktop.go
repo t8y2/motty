@@ -39,6 +39,8 @@ type DesktopMessages struct {
 	LegacyTLSNote             string
 	RawNTLM                   string
 	RawNTLMNote               string
+	H264                      string
+	H264Note                  string
 	QualityHeading            string
 	Quality                   string
 	QualityReconnectNote      string

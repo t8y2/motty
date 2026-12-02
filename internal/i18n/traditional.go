@@ -3353,6 +3353,8 @@ var traditionalDesktop = DesktopMessages{
 	LegacyTLSNote:             "用於僅支援 TLS 1.0/1.1 或 RSA 金鑰交換的舊版 Windows 伺服器。RSA 金鑰交換沒有前向保密，AES-CBC 與 3DES 也有已知弱點；日後取得伺服器金鑰的被動攻擊者可以解密本次工作階段。較新的密碼套件仍會保留在協商清單中。",
 	RawNTLM:                   "CredSSP 相容模式（裸 NTLM）",
 	RawNTLMNote:               "僅用於 SPNEGO 支援有問題的伺服器：CredSSP 權杖不再包在 SPNEGO 中。TLS、憑證校驗、NTLMv2 通道繫結與 CredSSP 公開金鑰校驗仍會生效。要求 SPNEGO 的伺服器會拒絕此模式。",
+	H264:                      "H.264 視訊編碼",
+	H264Note:                  "關閉後伺服器改用 RemoteFX 或 ClearCodec 繪製，不再傳送 H.264。畫面錯亂或本機解碼卡頓時可關閉，代價是佔用更多頻寬。",
 	QualityHeading:            "畫質與頻寬",
 	Quality:                   "畫質",
 	QualityReconnectNote:      "更改後將重新連線此工作階段",
