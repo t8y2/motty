@@ -418,9 +418,10 @@ func contextPanelView(session *Session) contextPanelMode {
 }
 
 // declareContextPanel declares the docked files panel in the workbench page.
-// The panel's hand-painted parts keep their window identities; its List and the
-// page-declared controls are named under contextPanelScope, which event routing
-// reads to tell the panel's hits from the window's.
+// One ContextSFTP is shared by every split of the workspace and follows the
+// active pane. The panel's hand-painted parts keep their window identities; its
+// List and the page-declared controls are named under contextPanelScope, which
+// event routing reads to tell the panel's hits from the window's.
 func (state *State) declareContextPanel(c ui.C) {
 	state.contextRect = gfx.Rect{}
 	state.contextPanelScope = 0

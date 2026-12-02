@@ -35,19 +35,28 @@ func toolbarDockLeft(zone toolbarDockZone) bool {
 
 // defaultToolbarDockZone is the rail or bar a context's tools sit in until the
 // user moves them: the window's in the top bar, the session's in the side rail
-// the terminal toolbar position names.
+// the terminal toolbar position names (or the top bar when the position is Bottom).
 func (state *State) defaultToolbarDockZone(group toolbarGroup) toolbarDockZone {
-	if group == toolbarTerminal && state.terminalToolbarPosition == terminalToolbarLeft {
-		return toolbarDockLeftTop
+	if group == toolbarTerminal {
+		switch state.terminalToolbarPosition {
+		case terminalToolbarLeft:
+			return toolbarDockLeftTop
+		case terminalToolbarBottom:
+			return toolbarDockTop
+		}
 	}
 	return defaultToolbarDockZone(group)
 }
 
 // defaultToolbarDockZoneFor is where one tool sits until the user moves it. The
-// tools of the files panel stand in the top bar, with the window's other ways
-// in: the panel they open stays at its default side (see panel_side.go).
+// tools of the files panel stand in the top bar for Left/Right (the panel they
+// open keeps its own edge; see panel_side.go). In Bottom mode they stand in the
+// bottom strip beside the stacked files panel.
 func (state *State) defaultToolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
 	if group == toolbarTerminal && filesSideTool(key) {
+		if state.terminalToolbarPosition == terminalToolbarBottom {
+			return toolbarDockBottom
+		}
 		return toolbarDockTop
 	}
 	return state.defaultToolbarDockZone(group)
@@ -55,9 +64,12 @@ func (state *State) defaultToolbarDockZoneFor(group toolbarGroup, key string) to
 
 // railToolbarDockZoneFor is the rail a tool takes when the terminal toolbar
 // position puts the session's tools in one. The tools of the files panel take
-// the rail opposite the session's other tools, since the panel they open docks
-// at the other side.
+// the rail opposite the session's other tools for Left/Right. Bottom has no
+// side rails for this swap: it uses the top/bottom defaults.
 func (state *State) railToolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
+	if state.terminalToolbarPosition == terminalToolbarBottom {
+		return state.defaultToolbarDockZoneFor(group, key)
+	}
 	zone := state.defaultToolbarDockZone(group)
 	if group == toolbarTerminal && filesSideTool(key) {
 		return mirrorToolbarDockZone(zone)

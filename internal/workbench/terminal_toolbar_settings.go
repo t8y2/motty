@@ -3,6 +3,7 @@ package workbench
 import (
 	"strings"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -70,12 +71,18 @@ func (state *State) applyTerminalToolbarSize() {
 const (
 	terminalToolbarRight terminalToolbarPosition = iota
 	terminalToolbarLeft
+	// terminalToolbarBottom stacks the files panel under the terminals: session
+	// tools move to the top bar, file tools to the bottom strip, and the shared
+	// files panel docks at DockBottom.
+	terminalToolbarBottom
 )
 
 func (position terminalToolbarPosition) String() string {
 	switch position {
 	case terminalToolbarLeft:
 		return "left"
+	case terminalToolbarBottom:
+		return "bottom"
 	default:
 		return "right"
 	}
@@ -85,6 +92,8 @@ func terminalToolbarPositionFromString(value string) terminalToolbarPosition {
 	switch strings.TrimSpace(value) {
 	case "left":
 		return terminalToolbarLeft
+	case "bottom":
+		return terminalToolbarBottom
 	default:
 		return terminalToolbarRight
 	}
@@ -100,15 +109,32 @@ func (state *State) setTerminalToolbarPosition(position terminalToolbarPosition)
 }
 
 // applyTerminalToolbarPosition moves the terminal tools for the position the
-// page's choice already wrote: the session's tools to that side and the files
-// panel's to the other, each in the half of its rail it was in. Tools in the top
-// or bottom bar stay there. Direct manipulation can then distribute single tools
-// again.
+// page's choice already wrote.
+//
+// Left/Right: session tools on that side rail and files-panel tools on the
+// other, each keeping the upper/lower half they were in. Tools already in the
+// top or bottom bar stay there, except files tools leaving Bottom mode, which
+// return to the mirrored rail.
+//
+// Bottom: vertical session tools move to the top bar; files tools move to the
+// bottom strip; the shared workspace files panel docks at the bottom. Direct
+// manipulation can then redistribute single tools again.
 func (state *State) applyTerminalToolbarPosition() {
 	if state.toolbars.dock != nil {
 		for i := range state.toolbars.dock {
 			entry := &state.toolbars.dock[i]
-			if entry.Group != toolbarTerminal || !toolbarDockVertical(entry.Zone) {
+			if entry.Group != toolbarTerminal {
+				continue
+			}
+			if state.terminalToolbarPosition == terminalToolbarBottom {
+				state.applyTerminalToolbarBottomZone(entry)
+				continue
+			}
+			if filesSideTool(entry.Key) && toolbarDockAtBottom(entry.Zone) {
+				entry.Zone = state.railToolbarDockZoneFor(entry.Group, entry.Key)
+				continue
+			}
+			if !toolbarDockVertical(entry.Zone) {
 				continue
 			}
 			lower := entry.Zone == toolbarDockSideBottom || entry.Zone == toolbarDockLeftBottom
@@ -120,10 +146,38 @@ func (state *State) applyTerminalToolbarPosition() {
 			}
 		}
 	}
+	if state.terminalToolbarPosition == terminalToolbarBottom {
+		// Dock the shared files panel at the bottom. Set the edge inline so
+		// apply owns one fit/save cycle with its caller.
+		dock := &state.panelDocks[sidePanelFiles]
+		if !dock.set || dock.edge != components.DockBottom {
+			dock.edge, dock.set = components.DockBottom, true
+			state.chrome.geometry.valid = false
+			state.dockDragPanel = 0
+		}
+	}
 	state.toolbarDock.sideScroll = [4]float32{}
 	state.resetTerminalToolRails()
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
+}
+
+// applyTerminalToolbarBottomZone places one terminal dock entry for Bottom:
+// files tools on the bottom strip, other tools that were on a side rail on the
+// top bar.
+func (state *State) applyTerminalToolbarBottomZone(entry *toolbarDockEntry) {
+	if filesSideTool(entry.Key) {
+		lower := entry.Zone == toolbarDockSideBottom || entry.Zone == toolbarDockLeftBottom || entry.Zone == toolbarDockBottomRight
+		if lower {
+			entry.Zone = toolbarDockBottomRight
+		} else {
+			entry.Zone = toolbarDockBottom
+		}
+		return
+	}
+	if toolbarDockVertical(entry.Zone) {
+		entry.Zone = toolbarDockTop
+	}
 }
 
 func (state *State) resetTerminalToolRails() {

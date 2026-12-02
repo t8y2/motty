@@ -5,8 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
+	layoutcore "motty/internal/workspace"
 )
 
 func TestSFTPOwnershipColumnsInFileLists(t *testing.T) {
@@ -126,5 +128,61 @@ func TestSFTPResizesReorderedOwnershipColumns(t *testing.T) {
 	}
 	if narrow[sftpColumnName] < 100 || total+5*8 > 250.01 {
 		t.Fatalf("narrow columns lose filename or overflow: %v", narrow)
+	}
+}
+
+func TestSFTPBottomDockShowsOwnershipColumnsWithoutChangingPrefs(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	entries := []sftpclient.Entry{
+		{Name: "team", Mode: os.ModeDir | 0o750, HasOwner: true, UID: 0, GID: 55, Owner: "deploy", Group: "staff"},
+		{Name: "build.log", Mode: 0o640, HasOwner: true, UID: 1012, GID: 220},
+	}
+	state.updateSFTPRows(session.files, entries)
+	// Defaults leave ownership off; prefs must stay that way after painting.
+	if state.sftpColumns.enabled(sftpColumnOwner) || state.sftpColumns.enabled(sftpColumnPermissions) {
+		t.Fatal("test requires default ownership columns off")
+	}
+	saved := state.sftpColumns.String()
+
+	state.setPanelEdge(sidePanelFiles, components.DockBottom)
+	workspace := state.deck.ActiveWorkspace()
+	if err := state.deck.SetContext(workspace, layoutcore.ContextState{Kind: layoutcore.ContextSFTP, Open: true, Width: layoutcore.DefaultContextWidth}); err != nil {
+		t.Fatal(err)
+	}
+
+	wide := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, wide)
+	m := state.messages.SFTPWindow
+	texts := make(map[string]bool)
+	for _, text := range canvas.Texts() {
+		texts[text.Value] = true
+	}
+	for _, want := range []string{m.PropertiesOwner, m.PropertiesGroup, m.PropertiesPermissions, "deploy", "staff", "1012", "0640"} {
+		if !texts[want] {
+			t.Errorf("wide bottom dock missing %q", want)
+		}
+	}
+	if state.sftpColumns.String() != saved {
+		t.Fatalf("bottom dock rewrote prefs: got %q want %q", state.sftpColumns.String(), saved)
+	}
+
+	// A side dock keeps defaults: ownership headers stay off.
+	state.setPanelEdge(sidePanelFiles, components.DockLeft)
+	context, _ := state.deck.Context(workspace)
+	context.Width = 340
+	if err := state.deck.SetContext(workspace, context); err != nil {
+		t.Fatal(err)
+	}
+	var side gfx.Canvas
+	state.Paint(&side, gfx.Size{Width: 900, Height: 700})
+	sideTexts := make(map[string]bool)
+	for _, text := range side.Texts() {
+		sideTexts[text.Value] = true
+	}
+	for _, unexpected := range []string{m.PropertiesOwner, m.PropertiesGroup, m.PropertiesPermissions} {
+		if sideTexts[unexpected] {
+			t.Errorf("side dock showed ownership header %q with defaults off", unexpected)
+		}
 	}
 }

@@ -267,7 +267,7 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas) {
 // eventual tool widths; ordinary pages only reserve globally available actions.
 func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float32 {
 	_, hasTerminal := state.terminalToolbarSession()
-	if !hasTerminal && state.noteSidebarVisible() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
+	if !hasTerminal && state.noteSidebarVisible() && state.terminalToolbarPrimarySide(left) {
 		return state.terminalToolbarMetrics().railExtent
 	}
 	if includeTerminal && state.toolbarRailReservedOnSide(left) {
@@ -483,6 +483,20 @@ func (state *State) toolbarDockSideBounds(size gfx.Size) gfx.Rect {
 	return state.toolbarDockSideBoundsFor(size, state.terminalToolbarPosition == terminalToolbarLeft)
 }
 
+// terminalToolbarPrimarySide reports whether this physical side owns the shared
+// terminal rail for Left/Right. Bottom stacks tools on the top/bottom bars, so
+// neither side is primary.
+func (state *State) terminalToolbarPrimarySide(left bool) bool {
+	switch state.terminalToolbarPosition {
+	case terminalToolbarLeft:
+		return left
+	case terminalToolbarRight:
+		return !left
+	default:
+		return false
+	}
+}
+
 // Terminal geometry also reserves the bottom while a section covers it, just
 // as it does for the existing side rail. Switching pages must not resize a PTY.
 func (state *State) toolbarDockBottomReserve(includeTerminal bool) float32 {
@@ -669,7 +683,7 @@ func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 	session, _ := state.toolbarRailSession()
 	terminalVisible := session != nil
 	for _, left := range []bool{false, true} {
-		primary := (state.terminalToolbarPosition == terminalToolbarLeft) == left
+		primary := state.terminalToolbarPrimarySide(left)
 		if state.toolbarDockSideReserveFor(left, terminalVisible) == 0 {
 			if terminalVisible && primary && session != nil {
 				state.clearTerminalRail(session)
@@ -1098,7 +1112,7 @@ func (state *State) toolbarDockScroll(event gfx.ScrollEvent) gfx.EventResult {
 			continue
 		}
 		scroll := &dock.sideScroll[i]
-		if i%2 == 0 && (i >= 2) == (state.terminalToolbarPosition == terminalToolbarLeft) {
+		if i%2 == 0 && state.terminalToolbarPrimarySide(i >= 2) {
 			if session, ok := state.terminalSideRailSession(); ok {
 				scroll = &session.term.railScroll
 			}
