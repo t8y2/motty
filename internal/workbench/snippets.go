@@ -235,6 +235,7 @@ type snippetInlineEditor struct {
 	errorSelection ui.TextSelectionState // what the user selected of error, to copy it
 	breadcrumb     string
 	shortcutLbl    string
+	shortcutWarn   string // the bound chord is also one the terminal reads
 	dirty          bool
 	saveTimer      *time.Timer
 	saveDelay      time.Duration

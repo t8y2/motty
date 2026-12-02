@@ -140,8 +140,8 @@ func TestFlexibleShortcutsLeaveTextEditingAndEscCancellationAvailable(t *testing
 	if result := state.Shortcut(gfx.KeyEvent{Target: hitSearch, Text: "x"}); result.Handled || state.modal != modalNone {
 		t.Fatal("a plain shortcut stole input from the host search field")
 	}
-	if chord := (keymap.Chord{Char: 'x', Modifiers: gfx.ModifierAlt}); validForSnippet(chord) {
-		t.Fatal("application shortcuts unexpectedly changed snippet validation")
+	if chord := (keymap.Chord{Char: 'x'}); validForSnippet(chord) {
+		t.Fatal("a bare character became a snippet shortcut")
 	}
 }
 
