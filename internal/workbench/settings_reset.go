@@ -26,7 +26,7 @@ var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
 			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order",
-			"background_output_alerts", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit

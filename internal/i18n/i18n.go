@@ -285,6 +285,8 @@ type Messages struct {
 	SettingsTerminalScrollbarWide          string
 	SettingsTransparency                   string
 	SettingsTransparencyDescription        string
+	SettingsD3D11Memory                    string
+	SettingsD3D11MemoryDescription         string
 	SettingsCorners                        string
 	SettingsCornersRounded                 string
 	SettingsCornersSquare                  string

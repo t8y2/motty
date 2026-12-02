@@ -537,13 +537,19 @@ func (state *State) windowPage() *ui.Page {
 	return chrome.windowPage
 }
 
+// windowRendererConfig applies the device's choice when Viva creates a renderer.
+func (state *State) windowRendererConfig(config app.Config) app.Config {
+	config.D3D11LowMemoryUploads = state.options.D3D11Renderer && state.d3d11LowMemoryUploads
+	return config
+}
+
 // WindowConfig returns base with the workbench page routing the shell's own
 // controls: its dialogs, choices, fields, lists and the assistant's menus take
 // their keys, pointer, wheel and text before the application's handlers. The
 // window's Paint stays its own, because it also paints the panes, the docks and
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
-	config := ui.Configure(state.windowPage(), base)
+	config := ui.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
 		// The terminal's default fill is translucent over the desktop, so the
