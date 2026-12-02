@@ -2371,7 +2371,7 @@ var englishTools = ToolsMessages{
 	BroadcastScopeTab:         "This tab",
 	BroadcastTip:              "Broadcast input",
 	BroadcastAllStart:         "Broadcast input to all connected terminals in all tabs",
-	StatusBroadcastAllOnFmt:   "Broadcast is on: input goes to %d connected terminals in all tabs.",
+	StatusBroadcastAllOnFmt:   "Broadcast is on: input goes to %d connected terminals.",
 	StatusBroadcastOnFmt:      "Broadcast is on: input goes to %d connected terminals in this tab.",
 	StatusBroadcastOff:        "Broadcast is off.",
 	StatusBroadcastNeedsSplit: "Split the terminal before enabling broadcast input.",

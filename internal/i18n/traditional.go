@@ -2371,7 +2371,7 @@ var traditionalTools = ToolsMessages{
 	BroadcastScopeTab:         "目前分頁",
 	BroadcastTip:              "廣播輸入",
 	BroadcastAllStart:         "開啟廣播輸入：同時輸入到所有分頁的已連線終端機",
-	StatusBroadcastAllOnFmt:   "廣播已開啟：輸入將傳送到所有分頁的 %d 個已連線終端機。",
+	StatusBroadcastAllOnFmt:   "廣播已開啟：輸入將傳送到 %d 個已連線終端機。",
 	StatusBroadcastOnFmt:      "廣播已開啟：輸入將傳送到目前分頁的 %d 個已連線終端機。",
 	StatusBroadcastOff:        "廣播已關閉。",
 	StatusBroadcastNeedsSplit: "請先將終端機分割畫面，再開啟廣播輸入。",

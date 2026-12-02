@@ -2371,7 +2371,7 @@ var chineseTools = ToolsMessages{
 	BroadcastScopeTab:         "当前标签页",
 	BroadcastTip:              "广播输入",
 	BroadcastAllStart:         "开启广播输入：同时输入到所有标签页的已连接终端",
-	StatusBroadcastAllOnFmt:   "广播已开启：输入将发送到所有标签页的 %d 个已连接终端。",
+	StatusBroadcastAllOnFmt:   "广播已开启：输入将发送到 %d 个已连接终端。",
 	StatusBroadcastOnFmt:      "广播已开启：输入将发送到当前标签页的 %d 个已连接终端。",
 	StatusBroadcastOff:        "广播已关闭。",
 	StatusBroadcastNeedsSplit: "请先将终端分屏，再开启广播输入。",

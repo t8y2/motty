@@ -14,9 +14,10 @@ import (
 // Broadcast input: while a tab is broadcasting, what the user types into one of
 // its panes is typed into all of them. It is for running one command on several
 // servers, so it follows the user's hands only: output, mouse reports, and the
-// assistant's commands never leave the pane they belong to. A broadcast to all
-// tabs reaches every connected pane of the window instead, so a tab need not be
-// split, or the servers gathered into one tab, to run one command on them.
+// assistant's commands never leave the pane they belong to. A broadcast of the
+// window reaches the panes the user picked instead, from any tab, so the
+// servers need not be gathered into one tab to run one command on them, and a
+// split tab can be typed into as a whole or pane by pane.
 
 // broadcastHits is the place of the controls this file paints.
 var broadcastHits = tree.Feature("broadcast")
@@ -35,16 +36,18 @@ var (
 	hitBroadcastMenuSwitch  = tree.ID(broadcastHits, "broadcast-menu-switch")
 	hitBroadcastMenuAll     = tree.ID(broadcastHits, "broadcast-menu-all")
 	hitBroadcastMenuCurrent = tree.ID(broadcastHits, "broadcast-menu-current")
-	hitBroadcastMenuTabs    = tree.Sub(broadcastHits, tree.Name("broadcast-menu-tab"))
+	// hitBroadcastMenuPanes names one row of the picker, by the session in the
+	// pane the row is for.
+	hitBroadcastMenuPanes = tree.Sub(broadcastHits, tree.Name("broadcast-menu-pane"))
 )
 
 // broadcastMenu is the popover under the toolbar's broadcast button, where the
-// scope of the broadcast is chosen. Closed, it costs nothing.
+// panes the broadcast reaches are chosen. Closed, it costs nothing.
 type broadcastMenu struct {
 	open   bool
 	anchor gfx.Rect
-	// picked are the tabs the broadcast would reach, chosen before it starts.
-	picked []layoutcore.WorkspaceID
+	// picked are the panes the broadcast would reach, chosen before it starts.
+	picked []uint32
 }
 
 // broadcastPaneLimit bounds how many panes one broadcast reaches without
@@ -85,7 +88,7 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 }
 
 // broadcastOn reports whether typing is being copied to other panes, in one tab
-// or in all of them.
+// or in the panes the user picked.
 func (state *State) broadcastOn() bool {
 	return state.broadcast != 0 || state.broadcastAll
 }
@@ -96,12 +99,12 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 		return
 	}
 	if state.broadcastAll {
-		if !state.sessionInTab(source) {
+		if !state.broadcastReaches(source) {
 			return
 		}
 		for index := range state.sessions {
 			peer := &state.sessions[index]
-			if peer.ID == source || !state.sessionInTab(peer.ID) || workspaceSessionState(peer) != workspacePaneConnected {
+			if peer.ID == source || !state.broadcastReaches(peer.ID) || workspaceSessionState(peer) != workspacePaneConnected {
 				continue
 			}
 			if !peer.term.transferHoldsInput {
@@ -129,48 +132,49 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 // broadcastScope is what a broadcast reaches, kept to put it back when an
 // operation that cleared it is rolled back.
 type broadcastScope struct {
-	tab  layoutcore.WorkspaceID
-	all  bool
-	tabs []layoutcore.WorkspaceID
+	tab   layoutcore.WorkspaceID
+	all   bool
+	panes []uint32
 }
 
 func (state *State) broadcastScope() broadcastScope {
-	return broadcastScope{tab: state.broadcast, all: state.broadcastAll, tabs: state.broadcastTabs}
+	return broadcastScope{tab: state.broadcast, all: state.broadcastAll, panes: state.broadcastPanes}
 }
 
 func (state *State) restoreBroadcast(scope broadcastScope) {
-	state.broadcast, state.broadcastAll, state.broadcastTabs = scope.tab, scope.all, scope.tabs
+	state.broadcast, state.broadcastAll, state.broadcastPanes = scope.tab, scope.all, scope.panes
 }
 
-// clearBroadcast stops input from reaching other panes, in one tab or in all of
-// them. Callers use it before a connection can change who is typing to whom.
+// clearBroadcast stops input from reaching other panes, in one tab or in the
+// panes picked for the window. Callers use it before a connection can change
+// who is typing to whom.
 func (state *State) clearBroadcast() {
 	state.broadcast = 0
 	state.broadcastAll = false
-	state.broadcastTabs = nil
+	state.broadcastPanes = nil
 }
 
 // clearTabBroadcast stops the broadcast of one tab when the tab in view changes.
-// A broadcast to all tabs is made to be typed from any of them and stays.
+// A broadcast over picked panes is made to be typed from any of them and stays.
 func (state *State) clearTabBroadcast() {
 	state.broadcast = 0
 }
 
 // clearWorkspaceBroadcast closes broadcast when workspaceID is its target, or
-// when the broadcast reaches all tabs and so reaches this one.
+// when the broadcast reaches panes of the window and so reaches this tab.
 func (state *State) clearWorkspaceBroadcast(workspaceID layoutcore.WorkspaceID) {
 	if state.broadcast == workspaceID {
 		state.broadcast = 0
 	}
 	state.broadcastAll = false
-	state.broadcastTabs = nil
+	state.broadcastPanes = nil
 }
 
 // broadcasting reports whether typing into the session's pane is copied to
 // other panes.
 func (state *State) broadcasting(sessionID uint32) bool {
 	if state.broadcastAll {
-		return state.sessionInTab(sessionID)
+		return state.broadcastReaches(sessionID)
 	}
 	if state.broadcast == 0 {
 		return false
@@ -179,23 +183,30 @@ func (state *State) broadcasting(sessionID uint32) bool {
 	return ok && workspaceID == state.broadcast
 }
 
-func (state *State) sessionInTab(sessionID uint32) bool {
-	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
-	return ok && (state.broadcastTabs == nil || slices.Contains(state.broadcastTabs, workspaceID))
+// broadcastReaches reports whether a broadcast over picked panes reaches the
+// session's pane: every pane while none were picked, else the picked ones.
+func (state *State) broadcastReaches(sessionID uint32) bool {
+	if _, _, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID)); !ok {
+		return false
+	}
+	return state.broadcastPanes == nil || slices.Contains(state.broadcastPanes, sessionID)
 }
 
-// broadcastAllStatus counts the shells a multi-tab broadcast reaches and the
+// broadcastAllStatus counts the shells the window-wide broadcast reaches and the
 // panes that are still connecting.
 func (state *State) broadcastAllStatus() (connected, pending int) {
-	return state.broadcastCount(state.broadcastTabs)
+	return state.broadcastCount(state.broadcastPanes)
 }
 
-// broadcastCount is broadcastAllStatus for the tabs, or for every tab when nil.
-func (state *State) broadcastCount(tabs []layoutcore.WorkspaceID) (connected, pending int) {
+// broadcastCount is broadcastAllStatus for some panes, or for every pane when
+// nil.
+func (state *State) broadcastCount(panes []uint32) (connected, pending int) {
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-		if !ok || (tabs != nil && !slices.Contains(tabs, workspaceID)) {
+		if _, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); !ok {
+			continue
+		}
+		if panes != nil && !slices.Contains(panes, session.ID) {
 			continue
 		}
 		switch workspaceSessionState(session) {
@@ -206,6 +217,51 @@ func (state *State) broadcastCount(tabs []layoutcore.WorkspaceID) (connected, pe
 		}
 	}
 	return connected, pending
+}
+
+// broadcastRowSessions appends every pane's session in the order the picker
+// lists them, tab by tab, and keeps the slice for the next paint.
+func (state *State) broadcastRowSessions() []uint32 {
+	rows := state.broadcastRows[:0]
+	for _, tab := range state.workspaceTabs {
+		rows = state.tabSessionIDs(rows, tab.ID)
+	}
+	state.broadcastRows = rows
+	return rows
+}
+
+// tabSessionIDs appends the sessions of one tab's panes, in layout order.
+func (state *State) tabSessionIDs(dst []uint32, workspaceID layoutcore.WorkspaceID) []uint32 {
+	var scratch [layoutcore.MaxPanes]layoutcore.Pane
+	for _, pane := range state.deck.Panes(workspaceID, scratch[:0]) {
+		if pane.SessionID != 0 {
+			dst = append(dst, uint32(pane.SessionID))
+		}
+	}
+	return dst
+}
+
+// pickedIsTab reports whether the picked panes are exactly this tab's.
+func (state *State) pickedIsTab(picked []uint32, workspaceID layoutcore.WorkspaceID) bool {
+	var scratch [layoutcore.MaxPanes]layoutcore.Pane
+	panes := state.deck.Panes(workspaceID, scratch[:0])
+	if len(panes) == 0 || len(panes) != len(picked) {
+		return false
+	}
+	for _, pane := range panes {
+		if pane.SessionID == 0 || !slices.Contains(picked, uint32(pane.SessionID)) {
+			return false
+		}
+	}
+	return true
+}
+
+// broadcastPaneLabel names one pane in the picker the way its bar does.
+func (state *State) broadcastPaneLabel(session *Session) string {
+	if session.Title != "" {
+		return session.Title
+	}
+	return session.Address
 }
 
 // toggleBroadcast starts or stops broadcasting in the active tab. A tab with one
@@ -270,16 +326,14 @@ func (state *State) openBroadcastMenu() {
 	menu := &state.broadcastMenu
 	menu.open, menu.anchor = true, state.toolbarDockBounds(hitBroadcast)
 	menu.picked = menu.picked[:0]
-	if state.broadcastAll && state.broadcastTabs != nil {
-		menu.picked = append(menu.picked, state.broadcastTabs...)
-		return
-	}
-	if state.broadcast != 0 && !state.broadcastAll {
-		menu.picked = append(menu.picked, state.broadcast)
-		return
-	}
-	for _, tab := range state.workspaceTabs {
-		menu.picked = append(menu.picked, tab.ID)
+	switch {
+	case state.broadcastAll && state.broadcastPanes != nil:
+		menu.picked = append(menu.picked, state.broadcastPanes...)
+	case state.broadcast != 0 && !state.broadcastAll:
+		menu.picked = state.tabSessionIDs(menu.picked, state.broadcast)
+	default:
+		// Every pane: nothing is broadcasting yet, or all of them are.
+		menu.picked = append(menu.picked, state.broadcastRowSessions()...)
 	}
 }
 
@@ -295,20 +349,34 @@ func (state *State) declareBroadcastMenu(c ui.C) {
 	m := state.messages.Tools
 	on := state.broadcastOn()
 	connected, pending := state.broadcastCount(menu.picked)
+	sessions := state.broadcastRowSessions()
 	var rows menuRows
 	active := state.deck.ActiveWorkspace()
-	allPicked := len(menu.picked) == len(state.workspaceTabs)
+	// The scope rows pick every pane, or this tab's; the checkboxes under them
+	// say which ones the selection came to, pane by pane.
+	allPicked := len(sessions) > 0 && len(menu.picked) == len(sessions)
+	for _, sessionID := range sessions {
+		if !allPicked {
+			break
+		}
+		allPicked = slices.Contains(menu.picked, sessionID)
+	}
+	tabPicked := !allPicked && state.pickedIsTab(menu.picked, active)
 	rows.addStay(components.ContextMenuItem{ID: hitBroadcastMenuAll, Label: m.BroadcastScopeAll, Kind: components.ContextMenuRadio,
 		Selected: allPicked, Disabled: on})
 	rows.addStay(components.ContextMenuItem{ID: hitBroadcastMenuCurrent, Label: m.BroadcastScopeTab, Kind: components.ContextMenuRadio,
-		Selected: len(menu.picked) == 1 && menu.picked[0] == active && !allPicked, Disabled: on})
+		Selected: tabPicked, Disabled: on})
 	rows.separate()
-	for index, tab := range state.workspaceTabs {
-		rows.addStay(components.ContextMenuItem{ID: hitBroadcastMenuTabs.At(index), Label: state.tabLabel(tab), Kind: components.ContextMenuCheckbox,
-			Checked: slices.Contains(menu.picked, tab.ID), Disabled: on})
+	for _, sessionID := range sessions {
+		session, ok := state.sessionByIDPointer(sessionID)
+		if !ok {
+			continue
+		}
+		rows.addStay(components.ContextMenuItem{ID: hitBroadcastMenuPanes.At(int(sessionID)), Label: state.broadcastPaneLabel(session), Kind: components.ContextMenuCheckbox,
+			Checked: slices.Contains(menu.picked, sessionID), Disabled: on})
 	}
 	rows.separate()
-	// The last row is the broadcast's switch: the tabs above choose whom it
+	// The last row is the broadcast's switch: the panes above choose whom it
 	// reaches, and the switch itself starts and stops it. Choosing closes the
 	// popover, as the action row did, so typing goes back to the terminal.
 	disabled := !on && (pending > 0 || connected < 2)
@@ -331,19 +399,23 @@ func (state *State) declareBroadcastMenu(c ui.C) {
 	state.declareMenuAt(c, &menu.open, menu.anchor, false, &rows, func(id gfx.ID) { state.clickBroadcastMenu(id) })
 }
 
-// clickBroadcastMenu handles the menu's rows: a tab's checkbox, which leaves the
-// menu open, and the switch that starts or stops the broadcast over the ticked tabs.
+// clickBroadcastMenu handles the menu's rows: a pane's checkbox, which leaves
+// the menu open, and the switch that starts or stops the broadcast over the
+// ticked panes.
 func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 	menu := &state.broadcastMenu
-	if index, ok := id.In(hitBroadcastMenuTabs); ok {
-		if state.broadcastOn() || index < 0 || index >= len(state.workspaceTabs) {
+	if index, ok := id.In(hitBroadcastMenuPanes); ok {
+		if state.broadcastOn() || index < 0 {
 			return true
 		}
-		tab := state.workspaceTabs[index].ID
-		if at := slices.Index(menu.picked, tab); at >= 0 {
+		sessionID := uint32(index)
+		if _, ok := state.sessionByIDPointer(sessionID); !ok {
+			return true
+		}
+		if at := slices.Index(menu.picked, sessionID); at >= 0 {
 			menu.picked = slices.Delete(menu.picked, at, at+1)
 		} else {
-			menu.picked = append(menu.picked, tab)
+			menu.picked = append(menu.picked, sessionID)
 		}
 		return true
 	}
@@ -353,12 +425,10 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 		}
 		menu.picked = menu.picked[:0]
 		if id == hitBroadcastMenuCurrent {
-			menu.picked = append(menu.picked, state.deck.ActiveWorkspace())
+			menu.picked = state.tabSessionIDs(menu.picked, state.deck.ActiveWorkspace())
 			return true
 		}
-		for _, tab := range state.workspaceTabs {
-			menu.picked = append(menu.picked, tab.ID)
-		}
+		menu.picked = append(menu.picked, state.broadcastRowSessions()...)
 		return true
 	}
 	if id != hitBroadcastMenuGo && id != hitBroadcastMenuSwitch {
@@ -373,7 +443,13 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 		return true
 	}
 	connected, _ := state.broadcastCount(menu.picked)
-	state.broadcastTabs = slices.Clone(menu.picked)
+	// Every pane ticked is the broadcast to the whole window, which keeps
+	// reaching panes opened after it started; a smaller set is the panes as they
+	// are now.
+	state.broadcastPanes = nil
+	if len(menu.picked) < len(state.broadcastRowSessions()) {
+		state.broadcastPanes = slices.Clone(menu.picked)
+	}
 	state.broadcastAll = true
 	state.status = fmt.Sprintf(m.StatusBroadcastAllOnFmt, connected)
 	return true
