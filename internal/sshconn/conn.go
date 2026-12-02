@@ -928,7 +928,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	// Restricted gateways can end the transport on a global keepalive request;
 	// TCP probes detect a lost network path without sending SSH protocol traffic.
 	useTCP := keepAlive.UseTCP || conn.config.interactiveOnly() && endpoint.normalized() == target
-	tcpKeepAlive := useTCP && configureTCPKeepAlive(socket, keepAlive)
+	tcpKeepAlive := useTCP && ConfigureTCPKeepAlive(socket, keepAlive)
 	if endpoint.normalized() == target {
 		conn.mu.Lock()
 		conn.tcpKeepAlive = tcpKeepAlive
