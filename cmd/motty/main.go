@@ -396,6 +396,10 @@ type placement struct {
 	rememberFrame bool
 }
 
+func (place placement) raiseForLocalLaunch(background bool) bool {
+	return !background && place.localTerminal != nil && place.localTerminal.ReuseWindow
+}
+
 // windowIDs numbers the windows of this run. The first is 1, and each window
 // keeps its tabs and its place under that number, so two windows never write
 // each other's. Windows are made on the event-loop thread, so a plain counter
@@ -690,8 +694,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			hub.Add(state, mainWindow.Show)
 		}
 		windows.add(state)
-		// Show the requested window itself, after its native handle is ready.
-		if place.localTerminal != nil && !background {
+		// A first --reuse-window launch raises its window once the handle is ready.
+		if place.raiseForLocalLaunch(background) {
 			mainWindow.Show()
 		}
 		// The desktop sessions forward the local clipboard; watching it means

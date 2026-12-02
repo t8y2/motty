@@ -92,7 +92,7 @@ func TestInitialLocalLaunchRunsWhenStartupDialogIsDismissed(t *testing.T) {
 func TestInitialLocalLaunchKeepsRestoredTabsAndFocusesRequestedDirectory(t *testing.T) {
 	saved, requested := realTempDir(t), realTempDir(t)
 	options := savedLocalTabs(t, restoreConnectOff, localStartRemember, saved)
-	options.InitialLocalTerminal = &LocalTerminalLaunch{Directory: requested, ReuseWindow: true}
+	options.InitialLocalTerminal = &LocalTerminalLaunch{Directory: requested}
 	state := newTestState(t, options)
 	closeShells(t, state)
 	state.PrepareInitialLocalSessions()

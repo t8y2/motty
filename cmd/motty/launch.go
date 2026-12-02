@@ -359,13 +359,10 @@ func reportStarted(err error) {
 // arguments, and that it was started in the background (at login), which must
 // not bring the window to the front.
 func handoffArguments(args []string, background bool) []string {
-	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
-		if background {
-			return []string{"--background"}
-		}
-		return request.Arguments()
-	}
 	if !background {
+		if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
+			return request.Arguments()
+		}
 		return args
 	}
 	return append(slices.Clone(args), "--background")
@@ -381,6 +378,13 @@ func launchArguments(args []string) (rest []string, background bool) {
 		case strings.HasPrefix(arg, "-psn_"): // an old macOS launch serial number
 		default:
 			rest = append(rest, arg)
+		}
+	}
+	// A login launch must not open a local shell in a hidden window, whether
+	// this process owns the first window or forwards to an existing one.
+	if background {
+		if _, local := workbench.ParseLocalTerminalLaunch(rest); local {
+			return nil, true
 		}
 	}
 	return rest, background
