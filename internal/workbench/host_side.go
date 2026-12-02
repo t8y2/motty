@@ -234,7 +234,7 @@ func (state *State) hostSideNode(i int) ui.TreeNode {
 		g := state.hostGroups[row.GroupIndex]
 		return ui.TreeNode{
 			Depth: int(row.Depth), Branch: true,
-			Expanded: g.Expanded || strings.TrimSpace(state.visibleQuery) != "",
+			Expanded: state.hostSearchGroups.expanded(g),
 			Selected: state.hostFilterOn && state.hostFilter == g.Name, Height: hostSideRowHeight,
 		}
 	case hostSideRowHost:
@@ -307,7 +307,7 @@ func (state *State) hostSideDeclareRow(i int) {
 				label = state.messages.HostGroupDefault
 			}
 			folder := lucideIcons[iconFolderSolid]
-			if g.Expanded || strings.TrimSpace(state.visibleQuery) != "" {
+			if state.hostSearchGroups.expanded(g) {
 				folder = lucideIcons[iconFolderSolidOpen]
 			}
 			ui.Icon(c, folder).Size(16, 16).Shrink(0)
@@ -376,7 +376,7 @@ func (state *State) rebuildHostSideRows() {
 		}
 		visible = kept
 	}
-	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "", hostGroupExpanded)
+	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "", state.hostSearchGroups.expanded)
 	for _, entry := range treeRows {
 		kind := hostSideRowGroup
 		if entry.Kind == hostTreeHost {

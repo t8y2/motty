@@ -800,6 +800,7 @@ type State struct {
 	search               text.Editor
 	visible              []int
 	visibleQuery         string
+	hostSearchGroups     hostSearchGroups
 	visibleHosts         int
 	status               string
 	language             i18n.Language
