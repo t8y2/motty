@@ -1456,7 +1456,9 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	default:
 	}
 	data := t.rx
-	wasExec := t.exec != nil
+	// A command still waiting for a clean prompt has typed nothing: what the shell
+	// prints meanwhile is the user's own, not the command's output.
+	wasExec := t.exec != nil && t.exec.sent
 	sliced := !finished && (!wasExec || hidden) && state.options.Invalidate != nil
 	started := time.Now()
 	consumed := 0

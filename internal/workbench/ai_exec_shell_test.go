@@ -493,3 +493,39 @@ func TestConsoleExecRefusesToTypeWithoutAPromptToWaitFor(t *testing.T) {
 		t.Fatalf("typed %q into a terminal with no prompt", typed)
 	}
 }
+
+// While a command waits for a clean prompt it has not started: what the shell
+// prints in the meantime is the user's own, so it must not take the assistant's
+// gutter mark, whatever the previous assistant command left behind.
+func TestAssistantExecDoesNotMarkTheUsersOutputWhileItWaits(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = false
+	term.folderIntegrationSeen = true
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+	token := term.folderToken
+	term.screen.Write([]byte("\x1b]133;A;motty=" + token + "\x07"))
+
+	// An earlier assistant command left its block behind: the mark's front sits
+	// where that command ended, above everything the user does from here on.
+	term.aiRows = map[uint64]struct{}{}
+	term.aiFront = term.cursorLine()
+	term.aiGeneration = term.screen.BufferGeneration()
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "free -h"})
+	if err != nil || exec == nil || len(exec.pending) == 0 {
+		t.Fatalf("beginExec = %v, %v; want a queued command", exec, err)
+	}
+	shell.say("\r\nthe user's own output\r\nand some more\r\n")
+	state.Wake()
+	if len(term.aiRows) != 0 {
+		t.Fatalf("%d rows took the assistant's mark while the command had not started", len(term.aiRows))
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("the command was typed before the prompt was ready: %q", typed)
+	}
+}
