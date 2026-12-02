@@ -1969,7 +1969,7 @@ var englishTools = ToolsMessages{
 	SchemeResultsFmt:        "%d matches",
 
 	HighlightGroup:               "Keyword highlighting",
-	HighlightEnabled:             "Color terminal text",
+	HighlightEnabled:             "Color terminal and log text",
 	HighlightEnabledDescription:  "Text a program already colors is left alone.",
 	HighlightRules:               "Highlight rules",
 	HighlightAdd:                 "Add rule",

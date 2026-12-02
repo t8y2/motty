@@ -1969,7 +1969,7 @@ var traditionalTools = ToolsMessages{
 	SchemeResultsFmt:        "%d 個結果",
 
 	HighlightGroup:               "關鍵字醒目提示",
-	HighlightEnabled:             "為終端機文字著色",
+	HighlightEnabled:             "為終端機和日誌文字著色",
 	HighlightEnabledDescription:  "程式自己已經上色的文字保持不變。",
 	HighlightRules:               "醒目提示規則",
 	HighlightAdd:                 "新增規則",
