@@ -472,8 +472,6 @@ type ToolsMessages struct {
 	BroadcastStop             string
 	BroadcastScopeAll         string
 	BroadcastScopeTab         string
-	BroadcastGo               string
-	BroadcastEnd              string
 	BroadcastTip              string
 	BroadcastAllStart         string
 	StatusBroadcastAllOnFmt   string

@@ -2365,8 +2365,6 @@ var traditionalTools = ToolsMessages{
 	BroadcastStop:             "停止廣播輸入",
 	BroadcastScopeAll:         "所有分頁",
 	BroadcastScopeTab:         "目前分頁",
-	BroadcastGo:               "開始廣播",
-	BroadcastEnd:              "停止廣播",
 	BroadcastTip:              "廣播輸入",
 	BroadcastAllStart:         "開啟廣播輸入：同時輸入到所有分頁的已連線終端機",
 	StatusBroadcastAllOnFmt:   "廣播已開啟：輸入將傳送到所有分頁的 %d 個已連線終端機。",

@@ -169,7 +169,7 @@ func TestBroadcastButtonLetsTheUserPickTabs(t *testing.T) {
 	if !state.broadcastMenu.open || state.broadcastOn() {
 		t.Fatalf("button: menu open=%v, broadcast on=%v; want the list and no broadcast yet", state.broadcastMenu.open, state.broadcastOn())
 	}
-	state.Click(hitBroadcastMenuGo)
+	state.Click(hitBroadcastMenuSwitch)
 	if state.broadcastMenu.open {
 		t.Fatal("starting left the list open")
 	}
@@ -320,6 +320,24 @@ func TestHeadlessBroadcastMenuStaysOpenWhilePickingTabs(t *testing.T) {
 	}
 
 	m := state.messages.Tools
+	clickSwitch := func(label string) {
+		t.Helper()
+		hits := view.Snapshot().Hits
+		for index := len(hits) - 1; index >= 0; index-- {
+			hit := hits[index]
+			if hit.Role != gfx.RoleSwitch || hit.Label != label || hit.Block || hit.Disabled {
+				continue
+			}
+			if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Wait(100 * time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		t.Fatalf("no switch named %q", label)
+	}
 	clickID(hitBroadcast)
 	if !state.broadcastMenu.open || len(state.broadcastMenu.picked) != len(ids) {
 		t.Fatalf("open: open=%v picked=%v", state.broadcastMenu.open, state.broadcastMenu.picked)
@@ -349,9 +367,9 @@ func TestHeadlessBroadcastMenuStaysOpenWhilePickingTabs(t *testing.T) {
 		t.Fatalf("after unticking third tab: picked=%v", state.broadcastMenu.picked)
 	}
 
-	clickMenuItem(m.BroadcastGo)
+	clickSwitch(m.BroadcastTip)
 	if state.broadcastMenu.open || !state.broadcastOn() {
-		t.Fatalf("after Start broadcast: open=%v broadcastOn=%v", state.broadcastMenu.open, state.broadcastOn())
+		t.Fatalf("after the broadcast switch: open=%v broadcastOn=%v", state.broadcastMenu.open, state.broadcastOn())
 	}
 
 	insertText(state, sessions[0][0].ID, "ls")
