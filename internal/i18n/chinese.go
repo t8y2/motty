@@ -2893,6 +2893,8 @@ var chineseTools = ToolsMessages{
 	OutputEmpty:                     "终端里没有可保存的输出。",
 	CloseAppTitle:                   "关闭 Motty？",
 	CloseAppDescriptionFmt:          "有 %d 个会话仍然打开，关闭后会断开连接。",
+	CloseWindowTitle:                "关闭窗口？",
+	CloseWindowDescriptionFmt:       "有 %d 个会话仍然打开，关闭窗口后会断开连接。",
 	CloseAppConfirm:                 "关闭",
 	RemoteMenu:                      "容器和进程",
 	RemoteTitle:                     "容器和进程",

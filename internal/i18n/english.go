@@ -2893,6 +2893,8 @@ var englishTools = ToolsMessages{
 	OutputEmpty:                     "The terminal has no output to save.",
 	CloseAppTitle:                   "Close Motty?",
 	CloseAppDescriptionFmt:          "%d sessions are open and will be disconnected.",
+	CloseWindowTitle:                "Close window?",
+	CloseWindowDescriptionFmt:       "%d sessions are open and will be disconnected when this window closes.",
 	CloseAppConfirm:                 "Close",
 	RemoteMenu:                      "Containers & processes",
 	RemoteTitle:                     "Containers & processes",

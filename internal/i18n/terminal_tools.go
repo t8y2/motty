@@ -975,6 +975,8 @@ type ToolsMessages struct {
 	OutputEmpty                     string
 	CloseAppTitle                   string
 	CloseAppDescriptionFmt          string
+	CloseWindowTitle                string
+	CloseWindowDescriptionFmt       string
 	CloseAppConfirm                 string
 	RemoteMenu                      string
 	RemoteTitle                     string
