@@ -91,8 +91,8 @@ func (worker *Worker) saveText(client Remote, remotePath, value string, revision
 func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, content []byte, revision Revision, limit int, generation uint64) error {
 	advanced, ok := client.(transferRemote)
 	if !ok {
-		if IsSCP(client) {
-			return ErrSCPNoEdit
+		if scp, ok := client.(*scpRemote); ok {
+			return worker.replaceSCPDocument(scp, remotePath, content, revision, limit, generation)
 		}
 		return fmt.Errorf("sftp: atomic remote file replacement is not supported")
 	}
