@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
@@ -1229,5 +1230,35 @@ func TestCommandBarRestoresLegacyHiddenAndCollapsedSlashGroupKeys(t *testing.T) 
 	sections := state.commandSections()
 	if len(sections) != 3 || !sections[0].collapsed || !sections[1].ancestorCollapsed || !sections[2].ancestorCollapsed {
 		t.Fatalf("restored collapsed parent did not fold descendants: %+v", sections)
+	}
+}
+
+func TestCommandChipHoverBoundsLongCommandPreviews(t *testing.T) {
+	for _, placement := range commandsPlacementChoices {
+		t.Run(placementName(placement), func(t *testing.T) {
+			state := openCommandsDrawerTest(t)
+			state.commands.placement = placement
+			state.snippets.list[0].Command = "printf " + strings.Repeat("宽", 160) + "\npreview-tail-marker"
+			view := openPickerView(t, state, 1)
+			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitCommandsTag.At(0))
+			if !ok {
+				t.Fatal("command chip is missing")
+			}
+			if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Wait(time.Second); err != nil {
+				t.Fatal(err)
+			}
+			var labels []string
+			for _, run := range view.Snapshot().Texts {
+				if run.Layer == tooltipLayer {
+					labels = append(labels, run.Value)
+				}
+			}
+			if len(labels) != 1 || !strings.HasPrefix(labels[0], "printf ") || !strings.HasSuffix(labels[0], "…") {
+				t.Fatalf("tooltip should show one abbreviated line, got %q", labels)
+			}
+		})
 	}
 }
