@@ -29,6 +29,7 @@ func targetTestWorld(t *testing.T, model llm.Provider) *State {
 		state.Wake()
 		fake.shell(t).say("\x1b[0m")
 		state.Wake()
+		state.sessions[index].term.integrated = false
 	}
 	withModel(t, state)
 	return state

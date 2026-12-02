@@ -9,6 +9,8 @@
 #   move X Y           move the pointer to physical coordinates without clicking
 #   space              press the space bar (toggles a switch or checkbox)
 #   wheel N            turn the wheel N notches at the pointer (down when positive)
+#   dragw X0 Y0 X1 Y1  press at one window-relative point, drag, release at another
+#   rect               print the window's physical rectangle
 #   ime MODE           set the window's IME conversion mode: 0 letters pass through,
 #                      1 the user's Chinese IME composes (Normalize-Keyboard restores it)
 #   keys <sendkeys>    SendKeys syntax: ^ Ctrl  + Shift  % Alt  {ENTER}
@@ -39,6 +41,8 @@ foreach ($line in Get-Content $Steps) {
     "space"     { Send-Keys " " 300 }
     "wheel"     { $n = [int]$a[0]; $d = if ($n -gt 0) { [uint32]4294967176 } else { [uint32]120 }; for ($i = 0; $i -lt [Math]::Abs($n); $i++) { [RW]::mouse_event(0x0800, 0, 0, $d, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }; Start-Sleep -Milliseconds 400 }
     "clickw"    { $r = Get-WindowRect $p; Click-At ($r.L + [int]([double]$a[0] * $Scale)) ($r.T + [int]([double]$a[1] * $Scale)) }
+    "dragw"     { $r = Get-WindowRect $p; Drag-At ($r.L + [int]([double]$a[0] * $Scale)) ($r.T + [int]([double]$a[1] * $Scale)) ($r.L + [int]([double]$a[2] * $Scale)) ($r.T + [int]([double]$a[3] * $Scale)) }
+    "rect"      { $r = Get-WindowRect $p; Write-Output ("rect " + $r.L + " " + $r.T) }
     "ime"       { Set-ImeMode $p.MainWindowHandle ([int]$a[0]) | Out-Null }
     "keys"      { Send-Keys $rest }
     "type"      { Type-Slowly $rest 250 }

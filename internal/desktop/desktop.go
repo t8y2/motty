@@ -194,6 +194,20 @@ type Session interface {
 	Close() error
 }
 
+// AccountSource is a Session whose server authenticated a system account and
+// still holds the password that account was let in with. Authentication signs
+// in the connection, not the user's session: macOS Screen Sharing accepts the
+// account with ARD and then shows its own login window, where the same account
+// still has to be signed in by hand. The workbench types that password when the
+// user asks it to, because the protocol cannot do it for them. A session that
+// authenticated no account (a password-only VNC server) does not implement it.
+type AccountSource interface {
+	Session
+	// Account returns the account the server accepted and its password; ok is
+	// false when the session no longer holds them.
+	Account() (username, password string, ok bool)
+}
+
 // FileClipboard is a Session that can give files from this computer to the
 // remote system's clipboard, so that the remote user pastes them: RDP does, as
 // a clipboard file transfer; VNC has no such transfer and does not implement it.
@@ -456,10 +470,10 @@ type Options struct {
 	// backend neither sends the local clipboard nor keeps the remote's.
 	Clipboard bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
-	// the remote clipboard's file list without its content, so a local paste
-	// reads the content later (see FileLister). A backend that cannot leaves it
-	// false and downloads as usual; the workbench only asks where the platform
-	// can put promised files on the clipboard.
+	// the remote clipboard's file list without its content, so the caller reads
+	// the content later (see FileLister): when a local paste asks for it, or
+	// once the user has decided to receive the files. A backend that cannot
+	// leaves it false and downloads as usual.
 	DeferClipboardFiles bool
 	// Audio plays the remote system's sound on this computer's default output
 	// device. Off, the backend asks the server for no audio at all. A machine
@@ -484,6 +498,8 @@ type Options struct {
 	// session; the backend reports the connection as not encrypted. VNC chooses
 	// its security types with the server and ignores this.
 	StandardSecurity bool
+	// TLSOnly makes an RDP connection use TLS without CredSSP.
+	TLSOnly bool
 	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key
 	// exchange (with AES-CBC, AES-GCM or 3DES) to a server that offers nothing newer.
 	// They have no forward secrecy and CBC has known weaknesses, so this is an

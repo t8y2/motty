@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -132,14 +133,19 @@ func configureTCPKeepAlive(socket net.Conn, config KeepAliveConfig) bool {
 	return tcp.SetKeepAliveConfig(settings) == nil
 }
 
+// aliveSocket watches the bytes a transport delivers. The count keepalive uses
+// received to postpone a probe while the connection is busy; Verify uses reads
+// to tell an answer queued behind a transfer's data from one that never comes.
 type aliveSocket struct {
 	net.Conn
 	received chan struct{}
+	reads    atomic.Uint64
 }
 
 func (socket *aliveSocket) Read(buffer []byte) (int, error) {
 	count, err := socket.Conn.Read(buffer)
 	if count > 0 {
+		socket.reads.Add(1)
 		select {
 		case socket.received <- struct{}{}:
 		default:
@@ -376,9 +382,12 @@ func (conn *Conn) closedError(waitErr error) error {
 // operating-system probes as the liveness check instead.
 var ErrKeepAliveUnsupported = errors.New("sshconn: transport uses TCP keepalive")
 
-// verifyTimeout bounds how long Verify waits for the server's answer when the
-// caller set no deadline of its own. It is shorter than a keepalive interval,
-// because the caller is asking after a known event rather than on a schedule.
+// verifyTimeout bounds how long Verify waits for the server's answer after the
+// transport has gone quiet. It is shorter than a keepalive interval, because
+// the caller is asking after a known event rather than on a schedule. The bound
+// measures silence rather than elapsed time: an answer to an in-band request
+// queues behind whatever a transfer has in flight, so while bytes keep arriving
+// the wait continues instead of ending a connection that is demonstrably alive.
 const verifyTimeout = 3 * time.Second
 
 // Verify asks the server whether this connection still works, and records a
@@ -389,9 +398,13 @@ const verifyTimeout = 3 * time.Second
 // sends, so it waits behind a probe already in flight (ErrPingPending) instead
 // of queueing a second one. A failure ends the connection the way a keepalive
 // timeout does — ErrDisconnected wrapping the cause — which is what starts a
-// reconnect; a success changes nothing. A transport kept alive by the operating
-// system is never asked: there is no SSH request to send, and its liveness is
-// already watched, so Verify reports that nothing changed.
+// reconnect; a success changes nothing. The wait is bounded by silence: an
+// answer queues behind the data a transfer has in flight, so bytes still
+// arriving prove the transport is up and restart the bound, and only a
+// transport that answers nothing and delivers nothing for a whole bound is
+// declared lost. A transport kept alive by the operating system is never asked:
+// there is no SSH request to send, and its liveness is already watched, so
+// Verify reports that nothing changed.
 func (conn *Conn) Verify(ctx context.Context) error {
 	owner := conn
 	if conn.owner != nil {
@@ -400,6 +413,8 @@ func (conn *Conn) Verify(ctx context.Context) error {
 	owner.mu.Lock()
 	client := owner.client
 	phase := owner.status.Phase
+	alive := owner.alive
+	silence := owner.verifySilence
 	owner.mu.Unlock()
 	if client == nil || phase != PhaseConnected {
 		return errors.New("sshconn: not connected")
@@ -410,10 +425,8 @@ func (conn *Conn) Verify(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, verifyTimeout)
-		defer cancel()
+	if silence <= 0 {
+		silence = verifyTimeout
 	}
 	if claimed, _ := owner.beginProbe(); !claimed {
 		return ErrPingPending
@@ -424,11 +437,37 @@ func (conn *Conn) Verify(ctx context.Context) error {
 		owner.endProbe()
 		replied <- err
 	}()
+	// The request rides the same stream as the connection's data, so the answer
+	// can be no faster than the data already queued ahead of it. As long as
+	// bytes arrive, the transport is up and the answer is only late; the bound
+	// restarts from each read and ends the connection only after a whole bound
+	// without one.
+	var reads uint64
+	if alive != nil {
+		reads = alive.reads.Load()
+	}
+	timer := time.NewTimer(silence)
+	defer timer.Stop()
 	var err error
-	select {
-	case err = <-replied:
-	case <-ctx.Done():
-		err = ctx.Err()
+wait:
+	for {
+		select {
+		case err = <-replied:
+			break wait
+		case <-ctx.Done():
+			err = ctx.Err()
+			break wait
+		case <-timer.C:
+			if alive != nil {
+				if current := alive.reads.Load(); current != reads {
+					reads = current
+					timer.Reset(silence)
+					continue
+				}
+			}
+			err = context.DeadlineExceeded
+			break wait
+		}
 	}
 	if err == nil {
 		return nil

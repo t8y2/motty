@@ -170,8 +170,14 @@ const (
 // authentication. The plain password method is one secret question without
 // wording.
 type Question struct {
-	// Text is the server's own wording.
+	// Text is the server's own wording of what to answer: the last line of
+	// the prompt, as a terminal client leaves the cursor after it.
 	Text string
+	// Context is what the server said before that line and the user must read
+	// to answer it: the round's name and instruction ahead of the first
+	// question, then the earlier lines of a multi-line prompt such as a menu
+	// of second factors. Empty for most questions.
+	Context string
 	// Secret marks an answer that must not be shown as it is typed.
 	Secret bool
 }
@@ -379,6 +385,14 @@ type Conn struct {
 	// written by the target handshake and read by the keepalive worker and the
 	// probe methods, always under mu.
 	tcpKeepAlive bool
+	// alive is the target transport's byte watcher, written by the target
+	// handshake and read by Verify under mu. It is what lets Verify tell a
+	// keepalive answer queued behind a transfer's data from one that never
+	// comes.
+	alive *aliveSocket
+	// verifySilence overrides verifyTimeout for tests; zero keeps the package
+	// bound.
+	verifySilence time.Duration
 
 	// x11 serves the X11 channels of the current client for every tab on it.
 	x11mu     sync.Mutex
@@ -920,10 +934,18 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		conn.tcpKeepAlive = tcpKeepAlive
 		conn.mu.Unlock()
 	}
+	// Watch the bytes every SSH transport delivers, even one whose keepalive is
+	// off: a link change still asks Verify, and a busy transfer is evidence the
+	// transport is up whether or not the user asked for probes.
 	var monitored *aliveSocket
-	if !tcpKeepAlive && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
+	if !tcpKeepAlive {
 		monitored = &aliveSocket{Conn: socket, received: make(chan struct{}, 1)}
 		socket = monitored
+		if endpoint.normalized() == target {
+			conn.mu.Lock()
+			conn.alive = monitored
+			conn.mu.Unlock()
+		}
 	}
 	address := endpoint.address()
 	wanted := conn.config.Algorithms[address]
@@ -969,7 +991,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
 	}
 	client := ssh.NewClient(sshConn, channels, requests)
-	if monitored != nil {
+	if monitored != nil && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
 		conn.startCountKeepAlive(client, monitored, keepAlive)
 	}
 	return client, string(sshConn.ServerVersion()), nil

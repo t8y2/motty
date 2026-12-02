@@ -277,7 +277,8 @@ func claimLaunchAs(dataDir string, elevated bool, args []string, onLaunch func([
 	if elevated {
 		id += elevatedClaimSuffix
 	}
-	claim, primary, err = singleinstance.SingleInstance(id, args, onLaunch)
+	_, localLaunch := workbench.ParseLocalTerminalLaunch(args)
+	claim, primary, err = singleinstance.SingleInstanceWithOptions(id, args, onLaunch, singleinstance.Options{AllowForeground: localLaunch && !elevated})
 	if err != nil {
 		return false, nil, fmt.Errorf("single instance: %w", err)
 	}
@@ -359,6 +360,9 @@ func reportStarted(err error) {
 // not bring the window to the front.
 func handoffArguments(args []string, background bool) []string {
 	if !background {
+		if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
+			return request.Arguments()
+		}
 		return args
 	}
 	return append(slices.Clone(args), "--background")
@@ -374,6 +378,13 @@ func launchArguments(args []string) (rest []string, background bool) {
 		case strings.HasPrefix(arg, "-psn_"): // an old macOS launch serial number
 		default:
 			rest = append(rest, arg)
+		}
+	}
+	// A login launch must not open a local shell in a hidden window, whether
+	// this process owns the first window or forwards to an existing one.
+	if background {
+		if _, local := workbench.ParseLocalTerminalLaunch(rest); local {
+			return nil, true
 		}
 	}
 	return rest, background

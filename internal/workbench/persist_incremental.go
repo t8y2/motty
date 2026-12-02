@@ -313,7 +313,7 @@ func sameSavedHost(left, right savedHost) bool {
 		slices.Equal(left.RemoteLogPaths, right.RemoteLogPaths) &&
 		left.ViaSSH == right.ViaSSH && left.Clipboard == right.Clipboard && left.Console == right.Console &&
 		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors &&
-		left.StandardSecurity == right.StandardSecurity && left.LegacyTLS == right.LegacyTLS &&
+		left.StandardSecurity == right.StandardSecurity && left.TLSOnly == right.TLSOnly && left.LegacyTLS == right.LegacyTLS &&
 		left.Chromeless == right.Chromeless &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&

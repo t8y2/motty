@@ -48,7 +48,7 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 		anchor, focus = focus, anchor
 	}
 
-	var result strings.Builder
+	result := selectionText{preserveTabs: true}
 	result.Grow(int(min(focus.Line-anchor.Line+1, 1<<16)) * (t.cols + 1))
 	for line := anchor.Line; line <= focus.Line; line++ {
 		from, to := 0, t.cols-1
@@ -59,11 +59,13 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 			to = focus.Column
 		}
 		row := t.rowOf(t.bufferLine(int(line - base)))
-		writeSelectedCells(&result, row, from, to)
+		result.writeCells(row, from, to)
 		if line < focus.Line && !row.Wrapped {
+			result.flushPartialTab()
 			result.WriteByte('\n')
 		}
 	}
+	result.flushPartialTab()
 	return result.String()
 }
 
@@ -85,7 +87,7 @@ func (t *Terminal) BlockRange(anchor, focus Point) string {
 	}
 	from, to := min(anchor.Column, focus.Column), max(anchor.Column, focus.Column)
 
-	var result strings.Builder
+	var result selectionText
 	result.Grow(int(min(focus.Line-anchor.Line+1, 1<<16)) * (to - from + 1))
 	for line := anchor.Line; line <= focus.Line; line++ {
 		if line > anchor.Line {
@@ -96,7 +98,7 @@ func (t *Terminal) BlockRange(anchor, focus Point) string {
 		if start > 0 && start < len(row.Cells) && row.Cells[start].Attr&WideTail != 0 {
 			start--
 		}
-		writeSelectedCells(&result, row, start, to)
+		result.writeCells(row, start, to)
 	}
 	return result.String()
 }
@@ -122,11 +124,11 @@ func pointLess(left, right Point) bool {
 // WordBounds returns the inclusive run of like cells around position. Letters,
 // numbers, underscores and the punctuation that appears inside paths, addresses
 // and versions form words; spaces and the rest of the punctuation form their own
-// runs.
+// runs. The range follows soft wraps within the view.
 func (t *Terminal) WordBounds(position Position) (Position, Position) {
-	position = t.clampPosition(position)
-	start, end := t.wordColumns(t.Row(position.Row), position.Column)
-	return Position{Row: position.Row, Column: start}, Position{Row: position.Row, Column: end}
+	top := t.LineNumber(0)
+	start, end := t.wordRange(t.PointAt(t.clampPosition(position)), top, t.LineNumber(t.rows-1))
+	return Position{Row: int(start.Line - top), Column: start.Column}, Position{Row: int(end.Line - top), Column: end.Column}
 }
 
 // WordRange is WordBounds for a point of the retained buffer, which may lie
@@ -136,9 +138,7 @@ func (t *Terminal) WordRange(point Point) (Point, Point) {
 	if count == 0 {
 		return point, point
 	}
-	point = t.clampPoint(point, base, count)
-	start, end := t.wordColumns(t.rowOf(t.bufferLine(int(point.Line-base))), point.Column)
-	return Point{Line: point.Line, Column: start}, Point{Line: point.Line, Column: end}
+	return t.wordRange(t.clampPoint(point, base, count), base, base+count-1)
 }
 
 // LineRange is the whole logical line holding point: every row the terminal
@@ -155,8 +155,55 @@ func (t *Terminal) LineRange(point Point) (Point, Point) {
 	return Point{Line: base + uint64(first)}, Point{Line: base + uint64(last), Column: t.cols - 1}
 }
 
-// wordColumns is the inclusive column range of the run of like cells around column.
-func (t *Terminal) wordColumns(row Row, column int) (int, int) {
+// wordRange extends a row's word onto the adjoining rows while the same
+// kind of cells continues across a soft wrap, within first..last.
+func (t *Terminal) wordRange(point Point, first, last uint64) (Point, Point) {
+	base := t.lineBase()
+	rowAt := func(line uint64) Row { return t.rowOf(t.bufferLine(int(line - base))) }
+	row := rowAt(point.Line)
+	left, right, kind := t.wordColumns(row, point.Column)
+	start, end := Point{Line: point.Line, Column: left}, Point{Line: point.Line, Column: right}
+	firstRow, lastRow := row, row
+	for start.Column == 0 && start.Line > first {
+		previous := rowAt(start.Line - 1)
+		if !previous.Wrapped {
+			break
+		}
+		left, _, previousKind := t.wordColumns(previous, t.wordWrapEnd(previous, firstRow))
+		if previousKind != kind {
+			break
+		}
+		start = Point{Line: start.Line - 1, Column: left}
+		firstRow = previous
+	}
+	for end.Line < last && lastRow.Wrapped && end.Column >= t.cols-2 {
+		next := rowAt(end.Line + 1)
+		if end.Column < t.wordWrapEnd(lastRow, next) {
+			break
+		}
+		_, right, nextKind := t.wordColumns(next, 0)
+		if nextKind != kind {
+			break
+		}
+		end = Point{Line: end.Line + 1, Column: right}
+		lastRow = next
+	}
+	return start, end
+}
+
+// wordWrapEnd skips the one unwritten cell a wide character can leave when
+// it moves to the next row. Other blank cells at the wrap separate words.
+func (t *Terminal) wordWrapEnd(before, after Row) int {
+	end := t.cols - 1
+	if end > 0 && len(after.Cells) > 0 && after.Cells[0].Attr&WideHead != 0 &&
+		(end >= len(before.Cells) || before.Cells[end].R == 0 && before.Cells[end].Attr&WideTail == 0) {
+		return end - 1
+	}
+	return end
+}
+
+// wordColumns is the inclusive column range and kind of the run around column.
+func (t *Terminal) wordColumns(row Row, column int) (int, int, cellKind) {
 	if column < len(row.Cells) && row.Cells[column].Attr&WideTail != 0 && column > 0 {
 		column--
 	}
@@ -181,7 +228,7 @@ func (t *Terminal) wordColumns(row Row, column int) (int, int) {
 		end = next
 	}
 	end += selectedCellWidth(row.Cells, end) - 1
-	return start, min(end, t.cols-1)
+	return start, min(end, t.cols-1), kind
 }
 
 func (t *Terminal) clampPosition(position Position) Position {
@@ -194,12 +241,51 @@ func positionLess(left, right Position) bool {
 	return left.Row < right.Row || left.Row == right.Row && left.Column < right.Column
 }
 
-func writeSelectedCells(result *strings.Builder, row Row, from, to int) {
-	to = selectedRowEnd(row, from, to)
+type selectionText struct {
+	strings.Builder
+	preserveTabs bool
+	tabWidth     int
+	tabCells     int
+}
+
+// A complete tab may span two rows after reflow. Hold its blanks until the
+// last cell arrives; a cut selection or an overwrite copies just the spaces.
+func (result *selectionText) writeTabCell(tag int16) {
+	if tag > 0 || result.tabWidth == 0 || int(tag) != -result.tabCells {
+		result.flushPartialTab()
+		if tag < 0 {
+			result.WriteByte(' ')
+			return
+		}
+		result.tabWidth = int(tag)
+	}
+	result.tabCells++
+	if result.tabCells == result.tabWidth {
+		result.WriteByte('\t')
+		result.tabCells, result.tabWidth = 0, 0
+	}
+}
+
+func (result *selectionText) flushPartialTab() {
+	for ; result.tabCells > 0; result.tabCells-- {
+		result.WriteByte(' ')
+	}
+	result.tabWidth = 0
+}
+
+func (result *selectionText) writeCells(row Row, from, to int) {
+	to = selectedRowEnd(row, from, to, result.preserveTabs)
 	mark := 0
 	for column := from; column <= to; column++ {
 		for mark < len(row.Marks) && int(row.Marks[mark].Col) < column {
 			mark++
+		}
+		if result.preserveTabs && column < len(row.Cells) && row.Cells[column].tab != 0 {
+			result.writeTabCell(row.Cells[column].tab)
+			continue
+		}
+		if result.tabCells != 0 {
+			result.flushPartialTab()
 		}
 		if column >= len(row.Cells) {
 			result.WriteByte(' ')
@@ -221,13 +307,16 @@ func writeSelectedCells(result *strings.Builder, row Row, from, to int) {
 	}
 }
 
-func selectedRowEnd(row Row, from, to int) int {
+func selectedRowEnd(row Row, from, to int, preserveTabs bool) int {
 	for to >= from {
 		if to >= len(row.Cells) {
 			to--
 			continue
 		}
 		cell := row.Cells[to]
+		if preserveTabs && cell.tab != 0 {
+			return to
+		}
 		if cell.Attr&WideTail != 0 {
 			if to > from && selectedCellContent(row, to-1) {
 				return to

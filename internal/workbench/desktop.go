@@ -34,6 +34,7 @@ var (
 	hitDesktopActual     = tree.ID(desktopHits, "actual")
 	hitDesktopCapture    = tree.ID(desktopHits, "capture")
 	hitDesktopCtrlAltDel = tree.ID(desktopHits, "ctrl-alt-del")
+	hitDesktopLogin      = tree.ID(desktopHits, "type-login-password")
 	hitDesktopReconnect  = tree.ID(desktopHits, "reconnect")
 	hitDesktopFullscreen = tree.ID(desktopHits, "fullscreen")
 	hitDesktopBarPin     = tree.ID(desktopHits, "bar-pin")
@@ -99,6 +100,11 @@ type desktopView struct {
 	focusPending bool
 	// width and height are the picture's size as last presented.
 	width, height int
+	// account is the system account the session's server authenticated, when the
+	// session still holds it: a login window of the server's own needs that
+	// password typed (macOS Screen Sharing), and the protocol cannot sign in.
+	// nil when the session named no account.
+	account desktop.AccountSource
 	// resizer is the session when its server can change the picture's size to
 	// follow the pane, nil for one that cannot (VNC).
 	resizer desktop.Resizer
@@ -593,6 +599,13 @@ func (state *State) openDesktop(session *Session) {
 		session.desk.close()
 	}
 	session.desk = newDesktopView(remote, session.host.Clipboard)
+	if account, ok := remote.(desktop.AccountSource); ok {
+		if _, _, held := account.Account(); held {
+			// Only a session that named a system account can type it at a login
+			// window of the server's own; a password-only server cannot.
+			session.desk.account = account
+		}
+	}
 	if _, fixed := session.host.fixedDesktopSize(); fixed {
 		// A host with a chosen resolution keeps it: the server is never asked
 		// to follow the pane, so the picture is scaled to the pane instead.
@@ -656,7 +669,7 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	view.session.Bells() // a bell has no sound to make here
 	state.finishFileOffers(view)
-	if lister, ok := view.session.(desktop.FileLister); ok && view.clipboard && !view.ended && state.clipboardFilePromises() {
+	if lister, ok := view.session.(desktop.FileLister); ok && view.clipboard && !view.ended {
 		state.pumpDesktopFileList(view, lister)
 	}
 	receivedFiles := false
@@ -669,6 +682,7 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	if text, ok := view.session.RemoteClipboard(); ok && view.clipboard && !receivedFiles {
 		view.sentClip = text // what the remote has: not to be sent back
+		state.dropPendingRemoteFiles(view)
 		if err := state.options.SetClipboardText(text); err != nil {
 			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
 		}
@@ -997,8 +1011,8 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 	return key, true
 }
 
-// focusedDesktop is the desktop a keyboard event is for: the session whose
-// picture has the focus.
+// focusedDesktop is the live desktop a keyboard event is for: the session whose
+// picture has the focus. An ended desktop no longer holds the keyboard.
 func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 	if _, local, ok := state.decodePaneHit(target); ok {
 		target = local
@@ -1007,7 +1021,7 @@ func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 		return nil, nil
 	}
 	session := state.terminalSession(target)
-	if session == nil || session.desk == nil {
+	if session == nil || session.desk == nil || session.desk.ended {
 		return nil, nil
 	}
 	return session, session.desk
@@ -1122,15 +1136,15 @@ func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.E
 // desktopKey sends a raw key to the remote desktop.
 func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	view := session.desk
-	if isEscapeChord(event) {
-		return state.desktopShortcut(view, event)
-	}
 	if view.ended {
 		if event.Key == gfx.KeyEnter && !event.Repeat && state.canReconnect(session) {
 			state.reconnect(session)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	if isEscapeChord(event) {
+		return state.desktopShortcut(view, event)
 	}
 	if view.released {
 		return gfx.EventResult{}
@@ -1376,12 +1390,35 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 			view.desktopUserInput()
 			view.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 		}
+	case hitDesktopLogin:
+		view.typeLoginPassword()
 	case hitDesktopReconnect:
 		if state.canReconnect(session) {
 			state.reconnect(session)
 		}
 	}
 	return true
+}
+
+// typeLoginPassword types the password of the system account the session's
+// server authenticated at the server's own login window, and presses Return.
+// Authentication signs in the connection, not the user's session: macOS Screen
+// Sharing accepts the account with ARD and still shows its login window, where
+// the password has to be typed by hand. Only the user can know that window is
+// what the picture shows, so this runs only when they ask for it.
+func (view *desktopView) typeLoginPassword() {
+	if view.ended || view.account == nil {
+		return
+	}
+	_, password, ok := view.account.Account()
+	if !ok || password == "" {
+		return
+	}
+	view.desktopUserInput()
+	if err := view.session.SendText(password); err != nil {
+		return
+	}
+	view.tap(nil, desktop.KeyEvent{Key: desktop.KeyEnter})
 }
 
 // declareDesktopBody declares the bars of a remote desktop in its pane: the
@@ -1497,10 +1534,11 @@ func (state *State) declareDesktopTools(c ui.C, session *Session, view *desktopV
 	m := state.messages.Desktop
 	ui.Row(c).Gap(state.theme.Metrics.GapItem).Shrink(0).Items(ui.Center).Children(func() {
 		if bounds.Width >= 760 {
-			label := m.CtrlAltDel
-			button := ui.Button(c, label).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopCtrlAltDel), label)
-			if view.ended {
-				button = button.Disabled(true)
+			state.declareDesktopTool(c, session, view, hitDesktopCtrlAltDel, m.CtrlAltDel)
+			if view.account != nil {
+				// A server that signs the account in but runs its own login window
+				// (macOS Screen Sharing) needs that password typed there.
+				state.declareDesktopTool(c, session, view, hitDesktopLogin, m.TypeLoginPassword)
 			}
 		}
 		fitLabel, actualLabel, fullscreenLabel := m.Fit, m.Actual, m.Fullscreen
@@ -1533,6 +1571,15 @@ func (state *State) declareDesktopTools(c ui.C, session *Session, view *desktopV
 			state.declareDesktopResolutionMenu(c, session, view, resolution)
 		}
 	})
+}
+
+// declareDesktopTool declares one text button of the desktop bar, disabled once
+// the connection has ended.
+func (state *State) declareDesktopTool(c ui.C, session *Session, view *desktopView, id gfx.ID, label string) {
+	button := ui.Button(c, label).XSmall().Ghost().Hit(state.paneIdentity(session, id), label)
+	if view.ended {
+		button = button.Disabled(true)
+	}
 }
 
 const (

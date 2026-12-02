@@ -566,7 +566,9 @@ func (state *State) updateCompletionsWithClient(client *http.Client) {
 }
 
 // completionCatalogStatus is the settings description of the installed catalog:
-// its real version and counts, or what the last attempt said.
+// its release, that the last check found it current and when that was, or what
+// the last attempt said. The repository, commit, counts and origin it was built
+// from are the diagnostics report's (diagnosticReport).
 func (state *State) completionCatalogStatus() (string, error) {
 	c := &state.completion
 	m := state.messages.Completion
@@ -585,19 +587,11 @@ func (state *State) completionCatalogStatus() (string, error) {
 		}
 		return m.CatalogLoading, nil
 	}
-	status := fmt.Sprintf(m.CatalogDescriptionFmt, c.catalog.Release, c.catalog.RootCount(), c.catalog.FlagCount())
-	// A full commit hash is the only provenance worth showing: a cache or a
-	// test catalog with a placeholder commit falls back to the plain version.
-	// The repository is a constant, never catalog data, so a tampered cache
-	// cannot label itself as another project.
-	if validCommit(c.catalog.Commit) {
-		origin := m.CatalogOriginInstalled
-		if builtin, err := completion.Builtin(); err == nil && c.catalog == builtin {
-			origin = m.CatalogOriginBuiltin
-		}
-		status = fmt.Sprintf(m.CatalogProvenanceFmt, c.catalog.Release,
-			fmt.Sprintf(m.CatalogRepoFmt, completion.RepositoryOwner+"/"+completion.RepositoryName, c.catalog.Commit[:12]),
-			c.catalog.RootCount(), c.catalog.FlagCount(), origin)
+	status := c.catalog.Release
+	// A check that ended without an error leaves the newest release in place,
+	// whether it installed one or found nothing newer.
+	if !c.checked.IsZero() {
+		status = fmt.Sprintf(m.CheckedFmt, status+" · "+m.CatalogLatest, c.checked.Format("2006-01-02 15:04"))
 	}
 	if warnings := c.catalog.AuditWarnings(); warnings > 0 {
 		status += " · " + fmt.Sprintf(m.AuditWarningsFmt, warnings)
@@ -611,10 +605,32 @@ func (state *State) completionCatalogStatus() (string, error) {
 	if _, known := c.catalog.ImportStats(); !known {
 		status += " · " + m.RecoveryStatsUnknown
 	}
-	if !c.checked.IsZero() {
-		status = fmt.Sprintf(m.CheckedFmt, status, c.checked.Format("2006-01-02 15:04"))
-	}
 	return completionStatusText(status), nil
+}
+
+// catalogProvenance is the command catalog as the diagnostics report names it:
+// release, repository at a full commit when the catalog records one, its counts,
+// where it came from and the content audit's findings.
+func (state *State) catalogProvenance() string {
+	c := &state.completion
+	catalog := c.catalog
+	if catalog == nil {
+		return "not loaded"
+	}
+	provenance := catalog.Release
+	// A full commit hash is the only provenance worth naming: a cache or a test
+	// catalog with a placeholder commit falls back to the plain version. The
+	// repository is a constant, never catalog data, so a tampered cache cannot
+	// label itself as another project.
+	if validCommit(catalog.Commit) {
+		provenance += " " + completion.RepositoryOwner + "/" + completion.RepositoryName + "@" + catalog.Commit
+	}
+	provenance += fmt.Sprintf(" commands=%d options=%d", catalog.RootCount(), catalog.FlagCount())
+	origin := "downloaded"
+	if builtin, err := completion.Builtin(); err == nil && catalog == builtin {
+		origin = "built-in"
+	}
+	return fmt.Sprintf("%s origin=%s audit=%d", provenance, origin, catalog.AuditWarnings())
 }
 
 // refreshOpenCompletion rebuilds a list that was assembled before a newly
@@ -952,7 +968,7 @@ func (state *State) completionMaybeAuto(session *Session) {
 	if state.ghostMenu.open || state.terminalMenu.open || len(state.autofillRules.pick.candidates) > 0 {
 		return
 	}
-	if _, _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
+	if _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
 		return
 	}
 	t := session.term
@@ -1035,10 +1051,17 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		if len(candidates) >= completion.MaxCandidates || candidate.Insert == "" {
 			return
 		}
-		if _, ok := seen[candidate.Insert]; ok {
+		// Rows are deduplicated by what accepting them would leave on the
+		// line, not by the bytes inserted: a suffix and a whole-line
+		// replacement that type the same text are different outcomes.
+		key := "insert\x00" + candidate.Insert
+		if candidate.ReplaceLine {
+			key = "replace\x00" + candidate.Insert
+		}
+		if _, ok := seen[key]; ok {
 			return
 		}
-		seen[candidate.Insert] = struct{}{}
+		seen[key] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
 	// Paths come first: where the line names a file, the user is most likely
@@ -1112,20 +1135,36 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // quiet when several quick commands share a prefix; the list is where they are
 // all named. A command that cannot be typed as it stands is left to the snippet
 // picker, which can ask for its template variables.
+//
+// A quick command is also offered when the line types its name rather than its
+// command (#2020): the name is a label, so accepting that row replaces the typed
+// text with the command instead of continuing it. A line that is a prefix of the
+// command keeps the plain continuation, which is the smaller change to the
+// line and never rewrites what the user typed.
 func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
 	}
 	for _, entry := range state.snippets.list {
-		if !snippetHintCandidate(line, entry.Command) {
-			continue
+		switch {
+		case snippetHintCandidate(line, entry.Command):
+			add(completion.Candidate{
+				Text:    entry.Command,
+				Insert:  entry.Command[len(line):],
+				Desc:    state.messages.Tools.SnippetsTitle,
+				Kind:    completion.KindCommand,
+				Snippet: true,
+			})
+		case snippetNameCandidate(line, entry):
+			add(completion.Candidate{
+				Text:        entry.Command,
+				Insert:      entry.Command,
+				Desc:        entry.Name,
+				Kind:        completion.KindCommand,
+				ReplaceLine: true,
+				Snippet:     true,
+			})
 		}
-		add(completion.Candidate{
-			Text:   entry.Command,
-			Insert: entry.Command[len(line):],
-			Desc:   state.messages.Tools.SnippetsTitle,
-			Kind:   completion.KindCommand,
-		})
 	}
 }
 
@@ -1270,14 +1309,17 @@ func (state *State) completionMove(delta int) {
 	case delta == -1 && list.selected == 0:
 		list.selected = last
 	default:
-		list.selected += delta
+		// Clamp upward steps at the first row; clamp() treats negative indices
+		// as the unselected sentinel for fresh automatic popups.
+		list.selected = max(list.selected+delta, 0)
 	}
 	list.clamp()
 }
 
-// acceptCompletion inserts the selected suffix, and only that. Before typing it
-// drains queued output and rechecks the session, terminal, prompt version and
-// line the list was built from; a mismatch drops the acceptance silently.
+// acceptCompletion appends the selected suffix, or types the whole line of a row
+// that named the typed text. Before typing it drains queued output and rechecks
+// the session, terminal, prompt version and line the list was built from; a
+// mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
 	list := state.completion.list
 	state.closeCompletionList()
@@ -1293,9 +1335,12 @@ func (state *State) acceptCompletion(session *Session) {
 		return
 	}
 	candidate := list.candidates[list.selected]
-	if candidate.Kind == completion.KindPath {
+	switch {
+	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
-	} else {
+	case candidate.ReplaceLine:
+		state.sendReplacement(session, candidate.Insert)
+	default:
 		state.sendSuggestion(session, candidate.Insert, candidate.FromCatalog)
 	}
 	if list.auto {
@@ -1459,10 +1504,18 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 			// focus to this row and take the terminal's keys with it.
 			Role: gfx.RoleOption, SkipTab: true, SkipFocus: true, Selected: selected, Cursor: gfx.PointerCursorHand,
 		})
-		if candidate.Kind == completion.KindPath {
-			icon := lucideIcons[iconFile]
-			if candidate.Dir {
-				icon = lucideIcons[iconFolderOpen]
+		if candidate.Kind == completion.KindPath || candidate.Snippet {
+			// A path and a quick command each carry the glyph their row stands
+			// for: the file or folder, or the lightning the sidebar uses for the
+			// user's quick commands. A command or option borrowed from history
+			// or the catalog gets no invented glyph, and the column they leave
+			// empty keeps every row's text on one line.
+			icon := lucideIcons[iconSnippets]
+			if candidate.Kind == completion.KindPath {
+				icon = lucideIcons[iconFile]
+				if candidate.Dir {
+					icon = lucideIcons[iconFolderOpen]
+				}
 			}
 			iconColor := state.pal.faint
 			switch {
@@ -1518,12 +1571,12 @@ func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
 	return min(width, completionMaxWidth)
 }
 
-// completionShowsIcons reserves the glyph column only when the list has a path
-// row. A command or option gets no invented glyph, and a list without paths
-// keeps its text at the nearer edge.
+// completionShowsIcons reserves the glyph column when any row has one: a path,
+// or one of the user's quick commands. A command or option gets no invented
+// glyph, and a list without any keeps its text at the nearer edge.
 func (state *State) completionShowsIcons() bool {
 	for _, candidate := range state.completion.list.candidates {
-		if candidate.Kind == completion.KindPath {
+		if candidate.Kind == completion.KindPath || candidate.Snippet {
 			return true
 		}
 	}

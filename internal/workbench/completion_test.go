@@ -289,6 +289,71 @@ func TestAProgramPromptStillRefusesWithoutShellIntegration(t *testing.T) {
 	}
 }
 
+// An integrated shell whose theme uses a bare ">" prompt (such as Powerlevel10k
+// in ASCII mode) still has authoritative OSC 133;A/B ownership, so automatic
+// completion, the shortcut and inline ghost all work across prompts without
+// weakening ProgramPrompt("> ") for unintegrated REPLs or PS2 continuations
+// (issue #1445).
+func TestIntegratedAnglePromptOffersCompletionsAcrossPrompts(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.on = true
+	w.state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(w.session): {{Command: "git status"}},
+	}
+	sendAnglePrompt := func() {
+		w.shell.say(folderSyncMarker(w.session, "D;0") + folderSyncMarker(w.session, "A") + "\r\n> " + folderSyncMarker(w.session, "B"))
+		w.state.Wake()
+	}
+
+	// First and second commands at an integrated "> " prompt.
+	sendAnglePrompt()
+	w.type_("git s")
+	if !w.state.completionEligible(w.session) {
+		t.Fatal("first integrated '>' prompt is not eligible for completion")
+	}
+	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "tatus" {
+		t.Fatalf("first prompt ghost = %q, %v; want %q, true", rest, ok, "tatus")
+	}
+	w.type_("\r")
+	w.shell.say(folderSyncMarker(w.session, "C"))
+	w.state.Wake()
+
+	// Second prompt: list mode + shortcut + ghost all keep working.
+	sendAnglePrompt()
+	w.state.history.inlineOff = true
+	w.type_("git s")
+	waitCompletionList(t, w)
+	if !w.state.completion.list.auto {
+		t.Fatal("second integrated '>' prompt did not open automatic list")
+	}
+	w.state.closeCompletionList()
+	w.state.openCompletions()
+	if !w.state.completion.list.active {
+		t.Fatal("second integrated '>' prompt did not open shortcut list")
+	}
+	w.state.closeCompletionList()
+	w.state.history.inlineOff = false
+	if rest, ok := w.state.commandGhost(w.session); !ok || rest != "tatus" {
+		t.Fatalf("second prompt ghost = %q, %v; want %q, true", rest, ok, "tatus")
+	}
+
+	// A bare "> " without 133;B (e.g. Node REPL or PS2) is still refused.
+	w.type_("\r")
+	w.shell.say(folderSyncMarker(w.session, "C") + "\r\n> ")
+	w.state.Wake()
+	w.type_("git s")
+	if w.state.completionEligible(w.session) {
+		t.Fatal("bare '>' without 133;B was taken for a shell prompt")
+	}
+	w.state.openCompletions()
+	if w.state.completion.list.active {
+		t.Fatal("the list opened at an unintegrated '>' prompt")
+	}
+	if rest, ok := w.state.commandGhost(w.session); ok {
+		t.Fatalf("the ghost offered %q at an unintegrated '>' prompt", rest)
+	}
+}
+
 func TestCompletionListInsertsOnlyTheSuffix(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.type_("git s")
@@ -731,9 +796,15 @@ func TestAConfiguredQuickCommandIsOfferedByTheList(t *testing.T) {
 		if candidate.Desc != w.state.messages.Tools.SnippetsTitle {
 			t.Fatalf("desc = %q, want the quick commands' own name", candidate.Desc)
 		}
+		if !candidate.Snippet {
+			t.Fatal("the quick command is not marked for its own glyph")
+		}
 	}
 	if index < 0 {
 		t.Fatalf("the quick command is not in the list: %v", listTexts(w))
+	}
+	if !w.state.completionShowsIcons() {
+		t.Fatal("a quick command did not reserve the glyph column")
 	}
 	// Before the catalog: the user's own list outranks public syntax.
 	for i := 0; i < index; i++ {
@@ -749,6 +820,107 @@ func TestAConfiguredQuickCommandIsOfferedByTheList(t *testing.T) {
 	}
 	if strings.ContainsAny(w.shell.typed(), "\r\n") {
 		t.Fatal("accepting a quick command ran it")
+	}
+}
+
+// A quick command is also recognised by the name the user gave it, as other
+// terminal clients offer their snippets: typing the name lists the command, and
+// accepting the row replaces the label with the command instead of continuing
+// it (#2020).
+func TestAQuickCommandIsOfferedByItsName(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode, the default
+	w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: "e2e-snippet-2020 --run"}}
+	w.type_("Deplo")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	index := -1
+	for i, candidate := range list.candidates {
+		if candidate.Text != "e2e-snippet-2020 --run" {
+			continue
+		}
+		index = i
+		if !candidate.ReplaceLine || candidate.Insert != candidate.Text {
+			t.Fatalf("name candidate = %+v, want the whole line typed in place", candidate)
+		}
+		if candidate.Desc != "Deploy prod" {
+			t.Fatalf("desc = %q, want the quick command's name", candidate.Desc)
+		}
+		if !candidate.Snippet {
+			t.Fatal("a name match is not marked for the quick command's glyph")
+		}
+	}
+	if index < 0 {
+		t.Fatalf("the quick command is not named in the list: %v", listTexts(w))
+	}
+	before := w.shell.typed()
+	list.selected = index
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	// Ctrl+U clears the typed label; the command follows it as the user's keys.
+	if got, want := w.shell.typed(), before+"\x15e2e-snippet-2020 --run"; got != want {
+		t.Fatalf("typed %q, want %q", got, want)
+	}
+}
+
+// A name is a label, not the start of the command, so the inline ghost — which
+// only continues text — has nothing to draw for it. The list is where a named
+// quick command is offered (#2020).
+func TestAQuickCommandNameIsNotAnInlineSuggestion(t *testing.T) {
+	h := ghostWorld(t, "ls -la")
+	h.state.snippets.list = []snippet{{Name: "Deploy prod", Command: "e2e-snippet-2020 --run"}}
+	h.prompt("$ ")
+	h.type_("Deplo")
+	if rest, ok := h.ghost(); ok {
+		t.Fatalf("a quick command's name suggests %q", rest)
+	}
+}
+
+// When the line starts a quick command's command and its name alike, the row
+// continues the line: nothing the user typed is rewritten (#2020).
+func TestAQuickCommandPrefixOutranksItsName(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippets.list = []snippet{{Name: "git fetch all", Command: "git fetch --all"}}
+	w.type_("git f")
+	waitCompletionList(t, w)
+	var found *completion.Candidate
+	for i := range w.state.completion.list.candidates {
+		if candidate := &w.state.completion.list.candidates[i]; candidate.Text == "git fetch --all" {
+			found = candidate
+		}
+	}
+	if found == nil {
+		t.Fatalf("the quick command is not listed: %v", listTexts(w))
+	}
+	if found.ReplaceLine || found.Insert != "etch --all" || !found.Snippet {
+		t.Fatalf("candidate = %+v, want a plain suffix of a quick command", *found)
+	}
+}
+
+// The name of a quick command that cannot be typed as one line is not offered
+// either: the list would promise a line it could not type (#2020).
+func TestAnUntypableQuickCommandIsNotOfferedByName(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{"templated", "git {{branch}}"},
+		{"multi-line", "git log\nstatus"},
+		{"secret", "git clone https://user:token@example.com/repo"},
+		{"leading blank", " git status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCompletionWorld(t)
+			w.state.history.inlineOff = true // automatic-list mode
+			w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: tc.command}}
+			w.type_("Deplo")
+			w.state.openCompletions()
+			for _, candidate := range w.state.completion.list.candidates {
+				if candidate.Text == tc.command || candidate.ReplaceLine {
+					t.Fatalf("an untypable quick command is offered by name: %+v", candidate)
+				}
+			}
+		})
 	}
 }
 

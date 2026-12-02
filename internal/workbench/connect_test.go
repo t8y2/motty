@@ -335,23 +335,26 @@ func TestEnterConnectsTheFocusedRowTheSelectedHostAndTheSearchBox(t *testing.T) 
 	}
 	state.Click(hitHosts)
 
-	// Enter in an empty search box, or on a button, does not connect and is
-	// left to the runtime (which activates a focused button).
-	state.search = text.Editor{}
-	for _, target := range []gfx.ID{hitSearch, hitAddHost, hitKeychain} {
-		if result := enter(target); result.Handled && target != hitSearch {
+	// Enter in an empty search box connects the selected host, as no focus
+	// does: the window opens with the keyboard in that box. Enter on a button
+	// is left to the runtime (which activates a focused button).
+	state.clearSearch()
+	for _, target := range []gfx.ID{hitAddHost, hitKeychain} {
+		if result := enter(target); result.Handled {
 			t.Errorf("Enter on %d was taken", target)
 		}
 	}
-	if len(world.configs) != 3 {
-		t.Fatalf("dials = %d", len(world.configs))
+	state.selectedHostID = 3
+	if result := enter(hitSearch); !result.Handled || len(world.configs) != 4 || world.configs[3].Host != "192.168.1.1" {
+		t.Fatalf("Enter in the empty search box: %+v dials=%+v", result, world.configs)
 	}
+	state.Click(hitHosts)
 
 	// A held key repeats Enter; it must not open a second tab, and the
 	// selected host hidden by the search box is not connected blindly.
 	typeSearch(state, "router")
 	state.selectedHostID = 1
-	if result := enter(gfx.ID{}); result.Handled || len(world.configs) != 3 {
+	if result := enter(gfx.ID{}); result.Handled || len(world.configs) != 4 {
 		t.Fatalf("Enter connected a host the search box hides: %+v", result)
 	}
 	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitHostList.At(1), Repeat: true}); result.Handled {
@@ -359,7 +362,7 @@ func TestEnterConnectsTheFocusedRowTheSelectedHostAndTheSearchBox(t *testing.T) 
 	}
 	// Dialogs keep Enter for themselves.
 	state.Click(hitAddHost)
-	if result := enter(gfx.ID{}); result.Handled || len(world.configs) != 3 {
+	if result := enter(gfx.ID{}); result.Handled || len(world.configs) != 4 {
 		t.Fatal("Enter behind a dialog connected")
 	}
 }

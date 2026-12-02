@@ -248,6 +248,7 @@ type savedTransport struct {
 	Microphone       bool `json:"microphone,omitempty"`
 	AllMonitors      bool `json:"all_monitors,omitempty"`
 	StandardSecurity bool `json:"standard_security,omitempty"`
+	TLSOnly          bool `json:"tls_only,omitempty"`
 	LegacyTLS        bool `json:"legacy_tls,omitempty"`
 	Chromeless       bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
@@ -300,6 +301,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.StandardSecurity = host.StandardSecurity
+		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
 		transport.ColorDepth = host.ColorDepth
 		transport.Effects = host.Effects
@@ -442,6 +444,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.StandardSecurity = transport.StandardSecurity
+		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
 		host.ColorDepth = rdpColorDepth(transport.ColorDepth)
 		host.Effects = transport.Effects
@@ -515,6 +518,13 @@ func sameEndpoint(a Host, b Host) bool {
 		return false
 	}
 	return a.Protocol == protocolSerial || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
+}
+
+// sameDestination reports whether two hosts dial the same server. Unlike
+// sameEndpoint, the account, the terminal transport and the route are left out:
+// they say how the server is reached, not which server reported what it runs.
+func sameDestination(a, b Host) bool {
+	return a.Protocol == b.Protocol && a.Address == b.Address && a.Port == b.Port
 }
 
 // streamRequest is what opening a Telnet or serial stream needs.

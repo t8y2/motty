@@ -14,7 +14,6 @@ import (
 const (
 	aiAutoRows           = 8 // the most rows the box grows to by itself
 	aiMaxReasons         = 4
-	aiMaxSummary         = 5
 	aiApprovalPad        = float32(10)
 	aiApprovalMinDetails = float32(48) // leave a usable scroll viewport above the actions
 	aiApprovalHeader     = aiApprovalPad + 24
@@ -366,8 +365,10 @@ func (state *State) aiNoticeText() string {
 	return ""
 }
 
-// aiLayoutApprovalSummary wraps the command of the pinned question in the
-// terminal's font, which sets the height of the box it is painted in.
+// aiLayoutApprovalSummary wraps every line of the pinned question's command
+// in the terminal's font, which sets the height of the box it is painted in.
+// The details area scrolls, so the whole command is laid out and read in
+// full before the user decides on it.
 func (state *State) aiLayoutApprovalSummary(canvas *gfx.Canvas, approval *aiApproval, width float32) {
 	layout := &state.ai.panel.approvalLay
 	if layout.request != approval {
@@ -375,7 +376,8 @@ func (state *State) aiLayoutApprovalSummary(canvas *gfx.Canvas, approval *aiAppr
 		layout.key++
 	}
 	cell, cellHeight := canvas.MonoCellSize(aiSizes.mono, state.terminalFontFace)
-	layout.summary, _ = aiMonoWrap(layout.summary[:0], approval.request.Summary, max(int((width-2*aiApprovalPad-12)/cell), 8), aiMaxSummary)
+	// A command never wraps into more lines than it has bytes, so len+1 never truncates.
+	layout.summary, _ = aiMonoWrap(layout.summary[:0], approval.request.Summary, max(int((width-2*aiApprovalPad-12)/cell), 8), len(approval.request.Summary)+1)
 	layout.summaryH = aiBlockHeight(len(layout.summary), cellHeight, aiBoxPad)
 }
 

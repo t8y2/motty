@@ -103,7 +103,7 @@ func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 	if state.completion.list.active {
 		return "", false
 	}
-	if _, _, _, predicting := t.prediction.overlay(state.now()); predicting {
+	if _, _, predicting := t.prediction.overlay(state.now()); predicting {
 		return "", false
 	}
 	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})
@@ -176,7 +176,37 @@ func snippetHintLine(line string) bool {
 // prefix that can be typed as it stands: template variables are the snippet
 // picker's job, and a secret-looking command is never suggested.
 func snippetHintCandidate(line, command string) bool {
-	if len(command) > cmdhistory.MaxCommand || len(command) <= len(line) || !strings.HasPrefix(command, line) {
+	if len(command) <= len(line) || !strings.HasPrefix(command, line) {
+		return false
+	}
+	return snippetTypable(command)
+}
+
+// snippetNameCandidate reports whether the line names a configured quick command
+// rather than starting one: it is a prefix of the name the user gave the snippet
+// (#2020). A name is a label, not part of the command it stands for, so the
+// workbench replaces the typed text with the command instead of continuing it.
+// The command rules are the same as for a prefix: a line the list could not type
+// whole is left to the snippet picker. The match is case-sensitive on purpose:
+// the same text is real terminal input, so a label that differs only in case
+// must not take over a command the user is typing.
+func snippetNameCandidate(line string, entry snippet) bool {
+	if entry.Name == "" || entry.Command == "" || !strings.HasPrefix(entry.Name, line) {
+		return false
+	}
+	// A leading blank keeps a command out of history, and the recorder refuses
+	// such a line: a replacement could never be read back as typed text.
+	if strings.HasPrefix(entry.Command, " ") || strings.HasPrefix(entry.Command, "\t") {
+		return false
+	}
+	return snippetTypable(entry.Command)
+}
+
+// snippetTypable reports whether command can become the completed line as the
+// user's own keys: one line, no unresolved template, nothing secret-looking, and
+// within the terminal's command limit.
+func snippetTypable(command string) bool {
+	if len(command) > cmdhistory.MaxCommand {
 		return false
 	}
 	if strings.ContainsAny(command, "\r\n") || cmdhistory.Secret(command) {

@@ -118,6 +118,34 @@ func main() {
 			}
 			return nil, fmt.Errorf("denied")
 		}
+	} else if os.Getenv("E2ESSHD_KBI") == "menu" {
+		// A bastion's second factor: the password is accepted as a partial
+		// success, then keyboard-interactive asks which factor to use with a
+		// menu above its "Option> " line and, after "1", for the code.
+		config.PasswordCallback = func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != "secret" {
+				return nil, fmt.Errorf("denied")
+			}
+			return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+				KeyboardInteractiveCallback: func(meta ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+					choice, err := challenge("", "", []string{"1. OTP\n2. EMAIL\nOption> "}, []bool{true})
+					if err != nil {
+						return nil, err
+					}
+					if len(choice) != 1 || strings.TrimSpace(choice[0]) != "1" {
+						return nil, fmt.Errorf("denied")
+					}
+					code, err := challenge("", "", []string{"[OTP Code]: "}, []bool{true})
+					if err != nil {
+						return nil, err
+					}
+					if len(code) == 1 && code[0] == "123456" {
+						return nil, nil
+					}
+					return nil, fmt.Errorf("denied")
+				},
+			}}
+		}
 	} else if os.Getenv("E2ESSHD_KBI") == "1" {
 		// A PAM-style round: the account password and a one-time code are two
 		// questions of one keyboard-interactive request. Password authentication

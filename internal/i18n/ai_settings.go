@@ -270,6 +270,7 @@ type AISettingsMessages struct {
 	MCPConfigDesc      string
 	MCPCopyURL         string
 	MCPCopyToken       string
+	MCPAntigravityHint string
 	MCPClaudeHint      string
 	MCPCursorHint      string
 	MCPCodexHint       string
@@ -300,6 +301,7 @@ type AISettingsMessages struct {
 	AgentAllowAllWarning     string
 	AgentMode                string
 	AgentModeDesc            string
+	AgentModeRestart         string
 	AgentModeObserve         string
 	AgentModeRun             string
 	AgentTransfer            string

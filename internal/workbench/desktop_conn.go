@@ -77,10 +77,6 @@ type desktopRequest struct {
 	// desktop.Options.VerifyCertificate.
 	Verify          func(address string, der []byte) error
 	VerifyServerKey func(address string, publicKeyDER []byte) error
-	// FilePromises lets an RDP session leave the remote clipboard's files on
-	// the server until this computer pastes the promise; see
-	// desktop.Options.DeferClipboardFiles.
-	FilePromises bool
 }
 
 // openDesktopSession is the production opener.
@@ -115,10 +111,11 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		options.Microphone = host.Microphone
 		options.Console = host.Console
 		options.StandardSecurity = host.StandardSecurity
+		options.TLSOnly = host.TLSOnly
 		options.LegacyTLS = host.LegacyTLS
 		effects := host.desktopEffects()
 		options.Effects = &effects
-		options.DeferClipboardFiles = request.FilePromises
+		options.DeferClipboardFiles = true
 		options.Width, options.Height, options.Scale = request.Width, request.Height, request.Scale
 		if request.Verify != nil {
 			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
@@ -691,7 +688,6 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		certs = pins.New(filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile))
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
-	conn.request.FilePromises = state.clipboardFilePromises()
 	if state.options.KnownHostsPath != "" {
 		conn.identityFile = filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)
 	}

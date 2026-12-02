@@ -361,6 +361,7 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutPaste))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSelectAll, Label: messages.MenuSelectAll, Icon: icon(iconSelectAll)})
+	rows.chord(chord(shortcutSelectAll))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClearScreen, Label: messages.MenuClearScreen, Icon: icon(iconEraser), Disabled: session.term.screen.Modes().AltScreen})
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
@@ -383,6 +384,15 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutPaneSplitHorizontal))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
 	rows.chord(chord(shortcutPaneSplitVertical))
+	rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
+		sub.RowHeight(contextMenuRow)
+		if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
+			c.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+		}
+		if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
+			c.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+		}
+	})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -476,10 +486,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuPasteSelection:
 		state.pasteSelectionIntoTerminal(session)
 	case hitTerminalMenuSelectAll:
-		cols, rows := session.term.screen.Size()
-		session.term.selection.selectRange(
-			session.term.screen.PointAt(term.Position{}),
-			session.term.screen.PointAt(term.Position{Row: rows - 1, Column: cols - 1}))
+		session.term.selectAll()
 	case hitTerminalMenuClearScreen:
 		session.term.clearScreen(state.messages)
 	case hitTerminalMenuClear:

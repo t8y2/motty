@@ -4,9 +4,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/ai/agent"
 	"motty/internal/ai/capture"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/shellkind"
@@ -19,6 +21,30 @@ type kindShell struct {
 }
 
 func (shell kindShell) Kind() shellkind.Kind { return shell.kind }
+
+type aiExecOutcome struct {
+	result gate.ExecResult
+	err    error
+}
+
+func awaitAIExec(t *testing.T, state *State, exec *aiExec, timeout time.Duration, cancel <-chan struct{}) (gate.ExecResult, error) {
+	t.Helper()
+	done := make(chan aiExecOutcome, 1)
+	go func() {
+		result, err := state.aiExecWait(exec, timeout, cancel)
+		done <- aiExecOutcome{result: result, err: err}
+	}()
+	var outcome aiExecOutcome
+	pumpUntil(t, state, "the assistant command to finish", func() bool {
+		select {
+		case outcome = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	return outcome.result, outcome.err
+}
 
 func TestTerminalExecTypesWhatTheShellUnderstands(t *testing.T) {
 	tests := []struct {
@@ -156,6 +182,306 @@ func TestAssistantExecReplacesAZshRedrawnWrapperEcho(t *testing.T) {
 	}
 }
 
+func TestAssistantExecWaitsForACleanPromptBeforeTyping(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = false
+	term.folderIntegrationSeen = true
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+	token := term.folderToken
+	term.screen.Write([]byte("\x1b]133;A;motty=" + token + "\x07"))
+	if !term.promptStarted {
+		t.Fatal("PromptStart did not run")
+	}
+	oldID := term.screen.Row(term.screen.Cursor().Y).ID
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "free -h"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	if exec.sent || len(exec.pending) == 0 {
+		t.Fatalf("the command was not queued: sent=%v pending=%q", exec.sent, exec.pending)
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("the command was typed before PromptReady: %q", typed)
+	}
+
+	term.screen.Write([]byte("\r\n$ \x1b]133;B;motty=" + token + "\x07"))
+	if exec.pending != nil || !exec.sent {
+		t.Fatalf("the command was not sent at PromptReady: sent=%v pending=%q", exec.sent, exec.pending)
+	}
+	if typed := shell.typed(); !strings.Contains(typed, "free -h") {
+		t.Fatalf("the waiting command was not sent: %q", typed)
+	}
+	afterID := term.screen.Row(term.screen.Cursor().Y).ID
+	if afterID == oldID {
+		t.Fatalf("the prompt redraw did not move to a new row: %d", afterID)
+	}
+	if _, ok := term.aiRows[afterID]; !ok {
+		t.Fatalf("the AI gutter was not marked on the row used at send time: %d", afterID)
+	}
+	if _, ok := term.aiRows[oldID]; ok {
+		t.Fatalf("the AI gutter was marked on the row captured before the redraw: %d", oldID)
+	}
+}
+
+func TestAssistantExecWaitsForAnIntegratedShellToDrawItsPrompt(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = false
+	term.folderIntegrationSeen = false
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "hostname"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	if exec.sent || len(exec.pending) == 0 {
+		t.Fatalf("the command was sent before the shell drew its prompt: sent=%v pending=%q", exec.sent, exec.pending)
+	}
+	term.exec.pendingDue = term.recordingNow() - 1
+	state.failExpiredPendingExec(term)
+	if _, err := state.aiExecWait(exec, time.Second, nil); !errors.Is(err, errPromptNotReady) {
+		t.Fatalf("aiExecWait error = %v; want errPromptNotReady", err)
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("an early command touched the shell: %q", typed)
+	}
+}
+
+func TestAssistantExecTypesWithoutWaitingForShellIntegration(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = false
+	term.folderIntegrationSeen = false
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "hostname"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	if exec.pending != nil || !exec.sent {
+		t.Fatalf("an unintegrated shell waited instead of typing: sent=%v pending=%q", exec.sent, exec.pending)
+	}
+	if typed := shell.typed(); !strings.Contains(typed, "hostname") {
+		t.Fatalf("the command was not typed: %q", typed)
+	}
+}
+
+func TestAssistantExecDoesNotJoinAPartiallyTypedLine(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = true
+	term.folderIntegrationSeen = true
+	term.promptStarted = true
+	term.promptReady = false
+	term.promptDirty = true
+	term.inputLine = true
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "hostname"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	if exec.sent || len(exec.pending) == 0 {
+		t.Fatalf("the command was sent into a partially typed line: sent=%v pending=%q", exec.sent, exec.pending)
+	}
+	term.exec.pendingDue = term.recordingNow() - 1
+	state.failExpiredPendingExec(term)
+	if _, err := state.aiExecWait(exec, time.Second, nil); !errors.Is(err, errPromptNotReady) {
+		t.Fatalf("aiExecWait error = %v; want errPromptNotReady", err)
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("a refused command touched the shell: %q", typed)
+	}
+}
+
+func TestAssistantExecCancelWhilePendingDoesNotTouchTheLine(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = true
+	term.folderIntegrationSeen = true
+	term.promptStarted = true
+	term.promptReady = false
+	term.promptDirty = true
+	term.inputLine = true
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "hostname"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	cancel := make(chan struct{})
+	close(cancel)
+	if _, err := awaitAIExec(t, state, exec, time.Hour, cancel); !errors.Is(err, errPromptNotReady) {
+		t.Fatalf("aiExecWait error = %v; want errPromptNotReady", err)
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("cancel touched the shell: %q", typed)
+	}
+}
+
+// A device changes the prompt text when a command enters another view:
+// <Switch> becomes [Switch], [Switch] becomes [Switch-GigabitEthernet1/0/1],
+// and so on. The command has returned when that new prompt is on screen even
+// though it is not byte-identical to the one it started from.
+func TestConsoleExecEndsWhenTheViewChangesThePrompt(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	term.shell = kindShell{shell, shellkind.Console}
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "system-view"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	shell.say("system-view\r\n[Switch]")
+	result, err := awaitAIExec(t, state, exec, 5*time.Second, nil)
+	if err != nil {
+		t.Fatalf("aiExecWait: %v", err)
+	}
+	if result.TimedOut || result.ExitCode != -1 {
+		t.Fatalf("result = %+v; want the command to return at the new prompt", result)
+	}
+	if result.Output != "" {
+		t.Fatalf("output = %q; want the prompt kept out of it", result.Output)
+	}
+	if typed := shell.typed(); strings.Contains(typed, "\x03") {
+		t.Fatalf("the command sent an interrupt to the device: %q", typed)
+	}
+	if screen := screenText(state, 0); !strings.Contains(screen, "[Switch]") {
+		t.Fatalf("the new prompt is not on screen:\n%s", screen)
+	}
+}
+
+// An interrupt to a device console is not a cancel: on some devices it steps
+// back a view and on the top-level view it closes the session. A timeout must
+// report itself without changing the device's state.
+func TestConsoleExecTimeoutDoesNotInterruptTheDevice(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	term.shell = kindShell{shell, shellkind.Console}
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "show processes", TimeoutSeconds: 1})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	shell.say("show processes\r\n")
+	result, err := awaitAIExec(t, state, exec, time.Second, nil)
+	if err != nil {
+		t.Fatalf("aiExecWait: %v", err)
+	}
+	if !result.TimedOut {
+		t.Fatalf("result = %+v; want a timeout", result)
+	}
+	if typed := shell.typed(); strings.Contains(typed, "\x03") {
+		t.Fatalf("the timeout interrupted the device: %q", typed)
+	}
+}
+
+// A paginated command stops at a "--More--" tail with no prompt on screen. The
+// console answers the pager so the command can run to its prompt, instead of
+// waiting for the timeout and then interrupting the device.
+func TestConsoleExecAdvancesDevicePagination(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	term.shell = kindShell{shell, shellkind.Console}
+	pages := []string{
+		"GigabitEthernet1/0/1 up up 1000",
+		"GigabitEthernet1/0/2 up up 1000",
+		"GigabitEthernet1/0/3 up up 1000",
+	}
+	page := 0
+	shell.onWrite = func(p []byte) {
+		switch {
+		case strings.HasPrefix(string(p), "display interface brief"):
+			shell.say("display interface brief\r\n" + pages[0] + "\r\n  ---- More ----")
+		case string(p) == " ":
+			page++
+			if page < len(pages)-1 {
+				shell.say("\r\x1b[K" + pages[page] + "\r\n  ---- More ----")
+				return
+			}
+			shell.say("\r\x1b[K" + pages[page] + "\r\nSwitch#")
+		}
+	}
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "display interface brief"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	result, err := awaitAIExec(t, state, exec, 5*time.Second, nil)
+	if err != nil {
+		t.Fatalf("aiExecWait: %v", err)
+	}
+	if result.TimedOut || result.ExitCode != -1 {
+		t.Fatalf("result = %+v; want the command to return at its prompt", result)
+	}
+	if typed := shell.typed(); typed != "display interface brief\r  " {
+		t.Fatalf("typed %q; want the command and one space per page", typed)
+	}
+	for _, page := range pages {
+		if !strings.Contains(result.Output, page) {
+			t.Fatalf("output lost %q:\n%s", page, result.Output)
+		}
+	}
+	if strings.Contains(result.Output, "More") {
+		t.Fatalf("the pager tail leaked into the output:\n%s", result.Output)
+	}
+}
+
+func TestConsolePromptMovedBetweenViews(t *testing.T) {
+	tests := []struct {
+		before, after string
+		want          bool
+	}{
+		{"<Switch>", "[Switch]", true},
+		{"<Switch>", "[Switch-GigabitEthernet1/0/1]", true},
+		{"[Switch-GigabitEthernet1/0/1]", "[Switch]", true},
+		{"R1#", "R1(config)#", true},
+		{"R1(config-if)#", "R1(config)#", true},
+		{"R1(config)#", "R1(config-router)#", true},
+		{"[admin@MikroTik] >", "[admin@MikroTik] /interface>", true},
+		{"<Switch>", "Switch uptime is 5 weeks", false},
+		{"<Old>", "<New>", false},
+		{"Router#", "Router uptime is 5 weeks", false},
+	}
+	for _, tc := range tests {
+		if got := consolePromptMoved(tc.before, tc.after); got != tc.want {
+			t.Errorf("consolePromptMoved(%q, %q) = %v; want %v", tc.before, tc.after, got, tc.want)
+		}
+	}
+}
+
+func TestConsolePagerTails(t *testing.T) {
+	for _, tail := range []string{"  ---- More ----", "--More--", "---(more 25%)---", "Press any key to continue"} {
+		if !consolePagerTail(tail) {
+			t.Errorf("consolePagerTail(%q) = false; want a pager tail", tail)
+		}
+	}
+	for _, line := range []string{"<Switch>", "GigabitEthernet1/0/1 up", "More"} {
+		if consolePagerTail(line) {
+			t.Errorf("consolePagerTail(%q) = true; want an ordinary line", line)
+		}
+	}
+}
+
 func TestConsoleExecRefusesToTypeWithoutAPromptToWaitFor(t *testing.T) {
 	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
 	state.sessions[0].term.shell = kindShell{shell, shellkind.Console}
@@ -165,5 +491,41 @@ func TestConsoleExecRefusesToTypeWithoutAPromptToWaitFor(t *testing.T) {
 	}
 	if typed := shell.typed(); typed != "" {
 		t.Fatalf("typed %q into a terminal with no prompt", typed)
+	}
+}
+
+// While a command waits for a clean prompt it has not started: what the shell
+// prints in the meantime is the user's own, so it must not take the assistant's
+// gutter mark, whatever the previous assistant command left behind.
+func TestAssistantExecDoesNotMarkTheUsersOutputWhileItWaits(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = false
+	term.folderIntegrationSeen = true
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+	token := term.folderToken
+	term.screen.Write([]byte("\x1b]133;A;motty=" + token + "\x07"))
+
+	// An earlier assistant command left its block behind: the mark's front sits
+	// where that command ended, above everything the user does from here on.
+	term.aiRows = map[uint64]struct{}{}
+	term.aiFront = term.cursorLine()
+	term.aiGeneration = term.screen.BufferGeneration()
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "free -h"})
+	if err != nil || exec == nil || len(exec.pending) == 0 {
+		t.Fatalf("beginExec = %v, %v; want a queued command", exec, err)
+	}
+	shell.say("\r\nthe user's own output\r\nand some more\r\n")
+	state.Wake()
+	if len(term.aiRows) != 0 {
+		t.Fatalf("%d rows took the assistant's mark while the command had not started", len(term.aiRows))
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("the command was typed before the prompt was ready: %q", typed)
 	}
 }

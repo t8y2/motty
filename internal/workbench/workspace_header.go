@@ -2,9 +2,11 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
@@ -13,7 +15,19 @@ import (
 // three so the bar reads as a row.
 const workspaceHeaderLabelSize = float32(13)
 
-const workspaceHeaderHeight = float32(38)
+const (
+	workspaceHeaderHeight       = float32(38)
+	workspaceHeaderButtonHeight = float32(30)
+)
+
+// workspaceHeaderActionWidth sizes a small icon+label ui.Button in the header
+// to its full content width (padding, icon, gap and label) so Button.paint
+// never clips the label.
+func workspaceHeaderActionWidth(canvas *gfx.Canvas, label string) float32 {
+	_, padding, _, _ := style.ButtonGeometry(metrics, style.SizeSmall)
+	chrome := padding*2 + style.ButtonIconExtent(workspaceHeaderButtonHeight) + style.ButtonIconGap
+	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, workspaceHeaderLabelSize, gfx.WeightMedium)))) + chrome
+}
 
 var workspaceHeaderHits = tree.Feature("workspace-header")
 
@@ -94,11 +108,11 @@ func (state *State) planWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (work
 		}
 		plan.broadcastLabel = fmt.Sprintf(m.WorkspaceHeaderBroadcastingFmt, connected)
 	}
-	plan.broadcastWidth = canvas.TextWidthWeight(plan.broadcastLabel, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.broadcastWidth = float32(math.Ceil(float64(canvas.TextWidthWeight(plan.broadcastLabel, workspaceHeaderLabelSize, gfx.WeightMedium)))) + 36
 	plan.layoutLabel = m.WorkspaceHeaderLayout
-	plan.layoutWidth = canvas.TextWidthWeight(plan.layoutLabel, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.layoutWidth = workspaceHeaderActionWidth(canvas, plan.layoutLabel)
 	_, plan.temporary = state.temporaryWorkspaceLayouts[workspaceID]
-	plan.saveWidth = canvas.TextWidthWeight(m.WorkspaceDraftSave, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.saveWidth = workspaceHeaderActionWidth(canvas, m.WorkspaceDraftSave)
 	compactWidth := float32(640)
 	if plan.temporary {
 		compactWidth = max(compactWidth, connectionWidth+plan.broadcastWidth+plan.layoutWidth+plan.saveWidth+180)

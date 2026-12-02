@@ -487,7 +487,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cursor := t.presentedCursor()
 	cursor.Y = t.displayCursorRow(cursor)
 	composing := t.preedit.Composing
-	predictionText, predictionRuns, predictionCells, predicting := t.prediction.overlay(state.now())
+	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -570,6 +570,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
 	}
+	var predictedRow *rowEntry
+	if predicting && cursor.Y < rows {
+		cursorCol := -1
+		if block {
+			cursorCol = caretX
+		}
+		predictedRow = t.cache.predictedRow(t.displayRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+	}
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
@@ -577,15 +585,20 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		line := t.displayRow(row)
 		t.rowIDs[row] = line.ID
-		entry := t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.cacheLogicalLine(row))
 		_, _, folded := t.displayFold(row)
+		var entry *rowEntry
+		if predictedRow != nil && row == cursor.Y {
+			entry = predictedRow
+		} else {
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.cacheLogicalLine(row))
+		}
 		y := geometry.top + float32(row)*cellHeight
 		if !folded {
 			// A folded row is the summary, not its old first output line: its
 			// ANSI background spans must not show through the summary.
 			for _, span := range entry.spans {
-				from := snap(geometry.left + float32(span.from)*cellWidth)
-				to := snap(geometry.left + float32(span.to)*cellWidth)
+				from := geometry.left + float32(span.from)*cellWidth
+				to := geometry.left + float32(span.to)*cellWidth
 				canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 			}
 		}
@@ -609,17 +622,20 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		line := t.displayRow(row)
 		lineNumber := t.displayLine(row)
-		entry := t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.cacheLogicalLine(row))
+		var entry *rowEntry
+		if predictedRow != nil && row == cursor.Y {
+			entry = predictedRow
+		} else {
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.cacheLogicalLine(row))
+		}
 		fold, hidden, folded := t.displayFold(row)
 		y := geometry.top + float32(row)*cellHeight
 		if blocksShown {
 			state.paintBlockRow(canvas, session, geometry, lineNumber, row, cellHeight, cellWidth)
 		}
 		if !folded {
-			if from, to, selected := t.selection.span(lineNumber, line, cols); selected {
-				left := snap(geometry.left + float32(from)*cellWidth)
-				right := snap(geometry.left + float32(to)*cellWidth)
-				canvas.Fill(gfx.Rect{X: left, Y: y, Width: right - left, Height: cellHeight}, withAlpha(pal.termFG, 0.25))
+			if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
+				canvas.Fill(selected, withAlpha(pal.termFG, 0.25))
 			}
 		}
 		if gutterShown && row <= cursor.Y {
@@ -661,20 +677,6 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		state.paintTerminalImages(canvas, t, geometry, false, t.rowIDs)
 	}
 	t.cache.end(rows)
-	if predicting && cursor.Y < rows {
-		// Typed text the server has not echoed yet, drawn at once over the cursor
-		// cell and the cells after it in the terminal's own color, so the echo
-		// that replaces it changes nothing a reader could see. The block cursor
-		// stays visible past the text. It never enters the terminal's own buffer.
-		x := geometry.left + float32(cursor.X)*cellWidth
-		y := geometry.top + float32(cursor.Y)*cellHeight
-		width := float32(predictionCells) * cellWidth
-		canvas.Fill(gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}, pal.terminal)
-		for index := range predictionRuns {
-			predictionRuns[index].Color = pal.termFG
-		}
-		canvas.LabelRuns(predictionText, gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}, style, cellWidth, predictionRuns)
-	}
 
 	if cursor.Visible && cursor.Y < rows {
 		cursorColor := pal.cursor
@@ -727,6 +729,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if declareHit {
 		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
+			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {

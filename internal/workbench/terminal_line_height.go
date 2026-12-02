@@ -2,80 +2,66 @@ package workbench
 
 import (
 	"math"
+	"strconv"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 
 	"motty/internal/termsize"
 )
 
-// The spacing between terminal rows: how tall each line is drawn relative to the
-// font. Compact packs more onto the screen, roomy gives the text breathing room.
-type lineHeight uint8
-
+// The spacing between terminal rows: how tall each line is drawn, as a percentage
+// of the font's own line box. 100 is that box exactly, so the default looks as it
+// always has; less packs more onto the screen, more gives the text room.
 const (
-	lineHeightNormal lineHeight = iota
-	lineHeightCompact
-	lineHeightRoomy
+	terminalLineHeightMin     = 90
+	terminalLineHeightMax     = 150
+	terminalLineHeightStep    = 5
+	terminalLineHeightDefault = 100
 )
 
-// factor is the multiplier a row's height is drawn at on top of the font's cell.
-// Normal is exactly the font's own line box so the default looks as it always
-// has; the other two step away from it.
-func (mode lineHeight) factor() float32 {
-	switch mode {
-	case lineHeightCompact:
-		return lineHeightCompactFactor
-	case lineHeightRoomy:
-		return lineHeightRoomyFactor
-	}
-	return lineHeightNormalFactor
+// terminalLineHeightFactor is the multiplier a row's height is drawn at on top of
+// the font's cell. A value outside the slider's range (a damaged file) is clamped.
+func (state *State) terminalLineHeightFactor() float32 {
+	return min(max(state.terminalLineHeight.Value, terminalLineHeightMin), terminalLineHeightMax) / 100
 }
 
-func (mode lineHeight) String() string {
-	switch mode {
-	case lineHeightCompact:
-		return "compact"
-	case lineHeightRoomy:
-		return "roomy"
+// restoreTerminalLineHeight reads the saved spacing. Files written before the
+// slider stored one of three names instead of a percentage; those keep the spacing
+// they chose.
+func (state *State) restoreTerminalLineHeight(saved savedState) {
+	percent := saved.TerminalLineHeightPercent
+	if percent == 0 {
+		switch saved.TerminalLineHeight {
+		case "compact":
+			percent = 90
+		case "roomy":
+			percent = 125
+		default:
+			percent = terminalLineHeightDefault
+		}
 	}
-	return "normal"
+	state.terminalLineHeight.Value = float32(min(max(percent, terminalLineHeightMin), terminalLineHeightMax))
 }
 
-func lineHeightFromString(value string) lineHeight {
-	switch value {
-	case "compact":
-		return lineHeightCompact
-	case "roomy":
-		return lineHeightRoomy
-	}
-	return lineHeightNormal
-}
-
-// normalizeTerminalLineHeight keeps a saved or requested spacing one of the
-// three the interface offers; anything else (a damaged file) is the default.
-func normalizeTerminalLineHeight(value lineHeight) lineHeight {
-	switch value {
-	case lineHeightCompact, lineHeightNormal, lineHeightRoomy:
-		return value
-	}
-	return lineHeightNormal
-}
-
-var (
-	lineHeightNormalFactor  float32 = 1.0
-	lineHeightCompactFactor float32 = 0.9
-	lineHeightRoomyFactor   float32 = 1.25
-)
-
-// setTerminalLineHeight is the user choosing denser or airier rows; the next
-// paint measures the cell with the new factor and every pane refits.
-func (state *State) setTerminalLineHeight(mode lineHeight) bool {
-	mode = normalizeTerminalLineHeight(mode)
-	if state.terminalLineHeight == mode {
-		return false
-	}
-	state.terminalLineHeight = mode
-	return true
+func (state *State) paintTerminalLineHeightSetting(page *settingsPage) {
+	c, slider := page.c, &state.terminalLineHeight
+	label := state.messages.Tools.LineHeightRow
+	// No label association: a slider is dragged, so the row's blank space must not press it.
+	page.lineFor(gfx.ID{}, label, "", 182, func() {
+		ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+			wasDragging := slider.Dragging()
+			control := ui.Slider(c, slider).Range(terminalLineHeightMin, terminalLineHeightMax).Step(terminalLineHeightStep).
+				Label(label).Hit(hitTerminalLineHeight, label).Grow(1).Shrink(1)
+			// The page routes slider keys by the state ID; match the explicit row hit.
+			slider.ID = hitTerminalLineHeight
+			changed := control.Changed()
+			if !slider.Dragging() && (wasDragging || changed) {
+				state.save()
+			}
+			ui.Text(c, strconv.Itoa(int(slider.Value))+"%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+		})
+	})
 }
 
 // measureTerminalCell is the terminal's cell at the current font, size and line
@@ -86,7 +72,7 @@ func (state *State) setTerminalLineHeight(mode lineHeight) bool {
 // (font, size, spacing, display scale, installed fonts) moved it.
 func (state *State) measureTerminalCell(canvas *gfx.Canvas) {
 	width, height := canvas.MonoCellSize(state.terminalFontSize, state.terminalFontFace)
-	height *= state.terminalLineHeight.factor()
+	height *= state.terminalLineHeightFactor()
 	if width == state.cellWidth && height == state.cellHeight {
 		state.syncCellPixels()
 		return

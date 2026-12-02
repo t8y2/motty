@@ -48,13 +48,27 @@ var (
 )
 
 type ConflictError struct {
-	Path string
+	Path                string
+	source, destination os.FileInfo
 }
 
 func (err *ConflictError) Error() string {
 	return fmt.Sprintf("%s: %s", ErrDestinationExists, err.Path)
 }
 func (err *ConflictError) Is(target error) bool { return target == ErrDestinationExists }
+
+func (err *ConflictError) uploadDetails() *UploadConflictDetails {
+	if err.source == nil || err.destination == nil || !err.source.Mode().IsRegular() || !err.destination.Mode().IsRegular() {
+		return nil
+	}
+	return &UploadConflictDetails{
+		RemotePath:    err.Path,
+		LocalSize:     err.source.Size(),
+		RemoteSize:    err.destination.Size(),
+		LocalModTime:  err.source.ModTime(),
+		RemoteModTime: err.destination.ModTime(),
+	}
+}
 
 // Operation identifies the request that produced a Result.
 type Operation uint8
@@ -119,6 +133,13 @@ const (
 	TransferInterrupted
 )
 
+// UploadConflictDetails compares the two regular files at the time of a conflict.
+type UploadConflictDetails struct {
+	RemotePath                  string
+	LocalSize, RemoteSize       int64
+	LocalModTime, RemoteModTime time.Time
+}
+
 type TransferSnapshot struct {
 	ID          uint64
 	Operation   Operation
@@ -134,6 +155,8 @@ type TransferSnapshot struct {
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
 	SourceModTime time.Time
+	// UploadConflict is a read-only comparison for this attempt, when available.
+	UploadConflict *UploadConflictDetails
 	// BytesPerSecond is the recent speed of a running transfer, smoothed; zero
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
@@ -438,9 +461,9 @@ type Worker struct {
 	// cancelGrace is how long a canceled upload may take to stop on its own
 	// before the connection is dropped (uploadCancelGrace).
 	cancelGrace time.Duration
-	// finalizeTimeout bounds each request that commits an upload: flush, close,
-	// chmod, times and rename. A server that never answers one of them must not
-	// leave the transfer at "finishing" forever.
+	// finalizeTimeout bounds each request that commits an upload: close, chmod,
+	// times and rename. A server that never answers one of them must not leave
+	// the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
 	// ids are the user and group names the server's account files gave, read
 	// once, on the first listing.
@@ -1221,6 +1244,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	record.snapshot.State = TransferQueued
 	record.snapshot.Error = ""
+	record.snapshot.UploadConflict = nil
 	record.snapshot.FilesDone = 0
 	record.snapshot.BytesDone = 0
 	record.snapshot.Resumed = 0
@@ -1496,6 +1520,10 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 			record.snapshot.Error = result.Err.Error()
 			record.snapshot.Retryable = true
 			record.conflict = errors.Is(result.Err, ErrDestinationExists)
+			var conflict *ConflictError
+			if result.Operation == OperationUpload && errors.As(result.Err, &conflict) {
+				record.snapshot.UploadConflict = conflict.uploadDetails()
+			}
 		default:
 			record.snapshot.State = TransferCompleted
 			record.snapshot.Retryable = false
@@ -2713,8 +2741,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 			}
 		}
 		opts := uploadStreamOptions{
-			skipSync: true,
-			stop:     stop,
+			stop: stop,
 		}
 		if !retrying {
 			if gate != nil {
@@ -2966,7 +2993,6 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 }
 
 type uploadStreamOptions struct {
-	skipSync      bool
 	stop          <-chan struct{}
 	onBackoff     func()
 	finalInfo     os.FileInfo
@@ -3009,7 +3035,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			return 0, 0, &ConflictError{Path: remotePath}
 		}
 		if policy == ExistingFail {
-			return 0, 0, &ConflictError{Path: remotePath}
+			return 0, 0, &ConflictError{Path: remotePath, source: sourceInfo, destination: finalInfo}
 		}
 		if policy == ExistingSkip {
 			// Already there: counted as done, not copied.
@@ -3149,15 +3175,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			finalizeTimer.Stop()
 		}
 	}()
-	// fsync@openssh.com only asks the server to commit to disk early; close
-	// still reports a failed write and OpenSSH's sftp does not fsync a put by
-	// default. Directory batch uploads skip per-file fsync so thousands of
-	// small files do not each pay an extra round trip and journal barrier.
-	if !opts.skipSync {
-		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "flush", destination.Sync); errors.Is(err, ErrUploadFinalizeTimeout) {
-			return written, resumed, err
-		}
-	}
+	// The upload commits with close and rename; it does not ask the server to
+	// fsync. OpenSSH's sftp does not fsync a put either, and fsync@openssh.com
+	// is an optional extension a gateway can advertise without ever answering:
+	// pkg/sftp waits for that reply with no way to cancel only that request, so
+	// asking for it turns a completed upload into a finalization timeout whose
+	// only escape is discarding the whole subsystem.
 	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "close", destination.Close); err != nil {
 		return written, resumed, err
 	}

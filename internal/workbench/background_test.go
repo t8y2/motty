@@ -44,7 +44,7 @@ func backgroundTestState(t *testing.T, picked string) (*State, Options) {
 func inTerminal(t *testing.T, state *State) {
 	t.Helper()
 	state.activeSection = sectionHosts
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	if state.activeSection != sectionTerminal || state.deck.ActiveWorkspace() == 0 {
 		t.Fatalf("no terminal: section %d", state.activeSection)
 	}

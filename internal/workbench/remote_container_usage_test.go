@@ -53,8 +53,9 @@ func TestContainerTableShowsDockerStatsUsage(t *testing.T) {
 
 func TestContainerTableKeepsListingWhenUsageFails(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
-	server.failures["docker stats"] = errors.New("exit status 1")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	server.failures["docker stats"] = errors.New("exit status 1")
+	state.refreshRemoteToolsExplicit()
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 
 	if state.remote.failed {

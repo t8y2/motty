@@ -270,6 +270,7 @@ type Terminal struct {
 	// reset, so a live identity is never reused.
 	nextLogical uint64
 	version     uint64
+	viewVersion uint64
 	// generation counts the structural changes that make line numbers name
 	// other text; see BufferGeneration.
 	generation uint64
@@ -305,7 +306,11 @@ func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
 
 // Version changes whenever anything visible may have changed: written bytes,
 // resizes and scrolling the view. The owner can skip repainting while it holds.
-func (t *Terminal) Version() uint64 { return t.version }
+func (t *Terminal) Version() uint64 { return t.version + t.viewVersion }
+
+// BufferVersion changes when the retained content may have changed, including
+// a resize or discarded history. Scrolling the viewport alone leaves it alone.
+func (t *Terminal) BufferVersion() uint64 { return t.version }
 
 // BufferGeneration changes when the retained line numbers stop naming the text
 // they named before: a reset, and entering or leaving the alternate screen.
@@ -490,7 +495,7 @@ func (t *Terminal) Scroll(lines int) bool {
 		return false
 	}
 	t.view = view
-	t.version++
+	t.viewVersion++
 	return true
 }
 
@@ -809,7 +814,7 @@ func (t *Terminal) pushScreenToHistory() {
 }
 
 // lineHasContent reports whether a row holds something a clear would destroy: a
-// character other than a space, a combining mark, or an image anchored to it.
+// character other than a space, a tab, a combining mark, or an image anchored to it.
 // A background color alone is not content, as in Windows Terminal.
 func (t *Terminal) lineHasContent(l *line) bool {
 	cells := l.cells
@@ -817,7 +822,7 @@ func (t *Terminal) lineHasContent(l *line) bool {
 		cells = cells[:t.cols]
 	}
 	for _, c := range cells {
-		if c.R != 0 && c.R != ' ' {
+		if c.R != 0 && c.R != ' ' || c.tab != 0 {
 			return true
 		}
 	}

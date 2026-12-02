@@ -217,12 +217,20 @@ func (state *State) remoteAutoControlKey(event gfx.KeyEvent) gfx.EventResult {
 }
 
 // refreshRemoteToolsExplicit reads the current tab again, rechecking Docker
-// availability too. The tools window and the workbench modal share it.
+// availability too. The tools window and the workbench modal share it. Because
+// availability is the connection's, the other Docker tabs forget their reads:
+// their next visit asks the server again instead of replaying an answer from
+// before the refresh.
 func (state *State) refreshRemoteToolsExplicit() {
 	if state.remote.loading {
 		return
 	}
-	state.remote.noDocker = false
+	state.remote.noDocker, state.remote.needsPrivilege = false, false
+	for tab := range state.remote.tabCache {
+		if remoteTab(tab) != remoteProcesses {
+			state.remote.tabCache[tab] = remoteTabCache{}
+		}
+	}
 	state.refreshRemoteTools()
 }
 

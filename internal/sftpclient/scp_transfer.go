@@ -218,7 +218,7 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 		case existing.IsDir() != info.IsDir():
 			return 0, 0, 0, &ConflictError{Path: target}
 		case next.policy == ExistingFail:
-			return 0, 0, 0, &ConflictError{Path: target}
+			return 0, 0, 0, &ConflictError{Path: target, source: info, destination: existing}
 		case next.policy == ExistingSkip:
 			worker.setProgress(next.id, totalFiles, totalBytes, totalBytes)
 			return totalFiles, totalBytes, totalBytes, nil

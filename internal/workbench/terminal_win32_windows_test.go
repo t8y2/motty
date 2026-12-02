@@ -32,7 +32,7 @@ func TestWin32GitBashCompletionThroughConPTY(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.options.Invalidate = func() {}
 	state.localShell = bash
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.term == nil || session.term.shell == nil {
 		t.Fatal("Git Bash did not start")

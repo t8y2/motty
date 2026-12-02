@@ -18,21 +18,23 @@ type CompletionMessages struct {
 	KeysShell             string
 	KeysShellDescription  string
 	// The accept-suggestion badge, its setting and its menu.
-	AcceptHintAction      string
-	AcceptHintBadge       string
-	AcceptHintRow         string
-	AcceptHintCustom      string
-	AcceptHintTurnOff     string
-	Group                 string
-	CatalogRow            string
-	CatalogDescriptionFmt string
-	CatalogLoading        string
-	CatalogOff            string
-	Check                 string
-	CheckDirect           string
-	Updating              string
-	UpToDate              string
-	UpdatedFmt            string
+	AcceptHintAction  string
+	AcceptHintBadge   string
+	AcceptHintRow     string
+	AcceptHintCustom  string
+	AcceptHintTurnOff string
+	Group             string
+	CatalogRow        string
+	// CatalogLatest says the last check found the catalog current; it shares
+	// the row with the release and CheckedFmt's time.
+	CatalogLatest  string
+	CatalogLoading string
+	CatalogOff     string
+	Check          string
+	CheckDirect    string
+	Updating       string
+	UpToDate       string
+	UpdatedFmt     string
 	// UpdatedRepairedFmt is shown when an update needed repair or skipped
 	// upstream files; the other UpdatedFmt stays the clean case.
 	UpdatedRepairedFmt string
@@ -40,15 +42,6 @@ type CompletionMessages struct {
 	RepairSummaryFmt string
 	// RecoveryStatsUnknown identifies legacy snapshots without import counters.
 	RecoveryStatsUnknown string
-	// CatalogProvenanceFmt is the settings row when the catalog commit is a
-	// full hash: release, repo@short-commit, counts and origin.
-	CatalogProvenanceFmt string
-	// CatalogRepoFmt renders repository and short commit inside that row.
-	CatalogRepoFmt string
-	// CatalogOriginBuiltin and CatalogOriginInstalled name where the active
-	// catalog came from.
-	CatalogOriginBuiltin   string
-	CatalogOriginInstalled string
 	// AuditWarningsFmt reports soft findings of the content audit.
 	AuditWarningsFmt string
 	CheckFailedFmt   string

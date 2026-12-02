@@ -634,10 +634,16 @@ func TestMacOSCommandEditingChordsInRDPTranslateToControlChords(t *testing.T) {
 			}
 			state.toggleCapture(session.desk)
 
-			// Ending the desktop stops translating the chord.
+			// Ending the desktop stops translating the chord (chords bound in
+			// Motty's own shortcut table like Cmd+C / Cmd+F return to Motty
+			// rather than reaching the remote).
 			session.desk.ended = true
-			if res := state.Shortcut(chord); res.Handled || len(remote.keys) != before {
-				t.Fatalf("ended desktop intercepted Cmd+%s: %+v, keys=%+v", tc.text, res, remote.keys[before:])
+			res = state.Shortcut(chord)
+			if len(remote.keys) != before {
+				t.Fatalf("ended desktop still sent Cmd+%s to remote: %+v", tc.text, remote.keys[before:])
+			}
+			if tc.want != 'c' && tc.want != 'f' && res.Handled {
+				t.Fatalf("ended desktop intercepted unbound Cmd+%s: %+v", tc.text, res)
 			}
 			session.desk.ended = false
 		})

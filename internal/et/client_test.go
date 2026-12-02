@@ -38,6 +38,44 @@ func TestSessionCarriesInputAndOutput(t *testing.T) {
 	})
 }
 
+// A watcher takes the output wakes in place of Config.Notify, reports what is
+// already waiting when it attaches, and hands the wakes back when it detaches.
+func TestWatchOutputTakesTheWakes(t *testing.T) {
+	s := newFakeServer(t)
+	c := dialFake(t, s)
+
+	woken := make(chan struct{}, 8)
+	c.WatchOutput(func() { woken <- struct{}{} })
+	s.output("one")
+	select {
+	case <-woken:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher was not woken by new output")
+	}
+	if got := drainUntil(t, c, 3); got != "one" {
+		t.Fatalf("output = %q", got)
+	}
+
+	c.WatchOutput(nil)
+	s.output("two")
+	if got := drainUntil(t, c, 3); got != "two" {
+		t.Fatalf("output after detaching = %q", got)
+	}
+
+	s.output("three")
+	waitFor(t, "output waiting", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.output) > 0
+	})
+	c.WatchOutput(func() { woken <- struct{}{} })
+	select {
+	case <-woken:
+	case <-time.After(5 * time.Second):
+		t.Fatal("output already waiting was not reported on attach")
+	}
+}
+
 // The reason to use this protocol: a lost connection costs nothing. Whatever
 // each side wrote while the link was down arrives once, in order.
 func TestSessionSurvivesALostConnection(t *testing.T) {

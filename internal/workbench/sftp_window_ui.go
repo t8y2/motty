@@ -53,6 +53,7 @@ var (
 	hitSFTPWindowExternalKeep    = tree.ID(sftpWindowHits, "external-keep")
 	hitSFTPWindowMenuDismiss     = tree.ID(sftpWindowHits, "menu-dismiss")
 	hitSFTPWindowMenuCopy        = tree.ID(sftpWindowHits, "menu-copy")
+	hitSFTPWindowMenuCopyName    = tree.ID(sftpWindowHits, "menu-copy-name")
 	sftpWindowQueueActions       = tree.Sub(sftpWindowHits, tree.Name("queue-actions"))
 	sftpWindowQueueRows          = tree.Sub(sftpWindowHits, tree.Name("queue-rows"))
 	sftpWindowQueueStatus        = tree.Sub(sftpWindowHits, tree.Name("queue-status"))
@@ -95,7 +96,7 @@ type sftpWindowUI struct {
 	columnFitPending [2]bool
 	columnFitDivider [2]int
 	columnArea       [2]gfx.Rect
-	columnWidths     [2][3]float32
+	columnWidths     [2]sftpColumnMetrics
 	// split is the divider between the panes. It holds the position in pixels and
 	// keeps the share across a window resize; the page declares it as ui.Splitter.
 	split             ui.SplitterState
@@ -542,18 +543,34 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 	theme, m := w.owner.Theme(), w.owner.messages
 	bounds := s.bounds
 	compact := bounds.Height < 230
-	resizable := w.owner.sftpColumnResizeAvailable()
-	var columns sftpColumnMetrics
-	if resizable {
-		columnAreaWidth := max(bounds.Width-32, 0)
-		columns = w.owner.sftpColumnMetrics(columnAreaWidth, sftpColumnNameGap)
-		if w.ui.columnFitPending[side] {
-			fit := w.owner.sftpColumnFitWidth(folder, c.Canvas(), w.ui.columnFitDivider[side])
-			columns = w.owner.applySFTPColumnFit(columns, w.ui.columnFitDivider[side], fit)
-			w.ui.columnFitPending[side] = false
-		}
-		w.ui.columnWidths[side] = [3]float32{columns.name, columns.size, columns.modified}
+	contentWidth := max(bounds.Width-16, 0)
+	treeWidth, showTree := directoryTreePaneWidths(contentWidth)
+	showTree = showTree && w.directoryTree[sideIndex(local)].enabled
+	listWidth := contentWidth - 4
+	if showTree {
+		listWidth = max(listWidth-treeWidth-directoryTreeGap, 0)
 	}
+	rowWidth := max(listWidth-10, 0)
+
+	columnAreaWidth := max(rowWidth-16, 0)
+	columns := w.owner.sftpColumnMetrics(columnAreaWidth, sftpColumnNameGap)
+	if !w.owner.sftpColumnResizeAvailable() {
+		size, modified := float32(62), w.dateWidth(bounds.Width)
+		if w.owner.sftpColumns.enabled(sftpColumnSize) {
+			columns[sftpColumnName] += columns[sftpColumnSize] - size
+			columns[sftpColumnSize] = size
+		}
+		if w.owner.sftpColumns.enabled(sftpColumnModified) {
+			columns[sftpColumnName] += columns[sftpColumnModified] - modified
+			columns[sftpColumnModified] = modified
+		}
+	}
+	if w.ui.columnFitPending[side] {
+		fit := w.owner.sftpColumnFitWidth(folder, c.Canvas(), w.ui.columnFitDivider[side])
+		columns = w.owner.applySFTPColumnFit(columns, w.ui.columnFitDivider[side], fit)
+		w.ui.columnFitPending[side] = false
+	}
+	w.ui.columnWidths[side] = columns
 	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
 		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(c, id, glyph, hint, disabled, style).Size(28, 28), id: id}
 		s.buttonCount++
@@ -645,19 +662,16 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 		if local {
 			w.owner.declareLocalCoverage(c, folder, hitSFTPWindowCoverage)
 		}
-		s.header = ui.Row(c).Height(20).Gap(8).PadX(8).Items(ui.Center)
+		s.header = ui.Row(c).Width(rowWidth).Height(20).Gap(8).PadX(8).Items(ui.Center)
+		if showTree {
+			s.header.MarginSides(0, 0, 0, treeWidth+directoryTreeGap)
+		}
 		s.header.Children(func() {
 			for _, entry := range w.owner.sftpColumns.entries {
 				if !entry.Enabled {
 					continue
 				}
-				column, label := int(entry.Key), m.SFTPWindow.Name
-				switch entry.Key {
-				case sftpColumnSize:
-					label = m.SFTPWindow.Size
-				case sftpColumnModified:
-					label = m.SFTPWindow.Modified
-				}
+				column, label := int(entry.Key), w.owner.sftpColumnHeaderLabel(entry.Key)
 				if w.ui.sort[side].column == column {
 					if w.ui.sort[side].descending {
 						label += " ↓"
@@ -666,35 +680,12 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 					}
 				}
 				box := ui.Text(c, label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().HitWith(sftpWindowSortHits[side].At(column), label, gfx.HitOptions{Role: gfx.RoleButton})
-				if column == 0 {
-					if resizable {
-						box.Width(columns.name)
-					} else {
-						box.Grow(1)
-					}
-				} else if column == 1 {
-					if resizable {
-						box.Width(columns.size).TextEnd()
-					} else {
-						box.Width(62).TextEnd()
-					}
-				} else {
-					if resizable {
-						box.Width(columns.modified)
-					} else {
-						box.Width(w.dateWidth(bounds.Width))
-					}
+				box.Width(columns[entry.Key])
+				if entry.Key != sftpColumnName && entry.Key != sftpColumnModified {
+					box.TextEnd()
 				}
 			}
 		})
-		contentWidth := max(bounds.Width-16, 0)
-		treeWidth, showTree := directoryTreePaneWidths(contentWidth)
-		showTree = showTree && w.directoryTree[sideIndex(local)].enabled
-		listWidth := contentWidth - 4
-		if showTree {
-			listWidth = max(listWidth-treeWidth-directoryTreeGap, 0)
-		}
-		rowWidth := max(listWidth-10, 0)
 		ui.Row(c).Grow(1).HitWith(sftpWindowList[sideIndex(local)], m.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).Children(func() {
 			if showTree {
 				s.tree = w.declareDirectoryTreePane(c, side, treeWidth)
@@ -818,31 +809,13 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 	if row.Focused() {
 		box = box.Border(1, pal.focus)
 	}
-	sizeWidth, modifiedWidth := float32(62), w.dateWidth(paneWidth)
-	resizable := w.owner.sftpColumnResizeAvailable()
-	if resizable {
-		sizeWidth, modifiedWidth = columns.size, columns.modified
-	}
 	box.Children(func() {
 		w.owner.declareSFTPRowIcon(c, entry, tint)
 		if !w.owner.declareSFTPRename(c, w.view, row.ID, entry.entry, side == 0) {
 			name := ui.Text(c, entry.filenameLabel()).Color(color).Ellipsis().Grow(1)
 			// The row spends its padding, the icon and the gaps before the name text;
 			// a name wider than what is left is the one the tooltip is for.
-			available := rowWidth - 16 - sftpColumnIconWidth - 3*sftpColumnNameGap - sizeWidth - modifiedWidth
-			if !resizable {
-				available = rowWidth - 16 - sftpColumnIconWidth - sftpColumnNameGap
-				for _, column := range w.owner.sftpColumns.entries[1:] {
-					if column.Enabled {
-						available -= sftpColumnNameGap
-						if column.Key == sftpColumnSize {
-							available -= sizeWidth
-						} else if column.Key == sftpColumnModified {
-							available -= modifiedWidth
-						}
-					}
-				}
-			}
+			available := columns[sftpColumnName] - sftpColumnIconWidth - sftpColumnNameGap
 			if available > 0 && c.Canvas().TextWidth(entry.filenameLabel(), metrics.FontSizeM) > available {
 				name = name.HitWith(row.ID, entry.filenameLabel(), gfx.HitOptions{Hint: entry.filenameLabel(), SkipFocus: true})
 			}
@@ -851,19 +824,19 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, paneWidth, rowWidt
 			if !column.Enabled {
 				continue
 			}
-			if column.Key == sftpColumnSize {
-				ui.Text(c, entry.cells[2]).FontSize(metrics.FontSizeS).Color(pal.muted).Width(sizeWidth).TextEnd()
-			}
+			text := entry.columnText(column.Key)
 			if column.Key == sftpColumnModified {
-				date := entry.cells[3]
 				full := w.owner.sftpColumnModifiedText
 				switch {
-				case paneWidth < 420 && len(date) >= 10:
-					date = date[5:10] // the pane is too narrow for a time
-				case full > 0 && modifiedWidth < full && len(date) > 5:
-					date = date[5:] // drop the year before cutting the time
+				case paneWidth < 420 && len(text) >= 10:
+					text = text[5:10]
+				case full > 0 && columns[column.Key] < full && len(text) > 5:
+					text = text[5:]
 				}
-				ui.Text(c, date).FontSize(metrics.FontSizeS).Color(pal.muted).Width(modifiedWidth)
+			}
+			cell := ui.Text(c, text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().Shrink(0)
+			if column.Key != sftpColumnModified {
+				cell.TextEnd()
 			}
 		}
 	})
@@ -896,6 +869,10 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 		action := item.ID
 		if mapped, ok := sftpMenuAction(action); ok {
 			action = mapped
+		}
+		if action == hitSFTPCopyName {
+			item.ID = hitSFTPWindowMenuCopyName
+			continue
 		}
 		if action == hitSFTPCopyPath {
 			item.ID = hitSFTPWindowMenuCopy

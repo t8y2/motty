@@ -5,9 +5,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
+	"motty/internal/i18n"
 )
 
 func TestAgentConfigurationStartsMottyMcpServeForEveryClient(t *testing.T) {
@@ -57,6 +60,18 @@ func TestAgentConfigurationStartsMottyMcpServeForEveryClient(t *testing.T) {
 	}
 	if server := opencode.MCP["motty-hosts"]; server.Type != "local" || len(server.Command) != 2 || server.Command[0] != exe {
 		t.Fatalf("OpenCode = %+v", opencode)
+	}
+	var antigravity struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(aiAgentConfig(aiMCPAntigravity, exe)), &antigravity); err != nil {
+		t.Fatal(err)
+	}
+	if server := antigravity.MCPServers["motty-hosts"]; server.Command != exe || len(server.Args) != 1 || server.Args[0] != "mcp-serve" {
+		t.Fatalf("Antigravity = %+v", antigravity)
 	}
 }
 
@@ -348,5 +363,61 @@ func TestADeletedHostDoesNotComeBackOpenToAgents(t *testing.T) {
 	state.hosts = append([]Host{host}, state.hosts...) // and added again at the same address
 	if got := state.snapshot().AgentHosts; len(got) != 0 {
 		t.Fatalf("a host that was deleted and added again is open to agents: %v", got)
+	}
+}
+
+// TestTheAgentPermissionLevelFitsAndSaysWhenItApplies covers #2093: the words of
+// the access-level row are painted in full rather than ending at the row's
+// two-line limit with an ellipsis, and changing the level says that the client
+// owns the standalone service, so it applies when the client starts it next.
+func TestTheAgentPermissionLevelFitsAndSaysWhenItApplies(t *testing.T) {
+	compact := func(value string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return -1
+			}
+			return r
+		}, value)
+	}
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		world := newSettingsWorld(t, newLister())
+		state := world.state
+		state.setLanguage(language)
+		state.selectSettingsCategory(settingsMCP)
+		m := state.messages.AISettings
+		for _, size := range []gfx.Size{
+			{Width: 1400, Height: 3200},
+			{Width: 1164, Height: 3200},
+			{Width: 900, Height: 3200},
+		} {
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			var painted strings.Builder
+			for _, text := range canvas.Texts() {
+				painted.WriteString(text.Value)
+			}
+			shown := compact(painted.String())
+			if !strings.Contains(shown, compact(m.AgentModeDesc)) {
+				t.Errorf("%s at %v: the explanation is clipped: %q", language, size, m.AgentModeDesc)
+			}
+		}
+		noticed := func() bool {
+			for _, notice := range state.fileNotices.items {
+				if notice.title == m.AgentMode && notice.detail == m.AgentModeRestart {
+					return true
+				}
+			}
+			return false
+		}
+		clickSettingsChoice(t, state, m.AgentModeRun)
+		if !noticed() {
+			t.Fatalf("%s: running commands did not explain when the level applies", language)
+		}
+		state.fileNotices.items = state.fileNotices.items[:0]
+		clickSettingsChoiceInRow(t, state, m.AgentMode, m.MCPModeAllowAll)
+		state.Click(hitAISetConfirmAction)
+		if !noticed() {
+			t.Fatalf("%s: confirming full access did not explain when the level applies", language)
+		}
 	}
 }

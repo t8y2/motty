@@ -299,6 +299,30 @@ func (state *State) fileDragTabAt(at gfx.Point, exclude *sftpWindow) (*State, ui
 	return nil, 0, false
 }
 
+// terminalPaneAtScreen is the live terminal under a screen point in any main
+// window, with the window it belongs to and the pane it fills. Only a window
+// showing its terminal page has one; a file tab takes the whole page.
+func (state *State) terminalPaneAtScreen(at gfx.Point) (*State, *Session, gfx.Rect, bool) {
+	for _, member := range state.dropStates() {
+		if member == nil || member.closed || (member.windowVisible != nil && !member.windowVisible()) {
+			continue
+		}
+		if member.frame == nil || !member.terminalPage() {
+			continue
+		}
+		frame, ok := member.frame()
+		if !ok || !pointInRect(at.X, at.Y, frame) {
+			continue
+		}
+		session, bounds, ok := member.terminalPaneAt(at.X-frame.X, at.Y-frame.Y)
+		if !ok {
+			continue
+		}
+		return member, session, bounds, true
+	}
+	return nil, nil, gfx.Rect{}, false
+}
+
 // SetShortcutCapture gives the state the window's way of taking the system's shortcuts (the
 // Windows key and its chords, Alt+Tab, Ctrl+Esc) for itself while it has the keyboard focus. The
 // state asks for them only while a remote desktop holds the keyboard.

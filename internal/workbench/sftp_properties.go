@@ -21,6 +21,7 @@ var (
 	hitFilePropertiesDismiss = tree.ID(filePropertiesHits, "dismiss")
 	hitFilePropertiesClose   = tree.ID(filePropertiesHits, "close")
 
+	hitSFTPCopyName               = tree.ID(sftpHits, "copy-name")
 	hitSFTPCopyPath               = tree.ID(sftpHits, "copy-path")
 	hitSFTPGoToLink               = tree.ID(sftpHits, "go-to-link")
 	hitSFTPProperties             = tree.ID(sftpHits, "properties")
@@ -258,6 +259,21 @@ func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
 		locations = append(locations, folder.displayFilename(location))
 	}
 	return state.options.SetClipboardText(strings.Join(locations, "\n"))
+}
+
+// copySFTPNames puts the selected entries' names, one per line, on the
+// clipboard.
+func (state *State) copySFTPNames(folder *sftpFolder) error {
+	if folder == nil {
+		return nil
+	}
+	names := make([]string, 0, len(folder.rows))
+	for index := range folder.rows {
+		if row := &folder.rows[index]; row.selected {
+			names = append(names, folder.displayFilename(row.entry.Name))
+		}
+	}
+	return state.options.SetClipboardText(strings.Join(names, "\n"))
 }
 
 func (state *State) sftpFilePropertiesRows(properties *sftpFileProperties) []sftpPropertyRow {

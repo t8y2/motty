@@ -425,7 +425,9 @@ func TestDockerObjectListingsBecomeRowsKeyedByWhatRemovesThem(t *testing.T) {
 		t.Errorf("volume: %+v, %v", volumes, err)
 	}
 	networks, err := ParseResources(Networks, []byte("4cb549b7e5e0|app_default|bridge|local\n"), 4)
-	if err != nil || networks[0].Key != "4cb549b7e5e0" || networks[0].Cells[0] != "app_default" {
+	if err != nil || networks[0].Key != "4cb549b7e5e0" || networks[0].Cells[0] != "app_default" ||
+		len(networks[0].Cells) != 5 || networks[0].Cells[networkSubnetCell] != "" ||
+		networks[0].Cells[2] != "4cb549b7e5e0" || networks[0].Cells[3] != "bridge" || networks[0].Cells[4] != "local" {
 		t.Errorf("network: %+v, %v", networks, err)
 	}
 	if _, err := ParseResources(Volumes, []byte("only|two\n"), 3); !errors.Is(err, ErrMalformed) {
@@ -443,26 +445,93 @@ func TestLegacyResourceOptionalFieldsFallBackWithoutChangingKeys(t *testing.T) {
 		legacy  string
 		key     string
 		name    string
+		subnet  string
 	}{
-		{Images, ".CreatedSince", "d4c45f66efc5|debian:bookworm-slim|74.9MB\n", "debian:bookworm-slim", "debian:bookworm-slim"},
-		{Volumes, ".Scope", "pgdata|local\r\n", "pgdata", "pgdata"},
-		{Networks, ".Scope", "4cb549b7e5e0|app_default|bridge\n", "4cb549b7e5e0", "app_default"},
+		{Images, ".CreatedSince", "d4c45f66efc5|debian:bookworm-slim|74.9MB\n", "debian:bookworm-slim", "debian:bookworm-slim", ""},
+		{Volumes, ".Scope", "pgdata|local\r\n", "pgdata", "pgdata", ""},
+		{Networks, ".Scope", "4cb549b7e5e0|app_default|bridge\n", "4cb549b7e5e0", "app_default", "172.18.0.0/16"},
 	}
 	for _, test := range tests {
 		t.Run(test.missing+test.name, func(t *testing.T) {
-			runner := &scriptedRunner{results: []scriptedResult{
+			results := []scriptedResult{
 				{output: "Template parsing error: executing at <" + test.missing + ">: can't evaluate field " + strings.TrimPrefix(test.missing, ".") + " in type *formatter.context\n", err: errors.New("exit status 1")},
 				{output: test.legacy},
-			}}
+			}
+			if test.kind == Networks {
+				results = append(results, scriptedResult{output: `[{"Name":"app_default","Id":"4cb549b7e5e0` +
+					strings.Repeat("0", 52) + `","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`})
+			}
+			runner := &scriptedRunner{results: results}
 			rows, err := Resources(context.Background(), runner, test.kind)
-			if err != nil || len(rows) != 1 || len(runner.commands) != 2 || rows[0].Key != test.key || rows[0].Cells[0] != test.name ||
+			if err != nil || len(rows) != 1 || len(runner.commands) != len(results) || rows[0].Key != test.key || rows[0].Cells[0] != test.name ||
 				len(rows[0].Cells) < 3 || rows[0].Cells[len(rows[0].Cells)-1] != "" || strings.Contains(runner.commands[1], test.missing) {
 				t.Fatalf("rows=%+v commands=%q err=%v", rows, runner.commands, err)
 			}
 			if test.kind == Volumes && rows[0].Cells[1] != "local" {
 				t.Fatalf("Windows CRLF leaked into driver field: %+v", rows[0])
 			}
+			if test.kind == Networks && rows[0].Cells[networkSubnetCell] != test.subnet {
+				t.Fatalf("subnet = %q, want %q", rows[0].Cells[networkSubnetCell], test.subnet)
+			}
 		})
+	}
+}
+
+func TestNetworkRowsCarryEverySubnetTheirEngineReports(t *testing.T) {
+	subnets := map[string]string{
+		"bridge": "172.17.0.0/16",
+		"dual":   "10.20.0.0/16, fd00:20::/64",
+		"host":   "",
+	}
+	listing := "aaaaaaaaaaaa|bridge|bridge|local\nbbbbbbbbbbbb|dual|bridge|local\ncccccccccccc|host|host|local\n"
+	// Docker reports the ranges under IPAM.Config and spells the fields with a
+	// capital.
+	docker := `[{"Name":"bridge","Id":"` + strings.Repeat("a", 64) + `","IPAM":{"Config":[{"Subnet":"172.17.0.0/16","Gateway":"172.17.0.1"}]}},` +
+		`{"Name":"dual","Id":"` + strings.Repeat("b", 64) + `","IPAM":{"Config":[{"Subnet":"10.20.0.0/16"},{"Subnet":"fd00:20::/64"}]}},` +
+		`{"Name":"host","Id":"` + strings.Repeat("c", 64) + `","IPAM":{"Config":null}}]`
+	runner := &scriptedRunner{results: []scriptedResult{{output: listing}, {output: docker}}}
+	rows, err := Resources(context.Background(), runner, Networks)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("%d networks, %v", len(rows), err)
+	}
+	if runner.commands[1] != "docker network inspect aaaaaaaaaaaa bbbbbbbbbbbb cccccccccccc" {
+		t.Fatalf("subnets are read with %q", runner.commands[1])
+	}
+	for index, name := range []string{"bridge", "dual", "host"} {
+		if rows[index].Cells[0] != name || rows[index].Cells[networkSubnetCell] != subnets[name] {
+			t.Fatalf("row %d = %+v, want subnet %q", index, rows[index], subnets[name])
+		}
+		if rows[index].Cells[2] != rows[index].Key {
+			t.Fatalf("row %d lost the ID it removes by: %+v", index, rows[index])
+		}
+	}
+
+	// Podman reports the same information in lowercase fields of its own.
+	podman := `[{"name":"podman","id":"` + strings.Repeat("d", 64) + `","driver":"bridge","subnets":[{"subnet":"10.88.0.0/16","gateway":"10.88.0.1"}]}]`
+	runner = &scriptedRunner{results: []scriptedResult{
+		{output: "dddddddddddd|podman|bridge|local\n"},
+		{output: podman},
+	}}
+	rows, err = Resources(context.Background(), runner, Networks)
+	if err != nil || len(rows) != 1 || rows[0].Cells[networkSubnetCell] != "10.88.0.0/16" {
+		t.Fatalf("Podman subnets = %+v, %v", rows, err)
+	}
+
+	// A refused or unreadable inspect keeps every row and leaves only the
+	// subnet blank, rather than taking the whole tab down.
+	runner = &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: "Error response from daemon: network bbbbbbbbbbbb not found", err: errors.New("exit status 1")},
+	}}
+	rows, err = Resources(context.Background(), runner, Networks)
+	if err != nil || len(rows) != 3 || rows[0].Key != "aaaaaaaaaaaa" || rows[0].Cells[networkSubnetCell] != "" {
+		t.Fatalf("failed inspect = %+v, %v", rows, err)
+	}
+
+	// Networks are listed without another command when there are none.
+	runner = &scriptedRunner{results: []scriptedResult{{output: ""}}}
+	if rows, err := Resources(context.Background(), runner, Networks); err != nil || len(rows) != 0 || len(runner.commands) != 1 {
+		t.Fatalf("empty listing = %+v, commands %q, %v", rows, runner.commands, err)
 	}
 }
 

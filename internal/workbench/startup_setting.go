@@ -217,6 +217,9 @@ func (state *State) startupSession(hostID uint32, shell string) *Session {
 // PrepareInitialLocalSessions gives local tabs their input surface before the
 // first paint. The first Wake resolves their shells and opens remote sessions.
 func (state *State) PrepareInitialLocalSessions() {
+	if state.options.InitialLocalTerminal != nil {
+		return // the first unlocked Wake starts the requested terminal
+	}
 	// A terminal-only window opens on a terminal: once the restored tabs and
 	// the startup choice are in, one is opened if none of them is a tab.
 	if !state.restorePending {

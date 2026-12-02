@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -211,6 +212,39 @@ func TestSendingFilesWhenTheOtherEndIsReadyToReceive(t *testing.T) {
 	}
 }
 
+// The bytes of a running transfer are read by the transfer itself. A window
+// that is not woken — no paint, no Wake — still lets the file finish.
+func TestARunningTransferKeepsMovingWhileTheWindowSleeps(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	payload := bytes.Repeat([]byte("q"), 64<<10)
+	sender := zmodem.NewSender([]zmodem.SendFile{
+		{Name: "asleep.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload), Mode: 0o644},
+	}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) {
+		sender.Feed(p)
+		shell.say(string(sender.TakeOutput(nil)))
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	state.Click(hitTransferChoose)
+	deadline := time.Now().Add(2 * time.Second)
+	var got []byte
+	var err error
+	for time.Now().Before(deadline) {
+		got, err = os.ReadFile(filepath.Join(dir, "asleep.bin"))
+		if err == nil && bytes.Equal(got, payload) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("transfer waited for the window: %d bytes, %v", len(got), err)
+	}
+	waitUntil(t, state, "the transfer to end", func() bool { return session.transfer.phase == transferNone })
+}
+
 func TestARunningTransferKeepsGoingWhenTheRestOfTheWindowIsUsed(t *testing.T) {
 	state, session, shell := transferState(t)
 	dir := t.TempDir()
@@ -329,12 +363,37 @@ func TestARepeatedReceiveOfferIsAnsweredOnce(t *testing.T) {
 		shell.say(string(sender.TakeOutput(nil)))
 	}
 	state.Click(hitTransferChoose)
-	if got := bytes.Count(sent.Bytes(), []byte("**\x18B01")); got != 1 {
-		t.Fatalf("the sender was answered %d times: %q", got, sent.Bytes())
-	}
 	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	// Two ZRINIT frames: the answer to the one offer that was kept, then the
+	// ready a finished file sends (ZEOF). The repeated ZRQINIT is folded away
+	// before the engine starts, so it is not a third answer. The second '1'
+	// comes after the ZRPOS that accepted the file, and before ZFIN.
+	kinds := hexHeaderKinds(sent.Bytes())
+	if got := bytes.Count(kinds, []byte{'1'}); got != 2 {
+		t.Fatalf("ZRINIT count = %d, headers %q, bytes %q", got, kinds, sent.Bytes())
+	}
+	fileAccepted := bytes.IndexByte(kinds, '9')
+	secondReady := bytes.LastIndexByte(kinds, '1')
+	if fileAccepted < 0 || secondReady < fileAccepted || bytes.IndexByte(kinds, '8') < secondReady {
+		t.Fatalf("headers = %q, want ZRINIT, ZRPOS, ZRINIT, ZFIN", kinds)
+	}
 	if got, err := os.ReadFile(filepath.Join(dir, "down.bin")); err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("down.bin = %q, %v", got, err)
+	}
+}
+
+// hexHeaderKinds is the type digit of each hex header, in order. '1' is ZRINIT,
+// '9' is ZRPOS, '8' is ZFIN.
+func hexHeaderKinds(data []byte) []byte {
+	var kinds []byte
+	sig := []byte("**\x18B0")
+	for {
+		at := bytes.Index(data, sig)
+		if at < 0 || at+len(sig) >= len(data) {
+			return kinds
+		}
+		kinds = append(kinds, data[at+len(sig)])
+		data = data[at+len(sig):]
 	}
 }
 
@@ -408,8 +467,8 @@ func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
 	state, session, shell := transferState(t)
 	dir := t.TempDir()
 	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
-	var now int64
-	state.options.Now = func() time.Duration { return time.Duration(now) }
+	var now atomic.Int64
+	state.options.Now = func() time.Duration { return time.Duration(now.Load()) }
 	shell.say(zrqinit)
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
 	state.Click(hitTransferChoose)
@@ -417,12 +476,12 @@ func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
 		t.Fatalf("phase = %d", session.transfer.phase)
 	}
 	for range 20 {
-		now += int64(transferQuiet)
+		now.Add(int64(transferQuiet))
 		state.Wake()
 	}
-	if session.transfer.phase != transferNone || !strings.Contains(screenText(state, 0), "failed") {
-		t.Fatalf("phase %d, screen %q", session.transfer.phase, screenText(state, 0))
-	}
+	waitUntil(t, state, "the transfer to give up", func() bool {
+		return session.transfer.phase == transferNone && strings.Contains(screenText(state, 0), "failed")
+	})
 	// A transfer that gave up leaves its frames for the log and the report.
 	trace := strings.Join(session.transferTrace(), "\n")
 	if !strings.Contains(trace, "timeout") || !strings.Contains(trace, "rx ZRQINIT") {

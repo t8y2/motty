@@ -2,12 +2,14 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/term"
 )
 
@@ -28,7 +30,7 @@ func slowLink(state *State) (advance func(time.Duration)) {
 }
 
 func visibleAt(prediction *terminalPrediction, now time.Duration) (string, bool) {
-	text, _, _, visible := prediction.overlay(now)
+	text, _, visible := prediction.overlay(now)
 	return text, visible
 }
 
@@ -48,7 +50,7 @@ func TestTerminalPredictionNeedsVerifiedEchoAndReconcilesRemoteOutput(t *testing
 
 	prediction.input(screen, []byte("世界x"), now, false, 0)
 	text, visible := visibleAt(&prediction, now)
-	if _, _, cells, _ := prediction.overlay(now); !visible || text != "世界x" || cells != 5 {
+	if _, cells, _ := prediction.overlay(now); !visible || text != "世界x" || cells != 5 {
 		t.Fatalf("verified prediction = %q, %d cells, visible=%v", text, cells, visible)
 	}
 
@@ -61,7 +63,7 @@ func TestTerminalPredictionNeedsVerifiedEchoAndReconcilesRemoteOutput(t *testing
 	if text, _ := visibleAt(&prediction, now); text != "界x" {
 		t.Fatalf("confirmed first rune left %q", text)
 	}
-	if _, _, cells, _ := prediction.overlay(now); cells != 3 {
+	if _, cells, _ := prediction.overlay(now); cells != 3 {
 		t.Fatalf("confirmed first rune left %d cells", cells)
 	}
 
@@ -294,20 +296,20 @@ func TestWorkbenchPaintsOnlyVerifiedPredictionsAndDropsThemAtSensitiveContext(t 
 		t.Fatal("prediction was committed into the terminal emulator")
 	}
 	canvas, texts := paintedTexts(state)
-	if !containsExact(texts, "deploy") {
-		t.Fatalf("verified prediction was not painted: %q; phase=%v length=%d confirmed=%d now=%v trust=%v", texts,
+	if !containsExact(texts, "abcdeploy") {
+		t.Fatalf("verified prediction was not painted on the row: %q; phase=%v length=%d confirmed=%d now=%v trust=%v", texts,
 			session.term.prediction.phase, session.term.prediction.length, session.term.prediction.confirmed,
 			state.now(), session.term.prediction.trustedUntil)
 	}
 	foundPrediction := false
 	for _, text := range canvas.Texts() {
-		if text.Value != "deploy" {
+		if text.Value != "abcdeploy" {
 			continue
 		}
 		runs := canvas.TextRuns(text)
-		// The guess keeps the terminal's own color and carries no mark, so the
-		// echo that replaces it changes nothing a reader could see crawl across
-		// the line.
+		// The guess keeps the terminal's own color and carries no mark, and is
+		// painted as part of the row so the echo that replaces it changes
+		// nothing a reader could see crawl across the line.
 		foundPrediction = len(runs) > 0 && !runs[0].Underline && runs[0].Color == state.termPal.termFG
 	}
 	if !foundPrediction {
@@ -317,8 +319,11 @@ func TestWorkbenchPaintsOnlyVerifiedPredictionsAndDropsThemAtSensitiveContext(t 
 	advance(80 * time.Millisecond)
 	shell.say("de")
 	state.Wake()
-	if _, texts = paintedTexts(state); !containsExact(texts, "ploy") {
-		t.Fatalf("partial confirmation did not shrink the overlay: %q", texts)
+	if guess, _, predicting := session.term.prediction.overlay(state.now()); !predicting || guess != "ploy" {
+		t.Fatalf("partial confirmation did not shrink the overlay: %q (predicting=%v)", guess, predicting)
+	}
+	if _, texts = paintedTexts(state); !containsExact(texts, "abcdeploy") {
+		t.Fatalf("partial confirmation broke the painted row: %q", texts)
 	}
 	if !strings.Contains(screenText(state, 0), "abcde") {
 		t.Fatalf("confirmed output did not reach the real screen: %q", screenText(state, 0))
@@ -330,7 +335,7 @@ func TestWorkbenchPaintsOnlyVerifiedPredictionsAndDropsThemAtSensitiveContext(t 
 	shell.say("\r\nPassword: ")
 	state.Wake()
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "secret"})
-	if _, texts = paintedTexts(state); containsExact(texts, "secret") {
+	if _, texts = paintedTexts(state); containsSubstring(texts, "secret") {
 		t.Fatalf("unconfirmed sensitive input was painted: %q", texts)
 	}
 }
@@ -347,12 +352,12 @@ func TestWorkbenchShowsTheFirstCharacterAtAProvenPromptOnly(t *testing.T) {
 		return texts
 	}
 
-	if texts := typed("x"); containsExact(texts, "x") {
+	if texts := typed("x"); containsSubstring(texts, "x") {
 		t.Fatal("a character was shown at a prompt that proved nothing")
 	}
 	shell.say("\r\n" + folderSyncMarker(session, "A") + "$ " + folderSyncMarker(session, "B"))
 	state.Wake()
-	if texts := typed("l"); !containsExact(texts, "l") {
+	if texts := typed("l"); !containsExact(texts, "$ l") {
 		t.Fatalf("the first character at a proven prompt was not shown: %q", texts)
 	}
 
@@ -361,7 +366,7 @@ func TestWorkbenchShowsTheFirstCharacterAtAProvenPromptOnly(t *testing.T) {
 	shell.say("\r\n" + folderSyncMarker(session, "A") + "$ ls" + folderSyncMarker(session, "B"))
 	state.Wake()
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyTab})
-	if texts := typed("s"); containsExact(texts, "s") {
+	if texts := typed("s"); containsExact(texts, "$ lss") {
 		t.Fatal("a character was shown after Tab ended the proof")
 	}
 
@@ -373,7 +378,7 @@ func TestWorkbenchShowsTheFirstCharacterAtAProvenPromptOnly(t *testing.T) {
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 	shell.say(folderSyncMarker(session, "C") + "\r\n[sudo] password for me: ")
 	state.Wake()
-	if texts := typed("hunter2"); containsExact(texts, "hunter2") {
+	if texts := typed("hunter2"); containsSubstring(texts, "hunter2") {
 		t.Fatalf("a password was shown: %q", texts)
 	}
 }
@@ -392,7 +397,7 @@ func TestWorkbenchKeepsTheBlockCursorPastTheTypedTextAheadOfTheEcho(t *testing.T
 		state.Wake()
 	}
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "deploy"})
-	guess, _, cells, predicting := session.term.prediction.overlay(state.now())
+	guess, cells, predicting := session.term.prediction.overlay(state.now())
 	if !predicting {
 		t.Fatalf("the guess is not on screen: %q", guess)
 	}
@@ -439,6 +444,15 @@ func TestWorkbenchKeepsTheBlockCursorPastTheTypedTextAheadOfTheEcho(t *testing.T
 func containsExact(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func containsSubstring(values []string, sub string) bool {
+	for _, value := range values {
+		if strings.Contains(value, sub) {
 			return true
 		}
 	}
@@ -537,40 +551,43 @@ func TestWorkbenchKeepsPredictedCommandAcrossEnterUntilEchoesArrive(t *testing.T
 	state.Wake()
 
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "ps"})
-	if _, texts := paintedTexts(state); !containsExact(texts, "ps") {
+	if _, texts := paintedTexts(state); !containsExact(texts, "root@vultr:~# docker ps") {
 		t.Fatalf("predicted suffix before Enter was not painted: %q", texts)
 	}
 
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
-	if _, texts := paintedTexts(state); !containsExact(texts, "ps") {
+	if _, texts := paintedTexts(state); !containsExact(texts, "root@vultr:~# docker ps") {
 		t.Fatalf("Enter withdrew the predicted text ahead of its echoes: %q", texts)
 	}
 
 	// Typing ahead on a proven prompt after Enter must neither withdraw the
 	// sealed command nor predict the next input on the submitted line.
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "l"})
-	if _, texts := paintedTexts(state); !containsExact(texts, "ps") || containsExact(texts, "psl") || containsExact(texts, "l") {
+	if _, texts := paintedTexts(state); !containsExact(texts, "root@vultr:~# docker ps") || containsSubstring(texts, "psl") {
 		t.Fatalf("typeahead after Enter corrupted the sealed guess: %q", texts)
 	}
 
 	advance(150 * time.Millisecond)
 	shell.say("p")
 	state.Wake()
-	if _, texts := paintedTexts(state); !containsExact(texts, "s") {
-		t.Fatalf("partial echo after Enter did not shrink the sealed guess: %q", texts)
+	if guess, _, predicting := session.term.prediction.overlay(state.now()); !predicting || guess != "s" {
+		t.Fatalf("partial echo after Enter did not shrink the sealed guess: %q (predicting=%v)", guess, predicting)
+	}
+	if _, texts := paintedTexts(state); !containsExact(texts, "root@vultr:~# docker ps") {
+		t.Fatalf("partial echo after Enter broke the painted row: %q", texts)
 	}
 
 	advance(50 * time.Millisecond)
 	shell.say("s")
 	state.Wake()
-	if _, _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
+	if _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
 		t.Fatal("fully echoed sealed guess remained visible")
 	}
 
 	// Typeahead in the gap between the final echoed character and the remote
 	// newline must not be predicted onto the submitted command line.
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "x"})
-	if _, _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
+	if _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
 		t.Fatal("input between final echo and newline was predicted on the submitted line")
 	}
 
@@ -594,7 +611,7 @@ func TestWorkbenchSealedEnterAndNextPromptInOneBatchKeepsNextPromptProof(t *test
 
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "ll"})
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
-	if _, texts := paintedTexts(state); !containsExact(texts, "ll") {
+	if _, texts := paintedTexts(state); !containsExact(texts, "$ ll") {
 		t.Fatalf("Enter withdrew the predicted command: %q", texts)
 	}
 
@@ -607,7 +624,7 @@ func TestWorkbenchSealedEnterAndNextPromptInOneBatchKeepsNextPromptProof(t *test
 	state.Wake()
 
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "d"})
-	if _, texts := paintedTexts(state); !containsExact(texts, "d") {
+	if _, texts := paintedTexts(state); !containsExact(texts, "$ d") {
 		t.Fatalf("next prompt lost its proof after a batched sealed Enter: %q", texts)
 	}
 }
@@ -654,11 +671,110 @@ func TestTerminalPredictionSealedGuessExpiresAndYieldsToControlKeys(t *testing.T
 
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "sleep"})
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
-	if _, texts := paintedTexts(state); !containsExact(texts, "sleep") {
+	if _, texts := paintedTexts(state); !containsExact(texts, "$ sleep") {
 		t.Fatalf("Enter did not keep predicted command: %q", texts)
 	}
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyBackspace})
-	if _, texts := paintedTexts(state); containsExact(texts, "sleep") {
+	if _, texts := paintedTexts(state); containsSubstring(texts, "sleep") {
 		t.Fatalf("Backspace left a sealed guess on screen: %q", texts)
+	}
+}
+
+// Predicted characters must paint pixel-identically to the echoed cells that
+// replace them so high-latency typing never jitters as echoes catch up (#2073).
+func TestWorkbenchPredictionMatchesEchoedPixels(t *testing.T) {
+	for _, ligaturesOff := range []bool{false, true} {
+		for _, scale := range []float32{1, 1.25, 1.5, 2} {
+			for _, typed := range []string{"q", "qw"} {
+				state, _, _, shell := liveSession(t)
+				state.terminalLigaturesOff = ligaturesOff
+				session := &state.sessions[0]
+				advance := slowLink(state)
+
+				var invalidator app.Invalidator
+				view, err := headless.Open(state.WindowConfig(app.Config{
+					Width: 800, Height: 400, Invalidator: &invalidator, Paint: state.Paint,
+				}), nil, headless.Options{Scale: float64(scale)})
+				if err != nil {
+					t.Skipf("headless view unavailable: %v", err)
+				}
+				if _, err := view.Image(); err != nil {
+					view.Close()
+					t.Skipf("headless image unavailable: %v", err)
+				}
+
+				shell.say("~$ ")
+				state.Wake()
+				for _, ch := range []string{"q", "w", "e"} {
+					state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: ch})
+					advance(100 * time.Millisecond)
+					shell.say(ch)
+					state.Wake()
+				}
+				for _, r := range typed {
+					state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: string(r)})
+				}
+				_, cells, ok := session.term.prediction.overlay(state.now())
+				if !ok {
+					view.Close()
+					t.Fatalf("ligOff=%v scale=%v typed=%q: prediction not active", ligaturesOff, scale, typed)
+				}
+				invalidator.Invalidate()
+				imgPred, err := view.Image()
+				if err != nil {
+					view.Close()
+					t.Fatalf("imgPred: %v", err)
+				}
+				geometry := state.layoutForSession(session.ID)
+				col := session.term.presentedCursor().X
+				row := session.term.presentedCursor().Y
+
+				advance(100 * time.Millisecond)
+				shell.say(typed)
+				state.Wake()
+				if _, _, ok := session.term.prediction.overlay(state.now()); ok {
+					view.Close()
+					t.Fatalf("ligOff=%v scale=%v typed=%q: prediction still active after echo", ligaturesOff, scale, typed)
+				}
+				invalidator.Invalidate()
+				imgEcho, err := view.Image()
+				view.Close()
+				if err != nil {
+					t.Fatalf("imgEcho: %v", err)
+				}
+
+				x0 := int(math.Floor(float64(geometry.left+float32(col)*state.cellWidth) * float64(scale)))
+				x1 := int(math.Ceil(float64(geometry.left+float32(col+cells)*state.cellWidth) * float64(scale)))
+				y0 := int(math.Floor(float64(geometry.top+float32(row)*state.cellHeight) * float64(scale)))
+				y1 := int(math.Ceil(float64(geometry.top+float32(row+1)*state.cellHeight) * float64(scale)))
+
+				diffPixels := 0
+				for y := y0; y < y1; y++ {
+					for x := x0; x < x1; x++ {
+						p1 := imgPred.RGBAAt(x, y)
+						p2 := imgEcho.RGBAAt(x, y)
+						d := int(p1.R) - int(p2.R)
+						if d < 0 {
+							d = -d
+						}
+						dg := int(p1.G) - int(p2.G)
+						if dg < 0 {
+							dg = -dg
+						}
+						db := int(p1.B) - int(p2.B)
+						if db < 0 {
+							db = -db
+						}
+						if d+dg+db > 10 {
+							diffPixels++
+						}
+					}
+				}
+				if diffPixels > 0 {
+					t.Fatalf("ligOff=%v scale=%.2f typed=%q: predicted and echoed cells differed by %d pixels",
+						ligaturesOff, scale, typed, diffPixels)
+				}
+			}
+		}
 	}
 }
