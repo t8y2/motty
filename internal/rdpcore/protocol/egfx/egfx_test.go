@@ -3,6 +3,7 @@ package egfx
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"log/slog"
 	"sync"
 	"testing"
@@ -722,6 +723,180 @@ func TestWireToSurface1AVC420(t *testing.T) {
 	}
 }
 
+// fakeH264Decoder returns a fixed picture and records what it was fed, so the
+// compositing of a decoded AVC picture is tested without a platform decoder.
+type fakeH264Decoder struct {
+	frames [][]byte
+	closed bool
+	pix    []byte
+	stride int
+	width  int
+	height int
+	err    error
+}
+
+func (d *fakeH264Decoder) Decode(accessUnit []byte) ([]byte, int, int, int, error) {
+	d.frames = append(d.frames, append([]byte(nil), accessUnit...))
+	if d.err != nil {
+		return nil, 0, 0, 0, d.err
+	}
+	return d.pix, d.stride, d.width, d.height, nil
+}
+
+func (d *fakeH264Decoder) Close() { d.closed = true }
+
+func TestAVC420DecodedPictureIsBlittedIntoItsSurface(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	decoder := &fakeH264Decoder{
+		pix: []byte{
+			1, 2, 3, 255, 4, 5, 6, 255,
+			7, 8, 9, 255, 10, 11, 12, 255,
+		},
+		stride: 8, width: 2, height: 2,
+	}
+	var created int
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		created++
+		return decoder, nil
+	})
+	var delivered []*H264Frame
+	h.OnH264Frame(func(f *H264Frame) { delivered = append(delivered, f) })
+	var gotX, gotY, gotW, gotH int
+	var gotPixels []byte
+	h.OnStridedBitmap(func(_ uint16, x, y, w, hh int, data []byte, stride int) {
+		gotX, gotY, gotW, gotH = x, y, w, hh
+		gotPixels = gotPixels[:0]
+		for row := 0; row < hh; row++ {
+			gotPixels = append(gotPixels, data[row*stride:row*stride+w*4]...)
+		}
+	})
+
+	createData := make([]byte, 7)
+	binary.LittleEndian.PutUint16(createData[0:2], 1)
+	binary.LittleEndian.PutUint16(createData[2:4], 100)
+	binary.LittleEndian.PutUint16(createData[4:6], 100)
+	createData[6] = PixelFormatXRGB8888
+	h.handleCreateSurface(createData)
+
+	// One region, a 2x2 destination rectangle, and an access unit the fake
+	// decoder records.
+	nal := []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0xAA}
+	meta := make([]byte, 14+len(nal))
+	binary.LittleEndian.PutUint32(meta[0:4], 1)
+	binary.LittleEndian.PutUint16(meta[4:], 10)
+	binary.LittleEndian.PutUint16(meta[6:], 20)
+	binary.LittleEndian.PutUint16(meta[8:], 12)
+	binary.LittleEndian.PutUint16(meta[10:], 22)
+	meta[12] = 26
+	meta[13] = 85
+	copy(meta[14:], nal)
+
+	wire := make([]byte, 17+len(meta))
+	binary.LittleEndian.PutUint16(wire[0:2], 1)
+	binary.LittleEndian.PutUint16(wire[2:4], CodecAVC420)
+	wire[4] = PixelFormatXRGB8888
+	binary.LittleEndian.PutUint16(wire[5:7], 10)
+	binary.LittleEndian.PutUint16(wire[7:9], 20)
+	binary.LittleEndian.PutUint16(wire[9:11], 12)
+	binary.LittleEndian.PutUint16(wire[11:13], 22)
+	binary.LittleEndian.PutUint32(wire[13:17], uint32(len(meta)))
+	copy(wire[17:], meta)
+	h.handleWireToSurface1(wire)
+
+	if created != 1 {
+		t.Fatalf("decoders created = %d, want 1", created)
+	}
+	if len(decoder.frames) != 1 || !bytes.Equal(decoder.frames[0], nal) {
+		t.Fatalf("decoder got %d access units %x, want %x", len(decoder.frames), decoder.frames, nal)
+	}
+	if len(delivered) != 0 {
+		t.Fatal("the pass-through callback ran for a decoded picture")
+	}
+	if gotX != 10 || gotY != 20 || gotW != 2 || gotH != 2 {
+		t.Fatalf("dirty rect = %d,%d %dx%d, want 10,20 2x2", gotX, gotY, gotW, gotH)
+	}
+	if !bytes.Equal(gotPixels, decoder.pix) {
+		t.Fatalf("delivered pixels = %x, want %x", gotPixels, decoder.pix)
+	}
+	surf := h.surfaces[1]
+	stride := int(surf.Width) * 4
+	if !bytes.Equal(surf.Data[20*stride+10*4:20*stride+12*4], decoder.pix[:8]) ||
+		!bytes.Equal(surf.Data[21*stride+10*4:21*stride+12*4], decoder.pix[8:]) {
+		t.Fatal("the decoded picture was not written at its destination rectangle")
+	}
+
+	// A second frame reuses the surface's decoder.
+	h.handleWireToSurface1(wire)
+	if created != 1 || len(decoder.frames) != 2 {
+		t.Fatalf("after the second frame: decoders %d, units %d", created, len(decoder.frames))
+	}
+
+	// Deleting the surface releases the decoder.
+	h.handleDeleteSurface([]byte{1, 0})
+	if !decoder.closed {
+		t.Fatal("deleting the surface did not close its decoder")
+	}
+}
+
+func TestAVC420DecoderFailureLeavesTheSurfaceAlone(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	var calls int
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		calls++
+		return nil, errors.New("no decoder")
+	})
+	createData := make([]byte, 7)
+	binary.LittleEndian.PutUint16(createData[0:2], 1)
+	binary.LittleEndian.PutUint16(createData[2:4], 100)
+	binary.LittleEndian.PutUint16(createData[4:6], 100)
+	createData[6] = PixelFormatXRGB8888
+	h.handleCreateSurface(createData)
+	wire := make([]byte, 17+14+4)
+	binary.LittleEndian.PutUint16(wire[0:2], 1)
+	binary.LittleEndian.PutUint16(wire[2:4], CodecAVC420)
+	binary.LittleEndian.PutUint16(wire[9:11], 100)
+	binary.LittleEndian.PutUint16(wire[11:13], 100)
+	binary.LittleEndian.PutUint32(wire[13:17], 18)
+	binary.LittleEndian.PutUint32(wire[17:21], 1)
+	binary.LittleEndian.PutUint16(wire[21:23], 0)
+	binary.LittleEndian.PutUint16(wire[23:25], 0)
+	binary.LittleEndian.PutUint16(wire[25:27], 100)
+	binary.LittleEndian.PutUint16(wire[27:29], 100)
+	wire[29], wire[30] = 26, 85
+	wire[31] = 0x65
+	h.handleWireToSurface1(wire)
+	// The factory is asked once; a failed surface is not retried per frame.
+	h.handleWireToSurface1(wire)
+	if calls != 1 {
+		t.Fatalf("factory calls = %d, want 1", calls)
+	}
+	if h.surfaces[1].Data[0] != 0xFF {
+		t.Fatal("a failed decoder modified the surface")
+	}
+}
+
+func TestAVC444IsNotDecodedByTheAVC420Decoder(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	decoder := &fakeH264Decoder{pix: []byte{1, 2, 3, 255}, stride: 4, width: 1, height: 1}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) { return decoder, nil })
+	createData := make([]byte, 7)
+	binary.LittleEndian.PutUint16(createData[0:2], 1)
+	binary.LittleEndian.PutUint16(createData[2:4], 100)
+	binary.LittleEndian.PutUint16(createData[4:6], 100)
+	createData[6] = PixelFormatXRGB8888
+	h.handleCreateSurface(createData)
+	wire := make([]byte, 17+4)
+	binary.LittleEndian.PutUint16(wire[0:2], 1)
+	binary.LittleEndian.PutUint16(wire[2:4], CodecAVC444)
+	binary.LittleEndian.PutUint16(wire[9:11], 100)
+	binary.LittleEndian.PutUint16(wire[11:13], 100)
+	binary.LittleEndian.PutUint32(wire[13:17], 4)
+	h.handleWireToSurface1(wire)
+	if len(decoder.frames) != 0 {
+		t.Fatal("an AVC444 frame reached the AVC420 decoder")
+	}
+}
+
 func TestAVC420FrameBatching(t *testing.T) {
 	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
 
@@ -1050,4 +1225,64 @@ func testProgressiveRegion(tileType uint16, tileBody []byte) []byte {
 	binary.LittleEndian.PutUint16(region[18:20], 64)
 	region = append(region, tile...)
 	return testProgressiveBlock(testProgressiveRegionBlock, region)
+}
+
+// A server that codes the whole surface and names only the changed part sends
+// a picture addressed in surface coordinates: the rectangle's pixels must come
+// from where the rectangle lies, not from the picture's top-left corner.
+func TestAVC420SurfaceSizedPictureIsReadAtTheRegion(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	const size = 8
+	pix := make([]byte, size*size*4)
+	for i := 0; i < len(pix); i += 4 {
+		pix[i], pix[i+3] = byte(i/4), 255
+	}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		return &fakeH264Decoder{pix: pix, stride: size * 4, width: size, height: size}, nil
+	})
+	type update struct{ x, y, w, h int }
+	var updates []update
+	h.OnStridedBitmap(func(_ uint16, x, y, w, hh int, _ []byte, _ int) { updates = append(updates, update{x, y, w, hh}) })
+	createData := make([]byte, 7)
+	binary.LittleEndian.PutUint16(createData[0:2], 1)
+	binary.LittleEndian.PutUint16(createData[2:4], size)
+	binary.LittleEndian.PutUint16(createData[4:6], size)
+	createData[6] = PixelFormatXRGB8888
+	h.handleCreateSurface(createData)
+
+	// Destination (2,3)-(6,7), one region (4,4)-(6,6) inside it.
+	nal := []byte{0, 0, 0, 1, 0x65, 0xAA}
+	meta := make([]byte, 14+len(nal))
+	binary.LittleEndian.PutUint32(meta[0:4], 1)
+	for i, v := range []uint16{4, 4, 6, 6} {
+		binary.LittleEndian.PutUint16(meta[4+i*2:], v)
+	}
+	copy(meta[14:], nal)
+	wire := make([]byte, 17+len(meta))
+	binary.LittleEndian.PutUint16(wire[0:2], 1)
+	binary.LittleEndian.PutUint16(wire[2:4], CodecAVC420)
+	wire[4] = PixelFormatXRGB8888
+	for i, v := range []uint16{2, 3, 6, 7} {
+		binary.LittleEndian.PutUint16(wire[5+i*2:], v)
+	}
+	binary.LittleEndian.PutUint32(wire[13:17], uint32(len(meta)))
+	copy(wire[17:], meta)
+	h.handleWireToSurface1(wire)
+
+	if len(updates) != 1 || updates[0] != (update{4, 4, 2, 2}) {
+		t.Fatalf("updates = %v, want one at 4,4 2x2", updates)
+	}
+	surf := h.surfaces[1]
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			got := surf.Data[(y*size+x)*4]
+			inside := x >= 4 && x < 6 && y >= 4 && y < 6
+			if inside && got != pix[(y*size+x)*4] {
+				t.Fatalf("pixel %d,%d = %d, want the picture's own %d", x, y, got, pix[(y*size+x)*4])
+			}
+			if !inside && got != 0xFF {
+				t.Fatalf("pixel %d,%d outside the region was modified", x, y)
+			}
+		}
+	}
 }

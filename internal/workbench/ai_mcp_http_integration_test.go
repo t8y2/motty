@@ -32,6 +32,7 @@ func TestMCPHTTPConsentControlsRealToolCallsAndRevocation(t *testing.T) {
 	shell := conn.shell(t)
 	shell.say("\x1b[0m")
 	state.Wake()
+	state.sessions[0].term.integrated = false
 	var executions atomic.Int32
 	marker := regexp.MustCompile(`GOPAI_ ([0-9a-f]{16})`)
 	shell.onWrite = func(input []byte) {
@@ -123,6 +124,7 @@ func TestMCPHTTPExecReportsTheShellExitingUnderTheCommand(t *testing.T) {
 	shell := conn.shell(t)
 	shell.say("\x1b[0m")
 	state.Wake()
+	state.sessions[0].term.integrated = false
 	shell.onWrite = func(input []byte) {
 		shell.say(string(input) + "\r\n--- FAIL: TestSnapshot (0.03s)\r\nFAIL\r\n")
 		shell.end(&exitStatus{code: 1})

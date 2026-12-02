@@ -37,6 +37,12 @@ type aiExec struct {
 	// consolePages bounds how many pages one command may advance.
 	consolePage  uint64
 	consolePages int
+	// pending is a wrapper waiting for the shell to return to a clean prompt.
+	// pendingDue bounds that wait; an unsent command never receives Ctrl-C.
+	pending    []byte
+	pendingDue time.Duration
+	sent       bool
+	startErr   error
 }
 
 const (
@@ -62,11 +68,19 @@ const (
 // maxExecOutput bounds the output kept for the model, whatever the terminal shows.
 const maxExecOutput = 64 << 10
 
+// aiPromptWait bounds how long an assistant command waits for a clean prompt.
+// A command still unsent at the deadline fails; it is never typed into a busy
+// or partially edited line.
+const aiPromptWait = 2 * time.Second
+
 var (
 	errNoSession  = errors.New("no such session; call list_sessions")
 	errNoShell    = errors.New("the session has no open shell yet")
 	errExecBusy   = errors.New("the terminal is already running another assistant command")
 	errExecRefuse = errors.New("the terminal did not accept input")
+	// errPromptNotReady means the shell did not return to a clean prompt in time.
+	// The command was not sent, so the result cannot claim it ran or timed out.
+	errPromptNotReady = errors.New("the shell did not return to a clean prompt; the command was not sent")
 	// errNoConsolePrompt means there is no prompt to wait for. Typing a command
 	// then would have no completion signal.
 	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, then try again")
@@ -168,16 +182,15 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		t: t, tap: tap, done: make(chan gate.ExecResult, 1),
 		consolePrompt: consolePrompt, consoleRow: line,
 	}
-	if t.aiRows == nil {
-		t.aiRows = map[uint64]struct{}{}
+	if kind != shellkind.Console && t.integrated && !t.promptIdle() {
+		t.exec.pending = append([]byte(nil), wrapped...)
+		t.exec.pendingDue = t.recordingNow() + aiPromptWait
+		time.AfterFunc(aiPromptWait, func() {
+			state.aiPost(func(state *State) { state.failExpiredPendingExec(t) })
+		})
+		return t.exec, nil
 	}
-	if line != 0 {
-		t.aiRows[line] = struct{}{}
-	}
-	t.aiFront = t.cursorLine()
-	t.aiGeneration = t.screen.BufferGeneration()
-	if !t.sendAssistant(wrapped) {
-		delete(t.aiRows, line)
+	if !state.sendExec(t, wrapped) {
 		t.exec = nil
 		return nil, errExecRefuse
 	}
@@ -188,6 +201,59 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 // that survives output and scrolling.
 func (t *terminal) cursorLine() uint64 {
 	return t.screen.LineNumber(t.screen.Cursor().Y)
+}
+
+// sendExec marks the current prompt row and types the command. It runs when the
+// command is actually accepted, so a prompt redraw while waiting cannot leave
+// the AI gutter on the old row.
+func (state *State) sendExec(t *terminal, p []byte) bool {
+	if t == nil || t.exec == nil {
+		return false
+	}
+	line := t.screen.Row(t.screen.Cursor().Y).ID
+	if t.aiRows == nil {
+		t.aiRows = map[uint64]struct{}{}
+	}
+	if line != 0 {
+		t.aiRows[line] = struct{}{}
+	}
+	t.aiFront = t.cursorLine()
+	t.aiGeneration = t.screen.BufferGeneration()
+	if !t.sendAssistant(p) {
+		if line != 0 {
+			delete(t.aiRows, line)
+		}
+		return false
+	}
+	t.exec.sent = true
+	return true
+}
+
+// flushPendingExec sends a command only when the shell is looking at a clean
+// prompt. Nothing is typed into a busy or partially edited line.
+func (state *State) flushPendingExec(t *terminal) {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 || !t.promptIdle() {
+		return
+	}
+	exec := t.exec
+	p := exec.pending
+	exec.pending = nil
+	if !state.sendExec(t, p) {
+		exec.startErr = errExecRefuse
+		t.finishExec(endStop)
+	}
+}
+
+// failExpiredPendingExec reports an unsent command when the prompt never became
+// ready; it never forces the command into the user's line.
+func (state *State) failExpiredPendingExec(t *terminal) {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 || t.recordingNow() < t.exec.pendingDue {
+		return
+	}
+	exec := t.exec
+	exec.pending = nil
+	exec.startErr = errPromptNotReady
+	t.finishExec(endTimeout)
 }
 
 // markAIBlock gives the assistant's command and its output rows the AI gutter
@@ -430,6 +496,9 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		return
 	}
 	t.exec = nil
+	if !exec.sent && exec.startErr == nil && end != endShell {
+		exec.startErr = errPromptNotReady
+	}
 	if exec.consoleTimer != nil {
 		exec.consoleTimer.Stop()
 		exec.consoleTimer = nil
@@ -440,8 +509,9 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 	result := exec.tap.Result()
 	// Ctrl-C is not a cancel on a device console: some devices step back a view
 	// and on the top-level view it closes the session. A timeout there reports
-	// itself without changing what the device is doing.
-	if interrupt && t.shell != nil && t.shellKind() != shellkind.Console {
+	// itself without changing what the device is doing. An unsent command also
+	// has nothing to interrupt; Ctrl-C would only discard the user's input.
+	if interrupt && exec.sent && t.shell != nil && t.shellKind() != shellkind.Console {
 		t.sendProtocol([]byte{3})
 	}
 	if exec.job != nil {
@@ -460,10 +530,16 @@ func userInterrupts(p []byte) bool { return bytes.IndexByte(p, 3) >= 0 }
 
 // aiExecWait waits for the command, giving up at the deadline or when cancel
 // closes; it then stops the command, which stays visible in the terminal.
-func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-chan struct{}) gate.ExecResult {
+func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-chan struct{}) (gate.ExecResult, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	abort := func() gate.ExecResult {
+	finish := func(result gate.ExecResult) (gate.ExecResult, error) {
+		if exec.startErr != nil {
+			return gate.ExecResult{}, exec.startErr
+		}
+		return result, nil
+	}
+	abort := func() (gate.ExecResult, error) {
 		finished := make(chan gate.ExecResult, 1)
 		if !state.aiPost(func(*State) {
 			if exec.t.exec == exec {
@@ -476,18 +552,18 @@ func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-cha
 				finished <- gate.ExecResult{TimedOut: true}
 			}
 		}) {
-			return gate.ExecResult{TimedOut: true}
+			return finish(gate.ExecResult{TimedOut: true})
 		}
 		select {
 		case r := <-finished:
-			return r
+			return finish(r)
 		case <-time.After(5 * time.Second):
-			return gate.ExecResult{TimedOut: true}
+			return finish(gate.ExecResult{TimedOut: true})
 		}
 	}
 	select {
 	case r := <-exec.done:
-		return r
+		return finish(r)
 	case <-timer.C:
 		return abort()
 	case <-cancel:

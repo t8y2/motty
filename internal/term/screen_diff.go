@@ -98,7 +98,9 @@ func diffCell(row diffRow, x int) Cell {
 	if x < 0 || x >= len(row.cells) {
 		return Cell{}
 	}
-	return row.cells[x]
+	cell := row.cells[x]
+	cell.tab = 0 // only the painted cell belongs in a screen diff
+	return cell
 }
 
 func marksAt(row diffRow, x int) []Mark {

@@ -18,6 +18,12 @@ type Rect struct{ X, Y, Width, Height int }
 // Empty reports whether the rectangle covers nothing.
 func (r Rect) Empty() bool { return r.Width <= 0 || r.Height <= 0 }
 
+// Contains reports whether other lies entirely inside r.
+func (r Rect) Contains(other Rect) bool {
+	return other.X >= r.X && other.Y >= r.Y &&
+		other.X+other.Width <= r.X+r.Width && other.Y+other.Height <= r.Y+r.Height
+}
+
 // Union is the smallest rectangle holding both.
 func (r Rect) Union(other Rect) Rect {
 	switch {
@@ -230,6 +236,17 @@ type ImageClipboard interface {
 	// SetClipboardImage makes the PNG picture what the remote clipboard holds,
 	// replacing the text it held before.
 	SetClipboardImage(png []byte) error
+}
+
+// ClipboardSharer is a Session whose clipboard exchange can be turned on and
+// off while it runs, as the status line's switch does. Off, the session neither
+// sends the local clipboard nor keeps the remote's. VNC and RDP are.
+type ClipboardSharer interface {
+	Session
+	// SetClipboardSharing turns the exchange on or off. Turning it off drops
+	// what the remote already copied here; turning it on takes the remote's
+	// next copy.
+	SetClipboardSharing(shared bool)
 }
 
 // FileReceiver is a Session that can take files the remote system put on its
@@ -466,8 +483,9 @@ type Options struct {
 	// Encrypted says the stream the Dialer returns is already protected, as a
 	// channel through an SSH connection is: the backend reports it in Info.
 	Encrypted bool
-	// Clipboard allows the clipboard to cross in both directions. Off, the
-	// backend neither sends the local clipboard nor keeps the remote's.
+	// Clipboard starts the clipboard crossing in both directions. Off, the
+	// backend neither sends the local clipboard nor keeps the remote's; a
+	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
 	// the remote clipboard's file list without its content, so the caller reads
@@ -506,6 +524,15 @@ type Options struct {
 	// explicit accommodation for an old server, not a default. Modern suites
 	// stay in the offer; VNC ignores this.
 	LegacyTLS bool
+	// RawNTLM starts an RDP connection's CredSSP with unwrapped NTLM tokens
+	// instead of SPNEGO, for a server whose SPNEGO support is broken. TLS,
+	// NTLMv2 MIC/channel binding and the CredSSP public-key check stay in
+	// force. VNC ignores this.
+	RawNTLM bool
+	// NoH264 keeps an RDP connection from offering H.264 (AVC) to the server,
+	// which then paints with RemoteFX or ClearCodec, for a machine that decodes
+	// it slowly or a server whose H.264 stream is wrong. VNC ignores this.
+	NoH264 bool
 	// ColorDepth is the bits per pixel to ask the server for, to spend less
 	// bandwidth at the cost of colours: 32, 16 or 8 for VNC, 32, 24 or 16 for
 	// RDP. Zero, and any depth the protocol has no format for, is 32. An RDP

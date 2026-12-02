@@ -8,8 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// flush drops what the line still holds in either direction.
-func flush(fd int) { _ = unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, 3) }
+// flush drops what an earlier user left to send, keeping what the device sent.
+func flush(fd int) { _ = unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, unix.TCOFLUSH) }
 
 // configure puts the line in raw mode at the settings. macOS keeps the speed in
 // the termios structure itself, whatever the rate.

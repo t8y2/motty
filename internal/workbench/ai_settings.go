@@ -601,6 +601,7 @@ func (state *State) aiDialogClick(id gfx.ID) {
 		case hitAISetConfirmAction:
 			if state.aiPut(agentModeSetting, AgentModeAllowAll) {
 				state.aiCloseDialog()
+				state.aiAgentModeChanged()
 			}
 		}
 	case aiDialogProbe:

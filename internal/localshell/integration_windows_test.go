@@ -70,12 +70,18 @@ func TestWindowsShellReportsDirectoryAfterChangingIt(t *testing.T) {
 func TestWindowsIntegrationLeavesCommandsAndUnknownShellsUntouched(t *testing.T) {
 	for _, config := range []Config{{DirectoryToken: "bad';command"}, {DirectoryToken: "valid", Args: []string{"-Command", "echo test"}}, {}} {
 		actual := integrateWindowsShell(config, "pwsh.exe", "")
-		if strings.Join(actual.Args, "|") != strings.Join(config.Args, "|") || len(actual.Env) != len(config.Env) {
+		if strings.Join(actual.Args, "|") != strings.Join(config.Args, "|") || len(actual.Env) != len(config.Env) || actual.Integrated {
 			t.Fatal("integration changed an explicit command or invalid configuration")
 		}
 	}
-	if config := integrateWindowsShell(Config{DirectoryToken: "valid"}, "other.exe", ""); len(config.Args) != 0 || len(config.Env) != 0 {
+	if config := integrateWindowsShell(Config{DirectoryToken: "valid"}, "other.exe", ""); len(config.Args) != 0 || len(config.Env) != 0 || config.Integrated {
 		t.Fatal("integration modified an unknown shell")
+	}
+	if config := integrateWindowsShell(Config{DirectoryToken: "valid"}, `C:\Program Files\Git\bin\bash.exe`, ""); len(config.Args) != 0 || len(config.Env) != 0 || config.Integrated {
+		t.Fatal("integration marked Git Bash as integrated")
+	}
+	if config := integrateWindowsShell(Config{DirectoryToken: "valid"}, "cmd.exe", ""); !config.Integrated {
+		t.Fatal("integration did not mark cmd.exe as integrated")
 	}
 }
 
@@ -85,15 +91,15 @@ func TestWindowsIntegrationLeavesCommandsAndUnknownShellsUntouched(t *testing.T)
 func TestWindowsIntegrationKeepsUserArgsAheadOfThePromptReport(t *testing.T) {
 	user := []string{"-NoProfile", "-NonInteractive"}
 	config := integrateWindowsShell(Config{DirectoryToken: "valid", UserArgs: user}, `C:\Program Files\PowerShell\7\pwsh.exe`, "")
-	if len(config.Args) != 5 || !slices.Equal(config.Args[:4], []string{"-NoProfile", "-NonInteractive", "-NoExit", "-EncodedCommand"}) {
-		t.Fatalf("args = %q, want the user's switches before the integration", config.Args)
+	if len(config.Args) != 5 || !slices.Equal(config.Args[:4], []string{"-NoProfile", "-NonInteractive", "-NoExit", "-EncodedCommand"}) || !config.Integrated {
+		t.Fatalf("args = %q integrated = %v, want the user's switches before the integration", config.Args, config.Integrated)
 	}
 	if len(config.UserArgs) != 0 {
 		t.Fatalf("user args %q would be passed twice", config.UserArgs)
 	}
 	command := Config{DirectoryToken: "valid", UserArgs: []string{"-Command", "echo hi"}}
-	if got := integrateWindowsShell(command, "pwsh.exe", ""); len(got.Args) != 0 || !slices.Equal(got.UserArgs, command.UserArgs) {
-		t.Fatalf("the report replaced what the user asked PowerShell to run: %q %q", got.Args, got.UserArgs)
+	if got := integrateWindowsShell(command, "pwsh.exe", ""); len(got.Args) != 0 || !slices.Equal(got.UserArgs, command.UserArgs) || got.Integrated {
+		t.Fatalf("the report replaced what the user asked PowerShell to run: %q %q integrated=%v", got.Args, got.UserArgs, got.Integrated)
 	}
 }
 

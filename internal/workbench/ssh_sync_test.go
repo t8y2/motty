@@ -189,6 +189,27 @@ func TestSSHSyncCarriesEditsBothWays(t *testing.T) {
 	}
 }
 
+// What a server reports about itself belongs to that server. When the file
+// moves a synced alias to another destination, the old answer describes the
+// server that used to be there, so the badge waits for the next connection.
+func TestSSHSyncForgetsTheOldServerWhenAnAliasMoves(t *testing.T) {
+	state, path := newSyncState(t, "Host mine\n    HostName mine.example\n    User me\n")
+	enableSync(t, state)
+	editSyncHost(t, state, "mine", func(host *Host) {
+		host.System = sshconn.SystemLinux
+		host.ProbesAnswered = true
+	})
+	writeSyncFile(t, path, strings.Replace(readSyncFile(t, path), "mine.example", "other.example", 1))
+	state.syncSSHConfig(true)
+	mine := syncedHost(t, state, "mine")
+	if mine.Address != "other.example" {
+		t.Fatalf("the file's new destination did not reach the host: %+v", mine)
+	}
+	if mine.System != sshconn.SystemUnknown || mine.ProbesAnswered {
+		t.Fatalf("the host kept what the old server reported: system=%v probes=%v", mine.System, mine.ProbesAnswered)
+	}
+}
+
 func TestSSHSyncFileWinsWhenBothChanged(t *testing.T) {
 	state, path := newSyncState(t, "")
 	addSyncHost(t, state, "web", "web.example", "deploy", 22)

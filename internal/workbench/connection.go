@@ -219,6 +219,7 @@ type Options struct {
 	// InitialLocalTerminal asks this window to open a local shell after unlock.
 	InitialLocalTerminal *LocalTerminalLaunch
 	// NewLocalTerminalWindow opens a separate window for a command-line request.
+	// A nil callback disables all forwarded local shells, including tab reuse.
 	NewLocalTerminalWindow func(LocalTerminalLaunch) error
 	// OpenContentWindow is Viva's reusable native content-window factory.
 	OpenContentWindow func(app.Config, *gfx.Canvas) (*app.ContentWindow, error)
@@ -948,6 +949,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		state.closeCompletionList()
 		t := session.term
 		t.shell, t.ended, t.live, t.inputSent, t.told = nil, false, false, false, toldNothing
+		t.endedClean = false
 		t.noShellTold = false
 		t.resetFolderSync()
 		t.rx = t.rx[:0]
@@ -1017,6 +1019,7 @@ func (state *State) Wake() {
 	state.pollHostKeyDeployment()
 	state.probeLatency()
 	findNow := state.now()
+	var endedTabs []uint32
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		if session.conn != nil {
@@ -1048,6 +1051,14 @@ func (state *State) Wake() {
 			session.term.find.refreshIfChanged(session.term.screen, state.messages, findNow)
 			state.stepSelectionScroll(session.term, findNow)
 		}
+		// Collected rather than closed here: closing deletes the session this
+		// loop is walking.
+		if state.shouldCloseEndedSession(session) {
+			endedTabs = append(endedTabs, session.ID)
+		}
+	}
+	for _, id := range endedTabs {
+		state.closeEndedSession(id)
 	}
 	state.refreshOutputAlerts(nil)
 	state.pumpForwardTunnels()

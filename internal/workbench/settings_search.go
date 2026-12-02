@@ -259,6 +259,16 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
+	// The row is named for when the choice acts; users look for the tab it
+	// closes, so the words for that still find it.
+	closeOnEndAlias := "close tab exit"
+	switch state.language {
+	case i18n.Chinese:
+		closeOnEndAlias = "关闭标签 自动关闭 退出"
+	case i18n.TraditionalChinese:
+		closeOnEndAlias = "關閉分頁 自動關閉 結束"
+	}
+	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
 	row(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription)

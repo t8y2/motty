@@ -187,6 +187,23 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	return rows
 }
 
+// headerMenuAvailable reports whether the window's More menu may open now. A pane
+// menu takes the press for itself and is declared with the page's dialogs, so the
+// layout it hangs in must not be covered by another modal: a file being edited
+// outside, or a dialog this window opened. A tab is a page of the workbench, whose
+// transfer center and modal are declared over that same page and whose dismissal
+// backdrop would take the press the menu opened on; a detached window owns its
+// page, so the workbench's overlays are in another window and cannot be over it.
+func (w *sftpWindow) headerMenuAvailable() bool {
+	if w.view == nil {
+		return false
+	}
+	if w.window == nil {
+		return w.owner.sftpHeaderMenuAvailable(w.view)
+	}
+	return w.view.dialog == sftpDialogNone && w.view.editPath == ""
+}
+
 // declareHeaderMenus declares each pane's open More menu over the page, so its
 // backdrop covers the window bar too. The menu hangs off the More button's own
 // box: the page places it from the rectangle the control is laid out at, not the
@@ -197,7 +214,7 @@ func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
 		if !folder.headerMenuOpen {
 			continue
 		}
-		if !w.owner.sftpHeaderMenuAvailable(w.view) || !anchors[side].Valid() {
+		if !w.headerMenuAvailable() || !anchors[side].Valid() {
 			folder.headerMenuOpen = false
 			continue
 		}

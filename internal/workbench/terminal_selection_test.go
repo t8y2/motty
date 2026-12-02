@@ -222,6 +222,28 @@ func TestDoubleClickSelectsAUnicodeWord(t *testing.T) {
 	}
 }
 
+func TestDoubleClickCopiesTheWordAcrossASoftWrap(t *testing.T) {
+	state, session, geometry := selectionState()
+	state.terminalWordSeparators = "."
+	session.term.write([]byte(strings.Repeat(" ", 15) + "testaa.java\r\n" + strings.Repeat("x", 20) + "\r\nnext"))
+	for _, test := range []struct {
+		at   [2]int
+		want string
+	}{
+		{[2]int{0, 19}, "testaa"},
+		{[2]int{1, 0}, "testaa"},
+		{[2]int{1, 2}, "java"},
+		{[2]int{2, 19}, strings.Repeat("x", 20)},
+		{[2]int{3, 0}, "next"},
+	} {
+		gesture(state, session, geometry, 2, test.at)
+		copy := state.Shortcut(gfx.KeyEvent{Target: terminalTestHit(state, session), Modifiers: keymap.Primary, Text: "c"})
+		if copy.ClipboardText != test.want {
+			t.Errorf("double click at %v copied %q, want %q", test.at, copy.ClipboardText, test.want)
+		}
+	}
+}
+
 func TestWordSeparatorsApplyToDoubleClickAndWordDrag(t *testing.T) {
 	state, session, geometry := selectionState()
 	session.term.write([]byte("path/to-file other"))
