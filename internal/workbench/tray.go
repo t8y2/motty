@@ -135,13 +135,19 @@ func (state *State) closeActionVisible() bool {
 	return state.options.StatusArea != nil && state.options.StatusArea()
 }
 
-// StaysInTray reports whether closing the last window, or a window that has
-// sessions, hides it into the status area instead of closing it.
+// StaysInTray reports whether closing the last window hides it into the status
+// area instead of closing it.
 func (state *State) StaysInTray() bool { return state.closeAction == closeToTray }
 
-// WantsToStay reports whether a window with sessions should hide rather than
-// close: closing it would end connections the user may still be using.
-func (state *State) WantsToStay() bool { return len(state.sessions) > 0 }
+// HidesOnClose reports whether closing this window, while windowCount windows
+// are open, hides it into the status area instead of closing it. Only the last
+// window hides: a window the user closes while another one is open is one they
+// are done with, so it ends its sessions (after the close question) and drops
+// its record. The status area is what keeps the application running when its
+// last window goes.
+func (state *State) HidesOnClose(windowCount int) bool {
+	return state.StaysInTray() && windowCount <= 1
+}
 
 // NoteHiddenToTray tells the user, once per device, that closing the window did
 // not quit: the sessions stay connected and the status icon brings the window
@@ -163,16 +169,18 @@ func (state *State) NoteHiddenToTray() {
 }
 
 // ConfirmClose asks before a window that is about to quit takes its sessions
-// with it, and runs allow only when the user agrees. It reports whether it took
-// over; false means the caller may close at once, either because nothing is open
-// or because the user turned the question off. Asking a second time while the
-// question is up closes, since the user insists.
-func (state *State) ConfirmClose(allow func()) bool {
+// with it, and runs allow only when the user agrees. endsProgram names the
+// application in the question when this is the last window; another window is
+// named as the window it is, since the application keeps running. It reports
+// whether it took over; false means the caller may close at once, either
+// because nothing is open or because the user turned the question off. Asking a
+// second time while the question is up closes, since the user insists.
+func (state *State) ConfirmClose(endsProgram bool, allow func()) bool {
 	if state.appAccessBlocked() {
 		return state.ConfirmDocumentClose(allow)
 	}
 	if state.ConfirmDocumentClose(func() {
-		if !state.ConfirmClose(allow) {
+		if !state.ConfirmClose(endsProgram, allow) {
 			allow()
 		}
 	}) {
@@ -185,8 +193,12 @@ func (state *State) ConfirmClose(allow func()) bool {
 		return false
 	}
 	m := state.messages.Tools
+	title, description := m.CloseWindowTitle, fmt.Sprintf(m.CloseWindowDescriptionFmt, len(state.sessions))
+	if endsProgram {
+		title, description = m.CloseAppTitle, fmt.Sprintf(m.CloseAppDescriptionFmt, len(state.sessions))
+	}
 	state.openForm(formDialog{
-		title: m.CloseAppTitle, description: fmt.Sprintf(m.CloseAppDescriptionFmt, len(state.sessions)), submit: m.CloseAppConfirm, danger: true,
+		title: title, description: description, submit: m.CloseAppConfirm, danger: true,
 		run: func(*State, *formDialog) string {
 			allow()
 			return ""

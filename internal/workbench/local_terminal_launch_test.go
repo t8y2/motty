@@ -128,3 +128,42 @@ func TestRunningLocalLaunchOpensAnotherWindowAfterDialogCloses(t *testing.T) {
 		t.Fatal("routed a local launch through an elevated window")
 	}
 }
+
+func TestReusedLocalLaunchOpensRequestedTabsInSameWindow(t *testing.T) {
+	state, _, raised := launchState(t)
+	closeShells(t, state)
+	state.options.NewLocalTerminalWindow = func(LocalTerminalLaunch) error {
+		t.Fatal("reuse opened a new window")
+		return nil
+	}
+	dirs := []string{realTempDir(t), realTempDir(t)}
+	for i, dir := range dirs {
+		state.Launch([]string{"--reuse-window", "--dir", dir})
+		state.Wake()
+		if len(state.sessions) != i+1 || localDirOf(t, &state.sessions[i]) != dir ||
+			state.activeSessionID != state.sessions[i].ID || *raised != i+1 {
+			t.Fatalf("request %d: got %d sessions, active %d and %d raises", i, len(state.sessions), state.activeSessionID, *raised)
+		}
+	}
+}
+
+func TestReusedLocalLaunchRequiresPermissionToAcceptExternalShells(t *testing.T) {
+	state, _, _ := launchState(t)
+	closeShells(t, state)
+	// A normal instance started with administrator rights has no external
+	// local-window callback, even though its elevated-mode flag is false.
+	for _, elevated := range []bool{false, true} {
+		state.elevated = elevated
+		if elevated {
+			state.options.NewLocalTerminalWindow = func(LocalTerminalLaunch) error {
+				t.Fatal("created an elevated shell window")
+				return nil
+			}
+		}
+		state.Launch([]string{"--local-shell", "--reuse-window"})
+		state.Wake()
+		if len(state.sessions) != 0 {
+			t.Fatalf("accepted an external shell in a protected instance (elevated mode %v)", elevated)
+		}
+	}
+}

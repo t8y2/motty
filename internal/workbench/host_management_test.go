@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/configstore"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -830,5 +831,49 @@ func TestAHostMovedOutOfTheShownGroupDoesNotVanish(t *testing.T) {
 	}
 	if len(state.hostTreeRows) == 0 {
 		t.Fatal("nothing is listed")
+	}
+}
+
+// A host's system is what its server said about itself. Moving the host to
+// another address makes that answer the old server's, so the automatic icon
+// must not keep badging the new endpoint as the old system until it answers.
+// An edit that leaves the destination alone keeps what the server reported.
+func TestMovingAHostToAnotherAddressForgetsTheSystemItReported(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	host := state.hosts[0]
+	host.System = sshconn.SystemLinux
+	state.hosts[0] = host
+
+	state.openEditHostID(host.ID)
+	typeInto(state, hitDialogLabel, " renamed")
+	state.Click(hitDialogSubmit)
+	renamed, ok := state.hostByID(host.ID)
+	if !ok || renamed.System != sshconn.SystemLinux {
+		t.Fatalf("renaming the host forgot the system its server reported: %+v", renamed)
+	}
+
+	state.openEditHostID(host.ID)
+	state.editor.address = text.Editor{}
+	typeInto(state, hitDialogAddress, "192.168.1.2")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the edit did not save: %q", state.dialogError)
+	}
+	moved, _ := state.hostByID(host.ID)
+	if moved.System != sshconn.SystemUnknown {
+		t.Fatalf("a host moved to another address kept the old server's system: %v", moved.System)
+	}
+
+	// The next connection asks the new endpoint and badges what it answers.
+	state.selectedHostID = host.ID
+	fake := connect(t, state, world)
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.System = sshconn.SystemWindows
+	})
+	state.Wake()
+	if answered, _ := state.hostByID(host.ID); answered.System != sshconn.SystemWindows {
+		t.Fatalf("the new server's answer did not reach the badge: %v", answered.System)
 	}
 }

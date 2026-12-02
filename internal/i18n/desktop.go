@@ -95,6 +95,7 @@ type DesktopMessages struct {
 	StripEncrypted            string
 	StripPlain                string
 	StripClipboard            string
+	StripClipboardShare       string
 	Disconnected              string
 	DisconnectedFmt           string
 	Reconnect                 string

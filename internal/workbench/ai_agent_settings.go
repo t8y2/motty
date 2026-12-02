@@ -139,10 +139,21 @@ func (state *State) applyAIAgentMode(mode gate.Mode) {
 			state.ai.cfg.dialog = aiDialogAgentAllowAll
 		}
 	case gate.ModeAsk:
-		state.aiPut(agentModeSetting, AgentModeCommands)
+		if state.aiPut(agentModeSetting, AgentModeCommands) {
+			state.aiAgentModeChanged()
+		}
 	default:
-		state.aiPut(agentModeSetting, AgentModeReadOnly)
+		if state.aiPut(agentModeSetting, AgentModeReadOnly) {
+			state.aiAgentModeChanged()
+		}
 	}
+}
+
+// aiAgentModeChanged says when the level reaches the standalone service: the
+// client owns that process, so it applies when the client starts it next.
+func (state *State) aiAgentModeChanged() {
+	m := state.messages.AISettings
+	state.showActionInfo(m.AgentMode, m.AgentModeRestart)
 }
 
 // agentExecutable is the program a client has to start.

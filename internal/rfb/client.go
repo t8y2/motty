@@ -627,6 +627,29 @@ func (client *Client) SendKey(keysym uint32, down bool) error {
 	return client.write(message[:])
 }
 
+// RequestClipboard asks an extended-clipboard server for what its clipboard
+// holds now (a Peek). A server that did not agree to the extension is left
+// alone: the older cut text has no way to ask. The server answers with a
+// Notify, which the client turns into a Request for the text.
+func (client *Client) RequestClipboard() error {
+	client.mu.Lock()
+	extended := client.extClipboard
+	client.mu.Unlock()
+	if !extended {
+		return nil
+	}
+	return client.write(extendedMessage(clipPeek, nil))
+}
+
+// ClearClipboard forgets the text last given to the server, so a server that
+// asks for it afterwards (an extended clipboard Request or Peek) finds nothing.
+func (client *Client) ClearClipboard() {
+	client.mu.Lock()
+	client.clip = nil
+	client.clipPending, client.clipWaiting = "", false
+	client.mu.Unlock()
+}
+
 // SendClipboard gives the server text for its clipboard. A server that speaks
 // the extended clipboard gets UTF-8, handed over when it asks for it; any other
 // gets Latin-1, the only text RFC 6143 carries, with the characters it cannot

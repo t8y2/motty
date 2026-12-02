@@ -29,7 +29,10 @@ var (
 	hitBroadcastTab = tree.ID(broadcastHits, "broadcast-tab")
 
 	hitBroadcastMenuDismiss = tree.ID(broadcastHits, "broadcast-menu-dismiss")
+	// hitBroadcastMenuGo is the row that starts or stops the broadcast; the switch
+	// at its end is hitBroadcastMenuSwitch, the same toggle as a switch control.
 	hitBroadcastMenuGo      = tree.ID(broadcastHits, "broadcast-menu-go")
+	hitBroadcastMenuSwitch  = tree.ID(broadcastHits, "broadcast-menu-switch")
 	hitBroadcastMenuAll     = tree.ID(broadcastHits, "broadcast-menu-all")
 	hitBroadcastMenuCurrent = tree.ID(broadcastHits, "broadcast-menu-current")
 	hitBroadcastMenuTabs    = tree.Sub(broadcastHits, tree.Name("broadcast-menu-tab"))
@@ -305,16 +308,31 @@ func (state *State) declareBroadcastMenu(c ui.C) {
 			Checked: slices.Contains(menu.picked, tab.ID), Disabled: on})
 	}
 	rows.separate()
-	if on {
-		rows.add(components.ContextMenuItem{ID: hitBroadcastMenuGo, Label: m.BroadcastEnd})
-	} else {
-		rows.add(components.ContextMenuItem{ID: hitBroadcastMenuGo, Label: m.BroadcastGo, Disabled: pending > 0 || connected < 2})
-	}
+	// The last row is the broadcast's switch: the tabs above choose whom it
+	// reaches, and the switch itself starts and stops it. Choosing closes the
+	// popover, as the action row did, so typing goes back to the terminal.
+	disabled := !on && (pending > 0 || connected < 2)
+	rows.add(components.ContextMenuItem{ID: hitBroadcastMenuGo, Label: m.BroadcastTip, Disabled: disabled})
+	theme := state.switchTheme()
+	switchWidth, switchHeight := components.SwitchExtent(theme, false)
+	rows.trailing(switchWidth+4, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) {
+		bounds := gfx.Rect{
+			X:      slot.X + slot.Width - switchWidth,
+			Y:      slot.Y + (slot.Height-switchHeight)/2,
+			Width:  switchWidth,
+			Height: switchHeight,
+		}
+		switchControl := components.BeginSwitch(canvas, theme, hitBroadcastMenuSwitch, bounds, on).Label(m.BroadcastTip)
+		if disabled {
+			switchControl = switchControl.Disabled()
+		}
+		switchControl.Paint()
+	})
 	state.declareMenuAt(c, &menu.open, menu.anchor, false, &rows, func(id gfx.ID) { state.clickBroadcastMenu(id) })
 }
 
 // clickBroadcastMenu handles the menu's rows: a tab's checkbox, which leaves the
-// menu open, and the row that starts or stops the broadcast over the ticked tabs.
+// menu open, and the switch that starts or stops the broadcast over the ticked tabs.
 func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 	menu := &state.broadcastMenu
 	if index, ok := id.In(hitBroadcastMenuTabs); ok {
@@ -343,7 +361,7 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 		}
 		return true
 	}
-	if id != hitBroadcastMenuGo {
+	if id != hitBroadcastMenuGo && id != hitBroadcastMenuSwitch {
 		return false
 	}
 	m := state.messages.Tools

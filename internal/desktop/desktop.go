@@ -232,6 +232,17 @@ type ImageClipboard interface {
 	SetClipboardImage(png []byte) error
 }
 
+// ClipboardSharer is a Session whose clipboard exchange can be turned on and
+// off while it runs, as the status line's switch does. Off, the session neither
+// sends the local clipboard nor keeps the remote's. VNC and RDP are.
+type ClipboardSharer interface {
+	Session
+	// SetClipboardSharing turns the exchange on or off. Turning it off drops
+	// what the remote already copied here; turning it on takes the remote's
+	// next copy.
+	SetClipboardSharing(shared bool)
+}
+
 // FileReceiver is a Session that can take files the remote system put on its
 // clipboard. The files are saved beside this computer's own clipboard, so the
 // user can paste them where they are working.
@@ -466,8 +477,9 @@ type Options struct {
 	// Encrypted says the stream the Dialer returns is already protected, as a
 	// channel through an SSH connection is: the backend reports it in Info.
 	Encrypted bool
-	// Clipboard allows the clipboard to cross in both directions. Off, the
-	// backend neither sends the local clipboard nor keeps the remote's.
+	// Clipboard starts the clipboard crossing in both directions. Off, the
+	// backend neither sends the local clipboard nor keeps the remote's; a
+	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
 	// the remote clipboard's file list without its content, so the caller reads

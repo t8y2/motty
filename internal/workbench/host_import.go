@@ -202,7 +202,7 @@ func (builder *hostImportBuilder) addIdentity(path string) {
 	if _, exists := builder.identitySet[absolute]; exists {
 		return
 	}
-	record := inspectIdentity(builder.plan.nextIdentityID, absolute, builder.state.keyMessages())
+	record := inspectIdentity(builder.plan.nextIdentityID, absolute, builder.state.keyMessages(), builder.state.secrets.vault)
 	if record.Error != "" {
 		if _, err := keyidentity.PublicKey(absolute); err == nil {
 			return

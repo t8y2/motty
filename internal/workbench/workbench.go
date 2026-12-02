@@ -629,6 +629,7 @@ type State struct {
 	selectedBastionTargets map[uint32]bool
 	proxyChecked           map[uint32]bool
 	proxyPendingDeleteID   uint32
+	proxyDeleteFromForm    bool
 	bastionHubs            []bastionHub
 	bastionAllChipText     string
 	bastionAllCountText    string
@@ -895,6 +896,7 @@ type State struct {
 	connectionReconnect   reconnectPolicy
 	defaultSSHPort        int
 	sshPortEdit           numberStepperEdit
+	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
@@ -1234,6 +1236,8 @@ type State struct {
 	panes                           []Pane
 	paneSplits                      []PaneSplit
 	paneSplitters                   []paneSplitterUI
+	paneRatioUnsaved                bool             // a keyboard resize changed a pane ratio the store does not have yet
+	paneRatioChangedAt              time.Duration    // when the last keyboard resize changed it
 	terminalDrop                    terminalDrop     // the terminal that files being dragged over would be uploaded from
 	terminalPathDrop                terminalPathDrop // the terminal a file window's drag would type the row's path into
 	terminalUploads                 []terminalUploadBatch
@@ -2127,6 +2131,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalNewProxy:
 		state.clickProxyDialog(id)
+		return
+	case modalProxyDeleteConfirm:
+		state.clickProxyDeleteConfirm(id)
 		return
 	case modalProxyBatchAssociate:
 		state.clickProxyBatchDialog(id)

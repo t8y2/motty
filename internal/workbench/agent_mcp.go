@@ -832,7 +832,13 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	if secrets != nil {
 		// The keys kept in the vault are the agent's to use like the key files.
 		stored := storedIdentities(secrets, uint32(len(catalog.identities))+1, keyMessagesIn(i18n.For(i18n.English)))
-		catalog.identities = append(slices.Clone(catalog.identities), stored...)
+		identities := append(slices.Clone(catalog.identities), stored...)
+		// A key file whose public half is locked is named by its saved
+		// passphrase here too, or a host pinned to it would find no key.
+		for index := range identities {
+			nameIdentity(&identities[index], secrets)
+		}
+		catalog.identities = identities
 	}
 	config, _, valid := catalog.sshConfigFor(host, host, env)
 	if !valid {
