@@ -393,31 +393,117 @@ func selectedCellWidth(cells []Cell, column int) int {
 // TokenAt returns the run of non-blank text around a visible cell, without the
 // brackets, quotes and sentence punctuation that usually wrap it: what a person
 // would call "that address" or "that path" when pointing at it. It is empty on a
-// blank cell. The token stays on its row, so a soft-wrapped path is cut where the
-// wrap fell.
+// blank cell. The run follows soft wraps, so a wrapped path is taken whole, and
+// it reaches into the scrollback where the first rows of that line went.
 func (t *Terminal) TokenAt(position Position) string {
-	position = t.clampPosition(position)
-	row := t.Row(position.Row)
-	blank := func(column int) bool {
-		if column >= len(row.Cells) {
-			return true
-		}
-		cell := row.Cells[column]
-		return cell.Attr&WideTail == 0 && (cell.R == 0 || unicode.IsSpace(cell.R))
-	}
-	if blank(position.Column) {
+	point := t.PointAt(t.clampPosition(position))
+	if t.tokenBlank(point) {
 		return ""
 	}
-	start, end := position.Column, position.Column
-	for start > 0 && !blank(start-1) && position.Column-start < 512 {
-		start--
-	}
-	for end+1 < t.cols && !blank(end+1) && end-position.Column < 512 {
-		end++
-	}
-	text := t.SelectedText(Position{Row: position.Row, Column: start}, Position{Row: position.Row, Column: end})
+	first, last := t.tokenRange(point)
+	text := t.SelectedRange(first, last)
 	text = strings.TrimLeft(text, "([{<\"'`")
 	return strings.TrimRight(text, ")]}>\"'`,;:!?.")
+}
+
+// maxTokenRun bounds how many cells TokenAt walks either way, so a single
+// logical line that fills the retained buffer is not read whole for one menu.
+const maxTokenRun = 512
+
+// tokenRange is the run of non-blank cells around point in the retained buffer,
+// crossing the soft wraps that hold it together.
+func (t *Terminal) tokenRange(point Point) (Point, Point) {
+	base, count := t.lineBase(), uint64(t.bufferLineCount())
+	if count == 0 {
+		return point, point
+	}
+	point = t.clampPoint(point, base, count)
+	first, last := point, point
+	for steps := 0; steps < maxTokenRun; steps++ {
+		previous := Point{Line: first.Line, Column: first.Column - 1}
+		if previous.Column < 0 {
+			// Only a soft wrap joins the rows: the row above must continue into
+			// this one, and its last written cell is the text just before the
+			// wrap. The padding a wide character that did not fit left behind
+			// is not text, so it is skipped.
+			if first.Line == base || !t.tokenRow(first.Line-1).Wrapped {
+				break
+			}
+			previous = Point{Line: first.Line - 1, Column: t.tokenRowEnd(first.Line - 1)}
+			if previous.Column < 0 {
+				break
+			}
+		}
+		if t.tokenBlank(previous) {
+			break
+		}
+		first = previous
+	}
+	for steps := 0; steps < maxTokenRun; steps++ {
+		next := Point{Line: last.Line, Column: last.Column + 1}
+		if next.Column < t.cols && !t.tokenBlank(next) {
+			last = next
+			continue
+		}
+		// A soft wrap joins the text: the row below starts where this one
+		// ended, past any blank a wide character left unwritten at the edge.
+		// A written space at the edge ends the token here.
+		if last.Line+1 >= base+count || !t.tokenWrapsOn(last) {
+			break
+		}
+		next = Point{Line: last.Line + 1}
+		if t.tokenBlank(next) {
+			break
+		}
+		last = next
+	}
+	return first, last
+}
+
+// tokenRow is the retained-buffer row of a line number.
+func (t *Terminal) tokenRow(line uint64) Row {
+	return t.rowOf(t.bufferLine(int(line - t.lineBase())))
+}
+
+// tokenBlank reports whether a cell separates tokens: one that was never
+// written, or one that holds a space. A wide character's tail belongs to the
+// character that starts on the cell before it.
+func (t *Terminal) tokenBlank(point Point) bool {
+	row := t.tokenRow(point.Line)
+	if point.Column < 0 || point.Column >= len(row.Cells) {
+		return true
+	}
+	cell := row.Cells[point.Column]
+	return cell.Attr&WideTail == 0 && (cell.R == 0 || unicode.IsSpace(cell.R))
+}
+
+// tokenRowEnd is the last column of the retained line at line that holds a
+// written cell, or -1 when it holds none.
+func (t *Terminal) tokenRowEnd(line uint64) int {
+	cells := t.tokenRow(line).Cells
+	for column := min(len(cells), t.cols) - 1; column >= 0; column-- {
+		if cell := cells[column]; cell.R != 0 || cell.Attr&WideTail != 0 {
+			return column
+		}
+	}
+	return -1
+}
+
+// tokenWrapsOn reports whether a run ending at end goes on with the row below:
+// its row soft-wrapped, and no written cell comes after the run. A blank at the
+// row's edge that a wide character left unwritten does not end the text; a
+// written space does.
+func (t *Terminal) tokenWrapsOn(end Point) bool {
+	row := t.tokenRow(end.Line)
+	if !row.Wrapped {
+		return false
+	}
+	for column := end.Column + 1; column < min(len(row.Cells), t.cols); column++ {
+		if cell := row.Cells[column]; cell.R != 0 || cell.Attr&WideTail != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // maxUnderlinedRun bounds how many cells UnderlinedTextAt walks either way.

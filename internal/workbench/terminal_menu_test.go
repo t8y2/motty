@@ -676,6 +676,34 @@ func TestALocalTerminalPathOpensInTheSystemFileManager(t *testing.T) {
 	}
 }
 
+// A path the terminal soft-wrapped is copied whole: the menu row names the text
+// the wrap split, not only the part that fits the row the pointer is on.
+func TestTheMenuCopiesASoftWrappedPathWhole(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	path := "/srv/" + strings.Repeat("segment/", 8) + "report-final.txt"
+	screen := term.New(20, 6, 100)
+	screen.Write([]byte(path + "\r\n"))
+	session := &Session{ID: 1, host: Host{Protocol: protocolSSH, Address: "box"}, conn: &fakeConn{}, term: &terminal{screen: screen}}
+	state.terminalMenu = terminalMenu{open: true, session: session.ID}
+	// The pointer is on the second row the path wrapped onto.
+	state.offerActionsAt(session, term.Position{Row: 1, Column: 2})
+	var item detected
+	for _, found := range state.terminalMenu.found[:state.terminalMenu.count] {
+		if found.kind == actionCopy {
+			item = found
+		}
+	}
+	if item.target != path {
+		t.Fatalf("copy row targets %q, want %q", item.target, path)
+	}
+	copied := ""
+	state.options.SetClipboardText = func(text string) error { copied = text; return nil }
+	state.runAction(session, item)
+	if copied != path {
+		t.Fatalf("copied %q, want %q", copied, path)
+	}
+}
+
 func TestTerminalMenuSelectAllCoversScrollbackAndAltScreen(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	copied := ""
