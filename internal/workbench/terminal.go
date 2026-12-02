@@ -1814,6 +1814,26 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 	return session, true
 }
 
+// reportTerminalWindowFocus sends xterm focus events to the active terminal
+// when its application has enabled DECSET 1004.
+func (state *State) reportTerminalWindowFocus(focused bool) {
+	session, ok := state.terminalSideRailSession()
+	if !ok || state.appAccessBlocked() {
+		return
+	}
+	// The application may have changed the mode since the last frame.
+	state.pumpFor(session, 0)
+	t := session.term
+	if t == nil || t.ended || t.transferHoldsInput || !t.screen.Modes().FocusReporting {
+		return
+	}
+	report := "\x1b[O"
+	if focused {
+		report = "\x1b[I"
+	}
+	t.sendProtocol([]byte(report))
+}
+
 // paneIsInactive reports a pane that shares its workspace without being the
 // active one, which keeps only a compact identity in its bar.
 func (state *State) paneIsInactive(sessionID uint32) bool {
