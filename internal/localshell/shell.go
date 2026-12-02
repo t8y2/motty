@@ -14,6 +14,7 @@ import (
 	"motty/internal/termsize"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -53,6 +54,10 @@ type Config struct {
 	PixelWidth, PixelHeight int
 	// Shell is the program to run. Empty means the platform's default shell.
 	Shell string
+	// FallbackShells are alternative shells to try if starting Shell is blocked
+	// by system policy or permissions (for example Windows AppLocker or
+	// Software Restriction Policies blocking powershell.exe).
+	FallbackShells []string
 	// Args starts a specific local executable without interpreting a shell
 	// command. Nil preserves the platform's normal interactive shell behavior.
 	Args []string
@@ -84,6 +89,9 @@ type backend struct {
 	// io is the terminal's master side: read what the program prints, write what
 	// the user types.
 	io io.ReadWriteCloser
+	// program is the executable that actually started, when the backend chose
+	// a default or fallback shell.
+	program string
 	// foreground reads the argv of the program the user is looking at. Nil
 	// where the platform cannot tell.
 	foreground func() ([]string, bool)
@@ -120,6 +128,8 @@ type Shell struct {
 	input   chan []byte
 	pending int
 	closed  bool
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 
 	resizeWake chan struct{}
 	resizeMu   sync.Mutex
@@ -144,9 +154,13 @@ func Start(config Config) (*Shell, error) {
 	}
 	liveShells.Acquire()
 	size := termsize.Size{Cols: max(config.Cols, 1), Rows: max(config.Rows, 1), PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight}
+	kind := kindOf(config)
+	if b.program != "" {
+		kind = shellkind.FromProgram(b.program)
+	}
 	shell := &Shell{
 		b: b, notify: config.Notify, done: make(chan struct{}), readDone: make(chan struct{}),
-		input: make(chan []byte, 256), kind: kindOf(config),
+		input: make(chan []byte, 256), kind: kind,
 		resizeWake: make(chan struct{}, 1),
 		want:       size, cur: size,
 	}
@@ -159,8 +173,41 @@ func Start(config Config) (*Shell, error) {
 }
 
 func (shell *Shell) wake() {
+	if watch := shell.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if shell.notify != nil {
 		shell.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (shell *Shell) WatchOutput(fn func()) {
+	if fn == nil {
+		shell.watch.Store(nil)
+		shell.mu.Lock()
+		pending := len(shell.data) > 0
+		shell.mu.Unlock()
+		if pending && shell.notify != nil {
+			shell.notify()
+		}
+		return
+	}
+	shell.watch.Store(&fn)
+	shell.mu.Lock()
+	pending := len(shell.data) > 0
+	shell.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-shell.done:
+		fn()
+	default:
 	}
 }
 

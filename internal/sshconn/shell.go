@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -97,6 +98,8 @@ type Shell struct {
 
 	output outputBuffer
 	input  inputQueue
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 
 	mu      sync.Mutex
 	exitErr error
@@ -258,8 +261,35 @@ func utf8Locale() string {
 }
 
 func (shell *Shell) wake() {
+	if watch := shell.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if shell.notify != nil {
 		shell.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (shell *Shell) WatchOutput(fn func()) {
+	if fn == nil {
+		shell.watch.Store(nil)
+		if shell.Pending() > 0 && shell.notify != nil {
+			shell.notify()
+		}
+		return
+	}
+	shell.watch.Store(&fn)
+	if shell.Pending() > 0 {
+		fn()
+		return
+	}
+	select {
+	case <-shell.done:
+		fn()
+	default:
 	}
 }
 

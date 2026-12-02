@@ -559,16 +559,12 @@ func (state *State) revealLocalSelected(view *sftpView) {
 // insertLocalPaths types the selected items' paths into the local shell, quoted
 // for it, the way dropping the files on the terminal does.
 func (state *State) insertLocalPaths(session *Session, view *sftpView) {
-	if session.term == nil || session.term.shell == nil {
-		return
+	rows := selectedSFTPRows(view)
+	entries := make([]sftpclient.Entry, 0, len(rows))
+	for _, row := range rows {
+		entries = append(entries, row.entry)
 	}
-	var paths []string
-	for _, row := range selectedSFTPRows(view) {
-		paths = append(paths, filepath.Join(view.lfolder.path, row.entry.Name))
-	}
-	if len(paths) > 0 {
-		session.term.send([]byte(quotedPaths(paths, session.wslDistro()) + " "))
-	}
+	state.insertSFTPPaths(session, true, view.lfolder.path, entries)
 }
 
 // sendLocalSelection uploads the selected local items into the server's folder.

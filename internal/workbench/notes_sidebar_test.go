@@ -441,18 +441,46 @@ func TestAnEmptyNoteListSaysSoAtTheTop(t *testing.T) {
 	if rows := s.noteSidebarState().content.view.treeScratch.rows; len(rows) != 0 {
 		t.Fatalf("the host has no linked notes, yet the list shows %d rows", len(rows))
 	}
-	add, ok := hitByID(&canvas, hitNoteSideAdd)
+	list, ok := hitByID(&canvas, hitNoteListScroll)
 	if !ok {
-		t.Fatal("no New note button")
+		t.Fatal("no note list")
 	}
 	message := s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。")
 	for _, text := range canvas.Texts() {
 		if text.Value == message {
-			if text.Bounds.Y < add.Bounds.Y+add.Bounds.Height || text.Bounds.Y > add.Bounds.Y+add.Bounds.Height+80 {
-				t.Fatalf("the empty list's message is at %v, not under New note at %v", text.Bounds.Y, add.Bounds.Y+add.Bounds.Height)
+			if text.Bounds.Y < list.Bounds.Y || text.Bounds.Y+text.Bounds.Height > list.Bounds.Y+list.Bounds.Height/4 {
+				t.Fatalf("the empty list's message is at %v, not at the top of the list at %v", text.Bounds, list.Bounds)
 			}
 			return
 		}
 	}
 	t.Fatal("the empty list does not say no notes are linked to this host")
+}
+
+// New note is a small icon in the panel's header row, left of the search,
+// rather than a full-width button that pushes the list down.
+func TestNotesSidebarNewNoteSitsBesideTheSearch(t *testing.T) {
+	s, _, _, _ := liveSession(t)
+	s.activeSection = sectionTerminal
+	s.Click(hitNotesPanel)
+	var canvas gfx.Canvas
+	s.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	add, ok := hitByID(&canvas, hitNoteSideAdd)
+	if !ok || add.Role != gfx.RoleButton || add.Label != s.noteText("New note", "新建笔记") {
+		t.Fatalf("new note action lacks button semantics: %+v", add)
+	}
+	search, ok := hitByID(&canvas, hitNoteSearch)
+	if !ok {
+		t.Fatal("no search field beside the new note action")
+	}
+	if center := add.Bounds.Y + add.Bounds.Height/2 - (search.Bounds.Y + search.Bounds.Height/2); center < -1 || center > 1 {
+		t.Fatalf("new note action is not in the search row: action=%+v search=%+v", add.Bounds, search.Bounds)
+	}
+	if add.Bounds.Width > add.Bounds.Height || add.Bounds.X+add.Bounds.Width > search.Bounds.X {
+		t.Fatalf("new note action is not a small icon left of the search: action=%+v search=%+v", add.Bounds, search.Bounds)
+	}
+	list, ok := hitByID(&canvas, hitNoteListScroll)
+	if !ok || list.Bounds.Y < add.Bounds.Y+add.Bounds.Height {
+		t.Fatalf("the list does not start below the header: list=%+v action=%+v", list.Bounds, add.Bounds)
+	}
 }

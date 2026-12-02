@@ -231,6 +231,13 @@ DesktopSize; pointer, key and cut-text messages.
   answers in whichever format it has when it answers, then asks for the whole
   desktop again. JPEG quality needs
   the Tight encoding, which is not implemented.
+* An idle connection sends nothing of its own: RFB is demand-driven, so a
+  visible desktop with no changes has one update request outstanding and no
+  traffic. A server or middlebox that expires idle clients then drops it. When
+  the server offers one, the client uses the server's own keepalive: the Fence
+  extension (RealVNC, TigerVNC), whose server requests are answered in any case,
+  or UltraVNC's one-byte KeepAlive. One is sent every 15 seconds while the
+  connection is up. A server that offers neither is sent nothing it might refuse.
 * Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG,
   extended clipboard, images in the clipboard, audio, file transfer, changing
   the remote resolution, multiple screens.
@@ -240,6 +247,14 @@ DesktopSize; pointer, key and cut-text messages.
   stream itself stays in the clear, so route the connection through SSH when the
   network is not trusted. The server's Diffie-Hellman parameters are bounded
   (512-bit to 4096-bit) and validated before the client computes anything.
+  Authentication signs in the connection, not the Mac's user session: a Mac at
+  its login window (after a restart or a logout, or with its screen locked)
+  shows that window over VNC, and the account password has to be typed there,
+  exactly as with Apple's own Screen Sharing. **Type login password** in the
+  bar (and in the tab menu) types the password the connection was accepted with
+  and presses Return, for a session that authenticated a system account. It
+  runs only when the user asks, because only the user can see that the login
+  window is what the picture shows.
 * Key releases reach the remote on macOS, Windows and X11; they were exercised
   with synthetic key events on the Windows and Linux machines (xdotool,
   `keybd_event`), not with a physical keyboard or an input method. Viva's web

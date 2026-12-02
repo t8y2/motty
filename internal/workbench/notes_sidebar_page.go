@@ -187,6 +187,10 @@ func (s *State) declareNoteSidebarTree(c ui.C, n *notesUI, width, height float32
 			// hover and focus are the button recipe's, as before.
 			s.noteIconButton(c, hitNoteSideExpand, expandIcon, expandLabel, 28, false).
 				Disabled(disabled)
+			// New note is the row's compose action, beside the search, not a
+			// button of its own: the panel is narrow, and the small icon
+			// leaves the list the height the full-width button took.
+			s.noteIconButton(c, hitNoteSideAdd, icons.SquarePen, s.noteText("New note", "新建笔记"), 28, false)
 			p.query.Bind(&n.query)
 			field := ui.TextField(c, &p.query, s.noteText("Search title, body and tags", "搜索标题、正文和标签"), s.noteText("Search title, body and tags", "搜索标题、正文和标签"), ui.WithID(hitNoteSearch)).
 				Height(30).Grow(1)
@@ -196,8 +200,6 @@ func (s *State) declareNoteSidebarTree(c ui.C, n *notesUI, width, height float32
 			ui.Switch(c, s.pageFlag(!n.sideAll), linked).Hit(hitNoteSideLinked, linked).Shrink(0)
 			s.noteIconButton(c, hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
 		})
-		ui.Button(c, s.noteText("New note", "新建笔记")).Icon(icons.SquarePen).
-			FillWidth().Height(36).MarginSides(8, 8, 0, 8).Hit(hitNoteSideAdd, s.noteText("New note", "新建笔记"))
 		ui.Divider(c).Height(1).MarginSides(7, 8, 0, 8).Background(s.pal.line)
 		area := ui.Column(c).Grow(1).FillWidth().MarginSides(6, 6, 6, 6).
 			HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})

@@ -57,10 +57,20 @@ type Sender struct {
 	waitAck bool
 	ackPos  uint32
 	blocks  int
-	buf     []byte
-	sent    int // files finished
-	last    []byte
-	skipBS  bool
+	// resumeAt is the offset already resent during this Feed. lrz sends another
+	// ZRPOS for every header that is not at the byte it has, and it stops after
+	// 20, so the rest of that one read must not send the window again. The next
+	// read is a new request: the bytes may never have arrived.
+	resumeAt   uint32
+	resumeHeld bool
+	buf        []byte
+	sent       int // files finished
+	last       []byte
+	skipBS     bool
+	// noise is what arrived while a frame was not being read. A shell prompt
+	// here means the remote program has gone and the terminal has the stream.
+	noiseN      int
+	noiseSample [24]byte
 	// endTrailer is how many bytes of the closing hex header's CR LF still
 	// belong to the protocol. The terminal gets what follows them.
 	endTrailer int
@@ -108,7 +118,9 @@ func (s *Sender) Timeout() {
 	if s.finished {
 		return
 	}
+	s.flushNoise()
 	s.timeouts++
+	s.detailf("timeout %d state=%s position=%d waitAck=%v", s.timeouts, s.state, s.position, s.waitAck)
 	s.trace.add(traceEntry{kind: traceTimeout, note: "in state: " + s.state.String()})
 	if s.timeouts > maxTimeouts {
 		s.out = append(s.out, cancelSequence...)
@@ -123,6 +135,7 @@ func (s *Sender) Timeout() {
 		// The receiver drives recovery of lost data, but an acknowledgement
 		// that was lost is the sender's to ask for again.
 		if s.waitAck {
+			s.trace.note("tx continue", s.position)
 			s.waitAck = false
 			s.fill()
 		}
@@ -139,6 +152,8 @@ func (s *Sender) Cancel() {
 }
 
 func (s *Sender) Feed(data []byte) {
+	// The duplicate ZRPOS ignored below belongs to this read only.
+	s.resumeHeld = false
 	for index, b := range data {
 		if s.finished {
 			switch {
@@ -155,16 +170,23 @@ func (s *Sender) Feed(data []byte) {
 		}
 		switch s.p.step(b) {
 		case evHeader:
+			s.flushNoise()
 			s.badRun, s.timeouts = 0, 0
 			s.trace.rx(s.p.hdr.kind, s.p.hdr.position)
 			s.header(s.p.hdr)
 		case evBadHeader, evBadData:
+			s.flushNoise()
+			s.detailf("bad frame")
 			s.trace.add(traceEntry{kind: traceBad, note: "header"})
 			s.bad()
 		case evCancel:
+			s.flushNoise()
+			s.detailf("rx cancel")
 			s.trace.note("rx cancel", 0)
 			s.skipBS = true
 			s.fail(ErrPeerCancelled)
+		case evNone:
+			s.noteNoise(b)
 		}
 	}
 }
@@ -176,6 +198,7 @@ func (s *Sender) remember(start int) {
 }
 
 func (s *Sender) header(h header) {
+	s.detailf("rx %s state=%s arg=%d", frameName(h.kind), s.state, h.position)
 	switch h.kind {
 	case zRINIT:
 		switch s.state {
@@ -211,14 +234,26 @@ func (s *Sender) header(h header) {
 			s.fail(fmt.Errorf("zmodem: the receiver asked for byte %d of a %d byte file", h.position, size))
 			return
 		}
+		s.detailf("recv ZRPOS state=%s file=%d/%d arg=%d", s.state, s.index+1, len(s.files), h.position)
+		// The receiver repeats one ZRPOS for every header past the byte it has,
+		// and gives up at 20. One resend answers that burst. Feed clears
+		// resumeHeld, so a later read that asks for the same offset is sent.
+		if s.state == sData && s.resumeHeld && h.position == s.resumeAt {
+			s.detailf("ignore ZRPOS %d, resend already queued", h.position)
+			return
+		}
+		// Unsent bytes belong to the stream the receiver just rejected.
+		if s.state == sData || s.state == sWaitEOF {
+			s.out = s.out[:0]
+		}
+		s.resumeAt, s.resumeHeld = h.position, true
 		s.position, s.waitAck, s.blocks = h.position, false, 0
 		s.state = sData
-		s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
-		s.trace.tx(zDATA, s.position)
+		s.detailf("resend from %d", h.position)
 		s.fill()
 	case zACK:
 		if s.state == sData && s.waitAck && h.position >= s.ackPos {
-			s.waitAck = false
+			s.waitAck, s.resumeHeld = false, false
 			s.fill()
 		}
 	case zSKIP:
@@ -247,8 +282,10 @@ func (s *Sender) header(h header) {
 		case sWaitRPOS, sWaitEOF, sWaitFIN:
 			s.out = append(s.out, s.last...)
 		case sData:
-			s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
+			s.out = s.out[:0]
 			s.waitAck = false
+			s.resumeAt, s.resumeHeld = s.position, true
+			s.detailf("ZNAK, resend from %d", s.position)
 			s.fill()
 		}
 	case zABORT, zFERR, zCAN:
@@ -267,6 +304,7 @@ func (s *Sender) startFile() {
 		return
 	}
 	s.position, s.waitAck, s.blocks = 0, false, 0
+	s.resumeHeld = false
 	s.sendFileHeader()
 	s.state = sWaitRPOS
 }
@@ -284,7 +322,9 @@ func (s *Sender) sendFileHeader() {
 	// The name and the file information are each terminated by a null: the
 	// subpacket is two C strings. A receiver or a gateway that reads the
 	// information up to its null runs on into whatever follows without it.
-	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d\x00", cleanName(file.Name), file.Size, mtime, file.Mode&0o7777|0o100000, len(s.files)-s.index, remaining)
+	name := cleanName(file.Name)
+	s.detailf("send ZFILE file=%d/%d name=%q size=%d", s.index+1, len(s.files), name, file.Size)
+	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d\x00", name, file.Size, mtime, file.Mode&0o7777|0o100000, len(s.files)-s.index, remaining)
 	start := len(s.out)
 	s.out = appendBinaryHeader(s.out, zFILE, [4]byte{0, 0, 0, 1}, s.wide, s.control) // ZF0 = binary transfer
 	s.out = appendSubpacket(s.out, []byte(info), zcrcw, s.wide, s.control)
@@ -297,6 +337,7 @@ func (s *Sender) sendFileHeader() {
 func (s *Sender) nextFile() {
 	s.index++
 	s.position, s.waitAck = 0, false
+	s.resumeHeld = false
 	if s.index >= len(s.files) {
 		start := len(s.out)
 		s.out = appendHexHeader(s.out, zFIN, [4]byte{})
@@ -309,51 +350,65 @@ func (s *Sender) nextFile() {
 	s.state = sWaitRPOS
 }
 
-// fill sends data while the window has room.
+// fill sends data while the window has room. A header starts every couple of
+// blocks. lrz gives up after 20 headers that are not at the byte it has, so a
+// header on every block makes one window fatal; a header only at the start of
+// the window is too far apart for it to find.
 func (s *Sender) fill() {
 	file := s.files[s.index]
 	ackEvery := max(s.window/s.options.BlockSize, 1)
+	span := max(2048/s.options.BlockSize, 1)
 	for s.state == sData && !s.waitAck {
-		n := int64(s.options.BlockSize)
-		if left := file.Size - int64(s.position); left < n {
-			n = left
-		}
-		block := s.buf[:n]
-		if n > 0 {
-			read, err := file.Source.ReadAt(block, int64(s.position))
-			if int64(read) < n {
-				if err == nil || errors.Is(err, io.EOF) {
-					err = errShortFile
-				}
-				s.out = append(s.out, cancelSequence...)
-				s.fail(err)
-				return
+		s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
+		s.trace.tx(zDATA, s.position)
+		for nblock := 0; nblock < span && s.state == sData && !s.waitAck; nblock++ {
+			n := int64(s.options.BlockSize)
+			if left := file.Size - int64(s.position); left < n {
+				n = left
 			}
-		}
-		last := int64(s.position)+n >= file.Size
-		s.blocks++
-		end := byte(zcrcg)
-		switch {
-		case last:
-			end = zcrce
-		case s.blocks%ackEvery == 0:
-			end = zcrcq
-		}
-		s.out = appendSubpacket(s.out, block, end, s.wide, s.control)
-		s.position += uint32(n)
-		if end != zcrcg {
-			s.trace.txData(end, s.position)
-		}
-		switch end {
-		case zcrcq:
-			s.waitAck, s.ackPos = true, s.position
-		case zcrce:
-			start := len(s.out)
-			s.out = appendBinaryHeader(s.out, zEOF, positionBytes(s.position), s.wide, s.control)
-			s.trace.tx(zEOF, s.position)
-			s.remember(start)
-			s.state = sWaitEOF
-			return
+			block := s.buf[:n]
+			if n > 0 {
+				read, err := file.Source.ReadAt(block, int64(s.position))
+				if int64(read) < n {
+					if err == nil || errors.Is(err, io.EOF) {
+						err = errShortFile
+					}
+					s.out = append(s.out, cancelSequence...)
+					s.fail(err)
+					return
+				}
+			}
+			last := int64(s.position)+n >= file.Size
+			s.blocks++
+			// ZCRCE ends the frame so the next header can follow. ZCRCW also
+			// asks for an acknowledgement, which holds the window.
+			end := byte(zcrcg)
+			switch {
+			case last:
+				end = zcrce
+			case s.blocks%ackEvery == 0:
+				end = zcrcw
+			case nblock == span-1:
+				end = zcrce
+			}
+			s.out = appendSubpacket(s.out, block, end, s.wide, s.control)
+			s.position += uint32(n)
+			if end != zcrcg {
+				s.trace.txData(end, s.position)
+			}
+			switch end {
+			case zcrcw:
+				s.waitAck, s.ackPos = true, s.position
+			case zcrce:
+				if last {
+					start := len(s.out)
+					s.out = appendBinaryHeader(s.out, zEOF, positionBytes(s.position), s.wide, s.control)
+					s.trace.tx(zEOF, s.position)
+					s.remember(start)
+					s.state = sWaitEOF
+					return
+				}
+			}
 		}
 	}
 }
@@ -377,4 +432,30 @@ func (s *Sender) fileCRC(length uint32) uint32 {
 		offset += n
 	}
 	return crc
+}
+
+// noteNoise keeps bytes that arrived outside a frame. The carriage return and
+// XON that follow a hex header are part of the protocol, so they are not noise.
+func (s *Sender) noteNoise(b byte) {
+	if s.p.state != stSeek {
+		return
+	}
+	switch b {
+	case xon, xoff, 0x91, 0x93, '\r', '\n', 0x8d, 0x8a:
+		return
+	}
+	if s.noiseN < len(s.noiseSample) {
+		s.noiseSample[s.noiseN] = b
+	}
+	s.noiseN++
+}
+
+func (s *Sender) flushNoise() {
+	if s.noiseN == 0 {
+		return
+	}
+	n := min(s.noiseN, len(s.noiseSample))
+	s.trace.note("rx noise", uint32(n))
+	s.detailf("rx noise count=%d sample=%x", s.noiseN, s.noiseSample[:n])
+	s.noiseN = 0
 }

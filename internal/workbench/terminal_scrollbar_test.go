@@ -316,3 +316,38 @@ func TestTerminalScrollbarDragSurvivesSynchronizedUpdate(t *testing.T) {
 	}
 	terminalBarPress(state, session, actualGeometry, &canvas, barID, gfx.PointerUp, x, bar.Bounds.Y)
 }
+
+// A program that streams output inside a synchronized update (DEC 2026) inserts
+// history behind the held frame. Painting the bar over that frame must not scroll
+// the live view by the history the frame does not show: that would leave the
+// program's input line out of sight until the user types.
+func TestSynchronizedUpdateDoesNotScrollTheLiveView(t *testing.T) {
+	state, session, _ := historyState()
+	term := session.term
+	term.screen.SetSyncHold(term.holdSync)
+	chrome, ok := state.terminalChromeForSession(session.ID)
+	if !ok {
+		t.Fatal("terminal chrome was not found")
+	}
+	geometry := terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, state.padding())
+
+	term.write([]byte("\x1b[?2026h"))
+	var extra strings.Builder
+	for line := 0; line < 20; line++ {
+		fmt.Fprintf(&extra, "sync line %d\r\n", line)
+	}
+	term.write([]byte(extra.String()))
+	if term.sync == nil {
+		t.Fatal("synchronized update did not hold a snapshot")
+	}
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	if got := term.screen.ViewOffset(); got != 0 {
+		t.Fatalf("painting a held frame scrolled the live view to %d lines back", got)
+	}
+	term.write([]byte("\x1b[?2026l"))
+	if got := term.screen.ViewOffset(); got != 0 {
+		t.Fatalf("the view stayed scrolled after the update ended: %d lines back", got)
+	}
+}

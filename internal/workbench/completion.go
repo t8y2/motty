@@ -1051,10 +1051,17 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		if len(candidates) >= completion.MaxCandidates || candidate.Insert == "" {
 			return
 		}
-		if _, ok := seen[candidate.Insert]; ok {
+		// Rows are deduplicated by what accepting them would leave on the
+		// line, not by the bytes inserted: a suffix and a whole-line
+		// replacement that type the same text are different outcomes.
+		key := "insert\x00" + candidate.Insert
+		if candidate.ReplaceLine {
+			key = "replace\x00" + candidate.Insert
+		}
+		if _, ok := seen[key]; ok {
 			return
 		}
-		seen[candidate.Insert] = struct{}{}
+		seen[key] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
 	// Paths come first: where the line names a file, the user is most likely
@@ -1128,20 +1135,36 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // quiet when several quick commands share a prefix; the list is where they are
 // all named. A command that cannot be typed as it stands is left to the snippet
 // picker, which can ask for its template variables.
+//
+// A quick command is also offered when the line types its name rather than its
+// command (#2020): the name is a label, so accepting that row replaces the typed
+// text with the command instead of continuing it. A line that is a prefix of the
+// command keeps the plain continuation, which is the smaller change to the
+// line and never rewrites what the user typed.
 func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
 	}
 	for _, entry := range state.snippets.list {
-		if !snippetHintCandidate(line, entry.Command) {
-			continue
+		switch {
+		case snippetHintCandidate(line, entry.Command):
+			add(completion.Candidate{
+				Text:    entry.Command,
+				Insert:  entry.Command[len(line):],
+				Desc:    state.messages.Tools.SnippetsTitle,
+				Kind:    completion.KindCommand,
+				Snippet: true,
+			})
+		case snippetNameCandidate(line, entry):
+			add(completion.Candidate{
+				Text:        entry.Command,
+				Insert:      entry.Command,
+				Desc:        entry.Name,
+				Kind:        completion.KindCommand,
+				ReplaceLine: true,
+				Snippet:     true,
+			})
 		}
-		add(completion.Candidate{
-			Text:   entry.Command,
-			Insert: entry.Command[len(line):],
-			Desc:   state.messages.Tools.SnippetsTitle,
-			Kind:   completion.KindCommand,
-		})
 	}
 }
 
@@ -1286,14 +1309,17 @@ func (state *State) completionMove(delta int) {
 	case delta == -1 && list.selected == 0:
 		list.selected = last
 	default:
-		list.selected += delta
+		// Clamp upward steps at the first row; clamp() treats negative indices
+		// as the unselected sentinel for fresh automatic popups.
+		list.selected = max(list.selected+delta, 0)
 	}
 	list.clamp()
 }
 
-// acceptCompletion inserts the selected suffix, and only that. Before typing it
-// drains queued output and rechecks the session, terminal, prompt version and
-// line the list was built from; a mismatch drops the acceptance silently.
+// acceptCompletion appends the selected suffix, or types the whole line of a row
+// that named the typed text. Before typing it drains queued output and rechecks
+// the session, terminal, prompt version and line the list was built from; a
+// mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
 	list := state.completion.list
 	state.closeCompletionList()
@@ -1309,9 +1335,12 @@ func (state *State) acceptCompletion(session *Session) {
 		return
 	}
 	candidate := list.candidates[list.selected]
-	if candidate.Kind == completion.KindPath {
+	switch {
+	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
-	} else {
+	case candidate.ReplaceLine:
+		state.sendReplacement(session, candidate.Insert)
+	default:
 		state.sendSuggestion(session, candidate.Insert, candidate.FromCatalog)
 	}
 	if list.auto {
@@ -1475,10 +1504,18 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 			// focus to this row and take the terminal's keys with it.
 			Role: gfx.RoleOption, SkipTab: true, SkipFocus: true, Selected: selected, Cursor: gfx.PointerCursorHand,
 		})
-		if candidate.Kind == completion.KindPath {
-			icon := lucideIcons[iconFile]
-			if candidate.Dir {
-				icon = lucideIcons[iconFolderOpen]
+		if candidate.Kind == completion.KindPath || candidate.Snippet {
+			// A path and a quick command each carry the glyph their row stands
+			// for: the file or folder, or the lightning the sidebar uses for the
+			// user's quick commands. A command or option borrowed from history
+			// or the catalog gets no invented glyph, and the column they leave
+			// empty keeps every row's text on one line.
+			icon := lucideIcons[iconSnippets]
+			if candidate.Kind == completion.KindPath {
+				icon = lucideIcons[iconFile]
+				if candidate.Dir {
+					icon = lucideIcons[iconFolderOpen]
+				}
 			}
 			iconColor := state.pal.faint
 			switch {
@@ -1534,12 +1571,12 @@ func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
 	return min(width, completionMaxWidth)
 }
 
-// completionShowsIcons reserves the glyph column only when the list has a path
-// row. A command or option gets no invented glyph, and a list without paths
-// keeps its text at the nearer edge.
+// completionShowsIcons reserves the glyph column when any row has one: a path,
+// or one of the user's quick commands. A command or option gets no invented
+// glyph, and a list without any keeps its text at the nearer edge.
 func (state *State) completionShowsIcons() bool {
 	for _, candidate := range state.completion.list.candidates {
-		if candidate.Kind == completion.KindPath {
+		if candidate.Kind == completion.KindPath || candidate.Snippet {
 			return true
 		}
 	}

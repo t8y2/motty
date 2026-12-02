@@ -36,6 +36,10 @@ import (
 type Shell interface {
 	// Drain appends the output received since the last call to dst.
 	Drain(dst []byte) []byte
+	// WatchOutput hands this shell's output wakes to fn until called with nil.
+	// fn may run on the reader goroutine and must not block. Bytes already
+	// waiting are reported before WatchOutput returns.
+	WatchOutput(fn func())
 	// Write queues input for the shell and reports whether it was accepted.
 	Write(p []byte) bool
 	// Resize tells the pty the terminal size: the grid in cells and the text
@@ -219,6 +223,9 @@ type terminal struct {
 	openLink  func(string)
 	clock     func() time.Duration
 	recording terminalRecording
+
+	selectionSnapshotKey terminalSelectionKey
+	selectionSnapshot    *gfx.TextSelection
 	// outputLog streams this terminal's output, stripped of control sequences,
 	// to a file the user picked; see terminal_output_log.go.
 	outputLog terminalOutputLog
@@ -1413,6 +1420,11 @@ func (state *State) pump(session *Session) {
 
 // pumpFor is pump with the time it may spend parsing; see pumpBudget.
 func (state *State) pumpFor(session *Session, budget time.Duration) {
+	// A running transfer reads the shell itself. Draining here would take the
+	// bytes it is waiting for.
+	if session.transfer.ownsRead {
+		return
+	}
 	hidden := state.appAccessBlocked()
 	if !hidden {
 		state.collectShell(session)

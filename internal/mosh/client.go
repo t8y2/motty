@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -46,6 +47,8 @@ type Client struct {
 	server    net.Addr
 	transport *Transport
 	notify    func()
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 
 	done chan struct{}
 	once sync.Once
@@ -355,8 +358,8 @@ func (c *Client) run() {
 			notify = true
 		}
 		c.mu.Unlock()
-		if notify && c.notify != nil {
-			c.notify()
+		if notify {
+			c.notifyOwner()
 		}
 		if len(update) > 0 {
 			// Hand the new output to the owner first, then wait here if it
@@ -461,6 +464,45 @@ func (c *Client) compactActions() {
 	}
 }
 
+func (c *Client) notifyOwner() {
+	if watch := c.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
+	if c.notify != nil {
+		c.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (c *Client) WatchOutput(fn func()) {
+	if fn == nil {
+		c.watch.Store(nil)
+		c.mu.Lock()
+		pending := len(c.output) > 0
+		c.mu.Unlock()
+		if pending && c.notify != nil {
+			c.notify()
+		}
+		return
+	}
+	c.watch.Store(&fn)
+	c.mu.Lock()
+	pending := len(c.output) > 0
+	c.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-c.done:
+		fn()
+	default:
+	}
+}
+
 func (c *Client) wakeRead() {
 	// Setting the read deadline to the present wakes a blocked ReadFrom; the
 	// loop then sees the wake flag (or simply recomputes what is due).
@@ -486,8 +528,6 @@ func (c *Client) finish(err error) {
 		}
 		_ = c.conn.Close()
 		close(c.done)
-		if c.notify != nil {
-			c.notify()
-		}
+		c.notifyOwner()
 	})
 }

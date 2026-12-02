@@ -32,6 +32,7 @@ type localConn struct {
 	status            sshconn.Status
 	dir               string
 	shell             string
+	fallbackShells    []string // alternative default shells when shell is blocked by system policy
 	args              []string // the user's launch arguments for shell, frozen when the connection was made
 	startErr          error
 	wslUser           string
@@ -116,12 +117,13 @@ func (conn *localConn) proxyEnvironment() []string {
 // reporting the shell supports there.
 func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) localshell.Config {
 	shell := localshell.Config{
-		Shell: conn.shell, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
+		Shell: conn.shell, FallbackShells: conn.fallbackShells, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
 	}
 	shell.Env = conn.proxyEnvironment()
 	if config.Command != "" {
+		shell.FallbackShells = nil
 		// A container shell runs the command instead of a login shell. wsl.exe
 		// starts the distribution's /bin/sh with it, and exec leaves the
 		// terminal and its signals to the container's shell.
@@ -276,6 +278,45 @@ func (state *State) openLocalTerminalWith(shell localshell.Choice) *Session {
 		state.pendingDirectory = state.newLocalTerminalDirectory()
 	}
 	return state.createHostSession(host, host.Address)
+}
+
+// defaultLocalShellFallbacks lists alternative local shells to try when the
+// automatically selected default shell is blocked by system policy (for example
+// Windows AppLocker or Software Restriction Policies blocking powershell.exe).
+// Explicit shell choices do not use fallbacks.
+func (state *State) defaultLocalShellFallbacks(primary string) []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	var fallbacks []string
+	add := func(program string) {
+		program = strings.TrimSpace(program)
+		if program == "" {
+			return
+		}
+		if _, wsl := localshell.WSLDistro(program); wsl {
+			return
+		}
+		cleaned := filepath.Clean(program)
+		if primary != "" && strings.EqualFold(filepath.Clean(primary), cleaned) {
+			return
+		}
+		for _, existing := range fallbacks {
+			if strings.EqualFold(filepath.Clean(existing), cleaned) {
+				return
+			}
+		}
+		fallbacks = append(fallbacks, program)
+	}
+	for _, choice := range state.localShellMenu.shells {
+		add(choice.Path)
+	}
+	if comspec := os.Getenv("COMSPEC"); comspec != "" {
+		add(comspec)
+	} else {
+		add("cmd.exe")
+	}
+	return fallbacks
 }
 
 // localSystem is the operating system this program runs on, so the tab wears

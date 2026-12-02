@@ -2,12 +2,13 @@ package workbench
 
 import (
 	"fmt"
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"slices"
 
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 // Broadcast input: while a tab is broadcasting, what the user types into one of

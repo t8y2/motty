@@ -96,8 +96,19 @@ func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, 
 	t.scrollDrag.Content = area.Content.Height
 	t.scrollDrag.Viewport = area.Viewport.Height
 	t.scrollDrag.Offset = area.OffsetY
+	before := t.scrollDrag.Offset
 	frame := base.Frame{Surface: canvas}
 	frame.DragScrollbar(&t.scrollDrag, t.parts.At(terminalPartScrollbar), area, base.AxisY)
+	if t.scrollDrag.Offset == before {
+		// The gesture did not move the thumb, so there is nothing to apply.
+		// Reading the offset back anyway would relate the presented snapshot
+		// to the live scrollback. While a synchronized update holds a frame
+		// the two grow apart: history inserted behind the held frame (a
+		// program streaming output with DEC 2026) would scroll the live view
+		// back by that many lines and leave the program's input line out of
+		// sight.
+		return
+	}
 	rows := int(math.Round(float64(t.scrollDrag.Offset / state.cellHeight)))
 	if want := screen.Scrollback() - rows; want != screen.ViewOffset() {
 		screen.Scroll(want - screen.ViewOffset())

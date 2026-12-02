@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"motty/internal/cloudsync"
 )
 
 func TestApprovedRemoteHTTPTransfersTheEncryptedFile(t *testing.T) {
@@ -435,5 +437,137 @@ func TestUploadAndDownloadRunOverHTTPSWithHTTP2(t *testing.T) {
 	}
 	if got, gotTag, err := c.Get(ctx); err != nil || string(got) != "sealed bytes" || gotTag != tag {
 		t.Fatalf("get: %q %q, %v", got, gotTag, err)
+	}
+}
+
+// apacheDAV is Apache's mod_dav, which InfiniCLOUD's WebDAV is: it answers a
+// strong ETag with the strong comparison of If-Match, a weak ETag with the weak
+// comparison of the WebDAV If header, and hands out weak ETags for the files it
+// has just written. The fixture keeps every tag weak so the case does not depend
+// on how long the test takes.
+func apacheDAV(t *testing.T) (*httptest.Server, *fakeServer) {
+	t.Helper()
+	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		switch r.Method {
+		case "MKCOL":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			if r.Header.Get("If-None-Match") == "*" && state.files[r.URL.Path] != nil {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			if match := r.Header.Get("If-Match"); match != "" {
+				// Strong comparison: a weak entity tag never equals a strong one.
+				if state.files[r.URL.Path] == nil || match != strconv.Quote("v"+strconv.Itoa(state.version)) {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			if condition := r.Header.Get("If"); condition != "" {
+				// (["W/"v1"]) compares the opaque tags, as RFC 4918 allows.
+				inside := strings.TrimSuffix(strings.TrimPrefix(condition, "(["), "])")
+				want := "W/" + strconv.Quote("v"+strconv.Itoa(state.version))
+				if state.files[r.URL.Path] == nil || strings.TrimPrefix(inside, "W/") != strings.TrimPrefix(want, "W/") {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			state.files[r.URL.Path] = body
+			state.version++
+			w.Header().Set("ETag", "W/"+strconv.Quote("v"+strconv.Itoa(state.version)))
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			body, ok := state.files[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", "W/"+strconv.Quote("v"+strconv.Itoa(state.version)))
+			w.Write(body)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, state
+}
+
+// A weak ETag can never satisfy If-Match, which compares strongly, so every
+// upload of a change failed with "another device changed the file" while the
+// file on the server stayed where it was. The WebDAV If header compares it the
+// way the server allows and lets the upload through.
+func TestAWeakETagFromTheServerStillUploads(t *testing.T) {
+	server, _ := apacheDAV(t)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	if _, err := c.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	data, tag, err := c.Get(ctx)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("get: %q, %v", data, err)
+	}
+	if !strings.HasPrefix(tag, "W/") {
+		t.Fatalf("the fixture's tag %q is not weak", tag)
+	}
+	if _, err := c.Put(ctx, []byte("two"), tag); err != nil {
+		t.Fatalf("uploading a change over a weak ETag: %v", err)
+	}
+	if got, _, _ := c.Get(ctx); string(got) != "two" {
+		t.Fatalf("the server holds %q", got)
+	}
+	if _, err := c.Put(ctx, []byte("three"), tag); !errors.Is(err, ErrChanged) {
+		t.Fatalf("a stale weak upload gave %v", err)
+	}
+}
+
+// A server that keeps the file but names no version for it (r2-webdav sends
+// neither ETag nor Last-Modified) cannot be asked to create the file again. The
+// empty tag used to mean "no file", so every upload of a change was refused and
+// the file on the server never moved.
+func TestAFileTheServerGivesNoVersionForIsReplacedRatherThanRecreated(t *testing.T) {
+	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		switch r.Method {
+		case "MKCOL":
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodPut:
+			if r.Header.Get("If-None-Match") == "*" && state.files[r.URL.Path] != nil {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			state.files[r.URL.Path], _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated) // no ETag
+		case http.MethodGet:
+			body, ok := state.files[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Write(body) // no ETag, no Last-Modified
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	if _, err := c.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	_, tag, err := c.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag != cloudsync.NoVersion {
+		t.Fatalf("the tag of a file the server does not version: %q", tag)
+	}
+	if _, err := c.Put(ctx, []byte("two"), tag); err != nil {
+		t.Fatalf("uploading a change to a file the server does not version: %v", err)
+	}
+	if got, _, _ := c.Get(ctx); string(got) != "two" {
+		t.Fatalf("the server holds %q", got)
 	}
 }

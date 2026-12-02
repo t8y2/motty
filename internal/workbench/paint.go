@@ -1844,7 +1844,12 @@ func (state *State) declareHostsToolbar(c ui.C, width float32, plan hostsHeaderP
 			if state.search.RuneCount() > 0 && !state.hostSort.enabled {
 				field = field.Action(lucideIcons[iconClose], m.SearchClear)
 				if field.ActionClicked() {
-					state.clearSearch()
+					// The toolbar is declared after the host Tree, whose rows
+					// are already declared from this query. Clearing them here
+					// would repaint those rows as other rows (#2059): the slots
+					// a row painter kept belong to the rows it declared, so the
+					// clear runs after the paint, as a menu's action does.
+					c.After(func() { state.clearSearch() })
 				}
 			}
 		})
