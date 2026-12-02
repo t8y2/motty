@@ -650,7 +650,7 @@ var ChineseMessages = Messages{
 	FieldPort:                            "端口",
 	FieldTags:                            "标签",
 	FieldTagsPlaceholder:                 "选择或输入标签",
-	FieldHostNotes:                       "描述 / 备注",
+	FieldHostNotes:                       "备注",
 	FieldHostNotesPlaceholder:            "填写使用说明、部署应用或其它人员使用信息…",
 	HostTagsEmpty:                        "暂无标签，输入即可创建",
 	HostGroupsEmpty:                      "暂无匹配分组，输入即可创建",
