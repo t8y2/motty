@@ -135,7 +135,7 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 	// Going up and choosing it from the list returns to it.
 	state.Click(hitSFTPUp)
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test" })
-	state.Click(hitSFTPBookmarkList)
+	sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(false)
 	if !view.bookmarksOpen {
 		t.Fatal("the list did not open")
 	}

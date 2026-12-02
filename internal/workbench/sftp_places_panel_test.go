@@ -52,17 +52,26 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				// One press on the star opens the favorites menu; its first row bookmarks
+				// the current folder.
 				click(hitSFTPLocalStar)
-				other := sftpPlaceBrowser{owner: state, session: session, view: &sftpView{lfolder: sftpFolder{path: dir}}}
-				if !other.directoryFavorite(true) || files.path != "/home/test" {
-					t.Fatal("local favorites were not shared without moving the server pane")
-				}
-				click(hitSFTPLocalPlaces)
 				if err := preview.Driver().Pump(); err != nil {
 					t.Fatal(err)
 				}
 				if !files.bookmarksOpen {
 					t.Fatal("sidebar local locations did not open")
+				}
+				dualClickMenuLabel(t, preview, state.messages.SFTPWindow.FavoriteAdd)
+				other := sftpPlaceBrowser{owner: state, session: session, view: &sftpView{lfolder: sftpFolder{path: dir}}}
+				if !other.directoryFavorite(true) || files.path != "/home/test" {
+					t.Fatal("local favorites were not shared without moving the server pane")
+				}
+				click(hitSFTPLocalStar)
+				if err := preview.Driver().Pump(); err != nil {
+					t.Fatal(err)
+				}
+				if !files.bookmarksOpen {
+					t.Fatal("sidebar local locations did not reopen")
 				}
 				files.places.locations = []sftpLocalPlace{{kind: localPlaceDocuments, path: child}, {kind: localPlaceDrive, path: dir}}
 				if err := preview.Rest(); err != nil {
@@ -81,7 +90,7 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 				if files.lfolder.path != child || files.path != "/home/test" || files.bookmarksOpen {
 					t.Fatal("sidebar shortcut did not navigate its local pane")
 				}
-				click(hitSFTPLocalPlaces)
+				click(hitSFTPLocalStar)
 				if err := preview.Driver().Pump(); err != nil {
 					t.Fatal(err)
 				}
@@ -89,7 +98,7 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 				if files.lfolder.path != dir {
 					t.Fatal("sidebar local favorite did not reopen")
 				}
-				click(hitSFTPLocalPlaces)
+				click(hitSFTPLocalStar)
 				if err := preview.Keys("escape"); err != nil {
 					t.Fatal(err)
 				}
@@ -98,10 +107,14 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 				}
 				click(hitSFTPPaneToggle)
 				click(hitSFTPBookmarkToggle)
+				if err := preview.Driver().Pump(); err != nil {
+					t.Fatal(err)
+				}
+				dualClickMenuLabel(t, preview, state.messages.SFTPWindow.FavoriteAdd)
 				if files.local || len((sftpPlaceBrowser{owner: state, session: session, view: files}).directoryFavorites()) != 1 {
 					t.Fatal("server favorite was not independent of local favorites")
 				}
-				click(hitSFTPBookmarkList)
+				click(hitSFTPBookmarkToggle)
 				terminal := state.workspacePixelBounds(gfx.Size{Width: 1400, Height: 900})
 				if err := preview.Click(terminal.X+terminal.Width/2, terminal.Y+terminal.Height/2); err != nil {
 					t.Fatal(err)
@@ -127,7 +140,7 @@ func TestSFTPPanelPlacesScrollbarDoesNotScrollTheFileListOrDismiss(t *testing.T)
 		t.Fatal(err)
 	}
 	defer preview.Close()
-	trigger, ok := findSnapshotHit(preview.Snapshot(), contextID(hitSFTPLocalPlaces))
+	trigger, ok := findSnapshotHit(preview.Snapshot(), contextID(hitSFTPLocalStar))
 	if !ok {
 		t.Fatal("missing local places trigger")
 	}

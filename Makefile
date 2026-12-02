@@ -1,4 +1,4 @@
-.PHONY: dev run head gtk check test-dev race race-workbench race-heavy race-rest audit
+.PHONY: dev run devcheck head gtk check test-dev race race-workbench race-heavy race-rest audit
 
 RACE_PACKAGES = \
 	./cmd/motty \
@@ -69,6 +69,11 @@ dev:
 run:
 	tools/dev.sh --once
 
+# One iteration after a file-panel change: drop the cached test results and the
+# previous development build, test the panel, then launch motty-dev.
+devcheck:
+	tools/dev_check.sh
+
 # The headless build used to iterate the interface includes the dev-tagged
 # component gallery; the release build does not.
 head:
@@ -93,7 +98,7 @@ check:
 	go test ./... -count=1
 	cd third_party/golang.org/x/crypto && go test ./ssh -count=1
 	$(MAKE) test-dev
-	bash -n tools/dev.sh tools/dev_launch.sh tools/macos_dev_signing.sh \
+	bash -n tools/dev.sh tools/dev_check.sh tools/dev_launch.sh tools/macos_dev_signing.sh \
 		tools/macos_dev_signing_integration_test.sh
 	bash tools/dev_launch_test.sh
 	bash tools/macos_dev_signing_test.sh

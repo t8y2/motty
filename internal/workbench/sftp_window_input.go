@@ -794,16 +794,8 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.owner.clickTransferTask(action, w.view)
 		return
 	}
-	if id == hitSFTPBookmarkList {
-		w.openDirectoryPlaces(false)
-		return
-	}
-	if id == hitSFTPLocalPlaces {
-		w.openDirectoryPlaces(true)
-		return
-	}
 	if id == hitSFTPLocalStar {
-		w.toggleDirectoryFavorite(true)
+		w.owner.clickDirectoryFavoriteStar(&w.session, w.view, true)
 		return
 	}
 	if id == hitSFTPLocationProfiles {
@@ -811,7 +803,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPBookmarkToggle {
-		w.toggleDirectoryFavorite(false)
+		w.owner.clickDirectoryFavoriteStar(&w.session, w.view, false)
 		return
 	}
 	if id == hitSFTPBrowseSync {

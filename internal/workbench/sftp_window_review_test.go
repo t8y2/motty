@@ -215,7 +215,7 @@ func TestSFTPWindowToolbarAndNativeFileActions(t *testing.T) {
 	}
 	w.navigate(false, "/home/test/docs")
 	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test/docs" })
-	w.click(hitSFTPBookmarkList)
+	w.openDirectoryPlaces(false)
 	view.Driver().Pump()
 	view.Rest()
 	mark := dualHitLabel(t, view, "/home/test")

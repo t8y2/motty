@@ -30,7 +30,6 @@ import (
 var (
 	hitSFTPNewLink         = tree.ID(sftpHits, "sftp-new-link")
 	hitSFTPBookmarkToggle  = tree.ID(sftpHits, "sftp-bookmark-toggle")
-	hitSFTPBookmarkList    = tree.ID(sftpHits, "sftp-bookmark-list")
 	hitSFTPBookmarkDismiss = tree.ID(sftpHits, "sftp-bookmark-dismiss")
 	hitSFTPExtract         = tree.ID(sftpHits, "sftp-extract")
 	hitSFTPExtractDirect   = tree.ID(sftpHits, "sftp-extract-direct")
@@ -108,13 +107,9 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 	case id == hitSFTPNewLink && !view.busy:
 		state.openSFTPLinkDialog(view)
 	case id == hitSFTPBookmarkToggle:
-		sftpPlaceBrowser{owner: state, session: session, view: view}.toggleDirectoryFavorite(false)
+		state.clickDirectoryFavoriteStar(session, view, false)
 	case id == hitSFTPLocalStar:
-		sftpPlaceBrowser{owner: state, session: session, view: view}.toggleDirectoryFavorite(true)
-	case id == hitSFTPBookmarkList:
-		sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(false)
-	case id == hitSFTPLocalPlaces:
-		sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(true)
+		state.clickDirectoryFavoriteStar(session, view, true)
 	case id == hitSFTPBookmarkDismiss:
 		view.bookmarksOpen = false
 	case id == hitSFTPExtract && !view.busy && !view.extracting:
