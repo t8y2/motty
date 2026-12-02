@@ -278,13 +278,28 @@ func TestOpenCodeV2BuilderUsesPrivateServerAndNativeConfig(t *testing.T) {
 	if !ok || !foreign.Disabled || len(foreign.Headers) != 0 {
 		t.Fatalf("foreign server not inert: %+v", foreign)
 	}
-	for _, want := range []string{"OPENCODE_DB=:memory:", "OPENCODE_DISABLE_PROJECT_CONFIG=1"} {
+	for _, want := range []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1"} {
 		if !strings.Contains(strings.Join(cmd.env, " "), want) {
 			t.Errorf("missing V2 isolation env %q", want)
 		}
 	}
+	// V2 keeps credentials in its database, so a session that points
+	// OPENCODE_DB elsewhere cannot see the account the user signed in with.
+	if strings.Contains(strings.Join(cmd.env, " "), "OPENCODE_DB") {
+		t.Error("V2 run redirected the credential database")
+	}
 	if strings.Contains(strings.Join(cmd.env, " "), "OPENCODE_PURE") {
 		t.Error("removed V2 variable still set")
+	}
+}
+
+func TestOpenCodeV2ProbeKeepsDatabaseOutOfTheWay(t *testing.T) {
+	env := strings.Join(openCodeV2ProbeEnv(openCodeV2ProbeConfig()), " ")
+	if !strings.Contains(env, "OPENCODE_DB=:memory:") {
+		t.Fatal("capability probe would read or write the user's database")
+	}
+	if !strings.Contains(env, "OPENCODE_DISABLE_PROJECT_CONFIG=1") {
+		t.Fatal("capability probe would load project config")
 	}
 }
 
