@@ -34,6 +34,7 @@ func integrateWindowsShell(config Config, program, inheritedPrompt string) Confi
 		// PowerShell is left with.
 		config.Args = append(slices.Clone(config.UserArgs), "-NoExit", "-EncodedCommand", encodePowerShellCommand(script))
 		config.UserArgs = nil
+		config.Integrated = true
 	case "cmd.exe":
 		prompt := inheritedPrompt
 		for _, entry := range config.Env {
@@ -48,6 +49,7 @@ func integrateWindowsShell(config Config, program, inheritedPrompt string) Confi
 		// characters must not become executable CMD syntax.
 		prefix := "$e]133;A;motty=" + token + "$e\\$e]9;9;$P$e\\"
 		config.Env = append(append([]string(nil), config.Env...), "PROMPT="+prefix+prompt+"$e]133;B;motty="+token+"$e\\")
+		config.Integrated = true
 	}
 	return config
 }

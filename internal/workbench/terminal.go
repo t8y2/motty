@@ -1322,6 +1322,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.decoder.Reset()
 	}
 	t.shell = shell
+	if reporter, ok := shell.(interface{ Integrated() bool }); ok {
+		t.integrated = reporter.Integrated()
+	}
 	t.shellSize = state.terminalSize(t.screen.Size())
 	t.shellWaiting = false
 	t.shellOpened = state.now()

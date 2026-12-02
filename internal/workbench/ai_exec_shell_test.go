@@ -12,6 +12,7 @@ import (
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/shellkind"
+	"motty/internal/sshconn"
 )
 
 // kindShell is a shell that says which family it is, as real shells do.
@@ -527,5 +528,47 @@ func TestAssistantExecDoesNotMarkTheUsersOutputWhileItWaits(t *testing.T) {
 	}
 	if typed := shell.typed(); typed != "" {
 		t.Fatalf("the command was typed before the prompt was ready: %q", typed)
+	}
+}
+
+type integratedShell struct {
+	*fakeShell
+	integrated bool
+}
+
+func (shell integratedShell) Integrated() bool { return shell.integrated }
+
+func TestShellOpenedClearsIntegratedForUnintegratedLocalShell(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	session := &state.sessions[0]
+	session.term.integrated = true
+	session.term.folderIntegrationSeen = false
+	session.term.promptStarted = false
+	session.term.promptReady = false
+	session.term.inputLine = false
+
+	state.shellOpened(session, integratedShell{fakeShell: shell, integrated: false}, nil)
+	if session.term.integrated {
+		t.Fatal("shellOpened left integrated=true for an unintegrated shell")
+	}
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "pwd"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	if !exec.sent || len(exec.pending) != 0 {
+		t.Fatalf("unintegrated local shell queued instead of sending: sent=%v pending=%q", exec.sent, exec.pending)
+	}
+}
+
+func TestLocalShellConfigMarksIntegratedOnlyWhenWrapped(t *testing.T) {
+	report := sshconn.ShellConfig{IntegrateShell: true, IntegrationToken: "tok"}
+	if got := (&localConn{shell: "/bin/zsh"}).shellConfig(report, "darwin"); !got.Integrated {
+		t.Fatal("darwin /bin/zsh without user args should be marked Integrated")
+	}
+	if got := (&localConn{shell: "/bin/zsh", args: []string{"-f"}}).shellConfig(report, "darwin"); got.Integrated {
+		t.Fatal("darwin /bin/zsh with user args must not be marked Integrated")
+	}
+	if got := (&localConn{shell: "/opt/homebrew/bin/fish"}).shellConfig(report, "darwin"); got.Integrated {
+		t.Fatal("darwin fish must not be marked Integrated")
 	}
 }
