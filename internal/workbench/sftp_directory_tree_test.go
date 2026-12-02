@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -296,7 +297,7 @@ func TestSFTPDirectoryTreeRefreshPrunesRemovedNodes(t *testing.T) {
 	tree.requests = map[uint64]string{1: descendant.path}
 	tree.selectedPath = descendant.path
 
-	w.view.setDirectoryTreeChildren(tree, true, root, nil, false)
+	w.view.setDirectoryTreeChildren(tree, true, root, nil)
 	if tree.nodes[directoryTreePathKey(true, removed.path)] != nil ||
 		tree.nodes[directoryTreePathKey(true, descendant.path)] != nil ||
 		len(tree.requests) != 0 {
@@ -321,10 +322,10 @@ func TestSFTPDirectoryTreeRejectsLateLocalResultForRecreatedPath(t *testing.T) {
 	}
 	tree.selectedPath = root.path
 
-	w.view.setDirectoryTreeChildren(tree, true, root, nil, false)
+	w.view.setDirectoryTreeChildren(tree, true, root, nil)
 	w.view.setDirectoryTreeChildren(tree, true, root, []sftpclient.Entry{
 		{Name: oldNode.name, Mode: os.ModeDir | 0o755},
-	}, false)
+	})
 	replacement := root.children[0]
 	if replacement == oldNode {
 		t.Fatal("same-name refresh did not create a replacement node")
@@ -332,7 +333,7 @@ func TestSFTPDirectoryTreeRejectsLateLocalResultForRecreatedPath(t *testing.T) {
 
 	w.view.applyLocalDirectoryTreeResult(tree, oldNode, tree.generation, oldNode.requestID, oldNode.path, []sftpclient.Entry{
 		{Name: "stale-child", Mode: os.ModeDir | 0o755},
-	}, false, nil)
+	}, nil)
 	if replacement.loaded || len(replacement.children) != 0 {
 		t.Fatal("a late result for the removed node populated its same-name replacement")
 	}
@@ -591,5 +592,32 @@ func TestSFTPLocationProfileButtonsOpenOnFirstClick(t *testing.T) {
 	view.Rest()
 	if !w.bookmark.open {
 		t.Fatal("the first click on the profiles button did not open the editor")
+	}
+}
+
+// BenchmarkSetDirectoryTreeChildrenLarge measures a folder with more entries
+// than the tree shows: 2000 folders and 23000 files, so the cap discards about
+// 5000 of them after the folders-first sort.
+func BenchmarkSetDirectoryTreeChildrenLarge(b *testing.B) {
+	_, session, _, _ := openTestSFTP(b)
+	view := session.files
+	tree := &view.directoryTree[0]
+	tree.enabled = true
+	root := &sftpTreeNode{path: "/big", name: "big", expanded: true}
+	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, "/big"): root}
+	view.lfolder.path = "/big"
+	entries := make([]sftpclient.Entry, 0, 25000)
+	for i := 0; i < 2000; i++ {
+		entries = append(entries, sftpclient.Entry{Name: fmt.Sprintf("folder-%04d", i), Mode: os.ModeDir | 0o755})
+	}
+	for i := 0; i < 23000; i++ {
+		entries = append(entries, sftpclient.Entry{Name: fmt.Sprintf("file-%05d.txt", i), Mode: 0o644, Size: int64(i)})
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		root.children = nil
+		tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, "/big"): root}
+		view.setDirectoryTreeChildren(tree, true, root, entries)
 	}
 }

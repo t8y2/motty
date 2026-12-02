@@ -1176,6 +1176,9 @@ func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
 	state.sftpFollowOff = true
 	if w := open(); w.view.path != "/home/test" {
 		t.Fatalf("with following off the window opened in %q, want the server's start /home/test", w.view.path)
+	}
+}
+
 // waitExpandWindowTreePath walks the window's tree down to target, loading each
 // ancestor on the way, and returns the target's node.
 func waitExpandWindowTreePath(t *testing.T, state *State, w *sftpWindow, target string) *sftpTreeNode {
@@ -1243,4 +1246,42 @@ func TestSFTPWindowDirectoryTreeRightClickLeavesTheFolderAlone(t *testing.T) {
 	if directory := w.view.menuEntryDirectory(true, w.folder(true).path); directory != branch {
 		t.Fatalf("the window menu acts in %q, want %q", directory, branch)
 	}
+}
+
+func TestSFTPWindowDirectoryTreeKeyboardActsOnTheFocusedRow(t *testing.T) {
+	state, w, _, host, localDir := dualSFTPFixture(t, 1)
+	w.click(sftpWindowTreeToggle[0])
+	branch := filepath.Join(localDir, "tree")
+	node := waitExpandWindowTreePath(t, state, w, branch)
+	node.expanded = true
+	w.view.loadDirectoryTreeNode(0, node)
+	leafPath := filepath.Join(branch, "leaf.txt")
+	waitDirectoryTree(t, state, w, host.windows[0].view, func() bool {
+		return directoryTreeTestNode(w, true, leafPath) != nil && directoryTreeIndex(w, true, leafPath) >= 0
+	})
+	leafIndex := directoryTreeIndex(w, true, leafPath)
+	if leafIndex < 0 {
+		t.Fatal("the leaf is not a visible window tree row")
+	}
+
+	// F2 renames the focused leaf, acting in the row's own parent.
+	if result := w.key(gfx.KeyEvent{Target: w.directoryTree[0].tree.RowID(leafIndex), Key: gfx.KeyF2}); !result.Handled {
+		t.Fatal("F2 on a focused window tree row was not handled")
+	}
+	if w.view.rename == nil || w.view.rename.directory != branch || w.view.rename.original != "leaf.txt" {
+		t.Fatalf("F2 opened a rename of %q in %q, want leaf.txt in %q", w.view.rename.original, w.view.rename.directory, branch)
+	}
+	w.view.rename = nil
+	w.view.menuEntrySet, w.view.menuEntryPanel = false, false
+	w.view.menuDirectory = [2]string{}
+
+	// Enter on the branch enters it, as the row's double click does.
+	branchIndex := directoryTreeIndex(w, true, branch)
+	if branchIndex < 0 {
+		t.Fatal("the branch is not a visible window tree row")
+	}
+	if result := w.key(gfx.KeyEvent{Target: w.directoryTree[0].tree.RowID(branchIndex), Key: gfx.KeyEnter}); !result.Handled {
+		t.Fatal("Enter on a focused window tree row was not handled")
+	}
+	dualWait(t, state, w, host.windows[0].view, func() bool { return w.view.lfolder.path == branch })
 }

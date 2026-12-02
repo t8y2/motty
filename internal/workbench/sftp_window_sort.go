@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"cmp"
+	"motty/internal/sftpclient"
 	"slices"
 	"strings"
 )
@@ -126,4 +127,61 @@ func compareSFTPOwnership(a, b string, aid, bid uint32, aKnown, bKnown bool) int
 		return strings.Compare(a, b)
 	}
 	return cmp.Compare(aid, bid)
+}
+
+// compareSFTPEntries orders two entries the column sort does: folders always
+// first, then the chosen column, then the name. Descending flips everything
+// but the folders-first grouping, exactly as the list's own sort does.
+func compareSFTPEntries(left, right sftpclient.Entry, order sftpWindowSort) int {
+	if left.IsDir() != right.IsDir() {
+		if left.IsDir() {
+			return -1
+		}
+		return 1
+	}
+	result := 0
+	switch sftpColumnKey(order.column) {
+	case sftpColumnSize:
+		result = cmp.Compare(left.Size, right.Size)
+	case sftpColumnModified:
+		result = left.ModTime.Compare(right.ModTime)
+	case sftpColumnOwner:
+		result = compareSFTPOwnership(left.Owner, right.Owner, left.UID, right.UID, left.HasOwner, right.HasOwner)
+	case sftpColumnGroup:
+		result = compareSFTPOwnership(left.Group, right.Group, left.GID, right.GID, left.HasOwner, right.HasOwner)
+	default:
+		result = strings.Compare(strings.ToLower(left.Name), strings.ToLower(right.Name))
+	}
+	if result == 0 {
+		result = strings.Compare(strings.ToLower(left.Name), strings.ToLower(right.Name))
+	}
+	if order.descending {
+		return -result
+	}
+	return result
+}
+
+// resortDirectoryTree reorders every loaded branch the way the folder's column
+// sort now orders the file list, so the tree keeps matching it until its next
+// listing replaces the order anyway.
+func (view *sftpView) resortDirectoryTree(local bool) {
+	side := sideIndex(local)
+	tree := &view.directoryTree[side]
+	if !tree.enabled {
+		return
+	}
+	order := view.folder(local).sortOrder
+	var walk func(node *sftpTreeNode)
+	walk = func(node *sftpTreeNode) {
+		slices.SortStableFunc(node.children, func(a, b *sftpTreeNode) int {
+			return compareSFTPEntries(a.row.entry, b.row.entry, order)
+		})
+		for _, child := range node.children {
+			walk(child)
+		}
+	}
+	for _, root := range tree.roots {
+		walk(root)
+	}
+	view.invalidate()
 }

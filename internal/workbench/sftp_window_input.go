@@ -791,6 +791,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 			order := &w.ui.sort[side]
 			order.toggle(column)
 			w.sortFolder(side == 0)
+			w.view.resortDirectoryTree(side == 0)
 			w.ui.offset[side] = 0
 			return
 		}
@@ -1212,6 +1213,44 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		// Tabbing through rows to reach another control does not move the
 		// side the toolbar actions apply to.
 		w.activeLocal, w.view.local = local, local
+	}
+	if !row && event.Key != gfx.KeyTab {
+		// A tree row under the keyboard takes the row actions, through the
+		// same subject override its right-click menu installs.
+		if node, side, onTree := w.directoryTreeNodeAt(event.Target); onTree {
+			w.activeLocal, w.view.local = side == 0, side == 0
+			w.view.menuEntry, w.view.menuEntrySet, w.view.menuEntryPanel = node.row, true, false
+			w.view.menuDirectory[side] = path.Dir(node.path)
+			tree := &w.view.directoryTree[side]
+			tree.selectedPath, tree.revealSelected = node.path, false
+			switch event.Key {
+			case gfx.KeyEnter:
+				w.openEntryEntry(side == 0, node.row.entry)
+				return handled
+			case gfx.KeyF2:
+				if !event.Repeat && event.Modifiers == 0 {
+					if w.owner.beginSFTPRename(w.view) {
+						return handled
+					}
+					w.view.menuEntrySet, w.view.menuEntryPanel = false, false
+					w.view.menuDirectory = [2]string{}
+				}
+			case gfx.KeyDelete:
+				if w.activeLocal {
+					if w.view.localBusy || w.pendingLocal != "" || w.browse.pending != nil {
+						return handled
+					}
+				} else if w.view.busy || !w.connected() {
+					return handled
+				}
+				w.cancelDrag()
+				w.owner.openSFTPDialog(w.view, sftpDialogDelete)
+				return handled
+			default:
+				w.view.menuEntrySet, w.view.menuEntryPanel = false, false
+				w.view.menuDirectory = [2]string{}
+			}
+		}
 	}
 	folder := w.folder(w.activeLocal)
 	switch event.Key {

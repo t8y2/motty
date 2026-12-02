@@ -292,7 +292,9 @@ func (state *State) declareSFTPPanel(c ui.C) {
 					folder.rememberSelection()
 					state.applySFTPFilter(view, folder, false)
 				}
-				if sftpSearchAvailable(view, local) {
+				// The subfolder search re-filters the list's rows; the tree
+				// filters its own loaded rows and has no deep search.
+				if sftpSearchAvailable(view, local) && !treeMode {
 					style := iconButtonQuiet
 					if folder.deep {
 						style = iconButtonActive
@@ -1832,9 +1834,7 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 			rows.add(components.ContextMenuItem{ID: sftpRecentHits.At(index), Label: folder.displayFilename(directory), Hint: folder.displayFilename(directory), Disabled: !ready, Selected: directory == folder.path})
 		}
 	}
-	if !view.directoryTree[sideIndex(view.local)].enabled {
-		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
-	}
+	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFilter, Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
 	rows.add(components.ContextMenuItem{ID: hitSFTPHeaderDirectoryTree, Label: m.SFTPWindow.ShowDirectoryTree, Icon: lucideIcons[iconDirectoryTree], Kind: components.ContextMenuCheckbox, Checked: state.sftpDirectoryTree})
 	if !state.sftpHeaderToolShown(hitSFTPFollowToggle) {
 		rows.add(components.ContextMenuItem{ID: hitSFTPHeaderFollow, Label: tools.FilesFollow, Icon: lucideIcons[iconFollowFolder], Kind: components.ContextMenuCheckbox, Checked: !state.sftpFollowOff})

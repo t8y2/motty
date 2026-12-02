@@ -141,7 +141,7 @@ func TestSFTPDirectoryTreeClosingDockedViewRetiresGenerations(t *testing.T) {
 	if len(remoteTree.requests) != 0 || localNode.loading || remoteNode.loading {
 		t.Fatal("closing retained pending directory tree reads")
 	}
-	view.applyLocalDirectoryTreeResult(localTree, localNode, localGeneration-1, 7, localNode.path, []sftpclient.Entry{{Name: "stale", Mode: os.ModeDir}}, false, nil)
+	view.applyLocalDirectoryTreeResult(localTree, localNode, localGeneration-1, 7, localNode.path, []sftpclient.Entry{{Name: "stale", Mode: os.ModeDir}}, nil)
 	view.acceptDirectoryTreeResult(sftpclient.Result{Operation: sftpclient.OperationList, Path: remoteNode.path, ListID: remoteNode.requestID})
 	if len(localNode.children) != 0 || len(remoteNode.children) != 0 {
 		t.Fatal("a closed docked view accepted a late directory tree result")
@@ -373,19 +373,19 @@ func TestSFTPDirectoryTreeNewerListingSupersedesLocalDisclosure(t *testing.T) {
 	node := &sftpTreeNode{path: directory, loading: true, requestID: 7}
 	tree.nodes = map[string]*sftpTreeNode{directoryTreePathKey(true, directory): node}
 	w.view.observeDirectoryTreeListing(true, directory, []sftpclient.Entry{{Name: "new", Mode: os.ModeDir}})
-	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 7, directory, nil, false, nil)
+	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 7, directory, nil, nil)
 	if len(node.children) != 1 || node.children[0].name != "new" {
 		t.Fatal("an older local disclosure read overwrote the newer main listing")
 	}
 	// A second read of the same node also supersedes the first, even before
 	// either result has reached the window thread.
 	node.requestID, node.loading = 9, true
-	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 8, directory, nil, false, nil)
+	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 8, directory, nil, nil)
 	if !node.loading || len(node.children) != 1 {
 		t.Fatal("an older read finished a newer read of the same node")
 	}
 	w.view.close()
-	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 9, directory, nil, false, nil)
+	w.view.applyLocalDirectoryTreeResult(tree, node, tree.generation, 9, directory, nil, nil)
 	if len(node.children) != 1 {
 		t.Fatal("a closed view accepted a late local read")
 	}

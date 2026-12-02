@@ -141,6 +141,9 @@ func TestSFTPPanelDirectoryTreeFollowsHiddenFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Windows reads hidden from the file attribute, not the dot prefix; mark
+	// the entry so every platform agrees it is hidden.
+	markLocalHidden(t, filepath.Join(root, ".config"))
 	view := openLocalPane(t, state, session, root)
 	state.toggleSFTPDirectoryTree(view)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
@@ -460,8 +463,10 @@ func TestSFTPPanelDirectoryTreeToggleUsesSharedSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	historyDriverClick(t, driver, contextID(hitSFTPHeaderMore))
-	if hasFilterItem() {
-		t.Fatal("tree mode still exposes the ineffective list filter")
+	// The filter now narrows the tree's own loaded rows, so the menu keeps
+	// offering it in tree mode too.
+	if !hasFilterItem() {
+		t.Fatal("tree mode does not expose the filter in the More menu")
 	}
 	treeItem = gfx.Hit{}
 	for _, hit := range driver.Snapshot().Hits {
@@ -851,4 +856,119 @@ func TestSFTPPanelDirectoryTreeRightClickLeavesThePanelFolderAlone(t *testing.T)
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("the refresh did not settle: local=%t active.path=%q lfolder=%q view.path=%q", view.local, view.active().path, view.lfolder.path, view.path)
+}
+
+func TestSFTPPanelDirectoryTreeKeyboardActsOnTheFocusedRow(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := filepath.Join("/tmp", fmt.Sprintf("motty-tree-key-%d", os.Getpid()))
+	nested := filepath.Join(root, "nested")
+	t.Cleanup(func() { os.RemoveAll(root) })
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "leaf.txt"), []byte("leaf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	tree := &view.directoryTree[0]
+	node := waitExpandLocalTreePath(t, state, view, nested)
+	node.expanded = true
+	view.loadDirectoryTreeNode(0, node)
+	leafPath := filepath.Join(nested, "leaf.txt")
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, leafPath)] != nil
+	})
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	rowOf := func(path string) int {
+		for i, row := range tree.visible {
+			if sameDirectoryTreePath(true, row.node.path, path) {
+				return i
+			}
+		}
+		return -1
+	}
+	// F2 renames the focused leaf, acting in the row's own parent.
+	leafIndex := rowOf(leafPath)
+	if leafIndex < 0 {
+		t.Fatal("the nested leaf is not a visible tree row")
+	}
+	leafTarget := tree.tree.RowID(leafIndex)
+	if result, handled := state.sftpKey(gfx.KeyEvent{Target: leafTarget, Key: gfx.KeyF2}); !handled || !result.Handled {
+		t.Fatal("F2 on a focused tree row was not handled")
+	}
+	if view.rename == nil || view.rename.directory != nested || view.rename.original != "leaf.txt" {
+		t.Fatalf("F2 opened a rename of %q in %q, want leaf.txt in %q", view.rename.original, view.rename.directory, nested)
+	}
+	view.rename = nil
+	state.clearSFTPMenuEntry()
+
+	// Enter on the nested folder enters it, as the row's double click does.
+	nestedIndex := rowOf(nested)
+	if nestedIndex < 0 {
+		t.Fatal("the nested folder is not a visible tree row")
+	}
+	if result, handled := state.sftpKey(gfx.KeyEvent{Target: tree.tree.RowID(nestedIndex), Key: gfx.KeyEnter}); !handled || !result.Handled {
+		t.Fatal("Enter on a focused tree row was not handled")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.lfolder.path == nested
+	})
+}
+
+func TestSFTPPanelDirectoryTreeFiltersLoadedRows(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := filepath.Join("/tmp", fmt.Sprintf("motty-tree-filter-%d", os.Getpid()))
+	nested := filepath.Join(root, "nested")
+	other := filepath.Join(root, "other")
+	t.Cleanup(func() { os.RemoveAll(root) })
+	for _, dir := range []string{nested, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(nested, "leaf.txt"), []byte("leaf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "sample.txt"), []byte("sample"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	view := openLocalPane(t, state, session, root)
+	state.toggleSFTPDirectoryTree(view)
+	node := waitExpandLocalTreePath(t, state, view, nested)
+	node.expanded = true
+	view.loadDirectoryTreeNode(0, node)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.directoryTree[0].nodes[directoryTreePathKey(true, filepath.Join(nested, "leaf.txt"))] != nil
+	})
+
+	// The filter narrows the loaded rows to the matches and their ancestors:
+	// leaf.txt and nested stay, the sibling folder and its file go, and the
+	// unexpanded parts of the tree hide unless their own name matches.
+	folder := view.active()
+	folder.filterOpen = true
+	folder.setFilter("leaf")
+	visible := map[string]bool{}
+	for _, row := range view.flattenDirectoryTree(0) {
+		visible[row.node.path] = true
+	}
+	if !visible[filepath.Join(nested, "leaf.txt")] || !visible[nested] {
+		t.Fatalf("the filter dropped the match or its parent: %v", visible)
+	}
+	if visible[other] || visible[filepath.Join(other, "sample.txt")] {
+		t.Fatalf("the filter kept an unmatched branch: %v", visible)
+	}
+
+	// Clearing the filter shows the whole loaded tree again.
+	folder.clearFilter()
+	visible = map[string]bool{}
+	for _, row := range view.flattenDirectoryTree(0) {
+		visible[row.node.path] = true
+	}
+	if !visible[other] || !visible[filepath.Join(nested, "leaf.txt")] {
+		t.Fatalf("clearing the filter did not restore the tree: %v", visible)
+	}
 }

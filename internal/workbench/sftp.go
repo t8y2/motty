@@ -650,6 +650,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 	}
 	if column, ok := id.In(hitSFTPColumnList); ok && column < int(sftpColumnCount) && state.sftpColumns.enabled(sftpColumnKey(column)) {
 		state.toggleSFTPSidebarSort(folder, column)
+		view.resortDirectoryTree(view.local)
 		return
 	}
 	if id == hitSFTPHeaderMore {
@@ -3620,8 +3621,15 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 		if state.activeSection == sectionTerminal && !event.Release && !event.Repeat && event.Modifiers == 0 &&
-			event.Key == gfx.KeyF2 && view.active().onListRow(event.Target) && state.beginSFTPRename(view) {
-			return gfx.EventResult{Handled: true, Repaint: true}, true
+			event.Key == gfx.KeyF2 {
+			// A tree row under the focus takes F2 like a list row does.
+			if _, _, onTree := view.takeDirectoryTreeNode(event.Target); onTree {
+				if state.beginSFTPRename(view) {
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				}
+			} else if view.active().onListRow(event.Target) && state.beginSFTPRename(view) {
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
 		}
 		if result, handled := state.sftpOwnershipKey(session.files, event); handled {
 			return result, true
@@ -3711,6 +3719,14 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		state.clickSFTP(hitSFTPClose)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.KeyEnter:
+		if _, _, onTree := view.takeDirectoryTreeNode(event.Target); onTree {
+			if view.local {
+				state.openLocalSelected(view)
+			} else {
+				state.openSelectedSFTP(view)
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
 		if event.Target.Scope() == hitSFTPEntryList {
 			folder := view.active()
 			index := folder.first + item(event.Target)
