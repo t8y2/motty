@@ -143,7 +143,7 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 					}
 				}
 				lastRight := float32(0)
-				for _, id := range []gfx.ID{hitTransferConflictCancel, hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace} {
+				for _, id := range []gfx.ID{hitTransferConflictCancel, hitTransferConflictSkipAll, hitTransferConflictRename, hitTransferConflictReplaceAll, hitTransferConflictReplace} {
 					hit, ok := findSnapshotHit(view.Snapshot(), id)
 					if !ok || hit.Bounds.Width <= 0 || hit.Bounds.X < lastRight || hit.Bounds.X+hit.Bounds.Width > float32(config.Width) {
 						t.Fatalf("dialog action is missing or overlaps: %v, %+v", id, hit.Bounds)
@@ -180,6 +180,43 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 				if err := view.Rest(); err != nil {
 					t.Fatal(err)
 				}
+				if language == i18n.English {
+					dualClickID(t, view, hitTransferConflictRename)
+					if err := view.Keys("Escape"); err != nil {
+						t.Fatal(err)
+					}
+					if browser.conflictRename != nil || len(browser.conflictPrompt.targets) != 1 {
+						t.Fatal("canceling the name lost the pending choice")
+					}
+					dualClickID(t, view, hitTransferConflictRename)
+					if err := view.Type("../outside.txt"); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Keys("Enter"); err != nil {
+						t.Fatal(err)
+					}
+					if browser.conflictRename == nil || browser.conflictRename.err == "" {
+						t.Fatal("an invalid name was accepted")
+					}
+					typed := browser.conflictRename.field.Text()
+					if err := view.Driver().SelectText(0, len([]rune(typed))); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Type("new name.txt"); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Keys("Enter"); err != nil {
+						t.Fatal(err)
+					}
+					snapshot := bulkAwait(t, state, browser, 1, sftpclient.TransferCompleted)
+					remote.mu.Lock()
+					renamed, original := string(remote.files["/home/test/new name.txt"]), string(remote.files["/home/test/notes.txt"])
+					remote.mu.Unlock()
+					if renamed != replacement || original != "hello world" || snapshot.Destination != "/home/test/new name.txt" {
+						t.Fatalf("rename = %q, original %q, queued destination %q", renamed, original, snapshot.Destination)
+					}
+					return
+				}
 				dualClickID(t, view, hitTransferConflictReplace)
 				bulkAwait(t, state, browser, 1, sftpclient.TransferCompleted)
 				remote.mu.Lock()
@@ -189,6 +226,44 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 					t.Fatalf("one-click overwrite = %q", contents)
 				}
 			})
+		}
+	}
+}
+
+func TestTransferConflictRenameLeavesOtherChoicesPending(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	browser, remote := bulkTestView(t, state)
+	for _, name := range []string{"first.txt", "second.txt"} {
+		bulkSource(remote, "/"+name, "old "+name)
+		local := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(local, []byte("new "+name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		id, queued := browser.worker.QueueUpload(local, "/"+name, false, sftpclient.ExistingFail)
+		if !queued {
+			t.Fatal("upload was not queued")
+		}
+		bulkAwait(t, state, browser, id, sftpclient.TransferFailed)
+	}
+	state.showTransferConflict(browser)
+	if len(browser.conflictPrompt.targets) != 2 || !state.clickTransferConflict(browser, hitTransferConflictRename) {
+		t.Fatal("the two-item prompt did not open its first item's rename")
+	}
+	first, second := browser.conflictPrompt.targets[0], browser.conflictPrompt.targets[1]
+	firstName := filepath.Base(state.transfers.capturedEntry(first).snapshot.Source)
+	browser.conflictRename.field.SetText("separate.txt")
+	state.submitUploadRename(browser, browser.conflictRename)
+	bulkAwait(t, state, browser, first.id, sftpclient.TransferCompleted)
+	bulkAwait(t, state, browser, second.id, sftpclient.TransferFailed)
+	if len(browser.conflictPrompt.targets) != 1 || browser.conflictPrompt.targets[0] != second || browser.conflictRename != nil {
+		t.Fatal("renaming one upload changed the other pending choice")
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	for name, want := range map[string]string{"/first.txt": "old first.txt", "/second.txt": "old second.txt", "/separate.txt": "new " + firstName} {
+		if got := string(remote.files[name]); got != want {
+			t.Errorf("%s contains %q, want %q", name, got, want)
 		}
 	}
 }

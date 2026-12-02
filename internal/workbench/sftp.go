@@ -152,6 +152,7 @@ type sftpFolder struct {
 
 type sftpView struct {
 	conflictPrompt transferBatch
+	conflictRename *uploadRename
 
 	detached  *sftpWindow // optional native dual-pane owner; transport/navigation stay per view
 	worker    *sftpclient.Worker
