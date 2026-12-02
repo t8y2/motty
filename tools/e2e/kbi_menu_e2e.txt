@@ -19,6 +19,7 @@ key enter
 waitfor "Option>" 5000
 expect text "1. OTP" within 1000
 expect text "2. EMAIL" within 1000
+expect text "需要验证" within 1000
 wait 600
 expect layout clean
 type 1

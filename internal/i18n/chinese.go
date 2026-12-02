@@ -880,6 +880,7 @@ var ChineseMessages = Messages{
 	HostKeyForget:                "忘记此服务器",
 	HostKeyForgetHint:            "若你确认服务器发生了变更，可忘记此服务器，重连后重新核对身份。",
 	PasswordTitle:                "需要密码",
+	VerificationTitle:            "需要验证",
 	PasswordDescription:          "以 %s 登录",
 	PasswordLabel:                "密码",
 	PasswordHint:                 "按回车提交。仅在勾选下方选项时才会保存。",

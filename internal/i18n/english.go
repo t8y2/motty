@@ -880,6 +880,7 @@ var EnglishMessages = Messages{
 	HostKeyForget:                "Forget this server",
 	HostKeyForgetHint:            "If you expected this change, forget this server and reconnect to check its new identity.",
 	PasswordTitle:                "Password required",
+	VerificationTitle:            "Verification required",
 	PasswordDescription:          "Sign in as %s",
 	PasswordLabel:                "Password",
 	PasswordHint:                 "Enter submits. It is saved only if you tick the box below.",

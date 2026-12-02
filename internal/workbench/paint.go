@@ -4112,7 +4112,7 @@ func (state *State) declarePasswordDialog(c ui.C) {
 	// credentials or cancel an active MFA/password prompt. Cancel, the close
 	// button and Escape still cancel it.
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.PasswordTitle, Description: state.passwordDescription,
+		Title: state.passwordTitle(), Description: state.passwordDescription,
 		Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitPasswordClose, InitialFocusID: initialFocus,
 	})
@@ -4261,6 +4261,16 @@ const (
 	passwordContextMaxLines = 12
 	passwordContextGap      = float32(6)
 )
+
+// passwordTitle names what the round asks for: a password when one of its
+// questions is one, otherwise a later step such as choosing or entering a
+// second factor.
+func (state *State) passwordTitle() string {
+	if len(state.passwordQuestions) > 0 && passwordQuestionIndex(state.passwordQuestions) < 0 {
+		return state.messages.VerificationTitle
+	}
+	return state.messages.PasswordTitle
+}
 
 // passwordBodyHeight is tall enough for every question's context and field,
 // the error line and the box that offers to save the password. width is where

@@ -880,6 +880,7 @@ var TraditionalMessages = Messages{
 	HostKeyForget:                "忘記此伺服器",
 	HostKeyForgetHint:            "若你確認伺服器發生了變更，可忘記此伺服器，重新連線後重新核對身分。",
 	PasswordTitle:                "需要密碼",
+	VerificationTitle:            "需要驗證",
 	PasswordDescription:          "以 %s 登入",
 	PasswordLabel:                "密碼",
 	PasswordHint:                 "按Enter提交。僅在勾選下方選項時才會儲存。",

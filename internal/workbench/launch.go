@@ -256,9 +256,16 @@ func (state *State) launchKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 func (state *State) declareLaunchDialog(c ui.C) {
 	m := state.messages
 	viewport := dialogViewport(c)
-	lines := 3
+	// The warnings take the lines their words wrap to at the body's width,
+	// measured the way they are drawn, so the dialog has no empty band under
+	// them in a language whose sentences are short.
+	probe := dialogContentRect(c.Canvas(), *c.Theme(), viewport, 520, state.launchDescription(), 0)
+	width := max(probe.Body.Width, 1)
+	var scratch [3]string
+	lines := len(c.Canvas().WrapLines(scratch[:0], m.Tools.LaunchWarning, metrics.FontSizeS, gfx.WeightRegular, width, 3))
 	if state.launchTarget.password != "" {
-		lines += 3 // the link carries a password, and that is worth saying
+		// The link carries a password, and that is worth saying.
+		lines += len(c.Canvas().WrapLines(scratch[:0], m.Tools.LaunchPasswordWarning, metrics.FontSizeS, gfx.WeightRegular, width, 3))
 	}
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, state.launchDescription(), float32(lines*18))
 	dialog := ui.Dialog(c, ui.DialogSpec{
