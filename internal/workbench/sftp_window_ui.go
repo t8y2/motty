@@ -411,7 +411,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 		}
 	}
 	if w.browse.enabled {
-		ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
+		ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).PadX(8).Items(ui.Center).Children(func() {
 			if w.view.busy || w.view.localBusy {
 				ui.Spinner(c).Size(16, 16).Shrink(0)
 			}
@@ -426,7 +426,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 		})
 		return
 	}
-	ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
+	ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).PadX(8).Items(ui.Center).Children(func() {
 		if w.view.busy || w.view.localBusy {
 			ui.Spinner(c).Size(16, 16).Shrink(0)
 		}
@@ -694,8 +694,9 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 			}
 			// The frame around the rows, as the panel has always drawn it: the
 			// List sits two pixels in so its rows and scrollbar stay clear of
-			// the rounded edge.
-			frame := ui.Column(c).Grow(1).Pad(1).Background(theme.Background).Radius(cornerPx(6)).Border(1, theme.Border.Mix(theme.MutedForeground, .4))
+			// the rounded edge. The window's content frame carries the stronger
+			// stroke, so the pane keeps the framework's line.
+			frame := ui.Column(c).Grow(1).Pad(1).Background(theme.Background).Radius(cornerPx(6)).Border(1, theme.Border)
 			frame.Children(func() {
 				folder.prepareSFTPList()
 				folder.seedSFTPListChoice()
@@ -736,11 +737,10 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 		if !compact {
 			ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().LineHeight(20)
 		}
-		if !compact {
+		// The actions and the selection details belong to a selection, so
+		// without one the list keeps their room instead of leaving it blank.
+		if !compact && count > 0 {
 			ui.Row(c).Height(28).Gap(2).Items(ui.Center).Children(func() {
-				if count == 0 {
-					return
-				}
 				for _, action := range w.selectionActions(local) {
 					style := iconButtonQuiet
 					if sftpWindowActionIDs[action.index] == hitSFTPDelete {

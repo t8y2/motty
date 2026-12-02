@@ -51,6 +51,11 @@ func TestSFTPBackgroundMenuCreatesFolderInClickedPane(t *testing.T) {
 				if !local {
 					folder.selectRow(0, 0)
 					w.selectionChanged(local)
+					// The action row a selection adds shortens the list, so the
+					// blank space below the rows is where a paint shows it.
+					if err := preview.Frame(); err != nil {
+						t.Fatal(err)
+					}
 				}
 				list := w.ui.list[side]
 				if err := preview.RightClick(list.X+24, list.Y+list.Height-12); err != nil {

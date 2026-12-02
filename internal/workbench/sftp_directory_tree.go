@@ -764,7 +764,7 @@ func (w *sftpWindow) declareDirectoryTreePane(c ui.C, side int, width float32) u
 		tree.revealSelected = false
 	}
 	frame := ui.Column(c).Width(width).Grow(1).Pad(2).Background(theme.Background).Radius(cornerPx(6)).
-		Border(1, theme.Border.Mix(theme.MutedForeground, .35))
+		Border(1, theme.Border)
 	frame.Children(func() {
 		if len(rows) == 0 {
 			ui.Column(c).Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
