@@ -256,6 +256,7 @@ var syncedSettings = map[string]bool{
 	"terminalOption":               true,
 	"terminal_scrollback":          true,
 	"connection_timeout_seconds":   true,
+	"default_ssh_port":             true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,

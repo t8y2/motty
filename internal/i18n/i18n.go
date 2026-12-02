@@ -390,6 +390,8 @@ type Messages struct {
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
 	SettingsConnectionTimeout              string
+	SettingsDefaultSSHPort                 string
+	SettingsDefaultSSHPortDescription      string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
 	SettingsConnectionKeepAliveOff         string

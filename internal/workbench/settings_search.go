@@ -250,6 +250,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.BgVisibility, "")
 
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
+	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
 	// it by still finds it. The alias follows the language, as the rest of the
 	// index does.
