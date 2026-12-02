@@ -1233,31 +1233,61 @@ func TestCommandBarRestoresLegacyHiddenAndCollapsedSlashGroupKeys(t *testing.T) 
 	}
 }
 
-func TestCommandChipHoverBoundsLongCommandPreviews(t *testing.T) {
+func TestCommandChipHoverPreviews(t *testing.T) {
 	for _, placement := range commandsPlacementChoices {
 		t.Run(placementName(placement), func(t *testing.T) {
-			state := openCommandsDrawerTest(t)
-			state.commands.placement = placement
-			state.snippets.list[0].Command = "printf " + strings.Repeat("宽", 160) + "\npreview-tail-marker"
-			view := openPickerView(t, state, 1)
-			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitCommandsTag.At(0))
-			if !ok {
-				t.Fatal("command chip is missing")
-			}
-			if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
-				t.Fatal(err)
-			}
-			if err := view.Wait(time.Second); err != nil {
-				t.Fatal(err)
-			}
-			var labels []string
-			for _, run := range view.Snapshot().Texts {
-				if run.Layer == tooltipLayer {
-					labels = append(labels, run.Value)
-				}
-			}
-			if len(labels) != 1 || !strings.HasPrefix(labels[0], "printf ") || !strings.HasSuffix(labels[0], "…") {
-				t.Fatalf("tooltip should show one abbreviated line, got %q", labels)
+			for _, test := range []struct {
+				name, command string
+				wantLines     []string
+			}{
+				{
+					name:      "short multiline",
+					command:   "printf first\r\nprintf second\nprintf third",
+					wantLines: []string{"printf first", "printf second", "printf third"},
+				},
+				{
+					name:      "many lines",
+					command:   strings.Repeat("echo ready\n", 8) + "preview-tail-marker",
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready…"},
+				},
+				{
+					name:    "long line",
+					command: "printf " + strings.Repeat("宽", 1600) + "\npreview-tail-marker",
+				},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					state := openCommandsDrawerTest(t)
+					state.commands.placement = placement
+					state.snippets.list[0].Command = test.command
+					view := openPickerView(t, state, 1)
+					hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitCommandsTag.At(0))
+					if !ok {
+						t.Fatal("command chip is missing")
+					}
+					if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Wait(time.Second); err != nil {
+						t.Fatal(err)
+					}
+					var labels []string
+					for _, run := range view.Snapshot().Texts {
+						if run.Layer == tooltipLayer {
+							labels = append(labels, run.Value)
+						}
+					}
+					if test.wantLines != nil {
+						if !slices.Equal(labels, test.wantLines) {
+							t.Fatalf("tooltip = %q, want %q", labels, test.wantLines)
+						}
+						return
+					}
+					preview := strings.Join(labels, " ")
+					if len(labels) < 2 || len(labels) > 8 || !strings.HasPrefix(preview, "printf ") ||
+						!strings.HasSuffix(preview, "…") || strings.Count(preview, "宽") > 180 || strings.Contains(preview, "preview-tail-marker") {
+						t.Fatalf("tooltip should wrap and abbreviate the long command, got %q", labels)
+					}
+				})
 			}
 		})
 	}

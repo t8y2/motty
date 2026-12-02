@@ -1224,27 +1224,26 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
 	canvas.Label(entry.Name, label, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
 	canvas.HitWithOptions(id, rect, entry.Name, gfx.HitOptions{
-		Role: gfx.RoleButton, Hint: commandChipPreview(canvas, entry.Command, theme.Metrics.FontSizeS),
+		Role: gfx.RoleButton, Hint: commandChipPreview(entry.Command),
 	})
 }
 
-// Show one short line instead of covering the terminal with a script. The
-// character bound also limits how much text we hand to the layout engine.
-func commandChipPreview(canvas *gfx.Canvas, command string, size float32) string {
-	line, _, multiline := strings.Cut(command, "\n")
-	line = strings.TrimSuffix(line, "\r")
-	runes := 0
-	for offset := range line {
-		if runes == 80 {
-			line, multiline = line[:offset], true
-			break
+// commandChipPreview keeps short scripts readable while bounding the text
+// passed to the tooltip's line wrapping.
+func commandChipPreview(command string) string {
+	const maxLines, maxRunes = 8, 160
+	lines, runes := 1, 0
+	for offset, char := range command {
+		if runes == maxRunes || (char == '\n' && lines == maxLines) {
+			prefix := strings.TrimRight(command[:offset], "\r\n")
+			return strings.ReplaceAll(prefix, "\r\n", "\n") + "…"
+		}
+		if char == '\n' {
+			lines++
 		}
 		runes++
 	}
-	if multiline {
-		line += "…"
-	}
-	return elide(canvas, line, size, gfx.WeightRegular, 240)
+	return strings.ReplaceAll(command, "\r\n", "\n")
 }
 
 // commandBarSwitchShown reports whether the picker's chrome offers the bar's
