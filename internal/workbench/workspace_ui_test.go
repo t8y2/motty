@@ -1176,9 +1176,12 @@ func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
 				state.sessions[index].term.live = true
 			}
 			size := gfx.Size{Width: 1200, Height: 800}
+			advance := slowLink(state)
+			var invalidator app.Invalidator
 			view, err := headless.Open(state.WindowConfig(app.Config{
 				Title: "Motty", Width: int(size.Width), Height: int(size.Height), Tree: Tree(),
 				Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+				Invalidator: &invalidator,
 			}), nil, headless.Options{Scale: 1})
 			if err != nil {
 				t.Fatal(err)
@@ -1217,15 +1220,27 @@ func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
 			}
 
 			before := state.PaneSplits(nil)[0].Ratio
-			if err := driver.Key(test.growKey, 0); err != nil {
-				t.Fatal(err)
-			}
-			if err := driver.Key(test.growKey, 0); err != nil {
-				t.Fatal(err)
+			// A held key repeats: the ratio changes live, and reaches the store
+			// once the keys have rested, not on every repeat.
+			for range 2 {
+				if err := driver.KeyDown(test.growKey, ""); err != nil {
+					t.Fatal(err)
+				}
 			}
 			afterGrow := state.PaneSplits(nil)[0].Ratio
 			if afterGrow <= before {
 				t.Fatalf("grow key did not increase ratio: before=%v after=%v", before, afterGrow)
+			}
+			if saved := newTestState(t, options).PaneSplits(nil)[0].Ratio; saved != before {
+				t.Fatalf("a held key already saved ratio %v, want it saved once the keys rest (still %v)", saved, before)
+			}
+			advance(paneRatioSaveDelay)
+			invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if saved := newTestState(t, options).PaneSplits(nil)[0].Ratio; saved != afterGrow {
+				t.Fatalf("the rested keys saved ratio %v, want %v", saved, afterGrow)
 			}
 			if got := view.Snapshot().Focused; got != dividerID {
 				t.Fatalf("focus left divider during keyboard resize: got %v, want %v", got, dividerID)
@@ -1283,6 +1298,11 @@ func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
 				}
 			}
 
+			advance(paneRatioSaveDelay)
+			invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
 			restored := newTestState(t, options)
 			restoredSplits := restored.PaneSplits(nil)
 			if len(restoredSplits) != 1 || restoredSplits[0].Ratio != split.Ratio {

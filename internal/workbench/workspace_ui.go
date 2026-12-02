@@ -6,6 +6,7 @@ import (
 	"math"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
+	"time"
 )
 
 const (
@@ -157,7 +158,7 @@ func (state *State) paintsTerminalPane(session *Session) bool {
 // names them, so focus, keys, text, wheel and hits all use the page's routing;
 // the window bar, pane tabs, dividers and the docked SFTP panel stay outside.
 func (state *State) declareWorkspacePanes(c ui.C) {
-	state.syncPaneSplittersFromKeyboard()
+	state.syncPaneSplittersFromKeyboard(c.Canvas())
 	state.refreshWorkspaceViews()
 	for index := range state.sessionBodies {
 		state.sessionBodies[index].declared = false
@@ -739,11 +740,17 @@ func (state *State) paneSplitterAt(index int, split PaneSplit) *paneSplitterUI {
 	return &state.paneSplitters[len(state.paneSplitters)-1]
 }
 
+// paneRatioSaveDelay is how long a keyboard resize rests before its ratio is
+// written: a held arrow key repeats many times a second, and each repeat would
+// otherwise rewrite the store.
+const paneRatioSaveDelay = 400 * time.Millisecond
+
 // syncPaneSplittersFromKeyboard commits any ratio change a focused pane
 // splitter's keyboard handler (arrow keys, Home, End) made since the previous
-// paint, before the workspace lays its panes out for this frame.
-func (state *State) syncPaneSplittersFromKeyboard() {
-	changed := false
+// paint, before the workspace lays its panes out for this frame. The panes
+// follow at once; the store is written once the keys have rested.
+func (state *State) syncPaneSplittersFromKeyboard(canvas *gfx.Canvas) {
+	now := state.now()
 	for index := range state.paneSplitters {
 		splitter := &state.paneSplitters[index]
 		if splitter.state.Dragging() || splitter.dragging {
@@ -752,12 +759,18 @@ func (state *State) syncPaneSplittersFromKeyboard() {
 		if splitter.state.Ratio > 0 && splitter.state.Ratio != splitter.deckRatio {
 			splitter.deckRatio = splitter.state.Ratio
 			state.applyPaneSplitRatio(splitter.node, splitter.state.Ratio)
-			changed = true
+			state.paneRatioUnsaved, state.paneRatioChangedAt = true, now
 		}
 	}
-	if changed {
-		state.save()
+	if !state.paneRatioUnsaved {
+		return
 	}
+	if wait := paneRatioSaveDelay - (now - state.paneRatioChangedAt); wait > 0 {
+		canvas.RequestFrameIn(wait)
+		return
+	}
+	state.paneRatioUnsaved = false
+	state.save()
 }
 
 func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split PaneSplit, entry *paneSplitterUI, minFirst, minSecond float32) {
