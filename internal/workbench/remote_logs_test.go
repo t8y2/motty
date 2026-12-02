@@ -650,11 +650,21 @@ func TestRemoteLogOutputAppliesConfiguredKeywordRules(t *testing.T) {
 	paint()
 	check("pay73", state.ruleColor(custom), 0, 4)
 	check("e\u0301", state.ruleColor(highlight.Blue), 4, 5)
+	// The shipped presets apply as they do in the terminal: WARN takes the
+	// warning preset's color, the rest of the line keeps its severity color.
 	state.highlighting.rules = defaultHighlightRules()
 	state.recompileHighlights()
 	paint()
+	var shipped highlight.Color
+	for _, rule := range state.highlighting.rules {
+		if rule.Preset == "warning" {
+			shipped = rule.Color
+		}
+	}
 	check("界PaY", state.pal.warning, 0, 0)
-	check("答 WA", state.pal.warning, 0, 2)
+	check("答 ", state.pal.warning, 0, 2)
+	check("WA", state.ruleColor(shipped), 3, 2)
+	check("RN", state.ruleColor(shipped), 0, 3)
 	for i, rule := range state.highlighting.rules {
 		if rule.Preset == "warning" {
 			state.highlighting.rules[i].Color = custom

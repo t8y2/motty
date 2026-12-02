@@ -1969,7 +1969,7 @@ var chineseTools = ToolsMessages{
 	SchemeResultsFmt:        "%d 个结果",
 
 	HighlightGroup:               "关键字高亮",
-	HighlightEnabled:             "为终端文字着色",
+	HighlightEnabled:             "为终端和日志文字着色",
 	HighlightEnabledDescription:  "程序自己已经上色的文字保持不变。",
 	HighlightRules:               "高亮规则",
 	HighlightAdd:                 "添加规则",

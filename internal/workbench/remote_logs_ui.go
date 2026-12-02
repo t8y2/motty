@@ -553,7 +553,9 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 		}
 		if item.line != lastLine {
 			lastLine = item.line
-			marks = view.lineKeywords(state.remoteLogHighlights, line, row, visibleRows+1)
+			// The terminal's rules color the words they match; the rest of the
+			// line keeps its severity color.
+			marks = view.lineKeywords(state.highlights, line, row, visibleRows+1)
 			style.Color = p.termFG
 			switch {
 			case strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL"):

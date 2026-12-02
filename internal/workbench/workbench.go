@@ -1156,7 +1156,6 @@ type State struct {
 	fontSizeText         string
 	fontSizeShown        float32
 	highlights           *highlight.Set
-	remoteLogHighlights  *highlight.Set
 	highlighting         highlightUI
 	noteSidebars         map[layoutcore.WorkspaceID]*noteSidebar
 	noteSidebarWorkspace layoutcore.WorkspaceID
