@@ -309,6 +309,21 @@ func (state *State) hostPickerName(id uint32) string {
 	return ""
 }
 
+// hostPickerOption describes a host combobox choice with its group as the muted
+// detail so hosts sharing a name across different groups stay distinguishable
+// and searchable by group or address.
+func (state *State) hostPickerOption(id uint32) ui.ComboboxOption {
+	host, ok := state.hostByID(id)
+	if !ok {
+		return ui.ComboboxOption{}
+	}
+	return ui.ComboboxOption{
+		Label:  host.Label,
+		Detail: strings.TrimSpace(host.Group),
+		Search: host.Address,
+	}
+}
+
 func (editor *proxyEditor) relayCommand() string {
 	return strings.TrimSpace(editor.relay.String())
 }

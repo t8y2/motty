@@ -458,7 +458,9 @@ func (state *State) declareProxyDialogBody(c ui.C) {
 	column.Children(func() {
 		ui.FormField(c, &editor.targetRow, messages.ProxyFieldTarget).Height(rowHeight).Children(func() {
 			ui.Row(c).Fill().Items(ui.Center).Gap(8).Children(func() {
-				chooser := ui.Combobox(c, &editor.targetChoice, state.proxyTargetChoices(), state.hostPickerName, messages.ProxyFieldTarget).
+				choices := state.proxyTargetChoices()
+				chooser := ui.Combobox(c, &editor.targetChoice, choices, state.hostPickerName, messages.ProxyFieldTarget).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).Grow(1)
 				if editor.focusTarget {
 					chooser.AutoFocus()
@@ -473,7 +475,9 @@ func (state *State) declareProxyDialogBody(c ui.C) {
 		}
 		ui.FormField(c, &editor.jumpRow, messages.ProxyFieldJump).Height(rowHeight).Children(func() {
 			ui.Row(c).Fill().Items(ui.Center).Gap(8).Children(func() {
-				ui.Combobox(c, &editor.jumpChoice, state.proxyJumpChoices(), state.hostPickerName, messages.ProxyFieldJump).
+				choices := state.proxyJumpChoices()
+				ui.Combobox(c, &editor.jumpChoice, choices, state.hostPickerName, messages.ProxyFieldJump).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).Grow(1)
 				state.declareProxyNewHostButton(c, hitProxyDialogNewJump)
 			})
