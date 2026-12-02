@@ -770,7 +770,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	for side := range 2 {
-		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < 3 {
+		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
 			w.cancelDrag()
 			w.activeLocal, w.view.local = side == 0, side == 0
 			order := &w.ui.sort[side]
