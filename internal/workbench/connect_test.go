@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sshconn"
 )
 
@@ -14,7 +14,7 @@ func typeSearch(state *State, value string) {
 	state.syncVisible()
 }
 
-func connectHit(t *testing.T, state *State) ui.Hit {
+func connectHit(t *testing.T, state *State) gfx.Hit {
 	t.Helper()
 	canvas, _ := paintedTexts(state)
 	hit, ok := hitByID(canvas, hitConnect)
@@ -24,8 +24,8 @@ func connectHit(t *testing.T, state *State) ui.Hit {
 	return hit
 }
 
-func doubleClick(state *State, target ui.ID) ui.EventResult {
-	return pointer(state, ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonPrimary, ClickCount: 2, Target: target})
+func doubleClick(state *State, target gfx.ID) gfx.EventResult {
+	return pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: target})
 }
 
 func TestConnectIsDisabledUntilTheSearchBoxHoldsSomething(t *testing.T) {
@@ -56,6 +56,9 @@ func TestConnectIsDisabledUntilTheSearchBoxHoldsSomething(t *testing.T) {
 func TestConnectOpensWhatTheSearchBoxHolds(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
+	// This test walks the reuse path: the second Connect must land in the tab
+	// the first one opened. Reuse is off by default, so ask for it here.
+	state.startupReuse = true
 
 	// A target nobody saved: user, host and port are read from the text.
 	typeSearch(state, "ops@10.0.0.9:2201")
@@ -183,12 +186,12 @@ func TestTypingNarrowsTheHostListAndTheCount(t *testing.T) {
 	if !contains(texts, "Production") || !contains(texts, "Staging") || contains(texts, "Router") {
 		t.Fatalf("painted rows: %v", texts)
 	}
-	for _, id := range []ui.ID{hitHostList.At(1), hitHostList.At(2)} {
-		if _, ok := hitByID(canvas, id); !ok {
+	for _, id := range []uint32{1, 2} {
+		if _, ok := hostListHostHit(canvas, state, id); !ok {
 			t.Errorf("row %d is not clickable", id)
 		}
 	}
-	if _, ok := hitByID(canvas, hitHostList.At(3)); ok {
+	if _, ok := hostListHostHit(canvas, state, 3); ok {
 		t.Error("a hidden row is still clickable")
 	}
 	state.search = text.Editor{}
@@ -196,6 +199,45 @@ func TestTypingNarrowsTheHostListAndTheCount(t *testing.T) {
 	_, texts = paintedTexts(state)
 	if !contains(texts, state.messages.NoMatches) || !contains(texts, state.messages.NoMatchesSub) {
 		t.Fatalf("the no-match page is missing: %v", texts)
+	}
+}
+
+func TestHostSearchMatchesAllWordsInOneHost(t *testing.T) {
+	options := testOptions(t)
+	if err := saveState(options.StatePath, savedState{Hosts: []savedHost{
+		{ID: "office", Label: "Office VNC", Group: "Desktops", Address: "172.26.129.163", Port: 5900, savedTransport: savedTransport{Protocol: "vnc"}},
+		{ID: "other-address", Label: "Other VNC", Group: "Desktops", Address: "172.26.129.99", Port: 5900, savedTransport: savedTransport{Protocol: "vnc"}},
+		{ID: "other-label", Label: "163 Router", Address: "10.0.0.1", Port: 22},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	for _, test := range []struct {
+		query string
+		want  string
+	}{
+		{"172 163", "Office VNC"},
+		{"  vNc   163  ", "Office VNC"},
+		{"DESKTOPS 163", "Office VNC"},
+		{"172.26.129.163", "Office VNC"},
+		{"172 999", ""},
+	} {
+		state.search = text.Editor{}
+		typeSearch(state, test.query)
+		if test.want == "" {
+			if len(state.visible) != 0 {
+				t.Errorf("%q matches %v, want none", test.query, state.visible)
+			}
+			continue
+		}
+		if len(state.visible) != 1 || state.hosts[state.visible[0]].Label != test.want {
+			t.Errorf("%q matches %v, want %q", test.query, state.visible, test.want)
+			continue
+		}
+		canvas, _ := paintedTexts(state)
+		if _, ok := hostListHostHit(canvas, state, state.hosts[state.visible[0]].ID); !ok {
+			t.Errorf("%q did not render the matching host row", test.query)
+		}
 	}
 }
 
@@ -209,15 +251,15 @@ func TestDoubleClickingARowConnectsToIt(t *testing.T) {
 		t.Fatalf("single click: dials=%d selected=%d", len(world.configs), state.selectedHostID)
 	}
 	// Presses with another count, or on something else, are not double clicks.
-	for _, event := range []ui.PointerEvent{
-		{Kind: ui.PointerDown, ClickCount: 1, Target: hitHostList.At(2)},
-		{Kind: ui.PointerDown, ClickCount: 3, Target: hitHostList.At(2)},
-		{Kind: ui.PointerUp, ClickCount: 2, Target: hitHostList.At(2)},
-		{Kind: ui.PointerMove, ClickCount: 0, Target: hitHostList.At(2)},
-		{Kind: ui.PointerDown, ClickCount: 2, Target: hitAddHost},
-		{Kind: ui.PointerDown, ClickCount: 2, Target: hitKeychain},
-		{Kind: ui.PointerDown, ClickCount: 2, Target: hitTabList.At(1)},
-		{Kind: ui.PointerDown, ClickCount: 2, Target: ui.ID{}},
+	for _, event := range []gfx.PointerEvent{
+		{Kind: gfx.PointerDown, ClickCount: 1, Target: hitHostList.At(2)},
+		{Kind: gfx.PointerDown, ClickCount: 3, Target: hitHostList.At(2)},
+		{Kind: gfx.PointerUp, ClickCount: 2, Target: hitHostList.At(2)},
+		{Kind: gfx.PointerMove, ClickCount: 0, Target: hitHostList.At(2)},
+		{Kind: gfx.PointerDown, ClickCount: 2, Target: hitAddHost},
+		{Kind: gfx.PointerDown, ClickCount: 2, Target: hitKeychain},
+		{Kind: gfx.PointerDown, ClickCount: 2, Target: hitTabList.At(1)},
+		{Kind: gfx.PointerDown, ClickCount: 2, Target: gfx.ID{}},
 	} {
 		if result := pointer(state, event); result.Handled || len(world.configs) != 0 {
 			t.Fatalf("%+v connected or was handled", event)
@@ -226,7 +268,7 @@ func TestDoubleClickingARowConnectsToIt(t *testing.T) {
 
 	// Two quick right clicks count as a double press, but only the primary
 	// button connects.
-	pointer(state, ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonSecondary, ClickCount: 2, Target: hitHostList.At(2)})
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, ClickCount: 2, Target: hitHostList.At(2)})
 	if len(world.configs) != 0 {
 		t.Fatalf("a right double press connected: %+v", world.configs)
 	}
@@ -259,7 +301,7 @@ func TestHostCatalogPointerDoesNotActivateAnOpenWorkspace(t *testing.T) {
 	state.newHostSession(state.hosts[1])
 	state.Click(hitHosts)
 
-	pointer(state, ui.PointerEvent{Kind: ui.PointerMove, Target: hitHostGroupRowList.At(0)})
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerMove, Target: hitHostList.At(0)})
 
 	if state.activeSection != sectionHosts {
 		t.Fatalf("section = %d; moving over the host catalog activated an open workspace", state.activeSection)
@@ -269,8 +311,8 @@ func TestHostCatalogPointerDoesNotActivateAnOpenWorkspace(t *testing.T) {
 func TestEnterConnectsTheFocusedRowTheSelectedHostAndTheSearchBox(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
-	enter := func(target ui.ID) ui.EventResult {
-		return state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: target})
+	enter := func(target gfx.ID) gfx.EventResult {
+		return state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
 	}
 
 	// A focused row connects that row.
@@ -281,7 +323,7 @@ func TestEnterConnectsTheFocusedRowTheSelectedHostAndTheSearchBox(t *testing.T) 
 
 	// Nothing focused: the selected host.
 	state.selectedHostID = 3
-	if result := enter(ui.ID{}); !result.Handled || len(world.configs) != 2 || world.configs[1].Host != "192.168.1.1" {
+	if result := enter(gfx.ID{}); !result.Handled || len(world.configs) != 2 || world.configs[1].Host != "192.168.1.1" {
 		t.Fatalf("Enter with the selected host: %+v dials=%+v", result, world.configs)
 	}
 	state.Click(hitHosts)
@@ -293,31 +335,34 @@ func TestEnterConnectsTheFocusedRowTheSelectedHostAndTheSearchBox(t *testing.T) 
 	}
 	state.Click(hitHosts)
 
-	// Enter in an empty search box, or on a button, does not connect and is
-	// left to the runtime (which activates a focused button).
-	state.search = text.Editor{}
-	for _, target := range []ui.ID{hitSearch, hitAddHost, hitKeychain} {
-		if result := enter(target); result.Handled && target != hitSearch {
+	// Enter in an empty search box connects the selected host, as no focus
+	// does: the window opens with the keyboard in that box. Enter on a button
+	// is left to the runtime (which activates a focused button).
+	state.clearSearch()
+	for _, target := range []gfx.ID{hitAddHost, hitKeychain} {
+		if result := enter(target); result.Handled {
 			t.Errorf("Enter on %d was taken", target)
 		}
 	}
-	if len(world.configs) != 3 {
-		t.Fatalf("dials = %d", len(world.configs))
+	state.selectedHostID = 3
+	if result := enter(hitSearch); !result.Handled || len(world.configs) != 4 || world.configs[3].Host != "192.168.1.1" {
+		t.Fatalf("Enter in the empty search box: %+v dials=%+v", result, world.configs)
 	}
+	state.Click(hitHosts)
 
 	// A held key repeats Enter; it must not open a second tab, and the
 	// selected host hidden by the search box is not connected blindly.
 	typeSearch(state, "router")
 	state.selectedHostID = 1
-	if result := enter(ui.ID{}); result.Handled || len(world.configs) != 3 {
+	if result := enter(gfx.ID{}); result.Handled || len(world.configs) != 4 {
 		t.Fatalf("Enter connected a host the search box hides: %+v", result)
 	}
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitHostList.At(1), Repeat: true}); result.Handled {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitHostList.At(1), Repeat: true}); result.Handled {
 		t.Fatal("a repeated Enter was taken")
 	}
 	// Dialogs keep Enter for themselves.
 	state.Click(hitAddHost)
-	if result := enter(ui.ID{}); result.Handled || len(world.configs) != 3 {
+	if result := enter(gfx.ID{}); result.Handled || len(world.configs) != 4 {
 		t.Fatal("Enter behind a dialog connected")
 	}
 }
@@ -325,16 +370,58 @@ func TestEnterConnectsTheFocusedRowTheSelectedHostAndTheSearchBox(t *testing.T) 
 func TestEscapeEmptiesTheSearchBox(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	typeSearch(state, "stag")
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEscape, Target: hitSearch}); !result.Handled || state.search.String() != "" {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitSearch}); !result.Handled || state.search.String() != "" {
 		t.Fatalf("Escape: %+v text=%q", result, state.search.String())
 	}
 	if len(state.visible) != 3 {
 		t.Fatal("clearing the box did not restore the list")
 	}
 	// With nothing to clear, Escape is left alone.
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEscape, Target: hitSearch}); result.Handled {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitSearch}); result.Handled {
 		t.Fatal("Escape on an empty box was swallowed")
 	}
+}
+
+func TestSearchClearButtonEmptiesTheSearchBox(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	clear := func() (gfx.Hit, bool) {
+		canvas, _ := paintedTexts(state)
+		return hitByLabelAny(canvas, state.messages.SearchClear)
+	}
+	if _, ok := clear(); ok {
+		t.Fatal("search clear button is visible while the search box is empty")
+	}
+
+	typeSearch(state, "stag")
+	if len(state.visible) != 1 {
+		t.Fatalf("search did not filter: got %d visible, want 1", len(state.visible))
+	}
+	button, ok := clear()
+	if !ok {
+		t.Fatal("search clear button is missing while search box has text")
+	}
+
+	clickInEventPass(t, state, gfx.Size{Width: 1400, Height: 900}, button.ID)
+	if state.search.String() != "" {
+		t.Fatalf("clicking clear button did not empty text: %q", state.search.String())
+	}
+	if len(state.visible) != len(state.hosts) {
+		t.Fatalf("clearing search left %d of %d hosts visible", len(state.visible), len(state.hosts))
+	}
+
+	if _, ok := clear(); ok {
+		t.Fatal("search clear button is still visible after being cleared")
+	}
+}
+
+// clickInEventPass delivers a press on id in the event pass of a paint, where
+// the page's in-place action reads see it, as the runtime does.
+func clickInEventPass(t testing.TB, state *State, size gfx.Size, id gfx.ID) {
+	t.Helper()
+	var canvas gfx.Canvas
+	canvas.BeginEventPass(id, gfx.ClickInfo{})
+	state.Paint(&canvas, size)
+	canvas.EndEventPass()
 }
 
 func TestOnlyTheHostsPageHasASearchEditor(t *testing.T) {
@@ -359,13 +446,14 @@ func TestSearchFieldDeclaresTheGeometryOfItsOwnText(t *testing.T) {
 	typeSearch(state, "prod")
 	canvas, _ := paintedTexts(state)
 	hit, _ := hitByID(canvas, hitSearch)
-	var painted ui.Text
-	for _, text := range canvas.Texts() {
-		if text.Value == "prod" {
-			painted = text
+	text := hitText(canvas, &hit)
+	var painted gfx.Text
+	for _, candidate := range canvas.Texts() {
+		if candidate.Value == "prod" {
+			painted = candidate
 		}
 	}
-	if hit.TextSize != metrics.FontSizeM || painted.Value == "" && hit.TextBounds.Width == 0 {
+	if text.Size != metrics.FontSizeM || painted.Value == "" && text.Bounds.Width == 0 {
 		t.Fatalf("hit %+v painted %+v", hit, painted)
 	}
 	// The magnifier is drawn, and the native editor starts to its right rather
@@ -374,8 +462,10 @@ func TestSearchFieldDeclaresTheGeometryOfItsOwnText(t *testing.T) {
 	var magnifierRight float32
 	for _, triangle := range triangles {
 		for _, point := range triangle.Points {
+			// The field's own hit covers its addons too: the magnifier sits
+			// left of the text, inside it.
 			inRow := point.Y >= hit.Bounds.Y && point.Y <= hit.Bounds.Y+hit.Bounds.Height
-			if inRow && point.X < hit.Bounds.X {
+			if inRow && point.X < text.Bounds.X && point.X >= hit.Bounds.X {
 				magnifierRight = max(magnifierRight, point.X)
 			}
 		}
@@ -383,16 +473,16 @@ func TestSearchFieldDeclaresTheGeometryOfItsOwnText(t *testing.T) {
 	if magnifierRight == 0 {
 		t.Fatal("no magnifier was drawn in the search box")
 	}
-	if hit.TextBounds.X <= magnifierRight {
-		t.Fatalf("native text starts at %v, magnifier reaches %v: they overlap", hit.TextBounds.X, magnifierRight)
+	if text.Bounds.X <= magnifierRight {
+		t.Fatalf("native text starts at %v, magnifier reaches %v: they overlap", text.Bounds.X, magnifierRight)
 	}
 }
 
 func TestSearchBoxKeepsSteadyStatePaintAllocationFree(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	typeSearch(state, "servers")
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	if allocations := testing.AllocsPerRun(100, func() {
 		canvas.Reset()
@@ -405,6 +495,7 @@ func TestSearchBoxKeepsSteadyStatePaintAllocationFree(t *testing.T) {
 func TestConnectingAndFailingStillWorksFromATypedTarget(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
+	state.startupReuse = true
 	typeSearch(state, "solo.example.com")
 	state.Click(hitConnect)
 	fake := world.conns[0]
@@ -424,6 +515,7 @@ func TestConnectingAndFailingStillWorksFromATypedTarget(t *testing.T) {
 func TestTypingASavedHostInFullOpensThatHostNotADuplicate(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
+	state.startupReuse = true
 	openHost(state) // Production, deploy@prod.example.com:22
 	state.Click(hitHosts)
 

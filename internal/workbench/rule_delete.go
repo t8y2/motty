@@ -1,11 +1,16 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/autofill"
+	"motty/internal/configstore"
+	"motty/internal/vault"
 )
 
 // Deleting a rule from Settings asks first. An autofill rule that sends a fixed
@@ -25,19 +30,54 @@ type ruleDeleteKind uint8
 const (
 	ruleDeleteAutofill ruleDeleteKind = iota + 1
 	ruleDeleteHighlight
+	ruleDeleteCredential
+	ruleDeleteProxyProfile
+	ruleDeleteHostTag
 )
 
 // ruleDelete is the rule the open dialog would delete.
 type ruleDelete struct {
 	kind ruleDeleteKind
 	// rule identifies an autofill rule by pointer, so a list that changed under
-	// the dialog cannot make it delete another one; a highlight rule has no
-	// identity of its own and is found by its index and pattern.
+	// the dialog cannot make it delete another one. Highlight rules are deleted
+	// from the rule list's selection, each found by its index and contents.
 	autofill *autofill.Rule
-	index    int
-	pattern  string
 	name     string
 	text     bool
+	// credential is the saved password to delete, by id; uses is how many hosts
+	// take their password from it when the question is asked.
+	credential         string
+	proxyProfile       string
+	uses               int
+	selectedAutofill   []*autofill.Rule
+	selectedHighlights []selectedHighlightRule
+}
+
+type selectedHighlightRule struct {
+	index int
+	rule  highlightRule
+}
+
+func (state *State) askDeleteSelectedRules() {
+	manager := &state.ruleManager
+	ask := ruleDelete{kind: manager.kind}
+	for index := range state.ruleManagerCount() {
+		if !manager.selected[index] {
+			continue
+		}
+		if manager.kind == ruleDeleteAutofill {
+			rule := state.autofillRules.rules[index]
+			ask.selectedAutofill = append(ask.selectedAutofill, rule)
+			ask.text = ask.text || rule.Send == autofill.SendText
+		} else {
+			ask.selectedHighlights = append(ask.selectedHighlights, selectedHighlightRule{index: index, rule: state.highlighting.rules[index]})
+		}
+	}
+	if len(ask.selectedAutofill)+len(ask.selectedHighlights) == 0 {
+		return
+	}
+	state.ruleDelete, manager.returning = ask, true
+	state.modal = modalDeleteRule
 }
 
 func (state *State) askDeleteAutofillRule(index int) {
@@ -50,20 +90,33 @@ func (state *State) askDeleteAutofillRule(index int) {
 	state.modal = modalDeleteRule
 }
 
-func (state *State) askDeleteHighlightRule(index int) {
-	rules := state.highlighting.rules
-	if index < 0 || index >= len(rules) {
+func (state *State) askDeleteCredential(index int) {
+	if index < 0 || index >= len(state.credentials) {
 		return
 	}
-	state.ruleDelete = ruleDelete{kind: ruleDeleteHighlight, index: index, pattern: rules[index].Pattern, name: rules[index].Pattern}
+	entry := state.credentials[index]
+	state.ruleDelete = ruleDelete{kind: ruleDeleteCredential, credential: entry.ID, name: entry.Name, uses: state.credentialUses(entry.ID)}
 	state.modal = modalDeleteRule
 }
 
-func (state *State) clickDeleteRuleDialog(id ui.ID) {
+func (state *State) askDeleteProxyProfile(index int) {
+	if index < 0 || index >= len(state.proxyProfiles) {
+		return
+	}
+	entry := state.proxyProfiles[index]
+	state.ruleDelete = ruleDelete{kind: ruleDeleteProxyProfile, proxyProfile: entry.ID, name: entry.Name, uses: state.proxyProfileUses(entry.ID)}
+	state.modal = modalDeleteRule
+}
+
+func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 	ask := state.ruleDelete
 	switch id {
 	case hitRuleDeleteConfirm:
 		state.closeModal()
+		if len(ask.selectedAutofill)+len(ask.selectedHighlights) > 0 {
+			state.deleteSelectedRules(ask)
+			return
+		}
 		switch ask.kind {
 		case ruleDeleteAutofill:
 			for index, rule := range state.autofillRules.rules {
@@ -72,32 +125,127 @@ func (state *State) clickDeleteRuleDialog(id ui.ID) {
 					break
 				}
 			}
-		case ruleDeleteHighlight:
-			if rules := state.highlighting.rules; ask.index < len(rules) && rules[ask.index].Pattern == ask.pattern {
-				state.deleteHighlightRule(ask.index)
-			}
+		case ruleDeleteCredential:
+			state.deleteCredential(ask.credential)
+		case ruleDeleteProxyProfile:
+			state.deleteProxyProfile(ask.proxyProfile)
+		case ruleDeleteHostTag:
+			state.deleteHostTag(ask.name)
 		}
 	case hitRuleDeleteCancel, hitRuleDeleteClose, hitRuleDeleteDismiss:
 		state.closeModal()
 	}
 }
 
-func (state *State) paintDeleteRuleDialog(canvas *ui.Canvas, viewport ui.Rect) {
+func (state *State) deleteSelectedRules(ask ruleDelete) {
+	previousAutofill, previousHighlights := state.autofillRules.rules, state.highlighting.rules
+	previousSaved := state.lastSaved
+	var changes []vault.Change
+	if len(ask.selectedAutofill) > 0 {
+		state.autofillRules.rules = slices.DeleteFunc(slices.Clone(previousAutofill), func(rule *autofill.Rule) bool {
+			if !slices.Contains(ask.selectedAutofill, rule) {
+				return false
+			}
+			if rule.Send == autofill.SendText {
+				changes = append(changes, vault.Change{Name: autofillSecretName(rule), Delete: true})
+			}
+			return true
+		})
+	}
+	if len(ask.selectedHighlights) > 0 {
+		state.highlighting.rules = make([]highlightRule, 0, len(previousHighlights))
+		for index, rule := range previousHighlights {
+			if !slices.Contains(ask.selectedHighlights, selectedHighlightRule{index: index, rule: rule}) {
+				state.highlighting.rules = append(state.highlighting.rules, rule)
+			}
+		}
+	}
+	commit := func() error { return state.saveWithResultModeRecovery(false, false, false) }
+	var err error
+	if len(changes) == 0 {
+		err = commit()
+	} else if state.secrets.vault == nil {
+		err = vault.ErrUnavailable
+	} else {
+		err = state.secrets.vault.ApplyWithCommit(changes, commit)
+	}
+	if err != nil {
+		// ApplyWithCommit holds the vault lock, so shared state may only be
+		// reloaded after it has returned. Reloading on a conflict is what lets
+		// the retry build on the store the other window wrote; without it the
+		// base stays stale and every retry fails the same way. The reload also
+		// replaces both rule lists with the store's current records, so the
+		// rolled-back copies must not overwrite them afterwards.
+		if errors.Is(err, configstore.ErrConflict) {
+			if refreshErr := state.refreshShared(); refreshErr != nil {
+				err = errors.Join(err, fmt.Errorf("reload configuration after conflict: %w", refreshErr))
+			} else {
+				state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+				return
+			}
+		}
+		state.autofillRules.rules, state.highlighting.rules = previousAutofill, previousHighlights
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+		return
+	}
+	if len(ask.selectedAutofill) > 0 {
+		state.refreshAutofillArmed()
+	}
+	if len(ask.selectedHighlights) > 0 {
+		state.recompileHighlights()
+	}
+	clear(state.ruleManager.selected)
+	shared := len(previousAutofill) != len(state.autofillRules.rules) || len(previousHighlights) != len(state.highlighting.rules)
+	state.configurationSaved(changedSavedFields(previousSaved, state.lastSaved), shared, true)
+	state.sshSyncFlush()
+}
+
+// declareDeleteRuleDialog declares the question before a rule, a saved
+// password or a host tag is deleted.
+func (state *State) declareDeleteRuleDialog(c ui.C) {
 	m := state.messages.Autofill
 	ask := state.ruleDelete
 	description := fmt.Sprintf(m.DeleteFmt, ask.name)
+	if count := len(ask.selectedAutofill) + len(ask.selectedHighlights); count > 0 {
+		description = fmt.Sprintf(state.messages.RuleManagement.DeleteSelectedFmt, count)
+	}
 	if ask.text {
 		description += " " + m.DeleteTextNote
 	}
-	dialog := components.BeginDialog(canvas, state.Theme(), viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitRuleDeleteDismiss, CloseID: hitRuleDeleteClose, InitialFocusID: hitRuleDeleteCancel,
-		ContentSize: ui.Size{Width: 520}, FitBody: true,
+	title := m.DeleteTitle
+	if len(ask.selectedAutofill)+len(ask.selectedHighlights) > 0 {
+		title = state.messages.RuleManagement.DeleteSelectedTitle
+	}
+	if ask.kind == ruleDeleteCredential {
+		c := state.messages.Credentials
+		title, description = c.DeleteTitle, fmt.Sprintf(c.DeleteFmt, ask.name)
+		if ask.uses > 0 {
+			description += " " + fmt.Sprintf(c.DeleteInUseFmt, ask.uses)
+		}
+	}
+	if ask.kind == ruleDeleteProxyProfile {
+		p := state.messages.ProxyProfiles
+		title, description = p.DeleteTitle, fmt.Sprintf(p.DeleteFmt, ask.name)
+		if ask.uses > 0 {
+			description += " " + fmt.Sprintf(p.DeleteInUseFmt, ask.uses)
+		}
+	}
+	if ask.kind == ruleDeleteHostTag {
+		tags := state.messages.HostTags
+		title, description = tags.DeleteTitle, fmt.Sprintf(tags.DeleteFmt, ask.name)
+		if ask.uses > 0 {
+			description += " " + fmt.Sprintf(tags.DeleteInUseFmt, ask.uses)
+		}
+	}
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), 520, description, 0)
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitRuleDeleteDismiss, CloseID: hitRuleDeleteClose, InitialFocusID: hitRuleDeleteCancel,
 	})
-	layout := dialog.Begin(m.DeleteTitle, description)
-	dialog.Actions(layout,
-		components.ButtonAction{ID: hitRuleDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-		components.ButtonAction{ID: hitRuleDeleteConfirm, Label: m.Delete, Variant: components.ButtonDestructive},
-	)
-	dialog.End()
+	dialog.Footer(func() {
+		state.dialogActionFooter(c,
+			components.ButtonAction{ID: hitRuleDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitRuleDeleteConfirm, Label: m.Delete, Variant: components.ButtonDestructive},
+		)
+	})
 }

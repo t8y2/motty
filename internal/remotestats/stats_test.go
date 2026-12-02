@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -109,12 +110,24 @@ func feed(lines ...string) streamFunc {
 	}
 }
 
+// statsWait is how long a test waits for the worker goroutine to publish a
+// result or stop. It reports a program the test cannot see, never a performance
+// budget, so a slow machine must not turn it into a failure. Windows is the
+// slow case: a hosted runner can take seconds to schedule the goroutine after
+// the process starts.
+func statsWait() time.Duration {
+	if runtime.GOOS == "windows" {
+		return 30 * time.Second
+	}
+	return 5 * time.Second
+}
+
 func nextResult(t *testing.T, worker *Worker) Result {
 	t.Helper()
 	select {
 	case result := <-worker.Results():
 		return result
-	case <-time.After(time.Second):
+	case <-time.After(statsWait()):
 		t.Fatal("worker produced no result")
 		return Result{}
 	}
@@ -122,22 +135,34 @@ func nextResult(t *testing.T, worker *Worker) Result {
 
 func TestWorkerRunsOneFixedCommandAndSamplesFromTheSecondReading(t *testing.T) {
 	var commands atomic.Int32
-	notified := make(chan struct{}, 4)
+	firstSampleRead := make(chan struct{})
 	worker := start(streamFunc(func(ctx context.Context, got string, limit int, line func([]byte) bool) error {
 		commands.Add(1)
 		if !strings.Contains(got, "# motty-stats-v2") || limit != maxLineBytes {
 			t.Errorf("command marker=%v limit=%d", strings.Contains(got, "# motty-stats-v2"), limit)
 		}
-		return feed(reading(1), reading(2), reading(3))(ctx, got, limit, line)
-	}), func() { notified <- struct{}{} }, time.Second, time.Second)
+		if !line([]byte(reading(1))) || !line([]byte(reading(2))) {
+			return nil
+		}
+		// Unread samples are coalesced, so let the test consume the first one
+		// before feeding the reading that produces the second.
+		select {
+		case <-firstSampleRead:
+			return feed(reading(3))(ctx, got, limit, line)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}), nil, statsWait(), statsWait())
 	defer worker.Close()
 
 	// Three readings make two samples: the first only sets the baseline.
-	var last Result
-	for range 2 {
-		last = nextResult(t, worker)
-		if last.Err != nil || last.Sample.CPUPercent != 37.5 {
-			t.Fatalf("result = %+v", last)
+	for index := range 2 {
+		result := nextResult(t, worker)
+		if result.Err != nil || result.Sample.CPUPercent != 37.5 {
+			t.Fatalf("result = %+v", result)
+		}
+		if index == 0 {
+			close(firstSampleRead)
 		}
 	}
 	if commands.Load() != 1 {
@@ -146,7 +171,7 @@ func TestWorkerRunsOneFixedCommandAndSamplesFromTheSecondReading(t *testing.T) {
 	worker.Close()
 	select {
 	case <-worker.Done():
-	case <-time.After(time.Second):
+	case <-time.After(statsWait()):
 		t.Fatal("worker did not stop")
 	}
 }
@@ -247,6 +272,93 @@ func TestCommandEscapesReachTheShellOnce(t *testing.T) {
 	}
 }
 
+func TestLinuxMonitorSamplesThroughZshWithoutGPUFiles(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	checkLinuxMonitorSamples(t, zsh, "-f", "-o", "nomatch")
+}
+
+func TestLinuxMonitorSamplesWithoutShOnPath(t *testing.T) {
+	checkLinuxMonitorSamples(t, "/bin/sh")
+}
+
+func checkLinuxMonitorSamples(t *testing.T, shell string, args ...string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX sh")
+	}
+	dir := t.TempDir()
+	for path, contents := range map[string]string{
+		"proc/stat":    "cpu 10 0 0 90 0 0 0 0\n",
+		"proc/meminfo": "MemTotal: 1024 kB\nMemAvailable: 512 kB\n",
+		"proc/uptime":  "100 0\n",
+		"proc/net/dev": "",
+		// Advance the counters each time the sampler waits.
+		"sleep": `#!/bin/sh
+read -r uptime _ <proc/uptime
+next=$((uptime + 1))
+printf '%s 0\n' "$next" >proc/uptime
+printf 'cpu %s 0 0 90 0 0 0 0\n' "$next" >proc/stat
+`,
+	} {
+		file := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := commandCaptureRunner{commands: make(chan string, 1)}
+	worker := StartWithInterval(runner, nil, 1)
+	defer worker.Close()
+	var script string
+	select {
+	case script = <-runner.commands:
+	case <-time.After(statsWait()):
+		t.Fatal("the sampler did not start")
+	}
+	// Exercise the generated SSH command against isolated files, with three
+	// readings so there are two samples after the baseline.
+	script = strings.NewReplacer(
+		"/proc/", "proc/",
+		"/sys/class/drm/", "drm/",
+		"while :; do\n\tsample || exit 1\n\tsleep 1\ndone", "sample || exit 1\nsleep 1\nsample || exit 1",
+	).Replace(script)
+	ctx, cancel := context.WithTimeout(context.Background(), statsWait())
+	defer cancel()
+	process := exec.CommandContext(ctx, shell, append(args, "-c", script)...)
+	process.Dir = dir
+	// Only the fixture's sleep is on PATH. The command must use the system sh
+	// by absolute path, and the test cannot pick up installed GPU utilities.
+	process.Env = append(os.Environ(), "ZDOTDIR="+dir, "PATH="+dir)
+	output, err := process.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sampler exited with %v: %s", err, output)
+	}
+	var readings []counters
+	for _, line := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
+		if strings.HasPrefix(line, "gop-net-primary ") {
+			continue
+		}
+		reading, err := parse([]byte(line))
+		if err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		readings = append(readings, reading)
+	}
+	if len(readings) != 3 {
+		t.Fatalf("got %d readings, want three", len(readings))
+	}
+	for index := 1; index < len(readings); index++ {
+		if got, ok := sample(readings[index-1], readings[index]); !ok || got.MemoryUsedBytes != 512<<10 {
+			t.Fatalf("sample %d = %+v, valid=%v", index, got, ok)
+		}
+	}
+}
+
 // On a Linux host the real script runs under the system shell: it must print
 // readings that parse and make sense, the first at once.
 func TestCommandPrintsReadingsOnThisHost(t *testing.T) {
@@ -258,7 +370,7 @@ func TestCommandPrintsReadingsOnThisHost(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	process := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	process := exec.CommandContext(ctx, "/bin/sh", "-c", linuxShellCommand(command))
 	stdout, err := process.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

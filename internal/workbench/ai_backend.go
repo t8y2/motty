@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
@@ -31,14 +32,20 @@ type aiBackend struct {
 	defaultID   string
 	defaultDone <-chan struct{}
 	bindings    []aiSessionBinding
+	uploads     map[string]aiUploadFile
+	uploadRun   *aiRun
 
 	mu   sync.Mutex
 	sftp map[uint32]sftpclient.Remote // one per session, opened when first needed
 }
 
+// aiSessionBinding is a connection a request may use, as it was when the
+// request began: its terminal, or for a remote desktop its picture, and the
+// channel that closes when that connection ends.
 type aiSessionBinding struct {
 	info     gate.SessionInfo
 	terminal *terminal
+	desk     *desktopView
 	done     <-chan struct{}
 }
 
@@ -61,11 +68,9 @@ func (b *aiBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 			if session.term == nil {
 				continue
 			}
-			out = append(out, gate.SessionInfo{
-				ID: sessionHandle(session.ID), Title: session.Title, Address: session.Address,
-				Active: session.ID == b.state.activeSessionID,
-				Ready:  session.term.shell != nil && session.term.live,
-			})
+			info := b.state.aiSessionInfo(session)
+			info.Active = session.ID == b.state.activeSessionID
+			out = append(out, info)
 		}
 		return out, nil
 	})
@@ -76,6 +81,9 @@ func (b *aiBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 		session, err := b.session(args.Session)
 		if err != nil {
 			return "", err
+		}
+		if protocol := desktopProtocol(session); protocol != "" {
+			return "", gate.DesktopSessionError(sessionHandle(session.ID), protocol)
 		}
 		if session.term == nil {
 			return "", errNoShell
@@ -118,6 +126,60 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	return b.state.aiExecWait(exec, execTimeout(args.TimeoutSeconds), ctx.Done()), nil
 }
 
+func (b *aiBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
+	owner := gate.OutputOwner(ctx)
+	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {
+		session, err := b.session(args.Session)
+		if err != nil {
+			return gate.JobStatus{}, err
+		}
+		return b.state.startJob(owner, tools.TerminalExecArgs{Session: sessionHandle(session.ID), Command: args.Command})
+	})
+}
+
+func (b *aiBackend) JobPoll(ctx context.Context, args tools.TerminalPollArgs) (gate.JobStatus, error) {
+	owner := gate.OutputOwner(ctx)
+	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {
+		job, err := b.state.job(owner, args.JobID)
+		if err != nil {
+			return gate.JobStatus{}, err
+		}
+		return job.status(args.Offset, args.MaxBytes), nil
+	})
+}
+
+// JobStop interrupts the job, then waits briefly for the shell to show its
+// prompt so the result can say whether the terminal is usable again.
+func (b *aiBackend) JobStop(ctx context.Context, args tools.TerminalStopArgs) (gate.JobStatus, error) {
+	owner := gate.OutputOwner(ctx)
+	type stopped struct {
+		status gate.JobStatus
+		wait   <-chan struct{}
+	}
+	first, err := aiCall(b.state, ctx, func() (stopped, error) {
+		status, wait, err := b.state.stopJob(owner, args.JobID)
+		return stopped{status, wait}, err
+	})
+	if err != nil || first.wait == nil {
+		return first.status, err
+	}
+	timer := time.NewTimer(stopPromptWait)
+	defer timer.Stop()
+	select {
+	case <-first.wait:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {
+		job, err := b.state.job(owner, args.JobID)
+		if err != nil {
+			return gate.JobStatus{}, err
+		}
+		status := job.stopped(first.status.Interrupted)
+		return status, nil
+	})
+}
+
 // remote returns the session's SFTP client, opening it on first use.
 func (b *aiBackend) remote(ctx context.Context, handle string) (sftpclient.Remote, uint32, error) {
 	type target struct {
@@ -129,6 +191,9 @@ func (b *aiBackend) remote(ctx context.Context, handle string) (sftpclient.Remot
 		session, err := b.session(handle)
 		if err != nil {
 			return target{}, err
+		}
+		if protocol := desktopProtocol(session); protocol != "" {
+			return target{}, gate.DesktopSessionError(sessionHandle(session.ID), protocol)
 		}
 		if !session.hasServer() || session.conn == nil || session.phase != sshconn.PhaseConnected {
 			return target{}, errors.New(errSFTPNeedsSSH)

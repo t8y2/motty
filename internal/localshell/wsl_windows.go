@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 // wslExecutable is the wsl.exe that runs distributions, or empty when this
@@ -24,6 +26,35 @@ func wslExecutable() string {
 		}
 	}
 	return ""
+}
+
+// WSLExecutable is the wsl.exe that runs distributions, or empty when this
+// Windows has none. The resource monitor starts its commands through it.
+func WSLExecutable() string { return wslExecutable() }
+
+// DefaultWSLDistro reads the current user's WSL registration without launching
+// it. A saved session can then use the same distribution for its shell, files
+// and monitor even if the default is changed while the tab is open.
+func DefaultWSLDistro() string {
+	root, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Lxss`, registry.READ)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	id, _, err := root.GetStringValue("DefaultDistribution")
+	if err != nil || id == "" {
+		return ""
+	}
+	key, err := registry.OpenKey(root, id, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	name, _, err := key.GetStringValue("DistributionName")
+	if err != nil || !validDistro(name) {
+		return ""
+	}
+	return name
 }
 
 // InstalledWSL lists the distributions that can be started, asking wsl.exe.
@@ -46,13 +77,14 @@ func InstalledWSL(ctx context.Context) []Choice {
 }
 
 // prepareWSL turns a request for a WSL distribution into the wsl.exe command
-// that starts it: the program, and the Config to run it with.
-func prepareWSL(config Config, distro string) (string, Config, error) {
+// that starts it: the program, and the Config to run it with. inheritedWSLENV
+// is the WSLENV the shell's environment already has.
+func prepareWSL(config Config, distro, inheritedWSLENV string) (string, Config, error) {
 	exe := wslExecutable()
 	if exe == "" {
 		return "", config, errors.New("localshell: WSL is not installed")
 	}
-	program, args, env := wslLaunch(exe, config, distro, os.Getenv("WSLENV"))
+	program, args, env := wslLaunch(exe, config, distro, inheritedWSLENV)
 	config.Args = args
 	config.Env = append(append([]string(nil), config.Env...), env...)
 	// wsl.exe takes the folder as --cd or from the script; the Windows folder

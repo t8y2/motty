@@ -9,13 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 )
@@ -23,6 +25,10 @@ import (
 type sftpNativeHost struct {
 	windows []*sftpNativeWindow
 	scale   float64
+	// referenceText lays the window out with the reference text metrics, which
+	// a paint golden needs so its snapshot does not depend on the platform's
+	// font engine.
+	referenceText bool
 }
 type sftpNativeWindow struct {
 	config app.Config
@@ -32,8 +38,8 @@ type sftpNativeWindow struct {
 	shows  int
 }
 
-func (h *sftpNativeHost) OpenWindow(config app.Config, canvas *ui.Canvas, closed func()) (app.WindowControl, error) {
-	view, err := headless.Open(config, canvas, headless.Options{Scale: h.scale})
+func (h *sftpNativeHost) OpenWindow(config app.Config, canvas *gfx.Canvas, closed func()) (app.WindowControl, error) {
+	view, err := headless.Open(config, canvas, headless.Options{Scale: h.scale, ReferenceText: h.referenceText})
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +51,7 @@ func (h *sftpNativeHost) AddStatusItem(app.StatusItemConfig) (app.StatusItemCont
 	return nil, errors.New("not used")
 }
 func (h *sftpNativeHost) SetDockBadge(string) {}
+func (h *sftpNativeHost) SetProgress(float32) {}
 
 func (h *sftpNativeHost) Quit() {
 	for _, w := range h.windows {
@@ -58,14 +65,26 @@ func (w *sftpNativeWindow) Close() {
 		w.closed()
 	}
 }
-func (w *sftpNativeWindow) Hide()                  {}
-func (w *sftpNativeWindow) Show()                  { w.shows++ }
-func (w *sftpNativeWindow) Frame() (ui.Rect, bool) { return ui.Rect{Width: 1200, Height: 800}, true }
+func (w *sftpNativeWindow) Hide()                   {}
+func (w *sftpNativeWindow) Show()                   { w.shows++ }
+func (w *sftpNativeWindow) Frame() (gfx.Rect, bool) { return gfx.Rect{Width: 1200, Height: 800}, true }
 
 func dualSFTPFixture(t *testing.T, scale float64) (*State, *sftpWindow, *workbenchSFTPRemote, *sftpNativeHost, string) {
 	t.Helper()
+	return dualSFTPFixtureWith(t, scale, false)
+}
+
+// dualSFTPReferenceFixture is dualSFTPFixture over the reference text metrics,
+// for a golden that must not depend on the platform's font engine.
+func dualSFTPReferenceFixture(t *testing.T, scale float64) (*State, *sftpWindow, *workbenchSFTPRemote, *sftpNativeHost, string) {
+	t.Helper()
+	return dualSFTPFixtureWith(t, scale, true)
+}
+
+func dualSFTPFixtureWith(t *testing.T, scale float64, referenceText bool) (*State, *sftpWindow, *workbenchSFTPRemote, *sftpNativeHost, string) {
+	t.Helper()
 	state, source, _, remote := openTestSFTP(t)
-	host := &sftpNativeHost{scale: scale}
+	host := &sftpNativeHost{scale: scale, referenceText: referenceText}
 	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 	var w *sftpWindow
@@ -95,6 +114,44 @@ func dualSFTPFixture(t *testing.T, scale float64) (*State, *sftpWindow, *workben
 	return state, w, remote, host, localDir
 }
 
+// The transfer center lives in the main window even when the file window that
+// started an upload is detached. A transfer change must wake both windows, or
+// its row stays on "uploading" until the file window is closed.
+func TestDetachedWindowTransferWakesTheMainWindow(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	host := &sftpNativeHost{scale: 1}
+	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
+
+	var mainWakes atomic.Int32
+	var w *sftpWindow
+	if err := app.RunApplication(func(application *app.Application) error {
+		state.options.OpenContentWindow = application.OpenContentWindow
+		state.options.Invalidate = func() { mainWakes.Add(1) }
+		state.openSFTPWindow(source)
+		w = state.sftpWindows[source.ID]
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w == nil {
+		t.Fatal("no native transfer window")
+	}
+	dualWait(t, state, w, host.windows[0].view, func() bool { return !w.view.busy })
+
+	local := filepath.Join(t.TempDir(), "upload.txt")
+	if err := os.WriteFile(local, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := mainWakes.Load()
+	if _, queued := w.view.worker.QueueUpload(local, "/home/test/upload.txt", false, sftpclient.ExistingFail); !queued {
+		t.Fatal("upload was not queued")
+	}
+	if got := mainWakes.Load(); got <= before {
+		t.Fatalf("detached transfer did not wake the main window: wakes %d -> %d", before, got)
+	}
+}
+
 func dualWait(t *testing.T, state *State, w *sftpWindow, view *headless.Session, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(4 * time.Second)
@@ -112,7 +169,7 @@ func dualWait(t *testing.T, state *State, w *sftpWindow, view *headless.Session,
 	t.Fatalf("dual pane did not settle: busy=%t status=%s error=%s", w.view.busy, w.view.status, w.view.errorText)
 }
 
-func dualRow(t *testing.T, w *sftpWindow, local bool, name string) ui.ID {
+func dualRow(t *testing.T, w *sftpWindow, local bool, name string) gfx.ID {
 	t.Helper()
 	for i, row := range w.folder(local).rows {
 		if row.entry.Name == name {
@@ -120,19 +177,35 @@ func dualRow(t *testing.T, w *sftpWindow, local bool, name string) ui.ID {
 		}
 	}
 	t.Fatal("missing row", name)
-	return ui.ID{}
+	return gfx.ID{}
 }
-func dualHit(t *testing.T, view *headless.Session, id ui.ID) ui.Rect {
+func dualHit(t *testing.T, view *headless.Session, id gfx.ID) gfx.Rect {
 	t.Helper()
 	for _, h := range view.Snapshot().Hits {
 		if h.ID == id && !h.Block {
 			return h.Bounds
 		}
 	}
+	// A row named by the scope it had before it was a List resolves through the
+	// scope the List declared for it in the last paint.
+	for side, scope := range sftpWindowRows {
+		index, ok := id.In(scope)
+		if !ok {
+			continue
+		}
+		if listScope := sftpWindowListRows[side]; !listScope.IsZero() {
+			want := listScope.At(index)
+			for _, h := range view.Snapshot().Hits {
+				if h.ID == want && !h.Block {
+					return h.Bounds
+				}
+			}
+		}
+	}
 	t.Fatal("missing hit", id)
-	return ui.Rect{}
+	return gfx.Rect{}
 }
-func dualDrag(t *testing.T, view *headless.Session, source, target ui.Rect) {
+func dualDrag(t *testing.T, view *headless.Session, source, target gfx.Rect) {
 	t.Helper()
 	x, y := source.X+30, source.Y+source.Height/2
 	for _, step := range []func() error{func() error { return view.Press(x, y) }, func() error { return view.Move(x+10, y+2) }, func() error { return view.Move(target.X+30, target.Y+target.Height/2) }, func() error { return view.Release(target.X+30, target.Y+target.Height/2) }} {
@@ -145,10 +218,17 @@ func dualDrag(t *testing.T, view *headless.Session, source, target ui.Rect) {
 func TestSFTPWindowNativeDragTransfersBothWaysAndKeepsConnection(t *testing.T) {
 	state, w, remote, host, localDir := dualSFTPFixture(t, 1.25)
 	view := host.windows[0].view
+	settled := func(count int) bool {
+		return len(w.view.transfers) == count && !sftpTransfersActive(w.view.transfers) &&
+			!w.view.busy && !w.view.refreshAfterTransfers && w.pendingLocal == "" && !w.localRefresh
+	}
 	sourceID := w.session.ID
 	state.activeSessionID = 0 // returning home must not retarget the independent window
+	uploadListID := w.view.acceptedListID
 	dualDrag(t, view, dualHit(t, view, dualRow(t, w, true, "中文上传.yml")), dualHit(t, view, dualRow(t, w, false, "docs")))
-	dualWait(t, state, w, view, func() bool { return len(w.view.transfers) == 1 && !sftpTransfersActive(w.view.transfers) })
+	// A completed transfer precedes its result and the automatic directory
+	// refresh. The next gesture needs the refreshed list to be interactive.
+	dualWait(t, state, w, view, func() bool { return settled(1) && w.view.acceptedListID != uploadListID })
 	remote.mu.Lock()
 	uploaded := bytes.Clone(remote.files["/home/test/docs/中文上传.yml"])
 	remote.mu.Unlock()
@@ -156,7 +236,7 @@ func TestSFTPWindowNativeDragTransfersBothWaysAndKeepsConnection(t *testing.T) {
 		t.Fatalf("upload missed the folder target: %q %+v", uploaded, w.view.transfers)
 	}
 	dualDrag(t, view, dualHit(t, view, dualRow(t, w, false, "notes.txt")), dualHit(t, view, dualRow(t, w, true, "destination")))
-	dualWait(t, state, w, view, func() bool { return len(w.view.transfers) == 2 && !sftpTransfersActive(w.view.transfers) })
+	dualWait(t, state, w, view, func() bool { return settled(2) })
 	actual, err := os.ReadFile(filepath.Join(localDir, "destination", "notes.txt"))
 	if err != nil || string(actual) != "hello world" {
 		t.Fatalf("download missed target: %q %v", actual, err)
@@ -167,19 +247,19 @@ func TestSFTPWindowNativeDragTransfersBothWaysAndKeepsConnection(t *testing.T) {
 	if err := view.ClickLabel("tree"); err != nil {
 		t.Fatal(err)
 	}
+	uploadListID = w.view.acceptedListID
 	w.queueSelection(true)
-	dualWait(t, state, w, view, func() bool { return len(w.view.transfers) == 3 && !sftpTransfersActive(w.view.transfers) })
+	dualWait(t, state, w, view, func() bool { return settled(3) && w.view.acceptedListID != uploadListID })
 	remote.mu.Lock()
 	nested := string(remote.files["/home/test/tree/leaf.txt"])
 	remote.mu.Unlock()
 	if nested != "nested file" {
 		t.Fatal("recursive directory upload failed", w.view.errorText)
 	}
-	dualWait(t, state, w, view, func() bool { return !w.view.busy })
 	remoteFolder := dualHit(t, view, dualRow(t, w, false, "docs"))
 	view.Click(remoteFolder.X+25, remoteFolder.Y+10)
 	w.queueSelection(false)
-	dualWait(t, state, w, view, func() bool { return len(w.view.transfers) == 4 && !sftpTransfersActive(w.view.transfers) })
+	dualWait(t, state, w, view, func() bool { return settled(4) })
 	guide, err := os.ReadFile(filepath.Join(localDir, "docs", "guide.md"))
 	if err != nil || string(guide) != "guide\n" {
 		t.Fatal("recursive directory download failed", err)
@@ -221,7 +301,7 @@ func TestSFTPWindowConflictNeedsConfirmation(t *testing.T) {
 	os.WriteFile(file, []byte("new content"), 0600)
 	w.queueEntries(true, []sftpclient.Entry{{Name: "notes.txt"}}, dir, w.view.path)
 	dualWait(t, state, w, view, func() bool {
-		return len(w.view.transfers) == 1 && w.view.transfers[0].State == sftpclient.TransferFailed
+		return len(w.view.transfers) == 1 && w.view.transfers[0].State == sftpclient.TransferFailed && len(w.view.conflictPrompt.targets) == 1
 	})
 	remote.mu.Lock()
 	before := string(remote.files["/home/test/notes.txt"])
@@ -229,14 +309,108 @@ func TestSFTPWindowConflictNeedsConfirmation(t *testing.T) {
 	if before != "hello world" {
 		t.Fatal("conflict overwrote without confirmation")
 	}
+	view.Keys("escape")
+	if len(w.view.conflictPrompt.targets) != 0 {
+		t.Fatal("Escape did not dismiss the quick conflict prompt")
+	}
 	index := state.transfers.byTask[transferKey{w.view, w.view.transfers[0].ID}]
-	w.click(hitTransfersReplace.At(state.transfers.entries[index].id))
+	dualClickID(t, view, tree.MountID(sftpWindowQueueActions, hitTransfersReplace.At(state.transfers.entries[index].id)))
 	dualWait(t, state, w, view, func() bool { return len(w.view.transfers) == 1 && !sftpTransfersActive(w.view.transfers) })
 	remote.mu.Lock()
 	after := string(remote.files["/home/test/notes.txt"])
 	remote.mu.Unlock()
 	if after != "new content" {
 		t.Fatal("confirmed replacement failed", after, w.view.errorText)
+	}
+}
+
+type selectiveStalledSFTPRemote struct {
+	*workbenchSFTPRemote
+	stalledName         string
+	opened, release     chan struct{}
+	openOnce, closeOnce sync.Once
+}
+
+func (r *selectiveStalledSFTPRemote) OpenTransferFile(name string, flags int) (sftpclient.TransferFile, error) {
+	if strings.Contains(name, r.stalledName) && flags&(os.O_WRONLY|os.O_RDWR) != 0 {
+		r.openOnce.Do(func() { close(r.opened) })
+		<-r.release
+	}
+	return r.workbenchSFTPRemote.OpenTransferFile(name, flags)
+}
+
+func (r *selectiveStalledSFTPRemote) Close() error {
+	r.closeOnce.Do(func() { close(r.release) })
+	return nil
+}
+
+func TestSFTPUploadRefreshesDirectoryWhileOtherTransfersActive(t *testing.T) {
+	state, w, remote, host, localDir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	if err := os.WriteFile(filepath.Join(localDir, "fast.txt"), []byte("fast payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "slow.txt"), []byte("slow payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.view.worker.Close()
+	stalled := &selectiveStalledSFTPRemote{
+		workbenchSFTPRemote: remote,
+		stalledName:         "slow.txt",
+		opened:              make(chan struct{}),
+		release:             make(chan struct{}),
+	}
+	t.Cleanup(func() { stalled.Close() })
+	w.view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return stalled, nil }, w.window.Invalidate)
+
+	w.queueEntries(true, []sftpclient.Entry{{Name: "fast.txt"}, {Name: "slow.txt"}}, localDir, w.view.path)
+
+	select {
+	case <-stalled.opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow upload did not start")
+	}
+
+	fastCompletedAndListed := func() bool {
+		completed := false
+		for _, tr := range w.view.transfers {
+			if strings.Contains(tr.Source, "fast.txt") && tr.State == sftpclient.TransferCompleted {
+				completed = true
+				break
+			}
+		}
+		if !completed {
+			return false
+		}
+		for _, row := range w.folder(false).rows {
+			if row.entry.Name == "fast.txt" {
+				return true
+			}
+		}
+		return false
+	}
+	dualWait(t, state, w, view, fastCompletedAndListed)
+
+	// fast.txt finished uploading while slow.txt is still active.
+	if !sftpTransfersActive(w.view.transfers) {
+		t.Fatal("expected slow transfer to still be active")
+	}
+
+	// Release slow upload and verify everything settles with both files listed.
+	stalled.Close()
+	dualWait(t, state, w, view, func() bool {
+		return len(w.view.transfers) == 2 && !sftpTransfersActive(w.view.transfers) &&
+			!w.view.busy && !w.view.refreshAfterTransfers && w.pendingLocal == "" && !w.localRefresh
+	})
+	slowFound := false
+	for _, row := range w.folder(false).rows {
+		if row.entry.Name == "slow.txt" {
+			slowFound = true
+			break
+		}
+	}
+	if !slowFound {
+		t.Fatal("remote listing missing slow.txt after completion")
 	}
 }
 
@@ -255,6 +429,99 @@ func (r *stalledSFTPRemote) OpenTransferFile(name string, flags int) (sftpclient
 	return r.workbenchSFTPRemote.OpenTransferFile(name, flags)
 }
 func (r *stalledSFTPRemote) Close() error { r.closeOnce.Do(func() { close(r.release) }); return nil }
+
+// queueHitPainted reports whether a queue control is in the last paint.
+func queueHitPainted(view *headless.Session, id gfx.ID) bool {
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == id && !hit.Block {
+			return true
+		}
+	}
+	return false
+}
+
+// A batch upload that meets existing destinations puts one conflict choice in
+// the window's own queue, matching the transfer center's bulk recovery instead
+// of asking for every file separately.
+func TestSFTPWindowQueueResolvesAllConflicts(t *testing.T) {
+	state, w, remote, host, localDir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	for _, name := range []string{"notes.txt", "dup.txt"} {
+		if err := os.WriteFile(filepath.Join(localDir, name), []byte("new "+name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{
+		name: "dup.txt", size: 3, mode: 0o644, when: time.Unix(1_700_000_400, 0),
+	})
+	remote.files["/home/test/dup.txt"] = []byte("old")
+	remote.mu.Unlock()
+	w.queueEntries(true, []sftpclient.Entry{{Name: "notes.txt"}, {Name: "dup.txt"}}, localDir, w.view.path)
+	settled := func() bool {
+		return len(w.view.transfers) == 2 && !sftpTransfersActive(w.view.transfers) &&
+			!w.view.busy && !w.view.refreshAfterTransfers && w.pendingLocal == "" && !w.localRefresh
+	}
+	dualWait(t, state, w, view, settled)
+	if w.queueCount() != 2 || w.ui.queueConflicts != 2 {
+		t.Fatalf("queue did not report both conflicts: count=%d conflicts=%d", w.queueCount(), w.ui.queueConflicts)
+	}
+	view.Rest()
+	if !queueHitPainted(view, hitSFTPQueueReplaceAll) || !queueHitPainted(view, hitSFTPQueueSkipAll) {
+		t.Fatal("the queue did not paint its conflict choices")
+	}
+
+	// Overwriting asks first, the same two-step the transfer center uses.
+	w.click(hitSFTPQueueReplaceAll)
+	if len(w.ui.queueBatch.targets) != 2 {
+		t.Fatalf("replace all captured %d targets", len(w.ui.queueBatch.targets))
+	}
+	if w.ui.queueBatch.action != state.messages.Transfers.Replace {
+		t.Fatalf("replace all described itself as %q", w.ui.queueBatch.action)
+	}
+	w.click(hitSFTPQueueReplaceCancel)
+	if len(w.ui.queueBatch.targets) != 0 {
+		t.Fatal("canceling the confirmation left the batch pending")
+	}
+
+	w.click(hitSFTPQueueReplaceAll)
+	w.click(hitSFTPQueueReplaceConfirm)
+	dualWait(t, state, w, view, func() bool {
+		return settled() && w.ui.queueConflicts == 0
+	})
+	remote.mu.Lock()
+	notes, dup := string(remote.files["/home/test/notes.txt"]), string(remote.files["/home/test/dup.txt"])
+	remote.mu.Unlock()
+	if notes != "new notes.txt" || dup != "new dup.txt" {
+		t.Fatalf("replace all did not upload both files: notes=%q dup=%q", notes, dup)
+	}
+}
+
+func TestSFTPWindowQueueSkipsAllConflicts(t *testing.T) {
+	state, w, remote, host, localDir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	if err := os.WriteFile(filepath.Join(localDir, "notes.txt"), []byte("new notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.queueEntries(true, []sftpclient.Entry{{Name: "notes.txt"}}, localDir, w.view.path)
+	dualWait(t, state, w, view, func() bool {
+		return len(w.view.transfers) == 1 && !sftpTransfersActive(w.view.transfers) &&
+			!w.view.busy && !w.view.refreshAfterTransfers && w.pendingLocal == "" && !w.localRefresh
+	})
+	if w.queueCount() != 1 || w.ui.queueConflicts != 1 {
+		t.Fatalf("queue did not report the conflict: count=%d conflicts=%d", w.queueCount(), w.ui.queueConflicts)
+	}
+	w.click(hitSFTPQueueSkipAll)
+	dualWait(t, state, w, view, func() bool {
+		return !sftpTransfersActive(w.view.transfers) && w.ui.queueConflicts == 0
+	})
+	remote.mu.Lock()
+	notes := string(remote.files["/home/test/notes.txt"])
+	remote.mu.Unlock()
+	if notes != "hello world" {
+		t.Fatalf("skip all overwrote the destination: %q", notes)
+	}
+}
 
 func TestSFTPWindowCloseConfirmsAndDoesNotCloseSourceConnection(t *testing.T) {
 	state, w, remote, host, dir := dualSFTPFixture(t, 1.5)
@@ -300,23 +567,60 @@ func TestSFTPWindowCloseConfirmsAndDoesNotCloseSourceConnection(t *testing.T) {
 	}
 }
 
+// A remote name that Windows rejects must not become the local destination:
+// the transfer window used to pass the raw name to the worker, so a file named
+// with a colon failed at CreateFile on Windows. The docked panel, the clipboard
+// and the download command all went through SafeLocalName; this window is the
+// same path and must not be the exception.
+func TestSFTPWindowDownloadKeepsLocalNamesUsable(t *testing.T) {
+	state, w, remote, host, localDir := dualSFTPFixture(t, 1)
+	const name = "CustomerCompany_2026-11-19 18:26:51.xlsx"
+	const content = "report"
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{
+		name: name, size: int64(len(content)), mode: 0o644, when: time.Unix(1_700_000_300, 0),
+	})
+	remote.files["/home/test/"+name] = []byte(content)
+	remote.mu.Unlock()
+	w.queueEntries(false, []sftpclient.Entry{{Name: name}}, "/home/test", localDir)
+	dualWait(t, state, w, host.windows[0].view, func() bool {
+		return len(w.view.transfers) == 1 && !sftpTransfersActive(w.view.transfers) &&
+			!w.view.busy && !w.view.refreshAfterTransfers && w.pendingLocal == "" && !w.localRefresh
+	})
+	safe := sftpclient.SafeLocalName(name)
+	if safe == name {
+		t.Fatalf("test name %q is already local-safe", name)
+	}
+	got, err := os.ReadFile(filepath.Join(localDir, safe))
+	if err != nil || string(got) != content {
+		t.Fatalf("download did not land under the safe name %q: %q %v (transfers %+v)", safe, got, err, w.view.transfers)
+	}
+	if _, err := os.Stat(filepath.Join(localDir, name)); err == nil {
+		t.Fatalf("download kept the local-unsafe name %q", name)
+	}
+}
+
 func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 	for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
 		t.Run(fmt.Sprintf("%.2f", scale), func(t *testing.T) {
 			state, w, _, host, _ := dualSFTPFixture(t, scale)
 			state.setLanguage(i18n.Chinese)
 			view := host.windows[0].view
+			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+				t.Fatalf("transfer window lost its custom titlebar: %+v", config)
+			}
 			for _, light := range []bool{false, true} {
 				if light {
 					state.setAppearance(appearanceLight)
 				}
-				for _, size := range []ui.Size{{Width: 640, Height: 360}, {Width: 820, Height: 500}, {Width: 1200, Height: 800}} {
+				for _, size := range []gfx.Size{{Width: 640, Height: 360}, {Width: 820, Height: 500}, {Width: 1200, Height: 800}} {
 					if err := view.Resize(int(size.Width), int(size.Height)); err != nil {
 						t.Fatal(err)
 					}
 					view.Rest()
 					for _, bounds := range w.ui.list {
-						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < 0 || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
+						// The panes sit under the window's own titlebar, never over it.
+						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < TitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
 							t.Fatal("pane escaped viewport", scale, size, bounds)
 						}
 					}
@@ -325,12 +629,16 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					}
 				}
 			}
-			var canvas ui.Canvas
-			state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-			var entry, files ui.Rect
+			// The entry stands below the file control in a rail; the files tools
+			// start in the top bar, so put them in one.
+			state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+			state.toolbarDockChanged()
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+			var entry, files gfx.Rect
 			source, _ := state.sessionByIDPointer(w.session.ID)
 			for _, hit := range canvas.Hits() {
-				if local, ok := tree.Local(contextMount, hit.ID); ok && local == hitSFTPDetach {
+				if hit.ID == hitSFTPDetach && pointInRect(hit.Bounds.X, hit.Bounds.Y, state.contextRect) {
 					t.Fatal("standalone entry still lives in side panel")
 				}
 				local, ok := tree.Local(paneMount(source), hit.ID)
@@ -344,8 +652,8 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					files = hit.Bounds
 				}
 			}
-			if entry.Width == 0 || files.Width == 0 || entry.Y != files.Y || entry.X < files.X+files.Width {
-				t.Fatal("independent-window entry is not at the right end of the terminal tools", entry, files)
+			if entry.Width == 0 || files.Width == 0 || entry.X != files.X || entry.Y < files.Y+files.Height {
+				t.Fatal("independent-window entry is not below the file control in the right tool rail", entry, files)
 			}
 			if dir := os.Getenv("MOTTY_SFTP_WINDOW_SCREENSHOT_DIR"); dir != "" {
 				os.MkdirAll(dir, 0700)
@@ -367,9 +675,9 @@ func TestSFTPWindowMultiSelectQueueScrollAndSystemDrop(t *testing.T) {
 	view.Rest()
 	file := dualHit(t, view, dualRow(t, w, true, "batch-00.txt"))
 	view.Click(file.X+25, file.Y+10)
-	modifier := ui.ModifierControl
+	modifier := gfx.ModifierControl
 	if runtime.GOOS == "darwin" {
-		modifier = ui.ModifierMeta
+		modifier = gfx.ModifierMeta
 	}
 	if handled, err := view.Driver().ShortcutChord(modifier, 'a'); err != nil || !handled {
 		t.Fatal("select all failed", err)
@@ -385,17 +693,18 @@ func TestSFTPWindowMultiSelectQueueScrollAndSystemDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Rest()
-	if w.ui.queueBar.MaxOffsetY <= 0 {
+	if w.ui.queueScroll == nil || w.ui.queueScroll.Max() <= 0 {
 		t.Fatal("batch queue has no scrollbar")
 	}
 	bounds := w.ui.queueBounds
-	if err := view.Scroll(ui.ScrollEvent{X: bounds.X + 20, Y: bounds.Y + 20, DeltaY: 10000}); err != nil {
+	if err := view.Scroll(gfx.ScrollEvent{X: bounds.X + 20, Y: bounds.Y + 20, DeltaY: 10000}); err != nil {
 		t.Fatal(err)
 	}
-	if w.ui.queueOffset != w.ui.queueBar.MaxOffsetY {
-		t.Fatal("queue failed to reach older/later items")
+	if w.ui.queueScroll.Offset != w.ui.queueScroll.Max() {
+		t.Fatalf("queue failed to reach older/later items: offset %.1f max %.1f", w.ui.queueScroll.Offset, w.ui.queueScroll.Max())
 	}
-	dualHit(t, view, sftpWindowQueueRows.At(20))
+	oldest := w.ui.queueEntries[len(w.ui.queueEntries)-1]
+	dualHit(t, view, sftpWindowQueueRows.At(state.transfers.entries[oldest].id))
 	for _, bounds := range w.ui.list {
 		if bounds.Y+bounds.Height > w.ui.size.Height {
 			t.Fatal("queue pushed file list outside the window")
@@ -404,7 +713,9 @@ func TestSFTPWindowMultiSelectQueueScrollAndSystemDrop(t *testing.T) {
 	external := filepath.Join(t.TempDir(), "external.txt")
 	os.WriteFile(external, []byte("external drop"), 0600)
 	target := dualHit(t, view, dualRow(t, w, false, "docs"))
-	if accepted, err := view.Drop(ui.FileDropEvent{Phase: ui.FileDropDrop, X: target.X + 25, Y: target.Y + 10, Paths: []string{external}}); err != nil || !accepted {
+	// The row can be clipped by the bottom of a short list, so aim at the middle
+	// of what is actually visible rather than a fixed depth from its top.
+	if accepted, err := view.Drop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: target.X + 25, Y: target.Y + target.Height/2, Paths: []string{external}}); err != nil || !accepted {
 		t.Fatal("native system drop refused", err)
 	}
 	dualWait(t, state, w, view, func() bool { return len(w.view.transfers) == 22 && !sftpTransfersActive(w.view.transfers) })
@@ -424,7 +735,7 @@ func TestSFTPWindowRefreshCannotRetargetAnActiveDrag(t *testing.T) {
 			target := dualHit(t, view, dualRow(t, w, false, "docs"))
 			x, y := target.X+25, target.Y+10
 			if external {
-				if accepted, err := view.Drop(ui.FileDropEvent{Phase: ui.FileDropOver, X: x, Y: y}); err != nil || !accepted {
+				if accepted, err := view.Drop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: x, Y: y}); err != nil || !accepted {
 					t.Fatal("system drag refused", err)
 				}
 			} else {
@@ -442,7 +753,7 @@ func TestSFTPWindowRefreshCannotRetargetAnActiveDrag(t *testing.T) {
 				t.Fatal("refresh moved the highlighted destination during a drag")
 			}
 			if external {
-				view.Drop(ui.FileDropEvent{Phase: ui.FileDropDrop, X: x, Y: y, Paths: []string{filepath.Join(dir, "中文上传.yml")}})
+				view.Drop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: x, Y: y, Paths: []string{filepath.Join(dir, "中文上传.yml")}})
 			} else {
 				view.Release(x, y)
 			}
@@ -494,11 +805,10 @@ func TestSFTPWindowPreviewAndAsyncLocalPathUseWindowContext(t *testing.T) {
 	for index := range 513 {
 		os.WriteFile(filepath.Join(large, fmt.Sprintf("file-%03d.conf", index)), nil, 0600)
 	}
-	pathField := dualHit(t, view, sftpWindowPath[0])
-	view.Click(pathField.X+30, pathField.Y+12)
-	modifier := ui.ModifierControl
+	dualClickID(t, view, sftpWindowPath[0])
+	modifier := gfx.ModifierControl
 	if runtime.GOOS == "darwin" {
-		modifier = ui.ModifierMeta
+		modifier = gfx.ModifierMeta
 	}
 	view.Driver().ShortcutChord(modifier, 'a')
 	view.Type(large)
@@ -529,5 +839,292 @@ func TestSFTPWindowShowsServerDotfilesByDefault(t *testing.T) {
 	w := state.newSFTPWindow(source)
 	if !w.view.sftpFolder.showHidden {
 		t.Fatal("a detached transfer window hid the server's dotfiles")
+	}
+}
+
+func sftpWindowRowIndex(t *testing.T, w *sftpWindow, local bool, name string) int {
+	t.Helper()
+	for i, row := range w.folder(local).rows {
+		if row.entry.Name == name {
+			return i
+		}
+	}
+	t.Fatal("missing row", name)
+	return -1
+}
+
+func sftpWindowPrimaryModifier() string {
+	if runtime.GOOS == "darwin" {
+		return "cmd"
+	}
+	return "ctrl"
+}
+
+// A Shift press chooses the range from the row chosen last and a Command or
+// Control press toggles one row, as a file list does; the List carries the same
+// choice, so the rows show what the model will act on.
+func TestSFTPWindowListShiftAndPrimarySelection(t *testing.T) {
+	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	for i := range 5 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("sel-%d.txt", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.navigate(true, dir)
+	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.pendingLocal == "" && len(w.view.lfolder.rows) >= 8 })
+	folder := &w.view.lfolder
+	first := sftpWindowRowIndex(t, w, true, "sel-0.txt")
+	third := sftpWindowRowIndex(t, w, true, "sel-2.txt")
+	dualClickID(t, view, dualRow(t, w, true, "sel-0.txt"))
+	if err := view.KeyDown("shift"); err != nil {
+		t.Fatal(err)
+	}
+	dualClickID(t, view, dualRow(t, w, true, "sel-2.txt"))
+	if err := view.KeyUp("shift"); err != nil {
+		t.Fatal(err)
+	}
+	from, to := min(first, third), max(first, third)
+	for i := range folder.rows {
+		want := i >= from && i <= to
+		if folder.rows[i].selected != want || folder.list.Selection.Has(i) != want {
+			t.Fatalf("Shift range row %d: selected=%t list=%t want %t", i, folder.rows[i].selected, folder.list.Selection.Has(i), want)
+		}
+	}
+	// Primary (Command, Control elsewhere) takes one row out of the range.
+	if err := view.KeyDown(sftpWindowPrimaryModifier()); err != nil {
+		t.Fatal(err)
+	}
+	dualClickID(t, view, dualRow(t, w, true, "sel-1.txt"))
+	if err := view.KeyUp(sftpWindowPrimaryModifier()); err != nil {
+		t.Fatal(err)
+	}
+	toggle := sftpWindowRowIndex(t, w, true, "sel-1.txt")
+	if folder.rows[toggle].selected || folder.list.Selection.Has(toggle) {
+		t.Fatal("Primary click did not take the row out of the choice")
+	}
+	if !folder.rows[first].selected || !folder.rows[third].selected {
+		t.Fatal("Primary click cleared the rest of the range")
+	}
+}
+
+// A double click submits the row: the window opens it, entering a folder.
+func TestSFTPWindowListDoubleClickOpensRow(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	row := dualHit(t, view, dualRow(t, w, false, "docs"))
+	if err := view.DoubleClick(row.X+30, row.Y+row.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path == "/home/test/docs" })
+}
+
+// The List owns the offset; the custom scrollbar is drawn from it and its drag
+// moves it, while the model fields the drop target reads follow.
+func TestSFTPWindowListScrollbarOffset(t *testing.T) {
+	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	for i := range 60 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("scroll-%02d.txt", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.navigate(true, dir)
+	dualWait(t, state, w, view, func() bool { return !w.view.busy && w.pendingLocal == "" && len(w.view.lfolder.rows) >= 60 })
+	folder := &w.view.lfolder
+	scroll := folder.listScroll
+	if scroll == nil {
+		t.Fatal("the list has no scroll state")
+	}
+	if scroll.Max() <= 0 {
+		t.Fatal("long folder has no scrollbar")
+	}
+	center := w.ui.list[0]
+	if err := view.Scroll(gfx.ScrollEvent{X: center.X + 20, Y: center.Y + 20, DeltaY: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	if w.ui.offset[0] != scroll.Offset || w.ui.offset[0] != folder.scrollOffset || folder.first != int(scroll.Offset/sftpRowHeight) {
+		t.Fatalf("wheel offset not carried by the List: ui=%v list=%v first=%d", w.ui.offset[0], scroll.Offset, folder.first)
+	}
+	if w.ui.offset[0] <= 0 {
+		t.Fatal("wheel did not move the list")
+	}
+	// Hover the list so the page reveals its scrollbar, then drag the thumb up.
+	if err := view.Move(center.X+center.Width-4, center.Y+20); err != nil {
+		t.Fatal(err)
+	}
+	view.Rest()
+	var bar gfx.Rect
+	for _, hit := range view.Snapshot().Hits {
+		if hit.Role == gfx.RoleSeparator && hit.Bounds.X+hit.Bounds.Width >= center.X+center.Width-1 && pointInRect(hit.Bounds.X+1, hit.Bounds.Y+1, center) {
+			bar = hit.Bounds
+			break
+		}
+	}
+	if bar.Width <= 0 {
+		t.Fatal("the file list has no vertical scrollbar")
+	}
+	before := scroll.Offset
+	x, y := bar.X+bar.Width/2, bar.Y+bar.Height/2
+	if err := view.Press(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Move(x, y-30); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(x, y-30); err != nil {
+		t.Fatal(err)
+	}
+	if scroll.Offset >= before || w.ui.offset[0] != scroll.Offset {
+		t.Fatalf("scrollbar drag did not move the List: %v -> %v", before, scroll.Offset)
+	}
+}
+
+// A system drop maps a List row to the folder it names through the window's
+// offset, and the empty room below the rows to the folder on show.
+func TestSFTPWindowListDropTargetMapsRows(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	docs := dualHit(t, view, dualRow(t, w, false, "docs"))
+	local, target, row, valid := w.dropTarget(docs.X+20, docs.Y+docs.Height/2, true)
+	index := sftpWindowRowIndex(t, w, false, "docs")
+	if !valid || local || row != index || target != "/home/test/docs" {
+		t.Fatalf("folder row drop = local %t row %d target %q valid %t", local, row, target, valid)
+	}
+	list := w.ui.list[1]
+	local, target, row, valid = w.dropTarget(list.X+10, list.Y+list.Height-5, true)
+	if !valid || local || row != -1 || target != "/home/test" {
+		t.Fatalf("folder drop = local %t row %d target %q valid %t", local, row, target, valid)
+	}
+}
+
+func (h *sftpNativeHost) Post(fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
+
+// snapshotMenuHit is the painted row of an open page menu named label.
+func snapshotMenuHit(view *headless.Session, label string) (gfx.Hit, bool) {
+	if label == "" {
+		return gfx.Hit{}, false
+	}
+	for _, hit := range view.Snapshot().Hits {
+		if hit.Role == gfx.RoleMenuItem && strings.HasPrefix(hit.Label, label) {
+			return hit, true
+		}
+	}
+	return gfx.Hit{}, false
+}
+
+// dualHitLabel is dualHit for a page menu row, which the page names by its label.
+func dualHitLabel(t *testing.T, view *headless.Session, label string) gfx.Rect {
+	t.Helper()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	hit, ok := snapshotMenuHit(view, label)
+	if !ok {
+		t.Fatalf("no menu row named %q is painted", label)
+	}
+	return hit.Bounds
+}
+
+// dualClickMenuLabel clicks the painted row of an open page menu named label,
+// as a user does.
+func dualClickMenuLabel(t *testing.T, view *headless.Session, label string) {
+	t.Helper()
+	// The page declares an open menu in the repaint its opener asks for.
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	hit, ok := snapshotMenuHit(view, label)
+	if !ok {
+		var labels []string
+		for _, h := range view.Snapshot().Hits {
+			if h.Role == gfx.RoleMenuItem {
+				labels = append(labels, h.Label)
+			}
+		}
+		t.Fatalf("no menu row named %q is painted; have %q", label, labels)
+	}
+	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// menuRowsLabel is the label of the row a menu would paint for id.
+func menuRowsLabel(rows menuRows, id gfx.ID) (string, bool) {
+	for index := range rows.entries[:rows.count] {
+		entry := &rows.entries[index]
+		if entry.separator || entry.content != nil {
+			continue
+		}
+		if entry.item.ID == id {
+			return entry.item.Label, true
+		}
+	}
+	return "", false
+}
+
+// windowMenuRowLabel is the label of the file list's context menu row for id.
+func (w *sftpWindow) windowMenuRowLabel(id gfx.ID) string {
+	label, _ := menuRowsLabel(w.windowMenuRows(), id)
+	return label
+}
+
+// headerMenuRowLabel is the label of one pane's More menu row for id.
+func (w *sftpWindow) headerMenuRowLabel(side int, id gfx.ID) string {
+	label, _ := menuRowsLabel(w.headerMenuRows(side, w.ui.panes[side].bounds.Width), id)
+	return label
+}
+
+// panelMenuRowLabel is the label of the docked panel's More menu row for id.
+func (state *State) panelMenuRowLabel(view *sftpView, id gfx.ID) string {
+	label, _ := menuRowsLabel(state.panelHeaderMenuRows(view.active(), view), id)
+	return label
+}
+
+// canvasMenuHit is the painted row of an open page menu named label.
+func canvasMenuHit(canvas *gfx.Canvas, label string) (gfx.Hit, bool) {
+	if label == "" {
+		return gfx.Hit{}, false
+	}
+	for _, hit := range canvas.Hits() {
+		if hit.Role == gfx.RoleMenuItem && strings.HasPrefix(hit.Label, label) {
+			return hit, true
+		}
+	}
+	return gfx.Hit{}, false
+}
+
+// The press that follows an opening double click is a fresh click, not a third
+// opening: a triple click on a folder enters it and then selects what lies under
+// the pointer, as Finder and Explorer do.
+func TestSFTPWindowTripleClickEntersOneFolderAndSelectsTheNext(t *testing.T) {
+	state, w, _, host, localDir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	destination := filepath.Join(localDir, "destination")
+	if err := os.MkdirAll(filepath.Join(destination, "inner", "deeper"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	row := dualHit(t, view, dualRow(t, w, true, "destination"))
+	if err := view.Driver().ClickCount(row.X+30, row.Y+row.Height/2, 3); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return w.pendingLocal == "" && w.view.lfolder.path != localDir })
+	// Let a second, unwanted navigation land before looking.
+	for range 50 {
+		state.Wake()
+		if err := view.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := w.view.lfolder.path; got != destination {
+		t.Fatalf("a triple click ended in %q, want it to stay in the first folder %q", got, destination)
+	}
+	if !w.view.lfolder.rows[0].selected {
+		t.Fatal("the press after the opening double click did not select the row under the pointer")
 	}
 }

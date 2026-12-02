@@ -3,30 +3,32 @@ package workbench
 import (
 	"context"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/localshell"
 )
 
 var (
-	hitSettingsLocalShell        = tree.ID(settingsHits, "settings-local-shell")
-	hitSettingsLocalShellDismiss = tree.ID(settingsHits, "settings-local-shell-dismiss")
-	hitSettingsLocalShellItems   = tree.Sub(settingsHits, tree.Name("settings-local-shell-item"))
+	hitSettingsLocalShell = tree.ID(settingsHits, "settings-local-shell")
+	hitSettingsShellEyes  = tree.Sub(settingsHits, tree.Name("settings-shell-eye"))
 )
 
 type localShellSelect struct {
-	choices  []localshell.Choice // the shells, then the WSL distributions
-	shells   []localshell.Choice
-	distros  []localshell.Choice
-	loaded   bool
-	open     bool
-	bounds   ui.Rect
-	discover func() []localshell.Choice // nil uses the Windows discovery
+	choices []localshell.Choice // the shells, then the WSL distributions
+	// startup is the shell whose startup command the settings page edits. It is
+	// the page's own selection, not the default shell choice above it.
+	startup          localshell.Choice
+	shells           []localshell.Choice
+	distros          []localshell.Choice
+	defaultWSLDistro string
+	loaded           bool
+	open             bool
+	discover         func() []localshell.Choice // nil uses the Windows discovery
 	// discoverWSL lists the WSL distributions; nil asks wsl.exe. It starts a
 	// process, so it runs on its own goroutine and answers through listing.
 	discoverWSL func(context.Context) []localshell.Choice
@@ -37,8 +39,12 @@ type localShellSelect struct {
 const wslListTimeout = 10 * time.Second
 
 // localShellsSupported is whether this computer lists its shells for the user
-// to choose from. Only Windows does: elsewhere the login shell is the one.
-var localShellsSupported = runtime.GOOS == "windows"
+// to choose from. All platforms do: Windows has pwsh/cmd, Unix has zsh/bash/sh.
+var localShellsSupported = true
+
+// localShellControlWidth is the room the default shell trigger takes: wide
+// enough for a shell name and its arrow, narrower than a row's choice control.
+const localShellControlWidth = float32(220)
 
 func localShellSettingVisible() bool { return localShellsSupported }
 
@@ -57,12 +63,45 @@ func (menu *localShellSelect) rebuild() {
 	menu.choices = append(slices.Clone(menu.shells), menu.distros...)
 }
 
+// defaultShellChoice is the shell the shell setting shows as the default: the
+// detected one marked Default, or the first found, so what the setting displays
+// is what a terminal without a choice of its own runs.
+func (state *State) defaultShellChoice() localshell.Choice {
+	for _, choice := range state.localShellMenu.choices {
+		if choice.Default {
+			return choice
+		}
+	}
+	if len(state.localShellMenu.choices) > 0 {
+		return state.localShellMenu.choices[0]
+	}
+	return localshell.Choice{}
+}
+
+// resolveLocalShell names the program a local terminal runs: the tab's own
+// shell, the settings' default, then this machine's detected default. Without
+// the last step a shell that was never picked would fall to a PATH lookup,
+// which can land on another program than the setting shows.
+func (state *State) resolveLocalShell(host Host) string {
+	if host.localShell != "" {
+		return host.localShell
+	}
+	if state.localShell != "" {
+		return state.localShell
+	}
+	if !state.localShellMenu.loaded {
+		state.refreshLocalShells()
+	}
+	return state.defaultShellChoice().Path
+}
+
 // listWSLDistros asks for the installed distributions without waiting: the
 // shells are found by looking at files, but naming distributions takes wsl.exe,
 // which may take a moment, or start WSL. Their entries join the list when the
 // answer is adopted by the next paint.
 func (state *State) listWSLDistros() {
 	menu := &state.localShellMenu
+	menu.defaultWSLDistro = localshell.DefaultWSLDistro()
 	if menu.listing != nil {
 		return
 	}
@@ -110,22 +149,71 @@ func (state *State) localShellSelected() int {
 	return -1
 }
 
+// cleanShellPaths keeps the saved hidden shells in order, without empties or
+// duplicates. Nothing is dropped against what this computer detects: a shell
+// that is away may come back.
+func cleanShellPaths(paths []string) []string {
+	kept := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if path != "" && !slices.ContainsFunc(kept, func(kept string) bool { return strings.EqualFold(kept, path) }) {
+			kept = append(kept, path)
+		}
+	}
+	return kept
+}
+
+// shellHidden is whether the pickers leave this shell out. The default shell
+// always stays: it is the Local Terminal entry itself, and hiding it would
+// leave a computer with one shell nothing to open.
+func (state *State) shellHidden(choice localshell.Choice) bool {
+	if choice.Path == "" {
+		return false
+	}
+	if index := state.localShellSelected(); index >= 0 && strings.EqualFold(state.localShellMenu.choices[index].Path, choice.Path) {
+		return false
+	}
+	return slices.ContainsFunc(state.hiddenShells, func(path string) bool { return strings.EqualFold(path, choice.Path) })
+}
+
+// visibleShellCount is how many shells the pickers would offer.
+func (state *State) visibleShellCount() int {
+	count := 0
+	for _, choice := range state.localShellMenu.choices {
+		if !state.shellHidden(choice) {
+			count++
+		}
+	}
+	return count
+}
+
+// hideShell records a shell among the hidden ones and saves. Showing it again
+// takes the entry back out. The default shell refuses: it is the Local
+// Terminal entry itself.
+func (state *State) hideShell(shell string, hidden bool) {
+	if shell == "" {
+		return
+	}
+	if index := state.localShellSelected(); index >= 0 && strings.EqualFold(state.localShellMenu.choices[index].Path, shell) {
+		return
+	}
+	kept := cleanShellPaths(state.hiddenShells)
+	if hidden {
+		if !slices.ContainsFunc(kept, func(kept string) bool { return strings.EqualFold(kept, shell) }) {
+			kept = append(kept, shell)
+		}
+	} else {
+		kept = slices.DeleteFunc(kept, func(kept string) bool { return strings.EqualFold(kept, shell) })
+	}
+	state.hiddenShells = kept
+	state.save()
+}
+
 func (state *State) paintLocalShellSetting(page *settingsPage) {
 	if !localShellSettingVisible() {
 		return
 	}
-	page.add(settingsControl{kind: controlLocalShellSelect, slot: page.rowFrame(state.messages.SettingsLocalShell, state.messages.SettingsLocalShellDescription)})
-}
-
-// Paint the select in the menu pass, outside the settings page's clip.
-func (state *State) paintLocalShellSelect(canvas *ui.Canvas) {
+	m, menu := state.messages, &state.localShellMenu
 	state.adoptWSLDistros()
-	menu, m := &state.localShellMenu, state.messages
-	bounds := menu.bounds
-	if !localShellSettingVisible() || state.modal != modalNone || bounds.Width <= 0 || bounds.Y < windowBarHeight || bounds.Y+bounds.Height > state.viewport.Height {
-		menu.open = false
-		return
-	}
 	selected := state.localShellSelected()
 	value, hint := m.SettingsLocalShellEmpty, ""
 	if selected >= 0 {
@@ -136,34 +224,81 @@ func (state *State) paintLocalShellSelect(canvas *ui.Canvas) {
 			value = localshell.WSLName(distro) // chosen, but not listed yet
 		}
 	}
-	below := max(state.viewport.Height-8-bounds.Y-bounds.Height-4, 0)
-	above := max(bounds.Y-windowBarHeight-8, 0)
-	height := min(float32(8+len(menu.choices)*32), max(above, below))
-	content := ui.Rect{X: bounds.X, Y: bounds.Y + bounds.Height + 4, Width: bounds.Width, Height: height}
-	if below < height {
-		content.Y = bounds.Y - height - 4
-	}
-	opening := menu.open && state.popups.owner != hitSettingsLocalShellDismiss
-	scroll := state.selectScroll(menu.open, hitSettingsLocalShellDismiss)
-	if opening && selected >= 0 {
-		scroll.Offset = max(0, min(float32(selected)*32, float32(len(menu.choices)*32)+8-height))
-		canvas.SetInitialFocus(hitSettingsLocalShellItems.At(selected))
-	}
-	control := components.BeginSelect(canvas, state.Theme(), bounds, components.SelectOptions{
-		TriggerID: hitSettingsLocalShell, Label: m.SettingsLocalShell, Value: value, Hint: hint,
-		Disabled: len(menu.choices) == 0, Open: menu.open, Content: content, Layer: popupLayer,
-		Scope: hitSettingsLocalShellDismiss, DismissID: hitSettingsLocalShellDismiss, Viewport: state.windowRect(), Scroll: scroll,
-	})
-	defer control.End()
-	if menu.open {
-		state.menuPlaced(control.ContentBounds())
-		for index, choice := range menu.choices {
-			control.AddItem(components.SelectItem{ID: hitSettingsLocalShellItems.At(index), Label: choice.Name, Selected: index == selected})
+	controlWidth := min(localShellControlWidth, max(page.width-60, 0))
+	c := page.c
+	page.lineWith(m.SettingsLocalShell, m.SettingsLocalShellDescription, controlWidth, func() {
+		empty := len(menu.choices) == 0
+		// The trigger is a combobox, not a button: a button control declares
+		// its own role and ignores HitWith's options, which loses the value and
+		// the expanded state assistive technology reads. The container carries
+		// the combobox, and a zero-ID BeginButton paints the button look on it
+		// without adding a hit of its own.
+		controlHeight := components.BeginButton(nil, *c.Theme(), gfx.ID{}, gfx.Rect{}).BoundsHeight()
+		trigger := ui.Row(c).Width(controlWidth).Height(controlHeight).Shrink(0).
+			HitWith(hitSettingsLocalShell, m.SettingsLocalShell, gfx.HitOptions{
+				Role: gfx.RoleCombobox, Value: value, Hint: hint, Expanded: menu.open, Disabled: empty,
+			}).Disabled(empty)
+		trigger.Draw(func(d *ui.DrawContext) {
+			button := components.BeginButton(d.Canvas, *d.Theme, gfx.ID{}, d.Rect).
+				WithIcon(lucideIcons[iconChevronDown]).
+				WithState(components.ButtonState{
+					Hovered: d.State.Hovered, Pressed: d.State.Pressed, Focused: d.State.FocusVisible,
+				}).Height(d.Rect.Height)
+			if empty {
+				button = button.Disabled()
+			}
+			button.Outline(value)
+		})
+		if !menu.open || empty {
+			return
 		}
-	}
+		ui.PopupLayer(c, popupLayer)
+		ui.Menu(c, trigger, &menu.open, func(items *ui.MenuItems) {
+			items.RowHeight(contextMenuRow)
+			for index, choice := range menu.choices {
+				id := hitSettingsShellEyes.At(index)
+				item := items.Item(choice.Name).Icon(lucideIcons[iconTerminal]).Chosen(index == selected).
+					// A hidden shell cannot become the default: the row is inert and only its eye answers.
+					Disabled(state.shellHidden(choice)).
+					Trailing(30, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) { state.paintShellEye(canvas, id, slot) })
+				if item.Clicked() {
+					program := choice.Path
+					c.After(func() {
+						if state.localShell != program {
+							state.localShell = program
+							state.save()
+						}
+					})
+				}
+			}
+		})
+	})
+	state.paintLocalStartupSetting(page)
 }
 
-func (state *State) clickLocalShell(id ui.ID) bool {
+// paintShellEye paints the trailing eye of a shell row: open where the pickers
+// offer the shell, closed and red where they leave it out. A press toggles it;
+// the default shell has none, since it is the Local Terminal entry itself.
+func (state *State) paintShellEye(canvas *gfx.Canvas, id gfx.ID, slot gfx.Rect) {
+	index, ok := id.In(hitSettingsShellEyes)
+	if !ok || index < 0 || index >= len(state.localShellMenu.choices) {
+		return
+	}
+	if index == state.localShellSelected() {
+		return
+	}
+	hidden := state.shellHidden(state.localShellMenu.choices[index])
+	kind, style := iconEye, iconButtonQuiet
+	hint := state.messages.ShellEyeHide
+	if hidden {
+		kind, style = iconEyeOff, iconButtonDanger
+		hint = state.messages.ShellEyeShow
+	}
+	state.paintIconButton(canvas, id, kind, gfx.Rect{X: slot.X + (slot.Width-24)/2, Y: slot.Y + (slot.Height-22)/2, Width: 24, Height: 22},
+		hint, false, style, state.pal.surface)
+}
+
+func (state *State) clickLocalShell(id gfx.ID) bool {
 	if !localShellSettingVisible() || state.settingsCategory != settingsTerminal || state.settingsSearching() {
 		return false
 	}
@@ -176,19 +311,14 @@ func (state *State) clickLocalShell(id ui.ID) bool {
 		}
 		menu.open = !menu.open && len(menu.choices) > 0
 		return true
-	case hitSettingsLocalShellDismiss:
-		menu.open = false
+	case hitSettingsLocalStartupOpen:
+		state.openLocalStartupCommandDialog(state.localShellSettingChoice())
 		return true
 	}
-	index, ok := id.In(hitSettingsLocalShellItems)
-	if !ok || index < 0 || index >= len(menu.choices) {
-		return false
+	if index, ok := id.In(hitSettingsShellEyes); ok && index >= 0 && index < len(menu.choices) {
+		choice := menu.choices[index]
+		state.hideShell(choice.Path, !state.shellHidden(choice))
+		return true
 	}
-	program := menu.choices[index].Path
-	menu.open = false
-	if state.localShell != program {
-		state.localShell = program
-		state.save()
-	}
-	return true
+	return false
 }

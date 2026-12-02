@@ -1,6 +1,8 @@
 package remotestats
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -16,13 +18,19 @@ import (
 // high-core-count hosts. Keep a separate bound for this single JSON record.
 const maxWindowsLineBytes = 32 << 10
 
+const windowsCommandPrefix = `cmd.exe /d /s /c "echo `
+const windowsPowerShellPipe = "|powershell.exe "
+
 // PowerShell's encoded command works with both cmd.exe and PowerShell as an
 // OpenSSH default shell. No paths, host names or credentials enter the script.
-func WindowsCommand(seconds int) string {
+func WindowsCommand(seconds int, selected ...Metrics) string {
 	if !validInterval(seconds) {
 		seconds = 2
 	}
 	script := strings.ReplaceAll(windowsScript, "__INTERVAL__", strconv.Itoa(seconds))
+	if len(selected) > 0 {
+		script = selectedWindows(script, selection(selected))
+	}
 	return encodeWindowsScript(script)
 }
 
@@ -32,19 +40,28 @@ func encodeWindowsScript(script string) string {
 		lines[i] = strings.TrimSpace(lines[i])
 	}
 	script = strings.Join(lines, "\n")
-	u := utf16.Encode([]rune(script))
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	_, _ = writer.Write([]byte(script))
+	_ = writer.Close()
+	// Keep the payload out of the UTF-16 wrapper so cmd.exe's 8191-byte
+	// command-line limit still leaves room for the GPU probe. Both Windows
+	// OpenSSH shells accept this cmd.exe command and its ASCII input pipe.
+	payload := base64.StdEncoding.EncodeToString(compressed.Bytes())
+	wrapper := `$memory=[IO.MemoryStream]::new([Convert]::FromBase64String([Console]::ReadLine()));$gzip=[IO.Compression.GZipStream]::new($memory,[IO.Compression.CompressionMode]::Decompress);& ([scriptblock]::Create(([IO.StreamReader]::new($gzip)).ReadToEnd()))`
+	u := utf16.Encode([]rune(wrapper))
 	data := make([]byte, len(u)*2)
 	for i, v := range u {
 		binary.LittleEndian.PutUint16(data[i*2:], v)
 	}
-	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data)
+	return windowsCommandPrefix + payload + windowsPowerShellPipe + "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data) + `"`
 }
 
-func StartWindows(runner Runner, notify func(), seconds int) *Worker {
+func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics) *Worker {
 	if !validInterval(seconds) {
 		seconds = 2
 	}
-	return startCommand(runner, notify, 20*time.Second, time.Duration(seconds)*time.Second+15*time.Second, WindowsCommand(seconds), kindWindows)
+	return startCommand(runner, notify, 20*time.Second, time.Duration(seconds)*time.Second+15*time.Second, WindowsCommand(seconds, selected...), kindWindows, selected...)
 }
 
 const windowsScript = `# motty-monitor-windows-v1
@@ -53,8 +70,11 @@ $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 [Threading.Thread]::CurrentThread.CurrentCulture=[Globalization.CultureInfo]::InvariantCulture
 function Query($name) { @(Get-CimInstance -ClassName $name -OperationTimeoutSec 3 -ErrorAction Stop) }
+` + windowsGPUProbe + `
 $meta=$null
+$gpuAdapters=@{devices=@();controllers=@()}
 $lastMeta=[DateTime]::MinValue
+$lastGPU=[DateTime]::MinValue
 while ($true) {
     try { $os=(Query 'Win32_OperatingSystem')[0]; if (!$os -or !$os.TotalVisibleMemorySize -or $null -eq $os.FreePhysicalMemory) { throw 'unavailable' } }
     catch { [Console]::WriteLine('gop-stats-unsupported Windows'); exit 0 }
@@ -73,11 +93,26 @@ while ($true) {
     }
     $net=@(); $netOK=$true
     try {
+        # The addresses of each adapter, keyed by description: a performance
+        # counter's instance name spells the trademark 'Intel[R]' where an
+        # adapter description spells it 'Intel(R)', so the name is folded to the
+        # description's spelling before the two are matched.
+        $adapters=@{}
+        try {
+            foreach ($a in (Query 'Win32_NetworkAdapterConfiguration' | Where-Object { $_.IPEnabled -eq $true } | Select-Object -First 16)) {
+                $desc=([string]$a.Description) -replace '\[R\]','(R)' -replace '\[TM\]','(TM)'
+                $addresses=@($a.IPAddress | Where-Object { $_ -and ([string]$_).Length -le 64 } | Select-Object -First 4)
+                if ($desc -and $addresses.Count -gt 0) { $adapters[$desc]=$addresses }
+            }
+        } catch { }
         foreach ($n in (Query 'Win32_PerfFormattedData_Tcpip_NetworkInterface' | Select-Object -First 16)) {
             if ($n.Name -match '(?i)loopback') { continue }
             if ($null -eq $n.BytesReceivedPersec -or $null -eq $n.BytesSentPersec) { $netOK=$false; continue }
             $name=[string]$n.Name; if ($name.Length -gt 64) { $name=$name.Substring(0,64) }
-            $net+=@{name=$name;rx=[uint64]$n.BytesReceivedPersec;tx=[uint64]$n.BytesSentPersec}
+            $entry=@{name=$name;rx=[uint64]$n.BytesReceivedPersec;tx=[uint64]$n.BytesSentPersec}
+            $key=([string]$n.Name) -replace '\[R\]','(R)' -replace '\[TM\]','(TM)'
+            if ($adapters.ContainsKey($key)) { $entry['addr']=$adapters[$key] }
+            $net+=$entry
         }
     } catch { $netOK=$false }
     if ($net.Count -eq 0) { $netOK=$false }
@@ -92,9 +127,15 @@ while ($true) {
         $meta=@{count=$count;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
         $lastMeta=[DateTime]::UtcNow
     }
-    $payload=@{cpu=$cpu;total=([uint64]$os.TotalVisibleMemorySize*1024);free=([uint64]$os.FreePhysicalMemory*1024);uptime=[math]::Max(0,([DateTime]::Now-$os.LastBootUpTime).TotalSeconds);cores=@($coreRows);net=@($net);networkAvailable=$netOK;meta=$meta}
+    $payload=@{cpu=$cpu;total=([uint64]$os.TotalVisibleMemorySize*1024);free=([uint64]$os.FreePhysicalMemory*1024);uptime=[math]::Max(0,([DateTime]::Now-$os.LastBootUpTime).TotalSeconds);cores=@($coreRows);net=@($net);networkAvailable=$netOK;meta=$meta;gpus=@(Read-GPUs $gpuAdapters)}
     $json=ConvertTo-Json -InputObject $payload -Depth 6 -Compress
     [Console]::WriteLine('gop-stats-win-v1 '+$json)
+    # Probe after the first reading is out: the Add-Type compile and adapter
+    # enumeration must not delay the first sample past its timeout.
+    if (([DateTime]::UtcNow-$lastGPU).TotalSeconds -ge 5) {
+        $gpuAdapters=Get-GPUAdapters
+        $lastGPU=[DateTime]::UtcNow
+    }
     Start-Sleep -Seconds __INTERVAL__
 }`
 
@@ -110,8 +151,10 @@ func parseWindows(line []byte) (Result, error) {
 		Net []struct {
 			Name   string
 			RX, TX uint64
+			Addr   []string `json:"addr"`
 		}
 		NetworkAvailable bool
+		GPUs             []windowsGPUReading
 		Meta             struct {
 			PrimaryDisk string
 			Count       int
@@ -122,7 +165,7 @@ func parseWindows(line []byte) (Result, error) {
 			}
 		}
 	}
-	if len(line) > maxWindowsLineBytes || json.Unmarshal([]byte(strings.TrimPrefix(string(line), "gop-stats-win-v1 ")), &r) != nil || r.Total == 0 || r.Free > r.Total || math.IsNaN(r.Uptime) || math.IsInf(r.Uptime, 0) || r.Uptime < 0 || len(r.Cores) > 256 || len(r.Net) > 16 || len(r.Meta.Disks) > 32 || r.Meta.Count < 0 || r.Meta.Count > 1<<20 {
+	if len(line) > maxWindowsLineBytes || json.Unmarshal([]byte(strings.TrimPrefix(string(line), "gop-stats-win-v1 ")), &r) != nil || r.Total == 0 || r.Free > r.Total || math.IsNaN(r.Uptime) || math.IsInf(r.Uptime, 0) || r.Uptime < 0 || len(r.Cores) > 256 || len(r.Net) > 16 || len(r.GPUs) > MaxGPUs || len(r.Meta.Disks) > 32 || r.Meta.Count < 0 || r.Meta.Count > 1<<20 {
 		return Result{}, ErrMalformed
 	}
 	s := Sample{MemoryTotalBytes: r.Total, MemoryUsedBytes: r.Total - r.Free, UptimeSeconds: r.Uptime, CPUUnavailable: r.CPU == nil, NetworkUnavailable: !r.NetworkAvailable}
@@ -141,13 +184,14 @@ func parseWindows(line []byte) (Result, error) {
 		s.Cores = append(s.Cores, Core{ID: c.ID, Percent: c.Percent})
 	}
 	d := Details{LoadUnavailable: true, PrimaryDisk: detailText(r.Meta.PrimaryDisk, 32), CPUCount: r.Meta.Count, Uptime: r.Uptime, Kernel: detailText(r.Meta.Kernel, 120)}
+	s.GPUs = windowsGPUs(r.GPUs)
 	for _, n := range r.Net {
 		if math.MaxUint64-s.ReceiveBytesPerSecond < n.RX || math.MaxUint64-s.SendBytesPerSecond < n.TX {
 			return Result{}, ErrMalformed
 		}
 		s.ReceiveBytesPerSecond += n.RX
 		s.SendBytesPerSecond += n.TX
-		d.Networks = append(d.Networks, Network{Name: detailText(n.Name, 64), ReceivePerSecond: n.RX, SendPerSecond: n.TX, HasRate: true, TotalsUnavailable: true})
+		d.Networks = append(d.Networks, Network{Name: detailText(n.Name, 64), ReceivePerSecond: n.RX, SendPerSecond: n.TX, HasRate: true, TotalsUnavailable: true, Addresses: networkAddresses(n.Addr)})
 	}
 	for _, disk := range r.Meta.Disks {
 		if disk.Total == 0 || disk.Free > disk.Total {

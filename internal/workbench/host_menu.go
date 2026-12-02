@@ -1,7 +1,11 @@
 package workbench
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -10,13 +14,20 @@ var hostMenuHits = tree.Feature("host-menu")
 
 // The host menu's hit identities, beside the tab menu's.
 var (
-	hitHostMenuDismiss = tree.ID(hostMenuHits, "host-menu-dismiss")
-	hitHostMenuConnect = tree.ID(hostMenuHits, "host-menu-connect")
-	hitHostMenuSFTP    = tree.ID(hostMenuHits, "host-menu-sftp")
-	hitHostMenuEdit    = tree.ID(hostMenuHits, "host-menu-edit")
-	hitHostMenuCopy    = tree.ID(hostMenuHits, "host-menu-copy")
-	hitHostMenuMove    = tree.ID(hostMenuHits, "host-menu-move")
-	hitHostMenuDelete  = tree.ID(hostMenuHits, "host-menu-delete")
+	hitHostMenuDismiss  = tree.ID(hostMenuHits, "host-menu-dismiss")
+	hitHostMenuConnect  = tree.ID(hostMenuHits, "host-menu-connect")
+	hitHostMenuSFTP     = tree.ID(hostMenuHits, "host-menu-sftp")
+	hitHostMenuAddress  = tree.ID(hostMenuHits, "host-menu-copy-address")
+	hitHostMenuName     = tree.ID(hostMenuHits, "host-menu-copy-name")
+	hitHostMenuCopyInfo = tree.ID(hostMenuHits, "host-menu-copy-info")
+	hitHostMenuEdit     = tree.ID(hostMenuHits, "host-menu-edit")
+	hitHostMenuCopy     = tree.ID(hostMenuHits, "host-menu-copy")
+	hitHostMenuCopyTo   = tree.ID(hostMenuHits, "host-menu-copy-to")
+	hitHostMenuCopyEdit = tree.ID(hostMenuHits, "host-menu-copy-edit")
+	hitHostMenuPaste    = tree.ID(hostMenuHits, "host-menu-paste")
+	hitHostMenuMove     = tree.ID(hostMenuHits, "host-menu-move")
+	hitHostMenuSetJump  = tree.ID(hostMenuHits, "host-menu-set-jump")
+	hitHostMenuDelete   = tree.ID(hostMenuHits, "host-menu-delete")
 )
 
 // hostMenu is the right-click menu of a host, in the list or the cards: which
@@ -25,65 +36,59 @@ type hostMenu struct {
 	open    bool
 	host    uint32
 	checked bool
-	at      ui.Point
+	newTab  bool
+	at      gfx.Point
 }
 
 // groupMenuAnchor is where the Move group picker opens: under the button of the
 // action row over the list, or at the point a host's own menu was opened at,
 // where the picker takes that menu's place.
 type groupMenuAnchor struct {
-	button ui.Rect  // the action row's button
-	point  ui.Point // the point of the host menu that handed over
-	menu   bool     // that menu asked, so the point counts, not the button
-}
-
-// hostMenuPointer closes an open menu on a secondary press outside it. Opening
-// it is the paint of a host row (openHostMenuOn), where the row is declared.
-func (state *State) hostMenuPointer(event ui.PointerEvent) (ui.EventResult, bool) {
-	if event.Kind != ui.PointerDown || event.Button == ui.PointerButtonNone || event.Button == ui.PointerButtonPrimary {
-		return ui.EventResult{}, false
-	}
-	if state.hostMenu.open && event.Target == hitHostMenuDismiss {
-		state.hostMenu.open = false
-		return ui.EventResult{Handled: true, Repaint: true}, true
-	}
-	return ui.EventResult{}, false
+	button gfx.Rect  // the action row's button
+	point  gfx.Point // the point of the host menu that handed over
+	menu   bool      // that menu asked, so the point counts, not the button
 }
 
 // openHostOn is called while painting a host row: when this paint is the event
 // pass of a double click on it, the host is connected. Consuming the press keeps
 // its release from clicking whatever the new page put under the pointer.
-func (state *State) openHostOn(canvas *ui.Canvas, id ui.ID, host Host) {
+func (state *State) openHostOn(canvas *gfx.Canvas, id gfx.ID, host Host) {
 	event, ok := canvas.PointerOn(id)
-	if !ok || event.Kind != ui.PointerDown || event.Button != ui.PointerButtonPrimary || event.ClickCount != 2 || state.modal != modalNone || state.activeSection != sectionHosts {
+	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary || event.ClickCount != 2 || state.modal != modalNone || state.activeSection != sectionHosts {
 		return
 	}
 	state.selectedHostID = host.ID
-	state.newHostSession(host)
+	state.openHostSession(host)
 	canvas.Consume()
 }
 
 // openHostMenuOn is called while painting a host row: when this paint is the event
-// pass of a secondary press on that row it opens the host's menu there. A right
+// pass of a secondary press on that row it opens the host's menu there — in the
+// host list, or on the new tab page, whose rows hand it their host too. A right
 // click never checks a host: an unchecked host is the menu's temporary target,
 // while a checked host keeps the checked set as the target of group actions.
-func (state *State) openHostMenuOn(canvas *ui.Canvas, id ui.ID, host Host) {
+func (state *State) openHostMenuOn(canvas *gfx.Canvas, id gfx.ID, host Host) {
 	event, ok := canvas.PointerOn(id)
-	if !ok || event.Kind != ui.PointerDown || event.Button != ui.PointerButtonSecondary || state.modal != modalNone || state.activeSection != sectionHosts {
+	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary || state.modal != modalNone {
 		return
 	}
 	state.selectedHostID = host.ID
-	state.hostMenu = hostMenu{open: true, host: host.ID, checked: state.hostSelected(host.ID), at: ui.Point{X: event.X, Y: event.Y}}
+	state.hostBlankMenu.open = false
+	state.hostMenu = hostMenu{open: true, host: host.ID, checked: state.hostSelected(host.ID), newTab: id.Scope() == hitNewTabHostList, at: gfx.Point{X: event.X, Y: event.Y}}
 	canvas.Consume()
 }
 
 // hostRowEvents is what a host row does with the pointer events aimed at it.
-func (state *State) hostRowEvents(canvas *ui.Canvas, id ui.ID, host Host) {
+func (state *State) hostRowEvents(canvas *gfx.Canvas, id gfx.ID, host Host) {
+	if state.hostSort.enabled {
+		return
+	}
 	state.openHostMenuOn(canvas, id, host)
 	state.openHostOn(canvas, id, host)
 }
 
-func (state *State) paintHostMenu(canvas *ui.Canvas, viewport ui.Rect) {
+// declareHostMenu declares the host's menu while it is open.
+func (state *State) declareHostMenu(c ui.C) {
 	if !state.hostMenu.open {
 		return
 	}
@@ -93,60 +98,85 @@ func (state *State) paintHostMenu(canvas *ui.Canvas, viewport ui.Rect) {
 	}
 	messages := state.messages
 	several := state.hostMenu.checked && len(state.hostSelections) > 1
-	icon := func(kind uint8) ui.Icon { return lucideIcons[kind] }
+	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several})
-	if host, ok := state.hostByID(state.hostMenu.host); ok && host.isSSH() {
-		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || state.options.OpenContentWindow == nil})
+	if host, ok := state.hostByID(state.hostMenu.host); ok && host.isSSH() && !host.bootTerminal() {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
 	rows.separate()
+	host, _ := state.hostByID(state.hostMenu.host)
+	address := connectionAddressAndPort(host)
+	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: several || address == ""})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
+	if state.hostSupportsPasswordCopy(host) {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey), Disabled: several})
+	}
+	rows.add(components.ContextMenuItem{ID: hitHostMenuCopy, Label: messages.CopyHost, Icon: icon(iconCopy)})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuPaste, Label: messages.PasteHost, Icon: icon(iconPaste), Disabled: len(state.hostClipboard) == 0})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: messages.CopyHostTo, Icon: icon(iconFolderOpen)})
+	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuCopy, Label: messages.CopyHost, Icon: icon(iconCopy), Disabled: several})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: messages.DeleteHost, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
-	width, height := rows.size(canvas, state.contextMenuTheme())
-	bounds := state.popupAt(canvas, viewport, state.hostMenu.at, width, height, 6)
-	menu := components.BeginContextMenu(canvas, state.contextMenuTheme(), bounds, components.ContextMenuOptions{
-		Layer: dialogLayer, Scope: dialogScope, DismissID: hitHostMenuDismiss, Viewport: viewport, Scroll: state.menuScrollFor(hitHostMenuDismiss),
-		RowHeight: contextMenuRow,
-	})
-	state.menuPlaced(menu.Bounds())
-	rows.paint(&menu, nil)
-	menu.End()
+	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
 }
 
-// clickHostMenu runs a menu choice. A press anywhere else only closes the menu.
-func (state *State) clickHostMenu(id ui.ID) bool {
-	if !state.hostMenu.open {
-		return false
-	}
-	hostID := state.hostMenu.host
-	state.hostMenu.open = false
-	host, ok := state.hostByID(hostID)
+// chooseHostMenu runs a choice of the menu, which closed with it.
+func (state *State) chooseHostMenu(id gfx.ID) {
+	host, ok := state.hostByID(state.hostMenu.host)
 	if !ok {
-		return true
+		return
 	}
 	switch id {
 	case hitHostMenuConnect:
 		state.selectedHostID = host.ID
-		state.newHostSession(host)
+		if state.hostMenu.newTab {
+			state.pendingWorkspace = state.deck.ActiveWorkspace()
+			state.pendingPane = state.deck.ActivePane(state.pendingWorkspace)
+			state.newHostSession(host)
+		} else {
+			state.openHostSession(host)
+		}
 	case hitHostMenuSFTP:
 		state.openHostSFTPWindow(host)
+	case hitHostMenuAddress:
+		state.copyConnectionText(connectionAddressAndPort(host))
+	case hitHostMenuName:
+		state.copyConnectionText(host.Label)
+	case hitHostMenuCopyInfo:
+		if state.hostSupportsPasswordCopy(host) {
+			state.askCopyCredentialConfirm(host)
+		}
 	case hitHostMenuEdit:
 		state.openEditHostID(host.ID)
 	case hitHostMenuCopy:
+		state.captureHostMenuActionIDs(host.ID)
+		state.copyHostsToClipboard(state.hostActionIDs)
+	case hitHostMenuPaste:
+		state.pasteHostsInto(strings.TrimSpace(host.Group))
+	case hitHostMenuCopyTo:
+		state.captureHostMenuActionIDs(host.ID)
+		state.groupMenu = groupMenuAnchor{point: state.hostMenu.at, menu: true}
+		state.openCopyHostGroupMenu()
+	case hitHostMenuCopyEdit:
 		state.openCopyHostID(host.ID)
 	case hitHostMenuMove:
 		state.captureHostMenuActionIDs(host.ID)
 		// The picker replaces this menu in place: it opens where the menu did,
 		// not under the action row the host list may not even be showing.
 		state.groupMenu = groupMenuAnchor{point: state.hostMenu.at, menu: true}
-		state.hostGroupMenu = len(state.hostActionIDs) > 0
+		state.openMoveHostGroupMenu()
+	case hitHostMenuSetJump:
+		state.captureHostMenuActionIDs(host.ID)
+		targets := slices.Clone(state.hostActionIDs)
+		state.openProxyBatchAssignForSelectedHosts(targets)
 	case hitHostMenuDelete:
 		state.captureHostMenuActionIDs(host.ID)
 		state.openDeleteCapturedHosts()
 	}
-	return true
 }
 
 func (state *State) captureHostMenuActionIDs(hostID uint32) {

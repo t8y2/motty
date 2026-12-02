@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
@@ -41,7 +41,7 @@ func multiTargetWorld(t *testing.T, model llm.Provider) *State {
 	if !state.splitActivePane(2) {
 		t.Fatal("could not split the second tab")
 	}
-	state.Click(hitPaneChooseHost)
+	state.chooseHostSection()
 	state.Click(hitHostList.At(int(state.hosts[0].ID)))
 	state.selectedHostID = state.hosts[0].ID
 	connect(t, state, world)
@@ -151,19 +151,19 @@ func TestRenamingOneTerminalOfASplitTabRenamesOnlyThatTerminal(t *testing.T) {
 	}
 	before := tabTitle()
 
-	state.terminalMenu.pointer = ui.Point{X: 600, Y: 300}
+	state.terminalMenu.pointer = gfx.Point{X: 600, Y: 300}
 	state.openTerminalMenu(third)
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitTerminalMenuRename); !ok {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := menuHit(&canvas, state, hitTerminalMenuRename); !ok {
 		t.Fatal("the menu of a split tab's terminal has no rename entry")
 	}
-	state.Click(hitTerminalMenuRename)
+	chooseMenu(t, state, hitTerminalMenuRename)
 	if state.modal != modalRenameTab || state.tabRename.editor.String() != third.Title {
 		t.Fatalf("modal %v with %q, want the dialog on the terminal's own name", state.modal, state.tabRename.editor.String())
 	}
 	state.tabRename.editor.Insert("web-logs")
-	state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitTabRenameField})
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitTabRenameField})
 	if third.Title != "web-logs" {
 		t.Fatalf("terminal name = %q", third.Title)
 	}

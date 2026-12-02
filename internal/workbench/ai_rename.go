@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/flex"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 )
@@ -14,6 +14,11 @@ import (
 type aiRenameDialog struct {
 	id     int64
 	editor text.Editor
+	// form and input are the dialog's field: its labelled row and its text,
+	// bound to editor when first declared.
+	form  ui.FormFieldState
+	input ui.Field
+	bound bool
 }
 
 // openAIRename asks for a new title for a saved conversation, starting from
@@ -31,9 +36,9 @@ func (state *State) openAIRename(index int) {
 	state.modal = modalAIRename
 }
 
-func (state *State) clickAIRenameDialog(id ui.ID) {
+func (state *State) clickAIRenameDialog(id gfx.ID) {
 	switch id {
-	case hitAIRenameDismiss, hitAIRenameClose, hitAIRenameCancel:
+	case hitAIRenameClose, hitAIRenameCancel:
 		state.modal = modalNone
 		state.dialogError = ""
 	case hitAIRenameSubmit:
@@ -58,44 +63,41 @@ func (state *State) clickAIRenameDialog(id ui.ID) {
 }
 
 // aiRenameKey makes Enter in the field, or on the button, submit.
-func (state *State) aiRenameKey(event ui.KeyEvent) (ui.EventResult, bool) {
-	if state.modal != modalAIRename || event.Key != ui.KeyEnter || event.Repeat {
-		return ui.EventResult{}, false
+func (state *State) aiRenameKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.modal != modalAIRename || event.Key != gfx.KeyEnter || event.Repeat {
+		return gfx.EventResult{}, false
 	}
 	if event.Target != hitAIRenameField && event.Target != hitAIRenameSubmit {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 	state.clickAIRenameDialog(hitAIRenameSubmit)
-	return ui.EventResult{Handled: true, Repaint: true}, true
+	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-func (state *State) paintAIRenameDialog(canvas *ui.Canvas, viewport ui.Rect) {
+func (state *State) declareAIRenameDialog(c ui.C) {
 	m := state.messages.AIPanel
-	dialog := components.BeginDialog(canvas, state.Theme(), viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitAIRenameDismiss, CloseID: hitAIRenameClose, InitialFocusID: hitAIRenameField,
-		ContentSize: ui.Size{Width: 460}, FitBody: true, BodyHeight: 62,
+	// No scrim dismiss: a press beside the form must not discard its input.
+	viewport := dialogViewport(c)
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", dialogRowHeight(c.Theme()))
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: m.RenameTitle, Width: 460, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, CloseID: hitAIRenameClose, InitialFocusID: hitAIRenameField,
 	})
-	layout := dialog.Begin(m.RenameTitle, "")
-	var slot flex.Box
-	f := state.chrome.dialog.Begin(canvas, state.Theme(), layout.Body)
-	f.Column().Fill().Children(func() { slot = f.Slot().Height(62) })
-	f.End()
-	field := components.BeginField(canvas, state.Theme(), slot.Rect())
-	if state.dialogError != "" {
-		field = field.Invalid()
-	}
-	content := field.Paint(m.RenameField, "", state.dialogError)
-	value := state.ai.rename.editor.String()
-	focused := canvas.Focused() == hitAIRenameField
-	content.Height = 32
-	components.PaintInput(canvas, state.Theme(), content, components.InputSnapshot{
-		ID: hitAIRenameField, Label: m.RenameField, Value: value,
-		Placeholder: m.RenamePlaceholder, Focused: focused, PlatformEditing: focused && value != "",
+	dialog.Body(func() {
+		rename := &state.ai.rename
+		if !rename.bound {
+			rename.input.Bind(&rename.editor)
+			rename.bound = true
+		}
+		rename.form.For, rename.form.Error, rename.form.Invalid = hitAIRenameField, state.dialogError, state.dialogError != ""
+		ui.FormField(c, &rename.form, m.RenameField).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
+			ui.TextField(c, &rename.input, m.RenameField, m.RenamePlaceholder, ui.WithID(hitAIRenameField))
+		})
 	})
-	dialog.Actions(layout,
-		components.ButtonAction{ID: hitAIRenameCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-		components.ButtonAction{ID: hitAIRenameSubmit, Label: m.RenameSubmit},
-	)
-	dialog.End()
+	dialog.Footer(func() {
+		state.dialogActionFooter(c,
+			components.ButtonAction{ID: hitAIRenameCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitAIRenameSubmit, Label: m.RenameSubmit},
+		)
+	})
 }

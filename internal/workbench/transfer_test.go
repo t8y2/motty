@@ -7,17 +7,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/serial"
 	"motty/internal/zmodem"
 )
 
 // zrqinit is what sz prints first: "rz\r" and a ZRQINIT hex header.
-const zrqinit = "rz\r**\x18B00000000000000\r\x8a\x11"
+const (
+	zrqinitHeader = "**\x18B00000000000000\r\x8a\x11"
+	zrqinit       = "rz\r" + zrqinitHeader
+)
 
 type memWriter struct{ bytes.Buffer }
 
@@ -69,8 +73,8 @@ func TestAnIncomingTransferIsOfferedAndNothingIsSavedUntilTheUserChooses(t *test
 
 	shell.say("before\r\n" + zrqinit)
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
-	if state.transfer.sending || state.transfer.phase != transferOffered {
-		t.Fatalf("transfer = %+v", state.transfer)
+	if session.transfer.sending || session.transfer.phase != transferOffered {
+		t.Fatalf("transfer = %+v", session.transfer)
 	}
 	if shell.typed() != "" {
 		t.Fatalf("the terminal answered before the user chose: %q", shell.typed())
@@ -81,14 +85,14 @@ func TestAnIncomingTransferIsOfferedAndNothingIsSavedUntilTheUserChooses(t *test
 	if !strings.Contains(screenText(state, 0), "before") || strings.Contains(screenText(state, 0), "B00000") {
 		t.Fatalf("screen = %q: the header must not be shown", screenText(state, 0))
 	}
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, hitTransferChoose); !ok {
 		t.Fatal("no way to choose a folder")
 	}
 
 	state.Click(hitTransferChoose)
-	waitUntil(t, state, "the transfer to end", func() bool { return state.transfer.phase == transferNone })
+	waitUntil(t, state, "the transfer to end", func() bool { return session.transfer.phase == transferNone })
 	got, err := os.ReadFile(filepath.Join(dir, "evil.bin"))
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("evil.bin: %d bytes, %v", len(got), err)
@@ -108,8 +112,35 @@ func TestAnIncomingTransferIsOfferedAndNothingIsSavedUntilTheUserChooses(t *test
 	_ = session
 }
 
+func TestAnIncomingTransferQuickSaveUsesTheConfiguredDownloadFolder(t *testing.T) {
+	state, session, shell := transferState(t)
+	destination := filepath.Join(t.TempDir(), "ssh-inbox")
+	state.sftpDownloadDirectory = destination
+	payload := "into the setting"
+	sender := zmodem.NewSender([]zmodem.SendFile{
+		{Name: "from-server.txt", Size: int64(len(payload)), Source: strings.NewReader(payload), Mode: 0o644},
+	}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) {
+		sender.Feed(p)
+		shell.say(string(sender.TakeOutput(nil)))
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := hitByID(&canvas, hitTransferDownloads); !ok {
+		t.Fatal("the offer has no way to save into the configured download folder")
+	}
+	state.Click(hitTransferDownloads)
+	waitUntil(t, state, "the transfer to end", func() bool { return session.transfer.phase == transferNone })
+	got, err := os.ReadFile(filepath.Join(destination, "from-server.txt"))
+	if err != nil || string(got) != payload {
+		t.Fatalf("received file = %q, %v", got, err)
+	}
+}
+
 func TestAReceivedFileNeverReplacesAnExistingOne(t *testing.T) {
-	state, _, shell := transferState(t)
+	state, session, shell := transferState(t)
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("mine"), 0o644)
 	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
@@ -118,7 +149,7 @@ func TestAReceivedFileNeverReplacesAnExistingOne(t *testing.T) {
 	shell.say(zrqinit)
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
 	state.Click(hitTransferChoose)
-	waitUntil(t, state, "the end", func() bool { return state.transfer.phase == transferNone })
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
 	if kept, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(kept) != "mine" {
 		t.Fatalf("a.txt = %q", kept)
 	}
@@ -128,12 +159,12 @@ func TestAReceivedFileNeverReplacesAnExistingOne(t *testing.T) {
 }
 
 func TestDecliningAnOfferTellsTheOtherEndToStop(t *testing.T) {
-	state, _, shell := transferState(t)
+	state, session, shell := transferState(t)
 	shell.say(zrqinit)
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
 	state.Click(hitTransferDecline)
-	if state.modal != modalNone || state.transfer.phase != transferNone {
-		t.Fatalf("modal %d phase %d", state.modal, state.transfer.phase)
+	if state.modal != modalNone || session.transfer.phase != transferNone {
+		t.Fatalf("modal %d phase %d", state.modal, session.transfer.phase)
 	}
 	if !strings.HasPrefix(shell.typed(), "\x18\x18\x18\x18\x18") {
 		t.Fatalf("sent %q", shell.typed())
@@ -150,16 +181,16 @@ func TestAnOfferSplitAcrossReadsIsStillSeen(t *testing.T) {
 }
 
 func TestOrdinaryOutputIsNeverTakenForATransfer(t *testing.T) {
-	state, _, shell := transferState(t)
+	state, session, shell := transferState(t)
 	shell.say("**bold** \x18 and B00 and \x1b[1m**\x1b[0m\r\n")
 	waitUntil(t, state, "the text", func() bool { return strings.Contains(screenText(state, 0), "bold") })
-	if state.modal == modalFileTransfer || state.transfer.phase != transferNone {
+	if state.modal == modalFileTransfer || session.transfer.phase != transferNone {
 		t.Fatal("ordinary output started a transfer")
 	}
 }
 
 func TestSendingFilesWhenTheOtherEndIsReadyToReceive(t *testing.T) {
-	state, _, shell := transferState(t)
+	state, session, shell := transferState(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "up.bin")
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 5000)
@@ -171,12 +202,8 @@ func TestSendingFilesWhenTheOtherEndIsReadyToReceive(t *testing.T) {
 	shell.onWrite = func(p []byte) { receiver.Feed(p); shell.say(string(receiver.TakeOutput(nil))) }
 	receiver.Feed([]byte(zrqinit)) // the receiver wakes up and says ZRINIT
 	shell.say("waiting\r\n" + string(receiver.TakeOutput(nil)))
-	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
-	if !state.transfer.sending {
-		t.Fatal("a ZRINIT should offer to send")
-	}
-	state.Click(hitTransferChoose)
-	waitUntil(t, state, "the end", func() bool { return state.transfer.phase == transferNone })
+	// Picking the files is the answer: no dialog comes first.
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
 	if got := target.files["up.bin"]; got == nil || !bytes.Equal(got.Bytes(), payload) {
 		t.Fatalf("the receiver got %v", got)
 	}
@@ -185,8 +212,228 @@ func TestSendingFilesWhenTheOtherEndIsReadyToReceive(t *testing.T) {
 	}
 }
 
+// The bytes of a running transfer are read by the transfer itself. A window
+// that is not woken — no paint, no Wake — still lets the file finish.
+func TestARunningTransferKeepsMovingWhileTheWindowSleeps(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	payload := bytes.Repeat([]byte("q"), 64<<10)
+	sender := zmodem.NewSender([]zmodem.SendFile{
+		{Name: "asleep.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload), Mode: 0o644},
+	}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) {
+		sender.Feed(p)
+		shell.say(string(sender.TakeOutput(nil)))
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	state.Click(hitTransferChoose)
+	deadline := time.Now().Add(2 * time.Second)
+	var got []byte
+	var err error
+	for time.Now().Before(deadline) {
+		got, err = os.ReadFile(filepath.Join(dir, "asleep.bin"))
+		if err == nil && bytes.Equal(got, payload) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("transfer waited for the window: %d bytes, %v", len(got), err)
+	}
+	waitUntil(t, state, "the transfer to end", func() bool { return session.transfer.phase == transferNone })
+}
+
+func TestARunningTransferKeepsGoingWhenTheRestOfTheWindowIsUsed(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	payload := make([]byte, 400000)
+	sender := zmodem.NewSender([]zmodem.SendFile{{Name: "big.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload)}}, zmodem.SendOptions{Window: 2048})
+	answers := 0
+	shell.onWrite = func(p []byte) {
+		if answers < 3 {
+			answers++
+			sender.Feed(p)
+			shell.say(string(sender.TakeOutput(nil)))
+		}
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the transfer to run", func() bool {
+		return session.transfer.phase == transferRunning && session.transfer.progress.Name == "big.bin"
+	})
+	if state.modal != modalNone {
+		t.Fatalf("a running transfer took the window: modal %d", state.modal)
+	}
+	if !session.term.transferHoldsInput {
+		t.Fatal("the terminal still accepts input during the transfer")
+	}
+	before := shell.typed()
+	if session.term.send([]byte("ls\n")) || shell.typed() != before {
+		t.Fatal("a keystroke was written into the transfer")
+	}
+	state.Click(hitTransferDismiss)
+	state.Click(hitTransferClose)
+	state.Click(hitHosts)
+	if session.transfer.phase != transferRunning || state.activeSection != sectionHosts {
+		t.Fatalf("using the window changed phase %d section %d", session.transfer.phase, state.activeSection)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	cancelID := hitTransferCancelFor.At(int(session.ID))
+	var cancel, dismiss bool
+	for _, hit := range canvas.Hits() {
+		switch hit.ID {
+		case cancelID:
+			cancel = true
+		case hitTransferDismiss:
+			dismiss = true
+		}
+	}
+	if !cancel || dismiss {
+		t.Fatalf("progress card hits: cancel %v dismiss %v", cancel, dismiss)
+	}
+	state.Click(cancelID)
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	if session.term.transferHoldsInput {
+		t.Fatal("the terminal stayed silent after the transfer")
+	}
+}
+
+// A receiver repeats its ZRINIT every few seconds until it is answered, so a
+// file chosen after a while leaves several copies waiting. Only the newest one
+// is still being asked; answering each would send the file header twice, and a
+// receiver takes the second for a second file.
+func TestARepeatedSendOfferIsAnsweredOnce(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "up.bin")
+	payload := []byte("one file, once")
+	os.WriteFile(path, payload, 0o644)
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+
+	target := &collect{}
+	remote := zmodem.NewReceiver(target)
+	shell.onWrite = func(p []byte) { remote.Feed(p); shell.say(string(remote.TakeOutput(nil))) }
+	remote.Feed([]byte(zrqinit))
+	ready := append([]byte(nil), remote.TakeOutput(nil)...)
+	if len(ready) == 0 {
+		t.Fatal("the receiver did not ask for the file")
+	}
+	// The user decides slowly enough that the request is repeated.
+	var sent bytes.Buffer
+	shell.onWrite = func(p []byte) {
+		sent.Write(p)
+		remote.Feed(p)
+		shell.say(string(remote.TakeOutput(nil)))
+	}
+	shell.say("waiting\r\n" + string(ready) + string(ready))
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	if got := countFileHeaders(sent.Bytes()); got != 1 {
+		t.Fatalf("the receiver was told about %d files: %q", got, sent.Bytes())
+	}
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	if got := target.files["up.bin"]; got == nil || !bytes.Equal(got.Bytes(), payload) {
+		t.Fatalf("the receiver got %v", got)
+	}
+}
+
+// The same from the other side: sz repeats its ZRQINIT while the user decides,
+// and answering each copy makes the sender offer the file again, which lands as
+// a duplicate download.
+func TestARepeatedReceiveOfferIsAnsweredOnce(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	payload := []byte("one file, once")
+	sender := zmodem.NewSender([]zmodem.SendFile{
+		{Name: "down.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload), Mode: 0o644},
+	}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) { sender.Feed(p); shell.say(string(sender.TakeOutput(nil))) }
+	shell.say("rz\r" + zrqinitHeader + zrqinitHeader)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+
+	var sent bytes.Buffer
+	shell.onWrite = func(p []byte) {
+		sent.Write(p)
+		sender.Feed(p)
+		shell.say(string(sender.TakeOutput(nil)))
+	}
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	// Two ZRINIT frames: the answer to the one offer that was kept, then the
+	// ready a finished file sends (ZEOF). The repeated ZRQINIT is folded away
+	// before the engine starts, so it is not a third answer. The second '1'
+	// comes after the ZRPOS that accepted the file, and before ZFIN.
+	kinds := hexHeaderKinds(sent.Bytes())
+	if got := bytes.Count(kinds, []byte{'1'}); got != 2 {
+		t.Fatalf("ZRINIT count = %d, headers %q, bytes %q", got, kinds, sent.Bytes())
+	}
+	fileAccepted := bytes.IndexByte(kinds, '9')
+	secondReady := bytes.LastIndexByte(kinds, '1')
+	if fileAccepted < 0 || secondReady < fileAccepted || bytes.IndexByte(kinds, '8') < secondReady {
+		t.Fatalf("headers = %q, want ZRINIT, ZRPOS, ZRINIT, ZFIN", kinds)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "down.bin")); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("down.bin = %q, %v", got, err)
+	}
+}
+
+// hexHeaderKinds is the type digit of each hex header, in order. '1' is ZRINIT,
+// '9' is ZRPOS, '8' is ZFIN.
+func hexHeaderKinds(data []byte) []byte {
+	var kinds []byte
+	sig := []byte("**\x18B0")
+	for {
+		at := bytes.Index(data, sig)
+		if at < 0 || at+len(sig) >= len(data) {
+			return kinds
+		}
+		kinds = append(kinds, data[at+len(sig)])
+		data = data[at+len(sig):]
+	}
+}
+
+// countFileHeaders counts ZFILE headers, the frame that offers one file.
+func countFileHeaders(data []byte) int {
+	return bytes.Count(data, []byte{'*', 0x18, 'A', 4}) + bytes.Count(data, []byte{'*', 0x18, 'C', 4})
+}
+
+// A transfer whose protocol bytes the shell will not carry has already counted
+// them as sent. Going on would only drift away from a peer that never receives
+// them, until it gives up: the transfer fails here instead.
+func TestATransferFailsWhenTheShellWillNotTakeItsBytes(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "up.bin")
+	os.WriteFile(path, []byte("payload"), 0o644)
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+
+	target := &collect{}
+	remote := zmodem.NewReceiver(target)
+	shell.onWrite = func(p []byte) { remote.Feed(p); shell.say(string(remote.TakeOutput(nil))) }
+	remote.Feed([]byte(zrqinit))
+	shell.mu.Lock()
+	shell.refuse = true
+	shell.mu.Unlock()
+	shell.say("waiting\r\n" + string(remote.TakeOutput(nil)))
+	waitUntil(t, state, "the transfer to end", func() bool { return session.transfer.phase == transferNone })
+	if len(target.files) != 0 {
+		t.Fatalf("the receiver got %v", target.files)
+	}
+	if !strings.Contains(screenText(state, 0), "failed") {
+		t.Fatalf("screen = %q", screenText(state, 0))
+	}
+	if strings.Contains(screenText(state, 0), "Sent") {
+		t.Fatalf("a transfer that never reached the other end was reported as sent: %q", screenText(state, 0))
+	}
+}
+
 func TestCancellingARunningTransferEndsItAndRemovesTheUnfinishedFile(t *testing.T) {
-	state, _, shell := transferState(t)
+	state, session, shell := transferState(t)
 	dir := t.TempDir()
 	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
 	payload := make([]byte, 400000)
@@ -204,10 +451,10 @@ func TestCancellingARunningTransferEndsItAndRemovesTheUnfinishedFile(t *testing.
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
 	state.Click(hitTransferChoose)
 	waitUntil(t, state, "the transfer to run", func() bool {
-		return state.transfer.phase == transferRunning && state.transfer.progress.Name == "big.bin"
+		return session.transfer.phase == transferRunning && session.transfer.progress.Name == "big.bin"
 	})
 	state.Click(hitTransferCancel)
-	waitUntil(t, state, "the end", func() bool { return state.transfer.phase == transferNone })
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Fatalf("an unfinished file was left behind: %v", entries)
 	}
@@ -217,22 +464,182 @@ func TestCancellingARunningTransferEndsItAndRemovesTheUnfinishedFile(t *testing.
 }
 
 func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
-	state, _, shell := transferState(t)
+	state, session, shell := transferState(t)
 	dir := t.TempDir()
 	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
-	var now int64
-	state.options.Now = func() time.Duration { return time.Duration(now) }
+	var now atomic.Int64
+	state.options.Now = func() time.Duration { return time.Duration(now.Load()) }
 	shell.say(zrqinit)
 	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
 	state.Click(hitTransferChoose)
-	if state.transfer.phase != transferRunning {
-		t.Fatalf("phase = %d", state.transfer.phase)
+	if session.transfer.phase != transferRunning {
+		t.Fatalf("phase = %d", session.transfer.phase)
 	}
 	for range 20 {
-		now += int64(transferQuiet)
+		now.Add(int64(transferQuiet))
 		state.Wake()
 	}
-	if state.transfer.phase != transferNone || !strings.Contains(screenText(state, 0), "failed") {
-		t.Fatalf("phase %d, screen %q", state.transfer.phase, screenText(state, 0))
+	waitUntil(t, state, "the transfer to give up", func() bool {
+		return session.transfer.phase == transferNone && strings.Contains(screenText(state, 0), "failed")
+	})
+	// A transfer that gave up leaves its frames for the log and the report.
+	trace := strings.Join(session.transferTrace(), "\n")
+	if !strings.Contains(trace, "timeout") || !strings.Contains(trace, "rx ZRQINIT") {
+		t.Fatalf("the failed transfer left no trace: %q", trace)
+	}
+	if log := string(appendConnectionLog(nil, session)); !strings.Contains(log, "Last ZMODEM transfer") || !strings.Contains(log, "timeout") {
+		t.Fatalf("the connection log lacks the transfer trace:\n%s", log)
+	}
+}
+
+func TestAnotherTabCanTransferWhileOneIsAlreadyRunning(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.options.Invalidate = func() {}
+	streams := &streamWorld{}
+	streams.install(state)
+	t.Cleanup(func() {
+		for index := range state.sessions {
+			if state.sessions[index].transfer.phase != transferNone {
+				state.abandonTransfer(&state.sessions[index])
+			}
+		}
+	})
+	addStreamHost(state, Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default})
+	openHost(state)
+	firstID := state.activeSessionID
+	waitUntil(t, state, "the first shell", func() bool {
+		session, ok := state.sessionByIDPointer(firstID)
+		return ok && session.term != nil && session.term.shell != nil
+	})
+	shell := streams.shells[0]
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	payload := make([]byte, 400000)
+	sender := zmodem.NewSender([]zmodem.SendFile{{Name: "big.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload)}}, zmodem.SendOptions{Window: 2048})
+	answers := 0
+	shell.onWrite = func(p []byte) {
+		if answers < 3 {
+			answers++
+			sender.Feed(p)
+			shell.say(string(sender.TakeOutput(nil)))
+		}
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the first offer", func() bool { return state.modal == modalFileTransfer && state.modalSession == firstID })
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the first transfer to run", func() bool {
+		session, ok := state.sessionByIDPointer(firstID)
+		return ok && session.transfer.phase == transferRunning
+	})
+
+	addStreamHost(state, Host{Label: "Console 2", Address: "/dev/ttyUSB1", Protocol: protocolSerial, Line: serial.Default})
+	state.Click(hitHosts)
+	openHost(state)
+	secondID := state.activeSessionID
+	if secondID == firstID {
+		t.Fatal("the second host did not open its own tab")
+	}
+	waitUntil(t, state, "the second shell", func() bool {
+		session, ok := state.sessionByIDPointer(secondID)
+		return ok && session.term != nil && session.term.shell != nil
+	})
+	if len(streams.shells) < 2 {
+		t.Fatal("the second shell was not opened")
+	}
+	streams.shells[1].say(zrqinit)
+	waitUntil(t, state, "the second offer", func() bool {
+		session, ok := state.sessionByIDPointer(secondID)
+		return ok && session.transfer.phase == transferOffered && state.modal == modalFileTransfer && state.modalSession == secondID
+	})
+	first, ok := state.sessionByIDPointer(firstID)
+	if !ok || first.transfer.phase != transferRunning {
+		t.Fatalf("the first transfer stopped")
+	}
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the second transfer to run", func() bool {
+		session, ok := state.sessionByIDPointer(secondID)
+		return ok && session.transfer.phase == transferRunning
+	})
+	first, ok = state.sessionByIDPointer(firstID)
+	if !ok || first.transfer.phase != transferRunning {
+		t.Fatal("accepting the second transfer stopped the first")
+	}
+	if state.modal != modalNone {
+		t.Fatalf("both transfers running still held a dialog: modal %d", state.modal)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	firstHit := hitTransferCancelFor.At(int(firstID))
+	secondHit := hitTransferCancelFor.At(int(secondID))
+	var sawFirst, sawSecond bool
+	for _, hit := range canvas.Hits() {
+		switch hit.ID {
+		case firstHit:
+			sawFirst = true
+		case secondHit:
+			sawSecond = true
+		}
+	}
+	if !sawFirst || !sawSecond {
+		t.Fatalf("progress cards: first %v second %v", sawFirst, sawSecond)
+	}
+}
+
+// The shell closing mid-transfer still has the file's bytes buffered. Those
+// bytes are the transfer's, and drawing them rings the bell for every 0x07.
+func TestADisconnectedTransferDoesNotPaintItsBytes(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	state.options.Bell = func() error { return nil }
+	payload := make([]byte, 400000)
+	sender := zmodem.NewSender([]zmodem.SendFile{{Name: "big.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload)}}, zmodem.SendOptions{Window: 2048})
+	answers := 0
+	shell.onWrite = func(p []byte) {
+		if answers < 3 {
+			answers++
+			sender.Feed(p)
+			shell.say(string(sender.TakeOutput(nil)))
+		}
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the transfer to run", func() bool {
+		return session.transfer.phase == transferRunning && session.transfer.progress.Name == "big.bin"
+	})
+	shell.onWrite = nil
+	shell.say("\a\aLEAKED-BYTES")
+	state.closeDisconnectedShell(session)
+	if strings.Contains(screenText(state, 0), "LEAKED-BYTES") {
+		t.Fatalf("the transfer's bytes were drawn: %q", screenText(state, 0))
+	}
+	state.abandonTransfer(session)
+}
+
+// Picking files is the consent to send them, so an upload offer opens the
+// picker at once; cancelling it declines, and a picker that fails leaves the
+// dialog to show why.
+func TestAnUploadOfferOpensThePickerAndCancelDeclinesIt(t *testing.T) {
+	state, session, shell := transferState(t)
+	asked := 0
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { asked++; return nil, app.ErrCanceled }
+	shell.say("waiting\r\n" + zrinit)
+	waitUntil(t, state, "the offer to be declined", func() bool { return asked > 0 && session.transfer.phase == transferNone })
+	if state.modal == modalFileTransfer {
+		t.Fatal("an upload offer asked for confirmation before the picker")
+	}
+}
+
+func TestAnUploadOfferWhoseFilesCannotBeReadFallsBackToTheDialog(t *testing.T) {
+	state, session, shell := transferState(t)
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		return []string{filepath.Join(t.TempDir(), "missing")}, nil
+	}
+	shell.say("waiting\r\n" + zrinit)
+	waitUntil(t, state, "the dialog", func() bool { return state.modal == modalFileTransfer })
+	if session.transfer.dialogError == "" || session.transfer.phase != transferOffered {
+		t.Fatalf("transfer = %+v", session.transfer)
 	}
 }

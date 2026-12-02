@@ -75,14 +75,15 @@ func TestMCPHTTPConsentControlsRealToolCallsAndRevocation(t *testing.T) {
 			t.Fatal("an unconfirmed tool call reached the remote backend")
 		}
 	}
-	state.Click(hitAISetMCPAllowAll)
+	allowAll := state.messages.AISettings.MCPModeAllowAll
+	clickSettingsChoiceFirst(t, state, allowAll)
 	call("terminal_exec", `{"command":"rm -rf /"}`, true)
 	call("sftp_remove", `{"path":"/tmp/mcp-test"}`, true)
 	checkUntouched()
 	state.Click(hitAISetConfirmCancel)
 	call("terminal_exec", `{"command":"touch /tmp/mcp-test"}`, true)
 	checkUntouched()
-	state.Click(hitAISetMCPAllowAll)
+	clickSettingsChoiceFirst(t, state, allowAll)
 	state.Click(hitAISetConfirmAction)
 	state.Wake()
 	call("terminal_exec", `{"command":"rm -rf /"}`, false)
@@ -93,7 +94,7 @@ func TestMCPHTTPConsentControlsRealToolCallsAndRevocation(t *testing.T) {
 	if executions.Load() != 1 || exists || len(state.ai.approvals) != 0 {
 		t.Fatal("confirmed access did not execute both tools without approval")
 	}
-	state.Click(hitAISetMCPObserve)
+	clickSettingsChoice(t, state, state.messages.AISettings.MCPModeObserve)
 	state.Wake()
 	call("terminal_exec", `{"command":"touch /tmp/revoked"}`, true)
 	call("sftp_write", `{"path":"/tmp/revoked","content":"no"}`, true)
@@ -103,6 +104,53 @@ func TestMCPHTTPConsentControlsRealToolCallsAndRevocation(t *testing.T) {
 	remote.mu.Unlock()
 	if executions.Load() != 1 || exists {
 		t.Fatal("revoked access still reached the backend")
+	}
+}
+
+// An MCP command runs in the user's interactive shell, so one that fails under
+// set -e takes the shell with it (issue #1873). The agent must hear that the
+// session ended and with what status, not that the command came back to a
+// prompt it can type at again.
+func TestMCPHTTPExecReportsTheShellExitingUnderTheCommand(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	conn := connect(t, state, world)
+	conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	shell := conn.shell(t)
+	shell.say("\x1b[0m")
+	state.Wake()
+	shell.onWrite = func(input []byte) {
+		shell.say(string(input) + "\r\n--- FAIL: TestSnapshot (0.03s)\r\nFAIL\r\n")
+		shell.end(&exitStatus{code: 1})
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+	hub := NewAIHub(options.AIStorePath)
+	t.Cleanup(hub.Close)
+	hub.Add(state, nil)
+	state.options.AISettingsChanged = func() {
+		if err := hub.Reconfigure(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Click(hitAISetMCPEnabled)
+	state.Wake()
+	clickSettingsChoiceFirst(t, state, state.messages.AISettings.MCPModeAllowAll)
+	state.Click(hitAISetConfirmAction)
+	state.Wake()
+
+	result := mcpHTTPToolCall(t, state, hub.Address(), state.ai.mcpToken, "terminal_exec", `{"command":"set -e; go test ./..."}`)
+	text := result.Content[0].Text
+	if !result.IsError || !strings.Contains(text, "FAIL") || !strings.Contains(text, "exited with status 1") ||
+		strings.Contains(text, "returned to the prompt") {
+		t.Fatalf("error=%t, text=%s", result.IsError, text)
+	}
+	if screen := screenText(state, 0); !strings.Contains(screen, state.messages.SessionReconnectHint) {
+		t.Fatalf("the terminal does not say the session ended:\n%s", screen)
 	}
 }
 

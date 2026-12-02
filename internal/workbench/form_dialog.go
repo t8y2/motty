@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"math"
+
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/flex"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 )
@@ -19,19 +22,36 @@ var (
 	hitFormFieldList = tree.Sub(formDialogHits, tree.Name("form-field"))
 	hitFormSubmit    = tree.ID(formDialogHits, "form-submit")
 	hitFormTest      = tree.ID(formDialogHits, "form-test")
+	hitFormBack      = tree.ID(formDialogHits, "form-back")
 	hitFormCancel    = tree.ID(formDialogHits, "form-cancel")
 	hitFormClose     = tree.ID(formDialogHits, "form-close")
-	hitFormDismiss   = tree.ID(formDialogHits, "form-dismiss")
 	hitFormCheckbox  = tree.ID(formDialogHits, "form-checkbox")
 )
 
 const maxFormFields = 5
 
-// formField is one input of a form.
+// formTextareaHeight is the height of a multiline field's slot, its title
+// included: about seven rows of text under the title.
+const formTextareaHeight = 190
+
+// formField is one input of a form. A multiline field is a box of several rows
+// that takes Enter as a new line, for text that is pasted whole, a private key
+// for one.
 type formField struct {
 	label, placeholder string
 	secure             bool
+	multiline          bool
 	editor             text.Editor
+	// pageField and pageBound are the page field declared over the editor; row is its
+	// labelled row and shown reveals a secret one. A multiline field is a page text
+	// area, area, bound to the same editor; reveal is, for a secret one, the words
+	// of the button that shows and hides its text.
+	pageField ui.Field
+	pageBound bool
+	row       ui.FormFieldState
+	shown     bool
+	area      dialogArea
+	reveal    secretWords
 }
 
 // formDialog is the open form. run is called when the user submits: it returns
@@ -40,6 +60,9 @@ type formField struct {
 type formDialog struct {
 	title, description string
 	submit             string
+	submitLabel        func(*formDialog) string
+	backLabel          string
+	back               func(*State, *formDialog)
 	danger             bool
 	// test, if set, gives the form a button that tries what the fields say
 	// without saving them. It starts its network work and returns "" at once;
@@ -56,6 +79,7 @@ type formDialog struct {
 	fields                       [maxFormFields]formField
 	count                        int
 	dialogError                  string
+	dialogErrorSelection         ui.TextSelectionState // what the user selected of dialogError, to copy it
 	run                          func(*State, *formDialog) string
 	// cancel, if set, runs instead of closing when the user cancels; a form that
 	// stands between two screens uses it to go back.
@@ -68,6 +92,10 @@ func (state *State) openForm(form formDialog, fields ...formField) *formDialog {
 	state.formSerial++
 	state.form = form
 	state.form.count = copy(state.form.fields[:], fields)
+	for index := range state.form.fields {
+		// A field copied from another form is bound to that form's editor.
+		state.form.fields[index].pageBound, state.form.fields[index].shown = false, false
+	}
 	state.form.dialogError = ""
 	state.form.testRunning = false
 	state.modal = modalForm
@@ -87,14 +115,34 @@ func (form *formDialog) set(index int, value string) {
 	form.fields[index].editor.Insert(value)
 }
 
-func (state *State) formEditor(hit ui.ID) *text.Editor {
+// slotHeight is the room field index takes in the dialog, its title and the gap
+// below it included.
+func (form *formDialog) slotHeight(theme *base.Theme, index int) float32 {
+	if form.fields[index].multiline {
+		return formTextareaHeight + 4
+	}
+	return dialogRowHeight(theme)
+}
+
+// multilineField is the field that has the focus when it is a multiline one.
+func (state *State) multilineField(hit gfx.ID) *formField {
+	if state.modal != modalForm || hit.Scope() != hitFormFieldList {
+		return nil
+	}
+	if field := &state.form.fields[uint32(item(hit))]; field.multiline {
+		return field
+	}
+	return nil
+}
+
+func (state *State) formEditor(hit gfx.ID) *text.Editor {
 	if hit.Scope() != hitFormFieldList {
 		return nil
 	}
 	return &state.form.fields[uint32(item(hit))].editor
 }
 
-func (state *State) clickForm(id ui.ID) {
+func (state *State) clickForm(id gfx.ID) {
 	switch id {
 	case hitFormCheckbox:
 		if state.form.checkLabel != "" {
@@ -106,7 +154,14 @@ func (state *State) clickForm(id ui.ID) {
 		if message := state.startFormTest(); message != "" {
 			state.form.dialogError = message
 		}
-	case hitFormCancel, hitFormClose, hitFormDismiss:
+	case hitFormBack:
+		if state.form.back != nil {
+			form := state.form
+			state.clearFormTestStatus()
+			state.closeModal()
+			form.back(state, &form)
+		}
+	case hitFormCancel, hitFormClose:
 		cancel := state.form.cancel
 		state.clearFormTestStatus()
 		state.closeModal()
@@ -175,80 +230,163 @@ func (state *State) submitForm() {
 	state.closeModal()
 }
 
-// bodyHeight is the dialog body's height: its fields, and the error under them
-// when there is one.
-func (form *formDialog) bodyHeight() float32 {
-	height := float32(form.count) * 66
+// bodyHeight is the dialog body's height: its fields and consent box. The error
+// under them, if any, adds its wrapped lines (formProblemHeight).
+func (form *formDialog) bodyHeight(theme *base.Theme) float32 {
+	height := float32(0)
+	for index := 0; index < form.count; index++ {
+		height += form.slotHeight(theme, index)
+	}
 	if form.checkLabel != "" {
 		height += 72
 	}
-	return withError(height, form.dialogError+form.testNote)
+	return height
 }
 
-func (state *State) paintFormDialog(canvas *ui.Canvas, viewport ui.Rect) {
-	theme := state.Theme()
+// The form dialog's width, the room its body keeps on each side of its fields,
+// and the error line under them. The error's words can be a server's or the
+// network stack's and are not known when the dialog is written, so the dialog is
+// sized to the lines they wrap to instead of cutting them at its edge.
+const (
+	formWidth       = float32(540)
+	formBodyPad     = float32(4)
+	formProblemLine = float32(18)
+	formProblemGap  = float32(12)
+)
+
+// formProblemHeight is the room the error or test note under the form's fields
+// takes: its gap above and as many lines as its words need at the body's width.
+func (state *State) formProblemHeight(canvas *gfx.Canvas, problem string) float32 {
+	if problem == "" {
+		return 0
+	}
+	metrics := state.Theme().Metrics
+	width := formWidth - 2*(metrics.PadSurface+metrics.GapItem) - 2*formBodyPad
+	// The scratch holds the lines of a reason of ordinary length; a longer one
+	// allocates, which is rare enough not to keep room for.
+	var scratch [8]string
+	lines := canvas.WrapLines(scratch[:0], problem, metrics.FontSizeS, gfx.WeightMedium, max(width, 1), math.MaxInt32)
+	return formProblemGap + float32(len(lines))*formProblemLine
+}
+
+// formProblem is what the form says under its fields: the error of the last
+// submit, or the note of a test that went through.
+func (form *formDialog) formProblem() string {
+	if form.dialogError != "" {
+		return form.dialogError
+	}
+	return form.testNote
+}
+
+// problemWrapC declares a form's error under its fields: its words are the
+// server's or the network stack's, not the application's, so it takes as many
+// lines as the room needs. The dialog is sized with the same lines
+// (formProblemHeight).
+func (state *State) problemWrapC(c ui.C, problem string) {
+	if problem != "" {
+		ui.Paragraph(c, problem, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(formProblemLine)
+	}
+}
+
+// declareFormDialog declares the open form as a dialog of the page.
+func (state *State) declareFormDialog(c ui.C) {
 	form := &state.form
 	initial := hitFormSubmit
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
 	}
-	dialog := components.BeginDialog(canvas, theme, viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitFormDismiss, CloseID: hitFormClose, InitialFocusID: initial,
-		ContentSize: ui.Size{Width: 540}, FitBody: true, BodyHeight: form.bodyHeight(),
+	viewport := dialogViewport(c)
+	bodyHeight := form.bodyHeight(c.Theme()) + state.formProblemHeight(c.Canvas(), form.formProblem())
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, formWidth, form.description, bodyHeight)
+	// No scrim dismiss: a press beside the form must not discard its input.
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: form.title, Description: form.description, Width: formWidth, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
-	layout := dialog.Begin(form.title, form.description)
-	var slots [maxFormFields]flex.Box
-	var checkbox flex.Box
-	f := state.settingsRow.Begin(canvas, theme, layout.Body)
-	f.Column().Fill().PadSides(4, 4, 0, 4).Children(func() {
-		for index := 0; index < form.count; index++ {
-			slots[index] = f.Slot().Height(62).MarginSides(0, 0, 4, 0)
+	dialog.Body(func() { state.declareFormDialogBody(c) })
+	dialog.Footer(func() {
+		actions := []components.ButtonAction{
+			{ID: hitFormCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 		}
+		if form.back != nil {
+			actions = append(actions, components.ButtonAction{ID: hitFormBack, Label: form.backLabel, Variant: components.ButtonOutline})
+		}
+		if form.test != nil {
+			actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonOutline, Disabled: form.testRunning})
+		}
+		variant := components.ButtonDefault
+		if form.danger {
+			variant = components.ButtonDestructive
+		}
+		label := form.submit
+		if form.submitLabel != nil {
+			label = form.submitLabel(form)
+		}
+		actions = append(actions, components.ButtonAction{ID: hitFormSubmit, Label: label, Variant: variant})
+		state.dialogActionFooter(c, actions...)
+	})
+}
+
+// declareFormDialogBody lays out a form: its fields, its consent box and the
+// error or test note under them, and paints the fields into their slots.
+func (state *State) declareFormDialogBody(c ui.C) {
+	form := &state.form
+	column := ui.Column(c).Fill().PadSides(4, 4, 0, 4)
+	column.Children(func() {
+		state.declareFormFields(c)
 		if form.checkLabel != "" {
-			f.Column().Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
-				checkbox = f.Row().Height(24).Items(flex.Center)
-				checkbox.Children(func() {
-					f.Slot().Width(28)
-					f.Text(form.checkLabel).FontSize(metrics.FontSizeM).Color(state.pal.text)
+			ui.Column(c).Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
+				ui.Row(c).Height(24).Items(ui.Center).Children(func() {
+					ui.Checkbox(c, state.pageFlag(form.checked), form.checkLabel).Hit(hitFormCheckbox, form.checkLabel)
 				})
-				f.Paragraph(form.checkDescription, 2).FontSize(metrics.FontSizeS).LineHeight(16).Color(state.pal.muted).MarginSides(0, 0, 0, 28)
+				ui.Paragraph(c, form.checkDescription, 2).FontSize(metrics.FontSizeS).LineHeight(16).Color(state.pal.muted).MarginSides(0, 0, 0, 28)
 			})
 		}
-		state.problemLine(f, form.dialogError)
+		state.problemWrapC(c, form.dialogError)
 		if form.dialogError == "" && form.testNote != "" {
-			f.Text(form.testNote).FontSize(metrics.FontSizeS).Weight(ui.WeightMedium).Color(state.pal.success).LineHeight(18)
+			ui.Paragraph(c, form.testNote, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.success).LineHeight(formProblemLine)
 		}
 	})
-	f.End()
+}
+
+// declareFormFields declares the form's fields, each in the slot slotHeight
+// reserves for it. Every surface that shows a form declares them here, so a field
+// is the same labelled row wherever the form opens.
+func (state *State) declareFormFields(c ui.C) {
+	form := &state.form
 	for index := 0; index < form.count; index++ {
 		field := &form.fields[index]
-		id := hitFormFieldList.At(index)
-		content := components.BeginField(canvas, theme, slots[index].Rect()).Paint(field.label, "", "")
-		value := field.editor.String()
-		focused := canvas.Focused() == id
-		state.paintSecretInput(canvas, content, components.InputSnapshot{
-			ID: id, Label: field.label, Value: value, Placeholder: field.placeholder, Secure: field.secure,
-			Focused: focused, PlatformEditing: focused && value != "",
-		})
+		if field.multiline {
+			height := form.slotHeight(c.Theme(), index) - 4
+			ui.Column(c).Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
+				field.area.declare(c, state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
+			})
+		} else {
+			state.declareFormField(c, index)
+		}
 	}
-	if form.checkLabel != "" {
-		rect := checkbox.Rect()
-		side := components.CheckboxExtent(theme)
-		components.BeginCheckbox(canvas, theme, hitFormCheckbox, ui.Rect{X: rect.X, Y: rect.Y + (rect.Height-side)/2}, form.checked).Label(form.checkLabel).Paint()
-		canvas.HitLabel(hitFormCheckbox, ui.Rect{X: rect.X + 28, Y: rect.Y, Width: max(rect.Width-28, 0), Height: rect.Height}, form.checkLabel, false)
+}
+
+// declareFormField declares a single-line field i of the form: a labelled row around a page
+// text bound to the field's editor. A secret one has a button that reveals it.
+func (state *State) declareFormField(c ui.C, i int) {
+	field, m := &state.form.fields[i], state.messages
+	if !field.pageBound {
+		field.pageField.Bind(&field.editor)
+		field.pageBound = true
 	}
-	variant := components.ButtonDefault
-	if form.danger {
-		variant = components.ButtonDestructive
-	}
-	actions := []components.ButtonAction{
-		{ID: hitFormCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-	}
-	if form.test != nil {
-		actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonOutline, Disabled: form.testRunning})
-	}
-	actions = append(actions, components.ButtonAction{ID: hitFormSubmit, Label: form.submit, Variant: variant})
-	dialog.Actions(layout, actions...)
-	dialog.End()
+	field.pageField.Secure = field.secure && !field.shown
+	ui.FormField(c, &field.row, field.label).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
+		box := ui.TextField(c, &field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i)))
+		if field.secure {
+			icon, name := lucideIcons[iconEye], m.ShowSecret
+			if field.shown {
+				icon, name = lucideIcons[iconEyeOff], m.HideSecret
+			}
+			box.Action(icon, name)
+			if box.ActionClicked() {
+				field.shown = !field.shown
+			}
+		}
+	})
 }

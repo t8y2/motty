@@ -1,0 +1,69 @@
+# End to end: the terminal multiplexer panel lists a host's tmux sessions, and
+# renames and ends them.
+#
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   (cd tools/e2esshd && go build -o /tmp/motty-e2esshd .)
+#   export TMUX_TMPDIR=$(mktemp -d); tmux new-session -d -s api; tmux new-session -d -s db
+#   E2E_ALLOW_EXEC=1 /tmp/motty-e2esshd 2244 &
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/mux_panel_e2e.txt
+#
+# lang: en
+resize 1280 800
+click "New Host"
+waitfor "Test Connection" 3000
+settle 500
+click id:shell/dialog-label
+type alpha
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-port
+key cmd+a
+type 2244
+click id:shell/dialog-user
+key cmd+a
+type tester
+click id:shell/dialog-submit
+settle 800
+dblclick 400 150
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "Password" 5000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+shot /tmp/mux-0-terminal.png
+click id:mux-panel/toggle
+waitfor "work space" 6000
+expect text "Terminal multiplexer"
+expect text "work space"
+expect text "api"
+expect text "2 windows"
+expect layout clean
+shot /tmp/mux-1-tmux.png
+# Rename "db" to "data".
+click id:mux-panel/rename/#1
+waitfor "Rename session" 3000
+key cmd+a
+type data
+click "Rename"
+waitfor "data" 6000
+expect text "work space"
+shot /tmp/mux-2-renamed.png
+# End "data": a confirmation first, nothing happens until it is accepted.
+click id:mux-panel/end/#1
+waitfor "End session?" 3000
+shot /tmp/mux-3-end-confirm.png
+click "End session"
+waitfor "work space" 6000
+expect layout clean
+# A program that is not installed says so.
+click "Zellij"
+waitfor "not installed" 6000
+shot /tmp/mux-4-zellij.png
+click "tmux"
+waitfor "work space" 6000
+# Opening a session attaches it in a new tab on the same connection.
+click id:mux-panel/open/#0
+waitfor "alpha · api" 6000
+settle 800
+shot /tmp/mux-5-attached.png

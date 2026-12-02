@@ -22,10 +22,16 @@ const (
 	KindCommand Kind = iota
 	KindOption
 	KindValue
+	// KindPath marks a filesystem entry the workbench read from the session's
+	// own host. The catalog never produces it: it is the application's answer,
+	// not a command's syntax, and only its own escaping is valid for it.
+	KindPath
 )
 
 // Candidate is one possible continuation. Text is the complete token; Insert is
-// the suffix that is appended to the current word, which is never rewritten.
+// the suffix that is appended to the current word, which is never rewritten,
+// unless ReplaceLine marks a row that names the typed text instead of continuing
+// it, where Insert is the whole line to type in its place.
 type Candidate struct {
 	Text   string
 	Insert string
@@ -35,6 +41,19 @@ type Candidate struct {
 	// revalidates exactly those insertions before typing them; suggestions
 	// learned from the user's own history are not restricted this way.
 	FromCatalog bool
+	// Dir marks a KindPath candidate that names a folder. It has no meaning for
+	// the other kinds and is used only to choose the row's glyph.
+	Dir bool
+	// ReplaceLine marks a candidate the typed line names rather than continues,
+	// a quick command's own name for example. The workbench clears the typed
+	// text before typing Insert, so the matcher never produces such a row; only
+	// the application's own candidates do.
+	ReplaceLine bool
+	// Snippet marks a row that came from the user's configured quick commands.
+	// The workbench draws its own glyph for it, the same one the sidebar uses
+	// for them; the matcher never sets it, and it says nothing about how the
+	// row is accepted.
+	Snippet bool
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package
@@ -45,6 +64,162 @@ type Result struct {
 	Word       string
 	Candidates []Candidate
 	Suppressed bool
+}
+
+// commandWrapper describes a root command that runs a command line of its own:
+// the syntax of the wrapped command answers what follows, while the wrapper's
+// own options answer while they are still being typed. A command's
+// specification cannot say that its arguments are another command, so the set
+// is explicit. It is the subcommand-offset idea that bash-completion and fish
+// ship for the same commands.
+type commandWrapper struct {
+	// operands is how many of the wrapper's own positional arguments come
+	// before the wrapped command (timeout's DURATION).
+	operands int
+	// assignments skips NAME=VALUE operands (env).
+	assignments bool
+	// fileFlags are options after which the wrapper takes files rather than a
+	// command (sudo's -e/--edit). Nothing after them is completed from the
+	// catalog.
+	fileFlags []string
+}
+
+// commandWrappers are the wrappers whose own options the catalog knows. A
+// wrapper that is not here keeps the plain first-word interpretation.
+var commandWrappers = map[string]commandWrapper{
+	"sudo":    {fileFlags: []string{"-e", "--edit"}},
+	"doas":    {},
+	"env":     {assignments: true},
+	"nice":    {},
+	"nohup":   {},
+	"timeout": {operands: 1},
+	"watch":   {},
+	"xargs":   {},
+}
+
+// commandOffset returns the index of the command whose syntax answers tokens
+// after the wrappers in front of it, and that command's root (nil when the
+// catalog does not know it). pending is the wrapper whose wrapped command is
+// still the word being typed. A line that ends inside a wrapper's own options
+// or operands returns start, the wrapper to complete instead.
+func commandOffset(catalog *Catalog, tokens []string) (start int, root, pending *Node) {
+	if len(tokens) == 0 {
+		return 0, nil, nil
+	}
+	for start = 0; ; {
+		root = catalog.Root(tokens[start])
+		if root == nil {
+			return start, nil, nil
+		}
+		wrapper, ok := commandWrappers[root.Token]
+		if !ok {
+			return start, root, nil
+		}
+		next, atCommand := wrapper.offset(catalog, root, tokens[start+1:])
+		if !atCommand {
+			return start, root, nil
+		}
+		if next < 0 {
+			return len(tokens), nil, root
+		}
+		start += next + 1
+	}
+}
+
+// offset locates the wrapped command in args, the tokens after the wrapper
+// itself. next is the command's index, or -1 when the wrapped command is the
+// word being typed. atCommand is false while args is still inside the
+// wrapper's own options or operands; an option this catalog cannot parse also
+// stops the scan so the plain walk reports the suppression.
+func (wrapper commandWrapper) offset(catalog *Catalog, node *Node, args []string) (next int, atCommand bool) {
+	var expectValue, flagsStopped bool
+	operands := 0
+	for i, token := range args {
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		if !flagsStopped && token == "--" {
+			flagsStopped = true
+			continue
+		}
+		if !flagsStopped && strings.HasPrefix(token, "-") && len(token) > 1 {
+			flag, attached, ok := wrapperFlag(catalog, node, token)
+			if !ok || wrapper.fileFlag(token) {
+				return 0, false
+			}
+			if !attached && flag.Value && !flag.Optional {
+				expectValue = true
+			}
+			continue
+		}
+		if wrapper.assignments && isAssignment(token) {
+			continue
+		}
+		if operands < wrapper.operands {
+			operands++
+			continue
+		}
+		return i, true
+	}
+	if expectValue || operands < wrapper.operands {
+		return 0, false
+	}
+	return -1, true
+}
+
+// wrapperFlag resolves one of a wrapper's own option tokens. attached reports
+// a value spelled with '='; ok is false for syntax the matcher refuses
+// everywhere: an unknown option or a short-option cluster.
+func wrapperFlag(catalog *Catalog, node *Node, token string) (flag Flag, attached, ok bool) {
+	if strings.HasPrefix(token, "--") {
+		name, _, hasValue := strings.Cut(token, "=")
+		flag, ok = catalog.FindFlag(node, name)
+		return flag, hasValue, ok
+	}
+	if len(token) != 2 {
+		return Flag{}, false, false
+	}
+	flag, ok = catalog.FindFlag(node, token)
+	return flag, false, ok
+}
+
+// fileFlag reports an option that switches the wrapper to file arguments.
+func (wrapper commandWrapper) fileFlag(token string) bool {
+	name, _, _ := strings.Cut(token, "=")
+	for _, flag := range wrapper.fileFlags {
+		if name == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// isAssignment reports a NAME=VALUE environment operand.
+func isAssignment(token string) bool {
+	name, _, ok := strings.Cut(token, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, r := range name {
+		if !(unicode.IsLetter(r) || r == '_' || i > 0 && unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// addWrappedCommand answers the position of the command a wrapper runs. An
+// option word still belongs to the wrapper; anything else names a command.
+func addWrappedCommand(catalog *Catalog, wrapper *Node, word string, result *Result) {
+	switch {
+	case strings.HasPrefix(word, "--"):
+		addLongFlags(catalog, wrapper, word, nil, result)
+	case strings.HasPrefix(word, "-"):
+		addShortFlags(catalog, wrapper, word, nil, result)
+	default:
+		addRoots(catalog, word, result)
+	}
 }
 
 // Complete answers what the end of line could continue into. The line is
@@ -94,9 +269,16 @@ func Complete(catalog *Catalog, line string) Result {
 		return result
 	}
 
-	root := catalog.Root(tokens[0])
+	start, root, pending := commandOffset(catalog, tokens)
+	if pending != nil {
+		// A wrapper is waiting for the command it runs: the next word is a
+		// command, unless it is spelled as one of the wrapper's own options.
+		addWrappedCommand(catalog, pending, word, &result)
+		return result
+	}
+	tokens = tokens[start:]
 	if root == nil {
-		// An unknown first word may still be a local script; the static catalog
+		// An unknown command may still be a local script; the static catalog
 		// has nothing to say, and history suggestions are handled by the caller.
 		return result
 	}
@@ -153,6 +335,17 @@ func Complete(catalog *Catalog, line string) Result {
 			node = child
 			continue
 		}
+		// A host's subcommands are not all in the snapshot: carapace finds
+		// docker/git/gh/cargo plugins by running the host at completion time.
+		// The offline catalog keeps them as "<host>-<name>" roots, so the
+		// second token falls back to that root. node == root keeps this to the
+		// position directly below the host.
+		if node == root {
+			if plugin := pluginCommand(catalog, root.Token, token); plugin != nil {
+				node = plugin
+				continue
+			}
+		}
 		positional = true
 	}
 	if expect != nil {
@@ -166,7 +359,7 @@ func Complete(catalog *Catalog, line string) Result {
 		if positional {
 			return result
 		}
-		addChildren(node, "", &result)
+		addChildren(catalog, node, root, "", &result)
 		addLongFlags(catalog, node, "", used, &result)
 		return result
 	}
@@ -193,7 +386,7 @@ func Complete(catalog *Catalog, line string) Result {
 	if positional {
 		return result
 	}
-	addChildren(node, word, &result)
+	addChildren(catalog, node, root, word, &result)
 	return result
 }
 
@@ -211,6 +404,7 @@ func lineRune(r rune) bool {
 }
 
 func childByToken(node *Node, token string) *Node {
+	node.load()
 	for _, child := range node.Children {
 		if child.Token == token {
 			return child
@@ -233,14 +427,41 @@ func addRoots(catalog *Catalog, prefix string, result *Result) {
 	}
 }
 
-func addChildren(node *Node, prefix string, result *Result) {
-	for _, child := range node.Children {
-		if child.Hidden {
-			continue
+// addChildren lists a node's subcommands and, directly below a plugin host,
+// the subcommands that host resolves from PATH. Both sets are in name order and
+// merged so the list stays alphabetical; a real subcommand wins over a plugin
+// of the same name because that is what the token resolves to.
+func addChildren(catalog *Catalog, node, root *Node, prefix string, result *Result) {
+	node.load()
+	var plugins []PluginCommand
+	if node == root {
+		plugins = catalog.Plugins(root.Token)
+	}
+	children := node.Children
+	child, plugin := 0, 0
+	for {
+		for child < len(children) && children[child].Hidden {
+			child++
 		}
-		addCandidate(result, child.Token, prefix, child.Desc, KindCommand)
-		for _, alias := range child.Aliases {
-			addCandidate(result, alias, prefix, child.Desc, KindCommand)
+		switch {
+		case child >= len(children) && plugin >= len(plugins):
+			return
+		case plugin >= len(plugins) || (child < len(children) && children[child].Token < plugins[plugin].Name):
+			current := children[child]
+			addCandidate(result, current.Token, prefix, current.Desc, KindCommand)
+			for _, alias := range current.Aliases {
+				addCandidate(result, alias, prefix, current.Desc, KindCommand)
+			}
+			child++
+		default:
+			current := plugins[plugin]
+			plugin++
+			if childByToken(node, current.Name) != nil {
+				// A real subcommand, visible or not, or one of its aliases
+				// claims the token; the plugin of that name is unreachable.
+				continue
+			}
+			addCandidate(result, current.Name, prefix, current.Node.Desc, KindCommand)
 		}
 	}
 }

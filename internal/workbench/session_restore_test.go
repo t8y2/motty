@@ -5,9 +5,28 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 )
+
+func TestStartupLocalSessionReachesStoreAfterFirstWake(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	closeShells(t, state)
+	state.startupEnabled, state.startupLocal, state.restorePending = true, true, true
+	state.PrepareInitialLocalSessions()
+	if len(state.sessions) != 1 || !state.sessions[0].isLocal() {
+		t.Fatal("no local session prepared for the first frame")
+	}
+	if before := newTestState(t, options); len(before.sessions) != 0 {
+		t.Fatal("preparing the first frame wrote the new local session to the store")
+	}
+	state.Wake()
+	after := newTestState(t, options)
+	if len(after.sessions) != 1 || after.sessions[0].HostID != localHostID {
+		t.Fatalf("after the first wake, restored %d sessions; want the prepared local tab", len(after.sessions))
+	}
+}
 
 func TestSessionsRestoreWithoutDialingAndReconnectOnEnter(t *testing.T) {
 	world, options := newWorld(t)
@@ -51,7 +70,7 @@ func TestSessionsRestoreWithoutDialingAndReconnectOnEnter(t *testing.T) {
 	}
 	// The explanation may wrap onto several lines; it reads as the title,
 	// then the body, all above the buttons and in order.
-	var title ui.Text
+	var title gfx.Text
 	var body strings.Builder
 	var bodyBottom float32
 	for _, text := range canvas.Texts() {
@@ -173,8 +192,8 @@ func TestRestoredSessionIdlePathsDoNotAllocate(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	if allocations := testing.AllocsPerRun(100, state.Wake); allocations != 0 {
 		t.Fatalf("restored Wake allocations = %v", allocations)

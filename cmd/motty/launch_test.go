@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/vault"
+	"motty/internal/workbench"
 )
 
 func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
@@ -21,6 +23,18 @@ func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
 	}
 	if rest, background := launchArguments(nil); background || len(rest) != 0 {
 		t.Fatalf("rest %q background %v", rest, background)
+	}
+}
+
+func TestHandoffKeepsLocalDirectoryRelativeToCaller(t *testing.T) {
+	caller := t.TempDir()
+	t.Chdir(caller)
+	args := handoffArguments([]string{"--dir", "项目 A"}, false)
+	t.Chdir(t.TempDir()) // The running copy started in a different directory.
+	want := filepath.Join(caller, "项目 A")
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Directory != want {
+		t.Fatalf("forwarded directory = %q, want %q", request.Directory, want)
 	}
 }
 
@@ -45,7 +59,7 @@ func TestClaimIdentityCanonicalizesDataDirectories(t *testing.T) {
 		t.Fatal("the relative path was not anchored to the working directory")
 	}
 
-	if got, err := claimInstanceID(""); err != nil || got != applicationID {
+	if got, err := claimInstanceID(""); err != nil || (got == applicationID) == buildinfo.Development {
 		t.Fatalf("default id %q, %v", got, err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
@@ -56,7 +70,11 @@ func TestClaimIdentityCanonicalizesDataDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := claimInstanceID(defaultDir); err != nil || got != applicationID {
+	implicit, err := claimInstanceID("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := claimInstanceID(defaultDir); err != nil || got != implicit {
 		t.Fatalf("explicit default id %q, %v", got, err)
 	}
 	explicit, err := claimInstanceID(filepath.Join(dir, "new", "nested"))
@@ -154,6 +172,52 @@ func TestClaimIdentityCanonicalizesCaseAliases(t *testing.T) {
 	}
 }
 
+// TestClaimIdentityFollowsALinkedPath covers what a Scoop install looks like:
+// the version directory sits behind a junction (a symlink off Windows) and the
+// data folder is reached through it. Lstat describes the link itself, so a walk
+// that only compared that with the directory it names reported no on-disk case
+// and the app refused to start.
+func TestClaimIdentityFollowsALinkedPath(t *testing.T) {
+	dir := t.TempDir()
+	version := filepath.Join(dir, "0.3.0")
+	if err := os.MkdirAll(filepath.Join(version, "motty-data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "current")
+	if runtime.GOOS == "windows" {
+		// A junction, as Scoop makes it, needs no privilege.
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, version).CombinedOutput(); err != nil {
+			t.Skipf("cannot make a junction: %v: %s", err, out)
+		}
+	} else if err := os.Symlink(version, link); err != nil {
+		t.Skipf("cannot make a symlink: %v", err)
+	}
+
+	// The volume is normalized to lower case on Windows, so the whole path is
+	// compared without regard to case; the component names keep their spelling.
+	if spelled, err := canonicalExistingCase(link); err != nil {
+		t.Fatalf("a link component has no on-disk case: %v", err)
+	} else if !strings.EqualFold(spelled, link) || filepath.Base(spelled) != filepath.Base(link) {
+		t.Fatalf("canonicalExistingCase(%q) = %q", link, spelled)
+	}
+
+	dataDir := filepath.Join(link, "motty-data")
+	first, err := claimInstanceID(dataDir)
+	if err != nil {
+		t.Fatalf("a data folder through a link has no claim: %v", err)
+	}
+	again, err := claimInstanceID(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != again {
+		t.Fatalf("the same path claimed %q and then %q", first, again)
+	}
+	if first == applicationID {
+		t.Fatal("a linked data folder used the default claim")
+	}
+}
+
 func TestClaimIdentityNormalizesVolumeCase(t *testing.T) {
 	if got, want := canonicalVolume(`\\Server\Share`), `\\server\share`; got != want {
 		t.Fatalf("UNC volume = %q, want %q", got, want)
@@ -207,6 +271,31 @@ func TestHeadlessNeedsAnExplicitNonDefaultDataDirectory(t *testing.T) {
 	}
 	if err := headlessClaim(testDir); err != nil {
 		t.Fatalf("headless rejected a test directory: %v", err)
+	}
+}
+
+// The window records the windows write and the ones the launcher reads must be
+// the same file, including when the data directory is the platform default. An
+// empty path reads nothing and quietly opens one window per launch.
+func TestStateDatabasePathFallsBackToTheDefaultDataDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		t.Setenv("HOME", dir)
+	}
+	t.Setenv("MOTTY_DATA_DIR", "")
+	explicit := filepath.Join(dir, "explicit")
+	t.Setenv("MOTTY_DATA_DIR", explicit)
+	if got := stateDatabasePath(); got != filepath.Join(explicit, "config.db") {
+		t.Fatalf("explicit data directory: got %q", got)
+	}
+	t.Setenv("MOTTY_DATA_DIR", "")
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stateDatabasePath(); got != filepath.Join(defaultDir, "config.db") {
+		t.Fatalf("default data directory: got %q, want %q", got, filepath.Join(defaultDir, "config.db"))
 	}
 }
 

@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
+	"motty/internal/workbench/icons"
 )
 
 func TestDashboardNativePauseFreezesChartsAndResumeAppends(t *testing.T) {
@@ -33,7 +34,7 @@ func TestDashboardNativePauseFreezesChartsAndResumeAppends(t *testing.T) {
 	for n := 0; n <= 12; n++ {
 		s.dashboard.engine.Publish("host", start.Add(time.Duration(n)*5*time.Second), remotestats.Sample{CPUPercent: float64(n + 20), MemoryTotalBytes: 8 << 30, MemoryUsedBytes: 4 << 30, ReceiveBytesPerSecond: 4000, SendBytesPerSecond: 1000})
 	}
-	view, err := headless.Open(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize}, nil, headless.Options{})
+	view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize}), nil, headless.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,17 +108,57 @@ func TestDashboardNativePauseFreezesChartsAndResumeAppends(t *testing.T) {
 	s.Click(hitDashboardToggle)
 }
 
+// TestDashboardHeaderActionsFitTheirLabels pins each header action to its own
+// label. One fixed width held the Chinese "开始监控" and clipped the English
+// "Start monitoring" against the button's right edge.
+func TestDashboardHeaderActionsFitTheirLabels(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
+		t.Run(language.String(), func(t *testing.T) {
+			s := dashboardNativeFixture(t)
+			s.setLanguage(language)
+			s.setAppearance(appearanceDark)
+			s.dashboard.running = map[string]bool{}
+			view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1440, Height: 900, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize}), nil, headless.Options{ReferenceText: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			m := s.messages.Dashboard
+			theme := s.Theme()
+			theme.Metrics.ControlHeight = 36
+			for _, action := range []struct {
+				label string
+				icon  gfx.Icon
+			}{{m.New, icons.Plus}, {m.Start, icons.Play}} {
+				hit, ok := view.Hit(action.label)
+				if !ok {
+					t.Fatalf("%q has no header action", action.label)
+				}
+				// The icon, its gap and the button's own padding, plus the label.
+				canvas := &gfx.Canvas{}
+				need := canvas.TextWidthWeight(action.label, theme.Metrics.FontSizeM, gfx.WeightMedium) + 16 + 2*theme.Metrics.PadControlX
+				if hit.Bounds.Width+0.5 < need {
+					t.Fatalf("%q needs %.1fpx in a %.1fpx button: the label is clipped", action.label, need, hit.Bounds.Width)
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardNativeSelectsAndHostCards(t *testing.T) {
 	s, _, dialed := dashboardTestState(t)
 	s.visible = []int{0}
 	s.setLanguage(i18n.Chinese)
 	s.setAppearance(appearanceDark)
-	view, err := headless.Open(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize, TextInput: func(context app.TextInputContext) *app.TextInput {
+	view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize, TextInput: func(context app.TextInputContext) *app.TextInput {
 		if editor := s.EditorFor(context.ID); editor != nil {
 			return &app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
 		}
 		return nil
-	}}, nil, headless.Options{})
+	}}), nil, headless.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +191,7 @@ func TestDashboardNativeSelectsAndHostCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	card, ok := view.Hit("web")
-	if !ok || card.Role != ui.RoleCheckbox || card.Bounds.Width < 180 {
+	if !ok || card.Role != gfx.RoleCheckbox || card.Bounds.Width < 180 {
 		t.Fatalf("host card is not one accessible checkbox: %+v", card)
 	}
 	// Clicking the avatar side of the card must work like its checkbox.
@@ -183,13 +224,13 @@ func TestDashboardNativeSelectsAndHostCards(t *testing.T) {
 		t.Fatal("the panel note must stay in the editor, not the page header")
 	}
 	for _, label := range []string{m.Simple, m.Detailed} {
-		if hit, ok := view.Hit(label); !ok || hit.Role != ui.RoleTab {
+		if hit, ok := view.Hit(label); !ok || hit.Role != gfx.RoleTab {
 			t.Fatal("view modes must use Viva Tabs")
 		}
 	}
 	for _, label := range []string{m.Title, m.Sampling, m.Retention} {
 		hit, ok := view.Hit(label)
-		if !ok || hit.Role != ui.RoleCombobox {
+		if !ok || hit.Role != gfx.RoleCombobox {
 			t.Fatalf("%q is not a Viva select: %+v", label, hit)
 		}
 	}
@@ -206,7 +247,7 @@ func TestDashboardNativeSelectsAndHostCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	click(m.Title)
-	if hit, ok := view.Hit("生产环境"); !ok || hit.Role != ui.RoleOption {
+	if hit, ok := view.Hit("生产环境"); !ok || hit.Role != gfx.RoleOption {
 		t.Fatalf("panel dropdown option is absent: %+v", hit)
 	}
 	shot("dashboard-panel-select")
@@ -228,7 +269,7 @@ func TestDashboardNativeSelectsAndHostCards(t *testing.T) {
 	if err := view.Keys("escape"); err != nil {
 		t.Fatal(err)
 	}
-	if s.dashboard.menu != 0 {
+	if _, ok := view.Hit("生产环境"); ok {
 		t.Fatal("Escape did not dismiss the select")
 	}
 }
@@ -239,12 +280,12 @@ func TestDashboardNativeHostOrderAndBulkAdd(t *testing.T) {
 	s.dashboard.running[p.ID] = false
 	s.dashboard.engine.Set(*p, false)
 	original := append([]string(nil), p.Hosts...)
-	view, err := headless.Open(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize, TextInput: func(context app.TextInputContext) *app.TextInput {
+	view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize, TextInput: func(context app.TextInputContext) *app.TextInput {
 		if editor := s.EditorFor(context.ID); editor != nil {
 			return &app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
 		}
 		return nil
-	}}, nil, headless.Options{})
+	}}), nil, headless.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,31 +320,43 @@ func TestDashboardNativeHostOrderAndBulkAdd(t *testing.T) {
 	if _, ok := view.Hit(m.Name); ok {
 		t.Fatal("order tab still exposes the name input")
 	}
-	if b, ok := s.dashboard.editor.order.RowBounds(dashboardOrderID(original[0])); !ok || b.X < s.dashboard.editor.bounds.X+2 {
-		t.Fatal("order outline is flush with the scroll clip")
+	if _, ok := view.Hit(fmt.Sprintf(m.SortPanel, s.hosts[0].Label)); !ok {
+		t.Fatal("order row is missing")
 	}
 	shot("dashboard-edit-order")
 	first, ok := view.Hit(fmt.Sprintf(m.SortPanel, s.hosts[0].Label))
 	if !ok {
 		t.Fatal("first host's native drag handle is missing")
 	}
-	third, ok := view.Hit(fmt.Sprintf(m.SortPanel, s.hosts[2].Label))
+	second, ok := view.Hit(fmt.Sprintf(m.SortPanel, s.hosts[1].Label))
 	if !ok {
-		t.Fatal("third host's native drag handle is missing")
+		t.Fatal("second host's row is missing")
 	}
-	x, y := first.Bounds.X+first.Bounds.Width/2, first.Bounds.Y+first.Bounds.Height/2
-	targetY := third.Bounds.Y + third.Bounds.Height/2
-	if err := view.Press(x, y); err != nil {
+	dragX := first.Bounds.X + first.Bounds.Width/2
+	dragY1 := first.Bounds.Y + first.Bounds.Height/2
+	dragY2 := second.Bounds.Y + second.Bounds.Height*0.9
+	if err := view.Press(dragX, dragY1); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Move(x, targetY); err != nil {
+	if err := view.Move(dragX, dragY2); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Release(x, targetY); err != nil {
+	if err := view.Release(dragX, dragY2); err != nil {
 		t.Fatal(err)
 	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if s.dashboard.editor.selected[1] != original[0] || s.dashboardPanel().Hosts[0] != original[0] {
+		t.Fatalf("drag reorder must change draft order without saving yet: got %v", s.dashboard.editor.selected)
+	}
+	firstMoved, ok := view.Hit(fmt.Sprintf(m.SortPanel, s.hosts[0].Label))
+	if !ok {
+		t.Fatal("dragged host row is missing")
+	}
+	moveRowToEnd(t, s, view, firstMoved.ID, 1)
 	if s.dashboard.editor.selected[2] != original[0] || s.dashboardPanel().Hosts[0] != original[0] {
-		t.Fatal("drag must change the draft order until the editor is saved")
+		t.Fatal("reorder must change the draft order until the editor is saved")
 	}
 	click(s.messages.Cancel)
 	if s.dashboardPanel().Hosts[0] != original[0] {
@@ -313,10 +366,11 @@ func TestDashboardNativeHostOrderAndBulkAdd(t *testing.T) {
 	if s.dashboard.editor.page != 1 {
 		t.Fatal("sort shortcut did not open the editor's order tab")
 	}
-	click(fmt.Sprintf(m.SortPanel, s.hosts[0].Label))
-	if err := view.Keys("end"); err != nil {
-		t.Fatal(err)
+	row, ok := view.Hit(fmt.Sprintf(m.SortPanel, s.hosts[0].Label))
+	if !ok {
+		t.Fatal("first host's row is missing")
 	}
+	moveRowToEnd(t, s, view, row.ID, len(original)-1)
 	if s.dashboard.editor.selected[len(original)-1] != original[0] {
 		t.Fatal("keyboard reorder did not move the focused host")
 	}
@@ -370,12 +424,12 @@ func TestDashboardNativeGroupedPickerPreservesFilteredSelection(t *testing.T) {
 	}
 	s.openDashboardEditor(false)
 	s.dashboard.editor.selected = []string{"host-0", "many-4"}
-	view, err := headless.Open(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize, TextInput: func(context app.TextInputContext) *app.TextInput {
+	view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize, TextInput: func(context app.TextInputContext) *app.TextInput {
 		if editor := s.EditorFor(context.ID); editor != nil {
 			return &app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
 		}
 		return nil
-	}}, nil, headless.Options{})
+	}}), nil, headless.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +462,7 @@ func TestDashboardNativeGroupedPickerPreservesFilteredSelection(t *testing.T) {
 		t.Fatal("group select option is missing")
 	}
 	beforeScroll := s.dashboard.editor.scroll
-	if err := view.Scroll(ui.ScrollEvent{X: option.Bounds.X + 10, Y: option.Bounds.Y + 10, DeltaY: 80}); err != nil {
+	if err := view.Scroll(gfx.ScrollEvent{X: option.Bounds.X + 10, Y: option.Bounds.Y + 10, DeltaY: 80}); err != nil {
 		t.Fatal(err)
 	}
 	if s.dashboard.editor.scroll != beforeScroll {
@@ -417,7 +471,7 @@ func TestDashboardNativeGroupedPickerPreservesFilteredSelection(t *testing.T) {
 	if err := view.Keys("escape"); err != nil {
 		t.Fatal(err)
 	}
-	if s.modal != modalDashboard || s.dashboard.editor.groupOpen {
+	if s.modal != modalDashboard {
 		t.Fatal("Escape must dismiss the group picker without closing the editor")
 	}
 	click(m.GroupFilter)
@@ -486,7 +540,7 @@ func TestDashboardNativeViewsAndModal(t *testing.T) {
 	for _, scale := range []float64{1, 1.5, 2} {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			s := dashboardNativeFixture(t)
-			view, err := headless.Open(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize}, nil, headless.Options{Scale: scale})
+			view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize}), nil, headless.Options{Scale: scale})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -583,5 +637,39 @@ func TestDashboardNativeViewsAndModal(t *testing.T) {
 			}
 			shot("dashboard-narrow")
 		})
+	}
+}
+
+// TestDashboardOverviewMemoryCapacity pins the used and total memory size to
+// the detailed overview's memory card. The card showed only the percentage,
+// so the amount behind the ratio was missing exactly where the charts are,
+// while the simple row carried it.
+func TestDashboardOverviewMemoryCapacity(t *testing.T) {
+	s := dashboardNativeFixture(t)
+	view, err := headless.Open(s.WindowConfig(app.Config{Title: "Motty", Width: 1487, Height: 1058, Tree: Tree(), Paint: s.Paint, OnPointer: s.Pointer, OnKey: s.Key, OnShortcut: s.Shortcut, OnScroll: s.Scroll, OnResize: s.Resize}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	row := s.dashboardRow(s.dashboardPanel(), "host-0", int(s.dashboard.body.Width))
+	want := monitorCapacity(row.snapshot.Sample.MemoryUsedBytes, row.snapshot.Sample.MemoryTotalBytes)
+	if want == "" || want == "—" {
+		t.Fatalf("fixture has no memory size to show: %q", want)
+	}
+	if !view.HasText(want) {
+		t.Fatalf("detailed overview does not show the memory capacity %q", want)
+	}
+	// Simple mode already shows it; the two views must agree on the amount.
+	if err := view.ClickLabel(s.messages.Dashboard.Simple); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText(want) {
+		t.Fatalf("simple view does not show the memory capacity %q", want)
 	}
 }

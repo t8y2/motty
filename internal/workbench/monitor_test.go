@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/i18n"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
@@ -62,7 +64,7 @@ func TestMonitorUsesTheWindowsSamplerWithoutProcfsCommands(t *testing.T) {
 	session := state.contextSession()
 	session.host.System = sshconn.SystemWindows
 	fake.streamCommand = func(ctx context.Context, command string, limit int, line func([]byte) bool) error {
-		if !strings.HasPrefix(command, "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ") {
+		if command != remotestats.WindowsCommand(2) {
 			t.Error("Windows server received a non-PowerShell sampler")
 		}
 		return streamReadings(`gop-stats-win-v1 {"cpu":25,"total":8589934592,"free":4294967296,"uptime":100,"networkAvailable":false,"cores":[{"id":"0","percent":25}],"meta":{"count":1,"kernel":"Windows","disks":[{"path":"C:\\","total":1000,"free":400}]}}`)(ctx, command, limit, line)
@@ -109,7 +111,9 @@ func TestMonitorUsesTheMacOSSamplerForADarwinServer(t *testing.T) {
 }
 
 func TestMonitorUnsupportedSystemsDoNotRunLinuxScripts(t *testing.T) {
-	for _, system := range []sshconn.RemoteSystem{sshconn.SystemFreeBSD} {
+	// ESXi answers uname with VMkernel and carries a busybox userland, not a
+	// distribution's: the Linux sampler's /proc reads have nothing to read there.
+	for _, system := range []sshconn.RemoteSystem{sshconn.SystemFreeBSD, sshconn.SystemESXi, sshconn.SystemAIX} {
 		state, _, fake, _ := liveSession(t)
 		session := state.contextSession()
 		session.host.System = system
@@ -128,8 +132,8 @@ func TestMonitorUnsupportedSystemsDoNotRunLinuxScripts(t *testing.T) {
 
 func BenchmarkPaintMonitor(b *testing.B) {
 	state, _ := monitorFixture(b)
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1280, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1280, Height: 900}
 	state.Paint(&canvas, size)
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -141,7 +145,7 @@ func BenchmarkPaintMonitor(b *testing.B) {
 
 func TestMonitorKeepsFilesAndRestoresWidth(t *testing.T) {
 	state, session := monitorFixture(t)
-	state.Resize(ui.Size{Width: 1600, Height: 900})
+	state.Resize(gfx.Size{Width: 1600, Height: 900})
 	state.resizeMonitor(436)
 	before := session.files
 	state.Click(hitMonitorClose)
@@ -168,7 +172,7 @@ func TestMonitorHistoryStaysBounded(t *testing.T) {
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		t.Fatal("file tab did not hide the monitor")
 	}
-	if r, _ := state.scrollMonitor(ui.ScrollEvent{X: 5, Y: 70, DeltaY: 100}); r.Handled {
+	if r, _ := state.scrollMonitor(gfx.ScrollEvent{X: 5, Y: 70, DeltaY: 100}); r.Handled {
 		t.Fatal("hidden monitor stole file scrolling")
 	}
 }
@@ -180,10 +184,10 @@ func TestMonitorIndependentPanelGeometryPreservesTerminal(t *testing.T) {
 				state, _ := monitorFixture(t)
 				id := state.deck.ActiveWorkspace()
 				c, _ := state.deck.Context(id)
-				c.Side = side
+				setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
 				_ = state.deck.SetContext(id, c)
-				size := ui.Size{Width: width, Height: 900}
-				state.Paint(&ui.Canvas{}, size)
+				size := gfx.Size{Width: width, Height: 900}
+				state.Paint(&gfx.Canvas{}, size)
 				b := state.workspacePixelBounds(size)
 				if b.Width < minPaneWidth || b.X < 0 || b.X+b.Width > width {
 					t.Fatalf("terminal geometry=%+v", b)
@@ -242,30 +246,30 @@ func TestMonitorHistoryGapsAndInterfaceChanges(t *testing.T) {
 
 func TestMonitorResizeDoesNotChangeFilePresentation(t *testing.T) {
 	state, _ := monitorFixture(t)
-	size := ui.Size{Width: 1800, Height: 900}
+	size := gfx.Size{Width: 1800, Height: 900}
 	state.Resize(size)
 	id := state.deck.ActiveWorkspace()
 	before, _ := state.deck.Context(id)
-	state.Paint(&ui.Canvas{}, size)
+	state.Paint(&gfx.Canvas{}, size)
 	b := state.monitorRect
-	state.monitorPointer(ui.PointerEvent{Kind: ui.PointerDown, Target: hitMonitorDivider, Button: ui.PointerButtonPrimary, X: b.X - 1, Y: 200})
-	state.monitorPointer(ui.PointerEvent{Kind: ui.PointerMove, X: b.X - 1 - 120, Y: 200})
-	state.Paint(&ui.Canvas{}, size)
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitMonitorDivider, Button: gfx.PointerButtonPrimary, X: b.X - 1, Y: 200, Viewport: size})
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: b.X - 1 - 120, Y: 200, Viewport: size})
+	state.Paint(&gfx.Canvas{}, size)
 	if state.monitorRect.Width != 440 {
 		t.Fatalf("drag width=%v", state.monitorRect.Width)
 	}
-	state.monitorPointer(ui.PointerEvent{Kind: ui.PointerUp, X: state.monitorRect.X - 1, Y: 200})
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerUp, X: state.monitorRect.X - 1, Y: 200, Viewport: size})
 	after, _ := state.deck.Context(id)
-	if after.Side != before.Side || after.Width != before.Width || !after.Open || state.monitorResizing {
+	if after.Width != before.Width || !after.Open || state.dockDragPanel != 0 {
 		t.Fatalf("resize affected files: %+v", after)
 	}
-	state.monitorKey(ui.KeyEvent{Target: hitMonitorDivider, Key: ui.KeyHome})
-	state.Paint(&ui.Canvas{}, size)
+	state.dockDividerKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyHome})
+	state.Paint(&gfx.Canvas{}, size)
 	if state.monitorRect.Width != layoutcore.MinMonitorWidth {
 		t.Fatal("keyboard minimum width failed")
 	}
-	state.monitorKey(ui.KeyEvent{Target: hitMonitorDivider, Key: ui.KeyEnd})
-	state.Paint(&ui.Canvas{}, size)
+	state.dockDividerKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyEnd})
+	state.Paint(&gfx.Canvas{}, size)
 	if state.monitorRect.Width != layoutcore.MaxMonitorWidth {
 		t.Fatal("keyboard maximum width failed")
 	}
@@ -274,18 +278,19 @@ func TestMonitorResizeDoesNotChangeFilePresentation(t *testing.T) {
 func TestMonitorDividerKeysFollowTheDockedSide(t *testing.T) {
 	for _, left := range []bool{false, true} {
 		state, _ := monitorFixture(t)
-		size := ui.Size{Width: 1800, Height: 900}
+		size := gfx.Size{Width: 1800, Height: 900}
 		state.Resize(size)
 		id := state.deck.ActiveWorkspace()
 		context, _ := state.deck.Context(id)
-		context.MonitorOpen, context.MonitorWidth, context.MonitorLeft = true, 400, left
+		context.MonitorOpen, context.MonitorWidth = true, 400
+		setPanelSide(t, state, sidePanelMonitor, left)
 		if err := state.deck.SetContext(id, context); err != nil {
 			t.Fatal(err)
 		}
-		state.Paint(&ui.Canvas{}, size)
+		state.Paint(&gfx.Canvas{}, size)
 		before := state.monitorRect.Width
-		state.monitorKey(ui.KeyEvent{Target: hitMonitorDivider, Key: ui.KeyLeft})
-		state.Paint(&ui.Canvas{}, size)
+		state.dockDividerKey(gfx.KeyEvent{Target: hitMonitorDivider, Key: gfx.KeyLeft})
+		state.Paint(&gfx.Canvas{}, size)
 		after := state.monitorRect.Width
 		// Left always moves the divider left: a right-docked monitor widens and
 		// a left-docked one narrows, so the key follows the pointer's direction.
@@ -300,13 +305,11 @@ func TestMonitorRefreshAnimationPausesAndRespectsReducedMotion(t *testing.T) {
 		for _, paused := range []bool{false, true} {
 			state, session := monitorFixture(t)
 			p := &session.stats.panel
-			p.paused = paused
-			var canvas ui.Canvas
+			p.paused, p.interval, p.count = paused, 2, 3
+			var canvas gfx.Canvas
 			canvas.SetReduceMotion(reduced)
 			canvas.SetClock(func() time.Duration { return time.Second })
-			canvas.BeginFrame()
-			state.paintMonitorRefresh(&canvas, p, ui.Rect{Width: 82, Height: 26}, true)
-			canvas.EndFrame()
+			state.Paint(&canvas, gfx.Size{Width: 1280, Height: 900})
 			delay, scheduled := canvas.NextFrame()
 			if reduced || paused {
 				if scheduled {
@@ -315,8 +318,17 @@ func TestMonitorRefreshAnimationPausesAndRespectsReducedMotion(t *testing.T) {
 			} else if !scheduled || delay <= 0 || delay > time.Duration(p.interval)*time.Second/monitorClockSteps {
 				t.Fatalf("clock cadence=%v/%v", delay, scheduled)
 			}
-			if len(canvas.Hits()) != 1 || !canvas.Hits()[0].Expandable {
-				t.Fatal("refresh has duplicate or inaccessible hit targets")
+			hits := 0
+			for _, hit := range canvas.Hits() {
+				if hit.ID == hitMonitorInterval {
+					hits++
+					if !hit.Expandable {
+						t.Fatal("refresh is not exposed as expandable")
+					}
+				}
+			}
+			if hits != 1 {
+				t.Fatalf("refresh has %d hit targets, want one", hits)
 			}
 		}
 	}
@@ -324,25 +336,15 @@ func TestMonitorRefreshAnimationPausesAndRespectsReducedMotion(t *testing.T) {
 
 func TestMonitorTransientControlsDoNotFollowAnotherConnection(t *testing.T) {
 	state, session := monitorFixture(t)
-	state.Resize(ui.Size{Width: 1600, Height: 900})
-	state.Paint(&ui.Canvas{}, state.viewport)
-	state.monitorPointer(ui.PointerEvent{Kind: ui.PointerDown, Target: hitMonitorDivider, Button: ui.PointerButtonPrimary, X: state.monitorRect.X, Y: 100})
+	state.Resize(gfx.Size{Width: 1600, Height: 900})
+	state.Paint(&gfx.Canvas{}, state.viewport)
 	state.Click(hitMonitorInterval)
-	if !state.monitorMenu || !state.monitorResizing {
-		t.Fatal("controls did not start")
+	if !state.monitorMenu {
+		t.Fatal("the refresh popup did not open")
 	}
-	c, _ := state.deck.Context(state.deck.ActiveWorkspace())
 	beforeInterval := session.stats.panel.interval
-	state.activeSessionID++ // equivalent to retargeting a split pane during a drag
-	state.monitorPointer(ui.PointerEvent{Kind: ui.PointerMove, X: 100, Y: 100})
-	if state.monitorResizing {
-		t.Fatal("divider drag followed another connection")
-	}
-	after, _ := state.deck.Context(state.deck.ActiveWorkspace())
-	if after.MonitorWidth != c.MonitorWidth {
-		t.Fatal("stale drag changed the next pane")
-	}
-	state.monitorKey(ui.KeyEvent{Key: ui.KeyDown, Target: hitMonitorInterval})
+	state.activeSessionID++ // equivalent to retargeting a split pane
+	state.monitorKey(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitMonitorInterval})
 	if state.monitorMenu {
 		t.Fatal("refresh popup followed another connection")
 	}
@@ -352,11 +354,35 @@ func TestMonitorTransientControlsDoNotFollowAnotherConnection(t *testing.T) {
 	}
 }
 
+// A divider drag sizes the workspace it began in: when another becomes the
+// active one the drag lets go instead of sizing that one's panel.
+func TestADividerDragDoesNotFollowTheUserIntoAnotherWorkspace(t *testing.T) {
+	state, _ := monitorFixture(t)
+	size := gfx.Size{Width: 1600, Height: 900}
+	state.Resize(size)
+	state.Paint(&gfx.Canvas{}, size)
+	state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitMonitorDivider, Button: gfx.PointerButtonPrimary, X: state.monitorRect.X, Y: 100, Viewport: size})
+	if state.dockDragPanel == 0 {
+		t.Fatal("the press on the divider did not start a drag")
+	}
+	id := state.deck.ActiveWorkspace()
+	before, _ := state.deck.Context(id)
+	state.dockDragWorkspace = id + 100 // the drag began in another workspace
+	if _, handled := state.dockDividerPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 100, Y: 100, Viewport: size}); handled {
+		t.Fatal("a drag from another workspace was followed")
+	}
+	if after, _ := state.deck.Context(id); after.MonitorWidth != before.MonitorWidth || state.dockDragPanel != 0 {
+		t.Fatal("a stale drag changed this workspace's panel")
+	}
+}
+
 func TestMonitorFailureStopsTheCountdownFrames(t *testing.T) {
 	state, session := monitorFixture(t)
-	var canvas ui.Canvas
+	session.stats.state = remoteStatsFailed
+	session.stats.panel.count = 3
+	var canvas gfx.Canvas
 	canvas.BeginFrame()
-	state.paintMonitorRefresh(&canvas, &session.stats.panel, ui.Rect{Width: 82, Height: 26}, false)
+	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 900})
 	canvas.EndFrame()
 	if _, scheduled := canvas.NextFrame(); scheduled {
 		t.Fatal("failed sampling keeps animating")
@@ -366,7 +392,7 @@ func TestMonitorFailureStopsTheCountdownFrames(t *testing.T) {
 func TestMonitorStartsForAQuietWorkspaceOnActivation(t *testing.T) {
 	state, _, fake, _ := liveSession(t)
 	fake.streamCommand = streamReadings(statsReadings...)
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	id := state.deck.ActiveWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = true
@@ -386,9 +412,213 @@ func TestMonitorStartsForAQuietWorkspaceOnActivation(t *testing.T) {
 // than showing an empty one, and the content height drops with it.
 func TestMonitorLeavesOutTheCoresSectionWhereThereIsNoSource(t *testing.T) {
 	var p monitorView
-	with := monitorContentHeight(&p)
+	with := monitorContentHeight(&p, "")
 	p.noPerCore = true
-	if without := monitorContentHeight(&p); with-without != monitorCoresHeight(&p)+monitorGap {
+	if without := monitorContentHeight(&p, ""); with-without != monitorCoresHeight(&p)+monitorGap {
 		t.Fatalf("content height %v with the section, %v without", with, without)
+	}
+}
+
+func TestMonitorClickClosesAIWhenSpaceInsufficient(t *testing.T) {
+	state, _ := monitorFixture(t)
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.viewport = size
+	state.setAIPanelOpen(true)
+	if !state.aiPanelVisible() {
+		t.Fatal("AI panel did not open")
+	}
+
+	state.Click(hitRemoteStats)
+
+	id := state.deck.ActiveWorkspace()
+	if !state.monitorShown(id) {
+		t.Fatal("monitor did not open on hitRemoteStats click")
+	}
+	if state.aiPanelVisible() {
+		t.Fatal("AI panel should close when monitor opens and space is insufficient for both")
+	}
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	term := state.workspacePixelBounds(size)
+	if term.Width < minPaneWidth {
+		t.Fatalf("terminal width too small: %v", term.Width)
+	}
+}
+
+func TestAIClickClosesMonitorWhenSpaceInsufficient(t *testing.T) {
+	state, _ := monitorFixture(t)
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.viewport = size
+	state.showMonitor()
+	id := state.deck.ActiveWorkspace()
+	if !state.monitorShown(id) {
+		t.Fatal("monitor did not open")
+	}
+
+	state.toggleAIPanel()
+
+	if !state.aiPanelVisible() {
+		t.Fatal("AI panel did not open on toggle")
+	}
+	if state.monitorShown(id) {
+		t.Fatal("monitor should close when AI opens and space is insufficient for both")
+	}
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	term := state.workspacePixelBounds(size)
+	if term.Width < minPaneWidth {
+		t.Fatalf("terminal width too small: %v", term.Width)
+	}
+}
+
+func TestMonitorAndAICoexistOnWideScreen(t *testing.T) {
+	state, _ := monitorFixture(t)
+	size := gfx.Size{Width: 2000, Height: 900}
+	state.viewport = size
+	state.closeMonitor()
+	state.setAIPanelOpen(true)
+	if !state.aiPanelVisible() {
+		t.Fatal("AI panel did not open")
+	}
+
+	state.Click(hitRemoteStats)
+
+	id := state.deck.ActiveWorkspace()
+	if !state.monitorShown(id) {
+		t.Fatal("monitor did not open")
+	}
+	if !state.aiPanelVisible() {
+		t.Fatal("AI panel should remain open alongside monitor on wide screens")
+	}
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	term := state.workspacePixelBounds(size)
+	if term.Width < minPaneWidth {
+		t.Fatalf("terminal width too small: %v", term.Width)
+	}
+	if state.aiReserve(id, size) <= 0 {
+		t.Fatal("AI panel should be docked on wide screen")
+	}
+	if state.independentMonitorReserve(id, size) <= 0 {
+		t.Fatal("monitor should be docked on wide screen")
+	}
+}
+
+func TestNarrowingTheWindowClosesTheAssistantAndKeepsTheMonitorDrawer(t *testing.T) {
+	state, _ := monitorFixture(t)
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Panels", Width: 2000, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
+		OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize,
+	}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	state.Resize(gfx.Size{Width: 2000, Height: 900})
+	state.setAIPanelOpen(true)
+	id := state.deck.ActiveWorkspace()
+	if !state.aiPanelVisible() || !state.monitorShown(id) {
+		t.Fatal("both panels should be open on the wide window")
+	}
+	if state.monitorDrawer(state.viewport) || state.aiReserve(id, state.viewport) <= 0 {
+		t.Fatal("both panels should dock on the wide window")
+	}
+
+	if err := view.Resize(760, 700); err != nil {
+		t.Fatal(err)
+	}
+	if state.aiPanelVisible() {
+		t.Fatal("the assistant should close when the narrow window cannot dock both panels")
+	}
+	if !state.monitorShown(id) || !state.monitorDrawer(state.viewport) {
+		t.Fatal("the monitor should be the single drawer left after the resize")
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := view.Snapshot()
+	if _, ok := hitByIDInSnapshot(snapshot, hitAIDrawerDismiss); ok {
+		t.Fatal("the closed assistant still painted its drawer")
+	}
+	if _, ok := hitByIDInSnapshot(snapshot, hitAIClose); ok {
+		t.Fatal("the closed assistant still painted its controls")
+	}
+	if _, ok := hitByIDInSnapshot(snapshot, hitMonitorClose); !ok {
+		t.Fatal("the monitor drawer is missing")
+	}
+}
+
+func TestMonitorRemembersResizedWidthAcrossWorkspacesAndRestores(t *testing.T) {
+	state, _ := monitorFixture(t)
+	state.Paint(&gfx.Canvas{}, state.viewport)
+	state.resizeMonitor(450)
+	state.save()
+
+	if state.monitorWidth != 450 {
+		t.Fatalf("state.monitorWidth = %v, want 450", state.monitorWidth)
+	}
+
+	// Toggling monitor closed and open again in the same workspace remembers the width.
+	state.closeMonitor()
+	state.showMonitor()
+	c, _ := state.deck.Context(state.deck.ActiveWorkspace())
+	if c.MonitorWidth != 450 {
+		t.Fatalf("reopened monitor width = %v, want 450", c.MonitorWidth)
+	}
+
+	// Restoring the app remembers the adjusted width.
+	restored := newTestState(t, state.options)
+	if restored.monitorWidth != 450 {
+		t.Fatalf("restored.monitorWidth = %v, want 450", restored.monitorWidth)
+	}
+}
+
+func TestMonitorPlaceholderIsCentredWithoutStats(t *testing.T) {
+	state, session := monitorFixture(t)
+	session.stats = nil
+	state.Resize(gfx.Size{Width: 1600, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, state.viewport)
+	panel := state.monitorRect
+	want := gfx.Point{
+		X: panel.X + panel.Width/2,
+		Y: panel.Y + infoBarHeight + (panel.Height-infoBarHeight)/2,
+	}
+	for _, painted := range canvas.Texts() {
+		if painted.Value != state.messages.Monitor.NotConnected {
+			continue
+		}
+		got := gfx.Point{X: painted.Bounds.X + painted.Bounds.Width/2, Y: painted.Bounds.Y + painted.Bounds.Height/2}
+		if math.Abs(float64(got.X-want.X)) > 1 || math.Abs(float64(got.Y-want.Y)) > 1 {
+			t.Fatalf("the placeholder is at %v, want the centre of its panel %v", got, want)
+		}
+		return
+	}
+	t.Fatal("the panel did not paint its placeholder")
+}
+
+func TestMonitorHardwareSystemUsesTheSystemsOwnName(t *testing.T) {
+	for _, tc := range []struct {
+		system sshconn.RemoteSystem
+		want   string
+	}{
+		{sshconn.SystemCentOS, "CentOS"},
+		{sshconn.SystemRedHat, "Red Hat"},
+		{sshconn.SystemOpenSUSE, "openSUSE"},
+		{sshconn.SystemNixOS, "NixOS"},
+		{sshconn.SystemPopOS, "Pop!_OS"},
+		{sshconn.SystemUbuntu, "Ubuntu"},
+		{sshconn.SystemLinux, "Linux"},
+		{sshconn.SystemWindows, "Windows"},
+		{sshconn.SystemDarwin, "macOS"},
+		{sshconn.SystemUnknown, "—"},
+	} {
+		if got := monitorSystemName(tc.system); got != tc.want {
+			t.Errorf("monitorSystemName(%v) = %q, want %q", tc.system, got, tc.want)
+		}
 	}
 }

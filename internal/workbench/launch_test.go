@@ -2,13 +2,18 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/app/proxy"
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	"motty/internal/update"
 )
 
@@ -21,8 +26,16 @@ func TestLaunchTextReadsWhatPeopleTypeAtACommandLine(t *testing.T) {
 		{[]string{"alice@host"}, "alice@host", false},
 		{[]string{"-ssh", "-P", "2222", "-l", "bob", "host"}, "-p 2222 -l bob host", false},
 		{[]string{"-ssh", "-P2200", "host"}, "-p2200 host", false},
+		{[]string{"-p", "2222", "-l", "bob", "-pw", "secret", "host"}, "-p 2222 -l bob -pw secret host", false},
 		{[]string{"ssh://bob@host:2222/"}, "ssh://bob@host:2222/", true},
+		{[]string{"-url", "ssh://bob:pw@host:2222"}, "ssh://bob:pw@host:2222", true},
+		{[]string{"xshell://ssh://bob@host:2222"}, "xshell://ssh://bob@host:2222", true},
+		{[]string{"sftp://bob@host:2222"}, "sftp://bob@host:2222", true},
 		{[]string{"TELNET://switch"}, "TELNET://switch", true},
+		{[]string{"rdp://alice@win.example"}, "rdp://alice@win.example", true},
+		{[]string{"rdp+ssh://alice@win.example"}, "rdp+ssh://alice@win.example", true},
+		{[]string{"vnc://desk.example"}, "vnc://desk.example", true},
+		{[]string{"vnc+ssh://desk.example"}, "vnc+ssh://desk.example", true},
 		{[]string{"--background"}, "", false},
 		{nil, "", false},
 	} {
@@ -143,6 +156,11 @@ func openGeneralSettings(state *State) {
 	state.settingsCategory = settingsGeneral
 }
 
+func openAboutSettings(state *State) {
+	state.activeSection = sectionSettings
+	state.settingsCategory = settingsAbout
+}
+
 func waitUpdate(t *testing.T, state *State, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -160,13 +178,13 @@ func TestCheckingForUpdatesOffersTheDownloadOfANewerVersion(t *testing.T) {
 	world, options := newWorld(t)
 	_ = world
 	options.Invalidate = func() {}
-	options.CheckUpdate = func() (update.Release, error) {
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
 		return update.Release{Version: "99.0.0", URL: "https://example.com/release"}, nil
 	}
 	var opened []string
 	options.OpenURL = func(url string) error { opened = append(opened, url); return nil }
 	state := newTestState(t, options)
-	openGeneralSettings(state)
+	openAboutSettings(state)
 	_, texts := paintedTexts(state)
 	if contains(texts, state.messages.Tools.GeneralUpdateDownload) {
 		t.Fatal("a download button before any check")
@@ -190,7 +208,7 @@ func TestCheckingForUpdatesOffersTheDownloadOfANewerVersion(t *testing.T) {
 func TestANewVersionIsOfferedInADialogWithItsNotesAsMarkdown(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
-	options.CheckUpdate = func() (update.Release, error) {
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
 		return update.Release{Version: "99.0.0", URL: "https://example.com/release", Notes: "## Fixed\n- the thing"}, nil
 	}
 	var opened []string
@@ -225,7 +243,7 @@ func TestANewVersionIsOfferedInADialogWithItsNotesAsMarkdown(t *testing.T) {
 func TestALinkInTheReleaseNotesOpensInTheBrowser(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
-	options.CheckUpdate = func() (update.Release, error) {
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
 		return update.Release{
 			Version: "99.0.0", URL: "https://example.com/release",
 			Notes: "See [#12](https://example.com/12) for the details.",
@@ -250,7 +268,7 @@ func TestASkippedVersionStaysQuietAtStartupButNotWhenAsked(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
 	version := "99.0.0"
-	options.CheckUpdate = func() (update.Release, error) {
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
 		return update.Release{Version: version, URL: "https://example.com/r"}, nil
 	}
 	state := New(options)
@@ -273,7 +291,54 @@ func TestASkippedVersionStaysQuietAtStartupButNotWhenAsked(t *testing.T) {
 	newer := New(options)
 	newer.update.firstDelay = time.Millisecond
 	defer newer.Close()
-	waitUpdate(t, newer, func() bool { return newer.modal == modalUpdate })
+	waitUpdate(t, newer, func() bool { return newer.update.available })
+	// A check nobody asked for announces the version without a dialog, which
+	// would land on whatever the user is typing; the notice's button opens it.
+	if newer.modal != modalNone || newer.update.offer {
+		t.Fatal("a background check opened a dialog")
+	}
+	if len(newer.fileNotices.items) != 1 || newer.fileNotices.items[0].action != hitUpdateNoticeAction {
+		t.Fatalf("the new version was not announced: %+v", newer.fileNotices.items)
+	}
+	newer.Click(hitUpdateNoticeAction)
+	if newer.modal != modalUpdate || len(newer.fileNotices.items) != 0 {
+		t.Fatalf("the notice's button did not open the offer and clear the notice: modal %d, notices %d", newer.modal, len(newer.fileNotices.items))
+	}
+}
+
+func TestAnAvailableUpdateStaysInTheBarUntilThereIsNone(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{Version: "99.0.0", URL: "https://example.com/r"}, nil
+	}
+	state := newTestState(t, options)
+	inBar := func() bool {
+		var tools [maxBarTools]barTool
+		for _, tool := range state.toolbarDockTools(state.defaultToolbarDockZone(toolbarWindow), &tools) {
+			if tool.id == hitUpdateToolbar {
+				return true
+			}
+		}
+		return false
+	}
+	if inBar() {
+		t.Fatal("an update button before any update is known")
+	}
+	state.Click(hitSettingsUpdateCheck)
+	waitUpdate(t, state, func() bool { return state.modal == modalUpdate })
+	state.Click(hitUpdateLater)
+	if !inBar() {
+		t.Fatal("the bar lost the update button after Later")
+	}
+	state.Click(hitUpdateToolbar)
+	if state.modal != modalUpdate {
+		t.Fatalf("the bar button did not reopen the offer: modal %d", state.modal)
+	}
+	state.Click(hitUpdateSkip)
+	if inBar() {
+		t.Fatal("a skipped version still has a button in the bar")
+	}
 }
 
 func TestCheckingForUpdatesSaysSoWhenCurrentOrFailed(t *testing.T) {
@@ -281,7 +346,7 @@ func TestCheckingForUpdatesSaysSoWhenCurrentOrFailed(t *testing.T) {
 	options.Invalidate = func() {}
 	answer := update.Release{Version: update.Current, URL: "https://example.com/r"}
 	var failure error
-	options.CheckUpdate = func() (update.Release, error) { return answer, failure }
+	options.CheckUpdate = func(*http.Client) (update.Release, error) { return answer, failure }
 	state := newTestState(t, options)
 	state.Click(hitSettingsUpdateCheck)
 	waitUpdate(t, state, func() bool { return !state.update.checking })
@@ -299,7 +364,7 @@ func TestCheckingForUpdatesSaysSoWhenCurrentOrFailed(t *testing.T) {
 func TestTheAutoCheckIsOnByDefaultRunsAndCanBeTurnedOff(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
-	options.CheckUpdate = func() (update.Release, error) {
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
 		return update.Release{Version: "99.0.0", URL: "https://example.com/r"}, nil
 	}
 	state := New(options)
@@ -330,7 +395,7 @@ func TestTheAutoCheckAsksAgainAfterItsInterval(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
 	var calls atomic.Int32
-	options.CheckUpdate = func() (update.Release, error) {
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
 		calls.Add(1)
 		return update.Release{Version: update.Current, URL: "https://example.com/r"}, nil
 	}
@@ -379,6 +444,160 @@ func TestWithoutALoginHookTheSettingIsAbsent(t *testing.T) {
 	}
 }
 
+func TestTrayIconSettingTogglesTheIconAndRemembersTheChoice(t *testing.T) {
+	_, options := newWorld(t)
+	var calls []bool
+	options.SetTrayIcon = func(visible bool) { calls = append(calls, visible) }
+	state := newTestState(t, options)
+	openGeneralSettings(state)
+	_, texts := paintedTexts(state)
+	if !contains(texts, state.messages.Tools.GeneralTrayIcon) {
+		t.Fatalf("no tray icon row: %q", texts)
+	}
+	if state.trayIconOff {
+		t.Fatal("the icon starts hidden")
+	}
+	state.Click(hitSettingsTrayIconToggle)
+	if !state.trayIconOff || len(calls) != 1 || calls[0] {
+		t.Fatalf("off %v, calls %v", state.trayIconOff, calls)
+	}
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("hiding the icon was not saved for the next start")
+	}
+	state.Close()
+
+	again := newTestState(t, options)
+	if !again.trayIconOff {
+		t.Fatal("the hidden icon came back on the next start")
+	}
+	openGeneralSettings(again)
+	again.Click(hitSettingsTrayIconToggle)
+	if again.trayIconOff || len(calls) != 2 || !calls[1] {
+		t.Fatalf("off %v, calls %v", again.trayIconOff, calls)
+	}
+	if TrayIconHidden(options.StatePath) {
+		t.Fatal("showing the icon again was not saved")
+	}
+}
+
+// A real window saves once at start, so every later toggle goes through the
+// incremental writer rather than the full one. The choice must survive that
+// path in both directions, including hiding the icon again after showing it.
+func TestTrayIconChoiceSurvivesTheIncrementalSavesOfARunningWindow(t *testing.T) {
+	_, options := newWorld(t)
+	options.SetTrayIcon = func(bool) {}
+	state := newTestState(t, options)
+	state.save() // the start-up save every real window makes first
+	if !state.hasSaved {
+		t.Fatal("the start-up save did not land")
+	}
+	openGeneralSettings(state)
+	state.Click(hitSettingsTrayIconToggle)
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("hiding the icon after the start-up save was not stored")
+	}
+	state.Click(hitSettingsTrayIconToggle)
+	if TrayIconHidden(options.StatePath) {
+		t.Fatal("showing the icon after the start-up save was not stored")
+	}
+	state.Click(hitSettingsTrayIconToggle)
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("hiding the icon again was not stored")
+	}
+}
+
+// The same walk, but the window starts from a store that already hides the
+// icon: the start-up restore, not a fresh default, is what the first toggle
+// changes.
+func TestTrayIconChoiceSurvivesTogglesAfterARestoreThatHidesTheIcon(t *testing.T) {
+	_, options := newWorld(t)
+	options.SetTrayIcon = func(bool) {}
+	first := newTestState(t, options)
+	openGeneralSettings(first)
+	first.Click(hitSettingsTrayIconToggle)
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("hiding the icon was not stored")
+	}
+	first.Close()
+
+	state := newTestState(t, options)
+	if !state.trayIconOff {
+		t.Fatal("the restore did not read the hidden icon")
+	}
+	state.save() // the start-up save every real window makes first
+	openGeneralSettings(state)
+	state.Click(hitSettingsTrayIconToggle)
+	if TrayIconHidden(options.StatePath) {
+		t.Fatal("showing the icon after a restoring start was not stored")
+	}
+	state.Click(hitSettingsTrayIconToggle)
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("hiding the icon again after a restoring start was not stored")
+	}
+}
+
+// Every committed save bumps the store's data version, and the assistant hub
+// answers that by reloading the settings of every window — the one that saved
+// included. That reload reads the store afresh and clears hasSaved, so the next
+// save is a full one. The tray choice must survive both the reload and the full
+// save that follows it, in each direction.
+func TestTrayIconChoiceSurvivesTheSettingsReloadThatFollowsASave(t *testing.T) {
+	_, options := newWorld(t)
+	options.SetTrayIcon = func(bool) {}
+	state := newTestState(t, options)
+	state.save()
+	openGeneralSettings(state)
+
+	state.Click(hitSettingsTrayIconToggle) // hide
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("hiding the icon was not stored")
+	}
+	if err := state.reloadSettings(); err != nil {
+		t.Fatalf("settings reload: %v", err)
+	}
+	if !state.trayIconOff {
+		t.Fatal("the settings reload after hiding the icon brought it back")
+	}
+	state.save() // the full save the cleared hasSaved now makes
+	if !TrayIconHidden(options.StatePath) {
+		t.Fatal("the full save after the reload dropped the hidden icon")
+	}
+
+	state.Click(hitSettingsTrayIconToggle) // show
+	if TrayIconHidden(options.StatePath) {
+		t.Fatal("showing the icon was not stored")
+	}
+	if err := state.reloadSettings(); err != nil {
+		t.Fatalf("settings reload: %v", err)
+	}
+	if state.trayIconOff {
+		t.Fatal("the settings reload after showing the icon hid it again")
+	}
+	state.save()
+	if TrayIconHidden(options.StatePath) {
+		t.Fatal("the full save after the reload hid the icon again")
+	}
+}
+
+func TestWithoutATrayHookTheSettingIsAbsent(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openGeneralSettings(state)
+	_, texts := paintedTexts(state)
+	if contains(texts, state.messages.Tools.GeneralTrayIcon) {
+		t.Fatal("a tray icon row without a way to change it")
+	}
+}
+
+func TestTrayIconHiddenReadsTheSavedChoiceAndDefaultsToShow(t *testing.T) {
+	_, options := newWorld(t)
+	if TrayIconHidden(options.StatePath) {
+		t.Fatal("a fresh state hides the icon")
+	}
+	if TrayIconHidden(filepath.Join(t.TempDir(), "absent.db")) {
+		t.Fatal("a store that cannot be read hides the icon")
+	}
+}
+
 func TestAWaitingRequestStartsWhenTheDialogIsClosedByAKey(t *testing.T) {
 	state, world, _ := launchState(t)
 	state.Launch([]string{"ssh://one@one.example.com/"})
@@ -400,7 +619,7 @@ func TestAWaitingRequestStartsWhenTheDialogIsClosedByAKey(t *testing.T) {
 	state.Launch([]string{"four@four.example.com"})
 	state.Wake()
 	state.modal = modalNone // as an escape or a click elsewhere would
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyTab}); !result.Repaint || len(world.configs) != 2 {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyTab}); !result.Repaint || len(world.configs) != 2 {
 		t.Fatalf("repaint %v, dials %d", result.Repaint, len(world.configs))
 	}
 }
@@ -408,7 +627,7 @@ func TestAWaitingRequestStartsWhenTheDialogIsClosedByAKey(t *testing.T) {
 func TestAMissingReleaseIsSaidPlainlyNotAsAFailure(t *testing.T) {
 	_, options := newWorld(t)
 	options.Invalidate = func() {}
-	options.CheckUpdate = func() (update.Release, error) { return update.Release{}, update.ErrNoRelease }
+	options.CheckUpdate = func(*http.Client) (update.Release, error) { return update.Release{}, update.ErrNoRelease }
 	state := newTestState(t, options)
 	state.Click(hitSettingsUpdateCheck)
 	waitUpdate(t, state, func() bool { return !state.update.checking })
@@ -432,6 +651,76 @@ func TestAStartAtLoginDoesNotBringTheWindowForward(t *testing.T) {
 	state.Wake()
 	if *raised != 0 {
 		t.Fatalf("the window was raised %d times", *raised)
+	}
+}
+
+func TestRelaunchChoiceOpensAWindowWithoutChangingOtherLaunches(t *testing.T) {
+	options := freshOptions(t)
+	options.Invalidate = func() {}
+	opened, raised := 0, 0
+	options.NewWindow = func() error { opened++; return nil }
+	options.Raise = func() { raised++ }
+	first := newTestState(t, options)
+	openGeneralSettings(first)
+	_, texts := paintedTexts(first)
+	if !contains(texts, first.messages.Tools.GeneralRelaunch) {
+		t.Fatal("the relaunch choice is missing from General settings")
+	}
+	first.Launch(nil)
+	first.Wake()
+	if raised != 1 || opened != 0 {
+		t.Fatalf("default relaunch: raised %d, opened %d", raised, opened)
+	}
+	clickSettingsChoice(t, first, first.messages.Tools.GeneralRelaunchNewWindow)
+	first.Launch(nil)
+	first.Wake()
+	if raised != 1 || opened != 1 {
+		t.Fatalf("configured relaunch: raised %d, opened %d", raised, opened)
+	}
+	first.Launch([]string{"--background"})
+	first.Wake()
+	if raised != 1 || opened != 1 {
+		t.Fatalf("background launch: raised %d, opened %d", raised, opened)
+	}
+	first.Launch([]string{"-unknown"})
+	first.Wake()
+	if opened != 1 {
+		t.Fatal("a launch with arguments opened a new window")
+	}
+	first.Launch([]string{"ssh://bob@link.example.com/"})
+	first.Wake()
+	if first.modal != modalOpenLink || raised != 3 || opened != 1 {
+		t.Fatalf("link launch: modal %v, raised %d, opened %d", first.modal, raised, opened)
+	}
+	first.Close()
+
+	second := newTestState(t, options)
+	second.Launch(nil)
+	second.Wake()
+	if opened != 2 {
+		t.Fatal("the new-window choice did not survive a restart")
+	}
+	openGeneralSettings(second)
+	clickSettingsChoice(t, second, second.messages.Tools.GeneralRelaunchRaise)
+	second.Launch(nil)
+	second.Wake()
+	if opened != 2 || raised != 4 {
+		t.Fatalf("restored default: raised %d, opened %d", raised, opened)
+	}
+}
+
+func TestRelaunchUsesChoiceChangedInAnotherWindow(t *testing.T) {
+	pair := newTwoWindows(t)
+	opened := 0
+	pair.second.options.NewWindow = func() error { opened++; return nil }
+	// The first window only shows the row; the launch happens in the second.
+	pair.first.options.NewWindow = func() error { return nil }
+	openGeneralSettings(pair.first)
+	clickSettingsChoice(t, pair.first, pair.first.messages.Tools.GeneralRelaunchNewWindow)
+	pair.second.Launch(nil)
+	pair.second.Wake()
+	if opened != 1 {
+		t.Fatal("the last window did not pick up the relaunch choice from the other window")
 	}
 }
 
@@ -464,7 +753,7 @@ func TestWhatClosingDoesIsChosenInSettingsAndSurvivesARestart(t *testing.T) {
 	if !contains(texts, first.messages.Tools.GeneralClose) {
 		t.Fatalf("no close row: %q", texts)
 	}
-	first.Click(hitSettingsCloseQuit)
+	clickSettingsChoice(t, first, first.messages.Tools.GeneralCloseQuit)
 	if first.StaysInTray() {
 		t.Fatal("choosing Quit still stays in the tray")
 	}
@@ -472,7 +761,7 @@ func TestWhatClosingDoesIsChosenInSettingsAndSurvivesARestart(t *testing.T) {
 	if second.StaysInTray() {
 		t.Fatal("the choice was forgotten by a restart")
 	}
-	second.Click(hitSettingsCloseTray)
+	clickSettingsChoice(t, second, second.messages.Tools.GeneralCloseTray)
 	if !second.StaysInTray() {
 		t.Fatal("choosing the tray again did not stick")
 	}
@@ -484,5 +773,185 @@ func TestWithoutAStatusAreaThereIsNothingToChooseAboutClosing(t *testing.T) {
 	_, texts := paintedTexts(state)
 	if contains(texts, state.messages.Tools.GeneralClose) {
 		t.Fatal("a close row on a desktop with no status area")
+	}
+}
+
+func TestAnXshellLinkAsksAndUsesItsPasswordOnce(t *testing.T) {
+	state, world, _ := launchState(t)
+	before := len(state.hosts)
+	state.Launch([]string{"xshell://ssh://bob:secret@bastion.example.com:2222"})
+	state.Wake()
+	if state.modal != modalOpenLink || len(world.configs) != 0 {
+		t.Fatalf("modal %d, dials %d", state.modal, len(world.configs))
+	}
+	if description := state.launchDescription(); strings.Contains(description, "secret") || !strings.Contains(description, "bob@bastion.example.com:2222") {
+		t.Fatalf("description %q", description)
+	}
+	_, texts := paintedTexts(state)
+	if !contains(texts, state.messages.Tools.LaunchPasswordWarning) {
+		t.Fatal("the dialog did not say the link carries a password")
+	}
+	state.Click(hitLaunchConnect)
+	state.Wake()
+	if len(world.configs) != 1 {
+		t.Fatalf("dialed %d connections", len(world.configs))
+	}
+	config := world.configs[0]
+	if config.Host != "bastion.example.com" || config.Port != 2222 || config.User != "bob" {
+		t.Fatalf("dialed %+v", config)
+	}
+	if len(state.hosts) != before {
+		t.Fatal("the link wrote a host into the library")
+	}
+	conn := world.conns[0]
+	conn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhasePasswordPrompt
+		status.Attempt = 1
+		status.Questions = []sshconn.Question{{Secret: true}}
+	})
+	state.Wake()
+	conn.mu.Lock()
+	passwords := append([]string(nil), conn.passwords...)
+	conn.mu.Unlock()
+	if state.modal != modalNone || len(passwords) != 1 || passwords[0] != "secret" {
+		t.Fatalf("modal %d, passwords %q", state.modal, passwords)
+	}
+	// The one-shot password is spent: a refused round is the user's to answer.
+	conn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhasePasswordPrompt
+		status.Attempt = 2
+		status.Questions = []sshconn.Question{{Secret: true}}
+	})
+	state.Wake()
+	conn.mu.Lock()
+	again := len(conn.passwords)
+	conn.mu.Unlock()
+	if state.modal != modalPassword || again != 1 {
+		t.Fatalf("modal %d, passwords %d", state.modal, again)
+	}
+}
+
+func TestAnXftpLinkOpensTheFileWindow(t *testing.T) {
+	state, world, _ := launchState(t)
+	state.sftpOpenMode = sftpOpenTab
+	state.Launch([]string{"xftp://sftp://bob:secret@files.example.com:2222"})
+	state.Wake()
+	if state.modal != modalOpenLink || !strings.Contains(state.launchDescription(), "files.example.com") {
+		t.Fatalf("modal %d, description %q", state.modal, state.launchDescription())
+	}
+	state.Click(hitLaunchConnect)
+	state.Wake()
+	open := 0
+	for _, w := range state.sftpWindows {
+		if !w.closed {
+			open++
+		}
+	}
+	if len(state.sessions) != 0 || open != 1 || len(world.configs) != 1 {
+		t.Fatalf("sessions %d, file windows %d, dials %d", len(state.sessions), open, len(world.configs))
+	}
+	config := world.configs[0]
+	if config.Host != "files.example.com" || config.Port != 2222 || config.User != "bob" {
+		t.Fatalf("dialed %+v", config)
+	}
+	conn := world.conns[0]
+	conn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhasePasswordPrompt
+		status.Attempt = 1
+		status.Questions = []sshconn.Question{{Secret: true}}
+	})
+	state.Wake()
+	conn.mu.Lock()
+	passwords := append([]string(nil), conn.passwords...)
+	conn.mu.Unlock()
+	if len(passwords) != 1 || passwords[0] != "secret" {
+		t.Fatalf("the file window got passwords %q", passwords)
+	}
+}
+
+func TestAFailedLinkDoesNotShowItsPassword(t *testing.T) {
+	state, _, _ := launchState(t)
+	state.Launch([]string{"ssh://bob:secret@bad host"})
+	state.Wake()
+	if strings.Contains(state.status, "secret") || !strings.Contains(state.status, "***") {
+		t.Fatalf("status %q", state.status)
+	}
+}
+
+func TestUpdateCheckOffersDirectRetryWhenProxyUnavailable(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	var (
+		gotClient *http.Client
+		checkErr  error
+	)
+	options.CheckUpdate = func(client *http.Client) (update.Release, error) {
+		gotClient = client
+		if checkErr != nil {
+			return update.Release{}, checkErr
+		}
+		return update.Release{Version: update.Current}, nil
+	}
+	state := newTestState(t, options)
+	openAboutSettings(state)
+
+	// 1. Initial state: no direct retry button
+	_, texts := paintedTexts(state)
+	if contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
+		t.Fatal("direct retry button must not appear before a proxy failure")
+	}
+
+	// 2. Normal check fails with proxy.ErrUnavailable.
+	checkErr = fmt.Errorf("%w: proxy settings cannot be read", proxy.ErrUnavailable)
+	state.Click(hitSettingsUpdateCheck)
+	waitUpdate(t, state, func() bool { return !state.update.checking })
+	if !state.update.proxyFailed {
+		t.Fatal("expected proxyFailed = true")
+	}
+
+	// 3. UI now shows direct retry button
+	_, texts = paintedTexts(state)
+	if !contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
+		t.Fatalf("expected direct retry button in texts: %q", texts)
+	}
+
+	// 4. Click direct retry button: should use direct client (Proxy == nil)
+	checkErr = nil
+	state.Click(hitSettingsUpdateDirectRetry)
+	waitUpdate(t, state, func() bool { return !state.update.checking })
+	if gotClient == nil {
+		t.Fatal("expected direct retry to pass a client")
+	}
+	tr, ok := gotClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", gotClient.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("expected direct client to have nil Proxy")
+	}
+
+	// 5. Successful check clears proxyFailed and hides direct retry button
+	if state.update.proxyFailed {
+		t.Fatal("expected proxyFailed = false after successful retry")
+	}
+	_, texts = paintedTexts(state)
+	if contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
+		t.Fatal("direct retry button must disappear after successful check")
+	}
+}
+
+func TestSilentUpdateCheckDoesNotOfferDirectRetry(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.CheckUpdate = func(*http.Client) (update.Release, error) {
+		return update.Release{}, fmt.Errorf("%w: proxy settings cannot be read", proxy.ErrUnavailable)
+	}
+	state := newTestState(t, options)
+	openAboutSettings(state)
+
+	state.checkForUpdates(false)
+	waitUpdate(t, state, func() bool { return !state.update.checking })
+	if state.update.proxyFailed {
+		t.Fatal("a check nobody asked for must not leave a direct retry without an explanation")
 	}
 }

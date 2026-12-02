@@ -1,15 +1,17 @@
 package workbench
 
 import (
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
 )
 
-func rightClickTab(state *State, target ui.ID) ui.EventResult {
-	return pointer(state, ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonSecondary, Target: target, X: 300, Y: 14, Viewport: state.viewport})
+func rightClickTab(state *State, target gfx.ID) gfx.EventResult {
+	return pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: target, X: 300, Y: 14, Viewport: state.viewport})
 }
 
 func tabsOf(state *State) []layoutcore.WorkspaceID {
@@ -26,23 +28,23 @@ func fourTabs(t *testing.T) (*State, []layoutcore.WorkspaceID) {
 	for range 4 {
 		openEmptyTab(state)
 	}
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	return state, tabsOf(state)
 }
 
 func TestRightClickOnATabOpensItsMenu(t *testing.T) {
 	state, tabs := fourTabs(t)
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitTabMenuClose); ok {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := menuHit(&canvas, state, hitTabMenuClose); ok {
 		t.Fatal("the menu is up before any click")
 	}
 	if result := rightClickTab(state, hitTabList.At(int(tabs[1]))); !result.Handled || !result.Repaint {
 		t.Fatalf("right click = %+v", result)
 	}
-	canvas = ui.Canvas{}
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	for _, id := range []ui.ID{hitTabMenuClose, hitTabMenuCloseOthers, hitTabMenuCloseRight} {
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for _, id := range []gfx.ID{hitTabMenuClose, hitTabMenuCloseOthers, hitTabMenuCloseRight} {
 		hit, ok := hitByID(&canvas, id)
 		if !ok || hit.Disabled {
 			t.Errorf("menu item %d: %+v, found %v", id, hit, ok)
@@ -59,14 +61,143 @@ func TestTabMenuOffersDuplicateForSessionTab(t *testing.T) {
 	workspace := state.deck.ActiveWorkspace()
 	rightClickTab(state, hitTabList.At(int(workspace)))
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	for _, hit := range canvas.Hits() {
 		if hit.Label == "Duplicate Tab" && !hit.Disabled {
 			return
 		}
 	}
 	t.Fatal("a session tab does not offer Duplicate Tab")
+}
+
+func TestTabMenuEditsTheSavedHostOfTheClickedTab(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	workspace := state.deck.ActiveWorkspace()
+	first := state.sessions[0].host
+	state.newHostSession(state.hosts[1])
+	if state.deck.ActiveWorkspace() == workspace {
+		t.Fatal("setup did not activate the second tab")
+	}
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if hit, ok := menuHit(&canvas, state, hitTabMenuEditHost); !ok || hit.Disabled {
+		t.Fatalf("edit host: found=%v disabled=%v", ok, hit.Disabled)
+	}
+	chooseMenu(t, state, hitTabMenuEditHost)
+	index := state.hostIndex(state.hostDialogID)
+	if index < 0 {
+		t.Fatalf("host dialog refers to missing host %d", state.hostDialogID)
+	}
+	if state.modal != modalNewHost || state.hostDialogMode != hostDialogEdit || state.editor.value(fieldLabel) != first.Label ||
+		state.hosts[index].CatalogID != first.CatalogID {
+		t.Fatalf("wrong host opened for editing: modal=%v mode=%v id=%d label=%q", state.modal, state.hostDialogMode, state.hostDialogID, state.editor.value(fieldLabel))
+	}
+	if state.deck.ActiveWorkspace() == workspace || state.tabMenu.open {
+		t.Fatal("editing the clicked tab changed the active workspace or left the menu open")
+	}
+}
+
+func TestTabMenuCannotEditAnUncataloguedSession(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	workspace := state.deck.ActiveWorkspace()
+	state.sessions[0].host.CatalogID = ""
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if hit, ok := menuHit(&canvas, state, hitTabMenuEditHost); !ok || !hit.Disabled {
+		t.Fatalf("temporary session edit: found=%v disabled=%v", ok, hit.Disabled)
+	}
+	chooseMenu(t, state, hitTabMenuEditHost)
+	if state.modal != modalNone {
+		t.Fatal("a temporary session opened the host editor")
+	}
+}
+
+func TestTabMenuCopiesTheActiveSessionsAddressAndConnectionName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	var copied []string
+	state.options.SetClipboardText = func(value string) error {
+		copied = append(copied, value)
+		return nil
+	}
+	workspace := state.deck.ActiveWorkspace()
+
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	chooseMenu(t, state, hitTabMenuCopyHost)
+	if state.tabMenu.open || len(copied) != 1 || copied[0] != session.host.Address {
+		t.Fatalf("Copy Host Address: open=%v copied=%q target=%q", state.tabMenu.open, copied, session.host.Address)
+	}
+
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	chooseMenu(t, state, hitTabMenuCopyAddress)
+	wantAddress := net.JoinHostPort(session.host.Address, strconv.Itoa(int(session.host.Port)))
+	if state.tabMenu.open || len(copied) != 2 || copied[1] != wantAddress {
+		t.Fatalf("Copy Address and Port: open=%v copied=%q target=%q", state.tabMenu.open, copied, wantAddress)
+	}
+
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	chooseMenu(t, state, hitTabMenuCopyName)
+	if state.tabMenu.open || len(copied) != 3 || copied[2] != session.host.Label {
+		t.Fatalf("Copy Connection Name: open=%v copied=%q target=%q", state.tabMenu.open, copied, session.host.Label)
+	}
+}
+
+func TestTabMenuPlacesConnectionCopiesBelowDuplicate(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	workspace := state.deck.ActiveWorkspace()
+	rightClickTab(state, hitTabList.At(int(workspace)))
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	duplicate, duplicateOK := menuHit(&canvas, state, hitTabMenuDuplicate)
+	host, hostOK := menuHit(&canvas, state, hitTabMenuCopyHost)
+	address, addressOK := menuHit(&canvas, state, hitTabMenuCopyAddress)
+	name, nameOK := menuHit(&canvas, state, hitTabMenuCopyName)
+	copyInfo, copyInfoOK := menuHit(&canvas, state, hitTabMenuCopyInfo)
+	if !duplicateOK || !hostOK || !addressOK || !nameOK || !copyInfoOK {
+		t.Fatalf("menu items: duplicate=%v host=%v address=%v name=%v copyInfo=%v", duplicateOK, hostOK, addressOK, nameOK, copyInfoOK)
+	}
+	if !(duplicate.Bounds.Y < host.Bounds.Y && host.Bounds.Y < address.Bounds.Y && address.Bounds.Y < name.Bounds.Y && name.Bounds.Y < copyInfo.Bounds.Y) {
+		t.Fatalf("row order duplicate=%+v host=%+v address=%+v name=%+v copyInfo=%+v", duplicate.Bounds, host.Bounds, address.Bounds, name.Bounds, copyInfo.Bounds)
+	}
+}
+
+func TestTabMenuDisablesConnectionCopyOnAnEmptyTab(t *testing.T) {
+	state, tabs := fourTabs(t)
+	rightClickTab(state, hitTabList.At(int(tabs[0])))
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for _, id := range []gfx.ID{hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuEditHost} {
+		if hit, ok := hitByID(&canvas, id); !ok || !hit.Disabled {
+			t.Fatalf("item %d: found=%v disabled=%v, want disabled", id, ok, hit.Disabled)
+		}
+	}
+	if _, ok := hitByID(&canvas, hitTabMenuCopyInfo); ok {
+		t.Fatal("empty tab showed Copy Connection Info (with Password)")
+	}
+}
+
+func TestHostAddressCopySkipsLocalAndSerialEndpoints(t *testing.T) {
+	local := Host{ID: localHostID, Address: "this-machine"}
+	if got := connectionHostAddress(local); got != "" {
+		t.Fatalf("a local shell offered %q", got)
+	}
+	serial := Host{Address: "/dev/ttyUSB0", Protocol: protocolSerial}
+	if got := connectionHostAddress(serial); got != "" {
+		t.Fatalf("a serial device offered %q", got)
+	}
+	host := Host{Address: "203.0.113.7", Port: 22}
+	if got := connectionHostAddress(host); got != "203.0.113.7" {
+		t.Fatalf("host address = %q", got)
+	}
 }
 
 func TestTabMenuDuplicateOpensAnIndependentSessionForTheSameHost(t *testing.T) {
@@ -86,7 +217,7 @@ func TestTabMenuDuplicateOpensAnIndependentSessionForTheSameHost(t *testing.T) {
 	}
 	rightClickTab(state, hitTabList.At(int(originalWorkspace)))
 
-	state.Click(hitTabMenuDuplicate)
+	chooseMenu(t, state, hitTabMenuDuplicate)
 
 	workspaces := state.deck.Workspaces(nil)
 	if len(workspaces) != 2 || len(state.sessions) != 3 {
@@ -116,10 +247,10 @@ func TestTabMenuDuplicateDoesNotConsumeAPendingEmptyPane(t *testing.T) {
 	openEmptyTab(state)
 	pendingWorkspace := state.deck.ActiveWorkspace()
 	pendingPane := state.deck.ActivePane(pendingWorkspace)
-	state.Click(hitPaneChooseHost)
+	state.chooseHostSection()
 	rightClickTab(state, hitTabList.At(int(sourceWorkspace)))
 
-	state.Click(hitTabMenuDuplicate)
+	chooseMenu(t, state, hitTabMenuDuplicate)
 
 	if workspaces := state.deck.Workspaces(nil); len(workspaces) != 3 {
 		t.Fatalf("duplicate created %d workspaces, want a new third tab", len(workspaces))
@@ -144,19 +275,19 @@ func TestRightClickOnACloseButtonOpensTheMenuToo(t *testing.T) {
 func TestTabMenuDisablesWhatCannotApply(t *testing.T) {
 	state, tabs := fourTabs(t)
 	rightClickTab(state, hitTabList.At(int(tabs[3])))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if hit, _ := hitByID(&canvas, hitTabMenuCloseRight); !hit.Disabled {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if hit, _ := menuHit(&canvas, state, hitTabMenuCloseRight); !hit.Disabled {
 		t.Fatal("the last tab has nothing to its right to close")
 	}
-	state.Click(hitTabMenuDismiss)
+	state.tabMenu.open = false
 	for _, id := range tabs[1:] {
 		state.closeWorkspace(id)
 	}
 	rightClickTab(state, hitTabList.At(int(tabs[0])))
-	canvas = ui.Canvas{}
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if hit, _ := hitByID(&canvas, hitTabMenuCloseOthers); !hit.Disabled {
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if hit, _ := menuHit(&canvas, state, hitTabMenuCloseOthers); !hit.Disabled {
 		t.Fatal("a lone tab has no others to close")
 	}
 }
@@ -164,7 +295,7 @@ func TestTabMenuDisablesWhatCannotApply(t *testing.T) {
 func TestTabMenuCloseAndCloseOthersAndCloseRight(t *testing.T) {
 	state, tabs := fourTabs(t)
 	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	state.Click(hitTabMenuClose)
+	chooseMenu(t, state, hitTabMenuClose)
 	if got := tabsOf(state); len(got) != 3 || got[0] != tabs[0] || got[1] != tabs[2] {
 		t.Fatalf("after Close: %v", got)
 	}
@@ -172,14 +303,14 @@ func TestTabMenuCloseAndCloseOthersAndCloseRight(t *testing.T) {
 	state, tabs = fourTabs(t)
 	// Only one tab to the right of the third: no question for a single tab.
 	rightClickTab(state, hitTabList.At(int(tabs[2])))
-	state.Click(hitTabMenuCloseRight)
+	chooseMenu(t, state, hitTabMenuCloseRight)
 	if state.modal != modalNone || len(tabsOf(state)) != 3 {
 		t.Fatalf("closing one tab asked first or did not close it: modal=%v tabs=%d", state.modal, len(tabsOf(state)))
 	}
 
 	state, tabs = fourTabs(t)
 	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	state.Click(hitTabMenuCloseRight)
+	chooseMenu(t, state, hitTabMenuCloseRight)
 	if state.modal != modalCloseTabs || len(tabsOf(state)) != 4 {
 		t.Fatalf("closing two tabs did not ask first: modal=%v tabs=%d", state.modal, len(tabsOf(state)))
 	}
@@ -193,37 +324,19 @@ func TestTabMenuCloseAndCloseOthersAndCloseRight(t *testing.T) {
 
 	state, tabs = fourTabs(t)
 	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	state.Click(hitTabMenuCloseOthers)
+	chooseMenu(t, state, hitTabMenuCloseOthers)
 	state.Click(hitTabsCloseCancel)
 	if state.modal != modalNone || len(tabsOf(state)) != 4 {
 		t.Fatalf("cancel closed tabs: modal=%v tabs=%d", state.modal, len(tabsOf(state)))
 	}
 	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	state.Click(hitTabMenuCloseOthers)
-	state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitTabsCloseConfirm})
+	chooseMenu(t, state, hitTabMenuCloseOthers)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitTabsCloseConfirm})
 	if got := tabsOf(state); len(got) != 1 || got[0] != tabs[1] {
 		t.Fatalf("after Close Others: %v", got)
 	}
 	if state.deck.ActiveWorkspace() != tabs[1] || state.activeSection != sectionTerminal {
 		t.Fatalf("active = %d section %v", state.deck.ActiveWorkspace(), state.activeSection)
-	}
-}
-
-func TestTabMenuClosesWithoutActingOnAnOutsidePressOrEscape(t *testing.T) {
-	state, tabs := fourTabs(t)
-	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if hit, ok := hitByID(&canvas, hitTabMenuDismiss); !ok || hit.Bounds.Width != 1400 || hit.Bounds.Height != 900 {
-		t.Fatalf("no window-wide backdrop: %+v, %v", hit, ok)
-	}
-	if result := pointer(state, ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonSecondary, Target: hitTabMenuDismiss}); !result.Handled || state.tabMenu.open {
-		t.Fatalf("a secondary press outside: %+v open=%v", result, state.tabMenu.open)
-	}
-	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	state.Click(hitTabMenuDismiss) // Escape and a primary press outside both arrive as this
-	if state.tabMenu.open || len(tabsOf(state)) != 4 {
-		t.Fatalf("open=%v tabs=%d", state.tabMenu.open, len(tabsOf(state)))
 	}
 }
 
@@ -234,36 +347,36 @@ func TestTabMenuOffersReconnectOnlyForATabThatNeedsIt(t *testing.T) {
 	first.save()
 
 	state := newTestState(t, options)
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	tab := state.deck.ActiveWorkspace()
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	if !session.restored {
 		t.Fatal("setup: not restored")
 	}
 	rightClickTab(state, hitTabList.At(int(tab)))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitTabMenuReconnect); !ok {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := menuHit(&canvas, state, hitTabMenuReconnect); !ok {
 		t.Fatal("a restored tab offers no Reconnect")
 	}
-	state.Click(hitTabMenuReconnect)
+	chooseMenu(t, state, hitTabMenuReconnect)
 	if session.conn == nil {
 		t.Fatal("Reconnect did not dial")
 	}
 	rightClickTab(state, hitTabList.At(int(tab)))
-	canvas = ui.Canvas{}
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitTabMenuReconnect); ok {
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := menuHit(&canvas, state, hitTabMenuReconnect); ok {
 		t.Fatal("a tab that is connecting still offers Reconnect")
 	}
 }
 
 func TestTabMenuStaysInsideTheWindow(t *testing.T) {
 	state, tabs := fourTabs(t)
-	pointer(state, ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonSecondary, Target: hitTabList.At(int(tabs[0])), X: 1399, Y: 895, Viewport: state.viewport})
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	hit, ok := hitByID(&canvas, hitTabMenuCloseRight)
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitTabList.At(int(tabs[0])), X: 1399, Y: 895, Viewport: state.viewport})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	hit, ok := menuHit(&canvas, state, hitTabMenuCloseRight)
 	if !ok || hit.Bounds.X+hit.Bounds.Width > 1400 || hit.Bounds.Y+hit.Bounds.Height > 900 {
 		t.Fatalf("the menu runs off the window: %+v %v", hit.Bounds, ok)
 	}

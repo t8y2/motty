@@ -1,10 +1,11 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 )
 
 // connectPickerHits is the place of the controls this file paints.
@@ -16,58 +17,120 @@ var connectPickerHits = tree.Feature("connect-picker")
 var (
 	hitConnectPickLocal = tree.ID(connectPickerHits, "connect-pick-local")
 	hitConnectPickList  = tree.Sub(connectPickerHits, tree.Name("connect-pick")) // + the host's ID
+	// hitConnectPickShellPicker expands the list of shells this computer can run.
+	hitConnectPickShellPicker = tree.ID(connectPickerHits, "connect-pick-shell-picker")
 	// hitConnectPickShells is a local terminal running one particular shell, by
 	// its place among the shells this computer lists.
 	hitConnectPickShells = tree.Sub(connectPickerHits, tree.Name("connect-pick-shell"))
+	// hitConnectPickEdit is the pencil of a host row, by the host's ID too: it
+	// opens the host's edit dialog instead of connecting.
+	hitConnectPickEdit = tree.Sub(connectPickerHits, tree.Name("connect-pick-edit"))
+	// hitConnectPickLocalElevated and hitConnectPickShellElevated are the shield
+	// of the Local Terminal row and of a shell under it: the same choice with
+	// administrator rights (see elevated.go).
+	hitConnectPickLocalElevated = tree.ID(connectPickerHits, "connect-pick-local-elevated")
+	hitConnectPickShellElevated = tree.Sub(connectPickerHits, tree.Name("connect-pick-shell-elevated"))
+	hitConnectPickWorkspaceNew  = tree.ID(connectPickerHits, "workspace-new")
+	hitConnectPickWorkspaces    = tree.Sub(connectPickerHits, tree.Name("workspace-template"))
 )
 
 func (state *State) openConnectPicker() {
 	if localShellSettingVisible() {
 		state.refreshLocalShells()
 	}
-	state.commandPalette.connect = true
+	state.commandPalette.connect, state.commandPalette.snippets = true, false
+	state.commandPalette.workspaces = false
+	// The shells list opens the way the user left it: expanding it is a choice
+	// that outlives one opening of the picker.
+	state.commandPalette.localShells = state.localShellsExpanded
 	state.modal = modalCommandPalette
 	state.commandPalette.search = text.Editor{}
 	state.commandPalette.filtered = false
 	state.rebuildCommandPalette()
 }
 
+// setLocalShellsExpanded opens or folds the shells under the picker's Local
+// Terminal row and keeps that choice for the next opening, as the sort switch
+// keeps its own. The caller rebuilds the list, since only it knows where the
+// keyboard belongs after the rows change.
+func (state *State) setLocalShellsExpanded(expanded bool) {
+	state.commandPalette.localShells = expanded
+	state.localShellsExpanded = expanded
+	state.save()
+}
+
 func (state *State) rebuildConnectPicker() {
 	palette := &state.commandPalette
-	local := localHost(state.messages.LocalTerminalTitle)
-	palette.addDetailed(state.messages.LocalTerminal, local.Address, hitConnectPickLocal)
-	// A computer with several shells offers each as its own entry, which the
-	// search finds by name: the entry above is the default shell of the settings.
-	if choices := state.localShellMenu.choices; localShellSettingVisible() && len(choices) > 1 {
-		for index, choice := range choices {
-			palette.addDetailed(state.messages.LocalTerminal+" · "+choice.Name, local.Address, hitConnectPickShells.At(index))
+	if palette.workspaces {
+		palette.add(state.messages.WorkspaceNew, hitConnectPickWorkspaceNew)
+		for index, template := range state.templates {
+			palette.addDetailed(template.Name, fmt.Sprintf(state.messages.WorkspaceTemplateHostCountFmt, len(template.HostIDs)), hitConnectPickWorkspaces.At(index))
 		}
+		palette.rawQuery, palette.query, palette.filtered = "", "", false
+		state.refreshCommandPalette()
+		return
 	}
-	// The picker lists saved hosts under the groups they are filed in, as the
-	// Hosts page does, so a long catalog can be read by where it connects.
-	if state.namedHostGroups() == 0 {
-		for _, host := range state.hosts {
-			palette.addDetailed(host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
-		}
-	} else {
-		for _, group := range state.hostGroups {
-			heading := false
-			for _, host := range state.hosts {
-				if strings.TrimSpace(host.Group) != group.Name {
-					continue
-				}
-				if !heading {
-					palette.addHeader(state.hostGroupLabel(group), group.Count)
-					heading = true
-				}
-				palette.addDetailed(host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
-			}
-		}
+	if state.recentConnectSort {
+		palette.filtered = false
+		state.refreshCommandPalette()
+		return
 	}
+	var previousGroup *hostGroup
+	state.eachConnectPickerCandidate(func(item connectPickerCandidate) {
+		if item.group != nil && item.group != previousGroup {
+			palette.addHeader(state.hostGroupLabel(*item.group), item.group.Count)
+		}
+		previousGroup = item.group
+		palette.addCandidate(item)
+	})
 	palette.rawQuery = ""
 	palette.query = ""
 	palette.filtered = false
 	state.refreshCommandPalette()
+}
+
+// connectPickerCandidate is a selectable row in default order; group is nil
+// for local terminals and for hosts when the catalog has no named groups.
+type connectPickerCandidate struct {
+	label, detail string
+	target        gfx.ID
+	group         *hostGroup
+	key           string
+	// searchOnly rows are indexed for the search but stay out of the
+	// unfiltered list until the Local Terminal row is expanded.
+	searchOnly bool
+}
+
+// eachConnectPickerCandidate keeps both modes' labels, targets and default
+// ordering together. Each mode decides how to filter, sort and head its rows.
+func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate)) {
+	local := localHost(state.messages.LocalTerminalTitle)
+	add(connectPickerCandidate{label: state.messages.LocalTerminal, detail: local.Address, target: hitConnectPickLocal, key: "local-terminal"})
+	if choices := state.localShellMenu.choices; localShellSettingVisible() && state.visibleShellCount() > 1 {
+		for index, choice := range choices {
+			if state.shellHidden(choice) {
+				continue
+			}
+			add(connectPickerCandidate{label: state.messages.LocalTerminal + " · " + choice.Name, detail: local.Address, target: hitConnectPickShells.At(index), key: "local-terminal", searchOnly: true})
+		}
+	}
+	addHost := func(host Host, group *hostGroup) {
+		add(connectPickerCandidate{label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)), group: group, key: host.CatalogID})
+	}
+	if state.namedHostGroups() == 0 {
+		for _, host := range state.hosts {
+			addHost(host, nil)
+		}
+		return
+	}
+	for index := range state.hostGroups {
+		group := &state.hostGroups[index]
+		for _, host := range state.hosts {
+			if strings.TrimSpace(host.Group) == group.Name {
+				addHost(host, group)
+			}
+		}
+	}
 }
 
 // shellsListed rebuilds an open picker when the WSL distributions have been
@@ -77,17 +140,75 @@ func (state *State) shellsListed() {
 		return
 	}
 	palette := &state.commandPalette
-	selected, top := palette.selected, palette.top
+	selected, scroll := palette.selected, palette.scroll
 	state.rebuildCommandPalette()
-	if palette.visibleCount > 0 {
-		palette.selected = min(selected, palette.visibleCount-1)
-		palette.top = min(top, palette.selected)
+	if len(palette.visible) > 0 {
+		palette.selected = min(selected, len(palette.visible)-1)
+		palette.scroll = min(scroll, palette.maxScroll())
 	}
 }
 
-// clickConnectPick connects the picker's choice in a tab of its own.
-func (state *State) clickConnectPick(id ui.ID) bool {
+// connectPickEdit is the pencil of a host row, named by the host: zero for the
+// rows that are not a saved host.
+func connectPickEdit(target gfx.ID) gfx.ID {
+	if target.Scope() != hitConnectPickList {
+		return gfx.ID{}
+	}
+	return hitConnectPickEdit.At(item(target))
+}
+
+// connectPickElevated is the shield of a row that starts a local shell: zero for
+// the rows that do not.
+func connectPickElevated(target gfx.ID) gfx.ID {
 	switch {
+	case target == hitConnectPickLocal:
+		return hitConnectPickLocalElevated
+	case target.Scope() == hitConnectPickShells:
+		return hitConnectPickShellElevated.At(item(target))
+	}
+	return gfx.ID{}
+}
+
+// connectPickShell is the shell a picker row or its shield stands for, and
+// whether it stands for one at all. The Local Terminal row is the default shell,
+// which is the empty path.
+func (state *State) connectPickShell(id gfx.ID) (path string, ok bool) {
+	switch {
+	case id == hitConnectPickLocal, id == hitConnectPickLocalElevated:
+		return "", true
+	case id.Scope() == hitConnectPickShells, id.Scope() == hitConnectPickShellElevated:
+		choices := state.localShellMenu.choices
+		if index := item(id); index >= 0 && index < len(choices) {
+			return choices[index].Path, true
+		}
+	}
+	return "", false
+}
+
+// startElevatedFromPicker closes the picker and asks for the elevated copy, as
+// choosing a row closes it and opens the tab.
+func (state *State) startElevatedFromPicker(id gfx.ID) bool {
+	shell, ok := state.connectPickShell(id)
+	if !ok || !state.canStartElevated() {
+		return false
+	}
+	state.closeCommandPalette()
+	state.startElevatedTerminal(shell)
+	return true
+}
+
+// clickConnectPick connects the picker's choice in a tab of its own.
+func (state *State) clickConnectPick(id gfx.ID) bool {
+	switch {
+	case id == hitConnectPickWorkspaceNew:
+		state.openWorkspaceDraft(workspaceDraftTemporary)
+	case id.Scope() == hitConnectPickWorkspaces:
+		index, ok := id.In(hitConnectPickWorkspaces)
+		if !ok || index >= len(state.templates) {
+			return true
+		}
+		state.selectedWorkspaceTemplateID = state.templates[index].ID
+		state.applySelectedWorkspaceTemplate()
 	case id == hitConnectPickLocal:
 		state.pendingWorkspace, state.pendingPane = 0, 0
 		state.openLocalTerminal()

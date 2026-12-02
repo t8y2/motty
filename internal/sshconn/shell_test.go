@@ -2,6 +2,8 @@ package sshconn
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"strings"
@@ -10,6 +12,9 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"motty/internal/buildinfo"
+	"motty/internal/termsize"
 )
 
 // connect dials a test server and waits for the connection to be usable.
@@ -149,10 +154,101 @@ func TestAGatewayThatRejectsLocaleRequestsStillStartsAShell(t *testing.T) {
 	if locale, ok := env["LANG"]; ok {
 		t.Fatalf("the gateway was sent LANG=%q", locale)
 	}
+	if value, ok := env["COLORTERM"]; ok {
+		t.Fatalf("the gateway was sent COLORTERM=%q", value)
+	}
+	if value, ok := env["TERM_PROGRAM"]; ok {
+		t.Fatalf("the gateway was sent TERM_PROGRAM=%q", value)
+	}
 	if !w.shell.Write([]byte("exit\r")) {
 		t.Fatal("writing to the shell failed")
 	}
 	w.waitDone()
+}
+
+// A gateway may advertise an OpenSSH banner and still permit only an
+// interactive login. The probe that makes it end the connection is then the
+// only sign that the probes were what it refused, and the connection must say
+// so: the host can only be reached again without them.
+func TestAGatewayThatLooksLikeOpenSSHIsRecognizedByItsProbeRefusal(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.execFatal = true
+		server.shell = echoShell
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	status := h.phase(PhaseClosed)
+	if !status.ProbeRefused {
+		t.Fatalf("the refused probe was not reported: %+v", status)
+	}
+	if !errors.Is(status.Err, ErrDisconnected) {
+		t.Fatalf("close error = %v, want a disconnect", status.Err)
+	}
+}
+
+// A host confined to the interactive session is sent the pty and shell requests
+// only, as Xshell and ssh are, even when its banner names an implementation the
+// probes usually trust.
+func TestAnInteractiveOnlyHostGetsOnlyPtyAndShell(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.execFatal = true
+		server.shell = echoShell
+	})
+	h := dial(t, server, func(config *Config) { config.InteractiveOnly = true })
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	if system := h.conn.Status().System; system != SystemUnknown {
+		t.Fatalf("an interactive-only host was probed for its system: %v", system)
+	}
+	w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, IntegrateShell: true, IntegrationToken: "integration"})
+	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome\r\n$ ") })
+	_, _, _, env, _ := fakeShellState(server)
+	if locale, ok := env["LANG"]; ok {
+		t.Fatalf("an interactive-only host was sent LANG=%q", locale)
+	}
+	if value, ok := env["COLORTERM"]; ok {
+		t.Fatalf("an interactive-only host was sent COLORTERM=%q", value)
+	}
+	if !w.shell.Write([]byte("exit\r")) {
+		t.Fatal("writing to the shell failed")
+	}
+	w.waitDone()
+}
+
+// A connection that carries one service of its own — a file transport, say —
+// sends no system probe beside it: where a server allows only the session the
+// connection is for, a probe could take its place.
+func TestANoProbesConnectionIsNotProbedForItsSystem(t *testing.T) {
+	probed := make(chan struct{}, 1)
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.execChannel = func(ssh.Channel) { probed <- struct{}{} }
+	})
+	h := dial(t, server, func(config *Config) { config.NoProbes = true })
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	select {
+	case <-probed:
+		t.Fatal("a no-probes connection was sent a system probe")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if system := h.conn.Status().System; system != SystemUnknown {
+		t.Fatalf("a no-probes connection was probed for its system: %v", system)
+	}
 }
 
 func TestShellRunsOnAPtyAndCarriesDataBothWays(t *testing.T) {
@@ -173,22 +269,29 @@ func TestShellRunsOnAPtyAndCarriesDataBothWays(t *testing.T) {
 	if !strings.Contains(strings.ToLower(env["LANG"]), "utf") {
 		t.Errorf("LANG = %q, want a UTF-8 locale", env["LANG"])
 	}
+	if env["COLORTERM"] != "truecolor" {
+		t.Errorf("COLORTERM = %q, want truecolor", env["COLORTERM"])
+	}
+	if env["TERM_PROGRAM"] != buildinfo.TerminalProgram || env["TERM_PROGRAM_VERSION"] != buildinfo.Version {
+		t.Errorf("TERM_PROGRAM = %q %q, want %q %q",
+			env["TERM_PROGRAM"], env["TERM_PROGRAM_VERSION"], buildinfo.TerminalProgram, buildinfo.Version)
+	}
 
 	if !w.shell.Write([]byte("ls\r")) {
 		t.Fatal("Write refused")
 	}
 	w.until("the echo", func(output string) bool { return strings.HasSuffix(output, "LS\r") })
 
-	w.shell.Resize(132, 43)
-	w.shell.Resize(100, 30) // queued behind the first: only the last needs to arrive
+	w.shell.Resize(termsize.Size{Cols: 132, Rows: 43, PixelWidth: 1320, PixelHeight: 731})
+	w.shell.Resize(termsize.Size{Cols: 100, Rows: 30, PixelWidth: 1000, PixelHeight: 510}) // queued behind the first: only the last needs to arrive
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		_, _, _, _, resizes := fakeShellState(server)
-		if len(resizes) > 0 && resizes[len(resizes)-1] == [2]int{100, 30} {
+		if len(resizes) > 0 && resizes[len(resizes)-1] == [4]int{100, 30, 1000, 510} {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("window changes = %v, want ending in 100x30", resizes)
+			t.Fatalf("window changes = %v, want ending in 100x30 cells and 1000x510 pixels", resizes)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -201,6 +304,35 @@ func TestShellRunsOnAPtyAndCarriesDataBothWays(t *testing.T) {
 	if w.shell.Write([]byte("x")) {
 		t.Error("Write succeeded after the shell ended")
 	}
+}
+
+// A host with a remote charset keeps the server's own locale, but the color
+// depth belongs to this terminal, not to the charset: COLORTERM still reaches
+// the shell.
+func TestARemoteCharsetHostStillGetsTheColorDepth(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		// A Windows banner keeps the system probe away from this test.
+		server.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
+		server.shell = echoShell
+	})
+	h := connect(t, server)
+	w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, SkipUTF8Locale: true})
+	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+	_, _, _, env, _ := fakeShellState(server)
+	if locale, ok := env["LANG"]; ok {
+		t.Fatalf("a remote-charset host was sent LANG=%q", locale)
+	}
+	if env["COLORTERM"] != "truecolor" {
+		t.Fatalf("COLORTERM = %q, want truecolor", env["COLORTERM"])
+	}
+	if env["TERM_PROGRAM"] != buildinfo.TerminalProgram {
+		t.Fatalf("TERM_PROGRAM = %q, want %q", env["TERM_PROGRAM"], buildinfo.TerminalProgram)
+	}
+	if !w.shell.Write([]byte("exit\r")) {
+		t.Fatal("writing to the shell failed")
+	}
+	w.waitDone()
 }
 
 func TestCommandShellUsesItsOwnPTYAndCarriesInteractiveInput(t *testing.T) {
@@ -235,8 +367,55 @@ func TestCommandShellUsesItsOwnPTYAndCarriesInteractiveInput(t *testing.T) {
 	w.until("interactive echo", func(output string) bool { return strings.Contains(output, "echo ok\r") })
 }
 
+// A server whose terminals erase with Control+H by default, AIX for one, echoes
+// Backspace as ^? unless the pty request says which byte erases.
+func TestPtyRequestNamesTheByteBackspaceSends(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
+		server.shell = echoShell
+	})
+	w := openShell(t, connect(t, server), 80, 24)
+	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+	if erase := ptyErase(server); erase != 0x7f {
+		t.Fatalf("pty erase = %#x, want the DEL that Backspace sends", erase)
+	}
+}
+
+// A host whose Backspace key sends Ctrl+H asks for that byte as the pty's erase
+// character too, so the server's line editor and the key agree.
+func TestPtyRequestNamesTheEraseByteAHostChose(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.shell = echoShell
+	})
+	w := openShellWith(t, connect(t, server), ShellConfig{Cols: 80, Rows: 24, Erase: 0x08})
+	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+	if erase := ptyErase(server); erase != 0x08 {
+		t.Fatalf("pty erase = %#x, want the Ctrl+H the host chose", erase)
+	}
+}
+
+// ptyErase reads the erase character the pty request named for the server's
+// shell session.
+func ptyErase(server *testServer) uint32 {
+	server.mu.Lock()
+	shell := server.lastShell
+	server.mu.Unlock()
+	shell.mu.Lock()
+	modes := []byte(shell.modes)
+	shell.mu.Unlock()
+	erase := uint32(0)
+	for ; len(modes) >= 5 && modes[0] != 0; modes = modes[5:] {
+		if modes[0] == ssh.VERASE {
+			erase = binary.BigEndian.Uint32(modes[1:5])
+		}
+	}
+	return erase
+}
+
 // fakeShellState reads the single shell session the server is running.
-func fakeShellState(server *testServer) (term string, cols, rows int, env map[string]string, resizes [][2]int) {
+func fakeShellState(server *testServer) (term string, cols, rows int, env map[string]string, resizes [][4]int) {
 	server.mu.Lock()
 	shell := server.lastShell
 	server.mu.Unlock()
@@ -244,6 +423,33 @@ func fakeShellState(server *testServer) (term string, cols, rows int, env map[st
 		return "", 0, 0, nil, nil
 	}
 	return shell.state()
+}
+
+// The pty request names the text area in pixels. Left to ssh.Session's own
+// RequestPty the server would see eight pixels per cell, and a program that
+// lays images out by the character cell, as the kitty graphics protocol does,
+// would size them to that placeholder.
+func TestPtyRequestCarriesTheTextAreaPixels(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		// A Windows banner keeps the system probe away from this test.
+		server.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
+		server.shell = echoShell
+	})
+	h := connect(t, server)
+	w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24, PixelWidth: 800, PixelHeight: 408})
+	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome\r\n$ ") })
+	server.mu.Lock()
+	shell := server.lastShell
+	server.mu.Unlock()
+	if shell == nil {
+		t.Fatal("no shell was opened")
+	}
+	if width, height := shell.ptyPixels(); width != 800 || height != 408 {
+		t.Fatalf("pty pixels = %dx%d, want the text area's 800x408", width, height)
+	}
+	w.shell.Write([]byte("exit\r"))
+	w.waitDone()
 }
 
 func TestShellReportsTheExitStatus(t *testing.T) {
@@ -334,12 +540,12 @@ func TestInputQueueIsBoundedAndKeepsOrder(t *testing.T) {
 	if !queue.put(inputItem{data: []byte("a")}) {
 		t.Fatal("first put refused")
 	}
-	queue.putResize(10, 10)
-	queue.putResize(20, 20)
+	queue.putResize(termsize.Size{Cols: 10, Rows: 10, PixelWidth: 100, PixelHeight: 100})
+	queue.putResize(termsize.Size{Cols: 20, Rows: 20, PixelWidth: 200, PixelHeight: 210})
 	queue.put(inputItem{data: []byte("b")})
 	items, ok := queue.take()
-	if !ok || len(items) != 3 || string(items[0].data) != "a" || items[1].cols != 20 || string(items[2].data) != "b" {
-		t.Fatalf("items = %+v ok=%v, want a, resize 20, b", items, ok)
+	if !ok || len(items) != 3 || string(items[0].data) != "a" || items[1].size.Cols != 20 || items[1].size.PixelHeight != 210 || string(items[2].data) != "b" {
+		t.Fatalf("items = %+v ok=%v, want a, resize 20 cells at 200x210 pixels, b", items, ok)
 	}
 	if queue.put(inputItem{data: make([]byte, maxPendingInput+1)}) {
 		t.Fatal("an input larger than the backlog limit was queued")
@@ -395,6 +601,163 @@ func TestOpenShellNeedsAConnectedConn(t *testing.T) {
 	h.phase(PhaseHostKeyPrompt)
 	if _, err := h.conn.OpenShell(ShellConfig{Cols: 80, Rows: 24}); err == nil {
 		t.Fatal("OpenShell succeeded before the connection was ready")
+	}
+}
+
+func TestKeepAliveTimeoutWhileProbeIsInFlightDoesNotReportProbeRefused(t *testing.T) {
+	probeStarted := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	t.Cleanup(func() { close(releaseProbe) })
+	// Keepalives are answered until the probe is in flight, then go silent like
+	// a link whose round trip exceeds the timeout. The timeout can therefore
+	// only expire with the probe already running, however slow the runner is.
+	var probing atomic.Bool
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.shell = echoShell
+		server.exec = func(string) (string, uint32) { return "Linux\n", 0 }
+		server.request = func(_ *ssh.ServerConn, request *ssh.Request) {
+			if !probing.Load() {
+				_ = request.Reply(true, nil)
+			}
+		}
+		server.command = func(_ string, channel ssh.Channel) {
+			probing.Store(true)
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			<-releaseProbe
+			_ = channel.Close()
+		}
+	})
+	h := dial(t, server, func(config *Config) {
+		config.KeepAlive = KeepAliveConfig{Interval: 10 * time.Millisecond, Timeout: 30 * time.Millisecond}
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+
+	probeDone := make(chan struct{})
+	go func() {
+		defer close(probeDone)
+		h.conn.ProbeShell(context.Background())
+	}()
+	select {
+	case <-probeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("ProbeShell did not start")
+	}
+
+	status := h.phase(PhaseClosed)
+	<-probeDone
+	if !errors.Is(status.Err, ErrKeepAliveTimeout) {
+		t.Fatalf("close error = %v, want ErrKeepAliveTimeout", status.Err)
+	}
+	if status.ProbeRefused {
+		t.Fatalf("keepalive timeout while probe was in flight falsely reported ProbeRefused: %+v", status)
+	}
+}
+
+func TestTimedOutShellProbeBeforeNetworkDropDoesNotReportProbeRefused(t *testing.T) {
+	probeStarted := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	t.Cleanup(func() { close(releaseProbe) })
+	var serverConn atomic.Pointer[ssh.ServerConn]
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.shell = echoShell
+		server.exec = func(string) (string, uint32) { return "Linux\n", 0 }
+		server.request = func(conn *ssh.ServerConn, request *ssh.Request) {
+			serverConn.Store(conn)
+			_ = request.Reply(true, nil)
+		}
+		server.command = func(_ string, channel ssh.Channel) {
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			<-releaseProbe
+			_ = channel.Close()
+		}
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	if _, err := h.conn.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	h.conn.ProbeShell(ctx)
+
+	if conn := serverConn.Load(); conn != nil {
+		_ = conn.Close()
+	} else {
+		t.Fatal("serverConn was not captured")
+	}
+	status := h.phase(PhaseClosed)
+	if status.ProbeRefused {
+		t.Fatalf("timed-out ProbeShell before disconnect falsely reported ProbeRefused: %+v", status)
+	}
+}
+
+// A server that has run one probe permits them. A later probe that fails on a
+// poor link, followed by the link dropping, is the network's doing and must not
+// be reported as the server refusing probes.
+func TestTransportEndingAfterAnAnsweredProbeDoesNotReportProbeRefused(t *testing.T) {
+	var serverConn atomic.Pointer[ssh.ServerConn]
+	var commands atomic.Int32
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.version = "SSH-2.0-OpenSSH_8.9p1"
+		server.shell = echoShell
+		server.request = func(conn *ssh.ServerConn, request *ssh.Request) {
+			serverConn.Store(conn)
+			_ = request.Reply(true, nil)
+		}
+		server.refuseCommand = func(command string) bool {
+			return command != remoteSystemCommand && commands.Add(1) > 1
+		}
+		server.command = func(_ string, channel ssh.Channel) {
+			_, _ = channel.Write([]byte("sh\n"))
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+			_ = channel.Close()
+		}
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	if _, err := h.conn.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+
+	// The command ran and exited non-zero: still an answer.
+	h.conn.ProbeShell(context.Background())
+	if !h.conn.Status().ProbesAnswered {
+		t.Fatal("a probe the server ran was not reported as answered")
+	}
+	// The next one fails, then the link goes.
+	h.conn.ProbeShell(context.Background())
+	if conn := serverConn.Load(); conn != nil {
+		_ = conn.Close()
+	} else {
+		t.Fatal("serverConn was not captured")
+	}
+	status := h.phase(PhaseClosed)
+	if status.ProbeRefused {
+		t.Fatalf("a link that dropped after an answered probe was reported as a probe refusal: %+v", status)
 	}
 }
 

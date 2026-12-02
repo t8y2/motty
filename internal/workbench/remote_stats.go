@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/vivaui/viva/flex"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 
 	"motty/internal/remotestats"
 )
@@ -21,8 +20,7 @@ const (
 )
 
 // remoteStatsView holds the monitor and its latest reading. The reading is kept
-// as one preformatted piece per metric so that painting it, each in its own
-// color, formats and allocates nothing.
+// as preformatted metric and GPU pieces so monitor sections do not reformat it.
 type remoteStatsView struct {
 	panel  monitorView
 	worker *remotestats.Worker
@@ -31,7 +29,7 @@ type remoteStatsView struct {
 	parts  []string // the four metrics, then one piece per GPU when the server has any
 }
 
-// remoteStatsMetric is one figure of the reading; each has its own color.
+// remoteStatsMetric identifies one figure of the reading.
 type remoteStatsMetric uint8
 
 const (
@@ -40,11 +38,9 @@ const (
 	statsDown
 	statsUp
 	statsMetricCount
-	// Every GPU piece after the four metrics is colored statsGPU.
-	statsGPU = statsMetricCount
 )
 
-func (state *State) clickRemoteStats(id ui.ID) bool {
+func (state *State) clickRemoteStats(id gfx.ID) bool {
 	if id != hitRemoteStats {
 		return false
 	}
@@ -230,6 +226,10 @@ func formatGPU(gpu *remotestats.GPU, numbered bool) string {
 	}
 	if gpu.MemoryTotalBytes > 0 {
 		text += " " + formatMemory(gpu.MemoryUsedBytes, gpu.MemoryTotalBytes)
+	} else if gpu.MemoryKnown || gpu.MemoryUsedBytes > 0 {
+		// Windows reports usage without a capacity; the card shows that used
+		// figure, so the compact readout must not drop it.
+		text += " " + formatCompactBytes(gpu.MemoryUsedBytes)
 	}
 	if gpu.TemperatureC >= 0 {
 		text += fmt.Sprintf(" %.0f°C", gpu.TemperatureC)
@@ -243,6 +243,16 @@ func formatGPU(gpu *remotestats.GPU, numbered bool) string {
 func formatMemory(used, total uint64) string {
 	unit, divisor := byteUnit(total)
 	return fmt.Sprintf("%.1f/%.1f%s", float64(used)/divisor, float64(total)/divisor, unit)
+}
+
+// formatCompactBytes is one byte count in the compact units the readout uses,
+// for a value whose capacity is unknown.
+func formatCompactBytes(value uint64) string {
+	unit, divisor := byteUnit(value)
+	if divisor == 1 {
+		return fmt.Sprintf("%dB", value)
+	}
+	return fmt.Sprintf("%.1f%s", float64(value)/divisor, unit)
 }
 
 func formatRate(value uint64) string {
@@ -266,60 +276,4 @@ func byteUnit(value uint64) (string, float64) {
 	default:
 		return "B", 1
 	}
-}
-
-// paintRemoteStatsReadout draws the reading from x, each metric in its own
-// color, and returns where the next thing may start. While there is no reading
-// it draws the one-line state ("measuring", "unavailable") in the quiet color.
-// Nothing is drawn that does not fit before limit.
-func (state *State) paintRemoteStatsReadout(canvas *ui.Canvas, view *remoteStatsView, x, y, limit float32) float32 {
-	pal := state.pal
-	const gap = 14
-	var widths [int(statsMetricCount) + remotestats.MaxGPUs]float32
-	count := 0
-	text := ""
-	if view.state != remoteStatsReady {
-		text = state.remoteStatsText(view)
-		widths[0] = min(canvas.TextWidthWeight(text, metrics.FontSizeS, ui.WeightMedium)+2, max(limit-x, 0))
-		count = 1
-	} else {
-		// As many metrics as fit before the limit.
-		end := x
-		for _, part := range view.parts[:min(len(view.parts), len(widths))] {
-			width := canvas.TextWidthWeight(part, metrics.FontSizeS, ui.WeightMedium) + 2
-			if end+width > limit {
-				break
-			}
-			widths[count] = width
-			count++
-			end += width + gap
-		}
-	}
-	// CPU in the accent, memory in blue, the two directions of traffic in green
-	// and violet: the palette's own terminal colors, so both themes stay legible.
-	blue, violet := pal.ansi[4], pal.ansi[5]
-	colors := [statsMetricCount + 1]ui.Color{
-		statsCPU: pal.accent, statsMemory: ui.RGB(blue[0], blue[1], blue[2]),
-		statsDown: pal.success, statsUp: ui.RGB(violet[0], violet[1], violet[2]),
-		statsGPU: pal.warning,
-	}
-	var last flex.Box
-	trailing := float32(0)
-	f := state.statsLayout.Begin(canvas, state.Theme(), ui.Rect{X: x, Y: y, Width: max(limit-x, 0), Height: infoBarHeight})
-	f.Row().Fill().Items(flex.Center).Children(func() {
-		for metric := range count {
-			label, color := text, pal.muted
-			gapAfter := float32(12)
-			if view.state == remoteStatsReady {
-				label, color, gapAfter = view.parts[metric], colors[min(metric, int(statsGPU))], gap
-			}
-			last, trailing = f.Text(label).FontSize(metrics.FontSizeS).Weight(ui.WeightMedium).Color(color).Width(widths[metric]).Shrink(0).MarginSides(0, gapAfter, 0, 0), gapAfter
-		}
-	})
-	f.End()
-	if count == 0 {
-		return x
-	}
-	// Where the next thing may start: after the last metric and its gap.
-	return last.Rect().X + last.Rect().Width + trailing
 }

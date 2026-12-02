@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/configstore"
 	"motty/internal/i18n"
 	"motty/internal/sessionlog"
@@ -94,7 +94,7 @@ func TestSessionLogsSettingsRowPaintsWithoutAVault(t *testing.T) {
 			t.Fatalf("the security page does not paint %q", want)
 		}
 	}
-	for _, id := range []ui.ID{hitSessionLogsSettingsToggle, hitSessionLogsSettingsClear, hitSessionLogsSettingsClearAll} {
+	for _, id := range []gfx.ID{hitSessionLogsSettingsToggle, hitSessionLogsSettingsClear, hitSessionLogsSettingsClearAll} {
 		if _, ok := hitByID(canvas, id); !ok {
 			t.Fatalf("the security page has no control %d", id)
 		}
@@ -120,14 +120,23 @@ func TestSessionLogsOffPropagatesAndLeavesConnectionsRunning(t *testing.T) {
 			t.Fatalf("window %d: turning the journal off changed the live connection: %+v", index, session)
 		}
 	}
+	// One journal serves the whole process, so the session each window opened
+	// above left one row; turning the journal off stops both. Each window has
+	// its own writer, so both queues are drained before the rows are counted.
 	for _, state := range []*State{pair.first, pair.second} {
-		settleSessionLogs(t, state)
+		settleSessionLogs(t, pair.first)
+		settleSessionLogs(t, pair.second)
 		rows, err := state.sessionLogs.store.List(sessionlog.Query{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(rows.Records) != 1 || rows.Records[0].Status != sessionlog.StatusTrackingStopped || rows.Records[0].Reason != sessionlog.ReasonTrackingOff {
-			t.Fatalf("tracked row after turning the journal off = %+v", rows.Records)
+		if len(rows.Records) != 2 {
+			t.Fatalf("tracked rows after turning the journal off = %d, want 2", len(rows.Records))
+		}
+		for _, row := range rows.Records {
+			if row.Status != sessionlog.StatusTrackingStopped || row.Reason != sessionlog.ReasonTrackingOff {
+				t.Fatalf("tracked row after turning the journal off = %+v", row)
+			}
 		}
 	}
 
@@ -143,10 +152,11 @@ func TestSessionLogsOffPropagatesAndLeavesConnectionsRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows.Records) != 2 {
-		t.Fatalf("rows after re-enabling = %d, want 2", len(rows.Records))
+	if len(rows.Records) != 3 {
+		t.Fatalf("rows after re-enabling = %d, want 3", len(rows.Records))
 	}
-	if rows.Records[0].Status != sessionlog.StatusActive || rows.Records[1].Status != sessionlog.StatusTrackingStopped {
+	if rows.Records[0].Status != sessionlog.StatusActive ||
+		rows.Records[1].Status != sessionlog.StatusTrackingStopped || rows.Records[2].Status != sessionlog.StatusTrackingStopped {
 		t.Fatalf("rows after re-enabling = %+v", rows.Records)
 	}
 }
@@ -175,6 +185,7 @@ func TestSessionLogsClearScopeOnlyTouchesItsOwnDatabase(t *testing.T) {
 
 	openSessionLogSettings(t, state)
 	state.Click(hitSessionLogsSettingsClear)
+	sessionLogsWaitFor(t, state, func() bool { return state.form.description != state.messages.SessionLogs.Loading })
 	if state.modal != modalForm || state.form.title != state.messages.SessionLogs.ClearUnfavoritedTitle {
 		t.Fatalf("the unfavorited clear did not confirm its scope: modal %d title %q", state.modal, state.form.title)
 	}
@@ -193,7 +204,8 @@ func TestSessionLogsClearScopeOnlyTouchesItsOwnDatabase(t *testing.T) {
 	assertSessionLogSentinels(t, dir, sentinels)
 
 	state.Click(hitSessionLogsSettingsClearAll)
-	if state.modal != modalForm || !strings.Contains(state.form.description, "including favorites") {
+	sessionLogsWaitFor(t, state, func() bool { return state.form.description != state.messages.SessionLogs.Loading })
+	if state.modal != modalForm || !strings.Contains(state.form.description, "favorites") {
 		t.Fatalf("the clear-all confirmation does not name its scope: %q", state.form.description)
 	}
 	state.submitForm()
@@ -216,6 +228,23 @@ func TestSessionLogsSettingsClearFailureShowsAnError(t *testing.T) {
 	}
 	state.clearSessionLogsAndNotify(true)
 	deadline := time.Now().Add(3 * time.Second)
+	for len(state.fileNotices.items) == 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	requireActionNotice(t, state, state.messages.SessionLogs.WriteFailed, components.ToastError)
+}
+
+func TestSessionLogsSettingsSelectionFailureShowsAnError(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openSessionLogSettings(t, state)
+	state.askClearSessionLogs(true)
+	sessionLogsWaitFor(t, state, func() bool { return state.form.description != state.messages.SessionLogs.Loading })
+	if err := state.sessionLogs.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	state.submitForm()
+	deadline := time.Now().Add(time.Second)
 	for len(state.fileNotices.items) == 0 && time.Now().Before(deadline) {
 		state.Wake()
 		time.Sleep(time.Millisecond)

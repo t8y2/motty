@@ -9,6 +9,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"motty/internal/shellkind"
+	"motty/internal/termsize"
 )
 
 // pair connects a Session to a raw peer the test plays the server on.
@@ -18,6 +21,13 @@ func pair(t *testing.T, config Config) (*Session, net.Conn) {
 	session := Start(client, config)
 	t.Cleanup(func() { session.Close(); server.Close() })
 	return session, server
+}
+
+func TestATelnetSessionIsADeviceConsole(t *testing.T) {
+	session, _ := pair(t, Config{})
+	if got := session.Kind(); got != shellkind.Console {
+		t.Fatalf("Kind() = %v; want a device console", got)
+	}
 }
 
 // readN reads exactly n bytes from the server side within a second.
@@ -69,7 +79,7 @@ func TestTheOptionsATerminalNeedsAreAcceptedAndTheRestRefused(t *testing.T) {
 		t.Fatalf("terminal type = %q", reply)
 	}
 	// A resize is reported.
-	session.Resize(80, 24)
+	session.Resize(termsize.Size{Cols: 80, Rows: 24})
 	if got := readN(t, server, 9); !bytes.Equal(got, []byte{iac, sb, optNAWS, 0, 80, 0, 24, iac, se}) {
 		t.Fatalf("resize = %v", got)
 	}

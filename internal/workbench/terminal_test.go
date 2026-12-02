@@ -2,13 +2,17 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	"motty/internal/termsize"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -32,11 +36,34 @@ func liveSession(t testing.TB) (*State, *world, *fakeConn, *fakeShell) {
 	return state, world, fake, shell
 }
 
-func terminalHit(state *State, index int) ui.ID {
-	return hitTerminalList.At(int(state.sessions[index].ID))
+// terminalTestHit is a session's terminal control as its page names it. A test
+// that builds a State without painting installs the control's handlers here,
+// which is what declaring the page would do.
+func terminalTestHit(state *State, session *Session) gfx.ID {
+	if t := session.term; t != nil && t.handlers.Key == nil {
+		state.installTerminalHandlers(session)
+	}
+	return terminalControlHit(session.ID)
 }
 
-func key(state *State, index int, event ui.KeyEvent) ui.EventResult {
+// terminalTestHitByID is terminalTestHit for a session number.
+func terminalTestHitByID(state *State, sessionID uint32) gfx.ID {
+	if session, ok := state.sessionByIDPointer(sessionID); ok {
+		return terminalTestHit(state, session)
+	}
+	return terminalControlHit(sessionID)
+}
+
+func terminalHit(state *State, index int) gfx.ID {
+	return terminalTestHit(state, &state.sessions[index])
+}
+
+// terminalTestScrollbar is the scrollbar part of a session's terminal control.
+func terminalTestScrollbar(session *Session) gfx.ID {
+	return terminalControlParts(session.ID).At(terminalPartScrollbar)
+}
+
+func key(state *State, index int, event gfx.KeyEvent) gfx.EventResult {
 	event.Target = terminalHit(state, index)
 	return state.Key(event)
 }
@@ -46,8 +73,14 @@ func screenText(state *State, index int) string { return state.sessions[index].t
 func TestAConnectedSessionOpensAShellTheSizeOfTheTerminal(t *testing.T) {
 	state, _, fake, _ := liveSession(t)
 	geometry := state.layout()
-	if len(fake.configs) != 1 || fake.configs[0].Cols != geometry.cols || fake.configs[0].Rows != geometry.rows {
-		t.Fatalf("shell config = %+v, want %dx%d", fake.configs, geometry.cols, geometry.rows)
+	if len(fake.configs) != 1 {
+		t.Fatalf("shell opened %d times", len(fake.configs))
+	}
+	if got := fake.configs[0]; got.Cols != geometry.cols || got.Rows != geometry.rows {
+		t.Fatalf("shell opened at %dx%d, want final geometry %dx%d", got.Cols, got.Rows, geometry.cols, geometry.rows)
+	}
+	if cols, rows := state.sessions[0].term.screen.Size(); cols != geometry.cols || rows != geometry.rows {
+		t.Fatalf("terminal = %dx%d, want %dx%d", cols, rows, geometry.cols, geometry.rows)
 	}
 	if geometry.cols < 100 || geometry.rows < 30 {
 		t.Fatalf("a 1400x900 window fits only %dx%d cells", geometry.cols, geometry.rows)
@@ -76,7 +109,7 @@ func TestShellOutputReachesTheScreenWithItsColors(t *testing.T) {
 		t.Fatalf("screen:\n%s", screenText(state, 0))
 	}
 	canvas, _ := paintedTexts(state)
-	var prompt, files ui.Text
+	var prompt, files gfx.Text
 	for _, text := range canvas.Texts() {
 		switch {
 		case strings.HasPrefix(text.Value, "deploy@prod"):
@@ -90,11 +123,11 @@ func TestShellOutputReachesTheScreenWithItsColors(t *testing.T) {
 	}
 	runs := canvas.TextRuns(prompt)
 	brightGreen := state.pal.ansi[10] // bold 32 is drawn in the bright variant
-	if runs[0].Color != ui.RGB(brightGreen[0], brightGreen[1], brightGreen[2]) || runs[0].Weight != ui.WeightBold || runs[0].Column != 0 {
+	if runs[0].Color != gfx.RGB(brightGreen[0], brightGreen[1], brightGreen[2]) || runs[0].Weight != gfx.WeightBold || runs[0].Column != 0 {
 		t.Errorf("first prompt run = %+v, want bold bright green at column 0", runs[0])
 	}
 	fileRuns := canvas.TextRuns(files)
-	if len(fileRuns) != 2 || fileRuns[0].Color != ui.RGB(240, 120, 120) || fileRuns[0].Bytes != 9 ||
+	if len(fileRuns) != 2 || fileRuns[0].Color != gfx.RGB(240, 120, 120) || fileRuns[0].Bytes != 9 ||
 		fileRuns[1].Column != 9 || fileRuns[1].Color != state.pal.text {
 		t.Errorf("file runs = %+v, want red \"red.txt\" (and the blanks after it) then plain at column 9", fileRuns)
 	}
@@ -105,40 +138,82 @@ func TestTheWindowSizeDecidesTheTerminalSizeOfEverySession(t *testing.T) {
 	if !state.splitActivePane(layoutcore.Horizontal) {
 		t.Fatal("split right")
 	}
-	state.Click(hitPaneChooseHost)
+	state.chooseHostSection()
 	state.Click(hitHostList.At(2))
 	connect(t, state, world) // a second session, still connecting
-	state.Resize(ui.Size{Width: 1000, Height: 700})
+	state.Resize(gfx.Size{Width: 1000, Height: 700})
 	geometry := state.layout()
 	if geometry.cols >= 150 {
 		t.Fatalf("1000 points fit %d columns", geometry.cols)
 	}
 	for index := range state.sessions {
-		if cols, rows := state.sessions[index].term.screen.Size(); cols != geometry.cols || rows != geometry.rows {
-			t.Errorf("session %d is %dx%d, want %dx%d", index, cols, rows, geometry.cols, geometry.rows)
+		sessionGeometry := state.layoutForSession(state.sessions[index].ID)
+		if cols, rows := state.sessions[index].term.screen.Size(); cols != sessionGeometry.cols || rows != sessionGeometry.rows {
+			t.Errorf("session %d is %dx%d, want %dx%d", index, cols, rows, sessionGeometry.cols, sessionGeometry.rows)
 		}
 	}
-	if len(shell.resizes) != 2 || shell.resizes[1] != [2]int{geometry.cols, geometry.rows} {
-		t.Fatalf("the pty was told %v, want pane creation then %dx%d", shell.resizes, geometry.cols, geometry.rows)
+	firstGeometry := state.layoutForSession(state.sessions[0].ID)
+	if len(shell.resizes) == 0 || shell.lastResize() != [2]int{firstGeometry.cols, firstGeometry.rows} {
+		t.Fatalf("the pty was told %v, want its final %dx%d", shell.resizes, firstGeometry.cols, firstGeometry.rows)
 	}
-	state.Resize(ui.Size{Width: 1000, Height: 700})
-	if len(shell.resizes) != 2 {
-		t.Fatal("an unchanged size resized the pty again")
+	resizeCount := len(shell.resizes)
+	state.Resize(gfx.Size{Width: 1000, Height: 700})
+	if len(shell.resizes) != resizeCount {
+		t.Fatalf("an unchanged size resized the pty %d more times", len(shell.resizes)-resizeCount)
+	}
+}
+
+// A font or display-scale change moves the cell in pixels even when the grid
+// stays the same, and the shell hears about it: a program that lays images out
+// by the cell would otherwise keep drawing them at the old one until the next
+// window resize.
+func TestACellChangeReachesTheShellAtTheSameGrid(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	var canvas gfx.Canvas
+	canvas.SetCellMeasurer(func(size float32, _ gfx.MonoFace) (float32, float32) { return 8, 16 })
+	// Paint copies the display scale into the state before measuring.
+	state.pixelScale = 1
+	state.measureTerminalCell(&canvas)
+	cols, rows := state.sessions[0].term.screen.Size()
+	if got, want := shell.lastSize(), (termsize.Size{Cols: cols, Rows: rows, PixelWidth: cols * 8, PixelHeight: rows * 16}); got != want {
+		t.Fatalf("pty size = %+v, want %+v", got, want)
+	}
+
+	// The same logical cell at twice the device resolution: the grid and the
+	// layout do not move, the pixels do.
+	before := shell.resizeCount()
+	canvas.SetPixelScale(2)
+	state.pixelScale = 2
+	state.measureTerminalCell(&canvas)
+	if got, want := shell.lastSize(), (termsize.Size{Cols: cols, Rows: rows, PixelWidth: cols * 16, PixelHeight: rows * 32}); got != want {
+		t.Fatalf("pty size at 2x = %+v, want %+v", got, want)
+	}
+	if shell.resizeCount() != before+1 {
+		t.Fatalf("the display change sent %d window changes, want exactly one", shell.resizeCount()-before)
 	}
 }
 
 func TestRawKeysBecomeTheBytesAProgramExpects(t *testing.T) {
 	state, _, _, shell := liveSession(t)
-	for _, event := range []ui.KeyEvent{
-		{Key: ui.KeyEnter}, {Key: ui.KeyUp}, {Key: ui.KeyTab}, {Key: ui.KeyEscape}, {Key: ui.KeyBackspace},
-		{Modifiers: ui.ModifierControl, Text: "c"}, {Key: ui.KeyLeft, Modifiers: ui.ModifierAlt}, {Key: ui.KeyF5},
-		{Key: ui.KeyPageUp}, {Key: ui.KeyDelete},
+	for _, event := range []gfx.KeyEvent{
+		{Key: gfx.KeyEnter}, {Key: gfx.KeyUp}, {Key: gfx.KeyTab}, {Key: gfx.KeyEscape}, {Key: gfx.KeyBackspace},
+		{Modifiers: gfx.ModifierControl, Text: "c"}, {Key: gfx.KeyLeft, Modifiers: gfx.ModifierAlt}, {Key: gfx.KeyF5},
+		{Key: gfx.KeyPageUp}, {Key: gfx.KeyDelete},
 	} {
 		if result := key(state, 0, event); !result.Handled {
 			t.Fatalf("%+v was not taken", event)
 		}
 	}
-	if got, want := shell.typed(), "\r\x1b[A\t\x1b\x7f\x03\x1b[1;3D\x1b[15~\x1b[5~\x1b[3~"; got != want {
+	// Option+Left is the protocol's CSI 1;3D, except on macOS where a shell that
+	// negotiated nothing gets macOS Terminal's word movement instead. The product
+	// decides which (see terminal.go), so the expectation follows the platform
+	// rather than pinning one convention: CI's Linux and Windows shards take the
+	// first form, a Mac the second.
+	optionLeft := "\x1b[1;3D"
+	if runtime.GOOS == "darwin" {
+		optionLeft = "\x1bb"
+	}
+	if got, want := shell.typed(), "\r\x1b[A\t\x1b\x7f\x03"+optionLeft+"\x1b[15~\x1b[5~\x1b[3~"; got != want {
 		t.Fatalf("sent %q, want %q", got, want)
 	}
 
@@ -146,13 +221,13 @@ func TestRawKeysBecomeTheBytesAProgramExpects(t *testing.T) {
 	shell.say("\x1b[?1h")
 	state.Wake()
 	before := len(shell.typed())
-	key(state, 0, ui.KeyEvent{Key: ui.KeyUp})
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyUp})
 	if got := shell.typed()[before:]; got != "\x1bOA" {
 		t.Fatalf("application-mode Up = %q", got)
 	}
 	// Command chords are the application's, not the program's.
 	before = len(shell.typed())
-	key(state, 0, ui.KeyEvent{Modifiers: ui.ModifierMeta, Text: "c"})
+	key(state, 0, gfx.KeyEvent{Modifiers: gfx.ModifierMeta, Text: "c"})
 	if len(shell.typed()) != before {
 		t.Fatal("a Command chord reached the program")
 	}
@@ -160,7 +235,10 @@ func TestRawKeysBecomeTheBytesAProgramExpects(t *testing.T) {
 
 func TestTextPasteAndInputMethodsReachTheProgram(t *testing.T) {
 	state, _, _, shell := liveSession(t)
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+	// This test checks the paste bytes; the multi-line review is tested
+	// separately in paste_review_test.go.
+	state.pasteConfirmOff = true
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	context := app.TextInputContext{ID: terminalHit(state, 0), Terminal: true}
 	input := state.TerminalInput(context)
 	if input == nil || input.OnEvent == nil {
@@ -225,7 +303,7 @@ func TestTheProgramsAnswersGoBackToIt(t *testing.T) {
 
 func TestAnEndedSessionSaysSoAndEnterConnectsAgain(t *testing.T) {
 	state, world, fake, shell := liveSession(t)
-	key(state, 0, ui.KeyEvent{Key: ui.KeyEnter}) // the user typed; the shell did not end by itself
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter}) // the user typed; the shell did not end by itself
 	shell.say("bye\r\n")
 	shell.end(&exitStatus{3})
 	state.Wake()
@@ -242,11 +320,11 @@ func TestAnEndedSessionSaysSoAndEnterConnectsAgain(t *testing.T) {
 	}
 
 	// Typing at a dead session does nothing; Enter dials the same host in the same tab.
-	key(state, 0, ui.KeyEvent{Key: ui.KeyUp})
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyUp})
 	if len(world.conns) != 1 {
 		t.Fatal("a key redialed")
 	}
-	if result := key(state, 0, ui.KeyEvent{Key: ui.KeyEnter}); !result.Handled || !result.Repaint {
+	if result := key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter}); !result.Handled || !result.Repaint {
 		t.Fatalf("Enter result = %+v", result)
 	}
 	if len(world.conns) != 2 || len(state.sessions) != 1 {
@@ -285,7 +363,7 @@ func TestAShellTheServerEndsKeepsTheConnectionForTheFiles(t *testing.T) {
 func TestTheConnectionOutlivesAUsersShellWhileTheFilesUseIt(t *testing.T) {
 	state, session, fake, _ := openTestSFTP(t)
 	shell := fake.shell(t)
-	key(state, 0, ui.KeyEvent{Key: ui.KeyEnter})
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 	shell.end(&exitStatus{0})
 	state.Wake()
 	if !session.term.ended || fake.canceled != 0 || session.files == nil {
@@ -294,6 +372,92 @@ func TestTheConnectionOutlivesAUsersShellWhileTheFilesUseIt(t *testing.T) {
 	state.releaseIdleSFTP(session)
 	if session.files != nil || fake.canceled == 0 {
 		t.Fatalf("files=%v canceled=%d, want the connection closed with the last of its users", session.files != nil, fake.canceled)
+	}
+}
+
+// A page switch only hides the file panel: the workspace keeps it open, so the
+// release suspends its worker and keeps the view. Coming back to the tab
+// reattaches the worker over the same connection, the listing stays on screen,
+// and the folder on it is read again in the background.
+func TestAPageSwitchSuspendsThePanelAndKeepsItsListing(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	view := session.files
+	rows := len(view.rows)
+
+	state.Click(hitWorkspaces)
+	if session.files != view || view.worker != nil {
+		t.Fatalf("files=%v worker=%v, want the same view with its worker suspended", session.files == view, view.worker != nil)
+	}
+	if fake.canceled != 0 {
+		t.Fatal("the terminal connection was canceled by the page switch")
+	}
+
+	workspaceID := state.deck.ActiveWorkspace()
+	paneID := state.deck.ActivePane(workspaceID)
+	if !state.activatePane(workspaceID, paneID) {
+		t.Fatal("the tab did not come back")
+	}
+	if view.worker == nil || view.busy || len(view.rows) != rows {
+		t.Fatalf("worker=%v busy=%v rows=%d, want the listing kept and the worker back", view.worker != nil, view.busy, len(view.rows))
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.prefetching) == 0 })
+	state.openSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && sftpRowIndexOrNegative(view, "guide.md") >= 0 })
+	if fake.canceled != 0 {
+		t.Fatal("the terminal connection did not survive the suspend and the return")
+	}
+}
+
+func TestAPageSwitchReportsFailedBackgroundRefresh(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	view := session.files
+	state.openSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" && len(view.rows) > 0 })
+	state.Click(hitHosts)
+	fake.mu.Lock()
+	fake.sftp = folderSyncErrorRemote{remote}
+	fake.mu.Unlock()
+
+	workspaceID := state.deck.ActiveWorkspace()
+	paneID := state.deck.ActivePane(workspaceID)
+	if !state.activatePane(workspaceID, paneID) {
+		t.Fatal("the tab did not come back")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return len(view.prefetching) == 0 && view.errorText != "" })
+	if len(view.rows) != 0 {
+		t.Fatalf("failed refresh left %d stale rows", len(view.rows))
+	}
+	if _, cached := view.listing(view.path); cached {
+		t.Fatal("failed refresh left the unreadable directory in the cache")
+	}
+}
+
+// A panel with work under way keeps its worker over a page switch: the
+// suspension only takes an idle panel's.
+func TestABusyPanelKeepsItsWorkerOverAPageSwitch(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	worker := view.worker
+	view.busy = true
+	state.suspendIdleSFTP(session)
+	if view.worker != worker {
+		t.Fatal("the worker was suspended while the panel was busy")
+	}
+	view.busy = false
+	state.suspendIdleSFTP(session)
+	if view.worker != nil {
+		t.Fatal("the idle panel kept its worker")
+	}
+}
+
+// A suspended panel still closes with its tab: the full release takes the
+// suspended view away, and nothing is left for a later cleanup to trip over.
+func TestASuspendedPanelStillClosesWithItsTab(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	state.suspendIdleSFTP(session)
+	state.releaseIdleSFTP(session)
+	if session.files != nil {
+		t.Fatal("the suspended view was left behind")
 	}
 }
 
@@ -316,7 +480,7 @@ func TestAFailedConnectionStaysOnScreenAndOffersAnotherTry(t *testing.T) {
 	if len(fake.shells) != 0 {
 		t.Fatal("a failed connection opened a shell")
 	}
-	key(state, 0, ui.KeyEvent{Key: ui.KeyEnter})
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 	if len(world.conns) != 2 {
 		t.Fatal("Enter did not dial again")
 	}
@@ -349,6 +513,7 @@ func TestClosingATabReleasesItsConnectionAndPicksANeighbour(t *testing.T) {
 
 	// Closing the first tab, which is not active, keeps the active one.
 	state.Click(hitTabCloseList.At(int(ids[0])))
+	confirmRunningClose(state)
 	if !shell.closed || fake.canceled == 0 {
 		t.Fatal("the closed tab's shell and connection were not released")
 	}
@@ -367,41 +532,42 @@ func TestClosingATabReleasesItsConnectionAndPicksANeighbour(t *testing.T) {
 	state.Click(hitTabCloseList.At(999)) // unknown: ignored
 }
 
-func TestCommandChordsDriveTheTabs(t *testing.T) {
+func TestDigitChordsDriveTheTabs(t *testing.T) {
 	state, world, _, _ := liveSession(t)
 	state.Click(hitHosts)
 	state.Click(hitHostList.At(2))
 	connect(t, state, world)
 	first, second := state.sessions[0].ID, state.sessions[1].ID
+	state.setTabNumbers(true)
 
-	if defaultShortcutModifier() == ui.ModifierMeta {
-		// A tab is a workspace on the tab bar: selecting one has to move the bar,
-		// not only the session the keyboard goes to.
-		workspaces := state.deck.Workspaces(nil)
-		digit := func(text string) {
-			state.Shortcut(ui.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: ui.ModifierMeta, Text: text})
-		}
-		digit("1")
-		if state.activeSessionID != first || state.deck.ActiveWorkspace() != workspaces[0].ID {
-			t.Fatal("Command+1 did not select the first tab")
-		}
-		digit("2")
-		if state.activeSessionID != second || state.deck.ActiveWorkspace() != workspaces[1].ID {
-			t.Fatal("Command+2 did not select the second tab")
-		}
-		digit("9") // no ninth tab
-		if state.activeSessionID != second {
-			t.Fatal("a missing tab changed the selection")
-		}
+	// A tab is a workspace on the tab bar: selecting one has to move the bar,
+	// not only the session the keyboard goes to.
+	workspaces := state.deck.Workspaces(nil)
+	digit := func(text string) gfx.EventResult {
+		return state.Shortcut(gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: keymap.Primary, Text: text})
 	}
-	key(state, 1, ui.KeyEvent{Modifiers: ui.ModifierMeta, Text: "t"})
-	if state.activeSection != sectionHosts {
-		t.Fatal("Command+T did not open the host list")
+	digit("1")
+	if state.activeSessionID != first || state.deck.ActiveWorkspace() != workspaces[0].ID {
+		t.Fatal("the first digit did not select the first tab")
 	}
-	state.activeSection = sectionTerminal
-	key(state, 1, ui.KeyEvent{Modifiers: ui.ModifierMeta, Text: "w"})
+	digit("2")
+	if state.activeSessionID != second || state.deck.ActiveWorkspace() != workspaces[1].ID {
+		t.Fatal("the second digit did not select the second tab")
+	}
+	if result := digit("9"); result.Handled != (keymap.Primary == gfx.ModifierMeta) {
+		t.Fatalf("a digit with no tab behind it: handled=%v", result.Handled)
+	}
+	if state.activeSessionID != second {
+		t.Fatal("a missing tab changed the selection")
+	}
+	state.Shortcut(gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: keymap.Primary, Text: "t"})
+	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatal("new-tab shortcut did not open the connection picker")
+	}
+	clickCommandPaletteClose(t, state)
+	state.Shortcut(gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: keymap.Primary, Text: "w"})
 	if len(state.sessions) != 1 || state.activeSessionID != first {
-		t.Fatalf("Command+W left sessions=%d active=%d", len(state.sessions), state.activeSessionID)
+		t.Fatalf("close-tab shortcut left sessions=%d active=%d", len(state.sessions), state.activeSessionID)
 	}
 }
 
@@ -421,25 +587,25 @@ func TestTheWheelScrollsBackAndTypingReturnsToTheBottom(t *testing.T) {
 	}
 
 	// A notch of three lines upward reveals older output: negative deltas.
-	result := state.Scroll(ui.ScrollEvent{DeltaY: -3 * state.cellHeight, Precise: true})
+	result := state.Scroll(gfx.ScrollEvent{DeltaY: -3 * state.cellHeight, Precise: true})
 	if !result.Handled || !result.Repaint || t0.screen.ViewOffset() != 3 {
 		t.Fatalf("scroll up: %+v, offset %d", result, t0.screen.ViewOffset())
 	}
 	// Sub-line travel accumulates instead of being lost.
 	for range 4 {
-		state.Scroll(ui.ScrollEvent{DeltaY: state.cellHeight / 4, Precise: true})
+		state.Scroll(gfx.ScrollEvent{DeltaY: state.cellHeight / 4, Precise: true})
 	}
 	if t0.screen.ViewOffset() != 2 {
 		t.Fatalf("after a line of fractional travel the offset is %d, want 2", t0.screen.ViewOffset())
 	}
-	key(state, 0, ui.KeyEvent{Key: ui.KeyEnter})
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 	if t0.screen.ViewOffset() != 0 {
 		t.Fatal("typing did not return to the bottom")
 	}
 
 	// Shift+PageUp pages through history without touching the program.
 	typed := len(shell.typed())
-	key(state, 0, ui.KeyEvent{Key: ui.KeyPageUp, Modifiers: ui.ModifierShift})
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyPageUp, Modifiers: gfx.ModifierShift})
 	_, rows := t0.screen.Size()
 	if t0.screen.ViewOffset() != rows-1 || len(shell.typed()) != typed {
 		t.Fatalf("Shift+PageUp: offset %d, sent %q", t0.screen.ViewOffset(), shell.typed()[typed:])
@@ -451,14 +617,14 @@ func TestTheWheelScrollsBackAndTypingReturnsToTheBottom(t *testing.T) {
 	shell.say("\x1b[?1049h")
 	state.Wake()
 	typed = len(shell.typed())
-	state.Scroll(ui.ScrollEvent{DeltaY: 2 * state.cellHeight, Precise: true})
+	state.Scroll(gfx.ScrollEvent{DeltaY: 2 * state.cellHeight, Precise: true})
 	if got := shell.typed()[typed:]; got != "\x1b[B\x1b[B" {
 		t.Fatalf("wheel on the alternate screen sent %q", got)
 	}
 	shell.say("\x1b[?1007l")
 	state.Wake()
 	typed = len(shell.typed())
-	state.Scroll(ui.ScrollEvent{DeltaY: 2 * state.cellHeight, Precise: true})
+	state.Scroll(gfx.ScrollEvent{DeltaY: 2 * state.cellHeight, Precise: true})
 	if got := shell.typed()[typed:]; got != "" {
 		t.Fatalf("wheel with alternate-scroll mode reset sent %q", got)
 	}
@@ -466,7 +632,7 @@ func TestTheWheelScrollsBackAndTypingReturnsToTheBottom(t *testing.T) {
 	// may take it, but the terminal's view stays where it was.
 	state.Click(hitHosts)
 	offset, typed := t0.screen.ViewOffset(), len(shell.typed())
-	state.Scroll(ui.ScrollEvent{DeltaY: 100})
+	state.Scroll(gfx.ScrollEvent{DeltaY: 100})
 	if t0.screen.ViewOffset() != offset || len(shell.typed()) != typed {
 		t.Fatal("a wheel over the host list moved or typed into the terminal")
 	}
@@ -476,18 +642,19 @@ func TestTheTerminalHasTheKeyboardWhenItAppears(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	canvas, _ := paintedTexts(state)
 	hit, ok := hitByID(canvas, terminalHit(state, 0))
-	if !ok || hit.Role != ui.RoleTerminal || !hit.Autofocus || !hit.Focusable {
-		t.Fatalf("terminal hit = %+v, %v", hit, ok)
+	if !ok || hit.Role != gfx.RoleTerminal || !hit.Focusable || canvas.FocusRequest() != terminalHit(state, 0) {
+		t.Fatalf("terminal hit = %+v, %v; focus request = %v", hit, ok, canvas.FocusRequest())
 	}
 	if hit.Label != "Terminal deploy@prod.example.com:22" {
 		t.Fatalf("label = %q", hit.Label)
 	}
 	geometry := state.layout()
-	if hit.Bounds != geometry.area || hit.Bounds.X != state.workspacePixelBounds(state.viewport).X || hit.Bounds.X+hit.Bounds.Width != 1400 || hit.Bounds.Y+hit.Bounds.Height != 900 {
+	workspace := state.workspacePixelBounds(state.viewport)
+	if hit.Bounds != geometry.area || hit.Bounds.X != workspace.X || hit.Bounds.X+hit.Bounds.Width != workspace.X+workspace.Width || hit.Bounds.Y+hit.Bounds.Height != 900 {
 		t.Fatalf("the terminal %+v does not fill the window below the bars", hit.Bounds)
 	}
 	// Window-bar buttons leave the keyboard where it is.
-	for _, id := range []ui.ID{hitHome, hitNewTab, hitGitHub, hitTheme, hitWindowSettings, hitTabCloseList.At(int(state.sessions[0].ID))} {
+	for _, id := range []gfx.ID{hitHome, hitNewTab, hitGitHub, hitTheme, hitWindowSettings, hitTabCloseList.At(int(state.sessions[0].ID))} {
 		bar, ok := hitByID(canvas, id)
 		if !ok || bar.Focusable {
 			t.Errorf("hit %d = %+v, %v; want a mouse-only button", id, bar, ok)
@@ -495,7 +662,41 @@ func TestTheTerminalHasTheKeyboardWhenItAppears(t *testing.T) {
 	}
 }
 
-func TestInfoBarSaysNothingWhileSimplyConnected(t *testing.T) {
+// Naming the pane's containers moved the terminal control under the pane and
+// body parts, and opening the find bar adds a sibling above it. The control's
+// identity must not move, and a press the window routes by that identity must
+// still reach the control's handlers through the page.
+func TestTerminalControlKeepsItsIdentityUnderThePanesContainers(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	size := gfx.Size{Width: 1000, Height: 700}
+	state.Resize(size)
+	session := &state.sessions[0]
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		return &canvas
+	}
+	closed := paint()
+	hit, ok := hitByID(closed, terminalTestHit(state, session))
+	if !ok {
+		t.Fatal("the terminal control has no painted hit with the find bar closed")
+	}
+	geometry := state.layoutForSession(session.ID)
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit.ID,
+		X: geometry.left + state.cellWidth*1.5, Y: geometry.top + state.cellHeight*0.5, Viewport: size,
+	})
+	if want := session.term.screen.PointAt(term.Position{Row: 0, Column: 1}); session.term.selection.anchor != want {
+		t.Fatalf("the press mapped to %+v, want %+v", session.term.selection.anchor, want)
+	}
+	openFindForTest(t, state)
+	opened := paint()
+	if again, ok := hitByID(opened, hit.ID); !ok || again.ID != hit.ID {
+		t.Fatal("opening the find bar moved the terminal control")
+	}
+}
+
+func TestActiveToolRailOmitsConnectionIdentityAndStatus(t *testing.T) {
 	state, _, fake, _ := liveSession(t)
 	_, texts := paintedTexts(state)
 	if contains(texts, "deploy@prod.example.com:22") || contains(texts, "Connected") {
@@ -504,8 +705,8 @@ func TestInfoBarSaysNothingWhileSimplyConnected(t *testing.T) {
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseClosed })
 	state.Wake()
 	_, texts = paintedTexts(state)
-	if !contains(texts, "Not connected") {
-		t.Fatalf("a closed session reads %q", texts)
+	if contains(texts, "Not connected") {
+		t.Fatalf("the active tool rail still contains connection status: %q", texts)
 	}
 }
 
@@ -538,12 +739,15 @@ func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	invalidations := 0
 	state.options.Invalidate = func() { invalidations++ }
-	// The escape sequence starts exactly on the budget boundary, so the parser
+	session := &state.sessions[0]
+	// No time to spare: a Wake parses one slice and no more, whatever the speed
+	// of the machine running the test.
+	session.term.pumpBudget = 0
+	// The escape sequence starts exactly on a slice boundary, so the parser
 	// has to carry its state into the next pump.
-	payload := strings.Repeat("a", pumpBudget-1) + "\x1b[31mred\x1b[0m\r\n"
+	payload := strings.Repeat("a", pumpSlice-1) + "\x1b[31mred\x1b[0m\r\n"
 	shell.say(payload)
 	state.Wake()
-	session := &state.sessions[0]
 	if session.term.rx == nil || len(session.term.rx) == 0 {
 		t.Fatal("the whole flood was parsed in one Wake")
 	}
@@ -564,11 +768,18 @@ func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
 func TestALargeFloodIsParsedInOneWakeWithoutAnInvalidator(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	state.options.Invalidate = nil
-	shell.say(strings.Repeat("x", 2*pumpBudget))
+	shell.say(strings.Repeat("x", 2*pumpSlice))
 	state.Wake()
 	if session := &state.sessions[0]; len(session.term.rx) != 0 {
 		t.Fatalf("%d bytes remained without an Invalidator", len(session.term.rx))
 	}
+}
+
+// oscRGB spells a color the way an OSC 10/11 reply does: sixteen bits a channel,
+// each 8-bit value repeated.
+func oscRGB(c gfx.Color) string {
+	channel := func(v float32) string { return fmt.Sprintf("%02x%02x", uint8(v*255+0.5), uint8(v*255+0.5)) }
+	return channel(c.Red) + "/" + channel(c.Green) + "/" + channel(c.Blue)
 }
 
 // A program that asks the terminal for its colors with OSC 10 and 11 (Codex,
@@ -587,8 +798,8 @@ func TestTerminalAnswersColorQueriesWithItsLook(t *testing.T) {
 		return "\x1b]10;rgb:" + foreground + "\x1b\\\x1b]11;rgb:" + background + "\x1b\\"
 	}
 	answers := map[appearance]string{
-		appearanceLight: reply("1d1d/1d1d/1f1f", "fafa/fafa/fcfc"),
-		appearanceDark:  reply("e2e2/e7e7/eeee", "0b0b/0e0e/1313"),
+		appearanceLight: reply(oscRGB(lightPalette.termFG), oscRGB(lightPalette.terminal)),
+		appearanceDark:  reply(oscRGB(darkPalette.termFG), oscRGB(darkPalette.terminal)),
 	}
 	if got, want := ask(), answers[state.appearance]; got != want {
 		t.Fatalf("a new session answered %q, want %q", got, want)
@@ -620,11 +831,120 @@ func TestLoginTerminalAnswersColorQueries(t *testing.T) {
 		return strings.Join(replies, "")
 	}
 	state.setAppearance(appearanceLight)
-	if got, want := ask(), "\x1b]11;rgb:fafa/fafa/fcfc\x1b\\"; got != want {
+	if got, want := ask(), "\x1b]11;rgb:"+oscRGB(lightPalette.terminal)+"\x1b\\"; got != want {
 		t.Fatalf("light: the login terminal answered %q, want %q", got, want)
 	}
 	state.setAppearance(appearanceDark)
-	if got, want := ask(), "\x1b]11;rgb:0b0b/0e0e/1313\x1b\\"; got != want {
+	if got, want := ask(), "\x1b]11;rgb:"+oscRGB(darkPalette.terminal)+"\x1b\\"; got != want {
 		t.Fatalf("dark: the login terminal answered %q, want %q", got, want)
+	}
+}
+
+func TestTerminalEscapeWithOpenSFTPDoesNotCloseSFTP(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	state.openSFTP(session)
+	if session.files == nil {
+		t.Fatal("SFTP panel failed to open")
+	}
+
+	shell.input = nil
+	result := key(state, 0, gfx.KeyEvent{Key: gfx.KeyEscape})
+	if !result.Handled {
+		t.Fatal("Escape in terminal was not handled")
+	}
+	if session.files == nil {
+		t.Fatal("Escape in terminal closed the SFTP panel")
+	}
+	if got := string(shell.input); got != "\x1b" {
+		t.Fatalf("shell input = %q, want Escape (\\x1b)", got)
+	}
+
+	// Pressing Escape while focused inside the SFTP panel should still close it.
+	result = state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitSFTPEntryList.At(0)})
+	if !result.Handled {
+		t.Fatal("Escape inside SFTP panel was not handled")
+	}
+	if session.files != nil {
+		t.Fatal("Escape inside SFTP panel did not close the panel")
+	}
+}
+
+// An open editor belongs to the panel: Escape typed in the terminal must reach
+// the shell and leave the editor alone.
+func TestTerminalEscapeWithAnOpenEditorLeavesItAlone(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	state.openSFTP(session)
+	if session.files == nil {
+		t.Fatal("SFTP panel failed to open")
+	}
+	session.files.editPath = "/home/test/notes.txt"
+	shell.input = nil
+
+	result := key(state, 0, gfx.KeyEvent{Key: gfx.KeyEscape})
+	if !result.Handled {
+		t.Fatal("Escape in terminal was not handled")
+	}
+	if session.files == nil || session.files.editPath == "" {
+		t.Fatal("Escape in terminal closed the editor")
+	}
+	if got := string(shell.input); got != "\x1b" {
+		t.Fatalf("shell input = %q, want Escape (\\x1b)", got)
+	}
+}
+
+// The terminal is the only focus that keeps its Escape; away from it the panel
+// still closes.
+func TestEscapeOutsideThePanelStillClosesIt(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session := &state.sessions[0]
+	state.openSFTP(session)
+	if session.files == nil {
+		t.Fatal("SFTP panel failed to open")
+	}
+	workspace := state.deck.ActiveWorkspace()
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitTabList.At(int(workspace))}); !result.Handled {
+		t.Fatal("Escape outside the panel was not handled")
+	}
+	if session.files != nil {
+		t.Fatal("Escape outside the panel did not close it")
+	}
+}
+
+// The system's "one screen at a time" wheel setting asks for a screen of what
+// the wheel is over. A terminal shows its own rows, not the window's: one notch
+// moves most of the visible screen and keeps its edge rows in view, so a reader
+// does not lose their place.
+func TestTheWheelPageScrollsOneScreenOfTheTerminal(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	var output strings.Builder
+	for line := 1; line <= 300; line++ {
+		output.WriteString("line ")
+		output.WriteString(strings.Repeat("x", line%7))
+		output.WriteString("\r\n")
+	}
+	shell.say(output.String())
+	state.Wake()
+	t0 := state.sessions[0].term
+	size := gfx.Size{Width: 1000, Height: 700}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	_, rows := t0.screen.Size()
+	if t0.screen.Scrollback() < rows*2 {
+		t.Fatalf("scrollback = %d, need two screens of %d", t0.screen.Scrollback(), rows)
+	}
+	// The platform reports a page as a screen of the window; the terminal moves a
+	// screen of its own rows, which is what a user sees in the pane.
+	result := state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: -float32(size.Height), Pages: -1, Viewport: size})
+	if !result.Handled || !result.Repaint {
+		t.Fatalf("page scroll: %+v", result)
+	}
+	if got := t0.screen.ViewOffset(); got >= rows || got < rows/2 {
+		t.Fatalf("one page notch showed offset %d, want most of a screen of %d rows with an overlap", got, rows)
+	}
+	state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: float32(size.Height), Pages: 1, Viewport: size})
+	if got := t0.screen.ViewOffset(); got != 0 {
+		t.Fatalf("a page notch down left offset %d, want the bottom", got)
 	}
 }

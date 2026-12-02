@@ -8,10 +8,12 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
@@ -19,19 +21,53 @@ import (
 
 // SessionInfo describes one open session for list_sessions.
 type SessionInfo struct {
-	ID      string // the handle a tool call passes as "session"
+	// HostID is the persistent catalog identity, never the runtime host number.
+	HostID    string
+	HostName  string
+	HostGroup string
+	ID        string // the handle a tool call passes as "session"
+	Title     string
+	Address   string
+	Active    bool
+	Ready     bool // a shell is open and can take commands, or a desktop is on show
+	// Desktop is the protocol of a remote desktop session ("VNC", "RDP"), empty
+	// for a terminal. A desktop has no shell: the desktop tools work it.
+	Desktop string
+}
+
+type HostInfo struct {
+	ID      string
 	Title   string
 	Address string
-	Active  bool
-	Ready   bool // a shell is open and can take commands
+}
+
+type HostLister interface {
+	Hosts(context.Context) ([]HostInfo, error)
+}
+
+// PermissionsRefresher is a backend that reads the hosts open to agents from
+// the saved state. A named interface makes the contract visible: a backend that
+// stops matching it fails at the assertion site, not in silence.
+type PermissionsRefresher interface {
+	RefreshPermissions(context.Context) error
 }
 
 // ExecResult is what a command printed and how it ended.
 type ExecResult struct {
-	Output    string
-	ExitCode  int
-	Truncated bool
-	TimedOut  bool
+	Output     string
+	ExitCode   int
+	Truncated  bool
+	TimedOut   bool
+	Retained   string
+	RetainLost bool
+	// SessionEnded means the terminal's shell went away before the command
+	// printed its completion marker: the shell exited, or the connection
+	// closed. ExitCode is then unknown, and nothing more can run in the
+	// session until the user reconnects.
+	SessionEnded bool
+	// ShellExitCode is the status the shell itself exited with when
+	// SessionEnded is set and the shell reported one, and -1 otherwise.
+	ShellExitCode int
 }
 
 // FileEntry is one SFTP directory entry.
@@ -47,6 +83,13 @@ type Backend interface {
 	Sessions(ctx context.Context) ([]SessionInfo, error)
 	ReadTerminal(ctx context.Context, args tools.TerminalReadArgs) (string, error)
 	Exec(ctx context.Context, args tools.TerminalExecArgs) (ExecResult, error)
+	// JobStart starts a command in the session and returns at once, giving the
+	// job id later calls use. Whether it runs in a terminal or on a connection
+	// of its own is the backend's. The job belongs to OutputOwner(ctx); JobPoll
+	// and JobStop refuse any other.
+	JobStart(ctx context.Context, args tools.TerminalStartArgs) (JobStatus, error)
+	JobPoll(ctx context.Context, args tools.TerminalPollArgs) (JobStatus, error)
+	JobStop(ctx context.Context, args tools.TerminalStopArgs) (JobStatus, error)
 	ListDir(ctx context.Context, args tools.SFTPListArgs) ([]FileEntry, error)
 	ReadFile(ctx context.Context, args tools.SFTPReadArgs) (data string, truncated bool, err error)
 	WriteFile(ctx context.Context, args tools.SFTPWriteArgs) error
@@ -81,23 +124,41 @@ const (
 	// ModeAuto skips questions up to the policy's level like ModeAsk but also
 	// runs medium actions; high and critical still ask.
 	ModeAuto
-	// ModeAllowAll skips approvals, including cross-connection approvals, but
-	// preserves explicit policy blocks. Callers
-	// must obtain explicit consent before enabling this mode.
+	// ModeAllowAll skips approvals, including for a referenced connection, but
+	// preserves explicit policy blocks. Callers must obtain explicit consent
+	// before enabling this mode.
 	ModeAllowAll
 )
 
 // Gate decides and runs tool calls.
 type Gate struct {
-	Backend  Backend
-	Policy   risk.Policy
+	// NotesEnabled makes the note tools reachable through a backend that
+	// implements NotesBackend: the in-app agent and the external servers that
+	// offer the library.
+	NotesEnabled bool
+	// NotesWriteFullAccess refuses note_edit outside ModeAllowAll. The external
+	// doors set it; the in-app agent leaves it false because its edits follow
+	// the user's explicit request, not the MCP access level.
+	NotesWriteFullAccess bool
+	Backend              Backend
+	Policy               risk.Policy
+	// Scope, when set, is the AutoUpTo of Policy that the user can change while
+	// the request runs: each decision reads it, so a change applies from the
+	// next action on. An approval already asked stays asked.
+	Scope    *Scope
 	Mode     Mode
 	Approver Approver // nil means nothing that needs approval can run
+	Outputs  *OutputStore
 	// Target is an in-app request's immutable default. References contains only
 	// sessions explicitly mentioned in this question. Nil Target retains the
 	// external MCP contract; references never change the default.
 	Target     *SessionInfo
 	References []SessionInfo
+	// Consent remembers the remote desktops whose screen the user agreed to
+	// send to the model. It outlives one call: the in-app assistant keeps one
+	// per request, the window's MCP server one for as long as it runs. Nil
+	// asks every time the policy asks.
+	Consent *Consent
 }
 
 func (g Gate) targetSession(session string) (string, error) {
@@ -126,8 +187,11 @@ const ConfirmWord = "CONFIRM"
 
 // Result is the text sent back to the model and whether it is an error.
 type Result struct {
-	Text    string
-	IsError bool
+	Text       string
+	IsError    bool
+	Structured json.RawMessage
+	// Images go back to the model with Text: the screen of a remote desktop.
+	Images []Image
 	// Denied is set when the user (or the mode) refused the action.
 	Denied bool
 }
@@ -144,7 +208,45 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	if g.Mode == ModeObserve && spec.Kind != tools.Read {
 		return Result{Text: "this connection is read-only: " + name + " is not allowed", IsError: true, Denied: true}
 	}
+	if name == tools.NameNoteQuery || name == tools.NameNoteEdit {
+		return g.runNotesTool(ctx, name, raw)
+	}
+	// A backend whose view of the world comes from the saved state refreshes it
+	// once per call, so every lookup within this call sees one consistent read.
+	// Notes never touch a host, so they skip the read.
+	if refresher, ok := g.Backend.(PermissionsRefresher); ok {
+		if err := refresher.RefreshPermissions(ctx); err != nil {
+			// Without a fresh permission set the gate cannot tell which hosts
+			// are open, so it refuses rather than run on a stale one.
+			return Result{Text: "the hosts open to agents could not be read: " + err.Error(), IsError: true}
+		}
+	}
+	if result, handled := g.runHostTool(ctx, name, raw); handled {
+		return result
+	}
+	if tools.IsDesktopTool(name) {
+		return g.runDesktopTool(ctx, name, raw)
+	}
+	if err := g.refuseDesktop(name, raw); err != nil {
+		return failure(err)
+	}
 	switch name {
+	case tools.NameListHosts:
+		if _, err := tools.DecodeListHosts(raw); err != nil {
+			return failure(err)
+		}
+		if g.Target != nil {
+			return Result{Text: "host listing is unavailable in a session-scoped request", IsError: true}
+		}
+		lister, ok := g.Backend.(HostLister)
+		if !ok {
+			return Result{Text: "host listing is unavailable", IsError: true}
+		}
+		hosts, err := lister.Hosts(ctx)
+		if err != nil {
+			return failure(err)
+		}
+		return Result{Text: formatHosts(hosts)}
 	case tools.NameListSessions:
 		if _, err := tools.DecodeListSessions(raw); err != nil {
 			return failure(err)
@@ -177,6 +279,39 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 			return failure(err)
 		}
 		return Result{Text: text}
+	case tools.NameToolOutputRead:
+		args, err := tools.DecodeToolOutputRead(raw)
+		if err != nil {
+			return failure(err)
+		}
+		if g.Outputs == nil {
+			return Result{Text: "output paging is unavailable", IsError: true}
+		}
+		item, data, next, err := g.Outputs.read(outputOwner(ctx), args)
+		if err != nil {
+			return failure(err)
+		}
+		sessions, err := g.Backend.Sessions(ctx)
+		if err != nil {
+			return failure(err)
+		}
+		allowed := false
+		for _, session := range sessions {
+			if session.ID == item.session && session.Ready {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return Result{Text: "the original session is no longer available", IsError: true}
+		}
+		page := struct {
+			Data       string `json:"data"`
+			NextOffset int    `json:"next_offset"`
+			EOF        bool   `json:"eof"`
+		}{data, next, next == len(item.data)}
+		structured, _ := json.Marshal(page)
+		return Result{Text: string(structured), Structured: structured}
 	case tools.NameSFTPList:
 		args, err := tools.DecodeSFTPList(raw)
 		if err != nil {
@@ -217,6 +352,12 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if err != nil {
 			return failure(err)
 		}
+		owner := outputOwner(ctx)
+		if g.Outputs != nil && owner != "" && args.Session == "" {
+			if args.Session, err = g.readySession(ctx); err != nil {
+				return failure(err)
+			}
+		}
 		if args.Session, err = g.targetSession(args.Session); err != nil {
 			return failure(err)
 		}
@@ -224,11 +365,53 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if denied := g.ask(ctx, name, tools.Exec, args.Session, args.Command, assessment); denied != nil {
 			return *denied
 		}
+		args.RetainOutput = g.Outputs != nil && owner != ""
 		result, err := g.Backend.Exec(ctx, args)
 		if err != nil {
 			return failure(err)
 		}
-		return Result{Text: formatExec(result), IsError: result.TimedOut}
+		text := formatExec(result)
+		var outputID string
+		if args.RetainOutput && result.Truncated && ctx.Err() == nil {
+			if result.RetainLost {
+				text += "\n[full output unavailable: capture incomplete or retention limit exceeded]"
+			} else {
+				if !utf8.ValidString(result.Retained) {
+					result.Retained = strings.ToValidUTF8(result.Retained, "�")
+				}
+				id, err := g.Outputs.save(owner, args.Session, result.Retained)
+				if err == nil {
+					outputID = id
+					text += "\n[full output available via tool_output_read; output_id: " + id + "; total_bytes: " + fmt.Sprint(len(result.Retained)) + "]"
+				} else {
+					text += "\n[full output unavailable: retention failed]"
+				}
+			}
+		}
+		response := Result{Text: text, IsError: result.TimedOut || result.SessionEnded}
+		if args.RetainOutput {
+			fields := struct {
+				Preview          string `json:"preview"`
+				OutputID         string `json:"output_id,omitempty"`
+				ExitCode         int    `json:"exit_code"`
+				Truncated        bool   `json:"truncated"`
+				TimedOut         bool   `json:"timed_out"`
+				SessionEnded     bool   `json:"session_ended"`
+				SourceOutputLost bool   `json:"source_output_lost"`
+				TotalBytes       *int   `json:"total_bytes,omitempty"`
+			}{Preview: result.Output, OutputID: outputID, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: result.TimedOut, SessionEnded: result.SessionEnded, SourceOutputLost: result.Truncated && outputID == ""}
+			if !result.Truncated {
+				total := len(result.Output)
+				fields.TotalBytes = &total
+			} else if outputID != "" {
+				total := len(result.Retained)
+				fields.TotalBytes = &total
+			}
+			response.Structured, _ = json.Marshal(fields)
+		}
+		return response
+	case tools.NameTerminalStart, tools.NameTerminalPoll, tools.NameTerminalStop:
+		return g.runJob(ctx, name, raw)
 	case tools.NameTerminalExecMany:
 		args, err := tools.DecodeTerminalExecMany(raw)
 		if err != nil {
@@ -240,6 +423,10 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 			}
 		}
 		return g.execMany(ctx, name, args)
+	case tools.NameRZSZUpload, tools.NameRZSZDownload:
+		return g.runRZSZ(ctx, name, raw)
+	case tools.NameRZSZStatus:
+		return g.runRZSZStatus(ctx, raw)
 	case tools.NameSFTPWrite:
 		args, err := tools.DecodeSFTPWrite(raw)
 		if err != nil {
@@ -285,6 +472,25 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		return Result{Text: "removed " + args.Path}
 	}
 	return Result{Text: "tool not implemented: " + name, IsError: true}
+}
+
+// readySession picks the session an exec without an explicit one runs in: the
+// active session if it is ready, else the first ready one.
+func (g Gate) readySession(ctx context.Context) (string, error) {
+	sessions, err := g.Backend.Sessions(ctx)
+	if err != nil {
+		return "", err
+	}
+	var chosen string
+	for _, session := range sessions {
+		if session.Ready && (chosen == "" || session.Active) {
+			chosen = session.ID
+			if session.Active {
+				break
+			}
+		}
+	}
+	return chosen, nil
 }
 
 // execMany runs one command on several sessions. The user is asked once, with
@@ -380,7 +586,7 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 			text.WriteString("[error: " + outcomes[index].err.Error() + "]")
 			continue
 		}
-		if outcomes[index].result.TimedOut {
+		if outcomes[index].result.TimedOut || outcomes[index].result.SessionEnded {
 			failed++
 		}
 		text.WriteString(formatExec(outcomes[index].result))
@@ -389,28 +595,33 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 }
 
 // ask applies the policy and, when needed, the user's answer. It returns nil
-// when the action may proceed and the result to send back otherwise.
+// when the action may proceed and the result to send back otherwise. The
+// request's locked target set decides which sessions a call may reach; the
+// risk policy alone decides whether it runs without asking, on the default and
+// on a referenced connection alike. An approval always names the target it is
+// about.
 func (g Gate) ask(ctx context.Context, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
+	return g.askAs(ctx, false, tool, kind, session, summary, assessment, otherSessions...)
+}
+
+// askAs is ask that, when always is set, asks whatever the scope allows to
+// run unasked; only full access and a policy block still decide alone.
+func (g Gate) askAs(ctx context.Context, always bool, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
 	policy := g.Policy
+	if g.Scope != nil {
+		policy.AutoUpTo = g.Scope.Level()
+	}
 	if g.Mode == ModeAuto && policy.AutoUpTo < risk.Medium {
 		policy.AutoUpTo = risk.Medium
 	}
 	decision := policy.Decide(assessment)
+	if always && decision == risk.DecisionAuto {
+		decision = risk.DecisionAsk
+	}
 	// Full access explicitly authorizes all reachable connections without an
 	// approval, including references; it never overrides a hard policy block.
 	if g.Mode == ModeAllowAll && decision != risk.DecisionBlock {
 		return nil
-	}
-	if g.Target != nil && decision == risk.DecisionAuto {
-		crossTarget := session != g.Target.ID
-		for _, id := range otherSessions {
-			crossTarget = crossTarget || id != g.Target.ID
-		}
-		// A reference alone is not permission to execute or modify that host.
-		// Use the existing approval even for low-risk cross-connection commands.
-		if crossTarget {
-			decision = risk.DecisionAsk
-		}
 	}
 	switch decision {
 	case risk.DecisionAuto:
@@ -490,9 +701,24 @@ func formatSessions(sessions []SessionInfo) string {
 		if s.Active {
 			active = " (active)"
 		}
-		fmt.Fprintf(&b, "%s: %s %s [%s]%s\n", s.ID, s.Title, s.Address, state, active)
+		kind := ""
+		if s.Desktop != "" {
+			kind = " [" + s.Desktop + " remote desktop: use desktop_screenshot and desktop_act]"
+		}
+		fmt.Fprintf(&b, "%s: %s %s [%s]%s%s %s\n", s.ID, s.Title, s.Address, state, active, kind, SessionHostMetadata(s))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func formatHosts(hosts []HostInfo) string {
+	if len(hosts) == 0 {
+		return "no hosts are open to agents"
+	}
+	var output strings.Builder
+	for _, host := range hosts {
+		fmt.Fprintf(&output, "%s: %s %s\n", host.ID, host.Title, host.Address)
+	}
+	return strings.TrimRight(output.String(), "\n")
 }
 
 func formatEntries(entries []FileEntry) string {
@@ -519,10 +745,24 @@ func formatExec(r ExecResult) string {
 	switch {
 	case r.TimedOut:
 		b.WriteString("[timed out; the command may still be running on the host]")
+	case r.SessionEnded && r.ShellExitCode >= 0:
+		fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+	case r.SessionEnded:
+		b.WriteString("[the terminal session ended before the command finished: the connection closed or the shell exited. Nothing more can run there until the user reconnects]")
+	case r.ExitCode < 0 && r.Truncated:
+		b.WriteString("[output truncated] [exit status unknown: the command returned to the prompt]")
+	case r.ExitCode < 0:
+		b.WriteString("[exit status unknown: the command returned to the prompt]")
 	case r.Truncated:
 		fmt.Fprintf(&b, "[output truncated] [exit status %d]", r.ExitCode)
 	default:
 		fmt.Fprintf(&b, "[exit status %d]", r.ExitCode)
 	}
 	return b.String()
+}
+
+// SessionHostMetadata is shared by tool output and attached terminal context.
+// An empty group with a nonempty host ID means the catalog root.
+func SessionHostMetadata(s SessionInfo) string {
+	return fmt.Sprintf("host_id=%q host_name=%q host_group=%q saved_host=%t", s.HostID, s.HostName, s.HostGroup, s.HostID != "")
 }

@@ -18,6 +18,12 @@ type Point struct {
 	Column int
 }
 
+// SetWordSeparators overrides the punctuation that separates words in selections.
+// An empty value keeps the default classification.
+func (t *Terminal) SetWordSeparators(separators string) {
+	t.wordSeparators = separators
+}
+
 // PointAt is the buffer point under a view position.
 func (t *Terminal) PointAt(position Position) Point {
 	return Point{Line: t.LineNumber(position.Row), Column: position.Column}
@@ -61,6 +67,40 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 	return result.String()
 }
 
+// BlockRange returns the cells of the rectangle between two buffer points: the
+// columns they span, on every line they span. Unlike SelectedRange, a
+// soft-wrapped row is a line of its own here, the way the rectangle shows it on
+// screen. Points beyond the retained lines clamp to them; a wide character is
+// kept whole when the rectangle starts on its second cell. Blank cells at the
+// right edge are dropped from each line, so a column copied out of a table keeps
+// its alignment without trailing spaces.
+func (t *Terminal) BlockRange(anchor, focus Point) string {
+	base, count := t.lineBase(), uint64(t.bufferLineCount())
+	if count == 0 {
+		return ""
+	}
+	anchor, focus = t.clampPoint(anchor, base, count), t.clampPoint(focus, base, count)
+	if focus.Line < anchor.Line {
+		anchor.Line, focus.Line = focus.Line, anchor.Line
+	}
+	from, to := min(anchor.Column, focus.Column), max(anchor.Column, focus.Column)
+
+	var result strings.Builder
+	result.Grow(int(min(focus.Line-anchor.Line+1, 1<<16)) * (to - from + 1))
+	for line := anchor.Line; line <= focus.Line; line++ {
+		if line > anchor.Line {
+			result.WriteByte('\n')
+		}
+		row := t.rowOf(t.bufferLine(int(line - base)))
+		start := from
+		if start > 0 && start < len(row.Cells) && row.Cells[start].Attr&WideTail != 0 {
+			start--
+		}
+		writeSelectedCells(&result, row, start, to)
+	}
+	return result.String()
+}
+
 // lineBase is the line number of retained-buffer index 0.
 func (t *Terminal) lineBase() uint64 {
 	if t.onAlt {
@@ -80,22 +120,54 @@ func pointLess(left, right Point) bool {
 }
 
 // WordBounds returns the inclusive run of like cells around position. Letters,
-// numbers, and underscores form words; spaces and punctuation form their own runs.
+// numbers, underscores and the punctuation that appears inside paths, addresses
+// and versions form words; spaces and the rest of the punctuation form their own
+// runs.
 func (t *Terminal) WordBounds(position Position) (Position, Position) {
 	position = t.clampPosition(position)
-	row := t.Row(position.Row)
-	column := position.Column
+	start, end := t.wordColumns(t.Row(position.Row), position.Column)
+	return Position{Row: position.Row, Column: start}, Position{Row: position.Row, Column: end}
+}
+
+// WordRange is WordBounds for a point of the retained buffer, which may lie
+// outside the view. Points beyond the retained lines clamp to them.
+func (t *Terminal) WordRange(point Point) (Point, Point) {
+	base, count := t.lineBase(), uint64(t.bufferLineCount())
+	if count == 0 {
+		return point, point
+	}
+	point = t.clampPoint(point, base, count)
+	start, end := t.wordColumns(t.rowOf(t.bufferLine(int(point.Line-base))), point.Column)
+	return Point{Line: point.Line, Column: start}, Point{Line: point.Line, Column: end}
+}
+
+// LineRange is the whole logical line holding point: every row the terminal
+// soft-wrapped it into, from the first cell of the first to the last cell of the
+// last. Points beyond the retained lines clamp to them.
+func (t *Terminal) LineRange(point Point) (Point, Point) {
+	base, count := t.lineBase(), uint64(t.bufferLineCount())
+	if count == 0 {
+		return point, point
+	}
+	point = t.clampPoint(point, base, count)
+	index := int(point.Line - base)
+	first, last := t.linkGroupStart(index), t.linkGroupEnd(index)-1
+	return Point{Line: base + uint64(first)}, Point{Line: base + uint64(last), Column: t.cols - 1}
+}
+
+// wordColumns is the inclusive column range of the run of like cells around column.
+func (t *Terminal) wordColumns(row Row, column int) (int, int) {
 	if column < len(row.Cells) && row.Cells[column].Attr&WideTail != 0 && column > 0 {
 		column--
 	}
-	kind := selectedCellKind(row.Cells, column)
+	kind := t.selectedCellKind(row.Cells, column)
 	start := column
 	for start > 0 {
 		previous := start - 1
 		if previous < len(row.Cells) && row.Cells[previous].Attr&WideTail != 0 && previous > 0 {
 			previous--
 		}
-		if selectedCellKind(row.Cells, previous) != kind {
+		if t.selectedCellKind(row.Cells, previous) != kind {
 			break
 		}
 		start = previous
@@ -103,13 +175,13 @@ func (t *Terminal) WordBounds(position Position) (Position, Position) {
 	end := column
 	for {
 		next := end + selectedCellWidth(row.Cells, end)
-		if next >= t.cols || selectedCellKind(row.Cells, next) != kind {
+		if next >= t.cols || t.selectedCellKind(row.Cells, next) != kind {
 			break
 		}
 		end = next
 	}
 	end += selectedCellWidth(row.Cells, end) - 1
-	return Position{Row: position.Row, Column: start}, Position{Row: position.Row, Column: min(end, t.cols-1)}
+	return start, min(end, t.cols-1)
 }
 
 func (t *Terminal) clampPosition(position Position) Position {
@@ -197,11 +269,26 @@ const (
 	cellPunctuation
 )
 
-func selectedCellKind(cells []Cell, column int) cellKind {
+// defaultWordCharacters are the punctuation marks that are part of a word
+// without any setting, so a double click takes a path, an address or a version
+// whole instead of one fragment of it. This is the set kitty has long used for
+// word selection (select_by_word_characters); whitespace and the rest of the
+// punctuation still end a word.
+const defaultWordCharacters = `:./\_~-@`
+
+func (t *Terminal) selectedCellKind(cells []Cell, column int) cellKind {
 	if column < 0 || column >= len(cells) || cells[column].R == 0 || unicode.IsSpace(cells[column].R) {
 		return cellBlank
 	}
-	if cells[column].R == '_' || unicode.IsLetter(cells[column].R) || unicode.IsNumber(cells[column].R) {
+	if t.wordSeparators != "" {
+		if strings.ContainsRune(t.wordSeparators, cells[column].R) {
+			return cellPunctuation
+		}
+		return cellWord
+	}
+	character := cells[column].R
+	if character == '_' || unicode.IsLetter(character) || unicode.IsNumber(character) ||
+		strings.ContainsRune(defaultWordCharacters, character) {
 		return cellWord
 	}
 	return cellPunctuation
@@ -242,4 +329,110 @@ func (t *Terminal) TokenAt(position Position) string {
 	text := t.SelectedText(Position{Row: position.Row, Column: start}, Position{Row: position.Row, Column: end})
 	text = strings.TrimLeft(text, "([{<\"'`")
 	return strings.TrimRight(text, ")]}>\"'`,;:!?.")
+}
+
+// maxUnderlinedRun bounds how many cells UnderlinedTextAt walks either way.
+const maxUnderlinedRun = 1024
+
+// UnderlinedTextAt returns the run of underlined text in one colour around a
+// visible cell: how a program marks a link it could not make a real one, as a
+// coding agent that thinks the terminal has no hyperlinks still underlines the
+// file name it would have linked. Unlike TokenAt the run may hold spaces, and it
+// follows soft wraps onto the rows before and after. It is empty when the cell
+// is not underlined.
+func (t *Terminal) UnderlinedTextAt(position Position) string {
+	position = t.clampPosition(position)
+	rows := make(map[int][]Cell, 3)
+	cells := func(row int) []Cell {
+		found, ok := rows[row]
+		if !ok {
+			found = t.Row(row).Cells
+			rows[row] = found
+		}
+		return found
+	}
+	start := cells(position.Row)
+	if position.Column >= len(start) {
+		return ""
+	}
+	mark := start[position.Column]
+	if mark.Attr&WideTail != 0 && position.Column > 0 {
+		mark = start[position.Column-1]
+	}
+	if mark.Attr&Underline == 0 || mark.R == 0 {
+		return ""
+	}
+	// A wide character's tail holds no character of its own and goes with it.
+	same := func(at Position) bool {
+		row := cells(at.Row)
+		if at.Column < 0 || at.Column >= len(row) {
+			return false
+		}
+		cell := row[at.Column]
+		return cell.Attr&WideTail != 0 || cell.R != 0 && cell.Attr&Underline != 0 && cell.FG == mark.FG
+	}
+	// A row that wraps early, before a wide character that did not fit, ends
+	// in blank cells; the run goes on after its last character.
+	lastCell := func(row int) int {
+		line := cells(row)
+		for column := min(len(line), t.cols) - 1; column >= 0; column-- {
+			if line[column].R != 0 || line[column].Attr&WideTail != 0 {
+				return column
+			}
+		}
+		return -1
+	}
+	wraps := func(row int) bool { return t.Row(row).Wrapped }
+	first, last := position, position
+	for steps := 0; steps < maxUnderlinedRun; steps++ {
+		previous := Position{Row: first.Row, Column: first.Column - 1}
+		if previous.Column < 0 {
+			if previous.Row == 0 || !wraps(previous.Row-1) {
+				break
+			}
+			previous = Position{Row: previous.Row - 1, Column: lastCell(previous.Row - 1)}
+		}
+		if !same(previous) {
+			break
+		}
+		first = previous
+	}
+	for steps := 0; steps < maxUnderlinedRun; steps++ {
+		next := Position{Row: last.Row, Column: last.Column + 1}
+		if next.Column >= t.cols || next.Column > lastCell(last.Row) && wraps(last.Row) {
+			if next.Row+1 >= t.rows || !wraps(last.Row) {
+				break
+			}
+			next = Position{Row: next.Row + 1, Column: 0}
+		}
+		if !same(next) {
+			break
+		}
+		last = next
+	}
+	// The text is read from the cells rather than as a selection would copy it,
+	// which drops the blanks at the end of a wrapped row: a space where the row
+	// wrapped is still part of a name.
+	var text strings.Builder
+	for row := first.Row; row <= last.Row; row++ {
+		from, to := 0, lastCell(row)
+		if row == first.Row {
+			from = first.Column
+		}
+		if row == last.Row {
+			to = last.Column
+		}
+		marks := t.Row(row).Marks
+		for column, line := from, cells(row); column <= to && column < len(line); column++ {
+			if cell := line[column]; cell.Attr&WideTail == 0 && cell.R != 0 {
+				text.WriteRune(cell.R)
+			}
+			for _, mark := range marks {
+				if int(mark.Col) == column {
+					text.WriteRune(mark.R)
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(text.String())
 }

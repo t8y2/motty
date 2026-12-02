@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,8 +10,9 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/gate"
+	"motty/internal/ai/llm"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -22,7 +24,7 @@ func (state *State) aiWatchTarget(ctx context.Context, run *aiRun, done <-chan s
 		state.aiPost(func(s *State) {
 			if s.ai.run == run {
 				s.ai.notice = s.messages.AIPanel.TargetUnavailable
-				run.cancel()
+				s.aiCancelRun(run)
 			}
 		})
 	}
@@ -41,8 +43,46 @@ var (
 const maxAITargets = 1 + maxMentions
 
 func aiSessionInfo(session *Session) gate.SessionInfo {
-	return gate.SessionInfo{ID: sessionHandle(session.ID), Title: session.Title, Address: session.Address,
-		Ready: session.term != nil && session.term.shell != nil && session.term.live && !session.term.ended}
+	info := gate.SessionInfo{ID: sessionHandle(session.ID), Title: session.Title, Address: session.Address}
+	if protocol := desktopProtocol(session); protocol != "" {
+		// A remote desktop is ready while its picture is live; the desktop
+		// tools work it, and it has no shell for the others.
+		info.Desktop, info.Ready = protocol, session.desk != nil && !session.desk.ended
+		return info
+	}
+	info.Ready = session.term != nil && session.term.shell != nil && session.term.live && !session.term.ended
+	return info
+}
+
+// desktopProtocol names the protocol of a remote desktop session, "" for any
+// other.
+func desktopProtocol(session *Session) string {
+	switch {
+	case session.desk != nil && session.desk.session != nil:
+		return session.desk.session.Info().Protocol
+	case session.host.Protocol == protocolVNC:
+		return "VNC"
+	case session.host.Protocol == protocolRDP:
+		return "RDP"
+	}
+	return ""
+}
+
+// Resolve identity through the current catalog, never a session alias or address.
+// The request backend captures this result so it remains fixed for that run.
+func (state *State) aiSessionInfo(session *Session) gate.SessionInfo {
+	info := aiSessionInfo(session)
+	id := session.savedCatalogID()
+	if id == "" || session.isLocal() {
+		return info
+	}
+	for _, host := range state.hosts {
+		if host.CatalogID == id {
+			info.HostID, info.HostName, info.HostGroup = id, host.Label, strings.TrimSpace(host.Group)
+			break
+		}
+	}
+	return info
 }
 
 // Until the first send/explicit choice only the visible terminal is a default.
@@ -51,14 +91,14 @@ func (state *State) aiTarget() gate.SessionInfo {
 	if state.ai.targetSet {
 		if state.ai.target.ID != "" {
 			if session, err := state.aiSession(state.ai.target.ID); err == nil {
-				return aiSessionInfo(session)
+				return state.aiSessionInfo(session)
 			}
 		}
 		return state.ai.target
 	}
 	if state.activeSection == sectionTerminal {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.term != nil {
-			return aiSessionInfo(session)
+			return state.aiSessionInfo(session)
 		}
 	}
 	return gate.SessionInfo{}
@@ -80,6 +120,64 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 		return target.Title
 	}
 	return target.Title + " · " + target.Address
+}
+
+// aiCallTargetLabel names the connections a tool call operates on when they are
+// not just this request's default. The tool card shows the label, so a call
+// that the risk policy runs without asking on another connection still says
+// where it ran. An explicit default is not repeated, and a call that only
+// reaches the default has no label.
+func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
+	var args struct {
+		Session  string   `json:"session"`
+		Sessions []string `json:"sessions"`
+	}
+	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return ""
+	}
+	handles := args.Sessions
+	if args.Session != "" {
+		handles = append([]string{args.Session}, handles...)
+	}
+	cross := false
+	for _, handle := range handles {
+		if handle != "" && handle != run.target.ID {
+			cross = true
+			break
+		}
+	}
+	if !cross {
+		return ""
+	}
+	labels := make([]string, 0, len(handles))
+	for _, handle := range handles {
+		if handle == "" {
+			continue // an omitted session is the default, which the card does not repeat
+		}
+		label, ok := state.aiCallHandleLabel(handle, run)
+		if !ok {
+			// The gate refuses a connection this request never named; the card
+			// does not pretend it is one of them.
+			return ""
+		}
+		labels = append(labels, label)
+	}
+	return strings.Join(labels, "; ")
+}
+
+// aiCallHandleLabel resolves one handle of a call in flight to the connection
+// it names. The gate has limited it to the default and the references; a
+// handle outside both is not a connection this request may act on.
+func (state *State) aiCallHandleLabel(handle string, run *aiRun) (string, bool) {
+	if handle == run.target.ID {
+		return state.aiTargetLabel(run.target), true
+	}
+	for _, reference := range run.references {
+		if reference.ID == handle {
+			return state.aiTargetLabel(reference), true
+		}
+	}
+	return "", false
 }
 
 // aiConversationTargetLabel names the connections a question was about: the
@@ -109,7 +207,7 @@ func (state *State) aiExtraTargets() []gate.SessionInfo {
 			continue
 		}
 		if session, err := state.aiSession(extra.ID); err == nil && session.term != nil {
-			live = append(live, aiSessionInfo(session))
+			live = append(live, state.aiSessionInfo(session))
 		}
 	}
 	return live
@@ -159,9 +257,9 @@ func (state *State) aiSetSelected(ids []uint32) {
 			continue
 		}
 		if state.ai.target.ID == "" {
-			state.ai.target = aiSessionInfo(session)
+			state.ai.target = state.aiSessionInfo(session)
 		} else {
-			state.ai.extras = append(state.ai.extras, aiSessionInfo(session))
+			state.ai.extras = append(state.ai.extras, state.aiSessionInfo(session))
 		}
 	}
 	state.ai.targetSet = true
@@ -197,7 +295,7 @@ func (state *State) aiRequestReferences(question string) []gate.SessionInfo {
 		if !ok || session.term == nil {
 			continue
 		}
-		info := aiSessionInfo(session)
+		info := state.aiSessionInfo(session)
 		if !slices.ContainsFunc(references, func(have gate.SessionInfo) bool { return have.ID == info.ID }) {
 			references = append(references, info)
 		}
@@ -215,7 +313,12 @@ func (state *State) aiTargetBackend(target gate.SessionInfo, references ...gate.
 		if !aiSessionInfo(session).Ready {
 			return errNoShell
 		}
-		binding := aiSessionBinding{info: info, terminal: session.term, done: session.term.shell.Done()}
+		binding := aiSessionBinding{info: info, terminal: session.term}
+		if session.desk != nil {
+			binding.terminal, binding.desk, binding.done = nil, session.desk, session.desk.session.Done()
+		} else {
+			binding.done = session.term.shell.Done()
+		}
 		select {
 		case <-binding.done:
 			return errNoShell
@@ -262,7 +365,13 @@ func (backend *aiBackend) session(handle string) (*Session, error) {
 		if err != nil {
 			return nil, err
 		}
-		if session.term != binding.terminal || !aiSessionInfo(session).Ready || session.term.shell.Done() != binding.done {
+		changed := !aiSessionInfo(session).Ready
+		if binding.desk != nil {
+			changed = changed || session.desk != binding.desk
+		} else {
+			changed = changed || session.term != binding.terminal || session.term.shell.Done() != binding.done
+		}
+		if changed {
 			return nil, errors.New("target connection changed or disconnected; send a new request after reconnecting")
 		}
 		select {
@@ -280,7 +389,7 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 	var panes [8]layoutcore.Pane
 	var ids []uint32
 	for _, pane := range state.deck.Panes(workspace, panes[:0]) {
-		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session.term != nil && aiSessionInfo(session).Ready {
+		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session.term != nil && desktopProtocol(session) == "" && aiSessionInfo(session).Ready {
 			ids = append(ids, session.ID)
 		}
 	}
@@ -290,7 +399,7 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 func (state *State) aiTargetOptions() []components.SelectItem {
 	m := state.messages.AIPanel
 	selected := state.aiSelectedIDs()
-	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0}}
+	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0, Icon: lucideIcons[iconTerminal]}}
 	for _, tab := range state.workspaceTabs {
 		ids := state.aiTabTerminals(tab.ID)
 		if len(ids) < 2 {
@@ -317,7 +426,7 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 		options = append(options, components.SelectItem{ID: hitAITargets.At(int(session.ID)),
 			Label: info.Title, Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
 			Selected: slices.Contains(selected, session.ID),
-			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.isDesktop())})
+			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)})
 	}
 	return options
 }
@@ -325,7 +434,7 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 // aiChooseTarget handles a click in the open target list: a connection or a
 // whole tab is ticked or unticked and the list stays open for the next one. The
 // first ticked connection is the default; unticking it promotes the next.
-func (state *State) aiChooseTarget(id ui.ID) bool {
+func (state *State) aiChooseTarget(id gfx.ID) bool {
 	if state.ai.run != nil {
 		return false
 	}
@@ -367,7 +476,7 @@ func (state *State) aiChooseTarget(id ui.ID) bool {
 
 // aiChooseOnlyTarget is what typing a name on the closed selector does: that
 // connection or tab becomes the whole selection.
-func (state *State) aiChooseOnlyTarget(id ui.ID) bool {
+func (state *State) aiChooseOnlyTarget(id gfx.ID) bool {
 	if state.ai.run != nil {
 		return false
 	}
@@ -384,7 +493,7 @@ func (state *State) aiChooseOnlyTarget(id ui.ID) bool {
 }
 
 // aiTargetRowSessions are the ready sessions a list row stands for.
-func (state *State) aiTargetRowSessions(id ui.ID) ([]uint32, bool) {
+func (state *State) aiTargetRowSessions(id gfx.ID) ([]uint32, bool) {
 	if index, ok := id.In(hitAITargets); ok {
 		session, exists := state.sessionByIDPointer(uint32(index))
 		if !exists || !aiSessionInfo(session).Ready {
@@ -400,19 +509,19 @@ func (state *State) aiTargetRowSessions(id ui.ID) ([]uint32, bool) {
 }
 
 // Keep the numeric disambiguator visible even when a long tab title is elided.
-func (panel *aiPanel) targetCaption(canvas *ui.Canvas, title string, size, width float32) string {
+func (panel *aiPanel) targetCaption(canvas *gfx.Canvas, title string, size, width float32) string {
 	if panel.targetTitle == title && panel.targetWidth == width && panel.targetFontSize == size {
 		return panel.targetValue
 	}
 	original, value := title, title
-	if canvas.TextWidthWeight(title, size, ui.WeightRegular) > width {
+	if canvas.TextWidthWeight(title, size, gfx.WeightRegular) > width {
 		suffix := ""
 		if at := strings.LastIndexByte(title, '-'); at >= 0 {
 			if number, err := strconv.Atoi(title[at+1:]); err == nil && number >= 2 {
 				suffix, title = title[at:], title[:at]
 			}
 		}
-		value = elide(canvas, title, size, ui.WeightRegular, max(width-canvas.TextWidthWeight(suffix, size, ui.WeightRegular), 0)) + suffix
+		value = elide(canvas, title, size, gfx.WeightRegular, max(width-canvas.TextWidthWeight(suffix, size, gfx.WeightRegular), 0)) + suffix
 	}
 	panel.targetTitle, panel.targetWidth, panel.targetFontSize, panel.targetValue = original, width, size, value
 	return value
@@ -421,16 +530,16 @@ func (panel *aiPanel) targetCaption(canvas *ui.Canvas, title string, size, width
 // aiTargetListWidth is the open list's width: as wide as its longest row needs
 // (item inset, icon, label and the tick), never beyond 320 or below the select's
 // own minimum.
-func aiTargetListWidth(canvas *ui.Canvas, options []components.SelectItem, size float32) float32 {
+func aiTargetListWidth(canvas *gfx.Canvas, options []components.SelectItem, size float32) float32 {
 	const chrome, minimum, maximum = 8 + 24 + 40 + 8, 176, 320 // inset, icon and gap, tick column, popup padding
 	widest := float32(0)
 	for _, option := range options {
-		widest = max(widest, canvas.TextWidthWeight(option.Label, size, ui.WeightRegular))
+		widest = max(widest, canvas.TextWidthWeight(option.Label, size, gfx.WeightRegular))
 	}
 	return min(max(widest+chrome, minimum), maximum)
 }
 
-func (state *State) paintAITargetSelect(canvas *ui.Canvas) {
+func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	panel, m := &state.ai.panel, state.messages.AIPanel
 	bounds := panel.targetBounds
 	if !state.aiPanelVisible() || bounds.Width <= 0 || state.modal != modalNone {
@@ -449,7 +558,7 @@ func (state *State) paintAITargetSelect(canvas *ui.Canvas) {
 		status := m.TargetConnected
 		session, err := state.aiTargetSession()
 		if err == nil {
-			icon = state.hostIconArt(session.host.Icon, session.host.System, session.host.isDesktop())
+			icon = state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)
 		}
 		if err != nil || !aiSessionInfo(session).Ready {
 			status = m.TargetDisconnected
@@ -460,39 +569,45 @@ func (state *State) paintAITargetSelect(canvas *ui.Canvas) {
 		hint = state.aiTargetLabel(target) + " · " + status
 		if more := state.aiExtraCount(); more > 0 {
 			more := " +" + strconv.Itoa(more)
-			moreWidth = canvas.TextWidthWeight(more, metrics.FontSizeS, ui.WeightRegular)
+			moreWidth = canvas.TextWidthWeight(more, metrics.FontSizeS, gfx.WeightRegular)
 			suffix = more
 			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + " · " + status
 		}
-		hint += ". " + m.TargetHint
+		hint += "\n" + m.TargetHint
 	}
 	const targetChromeWidth = float32(66) // select text insets, leading icon and chevron
 	// The selector sits in the composer among pills that are one type step below
 	// the message text, so it is the select's chip step rather than a field.
 	size := metrics.FontSizeS
-	bounds.Width = min(bounds.Width, max(108, canvas.TextWidthWeight(value, size, ui.WeightRegular)+moreWidth+targetChromeWidth))
+	bounds.Width = min(bounds.Width, max(108, canvas.TextWidthWeight(value, size, gfx.WeightRegular)+moreWidth+targetChromeWidth))
 	value = panel.targetCaption(canvas, value, size, bounds.Width-targetChromeWidth-moreWidth) + suffix
 	panel.targetBounds = bounds
 	var options []components.SelectItem
 	if panel.targetOpen {
 		options = state.aiTargetOptions()
 	}
-	below := max(state.viewport.Height-8-bounds.Y-bounds.Height-4, 0)
-	above := max(bounds.Y-windowBarHeight-8, 0)
-	height := min(float32(8+len(options)*32), max(above, below))
-	content := ui.Rect{X: bounds.X, Y: bounds.Y + bounds.Height + 4, Width: min(aiTargetListWidth(canvas, options, state.Theme().Metrics.FontSizeM), state.viewport.Width-16), Height: height}
-	content.X = min(max(content.X, 8), state.viewport.Width-8-content.Width)
-	if below < height {
-		content.Y = bounds.Y - height - 4
-	}
+	// The list opens below the selector, or above it with more room there, and
+	// is shortened to that room: the theme's popup rule, inside the window under
+	// its title bar.
+	area := gfx.Rect{Y: windowBarHeight, Width: state.viewport.Width, Height: max(state.viewport.Height-windowBarHeight, 0)}
+	content, _ := components.PlaceOverlay(bounds, gfx.Size{
+		Width: aiTargetListWidth(canvas, options, state.Theme().Metrics.FontSizeM), Height: float32(8 + len(options)*32),
+	}, area, components.OverlayPlacement{Side: components.OverlayBottom, Align: components.OverlayAlignStart, SideOffset: 4, Margin: 8, Fit: true})
 	// A narrow panel is a modal drawer. Its trigger must remain in that focus
-	// scope even though the menu is painted outside the body's clip.
+	// scope even though the menu is painted outside the body's clip. The trigger
+	// belongs to the drawer's layer, below dialogs and overlay menus, so an open
+	// menu above it does not have the trigger's text show through.
+	//
+	// Its own list still has to cover the drawer, which paints before the modal
+	// pass: the list stays on dialogLayer+1, between the drawer's text and a
+	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
+	// to the list instead of solving it.
 	layer := popupLayer
-	if state.aiReserve(state.deck.ActiveWorkspace(), state.viewport) == 0 {
+	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()
-		canvas.PushLayer(dialogLayer)
+		canvas.PushLayer(drawerLayer)
 		defer canvas.PopLayer()
 	}
 	theme := state.Theme()

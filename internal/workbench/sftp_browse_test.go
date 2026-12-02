@@ -14,8 +14,9 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 )
@@ -38,7 +39,7 @@ func TestSFTPBrowseMapsComponentsAcrossDifferentRoots(t *testing.T) {
 		{false, "/srv/web/../other", "", false},
 	} {
 		t.Run(fmt.Sprintf("%v/%s", tc.local, tc.input), func(t *testing.T) {
-			got, ok := browseCounterpart(tc.local, roots, tc.input)
+			got, ok := browseCounterpart(tc.local, roots, tc.input, "")
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("mapped to %q, %v; want %q, %v", got, ok, tc.want, tc.ok)
 			}
@@ -46,11 +47,11 @@ func TestSFTPBrowseMapsComponentsAcrossDifferentRoots(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		for _, remote := range []string{"/srv/web/CON", "/srv/web/a:b", `/srv/web/a\b`, "/srv/web/bad?name", "/srv/web/trailing.", "/srv/web/trailing "} {
-			if _, ok := browseCounterpart(false, roots, remote); ok {
+			if _, ok := browseCounterpart(false, roots, remote, ""); ok {
 				t.Fatal("unsafe Windows mapping", remote)
 			}
 		}
-		if _, ok := browseCounterpart(true, [2]string{`C:\web`, "/srv/web"}, `D:\web\images`); ok {
+		if _, ok := browseCounterpart(true, [2]string{`C:\web`, "/srv/web"}, `D:\web\images`, ""); ok {
 			t.Fatal("cross-volume mapping accepted")
 		}
 	}
@@ -245,7 +246,7 @@ func TestSFTPBrowseBookmarkNativeFieldsAndToggleAtDifferentScales(t *testing.T) 
 			state.setLanguage(i18n.Chinese)
 			view := host.windows[0].view
 			w.session.host.CatalogID = "native-bookmark"
-			click := func(id ui.ID) {
+			click := func(id gfx.ID) {
 				t.Helper()
 				w.window.Invalidate()
 				view.Driver().Pump()
@@ -279,8 +280,7 @@ func TestSFTPBrowseBookmarkNativeFieldsAndToggleAtDifferentScales(t *testing.T) 
 			if !w.bookmark.scopeOpen {
 				t.Fatal("scope select did not open")
 			}
-			view.Keys("down")
-			view.Keys("enter")
+			clickBookmarkMenuRow(t, w, view, state.messages.SFTPWindow.ProfileShared)
 			if !w.bookmark.shared || w.bookmark.scopeOpen || w.bookmark.fields[0].String() != originalName {
 				t.Fatal("scope selection discarded the profile draft")
 			}
@@ -290,15 +290,14 @@ func TestSFTPBrowseBookmarkNativeFieldsAndToggleAtDifferentScales(t *testing.T) 
 				t.Fatal("Escape closed the manager instead of its scope popup")
 			}
 			click(hitSFTPProfileScope)
-			view.Keys("up")
-			view.Keys("enter")
+			clickBookmarkMenuRow(t, w, view, state.messages.SFTPWindow.ProfileSite)
 			if w.bookmark.shared {
 				t.Fatal("scope select did not return to this connection")
 			}
 			click(hitSFTPBookmarkFields.At(0))
-			modifier := ui.ModifierControl
+			modifier := gfx.ModifierControl
 			if runtime.GOOS == "darwin" {
-				modifier = ui.ModifierMeta
+				modifier = gfx.ModifierMeta
 			}
 			view.Driver().ShortcutChord(modifier, 'a')
 			if err := view.Type("验收项目"); err != nil {
@@ -565,7 +564,7 @@ func TestSFTPBrowseIntegratesWithIndependentFiltersAndHeaderMenus(t *testing.T) 
 	}
 	// Explicit paths still navigate when a counterpart is filtered out.
 	dualClickID(t, view, sftpWindowPath[0])
-	if _, err := view.Driver().ShortcutChord(defaultShortcutModifier(), 'a'); err != nil {
+	if _, err := view.Driver().ShortcutChord(keymap.Primary, 'a'); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Type(filepath.Join(dir, "docs")); err != nil {
@@ -582,9 +581,9 @@ func TestSFTPBrowseIntegratesWithIndependentFiltersAndHeaderMenus(t *testing.T) 
 		t.Fatal(err)
 	}
 	dualClickID(t, view, sftpWindowMore[0])
-	dualHit(t, view, sftpWindowNewFolder[0])
-	dualHit(t, view, sftpWindowFilterToggle[0])
-	dualHit(t, view, sftpWindowHeaderHidden[0])
+	for _, id := range []gfx.ID{sftpWindowNewFolder[0], sftpWindowFilterToggle[0]} {
+		dualHitLabel(t, view, w.headerMenuRowLabel(0, id))
+	}
 	if err := view.Keys("escape"); err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +591,7 @@ func TestSFTPBrowseIntegratesWithIndependentFiltersAndHeaderMenus(t *testing.T) 
 	w.window.Invalidate()
 	view.Driver().Pump()
 	view.Rest()
-	for _, id := range []ui.ID{sftpWindowUp[0], sftpWindowRefresh[0], sftpWindowHidden[0], hitSFTPLocationProfiles, hitSFTPBrowseSync, sftpWindowMore[0]} {
+	for _, id := range []gfx.ID{sftpWindowUp[0], sftpWindowRefresh[0], sftpWindowHidden[0], hitSFTPLocationProfiles, hitSFTPBrowseSync, sftpWindowMore[0]} {
 		bounds := dualHit(t, view, id)
 		if bounds.X < w.ui.list[0].X-2 || bounds.X+bounds.Width > w.ui.list[0].X+w.ui.list[0].Width+2 {
 			t.Fatal("local toolbar overflowed a narrow pane", id, bounds)
@@ -639,6 +638,30 @@ func TestSFTPProfileScopeChangesPersistWithoutDuplicatingOrOverfilling(t *testin
 	}
 }
 
+// The pane header decides whether the profile menu can open while it paints,
+// so it counts instead of building the list. Both must name the same profiles,
+// and the count must not allocate.
+func TestSFTPVisibleProfileCountMatchesTheListWithoutAllocating(t *testing.T) {
+	state, w, _, _, dir := dualSFTPFixture(t, 1)
+	w.session.host.CatalogID = "count-profiles"
+	state.sftpBookmarks = []sftpBookmark{
+		{host: "count-profiles", name: "项目", local: dir, path: "/home/test"},
+		{host: "count-profiles", path: "/home/test"},           // nothing names it, so it is not offered
+		{host: "another-host", name: "别处", path: "/home/test"}, // another connection's own profile
+		{shared: true, name: "共享", path: "/var/log"},
+	}
+	offered := w.visibleProfiles()
+	if count := w.visibleProfileCount(); count != len(offered) {
+		t.Fatalf("counted %d profile(s), listed %d", count, len(offered))
+	}
+	if len(offered) != 2 {
+		t.Fatalf("offered profiles = %+v, want the named one and the shared one", offered)
+	}
+	if allocs := testing.AllocsPerRun(50, func() { _ = w.visibleProfileCount() }); allocs != 0 {
+		t.Errorf("counting the profiles allocates %v times", allocs)
+	}
+}
+
 func TestSFTPLocationProfileListScrollSelectionRenameAndDeletion(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1)
 	view := host.windows[0].view
@@ -650,10 +673,11 @@ func TestSFTPLocationProfileListScrollSelectionRenameAndDeletion(t *testing.T) {
 	w.window.Invalidate()
 	view.Driver().Pump()
 	view.Rest()
-	if w.bookmark.area.MaxOffsetY <= 0 {
+	if w.bookmark.scroll == nil || w.bookmark.scroll.Max() <= 0 {
 		t.Fatal("profiles did not scroll")
 	}
-	view.Scroll(ui.ScrollEvent{X: w.bookmark.list.X + 10, Y: w.bookmark.list.Y + 10, DeltaY: 10000})
+	first := dualHit(t, view, hitSFTPProfileItems.At(0))
+	view.Scroll(gfx.ScrollEvent{X: first.X + 10, Y: first.Y + 10, DeltaY: 10000})
 	w.window.Invalidate()
 	view.Driver().Pump()
 	view.Rest()

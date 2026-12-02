@@ -4,13 +4,13 @@
 # those same notes, and the draft release is created from them by whoever pushes
 # the tag — this workflow waits for that draft before it builds anything. The
 # macOS packages are built on a Mac and signed, notarized and stapled when the
-# secrets below are set;
-# the Linux and Windows ones are cross-built on Ubuntu, with the Windows programs
-# and installer signed when a certificate is set. Without a secret the matching
-# step simply does not sign.
+# secrets below are set; the Linux ones are cross-built on Ubuntu. The Windows
+# ones are built on a Windows runner, so a certificate whose key lives in a cloud
+# signing service can sign the programs and installers there. Without a secret
+# the matching step simply does not sign.
 #
 # The tag is the approval: *Checksums* refuses the release unless it is exactly
-# the fourteen assets, its SHA256SUMS matches the files, every signature verifies
+# the eighteen assets, its SHA256SUMS matches the files, every signature verifies
 # against the key compiled into the app, and the notes name the Viva frame that
 # was built. *Publish* then copies the packages to the mirror, publishes that
 # verified draft, and flips the update feed last, so nothing public ever points
@@ -141,7 +141,7 @@ jobs:
       matrix:
         include:
           - { name: macOS, os: macos-15, platforms: mac }
-          - { name: Linux and Windows, os: ubuntu-24.04, platforms: "linux,windows" }
+          - { name: Linux, os: ubuntu-24.04, platforms: linux }
     steps:
       # Motty builds against the Viva checkout beside it (replace viva => ../viva).
       - uses: actions/checkout@v7
@@ -158,10 +158,6 @@ jobs:
         with:
           go-version-file: motty/go.mod
           cache-dependency-path: motty/go.sum
-
-      - name: Install NSIS and osslsigncode, for the Windows installer and its signature
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y nsis osslsigncode
 
       # A signed but un-notarized image would be blocked by Gatekeeper all the same,
       # so a certificate without notary credentials stops the build here.
@@ -187,16 +183,6 @@ jobs:
           echo "::error::APPLE_CERTIFICATE is set but there are no notarization credentials: set APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID, or APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER"
           exit 1
 
-      - name: Note an unsigned Windows build
-        if: runner.os == 'Linux'
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
-        run: |
-          if [ -z "$WINDOWS_CERTIFICATE" ] && [ -z "$WINDOWS_SIGN_COMMAND" ]; then
-            echo "::warning::No WINDOWS_CERTIFICATE or WINDOWS_SIGN_COMMAND: the Windows packages will not be signed"
-          fi
-
       # notarytool reads an API key from a file; the secret holds its contents.
       - name: Write the notary API key
         if: runner.os == 'macOS'
@@ -220,19 +206,26 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          # Windows: a .pfx as base64, or a command for a key in a signing service.
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
           # The minisign key the updater checks; the packages are signed with it
           # before they are uploaded.
           MOTTY_UPDATE_SIGNING_KEY: ${{ secrets.MOTTY_UPDATE_SIGNING_KEY }}
         working-directory: motty
         run: tools/release.sh --platforms "${{ matrix.platforms }}" --viva-ref "${{ needs.viva.outputs.commit }}" --ref "$GITHUB_SHA" --upload "$GITHUB_REF_NAME"
 
+  # The Windows programs and installers are built and signed on a Windows runner;
+  # see windows-package.yml, which windows-package-check.yml also runs.
+  build-windows:
+    name: Windows
+    needs: [release-ready, viva]
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      viva: ${{ needs.viva.outputs.commit }}
+      upload: true
+    secrets: inherit
+
   checksums:
     name: Checksums
-    needs: [build, viva]
+    needs: [build, build-windows, viva]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -268,13 +261,21 @@ jobs:
 
   publish:
     name: Publish
-    needs: checksums
+    needs: [checksums, viva]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # The package managers are updated by their own workflow so it can be run
+      # again for a tag without rebuilding anything; dispatching it needs this.
+      actions: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
 
       - name: Fetch the verified packages
         env:
@@ -315,4 +316,79 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # The Viva feed is published beside the existing one; without the key
+          # only the existing feed is written, which is what old versions read.
+          MOTTY_VIVA_UPDATE_KEY: ${{ secrets.MOTTY_VIVA_UPDATE_KEY }}
+          VIVA_REF: ${{ needs.viva.outputs.commit }}
         run: tools/mirror-release.sh "$GITHUB_REF_NAME" --announce --dir "$RUNNER_TEMP/release"
+
+      # The tap and the Scoop bucket are what `brew` and `scoop` hand out, so
+      # they follow the packages and the mirror rather than leading them. The
+      # run is separate so a broken manifest can be fixed by running Packages
+      # for the tag; nothing here depends on it having finished.
+      - name: Update the package managers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run packages.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF_NAME" \
+            -f tag="$GITHUB_REF_NAME"
+
+  # The CNB copy follows publication, never leads it: the packages are verified
+  # and public before anything reads them again. A repository without the token
+  # says so and skips this job rather than failing a release over a mirror that
+  # is not set up; an upload that fails still turns the run red.
+  cnb:
+    name: Copy the release to CNB
+    # The destination is fixed to the upstream repository, so a fork must never
+    # publish there, even with the secret mirrored.
+    if: github.repository == 't8y2/motty'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check the mirror is configured
+        id: configured
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -n "$CNB_TOKEN" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::CNB_TOKEN is not set; this release is not copied to CNB"
+          fi
+
+      - name: Copy the release to CNB
+        if: steps.configured.outputs.value == 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          CNB_UPLOAD_CONCURRENCY: "3"
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cnb"
+          mkdir -p "$dir/assets"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,name,body,targetCommitish,isPrerelease > "$dir/release.json"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$dir/assets"
+          # The signed feed and its signature are what an installation set to
+          # CNB checks; they are not release assets, so take the copy the
+          # announce step just wrote. Refuse a feed that names another version.
+          curl -fsSL https://dl.motty.page/viva/latest.json -o "$dir/assets/latest.json"
+          version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["latest"]["version"])' "$dir/assets/latest.json")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::the announced feed is for $version, not $GITHUB_REF_NAME"
+            exit 1
+          fi
+          curl -fsSL https://dl.motty.page/viva/latest.json.sig -o "$dir/assets/latest.json.sig"
+          # --feed also copies the delta patches the feed lists, which are
+          # published to the official mirror only, so a CNB install updates
+          # incrementally too.
+          node tools/sync-cnb-release.mjs --github-release "$dir/release.json" --assets-dir "$dir/assets" \
+            --feed "$dir/assets/latest.json" --make-latest

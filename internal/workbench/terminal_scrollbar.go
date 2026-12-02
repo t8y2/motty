@@ -4,63 +4,115 @@ import (
 	"math"
 	"time"
 
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/gfx"
 )
-
-// hitTerminalBar is the scrollbar of a terminal that has scrollback. It is only
-// drawn while the view moves or the pointer is over it, but its track always
-// takes hits, so moving to the right edge brings it back.
-var hitTerminalBar = tree.Sub(shellHits, tree.Name("terminal-bar"))
 
 // terminalBarLinger is how long the scrollbar stays after the view last moved.
 const terminalBarLinger = 1000 * time.Millisecond
 
-// scrollbarSession finds the session whose terminal owns a scrollbar hit.
-func (state *State) scrollbarSession(hit ui.ID) *Session {
-	if hit.Scope() != hitTerminalBar {
-		return nil
+type scrollbarSize uint8
+
+const (
+	scrollbarWide scrollbarSize = iota
+	scrollbarMedium
+	scrollbarThin
+)
+
+func (s scrollbarSize) String() string {
+	switch s {
+	case scrollbarThin:
+		return "thin"
+	case scrollbarMedium:
+		return "medium"
+	default:
+		return ""
 	}
-	for index := range state.sessions {
-		if state.sessions[index].ID == uint32(item(hit)) {
-			return &state.sessions[index]
-		}
-	}
-	return nil
 }
 
-// terminalOrBarSession finds the session whose terminal, or whose terminal's
-// scrollbar, owns a hit: the places a pointer or wheel over the terminal lands.
-func (state *State) terminalOrBarSession(hit ui.ID) *Session {
-	if session := state.terminalSession(hit); session != nil {
-		return session
+func scrollbarSizeFromString(value string) scrollbarSize {
+	switch value {
+	case "thin":
+		return scrollbarThin
+	case "medium":
+		return scrollbarMedium
+	default:
+		return scrollbarWide
 	}
-	return state.scrollbarSession(hit)
 }
 
-// terminalScrollbarShown reports whether the terminal has history to scroll
-// through. The alternate screen has none, and a synchronized update is a frozen
-// picture of the screen, not a place to move in.
+func (s scrollbarSize) pixels() float32 {
+	switch s {
+	case scrollbarThin:
+		return 4
+	case scrollbarMedium:
+		return 6
+	default:
+		return base.ScrollAreaBarSize
+	}
+}
+
+// terminalScrollbarShown reports whether the presented terminal has history to
+// scroll through. The alternate screen has none; during a synchronized update
+// the bar stays visible against the held snapshot so progress bars using DEC
+// mode 2026 do not flicker the scrollbar or drop its fade animation.
 func (t *terminal) terminalScrollbarShown() bool {
-	return t.sync == nil && !t.presentedAltScreen() && t.screen.Scrollback() > 0
+	return !t.presentedAltScreen() && t.presentedScrollback() > 0
 }
 
-// terminalScrollArea is the terminal's text as a scroll area: the history above
-// the screen and the screen itself, one cell height per line. It paints only the
-// bar, over the right edge of the grid, in the terminal's own colors since the
-// application theme has no say in what the terminal's ground looks like. A nil
-// canvas gives the geometry alone. fade scales the bar's opacity, 0 being
-// hidden.
-func (state *State) terminalScrollArea(canvas *ui.Canvas, session *Session, area ui.Rect, fade float32) components.ScrollArea {
-	screen := session.term.screen
-	history := float32(screen.Scrollback()) * state.cellHeight
+// paintTerminalScrollbar paints the bar over the right edge of the grid, in the
+// terminal's own colors since the application theme has no say in what the
+// terminal's ground looks like. fade scales the bar's opacity, 0 being hidden.
+func (state *State) paintTerminalScrollbar(canvas *gfx.Canvas, session *Session, geometry terminalGeometry) {
+	if !session.term.terminalScrollbarShown() || state.cellHeight <= 0 {
+		return
+	}
+	fade := state.terminalBarFade(canvas, session)
 	theme := state.Theme()
 	theme.Border = withAlpha(state.termPal.termFG, 0.22*fade)
 	theme.MutedForeground = withAlpha(state.termPal.termFG, 0.55*fade)
-	id := hitTerminalBar.At(int(session.ID))
-	return components.BeginScrollArea(canvas, theme, area, ui.Size{Width: area.Width, Height: area.Height + history}).
-		Offset(0, float32(screen.Scrollback()-screen.ViewOffset())*state.cellHeight).
-		VerticalScrollbar(id, state.messages.Tools.ScrollbarLabel, "")
+	session.term.pageIdentity(session.ID)
+	id := session.term.parts.At(terminalPartScrollbar)
+	bar := state.terminalScrollGeometry(session, geometry.area)
+	paintScrollbarBar(canvas, theme, bar, true, id, state.messages.Tools.ScrollbarLabel, "", true, false)
+	state.dragTerminalScrollbar(canvas, session, geometry)
+}
+
+// dragTerminalScrollbar hands the press on the bar to viva's scrollbar: a press on
+// the thumb drags it, and a press beside it pages towards the pointer, one page at
+// a time, repeating while it is held and stopping when the thumb reaches the
+// pointer. The terminal keeps its view in the screen, so the gesture's offset is
+// read back as rows and applied there.
+func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, geometry terminalGeometry) {
+	t := session.term
+	if state.modal != modalNone || state.activeSection != sectionTerminal || state.cellHeight <= 0 {
+		return
+	}
+	screen := t.screen
+	// The bar's own geometry already relates the content to the viewport the way
+	// LayoutScrollArea measured them, padding included, so the gesture reads the
+	// same numbers the bar was painted with instead of counting rows again.
+	area := state.terminalScrollGeometry(session, geometry.area)
+	t.scrollDrag.Content = area.Content.Height
+	t.scrollDrag.Viewport = area.Viewport.Height
+	t.scrollDrag.Offset = area.OffsetY
+	before := t.scrollDrag.Offset
+	frame := base.Frame{Surface: canvas}
+	frame.DragScrollbar(&t.scrollDrag, t.parts.At(terminalPartScrollbar), area, base.AxisY)
+	if t.scrollDrag.Offset == before {
+		// The gesture did not move the thumb, so there is nothing to apply.
+		// Reading the offset back anyway would relate the presented snapshot
+		// to the live scrollback. While a synchronized update holds a frame
+		// the two grow apart: history inserted behind the held frame (a
+		// program streaming output with DEC 2026) would scroll the live view
+		// back by that many lines and leave the program's input line out of
+		// sight.
+		return
+	}
+	rows := int(math.Round(float64(t.scrollDrag.Offset / state.cellHeight)))
+	if want := screen.Scrollback() - rows; want != screen.ViewOffset() {
+		screen.Scroll(want - screen.ViewOffset())
+	}
 }
 
 // terminalBarFade is how opaque the scrollbar is in this frame. The bar is lit
@@ -68,13 +120,14 @@ func (state *State) terminalScrollArea(canvas *ui.Canvas, session *Session, area
 // dragged, and fades out when the pointer leaves. A view moved by the keyboard
 // lights it for terminalBarLinger, since the pointer may be elsewhere. It asks
 // for the frame that starts the fade.
-func (state *State) terminalBarFade(canvas *ui.Canvas, session *Session) float32 {
+func (state *State) terminalBarFade(canvas *gfx.Canvas, session *Session) float32 {
 	t := session.term
-	id := hitTerminalBar.At(int(session.ID))
+	session.term.pageIdentity(session.ID)
+	id := session.term.parts.At(terminalPartScrollbar)
 	now := canvas.Now()
-	offset := t.screen.ViewOffset()
+	offset := t.presentedViewOffset()
 	hovered := canvas.Hovered()
-	over := t.barDragging || canvas.Pressed() == id || hovered == id || hovered == hitTerminalList.At(int(session.ID))
+	over := t.scrollDrag.Dragging() || canvas.Pressed() == id || hovered == id || hovered == session.term.controlID
 	if offset != t.barOffset {
 		t.barOffset, t.barSince, t.barLit = offset, now, true
 	}
@@ -89,72 +142,18 @@ func (state *State) terminalBarFade(canvas *ui.Canvas, session *Session) float32
 			t.barLit = false
 		}
 	}
-	return canvas.Animate(id, 0, target, ui.DefaultMotion())
+	return canvas.Animate(id, 0, target, gfx.DefaultMotion())
 }
 
-func (state *State) paintTerminalScrollbar(canvas *ui.Canvas, session *Session, geometry terminalGeometry) {
-	if !session.term.terminalScrollbarShown() || state.cellHeight <= 0 {
-		return
-	}
-	fade := state.terminalBarFade(canvas, session)
-	area := state.terminalScrollArea(canvas, session, geometry.area, fade)
-	area.EndContent()
-}
-
-// terminalScrollbarPointer drags the thumb and pages when the track beside it is
-// pressed.
-func (state *State) terminalScrollbarPointer(event ui.PointerEvent) (ui.EventResult, bool) {
-	session := state.scrollbarSession(event.Target)
-	if session == nil || session.term == nil || state.cellHeight <= 0 {
-		return ui.EventResult{}, false
-	}
+// terminalScrollGeometry is the terminal bar's geometry without painting it.
+// The bar is as thick as the full-size scroll area the component draws.
+func (state *State) terminalScrollGeometry(session *Session, area gfx.Rect) base.ScrollAreaGeometry {
 	t := session.term
-	if state.modal != modalNone || state.activeSection != sectionTerminal || !t.terminalScrollbarShown() {
-		t.barDragging = false
-		return ui.EventResult{}, false
-	}
-	layout := terminalLayoutWithInfoBar(event.Viewport, state.cellWidth, state.cellHeight, state.terminalInfoBarHeight(session.ID), state.padding())
-	geometry := state.terminalScrollArea(nil, session, layout.area, 1).Geometry()
-	switch event.Kind {
-	case ui.PointerDown:
-		if event.Button != ui.PointerButtonPrimary && event.Button != ui.PointerButtonNone {
-			return ui.EventResult{}, false
-		}
-		thumb := geometry.VerticalThumb
-		switch {
-		case event.Y < thumb.Y:
-			return state.scrollTerminalView(t, layout.rows-1), true
-		case event.Y >= thumb.Y+thumb.Height:
-			return state.scrollTerminalView(t, -(layout.rows - 1)), true
-		}
-		t.barDragging = true
-		t.barGrab = event.Y - thumb.Y
-		return ui.EventResult{Handled: true, Repaint: true}, true
-	case ui.PointerMove, ui.PointerUp:
-		if !t.barDragging {
-			return ui.EventResult{}, false
-		}
-		offset := geometry.VerticalOffsetForThumb(event.Y - t.barGrab)
-		line := int(math.Round(float64(offset / state.cellHeight)))
-		result := state.scrollTerminalView(t, t.screen.Scrollback()-line-t.screen.ViewOffset())
-		if event.Kind == ui.PointerUp {
-			t.barDragging = false
-		}
-		return result, true
-	case ui.PointerExit:
-		if !t.barDragging {
-			return ui.EventResult{}, false
-		}
-		t.barDragging = false
-		return ui.EventResult{Handled: true}, true
-	}
-	return ui.EventResult{}, false
-}
-
-// scrollTerminalView moves the view by lines, positive going back into history.
-func (state *State) scrollTerminalView(t *terminal, lines int) ui.EventResult {
-	if lines == 0 {
-		return ui.EventResult{Handled: true}
-	}
-	return ui.EventResult{Handled: true, Repaint: t.screen.Scroll(lines)}
+	scrollback := t.presentedScrollback()
+	history := float32(scrollback) * state.cellHeight
+	return base.LayoutScrollArea(area, gfx.Size{Width: area.Width, Height: area.Height + history},
+		base.ScrollAreaLayout{
+			OffsetY: float32(scrollback-t.presentedViewOffset()) * state.cellHeight,
+			BarSize: state.terminalScrollbarSize.pixels(),
+		})
 }

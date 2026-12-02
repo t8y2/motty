@@ -5,8 +5,10 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +22,11 @@ type canvas struct {
 	bells         int
 	text          string
 	updates       int
+	cursorHotX    int
+	cursorHotY    int
+	cursorWidth   int
+	cursorHeight  int
+	cursorBGRA    []byte
 }
 
 func (c *canvas) Resize(width, height int) {
@@ -60,6 +67,15 @@ func (c *canvas) Fill(x, y, width, height int, blue, green, red byte) {
 
 func (c *canvas) Bell()                  { c.mu.Lock(); c.bells++; c.mu.Unlock() }
 func (c *canvas) ServerText(text string) { c.mu.Lock(); c.text = text; c.mu.Unlock() }
+func (c *canvas) Flush()                 {}
+
+func (c *canvas) Cursor(hotX, hotY, width, height int, bgra []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cursorHotX, c.cursorHotY = hotX, hotY
+	c.cursorWidth, c.cursorHeight = width, height
+	c.cursorBGRA = append([]byte(nil), bgra...)
+}
 
 func (c *canvas) at(x, y int) [3]byte {
 	c.mu.Lock()
@@ -73,6 +89,11 @@ func (c *canvas) at(x, y int) [3]byte {
 type server struct {
 	t    *testing.T
 	conn net.Conn
+	// bits is the pixel size the handshake expects the client to ask for; zero
+	// is 32.
+	bits byte
+	// format is the SetPixelFormat message the handshake received.
+	format []byte
 }
 
 func (s *server) write(data ...[]byte) {
@@ -125,11 +146,16 @@ func serverInit(width, height int, name string) []byte {
 // SetEncodings messages.
 func (s *server) handshake(version string, security byte, password string, width, height int) (encodings []int32) {
 	announced := version
-	if version == "009" {
+	switch version {
+	case "009", "889":
 		version = "008" // what the client falls back to
+	case "005":
+		version = "003"
 	}
 	s.write([]byte("RFB 003." + announced + "\n"))
-	s.read(12)
+	if got := s.read(12); string(got) != "RFB 003."+version+"\n" {
+		s.t.Errorf("client version = %q, want RFB 003.%s", got, version)
+	}
 	switch version {
 	case "003":
 		s.write(u32(int(security)))
@@ -158,9 +184,14 @@ func (s *server) handshake(version string, security byte, password string, width
 	s.read(1) // ClientInit
 	s.write(serverInit(width, height, "test desktop"))
 	format := s.read(20)
-	if format[0] != 0 || format[4] != 32 || format[7] != 1 || format[14] != 16 {
-		s.t.Errorf("pixel format message = %v", format)
+	bits := s.bits
+	if bits == 0 {
+		bits = 32
 	}
+	if format[0] != 0 || format[4] != bits || format[7] != 1 {
+		s.t.Errorf("pixel format message = %v, want %d bits of true colour", format, bits)
+	}
+	s.format = format
 	header := s.read(4)
 	for range binary.BigEndian.Uint16(header[2:]) {
 		encodings = append(encodings, int32(binary.BigEndian.Uint32(s.read(4))))
@@ -177,6 +208,13 @@ func pair(t *testing.T) (client, serverSide net.Conn) {
 
 func connect(t *testing.T, config Config, script func(*server)) (*Client, error) {
 	t.Helper()
+	return connectOver(t, func(conn net.Conn) net.Conn { return conn }, config, script)
+}
+
+// connectOver is connect for a test that wraps the client's end of the
+// connection first, to give the client a different kind of transport.
+func connectOver(t *testing.T, wrap func(net.Conn) net.Conn, config Config, script func(*server)) (*Client, error) {
+	t.Helper()
 	clientSide, serverSide := pair(t)
 	done := make(chan struct{})
 	go func() {
@@ -190,9 +228,21 @@ func connect(t *testing.T, config Config, script func(*server)) (*Client, error)
 		serverSide.Close()
 		<-done
 	})
-	client, err := Connect(clientSide, config)
+	client, err := Connect(wrap(clientSide), config)
 	return client, err
 }
+
+// errNoDeadlines is what golang.org/x/crypto/ssh's forwarded channel reports
+// from the deadline methods: an SSH stream has no deadlines to set.
+var errNoDeadlines = errors.New("ssh: tcpChan: deadline not supported")
+
+// noDeadlineConn is a transport that does not support deadlines, like the
+// channel an SSH forward returns.
+type noDeadlineConn struct{ net.Conn }
+
+func (noDeadlineConn) SetDeadline(time.Time) error      { return errNoDeadlines }
+func (noDeadlineConn) SetReadDeadline(time.Time) error  { return errNoDeadlines }
+func (noDeadlineConn) SetWriteDeadline(time.Time) error { return errNoDeadlines }
 
 // update is a FramebufferUpdate carrying the given rectangle bodies.
 func update(rects ...[]byte) []byte {
@@ -247,7 +297,9 @@ func TestHandshakeVersionsAndSecurity(t *testing.T) {
 		password string
 	}{
 		{"008", 1, ""}, {"008", 2, "secret"}, {"007", 1, ""}, {"007", 2, "secret"}, {"003", 1, ""}, {"003", 2, "secret"},
-		{"009", 1, ""}, // a newer server: speak 3.8
+		{"009", 1, ""}, {"009", 2, "secret"}, // a newer server: speak 3.8
+		{"005", 1, ""}, {"005", 2, "secret"}, // an older nonstandard minor: speak 3.3
+		{"889", 1, ""}, {"889", 2, "secret"}, // a vendor minor with standard security: speak 3.8
 	} {
 		offered := make(chan []int32, 1)
 		client, err := connect(t, Config{Password: test.password}, func(s *server) {
@@ -270,11 +322,17 @@ func TestHandshakeVersionsAndSecurity(t *testing.T) {
 }
 
 func TestWrongAndMissingPassword(t *testing.T) {
-	_, err := connect(t, Config{Password: "wrong"}, func(s *server) { s.handshake("008", 2, "right", 10, 10) })
-	if !errors.Is(err, ErrAuthFailed) {
-		t.Fatalf("err = %v, want ErrAuthFailed", err)
+	for _, version := range []string{"003", "007", "008", "009"} {
+		t.Run("wrong password/3."+version, func(t *testing.T) {
+			_, err := connect(t, Config{Password: "wrong"}, func(s *server) {
+				s.handshake(version, 2, "right", 10, 10)
+			})
+			if !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("err = %v, want ErrAuthFailed", err)
+			}
+		})
 	}
-	_, err = connect(t, Config{}, func(s *server) {
+	_, err := connect(t, Config{}, func(s *server) {
 		s.write([]byte("RFB 003.008\n"))
 		s.read(12)
 		s.write([]byte{1, 2})
@@ -283,6 +341,31 @@ func TestWrongAndMissingPassword(t *testing.T) {
 	})
 	if !errors.Is(err, ErrAuthRequired) {
 		t.Fatalf("err = %v, want ErrAuthRequired", err)
+	}
+}
+
+func TestHandshake33RejectsExtendedSecurityWithoutRequestingCredentials(t *testing.T) {
+	for _, security := range []int{5, 13, 0x102, -1} {
+		t.Run(fmt.Sprint(security), func(t *testing.T) {
+			_, err := connect(t, Config{
+				Password: "cached password",
+				AskPassword: func() (string, error) {
+					t.Error("password requested for an unsupported 3.3 security type")
+					return "", nil
+				},
+				AskCredentials: func() (string, string, error) {
+					t.Error("credentials requested for an unsupported 3.3 security type")
+					return "", "", nil
+				},
+			}, func(s *server) {
+				s.write([]byte("RFB 003.003\n"))
+				s.read(12)
+				s.write(u32(security))
+			})
+			if !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("error=%v want unsupported security", err)
+			}
+		})
 	}
 }
 
@@ -320,6 +403,59 @@ func TestServerRefusalReasonIsShownWithoutControlCharacters(t *testing.T) {
 	}
 }
 
+func TestServerRefusalUsesTheNegotiatedVersionSecurityFormat(t *testing.T) {
+	for _, version := range []struct {
+		banner, clientVersion string
+		security              []byte
+	}{
+		{"RFB 003.003\n", "RFB 003.003\n", u32(0)},
+		{"RFB 003.007\n", "RFB 003.007\n", []byte{0}},
+		{"RFB 003.008\n", "RFB 003.008\n", []byte{0}},
+		{"RFB 004.001\n", "RFB 003.008\n", []byte{0}},
+		{"RFB 005.000\n", "RFB 003.008\n", []byte{0}},
+	} {
+		t.Run(version.banner[:11], func(t *testing.T) {
+			_, err := connect(t, Config{}, func(s *server) {
+				s.write([]byte(version.banner))
+				if got := s.read(12); string(got) != version.clientVersion {
+					t.Errorf("client version=%q want=%q", got, version.clientVersion)
+				}
+				s.write(version.security, u32(len("server unavailable")), []byte("server unavailable"))
+			})
+			var refusal *ServerError
+			if !errors.As(err, &refusal) || refusal.Reason != "server unavailable" || errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("error=%v want server refusal", err)
+			}
+		})
+	}
+}
+
+func TestNoneSecurity38FailureReadsTheReason(t *testing.T) {
+	_, err := connect(t, Config{}, func(s *server) {
+		s.write([]byte("RFB 003.008\n"))
+		s.read(12)
+		s.write([]byte{1, 1})
+		s.read(1)
+		s.write(u32(1), u32(len("access denied")), []byte("access denied"))
+	})
+	if !errors.Is(err, ErrAuthFailed) || !strings.Contains(err.Error(), "access denied") {
+		t.Fatalf("error=%v want authentication failure with server reason", err)
+	}
+}
+
+func TestVendorMinorRejectsPrivateSecurity(t *testing.T) {
+	_, err := connect(t, Config{Password: "cached password"}, func(s *server) {
+		s.write([]byte("RFB 003.889\n"))
+		if got := s.read(12); string(got) != "RFB 003.008\n" {
+			t.Errorf("client version=%q want 3.8", got)
+		}
+		s.write([]byte{1, 33})
+	})
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("error=%v want unsupported security", err)
+	}
+}
+
 func TestRefusesWhatIsNotRFBAndOversizeDesktops(t *testing.T) {
 	_, err := connect(t, Config{}, func(s *server) { s.write([]byte("SSH-2.0-OpenSSH_9.6\r\n")) })
 	if !errors.Is(err, ErrProtocol) {
@@ -353,6 +489,23 @@ func TestRefusesWhatIsNotRFBAndOversizeDesktops(t *testing.T) {
 	}
 }
 
+func TestAcceptsLargeMultiMonitorDesktop(t *testing.T) {
+	client, err := connect(t, Config{}, func(s *server) {
+		s.write([]byte("RFB 003.008\n"))
+		s.read(12)
+		s.write([]byte{1, 1})
+		s.read(1)
+		s.write(u32(0))
+		s.read(1)
+		s.write(serverInit(3840, 12960, "multi-monitor"))
+		s.read(20 + 4 + 4*len(DefaultEncodings))
+	})
+	if err != nil {
+		t.Fatalf("connect(3840x12960) err = %v", err)
+	}
+	client.Close()
+}
+
 // pixels returns n pixels of one color in wire order.
 func pixels(n int, blue, green, red byte) []byte {
 	return bytes.Repeat([]byte{blue, green, red, 0}, n)
@@ -364,15 +517,21 @@ func pixels(n int, blue, green, red byte) []byte {
 // the update was applied.
 func scenario(t *testing.T, width, height int, send func(s *server, push func(update []byte))) *canvas {
 	t.Helper()
+	return scenarioWith(t, Config{}, width, height, send)
+}
+
+// scenarioWith is scenario for a client configured as config says.
+func scenarioWith(t *testing.T, config Config, width, height int, send func(s *server, push func(update []byte))) *canvas {
+	t.Helper()
 	sink := &canvas{}
 	var client *Client
 	var connectErr error
 	clientSide, serverSide := pair(t)
-	s := &server{t: t, conn: serverSide}
+	s := &server{t: t, conn: serverSide, bits: bitsOf(config.PixelFormat)}
 	go func() {
 		s.handshake("008", 1, "", width, height)
 	}()
-	client, connectErr = Connect(clientSide, Config{})
+	client, connectErr = Connect(clientSide, config)
 	if connectErr != nil {
 		t.Fatal(connectErr)
 	}
@@ -590,7 +749,10 @@ func TestClipboardBellAndInactiveClientAsksForNothing(t *testing.T) {
 	wait(t, done)
 }
 
-func TestInputMessages(t *testing.T) {
+// A server that offers the Fence extension gets its request answered, and an
+// idle connection then uses that extension to keep itself alive.
+func TestIdleKeepAliveWithFence(t *testing.T) {
+	sink := &canvas{}
 	clientSide, serverSide := pair(t)
 	s := &server{t: t, conn: serverSide}
 	go s.handshake("008", 1, "", 20, 10)
@@ -598,6 +760,81 @@ func TestInputMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.keepAliveEvery = 10 * time.Millisecond
+	done := run(client, sink)
+	s.readRequest()
+	// The server confirms the pseudo-encoding the way TigerVNC does: a fence
+	// request with a four-byte payload naming the probe.
+	payload := u32(0)
+	s.write([]byte{248, 0, 0, 0}, []byte{0x80, 0, 0, 0}, []byte{4}, payload)
+	reply := s.read(9 + 4)
+	if reply[0] != 248 || binary.BigEndian.Uint32(reply[4:]) != 0 || reply[8] != 4 || !bytes.Equal(reply[9:], payload) {
+		t.Fatalf("fence reply = %v", reply)
+	}
+	keepalive := s.read(9)
+	if keepalive[0] != 248 || binary.BigEndian.Uint32(keepalive[4:]) != 0x80000000 || keepalive[8] != 0 {
+		t.Fatalf("idle keepalive = %v", keepalive)
+	}
+	s.finish()
+	wait(t, done)
+}
+
+// UltraVNC offers its one-byte keepalive once the client lists its
+// pseudo-encoding, and an idle connection sends it from then on.
+func TestIdleKeepAliveWithUltraVNC(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.keepAliveEvery = 10 * time.Millisecond
+	done := run(client, sink)
+	s.readRequest()
+	s.write([]byte{13})
+	if got := s.read(1); got[0] != 13 {
+		t.Fatalf("idle keepalive = %v", got)
+	}
+	s.finish()
+	wait(t, done)
+}
+
+// A fence larger than the extension allows is a protocol error, not a reason to
+// read an unbounded payload.
+func TestFencePayloadLimit(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := run(client, sink)
+	s.readRequest()
+	s.write([]byte{248, 0, 0, 0}, []byte{0x80, 0, 0, 0}, []byte{maxFencePayload + 1})
+	if err := wait(t, done); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("err = %v, want a protocol error for the oversized fence", err)
+	}
+}
+
+func TestInputMessages(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := run(client, sink)
+	s.readRequest()
+	// The clipboard goes out once the server has had its say on the clipboard
+	// protocol, which an update follows.
+	s.write(update(rect(0, 0, 1, 1, EncodingRaw, pixels(1, 4, 5, 6)...)))
+	s.readRequest()
 	go func() {
 		client.SendPointer(7, 9, 5)
 		client.SendKey(0xff0d, true)
@@ -612,6 +849,8 @@ func TestInputMessages(t *testing.T) {
 	if got := s.read(8 + 4); !bytes.Equal(got, append([]byte{6, 0, 0, 0, 0, 0, 0, 4}, "a\nb?"...)) {
 		t.Fatalf("clipboard = %q", got)
 	}
+	s.finish()
+	wait(t, done)
 }
 
 // slowConn delivers one byte per Read, the worst way a network can split what a
@@ -726,4 +965,67 @@ func TestVNCResponseMatchesAnIndependentDESImplementation(t *testing.T) {
 	if vncResponse(challenge, "password-and-more") != want {
 		t.Fatal("bytes past the eighth changed the response")
 	}
+}
+
+func TestCursorPseudoEncoding(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 30, 30)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := run(client, sink)
+	s.readRequest()
+
+	// 2x2 cursor at hotspot (1, 1).
+	// Pixel bytes in 32-bit: 4 pixels, 4 bytes each = 16 bytes.
+	// Mask: 2x2 pixels -> (2+7)/8 = 1 byte per scanline -> 2 bytes.
+	cursorPixels := []byte{
+		10, 20, 30, 0, // (0,0)
+		99, 99, 99, 0, // (1,0)
+		88, 88, 88, 0, // (0,1)
+		40, 50, 60, 0, // (1,1)
+	}
+	cursorMask := []byte{0b10000000, 0b01000000}
+	cursorBody := append(cursorPixels, cursorMask...)
+
+	s.write(update(rect(1, 1, 2, 2, encodingCursor, cursorBody...)))
+	s.readRequest()
+
+	sink.mu.Lock()
+	hotX, hotY := sink.cursorHotX, sink.cursorHotY
+	width, height := sink.cursorWidth, sink.cursorHeight
+	bgra := append([]byte(nil), sink.cursorBGRA...)
+	sink.mu.Unlock()
+
+	if hotX != 1 || hotY != 1 || width != 2 || height != 2 {
+		t.Fatalf("cursor = %dx%d at %d,%d; want 2x2 at 1,1", width, height, hotX, hotY)
+	}
+	wantBGRA := []byte{
+		10, 20, 30, 255,
+		0, 0, 0, 0,
+		0, 0, 0, 0,
+		40, 50, 60, 255,
+	}
+	if !bytes.Equal(bgra, wantBGRA) {
+		t.Fatalf("cursor BGRA = %v, want %v", bgra, wantBGRA)
+	}
+
+	// 0x0 cursor hides the cursor
+	s.write(update(rect(0, 0, 0, 0, encodingCursor)))
+	s.readRequest()
+
+	sink.mu.Lock()
+	width, height = sink.cursorWidth, sink.cursorHeight
+	bgra = sink.cursorBGRA
+	sink.mu.Unlock()
+
+	if width != 0 || height != 0 || len(bgra) != 0 {
+		t.Fatalf("empty cursor = %dx%d, bgra len %d; want 0x0 empty", width, height, len(bgra))
+	}
+
+	client.Close()
+	wait(t, done)
 }

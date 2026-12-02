@@ -2,14 +2,15 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/sessionlog"
 )
@@ -69,7 +70,7 @@ func sessionLogsSeed(t testing.TB, state *State) {
 		sessionlog.EventFailed)
 	sessionLogsInsert(t, state, sessionlog.Record{
 		ID: "log-02", RunID: run, Host: "lab", Address: "192.168.1.10", Account: "ops",
-		Protocol: sessionlog.ProtocolLocal, StartedAt: sessionLogsTestNow.Add(-30 * time.Hour),
+		Protocol: sessionlog.ProtocolLocal, TargetKind: sessionlog.TargetLocal, StartedAt: sessionLogsTestNow.Add(-30 * time.Hour),
 	}, sessionlog.StatusEnded, sessionlog.ReasonUserClosed, sessionLogsTestNow.Add(-29*time.Hour),
 		sessionlog.EventConnected, sessionlog.EventDisconnected)
 	sessionLogsInsert(t, state, sessionlog.Record{
@@ -159,13 +160,13 @@ func sessionLogsSearch(t testing.TB, state *State, value string) {
 }
 
 // sessionLogLabels is the painted texts of one paint.
-func sessionLogLabels(state *State, size ui.Size) []string {
-	var canvas ui.Canvas
+func sessionLogLabels(state *State, size gfx.Size) []string {
+	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 	return canvasTexts(&canvas)
 }
 
-func canvasTexts(canvas *ui.Canvas) []string {
+func canvasTexts(canvas *gfx.Canvas) []string {
 	texts := make([]string, 0, len(canvas.Texts()))
 	for _, text := range canvas.Texts() {
 		texts = append(texts, text.Value)
@@ -174,13 +175,13 @@ func canvasTexts(canvas *ui.Canvas) []string {
 }
 
 // sessionLogHit finds a painted hit of the page.
-func sessionLogHit(canvas *ui.Canvas, id ui.ID) (ui.Hit, bool) {
+func sessionLogHit(canvas *gfx.Canvas, id gfx.ID) (gfx.Hit, bool) {
 	for _, hit := range canvas.Hits() {
 		if hit.ID == id {
 			return hit, true
 		}
 	}
-	return ui.Hit{}, false
+	return gfx.Hit{}, false
 }
 
 // sessionLogRowIDs is the record IDs the painted page holds, in order.
@@ -367,13 +368,13 @@ func TestSessionLogsNavigationAndRestore(t *testing.T) {
 	options.WallNow = func() time.Time { return sessionLogsTestNow }
 	first := newTestState(t, options)
 
-	var canvas ui.Canvas
-	first.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	first.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	row, ok := sessionLogHit(&canvas, hitSessionLogs)
 	if !ok {
 		t.Fatal("the sidebar has no session-log row")
 	}
-	if row.Label != first.messages.SessionLogs.Title || row.Role != ui.RoleMenuItem {
+	if row.Label != first.messages.SessionLogs.Title || row.Role != gfx.RoleMenuItem {
 		t.Fatalf("the sidebar row reads %q with role %v", row.Label, row.Role)
 	}
 	monitor, ok := sessionLogHit(&canvas, hitDashboard)
@@ -404,13 +405,13 @@ func TestSessionLogsNavigationAndRestore(t *testing.T) {
 	first.Click(hitCommandPalette)
 	app.TextEvent{Kind: app.TextInsert, Text: "session logs"}.Apply(first.EditorFor(hitCommandPaletteSearch))
 	first.refreshCommandPalette()
-	if first.commandPalette.visibleCount != 1 {
-		t.Fatalf("palette commands for %q = %d", "session logs", first.commandPalette.visibleCount)
+	if len(first.commandPalette.visible) != 1 {
+		t.Fatalf("palette commands for %q = %d", "session logs", len(first.commandPalette.visible))
 	}
 	if hit, ok := sessionLogHit(paintedCanvas(t, first), hitCommandPaletteItems.At(0)); !ok || hit.Label != first.messages.SessionLogs.Title {
 		t.Fatalf("palette entry = %+v, ok=%v", hit, ok)
 	}
-	first.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyEnter})
+	first.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
 	if first.activeSection != sectionSessionLogs || first.modal != modalNone {
 		t.Fatalf("palette execute left section=%d modal=%d", first.activeSection, first.modal)
 	}
@@ -431,10 +432,10 @@ func TestSessionLogsNavigationAndRestore(t *testing.T) {
 }
 
 // paintedCanvas paints the page at the standard size and returns its canvas.
-func paintedCanvas(t *testing.T, state *State) *ui.Canvas {
+func paintedCanvas(t *testing.T, state *State) *gfx.Canvas {
 	t.Helper()
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	return &canvas
 }
 
@@ -492,16 +493,17 @@ func TestSessionLogsSearchAndStaleResult(t *testing.T) {
 	state.refreshSessionLogs()
 	sessionLogsWait(t, state)
 
-	// Status and time-range filters reach the query.
+	// Status and time-range filters reach the query. The open filter is a page
+	// menu: its rows are chosen by their labels, the identities the application
+	// keeps for them.
 	state.Click(hitSessionLogsStatus)
 	if view.filterMenu != sessionLogFilterStatusMenu {
 		t.Fatalf("status filter menu = %d", view.filterMenu)
 	}
-	canvas := paintedCanvas(t, state)
-	if hit, ok := sessionLogHit(canvas, hitSessionLogsFilterList.At(5)); !ok || hit.Label != state.messages.SessionLogs.StatusFailed {
-		t.Fatalf("status filter option = %+v, ok=%v", hit, ok)
+	if !canvasHasMenuRow(paintedCanvas(t, state), state.messages.SessionLogs.StatusFailed) {
+		t.Fatalf("the status filter does not offer %q", state.messages.SessionLogs.StatusFailed)
 	}
-	state.Click(hitSessionLogsFilterList.At(5))
+	clickPageMenuRow(t, state, state.messages.SessionLogs.StatusFailed)
 	sessionLogsWait(t, state)
 	if view.query.Status == nil || *view.query.Status != sessionlog.StatusFailed {
 		t.Fatalf("status query = %v", view.query.Status)
@@ -512,14 +514,13 @@ func TestSessionLogsSearchAndStaleResult(t *testing.T) {
 
 	// A time range narrows by the record's start, computed from the wall clock.
 	state.Click(hitSessionLogsStatus)
-	state.Click(hitSessionLogsFilterList.At(0))
+	clickPageMenuRow(t, state, state.messages.SessionLogs.StatusAll)
 	sessionLogsWait(t, state)
 	state.Click(hitSessionLogsTime)
-	canvas = paintedCanvas(t, state)
-	if hit, ok := sessionLogHit(canvas, hitSessionLogsFilterList.At(1)); !ok || hit.Label != state.messages.SessionLogs.TimeToday {
-		t.Fatalf("time filter option = %+v, ok=%v", hit, ok)
+	if !canvasHasMenuRow(paintedCanvas(t, state), state.messages.SessionLogs.TimeToday) {
+		t.Fatalf("the time filter does not offer %q", state.messages.SessionLogs.TimeToday)
 	}
-	state.Click(hitSessionLogsFilterList.At(1))
+	clickPageMenuRow(t, state, state.messages.SessionLogs.TimeToday)
 	sessionLogsWait(t, state)
 	if got := sessionLogRowIDs(state); len(got) != 3 {
 		t.Fatalf("today's rows = %v, want the three started after local midnight", got)
@@ -551,7 +552,7 @@ func TestSessionLogsSearchAndStaleResult(t *testing.T) {
 // recorded events only, never a replay of bytes that do not exist.
 func TestSessionLogsEmptyAndMetadataOnlyStates(t *testing.T) {
 	empty := sessionLogsState(t, false)
-	labels := sessionLogLabels(empty, ui.Size{Width: 1400, Height: 900})
+	labels := sessionLogLabels(empty, gfx.Size{Width: 1400, Height: 900})
 	if !contains(labels, empty.messages.SessionLogs.Empty) {
 		t.Fatalf("the empty page does not say %q: %v", empty.messages.SessionLogs.Empty, labels)
 	}
@@ -565,7 +566,7 @@ func TestSessionLogsEmptyAndMetadataOnlyStates(t *testing.T) {
 
 	state := sessionLogsState(t, true)
 	sessionLogsType(t, state, "no-such-host")
-	labels = sessionLogLabels(state, ui.Size{Width: 1400, Height: 900})
+	labels = sessionLogLabels(state, gfx.Size{Width: 1400, Height: 900})
 	if !contains(labels, state.messages.SessionLogs.NoMatches) {
 		t.Fatalf("the no-match page does not say %q: %v", state.messages.SessionLogs.NoMatches, labels)
 	}
@@ -591,7 +592,7 @@ func TestSessionLogsEmptyAndMetadataOnlyStates(t *testing.T) {
 	unavailable.sessionLogs.view.unavailable = true
 	unavailable.sessionLogs.view.loaded = true
 	unavailable.prepareSessionLogsView()
-	labels = sessionLogLabels(unavailable, ui.Size{Width: 1400, Height: 900})
+	labels = sessionLogLabels(unavailable, gfx.Size{Width: 1400, Height: 900})
 	if !contains(labels, unavailable.messages.SessionLogs.Unavailable) {
 		t.Fatalf("the unavailable page does not say %q: %v", unavailable.messages.SessionLogs.Unavailable, labels)
 	}
@@ -624,17 +625,17 @@ func TestSessionLogsEmptyAndMetadataOnlyStates(t *testing.T) {
 	if !ok {
 		t.Fatal("the detail panel has no session-jump action")
 	}
-	if !liveButton.Disabled {
-		t.Fatalf("the session jump is enabled with no open session: %+v", liveButton)
+	if liveButton.Disabled {
+		t.Fatalf("a closed record has no way to choose a host: %+v", liveButton)
 	}
-	if liveButton.Label != state.messages.SessionLogs.SessionClosed {
-		t.Fatalf("the disabled session jump says %q", liveButton.Label)
+	if liveButton.Label != state.messages.SessionLogs.ChooseHost {
+		t.Fatalf("the closed record action says %q", liveButton.Label)
 	}
 
 	// A record with no events still shows its localized result code.
 	state.selectSessionLogRecord("log-05")
 	sessionLogsWait(t, state)
-	labels = sessionLogLabels(state, ui.Size{Width: 1400, Height: 900})
+	labels = sessionLogLabels(state, gfx.Size{Width: 1400, Height: 900})
 	if !contains(labels, state.messages.SessionLogs.ReasonProcessRestart) {
 		t.Fatalf("the result code is not localized: %v", labels)
 	}
@@ -644,7 +645,10 @@ func TestSessionLogsEmptyAndMetadataOnlyStates(t *testing.T) {
 	// A record with no events at all says so honestly.
 	state.selectSessionLogRecord("log-04")
 	sessionLogsWait(t, state)
-	labels = sessionLogLabels(state, ui.Size{Width: 1400, Height: 900})
+	// Legacy rows may predate automatic start/final events.
+	state.sessionLogs.view.events = nil
+	state.prepareSessionLogDetail()
+	labels = sessionLogLabels(state, gfx.Size{Width: 1400, Height: 900})
 	if !contains(labels, state.messages.SessionLogs.NoMoreInformation) {
 		t.Fatalf("a record without events does not say %q: %v", state.messages.SessionLogs.NoMoreInformation, labels)
 	}
@@ -657,19 +661,38 @@ func TestSessionLogsKeyboardAndDeletionFocus(t *testing.T) {
 	view := &state.sessionLogs.view
 
 	// Enter on a row opens the detail panel; Escape closes it and returns the
-	// keyboard to the row.
-	if result := state.Key(ui.KeyEvent{Target: hitSessionLogsRowList.At(0), Key: ui.KeyEnter}); !result.Handled {
+	// keyboard to the row. The rows are the page List's: its keys are routed
+	// before the application's handler, as the window's config does.
+	paintedCanvas(t, state)
+	var target gfx.ID
+	for index := range view.items {
+		if view.items[index].row >= 0 {
+			target = view.rowsList.RowID(index)
+			break
+		}
+	}
+	if target.IsZero() {
+		t.Fatal("the record list declared no record row")
+	}
+	onKey := state.WindowConfig(app.Config{OnKey: state.Key}).OnKey
+	if result := onKey(gfx.KeyEvent{Target: target, Key: gfx.KeyEnter}); !result.Handled {
 		t.Fatal("Enter on a row is not handled")
 	}
+	if index, ok := view.rowsList.Submitted(); !ok || index < 0 {
+		t.Fatalf("the list did not take Enter: %v %v", index, ok)
+	}
+	// The list delivers its submission to the paint that follows the key; the
+	// record is opened after that paint, as the runtime runs what it deferred.
+	paintedCanvas(t, state).RunAfterPaint()
 	if view.selected != "log-00" || !view.detailOpen {
 		t.Fatalf("Enter selected %q, detail open=%v", view.selected, view.detailOpen)
 	}
 	sessionLogsWait(t, state)
-	result := state.Key(ui.KeyEvent{Target: hitSessionLogsDetailClose, Key: ui.KeyEscape})
+	result := onKey(gfx.KeyEvent{Target: hitSessionLogsDetailClose, Key: gfx.KeyEscape})
 	if !result.Handled || view.detailOpen {
 		t.Fatalf("Escape did not close the detail panel: handled=%v open=%v", result.Handled, view.detailOpen)
 	}
-	if result.Focus != hitSessionLogsRowList.At(0) || !result.FocusVisible {
+	if item := state.sessionLogSelectedItemIndex(); item < 0 || result.Focus != view.rowsList.RowID(item) || !result.FocusVisible {
 		t.Fatalf("Escape returned focus to %v", result.Focus)
 	}
 
@@ -678,7 +701,7 @@ func TestSessionLogsKeyboardAndDeletionFocus(t *testing.T) {
 	if got := len(view.page); got != 1 {
 		t.Fatalf("search rows = %d", got)
 	}
-	result = state.Key(ui.KeyEvent{Target: hitSessionLogsSearch, Key: ui.KeyEscape})
+	result = state.Key(gfx.KeyEvent{Target: hitSessionLogsSearch, Key: gfx.KeyEscape})
 	if !result.Handled {
 		t.Fatal("Escape in the search box is not handled")
 	}
@@ -717,13 +740,24 @@ func TestSessionLogsKeyboardAndDeletionFocus(t *testing.T) {
 		t.Fatalf("selection after the delete = %q", view.selected)
 	}
 	canvas := paintedCanvas(t, state)
-	if got := canvas.FocusRequest(); got.Scope() != hitSessionLogsRowList {
+	item := state.sessionLogSelectedItemIndex()
+	if item < 0 {
+		for index := range view.items {
+			if view.items[index].row >= 0 {
+				item = index
+				break
+			}
+		}
+	}
+	rowID := view.rowsList.RowID(item)
+	if got := canvas.FocusRequest(); rowID.IsZero() || got.Scope() != rowID.Scope() {
 		t.Fatalf("focus after the delete = %v, want a row of the page", got)
 	}
 
 	// The clear confirmations state what they clear.
 	state.Click(hitSessionLogsClearFavorite)
-	if state.modal != modalForm || state.form.description != state.messages.SessionLogs.ClearUnfavoritedPrompt {
+	sessionLogsWaitFor(t, state, func() bool { return state.form.description != state.messages.SessionLogs.Loading })
+	if state.modal != modalForm || !strings.Contains(state.form.description, state.messages.SessionLogs.ClearUnfavorited) {
 		t.Fatalf("clear-unfavorited dialog = %q", state.form.description)
 	}
 	state.Click(hitFormCancel)
@@ -731,7 +765,8 @@ func TestSessionLogsKeyboardAndDeletionFocus(t *testing.T) {
 		t.Fatal("canceling the clear leaves the dialog open")
 	}
 	state.Click(hitSessionLogsClearAll)
-	if state.form.description != state.messages.SessionLogs.ClearAllPrompt {
+	sessionLogsWaitFor(t, state, func() bool { return state.form.description != state.messages.SessionLogs.Loading })
+	if !strings.Contains(state.form.description, state.messages.SessionLogs.ClearAll) {
 		t.Fatalf("clear-all dialog = %q", state.form.description)
 	}
 	if !strings.Contains(strings.ToLower(state.form.description), strings.ToLower(state.messages.SessionLogs.Favorite)) {
@@ -747,30 +782,31 @@ func TestSessionLogsKeyboardAndDeletionFocus(t *testing.T) {
 	// ID: the tab that owns log-02 is session 7, and session 2 belongs to
 	// another record.
 	live := sessionLogsState(t, true)
-	live.sessions = append(live.sessions,
-		Session{ID: 2, Title: "other", logRecordID: "log-04"},
-		Session{ID: 7, Title: "moved tab", logRecordID: "log-02"},
-	)
-	live.ensureWorkspaceDeck()
+	// Tabs are made the way the window makes them, so the deck knows them and
+	// activating one goes to the pane it is bound to.
+	other := live.openLocalTerminal()
+	other.logRecordID = "log-04"
+	owner := live.openLocalTerminal()
+	owner.logRecordID = "log-02"
 	live.selectSessionLogRecord("log-02")
 	sessionLogsWait(t, live)
 	live.Click(hitSessionLogsLive)
-	if live.activeSection != sectionTerminal || live.activeSessionID != 7 {
-		t.Fatalf("live jump went to section=%d session=%d, want session 7", live.activeSection, live.activeSessionID)
+	if live.activeSection != sectionTerminal || live.activeSessionID != owner.ID {
+		t.Fatalf("live jump went to section=%d session=%d, want session %d", live.activeSection, live.activeSessionID, owner.ID)
 	}
 
-	// A record whose session is gone does not jump at all.
-	live.sessions[1].logFinished = true
+	// A closed local record creates a fresh local terminal, never the tab that
+	// held it.
+	if ownerTab, ok := live.sessionByIDPointer(owner.ID); ok {
+		ownerTab.logFinished = true
+	}
 	live.activeSection = sectionSessionLogs
-	live.activeSessionID = 2
+	live.activeSessionID = other.ID
 	live.selectSessionLogRecord("log-02")
 	sessionLogsWait(t, live)
 	live.Click(hitSessionLogsLive)
-	if live.activeSection != sectionSessionLogs || live.activeSessionID != 2 {
-		t.Fatalf("a closed record jumped to section=%d session=%d", live.activeSection, live.activeSessionID)
-	}
-	if live.sessionLogs.view.statusText != live.messages.SessionLogs.SessionClosed {
-		t.Fatalf("status after the closed jump = %q", live.sessionLogs.view.statusText)
+	if live.activeSection != sectionTerminal || live.activeSessionID == owner.ID || len(live.sessions) != 3 {
+		t.Fatalf("a closed local record did not create a fresh terminal: section=%d session=%d count=%d", live.activeSection, live.activeSessionID, len(live.sessions))
 	}
 }
 
@@ -825,7 +861,7 @@ func TestSessionLogsPaintDoesNotAllocateOnceWarm(t *testing.T) {
 	state.selectSessionLogRecord("log-00")
 	sessionLogsWait(t, state)
 	canvas := paintedCanvas(t, state)
-	size := ui.Size{Width: 1400, Height: 900}
+	size := gfx.Size{Width: 1400, Height: 900}
 	generation := state.sessionLogs.requestGeneration
 	loading := state.sessionLogs.view.loading
 	if allocations := testing.AllocsPerRun(50, func() {
@@ -870,14 +906,29 @@ func sessionLogsAwaitStoredFavorite(t testing.TB, state *State, id string) {
 	}
 }
 
+// The column headings are labels, as the old table painted them: the journal's
+// order is chosen from the sort filter, not by pressing a heading. A heading
+// that became a button would also put an extra stop in the Tab order.
+func TestSessionLogsHeadersAreLabels(t *testing.T) {
+	state := sessionLogsState(t, true)
+	m := state.messages.SessionLogs
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for _, label := range []string{m.ColumnWhen, m.ColumnDuration} {
+		if _, found := hitByLabelRoleLast(&canvas, label, gfx.RoleButton); found {
+			t.Errorf("heading %q is a button", label)
+		}
+	}
+}
+
 // The page at both window sizes in both languages and themes: the same texts
 // the state says, laid out inside the card.
 func BenchmarkPaintSessionLogs(b *testing.B) {
 	state := sessionLogsState(b, true)
 	state.selectSessionLogRecord("log-00")
 	sessionLogsWait(b, state)
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	b.ReportAllocs()
 	for b.Loop() {
@@ -893,7 +944,7 @@ func TestSessionLogsLanguageFollowsTheCatalog(t *testing.T) {
 	state.setLanguage(i18n.Chinese)
 	state.Wake()
 	sessionLogsWait(t, state)
-	labels := sessionLogLabels(state, ui.Size{Width: 1400, Height: 900})
+	labels := sessionLogLabels(state, gfx.Size{Width: 1400, Height: 900})
 	zh := i18n.For(i18n.Chinese).SessionLogs
 	if !contains(labels, zh.Title) || !contains(labels, zh.ColumnTarget) {
 		t.Fatalf("the Chinese page does not paint its own title and columns: %v", labels)
@@ -903,5 +954,70 @@ func TestSessionLogsLanguageFollowsTheCatalog(t *testing.T) {
 	}
 	if !contains(labels, zh.StatusInterrupted) || !contains(labels, zh.ProtocolSerial) {
 		t.Fatalf("the row values are not localized: %v", labels)
+	}
+}
+
+// A short detail panel keeps its actions at the bottom and gives up its fields
+// and events instead: the old panel dropped the events before the buttons.
+func TestShortSessionLogDetailKeepsItsActions(t *testing.T) {
+	state := sessionLogsState(t, true)
+	state.selectSessionLogRecord("log-00")
+	sessionLogsWait(t, state)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 900, Height: 420})
+	m := state.messages.SessionLogs
+	for _, label := range []string{m.CopyMetadata, m.LocateHost, m.Delete} {
+		if _, found := hitByLabelRoleLast(&canvas, label, gfx.RoleButton); !found {
+			t.Errorf("short panel lost its %q action", label)
+		}
+	}
+	if hasTextValue(&canvas, m.Events) {
+		t.Fatal("short panel painted events with no room for them")
+	}
+	canvas.Reset()
+	state.Paint(&canvas, gfx.Size{Width: 900, Height: 600})
+	if !hasTextValue(&canvas, m.Events) {
+		t.Fatal("a 600px window has room for the events and did not paint them")
+	}
+	for _, label := range []string{m.CopyMetadata, m.LocateHost, m.Delete} {
+		if _, found := hitByLabelRoleLast(&canvas, label, gfx.RoleButton); !found {
+			t.Errorf("600px panel lost its %q action", label)
+		}
+	}
+}
+
+// A record row's cells are centered in the row, as the component table drew
+// them: the page List gives each cell the row's height, and its line must fill
+// that height rather than sit at the row's top edge.
+func TestSessionLogRowsCenterTheirCells(t *testing.T) {
+	state := sessionLogsState(t, true)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	view := &state.sessionLogs.view
+	checked := 0
+	for index, item := range view.items {
+		if item.row < 0 || item.row >= len(view.page) {
+			continue
+		}
+		hit, ok := hitByID(&canvas, view.rowsList.RowID(index))
+		if !ok {
+			continue // scrolled out of sight
+		}
+		target := view.page[item.row].cells[0]
+		for _, text := range canvas.Texts() {
+			if text.Value != target {
+				continue
+			}
+			center := text.Bounds.Y + text.Bounds.Height/2
+			rowCenter := hit.Bounds.Y + hit.Bounds.Height/2
+			if math.Abs(float64(center-rowCenter)) > .5 {
+				t.Fatalf("row %d's cell is centered at %v in a row centered at %v", index, center, rowCenter)
+			}
+			checked++
+			break
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no record row was painted; the test checks nothing")
 	}
 }

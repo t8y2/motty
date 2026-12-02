@@ -52,41 +52,9 @@ func (t *Terminal) SetPromptToken(token string) {
 // including commands that readline takes from previously submitted typeahead.
 func (t *Terminal) SetCommandStart(fn func()) { t.commandStartFn = fn }
 
-// osc133 reads one of the shell integration's prompt markers: A starts a
-// prompt, B ends it where the command is typed, C starts the command's output.
-// Only the owning shell's markers count, the ones that carry the prompt token;
-// a nested login or a program that implements the standard on its own is not
-// the shell Motty set up and cannot open or close a command block. The
-// integration does not send D, the end of a command: a block ends where the next
-// prompt starts.
-func (t *Terminal) osc133(text []byte) {
-	if len(text) == 0 {
-		return
-	}
-	suffix := ""
-	if t.promptToken != "" {
-		suffix = ";motty=" + t.promptToken
-	}
-	if string(text[1:]) != suffix {
-		return
-	}
-	switch text[0] {
-	case 'A':
-		t.markPromptStart()
-		if t.promptStartFn != nil {
-			t.promptStartFn()
-		}
-	case 'B':
-		if t.promptReadyFn != nil {
-			t.promptReadyFn()
-		}
-	case 'C':
-		t.markOutputStart()
-		if t.commandStartFn != nil {
-			t.commandStartFn()
-		}
-	}
-}
+// SetCommandFinished receives OSC 133 D with a nonnegative exit status.
+// Like the prompt callbacks, it runs during Write and honors SetPromptToken.
+func (t *Terminal) SetCommandFinished(fn func(int)) { t.commandFinishedFn = fn }
 
 // WorkingDirectory is the last directory the shell reported, or false.
 func (t *Terminal) WorkingDirectory() (Cwd, bool) { return t.cwd, t.cwd.Path != "" }
@@ -142,4 +110,23 @@ func parseCwd(value string) (Cwd, bool) {
 		}
 	}
 	return Cwd{Host: parsed.Hostname(), Path: parsed.Path}, true
+}
+
+// SetHomeDirectory receives token-bound shell home metadata. The owner decides
+// whether this shell is at its prompt and whether the path belongs to it.
+func (t *Terminal) SetHomeDirectory(fn func(string)) { t.homeDirectoryFn = fn }
+
+func (t *Terminal) homeDirectoryReport(text []byte) {
+	if t.promptToken == "" || t.homeDirectoryFn == nil || len(text) > maxCwd*3+256 {
+		return
+	}
+	parts := strings.SplitN(string(text), ";", 3)
+	if len(parts) != 3 || parts[0] != "motty-home" || parts[1] != t.promptToken {
+		return
+	}
+	home, err := url.PathUnescape(parts[2])
+	if err != nil || home == "" || len(home) > maxCwd || strings.IndexFunc(home, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return
+	}
+	t.homeDirectoryFn(home)
 }

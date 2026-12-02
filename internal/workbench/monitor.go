@@ -3,10 +3,12 @@ package workbench
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
@@ -17,21 +19,35 @@ var monitorHits = tree.Feature("connection-monitor")
 var (
 	hitMonitorDivider       = tree.ID(monitorHits, "divider")
 	hitMonitorClose         = tree.ID(monitorHits, "close")
-	hitMonitorSide          = tree.ID(monitorHits, "side")
 	hitMonitorPause         = tree.ID(monitorHits, "pause")
 	hitMonitorInterval      = tree.ID(monitorHits, "interval")
 	hitMonitorMenuDismiss   = tree.ID(monitorHits, "interval-dismiss")
 	hitMonitorEvery1        = tree.ID(monitorHits, "every-1")
 	hitMonitorEvery2        = tree.ID(monitorHits, "every-2")
 	hitMonitorEvery5        = tree.ID(monitorHits, "every-5")
+	hitMonitorEvery10       = tree.ID(monitorHits, "every-10")
 	hitMonitorDisks         = tree.ID(monitorHits, "more-disks")
 	hitMonitorHardware      = tree.ID(monitorHits, "hardware")
+	hitMonitorLogins        = tree.ID(monitorHits, "logins")
 	hitMonitorOverview      = tree.ID(monitorHits, "overview")
 	hitMonitorDiskPage      = tree.ID(monitorHits, "disk-page")
 	hitMonitorNetworkPage   = tree.ID(monitorHits, "network-page")
+	hitMonitorProcessPage   = tree.ID(monitorHits, "process-page")
+	hitMonitorMemory        = tree.ID(monitorHits, "memory-collapse")
+	hitMonitorProcesses     = tree.ID(monitorHits, "processes-collapse")
+	hitMonitorProcSearch    = tree.ID(monitorHits, "processes-search")
+	hitMonitorProcSort      = tree.ID(monitorHits, "processes-sort")
+	hitMonitorSortCPU       = tree.ID(monitorHits, "sort-cpu")
+	hitMonitorSortMemory    = tree.ID(monitorHits, "sort-memory")
+	hitMonitorSortPID       = tree.ID(monitorHits, "sort-pid")
+	hitMonitorSortName      = tree.ID(monitorHits, "sort-name")
+	hitMonitorHostName      = tree.ID(monitorHits, "host-name")
+	hitMonitorHostAddress   = tree.ID(monitorHits, "host-address")
+	hitMonitorHostUser      = tree.ID(monitorHits, "host-user")
 	hitMonitorCores         = tree.ID(monitorHits, "cores")
 	hitMonitorCoresMore     = tree.ID(monitorHits, "cores-more")
 	hitMonitorDisksCollapse = tree.ID(monitorHits, "disks-collapse")
+	hitMonitorListens       = tree.ID(monitorHits, "listens-collapse")
 	hitMonitorRetry         = tree.ID(monitorHits, "retry")
 	hitMonitorScroll        = tree.ID(monitorHits, "scroll")
 	hitMonitorThumb         = tree.ID(monitorHits, "scroll-thumb")
@@ -45,8 +61,10 @@ func (state *State) syncMonitorTarget() {
 	if state.monitorMenuSession != state.activeSessionID {
 		state.monitorMenu = false
 	}
-	if state.monitorResizeWorkspace != state.deck.ActiveWorkspace() || state.monitorResizeSession != state.activeSessionID {
-		state.monitorResizing = false
+	// Details the monitor opened belong to the session whose rows they came
+	// from; another session's panel must not show them.
+	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
+		state.closeRemoteProcessDetails()
 	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.ensureMonitor(state.contextSession())
@@ -58,10 +76,51 @@ type monitorDiskText struct {
 	value                   float64
 	virtual                 bool
 }
-type monitorNetworkText struct{ name, rates string }
+type monitorNetworkText struct{ name, addr, rates string }
+
+// monitorListenText is one listening socket's row: the address it binds, what
+// it speaks, and who owns it where the host says.
+type monitorListenText struct {
+	proto, address, process string
+	port, pid               int
+}
+
+// monitorProcessText is one process row: what it is called with the pid it runs
+// under, and the two shares the host gave it. The values stay beside the text so
+// the sort control can order the rows it already has.
+type monitorProcessText struct {
+	name, cpu, memory, rss string
+	pid                    int
+	cpuValue, memoryValue  float64
+}
+
+// monitorMemoryText is one line of the memory breakdown: the pool it names, and
+// how much of the host's memory is in it.
+type monitorMemoryText struct{ label, value string }
+
+// The process list's sort orders: the collected rows are re-ordered in place, so
+// changing one never asks the host for another reading.
+const (
+	monitorSortCPU = iota
+	monitorSortMemory
+	monitorSortPID
+	monitorSortName
+)
+
 type monitorCoreText struct {
 	label, percent string
 	value          float64
+}
+type monitorGPUProcessText struct {
+	label, memory string
+}
+type monitorGPUText struct {
+	name, memory, util, power, temperature               string
+	memoryValue, utilValue, powerValue, temperatureValue float64
+	processes                                            []monitorGPUProcessText
+	// processesKnown is false for a card whose vendor the monitor does not
+	// collect processes for: the section is left out rather than claiming none.
+	processesKnown bool
 }
 
 // Fixed storage bounds the last minute of samples, independent of session age.
@@ -76,43 +135,72 @@ type monitorView struct {
 	noPerCore                                                 bool
 	cores                                                     []monitorCoreText
 	coresTitle, coreMoreText, cpuNote, diskText, diskCapacity string
+	gpuRows                                                   []monitorGPUText
+	memoryLabel, utilLabel, powerLabel, temperatureLabel      string
+	processLabel, noProcessLabel                              string
 	diskValue                                                 float64
 	diskAvailable                                             bool
-	dragging                                                  bool
-	grab                                                      float32
 
-	worker                             *remotestats.DetailsWorker
-	data                               remotestats.Details
-	sample                             remotestats.Sample
-	haveDetails, detailsFailed, paused bool
-	interval                           int
-	disksOpen, hardwareOpen            bool
-	scroll, contentHeight              float32
-	count                              int
-	origin                             time.Time
-	x, cpu, memory, disk, down, up     [61]float32
-	diskIdentity, networkIdentity      string
-	charts                             [4]monitorChart
-	refreshStarted                     time.Duration
-	refreshVersion                     uint32
-	refreshRunning                     bool
-	refreshReset                       bool
-	version                            uint32
-	cpuText                            string
-	memoryText                         string
-	memoryCapacity                     string
-	availableMemory                    string
-	downText                           string
-	upText                             string
-	loadText                           string
-	coresText                          string
-	uptimeText                         string
-	networkText                        string
-	intervalText                       string
-	moreDisks                          string
-	disks                              []monitorDiskText
-	networks                           []monitorNetworkText
-	language                           string
+	worker                                                   *remotestats.DetailsWorker
+	data                                                     remotestats.Details
+	sample                                                   remotestats.Sample
+	haveDetails, detailsFailed, paused                       bool
+	interval                                                 int
+	disksOpen, hardwareOpen, loginsClosed, loginsUnsupported bool
+	scroll, scrollSynced, contentHeight                      float32
+	count                                                    int
+	origin                                                   time.Time
+	x, cpu, memory, disk, down, up                           [61]float32
+	diskIdentity, networkIdentity                            string
+	charts                                                   [4]monitorChart
+	refreshStarted                                           time.Duration
+	refreshVersion                                           uint32
+	refreshRunning                                           bool
+	refreshReset                                             bool
+	version                                                  uint32
+	cpuText                                                  string
+	memoryText                                               string
+	memoryCapacity                                           string
+	availableMemory                                          string
+	downText                                                 string
+	upText                                                   string
+	loadText                                                 string
+	coresText                                                string
+	uptimeText                                               string
+	networkText                                              string
+	intervalText                                             string
+	moreDisks                                                string
+	disks                                                    []monitorDiskText
+	networks                                                 []monitorNetworkText
+	listens                                                  []monitorListenText
+	listensOpen                                              bool
+	procs                                                    []monitorProcessText
+	// procShown is the rows the list draws: procs narrowed by the search box,
+	// so clearing the query brings the whole reading back without another one.
+	procShown []monitorProcessText
+	procQuery string
+	// procSearch is the box itself; its editor owns the caret and the input
+	// method, so it survives a repaint and the page keeps no copy of the text.
+	procSearch                      ui.Field
+	memoryRows                      []monitorMemoryText
+	procsOpen, memoryOpen, sortMenu bool
+	// procMenu is the process row a secondary press opened the actions of:
+	// its pid is kept beside the point, so a reading that reorders
+	// the list cannot retarget the menu.
+	procMenu     bool
+	procMenuPID  int
+	procMenuAt   gfx.Point
+	actionStatus string
+	actionFailed bool
+	actionAt     time.Time
+	procSort     int
+	// procSortDir reverses the order procSort chose: asking again for the
+	// order already in force flips it.
+	procSortDir int
+	// sortAnchor is where the process list's sort control was last painted: the
+	// card is part of the hand-painted page, so the menu hangs off its rectangle.
+	sortAnchor gfx.Rect
+	language   string
 }
 
 // Panel width is workspace state. Narrow windows use a drawer without
@@ -121,35 +209,29 @@ func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
 	c, ok := state.deck.Context(workspace)
 	return ok && c.MonitorOpen
 }
-func (state *State) monitorPanelWidth(workspace layoutcore.WorkspaceID, size ui.Size) float32 {
-	c, _ := state.deck.Context(workspace)
-	width := c.MonitorWidth
-	if width == 0 {
-		width = monitorWidth
+
+// aiPreferredWidth returns the configured or default width of the AI panel,
+// without querying aiPanelLimits or aiSharedWidth (avoiding circular recursion
+// with independentMonitorReserve).
+func (state *State) aiPreferredWidth(size gfx.Size) float32 {
+	if state.ai.panelWidth > 0 {
+		return max(state.ai.panelWidth, aiPanelMin)
 	}
-	files := float32(0)
-	if c.Open {
-		files = state.contextPanelExtent(state.baseWorkspacePixelBounds(size), c.Width) + 1
-	}
-	return min(max(width, layoutcore.MinMonitorWidth), min(layoutcore.MaxMonitorWidth, max(layoutcore.MinMonitorWidth, state.baseWorkspacePixelBounds(size).Width-files-minPaneWidth-1)))
+	return min(aiPanelWidth, size.Width*0.42)
 }
-func (state *State) independentMonitorReserve(workspace layoutcore.WorkspaceID, size ui.Size) float32 {
-	if !state.monitorShown(workspace) || size.Width < contextDrawerAt {
-		return 0
-	}
-	c, _ := state.deck.Context(workspace)
-	files := float32(0)
-	if c.Open {
-		files = state.contextPanelExtent(state.baseWorkspacePixelBounds(size), c.Width) + 1
-	}
-	width := state.monitorPanelWidth(workspace, size)
-	if state.baseWorkspacePixelBounds(size).Width-files-width-1 < minPaneWidth {
-		return 0
-	}
-	return width + 1
+
+// monitorAndAICanCoexist reports whether the workspace has room to dock both the
+// resource monitor and the assistant beside the terminal and context panels.
+func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	plan := state.workspaceDockPlanWith(workspace, size, state.baseWorkspacePixelBounds(size), true, true)
+	return plan.docked(sidePanelAssistant) && plan.docked(sidePanelMonitor)
 }
-func (state *State) monitorDrawer(size ui.Size) bool {
-	return state.monitorShown(state.deck.ActiveWorkspace()) && state.independentMonitorReserve(state.deck.ActiveWorkspace(), size) == 0
+
+// monitorDrawer reports whether the monitor is open but has no room beside the
+// panes, so it shows as a drawer over them.
+func (state *State) monitorDrawer(size gfx.Size) bool {
+	workspace := state.deck.ActiveWorkspace()
+	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
 
 func (state *State) ensureMonitor(session *Session) {
@@ -159,9 +241,15 @@ func (state *State) ensureMonitor(session *Session) {
 	if session.stats == nil {
 		session.stats = &remoteStatsView{state: remoteStatsMeasuring}
 		session.stats.panel.interval = 2
+		// The memory breakdown and the process list are the page's inventory:
+		// they open with it rather than making the user find the chevrons first
+		// — the list's search box lives inside it and would be hidden too.
+		session.stats.panel.memoryOpen = true
+		session.stats.panel.procsOpen = true
+		session.stats.panel.hardwareOpen = !session.isLocal()
 	}
 	v := session.stats
-	system := session.host.System
+	system := commandSystem(session)
 	if !monitorSupported(system) {
 		v.state = remoteStatsUnsupported
 		return
@@ -170,7 +258,7 @@ func (state *State) ensureMonitor(session *Session) {
 		return
 	}
 	v.panel.noPerCore = system == sshconn.SystemDarwin
-	runner := monitorRunnerFor(session)
+	runner := commandRunnerFor(session)
 	if v.worker == nil && v.state < remoteStatsUnsupported {
 		v.worker = startMonitorWorker(runner, state.notifyFor(session), system, v.panel.interval)
 	}
@@ -185,12 +273,18 @@ func (state *State) showMonitor() {
 		return
 	}
 	id := state.deck.ActiveWorkspace()
+	if state.aiPanelVisible() && !state.monitorAndAICanCoexist(id, state.viewport) {
+		state.setAIPanelOpen(false)
+	}
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = true
+	if state.monitorWidth > 0 && (c.MonitorWidth <= 0 || c.MonitorWidth == layoutcore.DefaultMonitorWidth) {
+		c.MonitorWidth = state.monitorWidth
+	}
 	_ = state.deck.SetContext(id, c)
 	state.ensureMonitor(session)
 	state.monitorMenu = false
-	state.contextRect = ui.Rect{}
+	state.contextRect = gfx.Rect{}
 	state.fitWorkspaceTerminals(id)
 	state.fitSFTP(state.viewport)
 	state.save()
@@ -200,21 +294,20 @@ func (state *State) closeMonitor() {
 	id := state.deck.ActiveWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
-	state.monitorResizing = false
 	_ = state.deck.SetContext(id, c)
 	state.stopRemoteStats(state.contextSession())
 	state.monitorMenu = false
-	state.monitorRect = ui.Rect{}
+	if state.remote.processDetails.fromMonitor {
+		state.closeRemoteProcessDetails()
+	}
+	state.monitorRect = gfx.Rect{}
 	state.fitWorkspaceTerminals(id)
 	state.fitSFTP(state.viewport)
 	state.save()
 }
 
-func (state *State) clickMonitor(id ui.ID) bool {
+func (state *State) clickMonitor(id gfx.ID) bool {
 	switch id {
-	case hitMonitorSide:
-		state.toggleMonitorSide()
-		return true
 	case hitMonitorClose:
 		state.closeMonitor()
 		return true
@@ -228,6 +321,8 @@ func (state *State) clickMonitor(id ui.ID) bool {
 	}
 	v := s.stats
 	switch id {
+	case hitMonitorHostAddress:
+		state.copyMonitorHostAddress(s)
 	case hitMonitorPause:
 		v.panel.refreshReset = true
 		v.panel.paused = !v.panel.paused
@@ -247,7 +342,7 @@ func (state *State) clickMonitor(id ui.ID) bool {
 	case hitMonitorInterval:
 		state.monitorMenu = !state.monitorMenu
 		state.monitorMenuSession = s.ID
-	case hitMonitorEvery1, hitMonitorEvery2, hitMonitorEvery5:
+	case hitMonitorEvery1, hitMonitorEvery2, hitMonitorEvery5, hitMonitorEvery10:
 		if state.monitorMenuSession != s.ID {
 			state.monitorMenu = false
 			return true
@@ -258,6 +353,9 @@ func (state *State) clickMonitor(id ui.ID) bool {
 		}
 		if id == hitMonitorEvery5 {
 			n = 5
+		}
+		if id == hitMonitorEvery10 {
+			n = 10
 		}
 		v.panel.interval = n
 		v.panel.refreshReset = true
@@ -275,19 +373,55 @@ func (state *State) clickMonitor(id ui.ID) bool {
 		v.panel.disksOpen = !v.panel.disksOpen
 	case hitMonitorHardware:
 		v.panel.hardwareOpen = !v.panel.hardwareOpen
-	case hitMonitorOverview, hitMonitorDiskPage, hitMonitorNetworkPage:
+	case hitMonitorLogins:
+		v.panel.loginsClosed = !v.panel.loginsClosed
+	case hitMonitorOverview, hitMonitorDiskPage, hitMonitorNetworkPage, hitMonitorProcessPage:
 		v.panel.page = 0
-		if id == hitMonitorDiskPage {
+		if id == hitMonitorProcessPage {
 			v.panel.page = 1
 		}
-		if id == hitMonitorNetworkPage {
+		if id == hitMonitorDiskPage {
 			v.panel.page = 2
+		}
+		if id == hitMonitorNetworkPage {
+			v.panel.page = 3
 		}
 		v.panel.scroll = 0
 	case hitMonitorCores:
 		v.panel.coresCollapsed = !v.panel.coresCollapsed
 	case hitMonitorCoresMore:
 		v.panel.coresMore = !v.panel.coresMore
+	case hitMonitorListens:
+		v.panel.listensOpen = !v.panel.listensOpen
+	case hitMonitorMemory:
+		v.panel.memoryOpen = !v.panel.memoryOpen
+	case hitMonitorProcesses:
+		v.panel.procsOpen = !v.panel.procsOpen
+	case hitMonitorProcSort:
+		v.panel.sortMenu = !v.panel.sortMenu
+	case hitMonitorSortCPU, hitMonitorSortMemory, hitMonitorSortPID, hitMonitorSortName:
+		chosen := monitorSortCPU
+		if id == hitMonitorSortMemory {
+			chosen = monitorSortMemory
+		}
+		if id == hitMonitorSortPID {
+			chosen = monitorSortPID
+		}
+		if id == hitMonitorSortName {
+			chosen = monitorSortName
+		}
+		if v.panel.procSort == chosen {
+			// The order in force was asked for again: reverse it.
+			v.panel.procSortDir = -v.panel.procSortDir
+		} else {
+			v.panel.procSort, v.panel.procSortDir = chosen, 1
+		}
+		if v.panel.procSortDir == 0 {
+			v.panel.procSortDir = -1
+		}
+		v.panel.sortMenu = false
+		// The host already sent these rows: the order is the panel's to change.
+		sortMonitorProcesses(&v.panel)
 	case hitMonitorDisksCollapse:
 		v.panel.disksCollapsed = !v.panel.disksCollapsed
 	case hitMonitorRetry:
@@ -297,25 +431,6 @@ func (state *State) clickMonitor(id ui.ID) bool {
 		return false
 	}
 	return true
-}
-
-func (state *State) toggleMonitorSide() {
-	id := state.deck.ActiveWorkspace()
-	c, ok := state.deck.Context(id)
-	if !ok || !c.MonitorOpen {
-		return
-	}
-	c.MonitorLeft = !c.MonitorLeft
-	if state.deck.SetContext(id, c) != nil {
-		return
-	}
-	state.monitorResizing = false
-	state.draggedContextDivider = false
-	state.monitorMenu = false
-	state.monitorRect, state.contextRect = ui.Rect{}, ui.Rect{}
-	state.fitWorkspaceTerminals(id)
-	state.fitSFTP(state.viewport)
-	state.save()
 }
 
 // One bounded, timestamped buffer for every metric; missing observations remain
@@ -384,6 +499,8 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	p := &v.panel
 	m := state.messages.Monitor
 	p.language = state.language.String()
+	p.memoryLabel, p.utilLabel, p.powerLabel, p.temperatureLabel = m.GPUMemory, m.Utilization, m.Power, m.Temperature
+	p.processLabel, p.noProcessLabel = m.Processes, m.NoProcesses
 	p.cpuText = fmt.Sprintf("%.1f%%", p.sample.CPUPercent)
 	if p.sample.CPUUnavailable {
 		p.cpuText = "—"
@@ -497,8 +614,107 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		if n.HasRate {
 			down, up = monitorBytes(n.ReceivePerSecond)+"/s", monitorBytes(n.SendPerSecond)+"/s"
 		}
-		p.networks = append(p.networks, monitorNetworkText{name: n.Name, rates: down + " / " + up})
+		p.networks = append(p.networks, monitorNetworkText{name: n.Name, addr: monitorNetworkAddress(n.Addresses), rates: down + " / " + up})
 	}
+	p.listens = p.listens[:0]
+	for _, l := range p.data.Listens {
+		p.listens = append(p.listens, monitorListenText{proto: l.Proto, address: l.Address, process: l.Process, port: l.Port, pid: l.PID})
+	}
+	p.procs = p.procs[:0]
+	for _, process := range p.data.Processes {
+		p.procs = append(p.procs, monitorProcessText{
+			name: monitorProcessName(process.Name), pid: process.PID,
+			cpu:      fmt.Sprintf("%.1f%%", process.CPUPercent),
+			memory:   fmt.Sprintf("%.1f%%", process.MemoryPercent),
+			rss:      monitorBytes(process.MemoryBytes),
+			cpuValue: process.CPUPercent, memoryValue: process.MemoryPercent,
+		})
+	}
+	sortMonitorProcesses(p)
+	memory := p.data.Memory
+	pool := func(bytes uint64) string {
+		if memory.Total == 0 {
+			return "—"
+		}
+		return monitorBytes(bytes)
+	}
+	// Swap reads used over total: a host with none configured says so once.
+	swap := func() string {
+		if memory.SwapTotal == 0 {
+			return "—"
+		}
+		return monitorBytes(memory.SwapTotal-memory.SwapFree) + " / " + monitorBytes(memory.SwapTotal)
+	}
+	p.memoryRows = append(p.memoryRows[:0],
+		monitorMemoryText{label: m.MemoryTotal, value: pool(memory.Total)},
+		monitorMemoryText{label: m.MemoryAvailable, value: pool(memory.Available)},
+		monitorMemoryText{label: m.MemoryFree, value: pool(memory.Free)},
+		monitorMemoryText{label: m.MemoryBuffers, value: pool(memory.Buffers)},
+		monitorMemoryText{label: m.MemoryCached, value: pool(memory.Cached)},
+		monitorMemoryText{label: m.MemorySwap, value: swap()},
+	)
+	p.gpuRows = p.gpuRows[:0]
+	for index := range p.sample.GPUs {
+		gpu := &p.sample.GPUs[index]
+		name := gpu.Name
+		if len(p.sample.GPUs) > 1 {
+			name = fmt.Sprintf("GPU%d · %s", gpu.Index, gpu.Name)
+		}
+		row := monitorGPUText{
+			name:             name,
+			memory:           monitorGPUUsage(gpu.MemoryUsedBytes, gpu.MemoryTotalBytes, gpu.MemoryKnown),
+			memoryValue:      percentOf(gpu.MemoryUsedBytes, gpu.MemoryTotalBytes),
+			util:             "—",
+			utilValue:        -1,
+			power:            "—",
+			powerValue:       -1,
+			temperature:      "—",
+			temperatureValue: -1,
+			processesKnown:   gpu.Vendor == "NVIDIA" && gpu.UUID != "",
+		}
+		if gpu.UtilPercent >= 0 {
+			row.util = fmt.Sprintf("%.0f%%", gpu.UtilPercent)
+			row.utilValue = gpu.UtilPercent
+		}
+		if gpu.PowerLimitWatts > 0 && gpu.PowerWatts >= 0 {
+			row.power = fmt.Sprintf("%.0f / %.0f W", gpu.PowerWatts, gpu.PowerLimitWatts)
+			row.powerValue = 100 * gpu.PowerWatts / gpu.PowerLimitWatts
+		} else if gpu.PowerWatts >= 0 {
+			row.power = fmt.Sprintf("%.0f W", gpu.PowerWatts)
+		}
+		if gpu.TemperatureC >= 0 {
+			row.temperature = fmt.Sprintf("%.0f°C", gpu.TemperatureC)
+			row.temperatureValue = gpu.TemperatureC / 110 * 100
+		}
+		for _, process := range gpu.Processes {
+			memory := "—"
+			if process.MemoryKnown {
+				memory = monitorBytes(process.MemoryUsedBytes)
+			}
+			row.processes = append(row.processes, monitorGPUProcessText{
+				label:  fmt.Sprintf("%s · PID %d", process.Name, process.PID),
+				memory: memory,
+			})
+		}
+		p.gpuRows = append(p.gpuRows, row)
+	}
+}
+
+func percentOf(value, total uint64) float64 {
+	if total == 0 {
+		return -1
+	}
+	return min(100, 100*float64(value)/float64(total))
+}
+
+func monitorGPUUsage(used, total uint64, known bool) string {
+	if total > 0 {
+		return monitorCapacity(used, total)
+	}
+	if known || used > 0 {
+		return monitorBytes(used)
+	}
+	return "—"
 }
 
 func monitorBytes(value uint64) string {
@@ -529,4 +745,72 @@ func monitorCapacity(used, total uint64) string {
 		return fmt.Sprintf("%s / %.1f %s", monitorBytes(used), float64(total)/scale, units[i])
 	}
 	return fmt.Sprintf("%.1f / %.1f %s", float64(used)/scale, float64(total)/scale, units[i])
+}
+
+// monitorProcessName is what a row calls the process: macOS reports the path of
+// the executable, whose last part is the name the other systems report.
+// refilterProcesses rebuilds the rows the list shows: everything the host
+// reported, narrowed by the search box. The snapshot itself is kept, so
+// clearing the query needs no new reading.
+func (p *monitorView) refilterProcesses() {
+	query := strings.ToLower(strings.TrimSpace(p.procQuery))
+	p.procShown = p.procShown[:0]
+	for _, process := range p.procs {
+		if query == "" || strings.Contains(strings.ToLower(process.name), query) || strings.Contains(strconv.Itoa(process.pid), query) {
+			p.procShown = append(p.procShown, process)
+		}
+	}
+}
+
+func monitorProcessName(name string) string {
+	if index := strings.LastIndexByte(name, '/'); index >= 0 && index < len(name)-1 {
+		return name[index+1:]
+	}
+	return name
+}
+
+// sortMonitorProcesses orders the rows the panel already has, never the host's
+// list: the CPU and memory orders are largest first, and a tie keeps the rows in
+// pid order so the list does not reshuffle itself on every reading.
+func sortMonitorProcesses(p *monitorView) {
+	reversed := p.procSortDir < 0
+	sort.SliceStable(p.procs, func(i, j int) bool {
+		a, b := p.procs[i], p.procs[j]
+		if reversed {
+			a, b = b, a
+		}
+		switch p.procSort {
+		case monitorSortMemory:
+			if a.memoryValue != b.memoryValue {
+				return a.memoryValue > b.memoryValue
+			}
+		case monitorSortPID:
+			return a.pid < b.pid
+		case monitorSortName:
+			first, second := strings.ToLower(a.name), strings.ToLower(b.name)
+			if first != second {
+				return first < second
+			}
+		default:
+			if a.cpuValue != b.cpuValue {
+				return a.cpuValue > b.cpuValue
+			}
+		}
+		return a.pid < b.pid
+	})
+}
+
+// monitorNetworkAddress is the line under an interface's name: its first two
+// addresses, IPv4 first as the collector orders them.
+func monitorNetworkAddress(addresses []string) string {
+	switch len(addresses) {
+	case 0:
+		return ""
+	case 1:
+		return addresses[0]
+	case 2:
+		return addresses[0] + " · " + addresses[1]
+	default:
+		return addresses[0] + " · " + addresses[1] + fmt.Sprintf(" +%d", len(addresses)-2)
+	}
 }

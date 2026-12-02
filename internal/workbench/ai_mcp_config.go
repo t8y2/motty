@@ -3,9 +3,6 @@ package workbench
 import (
 	"encoding/json"
 	"fmt"
-
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
 )
 
 type aiMCPClient uint8
@@ -25,19 +22,16 @@ const (
 	aiMCPQoder
 	aiMCPWorkBuddy
 	aiMCPPi
+	aiMCPAntigravity
 	aiMCPClientCount
 )
-
-func aiMCPClientID(client aiMCPClient) ui.ID { return hitAISetMCPClients.At(int(client)) }
-
-func aiAgentClientID(client aiMCPClient) ui.ID { return hitAISetAgentClients.At(int(client)) }
 
 const (
 	aiMCPClientSetting   = "ai.mcp.client"
 	aiAgentClientSetting = "ai.mcp.stdio.client"
 )
 
-var aiMCPClientKeys = [...]string{"claude", "cursor", "codebuddy", "zcode", "trae", "vscode", "windsurf", "codex", "deepseek", "opencode", "cherry", "qoder", "workbuddy", "pi"}
+var aiMCPClientKeys = [...]string{"claude", "cursor", "codebuddy", "zcode", "trae", "vscode", "windsurf", "codex", "deepseek", "opencode", "cherry", "qoder", "workbuddy", "pi", "antigravity"}
 
 func aiMCPClientFromKey(key string) aiMCPClient {
 	for index, value := range aiMCPClientKeys {
@@ -48,7 +42,8 @@ func aiMCPClientFromKey(key string) aiMCPClient {
 	return aiMCPClaude
 }
 
-// Export preferences do not reconfigure either MCP service or its access level.
+// Export preferences do not reconfigure either MCP service or its access level,
+// but every open window shows the same stored choice.
 func (state *State) aiChooseMCPClient(client aiMCPClient, agent bool) {
 	if client >= aiMCPClientCount {
 		return
@@ -70,24 +65,23 @@ func (state *State) aiChooseMCPClient(client aiMCPClient, agent bool) {
 	} else {
 		state.ai.cfg.mcpClient = client
 	}
+	if state.options.Group != nil {
+		state.options.Group.assistantChoicesChanged(state)
+	}
 }
 
-func aiAgentClientOptions() [aiMCPClientCount]components.SelectItem {
-	options := aiMCPClientOptions()
-	for index := range options {
-		options[index].ID = aiAgentClientID(aiMCPClient(index))
-	}
-	return options
-}
+// aiMCPClientNames name the clients the export select offers, in aiMCPClient order.
+var aiMCPClientNames = [...]string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent", "Antigravity"}
 
-func aiMCPClientOptions() [aiMCPClientCount]components.SelectItem {
-	names := [...]string{"Claude Code", "Cursor", "CodeBuddy Code CLI", "ZCode", "TRAE", "VS Code", "Windsurf", "Codex", "DeepSeek Harness", "OpenCode", "Cherry Studio", "Qoder", "WorkBuddy", "Pi Coding Agent"}
-	var options [aiMCPClientCount]components.SelectItem
-	for index, name := range names {
-		options[index] = components.SelectItem{ID: aiMCPClientID(aiMCPClient(index)), Label: name}
+// aiMCPClients are the clients the export select offers.
+var aiMCPClients = func() (clients [aiMCPClientCount]aiMCPClient) {
+	for index := range clients {
+		clients[index] = aiMCPClient(index)
 	}
-	return options
-}
+	return clients
+}()
+
+func aiMCPClientName(client aiMCPClient) string { return aiMCPClientNames[client] }
 
 // The endpoint is a local HTTP URL; the server generates a base64url token.
 // Both are shell-safe in the existing Claude Code command on Windows and Unix.
@@ -112,7 +106,7 @@ func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
 	switch client {
 	case aiMCPZCode, aiMCPTrae, aiMCPVSCode, aiMCPQoder, aiMCPWorkBuddy:
 		server["type"] = "http"
-	case aiMCPWindsurf:
+	case aiMCPWindsurf, aiMCPAntigravity:
 		delete(server, "url")
 		server["serverUrl"] = endpoint
 	case aiMCPOpenCode:
@@ -121,6 +115,10 @@ func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
 	case aiMCPCherry:
 		delete(server, "url")
 		server["baseUrl"], server["type"], server["name"] = endpoint, "streamableHttp", "motty"
+	case aiMCPPi:
+		// Pi's default exposure keeps MCP tools out of the model's tool list and
+		// reachable only from codemode scripts; direct exposure declares them.
+		server["exposure"], server["timeout"] = "direct", 900
 	}
 	if client == aiMCPVSCode {
 		root = "servers"

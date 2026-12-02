@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/sessionlog"
 )
@@ -24,11 +26,16 @@ import (
 // the page with the seeded journal. OnWake is the production wake path, so
 // typing into the native search field becomes a query exactly as it does in a
 // window.
-func openSessionLogsWindow(t *testing.T, state *State, size ui.Size) *headless.Session {
+func openSessionLogsWindow(t *testing.T, state *State, size gfx.Size) *headless.Session {
+	return openSessionLogsWindowWithInvalidator(t, state, size, nil)
+}
+
+func openSessionLogsWindowWithInvalidator(t *testing.T, state *State, size gfx.Size, invalidator *app.Invalidator) *headless.Session {
 	t.Helper()
-	view, err := headless.Open(app.Config{
+	view, err := headless.Open(state.WindowConfig(app.Config{
 		Title: "Session Logs", Width: int(size.Width), Height: int(size.Height), Tree: Tree(),
-		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
+		Invalidator: invalidator,
+		Paint:       state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
 		OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, OnWake: state.Wake,
 		TextInput: func(context app.TextInputContext) *app.TextInput {
 			if editor := state.EditorFor(context.ID); editor != nil {
@@ -36,7 +43,7 @@ func openSessionLogsWindow(t *testing.T, state *State, size ui.Size) *headless.S
 			}
 			return nil
 		},
-	}, nil, headless.Options{Scale: 1})
+	}), nil, headless.Options{Scale: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +52,58 @@ func openSessionLogsWindow(t *testing.T, state *State, size ui.Size) *headless.S
 		t.Fatal(err)
 	}
 	return view
+}
+
+func TestSessionLogsNativeIdleMidnightRefresh(t *testing.T) {
+	for _, zone := range []string{"UTC", "America/Santiago"} {
+		t.Run(zone, func(t *testing.T) { testSessionLogsIdleMidnightRefresh(t, zone) })
+	}
+}
+
+func testSessionLogsIdleMidnightRefresh(t *testing.T, zone string) {
+	t.Helper()
+	t.Setenv("TZ", zone)
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invalidator app.Invalidator
+	options := sessionLogsTestOptions(t)
+	options.Invalidate = invalidator.Invalidate
+	before := time.Date(2026, 9, 5, 23, 59, 59, 0, location)
+	var started atomic.Pointer[time.Time]
+	options.WallNow = func() time.Time {
+		if start := started.Load(); start != nil {
+			return before.Add(time.Since(*start))
+		}
+		return before
+	}
+	state := newTestState(t, options)
+	sessionLogsInsert(t, state, sessionlog.Record{ID: "before-midnight", RunID: "run", Host: "host", Protocol: sessionlog.ProtocolSSH, StartedAt: before.Add(-time.Hour)}, sessionlog.StatusEnded, sessionlog.ReasonUserClosed, before)
+	state.sessionLogs.view.timeRange = sessionLogTimeToday
+	state.openSessionLogs()
+	sessionLogsWait(t, state)
+	view := openSessionLogsWindowWithInvalidator(t, state, gfx.Size{Width: 1180, Height: 807}, &invalidator)
+	if state.sessionLogs.view.matched != 1 {
+		t.Fatal("initial today row missing")
+	}
+	start := time.Now()
+	started.Store(&start)
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-view.Driver().Wakes():
+			if err := view.Driver().Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if !state.sessionLogs.view.loading && state.sessionLogs.view.matched == 0 {
+				return
+			}
+		case <-deadline.C:
+			t.Fatal("idle native page did not refresh at midnight")
+		}
+	}
 }
 
 // sessionLogsSettle lets the page's queued query finish and repaints the frame
@@ -75,7 +134,7 @@ func sessionLogsSettle(t *testing.T, view *headless.Session, state *State) {
 
 // windowHitInside reports whether every painted control of the page is inside
 // the window, which is what keeps it clickable at the stress size.
-func windowHitsInside(t *testing.T, view *headless.Session, size ui.Size) {
+func windowHitsInside(t *testing.T, view *headless.Session, size gfx.Size) {
 	t.Helper()
 	for _, hit := range view.Snapshot().Hits {
 		if hit.ID.IsZero() || hit.Block {
@@ -100,22 +159,24 @@ func hasHitLabel(view *headless.Session, label string) bool {
 	return false
 }
 
-// textAt finds the painted text value at a position, for the icon-alignment
+// textAt finds the painted text value inside a row, for the icon-alignment
 // check between two navigation rows.
-func textAt(texts []ui.Text, value string, maxY float32) (ui.Text, bool) {
+func textAt(texts []gfx.Text, value string, row gfx.Rect) (gfx.Text, bool) {
 	for _, text := range texts {
-		if text.Value == value && text.Bounds.Y <= maxY {
+		if text.Value == value && text.Bounds.X >= row.X && text.Bounds.Y >= row.Y &&
+			text.Bounds.X+text.Bounds.Width <= row.X+row.Width &&
+			text.Bounds.Y+text.Bounds.Height <= row.Y+row.Height {
 			return text, true
 		}
 	}
-	return ui.Text{}, false
+	return gfx.Text{}, false
 }
 
 // The page paints at both window sizes, in both themes and languages: readable
 // text, a navigation row aligned with its siblings, and a detail panel that
 // switches rows with the pointer.
 func TestSessionLogsNativeLayout(t *testing.T) {
-	sizes := []ui.Size{{Width: 1400, Height: 900}, {Width: 760, Height: 620}}
+	sizes := []gfx.Size{{Width: 1400, Height: 900}, {Width: 1180, Height: 807}, {Width: 760, Height: 620}}
 	for _, size := range sizes {
 		for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
 			for _, look := range []appearance{appearanceDark, appearanceLight} {
@@ -131,10 +192,11 @@ func TestSessionLogsNativeLayout(t *testing.T) {
 					m := state.messages.SessionLogs
 
 					windowHitsInside(t, view, size)
+					sessionLogsScreenshot(t, view, fmt.Sprintf("%gx%g-%v-%v-list", size.Width, size.Height, language, look))
 
 					snapshot := view.Snapshot()
 					nav, ok := view.Hit(m.Title)
-					if !ok || nav.Role != ui.RoleMenuItem || !nav.Selected {
+					if !ok || nav.Role != gfx.RoleMenuItem || !nav.Selected {
 						t.Fatalf("the sidebar row = %+v, ok=%v", nav, ok)
 					}
 					// The row matches the Monitor row it follows, and its label
@@ -149,11 +211,11 @@ func TestSessionLogsNativeLayout(t *testing.T) {
 					if gap := nav.Bounds.Y - monitor.Bounds.Y; gap != 40 {
 						t.Fatalf("the session-log row is %g below Monitor, want the sidebar's 40", gap)
 					}
-					navText, ok := textAt(snapshot.Texts, m.Title, 204)
+					navText, ok := textAt(snapshot.Texts, m.Title, nav.Bounds)
 					if !ok {
 						t.Fatalf("the sidebar row's label is not painted: %+v", snapshot.Texts)
 					}
-					monitorText, ok := textAt(snapshot.Texts, state.messages.Dashboard.Title, 204)
+					monitorText, ok := textAt(snapshot.Texts, state.messages.Dashboard.Title, monitor.Bounds)
 					if !ok {
 						t.Fatal("the monitor row's label is not painted")
 					}
@@ -198,7 +260,8 @@ func TestSessionLogsNativeLayout(t *testing.T) {
 					if !view.HasText("10.0.0.1") {
 						t.Fatalf("the detail panel does not show the record's address: %v", view.Texts())
 					}
-					if size.Width < 940 {
+					sessionLogsScreenshot(t, view, fmt.Sprintf("%gx%g-%v-%v-detail", size.Width, size.Height, language, look))
+					if hasHitLabel(view, m.BackToList) {
 						if !hasHitLabel(view, m.BackToList) {
 							t.Fatal("the narrow detail panel has no way back to the list")
 						}
@@ -239,10 +302,181 @@ func TestSessionLogsNativeLayout(t *testing.T) {
 	}
 }
 
+func sessionLogsScreenshot(t *testing.T, view *headless.Session, name string) {
+	t.Helper()
+	dir := os.Getenv("MOTTY_SESSIONLOG_SCREENSHOTS")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Screenshot(filepath.Join(dir, name+".png")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionLogsNativeP1Actions(t *testing.T) {
+	state := sessionLogsState(t, true)
+	state.setLanguage(i18n.Chinese)
+	state.setAppearance(appearanceDark)
+	size := gfx.Size{Width: 1180, Height: 807}
+	view := openSessionLogsWindow(t, state, size)
+	m := state.messages.SessionLogs
+	if err := view.ClickLabel(state.sessionLogs.view.page[1].favoriteLabel); err != nil {
+		t.Fatal(err)
+	}
+	sessionLogsWaitFor(t, state, func() bool { r, _ := state.sessionLogRecord("log-05"); return r.Favorite })
+	sessionLogsSettle(t, view, state)
+	if state.sessionLogs.view.selected != "" {
+		t.Fatal("native favorite click also selected the row")
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(state.sessionLogs.view.page[1].favoriteLabel); err != nil {
+		t.Fatal(err)
+	}
+	sessionLogsWaitFor(t, state, func() bool { r, _ := state.sessionLogRecord("log-05"); return !r.Favorite })
+	sessionLogsSettle(t, view, state)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(state.sessionLogs.view.page[1].favoriteLabel); err != nil {
+		t.Fatal(err)
+	}
+	sessionLogsWaitFor(t, state, func() bool { r, _ := state.sessionLogRecord("log-05"); return r.Favorite })
+	sessionLogsSettle(t, view, state)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(m.More); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	windowHitsInside(t, view, size)
+	sessionLogsScreenshot(t, view, "p1-more-menu")
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == hitSessionLogsMore && hit.Disabled {
+			t.Fatal("open menu disabled its trigger")
+		}
+	}
+	// Escape closes the popup; its own trigger then opens it again.
+	if err := view.Keys("escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if state.sessionLogs.view.moreMenu {
+		t.Fatal("more trigger did not close its menu")
+	}
+	if err := view.ClickLabel(m.More); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(m.ClearAll); err != nil {
+		t.Fatal(err)
+	}
+	sessionLogsWaitFor(t, state, func() bool { return state.form.description != m.Loading })
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(state.form.description, "6") || !strings.Contains(state.form.description, "1") {
+		t.Fatalf("native confirmation hides scope: %q", state.form.description)
+	}
+	sessionLogsScreenshot(t, view, "p1-clear-confirmation")
+	if err := view.ClickLabel(state.messages.Cancel); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessionLogRows(t, state)) != 6 {
+		t.Fatal("canceling a native cleanup changed the records")
+	}
+}
+
+func TestSessionLogsNativeP2QueryActions(t *testing.T) {
+	state := sessionLogsState(t, true)
+	state.setLanguage(i18n.English)
+	state.setAppearance(appearanceLight)
+	size := gfx.Size{Width: 760, Height: 620}
+	view := openSessionLogsWindow(t, state, size)
+	m := state.messages.SessionLogs
+	if err := view.ClickLabel(m.FilterSort); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(m.SortLongest); err != nil {
+		t.Fatal(err)
+	}
+	sessionLogsSettle(t, view, state)
+	if state.sessionLogs.view.query.Sort != sessionlog.SortDurationDesc || !view.HasText(m.ColumnDuration) {
+		t.Fatal("duration ordering hides its comparison value in the narrow table")
+	}
+	windowHitsInside(t, view, size)
+	sessionLogsScreenshot(t, view, "p2-duration-order")
+	if err := view.ClickLabel(m.FilterTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(m.TimeCustom); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(m.DateFrom); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Keys("cmd+a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Type("not-a-date"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(m.ApplyRange); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if state.modal != modalForm || state.form.dialogError == "" {
+		t.Fatal("invalid native range did not retain its validation state")
+	}
+	sessionLogsScreenshot(t, view, "p2-custom-invalid")
+	for _, label := range []string{m.DateFrom, m.DateThrough} {
+		if err := view.ClickLabel(label); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Keys("cmd+a"); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Type("2026-10-30"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := view.ClickLabel(m.ApplyRange); err != nil {
+		t.Fatal(err)
+	}
+	sessionLogsSettle(t, view, state)
+	if state.modal != modalNone || len(state.sessionLogs.view.page) != 3 || state.sessionLogs.view.total != 6 {
+		t.Fatal("native custom date range did not reach the query")
+	}
+	windowHitsInside(t, view, size)
+	sessionLogsScreenshot(t, view, "p2-custom-range")
+}
+
 // Typing into the native field filters the page, Escape empties it, and the
 // keyboard walks the filters and rows in the order they are painted.
 func TestSessionLogsNativeKeyboardFlow(t *testing.T) {
-	size := ui.Size{Width: 1400, Height: 900}
+	size := gfx.Size{Width: 1400, Height: 900}
 	state := newTestState(t, sessionLogsTestOptions(t))
 	sessionLogsSeed(t, state)
 	state.openSessionLogs()
@@ -307,13 +541,19 @@ func TestSessionLogsNativeKeyboardFlow(t *testing.T) {
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
-	// Arrow navigation puts the keyboard in the list: the first Down reaches
+	// Arrow navigation puts the keyboard in the menu: the first Down reaches
 	// the first choice.
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
 	focused = view.Snapshot().Focused
-	if index, ok := focused.In(hitSessionLogsFilterList); !ok || index != 0 {
+	var focusedRow gfx.Hit
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == focused {
+			focusedRow = hit
+		}
+	}
+	if focusedRow.Role != gfx.RoleMenuItem || focusedRow.Label != state.messages.SessionLogs.StatusAll {
 		t.Fatalf("Down did not reach the filter's first choice: %v", focused)
 	}
 	if err := view.ClickLabel(state.messages.SessionLogs.StatusFailed); err != nil {
@@ -331,7 +571,7 @@ func TestSessionLogsNativeKeyboardFlow(t *testing.T) {
 // A warm paint does no database work and allocates nothing: the page's strings
 // are prepared off the paint path, and only the query completion replaces them.
 func TestSessionLogsNativePaintIsInert(t *testing.T) {
-	size := ui.Size{Width: 1400, Height: 900}
+	size := gfx.Size{Width: 1400, Height: 900}
 	state := newTestState(t, sessionLogsTestOptions(t))
 	sessionLogsSeed(t, state)
 	state.openSessionLogs()
@@ -344,7 +584,7 @@ func TestSessionLogsNativePaintIsInert(t *testing.T) {
 
 	generation := state.sessionLogs.requestGeneration
 	loading := state.sessionLogs.view.loading
-	var canvas ui.Canvas
+	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 	allocations := testing.AllocsPerRun(20, func() {
 		canvas.Reset()

@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"motty/internal/cloudsync"
 )
 
 func TestApprovedRemoteHTTPTransfersTheEncryptedFile(t *testing.T) {
@@ -51,7 +54,13 @@ type fakeServer struct {
 func newFakeServer(t *testing.T) (*httptest.Server, *fakeServer) {
 	t.Helper()
 	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(state.handler())
+	t.Cleanup(server.Close)
+	return server, state
+}
+
+func (state *fakeServer) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.requests = append(state.requests, r.Method+" "+r.URL.Path)
@@ -107,9 +116,7 @@ func newFakeServer(t *testing.T) (*httptest.Server, *fakeServer) {
 			w.Header().Set("ETag", `"v`+strconv.Itoa(state.version)+`"`)
 			w.Write(body)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server, state
+	})
 }
 
 func client(t *testing.T, server *httptest.Server, mutate func(*Config)) *Client {
@@ -299,5 +306,268 @@ func TestAFirstUploadDoesNotOverwriteAFileAnotherComputerCreatedFirst(t *testing
 	}
 	if data, _, _ := c.Get(ctx); string(data) != "mine" {
 		t.Fatalf("the server holds %q", data)
+	}
+}
+
+// rawReply is what rawServer answers with: the status line, whether it reads
+// the request body first, and whether it offers to keep the connection up.
+type rawReply struct {
+	status   string
+	readBody bool
+	keep     bool
+}
+
+// rawServer answers each request from its request line alone and then closes
+// the connection, as a firewall or a server without the method does when it
+// refuses: bytes it never read turn that close into a TCP reset. received
+// reports the body length the PUT handler read, before it answers.
+func rawServer(t *testing.T, replies map[string]rawReply) (*Client, <-chan int64) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	received := make(chan int64, 1)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				method, length := "", int64(0)
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if method == "" {
+						method = strings.Fields(line)[0]
+					}
+					if strings.HasPrefix(strings.ToLower(line), "content-length:") {
+						length, _ = strconv.ParseInt(strings.TrimSpace(line[len("content-length:"):]), 10, 64)
+					}
+					if line == "\r\n" {
+						break
+					}
+				}
+				reply := replies[method]
+				if reply.status == "" {
+					reply.status = "404 Not Found"
+				}
+				if reply.readBody {
+					n, _ := io.CopyN(io.Discard, reader, length)
+					if method == http.MethodPut {
+						received <- n
+					}
+				}
+				connection := "close"
+				if reply.keep {
+					connection = "keep-alive"
+				}
+				conn.Write([]byte("HTTP/1.1 " + reply.status + "\r\nConnection: " + connection + "\r\nContent-Length: 0\r\n\r\n"))
+			}(conn)
+		}
+	}()
+	c, err := New(Config{URL: "http://" + listener.Addr().String() + "/dav", Path: "motty/backup.mottybak"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, received
+}
+
+// A server without PUT, or one whose body limit refuses the file, answers from
+// the headers and never reads the file. Sending the file anyway turned the
+// refusal into "connection reset by peer"; the upload lets the server answer
+// first, so the status that says why is what the user sees.
+func TestAnUploadTheServerRefusesFromTheHeadersSaysWhy(t *testing.T) {
+	hello := map[string]rawReply{"PROPFIND": {status: "207 Multi-Status"}, "MKCOL": {status: "201 Created"}}
+	for name, refusal := range map[string]rawReply{
+		"no PUT, connection closed":     {status: "405 Method Not Allowed"},
+		"no PUT, connection offered":    {status: "405 Method Not Allowed", keep: true},
+		"file too large for the server": {status: "413 Payload Too Large"},
+	} {
+		replies := map[string]rawReply{"PROPFIND": hello["PROPFIND"], "MKCOL": hello["MKCOL"], "PUT": refusal}
+		c, _ := rawServer(t, replies)
+		_, err := c.Put(context.Background(), []byte(strings.Repeat("x", 8<<20)), "")
+		if err == nil || !strings.Contains(err.Error(), refusal.status) {
+			t.Errorf("%s: the refusal was lost: %v", name, err)
+		}
+	}
+}
+
+// A server that ignores Expect gets the file after the wait for 100 Continue.
+func TestAnUploadToAServerThatIgnoresExpectStillArrives(t *testing.T) {
+	replies := map[string]rawReply{"PROPFIND": {status: "207 Multi-Status"}, "MKCOL": {status: "201 Created"}, "PUT": {status: "201 Created", readBody: true}}
+	c, received := rawServer(t, replies)
+	if _, err := c.Put(context.Background(), []byte(strings.Repeat("x", 1<<20)), ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-received; n != 1<<20 {
+		t.Fatalf("the server read %d of %d bytes", n, 1<<20)
+	}
+}
+
+// HTTPS is how a WebDAV server is reached, HTTP/2 how most of them answer.
+func TestUploadAndDownloadRunOverHTTPSWithHTTP2(t *testing.T) {
+	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
+	server := httptest.NewUnstartedServer(state.handler())
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	c, err := New(Config{URL: server.URL + "/dav", User: "alice", Password: "s3cret", Path: "motty/backup.mottybak"}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := server.Client().Get(server.URL + "/dav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Body.Close()
+	if probe.ProtoMajor != 2 {
+		t.Fatalf("the fixture negotiated %s", probe.Proto)
+	}
+	ctx := context.Background()
+	tag, err := c.Put(ctx, []byte("sealed bytes"), "")
+	if err != nil || tag == "" {
+		t.Fatalf("put: %q, %v", tag, err)
+	}
+	if got, gotTag, err := c.Get(ctx); err != nil || string(got) != "sealed bytes" || gotTag != tag {
+		t.Fatalf("get: %q %q, %v", got, gotTag, err)
+	}
+}
+
+// apacheDAV is Apache's mod_dav, which InfiniCLOUD's WebDAV is: it answers a
+// strong ETag with the strong comparison of If-Match, a weak ETag with the weak
+// comparison of the WebDAV If header, and hands out weak ETags for the files it
+// has just written. The fixture keeps every tag weak so the case does not depend
+// on how long the test takes.
+func apacheDAV(t *testing.T) (*httptest.Server, *fakeServer) {
+	t.Helper()
+	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		switch r.Method {
+		case "MKCOL":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			if r.Header.Get("If-None-Match") == "*" && state.files[r.URL.Path] != nil {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			if match := r.Header.Get("If-Match"); match != "" {
+				// Strong comparison: a weak entity tag never equals a strong one.
+				if state.files[r.URL.Path] == nil || match != strconv.Quote("v"+strconv.Itoa(state.version)) {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			if condition := r.Header.Get("If"); condition != "" {
+				// (["W/"v1"]) compares the opaque tags, as RFC 4918 allows.
+				inside := strings.TrimSuffix(strings.TrimPrefix(condition, "(["), "])")
+				want := "W/" + strconv.Quote("v"+strconv.Itoa(state.version))
+				if state.files[r.URL.Path] == nil || strings.TrimPrefix(inside, "W/") != strings.TrimPrefix(want, "W/") {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+			}
+			state.files[r.URL.Path] = body
+			state.version++
+			w.Header().Set("ETag", "W/"+strconv.Quote("v"+strconv.Itoa(state.version)))
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			body, ok := state.files[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", "W/"+strconv.Quote("v"+strconv.Itoa(state.version)))
+			w.Write(body)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, state
+}
+
+// A weak ETag can never satisfy If-Match, which compares strongly, so every
+// upload of a change failed with "another device changed the file" while the
+// file on the server stayed where it was. The WebDAV If header compares it the
+// way the server allows and lets the upload through.
+func TestAWeakETagFromTheServerStillUploads(t *testing.T) {
+	server, _ := apacheDAV(t)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	if _, err := c.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	data, tag, err := c.Get(ctx)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("get: %q, %v", data, err)
+	}
+	if !strings.HasPrefix(tag, "W/") {
+		t.Fatalf("the fixture's tag %q is not weak", tag)
+	}
+	if _, err := c.Put(ctx, []byte("two"), tag); err != nil {
+		t.Fatalf("uploading a change over a weak ETag: %v", err)
+	}
+	if got, _, _ := c.Get(ctx); string(got) != "two" {
+		t.Fatalf("the server holds %q", got)
+	}
+	if _, err := c.Put(ctx, []byte("three"), tag); !errors.Is(err, ErrChanged) {
+		t.Fatalf("a stale weak upload gave %v", err)
+	}
+}
+
+// A server that keeps the file but names no version for it (r2-webdav sends
+// neither ETag nor Last-Modified) cannot be asked to create the file again. The
+// empty tag used to mean "no file", so every upload of a change was refused and
+// the file on the server never moved.
+func TestAFileTheServerGivesNoVersionForIsReplacedRatherThanRecreated(t *testing.T) {
+	state := &fakeServer{collections: map[string]bool{"/dav": true}, files: map[string][]byte{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		switch r.Method {
+		case "MKCOL":
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodPut:
+			if r.Header.Get("If-None-Match") == "*" && state.files[r.URL.Path] != nil {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			state.files[r.URL.Path], _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated) // no ETag
+		case http.MethodGet:
+			body, ok := state.files[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Write(body) // no ETag, no Last-Modified
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	if _, err := c.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	_, tag, err := c.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag != cloudsync.NoVersion {
+		t.Fatalf("the tag of a file the server does not version: %q", tag)
+	}
+	if _, err := c.Put(ctx, []byte("two"), tag); err != nil {
+		t.Fatalf("uploading a change to a file the server does not version: %v", err)
+	}
+	if got, _, _ := c.Get(ctx); string(got) != "two" {
+		t.Fatalf("the server holds %q", got)
 	}
 }

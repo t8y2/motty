@@ -2,11 +2,10 @@ package workbench
 
 import (
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 )
 
@@ -16,25 +15,31 @@ func TestLocalShellSettingVisibilityAndPosition(t *testing.T) {
 		state.setLanguage(language)
 		state.Click(hitSettings)
 		state.selectSettingsCategory(settingsTerminal)
-		var canvas ui.Canvas
-		state.Paint(&canvas, ui.Size{Width: 1400, Height: 1800})
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1800})
+		if _, visible := hitByID(&canvas, hitSettingsLocalShell); !visible {
+			// The terminal page has grown past this canvas, so reach the row
+			// the way a user does; both rows sit together at the page's end.
+			state.scrollSettings(gfx.ScrollEvent{DeltaY: state.settingsContent, Precise: true})
+			canvas.Reset()
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1800})
+		}
 		hit, visible := hitByID(&canvas, hitSettingsLocalShell)
-		if visible != (runtime.GOOS == "windows") {
-			t.Fatalf("local shell visible=%v on %s", visible, runtime.GOOS)
+		if !visible {
+			t.Fatal("the local shell setting is not visible")
+		}
+		if hit.Role != gfx.RoleCombobox {
+			t.Fatalf("the shell trigger has role %v, want a combobox", hit.Role)
 		}
 		if visible {
 			notify, _ := hitByID(&canvas, hitSettingsNotifyToggle)
-			if hit.Role != ui.RoleCombobox || hit.Bounds.Y <= notify.Bounds.Y {
+			if hit.Bounds.Y <= notify.Bounds.Y {
 				t.Fatalf("shell select is not below the notification row: %+v", hit)
 			}
 		}
 		searchSettings(t, state, state.messages.SettingsLocalShell)
-		want := 0
-		if runtime.GOOS == "windows" {
-			want = 1
-		}
-		if state.settings.count != want {
-			t.Fatalf("shell search returned %d results, want %d", state.settings.count, want)
+		if state.settings.count != 1 {
+			t.Fatalf("shell search returned %d results, want 1", state.settings.count)
 		}
 	}
 }
@@ -46,7 +51,7 @@ func TestMissingSavedLocalShellReportsStartupFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || !session.shellFailed || session.err == nil || !strings.Contains(session.err.Error(), "removed-shell") {
 		t.Fatalf("a missing configured shell did not report failure: %+v", session)

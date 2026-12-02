@@ -11,13 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/flex"
-	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/monitoring"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
 )
 
 var dashboardHits = tree.Feature("monitor-dashboard")
@@ -54,22 +54,44 @@ var (
 )
 var hitDashboardViewList = tree.Sub(dashboardHits, tree.Name("host-view"))
 var hitDashboardSimpleViewList = tree.Sub(dashboardHits, tree.Name("simple-view"))
+var hitDashboardSudoList = tree.Sub(dashboardHits, tree.Name("sudo"))
 var dashboardIntervals = [...]int{2, 5, 10, 30, 60}
+
+// dashboardIntervalIcons is the refresh globe every interval choice shows.
+var dashboardIntervalIcons = func() []gfx.Icon {
+	icons := make([]gfx.Icon, len(dashboardIntervals))
+	for index := range icons {
+		icons[index] = remoteRefreshClock
+	}
+	return icons
+}()
 var dashboardRetentions = [...]int{15, 60, 360, 1440}
 
 type dashboardEditor struct {
-	id                                   string
-	name, note, query                    text.Editor
-	selected                             []string
-	error                                string
-	scroll, content                      float32
-	bounds                               ui.Rect
-	fromHosts                            bool
-	page                                 int
-	order                                components.ReorderListState
-	groups                               []string
-	group                                string
-	groupFilter, groupOpen, selectedOnly bool
+	id                            string
+	name, note, query             text.Editor
+	nameField, noteField          dialogField
+	queryBound                    bool
+	queryField                    ui.Field
+	selected                      []string
+	error                         string
+	errorSelection                ui.TextSelectionState // what the user selected of error, to copy it
+	scroll, scrollSynced, content float32
+	bounds                        gfx.Rect
+	fromHosts                     bool
+	page                          int
+	groups                        []string
+	group                         string
+	groupFilter, selectedOnly     bool
+	orderMode                     hostOrderMode
+	orderModeChoice               int
+	groupChoice                   int
+	groupChoices                  []int
+	orderList                     ui.ListState
+	orderSelected                 []string
+	orderKeys                     map[string]int
+	orderKeyNext                  int
+	orderInit                     bool
 }
 type dashboardState struct {
 	panels          []monitoring.Panel
@@ -79,20 +101,21 @@ type dashboardState struct {
 	sources         map[string]*dashboardSource
 	rows            map[string]*dashboardRow
 	search          text.Editor
+	searchField     ui.Field
+	searchBound     bool
 	editor          dashboardEditor
-	menu            int
-	selectBounds    [3]ui.Rect
-	body            ui.Rect
+	body            gfx.Rect
 	scroll, content float32
-	width           int
 	refresh         monitorView
-	emptyLayout     flex.View
-	scrollX         float32
-	dragging        bool
-	dragX           bool
-	grab            float32
+	scrollSynced    float32
 	addHosts        []string
-	addAnchor       ui.Rect
+	addAnchor       gfx.Rect
+	visibleIDs      []string
+	panelOrder      []int
+	panelChoice     int
+	modeChoice      int
+	intervalChoice  int
+	retentionChoice int
 	// visible reports whether the dashboard is the page the window last
 	// painted, so a background panel does not repaint the window from another
 	// section. Paint writes it; collector goroutines read it.
@@ -101,6 +124,7 @@ type dashboardState struct {
 type dashboardSource struct {
 	session              Session
 	interval, collecting int
+	metrics              remotestats.Metrics
 	cancel               context.CancelFunc
 	errors               chan error
 	blocked              bool
@@ -113,12 +137,12 @@ type dashboardSource struct {
 func (d *dashboardState) panelDefinitions() []monitoring.Panel {
 	panels := slices.Clone(d.panels)
 	for i := range panels {
-		panels[i].Hosts = slices.Clone(panels[i].Hosts)
+		panels[i] = panels[i].Clone()
 	}
 	return panels
 }
 
-func dashboardHostEligible(h Host) bool { return h.isSSH() && h.ID != localHostID }
+func dashboardHostEligible(h Host) bool { return h.isSSH() && !h.bootTerminal() && h.ID != localHostID }
 
 func (s *State) dashboardPanel() *monitoring.Panel {
 	for i := range s.dashboard.panels {
@@ -153,6 +177,7 @@ func (s *State) reconcileDashboard() {
 		}
 	}
 	for id, interval := range wanted {
+		metrics := d.engine.Metrics(id)
 		host, ok := s.dashboardHost(id)
 		if !ok {
 			d.engine.SetStatus(id, monitoring.Missing)
@@ -168,12 +193,14 @@ func (s *State) reconcileDashboard() {
 		}
 		source := d.sources[id]
 		if source == nil {
-			source = &dashboardSource{session: Session{ID: s.nextSessionID, HostID: host.ID, Title: host.Label, Address: s.sessionAddress(host), host: host}, interval: interval}
+			source = &dashboardSource{session: Session{ID: s.nextSessionID, HostID: host.ID, Title: host.Label, Address: s.sessionAddress(host), host: host}, interval: interval, metrics: metrics}
 			s.nextSessionID++
 			d.sources[id] = source
 			s.connectDashboardSource(source)
-		} else if source.interval != interval {
+		} else if source.interval != interval || source.metrics != metrics {
 			source.interval = interval
+			source.metrics = metrics
+			source.blocked = false
 			s.dashboard.engine.BeginSource(id)
 			if source.cancel != nil {
 				source.cancel()
@@ -187,6 +214,7 @@ func (s *State) reconcileDashboard() {
 }
 
 func (s *State) connectDashboardSource(source *dashboardSource) {
+	source.session.sudoCommands, source.session.sudoPassword = false, ""
 	s.dashboard.engine.BeginSource(source.session.host.CatalogID)
 	if source.cancel != nil {
 		source.cancel()
@@ -221,6 +249,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.pendingSecretValue = ""
 	v.endpoint = sshconn.Endpoint{Host: v.host.Address, Port: v.host.Port, User: s.login(v.host)}
 	v.role = sshconn.EndpointTarget
+	v.freezeDialedSSHPolicy(v.host)
 	config, ok := s.sshConfigFor(v, v.host)
 	if !ok {
 		v.phase = sshconn.PhaseFailed
@@ -242,6 +271,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	s.dashboard.engine.SetStatus(v.host.CatalogID, monitoring.Connecting)
 }
 func (s *State) closeDashboardSource(source *dashboardSource) {
+	source.session.sudoCommands, source.session.sudoPassword = false, ""
 	s.dashboard.engine.BeginSource(source.session.host.CatalogID)
 	source.collecting = 0
 	source.errors = nil
@@ -254,6 +284,9 @@ func (s *State) closeDashboardSource(source *dashboardSource) {
 		source.timer = nil
 	}
 	if s.modalSession == source.session.ID {
+		s.closeModal()
+	}
+	if s.modal == modalSudoSFTP && s.sudoSFTP.dashboard && s.sudoSFTP.sessionID == source.session.ID {
 		s.closeModal()
 	}
 	if source.session.conn != nil {
@@ -302,9 +335,7 @@ func (s *State) pumpDashboard() {
 			if status.Endpoint.Host != "" {
 				v.endpoint = status.Endpoint
 			}
-			if status.System != sshconn.SystemUnknown && status.System != v.host.System {
-				s.setSessionSystem(v, status.System)
-			}
+			s.adoptSystem(v, status)
 			if s.modalSession == v.ID && !isPromptPhase(v.phase) {
 				s.closeModal()
 			}
@@ -314,6 +345,7 @@ func (s *State) pumpDashboard() {
 				s.rememberSecret(v)
 			}
 			if v.phase == sshconn.PhaseClosed || v.phase == sshconn.PhaseFailed {
+				v.sudoCommands, v.sudoPassword = false, ""
 				s.dashboard.engine.BeginSource(id)
 				if source.cancel != nil {
 					source.cancel()
@@ -374,8 +406,9 @@ func (s *State) startDashboardCollector(id string, source *dashboardSource) {
 	// Disks and interfaces change slowly; their details keep the sidebar's
 	// five-second floor even when the sample cadence is faster, so a fast
 	// panel does not run df and interface counters every two seconds.
-	worker := startMonitorWorker(source.session.conn, nil, system, source.interval)
-	details := startMonitorDetails(source.session.conn, nil, system, max(source.interval, 5))
+	runner := commandRunnerFor(&source.session)
+	worker := startMonitorWorker(runner, nil, system, source.interval, source.metrics)
+	details := startMonitorDetails(runner, nil, system, max(source.interval, 5), source.metrics)
 	var detailResults <-chan remotestats.DetailResult
 	if details != nil {
 		detailResults = details.Results()
@@ -447,7 +480,6 @@ func (s *State) openDashboardEditor(edit bool) {
 		}
 	}
 	s.dashboard.editor = e
-	s.dashboard.menu = 0
 	s.modal = modalDashboard
 }
 func (s *State) submitDashboard() {
@@ -478,17 +510,19 @@ func (s *State) submitDashboard() {
 			p.Simple = d.panels[i].Simple
 			p.Interval = d.panels[i].Interval
 			p.Retention = d.panels[i].Retention
+			p.Display = d.panels[i].Display
 		}
 	}
 	if index < 0 {
 		p.ID = rand.Text()
 		d.panels = append(d.panels, p)
 	} else {
+		p.Normalize()
 		d.panels[index] = p
 	}
 	d.active = p.ID
 	if e.fromHosts {
-		s.activeSection = sectionDashboard
+		s.setActiveSection(sectionDashboard)
 	}
 	d.search = text.Editor{}
 	d.scroll = 0
@@ -521,7 +555,7 @@ func (s *State) deleteDashboard() {
 		return ""
 	}})
 }
-func (s *State) dashboardEditorFor(hit ui.ID) *text.Editor {
+func (s *State) dashboardEditorFor(hit gfx.ID) *text.Editor {
 	if s.modal == modalDashboard {
 		if s.dashboard.editor.page != 0 {
 			return nil
@@ -540,17 +574,19 @@ func (s *State) dashboardEditorFor(hit ui.ID) *text.Editor {
 	}
 	return nil
 }
-func (s *State) clickDashboard(id ui.ID) bool {
+func (s *State) clickDashboard(id gfx.ID) bool {
 	d := &s.dashboard
 	if s.clickDashboardManagement(id) {
 		return true
 	}
 	if s.modal == modalDashboard {
 		switch {
-		case id == hitDashboardGroupFilter:
-			d.editor.groupOpen = !d.editor.groupOpen
-		case id == hitDashboardGroupDismiss:
-			d.editor.groupOpen = false
+		case id == hitDashboardSelectMatches && d.editor.page == 0:
+			s.toggleDashboardMatches()
+		case id.Scope() == hitDashboardOrderModes && d.editor.page == 1:
+			if mode := hostOrderMode(item(id)); mode <= hostOrderIP {
+				s.sortDashboardHosts(mode)
+			}
 		case id == hitDashboardSelectedOnly:
 			d.editor.selectedOnly = !d.editor.selectedOnly
 			d.editor.scroll = 0
@@ -561,12 +597,9 @@ func (s *State) clickDashboard(id ui.ID) bool {
 				if i > 0 {
 					d.editor.group = d.editor.groups[i-1]
 				}
-				d.editor.groupOpen = false
 				d.editor.scroll = 0
 			}
 		case id == hitDashboardPickTab || id == hitDashboardOrderTab:
-			d.editor.order.Cancel()
-			d.editor.groupOpen = false
 			d.editor.page = 0
 			if id == hitDashboardOrderTab {
 				d.editor.page = 1
@@ -576,16 +609,18 @@ func (s *State) clickDashboard(id ui.ID) bool {
 			if i := item(id); i < len(d.editor.selected) {
 				if host, ok := s.dashboardHost(d.editor.selected[i]); !ok || !dashboardHostEligible(host) {
 					d.editor.selected = slices.Delete(d.editor.selected, i, i+1)
+					d.editor.orderMode = hostOrderManual
 				}
 			}
 		case id == hitDashboardDialogSave:
 			s.submitDashboard()
-		case id == hitDashboardDialogCancel || id == hitDashboardDismiss:
+		case id == hitDashboardDialogCancel:
 			s.closeModal()
 			s.showNextPrompt()
 		case id.Scope() == hitDashboardHostList:
 			h, ok := s.hostByID(uint32(item(id)))
-			if ok && h.isSSH() && h.ID != localHostID {
+			if ok && h.isSSH() && !h.bootTerminal() && h.ID != localHostID {
+				d.editor.orderMode = hostOrderManual
 				if slices.Contains(d.editor.selected, h.CatalogID) {
 					d.editor.selected = slices.DeleteFunc(d.editor.selected, func(v string) bool { return v == h.CatalogID })
 				} else {
@@ -596,7 +631,7 @@ func (s *State) clickDashboard(id ui.ID) bool {
 		return true
 	}
 	if id == hitDashboard && s.modal == modalNone {
-		s.activeSection = sectionDashboard
+		s.setActiveSection(sectionDashboard)
 		s.save()
 		return true
 	}
@@ -605,6 +640,33 @@ func (s *State) clickDashboard(id ui.ID) bool {
 	}
 	p := s.dashboardPanel()
 	switch {
+	case id.Scope() == hitDashboardGPUSelect && p != nil:
+		if h, ok := s.hostByID(uint32(item(id) / remotestats.MaxGPUs)); ok {
+			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
+			index := item(id) % remotestats.MaxGPUs
+			if index < len(r.snapshot.GPUs) {
+				r.gpuKey = monitoring.GPUKey(r.snapshot.GPUs[index].Device)
+				r.gpuPrepared = ""
+				r.prepareGPU()
+			}
+		}
+	case id.Scope() == hitDashboardGPUView && p != nil:
+		if h, ok := s.hostByID(uint32(item(id) / 2)); ok {
+			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
+			if len(r.snapshot.GPUs) > 0 {
+				if item(id)%2 == 1 {
+					r.simplePage = 3
+				} else {
+					r.page = 3
+				}
+			}
+		}
+	case id.Scope() == hitDashboardSudoList && p != nil:
+		if h, ok := s.hostByID(uint32(item(id))); ok {
+			if source := d.sources[h.CatalogID]; source != nil && source.session.phase == sshconn.PhaseConnected {
+				s.toggleSudoCommands(&source.session, false)
+			}
+		}
 	case id.Scope() == hitDashboardSimpleViewList && p != nil:
 		n := item(id)
 		if h, ok := s.hostByID(uint32(n / 3)); ok {
@@ -621,40 +683,17 @@ func (s *State) clickDashboard(id ui.ID) bool {
 
 	case id == hitDashboardNew:
 		s.openDashboardEditor(false)
-	case id == hitDashboardSwitch:
-		if d.menu == 1 {
-			d.menu = 0
-		} else {
-			d.menu = 1
-		}
-	case id == hitDashboardInterval:
-		if d.menu == 2 {
-			d.menu = 0
-		} else {
-			d.menu = 2
-		}
-	case id == hitDashboardRetention:
-		if d.menu == 3 {
-			d.menu = 0
-		} else {
-			d.menu = 3
-		}
-	case id == hitDashboardDismiss:
-		d.menu = 0
 	case id == hitDashboardSort:
 		s.openDashboardOrder()
 	case id == hitDashboardEdit:
-		d.menu = 0
 		s.openDashboardEditor(true)
 	case id == hitDashboardDelete:
-		d.menu = 0
 		s.deleteDashboard()
 	case id.Scope() == hitDashboardPanelList:
 		if i := item(id); i < len(d.panels) {
 			d.active = d.panels[i].ID
 			d.search = text.Editor{}
 			d.scroll = 0
-			d.menu = 0
 			s.save()
 		}
 	case id == hitDashboardToggle && p != nil:
@@ -671,14 +710,12 @@ func (s *State) clickDashboard(id ui.ID) bool {
 		if i := item(id); i < len(dashboardIntervals) {
 			p.Interval = dashboardIntervals[i]
 			d.refresh.refreshReset = true
-			d.menu = 0
 			s.reconcileDashboard()
 			s.save()
 		}
 	case id.Scope() == hitDashboardRetentionList && p != nil:
 		if i := item(id); i < len(dashboardRetentions) {
 			p.Retention = dashboardRetentions[i]
-			d.menu = 0
 			s.reconcileDashboard()
 			s.save()
 		}

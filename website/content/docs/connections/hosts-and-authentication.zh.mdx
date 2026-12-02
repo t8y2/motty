@@ -12,13 +12,47 @@ description: 主机密钥、认证方式、主机的整理，以及从其他客�
 Motty 支持：
 
 - 正在运行的 SSH agent 中的密钥，
-- 身份文件，包括 OpenSSH 用户证书（自动配对密钥旁的 `id_ed25519-cert.pub`），
+- 身份文件和保存在 Motty 中的密钥，包括 OpenSSH 用户证书（导入密钥旁的 `-cert.pub` 会一起保存；在密钥链中用「证书」添加或更新），
 - PuTTY `.ppk` 文件（版本 2 和 3，含 Argon2id 加密），
 - 密码，
 - keyboard-interactive 多轮问答。
 
 一轮问答里有多个问题时（例如同一个 PAM 栈同时要密码和一次性验证码），会合并成一个
 对话框，每个问题一个输入框。
+
+### Kerberos（GSSAPI）
+
+在主机的「认证方式」里选择「Kerberos（GSSAPI）」，即可登录支持 `gssapi-with-mic`
+的服务器。macOS、Linux 和 Windows 都支持此选项：
+
+- **macOS**：使用系统中已有的 Kerberos 凭据。
+- **Linux**：连接开始时加载系统的 `libgssapi_krb5`，因此需要安装发行版的 Kerberos
+  客户端库，并用 `kinit` 获取票据。Motty 读取默认凭据缓存，或 `KRB5CCNAME` 指定的缓存。
+- **Windows**：通过 SSPI 使用当前已登录 Windows 账户的 Kerberos 票据。
+
+票据过期后，请按平常的 Kerberos 登录流程续期。凭据委派处于关闭状态。
+
+### 私钥
+
+选择「私钥」认证时，认证只使用你选定的密钥；未选定密钥时，依次尝试密钥链中的密钥和
+`~/.ssh` 下的默认密钥。服务器接受该密钥后，如果继续要求 OTP 或其他 keyboard-interactive
+二次认证，Motty 会弹出问答框，或使用已保存的一次性验证码。服务器拒绝所有候选密钥，或所选
+密钥已不可用时，认证失败，不会回退到交互式登录。
+
+**密钥链 > 添加密钥** 有三种方式：**从文件导入**（密钥和旁边的 `-cert.pub` 证书一起
+存进保险库）、**粘贴私钥**（不需要先有文件）和**生成新密钥**（一对 Ed25519 密钥，公钥会
+自动复制，用于添加到服务器的 `~/.ssh/authorized_keys`）。所有密钥都加密保存在保险库中，
+会随保险库同步到你的其他电脑。**复制公钥**可随时复制所选密钥的公钥；**证书**可为所选
+密钥添加或更新 OpenSSH 用户证书。**复制私钥**和**导出密钥**给出的私钥与保存时完全一致
+（带口令的仍然带口令）；**编辑密钥**可修改名称和私钥文本，私钥默认隐藏，点眼睛才显示。
+在同一密钥条目下换成另一把私钥时，使用它的主机会随之改用新密钥，表单会在保存前提示。
+删除保存在 Motty 中的密钥无法恢复，因为没有文件可回退。
+
+选中保存在 Motty 中的密钥后，**导出到主机**只会把公钥写入所选主机的
+`~/.ssh/authorized_keys`。每台主机需要已有可用的登录方式（密码、密钥或 SSH 代理），
+且主机指纹已确认；导出不会修改 `sshd` 配置，也不会关闭密码登录。勾选“登录验证成功后，
+把 Motty 改成使用这把密钥”后，Motty 会先用一条只提供该密钥的新连接验证，再修改这台主机
+保存的认证方式。
 
 ### 证书与 agent
 
@@ -40,12 +74,15 @@ TOTP 和 HOTP 种子可以存进保险库，服务器要求验证码时自动填
 ## 登录之后
 
 主机的「登录后命令」（在高级选项里）会在每个新终端准备好接收输入后自动输入，效果和
-你手动输入一样，例如 `cd /srv/app` 或 `sudo -i`。它只能是一行，不会进入命令历史。
+你手动输入一样，例如 `cd /srv/app` 或 `sudo -i`。它不会进入命令历史。
 
-要切换到 root，可以把 `sudo -i` 设为登录后命令，再为密码提示添加自动填充规则：
-「设置 > 终端 > 自动填充规则」里有「sudo 预设」（用该主机已保存的密码回答）和
-「su 预设」（用保险库里的固定文本回答，例如 root 密码）。规则默认关闭，每个会话第一次
-发送之前会先询问一次。
+用 `su` 切换到 root：登录后命令每行一条（例如先写 `su - root`，再写要以 root 执行的命令），
+并在「登录后命令密码」（有一行以 `su` 开头时才会出现）里保存 root 密码。登录后命令触发 `Password:` 提示时，Motty 会为每
+一行命令自动回答一次，之后的命令以 root 身份执行。密码加密保存在保险库中、按主机独立，
+每台服务器可以不同。它不会用于 `sudo` 或嵌套 `ssh` 的密码提示，因为那些属于其他账户。
+
+使用 `sudo -i` 时，可以为密码提示添加自动填充规则：「设置 > 终端 > 自动填充规则」里有
+「sudo 预设」（用该主机已保存的密码回答）。规则默认关闭，每个会话第一次发送之前会先询问一次。
 
 ## 整理主机
 
@@ -53,23 +90,48 @@ TOTP 和 HOTP 种子可以存进保险库，服务器要求验证码时自动填
 
 ### 导入
 
-点击**导入 > 从其他软件导入**，选择来源客户端，再选取它保存的文件。Motty 读取每个
-会话的名称、文件夹、地址、端口和用户；打不开的协议会计入“已跳过”。密码、密钥口令
-和密钥文件一律不导入，请在导入后补到主机上。地址、用户和端口都与已保存主机相同的
-主机会被略过。
+点击**导入 > 从其他软件导入**，选择来源客户端，再选取它保存的文件或文件夹。Motty 读取每个
+会话的名称、文件夹、地址、端口和用户；打不开的协议会计入“已跳过”。Electerm、
+Netcatty 和 Remote Desktop Manager 的导出还可能含可读取的登录密码，此时可以选择存入 Motty 保险库，
+或只导入连接。Tabby 的私钥和保险库导入方式见下文。名称、地址、用户和端口均相同的
+主机只会创建一次。导入的密码只补齐空缺，已有密码会保留。
 
 | 来源 | 要选择的文件 |
 | --- | --- |
 | OpenSSH 配置 | `~/.ssh/config`（**导入 > 导入 SSH Config**） |
+| WinSCP | `WinSCP.ini`（**导入/导出 > 从其他软件导入 > WinSCP**） |
 | PuTTY | Windows 上选注册表导出：`reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`；Linux 和 macOS 上选 `~/.putty/sessions` 里的文件。 |
 | Xshell | `.xsh` 会话文件，或 Xshell 导出的 `.xts` 压缩包。 |
 | MobaXterm | 从会话面板导出的 `.mxtsessions` 文件，或 `MobaXterm.ini`。 |
 | WindTerm | WindTerm 配置目录下 `terminal` 文件夹里的 `user.sessions`。 |
 | Electerm | 在 Electerm 书签管理里导出的书签 JSON。 |
+| Remote Desktop Manager | Remote Desktop Manager 导出的 JSON 文件。 |
 | Netcatty | Netcatty 主机页**导出**按钮得到的 CSV。Netcatty 自己的保险库是加密的，只有这份导出能被读取。 |
+| FinalShell | FinalShell 的数据文件夹：Linux 为 `~/.finalshell`，macOS 为 `~/Library/FinalShell`，Windows 上通常是 FinalShell 的安装目录。 |
+| Xterminal | Xterminal 的数据文件夹：macOS 为 `~/Library/Application Support/XTerminal`，Windows 为 `%APPDATA%\XTerminal`，Linux 为 `~/.config/XTerminal`；免安装版的数据在 `xt_data\userData` 下。 |
+| XPipe | XPipe 的数据文件夹（`~/.xpipe`）或其下的 `storage` 子目录，也可以是它同步用的 git 仓库副本。导入 SSH、RDP 和 VNC 连接，XPipe 的其他条目类型不导入。 |
+| Tabby | `config.yaml`，macOS 位于 `~/Library/Application Support/tabby`，Windows 位于 `%APPDATA%/Tabby`，Linux 位于 `~/.config/tabby`。 |
 
-Electerm 和 Netcatty 会把已保存的密码以明文写进导出文件。Motty 不会导入它们，
-并会在导入后提示；用完请删除该文件。
+Tabby 导入会保留 SSH 主机和多级分组。使用跳板或代理的主机会跳过，需要在 Motty 中另行配置路由。
+选择**保存本地凭据**可以把本地私钥、配套用户证书和 Tabby 配置文件中的 SSH 密码存入 Motty 保险库。
+选择**仅导入连接**会保留对原私钥文件的引用。系统钥匙串中的密码和口令可在 Motty 首次需要时输入。
+
+选择单个 Tabby 配置文件后，Motty 会检测其中的 Vault，并提供本机解锁。主机配置可直接读取时，
+可以选择**跳过解锁**。如果 Tabby 加密了整份配置，解锁后即可读取 SSH 主机列表。
+Motty 会预览可保存的 SSH 登录密码数量，只补齐匹配主机的空缺密码。
+Tabby Vault 内的私钥和私钥口令需要另行配置。
+
+Electerm 和 Netcatty 会把已保存的密码以明文写进导出文件。Remote Desktop Manager 用内置于每份软件的固定密钥混淆密码，Motty 同样能还原。选择保存密码后，
+可读取的登录密码进入 Motty 保险库，但源文件不会被删除；用完请妥善保管或删除。
+Xterminal 和 XPipe 会加密已保存的密码和密钥，因此导入它们的数据文件夹只会得到连接，不会带走密码或密钥。
+MobaXterm 的 UTF-8、带 BOM 的 UTF-16 和 GB18030 文本可读取；
+不支持或损坏的编码会报错，不会静默丢字。无 BOM 文件若同时符合 UTF-8 和
+GB18030，Motty 会先展示两种名称供选择，在确认前不会保存主机。
+多文件中出现编码歧义时，请逐个导入，以便分别选择正确的编码。
+
+Remote Desktop Manager 导入会读取 SSH Shell 和 RDP 条目，保留名称、文件夹、地址、端口和登录用户；RDP 条目还会带上 Windows 域。其他类型的条目计入“已跳过”。使用私钥的 SSH Shell 条目导入时不带密码；Remote Desktop Manager 以其他受保护形式存放的密码无法读取，会被省略。
+
+WinSCP 导入会读取 INI 中的 SFTP 和 SCP 站点，保留名称、文件夹、地址、用户、端口和本地密钥路径。使用 SOCKS5 或 HTTP 代理的站点会保留为出站代理，隧道会变成一台名为“站点 → 跳板主机”的额外跳板主机。WinSCP 保存的密码，包括代理和隧道的密码，都留在原文件里。
 
 ## 与 SSH 配置同步
 
@@ -77,7 +139,9 @@ Electerm 和 Netcatty 会把已保存的密码以明文写进导出文件。Mott
 **设置 > 连接 > 与 SSH 配置同步**。
 
 - 你在文件里新增或修改的 `Host` 会出现在 Motty，在 Motty 里新增或修改的主机会写回
-  文件。主机地址、用户、端口和 `ProxyJump` 双向同步；`IdentityFile` 只会加入一次密钥串。
+  文件。服务于 Git 而不是 shell 的区块（用户为 `git`，或指向 `github.com` 这类公共托管平台）
+  不是可打开的主机，会保持原样并在同步结果里列出。
+  主机地址、用户、端口和 `ProxyJump` 双向同步；`IdentityFile` 只会加入一次密钥串。
   `ProxyCommand` 只在主机第一次进入 Motty 时带过来，并等你确认（见
   [出站代理](/zh/docs/network/port-forwarding#出站代理)）。
   在 Motty 里停止跳板路由只影响 Motty 自己的连接；文件里仍保留 `ProxyJump`，终端里的

@@ -2,20 +2,112 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 )
 
 func TestCommandPaletteIdentitiesAreItsOwn(t *testing.T) {
 	// The palette's controls and its entries are names in a place of its own, so
 	// nothing else answers to them, and an entry the palette cannot list has none.
-	for _, id := range []ui.ID{hitCommandPalette, hitCommandPaletteDismiss, hitCommandPaletteClose, hitCommandPaletteSearch, hitCommandPaletteItems.At(0), hitCommandPaletteItems.At(maxCommandPaletteEntries - 1)} {
+	for _, id := range []gfx.ID{hitCommandPalette, hitCommandPaletteDismiss, hitCommandPaletteClose, hitCommandPaletteSearch, hitCommandPaletteItems.At(0), hitCommandPaletteItems.At(commandPaletteVisibleRows - 1)} {
 		if !tree.Within(id.Scope(), commandPaletteHits) {
 			t.Fatalf("identity %s is outside the palette's place", tree.Text(id))
 		}
+	}
+}
+
+// clickCommandPaletteClose paints the open palette and clicks the dialog's close
+// button in an event pass, as the window does.
+func clickCommandPaletteClose(t testing.TB, state *State) {
+	t.Helper()
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	var close gfx.ID
+	for _, hit := range canvas.Hits() {
+		if hit.Label == "Close dialog" && !hit.ID.IsZero() {
+			close = hit.ID
+			break
+		}
+	}
+	if close.IsZero() {
+		t.Fatal("the palette dialog has no close button")
+	}
+	canvas.Reset()
+	canvas.BeginEventPass(close, gfx.ClickInfo{})
+	state.Paint(&canvas, size)
+	canvas.EndEventPass()
+	if state.modal != modalNone {
+		t.Fatalf("the close button left modal %d", state.modal)
+	}
+}
+
+// TestCommandPaletteEventPassTypesAndActivatesARow drives the palette the way
+// the window does: the workbench page owns the search field, the event pass of a
+// click focuses it, typing filters the page-declared rows, and the event pass of
+// a press on a row runs the command.
+func TestCommandPaletteEventPassTypesAndActivatesARow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if got := canvas.InitialFocus(); got != hitCommandPaletteSearch {
+		t.Fatalf("initial focus = %s, want the palette search", tree.Text(got))
+	}
+	// The field is the workbench page's: it serves the platform editor, bound to
+	// the palette's own text.
+	input := state.chrome.windowPage.TextInput(app.TextInputContext{ID: hitCommandPaletteSearch})
+	if input == nil || input.Editor != &state.commandPalette.search {
+		t.Fatalf("the page does not serve the palette's search field: %+v", input)
+	}
+	app.TextEvent{Kind: app.TextInsert, Text: "settings"}.Apply(input.Editor)
+	state.refreshCommandPalette()
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	row, ok := hitByID(&canvas, hitCommandPaletteItems.At(0))
+	if !ok || row.Label != state.messages.NavSettings {
+		t.Fatalf("typed row = %+v, ok=%v", row, ok)
+	}
+	canvas.Reset()
+	canvas.BeginEventPass(row.ID, gfx.ClickInfo{})
+	state.Paint(&canvas, size)
+	canvas.EndEventPass()
+	canvas.RunAfterPaint()
+	if state.modal != modalNone || state.activeSection != sectionSettings {
+		t.Fatalf("row activation left modal=%d section=%d", state.modal, state.activeSection)
+	}
+}
+
+// TestCommandPaletteDismissesFromItsBackdrop presses the window outside the
+// dialog, which the page's Dialog reports as a dismissal.
+func TestCommandPaletteDismissesFromItsBackdrop(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	var backdrop gfx.ID
+	for _, hit := range canvas.Hits() {
+		if hit.Backdrop && !hit.ID.IsZero() {
+			backdrop = hit.ID
+			break
+		}
+	}
+	if backdrop.IsZero() {
+		t.Fatal("the palette dialog has no backdrop")
+	}
+	canvas.Reset()
+	canvas.BeginEventPass(backdrop, gfx.ClickInfo{})
+	state.Paint(&canvas, size)
+	canvas.EndEventPass()
+	if state.modal != modalNone {
+		t.Fatalf("the backdrop left modal %d", state.modal)
 	}
 }
 
@@ -26,17 +118,60 @@ func TestCommandPaletteFiltersAndExecutesCommands(t *testing.T) {
 		t.Fatal("command palette did not open with a native text editor")
 	}
 	app.TextEvent{Kind: app.TextInsert, Text: "settings"}.Apply(state.EditorFor(hitCommandPaletteSearch))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if state.commandPalette.visibleCount != 1 {
-		t.Fatalf("visible commands = %d", state.commandPalette.visibleCount)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if len(state.commandPalette.visible) != 1 {
+		t.Fatalf("visible commands = %d", len(state.commandPalette.visible))
 	}
 	if hit, ok := hitByID(&canvas, hitCommandPaletteItems.At(0)); !ok || hit.Label != state.messages.NavSettings {
 		t.Fatalf("settings command hit = %+v, ok=%v", hit, ok)
 	}
-	result := state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyEnter})
+	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
 	if !result.Handled || state.modal != modalNone || state.activeSection != sectionSettings {
 		t.Fatalf("execute result=%+v modal=%d section=%d", result, state.modal, state.activeSection)
+	}
+}
+
+// TestCommandPaletteListsEverySidebarPage guards the promise the sidebar's
+// settings row makes: hiding a page takes away only its row, never its way in
+// from the command palette. The monitor page once had no entry here, so typing
+// its name found nothing.
+func TestCommandPaletteListsEverySidebarPage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	palette := &state.commandPalette
+	for _, page := range sidebarPages {
+		label := state.navPageLabel(page.page)
+		listed := false
+		for _, entry := range palette.entries {
+			if entry.target == page.id {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			t.Fatalf("the command palette does not list the %q page", label)
+		}
+		// Typing the name the sidebar shows finds the same page here.
+		palette.search = text.Editor{}
+		app.TextEvent{Kind: app.TextInsert, Text: label}.Apply(state.EditorFor(hitCommandPaletteSearch))
+		state.refreshCommandPalette()
+		found := false
+		for _, index := range palette.visible {
+			if palette.entries[index].target == page.id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("typing %q does not find its page", label)
+		}
+	}
+	palette.search = text.Editor{}
+	state.refreshCommandPalette()
+	state.Click(hitCommandPaletteItems.At(commandPaletteRow(t, state, hitDashboard)))
+	if state.modal != modalNone || state.activeSection != sectionDashboard {
+		t.Fatalf("the monitor command left modal=%d section=%d", state.modal, state.activeSection)
 	}
 }
 
@@ -51,10 +186,10 @@ func TestCommandPaletteKeyboardNavigationAndSessionSwitch(t *testing.T) {
 	state.Click(hitCommandPalette)
 	app.TextEvent{Kind: app.TextInsert, Text: "Beta"}.Apply(state.EditorFor(hitCommandPaletteSearch))
 	state.refreshCommandPalette()
-	if state.commandPalette.visibleCount != 1 {
-		t.Fatalf("visible session commands = %d", state.commandPalette.visibleCount)
+	if len(state.commandPalette.visible) != 1 {
+		t.Fatalf("visible session commands = %d", len(state.commandPalette.visible))
 	}
-	result := state.Key(ui.KeyEvent{Target: hitCommandPaletteItems.At(0), Key: ui.KeyEnter})
+	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteItems.At(0), Key: gfx.KeyEnter})
 	if !result.Handled || state.activeSessionID != 2 || state.activeSection != sectionTerminal || state.modal != modalNone {
 		t.Fatalf("session switch result=%+v active=%d section=%d modal=%d", result, state.activeSessionID, state.activeSection, state.modal)
 	}
@@ -62,7 +197,7 @@ func TestCommandPaletteKeyboardNavigationAndSessionSwitch(t *testing.T) {
 
 func TestCommandPaletteShortcutOpensFromTerminal(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	result := state.Shortcut(ui.KeyEvent{Text: "p", Modifiers: defaultShortcutModifier() | ui.ModifierShift})
+	result := state.Shortcut(gfx.KeyEvent{Text: "p", Modifiers: keymap.Primary | gfx.ModifierShift})
 	if !result.Handled || !result.Repaint || result.Focus != hitCommandPaletteSearch || state.modal != modalCommandPalette {
 		t.Fatalf("shortcut result=%+v modal=%d", result, state.modal)
 	}
@@ -76,14 +211,14 @@ func TestNewWindowCommandAndShortcutUseTheHostLifecycle(t *testing.T) {
 	state.Click(hitCommandPalette)
 	app.TextEvent{Kind: app.TextInsert, Text: "new window"}.Apply(state.EditorFor(hitCommandPaletteSearch))
 	state.refreshCommandPalette()
-	if state.commandPalette.visibleCount != 1 {
-		t.Fatalf("visible commands = %d", state.commandPalette.visibleCount)
+	if len(state.commandPalette.visible) != 1 {
+		t.Fatalf("visible commands = %d", len(state.commandPalette.visible))
 	}
-	state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyEnter})
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
 	if opened != 1 {
 		t.Fatalf("palette opened %d windows", opened)
 	}
-	result := state.Shortcut(ui.KeyEvent{Text: "n", Modifiers: defaultShortcutModifier() | ui.ModifierShift})
+	result := state.Shortcut(gfx.KeyEvent{Text: "n", Modifiers: keymap.Primary | gfx.ModifierShift})
 	if !result.Handled || opened != 2 {
 		t.Fatalf("shortcut result=%+v opened=%d", result, opened)
 	}
@@ -93,8 +228,8 @@ func TestCommandPalettePaintDoesNotAllocateOnceWarm(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitCommandPalette)
 	app.TextEvent{Kind: app.TextInsert, Text: "SET"}.Apply(state.EditorFor(hitCommandPaletteSearch))
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	if allocations := testing.AllocsPerRun(100, func() {
 		canvas.Reset()
@@ -111,8 +246,8 @@ func BenchmarkPaintCommandPalette(b *testing.B) {
 	state := newTestState(b, testOptions(b))
 	state.Click(hitCommandPalette)
 	app.TextEvent{Kind: app.TextInsert, Text: "set"}.Apply(state.EditorFor(hitCommandPaletteSearch))
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	b.ReportAllocs()
 	for b.Loop() {
@@ -129,35 +264,35 @@ func TestCommandPaletteReachesEntriesBelowTheTenRowsItShows(t *testing.T) {
 	}
 	state.activeSessionID, state.nextSessionID = 1, 4
 	state.Click(hitCommandPalette)
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	total := int(state.commandPalette.visibleCount)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	total := len(state.commandPalette.visible)
 	if total <= commandPaletteVisibleRows {
 		t.Fatalf("only %d entries; the test needs more than the %d rows shown", total, commandPaletteVisibleRows)
 	}
-	last := hitCommandPaletteItems.At(commandPaletteVisibleRows - 1)
+	last := hitCommandPaletteItems.At(total - 1)
 	if _, ok := hitByID(&canvas, hitCommandPaletteItems.At(commandPaletteVisibleRows)); ok {
 		t.Fatal("an eleventh row is painted before anything scrolled")
 	}
-	result := state.Key(ui.KeyEvent{Target: hitCommandPaletteItems.At(0), Key: ui.KeyEnd})
+	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteItems.At(0), Key: gfx.KeyEnd})
 	if !result.Handled || result.Focus != last {
 		t.Fatalf("End: %+v, want focus on the last visible row %v", result, last)
 	}
 	canvas.Reset()
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	hit, ok := hitByID(&canvas, last)
-	if !ok || state.commandPalette.selected != uint8(total-1) {
+	if !ok || state.commandPalette.selected != total-1 {
 		t.Fatalf("after End: last row painted %v, selected %d of %d", ok, state.commandPalette.selected, total)
 	}
 	if want := state.commandPalette.entries[state.commandPalette.visible[total-1]].label; hit.Label != want {
 		t.Fatalf("the last row is %q, want the last entry %q", hit.Label, want)
 	}
 	// The wheel moves the list back, and a click on a row runs the entry that row shows.
-	if r := state.Scroll(ui.ScrollEvent{DeltaY: -1000, Target: hitCommandPaletteItems.At(0)}); !r.Repaint || state.commandPalette.top != 0 {
-		t.Fatalf("wheel up: %+v top=%d", r, state.commandPalette.top)
+	if r := state.Scroll(gfx.ScrollEvent{DeltaY: -1000, Target: hitCommandPaletteItems.At(0)}); !r.Repaint || state.commandPalette.scroll != 0 {
+		t.Fatalf("wheel up: %+v scroll=%g", r, state.commandPalette.scroll)
 	}
-	state.Scroll(ui.ScrollEvent{DeltaY: 1000})
-	state.Click(hitCommandPaletteItems.At(commandPaletteVisibleRows - 1))
+	state.Scroll(gfx.ScrollEvent{DeltaY: 1000})
+	state.Click(last)
 	if state.modal != modalNone || state.activeSessionID != 3 {
 		t.Fatalf("clicking the last row: modal=%d active session %d, want the last session", state.modal, state.activeSessionID)
 	}
@@ -169,22 +304,23 @@ func TestCommandPalettePointerHoverAndLeaveRetainsSelection(t *testing.T) {
 	if state.commandPalette.selected != 0 {
 		t.Fatalf("initial selected = %d, want 0", state.commandPalette.selected)
 	}
+	settingsRow := commandPaletteRow(t, state, hitSettings)
 
-	// Moving pointer over item 5 (Settings).
-	settingsHit := hitCommandPaletteItems.At(5)
-	result := state.Pointer(ui.PointerEvent{Kind: ui.PointerMove, Target: settingsHit})
-	if !result.Handled || !result.Repaint || state.commandPalette.selected != 5 {
-		t.Fatalf("hover over item 5: result=%+v selected=%d", result, state.commandPalette.selected)
+	// Moving pointer over Settings.
+	settingsHit := hitCommandPaletteItems.At(settingsRow)
+	result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: settingsHit})
+	if !result.Handled || !result.Repaint || state.commandPalette.selected != settingsRow {
+		t.Fatalf("hover over settings: result=%+v selected=%d row=%d", result, state.commandPalette.selected, settingsRow)
 	}
 
 	// Moving pointer away (e.g. back to search field or outside the list).
-	state.Pointer(ui.PointerEvent{Kind: ui.PointerMove, Target: hitCommandPaletteSearch})
-	if state.commandPalette.selected != 5 {
-		t.Fatalf("after pointer leaves, selected = %d, want it to stay 5", state.commandPalette.selected)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hitCommandPaletteSearch})
+	if state.commandPalette.selected != settingsRow {
+		t.Fatalf("after pointer leaves, selected = %d, want it to stay on %d", state.commandPalette.selected, settingsRow)
 	}
 
 	// Pressing Enter from the search input should execute the selected item (Settings), not item 0 (Hosts).
-	res := state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyEnter})
+	res := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
 	if !res.Handled || state.modal != modalNone || state.activeSection != sectionSettings {
 		t.Fatalf("enter after hover: res=%+v modal=%d section=%d (want settings)", res, state.modal, state.activeSection)
 	}
@@ -193,36 +329,37 @@ func TestCommandPalettePointerHoverAndLeaveRetainsSelection(t *testing.T) {
 func TestCommandPaletteArrowKeysFromSearchInput(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitCommandPalette)
+	settingsRow := commandPaletteRow(t, state, hitSettings)
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	searchHit, ok := hitByID(&canvas, hitCommandPaletteSearch)
-	if !ok || !searchHit.NavigationKeys || searchHit.Placement != nil {
+	if !ok || !searchHit.NavigationKeys || hitText(&canvas, &searchHit).Placement != nil {
 		t.Fatalf("search field hit = %+v, want NavigationKeys=true and Placement=nil", searchHit)
 	}
 
 	// Pressing Down from the search box navigates to the next item while keeping focus on the search field.
-	result := state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyDown})
+	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyDown})
 	if !result.Handled || !result.Repaint || result.Focus != hitCommandPaletteSearch || state.commandPalette.selected != 1 {
 		t.Fatalf("down from search: result=%+v selected=%d", result, state.commandPalette.selected)
 	}
 
 	// Pressing Up navigates back to item 0.
-	result = state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyUp})
+	result = state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyUp})
 	if !result.Handled || !result.Repaint || result.Focus != hitCommandPaletteSearch || state.commandPalette.selected != 0 {
 		t.Fatalf("up from search: result=%+v selected=%d", result, state.commandPalette.selected)
 	}
 
-	// Navigate to item 5 (Settings) using down arrows.
-	for i := 0; i < 5; i++ {
-		state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyDown})
+	// Navigate to Settings using down arrows.
+	for i := 0; i < settingsRow; i++ {
+		state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyDown})
 	}
-	if state.commandPalette.selected != 5 {
-		t.Fatalf("after 5 down arrows: selected=%d, want 5", state.commandPalette.selected)
+	if state.commandPalette.selected != settingsRow {
+		t.Fatalf("after %d down arrows: selected=%d, want %d", settingsRow, state.commandPalette.selected, settingsRow)
 	}
 
 	// Press Enter to execute Settings.
-	res := state.Key(ui.KeyEvent{Target: hitCommandPaletteSearch, Key: ui.KeyEnter})
+	res := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
 	if !res.Handled || state.modal != modalNone || state.activeSection != sectionSettings {
 		t.Fatalf("enter after arrow navigation: res=%+v modal=%d section=%d (want settings)", res, state.modal, state.activeSection)
 	}
@@ -231,15 +368,16 @@ func TestCommandPaletteArrowKeysFromSearchInput(t *testing.T) {
 func TestCommandPalettePointerDownDoesNotConsumePress(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitCommandPalette)
+	settingsRow := commandPaletteRow(t, state, hitSettings)
 
-	// Pointer down on item 5 must not be consumed as handled, so click can fire.
-	down := state.Pointer(ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonPrimary, Target: hitCommandPaletteItems.At(5)})
+	// Pointer down on Settings must not be consumed as handled, so click can fire.
+	down := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitCommandPaletteItems.At(settingsRow)})
 	if down.Handled {
 		t.Fatalf("pointer down handled=%v, want false so click can be delivered", down.Handled)
 	}
 
-	// Click on item 5 executes Settings.
-	state.Click(hitCommandPaletteItems.At(5))
+	// Click on Settings executes it.
+	state.Click(hitCommandPaletteItems.At(settingsRow))
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		t.Fatalf("click modal=%d section=%d, want sectionSettings", state.modal, state.activeSection)
 	}
@@ -275,7 +413,7 @@ func TestCommandPaletteDriverRetainsNativeTextEditing(t *testing.T) {
 	}
 
 	// Press Home: native editor moves caret to 0.
-	if err := driver.Key(ui.KeyHome, 0); err != nil {
+	if err := driver.Key(gfx.KeyHome, 0); err != nil {
 		t.Fatal(err)
 	}
 	if caret := state.EditorFor(hitCommandPaletteSearch).Selection(); caret != (text.Range{Start: 0, End: 0}) {
@@ -286,7 +424,7 @@ func TestCommandPaletteDriverRetainsNativeTextEditing(t *testing.T) {
 	if _, err := driver.Shortcut('a'); err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.Key(ui.KeyBackspace, 0); err != nil {
+	if err := driver.Key(gfx.KeyBackspace, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := state.EditorFor(hitCommandPaletteSearch).String(); got != "" {
@@ -294,7 +432,7 @@ func TestCommandPaletteDriverRetainsNativeTextEditing(t *testing.T) {
 	}
 
 	// Press Down: reaches the application to navigate command palette items.
-	if err := driver.Key(ui.KeyDown, 0); err != nil {
+	if err := driver.Key(gfx.KeyDown, 0); err != nil {
 		t.Fatal(err)
 	}
 	if state.commandPalette.selected != 1 {
@@ -310,21 +448,22 @@ func TestCommandPaletteTabFocusAndHoverEnterExecutesHoveredChoice(t *testing.T) 
 	}
 
 	firstItem := hitCommandPaletteItems.At(0)
-	settingsHit := hitCommandPaletteItems.At(5)
+	settingsRow := commandPaletteRow(t, state, hitSettings)
+	settingsHit := hitCommandPaletteItems.At(settingsRow)
 
-	// Hover pointer over item 5 (Settings).
-	hoverRes := state.Pointer(ui.PointerEvent{Kind: ui.PointerMove, Target: settingsHit})
-	if !hoverRes.Handled || state.commandPalette.selected != 5 {
-		t.Fatalf("hover over item 5: result=%+v selected=%d", hoverRes, state.commandPalette.selected)
+	// Hover pointer over Settings.
+	hoverRes := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: settingsHit})
+	if !hoverRes.Handled || state.commandPalette.selected != settingsRow {
+		t.Fatalf("hover over settings: result=%+v selected=%d row=%d", hoverRes, state.commandPalette.selected, settingsRow)
 	}
 
 	// Paint canvas with focus still on item 0 (as when Tab focused it).
-	var canvas ui.Canvas
-	canvas.SetInteraction(ui.ID{}, ui.ID{}, firstItem, true)
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	canvas.SetInteraction(gfx.ID{}, gfx.ID{}, firstItem, true)
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 
 	// Enter with target=firstItem must execute the hovered item (Settings, 5), not item 0.
-	enterRes := state.Key(ui.KeyEvent{Target: firstItem, Key: ui.KeyEnter})
+	enterRes := state.Key(gfx.KeyEvent{Target: firstItem, Key: gfx.KeyEnter})
 	if !enterRes.Handled || state.modal != modalNone || state.activeSection != sectionSettings {
 		t.Fatalf("enter after hover: enterRes=%+v modal=%d section=%d (want settings)", enterRes, state.modal, state.activeSection)
 	}
@@ -337,41 +476,190 @@ func TestCommandPaletteMoveWheelRepaintEnterOnLongList(t *testing.T) {
 	}
 	state.activeSessionID, state.nextSessionID = 1, 6
 	state.Click(hitCommandPalette)
+	settingsRow := commandPaletteRow(t, state, hitSettings)
+	scrollRows := settingsRow - 2
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if int(state.commandPalette.visibleCount) <= commandPaletteVisibleRows {
-		t.Fatalf("entries = %d, want > %d", state.commandPalette.visibleCount, commandPaletteVisibleRows)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if len(state.commandPalette.visible) <= commandPaletteVisibleRows {
+		t.Fatalf("entries = %d, want > %d", len(state.commandPalette.visible), commandPaletteVisibleRows)
 	}
 
 	// 1. Move: pointer hovers over slot 2
 	slot2 := hitCommandPaletteItems.At(2)
-	moveRes := state.Pointer(ui.PointerEvent{Kind: ui.PointerMove, Target: slot2})
+	moveRes := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: slot2})
 	if !moveRes.Handled || state.commandPalette.selected != 2 {
 		t.Fatalf("move: result=%+v selected=%d, want 2", moveRes, state.commandPalette.selected)
 	}
 
-	// 2. Wheel: scroll down by 3 rows while pointer stays over slot 2
-	scrollRes := state.Scroll(ui.ScrollEvent{DeltaY: 34 * 3, Target: slot2})
+	// 2. Scroll Settings under the pointer, which stays over slot 2.
+	scrollRes := state.Scroll(gfx.ScrollEvent{DeltaY: float32(34 * scrollRows), Target: slot2, X: state.commandPalette.listRect.X + 10, Y: state.commandPalette.listRect.Y + 2*34 + 15})
 	if !scrollRes.Handled || !scrollRes.Repaint {
 		t.Fatalf("scroll: result=%+v", scrollRes)
 	}
-	if state.commandPalette.top != 3 {
-		t.Fatalf("after scroll: top=%d, want 3", state.commandPalette.top)
+	if state.commandPalette.scroll != float32(34*scrollRows) {
+		t.Fatalf("after scroll: scroll=%g, want %d", state.commandPalette.scroll, 34*scrollRows)
 	}
-	// The item now at slot 2 is top (3) + 2 = 5 (NavSettings)
-	wantSelected := uint8(3 + 2)
+	wantSelected := settingsRow
 	if state.commandPalette.selected != wantSelected {
 		t.Fatalf("after wheel: selected=%d, want %d", state.commandPalette.selected, wantSelected)
 	}
 
 	// 3. Repaint
 	canvas.Reset()
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 
-	// 4. Enter: executes the selected item (5: Settings)
-	keyRes := state.Key(ui.KeyEvent{Target: slot2, Key: ui.KeyEnter})
+	// 4. Enter executes Settings, the row under the pointer.
+	keyRes := state.Key(gfx.KeyEvent{Target: slot2, Key: gfx.KeyEnter})
 	if !keyRes.Handled || state.modal != modalNone || state.activeSection != sectionSettings {
-		t.Fatalf("enter: res=%+v modal=%d section=%d (want settings)", keyRes, state.modal, state.activeSection)
+		t.Fatalf("enter: res=%+v modal=%d section=%d", keyRes, state.modal, state.activeSection)
+	}
+}
+
+// TestCommandPaletteOffersPaneMaximizeOnlyInASplit covers the single-pane case:
+// setPaneMaximized is a no-op there, so the palette must not offer a command
+// that silently does nothing.
+func TestCommandPaletteOffersPaneMaximizeOnlyInASplit(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	state.rebuildCommandPalette()
+	if paletteLists(state, state.messages.PaneMaximizeToggle) {
+		t.Fatal("a single pane offered pane maximize")
+	}
+	state.Click(hitPaneSplitHorizontal)
+	state.rebuildCommandPalette()
+	if !paletteLists(state, state.messages.PaneMaximizeToggle) {
+		t.Fatal("a split did not offer pane maximize")
+	}
+}
+
+func paletteLists(state *State, label string) bool {
+	for _, entry := range state.commandPalette.entries {
+		if entry.label == label {
+			return true
+		}
+	}
+	return false
+}
+
+func commandPaletteRow(t testing.TB, state *State, target gfx.ID) int {
+	t.Helper()
+	for row, entry := range state.commandPalette.entries {
+		if entry.target == target {
+			return row
+		}
+	}
+	t.Fatalf("command palette target %d is not listed", target)
+	return -1
+}
+
+func setCommandPaletteQuery(state *State, query string) []string {
+	state.commandPalette.search = text.Editor{}
+	if query != "" {
+		app.TextEvent{Kind: app.TextInsert, Text: query}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	}
+	state.refreshCommandPalette()
+	primaries := make([]string, 0, len(state.commandPalette.visible))
+	for _, index := range state.commandPalette.visible {
+		entry := &state.commandPalette.entries[index]
+		name := entry.primary
+		if name == "" {
+			name = entry.label
+		}
+		primaries = append(primaries, name)
+	}
+	return primaries
+}
+
+func TestCommandPaletteFuzzyAndAcronymMatching(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sessions = append(state.sessions,
+		Session{ID: 1, Title: "Prod-Web", restored: true},
+		Session{ID: 2, Title: "Dev-API", restored: true},
+	)
+	state.activeSessionID, state.nextSessionID = 1, 3
+	state.snippets.list = []snippet{
+		{Name: "deploy production", Command: "echo deploy"},
+		{Name: "delete pod", Command: "kubectl delete pod"},
+		{Name: "dp", Command: "kubectl get ns"},
+		{Name: "delete-pod", Command: "kubectl delete pod -l app=web"},
+		{Name: "delete_pod", Command: "kubectl delete pod -l app=api"},
+		{Name: "deletePod", Command: "kubectl delete pod -l app=job"},
+		{Name: "restart nginx", Command: "systemctl restart nginx"},
+		{Name: "rollout status", Group: "dp-ops", Command: "kubectl rollout status"},
+		{Name: "inspect cluster", Command: "echo dp-check"},
+	}
+
+	// Verify both Command Palette and Snippet Picker share fuzzy + acronym ranking.
+	state.openCommandPalette()
+
+	// Built-in commands and open sessions also support acronym / subsequence matching.
+	if got := setCommandPaletteQuery(state, "stgs"); len(got) == 0 || state.commandPalette.entries[state.commandPalette.visible[0]].target != hitSettings {
+		t.Fatalf(`query "stgs" = %v; want Settings first`, got)
+	}
+	if got := setCommandPaletteQuery(state, "pw"); !slices.Contains(got, "Prod-Web") {
+		t.Fatalf(`query "pw" did not match session "Prod-Web" in %v`, got)
+	}
+
+	// Wrapper prefixes ("Snippet: ") must not trigger false-positive acronym hits.
+	if got := setCommandPaletteQuery(state, "snp"); slices.Contains(got, "delete pod") {
+		t.Fatalf(`query "snp" spuriously matched snippet via wrapper prefix: %v`, got)
+	}
+
+	// Exact match ranks above shorter/higher-scoring boundary match ("delete pod"),
+	// which ranks above "deploy production", above detail match, above command body.
+	dpUpper := setCommandPaletteQuery(state, "DP")
+	dpLower := setCommandPaletteQuery(state, "dp")
+	if !slices.Equal(dpLower, dpUpper) {
+		t.Fatalf(`case sensitivity mismatch: "dp"=%v vs "DP"=%v`, dpLower, dpUpper)
+	}
+	wantEntries := []string{
+		"dp",
+		"delete pod",
+		"delete-pod",
+		"delete_pod",
+		"deletePod",
+		"deploy production",
+		"rollout status",
+		"inspect cluster",
+	}
+	for _, want := range wantEntries {
+		if !slices.Contains(dpLower, want) {
+			t.Fatalf(`query "dp" missed %q in %v`, want, dpLower)
+		}
+	}
+	assertBefore := func(results []string, first, second string) {
+		t.Helper()
+		i, j := slices.Index(results, first), slices.Index(results, second)
+		if i < 0 || j < 0 || i >= j {
+			t.Fatalf("expected %q before %q in %v", first, second, results)
+		}
+	}
+	assertBefore(dpLower, "dp", "delete pod")
+	assertBefore(dpLower, "delete pod", "deploy production")
+	assertBefore(dpLower, "deploy production", "rollout status")
+	assertBefore(dpLower, "rollout status", "inspect cluster")
+
+	// Subsequence / acronym / space-tolerant queries from issue #1408.
+	for _, q := range []string{"do", "del pod", "dlepo", "dpo"} {
+		got := setCommandPaletteQuery(state, q)
+		if !slices.Contains(got, "delete pod") {
+			t.Fatalf("query %q did not match %q in %v", q, "delete pod", got)
+		}
+	}
+	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
+		t.Fatalf(`query "rn" did not match "restart nginx" in %v`, got)
+	}
+
+	// Snippet picker preserves the exact same fuzzy matching and ranking rules.
+	state.openSnippetPicker()
+	pickerResults := setCommandPaletteQuery(state, "dp")
+	assertBefore(pickerResults, "dp", "delete pod")
+	assertBefore(pickerResults, "delete pod", "deploy production")
+	assertBefore(pickerResults, "deploy production", "rollout status")
+	assertBefore(pickerResults, "rollout status", "inspect cluster")
+	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
+		t.Fatalf(`snippet picker query "rn" did not match "restart nginx" in %v`, got)
 	}
 }

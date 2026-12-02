@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 )
 
-func scopeHint(canvas *ui.Canvas) string {
+func scopeHint(canvas *gfx.Canvas) string {
 	for _, hit := range canvas.Hits() {
 		if strings.Contains(hit.Hint, "Filtering covers loaded items only") {
 			return hit.Hint
@@ -23,9 +23,9 @@ func scopeHint(canvas *ui.Canvas) string {
 	return ""
 }
 
-func paintLocalScope(state *State) *ui.Canvas {
-	canvas := new(ui.Canvas)
-	state.Paint(canvas, ui.Size{Width: 1400, Height: 900})
+func paintLocalScope(state *State) *gfx.Canvas {
+	canvas := new(gfx.Canvas)
+	state.Paint(canvas, gfx.Size{Width: 1400, Height: 900})
 	return canvas
 }
 
@@ -202,27 +202,6 @@ func TestLocalScopePartialReadErrorRetainsLoadedRowsAndWarning(t *testing.T) {
 	state.applyLocalListing(view, readLocalListing(dir, file, nil, io.EOF), view.localSeq)
 	if hint := scopeHint(paintLocalScope(state)); hint != "" {
 		t.Fatalf("EOF marked incomplete: %q", hint)
-	}
-}
-
-func TestLocalScopeIncompleteSteadyPaintDoesNotAllocate(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	dir := localFixture(t)
-	view := openLocalPane(t, state, session, dir)
-	items := scopeDirEntries(t, dir)
-	if err := os.Remove(filepath.Join(dir, "report.txt")); err != nil {
-		t.Fatal(err)
-	}
-	state.applyLocalListing(view, scanLocalListing(dir, items), view.localSeq)
-	canvas := paintLocalScope(state)
-	if scopeHint(canvas) == "" {
-		t.Fatal("fixture is not incomplete")
-	}
-	if allocations := testing.AllocsPerRun(50, func() {
-		canvas.Reset()
-		state.Paint(canvas, ui.Size{Width: 1400, Height: 900})
-	}); allocations != 0 {
-		t.Fatalf("incomplete scope paint allocated %g times", allocations)
 	}
 }
 

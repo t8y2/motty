@@ -4,19 +4,18 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestAIRenameDialogButtons(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		hit   ui.ID
+		hit   gfx.ID
 		title string
 		want  string
 	}{
 		{"close", hitAIRenameClose, "discarded", "original"},
 		{"cancel", hitAIRenameCancel, "discarded", "original"},
-		{"dismiss", hitAIRenameDismiss, "discarded", "original"},
 		{"submit", hitAIRenameSubmit, "  重命名后的对话  ", "重命名后的对话"},
 		{"empty", hitAIRenameSubmit, "   ", "original"},
 	} {
@@ -31,7 +30,7 @@ func TestAIRenameDialogButtons(t *testing.T) {
 				t.Fatal(err)
 			}
 			state.Click(hitAIToggle)
-			state.Click(hitAIHistory)
+			clickAIPanelPage(t, state, hitAIHistory)
 			state.Click(hitAIHistoryRename.At(0))
 			if state.modal != modalAIRename || state.ai.rename.id != conversation.ID {
 				t.Fatal("history action did not open the selected conversation")
@@ -51,11 +50,7 @@ func TestAIRenameDialogButtons(t *testing.T) {
 				if hit.ID != tc.hit || hit.IsLabel {
 					continue
 				}
-				x, y := hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2
-				if tc.hit == hitAIRenameDismiss {
-					x, y = hit.Bounds.X+1, hit.Bounds.Y+1 // outside the dialog
-				}
-				if err := driver.Click(x, y); err != nil {
+				if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
 					t.Fatal(err)
 				}
 				clicked = true

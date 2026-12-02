@@ -2,6 +2,8 @@ package term
 
 import (
 	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 type parseState uint8
@@ -59,8 +61,19 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	// Everything written from this buffer arrived together, so it shares one
+	// stamped time; see clockNow.
+	t.clockValid = false
 	for i := 0; i < len(p); {
 		if t.state == stGround && t.utf8n == 0 && t.charsets[t.gl] == charsetASCII {
+			// The run check stays ahead of the scan: behind it, the scan's
+			// hot path cost 7% more on a redraw of short runs.
+			if p[i] >= 0x80 {
+				if n := t.textRun(p[i:]); n > 0 {
+					i += n
+					continue
+				}
+			}
 			j := i
 			for j < len(p) && p[j] >= 0x20 && p[j] < 0x7F {
 				j++
@@ -71,15 +84,58 @@ func (t *Terminal) Write(p []byte) (int, error) {
 				continue
 			}
 		}
-		if run := t.stringRun(p[i:]); run > 0 {
-			i += run
-			continue
+		if t.inString() {
+			if run := t.stringRun(p[i:]); run > 0 {
+				i += run
+				continue
+			}
 		}
 		t.feed(p[i])
 		i++
 	}
 	t.version++
 	return len(p), nil
+}
+
+// textRun writes the non-ASCII text at the start of p and returns how many
+// bytes it took, or zero when the sequence cannot be completed from p. A run
+// ends at a control character and at the end of p; the rest is the state
+// machine's, so a character split across writes still carries over.
+func (t *Terminal) textRun(p []byte) int {
+	t.runBuf = t.runBuf[:0]
+	n := 0
+	for n < len(p) && len(t.runBuf) < maxTextRun {
+		b := p[n]
+		if b >= 0x20 && b < 0x7F {
+			t.runBuf = append(t.runBuf, rune(b))
+			n++
+			continue
+		}
+		if b < 0x20 || b == 0x7F {
+			break
+		}
+		r, size := utf8.DecodeRune(p[n:])
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		t.runBuf = append(t.runBuf, r)
+		n += size
+	}
+	if n == 0 {
+		return 0
+	}
+	t.printRunes(t.runBuf)
+	return n
+}
+
+// inString reports whether the parser is inside a control string, whose payload
+// is copied in runs rather than fed a byte at a time.
+func (t *Terminal) inString() bool {
+	switch t.state {
+	case stOSC, stDCS, stAPC:
+		return true
+	}
+	return false
 }
 
 // stringRun appends a printable run of a control string in one copy and
@@ -90,10 +146,6 @@ func (t *Terminal) Write(p []byte) (int, error) {
 func (t *Terminal) stringRun(p []byte) int {
 	if len(p) == 0 || p[0] < 0x20 {
 		return 0
-	}
-	run := 0
-	for run < len(p) && p[run] >= 0x20 {
-		run++
 	}
 	var dst *[]byte
 	limit, overflow := maxOSC, false
@@ -112,6 +164,10 @@ func (t *Terminal) stringRun(p []byte) int {
 		dst, overflow, limit = &t.apc, t.apcOverflow, maxImageSequence
 	default:
 		return 0
+	}
+	run := 0
+	for run < len(p) && p[run] >= 0x20 {
+		run++
 	}
 	if overflow {
 		return run
@@ -219,6 +275,7 @@ func (t *Terminal) control(b byte) {
 		t.pend = false
 		if t.cx > 0 {
 			t.cx--
+			t.notePromptColumn()
 		}
 	case 0x09: // HT
 		t.tabForward(1)
@@ -231,6 +288,7 @@ func (t *Terminal) control(b byte) {
 	case 0x0D: // CR
 		t.pend = false
 		t.cx = 0
+		t.notePromptColumn()
 	case 0x0E: // SO
 		t.gl = 1
 	case 0x0F: // SI
@@ -258,6 +316,7 @@ func (t *Terminal) tabBackward(n int) {
 		}
 		t.cx = max(x, 0)
 	}
+	t.notePromptColumn()
 }
 
 // escape handles the byte after ESC.
@@ -447,9 +506,59 @@ func (t *Terminal) endOSC() {
 	case 99:
 		t.osc99(text)
 	case 133:
-		t.osc133(text)
+		suffix := ""
+		if t.promptToken != "" {
+			suffix = ";motty=" + t.promptToken
+		}
+		// The owning shell's prompt is drawn after the command it just finished,
+		// so this is where a program that never restored its modes loses them.
+		// A token is required: without one, markers a program echoes are
+		// indistinguishable from the shell's own.
+		own := t.promptToken != ""
+		value := string(text)
+		if value == "A"+suffix {
+			t.inputStartSet = false
+			t.markPromptStart(own)
+			t.markFoldPrompt()
+			if own {
+				t.ReclaimApplicationModes()
+			}
+			if t.promptStartFn != nil {
+				t.promptStartFn()
+			}
+		}
+		if value == "B"+suffix {
+			t.markInputStart(own)
+			if t.promptReadyFn != nil {
+				t.promptReadyFn()
+			}
+		}
+		if value == "C"+suffix {
+			t.inputStartSet = false
+			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
+			t.dropPromptRows()
+			t.markFoldOutput()
+			if t.commandStartFn != nil {
+				t.commandStartFn()
+			}
+		}
+		if strings.HasPrefix(value, "D;") && strings.HasSuffix(value, suffix) {
+			t.inputStartSet = false
+			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
+			t.dropPromptRows()
+			status := strings.TrimSuffix(value[2:], suffix)
+			if code, err := strconv.Atoi(status); err == nil && code >= 0 && code <= 255 && strconv.Itoa(code) == status {
+				if own {
+					t.ReclaimApplicationModes()
+				}
+				if t.commandFinishedFn != nil {
+					t.commandFinishedFn(code)
+				}
+			}
+		}
 	case 777:
 		t.inputEnvironmentReport(text)
+		t.homeDirectoryReport(text)
 		t.osc777(text)
 	case 10, 11:
 		if len(text) == 1 && text[0] == '?' && t.haveDefaults {

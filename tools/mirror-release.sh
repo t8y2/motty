@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Copies a GitHub release to the motty Cloudflare R2 bucket, which is served from
 # https://dl.motty.page. GitHub Releases stays the source of record; this copy
 # exists so a download does not have to cross a slow link.
@@ -34,6 +34,26 @@ tag=${1:-}
 case $tag in v*) ;; *) echo "tag must look like v0.1.2, not $tag" >&2; exit 2 ;; esac
 version=${tag#v}
 version_re=$(printf '%s' "$version" | sed 's/\./\\./g')
+
+# The first Windows updater that can install a delta. Earlier releases start
+# the helper with DETACHED_PROCESS, which makes Windows PowerShell exit before
+# it runs; a delta from one of them quits the application without installing
+# anything. Those versions take the full package instead, and Windows patches
+# resume as soon as the previous release is this one or newer.
+first_windows_delta_version=0.4.13
+
+# version_lt reports whether dotted version a is older than b.
+version_lt() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		na = split(a, x, "."); nb = split(b, y, ".")
+		n = na > nb ? na : nb
+		for (i = 1; i <= n; i++) {
+			if (x[i] + 0 < y[i] + 0) exit 0
+			if (x[i] + 0 > y[i] + 0) exit 1
+		}
+		exit 1
+	}'
+}
 shift
 
 dir=
@@ -270,6 +290,106 @@ if [ "$mode" != announce ]; then
 	verify_uploaded
 fi
 
+# publish_viva_feed writes the signed Ed25519 feed the Viva update package
+# reads, beside the existing one, and copies its patches to the mirror. It runs
+# only when MOTTY_VIVA_UPDATE_KEY is set; without a key the release keeps the
+# old feed only, which is what old app versions read.
+publish_viva_feed() {
+	[ -n "${MOTTY_VIVA_UPDATE_KEY:-}" ] || {
+		echo "Viva update feed: MOTTY_VIVA_UPDATE_KEY is not set; only the existing feed is published" >&2
+		return 0
+	}
+	command -v go >/dev/null 2>&1 || { echo "Viva update feed: go is not installed" >&2; return 1; }
+	viva_ref=${VIVA_REF:-}
+	if [ -z "$viva_ref" ]; then
+		viva_ref=$(gh release view "$tag" --repo "$repo" --json body --jq .body 2>/dev/null \
+			| sed -n 's/.*Built against vivaui\/viva `\([0-9a-f]\{7,40\}\)`.*/\1/p' | head -1)
+	fi
+	[ -n "$viva_ref" ] || { echo "Viva update feed: the release does not name the Viva commit (set VIVA_REF)" >&2; return 1; }
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT INT TERM
+	viva_key=$work/update.key
+	(umask 077 && printf '%s\n' "$MOTTY_VIVA_UPDATE_KEY" >"$viva_key")
+
+	# The most recent published releases are each the base of a patch, so a
+	# client a few versions behind still updates by delta; releases come out
+	# several times a day and one base would strand most of them on the full
+	# package. A first release, or a failed download, leaves the feed with full
+	# archives only. viva feed drops any patch too large to be worth downloading.
+	patch_bases=3
+	previous_tags=$(gh release list --exclude-drafts --limit 10 --json tagName --jq '.[].tagName' 2>/dev/null \
+		| grep -vx "$tag" | head -n "$patch_bases")
+	patch_args=()
+	# Only the six archives a patch is cut from are needed, not the installers or
+	# packages; the bases download side by side, since each is a separate request.
+	for previous_tag in $previous_tags; do
+		prev_version=${previous_tag#v}
+		version_lt "$prev_version" "$version" || continue
+		mkdir -p "$work/previous/$prev_version"
+		(
+			gh release download "$previous_tag" --dir "$work/previous/$prev_version" \
+				--pattern 'motty-*-darwin-*.zip' --pattern 'motty-*-linux-*.tar.gz' \
+				--pattern 'motty-*-windows-*.zip' 2>/dev/null ||
+				touch "$work/previous/$prev_version.failed"
+		) &
+	done
+	wait
+	for previous_tag in $previous_tags; do
+		prev_version=${previous_tag#v}
+		# Only an older release can be the base; a re-announced old tag sees newer ones in the list.
+		version_lt "$prev_version" "$version" || continue
+		basedir=$work/previous/$prev_version
+		if [ -e "$basedir.failed" ]; then
+			echo "Viva update feed: could not download $previous_tag; its patches are skipped" >&2
+			continue
+		fi
+		for file in "$dir"/motty-*; do
+			[ -f "$file" ] || continue
+			name=$(basename "$file")
+			case $name in
+			motty-"$version"-darwin-arm64.zip | motty-"$version"-darwin-amd64.zip | \
+				motty-"$version"-linux-arm64.tar.gz | motty-"$version"-linux-amd64.tar.gz | \
+				motty-"$version"-windows-arm64.zip | motty-"$version"-windows-amd64.zip) ;;
+			*) continue ;;
+			esac
+			target=$(printf '%s' "$name" | sed -E "s/^motty-${version_re}-//")
+			old=$basedir/motty-$prev_version-$target
+			[ -f "$old" ] || continue
+			case $name in
+			*-darwin-*) os=darwin ;;
+			*-linux-*) os=linux ;;
+			*-windows-*) os=windows ;;
+			*) continue ;;
+			esac
+			if [ "$os" = windows ] && version_lt "$prev_version" "$first_windows_delta_version"; then
+				continue
+			fi
+			arch=$(printf '%s' "$name" | sed -E "s/^motty-${version_re}-(darwin|linux|windows)-//; s/\.(zip|tar\.gz)$//")
+			patch_args+=(--patch-from "$os/$arch=$prev_version=$old")
+		done
+	done
+
+	viva_dir=$work/viva
+	mkdir -p "$viva_dir"
+	module_dir=$(cd "$(dirname "$0")/.." && pwd)
+	echo "Viva update feed: $tag ($viva_ref), bases ready after ${SECONDS}s"
+	if ! (cd "$work" && go run "github.com/vivaui/viva/cmd/viva@$viva_ref" feed \
+		-C "$module_dir" -dir "$dir" -base-url "$mirror/releases/$tag" -version "$version" -app "dev.motty.app" \
+		-channel stable -key "$viva_key" -out "$viva_dir/latest.json" \
+		--patch-exclude motty-data --patch-max-ratio 0.6 "${patch_args[@]}"); then
+		echo "Viva update feed: viva feed failed" >&2
+		return 1
+	fi
+	echo "Viva update feed: feed built after ${SECONDS}s"
+	for patch in "$dir"/motty-*.patch; do
+		[ -f "$patch" ] || continue
+		name=$(basename "$patch")
+		upload "releases/$tag/$name" "$patch" 'application/octet-stream' 'public, max-age=31536000, immutable'
+	done
+	upload viva/latest.json "$viva_dir/latest.json" application/json 'public, max-age=300'
+	upload viva/latest.json.sig "$viva_dir/latest.json.sig" 'text/plain; charset=utf-8' 'public, max-age=300'
+}
+
 if [ "$mode" != copy ]; then
 	# A copy and an announce in one run already confirmed the bytes above; a lone
 	# announce has to confirm them itself before it can point the feed at them.
@@ -308,6 +428,8 @@ if [ "$mode" != copy ]; then
 		done <"$scratch_list"
 		printf '\n  ]\n}\n'
 	} >"$dir/latest.json"
+
+	publish_viva_feed || exit 1
 
 	upload latest.json "$dir/latest.json" "application/json" 'public, max-age=300'
 

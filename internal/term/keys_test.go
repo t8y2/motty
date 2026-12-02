@@ -3,76 +3,93 @@ package term
 import (
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestEncodeKey(t *testing.T) {
-	shift, alt, control, meta := ui.ModifierShift, ui.ModifierAlt, ui.ModifierControl, ui.ModifierMeta
+	shift, alt, control, meta := gfx.ModifierShift, gfx.ModifierAlt, gfx.ModifierControl, gfx.ModifierMeta
 	for _, test := range []struct {
 		name      string
-		key       ui.Key
-		modifiers ui.Modifiers
+		key       gfx.Key
+		modifiers gfx.Modifiers
 		text      string
 		appCursor bool
+		backspace byte // zero is the default, DeleteByte
 		want      string
 	}{
-		{"enter", ui.KeyEnter, 0, "", false, "\r"},
-		{"tab", ui.KeyTab, 0, "", false, "\t"},
-		{"shift+tab", ui.KeyTab, shift, "", false, "\x1b[Z"},
-		{"escape", ui.KeyEscape, 0, "", false, "\x1b"},
-		{"backspace", ui.KeyBackspace, 0, "", false, "\x7f"},
-		{"ctrl+backspace", ui.KeyBackspace, control, "", false, "\x08"},
-		{"alt+backspace deletes a word", ui.KeyBackspace, alt, "", false, "\x1b\x7f"},
-		{"ctrl+space", ui.KeySpace, control, "", false, "\x00"},
-		{"up", ui.KeyUp, 0, "", false, "\x1b[A"},
-		{"up in application mode", ui.KeyUp, 0, "", true, "\x1bOA"},
-		{"down", ui.KeyDown, 0, "", false, "\x1b[B"},
-		{"right", ui.KeyRight, 0, "", false, "\x1b[C"},
-		{"left", ui.KeyLeft, 0, "", false, "\x1b[D"},
-		{"home", ui.KeyHome, 0, "", false, "\x1b[H"},
-		{"end in application mode", ui.KeyEnd, 0, "", true, "\x1bOF"},
-		{"ctrl+left", ui.KeyLeft, control, "", false, "\x1b[1;5D"},
-		{"alt+right", ui.KeyRight, alt, "", false, "\x1b[1;3C"},
-		{"shift+up", ui.KeyUp, shift, "", true, "\x1b[1;2A"},
-		{"ctrl+shift+alt+home", ui.KeyHome, control | shift | alt, "", false, "\x1b[1;8H"},
-		{"insert", ui.KeyInsert, 0, "", false, "\x1b[2~"},
-		{"delete", ui.KeyDelete, 0, "", false, "\x1b[3~"},
-		{"page up", ui.KeyPageUp, 0, "", false, "\x1b[5~"},
-		{"page down", ui.KeyPageDown, 0, "", false, "\x1b[6~"},
-		{"ctrl+delete", ui.KeyDelete, control, "", false, "\x1b[3;5~"},
-		{"f1", ui.KeyF1, 0, "", false, "\x1bOP"},
-		{"f4", ui.KeyF4, 0, "", false, "\x1bOS"},
-		{"shift+f2", ui.KeyF2, shift, "", false, "\x1b[1;2Q"},
-		{"f5", ui.KeyF5, 0, "", false, "\x1b[15~"},
-		{"f10", ui.KeyF10, 0, "", false, "\x1b[21~"},
-		{"f12", ui.KeyF12, 0, "", false, "\x1b[24~"},
-		{"ctrl+f6", ui.KeyF6, control, "", false, "\x1b[17;5~"},
-		{"ctrl+c", ui.KeyUnknown, control, "c", false, "\x03"},
-		{"ctrl+C as the Shift-less base letter", ui.KeyUnknown, control, "C", false, "\x03"},
-		{"ctrl+d", ui.KeyUnknown, control, "d", false, "\x04"},
-		{"ctrl+z", ui.KeyUnknown, control, "z", false, "\x1a"},
-		{"ctrl+[", ui.KeyUnknown, control, "[", false, "\x1b"},
-		{"ctrl+\\", ui.KeyUnknown, control, "\\", false, "\x1c"},
-		{"ctrl+/", ui.KeyUnknown, control, "/", false, "\x1f"},
-		{"ctrl+2", ui.KeyUnknown, control, "2", false, "\x00"},
-		{"ctrl+8", ui.KeyUnknown, control, "8", false, "\x7f"},
-		{"ctrl+alt+c", ui.KeyUnknown, control | alt, "c", false, "\x1b\x03"},
-		{"alt+x", ui.KeyUnknown, alt, "x", false, "\x1bx"},
-		{"ctrl+1 has no control code", ui.KeyUnknown, control, "1", false, ""},
-		{"command chords belong to the application", ui.KeyUnknown, meta, "c", false, ""},
-		{"command+left goes to the start of the line", ui.KeyLeft, meta, "", false, "\x01"},
-		{"command+right goes to the end of the line", ui.KeyRight, meta, "", false, "\x05"},
-		{"command+backspace deletes to the start of the line", ui.KeyBackspace, meta, "", false, "\x15"},
-		{"command+left ignores application cursor keys", ui.KeyLeft, meta, "", true, "\x01"},
-		{"command+shift+left is not a line edit", ui.KeyLeft, meta | shift, "", false, ""},
-		{"command+alt+backspace is not a line edit", ui.KeyBackspace, meta | alt, "", false, ""},
-		{"command+control+right is not a line edit", ui.KeyRight, meta | control, "", false, ""},
-		{"command+up stays local", ui.KeyUp, meta, "", false, ""},
-		{"command+forward delete stays local", ui.KeyDelete, meta, "", false, ""},
-		{"nothing at all", ui.KeyUnknown, 0, "", false, ""},
-		{"a multi-character chord", ui.KeyUnknown, control, "ab", false, ""},
+		{"enter", gfx.KeyEnter, 0, "", false, 0, "\r"},
+		{"shift+enter", gfx.KeyEnter, shift, "", false, 0, "\x1b[13;2u"},
+		{"ctrl+enter", gfx.KeyEnter, control, "", false, 0, "\x1b[13;5u"},
+		{"alt+enter", gfx.KeyEnter, alt, "", false, 0, "\x1b\r"},
+		{"shift+alt+enter", gfx.KeyEnter, shift | alt, "", false, 0, "\x1b[13;4u"},
+		{"ctrl+alt+enter", gfx.KeyEnter, control | alt, "", false, 0, "\x1b[13;7u"},
+		{"tab", gfx.KeyTab, 0, "", false, 0, "\t"},
+		{"shift+tab", gfx.KeyTab, shift, "", false, 0, "\x1b[Z"},
+		{"escape", gfx.KeyEscape, 0, "", false, 0, "\x1b"},
+		{"backspace", gfx.KeyBackspace, 0, "", false, 0, "\x7f"},
+		{"ctrl+backspace deletes a word", gfx.KeyBackspace, control, "", false, 0, "\x17"},
+		{"alt+backspace deletes a word", gfx.KeyBackspace, alt, "", false, 0, "\x1b\x7f"},
+		{"ctrl+space", gfx.KeySpace, control, "", false, 0, "\x00"},
+		{"up", gfx.KeyUp, 0, "", false, 0, "\x1b[A"},
+		{"up in application mode", gfx.KeyUp, 0, "", true, 0, "\x1bOA"},
+		{"down", gfx.KeyDown, 0, "", false, 0, "\x1b[B"},
+		{"right", gfx.KeyRight, 0, "", false, 0, "\x1b[C"},
+		{"left", gfx.KeyLeft, 0, "", false, 0, "\x1b[D"},
+		{"home", gfx.KeyHome, 0, "", false, 0, "\x1b[H"},
+		{"end in application mode", gfx.KeyEnd, 0, "", true, 0, "\x1bOF"},
+		{"ctrl+left", gfx.KeyLeft, control, "", false, 0, "\x1b[1;5D"},
+		{"alt+right", gfx.KeyRight, alt, "", false, 0, "\x1b[1;3C"},
+		{"shift+up", gfx.KeyUp, shift, "", true, 0, "\x1b[1;2A"},
+		{"ctrl+shift+alt+home", gfx.KeyHome, control | shift | alt, "", false, 0, "\x1b[1;8H"},
+		{"insert", gfx.KeyInsert, 0, "", false, 0, "\x1b[2~"},
+		{"delete", gfx.KeyDelete, 0, "", false, 0, "\x1b[3~"},
+		{"page up", gfx.KeyPageUp, 0, "", false, 0, "\x1b[5~"},
+		{"page down", gfx.KeyPageDown, 0, "", false, 0, "\x1b[6~"},
+		{"ctrl+delete", gfx.KeyDelete, control, "", false, 0, "\x1b[3;5~"},
+		{"f1", gfx.KeyF1, 0, "", false, 0, "\x1bOP"},
+		{"f4", gfx.KeyF4, 0, "", false, 0, "\x1bOS"},
+		{"shift+f2", gfx.KeyF2, shift, "", false, 0, "\x1b[1;2Q"},
+		{"f5", gfx.KeyF5, 0, "", false, 0, "\x1b[15~"},
+		{"f10", gfx.KeyF10, 0, "", false, 0, "\x1b[21~"},
+		{"f12", gfx.KeyF12, 0, "", false, 0, "\x1b[24~"},
+		{"ctrl+f6", gfx.KeyF6, control, "", false, 0, "\x1b[17;5~"},
+		{"ctrl+c", gfx.KeyUnknown, control, "c", false, 0, "\x03"},
+		{"ctrl+C as the Shift-less base letter", gfx.KeyUnknown, control, "C", false, 0, "\x03"},
+		{"ctrl+d", gfx.KeyUnknown, control, "d", false, 0, "\x04"},
+		{"ctrl+z", gfx.KeyUnknown, control, "z", false, 0, "\x1a"},
+		{"ctrl+[", gfx.KeyUnknown, control, "[", false, 0, "\x1b"},
+		{"ctrl+\\", gfx.KeyUnknown, control, "\\", false, 0, "\x1c"},
+		{"ctrl+/", gfx.KeyUnknown, control, "/", false, 0, "\x1f"},
+		{"ctrl+2", gfx.KeyUnknown, control, "2", false, 0, "\x00"},
+		{"ctrl+8", gfx.KeyUnknown, control, "8", false, 0, "\x7f"},
+		{"ctrl+alt+c", gfx.KeyUnknown, control | alt, "c", false, 0, "\x1b\x03"},
+		{"alt+x", gfx.KeyUnknown, alt, "x", false, 0, "\x1bx"},
+		{"ctrl+1 has no control code", gfx.KeyUnknown, control, "1", false, 0, ""},
+		{"command chords belong to the application", gfx.KeyUnknown, meta, "c", false, 0, ""},
+		{"command+left goes to the start of the line", gfx.KeyLeft, meta, "", false, 0, "\x01"},
+		{"command+right goes to the end of the line", gfx.KeyRight, meta, "", false, 0, "\x05"},
+		{"command+backspace deletes to the start of the line", gfx.KeyBackspace, meta, "", false, 0, "\x15"},
+		{"command+left ignores application cursor keys", gfx.KeyLeft, meta, "", true, 0, "\x01"},
+		{"command+shift+left is not a line edit", gfx.KeyLeft, meta | shift, "", false, 0, ""},
+		{"command+alt+backspace is not a line edit", gfx.KeyBackspace, meta | alt, "", false, 0, ""},
+		{"command+control+right is not a line edit", gfx.KeyRight, meta | control, "", false, 0, ""},
+		{"command+up stays local", gfx.KeyUp, meta, "", false, 0, ""},
+		{"command+forward delete stays local", gfx.KeyDelete, meta, "", false, 0, ""},
+		{"nothing at all", gfx.KeyUnknown, 0, "", false, 0, ""},
+		{"a multi-character chord", gfx.KeyUnknown, control, "ab", false, 0, ""},
+		// A serial host whose console erases on BS alone makes its Backspace key
+		// that byte; the chords keep their own meanings and DEL stays reachable.
+		{"backspace of a Ctrl+H host", gfx.KeyBackspace, 0, "", false, CtrlHByte, "\b"},
+		{"shift+backspace of a Ctrl+H host", gfx.KeyBackspace, shift, "", false, CtrlHByte, "\b"},
+		{"alt+backspace of a Ctrl+H host", gfx.KeyBackspace, alt, "", false, CtrlHByte, "\x1b\b"},
+		{"ctrl+backspace of a Ctrl+H host still deletes a word", gfx.KeyBackspace, control, "", false, CtrlHByte, "\x17"},
+		{"ctrl+8 of a Ctrl+H host is still DEL", gfx.KeyUnknown, control, "8", false, CtrlHByte, "\x7f"},
 	} {
-		got := string(EncodeKey(test.key, test.modifiers, test.text, test.appCursor))
+		backspace := test.backspace
+		if backspace == 0 {
+			backspace = DeleteByte
+		}
+		got := string(EncodeKey(test.key, test.modifiers, test.text, test.appCursor, backspace))
 		if got != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)
 		}

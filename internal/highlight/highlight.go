@@ -1,43 +1,79 @@
 // Package highlight finds the words in a line of terminal text that deserve a
 // color: errors, warnings, addresses, and whatever the user asked for. It knows
-// nothing of cells or colors; it marks bytes of a line with a Slot, and the
-// terminal turns a slot into a color of its scheme.
+// nothing of cells or palettes; it marks bytes of a line with a Color, which the
+// terminal resolves through its scheme when the color is a named one, or draws
+// as the explicit value the rule holds.
 package highlight
 
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-// Slot names one of the colors a terminal scheme provides. The zero Slot marks
-// nothing.
-type Slot uint8
+// Color is the color a rule gives its text: one of the colors a terminal scheme
+// names, or an explicit RGB value the user chose. The zero Color marks nothing.
+type Color uint32
 
 const (
-	None Slot = iota
+	None Color = iota
 	Red
 	Green
 	Yellow
 	Blue
 	Magenta
 	Cyan
-	slotCount
+	namedColorCount
 )
 
-// ANSI is the index in the terminal's sixteen named colors that a slot uses: the
-// bright variants, which every scheme keeps legible on its background.
-func (slot Slot) ANSI() int {
-	if slot == None || slot >= slotCount {
-		return -1
-	}
-	return 8 + int(slot)
+// customColor marks a Color as explicit RGB channels rather than a named one. A
+// named color is below namedColorCount, so the bit tells them apart.
+const customColor Color = 1 << 24
+
+// RGB is the color of eight-bit red, green and blue channels.
+func RGB(red, green, blue uint8) Color {
+	return customColor | Color(red)<<16 | Color(green)<<8 | Color(blue)
 }
 
-// Name is the slot's word in a saved file.
-func (slot Slot) Name() string {
-	switch slot {
+// IsCustom reports whether the color is explicit RGB rather than one of the
+// terminal scheme's named colors.
+func (color Color) IsCustom() bool { return color&customColor != 0 }
+
+// Channels is the eight-bit red, green and blue of an explicit color.
+func (color Color) Channels() (red, green, blue uint8) {
+	return uint8(color >> 16), uint8(color >> 8), uint8(color)
+}
+
+// valid reports whether the value names a color a rule can use: one of the
+// named ones or an explicit RGB value. The zero value and bits beyond the RGB
+// channels are refused.
+func (color Color) valid() bool {
+	if color == None {
+		return false
+	}
+	if color.IsCustom() {
+		return color&0xFF000000 == customColor
+	}
+	return color < namedColorCount
+}
+
+// ANSI is the index in the terminal's sixteen named colors that a named color
+// uses: the bright variants, which every scheme keeps legible on its background.
+// An explicit color, and None, have no index.
+func (color Color) ANSI() int {
+	if color == None || color >= namedColorCount {
+		return -1
+	}
+	return 8 + int(color)
+}
+
+// Name is the color's word in a saved file: a named color's word, or its
+// #rrggbb form when it is explicit.
+func (color Color) Name() string {
+	switch color {
 	case Red:
 		return "red"
 	case Green:
@@ -51,21 +87,58 @@ func (slot Slot) Name() string {
 	case Cyan:
 		return "cyan"
 	}
+	if color.IsCustom() {
+		red, green, blue := color.Channels()
+		return fmt.Sprintf("#%02x%02x%02x", red, green, blue)
+	}
 	return ""
 }
 
-// SlotFromName reads a saved slot, or None for one it does not know.
-func SlotFromName(name string) Slot {
-	for slot := Red; slot < slotCount; slot++ {
-		if slot.Name() == name {
-			return slot
+// ColorFromName reads a saved color, or None for one it does not know. A named
+// color is its word in any case; an explicit one is #rgb or #rrggbb.
+func ColorFromName(name string) Color {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for color := Red; color < namedColorCount; color++ {
+		if color.Name() == name {
+			return color
 		}
 	}
-	return None
+	return colorFromHex(name)
 }
 
-// Slots lists the colors a rule may use, in the order a chooser shows them.
-func Slots() []Slot { return []Slot{Red, Yellow, Green, Cyan, Blue, Magenta} }
+// colorFromHex reads #rgb or #rrggbb, with the channels an eight-bit color has.
+func colorFromHex(value string) Color {
+	if len(value) == 0 || value[0] != '#' {
+		return None
+	}
+	digits, short := value[1:], false
+	switch len(digits) {
+	case 3:
+		short = true
+	case 6:
+	default:
+		return None
+	}
+	var channels [3]uint8
+	for index := range channels {
+		var text string
+		if short {
+			text = strings.Repeat(digits[index:index+1], 2)
+		} else {
+			text = digits[index*2 : index*2+2]
+		}
+		channel, err := strconv.ParseUint(text, 16, 8)
+		if err != nil {
+			return None
+		}
+		channels[index] = uint8(channel)
+	}
+	return RGB(channels[0], channels[1], channels[2])
+}
+
+// Colors lists the named colors a rule may use, in the order a chooser shows
+// them.
+func Colors() []Color { return []Color{Red, Yellow, Green, Cyan, Blue, Magenta} }
 
 // MaxRules bounds how many rules a set takes, and MaxPatternLength how long one
 // pattern is, so a damaged state file cannot make every line cost seconds.
@@ -80,20 +153,21 @@ type Rule struct {
 	Pattern       string
 	Regex         bool
 	CaseSensitive bool
-	Slot          Slot
+	Color         Color
 
-	// fast, when set by Builtin, holds the literal matcher the package can run
-	// instead of the expression. User rules never set it, so their behavior is
-	// always the compiled expression.
+	// fast, when set by a preset, holds the matcher the package can run instead
+	// of the expression. User rules never set it, so their behavior is always the
+	// compiled expression.
 	fast *fastMatcher
 }
 
-// fastMatcher is the whole-word form Builtin's first three rules take: every
-// alternative is literal text between ASCII word boundaries. quad is the IPv4
-// rule. It lets Mark skip the regular expression engine on plain ASCII lines.
+// fastMatcher matches a preset without regular expressions on ASCII lines:
+// words are literal alternatives between word boundaries, and a shape is one of
+// the hand-written scanners of shapes.go. Each reproduces its rule's expression
+// byte for byte, which the tests check against the expressions.
 type fastMatcher struct {
 	words []string
-	quad  bool
+	shape shape
 }
 
 // ErrEmptyPattern and ErrNoColor say what is missing from a rule.
@@ -109,7 +183,7 @@ func (rule Rule) expression() (*regexp.Regexp, error) {
 		return nil, ErrEmptyPattern
 	case len(rule.Pattern) > MaxPatternLength:
 		return nil, ErrTooLong
-	case rule.Slot == None || rule.Slot >= slotCount:
+	case !rule.Color.valid():
 		return nil, ErrNoColor
 	}
 	pattern := rule.Pattern
@@ -139,15 +213,16 @@ func Validate(rule Rule) error {
 type compiled struct {
 	// expression is the fallback, and the only matcher of a user rule.
 	expression *regexp.Regexp
-	// words and quad are the fast matcher of a builtin rule.
+	// words and shape are the fast matcher of a preset.
 	words [][]byte
-	quad  bool
-	slot  Slot
+	shape shape
+	color Color
 }
 
 // Set is a compiled list of rules. A nil Set marks nothing.
 type Set struct {
-	rules []compiled
+	rules            []compiled
+	paddingSensitive bool
 }
 
 // Compile builds a set from rules in priority order: where two rules match the
@@ -163,15 +238,19 @@ func Compile(rules []Rule) *Set {
 		if err != nil {
 			continue
 		}
-		if rule.fast != nil && (len(rule.fast.words) > 0 || rule.fast.quad) {
-			words := make([][]byte, len(rule.fast.words))
-			for index, word := range rule.fast.words {
-				words[index] = []byte(word)
+		if rule.fast != nil && (len(rule.fast.words) > 0 || rule.fast.shape != shapeNone) {
+			var words [][]byte
+			if len(rule.fast.words) > 0 {
+				words = make([][]byte, len(rule.fast.words))
+				for index, word := range rule.fast.words {
+					words[index] = []byte(word)
+				}
 			}
-			set.rules = append(set.rules, compiled{expression: expression, words: words, quad: rule.fast.quad, slot: rule.Slot})
+			set.rules = append(set.rules, compiled{expression: expression, words: words, shape: rule.fast.shape, color: rule.Color})
 			continue
 		}
-		set.rules = append(set.rules, compiled{expression: expression, slot: rule.Slot})
+		set.rules = append(set.rules, compiled{expression: expression, color: rule.Color})
+		set.paddingSensitive = true
 	}
 	return set
 }
@@ -179,10 +258,15 @@ func Compile(rules []Rule) *Set {
 // Empty reports whether the set can mark anything.
 func (set *Set) Empty() bool { return set == nil || len(set.rules) == 0 }
 
-// Mark colors the bytes of line that a rule matches: marks[i] is the slot of
+// PaddingSensitive reports whether changing trailing spaces can change a
+// match. Builtin whole-word and address rules are independent of padding;
+// user rules may count spaces or anchor a match at the end of the row.
+func (set *Set) PaddingSensitive() bool { return set != nil && set.paddingSensitive }
+
+// Mark colors the bytes of line that a rule matches: marks[i] is the color of
 // line[i]. It reports whether it marked anything. Bytes another rule already
-// marked keep their slot. marks must be as long as line and zeroed.
-func (set *Set) Mark(line []byte, marks []Slot) bool {
+// marked keep their color. marks must be as long as line and zeroed.
+func (set *Set) Mark(line []byte, marks []Color) bool {
 	if set.Empty() || len(line) == 0 {
 		return false
 	}
@@ -204,12 +288,12 @@ func (set *Set) Mark(line []byte, marks []Slot) bool {
 	any := false
 	for _, rule := range set.rules {
 		switch {
-		case fast && rule.quad:
-			any = markQuad(line, marks, rule.slot) || any
+		case fast && rule.shape != shapeNone:
+			any = markShape(rule.shape, line, marks, rule.color) || any
 		case fast && rule.words != nil:
-			any = markWords(lower[:len(line)], marks, rule.words, rule.slot) || any
+			any = markWords(lower[:len(line)], marks, rule.words, rule.color) || any
 		default:
-			any = markExpression(rule.expression, line, marks, rule.slot) || any
+			any = markExpression(rule.expression, line, marks, rule.color) || any
 		}
 	}
 	return any
@@ -234,12 +318,12 @@ func isWord(value byte) bool {
 
 // markExpression is the regular expression path, which serves every user rule
 // and the builtin rules on text the fast matcher does not take.
-func markExpression(expression *regexp.Regexp, line []byte, marks []Slot, slot Slot) bool {
+func markExpression(expression *regexp.Regexp, line []byte, marks []Color, color Color) bool {
 	any := false
 	for _, span := range expression.FindAllIndex(line, -1) {
 		for index := span[0]; index < span[1]; index++ {
 			if marks[index] == None {
-				marks[index] = slot
+				marks[index] = color
 				any = true
 			}
 		}
@@ -250,7 +334,7 @@ func markExpression(expression *regexp.Regexp, line []byte, marks []Slot, slot S
 // markWords marks every whole-word occurrence of words in the already lower
 // cased line. It reproduces \b at both ends of each alternative, including the
 // non-word final character of "active (running)".
-func markWords(line []byte, marks []Slot, words [][]byte, slot Slot) bool {
+func markWords(line []byte, marks []Color, words [][]byte, color Color) bool {
 	any := false
 	for _, word := range words {
 		if len(word) == 0 {
@@ -271,7 +355,7 @@ func markWords(line []byte, marks []Slot, words [][]byte, slot Slot) bool {
 			}
 			for index := start; index < end; index++ {
 				if marks[index] == None {
-					marks[index] = slot
+					marks[index] = color
 					any = true
 				}
 			}
@@ -280,73 +364,64 @@ func markWords(line []byte, marks []Slot, words [][]byte, slot Slot) bool {
 	return any
 }
 
-// markQuad marks IPv4-shaped dotted quads the way \b\d{1,3}(\.\d{1,3}){3}\b
-// does: four groups of one to three ASCII digits with word boundaries outside.
-func markQuad(line []byte, marks []Slot, slot Slot) bool {
-	any := false
-	for at := 0; at < len(line); at++ {
-		if line[at] < '0' || line[at] > '9' {
-			continue
-		}
-		if at > 0 && isWord(line[at-1]) {
-			continue
-		}
-		end := at
-		ok := true
-		for group := 0; group < 4; group++ {
-			digits := 0
-			for end < len(line) && line[end] >= '0' && line[end] <= '9' {
-				digits++
-				end++
-			}
-			if digits == 0 || digits > 3 {
-				ok = false
-				break
-			}
-			if group < 3 {
-				if end >= len(line) || line[end] != '.' {
-					ok = false
-					break
-				}
-				end++
-			}
-		}
-		if !ok || isWord(line[end-1]) == (end < len(line) && isWord(line[end])) {
-			continue
-		}
-		for index := at; index < end; index++ {
-			if marks[index] == None {
-				marks[index] = slot
-				any = true
-			}
-		}
-		at = end - 1
-	}
-	return any
+// Preset is a rule Motty ships: ID names it in a saved file, where the user's
+// choices for it (its color, whether it is on, an edited pattern) are kept, so a
+// later version can improve the rule the user left alone.
+type Preset struct {
+	ID   string
+	Rule Rule
 }
 
-// Builtin are the rules a terminal starts with: failures in red, warnings in
-// yellow, successes in green and addresses in cyan. They are what an operator
-// scanning a log is looking for.
-func Builtin() []Rule {
-	return []Rule{
-		wordRule(Red, "error", "errors", "err", "fail", "fails", "failed", "failure", "fatal", "panic", "denied", "refused", "critical", "exception", "traceback", "segfault", "segmentation fault"),
-		wordRule(Yellow, "warn", "warning", "warnings", "deprecated", "timeout", "timed out", "retrying"),
-		wordRule(Green, "ok", "success", "successful", "successfully", "passed", "done", "connected", "active (running)"),
-		{Slot: Cyan, Regex: true, Pattern: `\b\d{1,3}(\.\d{1,3}){3}\b`, fast: &fastMatcher{quad: true}},
+// Presets are the shipped rules in their default order: addresses first, so a
+// word in a URL keeps the URL's color, then log levels and status words, then
+// the other shapes of text logs are full of. Colors come from the terminal's
+// scheme.
+func Presets() []Preset {
+	return []Preset{
+		{"url", Rule{Color: Cyan, Regex: true, Pattern: urlPattern, fast: &fastMatcher{shape: shapeURL}}},
+		{"error", wordRule(Red, "error", "errors", "err", "fail", "fails", "failed", "failure", "fatal", "panic", "denied", "refused", "critical", "exception", "traceback", "segfault", "segmentation fault")},
+		{"warning", wordRule(Yellow, "warn", "warning", "warnings", "deprecated", "timeout", "timed out", "retrying")},
+		{"success", wordRule(Green, "ok", "success", "successful", "successfully", "passed", "done", "connected", "active (running)")},
+		{"info", wordRule(Green, "info")},
+		{"debug", wordRule(Blue, "debug")},
+		{"trace", wordRule(Magenta, "trace")},
+		{"ipv4", Rule{Color: Cyan, Regex: true, Pattern: quadPattern, fast: &fastMatcher{shape: shapeQuad}}},
+		{"mac", Rule{Color: Cyan, Regex: true, Pattern: macPattern, fast: &fastMatcher{shape: shapeMAC}}},
+		{"uuid", Rule{Color: Magenta, Regex: true, Pattern: uuidPattern, fast: &fastMatcher{shape: shapeUUID}}},
+		{"datetime", Rule{Color: Blue, Regex: true, Pattern: dateTimePattern, fast: &fastMatcher{shape: shapeDateTime}}},
 	}
+}
+
+// PresetByID is the shipped rule an ID names.
+func PresetByID(id string) (Preset, bool) {
+	for _, preset := range Presets() {
+		if preset.ID == id {
+			return preset, true
+		}
+	}
+	return Preset{}, false
+}
+
+// Builtin returns the rules of every preset, in their default order.
+func Builtin() []Rule {
+	presets := Presets()
+	rules := make([]Rule, len(presets))
+	for index, preset := range presets {
+		rules[index] = preset.Rule
+	}
+	return rules
 }
 
 // wordRule builds a whole-word literal rule. Pattern is the same expression it
 // always had, so Validate and the non-ASCII fallback keep their exact meaning;
 // fast is the matcher Mark uses on plain ASCII lines.
-func wordRule(slot Slot, words ...string) Rule {
+func wordRule(color Color, words ...string) Rule {
 	quoted := make([]string, len(words))
 	for index, word := range words {
 		quoted[index] = regexp.QuoteMeta(word)
 	}
 	return Rule{
-		Slot: slot, Regex: true,
+		Color: color, Regex: true,
 		Pattern: `\b(` + strings.Join(quoted, "|") + `)\b`,
 		fast:    &fastMatcher{words: words},
 	}

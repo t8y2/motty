@@ -11,7 +11,7 @@ import (
 // decodeRaw reads width*height pixels and hands them over a band of rows at a
 // time, so what is held in memory does not depend on the rectangle's size.
 func (client *Client) decodeRaw(sink Sink, x, y, width, height int) error {
-	stride := width * 4
+	stride := width * client.format.size()
 	if stride == 0 {
 		return nil
 	}
@@ -25,9 +25,24 @@ func (client *Client) decodeRaw(sink Sink, x, y, width, height int) error {
 		if _, err := io.ReadFull(client.r, buffer); err != nil {
 			return err
 		}
-		sink.Update(x, y+top, width, band, buffer, stride)
+		client.draw(sink, x, y+top, width, band, buffer)
 	}
 	return nil
+}
+
+// draw hands the sink pixels as they came off the wire in the format asked
+// for, widened to four bytes each when the format is a smaller one.
+func (client *Client) draw(sink Sink, x, y, width, height int, wire []byte) {
+	if client.format == Pixel32 {
+		sink.Update(x, y, width, height, wire, width*4)
+		return
+	}
+	if need := width * height * 4; cap(client.convBuf) < need {
+		client.convBuf = make([]byte, need)
+	}
+	buffer := client.convBuf[:width*height*4]
+	client.format.expand(buffer, wire)
+	sink.Update(x, y, width, height, buffer, width*4)
 }
 
 func (client *Client) decodeCopyRect(sink Sink, x, y, width, height int) error {
@@ -43,14 +58,14 @@ func (client *Client) decodeCopyRect(sink Sink, x, y, width, height int) error {
 	return nil
 }
 
-// readPixel reads one pixel as the format asked for sends it: blue, green, red,
-// unused.
+// readPixel reads one pixel in the format asked for and returns its colour.
 func (client *Client) readPixel() (blue, green, red byte, err error) {
-	var pixel [4]byte
-	if _, err = io.ReadFull(client.r, pixel[:]); err != nil {
+	sz := client.format.size()
+	if _, err = io.ReadFull(client.r, client.pixelBuf[:sz]); err != nil {
 		return 0, 0, 0, err
 	}
-	return pixel[0], pixel[1], pixel[2], nil
+	blue, green, red = client.format.bgr(client.pixelBuf[:])
+	return blue, green, red, nil
 }
 
 func (client *Client) decodeRRE(sink Sink, x, y, width, height int) error {
@@ -69,17 +84,21 @@ func (client *Client) decodeRRE(sink Sink, x, y, width, height int) error {
 		return err
 	}
 	sink.Fill(x, y, width, height, blue, green, red)
+	// A subrectangle is its pixel followed by x, y, width and height.
+	pixelSize := client.format.size()
 	for ; count > 0; count-- {
 		var sub [12]byte
-		if _, err := io.ReadFull(client.r, sub[:]); err != nil {
+		if _, err := io.ReadFull(client.r, sub[:pixelSize+8]); err != nil {
 			return err
 		}
-		subX, subY := int(binary.BigEndian.Uint16(sub[4:])), int(binary.BigEndian.Uint16(sub[6:]))
-		subWidth, subHeight := int(binary.BigEndian.Uint16(sub[8:])), int(binary.BigEndian.Uint16(sub[10:]))
+		blue, green, red := client.format.bgr(sub[:])
+		geometry := sub[pixelSize:]
+		subX, subY := int(binary.BigEndian.Uint16(geometry[0:])), int(binary.BigEndian.Uint16(geometry[2:]))
+		subWidth, subHeight := int(binary.BigEndian.Uint16(geometry[4:])), int(binary.BigEndian.Uint16(geometry[6:]))
 		if subX+subWidth > width || subY+subHeight > height {
 			return fmt.Errorf("%w: an RRE subrectangle outside its rectangle", ErrProtocol)
 		}
-		sink.Fill(x+subX, y+subY, subWidth, subHeight, sub[0], sub[1], sub[2])
+		sink.Fill(x+subX, y+subY, subWidth, subHeight, blue, green, red)
 	}
 	return nil
 }
@@ -107,11 +126,11 @@ func (client *Client) decodeHextile(sink Sink, x, y, width, height int) error {
 				return err
 			}
 			if flags&hextileRaw != 0 {
-				buffer := client.tileBuf[:tileWidth*tileHeight*4]
+				buffer := client.tileBuf[:tileWidth*tileHeight*client.format.size()]
 				if _, err := io.ReadFull(client.r, buffer); err != nil {
 					return err
 				}
-				sink.Update(x+left, y+top, tileWidth, tileHeight, buffer, tileWidth*4)
+				client.draw(sink, x+left, y+top, tileWidth, tileHeight, buffer)
 				continue
 			}
 			if flags&hextileBackground != 0 {
@@ -178,9 +197,24 @@ func (source *zrleSource) Read(p []byte) (int, error) {
 }
 
 func (source *zrleSource) ReadByte() (byte, error) {
+	if source.remaining <= 0 {
+		return 0, io.EOF
+	}
+	if br, ok := source.r.(io.ByteReader); ok {
+		b, err := br.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		source.remaining--
+		return b, nil
+	}
 	var one [1]byte
-	if _, err := io.ReadFull(source, one[:]); err != nil {
+	n, err := source.Read(one[:])
+	if err != nil {
 		return 0, err
+	}
+	if n == 0 {
+		return 0, io.EOF
 	}
 	return one[0], nil
 }
@@ -190,6 +224,8 @@ type zrleState struct {
 	inflate io.Reader
 	tile    [64 * 64 * 4]byte
 	palette [128][3]byte
+	rawBuf  []byte
+	reader  zrleReader
 }
 
 func (client *Client) decodeZRLE(sink Sink, x, y, width, height int) error {
@@ -218,7 +254,11 @@ func (client *Client) decodeZRLE(sink Sink, x, y, width, height int) error {
 	// Whatever the structure below does not consume, the stream must still be
 	// left at the end of this rectangle's bytes.
 	defer func() { _, _ = io.CopyN(io.Discard, client.r, int64(state.source.remaining)) }()
-	inflated := &zrleReader{r: state.inflate}
+	state.reader.r = state.inflate
+	state.reader.format = client.format
+	state.reader.pos = 0
+	state.reader.end = 0
+	inflated := &state.reader
 	for top := 0; top < height; top += 64 {
 		tileHeight := min(64, height-top)
 		for left := 0; left < width; left += 64 {
@@ -234,28 +274,80 @@ func (client *Client) decodeZRLE(sink Sink, x, y, width, height int) error {
 
 // zrleReader reads the inflated stream and turns the end of the data into an
 // error: inside a rectangle that is a truncated rectangle.
-type zrleReader struct{ r io.Reader }
+type zrleReader struct {
+	r      io.Reader
+	format PixelFormat
+	buf    [4096]byte
+	pos    int
+	end    int
+	wire   [4]byte
+}
+
+func (reader *zrleReader) fill() error {
+	n, err := reader.r.Read(reader.buf[:])
+	if n > 0 {
+		reader.pos = 0
+		reader.end = n
+		return nil
+	}
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
+}
 
 func (reader *zrleReader) ReadByte() (byte, error) {
-	var one [1]byte
-	if _, err := io.ReadFull(reader, one[:]); err != nil {
-		return 0, err
+	if reader.pos >= reader.end {
+		if err := reader.fill(); err != nil {
+			return 0, err
+		}
 	}
-	return one[0], nil
+	b := reader.buf[reader.pos]
+	reader.pos++
+	return b, nil
 }
 
 func (reader *zrleReader) Read(p []byte) (int, error) {
-	n, err := reader.r.Read(p)
-	if err == io.EOF && n == 0 {
-		return 0, io.ErrUnexpectedEOF
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return n, err
+	if reader.pos < reader.end {
+		n := copy(p, reader.buf[reader.pos:reader.end])
+		reader.pos += n
+		return n, nil
+	}
+	if len(p) >= len(reader.buf) {
+		n, err := reader.r.Read(p)
+		if err == io.EOF && n == 0 {
+			return 0, io.ErrUnexpectedEOF
+		}
+		return n, err
+	}
+	if err := reader.fill(); err != nil {
+		return 0, err
+	}
+	n := copy(p, reader.buf[reader.pos:reader.end])
+	reader.pos += n
+	return n, nil
 }
 
-// pixel reads a compressed pixel: three bytes, blue, green, red.
+// pixel reads a compressed pixel of the format asked for (see
+// PixelFormat.compressedSize) and returns its colour as blue, green, red.
 func (reader *zrleReader) pixel() (pixel [3]byte, err error) {
-	_, err = io.ReadFull(reader, pixel[:])
-	return pixel, err
+	sz := reader.format.compressedSize()
+	if reader.end-reader.pos >= sz {
+		pixel[0], pixel[1], pixel[2] = reader.format.bgr(reader.buf[reader.pos : reader.pos+sz])
+		reader.pos += sz
+		return pixel, nil
+	}
+	if _, err = io.ReadFull(reader, reader.wire[:sz]); err != nil {
+		return pixel, err
+	}
+	pixel[0], pixel[1], pixel[2] = reader.format.bgr(reader.wire[:sz])
+	return pixel, nil
 }
 
 var errZRLE = errors.New("rfb: bad ZRLE tile")
@@ -275,12 +367,32 @@ func (state *zrleState) tileDecode(reader *zrleReader, width, height int) error 
 	rle := mode&0x80 != 0
 	switch {
 	case mode == 0:
-		for offset := 0; offset < len(out); offset += 4 {
-			pixel, err := reader.pixel()
-			if err != nil {
-				return err
+		sz := reader.format.compressedSize()
+		need := pixels * sz
+		if cap(state.rawBuf) < need {
+			state.rawBuf = make([]byte, need)
+		}
+		raw := state.rawBuf[:need]
+		if _, err := io.ReadFull(reader, raw); err != nil {
+			return err
+		}
+		if sz == 3 && reader.format == Pixel32 {
+			for i, o := 0, 0; i < need; i += 3 {
+				out[o] = raw[i]
+				out[o+1] = raw[i+1]
+				out[o+2] = raw[i+2]
+				out[o+3] = 0
+				o += 4
 			}
-			put(offset, pixel)
+		} else {
+			for i, o := 0, 0; i < need; i += sz {
+				b, g, r := reader.format.bgr(raw[i : i+sz])
+				out[o] = b
+				out[o+1] = g
+				out[o+2] = r
+				out[o+3] = 0
+				o += 4
+			}
 		}
 	case mode == 1:
 		pixel, err := reader.pixel()
@@ -391,4 +503,51 @@ func (reader *zrleReader) runLength() (int, error) {
 			return 0, errZRLE
 		}
 	}
+}
+
+const maxCursorDimension = 512
+
+// decodeCursor reads a cursor shape pseudo-rectangle of width*height pixels
+// followed by a 1-bit transparency mask, converts it to BGRA, and hands it
+// to the sink. A width or height of zero indicates a hidden or cleared cursor.
+func (client *Client) decodeCursor(sink Sink, hotX, hotY, width, height int) error {
+	if width == 0 || height == 0 {
+		sink.Cursor(hotX, hotY, 0, 0, nil)
+		return nil
+	}
+	if width > maxCursorDimension || height > maxCursorDimension {
+		return fmt.Errorf("%w: a %dx%d cursor is larger than the %d pixels accepted", ErrProtocol, width, height, maxCursorDimension)
+	}
+	size := client.format.size()
+	pixelBytes := width * height * size
+	maskStride := (width + 7) / 8
+	maskBytes := maskStride * height
+	totalBytes := pixelBytes + maskBytes
+
+	buf := make([]byte, totalBytes)
+	if _, err := io.ReadFull(client.r, buf); err != nil {
+		return err
+	}
+	pixelData := buf[:pixelBytes]
+	maskData := buf[pixelBytes:]
+
+	bgra := make([]byte, width*height*4)
+	for row := range height {
+		maskRow := maskData[row*maskStride : (row+1)*maskStride]
+		for col := range width {
+			bit := (maskRow[col/8] >> (7 - (col % 8))) & 1
+			offset := (row*width + col) * 4
+			if bit == 0 {
+				continue
+			}
+			pixelOffset := (row*width + col) * size
+			b, g, r := client.format.bgr(pixelData[pixelOffset:])
+			bgra[offset] = b
+			bgra[offset+1] = g
+			bgra[offset+2] = r
+			bgra[offset+3] = 0xff
+		}
+	}
+	sink.Cursor(hotX, hotY, width, height, bgra)
+	return nil
 }

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
@@ -73,10 +73,11 @@ func TestSFTPHistoryLocalRestoreVisibleNamesAndBounds(t *testing.T) {
 	state.navigateLocalDirectory(view, away)
 	folder.filterInputEditor().Insert("a")
 	state.navigateSFTPHistory(view, true, -1)
-	if folder.path != root || len(folder.rows) != 1 || folder.rows[0].selected || folder.selected != -1 || folder.anchor != -1 || folder.first != 0 {
-		t.Fatalf("restored invisible selection: %+v", folder)
+	// A query typed in another folder does not follow the way back (#1827),
+	// so the place the folder was left at comes back with all of its names.
+	if folder.path != root || folder.filterEditor.String() != "" || len(folder.rows) != 3 || folder.selected != 1 || !folder.rows[1].selected {
+		t.Fatalf("going back did not restore the folder as it was left: %+v", folder)
 	}
-	folder.clearFilter()
 	for i := range 65 {
 		dir := filepath.Join(away, "d", fmt.Sprintf("d%03d", i))
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -129,7 +130,7 @@ func TestSFTPHistoryCanceledSamePathDoesNotAcceptOlderResult(t *testing.T) {
 		*view.pathInput() = *text.NewEditor("/home/test/docs")
 		state.submitSFTPPath(view)
 	}
-	cancel := func() { state.sftpPathKey(ui.KeyEvent{Target: hitSFTPPath, Key: ui.KeyEscape}) }
+	cancel := func() { state.sftpPathKey(gfx.KeyEvent{Target: hitSFTPPath, Key: gfx.KeyEscape}) }
 	view.pathEditing = true
 	submit()
 	<-gated.started
@@ -282,7 +283,7 @@ func TestSFTPHistoryLocalPathEscapeCancelsPendingListing(t *testing.T) {
 	if v.lfolder.navigation.id == 0 {
 		t.Fatal("local listing was not pending")
 	}
-	state.sftpPathKey(ui.KeyEvent{Target: hitSFTPPath, Key: ui.KeyEscape})
+	state.sftpPathKey(gfx.KeyEvent{Target: hitSFTPPath, Key: gfx.KeyEscape})
 	historyUntil(t, func() bool {
 		state.ai.inbox.mu.Lock()
 		defer state.ai.inbox.mu.Unlock()
@@ -300,8 +301,8 @@ func BenchmarkSFTPHistoryMore(b *testing.B) {
 		session.files.history.touch(fmt.Sprintf("/history/path-%d", i))
 	}
 	session.files.headerMenuOpen = true
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	b.ReportAllocs()
 	for b.Loop() {

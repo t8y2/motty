@@ -13,13 +13,60 @@ or save it. A changed key is reported again.
 Motty supports:
 
 - keys held by the running SSH agent,
-- identity files, including OpenSSH user certificates (a `id_ed25519-cert.pub` beside the key is paired automatically),
+- identity files and keys kept in Motty, including OpenSSH user certificates (a `-cert.pub` file beside an imported key is kept with it; **Certificate** in Keychain attaches or renews one),
 - PuTTY `.ppk` files, versions 2 and 3 (Argon2id encryption included),
 - passwords,
 - keyboard-interactive rounds.
 
 A round that asks several questions, for example a password and a one-time code
 from the same PAM stack, is shown as one dialog with one field per question.
+
+### Kerberos (GSSAPI)
+
+Select **Kerberos (GSSAPI)** in the host's **Authentication** field to sign in
+to a server that offers `gssapi-with-mic`. The option is available on macOS,
+Linux and Windows:
+
+- **macOS** uses your existing Kerberos credentials from the system.
+- **Linux** loads the system `libgssapi_krb5` when a connection starts, so
+  install your distribution's Kerberos client libraries. Get a ticket with
+  `kinit`; Motty reads the default credential cache, or the one named by
+  `KRB5CCNAME`.
+- **Windows** uses the Kerberos tickets of the signed-in Windows account through
+  SSPI.
+
+If your ticket has expired, renew it through your usual Kerberos sign-in flow.
+Credential delegation is disabled.
+
+### Private keys
+
+Selecting **Private Key** limits authentication to the key you choose. If no key
+is chosen, Motty tries the keys in the Keychain and the default `~/.ssh`
+identities. If the server accepts a key and then requests an OTP or another
+keyboard-interactive factor, Motty continues with a prompt or a saved one-time
+code. When the server rejects every candidate key, or the chosen key is no longer
+available, authentication fails without falling back to an interactive login.
+
+**Keychain > Add Key** offers three ways to bring a key in: **Import from File**
+(the key and a `-cert.pub` certificate beside it are kept in the vault), **Paste
+Private Key** (no file needed) and **Generate New Key** (an Ed25519 pair; the
+public key is copied so you can add it to the server's `~/.ssh/authorized_keys`).
+Every key is kept encrypted in the vault, so it follows the vault to your other
+computers. **Copy Public Key** copies the selected key's public half at any time,
+and **Certificate** attaches or renews the OpenSSH user certificate of the
+selected key. **Copy Private Key** and **Export Key** give the private key as it
+is kept (a passphrase-protected key stays protected), and **Edit Key** opens the
+key's name and text with the text hidden until you show it. Saving another key's
+text under the same entry takes the hosts that sign in with it along; the form
+says so before you do. Deleting a key kept in Motty is final: there is no file to
+fall back on.
+
+**Deploy to Hosts** writes only the selected stored key's public half to the
+`~/.ssh/authorized_keys` of the hosts you choose. Each host needs a login Motty
+can already use (a saved password, key, or SSH agent) and an already-trusted host
+key; deployment never changes `sshd` configuration or disables password login.
+Turn on **Switch Motty to this key after a successful login** to verify the key
+with a fresh key-only connection and then change that host's saved authentication.
 
 ### Certificates and the agent
 
@@ -46,13 +93,20 @@ one-time code, ends as "not verified" instead of failing.
 
 A host's **Command after login** (under Advanced) is typed into each new shell
 once it is ready for input, as if you had typed it, for example `cd /srv/app`
-or `sudo -i`. It is one line, and it stays out of the command history.
+or `sudo -i`. It stays out of the command history.
 
-To switch to root, use `sudo -i` as that command and add an autofill rule for
-the password prompt: **Settings > Terminal > Autofill rules** has a **sudo
-preset** (answers with the host's saved password) and a **su preset** (answers
-with a fixed text kept in the vault, such as root's password). A rule starts
-off, and asks once per session before it first sends anything.
+To switch to root with `su`, put one command per line (for example `su - root`
+and then the command to run as root) and save root's password in **Password for
+login command**, which appears once a line starts with `su`. Motty answers the `Password:` prompt that the login command
+raises, once per command line, and the lines after it run as root. The password
+is kept encrypted in the vault under that host, so every host can have its own.
+It is never sent to `sudo` or nested `ssh` prompts, which belong to other
+accounts.
+
+For `sudo -i`, add an autofill rule for the password prompt: **Settings >
+Terminal > Autofill rules** has a **sudo preset** that answers with the host's
+saved password. A rule starts off, and asks once per session before it first
+sends anything.
 
 ## Organising hosts
 
@@ -60,25 +114,73 @@ Hosts can be grouped, tagged and searched.
 
 ### Import
 
-Open **Import > Import from** and choose the client, then the file it saved.
+Open **Import > Import from** and choose the client, then the file or folder it
+saved.
 Motty takes each session's name, folder, address, port and user; protocols it
-cannot open are counted as skipped. Passwords, key passphrases and key files
-are never imported, so add them to the host afterwards. A host whose address,
-user and port are already saved is left out.
+cannot open are counted as skipped. Electerm, Netcatty and Remote Desktop
+Manager exports may also contain readable login passwords. When they do,
+Motty asks whether to save them in its vault or import connections only. See the Tabby options below for
+importing keys and unlocking the Vault. A host whose name, address, user and
+port are already saved is not duplicated. Imported passwords fill missing
+values and preserve any saved password.
 
 | Client | File to choose |
 | --- | --- |
 | OpenSSH config | `~/.ssh/config` (**Import > Import SSH Config**) |
+| WinSCP | `WinSCP.ini` (**Import/Export > Import from > WinSCP**) |
+| Remote Desktop Manager | The JSON file exported from Remote Desktop Manager. |
 | PuTTY | On Windows, a registry export: `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`. On Linux and macOS, the files in `~/.putty/sessions`. |
 | Xshell | The `.xsh` session files, or the `.xts` archive Xshell exports. |
 | MobaXterm | The `.mxtsessions` file exported from the sessions panel, or `MobaXterm.ini`. |
 | WindTerm | `user.sessions` in the `terminal` folder of WindTerm's profile. |
 | Electerm | The bookmarks JSON exported from Electerm's bookmark manager. |
 | Netcatty | The CSV from the **Export** button on Netcatty's hosts page. Netcatty keeps its own vault encrypted, so only this export can be read. |
+| FinalShell | The FinalShell data folder: `~/.finalshell` on Linux, `~/Library/FinalShell` on macOS, or usually the FinalShell install folder on Windows. |
+| Xterminal | The Xterminal data folder: `~/Library/Application Support/XTerminal` on macOS, `%APPDATA%\XTerminal` on Windows, or `~/.config/XTerminal` on Linux. The portable build keeps it in `xt_data\userData`. |
+| XPipe | The XPipe data folder (`~/.xpipe`) or its `storage` subfolder, or a clone of the git repository XPipe syncs to. SSH, RDP and VNC connections are imported; other XPipe entry types are not. |
+| Tabby | `config.yaml` in `~/Library/Application Support/tabby` on macOS, `%APPDATA%/Tabby` on Windows, or `~/.config/tabby` on Linux. |
+
+Tabby import keeps SSH profiles and nested groups. SSH profiles that use a
+jump host or proxy are skipped so their route can be set up in Motty.
+Choose **Save local credentials** to copy local private keys, matching user
+certificates and SSH passwords present in the Tabby configuration to the Motty
+vault. **Connections only** keeps references to the original key files. Enter
+passwords or passphrases stored in the system keychain when Motty first
+needs them.
+
+After you select a single Tabby config, Motty offers to unlock its Vault
+locally with the master password. Choose **Skip unlocking** to import
+readable profiles without the Vault. If Tabby encrypts the entire
+configuration, unlock it to read its SSH profiles. Motty previews how many SSH login passwords can be
+saved and fills only missing passwords for matching hosts. The Vault option
+reads SSH login passwords. Keys and passphrases stored only inside the
+Tabby Vault require separate setup.
 
 Electerm and Netcatty write saved passwords into the export in clear text.
-Motty does not import them and says so after the import; delete the file when
-you are done.
+Remote Desktop Manager obfuscates them with a key built into every copy of the
+app, so Motty reads them back the same way.
+Choosing to save passwords encrypts eligible login passwords in Motty's vault,
+but does not erase the export. Protect or delete the file when you are done.
+Xterminal and XPipe encrypt their saved passwords and keys, so importing their
+data folders takes the connections but never a secret.
+MobaXterm imports support UTF-8, UTF-16 with a byte-order mark, and
+GB18030 text; unsupported or damaged encodings are rejected rather than
+silently dropping characters. If a BOM-less file can be read as both UTF-8 and
+GB18030, Motty shows the differing names and asks you to choose before saving
+any hosts. If several selected files have an encoding ambiguity, import them
+one at a time so each can be decoded correctly.
+
+Remote Desktop Manager import reads SSH Shell and RDP entries and keeps their
+names, folders, addresses, ports and logins; an RDP entry's Windows domain is
+kept with its login. Entries of other types are counted as skipped. An SSH
+Shell entry that uses a private key is imported without a password. A password
+that Remote Desktop Manager stores in any other protected form cannot be read
+and is left out.
+
+WinSCP import reads SFTP and SCP sites from the INI file and keeps their names,
+folders, addresses, users, ports, and local key paths. A site that uses a SOCKS5 or HTTP proxy keeps it as an outbound proxy, and a
+tunnel becomes an extra jump host named `<site> → <jump host>`. Saved WinSCP
+passwords, including the proxy's and the tunnel's, stay in the original file.
 
 ## Syncing with your SSH config
 
@@ -86,7 +188,9 @@ Importing reads a file once. To keep `~/.ssh/config` and Motty in step both ways
 turn on **Settings > Connection > Sync with SSH config**.
 
 - A `Host` you add or change in the file shows up in Motty, and a host you add or
-  change in Motty is written to the file. The host, user, port and `ProxyJump`
+  change in Motty is written to the file. A block that serves Git rather than a
+  shell (a `git` user, or a public forge such as `github.com`) is not a host to
+  open, so it is left alone and listed in the sync report. The host, user, port and `ProxyJump`
   travel both ways; `IdentityFile` is added to the Keychain once. A `ProxyCommand`
   comes along once, with a host new to Motty, and waits for you to confirm it
   (see [Outbound proxy](/en/docs/network/port-forwarding#outbound-proxy)).

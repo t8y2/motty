@@ -8,14 +8,14 @@ import (
 // A host-menu connection has no terminal, pane or persisted session. SSH's
 // existing authentication dialogs and vault still own host trust and secrets.
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.ID == localHostID || state.options.OpenContentWindow == nil {
+	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || !state.sftpManagersAvailable() {
 		return
 	}
 	for _, w := range state.sftpWindows {
-		if !w.closed && w.session.HostID == host.ID {
-			if w.window != nil {
-				w.window.Show()
-			}
+		// A host with no ID is a one-off link target. Every such target shares
+		// ID 0, so reusing by ID would show a window opened for another host.
+		if host.ID != 0 && !w.closed && w.session.HostID == host.ID {
+			w.reveal()
 			return
 		}
 	}
@@ -23,17 +23,40 @@ func (state *State) openHostSFTPWindow(host Host) {
 	state.nextSessionID++
 	w := state.newSFTPWindow(&source)
 	w.ownsConnection = true
-	w.show()
+	if state.sftpOpenMode == sftpOpenTab {
+		w.openTab()
+	} else {
+		w.show()
+	}
 	w.connect()
 }
 
 // Keep connection progress and errors in the transfer window. A retry replaces
-// only its initial handshake; a live browser/document never changes connection.
+// only its initial handshake or reconnects a dropped standalone window.
 func (w *sftpWindow) connect() {
 	if w.closed || w.view.worker != nil {
 		return
 	}
+	w.dialOwned(false)
+}
+
+func (w *sftpWindow) canReconnectOwned() bool {
+	return w.ownsConnection && !w.closed && !w.connected() &&
+		(w.session.phase == sshconn.PhaseClosed || w.session.phase == sshconn.PhaseFailed)
+}
+
+func (w *sftpWindow) connecting() bool {
+	return w.session.phase == sshconn.PhaseConnecting || isPromptPhase(w.session.phase)
+}
+
+func (w *sftpWindow) dialOwned(automatic bool) {
+	if w.closed || !w.ownsConnection {
+		return
+	}
 	state, s := w.owner, &w.session
+	if !automatic {
+		state.cancelReconnect(s)
+	}
 	if s.conn != nil {
 		s.conn.Cancel()
 		s.conn = nil
@@ -46,10 +69,11 @@ func (w *sftpWindow) connect() {
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
+	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
 		s.phase, s.err = sshconn.PhaseFailed, errors.New(state.status)
-		w.window.Invalidate()
+		w.invalidate()
 		return
 	}
 	if state.shareConnections == shareConnectionsOn {
@@ -59,14 +83,21 @@ func (w *sftpWindow) connect() {
 		s.conn = state.options.Dial(config)
 	}
 	if s.relay != nil {
-		s.relay.set(func() { w.window.Invalidate(); state.options.Invalidate() })
+		s.relay.set(w.invalidate)
 	}
 	state.pumpSFTPConnections()
-	w.window.Invalidate()
+	w.invalidate()
 }
 
 func (state *State) raiseSFTPAuthentication(session *Session) {
-	if w := state.sftpWindows[session.ID]; w != nil && w.ownsConnection && !w.closed && state.options.Raise != nil {
+	if state.options.Raise == nil {
+		return
+	}
+	if w := state.sftpWindows[session.ID]; w != nil && w.ownsConnection && !w.closed {
+		state.options.Raise()
+		return
+	}
+	if state.dedicatedFileSession(session.ID) != nil {
 		state.options.Raise()
 	}
 }
@@ -87,15 +118,20 @@ func (state *State) pumpSFTPConnections() {
 		if status.Endpoint.Host != "" {
 			s.endpoint = status.Endpoint
 		}
-		if status.System != sshconn.SystemUnknown {
+		if shouldAdoptSystem(s.host.System, status.System, status.SystemProvisional) {
 			s.host.System = status.System
 		}
 		if state.modalSession == s.ID && !isPromptPhase(s.phase) {
 			state.closeModal()
 		}
+		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
 			state.rememberSecret(s)
-			w.startBrowser()
+			if w.view.worker == nil && w.view.lfolder.path == "" {
+				w.startBrowser()
+			} else if w.boundConn != s.conn || w.view.worker == nil {
+				w.reconnectBrowser(s)
+			}
 		}
 		w.view.invalidateDetached()
 	}
@@ -105,6 +141,11 @@ func (state *State) pumpSFTPConnections() {
 // after its file browser closes. Local documents do not hold the connection.
 func (w *sftpWindow) releaseConnection() {
 	if !w.closed {
+		return
+	}
+	// A server-to-server copy that started here still reads through this
+	// connection. Its last transfer releases the connection when it settles.
+	if len(w.view.outgoingCopies) > 0 {
 		return
 	}
 	if w.ownsConnection {
@@ -144,6 +185,18 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 		}
 		for i := range state.sessions {
 			if !yield(&state.sessions[i]) {
+				return
+			}
+			// A file panel's own connection asks through the same prompts as
+			// every other connection.
+			if files := state.sessions[i].files; files != nil && files.dedicated != nil && !files.dedicated.ready {
+				if !yield(&files.dedicated.session) {
+					return
+				}
+			}
+		}
+		for _, tunnel := range state.forwardTunnels {
+			if !yield(&tunnel.session) {
 				return
 			}
 		}

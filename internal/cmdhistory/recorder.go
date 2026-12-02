@@ -22,8 +22,9 @@ const (
 // command line that is safe to remember. It owns no clock and no goroutine: the
 // caller tells it about output and gives it the screen when keys are sent.
 type Recorder struct {
-	lastOutput time.Duration
-	heard      bool
+	lastOutput  time.Duration
+	heard       bool
+	promptOwned bool // the terminal's shell integration vouches that the shell owns the prompt
 
 	armed bool // the first key of the line has been seen
 	skip  bool // the line cannot be recorded, whatever is typed in it
@@ -43,10 +44,15 @@ type Recorder struct {
 // Output tells the recorder the terminal has just received output.
 func (r *Recorder) Output(now time.Duration) { r.lastOutput, r.heard = now, true }
 
+// SetPromptOwned tells the recorder whether the terminal's shell integration
+// vouches that the shell owns the current prompt. When true, the QuietBefore
+// wait is bypassed because the shell itself announced the end of the prompt.
+func (r *Recorder) SetPromptOwned(owned bool) { r.promptOwned = owned }
+
 // Reset forgets the line being typed. Call it when recording is turned off or
 // the terminal changes hands, so a half-seen line is not finished later.
 func (r *Recorder) Reset() {
-	r.armed, r.skip, r.multi, r.tainted, r.inPaste = false, false, false, false, false
+	r.armed, r.skip, r.multi, r.tainted, r.inPaste, r.promptOwned = false, false, false, false, false, false
 	r.typed = r.typed[:0]
 }
 
@@ -116,6 +122,13 @@ func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command st
 	return "", false
 }
 
+func (r *Recorder) UnknownInput(screen Screen, now time.Duration) {
+	if !r.armed && !r.skip {
+		r.begin(screen, now)
+	}
+	r.edit()
+}
+
 // edit notes a key that changes the line in a way the recorder does not follow
 // (Tab, an arrow, a control key): from here on the screen is the only source.
 func (r *Recorder) edit() {
@@ -125,7 +138,11 @@ func (r *Recorder) edit() {
 
 // begin looks at the screen when the first key of a line is pressed.
 func (r *Recorder) begin(screen Screen, now time.Duration) {
-	if screen.Alt() || screen.Scrolled() || r.heard && now-r.lastOutput < QuietBefore {
+	if screen.Alt() || screen.Scrolled() {
+		r.skip = true
+		return
+	}
+	if !r.promptOwned && r.heard && now-r.lastOutput < QuietBefore {
 		r.skip = true
 		return
 	}
@@ -166,7 +183,12 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 	for row := first; row < promptRow; row++ {
 		context = screen.Span(row, 0, -1, false) + " " + context
 	}
-	if first > 0 {
+	// A prompt that reads like a line-editing program's own may be the
+	// continuation of a question on the row above (a token prompt, a bare `>`),
+	// so that wording counts too. A prompt that names a shell is not a
+	// continuation: the first command after `su` sits below the password prompt,
+	// not inside it (#799).
+	if first > 0 && ProgramPrompt(prompt) {
 		context = screen.Span(first-1, 0, -1, true) + " " + context
 	}
 	if PasswordPrompt(context) {
@@ -255,8 +277,36 @@ func escapeLength(p []byte) int {
 // right-hand prompt seen at the first key (a shell's own suggestion), or the
 // alternate screen.
 func (r *Recorder) Line(screen Screen) (string, bool) {
+	line, _, ok := r.lineAt(screen, false)
+	return line, ok
+}
+
+// LineAllowingSuggestion is Line, except that a shell's own grey suggestion
+// after the cursor does not hide the line. The completion list sits above or
+// below the line and does not collide with inline shell predictions.
+func (r *Recorder) LineAllowingSuggestion(screen Screen) (string, bool) {
+	line, _, ok := r.lineAt(screen, true)
+	return line, ok
+}
+
+// LinePrompt is Line together with the text the line was typed after: the
+// prompt, joined across the rows it wraps onto and with its trailing blanks
+// dropped. Callers that must tell a shell's prompt from a program's are the
+// ones that need it; it reports false exactly when Line does.
+func (r *Recorder) LinePrompt(screen Screen) (line, prompt string, ok bool) {
+	return r.lineAt(screen, false)
+}
+
+// LinePromptAllowingSuggestion is LinePrompt, except that a shell's own grey
+// suggestion after the cursor does not hide the line.
+func (r *Recorder) LinePromptAllowingSuggestion(screen Screen) (line, prompt string, ok bool) {
+	return r.lineAt(screen, true)
+}
+
+// lineAt reads the current line and its prompt in one pass; see Line.
+func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText string, ok bool) {
 	if !r.armed || r.skip || r.multi || r.inPaste || screen.Alt() || screen.Scrolled() {
-		return "", false
+		return "", "", false
 	}
 	x, y := screen.Cursor()
 	first := y
@@ -264,28 +314,38 @@ func (r *Recorder) Line(screen Screen) (string, bool) {
 		first--
 	}
 	if first+r.promptRows != y || x < r.promptX || screen.Wrapped(y) {
-		return "", false
+		return "", "", false
 	}
-	if strings.TrimSpace(screen.Span(y, x, -1, false)) != r.rightShown {
-		return "", false
+	if allowSuggestion {
+		if strings.TrimSpace(screen.Span(y, x, -1, true)) != r.right {
+			return "", "", false
+		}
+	} else if strings.TrimSpace(screen.Span(y, x, -1, false)) != r.rightShown {
+		return "", "", false
 	}
 	prompt := screen.Span(y, 0, r.promptX, true)
 	if strings.TrimSpace(prompt) == "" {
-		return "", false
+		return "", "", false
 	}
 	context := prompt
+	var full strings.Builder
 	for row := first; row < y; row++ {
-		context = screen.Span(row, 0, -1, false) + " " + context
+		part := screen.Span(row, 0, -1, false)
+		full.WriteString(part)
+		context = part + " " + context
 	}
-	if first > 0 {
+	full.WriteString(prompt)
+	// As in finish: the row above belongs to the question only when this
+	// prompt could be the question's continuation (#799).
+	if first > 0 && ProgramPrompt(prompt) {
 		context = screen.Span(first-1, 0, -1, true) + " " + context
 	}
 	if PasswordPrompt(context) {
-		return "", false
+		return "", "", false
 	}
-	line := screen.Span(y, r.promptX, x, false)
+	line = screen.Span(y, r.promptX, x, false)
 	if strings.TrimSpace(line) == "" || line[0] == ' ' || line[0] == '\t' {
-		return "", false
+		return "", "", false
 	}
-	return line, true
+	return line, full.String(), true
 }

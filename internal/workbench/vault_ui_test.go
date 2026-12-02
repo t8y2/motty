@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -107,6 +107,7 @@ func TestAPasswordTheUserAsksToSaveIsKeptOnceTheServerAcceptsItAndAnswersTheNext
 
 	// Another connection to the same account is answered without a dialog.
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	askForPassword(state, second, 1)
 	if state.modal != modalNone {
@@ -159,6 +160,7 @@ func TestASavedPasswordTheServerRefusesIsForgottenAndTheUserIsAsked(t *testing.T
 	signInSavingThePassword(t, state, world, "old password")
 
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	askForPassword(state, second, 1)
 	if len(second.passwords) != 1 {
@@ -182,6 +184,7 @@ func TestASecondFactorRoundKeepsTheSavedPasswordAndReportsNoError(t *testing.T) 
 	signInSavingThePassword(t, state, world, "hunter2")
 
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	askForPassword(state, second, 1)
 	if len(second.passwords) != 1 || second.passwords[0] != "hunter2" {
@@ -228,6 +231,7 @@ func TestAKeyPassphraseCanBeSavedAndAnswersTheNextQuestion(t *testing.T) {
 	}
 
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	ask(second)
 	if state.modal != modalNone || len(second.keyPassphrases) != 1 || second.keyPassphrases[0] != "open sesame" {
@@ -240,6 +244,7 @@ func TestAnOneTimeCodeQuestionIsNeverAnsweredFromTheVault(t *testing.T) {
 	state := newTestState(t, options)
 	signInSavingThePassword(t, state, world, "hunter2")
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	second.set(func(s *sshconn.Status) {
 		s.Phase = sshconn.PhasePasswordPrompt
@@ -288,6 +293,7 @@ func TestAVaultFromAnEarlierVersionAsksForItsMasterPasswordThenAnswers(t *testin
 	state.secrets.vault.DropKeyForTests()
 
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	askForPassword(state, second, 1)
 	if state.modal != modalVaultUnlock {
@@ -299,7 +305,7 @@ func TestAVaultFromAnEarlierVersionAsksForItsMasterPasswordThenAnswers(t *testin
 		t.Fatalf("modal %d, error %q", state.modal, state.secrets.dialogError)
 	}
 	typeInto(state, hitVaultUnlockField, "master password")
-	state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitVaultUnlockField})
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitVaultUnlockField})
 	if state.modal != modalNone || len(second.passwords) != 1 || second.passwords[0] != "hunter2" {
 		t.Fatalf("modal %d, sent %v: unlocking should have answered the question", state.modal, second.passwords)
 	}
@@ -313,6 +319,7 @@ func TestDecliningToUnlockFallsBackToTheNormalDialogAndDoesNotAskAgain(t *testin
 	state.secrets.vault.DropKeyForTests()
 
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	askForPassword(state, second, 1)
 	state.Click(hitVaultUnlockCancel)
@@ -321,6 +328,7 @@ func TestDecliningToUnlockFallsBackToTheNormalDialogAndDoesNotAskAgain(t *testin
 	}
 	state.Click(hitPasswordCancel)
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	third := connect(t, state, world)
 	askForPassword(state, third, 1)
 	if state.modal != modalPassword {
@@ -394,6 +402,43 @@ func TestForgetAllAsksFirstThenEmptiesTheVault(t *testing.T) {
 	}
 }
 
+// The vault dialogs' bodies are pages now; their buttons and field still answer
+// the window's real pointer event pass, not only the stable-hit dispatcher.
+func TestVaultDialogsAnswerRealPointerEvents(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	signInSavingThePassword(t, state, world, "hunter2")
+	if err := state.secrets.vault.LegacyForTests("master password"); err != nil {
+		t.Fatal(err)
+	}
+	state.secrets.vault.DropKeyForTests()
+
+	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
+	second := connect(t, state, world)
+	askForPassword(state, second, 1)
+	if state.modal != modalVaultUnlock {
+		t.Fatalf("modal = %d, want the unlock dialog", state.modal)
+	}
+	driver := modalEventDriver(t, state)
+	typeInto(state, hitVaultUnlockField, "master password")
+	clickPaintedLabel(t, driver, state.messages.VaultUnlockButton)
+	if state.modal != modalNone || len(second.passwords) != 1 || second.passwords[0] != "hunter2" {
+		t.Fatalf("modal %d, sent %v: the page's submit did not unlock", state.modal, second.passwords)
+	}
+
+	state.Click(hitSettings)
+	state.Click(hitSettingsVaultForget)
+	if state.modal != modalVaultForget {
+		t.Fatalf("modal = %d, want the forget dialog", state.modal)
+	}
+	driver = modalEventDriver(t, state)
+	clickPaintedHit(t, driver, hitVaultForgetConfirm)
+	if state.modal != modalNone || state.secrets.vault.Len() != 0 {
+		t.Fatalf("modal %d, saved %d: the page's confirm did not forget", state.modal, state.secrets.vault.Len())
+	}
+}
+
 func TestARestoredTabConnectsItselfWhenTheVaultHasItsPassword(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
@@ -417,7 +462,7 @@ func TestARestoredTabConnectsItselfWhenTheVaultHasItsPassword(t *testing.T) {
 
 // settingsShows looks for a control on every category of the settings page, from
 // the top down.
-func settingsShows(state *State, id ui.ID) bool {
+func settingsShows(state *State, id gfx.ID) bool {
 	for category := settingsCategory(0); category < settingsCategoryCount; category++ {
 		state.selectSettingsCategory(category)
 		for range 60 {
@@ -425,7 +470,7 @@ func settingsShows(state *State, id ui.ID) bool {
 			if _, ok := hitByID(canvas, id); ok {
 				return true
 			}
-			state.scrollSettings(ui.ScrollEvent{DeltaY: 120, Precise: true})
+			state.scrollSettings(gfx.ScrollEvent{DeltaY: 120, Precise: true})
 		}
 	}
 	return false
@@ -485,6 +530,7 @@ func TestASavedPasswordAnswersAKeyboardInteractivePasswordPrompt(t *testing.T) {
 	state.Wake()
 
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	second := connect(t, state, world)
 	ask(second, "Password: ")
 	if state.modal != modalNone {
@@ -497,6 +543,7 @@ func TestASavedPasswordAnswersAKeyboardInteractivePasswordPrompt(t *testing.T) {
 	// A hidden question that is not asking for the password is the user's to
 	// answer; guessing would be refused and the refusal would forget the password.
 	state.Click(hitHosts)
+	state.startupReuse = false // this step needs a connection of its own
 	third := connect(t, state, world)
 	ask(third, "Enter your YubiKey PIN: ")
 	if state.modal != modalPassword || len(third.passwords) != 0 {

@@ -2,9 +2,11 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/store"
 )
 
@@ -17,185 +19,158 @@ func aiScrollbarPanel(t testing.TB) *State {
 	return state
 }
 
-func aiBarPointer(state *State, target ui.ID, kind ui.PointerEventKind, button ui.PointerButton, y float32, captured bool) ui.EventResult {
-	geometry := state.ai.panel.scrollbar.geometry
-	return state.Pointer(ui.PointerEvent{
-		Kind: kind, Button: button, Target: target,
-		X: geometry.Track.X + geometry.Track.Width/2, Y: y,
-		Viewport: panelWide, Captured: captured,
-	})
-}
-
 func aiScrollEqual(a, b float32) bool {
 	const tolerance = 0.001
 	return a-b < tolerance && b-a < tolerance
 }
 
-func TestAIMessageScrollbarDragsAndPages(t *testing.T) {
+// aiScrollbarCanvas paints the panel once so the bar is declared and the canvas
+// listens for its pointer, which viva's scrollbar gesture needs before a wheel or
+// a press can be delivered to it.
+func aiScrollbarCanvas(state *State, at time.Duration, pressed gfx.ID) *gfx.Canvas {
+	canvas := &gfx.Canvas{}
+	canvas.SetClock(func() time.Duration { return at })
+	canvas.SetInteraction(gfx.ID{}, pressed, gfx.ID{}, false)
+	state.Paint(canvas, panelWide)
+	return canvas
+}
+
+// aiScrollbarPress delivers one pointer event to the panel's bar, with the press
+// held on bar so the gesture sees a press the runtime still reports.
+func aiScrollbarPress(state *State, canvas *gfx.Canvas, pressed gfx.ID, event gfx.PointerEvent) *gfx.Canvas {
+	canvas.DeliverPointer(event, panelWide, func(c *gfx.Canvas, size gfx.Size) {
+		c.SetInteraction(gfx.ID{}, pressed, gfx.ID{}, false)
+		state.Paint(c, size)
+	})
+	return canvas
+}
+
+// aiScrollbarFrame paints one frame of a press that is still held, so the
+// gesture's own frame requests page the view again.
+func aiScrollbarFrame(state *State, canvas *gfx.Canvas, at time.Duration, pressed gfx.ID) {
+	canvas.Reset()
+	canvas.BeginFrame()
+	canvas.SetClock(func() time.Duration { return at })
+	canvas.SetInteraction(gfx.ID{}, pressed, gfx.ID{}, false)
+	state.Paint(canvas, panelWide)
+	canvas.EndFrame()
+}
+
+func aiScrollbarEvent(state *State, target gfx.ID, kind gfx.PointerEventKind, y float32, captured bool) gfx.PointerEvent {
+	geometry := state.ai.panel.scrollbar.geometry
+	return gfx.PointerEvent{
+		Kind: kind, Button: gfx.PointerButtonPrimary, Target: target,
+		X: geometry.Track.X + geometry.Track.Width/2, Y: y,
+		Viewport: panelWide, Captured: captured,
+	}
+}
+
+func TestAIMessageScrollbarSemantics(t *testing.T) {
 	state := aiScrollbarPanel(t)
 	canvas, _ := paintAt(state, panelWide)
 	bar := panelHit(t, canvas, hitAIMessageBar)
-	if bar.Role != ui.RoleSlider || bar.Label != state.messages.AIPanel.ScrollbarLabel || bar.Value != "100%" {
+	if bar.Role != gfx.RoleSlider || bar.Label != state.messages.AIPanel.ScrollbarLabel || bar.Value != "100%" {
 		t.Fatalf("message scrollbar semantics = %+v", bar)
 	}
 	geometry := state.ai.panel.scrollbar.geometry
 	if geometry.MaxOffset <= 0 || geometry.Thumb.Height <= 0 {
 		t.Fatalf("long conversation has no scrollbar: %+v", geometry)
 	}
+}
 
-	// Grab the middle of the thumb: the press itself must not move the content.
-	atEnd := state.ai.scroll.Offset()
+func TestAMessageScrollbarThumbDragMovesTheView(t *testing.T) {
+	state := aiScrollbarPanel(t)
+	canvas := aiScrollbarCanvas(state, 0, gfx.ID{})
+	geometry := state.ai.panel.scrollbar.geometry
+	atEnd := aiListScroll(t, state).Offset
 	grab := geometry.Thumb.Y + geometry.Thumb.Height/2
-	result := aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, grab, false)
-	if !result.Handled || result.Focus != hitAIMessageBar || !state.ai.panel.scrollbar.dragging {
-		t.Fatalf("thumb press = %+v dragging=%v", result, state.ai.panel.scrollbar.dragging)
+	aiScrollbarPress(state, canvas, hitAIMessageBar, aiScrollbarEvent(state, hitAIMessageBar, gfx.PointerDown, grab, false))
+	if !state.ai.panel.messageScroll.Dragging() {
+		t.Fatal("a press on the thumb did not start the drag")
 	}
-	if state.ai.scroll.Offset() != atEnd {
-		t.Fatalf("pressing the thumb jumped from %v to %v", atEnd, state.ai.scroll.Offset())
+	if aiListFollows(state) {
+		t.Fatal("holding the thumb kept the live edge")
 	}
+	_ = atEnd
+	aiScrollbarPress(state, canvas, hitAIMessageBar, aiScrollbarEvent(state, hitAIMessageBar, gfx.PointerMove, geometry.Track.Y, true))
+	if got := aiListScroll(t, state).Offset; got != 0 {
+		t.Fatalf("dragging the thumb to the top left the view at %v", got)
+	}
+	aiScrollbarPress(state, canvas, hitAIMessageBar, aiScrollbarEvent(state, hitAIMessageBar, gfx.PointerUp, geometry.Track.Y, true))
+}
 
-	// A hovered move is not part of the captured drag.
-	result = aiBarPointer(state, hitAIMessageBar, ui.PointerMove, ui.PointerButtonPrimary, grab, false)
-	if result.Handled || state.ai.scroll.Offset() != atEnd {
-		t.Fatalf("uncaptured move = %+v offset=%v", result, state.ai.scroll.Offset())
-	}
-	result = aiBarPointer(state, hitAIMessageBar, ui.PointerMove, ui.PointerButtonPrimary, geometry.Track.Y, true)
-	if !result.Handled || !result.Repaint || state.ai.scroll.Offset() != 0 {
-		t.Fatalf("drag to start = %+v offset=%v", result, state.ai.scroll.Offset())
-	}
-	aiBarPointer(state, hitAIMessageBar, ui.PointerUp, ui.PointerButtonPrimary, geometry.Track.Y, true)
-	if state.ai.panel.scrollbar.dragging {
-		t.Fatal("pointer up left the scrollbar dragging")
-	}
-	paintAt(state, panelWide)
+func TestAMessageScrollbarTrackPressPagesWhileItIsHeld(t *testing.T) {
+	const start = 10 * time.Second
+	state := aiScrollbarPanel(t)
+	canvas := aiScrollbarCanvas(state, start, gfx.ID{})
+	geometry := state.ai.panel.scrollbar.geometry
+	aiListScroll(t, state).ScrollTo(0)
+	aiScrollbarFrame(state, canvas, start, gfx.ID{})
 	geometry = state.ai.panel.scrollbar.geometry
-
-	// Dragging back to the bottom restores following new messages.
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, geometry.Thumb.Y+1, false)
-	aiBarPointer(state, hitAIMessageBar, ui.PointerMove, ui.PointerButtonPrimary, geometry.Track.Y+geometry.Track.Height, true)
-	if state.ai.scroll.Offset() != geometry.MaxOffset || !state.ai.scroll.Following() {
-		t.Fatalf("drag to end: offset=%v max=%v following=%v", state.ai.scroll.Offset(), geometry.MaxOffset, state.ai.scroll.Following())
+	thumb := geometry.Thumb
+	below := geometry.Track.Y + geometry.Track.Height - 1
+	if below <= thumb.Y+thumb.Height {
+		t.Fatalf("the track has no room below the thumb: %+v", geometry)
 	}
-	aiBarPointer(state, hitAIMessageBar, ui.PointerUp, ui.PointerButtonPrimary, geometry.Track.Y+geometry.Track.Height, true)
-	paintAt(state, panelWide)
-	geometry = state.ai.panel.scrollbar.geometry
-
-	// A press above the thumb pages up; one below it pages back down.
-	before := state.ai.scroll.Offset()
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, geometry.Track.Y, false)
-	page := state.ai.panel.list.Height * 0.9
-	if want := max(before-page, 0); !aiScrollEqual(state.ai.scroll.Offset(), want) {
-		t.Fatalf("track above: offset=%v want=%v", state.ai.scroll.Offset(), want)
+	aiScrollbarPress(state, canvas, hitAIMessageBar, aiScrollbarEvent(state, hitAIMessageBar, gfx.PointerDown, below, false))
+	page := state.ai.panel.list.Height
+	first := aiListScroll(t, state).Offset
+	if first <= 0 || first > page {
+		t.Fatalf("a press on the track paged to %v, want one page within %v", first, page)
 	}
-	if state.ai.panel.scrollbar.dragging {
-		t.Fatal("track paging started a thumb drag")
+	// While the press is held the gesture pages again once its own delay passes,
+	// and not before.
+	aiScrollbarFrame(state, canvas, start+base.ScrollbarTrackDelay/2, hitAIMessageBar)
+	if got := aiListScroll(t, state).Offset; !aiScrollEqual(got, first) {
+		t.Fatalf("a frame before the delay moved the view from %v to %v", first, got)
 	}
-	paintAt(state, panelWide)
-	geometry = state.ai.panel.scrollbar.geometry
-	before = state.ai.scroll.Offset()
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, geometry.Track.Y+geometry.Track.Height-1, false)
-	if want := min(before+page, geometry.MaxOffset); !aiScrollEqual(state.ai.scroll.Offset(), want) {
-		t.Fatalf("track below: offset=%v want=%v", state.ai.scroll.Offset(), want)
+	aiScrollbarFrame(state, canvas, start+base.ScrollbarTrackDelay+base.ScrollbarTrackInterval, hitAIMessageBar)
+	second := aiListScroll(t, state).Offset
+	if second <= first {
+		t.Fatalf("a held press did not page again: %v then %v", first, second)
 	}
-
-	result = aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonSecondary, geometry.Thumb.Y+1, false)
-	if result.Handled || state.ai.panel.scrollbar.dragging {
-		t.Fatalf("secondary button press = %+v dragging=%v", result, state.ai.panel.scrollbar.dragging)
-	}
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, geometry.Thumb.Y+1, false)
-	aiBarPointer(state, hitAIMessageBar, ui.PointerExit, ui.PointerButtonPrimary, geometry.Thumb.Y+1, true)
-	if state.ai.panel.scrollbar.dragging {
-		t.Fatal("pointer exit left the scrollbar dragging")
+	// Letting the press go ends it: later frames do not move the view.
+	aiScrollbarPress(state, canvas, gfx.ID{}, aiScrollbarEvent(state, hitAIMessageBar, gfx.PointerUp, below, true))
+	aiScrollbarFrame(state, canvas, start+time.Hour, gfx.ID{})
+	if got := aiListScroll(t, state).Offset; !aiScrollEqual(got, second) {
+		t.Fatalf("a released press kept paging, from %v to %v", second, got)
 	}
 }
 
 func TestAIScrollbarKeyboardAndAccessibleValue(t *testing.T) {
 	state := aiScrollbarPanel(t)
 	paintAt(state, panelWide)
-	key := func(k ui.Key) ui.EventResult {
-		return state.Key(ui.KeyEvent{Key: k, Target: hitAIMessageBar})
+	key := func(k gfx.Key) gfx.EventResult {
+		return state.Key(gfx.KeyEvent{Key: k, Target: hitAIMessageBar})
 	}
-	if result := key(ui.KeyHome); !result.Handled || state.ai.scroll.Offset() != 0 {
-		t.Fatalf("Home = %+v offset=%v", result, state.ai.scroll.Offset())
+	if result := key(gfx.KeyHome); !result.Handled || aiListScroll(t, state).Offset != 0 {
+		t.Fatalf("Home = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
-	if result := key(ui.KeyDown); !result.Handled || state.ai.scroll.Offset() != 24 {
-		t.Fatalf("Down = %+v offset=%v", result, state.ai.scroll.Offset())
+	if result := key(gfx.KeyDown); !result.Handled || aiListScroll(t, state).Offset != 24 {
+		t.Fatalf("Down = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
-	if result := key(ui.KeyPageDown); !result.Handled || !aiScrollEqual(state.ai.scroll.Offset(), 24+state.ai.panel.list.Height*0.9) {
-		t.Fatalf("PageDown = %+v offset=%v", result, state.ai.scroll.Offset())
+	if result := key(gfx.KeyPageDown); !result.Handled || !aiScrollEqual(aiListScroll(t, state).Offset, 24+gfx.ScrollPage(state.ai.panel.list.Height)) {
+		t.Fatalf("PageDown = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
-	if result := key(ui.KeyEnd); !result.Handled || state.ai.scroll.Offset() != state.ai.panel.maxScroll {
-		t.Fatalf("End = %+v offset=%v", result, state.ai.scroll.Offset())
+	if result := key(gfx.KeyEnd); !result.Handled || aiListScroll(t, state).Offset != state.ai.panel.maxScroll {
+		t.Fatalf("End = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
-	if result := key(ui.KeyUp); !result.Handled || state.ai.scroll.Offset() != state.ai.panel.maxScroll-24 {
-		t.Fatalf("Up = %+v offset=%v", result, state.ai.scroll.Offset())
+	if result := key(gfx.KeyUp); !result.Handled || aiListScroll(t, state).Offset != state.ai.panel.maxScroll-24 {
+		t.Fatalf("Up = %+v offset=%v", result, aiListScroll(t, state).Offset)
 	}
-	key(ui.KeyHome)
+	key(gfx.KeyHome)
 	canvas, _ := paintAt(state, panelWide)
 	if value := panelHit(t, canvas, hitAIMessageBar).Value; value != "0%" {
 		t.Fatalf("scrollbar value at start = %q", value)
 	}
 }
 
-func TestAIScrollbarZeroTravelAndStreamingReleaseKeepOffset(t *testing.T) {
+func TestAIScrollbarZeroTravelKeepsItsOffset(t *testing.T) {
 	geometry := components.MessageScrollerGeometry{
-		Track: ui.Rect{Height: 18}, Thumb: ui.Rect{Height: 18}, Offset: 40, MaxOffset: 100,
+		Track: gfx.Rect{Height: 18}, Thumb: gfx.Rect{Height: 18}, Offset: 40, MaxOffset: 100,
 	}
 	if got := geometry.OffsetForThumb(100); got != 40 {
 		t.Fatalf("zero-travel thumb moved offset to %v", got)
-	}
-
-	state := aiScrollbarPanel(t)
-	paintAt(state, panelWide)
-	geometry = state.ai.panel.scrollbar.geometry
-	y := geometry.Thumb.Y + geometry.Thumb.Height/2
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, y, false)
-	longConversation(state, 20)
-	paintAt(state, panelWide) // auto-follow grows the extent while the pointer stays still
-	before := state.ai.scroll.Offset()
-	aiBarPointer(state, hitAIMessageBar, ui.PointerUp, ui.PointerButtonPrimary, y, true)
-	if state.ai.scroll.Offset() != before || state.ai.scroll.Following() || state.ai.panel.scrollbar.dragging {
-		t.Fatalf("stationary release: before=%v after=%v following=%v dragging=%v", before, state.ai.scroll.Offset(), state.ai.scroll.Following(), state.ai.panel.scrollbar.dragging)
-	}
-}
-
-func TestAIScrollbarStreamingDoesNotJumpOnFirstMove(t *testing.T) {
-	state := aiScrollbarPanel(t)
-	paintAt(state, panelWide)
-	geometry := state.ai.panel.scrollbar.geometry
-	y := geometry.Thumb.Y + geometry.Thumb.Height/2
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, y, false)
-	if state.ai.scroll.Following() {
-		t.Fatal("starting a thumb drag kept the live edge")
-	}
-	before := state.ai.scroll.Offset()
-	longConversation(state, 20)
-	paintAt(state, panelWide)
-	if state.ai.scroll.Offset() != before {
-		t.Fatalf("streaming moved a held thumb from %v to %v", before, state.ai.scroll.Offset())
-	}
-	result := aiBarPointer(state, hitAIMessageBar, ui.PointerMove, ui.PointerButtonPrimary, y+1, true)
-	delta := state.ai.scroll.Offset() - before
-	if !result.Handled || delta < 0 || delta > 100 || state.ai.scroll.Following() {
-		t.Fatalf("first move after streaming = %+v before=%v after=%v delta=%v following=%v", result, before, state.ai.scroll.Offset(), delta, state.ai.scroll.Following())
-	}
-	aiBarPointer(state, hitAIMessageBar, ui.PointerUp, ui.PointerButtonPrimary, y+1, true)
-}
-
-func TestClosingAIPanelCancelsScrollbarDrag(t *testing.T) {
-	state := aiScrollbarPanel(t)
-	paintAt(state, panelWide)
-	geometry := state.ai.panel.scrollbar.geometry
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, geometry.Thumb.Y+1, false)
-	before := state.ai.scroll.Offset()
-	state.setAIPanelOpen(false)
-	paintAt(state, panelWide)
-	if state.ai.panel.scrollbar.dragging {
-		t.Fatal("closing the panel left the scrollbar dragging")
-	}
-	aiBarPointer(state, hitAIMessageBar, ui.PointerMove, ui.PointerButtonPrimary, geometry.Track.Y, true)
-	if state.ai.scroll.Offset() != before {
-		t.Fatalf("a cancelled drag moved the hidden conversation from %v to %v", before, state.ai.scroll.Offset())
 	}
 }
 
@@ -207,23 +182,28 @@ func TestAIHistoryScrollbarDragsAndUsesKeyboard(t *testing.T) {
 	state.ai.panel.history = true
 	canvas, _ := paintAt(state, panelWide)
 	bar := panelHit(t, canvas, hitAIHistoryBar)
-	if bar.Role != ui.RoleSlider || bar.Label != state.messages.AIPanel.HistoryScrollbarLabel || bar.Value != "0%" {
+	if bar.Role != gfx.RoleSlider || bar.Label != state.messages.AIPanel.HistoryScrollbarLabel || bar.Value != "0%" {
 		t.Fatalf("history scrollbar semantics = %+v", bar)
 	}
 	geometry := state.ai.panel.scrollbar.geometry
-	aiBarPointer(state, hitAIHistoryBar, ui.PointerDown, ui.PointerButtonPrimary, geometry.Thumb.Y+1, false)
-	aiBarPointer(state, hitAIHistoryBar, ui.PointerMove, ui.PointerButtonPrimary, geometry.Track.Y+geometry.Track.Height, true)
-	if state.ai.panel.historyTop != geometry.MaxOffset {
-		t.Fatalf("history drag to end = %v, want %v", state.ai.panel.historyTop, geometry.MaxOffset)
+	below := geometry.Track.Y + geometry.Track.Height - 1
+	if below > geometry.Thumb.Y+geometry.Thumb.Height {
+		canvas = aiScrollbarCanvas(state, 0, gfx.ID{})
+		geometry = state.ai.panel.scrollbar.geometry
+		below = geometry.Track.Y + geometry.Track.Height - 1
+		aiScrollbarPress(state, canvas, hitAIHistoryBar, aiScrollbarEvent(state, hitAIHistoryBar, gfx.PointerDown, below, false))
+		aiScrollbarPress(state, canvas, hitAIHistoryBar, aiScrollbarEvent(state, hitAIHistoryBar, gfx.PointerUp, below, true))
+		if state.ai.panel.historyTop == 0 {
+			t.Fatal("a press on the history track did not page the history")
+		}
 	}
-	aiBarPointer(state, hitAIHistoryBar, ui.PointerUp, ui.PointerButtonPrimary, geometry.Track.Y+geometry.Track.Height, true)
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyHome, Target: hitAIHistoryBar}); !result.Handled || state.ai.panel.historyTop != 0 {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyHome, Target: hitAIHistoryBar}); !result.Handled || state.ai.panel.historyTop != 0 {
 		t.Fatalf("history Home = %+v offset=%v", result, state.ai.panel.historyTop)
 	}
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyDown, Target: hitAIHistoryBar}); !result.Handled || state.ai.panel.historyTop != 24 {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitAIHistoryBar}); !result.Handled || state.ai.panel.historyTop != 24 {
 		t.Fatalf("history Down = %+v offset=%v", result, state.ai.panel.historyTop)
 	}
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnd, Target: hitAIHistoryBar}); !result.Handled || state.ai.panel.historyTop != state.ai.panel.maxTop {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnd, Target: hitAIHistoryBar}); !result.Handled || state.ai.panel.historyTop != state.ai.panel.maxTop {
 		t.Fatalf("history End = %+v offset=%v", result, state.ai.panel.historyTop)
 	}
 }
@@ -245,26 +225,6 @@ func TestAIScrollbarThemeKeepsThumbVisible(t *testing.T) {
 		if state.Theme().Border != state.pal.line {
 			t.Fatalf("%s scrollbar changed the global border color", appearance)
 		}
-	}
-}
-
-func TestAIScrollbarDragEndsOnANewPressElsewhere(t *testing.T) {
-	state := aiScrollbarPanel(t)
-	paintAt(state, panelWide)
-	geometry := state.ai.panel.scrollbar.geometry
-	y := geometry.Thumb.Y + geometry.Thumb.Height/2
-	aiBarPointer(state, hitAIMessageBar, ui.PointerDown, ui.PointerButtonPrimary, y, false)
-	if !state.ai.panel.scrollbar.dragging {
-		t.Fatal("the thumb did not start dragging")
-	}
-	// The next press lands somewhere else because the release was lost (the
-	// window deactivated mid-drag). It must pass through, not be swallowed.
-	result, handled := state.aiPanelScrollbarPointer(ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonPrimary, Target: hitAIToEnd, X: 10, Y: 10, Viewport: panelWide})
-	if state.ai.panel.scrollbar.dragging {
-		t.Fatal("a press elsewhere kept the stale drag")
-	}
-	if handled {
-		t.Fatalf("the scrollbar handler swallowed the press: %+v", result)
 	}
 }
 

@@ -3,7 +3,7 @@ package workbench
 import (
 	"slices"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 )
 
 type toolbarGroup uint8
@@ -20,7 +20,7 @@ type toolbarEntry struct {
 }
 type toolbarSpec struct {
 	key  string
-	id   ui.ID
+	id   gfx.ID
 	icon uint8
 }
 
@@ -28,44 +28,77 @@ type toolbarSpec struct {
 // available in a particular connection/split/local-files context.
 var toolbarCatalog = [3][]toolbarSpec{
 	toolbarWindow: {
-		{"transfers", hitTransferCenter, iconTransfer}, {"assistant", hitAIToggle, iconBot},
-		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"commands", hitCommandPalette, iconSearch},
+		{"transfers", hitTransferCenter, iconTransfer}, {"hosts", hitHostsPanel, iconDirectoryTree}, {"assistant", hitAIToggle, iconBot},
+		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"terminal-only", hitTerminalOnlyToggle, iconSquareTerminal},
+		{"commands", hitCommandPalette, iconSearch},
 		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub}, {"settings", hitWindowSettings, iconSettings},
 	},
 	toolbarTerminal: {
-		{"broadcast", hitBroadcast, iconRadio}, {"split-horizontal", hitPaneSplitHorizontal, iconColumns2},
-		{"split-vertical", hitPaneSplitVertical, iconRows2}, {"close-pane", hitPaneClose, iconClose},
-		{"resources", hitRemoteStats, iconActivity}, {"record", hitTerminalRecord, iconRecord},
-		{"export-recording", hitTerminalRecordingExport, iconFilm}, {"export-log", hitConnExport, iconFileDown},
-		{"files", hitSFTPOpen, iconFolderOpen}, {"file-transfer", hitSFTPDetach, iconSFTPTransfer},
+		// Latency is a status readout, not an action: it shares the Settings >
+		// Show latency switch and only its dock position and order are saved here.
+		{"latency", hitToolbarLatency, iconActivity},
+		{"notes", hitNotesPanel, iconNotebook},
+		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
+		{"snippets", hitTerminalSnippets, iconSnippets},
+		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
+		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
+		{"save-output", hitTerminalSaveOutput, iconSave},
+		{"encoding", hitTerminalEncoding, iconGlobe},
+		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
+		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
+		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
+		{"remote-tools", hitProcessToolsOpen, iconProcess},
+		{"remote-logs", hitServerLogs, iconFileClock},
+		{"mux", hitMuxToggle, iconPanelsTopLeft},
 	},
 	toolbarSFTP: {
-		{"upload-file", hitSFTPUpload, iconUpload}, {"upload-folder", hitSFTPUploadDirectory, iconFolderUp},
-		{"new-folder", hitSFTPNewDirectory, iconFolderPlus}, {"new-link", hitSFTPNewLink, iconLink},
+		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
+		{"new-file", hitSFTPNewFile, iconSFTPNewFile}, {"new-folder", hitSFTPNewDirectory, iconSFTPNewDirectory}, {"new-link", hitSFTPNewLink, iconLink},
 		{"local-remote", hitSFTPPaneToggle, iconHosts}, {"refresh", hitSFTPRefresh, iconRefresh},
-		{"panel-side", hitSFTPPanelSide, iconColumns2}, {"close", hitSFTPClose, iconClose},
+		{"follow-folder", hitSFTPFollowToggle, iconFollowFolder},
+		{"locate-terminal", hitSFTPLocateTerminal, iconTerminal},
 	},
+}
+
+// toolbarDefaultEnabled reports the untouched visibility of one entry. The
+// latency readout has its own switch under Settings > Show latency, so an
+// untouched layout keeps it out of the rail instead of turning it on.
+func toolbarDefaultEnabled(group toolbarGroup, key string) bool {
+	return !(group == toolbarTerminal && key == "latency")
 }
 
 var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
 	for group, catalog := range toolbarCatalog {
 		for _, spec := range catalog {
-			defaults[group] = append(defaults[group], toolbarEntry{Key: spec.key, Enabled: true})
+			defaults[group] = append(defaults[group], toolbarEntry{Key: spec.key, Enabled: toolbarDefaultEnabled(toolbarGroup(group), spec.key)})
 		}
 	}
 	return
 }()
 
 type toolbarPreferences struct {
-	layouts                     [3][]toolbarEntry
+	layouts [3][]toolbarEntry
+	dock    []toolbarDockEntry
+	// panelSides is set once the tools are known to stand where the panels
+	// are: a file this build or a later one wrote, or one migratePanelSides
+	// has moved the tools of.
+	panelSides                  bool
 	summary                     [3]string
 	summaryCounts, summarySizes [3]int
 	summaryFormat               string
 }
 type savedToolbars struct {
-	Window   []toolbarEntry `json:"window,omitempty"`
-	Terminal []toolbarEntry `json:"terminal,omitempty"`
-	SFTP     []toolbarEntry `json:"sftp,omitempty"`
+	Window   []toolbarEntry     `json:"window,omitempty"`
+	Terminal []toolbarEntry     `json:"terminal,omitempty"`
+	SFTP     []toolbarEntry     `json:"sftp,omitempty"`
+	Dock     []toolbarDockEntry `json:"dock,omitempty"`
+	Position string             `json:"position,omitempty"`
+	Size     string             `json:"size,omitempty"`
+	// PanelSides marks tools placed by a build whose panels open beside them.
+	// Every such build writes it, so a record without it is from before, and
+	// is migrated once (migratePanelSides); it travels with the tools' places,
+	// so no device moves them a second time.
+	PanelSides bool `json:"panel_sides,omitempty"`
 }
 
 func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
@@ -75,7 +108,20 @@ func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
 	return prefs.layouts[group]
 }
 
-func (state *State) toolbarVisible(group toolbarGroup, id ui.ID) bool {
+func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
+	if state.elevated && elevatedHidesTool(id) {
+		return false
+	}
+	// The terminal-only window has no tool rails, and of the window bar's tools
+	// keeps only the way to the settings. The layouts themselves are untouched.
+	if state.terminalOnly && (group == toolbarTerminal || group == toolbarWindow && !terminalOnlyWindowTool(id)) {
+		return false
+	}
+	// The latency badge belongs to the Show latency preference, not to the
+	// layout: a saved entry can be stale, and RDP desktops share the switch.
+	if group == toolbarTerminal && id == hitToolbarLatency {
+		return state.terminalShowLatency
+	}
 	for _, entry := range state.toolbars.entries(group) {
 		if spec, ok := toolbarSpecFor(group, entry.Key); ok && spec.id == id {
 			return entry.Enabled
@@ -84,19 +130,22 @@ func (state *State) toolbarVisible(group toolbarGroup, id ui.ID) bool {
 	return false
 }
 
-// windowBarButtons counts the window entries the bar shows. The bar lays its
-// tabs out around them, so changing one reshapes the room the tabs get.
-func (state *State) windowBarButtons() int {
-	count := 0
-	for _, entry := range state.toolbars.entries(toolbarWindow) {
-		if !entry.Enabled {
-			continue
-		}
-		if _, ok := toolbarSpecFor(toolbarWindow, entry.Key); ok {
-			count++
+// syncLatencyToolbarEntry keeps the saved toolbar entry's switch equal to the
+// Show latency preference. A layout that was never created stays nil.
+func (state *State) syncLatencyToolbarEntry() {
+	entries := state.toolbars.layouts[toolbarTerminal]
+	for index := range entries {
+		if entries[index].Key == "latency" {
+			entries[index].Enabled = state.terminalShowLatency
 		}
 	}
-	return count
+}
+
+// windowBarButtons counts the top dock's slots, including its overflow entry.
+// The tab strip gives back space as tools move to another dock.
+func (state *State) windowBarButtons() int {
+	var tools [maxBarTools]barTool
+	return min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
 }
 
 func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry {
@@ -113,12 +162,27 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 		}
 		result = append(result, entry)
 	}
-	// New entries become available after an upgrade; existing hidden entries
-	// remain hidden. Unknown/duplicate IDs cannot create phantom controls.
-	for _, entry := range toolbarDefaults[group] {
-		if !slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == entry.Key }) {
-			result = append(result, entry)
+	// The latency readout used to be pinned above the action rail. A layout saved
+	// before it became an entry keeps that place instead of appending the new
+	// entry below every action.
+	if group == toolbarTerminal && !slices.ContainsFunc(result, func(entry toolbarEntry) bool { return entry.Key == "latency" }) {
+		result = slices.Insert(result, 0, toolbarEntry{Key: "latency", Enabled: toolbarDefaultEnabled(group, "latency")})
+	}
+	// New entries become available after an upgrade, beside the entry the
+	// catalog puts them after; existing hidden entries remain hidden.
+	// Unknown/duplicate IDs cannot create phantom controls.
+	for index, entry := range toolbarDefaults[group] {
+		if slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == entry.Key }) {
+			continue
 		}
+		at := len(result)
+		if index > 0 {
+			previous := toolbarDefaults[group][index-1].Key
+			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == previous }); found >= 0 {
+				at = found + 1
+			}
+		}
+		result = slices.Insert(result, at, entry)
 	}
 	return result
 }
@@ -140,13 +204,29 @@ func (prefs *toolbarPreferences) restore(saved *savedToolbars) {
 	prefs.layouts[toolbarWindow] = normalizeToolbar(toolbarWindow, saved.Window)
 	prefs.layouts[toolbarTerminal] = normalizeToolbar(toolbarTerminal, saved.Terminal)
 	prefs.layouts[toolbarSFTP] = normalizeToolbar(toolbarSFTP, saved.SFTP)
+	prefs.restoreDock(saved.Dock)
+	prefs.panelSides = saved.PanelSides
 }
 
 func (prefs *toolbarPreferences) snapshot() *savedToolbars {
-	if prefs.layouts[0] == nil && prefs.layouts[1] == nil && prefs.layouts[2] == nil {
+	if prefs.layouts[0] == nil && prefs.layouts[1] == nil && prefs.layouts[2] == nil && prefs.dock == nil {
 		return nil
 	}
-	return &savedToolbars{Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2])}
+	return &savedToolbars{
+		Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2]), Dock: slices.Clone(prefs.dock),
+		PanelSides: true,
+	}
+}
+
+// Keep layout and placement in one shared record. An explicit default layout
+// records a reset; the pristine-state guard leaves untouched defaults out of sync.
+func (prefs *toolbarPreferences) sharedSnapshot(position terminalToolbarPosition, size terminalToolbarSize) *savedToolbars {
+	saved := prefs.snapshot()
+	if saved == nil {
+		saved = &savedToolbars{PanelSides: true}
+	}
+	saved.Position, saved.Size = position.String(), size.String()
+	return saved
 }
 
 func (prefs *toolbarPreferences) customize(group toolbarGroup) []toolbarEntry {
@@ -156,11 +236,13 @@ func (prefs *toolbarPreferences) customize(group toolbarGroup) []toolbarEntry {
 	return prefs.layouts[group]
 }
 
-func (state *State) toolbarLabel(id ui.ID) string {
+func (state *State) toolbarLabel(id gfx.ID) string {
 	m := state.messages
 	switch id {
 	case hitTransferCenter:
 		return m.Transfers.Title
+	case hitHostsPanel:
+		return m.HostsPanel.Toggle
 	case hitAIToggle:
 		return m.AIPanel.ToggleTip
 	case hitWindowLocalTerminal:
@@ -173,8 +255,12 @@ func (state *State) toolbarLabel(id ui.ID) string {
 		return m.LabelGitHub
 	case hitWindowSettings:
 		return m.NavSettings
+	case hitTerminalOnlyToggle:
+		return m.SettingsInterfaceTerminalOnly
 	case hitBroadcast:
-		return m.Tools.BroadcastStart
+		return m.Tools.BroadcastTip
+	case hitTerminalSnippets:
+		return m.Tools.SnippetTip
 	case hitPaneSplitHorizontal:
 		return m.PaneSplitHorizontal
 	case hitPaneSplitVertical:
@@ -183,20 +269,43 @@ func (state *State) toolbarLabel(id ui.ID) string {
 		return m.PaneClose
 	case hitRemoteStats:
 		return m.TipStatsStart
+	case hitRemoteToolsOpen:
+		return m.Tools.RemoteMenu
+	case hitToolbarLatency:
+		return m.Tools.LatencyRow
+	case hitProcessToolsOpen:
+		// The tools panel holds containers as well as processes, and the sidebar
+		// entry names it after both: the toolbar button is the same panel, so the
+		// customization list wears the same name.
+		return m.Tools.RemoteMenu
+	case hitServerLogs:
+		return m.RemoteLogs.Title
+	case hitNotesPanel:
+		return state.noteText("Notes", "笔记")
+	case hitMuxToggle:
+		return m.Mux.Title
 	case hitTerminalRecord:
 		return m.TipRecordStart
+	case hitTerminalSaveOutput:
+		return m.Tools.MenuSaveOutput
+	case hitTerminalEncoding:
+		return m.Tools.MenuEncoding
 	case hitTerminalRecordingExport:
 		return m.RecordingExport
 	case hitConnExport:
 		return m.ConnExportLog
 	case hitSFTPOpen:
 		return m.TipFiles
+	case hitLocalProxyOpen:
+		return m.LocalProxy.Title
 	case hitSFTPDetach:
 		return m.SFTPWindow.Open
 	case hitSFTPUpload:
 		return m.SFTPUpload
 	case hitSFTPUploadDirectory:
 		return m.SFTPUploadDirectory
+	case hitSFTPNewFile:
+		return m.SFTPNewFile
 	case hitSFTPNewDirectory:
 		return m.SFTPNewDirectory
 	case hitSFTPNewLink:
@@ -205,10 +314,10 @@ func (state *State) toolbarLabel(id ui.ID) string {
 		return m.Toolbars.LocalRemote
 	case hitSFTPRefresh:
 		return m.SFTPRefresh
-	case hitSFTPPanelSide:
-		return m.Toolbars.PanelSide
-	case hitSFTPClose:
-		return m.TipSFTPClose
+	case hitSFTPFollowToggle:
+		return m.Tools.FilesFollow
+	case hitSFTPLocateTerminal:
+		return m.Tools.FilesLocateTerminal
 	}
 	return ""
 }
@@ -224,10 +333,10 @@ func (state *State) orderToolbarTools(group toolbarGroup, tools []barTool, rever
 		if reverse {
 			i = len(entries) - 1 - pos
 		}
-		if !entries[i].Enabled {
+		spec, ok := toolbarSpecFor(group, entries[i].Key)
+		if !ok || !state.toolbarVisible(group, spec.id) {
 			continue
 		}
-		spec, _ := toolbarSpecFor(group, entries[i].Key)
 		for j := 0; j < count; j++ {
 			if original[j].id == spec.id {
 				tools = append(tools, original[j])

@@ -68,6 +68,50 @@ func TestUserCertificateAuthenticates(t *testing.T) {
 	}
 }
 
+// TestEncryptedCertifiedIdentityUnlocksOnDemand proves an encrypted identity
+// with a certificate still offers the certificate, and unlocks on demand.
+func TestEncryptedCertifiedIdentityUnlocksOnDemand(t *testing.T) {
+	_, private := newPrivate(t)
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte("locked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(identity, pemEncode(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caSigner := newSigner(t)
+	certificate := certificateFor(t, caSigner, plain.PublicKey(), ssh.UserCert, []string{"tester"})
+	writeCertificate(t, identity+"-cert.pub", certificate)
+	certifiedSigner, err := certificateSigner(identity, plain)
+	if err != nil {
+		t.Fatalf("certify: %v", err)
+	}
+
+	server := startServer(t, func(server *testServer) {
+		server.authorized = []ssh.PublicKey{certifiedSigner.PublicKey()}
+	})
+	harness := dial(t, server, func(config *Config) {
+		config.IdentityFiles = []string{identity}
+	})
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	if prompt := harness.phase(PhaseKeyPassphrasePrompt); prompt.IdentityPath != identity {
+		t.Fatalf("prompt = %+v", prompt)
+	}
+	harness.conn.SubmitKeyPassphrase("locked")
+	status := harness.until("the certificate to authenticate", func(status Status) bool {
+		return status.Phase == PhaseConnected || status.Phase == PhaseFailed
+	})
+	if status.Phase != PhaseConnected || status.Method != "publickey" {
+		t.Fatalf("encrypted certificate authentication failed: %+v", status)
+	}
+}
+
 // TestCertificateMismatchIsSkipped proves a certificate that belongs to
 // another key is reported as skipped instead of silently authenticating with
 // the bare key.
@@ -135,4 +179,71 @@ func TestHostCertificateTrustedByCA(t *testing.T) {
 func bracketed(server *testServer) string {
 	host, port := server.host()
 	return "[" + host + "]:" + itoa(port)
+}
+
+// TestStoredCertificateAuthenticates proves a key the application keeps, with
+// the certificate it keeps beside it, is offered as that certificate. The server
+// accepts only the certificate, so the bare key cannot pass.
+func TestStoredCertificateAuthenticates(t *testing.T) {
+	identity, signer := writeKey(t, t.TempDir())
+	private, err := os.ReadFile(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caSigner := newSigner(t)
+	certificate := certificateFor(t, caSigner, signer.PublicKey(), ssh.UserCert, []string{"tester"})
+	certified, err := wrapCertificate(certificate, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := StoredKeyPrefix + "certified"
+	server := startServer(t, func(server *testServer) {
+		server.authorized = []ssh.PublicKey{certified.PublicKey()}
+	})
+	harness := dial(t, server, func(config *Config) {
+		config.IdentityFiles = []string{ref}
+		config.StoredKey = func(ref string) ([]byte, error) { return append([]byte(nil), private...), nil }
+		config.StoredCertificate = func(ref string) ([]byte, error) {
+			return []byte(CertificateLine(certificate)), nil
+		}
+	})
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	status := harness.until("the stored certificate to authenticate", func(status Status) bool {
+		return status.Phase == PhaseConnected || status.Phase == PhaseFailed
+	})
+	if status.Phase != PhaseConnected || status.Method != "publickey" {
+		t.Fatalf("stored certificate authentication failed: %+v", status)
+	}
+}
+
+// TestStoredCertificateMismatchIsSkipped proves a stored certificate that
+// belongs to another key is reported, not replaced by the bare key.
+func TestStoredCertificateMismatchIsSkipped(t *testing.T) {
+	identity, signer := writeKey(t, t.TempDir())
+	private, err := os.ReadFile(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newSigner(t)
+	certificate := certificateFor(t, newSigner(t), other.PublicKey(), ssh.UserCert, []string{"tester"})
+	ref := StoredKeyPrefix + "certified"
+	server := startServer(t, func(server *testServer) {
+		server.authorized = []ssh.PublicKey{signer.PublicKey()} // the bare key would pass
+	})
+	harness := dial(t, server, func(config *Config) {
+		config.IdentityFiles = []string{ref}
+		config.StoredKey = func(ref string) ([]byte, error) { return append([]byte(nil), private...), nil }
+		config.StoredCertificate = func(ref string) ([]byte, error) {
+			return []byte(CertificateLine(certificate)), nil
+		}
+	})
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	status := harness.until("the mismatching stored certificate to be refused", func(status Status) bool {
+		return status.Phase == PhaseFailed
+	})
+	if len(status.Skipped) == 0 {
+		t.Fatal("the mismatching stored certificate was not reported as skipped")
+	}
 }

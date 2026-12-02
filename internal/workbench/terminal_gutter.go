@@ -4,18 +4,25 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/term"
 )
 
 // terminalGutter is what the strip at the left of the terminal shows for each
-// line: its number, the time it was written, both, or nothing.
+// line: its number, the time its content was written, both, or nothing. The
+// strip belongs to logical lines: a soft-wrapped run paints its number and
+// time once, on the row that begins it, so a resize that rewraps the text into
+// more or fewer rows skips the extra rows and moves no number or time around
+// it. A program that repaints a line in place (top, a progress bar) moves that
+// line's time forward with every write.
 //
-// The gutter takes its width from the terminal's columns. The grid, the pty size
-// the remote is told, selection, links, find and mouse coordinates all start at
-// geometry.left, so moving that edge keeps every one of them consistent with
-// no overlay and no second coordinate system. The columns stay reserved on the
-// alternate screen too, where the strip is left empty: a full-screen program
+// The gutter takes its width from the terminal's columns, auto-sizing its
+// line-number block per terminal from gutterMinNumberChars up to
+// gutterMaxNumberChars as the line count crosses powers of ten. The grid, the
+// pty size the remote is told, selection, links, find and mouse coordinates all
+// start at geometry.left, so moving that edge keeps every one of them consistent
+// with no overlay and no second coordinate system. The columns stay reserved on
+// the alternate screen too, where the strip is left empty: a full-screen program
 // then owns every cell it was told about, and entering or leaving it never
 // changes the size the remote sees.
 type terminalGutter uint8
@@ -28,12 +35,10 @@ const (
 )
 
 const (
-	// gutterNumberChars is the least width of the number column. A terminal
-	// that has written more lines than it holds widens the column, so a number
-	// is never shown cut to its low digits.
-	gutterNumberChars = 6
-	gutterTimeChars   = 8 // HH:MM:SS
-	gutterRuleGap     = float32(16)
+	gutterMinNumberChars = 4 // 1..9999 without resizing: an ordinary session never crosses it
+	gutterMaxNumberChars = 6 // up to 999999, then the low digits
+	gutterTimeChars      = 8 // HH:MM:SS
+	gutterRuleGap        = float32(16)
 	// gutterMarkWidthCells is the width of the column the fold box and the wrap
 	// corner take, in cells. A cell and a half holds a box the size of a
 	// character with a pixel of air around it, which is what makes it read as a
@@ -68,10 +73,41 @@ func terminalGutterFromString(value string) terminalGutter {
 func (gutter terminalGutter) numbers() bool { return gutter == gutterNumbers || gutter == gutterBoth }
 func (gutter terminalGutter) times() bool   { return gutter == gutterTime || gutter == gutterBoth }
 
-// chars is the gutter's text width in cells, the mark column aside: the time at
-// the strip's left edge, a cell to set the number apart from it, the number in
-// digits cells, and a cell that keeps the mark column off the text.
-func (gutter terminalGutter) chars(digits int) int {
+// gutterNumberDigits is the cell count needed to show line, clamped to the
+// gutter's minimum and maximum digit width. Lines past 999999 wrap to their
+// low six digits, so the column stays at gutterMaxNumberChars once reached.
+func gutterNumberDigits(line uint64) int {
+	digits := 1
+	for ; line >= 10 && digits < gutterMaxNumberChars; line /= 10 {
+		digits++
+	}
+	return max(digits, gutterMinNumberChars)
+}
+
+// gutterNumberChars is the digit columns reserved for t's line numbers. It
+// grows monotonically at powers of ten up to gutterMaxNumberChars and never
+// advances from the alternate screen or mid-synchronized update, so full-screen
+// programs, cursor moves and scrolling history never resize the PTY.
+func (t *terminal) gutterNumberChars() int {
+	if t == nil {
+		return gutterMinNumberChars
+	}
+	chars := max(t.gutterDigits, gutterMinNumberChars)
+	if t.screen == nil || t.screen.Modes().AltScreen || t.sync != nil {
+		return chars
+	}
+	if needed := gutterNumberDigits(t.cursorLine()); needed > chars {
+		chars = needed
+		t.gutterDigits = chars
+	}
+	return chars
+}
+
+// chars is the gutter's text width in cells for a number column of numberChars
+// digits, the mark column aside: the time at the strip's left edge, a cell to
+// set the number apart from it, the number in digits cells, and a cell that
+// keeps the mark column off the text.
+func (gutter terminalGutter) chars(numberChars int) int {
 	if gutter == gutterOff {
 		return 0
 	}
@@ -83,32 +119,9 @@ func (gutter terminalGutter) chars(digits int) int {
 		}
 	}
 	if gutter.numbers() {
-		n += digits
+		n += numberChars
 	}
 	return n
-}
-
-// gutterNumberDigits is the width of the number column in cells: the least, or
-// what the line numbers written so far need.
-func (state *State) gutterNumberDigits() int { return max(state.gutterDigits, gutterNumberChars) }
-
-// growGutterNumbers widens the number column when the terminal has written a
-// line whose number no longer fits, which takes a million lines; it never
-// narrows again, so the grid is not resized by output scrolling back and forth
-// across a power of ten. It reports whether the gutter changed width.
-func (state *State) growGutterNumbers(session *Session) bool {
-	t := session.term
-	if t == nil || !state.terminalGutter.numbers() || t.presentedAltScreen() {
-		return false
-	}
-	_, rows := t.screen.Size()
-	digits := len(strconv.FormatUint(t.screen.LineNumber(rows-1), 10))
-	if digits <= state.gutterNumberDigits() {
-		return false
-	}
-	state.gutterDigits = digits
-	state.fitTerminals()
-	return true
 }
 
 // gutterMarkWidth is the width of the column the fold box and the wrap corner
@@ -122,13 +135,25 @@ func (state *State) gutterMarkWidth() float32 {
 	return snap(state.cellWidth * gutterMarkWidthCells)
 }
 
-// gutterWidth is the pixels the gutter takes from the left of the grid.
-func (state *State) gutterWidth() float32 {
+// gutterWidthFor is the pixels the gutter takes from the left of t's grid.
+func (state *State) gutterWidthFor(t *terminal) float32 {
 	if state.terminalGutter == gutterOff || state.cellWidth <= 0 {
 		return 0
 	}
-	chars := float32(state.terminalGutter.chars(state.gutterNumberDigits())) * state.cellWidth
-	return snap(chars) + state.gutterMarkWidth() + gutterRuleGap
+	numberChars := 0
+	if state.terminalGutter.numbers() {
+		numberChars = t.gutterNumberChars()
+	}
+	chars := state.terminalGutter.chars(numberChars)
+	if chars == 0 {
+		return 0
+	}
+	return snap(float32(chars)*state.cellWidth) + state.gutterMarkWidth() + gutterRuleGap
+}
+
+// gutterWidth is the pixels the gutter takes for a default (minimum-width) terminal.
+func (state *State) gutterWidth() float32 {
+	return state.gutterWidthFor(nil)
 }
 
 func (state *State) wallSeconds() int64 {
@@ -157,13 +182,19 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 		return false
 	}
 	state.terminalGutter = gutter
+	state.applyTerminalGutter()
+	return true
+}
+
+// applyTerminalGutter applies the strip the page's choice already wrote to the
+// terminals that are open and refits them to its width.
+func (state *State) applyTerminalGutter() {
 	for index := range state.sessions {
 		if t := state.sessions[index].term; t != nil {
 			state.stampTerminal(t)
 		}
 	}
 	state.fitTerminals()
-	return true
 }
 
 // gutterEntry caches the text of one row's gutter so a repaint of unchanged
@@ -183,15 +214,15 @@ type gutterEntry struct {
 // scheme, with the time a step quieter than the line number. Mono matters: a plain label
 // is set in the proportional face, where digits differ in width and the time
 // column wobbles; MonoFace alone only picks which fixed-pitch font Mono uses.
-func gutterStyles(size float32, face ui.MonoFace, pal *palette) (number, written ui.TextStyle) {
-	cyan := ui.RGB(pal.ansi[14][0], pal.ansi[14][1], pal.ansi[14][2])
+func gutterStyles(size float32, face gfx.MonoFace, pal *palette) (number, written gfx.TextStyle) {
+	cyan := gfx.RGB(pal.ansi[14][0], pal.ansi[14][1], pal.ansi[14][2])
 	// Cyan thinned over a light background loses contrast fast, so a scheme with
 	// dark text gets a firmer tone.
 	numberAlpha, writtenAlpha := float32(0.85), float32(0.65)
 	if fg := pal.termFG; fg.Red+fg.Green+fg.Blue < 1.5 {
 		numberAlpha, writtenAlpha = 1, 0.85
 	}
-	number = ui.TextStyle{Size: size, Color: withAlpha(cyan, numberAlpha), Mono: true, MonoFace: face}
+	number = gfx.TextStyle{Size: size, Color: withAlpha(cyan, numberAlpha), Mono: true, MonoFace: face}
 	written = number
 	written.Color = withAlpha(cyan, writtenAlpha)
 	return number, written
@@ -201,34 +232,42 @@ func gutterStyles(size float32, face ui.MonoFace, pal *palette) (number, written
 // starts at the strip's left edge, the number follows it a cell later, and the
 // cell before the rule carries the mark: the box that folds a command's output
 // away, the line that shows which rows a block owns, or the corner that ties a
-// wrapped row to the line above it.
-func (state *State) paintGutter(canvas *ui.Canvas, entry *rowEntry, session *Session, geometry terminalGeometry, row int, y float32, number, written ui.TextStyle) {
+// wrapped row to the line above it. A row that continues the line above it shows
+// no time or number: the line keeps the ones of the row that begins it, so
+// rewrapping leaves the strip as it was.
+func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, session *Session, geometry terminalGeometry, row int, y float32, number, written gfx.TextStyle) {
 	t := session.term
 	mode := state.terminalGutter
-	line := t.screen.Row(row)
-	lineNumber := t.screen.LineNumber(row)
-	cached := &entry.gutter
-	if cached.mode != mode || cached.number != lineNumber || cached.at != line.Written || (cached.line == "" && cached.written == "") {
-		cached.number, cached.at, cached.mode = lineNumber, line.Written, mode
-		cached.line, cached.written = formatGutter(mode, lineNumber, line.Written)
+	numberChars := 0
+	if mode.numbers() {
+		numberChars = t.gutterNumberChars()
 	}
-	left := geometry.left - state.gutterWidth()
-	if cached.written != "" {
-		canvas.Label(cached.written, ui.Rect{X: left, Y: y, Width: float32(gutterTimeChars)*state.cellWidth + 1, Height: state.cellHeight}, written)
+	if t.gutterHeads[row] {
+		line := t.screen.Row(row)
+		lineNumber := t.gutterNumbers[row]
+		cached := &entry.gutter
+		if cached.mode != mode || cached.number != lineNumber || cached.at != line.Written || (cached.line == "" && cached.written == "") {
+			cached.number, cached.at, cached.mode = lineNumber, line.Written, mode
+			cached.line, cached.written = formatGutter(mode, lineNumber, line.Written)
+		}
+		left := geometry.left - state.gutterWidthFor(t)
+		if cached.written != "" {
+			canvas.Label(cached.written, gfx.Rect{X: left, Y: y, Width: float32(gutterTimeChars)*state.cellWidth + 1, Height: state.cellHeight}, written)
+		}
+		if cached.line != "" {
+			x := left
+			if mode.times() {
+				// The time, and the cell that sets the number apart from it.
+				x += float32(gutterTimeChars+1) * state.cellWidth
+			}
+			width := float32(numberChars) * state.cellWidth
+			canvas.LabelAligned(cached.line, gfx.Rect{X: x, Y: y, Width: width, Height: state.cellHeight}, number, gfx.AlignRight)
+		}
 	}
 	mark := geometry.left - gutterRuleGap - state.gutterMarkWidth()
-	if cached.line != "" {
-		// The number keeps the column it has before the mark column whether or
-		// not the row carries a time: a row not written yet must not shift it.
-		canvas.LabelAligned(cached.line, ui.Rect{
-			X:      mark - state.cellWidth - float32(state.gutterNumberDigits())*state.cellWidth,
-			Y:      y,
-			Width:  float32(state.gutterNumberDigits()) * state.cellWidth,
-			Height: state.cellHeight,
-		}, number, ui.AlignRight)
-	}
-	state.paintFoldMark(canvas, session, row, mark, y, t.screen.FoldAt(row), t.screen.FoldAt(row+1).Inside,
-		t.screen.ContinuesAbove(row), number.Color, withAlpha(written.Color, written.Color.Alpha*0.45))
+	state.paintFoldMark(canvas, session, row, mark, y,
+		t.screen.FoldAt(row), t.screen.FoldAt(row+1).Inside, t.screen.ContinuesAbove(row),
+		number.Color, withAlpha(written.Color, written.Color.Alpha*0.45))
 }
 
 // paintFoldMark draws the mark column of one row: a box with a minus that folds
@@ -239,7 +278,7 @@ func (state *State) paintGutter(canvas *ui.Canvas, entry *rowEntry, session *Ses
 // depend on the terminal's font holding a fold or wrap arrow. The box is also a
 // control: it is remembered here and made a button once the terminal's own
 // region has been declared, so that it sits above it (see declareFoldBoxes).
-func (state *State) paintFoldMark(canvas *ui.Canvas, session *Session, row int, x, y float32, info term.FoldInfo, nextInside, continues bool, strong, quiet ui.Color) {
+func (state *State) paintFoldMark(canvas *gfx.Canvas, session *Session, row int, x, y float32, info term.FoldInfo, nextInside, continues bool, strong, quiet gfx.Color) {
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	if cellWidth <= 0 || cellHeight <= 0 {
 		return
@@ -249,7 +288,7 @@ func (state *State) paintFoldMark(canvas *ui.Canvas, session *Session, row int, 
 	middle := snap(x + width/2)
 	if info.Anchor {
 		t := session.term
-		bounds := ui.Rect{X: x, Y: y, Width: width, Height: cellHeight}
+		bounds := gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}
 		t.foldBoxes = append(t.foldBoxes, foldBox{row: row, bounds: bounds, folded: info.Folded})
 		if canvas.Hovered() == hitTerminalFold.At(foldHitIndex(session.ID, row)) {
 			canvas.Fill(bounds, withAlpha(strong, 0.2))
@@ -257,24 +296,24 @@ func (state *State) paintFoldMark(canvas *ui.Canvas, session *Session, row int, 
 		// A box the size of a character, with a pixel of air around it.
 		box := snap(cellWidth + 2)
 		left, top := snap(x+(width-box)/2), snap(y+(cellHeight-box)/2)
-		canvas.Fill(ui.Rect{X: left, Y: top, Width: box, Height: stroke}, strong)
-		canvas.Fill(ui.Rect{X: left, Y: top + box - stroke, Width: box, Height: stroke}, strong)
-		canvas.Fill(ui.Rect{X: left, Y: top, Width: stroke, Height: box}, strong)
-		canvas.Fill(ui.Rect{X: left + box - stroke, Y: top, Width: stroke, Height: box}, strong)
+		canvas.Fill(gfx.Rect{X: left, Y: top, Width: box, Height: stroke}, strong)
+		canvas.Fill(gfx.Rect{X: left, Y: top + box - stroke, Width: box, Height: stroke}, strong)
+		canvas.Fill(gfx.Rect{X: left, Y: top, Width: stroke, Height: box}, strong)
+		canvas.Fill(gfx.Rect{X: left + box - stroke, Y: top, Width: stroke, Height: box}, strong)
 		inset := snap(box / 4)
-		canvas.Fill(ui.Rect{X: left + inset, Y: snap(y + cellHeight/2), Width: box - 2*inset, Height: stroke}, strong)
+		canvas.Fill(gfx.Rect{X: left + inset, Y: snap(y + cellHeight/2), Width: box - 2*inset, Height: stroke}, strong)
 		if info.Folded {
 			// A plus says the block can be opened again.
-			canvas.Fill(ui.Rect{X: middle, Y: top + inset, Width: stroke, Height: box - 2*inset}, strong)
+			canvas.Fill(gfx.Rect{X: middle, Y: top + inset, Width: stroke, Height: box - 2*inset}, strong)
 		} else if nextInside {
 			// The line the block hangs from.
-			canvas.Fill(ui.Rect{X: middle, Y: top + box, Width: stroke, Height: y + cellHeight - (top + box)}, quiet)
+			canvas.Fill(gfx.Rect{X: middle, Y: top + box, Width: stroke, Height: y + cellHeight - (top + box)}, quiet)
 		}
 	} else if info.Inside {
-		canvas.Fill(ui.Rect{X: middle, Y: y, Width: stroke, Height: cellHeight}, quiet)
+		canvas.Fill(gfx.Rect{X: middle, Y: y, Width: stroke, Height: cellHeight}, quiet)
 		if !nextInside {
 			// The foot closes the block's line under its last row.
-			canvas.Fill(ui.Rect{X: middle, Y: y + cellHeight - stroke, Width: snap(width/2 - 1), Height: stroke}, quiet)
+			canvas.Fill(gfx.Rect{X: middle, Y: y + cellHeight - stroke, Width: snap(width/2 - 1), Height: stroke}, quiet)
 		}
 	}
 	if continues && !info.Anchor {
@@ -287,21 +326,21 @@ func (state *State) paintFoldMark(canvas *ui.Canvas, session *Session, row int, 
 // reads as one line whose tail runs under it. It is drawn rather than set in a
 // glyph, because the strip must not depend on the terminal's font holding a wrap
 // arrow.
-func paintWrapMark(canvas *ui.Canvas, x, y, cellWidth, cellHeight float32, color ui.Color) {
+func paintWrapMark(canvas *gfx.Canvas, x, y, cellWidth, cellHeight float32, color gfx.Color) {
 	stroke := max(float32(1), snap(cellWidth/8))
 	top := snap(y + cellHeight*0.2)
 	middle := snap(y + cellHeight*0.58)
 	left := snap(x + cellWidth*0.25)
 	right := snap(x + cellWidth*0.8)
-	canvas.Fill(ui.Rect{X: left, Y: top, Width: stroke, Height: middle - top}, color)
-	canvas.Fill(ui.Rect{X: left, Y: middle - stroke, Width: right - left, Height: stroke}, color)
+	canvas.Fill(gfx.Rect{X: left, Y: top, Width: stroke, Height: middle - top}, color)
+	canvas.Fill(gfx.Rect{X: left, Y: middle - stroke, Width: right - left, Height: stroke}, color)
 }
 
 // formatGutter is the two texts of a gutter: the line number and the time.
 func formatGutter(mode terminalGutter, number uint64, written int64) (line, at string) {
 	if mode.numbers() {
-		var scratch [20]byte
-		line = string(strconv.AppendUint(scratch[:0], number, 10))
+		var scratch [gutterMaxNumberChars]byte
+		line = string(strconv.AppendUint(scratch[:0], number%1000000, 10))
 	}
 	if mode.times() && written != 0 {
 		var scratch [gutterTimeChars]byte
@@ -323,7 +362,7 @@ func foldHitIndex(session uint32, row int) int { return int(session)*foldHitRows
 // foldBox is a box the gutter painted this frame.
 type foldBox struct {
 	row    int
-	bounds ui.Rect
+	bounds gfx.Rect
 	folded bool
 }
 
@@ -333,15 +372,15 @@ type foldBox struct {
 // the pointer shows a hand over it. Assistive technology finds a button that
 // says whether the output is folded. The box takes no keyboard focus, which
 // stays with the terminal.
-func (state *State) declareFoldBoxes(canvas *ui.Canvas, session *Session) {
+func (state *State) declareFoldBoxes(canvas *gfx.Canvas, session *Session) {
 	t := session.term
 	for _, box := range t.foldBoxes {
 		label := state.messages.Tools.FoldOutput
 		if box.folded {
 			label = state.messages.Tools.UnfoldOutput
 		}
-		canvas.HitWithOptions(hitTerminalFold.At(foldHitIndex(session.ID, box.row)), box.bounds, label, ui.HitOptions{
-			Role: ui.RoleButton, Cursor: ui.PointerCursorHand, SkipFocus: true, SkipTab: true,
+		canvas.HitWithOptions(hitTerminalFold.At(foldHitIndex(session.ID, box.row)), box.bounds, label, gfx.HitOptions{
+			Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, SkipFocus: true, SkipTab: true,
 			Expandable: true, Expanded: !box.folded,
 		})
 	}
@@ -349,7 +388,7 @@ func (state *State) declareFoldBoxes(canvas *ui.Canvas, session *Session) {
 }
 
 // foldBoxOf finds the session and view row a fold button belongs to.
-func (state *State) foldBoxOf(hit ui.ID) (*Session, int, bool) {
+func (state *State) foldBoxOf(hit gfx.ID) (*Session, int, bool) {
 	index, ok := hit.In(hitTerminalFold)
 	if !ok {
 		return nil, 0, false
@@ -366,16 +405,16 @@ func (state *State) foldBoxOf(hit ui.ID) (*Session, int, bool) {
 // click is one press too many for a control that toggles, so only the first
 // press of a sequence counts; the rest of the gesture belongs to the box, not
 // to the terminal behind it.
-func (state *State) terminalFoldPointer(event ui.PointerEvent) (ui.EventResult, bool) {
+func (state *State) terminalFoldPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	session, row, ok := state.foldBoxOf(event.Target)
 	if !ok {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
-	if event.Kind != ui.PointerDown || event.Button != ui.PointerButtonPrimary {
-		return ui.EventResult{Handled: event.Kind != ui.PointerExit}, true
+	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary {
+		return gfx.EventResult{Handled: event.Kind != gfx.PointerExit}, true
 	}
 	repaint := event.ClickCount <= 1 && session.term.screen.ToggleFold(row)
-	return ui.EventResult{Handled: true, Repaint: repaint}, true
+	return gfx.EventResult{Handled: true, Repaint: repaint}, true
 }
 
 // The palette is the keyboard's way to a fold: the boxes are for the pointer and
@@ -397,14 +436,14 @@ func (state *State) foldPaletteEntries(palette *commandPalette) {
 
 // foldClick is a click on a fold box that did not come from the pointer's press:
 // an assistive tool pressing the button.
-func (state *State) foldClick(id ui.ID) {
+func (state *State) foldClick(id gfx.ID) {
 	if session, row, ok := state.foldBoxOf(id); ok {
 		session.term.screen.ToggleFold(row)
 	}
 }
 
 // foldCommand runs a fold command of the palette on the active terminal.
-func (state *State) foldCommand(id ui.ID) {
+func (state *State) foldCommand(id gfx.ID) {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.term == nil {
 		return

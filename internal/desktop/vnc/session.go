@@ -23,13 +23,34 @@ type Session struct {
 	err  error
 	// remote is the server's clipboard not yet taken, bells the rings not yet
 	// counted.
-	remote  string
-	hasText bool
-	bells   int
-	closed  bool
+	remote         string
+	hasText        bool
+	bells          int
+	closed         bool
+	pointerKind    desktop.PointerKind
+	pointerShape   desktop.PointerShape
+	pointerVersion int
+	lastX          int
+	lastY          int
+	lastButtons    desktop.Buttons
+	hasPointer     bool
+	// accountUsername and accountPassword are the system account the server
+	// authenticated, kept for the login window macOS shows after it (see
+	// desktop.AccountSource). Both empty when no account was authenticated.
+	accountUsername string
+	accountPassword string
 }
 
 var _ desktop.Session = (*Session)(nil)
+var _ desktop.QualityAdjuster = (*Session)(nil)
+var _ desktop.PointerSource = (*Session)(nil)
+var _ desktop.AccountSource = (*Session)(nil)
+
+// SetQuality changes the colour depth and the preferred encoding of the
+// running connection.
+func (session *Session) SetQuality(colorDepth int, encoding desktop.Encoding) error {
+	return session.client.SetQuality(pixelFormat(colorDepth), encodings(encoding))
+}
 
 // Open connects to address through dial and starts reading the server. It
 // returns rfb.ErrAuthRequired when the server wants a password and opts has none,
@@ -42,7 +63,31 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	}
 	// The handshake has its own timeout; cancelling the context must end it too.
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	client, err := rfb.Connect(conn, rfb.Config{Password: opts.Password, AskPassword: opts.AskPassword})
+	config := rfb.Config{
+		Username: opts.Username, Password: opts.Password,
+		AskPassword: opts.AskPassword, AskCredentials: opts.AskCredentials,
+		PixelFormat: pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
+	}
+	// Keep the system account the server accepts: macOS Screen Sharing shows its
+	// own login window after authenticating it, and the workbench types this
+	// password there when the user asks (see desktop.AccountSource). Only the
+	// account credentials are kept; a password-only server names none.
+	var accountUsername, accountPassword string
+	if ask := config.AskCredentials; ask != nil {
+		config.AskCredentials = func() (string, string, error) {
+			username, password, err := ask()
+			if err == nil {
+				accountUsername, accountPassword = username, password
+			}
+			return username, password, err
+		}
+	}
+	if opts.VerifyServerKey != nil {
+		config.VerifyServerKey = func(publicKeyDER []byte) error {
+			return opts.VerifyServerKey(address, publicKeyDER)
+		}
+	}
+	client, err := rfb.Connect(conn, config)
 	if !stop() && err == nil {
 		err = ctx.Err() // cancelled just as the handshake finished
 	}
@@ -53,11 +98,41 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		}
 		return nil, err
 	}
-	session := &Session{client: client, opts: opts, done: make(chan struct{})}
-	session.frame = desktop.NewFrame(opts.Notify)
-	session.info = desktop.Info{Protocol: "VNC", Name: client.Name, Encrypted: opts.Encrypted}
+	session := &Session{
+		client: client, opts: opts, done: make(chan struct{}),
+		pointerKind: desktop.PointerSystem, pointerVersion: 1,
+	}
+	session.frame = desktop.NewFrame(nil)
+	session.accountUsername, session.accountPassword = accountUsername, accountPassword
+	session.info = desktop.Info{Protocol: "VNC", Name: client.Name, Encrypted: opts.Encrypted || client.Encrypted}
 	go session.run(conn)
 	return session, nil
+}
+
+// pixelFormat is the format a color depth in bits asks the server for; a depth
+// VNC has no format for is the full 32 bits.
+func pixelFormat(depth int) rfb.PixelFormat {
+	switch depth {
+	case 16:
+		return rfb.Pixel16
+	case 8:
+		return rfb.Pixel8
+	}
+	return rfb.Pixel32
+}
+
+// encodings is the order of encodings that expresses the user's preference; nil
+// leaves it to rfb's default.
+func encodings(preferred desktop.Encoding) []int32 {
+	switch preferred {
+	case desktop.EncodingZRLE:
+		return rfb.PreferEncoding(rfb.EncodingZRLE)
+	case desktop.EncodingHextile:
+		return rfb.PreferEncoding(rfb.EncodingHextile)
+	case desktop.EncodingRaw:
+		return rfb.PreferEncoding(rfb.EncodingRaw)
+	}
+	return nil
 }
 
 // sink gives rfb the frame to draw on, and takes the bell and the clipboard.
@@ -66,9 +141,38 @@ type sink struct {
 	session *Session
 }
 
+func (s sink) Resize(width, height int) {
+	s.Frame.Resize(width, height)
+	s.session.wake()
+}
+
+func (s sink) Flush() {
+	s.session.wake()
+}
+
 func (s sink) Bell() {
 	s.session.mu.Lock()
 	s.session.bells++
+	s.session.mu.Unlock()
+	s.session.wake()
+}
+
+func (s sink) Cursor(hotX, hotY, width, height int, bgra []byte) {
+	s.session.mu.Lock()
+	if width == 0 || height == 0 {
+		s.session.pointerKind = desktop.PointerHidden
+		s.session.pointerShape = desktop.PointerShape{}
+	} else {
+		s.session.pointerKind = desktop.PointerBitmap
+		s.session.pointerShape = desktop.PointerShape{
+			Width:  width,
+			Height: height,
+			HotX:   hotX,
+			HotY:   hotY,
+			BGRA:   bgra,
+		}
+	}
+	s.session.pointerVersion++
 	s.session.mu.Unlock()
 	s.session.wake()
 }
@@ -96,16 +200,40 @@ func (session *Session) run(conn net.Conn) {
 	if session.closed {
 		err = nil
 	}
+	session.pointerKind = desktop.PointerSystem
+	session.pointerShape = desktop.PointerShape{}
+	session.pointerVersion++
 	session.err = err
+	session.accountUsername, session.accountPassword = "", ""
 	session.mu.Unlock()
 	close(session.done)
 	session.wake()
 }
 
+// PointerShape implements desktop.PointerSource.
+func (session *Session) PointerShape() (desktop.PointerKind, desktop.PointerShape, int) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.pointerKind, session.pointerShape, session.pointerVersion
+}
+
+// Account implements desktop.AccountSource: the system account the server
+// accepted and the password it was let in with, which macOS still asks for at
+// its own login window after the connection is authenticated.
+func (session *Session) Account() (username, password string, ok bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.accountUsername, session.accountPassword,
+		session.accountUsername != "" && session.accountPassword != ""
+}
+
 func (session *Session) Info() desktop.Info                 { return session.info }
 func (session *Session) Size() (width, height int)          { return session.frame.Size() }
 func (session *Session) Present(dst desktop.Presenter) bool { return session.frame.Present(dst) }
-func (session *Session) Done() <-chan struct{}              { return session.done }
+func (session *Session) Snapshot(dst []byte) ([]byte, int, int) {
+	return session.frame.Snapshot(dst)
+}
+func (session *Session) Done() <-chan struct{} { return session.done }
 
 func (session *Session) Err() error {
 	session.mu.Lock()
@@ -171,6 +299,14 @@ func rfbButtons(buttons desktop.Buttons) uint8 {
 }
 
 func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
+	session.mu.Lock()
+	if session.hasPointer && session.lastX == x && session.lastY == y && session.lastButtons == buttons {
+		session.mu.Unlock()
+		return nil
+	}
+	session.hasPointer = true
+	session.lastX, session.lastY, session.lastButtons = x, y, buttons
+	session.mu.Unlock()
 	return session.client.SendPointer(x, y, rfbButtons(buttons))
 }
 
@@ -200,7 +336,13 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, buttons desktop
 	return notch(wheel.X, rfbWheelLeft, rfbWheelRight)
 }
 
+// SendKey sends a key by keysym. A repeat is not sent: the X server repeats a
+// key it sees held, and an RFB server has no way to say the key was already
+// down, so the repeat would type the character twice.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
+	if event.Repeat {
+		return nil
+	}
 	keysym := keysymFor(event)
 	if keysym == 0 {
 		return nil

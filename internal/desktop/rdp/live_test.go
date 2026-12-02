@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"motty/internal/desktop"
+	rdpcore "motty/internal/rdpcore"
 )
 
 // The live tests talk to a real RDP server and are skipped without it:
@@ -31,11 +33,14 @@ import (
 //	                    server asks first (optional)
 //	MOTTY_RDP_CLICK     "x,y": a click there once the first picture is up, instead of keys
 //	MOTTY_RDP_PROMPT    seconds the certificate question takes to answer (optional)
+//	MOTTY_RDP_LEGACY    any value offers the legacy TLS suites too (optional)
+//	MOTTY_RDP_DEPTH     color depth to ask for: 16 or 24 (optional, default 32)
 //
 // See tools/live/rdp_live.sh and docs/remote-desktop.md.
 
 type liveConfig struct {
 	address, user, domain, password, png string
+	legacy                               bool
 }
 
 func liveEnv(t *testing.T) liveConfig {
@@ -43,6 +48,7 @@ func liveEnv(t *testing.T) liveConfig {
 	config := liveConfig{
 		address: os.Getenv("MOTTY_RDP_ADDR"), user: os.Getenv("MOTTY_RDP_USER"), domain: os.Getenv("MOTTY_RDP_DOMAIN"),
 		password: os.Getenv("MOTTY_RDP_PASSWORD"), png: os.Getenv("MOTTY_RDP_PNG"),
+		legacy: os.Getenv("MOTTY_RDP_LEGACY") != "",
 	}
 	if config.address == "" {
 		t.Skip("MOTTY_RDP_ADDR not set")
@@ -164,8 +170,10 @@ func TestLiveSessionPaintsAndTakesInput(t *testing.T) {
 	var pinned string
 	var verified atomic.Int32
 	prompt, _ := strconv.Atoi(os.Getenv("MOTTY_RDP_PROMPT"))
+	depth, _ := strconv.Atoi(os.Getenv("MOTTY_RDP_DEPTH"))
 	opts := desktop.Options{
-		Username: config.user, Domain: config.domain, Password: config.password, Clipboard: true,
+		Username: config.user, Domain: config.domain, Password: config.password, Clipboard: true, LegacyTLS: config.legacy,
+		ColorDepth: depth,
 		VerifyCertificate: func(address string, der []byte) error {
 			sum := sha256.Sum256(der)
 			pinned = hex.EncodeToString(sum[:])
@@ -208,27 +216,7 @@ func TestLiveSessionPaintsAndTakesInput(t *testing.T) {
 	kind, shape, version := session.PointerShape()
 	t.Logf("pointer: kind %d, %dx%d, hotspot %d,%d, %d statement(s)", kind, shape.Width, shape.Height, shape.HotX, shape.HotY, version)
 
-	if keys, click := os.Getenv("MOTTY_RDP_PRESS"), os.Getenv("MOTTY_RDP_CLICK"); keys != "" || click != "" {
-		before := view.snapshot()
-		if click != "" {
-			var x, y int
-			if _, err := fmt.Sscanf(click, "%d,%d", &x, &y); err != nil {
-				t.Fatalf("MOTTY_RDP_CLICK %q: %v", click, err)
-			}
-			for _, buttons := range []desktop.Buttons{0, desktop.ButtonLeft, 0} {
-				if err := session.SendPointer(x, y, buttons); err != nil {
-					t.Fatal(err)
-				}
-				time.Sleep(150 * time.Millisecond)
-			}
-		}
-		pressNamed(t, session, keys)
-		// A first sign-in builds the profile and takes a while to show the desktop.
-		pump(t, session, view, 120*time.Second, func() bool { return view.colors(400) >= 400 })
-		pump(t, session, view, 8*time.Second, func() bool { return false })
-		save("answered")
-		t.Logf("after the keys %q: %d pixels changed, %d+ colours", keys, changed(before, view.snapshot()), view.colors(1000))
-	}
+	liveAnswerFirstPrompt(t, session, view, config, save)
 
 	// The pointer and a key must have a visible effect: the Windows key opens the
 	// Start menu of a desktop, and moving over the taskbar highlights it.
@@ -291,6 +279,41 @@ func TestLiveSessionPaintsAndTakesInput(t *testing.T) {
 	}
 }
 
+// liveAnswerFirstPrompt answers a question the server asks before the desktop
+// (typically "the user is already signed in elsewhere; sign them out?") with
+// MOTTY_RDP_CLICK or MOTTY_RDP_PRESS, then waits for the desktop behind it. It
+// reports whether there was anything to answer; without either variable a
+// server that shows no such question continues unchanged.
+func liveAnswerFirstPrompt(t *testing.T, session *Session, view *screen, config liveConfig, save func(string)) bool {
+	t.Helper()
+	keys, click := os.Getenv("MOTTY_RDP_PRESS"), os.Getenv("MOTTY_RDP_CLICK")
+	if keys == "" && click == "" {
+		return false
+	}
+	before := view.snapshot()
+	if click != "" {
+		var x, y int
+		if _, err := fmt.Sscanf(click, "%d,%d", &x, &y); err != nil {
+			t.Fatalf("MOTTY_RDP_CLICK %q: %v", click, err)
+		}
+		for _, buttons := range []desktop.Buttons{0, desktop.ButtonLeft, 0} {
+			if err := session.SendPointer(x, y, buttons); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	pressNamed(t, session, keys)
+	// A first sign-in builds the profile and takes a while to show the desktop.
+	pump(t, session, view, 120*time.Second, func() bool { return view.colors(400) >= 400 })
+	pump(t, session, view, 8*time.Second, func() bool { return false })
+	if save != nil {
+		save("answered")
+	}
+	t.Logf("after the keys %q: %d pixels changed, %d+ colours", keys, changed(before, view.snapshot()), view.colors(1000))
+	return true
+}
+
 func TestLiveRefusedCertificateStopsAtOnce(t *testing.T) {
 	config := liveEnv(t)
 	var dials atomic.Int32
@@ -310,6 +333,41 @@ func TestLiveRefusedCertificateStopsAtOnce(t *testing.T) {
 		t.Errorf("a refused certificate made %d connections", got)
 	}
 	t.Logf("a refused certificate: %v after %d connection(s)", err, dials.Load())
+}
+
+// The standard RDP security switch is what reaches a server whose RDP security
+// layer offers no TLS. Without it the same server is refused before any
+// credential is sent.
+//
+// MOTTY_RDP_SECURITY=rdp says the server was started that way; see
+// tools/live/rdp_live.sh.
+func TestLiveStandardSecurity(t *testing.T) {
+	config := liveEnv(t)
+	if os.Getenv("MOTTY_RDP_SECURITY") != "rdp" {
+		t.Skip("MOTTY_RDP_SECURITY is not rdp: the server offers TLS")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	options := desktop.Options{Username: config.user, Domain: config.domain, Password: config.password}
+	if _, err := Open(ctx, direct, config.address, options); !errors.Is(err, rdpcore.ErrNegotiationFailed) {
+		t.Fatalf("default security against a standard-only server = %v, want a negotiation failure", err)
+	}
+	options.StandardSecurity = true
+	session, err := Open(ctx, direct, config.address, options)
+	if err != nil {
+		t.Fatalf("standard security: %v", err)
+	}
+	defer session.Close()
+	if session.Info().Encrypted {
+		t.Fatal("a standard-security session reported encryption")
+	}
+	view := &screen{}
+	if !pump(t, session, view, 60*time.Second, func() bool { return view.colors(64) >= 16 }) {
+		t.Fatalf("no picture: %d colours (session ended: %v)", view.colors(64), session.Err())
+	}
+	if config.png != "" {
+		view.savePNG(t, config.png+"-standard-security.png")
+	}
 }
 
 func TestLiveWrongPasswordIsRefusedOnce(t *testing.T) {
@@ -332,5 +390,122 @@ func TestLiveWrongPasswordIsRefusedOnce(t *testing.T) {
 	}
 	if !errors.Is(err, ErrAuthFailed) {
 		t.Fatalf("err = %v, want ErrAuthFailed", err)
+	}
+}
+
+// A connection the server drops must not keep the session it carried alive
+// (issue #1840): the owner reconnects with a new session each time, so a session
+// left pinned after it ended grew the process by its framebuffer and decoder
+// caches on every round, and closing it did not give them back. Each round here
+// opens a session, waits for its picture, cuts the TCP connection under it as a
+// server that went away does, and closes the ended session. The heap after the
+// last round must stay near the heap after the first, rather than grow by a
+// session per round.
+func TestLiveDroppedConnectionsDoNotAccumulate(t *testing.T) {
+	config := liveEnv(t)
+	const rounds = 5
+	opts := desktop.Options{
+		Username: config.user, Domain: config.domain, Password: config.password, LegacyTLS: config.legacy,
+		VerifyCertificate: func(string, []byte) error { return nil },
+	}
+	heap := func() uint64 {
+		var stats runtime.MemStats
+		for range 3 {
+			runtime.GC()
+		}
+		runtime.ReadMemStats(&stats)
+		return stats.HeapInuse
+	}
+	baseline := heap()
+	var afterFirst, connected uint64
+	for round := 1; round <= rounds; round++ {
+		var socket net.Conn
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := direct(ctx, network, address)
+			socket = conn
+			return conn, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		session, err := Open(ctx, dial, config.address, opts)
+		cancel()
+		if err != nil {
+			t.Fatalf("round %d: open: %v", round, err)
+		}
+		view := &screen{}
+		if !pump(t, session, view, 30*time.Second, func() bool { return view.colors(64) >= 16 }) {
+			t.Fatalf("round %d: no picture (session ended: %v)", round, session.Err())
+		}
+		pump(t, session, view, 2*time.Second, func() bool { return false })
+		if round == 1 {
+			connected = heap()
+		}
+		socket.Close()
+		select {
+		case <-session.Done():
+		case <-time.After(20 * time.Second):
+			t.Fatalf("round %d: the dropped connection did not end the session", round)
+		}
+		session.Close()
+		view = nil
+		if round == 1 {
+			afterFirst = heap()
+		}
+		t.Logf("round %d: heap in use %d MiB (connected %d MiB, baseline %d MiB)", round, heap()>>20, connected>>20, baseline>>20)
+	}
+	session := connected - min(connected, baseline)
+	growth := heap() - min(heap(), afterFirst)
+	t.Logf("one connected session holds %d MiB; %d more rounds grew the heap by %d MiB", session>>20, rounds-1, growth>>20)
+	if growth > session/2 {
+		t.Fatalf("%d dropped sessions grew the heap by %d MiB; one session holds %d MiB", rounds-1, growth>>20, session>>20)
+	}
+}
+
+// TestLiveMultiMonitor asks a running session for two monitors, the second left
+// of the primary one, and then for one desktop again, and checks the picture the
+// server makes each time is the box around what was asked for.
+func TestLiveMultiMonitor(t *testing.T) {
+	config := liveEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	session, err := Open(ctx, direct, config.address, desktop.Options{
+		Username: config.user, Domain: config.domain, Password: config.password,
+		VerifyCertificate: func(string, []byte) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer session.Close()
+	view := &screen{}
+	if !pump(t, session, view, 40*time.Second, func() bool { return view.colors(64) >= 16 && session.CanResize() }) {
+		t.Fatalf("no picture or no display channel (session ended: %v)", session.Err())
+	}
+	t.Logf("the server accepts %d monitors", session.MaxMonitors())
+	if session.MaxMonitors() < 2 {
+		t.Skip("the server accepts one monitor")
+	}
+	layout := []desktop.Monitor{
+		{Width: 1280, Height: 720, Scale: 1, Primary: true},
+		{X: -1024, Y: 100, Width: 1024, Height: 768, Scale: 1},
+	}
+	if err := session.ResizeMonitors(layout); err != nil {
+		t.Fatal(err)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { w, h := session.Size(); return w == 2304 && h == 868 }) {
+		w, h := session.Size()
+		t.Fatalf("two monitors made a %dx%d desktop, want the box around them, 2304x868", w, h)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { return view.colors(64) >= 16 }) {
+		t.Fatal("the desktop of two monitors was never drawn")
+	}
+	pump(t, session, view, 6*time.Second, func() bool { return false })
+	if config.png != "" {
+		view.savePNG(t, config.png+"-monitors.png")
+	}
+	if err := session.Resize(1280, 720, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { w, h := session.Size(); return w == 1280 && h == 720 }) {
+		w, h := session.Size()
+		t.Fatalf("one desktop again made %dx%d, want 1280x720", w, h)
 	}
 }

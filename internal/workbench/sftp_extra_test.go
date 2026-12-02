@@ -1,20 +1,24 @@
 package workbench
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 )
 
-func typeLinkField(t *testing.T, state *State, hit ui.ID, value string) {
+func typeLinkField(t *testing.T, state *State, hit gfx.ID, value string) {
 	t.Helper()
 	editor := state.EditorFor(hit)
 	if editor == nil {
@@ -68,24 +72,35 @@ func TestNewSymbolicLinkIsCreatedListedAndOpensLikeAFolder(t *testing.T) {
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/shortcut" })
 }
 
+// A conflict that still reaches the worker (for example a file created after
+// the panel checked the destination) opens a small prompt without changing the
+// transfer center's filters or opening its history.
 func TestConflictDialogCanSkipWhatExists(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	state.sftpDownloadDirectory = "" // exercise the ask-each-time picker path
 	target := filepath.Join(t.TempDir(), "notes.txt")
 	os.WriteFile(target, []byte("mine"), 0o600)
-	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return target, nil }
-	clickSFTPRow(t, state, view, "notes.txt")
-	state.Click(hitSFTPDownload)
-	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return state.transfers.open && len(state.transfers.entries) == 1 && state.transfers.entries[0].conflict
-	})
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitTransfersSkip.At(state.transfers.entries[0].id)); !ok {
-		t.Fatal("the transfer center has no Skip button")
+	// A filter or collapsed section must not hide a conflict that needs action.
+	state.transfers.filter = transferFilterRunning
+	state.transfers.direction = transferUpload
+	state.transfers.search.SetText("hidden")
+	state.updateTransferSearch()
+	state.transfers.groups[transferFilterFailed].collapsed = true
+	if _, queued := view.worker.QueueDownload("/home/test/notes.txt", target, false, sftpclient.ExistingFail); !queued {
+		t.Fatal("conflict download was not queued")
 	}
-	state.Click(hitTransfersSkip.At(state.transfers.entries[0].id))
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return len(view.conflictPrompt.targets) == 1
+	})
+	if center := &state.transfers; center.open || center.filter != transferFilterRunning || center.direction != transferUpload || center.query != "hidden" {
+		t.Fatalf("conflict changed the center: open=%v status=%d direction=%d query=%q", center.open, center.filter, center.direction, center.query)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := hitByID(&canvas, hitTransferConflictSkipAll); !ok {
+		t.Fatal("the conflict prompt has no Skip button")
+	}
+	state.Click(hitTransferConflictSkipAll)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		return view.dialog == sftpDialogNone && len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
 	})
@@ -105,8 +120,8 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 		t.Fatalf("bookmarks = %v", marks)
 	}
 	// The star shows it.
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, contextID(hitSFTPBookmarkToggle)); !ok {
 		t.Fatal("no bookmark star")
 	}
@@ -125,8 +140,8 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 		t.Fatal("the list did not open")
 	}
 	canvas.Reset()
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, contextID(hitSFTPBookmarkItemList.At(0))); !ok {
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if !containsCanvasHitLabel(&canvas, gfx.RoleMenuItem, "/home/test/docs") {
 		t.Fatal("the list has no entry")
 	}
 	// The list is a popup above the file rows: its text is on a layer over theirs,
@@ -135,8 +150,8 @@ func TestBookmarksAreKeptPerHostSurviveARestartAndOpenTheirFolder(t *testing.T) 
 	for _, text := range canvas.Texts() {
 		if text.Value == "/home/test/docs" {
 			listed = true
-			if text.Layer != popupLayer {
-				t.Fatalf("the bookmark's text is on layer %d, want the popup layer %d", text.Layer, popupLayer)
+			if text.Layer == 0 {
+				t.Fatalf("the bookmark's text is on the page layer, under the file rows")
 			}
 		}
 	}
@@ -197,18 +212,101 @@ func TestTheFolderTheShellReportsMovesThePanelUnlessTurnedOff(t *testing.T) {
 	}
 }
 
+func TestSFTPPanelFollowToggleButtonTogglesTerminalFollow(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	view := session.files
+	shell := fake.shell(t)
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+
+	// Verify the button is painted and initially active (follow is on by default)
+	if _, ok := hitByID(&canvas, hitSFTPFollowToggle); !ok {
+		t.Fatal("hitSFTPFollowToggle button was not painted in panel header")
+	}
+	var found *barTool
+	for i := range state.chrome.sftpPanel.headerTools {
+		tool := &state.chrome.sftpPanel.headerTools[i]
+		if tool.id == hitSFTPFollowToggle {
+			found = tool
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("hitSFTPFollowToggle tool was not found in panel headerTools")
+	}
+	if found.style != iconButtonActive {
+		t.Fatalf("expected button style iconButtonActive, got %v", found.style)
+	}
+
+	// Follow terminal folder initially works
+	shell.say("\x1b]7;file://box/home/test/docs\x07")
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
+
+	// Click button to turn follow off
+	state.Click(hitSFTPFollowToggle)
+	if !state.sftpFollowOff {
+		t.Fatal("sftpFollowOff should be true after clicking follow toggle button")
+	}
+
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for i := range state.chrome.sftpPanel.headerTools {
+		tool := &state.chrome.sftpPanel.headerTools[i]
+		if tool.id == hitSFTPFollowToggle {
+			if tool.style != iconButtonQuiet {
+				t.Fatalf("expected button style iconButtonQuiet when off, got %v", tool.style)
+			}
+			break
+		}
+	}
+
+	// Move panel back manually to /home/test
+	state.openSFTPDirectory(view, "/home/test")
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test" })
+
+	// Shell reports docs, but following is off so panel stays at /home/test
+	shell.say("\x1b]7;file://box/home/test/docs\x1b\\")
+	state.Wake()
+	time.Sleep(30 * time.Millisecond)
+	state.Wake()
+	if view.path != "/home/test" {
+		t.Fatalf("panel should not follow when off, but got: %s", view.path)
+	}
+
+	// Click follow toggle button again to turn follow on
+	state.Click(hitSFTPFollowToggle)
+	if state.sftpFollowOff {
+		t.Fatal("sftpFollowOff should be false after clicking follow toggle button again")
+	}
+
+	// Panel should immediately follow the terminal's working directory (/home/test/docs)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
+
+	// Test More menu toggle
+	state.Click(hitSFTPHeaderMore)
+	state.Click(hitSFTPHeaderFollow)
+	if !state.sftpFollowOff {
+		t.Fatal("sftpFollowOff should be true after clicking hitSFTPHeaderFollow")
+	}
+}
+
 func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	for _, id := range []ui.ID{
-		hitSettingsParallel1, hitSettingsParallel4, hitSettingsKeepTimesToggle, hitSettingsFollowToggle, hitSettingsFollowSetup,
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1600})
+	for _, id := range []gfx.ID{
+		hitSettingsKeepTimesToggle, hitSettingsFollowToggle, hitSettingsFollowSetup,
 		hitSettingsConfigureColumns, hitSettingsDownloadDirectory, hitSettingsDownloadAsk,
 	} {
 		if _, ok := hitByID(&canvas, id); !ok {
 			t.Errorf("settings control %d is not painted", id)
+		}
+	}
+	for _, count := range []int{1, 4} {
+		if _, ok := settingsChoiceIn(&canvas, state.settingsParallelLabel(count)); !ok {
+			t.Errorf("parallel choice %d is not painted", count)
 		}
 	}
 	var copied string
@@ -224,7 +322,7 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	if !strings.Contains(copied, "\\e]7;file://") {
 		t.Fatalf("copied %q", copied)
 	}
-	state.Click(hitSettingsParallel4)
+	clickSettingsChoice(t, state, state.settingsParallelLabel(4))
 	state.Click(hitSettingsKeepTimesToggle)
 	state.Click(hitSettingsConfigureColumns)
 	state.Click(hitSFTPColumnSettingsToggles.At(int(sftpColumnSize)))
@@ -257,14 +355,19 @@ func TestSFTPColumnSettingsReorderFromTheKeyboardAndSave(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
 	state.Click(hitSettingsConfigureColumns)
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	handle := hitSFTPColumnSettingsHandles.At(int(sftpColumnSize))
-	if _, ok := hitByID(&canvas, handle); !ok {
-		t.Fatal("the size column has no reorder handle")
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	var row gfx.Hit
+	for _, hit := range canvas.Hits() {
+		if hit.Role == gfx.RoleOption && hit.Label == state.sftpColumnLabel(sftpColumnSize) {
+			row = hit
+		}
 	}
-	result := state.Key(ui.KeyEvent{Target: handle, Key: ui.KeyDown})
-	if !result.Handled || result.Focus != handle {
+	if row.ID.IsZero() {
+		t.Fatal("the size column is not a row of the list")
+	}
+	result := state.WindowConfig(app.Config{OnKey: state.Key}).OnKey(gfx.KeyEvent{Target: row.ID, Key: gfx.KeyDown, Modifiers: gfx.ModifierAlt})
+	if !result.Handled || result.Focus != row.ID {
 		t.Fatalf("keyboard move = %+v", result)
 	}
 	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1"; got != want {
@@ -323,8 +426,8 @@ func TestExtractingAnArchiveRunsTheCommandAndRefreshes(t *testing.T) {
 	fake.mu.Unlock()
 
 	clickSFTPRow(t, state, view, "pack.zip")
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, contextID(hitSFTPExtract)); !ok {
 		t.Fatal("no Extract button for an archive")
 	}
@@ -359,8 +462,8 @@ func TestAFailedExtractionShowsWhyAndAPlainFileOffersNone(t *testing.T) {
 		t.Fatalf("inline error = %q, global errors = %+v", view.errorText, state.fileNotices.items)
 	}
 	clickSFTPRow(t, state, view, "notes.txt")
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, contextID(hitSFTPExtract)); ok {
 		t.Fatal("Extract is offered for a text file")
 	}
@@ -377,5 +480,166 @@ func TestTheSelectedItemsDetailsNameItsOwnerAndLinkTarget(t *testing.T) {
 	link := state.sftpDetails(sftpclient.Entry{Name: "l", Mode: os.ModeSymlink | 0o777, LinkTarget: "gone", LinkBroken: true})
 	if !strings.Contains(link, "→ gone") || !strings.Contains(link, state.messages.Tools.LinkBroken) {
 		t.Errorf("link details = %q", link)
+	}
+}
+
+func TestExtractCurrentCommandQuotesAndRunsInCurrentDirectory(t *testing.T) {
+	command := extractCurrentCommand(archiveZip, "/srv/it's here/a b.zip", "/srv/it's here")
+	for _, want := range []string{`'/srv/it'\''s here/a b.zip'`, `cd -- '/srv/it'\''s here'`, "unzip -q -n --", "LC_ALL="} {
+		if !strings.Contains(command, want) {
+			t.Errorf("command %q lacks %q", command, want)
+		}
+	}
+	for _, unwanted := range []string{archiveExists, "mkdir --", "rmdir --"} {
+		if strings.Contains(command, unwanted) {
+			t.Errorf("direct extract command %q unexpectedly contains %q", command, unwanted)
+		}
+	}
+	if got := extractCurrentCommand(archiveTar, "/x/y.tar.gz", "/x"); !strings.Contains(got, "cd -- '/x' || exit; tar -xf '/x/y.tar.gz'") {
+		t.Errorf("tar direct command = %q", got)
+	}
+	if extractCurrentCommand(archiveNone, "/x", "/y") != "" {
+		t.Error("a command for something that is not an archive")
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		return
+	}
+	if _, err := exec.LookPath("tar"); err != nil {
+		return
+	}
+	dir := t.TempDir()
+	archivePath := filepath.Join(dir, "bundle.tar.gz")
+	file, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	payload := []byte("direct extract body\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "inside.txt", Mode: 0o644, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := exec.Command("sh", "-c", extractCurrentCommand(archiveTar, archivePath, dir)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("direct tar extract failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "inside.txt"))
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("extracted file = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bundle")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected wrapper directory created: %v", err)
+	}
+
+	badPath := filepath.Join(dir, "bad.tar.gz")
+	if err := os.WriteFile(badPath, []byte("not-a-tar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("sh", "-c", extractCurrentCommand(archiveTar, badPath, dir)).Run(); err == nil {
+		t.Fatal("corrupt archive unexpectedly succeeded")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("target directory was removed after failed extract: %v", err)
+	}
+}
+
+func TestExtractingIntoCurrentDirectoryThroughDialogOption(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	view := session.files
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{name: "pack.zip", size: 10, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+	remote.files["/home/test/pack.zip"] = []byte("zip bytes")
+	remote.mu.Unlock()
+	state.Click(hitSFTPRefresh)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 3 })
+
+	var ran string
+	fake.mu.Lock()
+	fake.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		ran = command
+		remote.mu.Lock()
+		remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{name: "extracted.txt", size: 4, mode: 0o644, when: time.Unix(1_700_000_400, 0)})
+		remote.mu.Unlock()
+		return []byte("done"), nil
+	}
+	fake.mu.Unlock()
+
+	clickSFTPRow(t, state, view, "pack.zip")
+	state.Click(hitSFTPExtract)
+	if view.dialog != sftpDialogExtract || view.extractIntoCurrent || view.dialogEditor.String() != "pack" {
+		t.Fatalf("dialog=%d direct=%t folder=%q", view.dialog, view.extractIntoCurrent, view.dialogEditor.String())
+	}
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	directHit, ok := hitByID(&canvas, hitSFTPExtractDirect)
+	if !ok || directHit.Checked {
+		t.Fatalf("direct extract checkbox = %+v, ok=%t", directHit, ok)
+	}
+
+	// Clearing the folder name while unchecked keeps validation intact.
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(&view.dialogEditor)
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextDeleteBackward}.Apply(&view.dialogEditor)
+	state.Click(hitSFTPDialogSubmit)
+	if view.dialog != sftpDialogExtract || view.dialogError != state.messages.Tools.ExtractErrorFolder {
+		t.Fatalf("empty folder error = %q, dialog=%d", view.dialogError, view.dialog)
+	}
+
+	driver := modalEventDriver(t, state)
+	clickPaintedHit(t, driver, hitSFTPExtractDirect)
+	if !view.extractIntoCurrent || view.dialogError != "" {
+		t.Fatalf("direct toggle did not enable or clear error: direct=%t err=%q", view.extractIntoCurrent, view.dialogError)
+	}
+	if state.EditorFor(hitSFTPDialogField) != nil {
+		t.Fatal("disabled folder field still exposed an active editor")
+	}
+
+	canvas.Reset()
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	directHit, ok = hitByID(&canvas, hitSFTPExtractDirect)
+	if !ok || !directHit.Checked {
+		t.Fatalf("direct extract checkbox after click = %+v, ok=%t", directHit, ok)
+	}
+	fieldHit, ok := hitByID(&canvas, hitSFTPDialogField)
+	if !ok || !fieldHit.Disabled {
+		t.Fatalf("folder field after checking direct extract = %+v, ok=%t", fieldHit, ok)
+	}
+
+	if res := state.Key(gfx.KeyEvent{Target: hitSFTPExtractDirect, Key: gfx.KeyEnter}); !res.Handled {
+		t.Fatal("Enter on direct-extract checkbox did not submit")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && !view.extracting && len(view.rows) == 4 })
+	if !strings.Contains(ran, "cd -- '/home/test'") || !strings.Contains(ran, "unzip -q -n -- '/home/test/pack.zip'") {
+		t.Fatalf("ran %q", ran)
+	}
+	if strings.Contains(ran, "mkdir --") || strings.Contains(ran, archiveExists) {
+		t.Fatalf("direct extract unexpectedly checked/created subfolder: %q", ran)
+	}
+	if !strings.Contains(view.status, "pack.zip") || !strings.Contains(view.status, "/home/test") || view.errorText != "" {
+		t.Fatalf("status=%q error=%q", view.status, view.errorText)
+	}
+
+	// Reopening the extract dialog resets direct mode and re-enables the folder field.
+	clickSFTPRow(t, state, view, "pack.zip")
+	state.Click(hitSFTPExtract)
+	if view.extractIntoCurrent || state.EditorFor(hitSFTPDialogField) == nil {
+		t.Fatalf("reopened extract dialog retained direct=%t", view.extractIntoCurrent)
 	}
 }

@@ -58,6 +58,17 @@ func TestAPackageMustCarryTheReleaseSignature(t *testing.T) {
 	if err := verifyReleasePackage(path, good); err != nil {
 		t.Fatalf("a signed package was refused: %v", err)
 	}
+	sum := sha256.Sum256(body)
+	good.Asset.SHA256 = hex.EncodeToString(sum[:])
+	good.Asset.Size = int64(len(body))
+	if err := verifyCachedPackage(path, good); err != nil {
+		t.Fatalf("a verified package was not reusable: %v", err)
+	}
+	wrongChecksum := good
+	wrongChecksum.Asset.SHA256 = strings.Repeat("0", 64)
+	if err := verifyCachedPackage(path, wrongChecksum); err == nil {
+		t.Error("a package with a different feed checksum was reused")
+	}
 
 	for name, release := range map[string]update.Release{
 		"no signature":  {Version: "1.0.0", Asset: update.Asset{Name: "motty-1.0.0-test.zip"}},
@@ -75,6 +86,9 @@ func TestAPackageMustCarryTheReleaseSignature(t *testing.T) {
 	}
 	if err := verifyReleasePackage(path, good); err == nil {
 		t.Error("a changed package was accepted")
+	}
+	if err := verifyCachedPackage(path, good); err == nil {
+		t.Error("an altered cached package was reused")
 	}
 }
 
@@ -211,6 +225,9 @@ func TestOnlyAStandardUserInstallationReplacesItself(t *testing.T) {
 		{"mac translocated", "/private/var/folders/x/AppTranslocation/ABC/d/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: writable}, KindNone, ReasonTranslocated},
 		{"linux user prefix", "/home/me/.local/bin/motty", Env{GOOS: "linux", Writable: writable, Exists: existing("/home/me/.local/share/applications/motty.desktop")}, KindLinuxPrefix, ReasonNone},
 		{"linux deb", "/usr/bin/motty", Env{GOOS: "linux", Writable: func(string) bool { return false }, Exists: existing()}, KindNone, ReasonSystemInstall},
+		{"registered deb", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindLinuxDeb, ReasonNone},
+		{"deb without polkit", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return false }}, KindLinuxDeb, ReasonAuthorizationUnavailable},
+		{"other dpkg path", "/opt/motty/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindNone, ReasonSystemInstall},
 		{"linux prefix with a space", "/home/my user/.local/bin/motty", Env{GOOS: "linux", Writable: writable, Exists: existing("/home/my user/.local/share/applications/motty.desktop")}, KindNone, ReasonNotUserInstall},
 		{"linux system package", "/usr/bin/motty", Env{GOOS: "linux", Writable: writable}, KindNone, ReasonSystemInstall},
 		{"other system", "/x/motty", Env{GOOS: "plan9"}, KindNone, ReasonNotUserInstall},
@@ -277,6 +294,49 @@ func TestCustomWindowsInstallsUseRegistrationAndWriteAccess(t *testing.T) {
 			}
 			if why == ReasonNone && (install.Kind != KindWindowsSetup || install.Root != test.dir) {
 				t.Fatalf("wrong target: %+v", install)
+			}
+		})
+	}
+}
+
+func TestOnlyAnUnmanagedWindowsPortableCopyReplacesItsExecutable(t *testing.T) {
+	base := t.TempDir()
+	user := filepath.Join(base, "AppData", "Local")
+	root := filepath.Join(base, "portable")
+	scoop := filepath.Join(base, "scoop")
+	for _, test := range []struct {
+		name, dir, registered                   string
+		marker, writable, uninstaller, manifest bool
+		wantKind                                Kind
+		wantReason                              Reason
+	}{
+		{"portable", root, "", true, true, false, false, KindWindowsPortable, ReasonNone},
+		{"without marker", root, "", false, true, false, false, KindNone, ReasonNotUserInstall},
+		{"read only", root, "", true, false, false, false, KindNone, ReasonNotWritable},
+		{"registered", root, root, true, true, true, false, KindWindowsSetup, ReasonNone},
+		{"registered without uninstaller", root, root, true, true, false, false, KindNone, ReasonNotUserInstall},
+		{"copied installer", root, "", true, true, true, false, KindNone, ReasonNotUserInstall},
+		{"scoop default", filepath.Join(scoop, "apps", "motty", "current"), "", true, true, false, false, KindNone, ReasonNotUserInstall},
+		{"scoop version", filepath.Join(scoop, "apps", "motty", "1.2.3"), "", true, true, false, false, KindNone, ReasonNotUserInstall},
+		{"scoop metadata", root, "", true, true, false, true, KindNone, ReasonNotUserInstall},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := Env{
+				GOOS: "windows", LocalAppData: user, ScoopRoots: []string{scoop},
+				Writable: func(string) bool { return test.writable },
+				IsDir:    func(path string) bool { return test.marker && path == filepath.Join(test.dir, "motty-data") },
+				Exists: func(path string) bool {
+					return (test.uninstaller && path == filepath.Join(test.dir, "Uninstall.exe")) ||
+						(test.manifest && path == filepath.Join(test.dir, "manifest.json"))
+				},
+				WindowsUserDir: test.registered,
+			}
+			install, reason := Detect(filepath.Join(test.dir, "motty.exe"), env)
+			if install.Kind != test.wantKind || reason != test.wantReason {
+				t.Fatalf("%+v, %v; want %v, %v", install, reason, test.wantKind, test.wantReason)
+			}
+			if install.Kind == KindWindowsPortable && install.Package() != update.PackagePortable {
+				t.Fatal("portable copy selected the installer")
 			}
 		})
 	}
@@ -389,6 +449,23 @@ func TestAFailedUpdateIsRememberedOnceAndTheOldProgramIsStarted(t *testing.T) {
 	if reason := TakeFailure(dir); reason != "" {
 		t.Fatalf("the failure came back: %q", reason)
 	}
+	(&Updater{Dir: dir}).clean()
+}
+
+func TestFailedDebInstallationKeepsTheDownloadAndRestartsAsTheUser(t *testing.T) {
+	dir := t.TempDir()
+	packageFile := filepath.Join(dir, "motty_1.2.3_amd64.deb")
+	if err := os.WriteFile(packageFile, []byte("download"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := false
+	job := Job{Kind: KindLinuxDeb, Dir: dir, Staged: packageFile, starter: func() error { started = true; return nil }}
+	if err := job.fail(errors.New("authorization cancelled"), true); err == nil || !started {
+		t.Fatalf("failed installation did not restart: %v, %v", err, started)
+	}
+	if _, err := os.Stat(packageFile); err != nil || TakeFailure(dir) != "authorization cancelled" {
+		t.Fatalf("download or failure reason lost: %v", err)
+	}
 }
 
 func TestAHelperThatDiesAtOnceIsReportedAndOneThatIsReadyIsNot(t *testing.T) {
@@ -405,7 +482,7 @@ func TestAHelperThatDiesAtOnceIsReportedAndOneThatIsReadyIsNot(t *testing.T) {
 			t.Fatal(err)
 		}
 		install := Install{Kind: KindLinuxPrefix, Exe: exe, Root: dir}
-		return (&Updater{Dir: filepath.Join(dir, "updates")}).Launch(Staged{Install: install, Path: dir})
+		return (&Updater{Dir: filepath.Join(dir, "updates")}).Launch(Staged{Install: install, Path: dir}, func() {})
 	}
 	if err := launch("exit 3"); err == nil || !strings.Contains(err.Error(), "exit status 3") {
 		t.Fatalf("a helper that exited at once was accepted: %v", err)

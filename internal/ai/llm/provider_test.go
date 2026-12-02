@@ -26,6 +26,15 @@ func oaText(parts ...string) string {
 	return sb.String()
 }
 
+func oaReasoning(parts ...string) string {
+	var sb strings.Builder
+	for _, p := range parts {
+		b, _ := json.Marshal(p)
+		sb.WriteString(oaData(`{"choices":[{"delta":{"reasoning_content":` + string(b) + `}}]}`))
+	}
+	return sb.String()
+}
+
 func oaFinish(reason string) string {
 	return oaData(`{"choices":[{"delta":{},"finish_reason":"`+reason+`"}]}`) +
 		oaData(`{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}`) + oaData("[DONE]")
@@ -90,6 +99,15 @@ func rsText(parts ...string) string {
 
 func rsCompleted() string {
 	return rsEv("response.completed", `"response":{"status":"completed","usage":{"input_tokens":7,"output_tokens":3}}`)
+}
+
+func rsThink(parts ...string) string {
+	s := rsEv("response.created", `"response":{"status":"in_progress"}`)
+	for _, p := range parts {
+		b, _ := json.Marshal(p)
+		s += rsEv("response.reasoning_text.delta", `"item_id":"rs_1","output_index":0,"delta":`+string(b))
+	}
+	return s
 }
 
 func rsToolItem(idx int, callID, name, args string, chunk int) string {
@@ -213,7 +231,7 @@ func TestParallelToolCalls(t *testing.T) {
 				}
 				evs := collect(t, ch)
 				done := terminal(t, evs)
-				want := []ToolCall{{"call_a", "read", args1}, {"call_b", "run", args2}}
+				want := []ToolCall{{ID: "call_a", Name: "read", Arguments: args1}, {ID: "call_b", Name: "run", Arguments: args2}}
 				if got := toolCalls(evs); !reflect.DeepEqual(got, want) || done.Kind != EventDone {
 					t.Fatalf("got %+v", evs)
 				}
@@ -232,7 +250,7 @@ func TestOpenAIToolCallsInterleavedAndEmptyArgs(t *testing.T) {
 	ch, _ := NewOpenAI(Config{BaseURL: srv.URL}).Stream(bg, simpleReq)
 	evs := collect(t, ch)
 	terminal(t, evs)
-	want := []ToolCall{{"a", "one", "{}"}, {"b", "two", `{"x":1}`}}
+	want := []ToolCall{{ID: "a", Name: "one", Arguments: "{}"}, {ID: "b", Name: "two", Arguments: `{"x":1}`}}
 	if got := toolCalls(evs); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
@@ -519,6 +537,19 @@ func TestBaseURLNormalisation(t *testing.T) {
 			t.Errorf("anthropicBase(%q) = %q, %v; want %q", c.in, got, err, c.want)
 		}
 	}
+	oaModels := []struct{ in, want string }{
+		{"", ""},
+		{"https://opencode.ai/inference/go/v1", "https://opencode.ai/inference/go/v1"},
+		{"https://opencode.ai/inference/go/v1/models", "https://opencode.ai/inference/go/v1"},
+		{"https://opencode.ai/inference/go/v1/models/", "https://opencode.ai/inference/go/v1"},
+		{"https://api.openai.com", "https://api.openai.com/v1"},
+	}
+	for _, c := range oaModels {
+		got, err := openAIModelsBase(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("openAIModelsBase(%q) = %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
 	for _, bad := range []string{"ftp://x", "not a url", "http://", "://x"} {
 		if _, err := openAIBase(bad); err == nil {
 			t.Errorf("openAIBase(%q) should fail", bad)
@@ -549,6 +580,50 @@ func TestEndpointPaths(t *testing.T) {
 				t.Errorf("%s base %q: path %v want %s", p.name, suffix, path.Load(), want)
 			}
 		}
+	}
+}
+
+func TestModelsURLSeparateFromBaseURL(t *testing.T) {
+	var chatCalled, modelsCalled bool
+	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chatCalled = true
+		if r.URL.Path != "/inference/go/openai/v1/chat/completions" {
+			t.Errorf("chat path = %q", r.URL.Path)
+		}
+		w.Write([]byte(protos[0].text("hello")))
+	}))
+	defer chatSrv.Close()
+
+	modelsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelsCalled = true
+		if r.URL.Path != "/inference/go/v1/models" {
+			t.Errorf("models path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
+	}))
+	defer modelsSrv.Close()
+
+	prov := NewOpenAI(Config{
+		BaseURL:   chatSrv.URL + "/inference/go/openai/v1",
+		ModelsURL: modelsSrv.URL + "/inference/go/v1",
+	})
+
+	list, err := prov.Models(bg)
+	if err != nil || len(list) != 1 || list[0] != "gpt-4o" {
+		t.Fatalf("Models() = %v, %v; want [gpt-4o]", list, err)
+	}
+	if !modelsCalled {
+		t.Fatal("models server was not called")
+	}
+
+	ch, err := prov.Stream(bg, simpleReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect(t, ch)
+	if !chatCalled {
+		t.Fatal("chat server was not called")
 	}
 }
 
@@ -621,6 +696,52 @@ func TestOpenAIRequestGolden(t *testing.T) {
 	 {"type":"function","function":{"name":"read","description":"read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
 	 {"type":"function","function":{"name":"noargs","parameters":{"type":"object","properties":{}}}}]
 	}`)
+}
+
+// TestOpenAIOutputCapFieldFollowsModel pins which name carries the output cap.
+// OpenAI rejects max_tokens on its o-series and gpt-5 models and names the
+// replacement in the error; every other OpenAI-compatible endpoint is sent the
+// legacy name, which is the one they document and the only one some accept.
+func TestOpenAIOutputCapFieldFollowsModel(t *testing.T) {
+	cases := []struct {
+		model string
+		field string
+	}{
+		{"gpt-4o", "max_tokens"},
+		{"gpt-4.1-mini", "max_tokens"},
+		{"gpt-3.5-turbo", "max_tokens"},
+		{"deepseek-chat", "max_tokens"},
+		{"qwen-max", "max_tokens"},
+		{"chatgpt-4o-latest", "max_tokens"},
+		{"gpt-oss-120b", "max_tokens"},
+		{"o1", "max_completion_tokens"},
+		{"o1-mini", "max_completion_tokens"},
+		{"o3-pro", "max_completion_tokens"},
+		{"o4-mini", "max_completion_tokens"},
+		{"gpt-5", "max_completion_tokens"},
+		{"gpt-5.1-codex", "max_completion_tokens"},
+		{"openai/gpt-5-mini", "max_completion_tokens"},
+		{"openai/o3", "max_completion_tokens"},
+	}
+	p := NewOpenAI(Config{BaseURL: "https://example.test/v1", APIKey: testKey}).(*openAI)
+	for _, tc := range cases {
+		body, err := p.buildBody(Request{Model: tc.model, Messages: simpleReq.Messages, MaxTokens: 1})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+		_, hasLegacy := raw["max_tokens"]
+		_, hasNew := raw["max_completion_tokens"]
+		if tc.field == "max_tokens" && (!hasLegacy || hasNew) {
+			t.Errorf("%s: body %s, want max_tokens only", tc.model, body)
+		}
+		if tc.field == "max_completion_tokens" && (!hasNew || hasLegacy) {
+			t.Errorf("%s: body %s, want max_completion_tokens only", tc.model, body)
+		}
+	}
 }
 
 func TestAnthropicRequestGolden(t *testing.T) {
@@ -748,7 +869,7 @@ func TestModelsBoundedAndMalformed(t *testing.T) {
 }
 
 func TestDefaultClientHasNoOverallTimeout(t *testing.T) {
-	c := defaultClient()
+	c := defaultClient(Config{})
 	if c.Timeout != 0 {
 		t.Fatal("default client must not set an overall timeout")
 	}
@@ -894,12 +1015,12 @@ func TestOpenAIResponsesStreams(t *testing.T) {
 		{name: "arguments only on the done item",
 			body: item("response.output_item.added", 0, `"id":"fc_1","call_id":"c1","name":"run"`) +
 				item("response.output_item.done", 0, `"id":"fc_1","call_id":"c1","name":"run","arguments":"{\"a\":1}"`) + rsCompleted(),
-			reason: "tool_calls", usage: Usage{InputTokens: 7, OutputTokens: 3}, calls: []ToolCall{{"c1", "run", `{"a":1}`}}},
+			reason: "tool_calls", usage: Usage{InputTokens: 7, OutputTokens: 3}, calls: []ToolCall{{ID: "c1", Name: "run", Arguments: `{"a":1}`}}},
 		{name: "arguments only as deltas, flushed at completion",
 			body: item("response.output_item.added", 0, `"id":"fc_1","call_id":"c1","name":"run"`) +
 				rsEv("response.function_call_arguments.delta", `"item_id":"fc_1","delta":"{\"a\""`) +
 				rsEv("response.function_call_arguments.delta", `"item_id":"fc_1","delta":":2}"`) + rsCompleted(),
-			reason: "tool_calls", usage: Usage{InputTokens: 7, OutputTokens: 3}, calls: []ToolCall{{"c1", "run", `{"a":2}`}}},
+			reason: "tool_calls", usage: Usage{InputTokens: 7, OutputTokens: 3}, calls: []ToolCall{{ID: "c1", Name: "run", Arguments: `{"a":2}`}}},
 		{name: "items named by position only",
 			body: item("response.output_item.added", 1, `"call_id":"c2","name":"two"`) +
 				item("response.output_item.added", 0, `"call_id":"c1","name":"one"`) +
@@ -907,7 +1028,7 @@ func TestOpenAIResponsesStreams(t *testing.T) {
 				item("response.output_item.done", 0, `"call_id":"c1","name":"one","arguments":""`) +
 				item("response.output_item.done", 1, `"call_id":"c2","name":"two","arguments":""`) + rsCompleted(),
 			reason: "tool_calls", usage: Usage{InputTokens: 7, OutputTokens: 3},
-			calls: []ToolCall{{"c1", "one", "{}"}, {"c2", "two", `{"k":1}`}}},
+			calls: []ToolCall{{ID: "c1", Name: "one", Arguments: "{}"}, {ID: "c2", Name: "two", Arguments: `{"k":1}`}}},
 		{name: "failed response",
 			body: rsText("a") + rsEv("response.failed", `"response":{"error":{"code":"x","message":"model overloaded"}}`), text: "a", errMsg: "model overloaded"},
 		{name: "error without a message",
@@ -956,5 +1077,36 @@ func TestOpenAIResponsesIgnoresChatCompletionsStream(t *testing.T) {
 	ch, _ := NewOpenAIResponses(Config{BaseURL: srv.URL}).Stream(bg, simpleReq)
 	if terminal(t, collect(t, ch)).Kind != EventError {
 		t.Fatal("want error")
+	}
+}
+
+func TestAnthropicStreamKeepsThinkingBlocks(t *testing.T) {
+	h := &anHandler{}
+	var got []Event
+	events := make(chan Event, 16)
+	em := &emitter{ctx: context.Background(), ch: events}
+	send := func(name, data string) {
+		if _, err := h.event(sseEvent{Name: name, Data: []byte(data)}, em); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`)
+	send("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"a"}}`)
+	send("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}`)
+	send("content_block_stop", `{"type":"content_block_stop","index":0}`)
+	send("content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque"}}`)
+	send("content_block_stop", `{"type":"content_block_stop","index":1}`)
+	close(events)
+	for ev := range events {
+		got = append(got, ev)
+	}
+	var blocks []ThinkingBlock
+	for _, ev := range got {
+		if ev.Kind == EventThinking {
+			blocks = append(blocks, *ev.Thinking)
+		}
+	}
+	if len(blocks) != 2 || blocks[0] != (ThinkingBlock{Text: "a", Signature: "sig"}) || blocks[1] != (ThinkingBlock{Redacted: true, Data: "opaque"}) {
+		t.Fatalf("thinking blocks = %+v", blocks)
 	}
 }

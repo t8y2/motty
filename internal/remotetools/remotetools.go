@@ -1,5 +1,5 @@
-// Package remotetools lists and acts on a server's processes and Docker
-// containers over an authenticated connection. Every command is fixed text;
+// Package remotetools lists and acts on a server's processes and Docker or
+// Podman containers over an authenticated connection. Every command is fixed text;
 // what varies is a number or a validated container name, never free text, so
 // nothing the server prints or the user types can become shell syntax.
 package remotetools
@@ -24,8 +24,11 @@ type Runner interface {
 var (
 	// ErrUnsupported means the server's ps does not understand the options used.
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
-	// ErrNoDocker means Docker is not installed on the server.
-	ErrNoDocker = errors.New("remotetools: docker is not installed")
+	// ErrNoContainerRuntime means the server has neither Docker nor Podman.
+	ErrNoContainerRuntime = errors.New("remotetools: neither docker nor podman is installed")
+	// ErrContainerPermission means the engine is installed but its socket
+	// refuses the login user, which a privileged run can get past.
+	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
 	// ErrNoShell means none of the supported interactive shells could start.
 	ErrNoShell = errors.New("remotetools: no supported shell inside this container")
 	// ErrMalformed means the output was not what the command prints.
@@ -40,6 +43,12 @@ type Failure struct {
 
 func (failure *Failure) Error() string { return failure.Message }
 func (failure *Failure) Unwrap() error { return failure.Err }
+
+// Is lets errors.Is(err, ErrContainerPermission) recognize an engine that
+// refused the login user's access to its socket, whichever command hit it.
+func (failure *Failure) Is(target error) bool {
+	return target == ErrContainerPermission && containerPermissionDenied(failure.Message)
+}
 
 const (
 	maxOutput    = 1 << 20
@@ -59,12 +68,16 @@ const (
 
 // Process is one line of the process table.
 type Process struct {
-	PID     int
-	User    string
-	CPU     float64 // percent of one CPU
-	Memory  float64 // percent of memory
-	Elapsed string  // running time as ps prints it
-	Command string
+	PID           int
+	ParentPID     int
+	User          string
+	State         string
+	CPU           float64 // percent of one CPU
+	Memory        float64 // percent of memory
+	ResidentBytes uint64
+	VirtualBytes  uint64
+	Elapsed       string // running time as ps prints it
+	Command       string
 	// StartIdentity is empty when this reading cannot safely identify an
 	// instance. Legacy listings deliberately remain read-only for guarded APIs.
 	StartIdentity string
@@ -108,7 +121,11 @@ func processCommand(key SortKey) string {
 // ownPipeline reports whether a command line is the listing's own: the shell
 // that runs it and the stages of its pipe would otherwise head the list.
 func ownPipeline(command string) bool {
-	return strings.Contains(command, collectorMarker) || strings.Contains(command, "/bin/ps -A -o pid= -o user= -o pcpu=") || strings.HasPrefix(command, "sort -k") ||
+	return strings.Contains(command, collectorMarker) ||
+		strings.Contains(command, "ps -e -o pid= -o ppid= -o user= -o state=") ||
+		strings.Contains(command, "/bin/ps -A -o pid= -o user= -o pcpu=") ||
+		strings.Contains(command, "/bin/ps -A -o pid= -o ppid= -o user= -o state=") ||
+		strings.HasPrefix(command, "sort -k") ||
 		strings.HasPrefix(command, "head -n ") || strings.HasPrefix(command, "cut -c1-")
 }
 
@@ -268,8 +285,8 @@ func Containers(ctx context.Context, runner Runner) ([]Container, error) {
 	}
 	if err != nil {
 		text := strings.TrimSpace(string(output))
-		if missingDockerCLI(output) {
-			return nil, ErrNoDocker
+		if missingContainerCLI(output) {
+			return nil, ErrNoContainerRuntime
 		}
 		if text == "" {
 			return nil, err
@@ -382,16 +399,16 @@ func Do(ctx context.Context, runner Runner, action Action, id string) error {
 
 // LogsCommand is the command line that follows a container's log, for the user
 // to run in their own terminal.
-func LogsCommand(id string) (string, bool) {
+func LogsCommand(runtime Runtime, id string) (string, bool) {
 	if !validName(id) {
 		return "", false
 	}
-	return "docker logs -f --tail 200 " + id, true
+	return runtime.CLI() + " logs -f --tail 200 " + id, true
 }
 
 // ShellCommand probes a fixed set of shells before opening a PTY. A shell's
 // later exit status belongs to the user and never triggers another candidate.
-func ShellCommand(ctx context.Context, runner Runner, id string) (string, error) {
+func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string) (string, error) {
 	if !containerIDPattern.MatchString(id) {
 		return "", fmt.Errorf("remotetools: %q is not a container id", id)
 	}
@@ -412,7 +429,7 @@ func ShellCommand(ctx context.Context, runner Runner, id string) (string, error)
 	for _, shell := range [...]string{"sh", "bash", "ash"} {
 		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c : 2>&1", maxOutput)
 		if err == nil {
-			return "docker exec -it " + id + " " + shell, nil
+			return runtime.CLI() + " exec -it " + id + " " + shell, nil
 		}
 		message := strings.ToLower(string(output))
 		if strings.Contains(message, "exec: \""+shell+"\"") &&

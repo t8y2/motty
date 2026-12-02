@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/flex"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
@@ -23,12 +24,6 @@ import (
 var remoteToolsHits = tree.Feature("remote-tools")
 
 var (
-	hitRemoteTabProcesses  = tree.ID(remoteToolsHits, "remote-tab-processes")
-	hitRemoteTabContainers = tree.ID(remoteToolsHits, "remote-tab-containers")
-	hitRemoteTabImages     = tree.ID(remoteToolsHits, "remote-tab-images")
-	hitRemoteTabVolumes    = tree.ID(remoteToolsHits, "remote-tab-volumes")
-	hitRemoteTabNetworks   = tree.ID(remoteToolsHits, "remote-tab-networks")
-	hitRemoteTabCompose    = tree.ID(remoteToolsHits, "remote-tab-compose")
 	hitRemoteNiceLower     = tree.ID(remoteToolsHits, "remote-nice-lower")
 	hitRemoteNiceNormal    = tree.ID(remoteToolsHits, "remote-nice-normal")
 	hitRemoteNiceHigher    = tree.ID(remoteToolsHits, "remote-nice-higher")
@@ -44,61 +39,172 @@ var (
 	hitRemoteShell         = tree.ID(remoteToolsHits, "remote-shell")
 	hitRemoteRemove        = tree.ID(remoteToolsHits, "remote-remove")
 	hitRemotePull          = tree.ID(remoteToolsHits, "remote-pull")
+	hitRemoteExport        = tree.ID(remoteToolsHits, "remote-export")
 	hitRemoteCreate        = tree.ID(remoteToolsHits, "remote-create")
 	hitRemoteRefresh       = tree.ID(remoteToolsHits, "remote-refresh")
-	hitRemoteAutoRefresh   = tree.ID(remoteToolsHits, "remote-auto-refresh")
+	hitRemoteSudo          = tree.ID(remoteToolsHits, "remote-sudo")
 	hitRemoteAutoToggle    = tree.ID(remoteToolsHits, "remote-auto-toggle")
-	hitRemoteAutoDismiss   = tree.ID(remoteToolsHits, "remote-auto-dismiss")
 	hitRemoteClose         = tree.ID(remoteToolsHits, "remote-close")
 	hitRemoteDismiss       = tree.ID(remoteToolsHits, "remote-dismiss")
-	hitRemotePrevious      = tree.ID(remoteToolsHits, "remote-previous")
-	hitRemoteNext          = tree.ID(remoteToolsHits, "remote-next")
+	hitRemoteProcessTable  = tree.ID(remoteToolsHits, "remote-process-table")
+	hitRemoteProcessScroll = tree.ID(remoteToolsHits, "remote-process-scroll")
 )
 
 // hitRemoteRowList starts the row ids: one per entry, up to the list limits.
 var hitRemoteRowList = tree.Sub(remoteToolsHits, tree.Name("remote-row"))
 var hitRemoteIntervals = tree.Sub(remoteToolsHits, tree.Name("remote-refresh-interval"))
 var hitRemoteSortColumns = tree.Sub(remoteToolsHits, tree.Name("remote-sort-column"))
-var remoteAutoScope = tree.ID(remoteToolsHits, "remote-refresh-menu")
 var (
 	hitTerminalMenuTools = tree.ID(remoteToolsHits, "terminal-menu-tools")
 	// hitRemoteToolsOpen is the command palette's entry for the dialog.
-	hitRemoteToolsOpen = tree.ID(remoteToolsHits, "remote-tools-open")
+	hitRemoteToolsOpen  = tree.ID(remoteToolsHits, "remote-tools-open")
+	hitProcessToolsOpen = tree.ID(remoteToolsHits, "process-tools-open")
 )
 
 const (
-	remoteRowsPerPage   = 12
-	remoteMaxRows       = 200
-	remoteTimeout       = 20 * time.Second
-	remoteToolbarHeight = float32(34)
+	remoteDefaultVisibleRows = 12
+	remoteMaxRows            = 200
+	remoteTimeout            = 20 * time.Second
+	remoteToolbarHeight      = float32(34)
+	// remoteToolsInlineToolbarWidth is how wide the tools' content must be for
+	// the tabs and the refresh controls to share one line.
+	remoteToolsInlineToolbarWidth = 800
 )
 
 // clickRemoteToolsOpen opens the dialog for the active session.
-func (state *State) clickRemoteToolsOpen(id ui.ID) bool {
-	if id != hitRemoteToolsOpen {
+func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
+	if id != hitRemoteToolsOpen && id != hitProcessToolsOpen {
 		return false
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.modal == modalNone {
-		state.openRemoteTools(session)
+		if id == hitProcessToolsOpen {
+			state.openToolsWindow(session)
+		} else {
+			state.openRemoteTools(session)
+		}
 	}
 	return true
 }
 
 type remoteTab uint8
 
+// The tab values are also their default: the window opens on the first tab,
+// which is the containers it is named for.
 const (
-	remoteProcesses remoteTab = iota
-	remoteContainers
+	remoteContainers remoteTab = iota
 	remoteImages
 	remoteVolumes
 	remoteNetworks
 	remoteCompose
+	remoteProcesses
 )
 
-// remoteTabHits is the control of each tab, indexed by remoteTab.
-var remoteTabHits = [...]ui.ID{
-	remoteProcesses: hitRemoteTabProcesses, remoteContainers: hitRemoteTabContainers,
-	remoteImages: hitRemoteTabImages, remoteVolumes: hitRemoteTabVolumes, remoteNetworks: hitRemoteTabNetworks, remoteCompose: hitRemoteTabCompose,
+// remoteTabChoices are the tabs in the order the switch shows them.
+var remoteTabChoices = [...]remoteTab{remoteContainers, remoteImages, remoteVolumes, remoteNetworks, remoteCompose, remoteProcesses}
+
+func (state *State) remoteTabLabel(tab remoteTab) string {
+	m := state.messages.Tools
+	switch tab {
+	case remoteProcesses:
+		return m.RemoteTabProcesses
+	case remoteImages:
+		return m.RemoteTabImages
+	case remoteVolumes:
+		return m.RemoteTabVolumes
+	case remoteNetworks:
+		return m.RemoteTabNetworks
+	case remoteCompose:
+		return m.RemoteTabCompose
+	}
+	return m.RemoteTabContainers
+}
+
+// remoteTabCache is one tab's last completed read. Switching back to a tab
+// shows it instead of reading the server again; the status line keeps the time
+// of that reading, and Refresh or auto refresh reads the objects again.
+type remoteTabCache struct {
+	attempted           bool
+	procs               []remotetools.Process
+	containers          []remotetools.Container
+	containerUsage      map[string]remotetools.ContainerUsage
+	containerUsageError string
+	compose             []remotetools.ComposeProject
+	resources           []remotetools.Resource
+	processesTruncated  bool
+	commandsTruncated   bool
+	collectedAt         time.Time
+	stale               bool
+	needsPrivilege      bool
+	failed              bool
+	status              string
+}
+
+// applyRemoteTab resets the view for the tab the page's choice already wrote.
+// A tab that has already been read is shown from its cache; only a tab that has
+// not been read runs the commands that list its objects.
+func (state *State) applyRemoteTab() {
+	view := &state.remote
+	m := state.messages.Tools
+	view.selected = ""
+	view.rows = nil
+	view.resetScroll = true
+	view.procs, view.containers, view.compose, view.resources = nil, nil, nil, nil
+	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
+	view.containerUsage, view.containerUsageError = nil, ""
+	view.processesTruncated, view.commandsTruncated = false, false
+	if view.noDocker && view.tab != remoteProcesses {
+		// Docker availability belongs to the connection, not its tab, and wins
+		// over a listing read before the engine went away. Keep the empty state
+		// until an explicit or timed refresh rechecks it.
+		state.rebuildRemoteRows()
+		view.serial++
+		view.loading, view.failed, view.status = false, true, m.RemoteErrNoDocker
+		return
+	}
+	if state.restoreRemoteTab(view.tab) {
+		state.rebuildRemoteRows()
+		state.updateRemoteSnapshotStatus()
+		return
+	}
+	state.rebuildRemoteRows()
+	state.refreshRemoteTools()
+}
+
+// restoreRemoteTab puts a tab's last read back into the view and reports
+// whether the tab has been read at all.
+func (state *State) restoreRemoteTab(tab remoteTab) bool {
+	view := &state.remote
+	cache := &view.tabCache[tab]
+	view.loading = false
+	view.procs, view.containers, view.compose, view.resources = cache.procs, cache.containers, cache.compose, cache.resources
+	view.containerUsage, view.containerUsageError = cache.containerUsage, cache.containerUsageError
+	view.processesTruncated, view.commandsTruncated = cache.processesTruncated, cache.commandsTruncated
+	view.collectedAt, view.stale = cache.collectedAt, cache.stale
+	view.needsPrivilege = cache.needsPrivilege
+	view.failed, view.status = cache.failed, cache.status
+	return cache.attempted
+}
+
+// storeRemoteTab keeps the read the view now shows, so switching away and back
+// does not run it again.
+func (state *State) storeRemoteTab(tab remoteTab) {
+	view := &state.remote
+	view.tabCache[tab] = remoteTabCache{
+		attempted: true, procs: view.procs, containers: view.containers,
+		containerUsage: view.containerUsage, containerUsageError: view.containerUsageError,
+		compose: view.compose, resources: view.resources,
+		processesTruncated: view.processesTruncated, commandsTruncated: view.commandsTruncated,
+		collectedAt: view.collectedAt, stale: view.stale, needsPrivilege: view.needsPrivilege,
+		failed: view.failed, status: view.status,
+	}
+}
+
+// bindsEngine reports whether the tab's read runs more than one container
+// command: the containers and their usage sample, or a network listing and the
+// inspect that adds each subnet. Those reads resolve the engine once; a tab
+// that runs a single command keeps it inline, which stays one command.
+func (tab remoteTab) bindsEngine() bool {
+	return tab == remoteContainers || tab == remoteNetworks
 }
 
 // kind is the Docker object kind of an images, volumes or networks tab.
@@ -114,9 +220,13 @@ func (tab remoteTab) kind() (remotetools.Kind, bool) {
 	return 0, false
 }
 
+// remoteMaxColumns is the widest table's column count: the process table keeps
+// six, and the container table adds CPU and memory to its five.
+const remoteMaxColumns = 7
+
 // remoteRow is one entry of either table, as the cells the table paints.
 type remoteRow struct {
-	cells [6]string
+	cells [remoteMaxColumns]string
 	// key identifies the entry across refreshes: the process number or the
 	// container's ID.
 	key         string
@@ -132,25 +242,91 @@ type remoteToolsView struct {
 	sort     remotetools.SortKey
 	ordering [6]components.TableSortState
 
-	procs                                 []remotetools.Process
-	containers                            []remotetools.Container
-	compose                               []remotetools.ComposeProject
-	resources                             []remotetools.Resource
-	rows                                  []remoteRow
-	selected                              string
-	page                                  int
-	pageText                              string
-	searches                              [6]remoteSearch
+	procs                  []remotetools.Process
+	containers             []remotetools.Container
+	containerUsage         map[string]remotetools.ContainerUsage
+	containerUsageError    string
+	compose                []remotetools.ComposeProject
+	resources              []remotetools.Resource
+	rows                   []remoteRow
+	selected               string
+	processColumns         [remoteMaxColumns]components.TableColumn
+	searches               [6]remoteSearch
+	processDetails         remoteProcessDetails
+	processDetailsSerial   uint64
+	containerDetails       remoteContainerDetails
+	containerDetailsSerial uint64
+	// tableHandlers, refreshHandlers and autoHandlers take the page controls'
+	// input. They are made once, not in each paint.
+	tableHandlers   ui.Handlers
+	refreshHandlers ui.Handlers
+	autoHandlers    ui.Handlers
+	// The table is a page List: one ListState per tab keeps each tab's choice
+	// and scroll, and rowDecl declares a visible row. They are made once.
+	lists      [6]ui.ListState
+	rowDecl    func(ui.ListRow)
+	rowMenu    func(*ui.MenuItems)
+	headerDraw func(*ui.DrawContext)
+	borderDraw func(*ui.DrawContext)
+	// emptyDraw and loadingDraw paint the placeholders the old table control
+	// painted: components.Empty and the centered spinner over its label.
+	emptyDraw   func(*ui.DrawContext)
+	loadingDraw func(*ui.DrawContext)
+	// paintTab is the tab the table declaration laid out; the row and header
+	// hooks read it rather than the tab a click may have switched to mid-paint.
+	paintTab remoteTab
+	// tableColumns, tableHeadings, tableHeaderCells and tableCount are what the
+	// current declaration fitted, so the header paint and row cells share them.
+	tableColumns     [remoteMaxColumns]components.TableColumn
+	tableHeadings    [remoteMaxColumns]string
+	tableHeaderCells [remoteMaxColumns]components.TableHeader
+	tableCount       int
+	tableRowHeight   float32
+	tableScroll      *ui.ScrollState
+	resetScroll      bool
+	// columnWidths points at the workbench's chosen widths for each tab. The
+	// dialog and every content window share them, so closing and reopening a
+	// surface keeps the sizes for the session.
+	columnWidths *[6]remoteTableColumnWidths
+	columnResize remoteTableColumnResize
+	// menuRow and rowMenuAt are the row a secondary press opened the context
+	// menu for; rowMenuOpen is the menu's own dismissal state.
+	menuRow     int
+	rowMenuOpen bool
+	rowMenuAt   gfx.Point
+	// The page's declaration functions are made once too: method values and
+	// closures made in each paint allocate.
+	tabLabel      func(remoteTab) string
+	autoMenu      func(*ui.MenuItems)
+	processMenu   func(*ui.MenuItems)
+	containerMenu func(*ui.MenuItems)
+	autoDraw      func(*ui.DrawContext)
+	tableDraw     func(*ui.DrawContext)
+	body, footer  func()
+	detailsAct    func(gfx.ID)
+	// ctx is the page declaration being used while the tools dialog declares
+	// itself. The stored body, footer and menu functions read it, because a
+	// closure cannot capture a paint's C beyond that paint.
+	ctx ui.C
+	// tablePressRow is the row a press took, so a release opens the process
+	// details only when it is the same row.
+	tablePressRow                         int
 	sourceTotal                           int
 	processesTruncated, commandsTruncated bool
 	searchSummary                         string
 	collectedAt                           time.Time
 	stale                                 bool
 	snapshotStatus                        string
+	// tabCache is each tab's last completed read, so switching back shows the
+	// listing instead of reading it again.
+	tabCache [6]remoteTabCache
 
 	loading  bool
 	noDocker bool
-	auto     remoteAutoRefresh
+	// needsPrivilege is set when the engine refused the login user's access to
+	// its socket, so the empty state offers the sudo switch.
+	needsPrivilege bool
+	auto           remoteAutoRefresh
 	// serial identifies the request whose answer may be applied; an answer to an
 	// older one is dropped.
 	serial uint32
@@ -160,24 +336,52 @@ type remoteToolsView struct {
 	// been read again.
 	note    string
 	failed  bool
-	columns [6]string
+	columns [remoteMaxColumns]string
 }
 
+// remoteToolsOffered reports whether a session can list processes and
+// containers: a live shell on a connected server, or on a WSL distribution,
+// which runs the same Linux commands inside it. A plain local terminal is not
+// offered them, since its own processes are already in the resource monitor.
 func (state *State) remoteToolsOffered(session *Session) bool {
-	return session.hasServer() && session.conn != nil && session.phase == sshconn.PhaseConnected && session.term != nil && session.term.live
+	if session == nil || session.conn == nil || session.phase != sshconn.PhaseConnected || session.term == nil || !session.term.live {
+		return false
+	}
+	return session.hasServer() || session.wslDistro() != ""
 }
 
 func (state *State) openRemoteTools(session *Session) {
+	state.openRemoteToolsTab(session, state.remote.tab, false)
+}
+
+func (state *State) openRemoteToolsTab(session *Session, tab remoteTab, switchTab bool) {
 	if !state.remoteToolsOffered(session) {
 		return
 	}
 	if state.options.OpenContentWindow != nil {
-		state.openRemoteToolsWindow(session)
+		state.openRemoteToolsWindowTab(session, tab, switchTab)
 		return
 	}
-	state.remote = remoteToolsView{session: session.ID, title: session.Title, tab: state.remote.tab, sort: state.remote.sort, serial: state.remote.serial + 1}
+	// Detail generations survive replacing the presentation state. Environment
+	// requests from a closed tools surface must never be accepted by a later
+	// surface that happens to use the same session and process.
+	detailsSerial := state.remote.processDetailsSerial
+	containerDetailsSerial := state.remote.containerDetailsSerial
+	state.cancelRemoteProcessCommand()
+	state.cancelRemoteProcessEnvironment()
+	state.cancelRemoteContainerEnvironment()
+	state.cancelRemoteContainerInspect()
+	state.remote = remoteToolsView{
+		session: session.ID, title: session.Title, tab: tab, sort: state.remote.sort,
+		serial: state.remote.serial + 1, processDetailsSerial: detailsSerial,
+		containerDetailsSerial: containerDetailsSerial,
+	}
 	state.modal = modalRemoteTools
 	state.refreshRemoteTools()
+}
+
+func (state *State) remoteToolsVisible() bool {
+	return state.modal == modalRemoteTools
 }
 
 func (state *State) remoteSession() (*Session, bool) {
@@ -192,79 +396,22 @@ func (state *State) remoteSession() (*Session, bool) {
 	return session, ok && session.conn != nil
 }
 
-func (state *State) clickRemoteTools(id ui.ID) {
+func (state *State) clickRemoteTools(id gfx.ID) {
 	view := &state.remote
 	m := state.messages.Tools
+	if id == hitRemoteSudo {
+		if session, ok := state.remoteSession(); ok {
+			state.toggleSudoCommands(session, true)
+		}
+		return
+	}
 	if remoteMutation(id) && (view.stale || view.loading || view.collectedAt.IsZero()) {
 		view.status, view.failed = m.RemoteRefreshRequired, true
 		return
 	}
 	switch {
-	case id == hitRemoteSearchClear:
-		state.clearRemoteSearch()
 	case id == hitRemoteClose || id == hitRemoteDismiss:
-		view.auto.enabled, view.auto.open = false, false
-		view.serial++
-		state.closeModal()
-	case id == hitRemoteAutoRefresh:
-		view.auto.open = !view.auto.open
-	case id == hitRemoteAutoDismiss:
-		view.auto.open = false
-	case id == hitRemoteAutoToggle:
-		view.auto.enabled = !view.auto.enabled
-		view.auto.restart()
-	case id.Scope() == hitRemoteIntervals:
-		if index := item(id); index >= 0 && index < len(remoteRefreshIntervals) {
-			view.auto.interval = remoteRefreshIntervals[index]
-			view.auto.enabled = true
-			view.auto.restart()
-		}
-	case id == hitRemoteTabProcesses || id == hitRemoteTabContainers || id == hitRemoteTabImages || id == hitRemoteTabVolumes || id == hitRemoteTabNetworks || id == hitRemoteTabCompose:
-		var tab remoteTab
-		for candidate, hit := range remoteTabHits {
-			if hit == id {
-				tab = remoteTab(candidate)
-			}
-		}
-		if tab != view.tab {
-			view.tab, view.selected, view.page = tab, "", 0
-			view.rows, view.pageText = nil, ""
-			view.procs, view.containers, view.compose, view.resources = nil, nil, nil, nil
-			view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
-			view.processesTruncated, view.commandsTruncated = false, false
-			state.rebuildRemoteRows()
-			if view.noDocker && tab != remoteProcesses {
-				// Docker availability belongs to the connection, not its tab.
-				// Keep the empty state until an explicit or timed refresh rechecks it.
-				view.serial++
-				view.loading, view.failed, view.status = false, true, m.RemoteErrNoDocker
-			} else {
-				state.refreshRemoteTools()
-			}
-		}
-	case state.clickRemoteTableSort(id):
-		return
-	case id == hitRemoteRefresh:
-		if !view.loading {
-			// An explicit refresh rechecks Docker as well, so an answer from
-			// before the installation does not outlive it.
-			view.noDocker = false
-			state.refreshRemoteTools()
-		}
-	case id == hitRemotePrevious:
-		if view.page > 0 {
-			view.page--
-			view.pageText = ""
-		}
-	case id == hitRemoteNext:
-		if (view.page+1)*state.remotePageSize() < len(view.rows) {
-			view.page++
-			view.pageText = ""
-		}
-	case id.Scope() == hitRemoteRowList:
-		if index := item(id); index < len(view.rows) {
-			view.selected = view.rows[index].key
-		}
+		state.closeRemoteToolsSurface()
 	case id == hitRemoteTerminate || id == hitRemoteKill:
 		process, ok := state.selectedProcess()
 		if !ok {
@@ -353,6 +500,8 @@ func (state *State) clickRemoteTools(id ui.ID) {
 		})
 	case id == hitRemotePull:
 		state.askPullImage()
+	case id == hitRemoteExport:
+		state.askExportImage()
 	case id == hitRemoteCreate:
 		state.askCreateResource()
 	case id == hitRemoteRemove && view.tab != remoteContainers:
@@ -377,7 +526,7 @@ func (state *State) clickRemoteTools(id ui.ID) {
 		state.followContainerLog(container)
 	case id == hitRemoteShell && view.tab == remoteContainers:
 		source, ok := state.remoteSession()
-		if !ok || source.host.System == sshconn.SystemWindows {
+		if !ok || commandSystem(source) == sshconn.SystemWindows {
 			view.status, view.failed = m.RemoteShellUnsupportedHost, true
 			return
 		}
@@ -387,6 +536,13 @@ func (state *State) clickRemoteTools(id ui.ID) {
 			return
 		}
 		state.openContainerShell(container)
+	case id == hitRemoteContainerDetails && view.tab == remoteContainers:
+		container, ok := state.selectedContainer()
+		if !ok {
+			view.status, view.failed = m.RemoteNeedSelection, true
+			return
+		}
+		state.openRemoteContainerDetails(container)
 	}
 }
 
@@ -401,16 +557,22 @@ func shortCommand(command string) string {
 // confirmRemote asks before something destructive; yes runs the action, and
 // either answer returns to the tools.
 func (state *State) confirmRemote(title, description, confirm string, yes func(*State)) {
-	back := func(state *State) { state.modal = modalRemoteTools }
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
 	state.openForm(formDialog{
 		title: title, description: description, submit: confirm, danger: true,
 		run: func(state *State, _ *formDialog) string {
-			state.modal = modalRemoteTools
+			state.restoreRemoteToolsSurface()
 			yes(state)
 			return ""
 		},
 		cancel: back,
 	})
+}
+
+// restoreRemoteToolsSurface returns a form or confirmation to the tools
+// surface that opened it.
+func (state *State) restoreRemoteToolsSurface() {
+	state.modal = modalRemoteTools
 }
 
 func (state *State) selectedProcess() (remotetools.Process, bool) {
@@ -435,28 +597,89 @@ func (state *State) selectedProcess() (remotetools.Process, bool) {
 // prints progress the user may want to stop.
 func (state *State) askPullImage() {
 	m := state.messages.Tools
-	back := func(state *State) { state.modal = modalRemoteTools }
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
 	state.openForm(formDialog{
 		title: m.RemotePullTitle, description: m.RemotePullDescription, submit: m.RemotePull,
 		run: func(state *State, form *formDialog) string {
 			if state.remote.stale || state.remote.loading || state.remote.collectedAt.IsZero() {
 				return m.RemoteRefreshRequired
 			}
-			command, ok := remotetools.PullCommand(strings.TrimSpace(form.value(0)))
-			if !ok {
+			reference := strings.TrimSpace(form.value(0))
+			if !remotetools.ValidReference(reference) {
 				return m.RemoteBadImage
 			}
-			session, found := state.remoteSession()
-			if !found || !state.typeRemoteCommand(session, command) {
-				return state.messages.History.StatusNotConnected
-			}
-			state.status = command
-			state.remote.serial++
-			state.finishRemoteTerminalAction()
+			state.runContainerTerminalAction(remoteImages, "",
+				func(_ context.Context, _ remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+					command, _ := remotetools.PullCommand(runtime, reference)
+					return command, nil
+				},
+				func(state *State, session *Session, command string) error {
+					if !state.typeRemoteCommand(session, command) {
+						return errors.New(state.messages.History.StatusNotConnected)
+					}
+					state.status = command
+					return nil
+				})
+			// The command is built off the window thread, and its result is
+			// applied only where the tools are on show: the form gives way to them
+			// rather than to nothing, as its cancel does.
+			back(state)
 			return ""
 		},
 		cancel: back,
 	}, formField{label: m.RemoteImageField, placeholder: m.RemoteImagePlaceholder})
+}
+
+// selectedResource is the selected image, volume or network row.
+func (state *State) selectedResource() (remotetools.Resource, bool) {
+	for _, candidate := range state.remote.resources {
+		if candidate.Key == state.remote.selected {
+			return candidate, true
+		}
+	}
+	return remotetools.Resource{}, false
+}
+
+// askExportImage asks where on the server to write the selected image, then
+// types the export into the terminal, as the pull is: an archive is as large as
+// the image and the user may want to stop it. Getting the file to this computer
+// is the Files panel's download.
+func (state *State) askExportImage() {
+	m := state.messages.Tools
+	image, ok := state.selectedResource()
+	if !ok {
+		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
+		return
+	}
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
+	form := state.openForm(formDialog{
+		title: m.RemoteExportTitle, description: m.RemoteExportDescription, submit: m.RemoteExport,
+		run: func(state *State, form *formDialog) string {
+			if state.remote.stale || state.remote.loading || state.remote.collectedAt.IsZero() {
+				return m.RemoteRefreshRequired
+			}
+			target := strings.TrimSpace(form.value(0))
+			if !remotetools.ValidSavePath(target) {
+				return m.RemoteBadExportPath
+			}
+			state.runContainerTerminalAction(remoteImages, "",
+				func(_ context.Context, _ remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+					command, _ := remotetools.SaveCommand(runtime, image.Key, target)
+					return command, nil
+				},
+				func(state *State, session *Session, command string) error {
+					if !state.typeRemoteCommand(session, command) {
+						return errors.New(state.messages.History.StatusNotConnected)
+					}
+					state.status = command
+					return nil
+				})
+			back(state)
+			return ""
+		},
+		cancel: back,
+	}, formField{label: m.RemoteExportPathField})
+	form.set(0, remotetools.SaveFileName(image.Key))
 }
 
 // askCreateResource asks for a name, then creates the volume or network.
@@ -470,7 +693,7 @@ func (state *State) askCreateResource() {
 	if kind == remotetools.Networks {
 		title, description = m.RemoteCreateNetworkTitle, m.RemoteCreateNetworkDescription
 	}
-	back := func(state *State) { state.modal = modalRemoteTools }
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
 	state.openForm(formDialog{
 		title: title, description: description, submit: m.RemoteCreate,
 		run: func(state *State, form *formDialog) string {
@@ -478,7 +701,7 @@ func (state *State) askCreateResource() {
 			if !remotetools.ValidName(name) {
 				return m.RemoteBadName
 			}
-			state.modal = modalRemoteTools
+			state.restoreRemoteToolsSurface()
 			state.runRemoteAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteCreate+" "+name), func(ctx context.Context, runner remotetools.Runner) error {
 				return remotetools.CreateResource(ctx, runner, kind, name)
 			})
@@ -497,13 +720,7 @@ func (state *State) removeSelectedResource() {
 	if !ok {
 		return
 	}
-	var resource remotetools.Resource
-	found := false
-	for _, candidate := range view.resources {
-		if candidate.Key == view.selected {
-			resource, found = candidate, true
-		}
-	}
+	resource, found := state.selectedResource()
 	if !found {
 		view.status, view.failed = m.RemoteNeedSelection, true
 		return
@@ -550,7 +767,7 @@ func (state *State) refreshRemoteTools() {
 	view.serial++
 	serial, tab, key, sourceID := view.serial, view.tab, view.sort, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(session.conn, session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
@@ -560,37 +777,69 @@ func (state *State) refreshRemoteTools() {
 			containers []remotetools.Container
 			compose    []remotetools.ComposeProject
 			resources  []remotetools.Resource
+			usages     []remotetools.ContainerUsage
+			usageErr   error
 			err        error
 		)
-		if kind, isResource := tab.kind(); isResource {
-			resources, err = remotetools.Resources(ctx, runner, kind)
-		} else if tab == remoteCompose {
-			compose, err = remotetools.Compose(ctx, runner)
-		} else if tab == remoteProcesses {
-			snapshot, err = remotetools.ReadSafeProcessSnapshot(ctx, runner, key)
-			procs = snapshot.Processes
-		} else {
-			containers, err = remotetools.Containers(ctx, runner)
+		// A read that runs several container commands resolves the engine once,
+		// instead of running the discovery chain — and on a WSL distribution
+		// whose Docker Desktop CLI reaches no engine, two failed version probes —
+		// before each one.
+		if tab.bindsEngine() {
+			runner, _, err = remotetools.ResolveEngine(ctx, runner)
+		}
+		if err == nil {
+			if kind, isResource := tab.kind(); isResource {
+				resources, err = remotetools.Resources(ctx, runner, kind)
+			} else if tab == remoteCompose {
+				compose, err = remotetools.Compose(ctx, runner)
+			} else if tab == remoteProcesses {
+				snapshot, err = remotetools.ReadSafeProcessSnapshot(ctx, runner, key)
+				procs = snapshot.Processes
+			} else {
+				// The list and its usage sample are independent commands; one
+				// stats sample can take seconds, so both are read at once.
+				var waiting sync.WaitGroup
+				waiting.Add(2)
+				go func() {
+					defer waiting.Done()
+					containers, err = remotetools.Containers(ctx, runner)
+				}()
+				go func() {
+					defer waiting.Done()
+					usages, usageErr = remotetools.ContainerUsages(ctx, runner)
+				}()
+				waiting.Wait()
+			}
 		}
 		collectedAt := time.Now()
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
-			if view.serial != serial || view.session != sourceID || view.tab != tab || state.modal != modalRemoteTools {
+			if view.serial != serial || view.session != sourceID || view.tab != tab || !state.remoteToolsVisible() {
 				return
 			}
 			view.loading = false
 			if tab != remoteProcesses {
-				view.noDocker = errors.Is(err, remotetools.ErrNoDocker)
+				view.noDocker = errors.Is(err, remotetools.ErrNoContainerRuntime)
 			}
+			view.needsPrivilege = tab != remoteProcesses && errors.Is(err, remotetools.ErrContainerPermission)
 			if err != nil {
 				view.failed, view.status = true, state.remoteErrorText(err)
 				view.stale = !view.collectedAt.IsZero()
 				state.updateRemoteSnapshotStatus()
 				state.rebuildRemoteRows()
+				state.storeRemoteTab(tab)
 				return
 			}
 			view.collectedAt, view.stale = collectedAt, false
 			view.procs, view.containers, view.compose, view.resources = procs, containers, compose, resources
+			view.containerUsage, view.containerUsageError = nil, ""
+			if tab == remoteContainers {
+				view.containerUsage = mergeContainerUsage(containers, usages)
+				if usageErr != nil {
+					view.containerUsageError = state.remoteErrorText(usageErr)
+				}
+			}
 			view.processesTruncated, view.commandsTruncated = snapshot.Truncated, snapshot.CommandsTruncated
 			state.updateRemoteSnapshotStatus()
 			state.rebuildRemoteRows()
@@ -614,9 +863,13 @@ func (state *State) refreshRemoteTools() {
 			default:
 				view.status = fmt.Sprintf(m.RemoteLoadedFmt, len(view.rows))
 			}
+			if view.containerUsageError != "" && view.sourceTotal > 0 {
+				view.status += " · " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
+			}
 			if view.note != "" {
 				view.status, view.note = view.note+" "+view.status, ""
 			}
+			state.storeRemoteTab(tab)
 		})
 	}()
 }
@@ -635,14 +888,14 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	view.serial++
 	serial, tab, sourceID := view.serial, view.tab, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(session.conn, session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
 		err := action(ctx, runner)
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
-			if view.serial != serial || view.session != sourceID || view.tab != tab || state.modal != modalRemoteTools {
+			if view.serial != serial || view.session != sourceID || view.tab != tab || !state.remoteToolsVisible() {
 				return
 			}
 			if err != nil {
@@ -660,6 +913,15 @@ func (state *State) runRemoteAction(done string, action func(context.Context, re
 	}()
 }
 
+func (state *State) closeRemoteToolsSurface() {
+	state.remote.auto.enabled, state.remote.auto.open = false, false
+	state.remote.tablePressRow = -1
+	state.closeRemoteProcessDetails()
+	state.closeRemoteContainerDetails()
+	state.remote.serial++
+	state.closeModal()
+}
+
 func (state *State) remoteErrorText(err error) string {
 	m := state.messages.Tools
 	var failure *remotetools.Failure
@@ -668,11 +930,17 @@ func (state *State) remoteErrorText(err error) string {
 		return m.RemoteProcessChanged
 	case errors.Is(err, remotetools.ErrProcessUnverifiable):
 		return m.RemoteProcessUnverifiable
+	case errors.Is(err, remotetools.ErrProcessEnvironmentUnsupported):
+		return m.RemoteProcessEnvironmentUnsupported
+	case errors.Is(err, remotetools.ErrProcessEnvironmentUnreadable):
+		return m.RemoteProcessEnvironmentUnreadable
+	case errors.Is(err, remotetools.ErrProcessEnvironmentTooLarge):
+		return m.RemoteProcessEnvironmentTooLarge
 	case errors.Is(err, remotetools.ErrNoCompose):
 		return m.RemoteErrNoCompose
 	case errors.Is(err, remotetools.ErrComposeListUnsupported):
 		return m.RemoteErrComposeListUnsupported
-	case errors.Is(err, remotetools.ErrNoDocker):
+	case errors.Is(err, remotetools.ErrNoContainerRuntime):
 		return m.RemoteErrNoDocker
 	case errors.Is(err, remotetools.ErrNoShell):
 		return m.RemoteErrNoShell
@@ -685,6 +953,44 @@ func (state *State) remoteErrorText(err error) string {
 }
 
 func (state *State) openContainerShell(container remotetools.Container) {
+	state.runContainerTerminalAction(remoteContainers, container.ID,
+		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+		},
+		func(state *State, session *Session, command string) error {
+			return state.openRemoteContainerTab(session.ID, container.Name, command)
+		})
+}
+
+// followContainerLog types the log command into the session's terminal, where
+// the user can read, scroll and stop it as they would any command.
+func (state *State) followContainerLog(container remotetools.Container) {
+	state.runContainerTerminalAction(remoteContainers, container.ID,
+		func(_ context.Context, _ remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+			command, ok := remotetools.LogsCommand(runtime, container.ID)
+			if !ok {
+				return "", fmt.Errorf("remotetools: %q is not a container id", container.ID)
+			}
+			return command, nil
+		},
+		func(state *State, session *Session, command string) error {
+			if !state.typeRemoteCommand(session, command) {
+				return errors.New(state.messages.History.StatusNotConnected)
+			}
+			state.status = fmt.Sprintf(state.messages.Tools.RemoteLogsFmt, container.Name)
+			return nil
+		})
+}
+
+// runContainerTerminalAction finds the container engine the server runs, builds
+// a terminal command for it off the window thread, and applies the command
+// where the tab's selection still holds. An empty selected means the action
+// does not target a row.
+func (state *State) runContainerTerminalAction(
+	tab remoteTab, selected string,
+	build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, error),
+	apply func(*State, *Session, string) error,
+) {
 	view := &state.remote
 	session, ok := state.remoteSession()
 	if !ok {
@@ -693,22 +999,32 @@ func (state *State) openContainerShell(container remotetools.Container) {
 	view.serial++
 	serial, sourceID := view.serial, session.ID
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
-	runner := remotetools.ForSystem(session.conn, session.host.System.String())
+	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
-		command, err := remotetools.ShellCommand(ctx, runner, container.ID)
+		var command string
+		// A container action may inspect and try several shells; resolve the
+		// engine once for all of them instead of once per command.
+		runner, runtime, err := remotetools.ResolveEngine(ctx, runner)
+		if err == nil {
+			command, err = build(ctx, runner, runtime)
+		}
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
-			if state.modal != modalRemoteTools || view.serial != serial || view.session != sourceID || view.tab != remoteContainers {
+			if !state.remoteToolsVisible() || view.serial != serial || view.session != sourceID || view.tab != tab {
 				return
 			}
 			view.loading = false
-			if view.selected != container.ID || state.activeSessionID != sourceID {
+			if selected != "" && view.selected != selected || state.activeSessionID != sourceID {
 				return
 			}
 			if err == nil {
-				err = state.openRemoteContainerTab(sourceID, container.Name, command)
+				if session, found := state.remoteSession(); found {
+					err = apply(state, session, command)
+				} else {
+					err = errors.New(state.messages.History.StatusNotConnected)
+				}
 			}
 			if err != nil {
 				view.failed, view.status = true, state.remoteErrorText(err)
@@ -720,32 +1036,19 @@ func (state *State) openContainerShell(container remotetools.Container) {
 	}()
 }
 
-// followContainerLog types the log command into the session's terminal, where
-// the user can read, scroll and stop it as they would any command.
-func (state *State) followContainerLog(container remotetools.Container) {
-	session, ok := state.remoteSession()
-	command, valid := remotetools.LogsCommand(container.ID)
-	if !ok || !valid || !state.typeRemoteCommand(session, command) {
-		return
-	}
-	state.status = fmt.Sprintf(state.messages.Tools.RemoteLogsFmt, container.Name)
-	state.remote.serial++
-	state.finishRemoteTerminalAction()
-}
-
 func (state *State) rebuildRemoteRows() {
 	view := &state.remote
 	view.rows = view.rows[:0]
 	if view.tab == remoteProcesses {
 		for _, process := range view.procs {
-			view.rows = append(view.rows, remoteRow{key: remotetools.ProcessKey(process), cells: [6]string{
+			view.rows = append(view.rows, remoteRow{key: remotetools.ProcessKey(process), cells: [remoteMaxColumns]string{
 				strconv.Itoa(process.PID), process.User, strconv.FormatFloat(process.CPU, 'f', 1, 64),
 				strconv.FormatFloat(process.Memory, 'f', 1, 64), process.Elapsed, process.Command,
 			}})
 		}
 	} else if view.tab == remoteCompose {
 		for _, project := range view.compose {
-			view.rows = append(view.rows, remoteRow{key: project.Name, cells: [6]string{project.Name, project.Status, project.ConfigFiles}})
+			view.rows = append(view.rows, remoteRow{key: project.Name, cells: [remoteMaxColumns]string{project.Name, project.Status, project.ConfigFiles}})
 		}
 	} else if _, isResource := view.tab.kind(); isResource {
 		for _, resource := range view.resources {
@@ -755,182 +1058,18 @@ func (state *State) rebuildRemoteRows() {
 		}
 	} else {
 		for _, container := range view.containers {
-			view.rows = append(view.rows, remoteRow{key: container.ID, cells: [6]string{
-				container.Name, container.Image, container.State, container.Status, container.ID,
+			cpu, memory := "—", "—"
+			if usage, ok := view.containerUsage[container.ID]; ok {
+				cpu = formatContainerCPU(usage.CPUPercent)
+				memory = usage.MemoryUsed + " / " + usage.MemoryLimit
+			}
+			view.rows = append(view.rows, remoteRow{key: container.ID, cells: [remoteMaxColumns]string{
+				container.Name, container.Image, cpu, memory, container.State, container.ID, container.Status,
 			}})
 		}
 	}
 	state.filterRemoteRows()
 	state.sortRemoteRows()
-	if view.page*state.remotePageSize() >= len(view.rows) {
-		view.page = 0
-	}
-	view.pageText = ""
-}
-
-func (state *State) paintRemoteTools(canvas *ui.Canvas, viewport ui.Rect) {
-	theme := state.Theme()
-	_, ok := state.remoteSession()
-	if !ok {
-		state.closeModal()
-		return
-	}
-	tableHeight := components.TableHeaderHeight(theme) + remoteRowsPerPage*components.TableRowHeight(theme)
-	dialog := components.BeginDialog(canvas, theme, viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitRemoteDismiss, CloseID: hitRemoteClose, InitialFocusID: hitRemoteRefresh,
-		ContentSize: ui.Size{Width: 940}, FitBody: true, BodyHeight: 52 + tableHeight + 34 + remoteSearchHeight,
-	})
-	layout := dialog.Begin("", "")
-	state.paintRemoteToolsBody(canvas, layout.Body)
-	actions, count := state.remoteToolActions()
-	dialog.Actions(layout, actions[:count]...)
-	state.paintRemoteRefreshMenu(canvas)
-	dialog.End()
-}
-
-func (state *State) paintRemoteToolsBody(canvas *ui.Canvas, bounds ui.Rect) {
-	m, pal, theme := state.messages.Tools, state.pal, state.Theme()
-	view := &state.remote
-	pageSize := state.remotePageSize()
-	tableHeight := components.TableHeaderHeight(theme) + float32(pageSize)*components.TableRowHeight(theme)
-	tabs := [...]components.SegmentOption{
-		{ID: hitRemoteTabProcesses, Label: m.RemoteTabProcesses},
-		{ID: hitRemoteTabContainers, Label: m.RemoteTabContainers},
-		{ID: hitRemoteTabImages, Label: m.RemoteTabImages},
-		{ID: hitRemoteTabVolumes, Label: m.RemoteTabVolumes},
-		{ID: hitRemoteTabNetworks, Label: m.RemoteTabNetworks},
-		{ID: hitRemoteTabCompose, Label: m.RemoteTabCompose},
-	}
-	selectedTab := remoteTabHits[view.tab]
-	// Tabs and refresh controls share the toolbar; sorting belongs to the table.
-	pages := (len(view.rows) + pageSize - 1) / pageSize
-	status := view.status
-	missingDocker := view.noDocker && view.tab != remoteProcesses && view.collectedAt.IsZero()
-	if view.loading && len(view.rows) == 0 && !missingDocker {
-		status = ""
-	}
-	if missingDocker && !view.loading {
-		status = ""
-	}
-	color := pal.muted
-	if view.failed {
-		color = pal.danger
-	}
-	var tabsSlot, refreshSlot, tableSlot, pagesSlot, searchSlot flex.Box
-	f := state.partLayout.Begin(canvas, theme, bounds)
-	stacked := bounds.Width < 800
-	f.Column().Fill().Children(func() {
-		f.Row().Height(remoteToolbarHeight).Shrink(0).Gap(12).Children(func() {
-			// In a window too narrow for both they share the line instead of overlapping.
-			tabsSlot = f.Slot().Width(600).Shrink(1)
-			f.Spacer()
-			if !stacked {
-				refreshSlot = f.Slot().Width(174).Shrink(0)
-			}
-		})
-		if stacked {
-			f.Row().Height(remoteToolbarHeight).Shrink(0).MarginSides(8, 0, 0, 0).Children(func() {
-				f.Spacer()
-				refreshSlot = f.Slot().Width(174).Height(remoteToolbarHeight)
-			})
-		}
-		searchSlot = f.Slot().Height(remoteSearchHeight).Shrink(0).MarginSides(8, 0, 0, 0)
-		tableSlot = f.Slot().Height(tableHeight).Shrink(0).MarginSides(4, 0, 0, 0)
-		f.Row().Height(30).Shrink(0).Items(flex.Center).MarginSides(6, 0, 0, 0).Children(func() {
-			f.Text(status).FontSize(metrics.FontSizeS).Weight(ui.WeightMedium).Color(color).Ellipsis().Grow(1).MarginSides(0, 0, 0, 2)
-			if len(view.rows) > pageSize {
-				pagesSlot = f.Slot().Width(250).Height(30).Shrink(0)
-			}
-		})
-	})
-	f.End()
-
-	components.BeginSegmentedControl(canvas, theme, tabsSlot.Rect(), tabs[:], selectedTab).Paint()
-	state.paintRemoteRefresh(canvas, refreshSlot.Rect())
-	state.paintRemoteSearch(canvas, searchSlot.Rect())
-	if missingDocker {
-		state.paintRemoteDockerEmpty(canvas, tableSlot.Rect())
-		return
-	}
-	if view.loading && len(view.rows) == 0 {
-		state.paintRemoteToolsLoading(canvas, tableSlot.Rect())
-		return
-	}
-
-	var columns []components.TableColumn
-	var headings []string
-	if view.tab == remoteProcesses {
-		columns = []components.TableColumn{{Width: 70, Alignment: components.TableAlignRight}, {Width: 110}, {Width: 76, Alignment: components.TableAlignRight}, {Width: 86, Alignment: components.TableAlignRight}, {Width: 110}, {Width: 0}}
-		view.columns = [6]string{m.RemoteColPID, m.RemoteColUser, m.RemoteColCPU, m.RemoteColMemory, m.RemoteColTime, m.RemoteColCommand}
-		headings = view.columns[:6]
-	} else if view.tab == remoteCompose {
-		columns = []components.TableColumn{{Width: 220}, {Width: 200}, {Width: 0}}
-		view.columns = [6]string{m.RemoteColName, m.RemoteColStatus, m.RemoteColConfig}
-		headings = view.columns[:3]
-	} else if view.tab == remoteImages {
-		columns = []components.TableColumn{{Width: 470}, {Width: 150}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
-		view.columns = [6]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated}
-		headings = view.columns[:4]
-	} else if view.tab == remoteVolumes {
-		columns = []components.TableColumn{{Width: 470}, {Width: 150}, {Width: 0}}
-		view.columns = [6]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
-		headings = view.columns[:3]
-	} else if view.tab == remoteNetworks {
-		columns = []components.TableColumn{{Width: 300}, {Width: 160}, {Width: 150}, {Width: 0}}
-		view.columns = [6]string{m.RemoteColName, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
-		headings = view.columns[:4]
-	} else {
-		columns = []components.TableColumn{{Width: 200}, {Width: 220}, {Width: 90}, {Width: 200}, {Width: 0}}
-		view.columns = [6]string{m.RemoteColName, m.RemoteColImage, m.RemoteColState, m.RemoteColStatus, m.RemoteColID}
-		headings = view.columns[:5]
-	}
-	var headerCells [6]components.TableHeader
-	order := view.tableSort()
-	for i, heading := range headings {
-		headerCells[i] = components.TableHeader{ID: remoteTableHeaderID(view.tab, i), Label: heading, Disabled: view.loading, FocusableWhenDisabled: true, Description: m.RemoteSortAction}
-		if order.Direction != components.TableSortNone && order.Column == i {
-			headerCells[i].Sort = order.Direction
-			if order.Direction == components.TableSortAscending {
-				headerCells[i].Description = m.RemoteSortAscending
-			} else {
-				headerCells[i].Description = m.RemoteSortDescending
-			}
-		}
-	}
-	components.FitSortableTableHeadings(canvas, theme, columns, headerCells[:len(headings)])
-	if state.remoteWindow != nil {
-		// Keep the last column visible as a native window is narrowed; fixed
-		// desktop widths otherwise consume all space before reaching it.
-		var fixed float32
-		for _, column := range columns[:len(columns)-1] {
-			fixed += column.Width
-		}
-		available := max(bounds.Width-120, 0)
-		if fixed > available {
-			for i := range columns[:len(columns)-1] {
-				columns[i].Width *= available / fixed
-			}
-		}
-	}
-	table := components.BeginTable(canvas, theme, tableSlot.Rect(), columns)
-	table.SortableHeader(headerCells[:len(headings)])
-	start := view.page * pageSize
-	end := min(start+pageSize, len(view.rows))
-	for index := start; index < end; index++ {
-		row := &view.rows[index]
-		table.Row(hitRemoteRowList.At(index), row.cells[:len(headings)], row.key == view.selected)
-	}
-
-	if len(view.rows) > pageSize {
-		if view.pageText == "" {
-			view.pageText = strconv.Itoa(view.page+1) + "/" + strconv.Itoa(pages)
-		}
-		pagination := components.BeginPagination(canvas, theme, pagesSlot.Rect())
-		pagination.AddPrevious(hitRemotePrevious, state.messages.KnownHostsPrevious, view.page == 0)
-		pagination.AddPage(ui.ID{}, view.pageText, true)
-		pagination.AddNext(hitRemoteNext, state.messages.KnownHostsNext, view.page+1 >= pages)
-	}
 }
 
 func (state *State) remoteToolActions() (actions [8]components.ButtonAction, count int) {
@@ -958,22 +1097,66 @@ func (state *State) remoteToolActions() (actions [8]components.ButtonAction, cou
 	} else if _, isResource := view.tab.kind(); isResource {
 		if view.tab == remoteImages {
 			add(components.ButtonAction{ID: hitRemotePull, Label: m.RemotePull, Variant: components.ButtonOutline})
+			_, selected := state.selectedResource()
+			add(components.ButtonAction{ID: hitRemoteExport, Label: m.RemoteExport, Variant: components.ButtonOutline, Disabled: !selected})
 		} else {
 			add(components.ButtonAction{ID: hitRemoteCreate, Label: m.RemoteCreate, Variant: components.ButtonOutline})
 		}
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
-	} else {
+	} else if view.tab == remoteContainers {
+		container, selected := state.selectedContainer()
+		add(components.ButtonAction{ID: hitRemoteContainerDetails, Label: m.RemoteContainerDetails, Variant: components.ButtonOutline, Disabled: !selected})
 		add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonOutline})
 		add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonOutline})
 		add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
 		add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonOutline})
-		container, selected := state.selectedContainer()
-		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonOutline, Disabled: !selected || !container.Running() || view.loading || !connected || source.host.System == sshconn.SystemWindows})
+		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonOutline, Disabled: !selected || !container.Running() || view.loading || !connected || commandSystem(source) == sshconn.SystemWindows})
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
 	}
 	for i := 1; i < count; i++ {
+		if actions[i].ID == hitRemoteContainerDetails {
+			continue
+		}
 		actions[i].Disabled = actions[i].Disabled || view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker && view.tab != remoteProcesses
 		actions[i].Disabled = actions[i].Disabled || processBlocked
 	}
 	return actions, count
+}
+
+// mergeContainerUsage keys one docker stats sample by the container ID the
+// listing uses. docker prints the same short ID as ps, but the match accepts
+// either side being the truncated form so a daemon that prints longer IDs
+// still joins its figures to the right row.
+func mergeContainerUsage(
+	containers []remotetools.Container,
+	usages []remotetools.ContainerUsage,
+) map[string]remotetools.ContainerUsage {
+	if len(containers) == 0 || len(usages) == 0 {
+		return nil
+	}
+	merged := make(map[string]remotetools.ContainerUsage, min(len(containers), len(usages)))
+	for _, usage := range usages {
+		for _, container := range containers {
+			if containerIDsMatch(container.ID, usage.ID) {
+				merged[container.ID] = usage
+				break
+			}
+		}
+	}
+	return merged
+}
+
+func containerIDsMatch(a, b string) bool {
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// formatContainerCPU prints docker stats' CPU figure without its percent sign,
+// so the sortable column reads as one number, as the process table's does.
+func formatContainerCPU(percent float64) string {
+	return strconv.FormatFloat(percent, 'f', 2, 64)
+}
+
+// containerPercent is the figure as docker stats prints it, with its sign.
+func containerPercent(percent float64) string {
+	return formatContainerCPU(percent) + "%"
 }

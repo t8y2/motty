@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"github.com/vivaui/viva/leaks"
 	"io"
+	"motty/internal/shellkind"
+	"motty/internal/termsize"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +24,9 @@ const (
 	maxPendingOutput = 1 << 20
 	// maxPendingInput is how much typed or pasted input may wait to be written.
 	maxPendingInput = 4 << 20
+	// resizeInterval bounds PTY redraws during a window drag while keeping the
+	// program up to date even when the window never pauses at one size.
+	resizeInterval = time.Second / 60
 )
 
 // ArgsFor is how an interactive session starts the chosen program: Git Bash
@@ -41,11 +47,24 @@ func ArgsFor(program string) []string {
 type Config struct {
 	// Cols and Rows are the terminal size in cells.
 	Cols, Rows int
+	// PixelWidth and PixelHeight are the text area in device pixels, the pty
+	// window size's own pixel fields. Zero means the terminal has not measured
+	// its font; a pty is then created without a pixel size rather than with a
+	// guess.
+	PixelWidth, PixelHeight int
 	// Shell is the program to run. Empty means the platform's default shell.
 	Shell string
+	// FallbackShells are alternative shells to try if starting Shell is blocked
+	// by system policy or permissions (for example Windows AppLocker or
+	// Software Restriction Policies blocking powershell.exe).
+	FallbackShells []string
 	// Args starts a specific local executable without interpreting a shell
 	// command. Nil preserves the platform's normal interactive shell behavior.
 	Args []string
+	// UserArgs are arguments the user chose for this program. They follow the
+	// program's own startup arguments (Args, or a login shell's -l on Unix); a
+	// PowerShell that stays interactive keeps Motty's directory reports.
+	UserArgs []string
 	// Dir is the working directory. Empty means the user's home directory.
 	Dir string
 	// DirectoryToken enables prompt directory reports for supported local shells.
@@ -55,6 +74,9 @@ type Config struct {
 	// login shell with directory reports (Shell "wsl:<distribution>"). Empty
 	// starts the distribution's own login shell untouched.
 	WSLScript string
+	// WSLUser and WSLDirectory override the distribution's default user and
+	// starting folder. WSLDirectory is a Linux path; Dir is a Windows path.
+	WSLUser, WSLDirectory string
 	// Env is added to the environment the shell inherits.
 	Env []string
 	// Notify is called after output arrives and when the shell ends, from any
@@ -67,8 +89,15 @@ type backend struct {
 	// io is the terminal's master side: read what the program prints, write what
 	// the user types.
 	io io.ReadWriteCloser
-	// resize tells the program the terminal size in cells.
-	resize func(cols, rows int)
+	// program is the executable that actually started, when the backend chose
+	// a default or fallback shell.
+	program string
+	// foreground reads the argv of the program the user is looking at. Nil
+	// where the platform cannot tell.
+	foreground func() ([]string, bool)
+	// resize tells the program the terminal size: the grid in cells and the
+	// text area in pixels, where the platform's pty carries them.
+	resize func(size termsize.Size)
 	// wait blocks until the program has ended and returns its exit status.
 	wait func() (status int, err error)
 	// hangup asks the program to end; kill makes sure it does.
@@ -99,10 +128,22 @@ type Shell struct {
 	input   chan []byte
 	pending int
 	closed  bool
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
+
+	resizeWake chan struct{}
+	resizeMu   sync.Mutex
+	want, cur  termsize.Size
+
+	kind shellkind.Kind
 }
 
+// Kind is the family of the shell this session runs, Unknown when the program is
+// not a shell Start recognizes.
+func (shell *Shell) Kind() shellkind.Kind { return shell.kind }
+
 // liveShells counts shells that were started and not yet closed: each holds a
-// pty and three goroutines until Close.
+// pty and four goroutines until Close.
 var liveShells = leaks.New("local shells")
 
 // Start launches the shell. It returns once the process is running.
@@ -112,18 +153,73 @@ func Start(config Config) (*Shell, error) {
 		return nil, err
 	}
 	liveShells.Acquire()
-	shell := &Shell{b: b, notify: config.Notify, done: make(chan struct{}), readDone: make(chan struct{}), input: make(chan []byte, 256)}
+	size := termsize.Size{Cols: max(config.Cols, 1), Rows: max(config.Rows, 1), PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight}
+	kind := kindOf(config)
+	if b.program != "" {
+		kind = shellkind.FromProgram(b.program)
+	}
+	shell := &Shell{
+		b: b, notify: config.Notify, done: make(chan struct{}), readDone: make(chan struct{}),
+		input: make(chan []byte, 256), kind: kind,
+		resizeWake: make(chan struct{}, 1),
+		want:       size, cur: size,
+	}
 	shell.space = sync.NewCond(&shell.mu)
 	go shell.readLoop()
 	go shell.writeLoop()
+	go shell.resizeLoop()
 	go shell.wait()
 	return shell, nil
 }
 
 func (shell *Shell) wake() {
+	if watch := shell.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if shell.notify != nil {
 		shell.notify()
 	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (shell *Shell) WatchOutput(fn func()) {
+	if fn == nil {
+		shell.watch.Store(nil)
+		shell.mu.Lock()
+		pending := len(shell.data) > 0
+		shell.mu.Unlock()
+		if pending && shell.notify != nil {
+			shell.notify()
+		}
+		return
+	}
+	shell.watch.Store(&fn)
+	shell.mu.Lock()
+	pending := len(shell.data) > 0
+	shell.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-shell.done:
+		fn()
+	default:
+	}
+}
+
+// kindOf names the shell Start runs, from the program alone: the arguments only
+// shape how it starts, and the integration shim on Unix starts Bash or Zsh
+// through sh.
+func kindOf(config Config) shellkind.Kind {
+	program := config.Shell
+	if program == "" {
+		program = defaultShell()
+	}
+	return shellkind.FromProgram(program)
 }
 
 // readLoop moves the program's output into the buffer. It blocks while the
@@ -155,8 +251,48 @@ func (shell *Shell) writeLoop() {
 	for data := range shell.input {
 		shell.mu.Lock()
 		shell.pending -= len(data)
+		ended := shell.closed || shell.finished
 		shell.mu.Unlock()
+		if ended {
+			return
+		}
+		// Input starts at the latest size. The actual write holds no resize
+		// lock: a program that stops reading input can still be resized.
+		shell.flushResize()
 		if _, err := shell.b.io.Write(data); err != nil {
+			return
+		}
+	}
+}
+
+func (shell *Shell) resizeLoop() {
+	var timer *time.Timer
+	var resizeReady <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		select {
+		case _, ok := <-shell.resizeWake:
+			if !ok {
+				return
+			}
+			// Keep the first deadline. Resetting it for every motion would
+			// leave full-screen programs frozen until the drag ends.
+			if resizeReady == nil {
+				if timer == nil {
+					timer = time.NewTimer(resizeInterval)
+				} else {
+					timer.Reset(resizeInterval)
+				}
+				resizeReady = timer.C
+			}
+		case <-resizeReady:
+			resizeReady = nil
+			shell.flushResize()
+		case <-shell.done:
 			return
 		}
 	}
@@ -217,12 +353,59 @@ func (shell *Shell) Write(p []byte) bool {
 	}
 }
 
-// Resize tells the program the terminal size in cells.
-func (shell *Shell) Resize(cols, rows int) {
-	if cols < 1 || rows < 1 {
+// ForegroundArgs is the argv of the program in front in this terminal: the
+// foreground process group on Unix, the newest program the shell started on
+// Windows. The shell itself is what it reports while a prompt is waiting. ok is
+// false when the platform or the moment gives no answer.
+func (shell *Shell) ForegroundArgs() ([]string, bool) {
+	if shell.b.foreground == nil {
+		return nil, false
+	}
+	select {
+	case <-shell.done:
+		return nil, false // the shell's pid may already belong to someone else
+	default:
+	}
+	return shell.b.foreground()
+}
+
+// Resize queues the terminal size without blocking the caller. Updates within
+// one frame interval collapse into the latest size.
+func (shell *Shell) Resize(size termsize.Size) {
+	if size.Cols < 1 || size.Rows < 1 {
 		return
 	}
-	shell.b.resize(cols, rows)
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	if shell.closed || shell.finished {
+		return
+	}
+	if size == shell.want {
+		return
+	}
+	shell.want = size
+	select {
+	case shell.resizeWake <- struct{}{}:
+	default:
+	}
+}
+
+// flushResize serializes the timer and input writer's size updates. Backend
+// calls hold no shell-state lock, so a slow resize never blocks the window.
+func (shell *Shell) flushResize() {
+	shell.resizeMu.Lock()
+	defer shell.resizeMu.Unlock()
+	shell.mu.Lock()
+	if shell.closed || shell.finished || shell.want == shell.cur {
+		shell.mu.Unlock()
+		return
+	}
+	size := shell.want
+	shell.cur = size
+	shell.mu.Unlock()
+	if shell.b.resize != nil {
+		shell.b.resize(size)
+	}
 }
 
 // Done is closed once the shell has ended and its output is complete.
@@ -255,6 +438,9 @@ func (shell *Shell) Close() {
 	shell.closed = true
 	liveShells.Release()
 	close(shell.input)
+	if shell.resizeWake != nil {
+		close(shell.resizeWake)
+	}
 	shell.mu.Unlock()
 	shell.b.hangup()
 	timer := time.AfterFunc(killGrace, shell.b.kill)

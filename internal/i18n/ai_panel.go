@@ -23,7 +23,6 @@ type AIPanelMessages struct {
 	Close     string
 
 	NewConversation       string
-	History               string
 	HistoryTitle          string
 	HistoryEmpty          string
 	HistoryOpen           string
@@ -38,9 +37,23 @@ type AIPanelMessages struct {
 	RenameSubmit      string
 	RenameRequired    string
 
-	UsageFmt       string
-	UsageTotalFmt  string
-	UsageCachedFmt string
+	UsageFmt                string
+	UsageTotalFmt           string
+	UsageCachedFmt          string
+	RunWaiting              string
+	RunWaitingLong          string
+	RunAnswering            string
+	RunToolFmt              string
+	RunApproval             string
+	RunStopping             string
+	RunCompleted            string
+	RunStopped              string
+	RunElapsedFmt           string
+	RunTotalTimeFmt         string
+	RunUsageFmt             string
+	RunUsageUnknown         string
+	RunUsageIncomplete      string
+	RunUsageConversationFmt string
 
 	ModeAsk   string
 	ModeAgent string
@@ -52,6 +65,7 @@ type AIPanelMessages struct {
 	SetupSummary string
 
 	ModelChooseFmt string // the model chip: the model and what pressing it does
+	ModelSettings  string // the chip menu's shortcut to the settings' model page
 	ResizePanel    string // the name of the edge that changes the panel's width
 	ResizeComposer string // and of the one that changes the message box's height
 
@@ -63,20 +77,28 @@ type AIPanelMessages struct {
 
 	// Files and pictures attached to a message. The Fmt strings take the file's
 	// name first.
-	Attach               string // the paperclip: its name and tooltip
-	AttachPickerTitle    string
-	AttachDropHint       string // over the panel while files are dragged in
-	AttachRemoveFmt      string
-	AttachedLabel        string // the name of the row of attachments under a sent message
-	AttachTooManyFmt     string // takes the most that can be attached
-	AttachFolderFmt      string
-	AttachEmptyFmt       string
-	AttachTextTooBigFmt  string // takes the name and the size limit
-	AttachTooLargeFmt    string
-	AttachUnsupportedFmt string
-	AttachTotalTextFmt   string // takes the name and the size limit of all text
-	AttachFailedFmt      string // takes the name and the system's reason
-	PastedImageName      string // the name a picture pasted from the clipboard goes by
+	Attach                   string // the paperclip: its name and tooltip
+	Upload                   string
+	UploadPickerTitle        string
+	UploadNeedsAgent         string
+	AttachPickerTitle        string
+	AttachDropHint           string // over the panel while files are dragged in
+	AttachRemoveFmt          string
+	AttachedLabel            string // the name of the row of attachments under a sent message
+	AttachTooManyFmt         string // takes the most that can be attached
+	AttachFolderFmt          string
+	AttachEmptyFmt           string
+	AttachTextTooBigFmt      string // takes the name and the size limit
+	AttachReadTooLargeFmt    string // takes the name and the maximum file read size
+	AttachTooLargeFmt        string
+	AttachUnsupportedFmt     string
+	AttachTotalTextFmt       string // takes the name and the size limit of all text
+	AttachFailedFmt          string // takes the name and the system's reason
+	PastedImageName          string // the name a picture pasted from the clipboard goes by
+	PastedTextName           string // the name a long text pasted from the clipboard goes by
+	AttachPastedTruncatedFmt string // takes the name, limit and truncated size when huge pasted text is capped
+	MessageTooLargeFmt       string // takes the saved-message size limit
+	HistorySaveFailedFmt     string // takes the system's reason
 
 	EmptyTitle     string
 	EmptyHint      string
@@ -85,6 +107,9 @@ type AIPanelMessages struct {
 	Example3       string
 	ScrollToEnd    string
 	ScrollbarLabel string
+	// ListLabel names the scrolling conversation or history list, the control the
+	// messages are painted in.
+	ListLabel string
 
 	// The empty panel while no terminal is open: what to do to give the assistant
 	// something to look at, and questions that need no terminal.
@@ -110,6 +135,10 @@ type AIPanelMessages struct {
 	ToolSFTPRead         string
 	ToolSFTPWrite        string
 	ToolSFTPRemove       string
+	ToolDesktopShot      string
+	ToolDesktopAct       string
+	ToolNotesQuery       string
+	ToolNotesEdit        string
 
 	StatusRunning string
 	StatusWaiting string
@@ -126,10 +155,21 @@ type AIPanelMessages struct {
 	// each scope lets run without asking, in this conversation only. The chip
 	// carries its scope's name alone; the hint says what the name controls.
 	AutoScopeHint       string
-	AutoScopeBusy       string // why the chip waits while work is running
 	AutoScopeLowDesc    string
 	AutoScopeMediumDesc string
 	AutoScopeHighDesc   string
+
+	ReasoningEffort     string
+	ReasoningEffortHint string
+	ReasoningNone       string
+	ReasoningMinimal    string
+	ReasoningLow        string
+	ReasoningMedium     string
+	ReasoningHigh       string
+	ReasoningXHigh      string
+	ReasoningMax        string
+	ReasoningDefault    string
+	ReasoningAuto       string
 
 	ApprovalTitle       string
 	ApprovalMoreFmt     string // takes how many more are waiting

@@ -7,15 +7,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
+	"github.com/vivaui/viva/audio"
+
 	"motty/internal/desktop"
 	rdpcore "motty/internal/rdpcore"
+	"motty/internal/rdpcore/protocol/disp"
 )
 
 // ErrAuthFailed is returned by Open when the server refused the account or the
@@ -25,6 +30,11 @@ var ErrAuthFailed = errors.New("rdp: the server refused the account or password"
 // ErrAuthRequired is returned by Open when there is no password and no way to
 // ask for one.
 var ErrAuthRequired = errors.New("rdp: a password is required")
+
+// ErrTLSFailed is returned by Open when the TLS handshake failed. It is the
+// library's error, kept here so a caller can tell a handshake a legacy server
+// may accept from other failures without importing the client package.
+var ErrTLSFailed = rdpcore.ErrTLSFailed
 
 // Defaults of the picture a session asks for when the caller gives no size:
 // the client chooses the size when it connects. The workbench gives the size of
@@ -51,17 +61,28 @@ type Session struct {
 	// closeTransport closes the connection the library last dialed: when the
 	// library ends a connection on its own account it leaves the socket open.
 	closeTransport func()
-	frame          *desktop.Frame
 	opts           desktop.Options
 	info           desktop.Info
 
 	done chan struct{}
 
-	mu      sync.Mutex
-	err     error
-	closed  bool
-	remote  string
-	hasText bool
+	mu          sync.Mutex
+	err         error
+	closed      bool
+	remote      string
+	hasText     bool
+	remoteFiles desktop.ReceivedFiles
+	hasFiles    bool
+	// remoteFileList is the server's file list when the caller reads it on
+	// demand instead of downloading it, and hasFileList says one arrived.
+	remoteFileList desktop.ClipboardFileList
+	hasFileList    bool
+	// receiving is the download of the server's files under way, when
+	// isReceiving; receivingStep is how far it had come when the window was
+	// last woken for it.
+	receiving     desktop.FileProgress
+	isReceiving   bool
+	receivingStep int64
 	// pointerKind is what the server last said about its pointer,
 	// pointerShape its pixels when the kind is PointerBitmap, and
 	// pointerVersion how many statements it has made. Guarded by mu.
@@ -73,11 +94,72 @@ type Session struct {
 	// a character that needs it on a US keyboard can add it by itself.
 	buttons desktop.Buttons
 	shift   bool
-	// buffer is the receive goroutine's scratch for converted pixels.
+	// buffer is the painting goroutine's scratch for the rows of a rectangle
+	// read out of the library's framebuffer.
 	buffer []byte
+	// picture is the size the server last made the desktop and the rectangles
+	// changed since the last Present. No pixels are kept here: Present reads
+	// them from the library's framebuffer, which is the session's one copy of
+	// the picture. Guarded by pictureMu.
+	pictureMu     sync.Mutex
+	width, height int
+	sized         bool
+	dirty         []desktop.Rect
+	// presentRects is the painting goroutine's copy of dirty for the Present in
+	// progress; it may keep its capacity between calls.
+	presentRects []desktop.Rect
 }
 
 var _ desktop.Session = (*Session)(nil)
+var _ desktop.FileReceiver = (*Session)(nil)
+var _ desktop.FileLister = (*Session)(nil)
+
+func (session *Session) NetworkRTT() (time.Duration, time.Time) {
+	return session.client.NetworkRTT()
+}
+
+// applyQuality sets the picture quality a host asked for: the session's color
+// depth and the visual effects the server may render.
+func applyQuality(config *rdpcore.Options, opts desktop.Options) {
+	config.GFX = true
+	switch opts.ColorDepth {
+	case 16, 24:
+		config.Depth = uint16(opts.ColorDepth)
+		// The graphics pipeline draws in 32 bits per pixel whatever the session
+		// says, so a lower depth is only honoured by the plain bitmap updates the
+		// server falls back to without it, as Windows' own client does.
+		config.GFX = false
+	}
+	effects := desktop.DefaultEffects()
+	if opts.Effects != nil {
+		effects = *opts.Effects
+	}
+	config.Wallpaper = effects.Wallpaper
+	config.FontSmoothing = effects.FontSmoothing
+	config.DesktopComposition = effects.Composition
+	config.FullWindowDrag = effects.WindowDrag
+	config.MenuAnimations = effects.Animations
+	config.Theming = effects.Themes
+	config.CursorShadow = effects.CursorShadow
+}
+
+// applyAudio sets the audio output and microphone redirection callbacks a host
+// asked for.
+func applyAudio(config *rdpcore.Options, opts desktop.Options) {
+	if opts.Audio {
+		// The server picks one of the PCM formats the player accepts; opening
+		// happens then, not at connect, so a session that never plays sound
+		// never touches the output device.
+		config.Sound = func(sampleRate uint32, channels uint16) (io.WriteCloser, error) {
+			return audio.Open(audio.Format{SampleRate: int(sampleRate), Channels: int(channels)})
+		}
+	}
+	if opts.Microphone {
+		config.AudioInput = func(sampleRate uint32, channels uint16, _ uint32) (io.ReadCloser, error) {
+			return audio.OpenInput(audio.Format{SampleRate: int(sampleRate), Channels: int(channels)})
+		}
+	}
+}
 
 // Open connects to address through dial and starts reading the server. It
 // returns ErrAuthFailed when the server refused the account, and
@@ -100,53 +182,35 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	}
 	width, height = clampSize(width, height)
 
-	session := &Session{opts: opts, done: make(chan struct{})}
-	session.frame = desktop.NewFrame(opts.Notify)
-	session.frame.Resize(width, height)
+	session := &Session{opts: opts, done: make(chan struct{}), width: width, height: height, sized: true}
+	session.dirty = append(session.dirty, desktop.Rect{X: 0, Y: 0, Width: width, Height: height})
 
-	var connMu sync.Mutex
-	var current net.Conn
-	setDeadline := func(deadline time.Time) {
-		connMu.Lock()
-		defer connMu.Unlock()
-		if current != nil {
-			current.SetDeadline(deadline)
-		}
-	}
+	transport := newSessionTransport(dial, address)
 	config := rdpcore.DefaultOptions()
 	config.Host, config.Port = host, port
 	config.Username, config.Domain, config.Password = opts.Username, opts.Domain, opts.Password
 	config.Width, config.Height = uint16(width), uint16(height)
-	if percent := scalePercent(opts.Scale); percent != 100 {
-		config.DesktopScaleFactor = percent
-	}
+	config.DesktopScaleFactor = scalePercent(opts.Scale)
 	config.Clipboard = opts.Clipboard
 	config.ConsoleSession = opts.Console
-	config.GFX = true
-	config.NoAVC = true // no H.264 decoder: the server then sends RemoteFX or ClearCodec
-	handshakeEnds := time.Now().Add(handshakeTimeout)
-	config.Dial = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
-		// The address the library asks for is the host's own name; the caller says
-		// where the bytes really go (the SSH server's loopback, a proxy).
-		conn, err := dial(dialCtx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		conn.SetDeadline(handshakeEnds)
-		connMu.Lock()
-		current = conn
-		connMu.Unlock()
-		return conn, nil
+	if opts.TLSOnly {
+		config.Security = rdpcore.SecurityTLSOnly
+	} else if opts.StandardSecurity {
+		config.Security = rdpcore.SecurityStandard
 	}
+	config.LegacyTLS = opts.LegacyTLS
+	applyQuality(config, opts)
+	applyAudio(config, opts)
+	config.NoAVC = true // no H.264 decoder: the server then sends RemoteFX or ClearCodec
+	config.Dial = transport.dialConn
 	// The user is asked while the handshake waits, so its timeout is suspended
 	// for the question. The certificate comes first and the password after it,
 	// as with an SSH host key: nothing secret is sent to a server that was not
 	// accepted, and the library reads the password only when it authenticates.
 	asking := func(ask func() error) error {
-		setDeadline(time.Time{})
+		resume := transport.suspend()
 		err := ask()
-		handshakeEnds = time.Now().Add(handshakeTimeout)
-		setDeadline(handshakeEnds)
+		resume()
 		return err
 	}
 	config.VerifyCertificate = func(der []byte) error {
@@ -164,19 +228,26 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			return err
 		})
 	}
+	// Standard RDP security sends the account in the first client information
+	// PDU, with no certificate to check first and therefore no handshake step
+	// to ask at. Ask before connecting; the switch has already said that this
+	// layer does not authenticate the server.
+	if config.Security == rdpcore.SecurityStandard && config.Password == "" {
+		if err := asking(func() error {
+			password, err := opts.AskPassword()
+			config.Password = password
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
 
 	client, err := rdpcore.NewClient(config)
 	if err != nil {
 		return nil, err
 	}
 	session.client = client
-	session.closeTransport = func() {
-		connMu.Lock()
-		defer connMu.Unlock()
-		if current != nil {
-			current.Close()
-		}
-	}
+	session.closeTransport = transport.close
 	client.OnBitmap(session.onBitmap)
 	client.OnStridedBitmap(session.onStrided)
 	client.OnResize(func(width, height int) {
@@ -184,10 +255,16 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		_ = client.RefreshRect(0, 0, width, height)
 	})
 	client.OnPointer(session.onPointer)
+	client.OnNetworkRTTChanged(session.wake)
 	client.OnDisconnect(func(err error) { session.finish(err) })
 	if opts.Clipboard {
-		client.OnClipboardUpdate(func(hasText, _ bool) {
-			if hasText {
+		client.OnClipboardUpdate(func(hasText, _, hasFiles bool) {
+			switch {
+			case hasFiles && opts.DeferClipboardFiles:
+				_ = client.RequestClipboardFileList()
+			case hasFiles:
+				_ = client.RequestClipboardFiles()
+			case hasText:
 				_ = client.RequestClipboard()
 			}
 		})
@@ -197,14 +274,32 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			session.mu.Unlock()
 			session.wake()
 		})
+		client.OnClipboardFiles(func(files rdpcore.ClipboardFiles, err error) {
+			session.mu.Lock()
+			session.remoteFiles = desktop.ReceivedFiles{
+				Paths: files.Paths, Files: files.Files, Folders: files.Folders,
+				Bytes: files.Bytes, Skipped: files.Skipped, Err: err,
+			}
+			session.hasFiles = true
+			session.mu.Unlock()
+			session.wake()
+		})
+		client.OnClipboardFilesProgress(session.onFilesProgress)
+		client.OnClipboardFileList(session.onFileList)
 	}
+
+	// A reconnection, and a server redirection (GNOME Remote Desktop's remote
+	// login hands the session to the user session's daemon), connects again
+	// without Open: the window ends there too, the library's heartbeat
+	// watches the open connection.
+	client.OnReconnected(transport.connected)
 
 	// Cancelling the context must end a handshake that is waiting on the network.
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	err = client.Connect()
 	cancelled := !stop()
 	if err == nil {
-		setDeadline(time.Time{}) // the heartbeat watches the open connection
+		transport.connected()
 	}
 	if err == nil && cancelled {
 		err = ctx.Err()
@@ -216,18 +311,99 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		}
 		return nil, translate(err)
 	}
-	session.info = desktop.Info{Protocol: "RDP", Name: host, Encrypted: true}
-	go func() {
-		<-client.Done()
-		session.finish(nil)
-	}()
+	// Standard RDP Security is requested explicitly, so a connected session
+	// that asked for it has only RC4 under an unauthenticated server key.
+	session.info = desktop.Info{Protocol: "RDP", Name: host, Encrypted: config.Security != rdpcore.SecurityStandard}
 	return session, nil
+}
+
+// sessionTransport opens the connections of a session and bounds each of
+// its handshakes. The first shares one window with the password prompt. A
+// connection the library makes later on its own (a reconnection, a server
+// redirection) gets a window of its own, by which time the first one would
+// be running out. Once a session is up its deadline is lifted: from then on
+// the library's heartbeat watches the link.
+type sessionTransport struct {
+	dial    desktop.Dialer
+	address string
+
+	mu       sync.Mutex
+	current  net.Conn
+	deadline time.Time // when the handshake in flight must be done; zero once the window ended
+	opened   bool      // the first handshake is over
+}
+
+func newSessionTransport(dial desktop.Dialer, address string) *sessionTransport {
+	return &sessionTransport{dial: dial, address: address, deadline: time.Now().Add(handshakeTimeout)}
+}
+
+func (t *sessionTransport) dialConn(ctx context.Context, network, _ string) (net.Conn, error) {
+	// The address the library asks for is the host's own name; the caller says
+	// where the bytes really go (the SSH server's loopback, a proxy).
+	conn, err := t.dial(ctx, network, t.address)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	deadline := t.deadline
+	if t.opened {
+		deadline = time.Now().Add(handshakeTimeout)
+	}
+	conn.SetDeadline(deadline)
+	t.current, t.deadline = conn, deadline
+	return conn, nil
+}
+
+// suspend lifts the window while the user answers a question; the returned
+// function restarts the window from then.
+func (t *sessionTransport) suspend() (resume func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current != nil {
+		t.current.SetDeadline(time.Time{})
+	}
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.deadline = time.Now().Add(handshakeTimeout)
+		if t.current != nil {
+			t.current.SetDeadline(t.deadline)
+		}
+	}
+}
+
+// connected ends the window of the handshake in flight.
+func (t *sessionTransport) connected() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.opened = true
+	if t.current != nil {
+		t.current.SetDeadline(time.Time{})
+	}
+}
+
+// close shuts the connection the library dialed last: when the library ends
+// a connection on its own account it leaves the socket open.
+func (t *sessionTransport) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current != nil {
+		t.current.Close()
+	}
 }
 
 // clampSize holds a requested desktop to what the server's display channel
 // accepts: an even width, and sides between minSize and maxSize.
 func clampSize(width, height int) (int, int) {
 	return min(max(width, minSize), maxSize) &^ 1, min(max(height, minSize), maxSize)
+}
+
+// ValidSize reports whether a width x height desktop is one a caller may ask
+// for: each side within what the display channel accepts. Session rounds an
+// odd width down.
+func ValidSize(width, height int) bool {
+	return width >= minSize && width <= maxSize && height >= minSize && height <= maxSize
 }
 
 // scaleLevels are the interface scales Windows offers, in percent.
@@ -258,6 +434,35 @@ func (session *Session) Resize(width, height int, scale float32) error {
 	return session.client.ResizeDisplay(width, height, scalePercent(scale))
 }
 
+var _ desktop.MonitorResizer = (*Session)(nil)
+
+// MaxMonitors is how many monitors the server's display channel accepts, zero
+// until it is open.
+func (session *Session) MaxMonitors() int { return session.client.MaxMonitors() }
+
+// ResizeMonitors asks the server for a desktop of several monitors, keeping the
+// session. A monitor's sides are held to what the display channel accepts and
+// its width made even, as Resize does a single desktop's; the monitors keep
+// the places they were given.
+func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
+	if len(monitors) == 0 {
+		return errors.New("rdp: no monitors")
+	}
+	layout := make([]disp.MonitorLayout, len(monitors))
+	for index, monitor := range monitors {
+		width, height := clampSize(monitor.Width, monitor.Height)
+		layout[index] = disp.MonitorLayout{
+			Left: int32(monitor.X), Top: int32(monitor.Y),
+			Width: uint32(width), Height: uint32(height),
+			DesktopScaleFactor: scalePercent(monitor.Scale),
+		}
+		if monitor.Primary {
+			layout[index].Flags = disp.MonitorLayoutPrimary
+		}
+	}
+	return session.client.ResizeMulti(layout)
+}
+
 // translate turns the library's authentication failure into this package's.
 func translate(err error) error {
 	if errors.Is(err, rdpcore.ErrAuthFailed) {
@@ -285,74 +490,136 @@ func (session *Session) finish(err error) {
 		err = nil
 	}
 	session.err = err
+	session.pointerKind = desktop.PointerSystem
+	session.pointerShape = desktop.PointerShape{}
+	session.pointerVersion++
 	close(session.done)
 	session.mu.Unlock()
 	session.closeTransport()
 	session.wake()
 }
 
-// syncSize makes the frame the size of the library's screen, and when that
-// changed it fills the new frame from the whole screen: a resize leaves the
-// remote to repaint, which arrives as ordinary updates.
+// maxDirty is how many changed rectangles are kept before they collapse into
+// their bounding box, as desktop.Frame does.
+const maxDirty = 16
+
+// rectBandRows is how many rows Present reads out of the framebuffer at a time.
+// It is the size of the scratch buffer, not of the picture.
+const rectBandRows = 64
+
+// syncSize follows the library's screen size: a resize marks the whole picture
+// changed, because the remote repaints it.
 func (session *Session) syncSize() {
 	w, h := session.client.FramebufferDims()
 	if w <= 0 || h <= 0 {
 		return
 	}
-	if fw, fh := session.frame.Size(); fw == w && fh == h {
+	session.pictureMu.Lock()
+	if session.width == w && session.height == h {
+		session.pictureMu.Unlock()
 		return
 	}
-	session.frame.Resize(w, h)
-	session.copyRect(0, 0, w, h)
+	session.width, session.height = w, h
+	session.sized = true
+	session.dirty = append(session.dirty[:0], desktop.Rect{X: 0, Y: 0, Width: w, Height: h})
+	session.pictureMu.Unlock()
+	session.wake()
+}
+
+// markDirty records a changed rectangle. Beyond maxDirty of them they collapse
+// into their bounding box, so a flood of small updates costs one larger read.
+func (session *Session) markDirty(x, y, width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	session.pictureMu.Lock()
+	if len(session.dirty) >= maxDirty {
+		union := desktop.Rect{X: x, Y: y, Width: width, Height: height}
+		for _, other := range session.dirty {
+			union = union.Union(other)
+		}
+		session.dirty = append(session.dirty[:0], union)
+	} else {
+		session.dirty = append(session.dirty, desktop.Rect{X: x, Y: y, Width: width, Height: height})
+	}
+	session.pictureMu.Unlock()
+	session.wake()
 }
 
 // onBitmap is called on the receive goroutine after the library drew into its
-// framebuffer; the rectangle is read back from there.
+// framebuffer: only the changed rectangle is recorded, and Present reads it.
 func (session *Session) onBitmap(update *rdpcore.BitmapUpdate) {
 	session.syncSize()
-	session.copyRect(update.X, update.Y, update.Width, update.Height)
+	session.markDirty(update.X, update.Y, update.Width, update.Height)
 }
 
-func (session *Session) copyRect(x, y, width, height int) {
-	need := width * height * 4
-	if width <= 0 || height <= 0 || need > maxSize*maxSize*4 {
-		return
-	}
-	if cap(session.buffer) < need {
-		session.buffer = make([]byte, need)
-	}
-	rx, ry, rw, rh := session.client.ReadRectBGRA(session.buffer[:need], x, y, width, height)
-	if rw > 0 {
-		session.frame.Update(rx, ry, rw, rh, session.buffer, rw*4)
-	}
-}
-
-// onStrided is a picture update of the graphics pipeline: top-down RGBA rows
-// stride bytes apart, which the library has also drawn into its framebuffer.
+// onStrided is a picture update of the graphics pipeline. The library has
+// already drawn it into its framebuffer (WriteRectStridedTopDown), so the data
+// handed here is not converted again.
 func (session *Session) onStrided(x, y, width, height int, data []byte, stride int) {
 	session.syncSize()
-	if width <= 0 || height <= 0 || width > maxSize || height > maxSize || stride < width*4 || len(data) < (height-1)*stride+width*4 {
-		return
-	}
-	need := width * height * 4
-	if cap(session.buffer) < need {
-		session.buffer = make([]byte, need)
-	}
-	out := session.buffer[:need]
-	for row := 0; row < height; row++ {
-		src := data[row*stride:][:width*4]
-		dst := out[row*width*4:][:width*4]
-		for i := 0; i < len(src); i += 4 {
-			dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+2], src[i+1], src[i], 0xFF
-		}
-	}
-	session.frame.Update(x, y, width, height, out, width*4)
+	session.markDirty(x, y, width, height)
 }
 
-func (session *Session) Info() desktop.Info                 { return session.info }
-func (session *Session) Size() (width, height int)          { return session.frame.Size() }
-func (session *Session) Present(dst desktop.Presenter) bool { return session.frame.Present(dst) }
-func (session *Session) Done() <-chan struct{}              { return session.done }
+func (session *Session) Info() desktop.Info { return session.info }
+func (session *Session) Size() (width, height int) {
+	session.pictureMu.Lock()
+	defer session.pictureMu.Unlock()
+	return session.width, session.height
+}
+
+// Present brings dst up to date from the library's framebuffer: the changed
+// rectangles are read once, in rows, and no second full-screen copy is kept.
+func (session *Session) Present(dst desktop.Presenter) bool {
+	session.pictureMu.Lock()
+	if session.width <= 0 || session.height <= 0 || (!session.sized && len(session.dirty) == 0) {
+		session.pictureMu.Unlock()
+		return false
+	}
+	width, height, sized := session.width, session.height, session.sized
+	session.presentRects = append(session.presentRects[:0], session.dirty...)
+	session.dirty = session.dirty[:0]
+	session.sized = false
+	session.pictureMu.Unlock()
+
+	if sized {
+		dst.Resize(width, height)
+	}
+	for _, rect := range session.presentRects {
+		need := rect.Width * rectBandRows * 4
+		if cap(session.buffer) < need {
+			session.buffer = make([]byte, need)
+		}
+		session.client.ReadRectBGRA(session.buffer[:need], rect.X, rect.Y, rect.Width, rect.Height, rectBandRows, dst.Update)
+	}
+	return true
+}
+
+// Snapshot reads the whole picture from the library's framebuffer, which is
+// held still while it is read, into dst. The bands go through a scratch of
+// their own: Present may be using the session's buffer at the same time, and
+// a framebuffer caught mid-resize clips the bands to its own size.
+func (session *Session) Snapshot(dst []byte) ([]byte, int, int) {
+	width, height := session.Size()
+	if width <= 0 || height <= 0 {
+		return dst[:0], 0, 0
+	}
+	need := width * height * 4
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	}
+	dst = dst[:need]
+	clear(dst)
+	scratch := make([]byte, width*rectBandRows*4)
+	session.client.ReadRectBGRA(scratch, 0, 0, width, height, rectBandRows, func(x, y, w, h int, pix []byte, stride int) {
+		for row := 0; row < h; row++ {
+			copy(dst[((y+row)*width+x)*4:][:w*4], pix[row*stride:][:w*4])
+		}
+	})
+	return dst, width, height
+}
+
+func (session *Session) Done() <-chan struct{} { return session.done }
 
 func (session *Session) Err() error {
 	session.mu.Lock()
@@ -363,8 +630,15 @@ func (session *Session) Err() error {
 func (session *Session) Close() error {
 	session.mu.Lock()
 	session.closed = true
+	session.pointerKind = desktop.PointerSystem
+	session.pointerShape = desktop.PointerShape{}
+	session.pointerVersion++
 	session.mu.Unlock()
-	return session.client.Close()
+	err := session.client.Close()
+	// The library reports an ending it did not cause through OnDisconnect;
+	// closing is the caller's own ending and has no report.
+	session.finish(nil)
+	return err
 }
 
 // SetActive suppresses the server's picture while nobody sees it, and asks for a
@@ -381,6 +655,98 @@ func (session *Session) RemoteClipboard() (string, bool) {
 	return text, ok
 }
 
+// RemoteFiles returns the files the server's clipboard delivered since the
+// previous call (see desktop.FileReceiver).
+func (session *Session) RemoteFiles() (desktop.ReceivedFiles, bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	files, ok := session.remoteFiles, session.hasFiles
+	session.remoteFiles, session.hasFiles = desktop.ReceivedFiles{}, false
+	return files, ok
+}
+
+// onFileList records the server's file list read on demand, or why none
+// arrived, for the workbench to promise it to the local clipboard.
+func (session *Session) onFileList(files []rdpcore.ClipboardFile, version uint64, err error) {
+	list := desktop.ClipboardFileList{Version: version, Err: err}
+	for _, file := range files {
+		size := int64(-1)
+		if file.HasSize {
+			size = int64(min(file.Size, math.MaxInt64))
+		}
+		list.Files = append(list.Files, desktop.FileListing{Name: file.Name, Size: size, Dir: file.Dir})
+	}
+	session.mu.Lock()
+	session.remoteFileList, session.hasFileList = list, true
+	session.mu.Unlock()
+	session.wake()
+}
+
+// RemoteFileList returns the server's file list delivered since the previous
+// call (see desktop.FileLister).
+func (session *Session) RemoteFileList() (desktop.ClipboardFileList, bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	list, ok := session.remoteFileList, session.hasFileList
+	session.remoteFileList, session.hasFileList = desktop.ClipboardFileList{}, false
+	return list, ok
+}
+
+// ReadRemoteFile reads part of a file of that list from the server (see
+// desktop.FileLister).
+func (session *Session) ReadRemoteFile(version uint64, index int, offset int64, length int) ([]byte, error) {
+	return session.client.ReadClipboardFile(version, index, offset, length)
+}
+
+// ReleaseRemoteFileList lets the server's clipboard data go once the local
+// clipboard no longer holds the promises made from it.
+func (session *Session) ReleaseRemoteFileList(version uint64) {
+	session.client.ReleaseClipboardFileList(version)
+}
+
+// DownloadRemoteFileList reads the list delivered on demand into a staging
+// directory instead, for a caller that cannot promise it.
+func (session *Session) DownloadRemoteFileList(version uint64) error {
+	return session.client.DownloadClipboardFiles(version)
+}
+
+// ReceivingFiles reports the server's files being saved now (see
+// desktop.FileReceiver).
+func (session *Session) ReceivingFiles() (desktop.FileProgress, bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.receiving, session.isReceiving
+}
+
+// CancelReceivingFiles stops saving the server's files.
+func (session *Session) CancelReceivingFiles() { session.client.CancelClipboardFiles() }
+
+// onFilesProgress records how far the server's files have been read. It runs
+// on the download's goroutine once per chunk, and wakes the window only when
+// what the progress card draws moves: a new file, or another hundredth of the
+// whole (another MiB when the whole is not known).
+func (session *Session) onFilesProgress(progress rdpcore.ClipboardFilesProgress) {
+	next := desktop.FileProgress{Name: strings.ReplaceAll(progress.Name, `\`, "/"), Done: int64(min(progress.Done, math.MaxInt64)), Size: -1}
+	step := next.Done >> 20
+	if progress.HasTotal {
+		next.Size = int64(min(progress.Total, math.MaxInt64))
+		step = 0
+		if next.Size > 0 {
+			step = int64(float64(next.Done) / float64(next.Size) * 100)
+		}
+	}
+	session.mu.Lock()
+	changed := progress.Active != session.isReceiving || next.Name != session.receiving.Name || step != session.receivingStep
+	session.receiving, session.isReceiving, session.receivingStep = next, progress.Active, step
+	if !progress.Active {
+		session.receiving = desktop.FileProgress{}
+	}
+	session.mu.Unlock()
+	if changed {
+		session.wake()
+	}
+}
+
 // Bells: RDP has no bell the client hears.
 func (session *Session) Bells() int { return 0 }
 
@@ -388,7 +754,47 @@ func (session *Session) SetClipboard(text string) error {
 	if !session.opts.Clipboard {
 		return nil
 	}
-	return session.client.SetClipboard(text)
+	return translateClipboardError(session.client.SetClipboard(text))
+}
+
+// SetClipboardImage offers a picture from this computer's clipboard as what the
+// remote clipboard holds, replacing its text (see desktop.ImageClipboard).
+func (session *Session) SetClipboardImage(png []byte) error {
+	if !session.opts.Clipboard {
+		return nil
+	}
+	return translateClipboardError(session.client.SetClipboardImage(png))
+}
+
+// SetClipboardFiles offers files of this computer to the server's clipboard, as a
+// clipboard file transfer (see desktop.FileClipboard).
+func (session *Session) SetClipboardFiles(paths []string) (desktop.FileOffer, error) {
+	if !session.opts.Clipboard {
+		return desktop.FileOffer{}, desktop.ErrClipboardOff
+	}
+	offer, err := session.client.SetClipboardFiles(paths)
+	result := desktop.FileOffer{Files: offer.Files, Folders: offer.Folders, Bytes: offer.Bytes, Skipped: offer.Skipped, FirstSkipped: offer.FirstSkipped}
+	return result, translateClipboardError(err)
+}
+
+func translateClipboardError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, rdpcore.ErrClipboardFilesUnsupported):
+		return desktop.ErrFilesUnsupported
+	case errors.Is(err, rdpcore.ErrClipboardOff):
+		return desktop.ErrClipboardOff
+	case errors.Is(err, rdpcore.ErrClipboardNotReady):
+		return desktop.ErrClipboardNotReady
+	case errors.Is(err, rdpcore.ErrNothingToOffer):
+		return desktop.ErrNothingToOffer
+	case errors.Is(err, rdpcore.ErrTooManyFiles):
+		return desktop.ErrTooManyFiles
+	case errors.Is(err, rdpcore.ErrFileNameTooLong):
+		return desktop.ErrPathTooLong
+	}
+	return err
 }
 
 // onPointer records what the server last said about its pointer. It runs on
@@ -423,7 +829,7 @@ func (session *Session) onPointer(update *rdpcore.PointerUpdate) {
 }
 
 // shapeFrom copies an update into a desktop shape, RGBA to BGRA as the
-// presenter takes it.
+// presenter takes it, keeping the pixels the remote's pointer inverts.
 func (session *Session) shapeFrom(update *rdpcore.PointerUpdate) desktop.PointerShape {
 	shape := desktop.PointerShape{
 		Width:  int(update.Width),
@@ -437,6 +843,10 @@ func (session *Session) shapeFrom(update *rdpcore.PointerUpdate) desktop.Pointer
 		shape.BGRA[index+1] = update.Data[index+1]
 		shape.BGRA[index+2] = update.Data[index]
 		shape.BGRA[index+3] = update.Data[index+3]
+	}
+	if len(update.Invert) > 0 {
+		shape.Invert = make([]bool, len(update.Invert))
+		copy(shape.Invert, update.Invert)
 	}
 	return shape
 }
@@ -508,7 +918,8 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, _ desktop.Butto
 }
 
 // SendKey sends a key as a scancode. A character that has no key on a US
-// keyboard is sent as a Unicode event instead.
+// keyboard is sent as a Unicode event instead. The server does not repeat a key
+// it sees held, so a repeat of a key that is still down is sent again as such.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
 	if event.Rune == 0 {
 		code := keyCode(event.Key)
@@ -520,7 +931,7 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 			session.shift = event.Down
 			session.mu.Unlock()
 		}
-		return session.client.SendKeyboard(code, event.Down)
+		return session.client.SendKeyboard(code, event.Down, event.Repeat)
 	}
 	if code, ok := runeCode(event.Rune); ok {
 		session.mu.Lock()
@@ -530,56 +941,68 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 		// way (a layout where it is unshifted) Shift is not, and is added.
 		addShift := code.shift && !shift
 		if addShift && event.Down {
-			if err := session.client.SendKeyboard(0x2A, true); err != nil {
+			if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
 				return err
 			}
 		}
-		err := session.client.SendKeyboard(code.code, event.Down)
+		err := session.client.SendKeyboard(code.code, event.Down, event.Repeat)
 		if addShift && !event.Down {
-			if releaseErr := session.client.SendKeyboard(0x2A, false); err == nil {
+			if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
 				err = releaseErr
 			}
 		}
 		return err
 	}
-	return session.typeRune(event.Rune, event.Down)
+	return session.typeRune(event.Rune, event.Down, event.Repeat)
 }
 
 // typeRune sends one character as Unicode events (a surrogate pair above the
 // Basic Multilingual Plane), a press or a release.
-func (session *Session) typeRune(r rune, down bool) error {
+func (session *Session) typeRune(r rune, down, repeat bool) error {
 	if r < 0x20 || r == 0x7f || r > 0x10ffff {
 		return nil
 	}
 	high, low := utf16.EncodeRune(r)
 	if high == 0xFFFD && low == 0xFFFD { // in the BMP
-		return session.client.SendUnicode(uint16(r), down)
+		return session.client.SendUnicode(uint16(r), down, repeat)
 	}
-	if err := session.client.SendUnicode(uint16(high), down); err != nil {
+	if err := session.client.SendUnicode(uint16(high), down, repeat); err != nil {
 		return err
 	}
-	return session.client.SendUnicode(uint16(low), down)
+	return session.client.SendUnicode(uint16(low), down, repeat)
 }
 
 func (session *Session) SendText(text string) error {
 	typed := 0
-	for _, r := range text {
+	runes := []rune(text)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
 		if typed++; typed > maxTyped {
 			return errors.New("rdp: text too long to type")
 		}
-		if r == '\n' {
-			if err := session.client.SendKeyboard(keyCode(desktop.KeyEnter), true); err != nil {
+		if r == '\r' {
+			if i+1 < len(runes) && runes[i+1] == '\n' {
+				continue
+			}
+			r = '\n'
+		}
+		if r == '\n' || r == '\t' {
+			key := desktop.KeyEnter
+			if r == '\t' {
+				key = desktop.KeyTab
+			}
+			if err := session.client.SendKeyboard(keyCode(key), true, false); err != nil {
 				return err
 			}
-			if err := session.client.SendKeyboard(keyCode(desktop.KeyEnter), false); err != nil {
+			if err := session.client.SendKeyboard(keyCode(key), false, false); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := session.typeRune(r, true); err != nil {
+		if err := session.typeRune(r, true, false); err != nil {
 			return err
 		}
-		if err := session.typeRune(r, false); err != nil {
+		if err := session.typeRune(r, false, false); err != nil {
 			return err
 		}
 	}

@@ -2,14 +2,16 @@ package workbench
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 )
@@ -23,6 +25,7 @@ const processIdentityFixture = "boot 12345678-1234-1234-1234-123456789abc\n1 101
 
 var processGuardMarker = regexp.MustCompile(`motty-guard-[0-9a-f]{32}:`)
 var processGuardAction = regexp.MustCompile(`\n(kill -(TERM|KILL|HUP) ([0-9]+)|renice (-?[0-9]+) -p ([0-9]+)) 2>&1\n`)
+var processEnvironmentPID = regexp.MustCompile(`(?m)^pid=([0-9]+)$`)
 
 const imageFixture = `d4c45f66efc5|debian:bookworm-slim|74.9MB|2 weeks ago
 cf001c2f8af7|registry.example.com/library/python:<none>|1GB|3 months ago
@@ -32,16 +35,31 @@ const containerFixture = `a1b2c3d4e5f6|old-job|alpine:3.19|exited|Exited (0) 3 d
 0f1e2d3c4b5a|web|nginx:latest|running|Up 2 hours
 `
 
+const containerUsageFixture = `0f1e2d3c4b5a|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B|5
+`
+
+const containerInspectFixture = `[{"Id":"0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e","Created":"2026-11-19T08:14:02.123456789Z","Image":"sha256:0f1e2d3c4b5a0000000000000000000000000000000000000000000000000000","Config":{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"]},"HostConfig":{"RestartPolicy":{"Name":"always"}},"Mounts":[{"Type":"bind","Source":"/srv/www","Destination":"/usr/share/nginx/html","RW":true}],"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}]},"Networks":{"bridge":{"IPAddress":"172.17.0.2"}}}}]`
+
 const composeFixture = `[{"Name":"web","Status":"running(2)","ConfigFiles":"/srv/web/compose.yml"},{"Name":"batch","Status":"exited(1)","ConfigFiles":"/srv/batch/compose.yml"}]`
 
 type remoteServer struct {
 	mu       sync.Mutex
 	commands []string
 	failures map[string]error
+	// psFailureOutput is what a failing docker ps prints; empty means the
+	// missing-docker line.
+	psFailureOutput string
 	// containers replaces the default container fixture when non-empty, so a
 	// test can show a container appearing while a tool window stays open.
-	containers string
-	identities string
+	containers           string
+	containerUsage       string
+	containerInspect     string
+	identities           string
+	environment          string
+	containerEnvironment string
+	environmentFailure   string
+	processCommand       string
+	commandFailure       string
 }
 
 func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byte, error) {
@@ -54,6 +72,86 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 			return []byte(server.identities), nil
 		}
 		return []byte(processIdentityFixture), nil
+	case strings.HasPrefix(command, "# motty-process-environment\n"):
+		if err := server.failures["environment"]; err != nil {
+			if server.environmentFailure != "" {
+				return []byte(server.environmentFailure), err
+			}
+			return []byte("permission denied\n"), err
+		}
+		match := processEnvironmentPID.FindStringSubmatch(command)
+		if len(match) != 2 {
+			return nil, errors.New("malformed environment protocol")
+		}
+		identities := server.identities
+		if identities == "" {
+			identities = processIdentityFixture
+		}
+		ticks := ""
+		for _, line := range strings.Split(identities, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[0] == match[1] {
+				ticks = fields[1]
+			}
+		}
+		if ticks == "" {
+			return nil, errors.New("process identity is missing")
+		}
+		environment := server.environment
+		if environment == "" {
+			environment = "LANG=zh_CN.UTF-8\x00PATH=/usr/local/bin:/usr/bin\x00SERVICE=api=blue\x00"
+		}
+		const boot = "12345678-1234-1234-1234-123456789abc"
+		return []byte(
+			"motty-env-before " + boot + " " + ticks + "\n" +
+				base64.StdEncoding.EncodeToString([]byte(environment)) +
+				"\nmotty-env-after " + boot + " " + ticks + "\n",
+		), nil
+	case strings.HasPrefix(command, "# motty-process-command\n"):
+		if err := server.failures["command"]; err != nil {
+			if server.commandFailure != "" {
+				return []byte(server.commandFailure), err
+			}
+			return []byte("permission denied\n"), err
+		}
+		match := processEnvironmentPID.FindStringSubmatch(command)
+		if len(match) != 2 {
+			return nil, errors.New("malformed command protocol")
+		}
+		identities := server.identities
+		if identities == "" {
+			identities = processIdentityFixture
+		}
+		ticks := ""
+		for _, line := range strings.Split(identities, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[0] == match[1] {
+				ticks = fields[1]
+			}
+		}
+		if ticks == "" {
+			return nil, errors.New("process identity is missing")
+		}
+		processCommand := server.processCommand
+		if processCommand == "" {
+			switch match[1] {
+			case "1":
+				processCommand = "/sbin/init"
+			case "2211":
+				processCommand = "nginx: worker process"
+			case "3000":
+				processCommand = "/usr/bin/python3 /srv/app.py"
+			}
+		}
+		if processCommand == "" {
+			return nil, errors.New("process command is missing")
+		}
+		const boot = "12345678-1234-1234-1234-123456789abc"
+		return []byte(
+			"motty-command-before " + boot + " " + ticks + "\n" +
+				base64.StdEncoding.EncodeToString([]byte(processCommand)) +
+				"\nmotty-command-after " + boot + " " + ticks + "\n",
+		), nil
 	case strings.HasPrefix(command, "# motty-process-guard\n"):
 		marker, action := processGuardMarker.FindString(command), processGuardAction.FindStringSubmatch(command)
 		if marker == "" || len(action) != 6 {
@@ -90,23 +188,55 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 			return nil, err
 		}
 		return []byte(processFixture), nil
-	case strings.HasPrefix(command, "docker ps"):
+	case strings.Contains(command, "docker ps -a"):
 		if err := server.failures["docker ps"]; err != nil {
+			if server.psFailureOutput != "" {
+				return []byte(server.psFailureOutput), err
+			}
 			return []byte("sh: 1: docker: not found"), err
 		}
 		if server.containers != "" {
 			return []byte(server.containers), nil
 		}
 		return []byte(containerFixture), nil
-	case strings.HasPrefix(command, "docker inspect --format"):
+	case strings.Contains(command, "docker stats"):
+		if err := server.failures["docker stats"]; err != nil {
+			return []byte("denied by the test\nsecond line"), err
+		}
+		if server.containerUsage != "" {
+			return []byte(server.containerUsage), nil
+		}
+		return []byte(containerUsageFixture), nil
+	case strings.Contains(command, "docker inspect --format '{{json .Config.Env}}'"):
+		if err := server.failures["docker inspect --format '{{json .Config.Env}}'"]; err != nil {
+			return []byte("denied by the test\nsecond line"), err
+		}
+		if server.containerEnvironment != "" {
+			return []byte(server.containerEnvironment), nil
+		}
+		return []byte(`["PATH=/usr/local/sbin:/usr/local/bin","SERVICE=web","EMPTY="]`), nil
+	case strings.Contains(command, "docker inspect --format"):
 		return []byte("0f1e2d3c4b5a" + strings.Repeat("0", 52) + "\n"), nil
-	case strings.HasPrefix(command, "docker images"):
+	case strings.Contains(command, "docker inspect "):
+		if err := server.failures["docker inspect"]; err != nil {
+			return []byte("denied by the test\nsecond line"), err
+		}
+		if server.containerInspect != "" {
+			return []byte(server.containerInspect), nil
+		}
+		return []byte(containerInspectFixture), nil
+	case strings.Contains(command, "docker images"):
 		return []byte(imageFixture), nil
-	case strings.HasPrefix(command, "docker volume ls"):
+	case strings.Contains(command, "docker volume ls"):
 		return []byte("pgdata|local|local\n"), nil
-	case strings.HasPrefix(command, "docker compose ls"):
+	case strings.Contains(command, "docker compose ls"):
 		return []byte(composeFixture), nil
-	case strings.HasPrefix(command, "kill -"), strings.HasPrefix(command, "renice "), strings.HasPrefix(command, "docker "):
+	// The engine probe names the container CLI: its chain prints the name
+	// instead of running a subcommand, so it is matched on that print rather
+	// than on the wrapper every container command shares.
+	case command == "motty-container-runtime", strings.HasPrefix(command, "# motty-container-runtime"):
+		return []byte("docker\n"), nil
+	case strings.HasPrefix(command, "kill -"), strings.HasPrefix(command, "renice "), strings.Contains(command, "docker "):
 		for fragment, err := range server.failures {
 			if strings.Contains(command, fragment) {
 				return []byte("denied by the test\nsecond line"), err
@@ -117,12 +247,25 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	return nil, errors.New("unexpected command " + command)
 }
 
+// ran counts the commands that start with prefix. A guarded action is recorded
+// as the bare action it ran, which is what a test names.
 func (server *remoteServer) ran(prefix string) int {
+	return server.countCommands(func(command string) bool { return strings.HasPrefix(command, prefix) })
+}
+
+// ranPart counts the commands that name a fragment anywhere: a container
+// command is wrapped in the engine probe, so the command a test names is not at
+// its start.
+func (server *remoteServer) ranPart(fragment string) int {
+	return server.countCommands(func(command string) bool { return strings.Contains(command, fragment) })
+}
+
+func (server *remoteServer) countCommands(match func(string) bool) int {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	count := 0
 	for _, command := range server.commands {
-		if strings.HasPrefix(command, prefix) {
+		if match(command) {
 			count++
 		}
 	}
@@ -141,15 +284,55 @@ func openRemoteToolsDialog(t *testing.T) (*State, *remoteServer, *fakeShell) {
 	server := &remoteServer{failures: map[string]error{}}
 	fake.runCommand = server.run
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+	// This helper covers the legacy in-window tools dialog when the platform
+	// does not expose independent content windows.
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	rightClick(state, session, 400, 300)
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
-	state.Click(hitTerminalMenuTools)
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	chooseMenu(t, state, hitTerminalMenuTools)
 	if state.modal != modalRemoteTools {
 		t.Fatalf("the dialog did not open: modal %d", state.modal)
 	}
+	// The window opens on containers, as it is named for; this helper is the
+	// process table's, so it turns to that tab once that first listing is in.
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if state.remote.tab != remoteProcesses {
+		state.remote.tab = remoteProcesses
+		state.applyRemoteTab()
+	}
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	return state, server, shell
+}
+
+// openRemoteToolsOnProcesses opens the dialog on its process tab, so a test can
+// watch the first visit to a Docker tab.
+func openRemoteToolsOnProcesses(t *testing.T) (*State, *remoteServer) {
+	t.Helper()
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteToolsTab(session, remoteProcesses, true)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	return state, server
+}
+
+func TestNetworkTableListsTheSubnetBesideEachName(t *testing.T) {
+	state, _, _ := openRemoteToolsDialog(t)
+	state.remote.tab = remoteNetworks
+	state.remote.resources = []remotetools.Resource{
+		{Key: "21ac7f25775c", Cells: []string{"bridge", "172.17.0.0/16", "21ac7f25775c", "bridge", "local"}},
+		{Key: "efa8b6418c02", Cells: []string{"host", "", "efa8b6418c02", "host", "local"}},
+	}
+	state.rebuildRemoteRows()
+	canvas := remoteToolsPaint(t, state)
+	view := &state.remote
+	if view.tableCount != 5 || view.tableHeadings[1] != state.messages.Tools.RemoteColSubnet || view.rows[0].cells[1] != "172.17.0.0/16" {
+		t.Fatalf("network table: count %d, headings %q, first row %+v", view.tableCount, view.tableHeadings, view.rows[0])
+	}
+	if !remoteCanvasHasText(canvas, "172.17.0.0/16") {
+		t.Fatal("the painted network row has no subnet")
+	}
 }
 
 func TestRemoteToolsListProcessesOnceAndNeverPoll(t *testing.T) {
@@ -157,42 +340,93 @@ func TestRemoteToolsListProcessesOnceAndNeverPoll(t *testing.T) {
 	if len(state.remote.rows) != 3 || state.remote.rows[0].cells[0] != "2211" || state.remote.rows[0].cells[2] != "42.5" {
 		t.Fatalf("rows %+v", state.remote.rows)
 	}
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	for _, id := range []ui.ID{hitRemoteTabProcesses, hitRemoteSortMemory, hitRemoteRowList.At(0), hitRemoteRowList.At(2), hitRemoteTerminate, hitRemoteKill, hitRemoteRefresh} {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	m := state.messages.Tools
+	for _, id := range []gfx.ID{hitRemoteSortMemory, remoteTableHeaderID(remoteProcesses, 0)} {
 		if _, ok := hitByID(&canvas, id); !ok {
 			t.Errorf("control %d is not painted", id)
 		}
 	}
-	if _, ok := hitByID(&canvas, hitRemoteStop); ok {
+	for _, label := range []string{
+		m.RemoteRefresh, m.RemoteClose, m.RemoteTerminate, m.RemoteForceKill,
+		m.RemoteReniceLower, m.RemoteReniceNormal, m.RemoteReniceHigher,
+	} {
+		if _, ok := hitByLabelRoleLast(&canvas, label, gfx.RoleButton); !ok {
+			t.Errorf("control %q is not painted", label)
+		}
+	}
+	if _, ok := hitByLabelRole(&canvas, m.RemoteTabProcesses, gfx.RoleListBox); !ok {
+		t.Error("the process table is not a page control")
+	}
+	if _, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabProcesses); !ok {
+		t.Error("the process tab is not painted")
+	}
+	if _, ok := hitByLabelRole(&canvas, state.messages.Tools.RemoteStop, gfx.RoleButton); ok {
 		t.Error("a container action shows on the process tab")
 	}
 	for index := 0; index < 5; index++ {
 		state.Wake()
-		state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+		state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	}
 	if server.ran("LC_ALL=C ps") != 1 {
 		t.Fatalf("%d listings for one open", server.ran("LC_ALL=C ps"))
 	}
-	state.Click(hitRemoteSortMemory)
+	clickRemoteToolsHeader(t, state, hitRemoteSortMemory)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if server.ran("LC_ALL=C ps") != 1 || state.remote.rows[0].cells[0] != "1" {
 		t.Fatalf("after sorting by memory: %q, first %q", server.commands, state.remote.rows[0].cells[0])
 	}
-	state.Click(hitRemoteSortMemory)
+	clickRemoteToolsHeader(t, state, hitRemoteSortMemory)
 	if state.remote.rows[0].cells[0] != "3000" || server.ran("LC_ALL=C ps") != 1 {
 		t.Fatal("descending should reorder the loaded snapshot without another command")
 	}
 }
 
+func TestRemoteProcessFooterSeparatesCollectionTimeFromSearchSummary(t *testing.T) {
+	state, _, _ := openRemoteToolsDialog(t)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+
+	summary, ok := hitByID(&canvas, hitRemoteSearchScope)
+	if !ok {
+		t.Fatal("search summary is missing")
+	}
+	if strings.Contains(summary.Hint, state.remote.collectedAt.Format("2006-01-02 15:04:05")) {
+		t.Fatalf("collection time remains in the search summary: %q", summary.Hint)
+	}
+	snapshot, ok := hitByID(&canvas, hitRemoteSnapshotStatus)
+	if !ok || !strings.Contains(snapshot.Label, state.remote.collectedAt.Format("2006-01-02 15:04:05")) {
+		t.Fatalf("collection time is missing from the footer: %+v", snapshot)
+	}
+	count := fmt.Sprintf(state.messages.Tools.RemoteLoadedFmt, len(state.remote.rows))
+	countBounds, found := remoteCanvasExactTextBounds(&canvas, count)
+	if !found {
+		t.Fatalf("footer does not show %q", count)
+	}
+	table, ok := hitByLabelRole(&canvas, state.messages.Tools.RemoteTabProcesses, gfx.RoleListBox)
+	if !ok {
+		t.Fatal("the process table is not painted")
+	}
+	if countBounds.Y < table.Bounds.Bottom()-1 ||
+		snapshot.Bounds.Y < table.Bounds.Bottom()-1 {
+		t.Fatalf("footer is not below the process table: count=%+v snapshot=%+v table=%+v",
+			countBounds, snapshot.Bounds, table.Bounds)
+	}
+}
+
 func TestSignallingAProcessAsksFirstAndReturnsToTheList(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
-	state.Click(hitRemoteTerminate)
-	if state.modal != modalRemoteTools || state.remote.status != state.messages.Tools.RemoteNeedSelection {
-		t.Fatalf("no selection: modal %d, %q", state.modal, state.remote.status)
+	canvas := remoteToolsPaint(t, state)
+	terminate, ok := hitByLabelRoleLast(canvas, state.messages.Tools.RemoteTerminate, gfx.RoleButton)
+	if !ok || !terminate.Disabled {
+		t.Fatalf("no-selection Terminate is offered: %+v found=%v", terminate, ok)
 	}
-	state.Click(hitRemoteRowList.At(0)) // the busiest, process 2211
-	state.Click(hitRemoteKill)
+	if state.modal != modalRemoteTools {
+		t.Fatalf("no selection: modal %d", state.modal)
+	}
+	selectRemoteToolsRow(state, 0) // the busiest, process 2211
+	clickRemoteToolsAction(t, state, hitRemoteKill)
 	if state.modal != modalForm || state.form.title != state.messages.Tools.RemoteConfirmKillTitle || !strings.Contains(state.form.description, "2211") {
 		t.Fatalf("no confirmation: modal %d %q %q", state.modal, state.form.title, state.form.description)
 	}
@@ -200,7 +434,7 @@ func TestSignallingAProcessAsksFirstAndReturnsToTheList(t *testing.T) {
 	if state.modal != modalRemoteTools || server.ran("kill") != 0 {
 		t.Fatalf("cancelling: modal %d, %d signals", state.modal, server.ran("kill"))
 	}
-	state.Click(hitRemoteKill)
+	clickRemoteToolsAction(t, state, hitRemoteKill)
 	state.Click(hitFormSubmit)
 	if state.modal != modalRemoteTools {
 		t.Fatalf("confirming left modal %d", state.modal)
@@ -216,8 +450,8 @@ func TestSignallingAProcessAsksFirstAndReturnsToTheList(t *testing.T) {
 func TestAServerThatRefusesASignalIsReportedInTheDialog(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
 	server.failures["kill -TERM"] = errors.New("exit status 1")
-	state.Click(hitRemoteRowList.At(1))
-	state.Click(hitRemoteTerminate)
+	selectRemoteToolsRow(state, 1)
+	clickRemoteToolsAction(t, state, hitRemoteTerminate)
 	state.Click(hitFormSubmit)
 	waitFor(t, state, func() bool { return state.remote.failed && !state.remote.loading })
 	if !strings.Contains(state.remote.status, "denied by the test") || strings.Contains(state.remote.status, "second line") {
@@ -227,27 +461,34 @@ func TestAServerThatRefusesASignalIsReportedInTheDialog(t *testing.T) {
 
 func TestRemoteToolsManageContainers(t *testing.T) {
 	state, server, shell := openRemoteToolsDialog(t)
-	state.Click(hitRemoteTabContainers)
+	// The dialog opened on containers before the helper turned to processes,
+	// so the listings are counted from here.
+	listed := server.ranPart("docker ps")
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	if state.remote.rows[0].cells[0] != "web" || server.ran("docker ps") != 1 {
+	// The tab was read when the dialog opened; switching back shows it rather
+	// than listing the containers again.
+	if state.remote.rows[0].cells[0] != "web" || server.ranPart("docker ps") != listed {
 		t.Fatalf("rows %+v", state.remote.rows)
 	}
-	state.Click(hitRemoteRowList.At(1)) // old-job, stopped
-	state.Click(hitRemoteStart)
+	selectRemoteToolsRow(state, 1) // old-job, stopped
+	clickRemoteToolsAction(t, state, hitRemoteStart)
 	waitFor(t, state, func() bool {
-		return server.ran("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ran("docker ps") == 2
+		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == listed+1
 	})
 
-	state.Click(hitRemoteRemove)
+	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	if state.modal != modalForm || !strings.Contains(state.form.description, "old-job") {
 		t.Fatalf("no confirmation before removing: modal %d", state.modal)
 	}
 	state.Click(hitFormSubmit)
-	waitFor(t, state, func() bool { return server.ran("docker rm a1b2c3d4e5f6") == 1 })
+	waitFor(t, state, func() bool { return server.ranPart("docker rm a1b2c3d4e5f6") == 1 })
 
 	waitFor(t, state, func() bool { return !state.remote.loading })
-	state.Click(hitRemoteRowList.At(0)) // web
-	state.Click(hitRemoteLogs)
+	selectRemoteToolsRow(state, 0) // web
+	clickRemoteToolsAction(t, state, hitRemoteLogs)
+	// The command is built for the server's engine off the window thread.
+	waitFor(t, state, func() bool { return strings.Contains(shell.typed(), "docker logs -f --tail 200 0f1e2d3c4b5a\r") })
 	if state.modal != modalNone || !strings.Contains(shell.typed(), "docker logs -f --tail 200 0f1e2d3c4b5a\r") {
 		t.Fatalf("modal %d, the terminal got %q", state.modal, shell.typed())
 	}
@@ -262,38 +503,38 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 	server := &remoteServer{failures: map[string]error{}}
 	original.runCommand = server.run
 	state.openRemoteTools(source)
-	state.Click(hitRemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	state.Click(hitRemoteRowList.At(0)) // running web
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	button, painted := hitByID(&canvas, hitRemoteShell)
+	selectRemoteToolsRow(state, 0) // running web
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	button, painted := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteEnterShell, gfx.RoleButton)
 	if !painted || button.Disabled {
 		t.Fatalf("container Shell action missing or disabled: %+v, painted=%v", button, painted)
 	}
-	state.Click(hitRemoteShell)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
 	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
 	if len(world.conns) != 1 || len(world.shared) != 1 ||
 		len(original.shells) != 1 || len(world.shared[0].configs) != 1 ||
 		world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh" ||
-		server.ran("docker exec 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh -c :") != 1 {
+		server.ranPart("docker exec 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" sh -c :") != 1 {
 		t.Fatalf("dials=%d shares=%d originalShells=%d childConfigs=%+v probes=%q", len(world.conns), len(world.shared), len(original.shells), world.shared[0].configs, server.commands)
 	}
 }
 
 func TestRemoteToolsContainerShellRejectsStoppedSelection(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
-	state.Click(hitRemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading })
-	state.Click(hitRemoteRowList.At(1)) // exited job
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	button, painted := hitByID(&canvas, hitRemoteShell)
+	selectRemoteToolsRow(state, 1) // exited job
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	button, painted := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteEnterShell, gfx.RoleButton)
 	if !painted || !button.Disabled {
 		t.Fatalf("stopped container offered Shell: button=%+v painted=%v", button, painted)
 	}
-	state.Click(hitRemoteShell)
-	if server.ran("docker exec") != 0 || len(state.sessions) != 1 || state.modal != modalRemoteTools {
+	clickRemoteToolsAction(t, state, hitRemoteShell)
+	if server.ranPart("docker exec") != 0 || len(state.sessions) != 1 || state.modal != modalRemoteTools {
 		t.Fatalf("stopped container opened a Shell: probes=%q tabs=%d modal=%d", server.commands, len(state.sessions), state.modal)
 	}
 }
@@ -302,17 +543,17 @@ func TestRemoteToolsWindowsHostNeverProbesPOSIXContainerShell(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
 	source, _ := state.remoteSession()
 	source.host.System = sshconn.SystemWindows
-	state.Click(hitRemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading })
-	state.Click(hitRemoteRowList.At(0))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	button, painted := hitByID(&canvas, hitRemoteShell)
+	selectRemoteToolsRow(state, 0)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	button, painted := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteEnterShell, gfx.RoleButton)
 	if !painted || !button.Disabled {
 		t.Fatalf("Windows SSH host offered Shell: button=%+v painted=%v", button, painted)
 	}
-	state.Click(hitRemoteShell)
-	if server.ran("docker inspect") != 0 || server.ran("docker exec") != 0 || len(state.sessions) != 1 {
+	clickRemoteToolsAction(t, state, hitRemoteShell)
+	if server.ranPart("docker inspect") != 0 || server.ranPart("docker exec") != 0 || len(state.sessions) != 1 {
 		t.Fatalf("Windows host probed a POSIX container Shell: commands=%q", server.commands)
 	}
 }
@@ -326,10 +567,10 @@ func TestRemoteToolsContainerShellFailureDoesNotCreateATab(t *testing.T) {
 	server := &remoteServer{failures: map[string]error{"docker exec": errors.New("exit status 1")}}
 	original.runCommand = server.run
 	state.openRemoteTools(source)
-	state.Click(hitRemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	state.Click(hitRemoteRowList.At(0))
-	state.Click(hitRemoteShell)
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
 	waitFor(t, state, func() bool { return !state.remote.loading && state.remote.failed })
 	if len(state.sessions) != 1 || len(world.shared) != 0 || state.modal != modalRemoteTools {
 		t.Fatalf("failed probe opened tab: sessions=%d shares=%d modal=%d", len(state.sessions), len(world.shared), state.modal)
@@ -352,19 +593,19 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 	server := &remoteServer{failures: map[string]error{}}
 	started, release := make(chan struct{}), make(chan struct{})
 	original.runCommand = func(ctx context.Context, command string, limit int) ([]byte, error) {
-		if strings.HasPrefix(command, "docker exec") {
+		if strings.Contains(command, "docker exec") {
 			close(started)
 			<-release
 		}
 		return server.run(ctx, command, limit)
 	}
 	state.openRemoteTools(source)
-	state.Click(hitRemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	state.Click(hitRemoteRowList.At(0))
-	state.Click(hitRemoteShell)
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
 	<-started
-	state.Click(hitRemoteClose)
+	clickRemoteToolsAction(t, state, hitRemoteClose)
 	for len(notified) > 0 {
 		<-notified
 	}
@@ -381,14 +622,16 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 }
 
 func TestRemoteToolsExplainWhyThereIsNothingToShow(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	server.failures["docker ps"] = errors.New("exit status 127")
-	state.Click(hitRemoteTabContainers)
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{"docker ps": errors.New("exit status 127")}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteTools(session)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if !state.remote.failed || state.remote.status != state.messages.Tools.RemoteErrNoDocker || len(state.remote.rows) != 0 {
 		t.Fatalf("status %q, rows %d", state.remote.status, len(state.remote.rows))
 	}
-	text := state.remoteErrorText(remotetools.ErrNoDocker)
+	text := state.remoteErrorText(remotetools.ErrNoContainerRuntime)
 	if text != state.messages.Tools.RemoteErrNoDocker {
 		t.Fatalf("text %q", text)
 	}
@@ -419,7 +662,7 @@ func TestClosingRemoteToolsWhileALoadIsOnItsWayIgnoresTheAnswer(t *testing.T) {
 	}
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	state.openRemoteTools(session)
-	state.Click(hitRemoteClose)
+	clickRemoteToolsAction(t, state, hitRemoteClose)
 	close(release)
 	for index := 0; index < 50; index++ {
 		state.Wake()
@@ -463,9 +706,10 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 		return []byte(" 9090 bob 9.0 3.0 00:01:00 b-service\n"), nil
 	}
 	state.activeSessionID = a.ID
+	state.remote.tab = remoteProcesses
 	state.openRemoteTools(a)
 	<-startA
-	state.Click(hitRemoteClose)
+	clickRemoteToolsAction(t, state, hitRemoteClose)
 	state.activeSessionID = b.ID
 	state.openRemoteTools(b)
 	waitFor(t, state, func() bool {
@@ -488,66 +732,67 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 
 func TestRemoteToolsListAndRemoveImagesVolumesAndNetworks(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
-	state.Click(hitRemoteTabImages)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	if state.remote.rows[0].cells[0] != "debian:bookworm-slim" || state.remote.rows[0].cells[1] != "d4c45f66efc5" {
 		t.Fatalf("image row %+v", state.remote.rows[0])
 	}
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitRemoteRemove); !ok {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteRemove, gfx.RoleButton); !ok {
 		t.Error("an image tab has no Remove")
 	}
-	if _, ok := hitByID(&canvas, hitRemoteStart); ok {
+	if _, ok := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteStart, gfx.RoleButton); ok {
 		t.Error("a container action shows on the images tab")
 	}
 
 	// Remove asks first, and removes a tagged image by its reference.
-	state.Click(hitRemoteRemove)
+	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	if state.remote.status != state.messages.Tools.RemoteNeedSelection {
 		t.Fatalf("nothing selected, status %q", state.remote.status)
 	}
-	state.Click(hitRemoteRowList.At(0))
-	state.Click(hitRemoteRemove)
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	if state.modal != modalForm || state.form.title != state.messages.Tools.RemoteConfirmRemoveImageTitle || !strings.Contains(state.form.description, "debian:bookworm-slim") {
 		t.Fatalf("no confirmation: modal %d %q", state.modal, state.form.title)
 	}
 	state.Click(hitFormCancel)
-	if server.ran("docker rmi") != 0 {
+	if server.ranPart("docker rmi") != 0 {
 		t.Fatal("cancelling still removed the image")
 	}
-	state.Click(hitRemoteRemove)
+	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	state.Click(hitFormSubmit)
 	waitFor(t, state, func() bool {
-		return server.ran("docker rmi debian:bookworm-slim") == 1 && !state.remote.loading && server.ran("docker images") == 2
+		return server.ranPart("docker rmi debian:bookworm-slim") == 1 && !state.remote.loading && server.ranPart("docker images") == 2
 	})
 
 	// An image without a tag has nothing to be addressed by but its ID.
-	state.Click(hitRemoteRowList.At(1))
-	state.Click(hitRemoteRemove)
+	selectRemoteToolsRow(state, 1)
+	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	state.Click(hitFormSubmit)
-	waitFor(t, state, func() bool { return server.ran("docker rmi cf001c2f8af7") == 1 })
+	waitFor(t, state, func() bool { return server.ranPart("docker rmi cf001c2f8af7") == 1 })
 
 	waitFor(t, state, func() bool { return !state.remote.loading })
-	state.Click(hitRemoteTabVolumes)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabVolumes)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 1 })
-	state.Click(hitRemoteRowList.At(0))
-	state.Click(hitRemoteRemove)
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteRemove)
 	if state.form.title != state.messages.Tools.RemoteConfirmRemoveVolumeTitle {
 		t.Fatalf("a volume's confirmation is %q", state.form.title)
 	}
 	state.Click(hitFormSubmit)
-	waitFor(t, state, func() bool { return server.ran("docker volume rm pgdata") == 1 })
+	waitFor(t, state, func() bool { return server.ranPart("docker volume rm pgdata") == 1 })
 }
 
 func TestReniceUsesTheSelectedProcessAndShowsTheServersRefusal(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
-	state.Click(hitRemoteNiceLower)
-	if state.remote.status != state.messages.Tools.RemoteNeedSelection {
-		t.Fatalf("nothing selected, status %q", state.remote.status)
+	canvas := remoteToolsPaint(t, state)
+	renice, ok := hitByLabelRoleLast(canvas, state.messages.Tools.RemoteReniceLower, gfx.RoleButton)
+	if !ok || !renice.Disabled {
+		t.Fatalf("no-selection renice is offered: %+v found=%v", renice, ok)
 	}
-	state.Click(hitRemoteRowList.At(0)) // 2211
-	state.Click(hitRemoteNiceLower)
+	selectRemoteToolsRow(state, 0) // 2211
+	clickRemoteToolsAction(t, state, hitRemoteNiceLower)
 	waitFor(t, state, func() bool {
 		return server.ran("renice 10 -p 2211") == 1 && !state.remote.loading && server.ran("LC_ALL=C ps") == 2
 	})
@@ -555,7 +800,7 @@ func TestReniceUsesTheSelectedProcessAndShowsTheServersRefusal(t *testing.T) {
 		t.Fatalf("status %q", state.remote.status)
 	}
 	server.failures["renice -5"] = errors.New("exit status 1")
-	state.Click(hitRemoteNiceHigher)
+	clickRemoteToolsAction(t, state, hitRemoteNiceHigher)
 	waitFor(t, state, func() bool { return state.remote.failed && !state.remote.loading })
 	if !strings.Contains(state.remote.status, "denied by the test") {
 		t.Fatalf("status %q", state.remote.status)
@@ -564,28 +809,28 @@ func TestReniceUsesTheSelectedProcessAndShowsTheServersRefusal(t *testing.T) {
 
 func TestRemoteToolsManageComposeProjects(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
-	state.Click(hitRemoteTabCompose)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabCompose)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	if state.remote.rows[0].cells[0] != "batch" || state.remote.rows[1].cells[2] != "/srv/web/compose.yml" {
 		t.Fatalf("rows %+v", state.remote.rows)
 	}
-	state.Click(hitRemoteRowList.At(0))
-	state.Click(hitRemoteRestart)
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteRestart)
 	waitFor(t, state, func() bool {
-		return server.ran("docker compose -p batch restart") == 1 && !state.remote.loading && server.ran("docker compose ls") == 2
+		return server.ranPart("docker compose -p batch restart") == 1 && !state.remote.loading && server.ranPart("docker compose ls") == 2
 	})
 	// Down asks first.
-	state.Click(hitRemoteDown)
+	clickRemoteToolsAction(t, state, hitRemoteDown)
 	if state.modal != modalForm || !strings.Contains(state.form.description, "batch") {
 		t.Fatalf("no confirmation: modal %d", state.modal)
 	}
 	state.Click(hitFormCancel)
-	if server.ran("docker compose -p batch down") != 0 {
+	if server.ranPart("docker compose -p batch down") != 0 {
 		t.Fatal("cancelling still ran down")
 	}
-	state.Click(hitRemoteDown)
+	clickRemoteToolsAction(t, state, hitRemoteDown)
 	state.Click(hitFormSubmit)
-	waitFor(t, state, func() bool { return server.ran("docker compose -p batch down") == 1 })
+	waitFor(t, state, func() bool { return server.ranPart("docker compose -p batch down") == 1 })
 }
 
 func TestAServerWithoutComposeSaysSo(t *testing.T) {
@@ -597,18 +842,18 @@ func TestAServerWithoutComposeSaysSo(t *testing.T) {
 
 func TestPullingAnImageTypesTheCommandIntoTheTerminal(t *testing.T) {
 	state, server, shell := openRemoteToolsDialog(t)
-	state.Click(hitRemoteTabImages)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitRemotePull); !ok {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := hitByLabelRoleLast(&canvas, state.messages.Tools.RemotePull, gfx.RoleButton); !ok {
 		t.Fatal("the images tab has no Pull")
 	}
-	if _, ok := hitByID(&canvas, hitRemoteCreate); ok {
+	if _, ok := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteCreate, gfx.RoleButton); ok {
 		t.Fatal("the images tab offers to create one")
 	}
 
-	state.Click(hitRemotePull)
+	clickRemoteToolsAction(t, state, hitRemotePull)
 	if state.modal != modalForm {
 		t.Fatalf("no question: modal %d", state.modal)
 	}
@@ -619,10 +864,13 @@ func TestPullingAnImageTypesTheCommandIntoTheTerminal(t *testing.T) {
 	}
 	state.form.set(0, "ghcr.io/org/app:1.2")
 	state.Click(hitFormSubmit)
-	if state.modal != modalNone || !strings.Contains(shell.typed(), "docker pull ghcr.io/org/app:1.2\r") {
-		t.Fatalf("modal %d, typed %q", state.modal, shell.typed())
+	// The engine the server runs is found off the window thread, so the command
+	// reaches the terminal a round trip after the form is submitted.
+	waitFor(t, state, func() bool { return strings.Contains(shell.typed(), "docker pull ghcr.io/org/app:1.2\r") })
+	if state.modal != modalNone {
+		t.Fatalf("modal %d after the pull, typed %q", state.modal, shell.typed())
 	}
-	if server.ran("docker pull") != 0 {
+	if server.ranPart("docker pull") != 0 {
 		t.Fatal("the pull ran in the background instead of the terminal")
 	}
 }
@@ -630,34 +878,121 @@ func TestPullingAnImageTypesTheCommandIntoTheTerminal(t *testing.T) {
 func TestCreatingAVolumeAndANetworkFromTheirTabs(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
 	for _, entry := range []struct {
-		tab     ui.ID
+		tab     string
 		title   string
 		command string
 	}{
-		{hitRemoteTabVolumes, state.messages.Tools.RemoteCreateVolumeTitle, "docker volume create scratch"},
-		{hitRemoteTabNetworks, state.messages.Tools.RemoteCreateNetworkTitle, "docker network create scratch"},
+		{state.messages.Tools.RemoteTabVolumes, state.messages.Tools.RemoteCreateVolumeTitle, "docker volume create scratch"},
+		{state.messages.Tools.RemoteTabNetworks, state.messages.Tools.RemoteCreateNetworkTitle, "docker network create scratch"},
 	} {
-		state.Click(entry.tab)
+		clickSettingsChoice(t, state, entry.tab)
 		waitFor(t, state, func() bool { return !state.remote.loading })
-		var canvas ui.Canvas
-		state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-		if _, ok := hitByID(&canvas, hitRemotePull); ok {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		if _, ok := hitByLabelRoleLast(&canvas, state.messages.Tools.RemotePull, gfx.RoleButton); ok {
 			t.Fatal("a tab that creates offers a pull")
 		}
-		state.Click(hitRemoteCreate)
+		clickRemoteToolsAction(t, state, hitRemoteCreate)
 		if state.modal != modalForm || state.form.title != entry.title {
 			t.Fatalf("modal %d, form %q, want %q", state.modal, state.form.title, entry.title)
 		}
 		state.form.set(0, "no good")
 		state.Click(hitFormSubmit)
-		if state.form.dialogError != state.messages.Tools.RemoteBadName || server.ran(entry.command) != 0 {
+		if state.form.dialogError != state.messages.Tools.RemoteBadName || server.ranPart(entry.command) != 0 {
 			t.Fatalf("a bad name: error %q", state.form.dialogError)
 		}
 		state.form.set(0, "scratch")
 		state.Click(hitFormSubmit)
-		waitFor(t, state, func() bool { return server.ran(entry.command) == 1 && !state.remote.loading })
+		waitFor(t, state, func() bool { return server.ranPart(entry.command) == 1 && !state.remote.loading })
 		if state.modal != modalRemoteTools {
 			t.Fatalf("after creating, modal %d, want the tools again", state.modal)
 		}
+	}
+}
+
+func TestRemoteToolsOpensOnTheContainersTab(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.remote.tab = remoteContainers
+	state.Click(hitProcessToolsOpen)
+	if state.remote.tab != remoteContainers {
+		t.Fatalf("the tools entry opened tab %d, want the containers it is named for", state.remote.tab)
+	}
+	if remoteTabChoices[0] != remoteContainers || remoteTabChoices[len(remoteTabChoices)-1] != remoteProcesses {
+		t.Fatalf("tab strip order is %v", remoteTabChoices)
+	}
+}
+
+func TestRemoteToolsOfferSudoWhenTheDockerSocketRefusesTheUser(t *testing.T) {
+	state, server, _ := openRemoteToolsDialog(t)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	server.failures["docker ps"] = errors.New("exit status 1")
+	server.psFailureOutput = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock\n"
+	state.refreshRemoteToolsExplicit()
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if !state.remote.failed || !state.remote.needsPrivilege || state.remote.noDocker {
+		t.Fatalf("failed %v, needsPrivilege %v, noDocker %v", state.remote.failed, state.remote.needsPrivilege, state.remote.noDocker)
+	}
+	server.psFailureOutput = ""
+	state.refreshRemoteToolsExplicit()
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if state.remote.needsPrivilege || !state.remote.noDocker {
+		t.Fatalf("a missing docker kept the privilege offer: %v", state.remote.needsPrivilege)
+	}
+}
+
+// One containers read is one engine probe: the listing and its usage sample
+// share the engine that answered instead of running the discovery chain again.
+func TestRemoteToolsReadsContainersWithOneEngineProbe(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteTools(session)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	probes := server.countCommands(func(command string) bool {
+		return strings.HasPrefix(command, "# motty-container-runtime")
+	})
+	if probes != 1 {
+		t.Fatalf("%d engine probes for one containers read: %q", probes, server.commands)
+	}
+	if server.ranPart("docker ps") != 1 || server.ranPart("docker stats") != 1 {
+		t.Fatalf("containers read commands: %q", server.commands)
+	}
+}
+
+// Switching tabs shows what the tab listed before; it does not read the server
+// again. Refresh and auto refresh are the ways to read it again.
+func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
+	state, server, _ := openRemoteToolsDialog(t)
+	containers := server.ranPart("docker ps")
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	if state.remote.loading || len(state.remote.rows) != 2 {
+		t.Fatalf("the previous containers listing was not shown: loading=%v rows=%d", state.remote.loading, len(state.remote.rows))
+	}
+	if server.ranPart("docker ps") != containers {
+		t.Fatal("switching back listed the containers again")
+	}
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	images := server.ranPart("docker images")
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("docker ps") != containers {
+		t.Fatalf("containers were read again: loading=%v rows=%d commands=%q", state.remote.loading, len(state.remote.rows), server.commands)
+	}
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
+	if state.remote.loading || server.ranPart("docker images") != images {
+		t.Fatalf("images were read again: loading=%v commands=%q", state.remote.loading, server.commands)
+	}
+}
+
+// Refresh is what reads a cached tab again.
+func TestRemoteToolsRefreshReadsTheCachedTabAgain(t *testing.T) {
+	state, server, _ := openRemoteToolsDialog(t)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	containers := server.ranPart("docker ps")
+	state.refreshRemoteToolsExplicit()
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if server.ranPart("docker ps") != containers+1 {
+		t.Fatalf("refresh did not read the tab: %q", server.commands)
 	}
 }

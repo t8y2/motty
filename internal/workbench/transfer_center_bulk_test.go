@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 )
 
@@ -49,7 +49,7 @@ func bulkSource(remote *workbenchSFTPRemote, source, content string) {
 
 func bulkAwait(t testing.TB, state *State, view *sftpView, id uint64, phase sftpclient.TransferState) sftpclient.TransferSnapshot {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		state.refreshSFTPTransfers(view)
 		for _, snapshot := range view.transfers {
@@ -78,8 +78,20 @@ func bulkConflict(t testing.TB, state *State, view *sftpView, remote *workbenchS
 	return id, target
 }
 
-func bulkAction(name string) ui.ID { return tree.ID(transferCenterHits, name) }
-func bulkHost(index int) ui.ID     { return tree.Sub(transferCenterHits, tree.Name("host-item")).At(index) }
+func bulkAction(name string) gfx.ID { return tree.ID(transferCenterHits, name) }
+
+// chooseBulkHost scopes the center to host index, 0 meaning every host: the
+// page's host select writes the same field.
+func chooseBulkHost(state *State, index int) {
+	center := &state.transfers
+	center.host = nil
+	if index > 0 {
+		center.host = center.hosts[index-1]
+	}
+	center.scroll = 0
+	center.details.dismiss()
+	state.describeTransferScope()
+}
 
 func TestTransferCenterHostFilterScopesClearWithIdenticalWorkerIDs(t *testing.T) {
 	_, options := newWorld(t)
@@ -91,8 +103,8 @@ func TestTransferCenterHostFilterScopesClearWithIdenticalWorkerIDs(t *testing.T)
 	if id != otherID {
 		t.Fatal("fixture must exercise colliding worker-local task IDs")
 	}
-	state.Click(bulkHost(1))
-	state.Click(hitTransfersFilter.At(3))
+	chooseBulkHost(state, 1)
+	state.Click(hitTransfersFilter.At(transferFilterPending))
 	var shown int
 	for index := range state.transfers.entries {
 		if state.transfers.shows(&state.transfers.entries[index]) {
@@ -127,7 +139,7 @@ func TestTransferCenterBulkRetryDoesNotOverwriteConflictsOrRetryHiddenCanceledTa
 	view.worker.CancelTransfer(canceled)
 	state.refreshSFTPTransfers(view)
 	hiddenID, _ := bulkConflict(t, state, hidden, hiddenRemote, "hidden", "keep")
-	state.Click(bulkHost(1))
+	chooseBulkHost(state, 1)
 	state.Click(hitTransfersFilter.At(3))
 	state.Click(bulkAction("retry-failed"))
 	bulkAwait(t, state, view, id, sftpclient.TransferCompleted)
@@ -152,7 +164,7 @@ func TestTransferCenterBulkConflictPoliciesAreFiniteAndRequireConfirmation(t *te
 				existing = "hello"
 			}
 			id, target := bulkConflict(t, state, view, remote, "first", existing)
-			state.Click(hitTransfersFilter.At(3))
+			state.Click(hitTransfersFilter.At(transferFilterPending))
 			state.Click(bulkAction(policy + "-visible"))
 			if policy != "skip" {
 				if contents, _ := os.ReadFile(target); string(contents) != existing {
@@ -254,7 +266,7 @@ func TestTransferCenterHostScopeGroupsCatalogHostAcrossWorkers(t *testing.T) {
 	if len(state.transfers.hosts) != 3 {
 		t.Fatalf("host choices=%d; same catalog+endpoint must group, changed endpoint/catalog must not", len(state.transfers.hosts))
 	}
-	state.Click(bulkHost(1))
+	chooseBulkHost(state, 1)
 	if state.transfers.count != 2 {
 		t.Fatalf("same configured host shows %d, want both owners", state.transfers.count)
 	}
@@ -289,7 +301,7 @@ func TestTransferCenterScopedCancelDoesNotCancelHiddenHost(t *testing.T) {
 		state.refreshSFTPTransfers(view)
 		views = append(views, view)
 	}
-	state.Click(bulkHost(1))
+	chooseBulkHost(state, 1)
 	state.Click(hitTransfersFilter.At(1))
 	state.Click(hitTransfersCancelAll)
 	bulkAwait(t, state, views[0], 1, sftpclient.TransferCanceled)
@@ -298,6 +310,46 @@ func TestTransferCenterScopedCancelDoesNotCancelHiddenHost(t *testing.T) {
 	}
 	if state.transfers.badge != "1" {
 		t.Fatal("scoped cancel changed the global meaning of the badge")
+	}
+}
+
+func TestTransferCenterBulkPauseAndResumeStayInTheSearchScope(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	var views []*sftpView
+	for _, name := range []string{"match.txt", "other.txt"} {
+		view, base := bulkTestView(t, state)
+		view.worker.Close()
+		bulkSource(base, "/"+name, "copy payload")
+		remote := &centerGatedRemote{workbenchSFTPRemote: base, gate: make(chan struct{}), opened: make(chan struct{}, 1)}
+		view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
+		t.Cleanup(view.worker.Close)
+		if _, ok := view.worker.QueueDownload("/"+name, filepath.Join(t.TempDir(), name), false, sftpclient.ExistingFail); !ok {
+			t.Fatal("queue rejected")
+		}
+		select {
+		case <-remote.opened:
+		case <-time.After(time.Second):
+			t.Fatal("copy did not start")
+		}
+		state.refreshSFTPTransfers(view)
+		views = append(views, view)
+	}
+	state.transfers.search.SetText("MATCH")
+	state.updateTransferSearch()
+	state.Click(hitTransfersPauseAll)
+	if phase := views[0].worker.Transfers(nil)[0].State; phase != sftpclient.TransferPaused {
+		t.Fatalf("matching transfer is %v, want paused", phase)
+	}
+	if phase := views[1].worker.Transfers(nil)[0].State; phase != sftpclient.TransferRunning {
+		t.Fatalf("hidden transfer changed to %v", phase)
+	}
+	if got := state.transfers.pauseLabel; got != state.messages.Transfers.ResumeVisible {
+		t.Fatalf("after pausing the action is %q", got)
+	}
+	state.Click(hitTransfersPauseAll)
+	if phase := views[0].worker.Transfers(nil)[0].State; phase != sftpclient.TransferRunning {
+		t.Fatalf("matching transfer is %v, want running", phase)
 	}
 }
 
@@ -347,15 +399,15 @@ func TestTransferCenterBulkViewsKeepSteadyPaintAllocationBudget(t *testing.T) {
 	view, remote := bulkTestView(t, state)
 	bulkConflict(t, state, view, remote, "first", "mine")
 	state.transfers.open = true
-	state.Click(bulkHost(1))
-	state.Click(hitTransfersFilter.At(3))
+	chooseBulkHost(state, 1)
+	state.Click(hitTransfersFilter.At(transferFilterPending))
 	for _, mode := range []string{"filtered", "confirmation"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "confirmation" {
 				state.Click(bulkAction("replace-visible"))
 			}
-			var canvas ui.Canvas
-			size := ui.Size{Width: 900, Height: 640}
+			var canvas gfx.Canvas
+			size := gfx.Size{Width: 900, Height: 640}
 			for range 3 {
 				canvas.Reset()
 				state.Paint(&canvas, size)

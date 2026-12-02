@@ -2,17 +2,21 @@ package workbench
 
 import (
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/cmdhistory"
 	"motty/internal/term"
 )
 
 // Inline command suggestions: the rest of a command that the line being typed
 // most likely continues into, drawn dim after the cursor, taken with Right or
-// End (a word at a time with Alt or Ctrl+Right).
+// End (a word at a time with Alt or Ctrl+Right). It comes from what the user
+// typed and configured, never from the public catalog: a hint accepted with one
+// key must not guess, and the completion list is where the catalog is offered.
 //
 // Ownership: the line comes from the emulator's screen and the candidates from
 // the command history, both application state, and what is accepted is typed
@@ -49,13 +53,14 @@ func (state *State) everyGhostEntries() []cmdhistory.Entry {
 
 // noteGhostCommand puts a command just remembered at the front of the cache,
 // the host's own and the merged one, so the next host of the same job
-// suggests it at once (#219).
-func (state *State) noteGhostCommand(key, command string) {
-	state.noteGhostEntry("", command)
-	state.noteGhostEntry(key, command)
+// suggests it at once (#219). used is the moment it was recorded, so the list
+// keeps showing the most recent use rather than the time of an older run.
+func (state *State) noteGhostCommand(key, command string, used time.Time) {
+	state.noteGhostEntry("", command, used)
+	state.noteGhostEntry(key, command, used)
 }
 
-func (state *State) noteGhostEntry(key, command string) {
+func (state *State) noteGhostEntry(key, command string, used time.Time) {
 	entries, ok := state.history.ghost[key]
 	if !ok {
 		return
@@ -64,64 +69,158 @@ func (state *State) noteGhostEntry(key, command string) {
 		if entries[index].Command == command {
 			entry := entries[index]
 			entry.Count++
+			entry.Used = used
 			copy(entries[1:index+1], entries[:index])
 			entries[0] = entry
 			return
 		}
 	}
-	state.history.ghost[key] = append([]cmdhistory.Entry{{Command: command, Count: 1}}, entries...)
+	state.history.ghost[key] = append([]cmdhistory.Entry{{Command: command, Count: 1, Used: used}}, entries...)
 }
 
 // commandGhost is the rest of the command the line being typed in the session
 // continues into, when one is to be offered. The host's history comes first;
 // when it has no match, what the user typed on their other hosts is tried
-// (#219), and a single catalog candidate is offered last, so a host with
-// learning off still gets public completions.
-func (state *State) commandGhost(session *Session) (string, bool) {
-	rest, _, ok := state.commandGhostSource(session)
-	return rest, ok
-}
-
-// commandGhostSource also reports whether the suggestion came from the
-// catalog. Only that text is revalidated before it is typed; history is the
-// user's own input.
-func (state *State) commandGhostSource(session *Session) (rest string, fromCatalog, ok bool) {
+// (#219), and a configured quick command is offered last (#320). The public
+// catalog is left to the completion list: a hint taken with one key must not
+// guess, and everything here is the user's own text.
+func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 	h := &state.history
 	if h.suggestOff || h.inlineOff || session == nil || session.term == nil || session.term.shell == nil {
-		return "", false, false
+		return "", false
 	}
 	// Accepting is checked against one terminal's prompt and never typed into
 	// several at once, so a suggestion that could not be accepted is not shown.
-	if state.broadcast != 0 {
-		return "", false, false
+	if state.broadcastOn() {
+		return "", false
 	}
 	t := session.term
 	if t.suggestionPending != nil || t.preedit.Composing || !t.screen.Cursor().Visible {
-		return "", false, false
+		return "", false
 	}
-	if _, _, _, predicting := t.prediction.overlay(); predicting {
-		return "", false, false
+	// The completion list already names the candidates; a ghost beside it would
+	// repeat them and make Tab ambiguous when it is the accept key.
+	if state.completion.list.active {
+		return "", false
+	}
+	if _, _, _, predicting := t.prediction.overlay(state.now()); predicting {
+		return "", false
 	}
 	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})
 	if !ok {
-		return "", false, false
+		return "", false
+	}
+	// Without the shell's own marker the line may be a program's, not a shell
+	// prompt; the ghost stays out of programs just as the list does (#783). The
+	// prompt text is read only when there is no marker to trust: the integrated
+	// path paints on every frame and must not allocate for it.
+	if !t.inputGuard.active {
+		if _, prompt, ok := t.recorder.LinePrompt(cmdhistory.TermScreen{Term: t.screen}); !ok || cmdhistory.ProgramPrompt(prompt) {
+			return "", false
+		}
 	}
 	if h.on && state.historyAvailable(session) && !session.host.NoHistory {
 		if rest, ok := cmdhistory.Suggest(state.commandGhostEntries(session), line); ok {
-			return rest, false, true
+			return rest, true
 		}
 		if rest, ok := cmdhistory.Suggest(state.everyGhostEntries(), line); ok {
-			return rest, false, true
+			return rest, true
 		}
 	}
-	rest, ok = state.staticGhost(session, line)
-	return rest, ok, ok
+	if !session.host.NoHistory {
+		return state.snippetGhost(line)
+	}
+	return "", false
+}
+
+// snippetGhost is the rest of a configured quick command the line continues
+// into (#1084). Only one candidate is offered, and only when it is a single
+// line that can be typed as it stands: a command with template variables or
+// several lines is not something the user can finish by accepting a hint. The
+// list names every candidate instead, so it stays useful when several quick
+// commands share a prefix.
+func (state *State) snippetGhost(line string) (string, bool) {
+	if !snippetHintLine(line) {
+		return "", false
+	}
+	match := ""
+	for _, entry := range state.snippets.list {
+		command := entry.Command
+		if !snippetHintCandidate(line, command) {
+			continue
+		}
+		if match != "" && match != command {
+			// Two quick commands share this start: the hint would have to
+			// guess which one the user means.
+			return "", false
+		}
+		match = command
+	}
+	if match == "" {
+		return "", false
+	}
+	return match[len(line):], true
+}
+
+// snippetHintLine reports whether a line may be continued by a quick command at
+// all. A leading blank keeps a command out of the terminal's history, and a
+// secret-looking line is never suggested; both rules are the ghost's and the
+// list's alike.
+func snippetHintLine(line string) bool {
+	return line != "" && !strings.HasPrefix(line, " ") && !cmdhistory.Secret(line)
+}
+
+// snippetHintCandidate reports whether a configured quick command may be offered
+// as the continuation of the line, by the inline ghost and by the completion
+// list alike (#1084, #1200). It must be a single line longer than the typed
+// prefix that can be typed as it stands: template variables are the snippet
+// picker's job, and a secret-looking command is never suggested.
+func snippetHintCandidate(line, command string) bool {
+	if len(command) <= len(line) || !strings.HasPrefix(command, line) {
+		return false
+	}
+	return snippetTypable(command)
+}
+
+// snippetNameCandidate reports whether the line names a configured quick command
+// rather than starting one: it is a prefix of the name the user gave the snippet
+// (#2020). A name is a label, not part of the command it stands for, so the
+// workbench replaces the typed text with the command instead of continuing it.
+// The command rules are the same as for a prefix: a line the list could not type
+// whole is left to the snippet picker. The match is case-sensitive on purpose:
+// the same text is real terminal input, so a label that differs only in case
+// must not take over a command the user is typing.
+func snippetNameCandidate(line string, entry snippet) bool {
+	if entry.Name == "" || entry.Command == "" || !strings.HasPrefix(entry.Name, line) {
+		return false
+	}
+	// A leading blank keeps a command out of history, and the recorder refuses
+	// such a line: a replacement could never be read back as typed text.
+	if strings.HasPrefix(entry.Command, " ") || strings.HasPrefix(entry.Command, "\t") {
+		return false
+	}
+	return snippetTypable(entry.Command)
+}
+
+// snippetTypable reports whether command can become the completed line as the
+// user's own keys: one line, no unresolved template, nothing secret-looking, and
+// within the terminal's command limit.
+func snippetTypable(command string) bool {
+	if len(command) > cmdhistory.MaxCommand {
+		return false
+	}
+	if strings.ContainsAny(command, "\r\n") || cmdhistory.Secret(command) {
+		return false
+	}
+	// A command without "{{" cannot hold a variable: the cheap check keeps the
+	// regexp scan, which allocates, off the every-frame paint path.
+	return !strings.Contains(command, "{{") || !snippetHasVariables(command)
 }
 
 // acceptGhost types the offered text, or its first word, into the shell. It
 // reports false when there is nothing on offer, leaving the key to the shell.
 func (state *State) acceptGhost(session *Session, word bool) bool {
-	rest, fromCatalog, ok := state.commandGhostSource(session)
+	rest, ok := state.commandGhost(session)
 	if !ok {
 		return false
 	}
@@ -136,15 +235,14 @@ func (state *State) acceptGhost(session *Session, word bool) bool {
 	}
 	// Unlike the initial paint, this lookup sees all output already queued.
 	// A rejected acceptance is consumed; it must not become a program key.
-	now, nowFromCatalog, ok := state.commandGhostSource(current)
+	now, ok := state.commandGhost(current)
 	if !ok || now != rest {
 		return true
 	}
-	fromCatalog = nowFromCatalog
 	if word {
 		rest = firstWord(rest)
 	}
-	state.sendSuggestion(current, rest, fromCatalog)
+	state.sendSuggestion(current, rest, false)
 	return true
 }
 
@@ -168,15 +266,27 @@ func firstWord(text string) string {
 	return text[:end]
 }
 
-// ghostKey takes the keys that accept a suggestion.
-func (state *State) ghostKey(session *Session, event ui.KeyEvent) bool {
-	if event.Modifiers&^(ui.ModifierAlt|ui.ModifierControl) != 0 {
+// ghostKey takes the keys that accept a suggestion. The whole-line key is the
+// user's binding (Right until they choose another); End stays an alias of the
+// shipped default, and Alt or Control with Right takes one word whatever the
+// binding is.
+func (state *State) ghostKey(session *Session, event gfx.KeyEvent) bool {
+	if event.Release || event.Repeat {
 		return false
 	}
-	switch {
-	case event.Key == ui.KeyRight && event.Modifiers == 0, event.Key == ui.KeyEnd && event.Modifiers == 0:
+	chord, ok := keymap.FromEvent(event)
+	if !ok {
+		return false
+	}
+	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
+	if accept.Valid() && chord == accept {
 		return state.acceptGhost(session, false)
-	case event.Key == ui.KeyRight:
+	}
+	if accept == (keymap.Chord{Key: gfx.KeyRight}) && chord == (keymap.Chord{Key: gfx.KeyEnd}) {
+		return state.acceptGhost(session, false)
+	}
+	if event.Key == gfx.KeyRight && event.Modifiers != 0 &&
+		event.Modifiers&^(gfx.ModifierAlt|gfx.ModifierControl) == 0 {
 		return state.acceptGhost(session, true)
 	}
 	return false
@@ -184,9 +294,11 @@ func (state *State) ghostKey(session *Session, event ui.KeyEvent) bool {
 
 // paintGhost draws the suggestion after the cursor, clipped before whatever
 // the shell has drawn further along the row (a right-hand prompt) and the edge.
-func (state *State) paintGhost(canvas *ui.Canvas, t *terminal, geometry terminalGeometry, cursor term.Cursor, rest string, cursorShown bool) {
+// It returns the cells it painted and the first column the badge beside it must
+// not cross, or painted false when nothing was drawn.
+func (state *State) paintGhost(canvas *gfx.Canvas, t *terminal, geometry terminalGeometry, cursor term.Cursor, rest string, cursorShown bool) (used, limit int, painted bool) {
 	cols, _ := t.screen.Size()
-	limit := cols
+	limit = cols
 	cells := t.screen.Row(cursor.Y).Cells
 	for column := cursor.X; column < len(cells) && column < cols; column++ {
 		if r := cells[column].R; r != 0 && r != ' ' {
@@ -196,11 +308,10 @@ func (state *State) paintGhost(canvas *ui.Canvas, t *terminal, geometry terminal
 	}
 	available := limit - cursor.X
 	if available <= 0 {
-		return
+		return 0, 0, false
 	}
-	var runs []ui.TextRun
+	var runs []gfx.TextRun
 	var shown strings.Builder
-	used := 0
 	for _, r := range rest {
 		width := term.Width(r)
 		if width <= 0 || r < 0x20 || r == 0x7f {
@@ -209,20 +320,21 @@ func (state *State) paintGhost(canvas *ui.Canvas, t *terminal, geometry terminal
 		if used+width > available {
 			break
 		}
-		runs = append(runs, ui.TextRun{Column: int32(used), Bytes: int32(utf8.RuneLen(r)), Cells: int32(width), Color: withAlpha(state.termPal.termFG, 0.42)})
+		runs = append(runs, gfx.TextRun{Column: int32(used), Bytes: int32(utf8.RuneLen(r)), Cells: int32(width), Color: withAlpha(state.termPal.termFG, 0.42)})
 		shown.WriteRune(r)
 		used += width
 	}
 	if used == 0 {
-		return
+		return 0, 0, false
 	}
 	if cursorShown {
 		// A block cursor covers the first cell: its character takes the cursor's
 		// own contrast.
 		runs[0].Color = state.termPal.terminal
 	}
-	style := ui.TextStyle{Size: state.terminalFontSize, Color: state.termPal.termFG, MonoFace: state.terminalFontFace}
+	style := gfx.TextStyle{Size: state.terminalFontSize, Color: state.termPal.termFG, MonoFace: state.terminalFontFace}
 	x := geometry.left + float32(cursor.X)*state.cellWidth
 	y := geometry.top + float32(cursor.Y)*state.cellHeight
-	canvas.LabelRuns(shown.String(), ui.Rect{X: x, Y: y, Width: float32(used) * state.cellWidth, Height: state.cellHeight}, style, state.cellWidth, runs)
+	canvas.LabelRuns(shown.String(), gfx.Rect{X: x, Y: y, Width: float32(used) * state.cellWidth, Height: state.cellHeight}, style, state.cellWidth, runs)
+	return used, limit, true
 }

@@ -3,13 +3,15 @@ package workbench
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 )
 
-func searchSettings(t *testing.T, state *State, query string) *ui.Canvas {
+func searchSettings(t *testing.T, state *State, query string) *gfx.Canvas {
 	t.Helper()
 	state.Click(hitSettings)
 	typeInto(state, hitSettingsSearch, query)
@@ -17,16 +19,68 @@ func searchSettings(t *testing.T, state *State, query string) *ui.Canvas {
 	return canvas
 }
 
+func TestSearchOpensLockShortcutSettingsRow(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setLanguage(i18n.Chinese)
+	name := state.messages.AppLock.Lock
+	searchSettings(t, state, name)
+	found := false
+	for index, row := range state.settings.results[:state.settings.count] {
+		if row.category == settingsShortcuts && row.label == name {
+			state.Click(hitSettingsResultList.At(index))
+			found = true
+			break
+		}
+	}
+	if !found || state.settingsCategory != settingsShortcuts {
+		t.Fatalf("could not reach the keyboard shortcut for %q", name)
+	}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1200, Height: 840}
+	state.Paint(&canvas, size)
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, size)
+	chord := keymap.Chord{Modifiers: primaryModifier | gfx.ModifierShift, Char: 'l'}
+	action := state.shortcuts.actionFor(chord)
+	if action == shortcutNone || state.shortcutActionLabel(action) != name {
+		t.Fatal("the default lock shortcut is missing")
+	}
+	row, ok := hitByID(&canvas, hitShortcutRowList.At(int(action-1)))
+	if !ok || row.Label != chord.Label() || row.Bounds.Y < 0 || row.Bounds.Y >= size.Height {
+		t.Fatal("the lock shortcut is not visible after selecting its search result")
+	}
+	state.Click(row.ID)
+	if state.modal != modalShortcutCapture || state.shortcutCapture != action {
+		t.Fatal("the lock shortcut row did not open the key recorder")
+	}
+}
+
 func TestSearchingSettingsListsMatchesFromEveryCategoryWithTheirCategory(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	canvas := searchSettings(t, state, "font")
-	if !state.settingsSearching() || state.settings.count != 3 {
-		t.Fatalf("results = %d, want the font size, the font family and the fallback fonts", state.settings.count)
+	if !state.settingsSearching() {
+		t.Fatal("searching for a font found nothing")
+	}
+	// The rows a reader looks for by that word are among the results; how many
+	// others mention it in their description is not the page's promise.
+	for _, want := range []string{
+		state.messages.SettingsInterfaceFont, state.messages.SettingsTerminalFontSize,
+		state.messages.SettingsTerminalFontFamily, state.messages.Tools.FontFallbackRow,
+	} {
+		found := false
+		for index := 0; index < state.settings.count; index++ {
+			if state.settings.results[index].label == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("searching for a font did not find %q", want)
+		}
 	}
 	for index := 0; index < state.settings.count; index++ {
 		hit, ok := hitByID(canvas, hitSettingsResultList.At(index))
-		if !ok || hit.Label != state.messages.Tools.CatTerminal {
-			t.Fatalf("result %d hit = %+v, %v: it should be a button named for its category", index, hit, ok)
+		if want := state.settingsCategoryName(state.settings.results[index].category); !ok || hit.Label != want {
+			t.Fatalf("result %d hit = %+v, %v: it should be a button named for its category %q", index, hit, ok, want)
 		}
 	}
 	// No category looks selected while the results are up.
@@ -35,10 +89,20 @@ func TestSearchingSettingsListsMatchesFromEveryCategoryWithTheirCategory(t *test
 			t.Errorf("category %d is highlighted during a search", category)
 		}
 	}
-	// Words may come in any order, and case does not matter.
-	typeInto(state, hitSettingsSearch, " SIZE")
+	// Case does not matter, and a setting whose name is the rest of the word is
+	// still found.
+	typeInto(state, hitSettingsSearch, " FONT SIZE")
 	paintedTexts(state)
-	if !state.settingsSearching() || state.settings.count != 1 || state.settings.results[0].label != state.messages.SettingsTerminalFontSize {
+	if !state.settingsSearching() || state.settings.count == 0 {
+		t.Fatal("an upper-case search found nothing")
+	}
+	found := false
+	for index := 0; index < state.settings.count; index++ {
+		if state.settings.results[index].label == state.messages.SettingsTerminalFontSize {
+			found = true
+		}
+	}
+	if !found {
 		t.Fatalf("results = %+v", state.settings.results[:state.settings.count])
 	}
 }
@@ -67,9 +131,9 @@ func TestSearchFindsShortcutsByNameOrChordAndTextInTheOtherLanguage(t *testing.T
 func TestChoosingAResultOpensItsCategoryScrolledToItAndLeavesTheSearch(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
-	size := ui.Size{Width: 1200, Height: 520}
+	size := gfx.Size{Width: 1200, Height: 520}
 	typeInto(state, hitSettingsSearch, state.messages.AISettings.ClearHistory)
-	var canvas ui.Canvas
+	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 	// Other "clear" actions are listed too; pick the assistant's own row rather
 	// than relying on it being the first match.
@@ -87,14 +151,30 @@ func TestChoosingAResultOpensItsCategoryScrolledToItAndLeavesTheSearch(t *testin
 	if state.settingsCategory != settingsAssistant || state.settings.search.RuneCount() != 0 || state.settingsSearching() {
 		t.Fatalf("category %d, query %q", state.settingsCategory, state.settings.search.String())
 	}
-	// Two paints: the first scrolls, the second shows it there and asks for no more.
-	canvas = ui.Canvas{}
+	// The first paint scrolls and asks for the paint that shows the scroll; the
+	// animation that carries it out settles, and then nothing asks for frames.
+	canvas = gfx.Canvas{}
 	state.Paint(&canvas, size)
 	if _, scheduled := canvas.NextFrame(); !scheduled {
 		t.Fatal("scrolling to a result did not ask for the paint that shows it")
 	}
-	canvas = ui.Canvas{}
-	state.Paint(&canvas, size)
+	// A scrollbar left showing fades on the frame clock, so the clock is what the
+	// test advances: with the page still, the frames stop.
+	now := time.Duration(0)
+	settled := false
+	for paint := 0; paint < 120; paint++ {
+		canvas = gfx.Canvas{}
+		canvas.SetClock(func() time.Duration { return now })
+		state.Paint(&canvas, size)
+		if _, scheduled := canvas.NextFrame(); !scheduled {
+			settled = true
+			break
+		}
+		now += 50 * time.Millisecond
+	}
+	if !settled {
+		t.Fatal("the page kept asking for frames after it had scrolled")
+	}
 	if state.settingsScroll == 0 {
 		t.Fatal("the page was not scrolled to the group")
 	}
@@ -107,20 +187,17 @@ func TestChoosingAResultOpensItsCategoryScrolledToItAndLeavesTheSearch(t *testin
 	if !found {
 		t.Fatalf("the Behaviour group is not near the top (scroll %v)", state.settingsScroll)
 	}
-	if _, scheduled := canvas.NextFrame(); scheduled {
-		t.Fatal("the page kept asking for frames after it had scrolled")
-	}
 }
 
 func TestSearchBoxKeys(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	searchSettings(t, state, "keepalive")
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEscape, Target: hitSettingsSearch}); !result.Handled || state.settings.search.RuneCount() != 0 {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitSettingsSearch}); !result.Handled || state.settings.search.RuneCount() != 0 {
 		t.Fatalf("Escape: %+v, text %q", result, state.settings.search.String())
 	}
 	typeInto(state, hitSettingsSearch, "keepalive")
 	paintedTexts(state)
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitSettingsSearch}); !result.Handled || state.settingsCategory != settingsConnection {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSettingsSearch}); !result.Handled || state.settingsCategory != settingsConnection {
 		t.Fatalf("Enter: %+v, category %d", result, state.settingsCategory)
 	}
 	// Choosing a category by hand also leaves a search.
@@ -136,14 +213,49 @@ func TestSearchResultsSteadyPaintDoesNotAllocate(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	typeInto(state, hitSettingsSearch, "Con")
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 	if allocations := testing.AllocsPerRun(100, func() {
 		canvas.Reset()
 		state.Paint(&canvas, size)
 	}); allocations != 0 {
 		t.Fatalf("search results paint allocations = %v (%d results)", allocations, state.settings.count)
+	}
+}
+
+func TestCustomEditorSettingAppearsInSearchWhenAvailable(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if !state.customEditorSettingVisible() {
+		state.defaultEditor = editorCustom
+		state.customEditorPath = "/Applications/Editor.app"
+	}
+	searchSettings(t, state, state.messages.Tools.FilesCustomEditor)
+	if state.settings.count != 1 || state.settings.results[0].category != settingsFiles ||
+		state.settings.results[0].label != state.messages.Tools.FilesCustomEditor {
+		t.Fatalf("custom editor results = %+v", state.settings.results[:state.settings.count])
+	}
+}
+
+func TestFilesSettingsPlaceDirectoryTreeAfterOpenMode(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	var labels []string
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if entry.category == settingsFiles {
+			labels = append(labels, entry.label)
+		}
+	})
+	openMode, directoryTree := -1, -1
+	for index, label := range labels {
+		switch label {
+		case state.messages.Tools.FilesOpenMode:
+			openMode = index
+		case state.messages.Tools.FilesDirectoryTree:
+			directoryTree = index
+		}
+	}
+	if openMode < 0 || directoryTree != openMode+1 {
+		t.Fatalf("files settings order = %q; directory tree must immediately follow open mode", labels)
 	}
 }
 
@@ -172,10 +284,10 @@ func TestEveryEntryOfTheSearchIndexPointsAtSomethingThePageDraws(t *testing.T) {
 	if len(entries)*4 > maxSettingsEntries*3 {
 		t.Fatalf("%d entries fill more than three quarters of the %d-slot index; raise it before the rest spills out", len(entries), maxSettingsEntries)
 	}
-	size := ui.Size{Width: 1400, Height: 3400}
+	size := gfx.Size{Width: 1400, Height: 3400}
 	for _, entry := range entries {
 		state.selectSettingsCategory(entry.category)
-		var canvas ui.Canvas
+		var canvas gfx.Canvas
 		state.Paint(&canvas, size)
 		drawn := false
 		for _, text := range canvas.Texts() {
@@ -189,5 +301,38 @@ func TestEveryEntryOfTheSearchIndexPointsAtSomethingThePageDraws(t *testing.T) {
 		if strings.TrimSpace(entry.label) == "" {
 			t.Errorf("an entry has no label: %+v", entry)
 		}
+	}
+}
+
+// TestSearchFindsTheLineSpacingSetting keeps the new terminal row in the search
+// index; it paints even when the setting cannot be found by name.
+func TestSearchFindsTheLineSpacingSetting(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		t.Run(language.String(), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.setLanguage(language)
+			searchSettings(t, state, state.messages.Tools.LineHeightRow)
+			if state.settings.count == 0 || state.settings.results[0].label != state.messages.Tools.LineHeightRow {
+				t.Fatalf("searching %q returned %+v", state.messages.Tools.LineHeightRow, state.settings.results[:state.settings.count])
+			}
+		})
+	}
+}
+
+// TestSearchFindsTheCloseWindowQuestion keeps the switch that decides whether
+// closing a window with sessions asks first on the page's terminal category.
+func TestSearchFindsTheCloseWindowQuestion(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		t.Run(language.String(), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.setLanguage(language)
+			searchSettings(t, state, state.messages.Tools.CloseWindowConfirmRow)
+			if state.settings.count != 1 || state.settings.results[0].label != state.messages.Tools.CloseWindowConfirmRow {
+				t.Fatalf("searching %q returned %+v", state.messages.Tools.CloseWindowConfirmRow, state.settings.results[:state.settings.count])
+			}
+			if category := state.settings.results[0].category; category != settingsTerminal {
+				t.Fatalf("the row is in category %d, want the terminal settings", category)
+			}
+		})
 	}
 }

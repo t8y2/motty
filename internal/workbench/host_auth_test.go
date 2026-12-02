@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 )
 
@@ -15,19 +15,18 @@ func TestHostDialogSelectsAPrivateKey(t *testing.T) {
 	identityFingerprint := state.identities[0].Fingerprint
 	state.Click(hitAddHost)
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitDialogAuth); !ok {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if !hasLabel(&canvas, state.messages.FieldAuthentication, gfx.RoleCombobox) {
 		t.Fatal("SSH form has no authentication choice")
 	}
 	if _, ok := hitByID(&canvas, hitDialogPassword); !ok {
 		t.Fatal("automatic authentication does not offer an optional password")
 	}
 
-	state.Click(hitDialogAuth)
-	state.Click(hitDialogAuthItemList.At(int(authPrivateKey)))
+	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthPrivateKey)
 	canvas.Reset()
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, hitDialogIdentity); !ok {
 		t.Fatal("private-key authentication has no key choice")
 	}
@@ -66,6 +65,31 @@ func TestHostAuthenticationSurvivesCatalogRoundTrip(t *testing.T) {
 	}
 }
 
+func TestKerberosHostAuthentication(t *testing.T) {
+	var host Host
+	if !host.applyTransport(savedTransport{Authentication: "kerberos"}) || host.transport().Authentication != "kerberos" {
+		t.Fatal("Kerberos authentication did not survive the catalog round trip")
+	}
+	var catalog hostCatalog
+	if auth := catalog.authenticationFor(host); auth.Methods != sshconn.AuthKerberos || auth.Agent {
+		t.Fatalf("authentication = %+v", auth)
+	}
+	if _, ok := hostPasswordSecretName(host); ok {
+		t.Fatal("Kerberos host has a password vault entry")
+	}
+}
+
+func TestKerberosHostOffersNoPassword(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.editor.protocol, state.editor.auth = protocolSSH, authKerberos
+	if state.hostOffersCredential() {
+		t.Fatal("Kerberos host offers a password credential")
+	}
+	if state.editor.auth.usesPassword() {
+		t.Fatal("Kerberos host shows a password field")
+	}
+}
+
 func TestSSHConfigKeepsTargetAndJumpAuthenticationSeparate(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	identityPath := writeWorkbenchIdentity(t, "id_target", "")
@@ -84,7 +108,7 @@ func TestSSHConfigKeepsTargetAndJumpAuthenticationSeparate(t *testing.T) {
 	}
 	targetEndpoint := sshconn.Endpoint{Host: target.Address, Port: target.Port, User: target.User}
 	targetAuth := config.Authentication[targetEndpoint]
-	if targetAuth.Methods != sshconn.AuthPublicKey || !slices.Equal(targetAuth.IdentityFiles, []string{identityPath}) || targetAuth.Agent {
+	if targetAuth.Methods != sshconn.AuthPublicKey|sshconn.AuthKeyboardInteractive || !targetAuth.RequirePublicKey || !slices.Equal(targetAuth.IdentityFiles, []string{identityPath}) || targetAuth.Agent {
 		t.Fatalf("target authentication = %+v", targetAuth)
 	}
 	jumpEndpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: jump.User}
@@ -98,7 +122,7 @@ func TestUnavailableSelectedKeyDoesNotFallBackToAnotherKey(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.identities = []identityRecord{{Path: "/keys/other", Fingerprint: "SHA256:other"}}
 	authentication := state.authenticationFor(Host{Auth: authPrivateKey, Identity: "SHA256:missing"})
-	if authentication.Methods != sshconn.AuthPublicKey || authentication.IdentityFiles == nil || len(authentication.IdentityFiles) != 0 || authentication.Agent {
+	if authentication.Methods != sshconn.AuthPublicKey|sshconn.AuthKeyboardInteractive || !authentication.RequirePublicKey || authentication.IdentityFiles == nil || len(authentication.IdentityFiles) != 0 || authentication.Agent {
 		t.Fatalf("authentication = %+v", authentication)
 	}
 }
@@ -111,10 +135,9 @@ func TestAgentAuthenticationHidesAndDoesNotSaveAPassword(t *testing.T) {
 	}
 	state.Click(hitAddHost)
 	typeInto(state, hitDialogPassword, "discard me")
-	state.Click(hitDialogAuth)
-	state.Click(hitDialogAuthItemList.At(int(authAgent)))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthAgent)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, hitDialogPassword); ok {
 		t.Fatal("agent-only authentication paints a password field")
 	}

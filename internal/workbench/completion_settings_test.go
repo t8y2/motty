@@ -14,10 +14,12 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/app/proxy"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/completion"
 	"motty/internal/configstore"
 	"motty/internal/i18n"
@@ -25,9 +27,10 @@ import (
 
 func TestInlineSettingDisablesGhostButKeepsManualCompletion(t *testing.T) {
 	w := newCompletionWorld(t)
+	seedGhost(w, "git status")
 	w.type_("git statu")
 	if _, ok := w.state.commandGhost(w.session); !ok {
-		t.Fatal("the catalog did not offer a suggestion before disabling inline suggestions")
+		t.Fatal("the history did not offer a suggestion before disabling inline suggestions")
 	}
 	var saved savedState
 	if err := json.Unmarshal([]byte(`{"command_inline_suggest_off":true}`), &saved); err != nil {
@@ -41,14 +44,59 @@ func TestInlineSettingDisablesGhostButKeepsManualCompletion(t *testing.T) {
 	if !w.state.completion.list.active || len(w.state.completion.list.candidates) == 0 {
 		t.Fatal("disabling inline suggestions also disabled the manual completion list")
 	}
-	// Off turns off both modes.
+	// Off stops the automatic menu and the ghost, not the shortcut.
 	w.state.setCompletionMode(completionOff)
 	if w.state.completion.list.active {
 		t.Fatal("turning command completion off left the list open")
 	}
 	w.state.openCompletions()
-	if w.state.completion.list.active {
-		t.Fatal("command completion is disabled but the list reopened")
+	if !w.state.completion.list.active || len(w.state.completion.list.candidates) == 0 {
+		t.Fatal("the shortcut no longer opens the list under Off")
+	}
+}
+
+func TestAutomaticCompletionEnablesShellIntegrationWithoutFileSync(t *testing.T) {
+	for _, mode := range []completionMode{completionList, completionInline} {
+		t.Run(mode.persistName(), func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			state.sftpFollowOff, state.sftpTerminalFollow = true, false
+			state.tabTitleMode = tabTitleConnection
+			state.history.on = false
+			state.setCompletionMode(mode)
+			session.term.shell.Close()
+			session.term.shell = nil
+			state.openShell(session)
+			fake.mu.Lock()
+			config := fake.configs[len(fake.configs)-1]
+			fake.mu.Unlock()
+			if !config.IntegrateShell || config.IntegrationToken == "" {
+				t.Fatal("automatic completion has no prompt reports when file sync is off")
+			}
+		})
+	}
+}
+
+func TestAutomaticOptionCompletionWorksWithoutHistoryOrFileSync(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.sftpFollowOff, w.state.sftpTerminalFollow = true, false
+	w.state.tabTitleMode = tabTitleConnection
+	w.state.history.on = false
+	w.state.setCompletionMode(completionList)
+	for _, input := range []string{"g", "r", "e", "p", " ", "-"} {
+		w.type_(input)
+	}
+	waitCompletionList(t, w)
+	for _, want := range []string{"-A", "-i", "-n"} {
+		found := false
+		for _, candidate := range w.state.completion.list.candidates {
+			if candidate.Text == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("grep - lacks %q in %v", want, listTexts(w))
+		}
 	}
 }
 
@@ -59,20 +107,21 @@ func TestCompletionControlsAndKeysHaveSeparateSettingsHomes(t *testing.T) {
 			state.setLanguage(language)
 			state.Click(hitSettings)
 			state.selectSettingsCategory(settingsTerminal)
-			var canvas ui.Canvas
-			state.Paint(&canvas, ui.Size{Width: 1400, Height: 2400})
-			for _, option := range state.settingsCompletionOptions() {
-				hit, ok := hitByID(&canvas, option.ID)
-				if !ok || !canvasHasText(&canvas, option.Label) {
-					t.Fatalf("completion mode %q is not offered", option.Label)
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+			for _, mode := range settingsCompletionChoices {
+				label := state.settingsCompletionLabel(mode)
+				hit, ok := settingsChoiceInRow(&canvas, state.messages.History.SuggestRow, label)
+				if !ok || !canvasHasText(&canvas, label) {
+					t.Fatalf("completion mode %q is not offered", label)
 				}
-				if want := option.ID == hitSettingsCompletionBoth; hit.Selected != want {
-					t.Errorf("mode %q selected=%v, want %v by default", option.Label, hit.Selected, want)
+				if want := label == state.settingsCompletionLabel(completionList); hit.Selected != want {
+					t.Errorf("mode %q selected=%v, want %v by default", label, hit.Selected, want)
 				}
 			}
 			state.selectSettingsCategory(settingsShortcuts)
 			canvas.Reset()
-			state.Paint(&canvas, ui.Size{Width: 1400, Height: 2400})
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
 			if _, ok := hitByID(&canvas, hitShortcutRowList.At(int(shortcutCompletion-1))); !ok {
 				t.Fatal("the shortcut for opening completions is not visible")
 			}
@@ -99,22 +148,37 @@ func TestCompletionModeIsChosenAndPersistsInSettings(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
 	cases := []struct {
-		id                    ui.ID
 		mode                  completionMode
 		suggestOff, inlineOff bool
 	}{
-		{hitSettingsCompletionList, completionList, false, true},
-		{hitSettingsCompletionOff, completionOff, true, false},
-		{hitSettingsCompletionBoth, completionBoth, false, false},
+		{completionList, false, true},
+		{completionOff, true, true},
+		{completionInline, false, false},
 	}
 	for _, c := range cases {
-		state.Click(c.id)
+		clickSettingsChoiceInRow(t, state, state.messages.History.SuggestRow, state.settingsCompletionLabel(c.mode))
 		if state.completionMode() != c.mode || state.history.suggestOff != c.suggestOff || state.history.inlineOff != c.inlineOff {
-			t.Fatalf("mode after %v = %v (suggestOff=%v inlineOff=%v)", c.id, state.completionMode(), state.history.suggestOff, state.history.inlineOff)
+			t.Fatalf("mode after %v = %v (suggestOff=%v inlineOff=%v)", c.mode, state.completionMode(), state.history.suggestOff, state.history.inlineOff)
 		}
 		again := newTestState(t, options)
 		if again.completionMode() != c.mode {
 			t.Fatalf("mode %v did not survive a restart: %v", c.mode, again.completionMode())
+		}
+	}
+}
+
+func TestCompletionModeRoundTripsThroughTheSettingsFile(t *testing.T) {
+	for _, mode := range settingsCompletionChoices {
+		state := newTestState(t, testOptions(t))
+		state.setCompletionMode(mode)
+		saved := state.snapshot()
+		if saved.CommandCompletionMode != mode.persistName() {
+			t.Fatalf("mode %v saved as %q", mode, saved.CommandCompletionMode)
+		}
+		other := newTestState(t, testOptions(t))
+		other.restoreShared(saved)
+		if other.completionMode() != mode {
+			t.Fatalf("mode %v read back as %v", mode, other.completionMode())
 		}
 	}
 }
@@ -124,9 +188,13 @@ func TestEarlierCompletionPreferencesKeepTheirMeaning(t *testing.T) {
 		record string
 		want   completionMode
 	}{
-		{`{}`, completionBoth},
+		// The old third mode had the list and inline text; the automatic list
+		// is its successor. Inline-only is new and named explicitly.
+		{`{}`, completionList},
 		{`{"command_suggest_off":true}`, completionOff},
 		{`{"command_inline_suggest_off":true}`, completionList},
+		{`{"command_completion_mode":"inline"}`, completionInline},
+		{`{"command_completion_mode":"list"}`, completionList},
 	} {
 		var saved savedState
 		if err := json.Unmarshal([]byte(c.record), &saved); err != nil {
@@ -158,7 +226,7 @@ func TestCompletionCatalogStaysUnloadedWhileCompletionIsOff(t *testing.T) {
 func TestInlinePreferenceUsesAnIndependentSharedRecord(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.history.inlineOff = true
-	entries, local, err := splitState(state.snapshot(), newConfigBase(), nil)
+	entries, local, _, err := splitState(state.snapshot(), newConfigBase(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,44 +441,49 @@ func TestCompletionUpdateWithoutANewVersionStaysUpToDate(t *testing.T) {
 	}
 }
 
-func TestCompletionCatalogStatusShowsProvenance(t *testing.T) {
+// The settings row names the release and, once a check has run, that the
+// catalog is current and when that was learned; the repository, commit, counts
+// and origin it was built from are the diagnostics report's. A placeholder
+// commit is no provenance anywhere, and a legacy catalog still says its
+// statistics are unknown.
+func TestCompletionCatalogStatusShowsTheReleaseAndTheReportTheProvenance(t *testing.T) {
 	w := newCompletionWorld(t)
 	state := w.state
 	m := state.messages.Completion
-	status, err := state.completionCatalogStatus()
-	if err != nil {
-		t.Fatal(err)
-	}
 	builtin := state.completion.catalog
-	repo := fmt.Sprintf(m.CatalogRepoFmt, completion.RepositoryOwner+"/"+completion.RepositoryName, builtin.Commit[:12])
-	if !strings.Contains(status, repo) || !strings.Contains(status, m.CatalogOriginBuiltin) {
-		t.Fatalf("status %q lacks built-in provenance %q", status, repo)
-	}
-	if !strings.Contains(status, builtin.Release) {
-		t.Fatalf("status %q lost the release", status)
-	}
-
-	placeholder, err := completion.NewCatalog(completion.RepositoryName, "v9.9.9", "c", "MIT", []*completion.Node{{Token: "tool"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.completion.catalog = placeholder
 	state.completion.updateStats = completion.ImportStats{}
-	status, err = state.completionCatalogStatus()
-	if err != nil {
-		t.Fatal(err)
+	if status, err := state.completionCatalogStatus(); err != nil || status != builtin.Release {
+		t.Fatalf("unchecked status = %q, %v, want the release alone %q", status, err, builtin.Release)
 	}
-	if want := fmt.Sprintf(m.CatalogDescriptionFmt, "v9.9.9", 1, 0) + " · " + m.RecoveryStatsUnknown; status != want {
-		t.Fatalf("placeholder commit status = %q, want %q", status, want)
+	repo := completion.RepositoryOwner + "/" + completion.RepositoryName + "@" + builtin.Commit
+	if report := state.diagnosticReport(); !strings.Contains(report, builtin.Release+" "+repo) || !strings.Contains(report, "origin=built-in") ||
+		!strings.Contains(report, fmt.Sprintf("commands=%d options=%d", builtin.RootCount(), builtin.FlagCount())) {
+		t.Fatalf("the diagnostics lack the built-in provenance %s:\n%s", repo, report)
 	}
 
-	nonhex, err := completion.NewCatalog(completion.RepositoryName, "v9.9.9", strings.Repeat("z", 40), "MIT", []*completion.Node{{Token: "tool"}})
-	if err != nil {
-		t.Fatal(err)
+	checked := time.Date(2026, 12, 1, 17, 26, 0, 0, time.Local)
+	state.completion.checked = checked
+	want := fmt.Sprintf(m.CheckedFmt, builtin.Release+" · "+m.CatalogLatest, checked.Format("2006-01-02 15:04"))
+	if status, err := state.completionCatalogStatus(); err != nil || status != want {
+		t.Fatalf("checked status = %q, %v, want %q", status, err, want)
 	}
-	state.completion.catalog = nonhex
-	if status, err = state.completionCatalogStatus(); err != nil || strings.Contains(status, "@") {
-		t.Fatalf("non-hex commit status = %q, %v", status, err)
+
+	state.completion.checked = time.Time{}
+	for name, commit := range map[string]string{"placeholder": "c", "non-hex": strings.Repeat("z", 40)} {
+		catalog, err := completion.NewCatalog(completion.RepositoryName, "v9.9.9", commit, "MIT", []*completion.Node{{Token: "tool"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.completion.catalog = catalog
+		state.completion.updateStats = completion.ImportStats{}
+		if want := "v9.9.9 · " + m.RecoveryStatsUnknown; true {
+			if status, err := state.completionCatalogStatus(); err != nil || status != want {
+				t.Fatalf("%s commit status = %q, %v, want %q", name, status, err, want)
+			}
+		}
+		if status := state.diagnosticReport(); strings.Contains(status, "@") || !strings.Contains(status, "v9.9.9 commands=1 options=0 origin=downloaded") {
+			t.Fatalf("%s commit diagnostics = %q", name, status)
+		}
 	}
 }
 
@@ -658,11 +731,60 @@ func TestCompletionStatusTextBoundsAndSanitizes(t *testing.T) {
 	}
 }
 
-func canvasHasText(canvas *ui.Canvas, value string) bool {
+func canvasHasText(canvas *gfx.Canvas, value string) bool {
 	for _, text := range canvas.Texts() {
 		if text.Value == value {
 			return true
 		}
 	}
 	return false
+}
+
+func TestCompletionUpdateOffersDirectRetryWhenProxyUnavailable(t *testing.T) {
+	w := newCompletionWorld(t)
+	state := w.state
+	c := &state.completion
+
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+	if canvasHasText(&canvas, state.messages.Completion.CheckDirect) {
+		t.Fatal("direct retry button must not appear before proxy failure")
+	}
+
+	// 1. Proxy unavailable failure
+	c.updateReady = make(chan completionUpdateResult, 1)
+	c.updateReady <- completionUpdateResult{err: fmt.Errorf("%w: cannot read proxy", proxy.ErrUnavailable)}
+	state.adoptCompletionUpdate()
+	if !c.proxyFailed {
+		t.Fatal("expected proxyFailed = true")
+	}
+
+	// 2. Direct retry button now rendered
+	canvas.Reset()
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+	if !canvasHasText(&canvas, state.messages.Completion.CheckDirect) {
+		t.Fatal("expected direct retry button to be rendered")
+	}
+
+	// 3. Click direct retry button triggers updateCompletionsDirect
+	state.Click(hitCompletionUpdateDirectRetry)
+	if !c.updating {
+		t.Fatal("expected updating = true after direct retry click")
+	}
+
+	// 4. Successful update clears proxyFailed and hides direct retry button
+	c.updateReady = make(chan completionUpdateResult, 1)
+	c.updateReady <- completionUpdateResult{installed: true}
+	state.adoptCompletionUpdate()
+	if c.proxyFailed {
+		t.Fatal("expected proxyFailed = false after success")
+	}
+
+	canvas.Reset()
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+	if canvasHasText(&canvas, state.messages.Completion.CheckDirect) {
+		t.Fatal("direct retry button must disappear after successful update")
+	}
 }

@@ -3,12 +3,16 @@
 package workbench
 
 import (
+	"bytes"
 	"encoding/json"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/attach"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
@@ -174,7 +178,7 @@ func TestACriticalCommandNeedsTheConfirmationWordTyped(t *testing.T) {
 	}
 }
 
-func TestAskModeOffersOnlyEscalationAndSendsTheTerminalAsContext(t *testing.T) {
+func TestAskModeOffersNotesAndEscalationAndSendsTheTerminalAsContext(t *testing.T) {
 	model := &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("it failed because of X") }}
 	state, shell := assistantSession(t, model)
 	shell.say("connection refused on port 5432\r\n")
@@ -182,7 +186,7 @@ func TestAskModeOffersOnlyEscalationAndSendsTheTerminalAsContext(t *testing.T) {
 	ask(state, "why did it fail?", agent.ModeAsk)
 	pumpUntil(t, state, "the run to end", func() bool { return state.ai.run == nil })
 	request := model.requests[0]
-	if len(request.Tools) != 1 || request.Tools[0].Name != tools.NameRequestAgentMode {
+	if len(request.Tools) != 2 || request.Tools[0].Name != tools.NameRequestAgentMode || request.Tools[1].Name != tools.NameNoteQuery {
 		t.Fatalf("Ask mode tools = %+v", request.Tools)
 	}
 	user := request.Messages[len(request.Messages)-1].Text
@@ -241,7 +245,8 @@ func TestThePromptAfterAnAICommandIsNotMarkedAsAI(t *testing.T) {
 	term.screen.Write([]byte("$ "))
 	start := term.screen.Row(term.screen.Cursor().Y).ID
 	term.aiRows = map[uint64]struct{}{start: {}}
-	term.aiStartID = start
+	term.aiFront = term.cursorLine()
+	term.aiGeneration = term.screen.BufferGeneration()
 	term.screen.Write([]byte("ai-command\r\nresult\r\nPROMPT $ "))
 	term.markAIBlock(true)
 	prompt := term.screen.Row(term.screen.Cursor().Y).ID
@@ -253,6 +258,83 @@ func TestThePromptAfterAnAICommandIsNotMarkedAsAI(t *testing.T) {
 	}
 }
 
+// A reader who scrolls back while the command is printing must not cost the
+// command its mark: the block comes from the lines the command wrote, not from
+// what the view showed when the output arrived.
+func TestTheGutterMarkDoesNotDependOnTheView(t *testing.T) {
+	term := newTerminal(80, 24)
+	term.screen.Write([]byte("$ "))
+	start := term.screen.Row(term.screen.Cursor().Y).ID
+	term.aiRows = map[uint64]struct{}{start: {}}
+	term.aiFront = term.cursorLine()
+	term.aiGeneration = term.screen.BufferGeneration()
+	term.screen.Write(bytes.Repeat([]byte("earlier output\r\n"), 100))
+	term.screen.Scroll(10)
+	term.screen.Write([]byte("assistant output\r\n"))
+	term.markAIBlock(true)
+	term.screen.ScrollToBottom()
+	row := term.screen.Cursor().Y - 1
+	if text := term.screen.RowText(row); !strings.Contains(text, "assistant output") {
+		t.Fatalf("row above the prompt = %q", text)
+	}
+	if _, ok := term.aiRows[term.screen.Row(row).ID]; !ok {
+		t.Fatal("the output written while the view was scrolled back lost its mark")
+	}
+}
+
+// The mark used to be taken from the rows still on screen after each write, so
+// output that scrolled past between two writes was left unmarked: only the part
+// of the command's output that happened to be in view carried it.
+func TestEveryLineOfAnAssistantCommandKeepsItsGutterMark(t *testing.T) {
+	command := `i=1; while [ $i -le 300 ]; do echo $i; i=$((i+1)); done`
+	model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
+		if index == 0 {
+			return toolTurn("terminal_exec", `{"command":"`+command+`"}`)
+		}
+		return textTurn("printed 300 lines")
+	}}
+	state, _ := assistantSession(t, model)
+	term := state.sessions[0].term
+	ask(state, "print 300 lines", agent.ModeAgent)
+	pumpUntil(t, state, "the run to end", func() bool { return state.ai.run == nil })
+	term.screen.ScrollToBottom()
+
+	_, rows := term.screen.Size()
+	output := make(map[int]bool, 300)
+	commandSeen := false
+	for {
+		for row := 0; row < rows; row++ {
+			text := term.screen.RowText(row)
+			_, marked := term.aiRows[term.screen.Row(row).ID]
+			if strings.Contains(text, "echo $i") {
+				commandSeen = true
+				if !marked {
+					t.Fatal("the assistant's command line lost its gutter mark")
+				}
+				continue
+			}
+			number, err := strconv.Atoi(strings.TrimSpace(text))
+			if err != nil || number < 1 || number > 300 {
+				continue
+			}
+			output[number] = true
+			if !marked {
+				t.Fatalf("line %d of the command's output lost its gutter mark", number)
+			}
+		}
+		offset := term.screen.ViewOffset()
+		term.screen.Scroll(rows)
+		if term.screen.ViewOffset() == offset {
+			break
+		}
+	}
+	// Every output line is somewhere in the scrollback, not only the last
+	// screenful that the command left behind.
+	if len(output) != 300 || !commandSeen {
+		t.Fatalf("walked %d of the 300 output lines, command line seen: %v", len(output), commandSeen)
+	}
+}
+
 func TestClearingTheScreenDropsTheAssistantMarksOfTheRowsItErased(t *testing.T) {
 	term := newTerminal(80, 24)
 	term.screen.Write([]byte("$ ai-command\r\nresult\r\nPROMPT $ "))
@@ -261,13 +343,14 @@ func TestClearingTheScreenDropsTheAssistantMarksOfTheRowsItErased(t *testing.T) 
 	for row := 0; row < 3; row++ {
 		term.aiRows[term.screen.Row(row).ID] = struct{}{}
 	}
-	term.aiStartID = term.screen.Row(0).ID
+	term.aiFront = term.cursorLine()
+	term.aiGeneration = term.screen.BufferGeneration()
 	term.clearScreen(i18n.EnglishMessages)
 	if _, ok := term.aiRows[prompt]; !ok {
 		t.Fatal("the prompt line lost its mark")
 	}
-	if len(term.aiRows) != 1 || term.aiStartID != 0 {
-		t.Fatalf("marks = %d, start = %d; want only the prompt line, with no start row", len(term.aiRows), term.aiStartID)
+	if len(term.aiRows) != 1 {
+		t.Fatalf("marks = %d; want only the prompt line", len(term.aiRows))
 	}
 }
 
@@ -394,4 +477,79 @@ func TestStreamedAnswerKeepsEarlierTextAcrossKinds(t *testing.T) {
 	if got := state.ai.items[2].text; got != "four" {
 		t.Fatalf("second answer = %q", got)
 	}
+}
+
+// Sending from the history page starts a fresh conversation: the page is for
+// reading, and a message left on it would otherwise continue a conversation
+// the reader cannot see. The page gives way to the conversation it started, and
+// a file waiting in the message box goes out with the question (#1828).
+func TestSendingFromTheHistoryPageStartsAFreshConversation(t *testing.T) {
+	var mu sync.Mutex
+	var last string
+	model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
+		mu.Lock()
+		last = request.Messages[len(request.Messages)-1].Text
+		mu.Unlock()
+		return textTurn("answered.")
+	}}
+	state, _ := assistantSession(t, model)
+	ask(state, "first question", agent.ModeAsk)
+	pumpUntil(t, state, "the first run to end", func() bool { return state.ai.run == nil })
+	firstSession := state.ai.session
+
+	// Open the history page over the conversation, then send from it.
+	state.toggleAIHistory()
+	attachment := aiAttachment{}
+	attachment.file = attach.File{Name: "notes.txt", Kind: attach.KindText, Text: "attached body", Lines: 1}
+	state.ai.attachments = append(state.ai.attachments, attachment)
+	state.ai.input.Insert("second question")
+	state.aiPanelSend()
+	if state.ai.panel.history {
+		t.Fatal("sending from the history page stayed on it")
+	}
+	if state.ai.session == firstSession {
+		t.Fatal("the message continued the conversation the page had covered")
+	}
+	pumpUntil(t, state, "the second run to end", func() bool { return state.ai.run == nil })
+	asked := false
+	for _, item := range state.ai.items {
+		if strings.Contains(item.text, "first question") {
+			t.Fatalf("the fresh conversation still shows the covered one: %q", item.text)
+		}
+		if item.kind == aiUser && strings.Contains(item.text, "second question") {
+			asked = len(item.attachments) == 1
+		}
+	}
+	if !asked {
+		t.Fatal("the fresh conversation does not show the question with its file")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(last, "attached body") {
+		t.Fatalf("the file waiting in the message box did not go out with the question: %q", last)
+	}
+}
+
+// Only a question that goes out leaves the history page: an empty send keeps
+// the page and the conversation it covers, and an interjection the assistant
+// sends once its run ends continues that run's conversation even while the
+// page is open.
+func TestHistoryPageKeepsTheConversationUntilAQuestionGoesOut(t *testing.T) {
+	model := &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("answered.") }}
+	state, _ := assistantSession(t, model)
+	ask(state, "first question", agent.ModeAsk)
+	pumpUntil(t, state, "the first run to end", func() bool { return state.ai.run == nil })
+	firstSession, items := state.ai.session, len(state.ai.items)
+
+	state.toggleAIHistory()
+	state.aiPanelSend()
+	if !state.ai.panel.history || state.ai.session != firstSession || len(state.ai.items) != items {
+		t.Fatalf("an empty send left the page (%v) or the conversation (%q, %d items)", state.ai.panel.history, state.ai.session, len(state.ai.items))
+	}
+
+	state.aiSendQueued("queued question")
+	if state.ai.session != firstSession {
+		t.Fatal("a queued interjection sent while the page was open started another conversation")
+	}
+	pumpUntil(t, state, "the queued run to end", func() bool { return state.ai.run == nil })
 }

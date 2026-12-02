@@ -7,14 +7,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
+	"motty/internal/ai/attach"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/risk"
@@ -112,9 +117,9 @@ func (world *settingsWorld) open(t *testing.T) *State {
 	return state
 }
 
-func (world *settingsWorld) paint() (*ui.Canvas, []string) {
-	var canvas ui.Canvas
-	world.state.Paint(&canvas, ui.Size{Width: 1400, Height: 3200})
+func (world *settingsWorld) paint() (*gfx.Canvas, []string) {
+	var canvas gfx.Canvas
+	world.state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
 	var texts []string
 	for _, text := range canvas.Texts() {
 		texts = append(texts, text.Value)
@@ -122,9 +127,31 @@ func (world *settingsWorld) paint() (*ui.Canvas, []string) {
 	return &canvas, texts
 }
 
-// type puts text into the field behind a hit the way the runtime does.
-func (world *settingsWorld) typeInto(t *testing.T, hit ui.ID, value string) {
+// setAISteps types a step count into the field and commits it, as the runtime
+// does when a person edits the number.
+func setAISteps(t *testing.T, state *State, steps int) {
 	t.Helper()
+	state.Click(hitAISetStepsValue)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
+	input := state.WindowConfig(app.Config{}).TextInput(app.TextInputContext{ID: hitAISetStepsValue})
+	if input == nil {
+		t.Fatalf("the step field has no page editor")
+	}
+	input.Editor.Insert(strconv.Itoa(steps))
+	state.Key(gfx.KeyEvent{Target: hitAISetStepsValue, Key: gfx.KeyEnter})
+}
+
+// type puts text into the field behind a hit the way the runtime does: the
+// provider form's page owns its editors, so it is painted first.
+func (world *settingsWorld) typeInto(t *testing.T, hit gfx.ID, value string) {
+	t.Helper()
+	world.paint()
+	config := world.state.WindowConfig(app.Config{})
+	if input := config.TextInput(app.TextInputContext{ID: hit}); input != nil {
+		input.Editor.Insert(value)
+		return
+	}
 	editor := world.state.EditorFor(hit)
 	if editor == nil {
 		t.Fatalf("hit %d has no editor", hit)
@@ -180,7 +207,7 @@ func TestAIProviderIsAddedStoredAndItsKeyNeverPainted(t *testing.T) {
 	state := world.state
 	state.Click(hitAISetProviderAdd)
 	world.typeInto(t, hitAISetFormName, "Work")
-	state.Click(hitAISetFormKindClaude)
+	clickSettingsChoice(t, state, state.messages.AISettings.ProviderKindClaude)
 	world.typeInto(t, hitAISetFormKey, testSecretKey)
 
 	// While the key is typed the dialog shows bullets, and the hit holds no value.
@@ -243,8 +270,8 @@ func TestAIProviderAuthStyleChoiceKeepsTheSavedKey(t *testing.T) {
 	m := state.messages.AISettings
 	state.Click(hitAISetProviderAdd)
 	world.typeInto(t, hitAISetFormName, "Relay")
-	state.Click(hitAISetFormKindClaude)
-	state.Click(hitAISetFormAuthBearer)
+	clickSettingsChoice(t, state, m.ProviderKindClaude)
+	clickSettingsChoice(t, state, m.FormAuthBearer)
 	world.typeInto(t, hitAISetFormKey, testSecretKey)
 	state.Click(hitAISetFormSubmit)
 	if len(state.ai.providers) != 1 {
@@ -269,7 +296,7 @@ func TestAIProviderAuthStyleChoiceKeepsTheSavedKey(t *testing.T) {
 		t.Fatalf("edit form style = %q", state.ai.cfg.authStyle)
 	}
 	canvas, texts := world.paint()
-	if _, ok := hitByID(canvas, hitAISetFormAuthBearer); !ok {
+	if _, ok := settingsChoiceIn(canvas, m.FormAuthBearer); !ok {
 		t.Fatalf("the edit form has no bearer choice: %v", texts)
 	}
 	for _, value := range texts {
@@ -278,7 +305,7 @@ func TestAIProviderAuthStyleChoiceKeepsTheSavedKey(t *testing.T) {
 		}
 	}
 	// Switching the header does not require re-entering the credential.
-	state.Click(hitAISetFormAuthAPIKey)
+	clickSettingsChoice(t, state, m.FormAuthAPIKey)
 	state.Click(hitAISetFormSubmit)
 	provider = state.ai.providers[0]
 	if provider.AuthStyle != store.AuthStyleAPIKey || state.aiKeyOf(provider) != testSecretKey {
@@ -288,7 +315,7 @@ func TestAIProviderAuthStyleChoiceKeepsTheSavedKey(t *testing.T) {
 	// An OpenAI-compatible provider has no choice of header.
 	state.Click(hitAISetProviderAdd)
 	canvas, _ = world.paint()
-	if _, ok := hitByID(canvas, hitAISetFormAuthBearer); ok {
+	if _, ok := settingsChoiceIn(canvas, m.FormAuthBearer); ok {
 		t.Fatal("the OpenAI form offers a bearer/API-key choice")
 	}
 }
@@ -333,21 +360,21 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 
 	// The choice belongs to OpenAI-compatible providers only.
 	state.Click(hitAISetProviderAdd)
-	state.Click(hitAISetFormKindClaude)
+	clickSettingsChoice(t, state, m.ProviderKindClaude)
 	canvas, _ := world.paint()
-	if _, ok := hitByID(canvas, hitAISetFormFormatResp); ok {
+	if _, ok := settingsChoiceIn(canvas, m.FormFormatResponses); ok {
 		t.Fatal("the Anthropic form offers a request format")
 	}
-	state.Click(hitAISetFormKindOpenAI)
+	clickSettingsChoice(t, state, m.ProviderKindOpenAI)
 	canvas, texts := world.paint()
-	if _, ok := hitByID(canvas, hitAISetFormFormatResp); !ok || !contains(texts, m.FormFormatChatRoute) {
+	if _, ok := settingsChoiceIn(canvas, m.FormFormatResponses); !ok || !contains(texts, m.FormFormatChatRoute) {
 		t.Fatalf("the OpenAI form has no request format: %v", texts)
 	}
 
 	world.typeInto(t, hitAISetFormName, "Relay")
 	world.typeInto(t, hitAISetFormURL, "https://relay.example.com/v1")
 	world.typeInto(t, hitAISetFormKey, testSecretKey)
-	state.Click(hitAISetFormFormatResp)
+	clickSettingsChoice(t, state, m.FormFormatResponses)
 	if _, texts = world.paint(); !contains(texts, m.FormFormatResponsesRoute) {
 		t.Fatalf("the route under the choice does not follow it: %v", texts)
 	}
@@ -364,7 +391,7 @@ func TestAIProviderRequestFormatChoice(t *testing.T) {
 	if state.ai.cfg.apiFormat != store.APIFormatResponses {
 		t.Fatalf("edit form format = %q", state.ai.cfg.apiFormat)
 	}
-	state.Click(hitAISetFormFormatChat)
+	clickSettingsChoice(t, state, m.FormFormatChat)
 	state.Click(hitAISetFormSubmit)
 	if got := state.ai.providers[0]; got.APIFormat != "" || state.aiKeyOf(got) != testSecretKey {
 		t.Fatalf("after switching back: %#v", got)
@@ -408,20 +435,51 @@ func TestAIProviderFormValidates(t *testing.T) {
 	if state.ai.cfg.formErr != m.ErrFormName || state.ai.cfg.dialog != aiDialogProvider {
 		t.Fatalf("empty name: err=%q dialog=%d", state.ai.cfg.formErr, state.ai.cfg.dialog)
 	}
+	if state.ai.cfg.formFocus != aiFormFocusName {
+		t.Fatalf("empty name focused %d, want the name field", state.ai.cfg.formFocus)
+	}
 	world.typeInto(t, hitAISetFormName, "x")
 	world.typeInto(t, hitAISetFormURL, "ftp://host")
 	state.Click(hitAISetFormSubmit)
 	if state.ai.cfg.formErr != m.ErrFormBaseURL {
 		t.Fatalf("bad URL: err=%q", state.ai.cfg.formErr)
 	}
+	if state.ai.cfg.formFocus != aiFormFocusURL {
+		t.Fatalf("bad URL focused %d, want the URL field", state.ai.cfg.formFocus)
+	}
+	canvas, texts := world.paint()
+	if got := canvas.FocusRequest(); got != hitAISetFormURL {
+		t.Fatalf("bad URL requested focus %v, want the URL field", got)
+	}
 	for range "ftp://host" {
 		state.EditorFor(hitAISetFormURL).DeleteBackward()
+	}
+	world.typeInto(t, hitAISetFormProxy, "ftp://proxy")
+	state.Click(hitAISetFormSubmit)
+	if state.ai.cfg.formErr != m.ErrFormProxyURL {
+		t.Fatalf("bad proxy: err=%q", state.ai.cfg.formErr)
+	}
+	if state.ai.cfg.formFocus != aiFormFocusProxy {
+		t.Fatalf("bad proxy focused %d, want the proxy field", state.ai.cfg.formFocus)
+	}
+	canvas, texts = world.paint()
+	if got := canvas.FocusRequest(); got != hitAISetFormProxy {
+		t.Fatalf("bad proxy requested focus %v, want the proxy field", got)
+	}
+	for range "ftp://proxy" {
+		state.EditorFor(hitAISetFormProxy).DeleteBackward()
 	}
 	state.Click(hitAISetFormSubmit)
 	if state.ai.cfg.formErr != m.ErrFormKey {
 		t.Fatalf("official endpoint without key: err=%q", state.ai.cfg.formErr)
 	}
-	_, texts := world.paint()
+	if state.ai.cfg.formFocus != aiFormFocusKey {
+		t.Fatalf("missing key focused %d, want the key field", state.ai.cfg.formFocus)
+	}
+	canvas, texts = world.paint()
+	if got := canvas.FocusRequest(); got != hitAISetFormKey {
+		t.Fatalf("missing key requested focus %v, want the key field", got)
+	}
 	if !contains(texts, m.ErrFormKey) {
 		t.Fatalf("the error is not painted: %v", texts)
 	}
@@ -444,35 +502,108 @@ func TestAIProviderFormValidates(t *testing.T) {
 	}
 }
 
-func TestAIEditKeepsTheOldKeyUnlessReplaced(t *testing.T) {
+func TestAIProviderFormModelsURL(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
-	provider := world.addOpenAI(t, "Work", "", testSecretKey)
+	m := state.messages.AISettings
+
+	state.Click(hitAISetProviderAdd)
+	world.typeInto(t, hitAISetFormName, "OpenCode")
+	world.typeInto(t, hitAISetFormURL, "https://opencode.ai/inference/go/openai/v1")
+	world.typeInto(t, hitAISetFormModelsURL, "ftp://invalid-models-url")
+	world.typeInto(t, hitAISetFormKey, testSecretKey)
+	state.Click(hitAISetFormSubmit)
+	if state.ai.cfg.formErr != m.ErrFormModelsURL {
+		t.Fatalf("formErr = %q; want %q", state.ai.cfg.formErr, m.ErrFormModelsURL)
+	}
+
+	for range "ftp://invalid-models-url" {
+		state.EditorFor(hitAISetFormModelsURL).DeleteBackward()
+	}
+	world.typeInto(t, hitAISetFormModelsURL, "https://opencode.ai/inference/go/v1")
+	state.Click(hitAISetFormSubmit)
+	if len(state.ai.providers) != 1 {
+		t.Fatalf("providers len = %d; want 1", len(state.ai.providers))
+	}
+	p := state.ai.providers[0]
+	if p.BaseURL != "https://opencode.ai/inference/go/openai/v1" {
+		t.Errorf("BaseURL = %q", p.BaseURL)
+	}
+	if p.ModelsURL != "https://opencode.ai/inference/go/v1" {
+		t.Errorf("ModelsURL = %q, want https://opencode.ai/inference/go/v1", p.ModelsURL)
+	}
+
+	// Reopen form for edit and verify ModelsURL is populated
+	state.aiOpenProviderForm(p.ID)
+	if got := state.ai.cfg.modelsURL.String(); got != "https://opencode.ai/inference/go/v1" {
+		t.Errorf("cfg.modelsURL = %q; want https://opencode.ai/inference/go/v1", got)
+	}
+	state.Click(hitAISetFormCancel)
+}
+
+func TestAIEditShowsTheSavedKeyAndSavesWhatTheFieldHolds(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	provider := world.addOpenAI(t, "Work", "https://api.example.com/v1", testSecretKey)
 
 	state.Click(hitAISetProviderEdit.At(0))
-	if state.ai.cfg.editID != provider.ID || !state.ai.cfg.hadKey || state.ai.cfg.apiKey.String() != "" {
-		t.Fatalf("edit form: id=%q hadKey=%v key=%q", state.ai.cfg.editID, state.ai.cfg.hadKey, state.ai.cfg.apiKey.String())
+	if state.ai.cfg.editID != provider.ID || !state.ai.cfg.hadKey || !state.ai.cfg.keySaved || state.ai.cfg.apiKey.String() != testSecretKey {
+		t.Fatalf("edit form: id=%q hadKey=%v keySaved=%v key=%q", state.ai.cfg.editID, state.ai.cfg.hadKey, state.ai.cfg.keySaved, state.ai.cfg.apiKey.String())
 	}
 	if state.ai.cfg.name.String() != "Work" {
 		t.Fatalf("the name field holds %q", state.ai.cfg.name.String())
 	}
-	_, texts := world.paint()
-	if !contains(texts, state.messages.AISettings.FormKeySaved) {
-		t.Fatalf("the saved-key hint is missing: %v", texts)
+	canvas, texts := world.paint()
+	if contains(texts, state.messages.AISettings.FormKeySaved) {
+		t.Fatalf("the saved-key hint is painted while the key is in the field: %v", texts)
 	}
 	for _, text := range texts {
 		if strings.Contains(text, testSecretKey) {
-			t.Fatalf("the saved key is painted in the edit dialog: %q", text)
+			t.Fatalf("the saved key is painted before its eye button is pressed: %q", text)
 		}
 	}
+
+	// The field's eye button shows the saved key, so it can be copied.
+	eye, ok := hitByLabel(canvas, state.messages.ShowSecret)
+	if !ok {
+		t.Fatalf("the key field has no eye button: %v", texts)
+	}
+	// The runtime paints an action's press as the pass that delivers its click.
+	var pressed gfx.Canvas
+	pressed.BeginEventPass(eye.ID, gfx.ClickInfo{})
+	state.Paint(&pressed, gfx.Size{Width: 1400, Height: 3200})
+	pressed.EndEventPass()
+	if !state.ai.cfg.formKeyShown {
+		t.Fatal("the eye button did not show the saved key")
+	}
+	if _, texts = world.paint(); !contains(texts, testSecretKey) {
+		t.Fatalf("the shown key is not painted: %v", texts)
+	}
 	world.typeInto(t, hitAISetFormName, " B")
-	state.Click(hitAISetFormKindClaude)
 	state.Click(hitAISetFormSubmit)
 	got := state.ai.providers[0]
-	if got.ID != provider.ID || got.Name != "Work B" || got.Kind != store.KindAnthropic || state.aiKeyOf(got) != testSecretKey {
-		t.Fatalf("after editing with the key left empty: %#v", got)
+	if got.ID != provider.ID || got.Name != "Work B" || state.aiKeyOf(got) != testSecretKey {
+		t.Fatalf("after editing with the key untouched: %#v", got)
 	}
 
+	// Emptying the field removes the key: the form saves what it shows.
+	state.Click(hitAISetProviderEdit.At(0))
+	if state.ai.cfg.apiKey.String() != testSecretKey {
+		t.Fatalf("the reopened form holds %q", state.ai.cfg.apiKey.String())
+	}
+	editor := state.EditorFor(hitAISetFormKey)
+	for editor.RuneCount() > 0 {
+		editor.DeleteBackward()
+	}
+	state.Click(hitAISetFormSubmit)
+	if got := state.ai.providers[0]; got.HasKey || state.aiKeyOf(got) != "" {
+		t.Fatalf("after clearing the key: %#v, key %q", got, state.aiKeyOf(got))
+	}
+	if _, found, err := state.secrets.vault.Get(aiKeySecretName(provider.ID)); err != nil || found {
+		t.Fatalf("the cleared key is still in the vault: found=%v err=%v", found, err)
+	}
+
+	// A key typed over the saved one replaces it.
 	state.Click(hitAISetProviderEdit.At(0))
 	world.typeInto(t, hitAISetFormKey, "sk-new-key-9999")
 	state.Click(hitAISetFormSubmit)
@@ -665,12 +796,13 @@ func TestAIDefaultModelIsWhatTheEngineUses(t *testing.T) {
 	if enabled := state.aiModelList(provider.ID)[1].Enabled; !enabled {
 		t.Fatal("the default model is not enabled")
 	}
+	// With the default model pinned to top, "small" is now in row 0, and "big" in row 1.
 	// The default's switch cannot turn it off; the other model's can.
-	state.Click(hitAISetModelSwitch.At(1))
+	state.Click(hitAISetModelSwitch.At(0))
 	if !state.aiModelList(provider.ID)[1].Enabled {
 		t.Fatal("the default model was disabled")
 	}
-	state.Click(hitAISetModelSwitch.At(0))
+	state.Click(hitAISetModelSwitch.At(1))
 	if state.aiModelList(provider.ID)[0].Enabled {
 		t.Fatal("big, no longer the default, should switch off")
 	}
@@ -678,7 +810,7 @@ func TestAIDefaultModelIsWhatTheEngineUses(t *testing.T) {
 	if !contains(texts, state.messages.AISettings.ModelDefault) {
 		t.Fatalf("the default is not marked: %v", texts)
 	}
-	if hit, ok := hitByID(canvas, hitAISetModelSwitch.At(1)); !ok || !hit.Disabled || !hit.Checked {
+	if hit, ok := hitByID(canvas, hitAISetModelSwitch.At(0)); !ok || !hit.Disabled || !hit.Checked {
 		t.Fatalf("the default model's switch = %+v", hit)
 	}
 
@@ -686,6 +818,20 @@ func TestAIDefaultModelIsWhatTheEngineUses(t *testing.T) {
 	state.Click(hitAISetProviderSwitch.At(0))
 	if _, _, err := state.aiModel(); !errors.Is(err, errNoAIModel) {
 		t.Fatalf("aiModel with the provider off: %v", err)
+	}
+}
+
+func TestAIModelsThatAreNotForChatCannotBeAddedByName(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	provider := world.addOpenAI(t, "Local", "http://127.0.0.1:11434/v1", "")
+	world.typeInto(t, hitAISetModelInput, "text-embedding-3-small")
+	state.Click(hitAISetModelAdd)
+	if want := state.messages.AISettings.ErrModelNotChat; state.ai.cfg.modelErr != want {
+		t.Fatalf("modelErr = %q, want %q", state.ai.cfg.modelErr, want)
+	}
+	if got := state.aiModelList(provider.ID); len(got) != 0 {
+		t.Fatalf("a model the list hides was stored anyway: %v", got)
 	}
 }
 
@@ -732,28 +878,61 @@ func TestAIModelsCanBeAddedByNameAndPaged(t *testing.T) {
 	}
 }
 
+// The step field is a stepper: − and + move the count, the number itself takes
+// a typed value, and both ends stay inside the range the field accepts.
+func TestAIStepsFieldAdjustsAndAcceptsTypedCounts(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	if got := state.ai.settings.maxSteps; got != 30 {
+		t.Fatalf("default steps = %d, want 30", got)
+	}
+	state.Click(hitAISetStepsPlus)
+	if got := state.ai.settings.maxSteps; got != 31 {
+		t.Fatalf("after + steps = %d, want 31", got)
+	}
+	state.Click(hitAISetStepsMinus)
+	if got := state.ai.settings.maxSteps; got != 30 {
+		t.Fatalf("after − steps = %d, want 30", got)
+	}
+	setAISteps(t, state, 999)
+	if got := state.ai.settings.maxSteps; got != aiStepsMax {
+		t.Fatalf("typed 999 steps = %d, want %d", got, aiStepsMax)
+	}
+	setAISteps(t, state, 0)
+	if got := state.ai.settings.maxSteps; got != aiStepsMin {
+		t.Fatalf("typed 0 steps = %d, want %d", got, aiStepsMin)
+	}
+	// At the lower end, − is a no-op rather than a way below the range.
+	state.Click(hitAISetStepsMinus)
+	if got := state.ai.settings.maxSteps; got != aiStepsMin {
+		t.Fatalf("− at the minimum steps = %d, want %d", got, aiStepsMin)
+	}
+}
+
 func TestAIBehaviourChoicesPersistAndSurviveANewWindow(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
-	for _, hit := range []ui.ID{hitAISetRiskHigh, hitAISetSteps24, hitAISetContext120} {
-		state.Click(hit)
+	m := state.messages.AISettings
+	for _, label := range []string{m.RiskHigh, "120", "8 MiB"} {
+		clickSettingsChoice(t, state, label)
 	}
+	setAISteps(t, state, 50)
 	state.Click(hitAISetRedact)
 	state.Click(hitAISetHistory)
 	db := world.db(t)
 	for key, want := range map[string]string{
-		"ai.auto_up_to": "high", "ai.max_steps": "24", "ai.context_lines": "120", "ai.redact": "off", "ai.history": "off",
+		"ai.auto_up_to": "high", "ai.max_steps": "50", "ai.context_lines": "120", "ai.attachment_text_mib": "8", "ai.redact": "off", "ai.history": "off",
 	} {
 		if got := settingValue(t, db, key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	want := aiSettings{autoUpTo: risk.High, maxSteps: 24, contextLines: 120, redact: false, keepHistory: false, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
+	want := aiSettings{autoUpTo: risk.High, maxSteps: 50, contextLines: 120, maxTextBytes: 8 << 20, redact: false, keepHistory: false, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
 	if state.ai.settings != want {
 		t.Fatalf("settings = %+v, want %+v", state.ai.settings, want)
 	}
-	if world.changed != 5 {
-		t.Fatalf("the application was told %d times, want 5", world.changed)
+	if world.changed != 6 {
+		t.Fatalf("the application was told %d times, want 6", world.changed)
 	}
 	state.Close()
 	again := world.open(t)
@@ -761,30 +940,52 @@ func TestAIBehaviourChoicesPersistAndSurviveANewWindow(t *testing.T) {
 		t.Fatalf("a new window has %+v, want %+v", again.ai.settings, want)
 	}
 	canvas, _ := paintedSettings(again)
-	for _, id := range []ui.ID{hitAISetRedact, hitAISetHistory} {
+	for _, id := range []gfx.ID{hitAISetRedact, hitAISetHistory} {
 		if hit, ok := hitByID(canvas, id); !ok || hit.Checked {
 			t.Errorf("switch %d should be off: %+v", id, hit)
 		}
 	}
 	// And back.
-	again.Click(hitAISetRiskLow)
-	again.Click(hitAISetSteps6)
-	again.Click(hitAISetContext0)
+	clickSettingsChoice(t, again, m.RiskLow)
+	setAISteps(t, again, 12)
+	clickSettingsChoice(t, again, m.ContextOff)
+	clickSettingsChoice(t, again, "4 MiB")
 	again.Click(hitAISetRedact)
 	again.Click(hitAISetHistory)
-	if got, want := again.ai.settings, (aiSettings{autoUpTo: risk.Low, maxSteps: 6, contextLines: 0, redact: true, keepHistory: true, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}); got != want {
+	if got, want := again.ai.settings, (aiSettings{autoUpTo: risk.Low, maxSteps: 12, contextLines: 0, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}); got != want {
 		t.Fatalf("settings = %+v, want %+v", got, want)
 	}
 }
 
-func paintedSettings(state *State) (*ui.Canvas, []string) {
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 3200})
+func paintedSettings(state *State) (*gfx.Canvas, []string) {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
 	var texts []string
 	for _, text := range canvas.Texts() {
 		texts = append(texts, text.Value)
 	}
 	return &canvas, texts
+}
+
+func TestAIBehaviourChoiceMovesWithArrowKeys(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	current := settingsChoiceHit(t, state, state.messages.AISettings.RiskLow)
+	result := windowKeyRoutes(state, gfx.KeyEvent{Target: current.ID, Key: gfx.KeyRight})
+	if !result.Handled || !result.FocusVisible || result.Focus.IsZero() || result.Activate != result.Focus {
+		t.Fatalf("Right in the risk choice = %+v", result)
+	}
+	// The rove carries out the choice as a click: the event pass applies it.
+	var canvas gfx.Canvas
+	canvas.BeginEventPass(result.Activate, gfx.ClickInfo{})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	canvas.EndEventPass()
+	if state.ai.settings.autoUpTo != risk.Medium {
+		t.Fatalf("risk after Right = %v, want medium", state.ai.settings.autoUpTo)
+	}
+	if got := settingValue(t, world.db(t), "ai.auto_up_to"); got != "medium" {
+		t.Fatalf("stored risk = %q, want medium", got)
+	}
 }
 
 func TestAIClearHistoryAsksFirst(t *testing.T) {
@@ -840,7 +1041,7 @@ func TestAIExternalAccessSettingsPersistAndCopy(t *testing.T) {
 		t.Fatalf("the endpoint should say it is off: %v", texts)
 	}
 	state.Click(hitAISetMCPEnabled)
-	state.Click(hitAISetMCPAsk)
+	clickSettingsChoice(t, state, state.messages.AISettings.MCPModeAsk)
 	if settingValue(t, db, "ai.mcp.enabled") != "on" || settingValue(t, db, "ai.mcp.mode") != "ask" {
 		t.Fatal("the MCP choices are not stored")
 	}
@@ -893,7 +1094,7 @@ func TestAIExternalAccessSettingsPersistAndCopy(t *testing.T) {
 	if settingValue(t, db, "ai.mcp.token") != "" || world.changed != before+1 {
 		t.Fatalf("token=%q changed=%d", settingValue(t, db, "ai.mcp.token"), world.changed)
 	}
-	state.Click(hitAISetMCPObserve)
+	clickSettingsChoice(t, state, state.messages.AISettings.MCPModeObserve)
 	if settingValue(t, db, "ai.mcp.mode") != "observe" || state.ai.settings.mcpMode != gate.ModeObserve {
 		t.Fatal("observe was not stored")
 	}
@@ -943,23 +1144,86 @@ func TestAISettingsPaintInBothLanguages(t *testing.T) {
 	}
 }
 
+// A provider row is a pointer target for choosing the provider, and it holds a
+// switch and its own buttons. A press on one of them belongs to that control,
+// not to the row around it; a press on the rest of the row still chooses the
+// provider. The driver delivers real pointer events, so a hit painted over the
+// controls, or a row that stopped taking presses, fails this.
+func TestAIProviderRowPressesReachItsOwnControls(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	world.addOpenAI(t, "Alpha", "", "k")
+	world.addOpenAI(t, "Beta", "", "k")
+	state := world.state
+	provider := state.ai.providers[1]
+	driver := modalEventDriverSize(t, state, 1400, 900)
+
+	clickPaintedHit(t, driver, hitAISetProviderRow.At(1))
+	if state.ai.cfg.selected != provider.ID {
+		t.Fatalf("a press on the row chose %q, want %q", state.ai.cfg.selected, provider.ID)
+	}
+
+	wasEnabled := state.ai.providers[1].Enabled
+	clickPaintedHit(t, driver, hitAISetProviderSwitch.At(1))
+	if state.ai.providers[1].Enabled == wasEnabled {
+		t.Fatal("a press on the switch did not toggle the provider")
+	}
+
+	clickPaintedHit(t, driver, hitAISetProviderEdit.At(1))
+	if state.ai.cfg.dialog != aiDialogProvider || state.ai.cfg.editID != provider.ID {
+		t.Fatalf("a press on Edit opened dialog %v for %q, want the provider dialog for %q",
+			state.ai.cfg.dialog, state.ai.cfg.editID, provider.ID)
+	}
+	state.Click(hitAISetFormCancel)
+	driver.Paint()
+
+	clickPaintedHit(t, driver, hitAISetProviderDelete.At(1))
+	if state.ai.cfg.dialog != aiDialogDelete || state.ai.cfg.deleteID != provider.ID {
+		t.Fatalf("a press on Delete opened dialog %v for %q, want the delete question for %q",
+			state.ai.cfg.dialog, state.ai.cfg.deleteID, provider.ID)
+	}
+}
+
 func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
-	world := newSettingsWorld(t, newLister("text-embedding-m")) // not for chat, so it does not become the default and stays switchable
+	world := newSettingsWorld(t, newLister("chat-a", "chat-b")) // the first is the default, the second stays switchable
 	state := world.state
 	world.addOpenAI(t, "Work", "", "k")
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
 	canvas, _ := world.paint()
-	var order []ui.ID
-	for _, hit := range canvas.Hits() {
-		if hit.Focusable && tree.Within(hit.ID.Scope(), aiSettingsHits) && !hit.Disabled {
-			order = append(order, hit.ID)
+	// The page's Choices are named in the settings workspace page, not in the
+	// application's own block of hit identities.
+	workspace := tree.Sub(tree.Feature(shellPageRoot), tree.Name(settingsWorkspacePart))
+	stops := func(canvas *gfx.Canvas) []gfx.ID {
+		var order []gfx.ID
+		for _, hit := range canvas.Hits() {
+			onPage := tree.Within(hit.ID.Scope(), aiSettingsHits) || tree.Within(hit.ID.Scope(), workspace)
+			if hit.Focusable && onPage && !hit.Disabled {
+				order = append(order, hit.ID)
+			}
 		}
+		return order
 	}
-	want := []ui.ID{
-		hitAISetProviderRow.At(0), hitAISetProviderSwitch.At(0), hitAISetProviderEdit.At(0), hitAISetProviderDelete.At(0), hitAISetProviderAdd,
-		hitAISetFetchModels, hitAISetModelUse.At(0), hitAISetModelSwitch.At(0), hitAISetModelInput, hitAISetModelAdd,
-		hitAISetRiskLow, hitAISetSteps12, hitAISetContext60, hitAISetRedact, hitAISetHistory, hitAISetClearHistory,
+	choice := func(label string) gfx.ID {
+		hit, ok := settingsChoiceIn(canvas, label)
+		if !ok {
+			t.Fatalf("no settings choice labeled %q", label)
+		}
+		return hit.ID
+	}
+	order := stops(canvas)
+	// Every control of the category is a page element, so the keyboard visits them
+	// as the page reads: top to bottom, left to right. The provider rows, the model-name
+	// field and the step count's value are still painted after the page, and are stops too.
+	want := []gfx.ID{
+		hitAISetProviderSwitch.At(0), hitAISetProviderEdit.At(0), hitAISetProviderDelete.At(0), hitAISetProviderAdd,
+		hitAISetFetchModels, hitAISetModelUse.At(1), hitAISetModelSwitch.At(1), hitAISetModelAdd,
+		choice(state.messages.AISettings.RiskLow), hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"),
+		hitAISetRedact, hitAISetHistory, hitAISetClearHistory,
+	}
+	for _, id := range []gfx.ID{hitAISetProviderRow.At(0), hitAISetModelInput, hitAISetStepsValue} {
+		if !slices.Contains(order, id) {
+			t.Errorf("hit %d is not a focus stop; stops: %v", id, order)
+		}
 	}
 	position := -1
 	for _, id := range want {
@@ -983,19 +1247,22 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 
 	state.selectSettingsCategory(settingsMCP)
 	canvas, _ = world.paint()
-	order = order[:0]
-	for _, hit := range canvas.Hits() {
-		if hit.Focusable && tree.Within(hit.ID.Scope(), aiSettingsHits) && !hit.Disabled {
-			order = append(order, hit.ID)
-		}
+	order = stops(canvas)
+	mcpObserve, ok := settingsChoiceIn(canvas, state.messages.AISettings.MCPModeObserve)
+	if !ok {
+		t.Fatalf("the external access page has no mode choice: %v", order)
+	}
+	agentObserve, ok := settingsChoiceIn(canvas, state.messages.AISettings.AgentModeObserve)
+	if !ok {
+		t.Fatalf("the external access page has no stdio mode choice: %v", order)
 	}
 	next := 0
 	for _, got := range order {
-		if next < 3 && got == []ui.ID{hitAISetMCPEnabled, hitAISetMCPObserve, hitAISetMCPReset}[next] {
+		if next < 4 && got == []gfx.ID{hitAISetMCPEnabled, mcpObserve.ID, hitAISetMCPReset, agentObserve.ID}[next] {
 			next++
 		}
 	}
-	if next != 3 {
+	if next != 4 {
 		t.Fatalf("the external access page's focus stops are %v", order)
 	}
 }
@@ -1004,16 +1271,16 @@ func TestSettingsPageScrollsToTheAssistantSection(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	state.selectSettingsCategory(settingsAssistant)
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1200, Height: 700}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1200, Height: 700}
 	state.Paint(&canvas, size)
 	if state.settingsContent <= size.Height {
 		t.Fatalf("the page (%v) is not taller than the window", state.settingsContent)
 	}
 	for range 80 {
-		state.scrollSettings(ui.ScrollEvent{DeltaY: 200, Precise: true})
+		state.scrollSettings(gfx.ScrollEvent{DeltaY: 200, Precise: true})
 	}
-	canvas = ui.Canvas{}
+	canvas = gfx.Canvas{}
 	state.Paint(&canvas, size)
 	var visible bool
 	for _, text := range canvas.Texts() {
@@ -1030,16 +1297,42 @@ func TestAISettingsDialogBlocksThePageBehindIt(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	state.Click(hitAISetProviderAdd)
+	state.selectSettingsCategory(settingsGeneral)
+	driver := modalEventDriver(t, state)
+	find := func(label string, role gfx.Role) (gfx.Hit, bool) {
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Label == label && hit.Role == role {
+				return hit, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+	choice, ok := find(state.messages.SettingsLanguageChinese, gfx.RoleRadio)
+	if !ok {
+		t.Fatal("the General page painted no language choice behind the dialog")
+	}
+	cancel, ok := find(state.messages.Cancel, gfx.RoleButton)
+	if !ok {
+		t.Fatal("the dialog painted no Cancel button")
+	}
+	click := func(hit gfx.Hit) {
+		if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+	}
 	before := state.language
-	state.Click(hitSettingsLanguageChinese)
+	click(choice)
 	if state.language != before {
 		t.Fatal("a click reached the page behind the dialog")
 	}
-	state.Click(hitAISetFormDismiss)
+	click(cancel)
 	if state.ai.cfg.dialog != aiDialogNone {
-		t.Fatal("dismiss did not close the dialog")
+		t.Fatal("cancel did not close the dialog")
 	}
-	state.Click(hitSettingsLanguageChinese)
+	if choice, ok = find(state.messages.SettingsLanguageChinese, gfx.RoleRadio); !ok {
+		t.Fatal("the page did not come back after the dialog")
+	}
+	click(choice)
 	if state.language != i18n.Chinese {
 		t.Fatal("the page does not work after the dialog")
 	}
@@ -1092,8 +1385,10 @@ func TestAISavingAProviderListsItsModelsAndPicksAUsableDefault(t *testing.T) {
 	if err != nil || model != "chat-a" || provider.Name != "Work" {
 		t.Fatalf("assistant model after saving = %q %v, want chat-a", model, err)
 	}
-	if total, enabled := state.aiModelsOf(provider.ID); total != 3 || enabled != 1 {
-		t.Fatalf("models = %d, enabled = %d, want 3 and only the default", total, enabled)
+	// The embedding model the provider lists is not one to chat with: it stays
+	// out of the list, so two models are offered and only the default is on.
+	if total, enabled := state.aiModelsOf(provider.ID); total != 2 || enabled != 1 {
+		t.Fatalf("models = %d, enabled = %d, want 2 and only the default", total, enabled)
 	}
 
 	// Saving again with nothing that changes how the provider is reached lists nothing.
@@ -1116,29 +1411,22 @@ func TestAProviderCanStartFromAPresetAndKeepsAnyNameTypedByHand(t *testing.T) {
 	world := newSettingsWorld(t, newLister())
 	state := world.state
 	state.Click(hitAISetProviderAdd)
-	world.paint()
-	state.Click(hitAISetFormPreset)
-	if !state.ai.cfg.presetOpen {
-		t.Fatal("the list of presets did not open")
-	}
-	world.paint()
+	m := state.messages.AISettings
 	deepseek := 3
-	state.Click(hitAISetFormPresetItems.At(deepseek))
+	chooseSelectOption(t, state, m.FormPreset, state.aiPresetLabel(deepseek))
 	cfg := &state.ai.cfg
-	if cfg.presetOpen || cfg.baseURL.String() != aiPresets[deepseek].url || cfg.name.String() != "DeepSeek" || cfg.kind != store.KindOpenAI {
-		t.Fatalf("form after choosing DeepSeek: open=%v url=%q name=%q kind=%q", cfg.presetOpen, cfg.baseURL.String(), cfg.name.String(), cfg.kind)
+	if cfg.baseURL.String() != aiPresets[deepseek].url || cfg.name.String() != "DeepSeek" || cfg.kind != store.KindOpenAI {
+		t.Fatalf("form after choosing DeepSeek: url=%q name=%q kind=%q", cfg.baseURL.String(), cfg.name.String(), cfg.kind)
 	}
 	// Choosing another preset replaces what the first one put there, and Claude speaks the other API.
-	state.Click(hitAISetFormPreset)
-	state.Click(hitAISetFormPresetItems.At(0))
+	chooseSelectOption(t, state, m.FormPreset, state.aiPresetLabel(0))
 	if cfg.name.String() != "Claude" || cfg.kind != store.KindAnthropic || cfg.baseURL.String() != aiPresets[0].url {
 		t.Fatalf("form after choosing Claude: url=%q name=%q kind=%q", cfg.baseURL.String(), cfg.name.String(), cfg.kind)
 	}
 	// A name the user typed is not overwritten.
 	cfg.name.SetSelection(text.Range{Start: 0, End: cfg.name.RuneCount()})
 	cfg.name.Insert("Work")
-	state.Click(hitAISetFormPreset)
-	state.Click(hitAISetFormPresetItems.At(1))
+	chooseSelectOption(t, state, m.FormPreset, state.aiPresetLabel(1))
 	if cfg.name.String() != "Work" || cfg.baseURL.String() != aiPresets[1].url {
 		t.Fatalf("form after choosing OpenAI: url=%q name=%q", cfg.baseURL.String(), cfg.name.String())
 	}
@@ -1161,7 +1449,7 @@ func TestEditingAProviderOffersNoPresets(t *testing.T) {
 	provider := world.addOpenAI(t, "Mine", "https://example.test/v1", "k")
 	world.state.aiOpenProviderForm(provider.ID)
 	canvas, _ := world.paint()
-	if _, ok := hitByID(canvas, hitAISetFormPreset); ok {
+	if hasLabel(canvas, world.state.messages.AISettings.FormPreset, gfx.RoleCombobox) {
 		t.Fatal("the preset list is offered while editing")
 	}
 }
@@ -1181,5 +1469,84 @@ func TestAskAgentModeSurvivesAReload(t *testing.T) {
 	state.setAIMode(agent.ModeAsk)
 	if got := settingValue(t, world.db(t), "ai.mode"); got != "ask" {
 		t.Fatalf("stored ai.mode = %q, want ask", got)
+	}
+}
+
+// The step field keeps its digits-only restriction after an edit ends. The editor
+// is made anew each time the edit opens, and a restriction set once on another
+// editor would not follow it.
+func TestAIStepsFieldKeepsItsRestrictionAfterAnEdit(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	setAISteps(t, state, 7)
+	state.Click(hitAISetStepsValue)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
+	input := state.WindowConfig(app.Config{}).TextInput(app.TextInputContext{ID: hitAISetStepsValue})
+	if input == nil {
+		t.Fatal("the step field has no page editor")
+	}
+	input.Editor.Insert("abc12x3")
+	if got := input.Editor.String(); got != "123" {
+		t.Fatalf("the step field accepted %q, want the digits only", got)
+	}
+	state.Key(gfx.KeyEvent{Target: hitAISetStepsValue, Key: gfx.KeyEnter})
+	if got := state.ai.settings.maxSteps; got != 123 {
+		t.Fatalf("typed 123 steps = %d", got)
+	}
+}
+
+// TestAIModelFilterAndSortLayout verifies that the model filter choice and the
+// sort select never overlap or leave the settings workspace, and that neither is
+// squeezed away, at every window width in both languages. When the card is too
+// narrow for both on one row the sort select moves to the row below.
+func TestAIModelFilterAndSortLayout(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
+		world := newSettingsWorld(t, newLister("gpt-4o", "gpt-4o-mini"))
+		state := world.state
+		state.setLanguage(language)
+		world.addOpenAI(t, "Work", "", "k")
+		state.Click(hitAISetFetchModels)
+		pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
+		m := state.messages.AISettings
+
+		for _, winWidth := range []float32{800, 960, 1024, 1200, 1400} {
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: winWidth, Height: 900})
+			workspace := state.settingsWorkspaceBounds(gfx.Rect{Width: winWidth, Height: 900})
+
+			var filterRight, filterY, sortLeft, sortRight, sortY float32 = 0, -1, 0, 0, -1
+			for _, hit := range canvas.Hits() {
+				switch {
+				case hit.Role == gfx.RoleRadio && strings.HasPrefix(hit.Label, m.ModelFilterAll):
+					filterY = hit.Bounds.Y
+				case hit.Role == gfx.RoleCombobox && hit.Label == m.ModelSortLabel:
+					sortLeft, sortRight, sortY = hit.Bounds.X, hit.Bounds.X+hit.Bounds.Width, hit.Bounds.Y
+				}
+			}
+			if filterY < 0 || sortY < 0 {
+				t.Fatalf("[%v w=%.0f] filter or sort control not found (filterY=%.1f, sortY=%.1f)", language, winWidth, filterY, sortY)
+			}
+			// The filter is a Choice whose options are separate hits on the row of
+			// the first one; its right edge is the last of them.
+			for _, hit := range canvas.Hits() {
+				if hit.Role == gfx.RoleRadio && hit.Bounds.Y == filterY {
+					filterRight = max(filterRight, hit.Bounds.X+hit.Bounds.Width)
+				}
+			}
+			sameRow := filterY == sortY
+			if sameRow && filterRight > sortLeft {
+				t.Errorf("[%v w=%.0f] filter right=%.1f overlaps sort left=%.1f", language, winWidth, filterRight, sortLeft)
+			}
+			if !sameRow && sortY < filterY {
+				t.Errorf("[%v w=%.0f] sort row %.1f is above the filter row %.1f", language, winWidth, sortY, filterY)
+			}
+			if sortRight-sortLeft < style.SelectDefaultWidth(state.Theme().Metrics) {
+				t.Errorf("[%v w=%.0f] sort select is squeezed to %.1f, below its own chrome", language, winWidth, sortRight-sortLeft)
+			}
+			if sortRight > workspace.X+workspace.Width {
+				t.Errorf("[%v w=%.0f] sort right=%.1f leaves the workspace edge %.1f", language, winWidth, sortRight, workspace.X+workspace.Width)
+			}
+		}
 	}
 }

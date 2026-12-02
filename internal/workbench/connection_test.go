@@ -11,10 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"motty/internal/linkwatch"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
+	"motty/internal/termsize"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
 // fakeConn stands in for a network connection: tests set its status the way
@@ -22,6 +25,7 @@ import (
 type fakeConn struct {
 	mu                sync.Mutex
 	status            sshconn.Status
+	statusReads       int
 	trusted           []bool
 	rejected          int
 	passwords         []string
@@ -31,23 +35,38 @@ type fakeConn struct {
 	canceled          int
 	shells            []*fakeShell
 	shellErr          error
-	configs           []sshconn.ShellConfig
-	sftp              sftpclient.Remote
-	sftpErr           error
-	sftpOpens         int
-	scp               sftpclient.Remote
-	scpOpens          int
-	dial              func(context.Context, string, string) (net.Conn, error)
-	dialCalls         []fakeDialCall
-	listen            func(string, string) (net.Listener, error)
-	listenCalls       []fakeListenCall
-	runCommand        func(context.Context, string, int) ([]byte, error)
-	streamCommand     func(context.Context, string, int, func([]byte) bool) error
-	commandCalls      []string
+	// shellHold, when set, keeps every shell request unanswered until it is
+	// closed: a gateway that silently drops the channel request.
+	shellHold      chan struct{}
+	configs        []sshconn.ShellConfig
+	sftp           sftpclient.Remote
+	sftpErr        error
+	sftpOpens      int
+	scp            sftpclient.Remote
+	scpOpens       int
+	dial           func(context.Context, string, string) (net.Conn, error)
+	dialCalls      []fakeDialCall
+	shellDial      func(context.Context, string, string) (net.Conn, error)
+	shellDialCalls []fakeShellDialCall
+	listen         func(string, string) (net.Listener, error)
+	listenCalls    []fakeListenCall
+	runCommand     func(context.Context, string, int) ([]byte, error)
+	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
+	streamCommand  func(context.Context, string, int, func([]byte) bool) error
+	commandCalls   []string
+	// verifies counts link checks, and verifyErr is what they answer. A link
+	// change asks every established connection; the fake lets a test see that.
+	verifies  int
+	verifyErr error
 }
 
 type fakeDialCall struct {
 	network string
+	address string
+}
+
+type fakeShellDialCall struct {
+	command string
 	address string
 }
 
@@ -57,11 +76,33 @@ type fakeListenCall struct {
 }
 
 // OpenShell hands out a scripted shell, as a connected server would.
-func (fake *fakeConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
+// Verify answers a link check without touching a network, as a connection that
+// survived the change would.
+func (fake *fakeConn) Verify(context.Context) error {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if fake.shellErr != nil {
-		return nil, fake.shellErr
+	fake.verifies++
+	return fake.verifyErr
+}
+
+func (fake *fakeConn) verifyCount() int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return fake.verifies
+}
+
+func (fake *fakeConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
+	fake.mu.Lock()
+	hold := fake.shellHold
+	shellErr := fake.shellErr
+	fake.mu.Unlock()
+	if hold != nil {
+		<-hold // a gateway that leaves the request unanswered
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if shellErr != nil {
+		return nil, shellErr
 	}
 	shell := &fakeShell{done: make(chan struct{})}
 	fake.shells = append(fake.shells, shell)
@@ -103,6 +144,17 @@ func (fake *fakeConn) DialContext(ctx context.Context, network, address string) 
 	return dial(ctx, network, address)
 }
 
+func (fake *fakeConn) DialShellContext(ctx context.Context, command, address string) (net.Conn, error) {
+	fake.mu.Lock()
+	fake.shellDialCalls = append(fake.shellDialCalls, fakeShellDialCall{command: command, address: address})
+	dial := fake.shellDial
+	fake.mu.Unlock()
+	if dial == nil {
+		return nil, errors.New("test shell relay is not configured")
+	}
+	return dial(ctx, command, address)
+}
+
 func (fake *fakeConn) Listen(network, address string) (net.Listener, error) {
 	fake.mu.Lock()
 	fake.listenCalls = append(fake.listenCalls, fakeListenCall{network: network, address: address})
@@ -114,6 +166,20 @@ func (fake *fakeConn) Listen(network, address string) (net.Listener, error) {
 	return listen(network, address)
 }
 
+func (fake *fakeConn) ListenContext(ctx context.Context, network, address string, check func(net.Listener) error) (net.Listener, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	listener, err := fake.Listen(network, address)
+	if err == nil && check != nil {
+		if err = check(listener); err != nil {
+			_ = listener.Close()
+			return nil, err
+		}
+	}
+	return listener, err
+}
+
 func (fake *fakeConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
 	fake.mu.Lock()
 	fake.commandCalls = append(fake.commandCalls, command)
@@ -123,6 +189,17 @@ func (fake *fakeConn) RunCommand(ctx context.Context, command string, limit int)
 		return nil, errors.New("test command runner is not configured")
 	}
 	return run(ctx, command, limit)
+}
+
+func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
+	fake.mu.Lock()
+	fake.commandCalls = append(fake.commandCalls, command)
+	exec := fake.exec
+	fake.mu.Unlock()
+	if exec == nil {
+		return sshconn.ExecResult{}, errors.New("test command executor is not configured")
+	}
+	return exec(ctx, command, limit)
 }
 
 func (fake *fakeConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
@@ -153,7 +230,7 @@ type fakeShell struct {
 	mu      sync.Mutex
 	output  []byte
 	input   []byte
-	resizes [][2]int
+	resizes []termsize.Size
 	done    chan struct{}
 	err     error
 	closed  bool
@@ -161,12 +238,27 @@ type fakeShell struct {
 	// onWrite, when set, is called with each write after it was accepted: a
 	// test shell that answers what it is typed.
 	onWrite func([]byte)
+	watch   func()
 }
 
 func (shell *fakeShell) say(text string) {
 	shell.mu.Lock()
 	shell.output = append(shell.output, text...)
+	watch := shell.watch
 	shell.mu.Unlock()
+	if watch != nil {
+		watch()
+	}
+}
+
+func (shell *fakeShell) WatchOutput(fn func()) {
+	shell.mu.Lock()
+	shell.watch = fn
+	pending := fn != nil && len(shell.output) > 0
+	shell.mu.Unlock()
+	if pending {
+		fn()
+	}
 }
 
 func (shell *fakeShell) Drain(dst []byte) []byte {
@@ -193,10 +285,31 @@ func (shell *fakeShell) Write(p []byte) bool {
 	return true
 }
 
-func (shell *fakeShell) Resize(cols, rows int) {
+func (shell *fakeShell) Resize(size termsize.Size) {
 	shell.mu.Lock()
-	shell.resizes = append(shell.resizes, [2]int{cols, rows})
+	shell.resizes = append(shell.resizes, size)
 	shell.mu.Unlock()
+}
+
+func (shell *fakeShell) resizeCount() int {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	return len(shell.resizes)
+}
+
+func (shell *fakeShell) lastResize() [2]int {
+	size := shell.lastSize()
+	return [2]int{size.Cols, size.Rows}
+}
+
+// lastSize is the whole size the shell was told last, pixels included.
+func (shell *fakeShell) lastSize() termsize.Size {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	if len(shell.resizes) == 0 {
+		return termsize.Size{}
+	}
+	return shell.resizes[len(shell.resizes)-1]
 }
 
 func (shell *fakeShell) Done() <-chan struct{} { return shell.done }
@@ -229,6 +342,7 @@ func (shell *fakeShell) typed() string {
 func (fake *fakeConn) Status() sshconn.Status {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
+	fake.statusReads++
 	return fake.status
 }
 
@@ -287,6 +401,7 @@ func (fake *fakeConn) set(change func(*sshconn.Status)) {
 type world struct {
 	configs []sshconn.Config
 	conns   []*fakeConn
+	onDial  func(call int)
 }
 
 // sampleHosts are the hosts most tests act on. The application starts empty,
@@ -309,9 +424,17 @@ func newWorld(t testing.TB) (*world, Options) {
 		PreferredLanguages:    func() []string { return nil },
 		SystemAppearance:      func() app.Appearance { return app.AppearanceUnknown },
 		WatchSystemAppearance: func(func()) func() { return func() {} },
+		WatchNetworkChanges:   func(func(linkwatch.Change)) func() { return func() {} },
 		SetNativeAppearance:   func(app.Appearance) {},
+		SetSensitiveClipboardText: func(string) (func() (bool, error), error) {
+			return func() (bool, error) { return false, nil }, nil
+		},
+		SensitiveClipboard: func() bool { return true },
 		Dial: func(config sshconn.Config) Connection {
 			fake := &fakeConn{}
+			if known.onDial != nil {
+				known.onDial(len(known.configs) + 1)
+			}
 			known.configs = append(known.configs, config)
 			known.conns = append(known.conns, fake)
 			return fake
@@ -342,7 +465,7 @@ func openHost(state *State) {
 	if id == 0 {
 		id = state.hosts[0].ID
 	}
-	pointer(state, ui.PointerEvent{Kind: ui.PointerDown, Button: ui.PointerButtonPrimary, ClickCount: 2, Target: hitHostList.At(int(id))})
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: hitHostList.At(int(id))})
 }
 
 func connect(t testing.TB, state *State, world *world) *fakeConn {
@@ -355,9 +478,9 @@ func connect(t testing.TB, state *State, world *world) *fakeConn {
 	return world.conns[len(world.conns)-1]
 }
 
-func paintedTexts(state *State) (*ui.Canvas, []string) {
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+func paintedTexts(state *State) (*gfx.Canvas, []string) {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	var texts []string
 	for _, text := range canvas.Texts() {
 		texts = append(texts, text.Value)
@@ -396,10 +519,119 @@ func TestConnectDialsTheSelectedHostAndShowsProgress(t *testing.T) {
 	}
 }
 
+// A derivative reports its parent in the SSH banner: fnOS serves Debian's
+// OpenSSH, so Debian arrives a moment before the host says what it really is.
+// The rail reads the host's system, so that guess must not badge it as Debian.
+func TestABannerGuessNeverReplacesTheSystemTheHostNamed(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	report := func(system sshconn.RemoteSystem, provisional bool) {
+		fake.set(func(status *sshconn.Status) {
+			status.Phase = sshconn.PhaseConnected
+			status.System = system
+			status.SystemProvisional = provisional
+		})
+		state.Wake()
+	}
+
+	report(sshconn.SystemFnOS, false)
+	if got := state.hosts[0].System; got != sshconn.SystemFnOS {
+		t.Fatalf("host system = %v, want the answer the host gave", got)
+	}
+	report(sshconn.SystemDebian, true)
+	if got := state.hosts[0].System; got != sshconn.SystemFnOS {
+		t.Fatalf("a banner guess replaced the known system: %v", got)
+	}
+	// The host's own answer still wins when it disagrees with what was known.
+	report(sshconn.SystemDebian, false)
+	if got := state.hosts[0].System; got != sshconn.SystemDebian {
+		t.Fatalf("host system = %v, want the answer the host gave", got)
+	}
+}
+
+// A server that ends the connection on the client's own probes is remembered as
+// an interactive-only host, so the retry it promises can connect.
+func TestAProbeRefusalKeepsTheHostToItsInteractiveSession(t *testing.T) {
+	world, options := newWorld(t)
+	now := 10 * time.Second
+	options.Now = func() time.Duration { return now }
+	state := newTestState(t, options)
+	state.connectionReconnect = reconnectThree
+	connection := connect(t, state, world)
+	connection.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if world.configs[0].InteractiveOnly {
+		t.Fatal("a host was confined to its interactive session before a server refused a probe")
+	}
+	connection.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = fmt.Errorf("%w: ssh: disconnect, reason 11", sshconn.ErrDisconnected)
+		status.ProbeRefused = true
+	})
+	state.Wake()
+	if !state.hosts[0].InteractiveOnly {
+		t.Fatal("the saved host was not confined to its interactive session")
+	}
+	if !state.sessions[0].host.InteractiveOnly {
+		t.Fatal("the retry would still send probes: the session's host was not updated")
+	}
+	if screen := state.sessions[0].term.screen.Text(); !strings.Contains(screen, state.messages.ConnProbeRefused) {
+		t.Fatalf("the user was not told why the host was confined: %q", screen)
+	}
+	now += time.Second
+	state.Wake()
+	if len(world.conns) != 2 {
+		t.Fatalf("the retry dialed %d connections, want 2", len(world.conns))
+	}
+	if !world.configs[1].InteractiveOnly {
+		t.Fatal("the retry was not dialed as an interactive session")
+	}
+}
+
+// A server that ran one of the client's probes permits them, so a connection
+// that a poor link ended in the middle of a later probe must not leave the host
+// confined to its interactive session: that would keep it from RTT, the system
+// badge and shell integration for good.
+func TestAHostThatAnsweredAProbeIsNotConfinedByALaterDroppedProbe(t *testing.T) {
+	world, options := newWorld(t)
+	now := 10 * time.Second
+	options.Now = func() time.Duration { return now }
+	state := newTestState(t, options)
+	state.connectionReconnect = reconnectThree
+	connection := connect(t, state, world)
+	connection.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ProbesAnswered = true
+	})
+	state.Wake()
+	if !state.hosts[0].ProbesAnswered || !state.sessions[0].host.ProbesAnswered {
+		t.Fatal("the host did not record that its server ran a probe")
+	}
+	connection.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = fmt.Errorf("%w: read: connection reset by peer", sshconn.ErrDisconnected)
+		status.ProbeRefused = true
+	})
+	state.Wake()
+	if state.hosts[0].InteractiveOnly || state.sessions[0].host.InteractiveOnly {
+		t.Fatal("a host whose server ran a probe was confined to its interactive session")
+	}
+	if screen := state.sessions[0].term.screen.Text(); strings.Contains(screen, state.messages.ConnProbeRefused) {
+		t.Fatalf("the user was told the host was confined when it was not: %q", screen)
+	}
+
+	again := New(state.options)
+	defer again.Close()
+	if len(again.hosts) == 0 || !again.hosts[0].ProbesAnswered {
+		t.Fatal("what the server did did not survive a restart")
+	}
+}
+
 func TestHostKeyDialogAnswersTrustOnceRejectAndDismiss(t *testing.T) {
 	for _, test := range []struct {
 		name    string
-		hit     ui.ID
+		hit     gfx.ID
 		trusted []bool
 		reject  int
 	}{
@@ -424,8 +656,8 @@ func TestHostKeyDialogAnswersTrustOnceRejectAndDismiss(t *testing.T) {
 					t.Fatalf("dialog does not show %q: %v", want, texts)
 				}
 			}
-			if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyReject {
-				t.Fatalf("scope=%d initial focus=%d; the safe choice must hold the focus", canvas.TrappedFocusScope(), canvas.InitialFocus())
+			if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyTrust {
+				t.Fatalf("scope=%d initial focus=%d; first host-key prompt must focus Trust and Save", canvas.TrappedFocusScope(), canvas.InitialFocus())
 			}
 			if canvas.EscapeTarget() != hitHostKeyDismiss {
 				t.Fatalf("escape target = %d, want the dismiss action", canvas.EscapeTarget())
@@ -474,20 +706,20 @@ func TestPasswordDialogMasksSubmitsOnEnterAndAsksAgainAfterARefusal(t *testing.T
 	if contains(texts, "hunter2") {
 		t.Fatalf("the password was painted: %v", texts)
 	}
-	var field ui.Hit
+	var field gfx.Hit
 	for _, hit := range canvas.Hits() {
 		if hit.ID == hitPasswordField {
 			field = hit
 		}
 	}
-	if !field.Secure || field.Value != "" || field.Role != ui.RoleTextField {
+	if !field.Secure || field.Value != "" || field.Role != gfx.RoleTextField {
 		t.Fatalf("password hit = %+v, want a secure field carrying no value", field)
 	}
 	if canvas.InitialFocus() != hitPasswordField {
 		t.Fatal("the password field does not take focus when the dialog opens")
 	}
 
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitPasswordField}); !result.Handled {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitPasswordField}); !result.Handled {
 		t.Fatal("Enter in the password field was not handled")
 	}
 	if len(fake.passwords) != 1 || fake.passwords[0] != "hunter2" {
@@ -522,7 +754,7 @@ func TestThePasswordDialogHintAndErrorLinesDoNotOverlap(t *testing.T) {
 	if !contains(texts, state.messages.PasswordRetry) || !contains(texts, state.messages.PasswordHintUnsaved) {
 		t.Fatalf("the dialog does not show both lines: %v", texts)
 	}
-	var hint, problem ui.Rect
+	var hint, problem gfx.Rect
 	for _, text := range canvas.Texts() {
 		switch text.Value {
 		case state.messages.PasswordHintUnsaved:
@@ -547,10 +779,10 @@ func TestEnterOutsideThePasswordFieldDoesNotSubmit(t *testing.T) {
 	fake := connect(t, state, world)
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhasePasswordPrompt; s.Attempt = 1 })
 	state.Wake()
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitPasswordCancel}); result.Handled {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitPasswordCancel}); result.Handled {
 		t.Fatal("Enter on a button was taken as a password submit")
 	}
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitPasswordField, Repeat: true}); result.Handled {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitPasswordField, Repeat: true}); result.Handled {
 		t.Fatal("a held Enter submitted the password")
 	}
 	if len(fake.passwords) != 0 {
@@ -559,7 +791,7 @@ func TestEnterOutsideThePasswordFieldDoesNotSubmit(t *testing.T) {
 }
 
 func TestDismissingThePasswordDialogCancelsTheConnection(t *testing.T) {
-	for _, hit := range []ui.ID{hitPasswordCancel, hitPasswordClose, hitPasswordDismiss} {
+	for _, hit := range []gfx.ID{hitPasswordCancel, hitPasswordClose} {
 		world, options := newWorld(t)
 		state := newTestState(t, options)
 		fake := connect(t, state, world)
@@ -570,6 +802,40 @@ func TestDismissingThePasswordDialogCancelsTheConnection(t *testing.T) {
 		if fake.canceled != 1 || len(fake.passwords) != 0 || state.modal != modalNone || len(state.passwordFields) != 0 {
 			t.Fatalf("hit %d: canceled=%d passwords=%v modal=%d kept=%d", hit, fake.canceled, fake.passwords, state.modal, len(state.passwordFields))
 		}
+	}
+}
+
+// A changed key is a warning with the old and the presented fingerprint, and
+// its primary action replaces the saved record rather than treating the key as
+// a first connection.
+func TestChangedHostKeyDialogShowsBothFingerprintsAndUpdates(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	changed := sshconn.HostKeyInfo{
+		Address: "prod.example.com:22", Type: "ssh-ed25519", Fingerprint: "SHA256:NEW",
+		Changed: true, Known: []string{"SHA256:OLD"}, File: "/tmp/known_hosts",
+	}
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseHostKeyPrompt; s.HostKey = changed })
+	state.Wake()
+	if state.modal != modalHostKey {
+		t.Fatal("a changed host key did not open the dialog")
+	}
+	canvas, texts := paintedTexts(state)
+	for _, want := range []string{
+		state.messages.HostKeyChangedTitle, state.messages.HostKeySavedFingerprint,
+		state.messages.HostKeyUpdateAndContinue, "SHA256:OLD", "SHA256:NEW", "prod.example.com:22",
+	} {
+		if !contains(texts, want) {
+			t.Fatalf("the changed-key dialog does not show %q: %q", want, texts)
+		}
+	}
+	if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyReject {
+		t.Fatalf("scope=%d initial focus=%d; changed host-key warning must keep Reject focused", canvas.TrappedFocusScope(), canvas.InitialFocus())
+	}
+	state.Click(hitHostKeyTrust)
+	if len(fake.trusted) != 1 || !fake.trusted[0] {
+		t.Fatalf("update and continue sent trusted=%v, want one save", fake.trusted)
 	}
 }
 
@@ -738,9 +1004,202 @@ func TestConnectionOutcomesBecomeTerminalLines(t *testing.T) {
 	}
 }
 
-func TestOpeningTheSameHostAgainCreatesAnotherTab(t *testing.T) {
+func TestOpeningTheSameHostAgainReusesItsWorkspace(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
+	state.startupReuse = true
+	connect(t, state, world)
+	firstID := state.activeSessionID
+	firstWorkspace := state.deck.ActiveWorkspace()
+
+	state.Click(hitHosts)
+	state.selectedHostID = state.hosts[1].ID
+	connect(t, state, world)
+
+	state.Click(hitHosts)
+	state.selectedHostID = state.hosts[0].ID
+	openHost(state)
+	if len(world.conns) != 2 || len(state.sessions) != 2 {
+		t.Fatalf("conns=%d sessions=%d, want only the two already opened", len(world.conns), len(state.sessions))
+	}
+	if state.activeSessionID != firstID || state.deck.ActiveWorkspace() != firstWorkspace || state.activeSection != sectionTerminal {
+		t.Fatalf("active session=%d workspace=%d section=%d, want session=%d workspace=%d on the terminal page", state.activeSessionID, state.deck.ActiveWorkspace(), state.activeSection, firstID, firstWorkspace)
+	}
+	world.conns[0].set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = sshconn.ErrAuthFailed })
+	state.Wake()
+	state.Click(hitHosts)
+	openHost(state)
+	if len(world.conns) != 3 || len(state.sessions) != 2 || state.activeSessionID != firstID {
+		t.Fatalf("conns=%d sessions=%d active=%d, want one retry in the original session %d", len(world.conns), len(state.sessions), state.activeSessionID, firstID)
+	}
+}
+
+func TestOpeningAHostReusesOnlyItsDialedRoute(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(*State)
+		change func(*State)
+		reuse  bool
+	}{
+		{name: "unchanged jump", setup: func(state *State) {
+			state.proxies = []proxyRecord{{ID: 1, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}}
+		}, reuse: true},
+		{name: "outbound proxy changes", change: func(state *State) {
+			state.proxy = outboundProxy{kind: sshconn.ProxySOCKS5, address: "localhost:1080"}
+		}},
+		{name: "jump added", change: func(state *State) {
+			state.proxies = []proxyRecord{{ID: 1, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}}
+		}},
+		{name: "jump authentication changes", setup: func(state *State) {
+			state.proxies = []proxyRecord{{ID: 1, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}}
+		}, change: func(state *State) {
+			state.hosts[1].Auth = authPassword
+		}},
+		{name: "target algorithms change", change: func(state *State) {
+			state.hosts[0].Algo = &hostAlgo{mode: algoCompatible}
+		}},
+		{name: "target credential changes", change: func(state *State) {
+			state.hosts[0].Credential = "changed"
+		}},
+		{name: "jump algorithms change", setup: func(state *State) {
+			state.proxies = []proxyRecord{{ID: 1, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}}
+		}, change: func(state *State) {
+			state.hosts[1].Algo = &hostAlgo{mode: algoCompatible}
+		}},
+		{name: "jump endpoint changes", setup: func(state *State) {
+			state.proxies = []proxyRecord{{ID: 1, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}}
+		}, change: func(state *State) {
+			state.hosts[1].Address = "other-jump.example.com"
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newSharingWorld(t)
+			state := newTestState(t, options)
+			state.startupReuse = true
+			if test.setup != nil {
+				test.setup(state)
+			}
+			world.connectFirst(t, state)
+			first := state.activeSessionID
+			if test.change != nil {
+				test.change(state)
+			}
+			opened := state.openHostSession(state.hosts[0])
+			if (opened.ID == first) != test.reuse {
+				t.Fatalf("opened session %d, original %d, reuse=%v", opened.ID, first, test.reuse)
+			}
+			if !test.reuse && (len(world.conns) != 2 || len(world.shared) != 0) {
+				t.Fatalf("changed route: dials=%d shared=%d", len(world.conns), len(world.shared))
+			}
+		})
+	}
+}
+
+func TestOpeningTheSameHostAgainPrefersTheActiveLiveSession(t *testing.T) {
+	for _, ended := range []bool{false, true} {
+		t.Run(map[bool]string{false: "active live session", true: "active failed session"}[ended], func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.startupReuse = true
+			connect(t, state, world)
+			firstID := state.activeSessionID
+			second := state.newHostSession(state.hosts[0])
+			wantID := second.ID
+			if ended {
+				world.conns[1].set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = sshconn.ErrAuthFailed })
+				state.Wake()
+				wantID = firstID
+			}
+			state.Click(hitHosts)
+			openHost(state)
+			if state.activeSessionID != wantID || len(world.conns) != 2 || len(state.sessions) != 2 {
+				t.Fatalf("active=%d conns=%d sessions=%d, want the existing live session %d", state.activeSessionID, len(world.conns), len(state.sessions), wantID)
+			}
+		})
+	}
+}
+
+func TestOpeningAHostAfterItsAddressChangesRetriesTheExistingSession(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.startupReuse = true
+	connect(t, state, world)
+	firstID := state.activeSessionID
+	previous := state.hosts[0]
+	updated := previous
+	updated.Address = "new-prod.example.com"
+	state.replaceHost(0, previous, updated)
+	world.conns[0].set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = sshconn.ErrDisconnected })
+	state.Wake()
+	state.Click(hitHosts)
+	openHost(state)
+	if len(world.conns) != 2 || len(state.sessions) != 1 || state.activeSessionID != firstID {
+		t.Fatalf("conns=%d sessions=%d active=%d, want one retry in session %d", len(world.conns), len(state.sessions), state.activeSessionID, firstID)
+	}
+	if state.sessions[0].Address != state.sessionAddress(updated) {
+		t.Fatalf("retried address=%q, want %q", state.sessions[0].Address, state.sessionAddress(updated))
+	}
+}
+
+func TestOpeningANewAdHocAddressDoesNotReuseAFailedTarget(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	oldHost := Host{Label: "old target", Address: "old.example.com", Protocol: protocolSSH, Port: 22}
+	old := state.createHostSession(oldHost, oldHost.Address)
+	world.conns[0].set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+
+	newHost := Host{Label: "new target", Address: "new.example.com", Protocol: protocolSSH, Port: 22}
+	opened := state.openHostSession(newHost)
+	if opened == nil || opened.ID == old.ID || len(state.sessions) != 2 || len(world.conns) != 2 {
+		t.Fatalf("opened=%+v sessions=%d conns=%d, want a new session for the new address", opened, len(state.sessions), len(world.conns))
+	}
+	if state.sessions[0].Address != state.sessionAddress(oldHost) || state.sessions[1].Address != state.sessionAddress(newHost) {
+		t.Fatalf("session addresses = %q, %q; want separate old/new targets", state.sessions[0].Address, state.sessions[1].Address)
+	}
+}
+
+func TestOpeningAHostAfterAddingAnUnrelatedIdentityReusesItsSession(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.startupReuse = true
+	connect(t, state, world)
+	firstID := state.activeSessionID
+	state.identities = append(state.identities, identityRecord{ID: 99, Path: filepath.Join(t.TempDir(), "unrelated-key")})
+	state.Click(hitHosts)
+	openHost(state)
+	if len(world.conns) != 1 || len(state.sessions) != 1 || state.activeSessionID != firstID {
+		t.Fatalf("conns=%d sessions=%d active=%d, want the existing session %d", len(world.conns), len(state.sessions), state.activeSessionID, firstID)
+	}
+}
+
+func TestOpeningAHostAfterProtocolEditUsesItsNewProtocol(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	previous := state.hosts[0]
+	previous.Protocol = protocolVNC
+	state.hosts[0] = previous
+	// VNC and RDP can share the same address and explicit port.
+	first := state.newHostSession(previous)
+	firstID := first.ID
+	updated := previous
+	updated.Protocol = protocolRDP
+	state.replaceHost(0, previous, updated)
+	state.Click(hitHosts)
+	openHost(state)
+	if len(world.conns) != 0 || len(state.sessions) != 2 || state.activeSessionID == firstID || state.sessions[1].dialedProtocol != protocolRDP {
+		t.Fatalf("sessions=%d active=%d, want a separate RDP session", len(state.sessions), state.activeSessionID)
+	}
+}
+
+func TestOpeningTheSameHostAgainCreatesAnotherTabWithReuseOff(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.Click(hitHosts)
 	first := connect(t, state, world)
 	firstSessionID := state.sessions[0].ID
 
@@ -768,8 +1227,8 @@ func TestWakeAndConnectingPaintDoNotAllocateWhenNothingChanged(t *testing.T) {
 	state := newTestState(t, options)
 	connect(t, state, world)
 	state.Wake()
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 
 	if allocations := testing.AllocsPerRun(100, state.Wake); allocations != 0 {
@@ -849,9 +1308,9 @@ func TestOneKeyboardInteractiveRoundShowsAFieldPerQuestion(t *testing.T) {
 			t.Fatalf("the dialog does not ask %q: %v", want, texts)
 		}
 	}
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	secure := map[ui.ID]bool{}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	secure := map[gfx.ID]bool{}
 	for _, hit := range canvas.Hits() {
 		if index, ok := hit.ID.In(hitPasswordFields); ok {
 			secure[hit.ID] = hit.Secure
@@ -866,7 +1325,7 @@ func TestOneKeyboardInteractiveRoundShowsAFieldPerQuestion(t *testing.T) {
 
 	// The password is the only answer the save box may keep.
 	state.secrets.save = true
-	if result := state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitPasswordFields.At(3)}); !result.Handled {
+	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitPasswordFields.At(3)}); !result.Handled {
 		t.Fatal("Enter in a question field was not handled")
 	}
 	if len(fake.answers) != 1 || len(fake.answers[0]) != 3 ||
@@ -933,5 +1392,54 @@ func TestARepeatedSecondFactorRoundDoesNotBlameThePassword(t *testing.T) {
 	}
 	if session.filledSecret == "" {
 		t.Fatal("a second-factor round forgot the saved password")
+	}
+}
+
+// The user checks a host key's fingerprint against one they were given, often by
+// pasting it: a drag across the dialog's fingerprint selects it as the server sent
+// it, and the dialog's buttons still answer the prompt.
+func TestHostKeyDialogFingerprintCanBeSelected(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseHostKeyPrompt; s.HostKey = testHostKey })
+	state.Wake()
+	canvas := &gfx.Canvas{}
+	driver, err := app.NewDriver(state.WindowConfig(app.Config{
+		Title: "host key", Width: 1400, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
+	}), canvas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Close)
+	var line gfx.Text
+	for _, text := range driver.Snapshot().Texts {
+		if text.Value == testHostKey.Fingerprint {
+			line = text
+		}
+	}
+	if line.Value == "" {
+		t.Fatal("the dialog does not show the fingerprint")
+	}
+	y := line.Bounds.Y + line.Bounds.Height/2
+	start, end := line.Bounds.X+1, line.Bounds.X+canvas.TextWidthStyle(line.Value, line.Style)+8
+	for _, step := range []func() error{
+		func() error { return driver.Press(start, y, gfx.PointerButtonPrimary) },
+		func() error { return driver.Move((start+end)/2, y) },
+		func() error { return driver.Move(end, y) },
+		func() error { return driver.Release(end, y, gfx.PointerButtonPrimary) },
+		driver.Paint,
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := state.hostKeySelection.Text(); got != testHostKey.Fingerprint {
+		t.Fatalf("the drag selected %q, want the fingerprint %q", got, testHostKey.Fingerprint)
+	}
+	state.Click(hitHostKeyTrust)
+	if len(fake.trusted) != 1 {
+		t.Fatalf("trust after selecting sent %v", fake.trusted)
 	}
 }

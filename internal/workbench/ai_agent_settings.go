@@ -3,14 +3,18 @@ package workbench
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
@@ -22,59 +26,123 @@ import (
 // client configuration that starts it, and what they did.
 
 var (
-	hitAISetAgentObserve       = tree.ID(aiSettingsHits, "ai-set-agent-observe")
-	hitAISetAgentRun           = tree.ID(aiSettingsHits, "ai-set-agent-run")
-	hitAISetAgentAllowAll      = tree.ID(aiSettingsHits, "ai-set-agent-allow-all")
-	hitAISetAgentCopy          = tree.ID(aiSettingsHits, "ai-set-agent-copy")
-	hitAISetAgentClear         = tree.ID(aiSettingsHits, "ai-set-agent-clear")
-	hitAISetAgentSelect        = tree.ID(aiSettingsHits, "ai-set-agent-select")
-	hitAISetAgentSelectDismiss = tree.ID(aiSettingsHits, "ai-set-agent-select-dismiss")
-	hitAISetAgentClients       = tree.Sub(aiSettingsHits, tree.Name("ai-set-agent-client"))
+	hitAISetAgentCopy      = tree.ID(aiSettingsHits, "ai-set-agent-copy")
+	hitAISetAgentClear     = tree.ID(aiSettingsHits, "ai-set-agent-clear")
+	hitAISetAgentHostsView = tree.ID(aiSettingsHits, "ai-set-agent-hosts-view")
+
+	hitAISetAgentTransferAdd    = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
+	hitAISetAgentTransferRemove = func() (ids [maxAgentTransferRoots]gfx.ID) {
+		for i := range ids {
+			ids[i] = tree.ID(aiSettingsHits, "ai-set-agent-transfer-remove-"+strconv.Itoa(i))
+		}
+		return
+	}()
 )
+
+// maxAgentTransferRoots bounds the folder list so every row has a fixed control
+// identity.
+const maxAgentTransferRoots = 8
 
 // agentAuditShown is how many of the latest calls the page lists.
 const agentAuditShown = 5
 
-func (state *State) aiAgentModeOptions() [3]components.SegmentOption {
-	m := state.messages.AISettings
-	return [...]components.SegmentOption{
-		{ID: hitAISetAgentObserve, Label: m.AgentModeObserve},
-		{ID: hitAISetAgentRun, Label: m.AgentModeRun},
-		{ID: hitAISetAgentAllowAll, Label: m.MCPModeAllowAll},
+var agentHostModeChoices = [...]agentHostMode{agentHostModeNone, agentHostModeFollow, agentHostModeAll}
+
+func (state *State) agentHostModeLabel(mode agentHostMode) string {
+	switch mode {
+	case agentHostModeNone:
+		return state.messages.AISettings.AgentHostsNone
+	case agentHostModeAll:
+		return state.messages.AISettings.AgentHostsAll
+	}
+	return state.messages.AISettings.AgentHostsFollow
+}
+
+// applyAgentHostMode stores a bulk choice and persists it. A refused save puts
+// the mode and the per-host permissions back, so the page, the running server
+// and the file keep describing the same access.
+func (state *State) applyAgentHostMode(mode agentHostMode) {
+	previousMode, previousHosts := state.agentHostMode, maps.Clone(state.agentHosts)
+	state.setAgentHostMode(mode)
+	if err := state.saveWithResult(); err != nil {
+		state.agentHostMode, state.agentHosts = previousMode, previousHosts
+		state.showActionFailure(state.messages.AISettings.AgentsTitle, err, state.messages.ActionFeedback.SaveFailed)
 	}
 }
 
-// aiAgentClick handles the controls of the group.
-func (state *State) aiAgentClick(id ui.ID) bool {
+// aiAgentClick handles the controls of the group that are not its mode choice.
+func (state *State) aiAgentClick(id gfx.ID) bool {
 	switch id {
-	case hitAISetAgentObserve:
-		state.aiPut(agentModeSetting, AgentModeReadOnly)
-	case hitAISetAgentRun:
-		state.aiPut(agentModeSetting, AgentModeCommands)
-	case hitAISetAgentAllowAll:
-		if state.ai.settings.agentMode != gate.ModeAllowAll {
-			state.ai.cfg.dialog = aiDialogAgentAllowAll
-		}
 	case hitAISetAgentCopy:
 		state.aiCopyText(hitAISetAgentCopy, state.aiAgentPreview())
-	case hitAISetAgentSelect:
-		state.ai.cfg.agentSelectOpen = !state.ai.cfg.agentSelectOpen
-		state.ai.cfg.mcpSelectOpen = false
-	case hitAISetAgentSelectDismiss:
-		state.ai.cfg.agentSelectOpen = false
 	case hitAISetAgentClear:
 		if db, err := state.aiStore(); err == nil && db.ClearAudit() == nil {
 			state.aiWrote()
 		}
+	case hitAISetAgentHostsView:
+		state.openAgentHostsView()
+	case hitAISetAgentTransferAdd:
+		state.addAgentTransferRoot()
 	default:
-		if index, ok := id.In(hitAISetAgentClients); ok && index >= 0 && index < int(aiMCPClientCount) {
-			state.aiChooseMCPClient(aiMCPClient(index), true)
-			state.ai.cfg.agentSelectOpen = false
-			return true
+		for index, remove := range hitAISetAgentTransferRemove {
+			if id == remove {
+				state.removeAgentTransferRoot(index)
+				return true
+			}
 		}
 		return false
 	}
 	return true
+}
+
+// addAgentTransferRoot lets the user pick a local folder agents may transfer
+// files within. A canceled picker changes nothing.
+func (state *State) addAgentTransferRoot() {
+	roots := state.ai.agentTransferRoots
+	if len(roots) >= maxAgentTransferRoots {
+		return
+	}
+	directory, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.AISettings.AgentTransferChoose})
+	if err != nil || directory == "" {
+		return
+	}
+	directory = filepath.Clean(directory)
+	if slices.Contains(roots, directory) {
+		return
+	}
+	state.putAgentTransferRoots(append(slices.Clone(roots), directory))
+}
+
+func (state *State) removeAgentTransferRoot(index int) {
+	roots := state.ai.agentTransferRoots
+	if index < 0 || index >= len(roots) {
+		return
+	}
+	state.putAgentTransferRoots(slices.Delete(slices.Clone(roots), index, index+1))
+}
+
+func (state *State) putAgentTransferRoots(roots []string) {
+	value := ""
+	if len(roots) > 0 {
+		encoded, _ := json.Marshal(roots)
+		value = string(encoded)
+	}
+	state.aiPut(agentTransferRootsSetting, value)
+}
+
+// applyAIAgentMode stores the stdio server's access level the choice already
+// wrote. Full access is asked for, not written: the confirmation stores it.
+func (state *State) applyAIAgentMode(mode gate.Mode) {
+	switch mode {
+	case gate.ModeAllowAll:
+		if state.ai.settings.agentMode != gate.ModeAllowAll {
+			state.ai.cfg.dialog = aiDialogAgentAllowAll
+		}
+	case gate.ModeAsk:
+		state.aiPut(agentModeSetting, AgentModeCommands)
+	default:
+		state.aiPut(agentModeSetting, AgentModeReadOnly)
+	}
 }
 
 // agentExecutable is the program a client has to start.
@@ -90,29 +158,9 @@ func (state *State) agentExecutable() string {
 }
 
 // agentHostLabels are the names of the hosts open to agents, in catalog order.
+// The labels are cached separately so a large catalog never becomes one giant
+// wrapping text run.
 func (state *State) agentHostLabels() []string {
-	var labels []string
-	for _, host := range state.agentHostList() {
-		labels = append(labels, host.Label)
-	}
-	return labels
-}
-
-// agentSummary caches the texts the page shows about agents, which are made of
-// data that changes rarely, so that painting an unchanged page allocates nothing.
-type agentSummary struct {
-	hostsHash  uint64
-	hostsCount int
-	hostsText  string
-
-	lines    []string
-	language i18n.Language
-}
-
-// agentHostsText lists the hosts open to agents, or says there are none. It is
-// rebuilt only when the hosts that are open, or their names, are not the ones it
-// was made from.
-func (state *State) agentHostsText() string {
 	const offset, prime = 14695981039346656037, 1099511628211
 	hash, count := uint64(offset), 0
 	for index := range state.hosts {
@@ -126,15 +174,29 @@ func (state *State) agentHostsText() string {
 		}
 		hash = (hash ^ 0xff) * prime
 	}
-	if count == 0 {
-		return state.messages.AISettings.AgentHostsNoneDesc
-	}
 	cache := &state.ai.agentSummary
-	if cache.hostsCount != count || cache.hostsHash != hash || cache.hostsText == "" {
+	if cache.hostsCount != count || cache.hostsHash != hash {
 		cache.hostsHash, cache.hostsCount = hash, count
-		cache.hostsText = strings.Join(state.agentHostLabels(), ", ")
+		cache.hosts = make([]string, 0, count)
+		for index := range state.hosts {
+			host := &state.hosts[index]
+			if host.isSSH() && state.agentHosts[host.CatalogID] {
+				cache.hosts = append(cache.hosts, host.Label)
+			}
+		}
 	}
-	return cache.hostsText
+	return cache.hosts
+}
+
+// agentSummary caches the texts the page shows about agents, which are made of
+// data that changes rarely, so that painting an unchanged page allocates nothing.
+type agentSummary struct {
+	hostsHash  uint64
+	hostsCount int
+	hosts      []string
+
+	lines    []string
+	language i18n.Language
 }
 
 // agentAuditLines are the latest calls as the page shows them, in the language
@@ -156,37 +218,31 @@ func (state *State) agentAuditLines() []string {
 }
 
 func (state *State) paintAIAgents(page *settingsPage) {
-	pal, m := state.pal, state.messages.AISettings
-	selected := hitAISetAgentObserve
-	switch state.ai.settings.agentMode {
-	case gate.ModeAsk:
-		selected = hitAISetAgentRun
-	case gate.ModeAllowAll:
-		selected = hitAISetAgentAllowAll
-	}
-	modes := state.aiAgentModeOptions()
-	hosts := state.agentHostsText()
+	c, pal, m := page.c, state.pal, state.messages.AISettings
 	entries := state.ai.agentAudit
 	activity := m.AgentActivityNone
 	if len(entries) > 0 {
 		activity = m.AgentActivityDesc
 	}
 	page.group(m.AgentsTitle, func() {
-		page.f.Column().Pad(18).Children(func() {
-			page.f.Wrap(m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
+		ui.Column(c).Pad(18).Children(func() {
+			ui.Wrap(c, m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
 		})
-		page.mcpFrame(m.AgentMode, m.AgentModeDesc, pal.muted, func() {
-			width := min(components.SegmentedControlWidth(page.f.Canvas(), state.Theme(), modes[:]), max(0, page.width-36))
-			page.segmentSlot(width, modes[:], selected)
-		})
+		mode := state.ai.settings.agentMode
+		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &mode, aiAgentModeChoices[:], state.aiAgentModeLabel,
+			func() { state.applyAIAgentMode(mode) }, nil)
 		if state.ai.settings.agentMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.AgentAllowAllWarning)
 		}
-		page.mcpFrame(m.AgentHosts, hosts, pal.muted, func() {})
+		choices := agentHostModeChoices[:]
+		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
+		controlWidth = min(controlWidth, max(page.width-60, 0))
+		page.mcpAgentHostsFrame(controlWidth)
+		state.paintAgentTransferRoots(page)
 		page.separator()
 		state.paintMCPConfigBlock(page, aiMCPConfigView{
 			title: m.AgentConfig, description: m.AgentConfigDesc,
-			client: state.ai.cfg.agentClient, selectKind: controlAgentSelect,
+			client: &state.ai.cfg.agentClient, agent: true,
 			copyID: hitAISetAgentCopy, ready: true,
 			preview: state.aiAgentPreview(),
 			lines:   &state.ai.cfg.agentPreviewLines,
@@ -198,10 +254,9 @@ func (state *State) paintAIAgents(page *settingsPage) {
 			return
 		}
 		page.separator()
-		f := page.f
-		f.Column().Pad(18).Gap(4).Children(func() {
+		ui.Column(c).Pad(18).Gap(4).Children(func() {
 			for _, line := range state.agentAuditLines() {
-				f.Wrap(line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
+				ui.Wrap(c, line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
 			}
 		})
 	})
@@ -245,7 +300,7 @@ func agentAuditLine(entry store.AuditEntry, m i18n.AISettingsMessages) string {
 
 // aiCopyText puts text on the clipboard and remembers which button did, so the
 // button can say it worked.
-func (state *State) aiCopyText(target ui.ID, value string) {
+func (state *State) aiCopyText(target gfx.ID, value string) {
 	cfg := &state.ai.cfg
 	cfg.copyTarget = target
 	if err := state.options.SetClipboardText(value); err != nil {
@@ -327,3 +382,25 @@ func shellWord(word string) string {
 
 // executableOf is Options.Executable's default.
 func executableOf() (string, error) { return os.Executable() }
+
+// paintAgentTransferRoots is the list of local folders agents may transfer files
+// within. The rows are offered under any access level so the setting can be
+// found, but the service uses them only under full access.
+func (state *State) paintAgentTransferRoots(page *settingsPage) {
+	c, pal, m := page.c, state.pal, state.messages.AISettings
+	roots := state.ai.agentTransferRoots
+	description := m.AgentTransferDesc
+	if len(roots) == 0 {
+		description = m.AgentTransferNoneDesc
+	}
+	page.mcpFrame(m.AgentTransfer, description, pal.muted, func() {
+		page.button(hitAISetAgentTransferAdd, m.AgentTransferAdd, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+	})
+	for index, root := range roots[:min(len(roots), maxAgentTransferRoots)] {
+		page.separator()
+		ui.Row(c).FillWidth().PadSides(8, 18, 8, 18).Gap(12).Items(ui.Center).Children(func() {
+			ui.Wrap(c, root).FontSize(metrics.FontSizeS).LineHeight(16).Color(pal.text).Grow(1)
+			page.button(hitAISetAgentTransferRemove[index], m.AgentTransferRemove, aiButtonOutline, false).Shrink(0)
+		})
+	}
+}

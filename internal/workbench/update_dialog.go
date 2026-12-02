@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/markdown"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/update"
@@ -23,6 +24,15 @@ const (
 	updateNotesPadY     float32 = 8
 	updateNotesPadRight float32 = 4
 	updateWhyLines              = 2
+	// updateDialogWidth leaves the footer's single row room for the source
+	// picker and the three actions in English, whose words are the widest the
+	// dialog ships.
+	updateDialogWidth float32 = 640
+	// updateSourceSelectWidth is the footer's source picker: the host the check
+	// and the download use, in the corner the actions leave free. It is a
+	// maximum: the select takes what the row leaves so it can shrink instead of
+	// painting over the actions when a wording is longer.
+	updateSourceSelectWidth float32 = 150
 )
 
 var (
@@ -52,6 +62,10 @@ type updateNotes struct {
 	bar      components.MessageScrollerGeometry
 	dragging bool
 	grab     float32
+	// box is the notes slot of the page dialog, and draw the painter kept so the
+	// declaration makes no method value.
+	box  ui.Box
+	draw func(*ui.DrawContext)
 }
 
 // updateNotesStyle is the type the notes are laid out and painted in: the
@@ -73,13 +87,13 @@ func (state *State) updateNotesText() string {
 }
 
 // wrappedLines is how many lines text takes in width, counting a blank line as one.
-func wrappedLines(canvas *ui.Canvas, text string, size, width float32) int {
+func wrappedLines(canvas *gfx.Canvas, text string, size, width float32) int {
 	total := 0
 	var scratch []string
 	for _, line := range strings.Split(text, "\n") {
 		scratch = scratch[:0]
 		if line != "" {
-			scratch = canvas.WrapLines(scratch, line, size, ui.WeightRegular, width, 1<<12)
+			scratch = canvas.WrapLines(scratch, line, size, gfx.WeightRegular, width, 1<<12)
 		}
 		total += max(len(scratch), 1)
 	}
@@ -90,7 +104,7 @@ func wrappedLines(canvas *ui.Canvas, text string, size, width float32) int {
 // their height, plus whether they are more than fit, in which case the scrollbar
 // takes some of that width. Markdown shapes the height (headings and code blocks
 // are taller than their lines), so it is measured rather than counted in lines.
-func (state *State) measureNotes(canvas *ui.Canvas, width float32) {
+func (state *State) measureNotes(canvas *gfx.Canvas, width float32) {
 	notes := &state.update.notes
 	text := state.updateNotesText()
 	if notes.contentHeight > 0 && notes.measuredWidth == width && notes.measuredText == text {
@@ -107,9 +121,66 @@ func (state *State) measureNotes(canvas *ui.Canvas, width float32) {
 	notes.contentHeight = height
 }
 
-func (state *State) paintUpdateDialog(canvas *ui.Canvas, viewport ui.Rect) {
+func (state *State) declareUpdateDialog(c ui.C) {
 	m := state.messages.Tools
 	notes := &state.update.notes
+	canvas := c.Canvas()
+	viewport := dialogViewport(c)
+	contentWidth := min(updateDialogWidth, viewport.Width-32)
+	bodyWidth := contentWidth - 2*(metrics.PadSurface+metrics.GapItem)
+
+	if state.update.checking {
+		title := m.UpdateChecking
+		boxHeight := float32(100)
+		height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, "", boxHeight)
+		dialog := ui.Dialog(c, ui.DialogSpec{
+			Title: title, Width: contentWidth, Height: height, Layer: dialogLayer,
+			Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: hitUpdateLater,
+		})
+		notes.box = ui.Box{}
+		dialog.Body(func() {
+			ui.Column(c).Fill().Center().Gap(12).Height(boxHeight).Children(func() {
+				ui.Spinner(c).Size(24, 24).Shrink(0)
+				ui.Text(c, m.UpdateChecking).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18)
+			})
+		})
+		dialog.Footer(func() {
+			state.declareUpdateSourceFooter(c)
+			state.dialogActionFooter(c,
+				components.ButtonAction{ID: hitUpdateLater, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			)
+		})
+		return
+	}
+
+	if !state.update.available {
+		title := m.GeneralUpdate
+		text := state.update.text
+		if text == "" {
+			text = fmt.Sprintf(m.UpdateLatestFmt, update.Current)
+		}
+		lines := max(wrappedLines(canvas, text, metrics.FontSizeM, bodyWidth), 1)
+		boxHeight := float32(max(lines*20+32, 80))
+		height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, "", boxHeight)
+		dialog := ui.Dialog(c, ui.DialogSpec{
+			Title: title, Width: contentWidth, Height: height, Layer: dialogLayer,
+			Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: hitUpdateLater,
+		})
+		notes.box = ui.Box{}
+		dialog.Body(func() {
+			ui.Column(c).Fill().Center().Gap(8).Height(boxHeight).Children(func() {
+				ui.Paragraph(c, text, lines).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(20)
+			})
+		})
+		dialog.Footer(func() {
+			state.declareUpdateSourceFooter(c)
+			state.dialogActionFooter(c,
+				components.ButtonAction{ID: hitUpdateLater, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
+			)
+		})
+		return
+	}
+
 	install := state.canInstallUpdate()
 	why := state.whyNoInstall()
 	primary := components.ButtonAction{ID: hitUpdateDownload, Label: m.GeneralUpdateDownload}
@@ -117,13 +188,14 @@ func (state *State) paintUpdateDialog(canvas *ui.Canvas, viewport ui.Rect) {
 	if install {
 		primary = components.ButtonAction{ID: hitUpdateInstall, Label: m.UpdateInstall}
 		description = fmt.Sprintf(m.UpdateInstallDescriptionFmt, update.Current)
+		if state.options.Updater.Package() == update.PackageDeb {
+			description = fmt.Sprintf(m.UpdateDebDescriptionFmt, update.Current)
+		}
 	}
 
 	// The body is as tall as what it holds, up to the cap, so a short note does
 	// not leave a gap above the buttons. The dialog narrows with the window, and
 	// the notes are laid out in the width it ends up with.
-	contentWidth := min(float32(560), viewport.Width-32)
-	bodyWidth := contentWidth - 2*(metrics.PadSurface+metrics.GapItem)
 	viewWidth := bodyWidth - updateNotesPadX - updateNotesPadRight
 	state.measureNotes(canvas, viewWidth)
 	notes.viewHeight = min(notes.contentHeight, updateNotesMaxHeight)
@@ -133,33 +205,81 @@ func (state *State) paintUpdateDialog(canvas *ui.Canvas, viewport ui.Rect) {
 		whyLines := min(wrappedLines(canvas, why, metrics.FontSizeS, bodyWidth), updateWhyLines)
 		whyHeight = 12 + float32(whyLines)*updateNotesLine
 	}
-
-	dialog := components.BeginDialog(canvas, state.Theme(), viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: primary.ID,
-		ContentSize: ui.Size{Width: contentWidth}, FitBody: true, BodyHeight: boxHeight + whyHeight,
+	height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, description, boxHeight+whyHeight)
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: fmt.Sprintf(m.UpdateDialogTitleFmt, state.update.release.Version), Description: description,
+		Width: contentWidth, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitUpdateDismiss, CloseID: hitUpdateClose, InitialFocusID: primary.ID,
 	})
-	layout := dialog.Begin(fmt.Sprintf(m.UpdateDialogTitleFmt, state.update.release.Version), description)
+	notes.box = ui.Box{}
+	dialog.Body(func() {
+		column := ui.Column(c).Fill()
+		column.Children(func() {
+			notes.box = ui.Slot(c).Height(boxHeight).Shrink(0)
+			if why != "" {
+				ui.Paragraph(c, why, updateWhyLines).FontSize(metrics.FontSizeS).Color(state.pal.text).
+					LineHeight(updateNotesLine).MarginSides(12, 0, 0, 0)
+			}
+		})
+		if notes.draw == nil {
+			notes.draw = state.drawUpdateNotes
+		}
+		column.DrawOver(notes.draw)
+	})
+	dialog.Footer(func() {
+		state.declareUpdateSourceFooter(c)
+		state.dialogActionFooter(c,
+			components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonOutline},
+			components.ButtonAction{ID: hitUpdateLater, Label: m.UpdateLater, Variant: components.ButtonSecondary},
+			primary,
+		)
+	})
+}
 
-	box := ui.Rect{X: layout.Body.X, Y: layout.Body.Y, Width: layout.Body.Width, Height: boxHeight}
+// declareUpdateSourceFooter is the footer's source picker, in the bottom-left
+// corner the actions leave free. It grows to take that room, so the buttons
+// after it stay against the right edge.
+func (state *State) declareUpdateSourceFooter(c ui.C) {
+	m := state.messages.Tools
+	row := ui.Row(c).Grow(1).Shrink(1).Items(ui.Center).Gap(8)
+	row.Children(func() {
+		ui.Text(c, m.GeneralUpdateSource).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).Shrink(0)
+		selector := ui.Select(c, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel).
+			FillWidth().MaxWidth(updateSourceSelectWidth).Disabled(state.update.checking)
+		if selector.Changed() {
+			c.After(state.changeUpdateSource)
+		}
+		if state.update.checking {
+			ui.Spinner(c).Size(16, 16).Shrink(0)
+		}
+	})
+}
+
+// drawUpdateNotes paints the release notes into the box the dialog's body
+// declared: the border, the scrollbar and the Markdown.
+func (state *State) drawUpdateNotes(d *ui.DrawContext) {
+	canvas := d.Canvas
+	m := state.messages.Tools
+	notes := &state.update.notes
+	box := notes.box.Rect()
 	canvas.RoundedBorder(box, radius.control, 1, state.pal.line, state.pal.surface)
-	view := ui.Rect{X: box.X + updateNotesPadX, Y: box.Y + updateNotesPadY, Width: box.Width - updateNotesPadX - updateNotesPadRight, Height: notes.viewHeight}
+	view := gfx.Rect{X: box.X + updateNotesPadX, Y: box.Y + updateNotesPadY, Width: box.Width - updateNotesPadX - updateNotesPadRight, Height: notes.viewHeight}
 	if notes.scrolls {
-		canvas.HitWithOptions(hitUpdateNotes, view, m.UpdateNotesLabel, ui.HitOptions{Role: ui.RoleGroup})
+		canvas.HitWithOptions(hitUpdateNotes, view, m.UpdateNotesLabel, gfx.HitOptions{Role: gfx.RoleGroup})
 	}
-	scroller := components.BeginMessageScroller(canvas, state.Theme(), view, notes.contentHeight, notes.scroll).
+	scroller := components.BeginMessageScroller(canvas, *d.Theme, view, notes.contentHeight, notes.scroll).
 		Scrollbar(hitUpdateNotesScrollbar, m.UpdateNotesLabel, "")
 	geometry := scroller.BeginContent()
-	look := components.MarkdownLookFor(state.Theme())
+	look := components.MarkdownLookFor(*d.Theme)
 	look.Text, look.Muted = state.pal.muted, state.pal.faint
 	look.Line, look.CodeFill, look.InlineCodeFill = state.pal.line, state.pal.terminal, state.pal.surfaceSoft
 	blue := state.pal.ansi[4] // the accent is nearly white; a link has to stand out from the text
-	look.Link = ui.RGB(blue[0], blue[1], blue[2])
+	look.Link = gfx.RGB(blue[0], blue[1], blue[2])
 	look.Selection = withAlpha(state.pal.text, 0.25)
-	ansi := func(index int) ui.Color {
-		return ui.RGB(state.pal.ansi[index][0], state.pal.ansi[index][1], state.pal.ansi[index][2])
+	ansi := func(index int) gfx.Color {
+		return gfx.RGB(state.pal.ansi[index][0], state.pal.ansi[index][1], state.pal.ansi[index][2])
 	}
-	look.Code = [components.MarkdownCodeClasses]ui.Color{
+	look.Code = [components.MarkdownCodeClasses]gfx.Color{
 		components.CodeComment: state.pal.faint, components.CodeString: ansi(2), components.CodeNumber: ansi(3),
 		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
 		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
@@ -170,46 +290,37 @@ func (state *State) paintUpdateDialog(canvas *ui.Canvas, viewport ui.Rect) {
 	geometry = scroller.EndContent()
 	notes.scroll, notes.max = geometry.Offset, geometry.MaxOffset
 	notes.bar = geometry
-
-	if why != "" {
-		f := state.partLayout.Begin(canvas, state.Theme(), ui.Rect{X: box.X, Y: box.Y + box.Height + 12, Width: box.Width, Height: whyHeight - 12})
-		f.Paragraph(why, updateWhyLines).FontSize(metrics.FontSizeS).Color(state.pal.text).LineHeight(updateNotesLine)
-		f.End()
-	}
-	dialog.Actions(layout,
-		components.ButtonAction{ID: hitUpdateSkip, Label: m.UpdateSkip, Variant: components.ButtonOutline},
-		components.ButtonAction{ID: hitUpdateLater, Label: m.UpdateLater, Variant: components.ButtonSecondary},
-		primary,
-	)
-	dialog.End()
 }
 
 // scrollUpdateNotes is the wheel over the update dialog: the notes move, and
 // nothing behind the dialog does.
-func (state *State) scrollUpdateNotes(event ui.ScrollEvent) ui.EventResult {
+func (state *State) scrollUpdateNotes(event gfx.ScrollEvent) gfx.EventResult {
 	notes := &state.update.notes
 	step := event.StepY(updateNotesLine)
+	if event.Pages != 0 {
+		step = event.StepYIn(1, notes.viewHeight)
+	}
 	before := notes.scroll
 	notes.scroll = min(max(before+step, 0), notes.max)
-	return ui.EventResult{Handled: true, Repaint: notes.scroll != before}
+	return gfx.EventResult{Handled: true, Repaint: notes.scroll != before}
 }
 
 // updateDialogPointer drags the release-notes thumb. MessageScroller supplies
 // the geometry and offset mapping; the runtime pointer session belongs here.
-func (state *State) updateDialogPointer(event ui.PointerEvent) (ui.EventResult, bool) {
+func (state *State) updateDialogPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	if state.modal != modalUpdate {
 		state.update.notes.dragging = false
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 	notes := &state.update.notes
 	if event.Target != hitUpdateNotesScrollbar && !notes.dragging {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 
 	switch event.Kind {
-	case ui.PointerDown:
-		if event.Button != ui.PointerButtonPrimary && event.Button != ui.PointerButtonNone {
-			return ui.EventResult{}, false
+	case gfx.PointerDown:
+		if event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone {
+			return gfx.EventResult{}, false
 		}
 		thumb := notes.bar.Thumb
 		notes.grab = thumb.Height / 2
@@ -218,69 +329,69 @@ func (state *State) updateDialogPointer(event ui.PointerEvent) (ui.EventResult, 
 		}
 		notes.dragging = true
 		notes.scroll = notes.bar.OffsetForThumb(event.Y - notes.grab)
-		return ui.EventResult{Handled: true, Repaint: true, Focus: event.Target}, true
-	case ui.PointerMove, ui.PointerUp:
-		if !notes.dragging || event.Kind == ui.PointerMove && !event.Captured {
-			return ui.EventResult{}, false
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}, true
+	case gfx.PointerMove, gfx.PointerUp:
+		if !notes.dragging || event.Kind == gfx.PointerMove && !event.Captured {
+			return gfx.EventResult{}, false
 		}
 		before := notes.scroll
 		notes.scroll = notes.bar.OffsetForThumb(event.Y - notes.grab)
-		if event.Kind == ui.PointerUp {
+		if event.Kind == gfx.PointerUp {
 			notes.dragging = false
 		}
-		return ui.EventResult{Handled: true, Repaint: notes.scroll != before}, true
-	case ui.PointerExit:
+		return gfx.EventResult{Handled: true, Repaint: notes.scroll != before}, true
+	case gfx.PointerExit:
 		if !notes.dragging {
-			return ui.EventResult{}, false
+			return gfx.EventResult{}, false
 		}
 		notes.dragging = false
-		return ui.EventResult{Handled: true}, true
+		return gfx.EventResult{Handled: true}, true
 	default:
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 }
 
-func (state *State) updateKey(event ui.KeyEvent) (ui.EventResult, bool) {
-	if state.modal != modalUpdate || event.Repeat && event.Key == ui.KeyEnter {
-		return ui.EventResult{}, false
+func (state *State) updateKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.modal != modalUpdate || event.Repeat && event.Key == gfx.KeyEnter {
+		return gfx.EventResult{}, false
 	}
 	notes := &state.update.notes
 	if event.Target == hitUpdateNotes || event.Target == hitUpdateNotesScrollbar {
 		if offset, ok := notes.offsetForKey(event.Key); ok {
 			notes.scroll = offset
-			return ui.EventResult{Handled: true, Repaint: true}, true
+			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
-	if event.Key != ui.KeyEnter {
-		return ui.EventResult{}, false
+	if event.Key != gfx.KeyEnter {
+		return gfx.EventResult{}, false
 	}
 	switch event.Target {
 	case hitUpdateInstall, hitUpdateDownload, hitUpdateSkip, hitUpdateLater:
 		state.clickUpdateDialog(event.Target)
-		return ui.EventResult{Handled: true, Repaint: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	return ui.EventResult{}, false
+	return gfx.EventResult{}, false
 }
 
 // offsetForKey is where the keyboard moves the notes to: a line or two for the
 // arrows, a screen for the page keys, the ends for Home and End.
-func (notes *updateNotes) offsetForKey(key ui.Key) (float32, bool) {
+func (notes *updateNotes) offsetForKey(key gfx.Key) (float32, bool) {
 	step := 2 * updateNotesLine
-	page := max(notes.viewHeight*0.9, step)
+	page := max(gfx.ScrollPage(notes.viewHeight), step)
 	offset := notes.scroll
 	switch key {
-	case ui.KeyUp:
+	case gfx.KeyUp:
 		offset -= step
-	case ui.KeyDown:
+	case gfx.KeyDown:
 		offset += step
-	case ui.KeyPageUp:
+	case gfx.KeyPageUp:
 		offset -= page
-	case ui.KeyPageDown:
+	case gfx.KeyPageDown:
 		offset += page
-	case ui.KeyHome:
+	case gfx.KeyHome:
 		offset = 0
-	case ui.KeyEnd:
+	case gfx.KeyEnd:
 		offset = notes.max
 	default:
 		return offset, false

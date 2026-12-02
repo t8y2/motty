@@ -5,13 +5,16 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/flex"
-	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
 )
 
 // The assistant's panel: a column at the right edge of a terminal workspace.
@@ -25,30 +28,27 @@ import (
 var aiPanelHits = tree.Feature("ai-panel")
 
 var (
-	hitAIToggle           = tree.ID(aiPanelHits, "ai-toggle")
-	hitAIClose            = tree.ID(aiPanelHits, "ai-close")
-	hitAINew              = tree.ID(aiPanelHits, "ai-new")
-	hitAIHistory          = tree.ID(aiPanelHits, "ai-history")
-	hitAIMode             = tree.ID(aiPanelHits, "ai-mode")
-	hitAISetup            = tree.ID(aiPanelHits, "ai-setup")
-	hitAISend             = tree.ID(aiPanelHits, "ai-send")
-	hitAIInput            = tree.ID(aiPanelHits, "ai-input")
-	hitAIConfirm          = tree.ID(aiPanelHits, "ai-confirm")
-	hitAIApprove          = tree.ID(aiPanelHits, "ai-approve")
-	hitAIDecline          = tree.ID(aiPanelHits, "ai-decline")
-	hitAIToEnd            = tree.ID(aiPanelHits, "ai-to-end")
-	hitAIMessageBar       = tree.ID(aiPanelHits, "ai-message-scroll-bar")
-	hitAIHistoryBar       = tree.ID(aiPanelHits, "ai-history-scroll-bar")
-	hitAIDrawerDismiss    = tree.ID(aiPanelHits, "ai-drawer-dismiss")
-	hitAIModelChip        = tree.ID(aiPanelHits, "ai-model-chip")
-	hitAIDivider          = tree.ID(aiPanelHits, "ai-divider")
-	hitAIComposerGrip     = tree.ID(aiPanelHits, "ai-composer-grip")
-	hitAIModelDismiss     = tree.ID(aiPanelHits, "ai-model-dismiss")
-	hitAIModelSubDismiss  = tree.ID(aiPanelHits, "ai-model-submenu-dismiss")
-	hitAIAutoScope        = tree.ID(aiPanelHits, "ai-auto-scope")
-	hitAIAutoScopeDismiss = tree.ID(aiPanelHits, "ai-auto-scope-dismiss")
-	hitAIModelList        = tree.ID(aiPanelHits, "ai-model-list") // names the models menu for its entrance and exit; it is not a control
-	hitAIModelBar         = tree.ID(aiPanelHits, "ai-model-scroll-bar")
+	hitAIToggle        = tree.ID(aiPanelHits, "ai-toggle")
+	hitAIClose         = tree.ID(aiPanelHits, "ai-close")
+	hitAINew           = tree.ID(aiPanelHits, "ai-new")
+	hitAIHistory       = tree.ID(aiPanelHits, "ai-history")
+	hitAIMode          = tree.ID(aiPanelHits, "ai-mode")
+	hitAISetup         = tree.ID(aiPanelHits, "ai-setup")
+	hitAISend          = tree.ID(aiPanelHits, "ai-send")
+	hitAIInput         = tree.ID(aiPanelHits, "ai-input")
+	hitAIConfirm       = tree.ID(aiPanelHits, "ai-confirm")
+	hitAIApprove       = tree.ID(aiPanelHits, "ai-approve")
+	hitAIDecline       = tree.ID(aiPanelHits, "ai-decline")
+	hitAIToEnd         = tree.ID(aiPanelHits, "ai-to-end")
+	hitAIMessageBar    = tree.ID(aiPanelHits, "ai-message-scroll-bar")
+	hitAIHistoryBar    = tree.ID(aiPanelHits, "ai-history-scroll-bar")
+	hitAIDrawerDismiss = tree.ID(aiPanelHits, "ai-drawer-dismiss")
+	hitAIModelChip     = tree.ID(aiPanelHits, "ai-model-chip")
+	hitAIDivider       = tree.ID(aiPanelHits, "ai-divider")
+	hitAIComposerGrip  = tree.ID(aiPanelHits, "ai-composer-grip")
+	hitAIAutoScope     = tree.ID(aiPanelHits, "ai-auto-scope")
+	hitAIReasoningChip = tree.ID(aiPanelHits, "ai-reasoning-chip")
+	hitAIRunStatus     = tree.ID(aiPanelHits, "ai-run-status")
 )
 
 const (
@@ -57,30 +57,25 @@ const (
 	aiMaxRowHits    = 3000
 	aiMaxCopyBlocks = 32
 	aiMaxLinkRows   = 64
-	aiMenuRows      = 10   // models the chip's menu shows at once
 	aiMenuModels    = 1000 // and the most it lists for one provider
 )
 
 var (
-	hitAIExamples        = tree.Sub(aiPanelHits, tree.Name("ai-examples"))       // the example prompts
-	hitAIHistoryOpen     = tree.Sub(aiPanelHits, tree.Name("ai-history-open"))   // saved conversations, to open
-	hitAIHistoryDelete   = tree.Sub(aiPanelHits, tree.Name("ai-history-delete")) // and to delete
-	hitAIHistoryRename   = tree.Sub(aiPanelHits, tree.Name("ai-history-rename")) // and to rename
-	hitAIRenameDismiss   = tree.ID(aiPanelHits, "ai-rename-dismiss")
-	hitAIRenameClose     = tree.ID(aiPanelHits, "ai-rename-close")
-	hitAIRenameCancel    = tree.ID(aiPanelHits, "ai-rename-cancel")
-	hitAIRenameSubmit    = tree.ID(aiPanelHits, "ai-rename-submit")
-	hitAIRenameField     = tree.ID(aiPanelHits, "ai-rename-field")
-	hitAIRows            = tree.Sub(aiPanelHits, tree.Name("ai-rows"))              // collapsible rows of the conversation
-	hitAICopies          = tree.Sub(aiPanelHits, tree.Name("ai-copies"))            // copy buttons of code blocks
-	hitAIAnswerText      = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))       // selectable primary text of a conversation row
-	hitAIToolOutputText  = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text"))  // selectable output of a tool row
-	hitAICopyAnswer      = tree.ID(aiPanelHits, "ai-copy-answer")                   // copy the last answer
-	hitAILinks           = tree.Sub(aiPanelHits, tree.Name("ai-links"))             // links in the assistant's answers
-	hitAIMentions        = tree.Sub(aiPanelHits, tree.Name("ai-mentions"))          // sessions an @ can name
-	hitAIModels          = tree.Sub(aiPanelHits, tree.Name("ai-models"))            // the models of the provider the chip menu has open
-	hitAIModelProviders  = tree.Sub(aiPanelHits, tree.Name("ai-model-providers"))   // the providers the chip menu lists
-	hitAIAutoScopeLevels = tree.Sub(aiPanelHits, tree.Name("ai-auto-scope-levels")) // the scopes the approval chip offers
+	hitAIExamples       = tree.Sub(aiPanelHits, tree.Name("ai-examples"))       // the example prompts
+	hitAIHistoryOpen    = tree.Sub(aiPanelHits, tree.Name("ai-history-open"))   // saved conversations, to open
+	hitAIHistoryDelete  = tree.Sub(aiPanelHits, tree.Name("ai-history-delete")) // and to delete
+	hitAIHistoryRename  = tree.Sub(aiPanelHits, tree.Name("ai-history-rename")) // and to rename
+	hitAIRenameClose    = tree.ID(aiPanelHits, "ai-rename-close")
+	hitAIRenameCancel   = tree.ID(aiPanelHits, "ai-rename-cancel")
+	hitAIRenameSubmit   = tree.ID(aiPanelHits, "ai-rename-submit")
+	hitAIRenameField    = tree.ID(aiPanelHits, "ai-rename-field")
+	hitAIRows           = tree.Sub(aiPanelHits, tree.Name("ai-rows"))             // collapsible rows of the conversation
+	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
+	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
+	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
+	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
+	hitAILinks          = tree.Sub(aiPanelHits, tree.Name("ai-links"))            // links in the assistant's answers
+	hitAIMentions       = tree.Sub(aiPanelHits, tree.Name("ai-mentions"))         // sessions an @ can name
 )
 
 // The terminal menu's two assistant items.
@@ -97,13 +92,19 @@ const (
 	aiMinTerminal = float32(360)            // the panes keep at least this much beside the panel
 )
 
-func inAIPanel(id ui.ID) bool { return tree.Within(id.Scope(), aiPanelHits) }
+func inAIPanel(id gfx.ID) bool {
+	if id.IsZero() {
+		return false
+	}
+	// The page-declared elements live under the workbench page's assistant
+	// container; the ones this package paints by hand keep their own feature.
+	return tree.Within(id.Scope(), aiPanelHits) || tree.Within(id.Scope(), aiPanelScope())
+}
 
 type aiDragKind uint8
 
 const (
 	aiDragNone aiDragKind = iota
-	aiDragWidth
 	aiDragHeight
 )
 
@@ -123,65 +124,176 @@ const (
 // plain-text blocks of user messages and tool cards. Offsets are source bytes.
 type aiTextLayout interface {
 	TextLen() int
-	SelectedText(components.MarkdownSelection) string
-	OffsetAt(ui.Point) (int, bool)
+	// PlainText is the whole selectable text, read in place: it is only valid
+	// until the block is laid out again.
+	PlainText() string
+	SelectedText(ui.TextRange) string
+	OffsetAt(gfx.Point) (int, bool)
 }
 
-// aiTextSelection is conversation text selected with the pointer. It is
-// ephemeral, belongs to one block of one row, and is never saved. Source byte
-// offsets survive repainting and streamed appends that preserve the prefix.
-type aiTextSelection struct {
-	row      int
-	part     aiTextPart
-	sel      components.MarkdownSelection
-	dragging bool
+// aiTextSurface numbers a block of conversation text in reading order, which is
+// how a selection spans several: the rows from the top, and in a row its blocks
+// in the order of aiTextPart. A row without a block still has its numbers.
+func aiTextSurface(row int, part aiTextPart) int { return row*int(aiTextPartCount) + int(part) }
+
+// aiTextSurfaceRow is the row and block a number stands for.
+func aiTextSurfaceRow(surface int) (row int, part aiTextPart) {
+	return surface / int(aiTextPartCount), aiTextPart(surface % int(aiTextPartCount))
+}
+
+// textSurfaces is how many numbers the conversation's blocks use.
+func (panel *aiPanel) textSurfaces() int { return len(panel.rows) * int(aiTextPartCount) }
+
+// textLength is the length of one block's selectable text, 0 for a block a row
+// does not have.
+func (panel *aiPanel) textLength(surface int) int {
+	row, part := aiTextSurfaceRow(surface)
+	if row < 0 || row >= len(panel.rows) {
+		return 0
+	}
+	if layout := panel.rows[row].textLayout(part); layout != nil {
+		return layout.TextLen()
+	}
+	return 0
+}
+
+// textOf is the text of one block of conversation text, which a selection by
+// words or lines reads in place to find where the word or line ends.
+func (panel *aiPanel) textOf(surface int) string {
+	row, part := aiTextSurfaceRow(surface)
+	if row < 0 || row >= len(panel.rows) {
+		return ""
+	}
+	if layout := panel.rows[row].textLayout(part); layout != nil {
+		return layout.PlainText()
+	}
+	return ""
 }
 
 // clearAITextSelection drops the selection, a drag in progress included.
 func (panel *aiPanel) clearAITextSelection() {
-	panel.textSelect = aiTextSelection{row: -1}
+	panel.textSelect.Clear()
 }
 
 // selectionFor is the Markdown highlight to paint for one row, empty for every
 // other row and for plain-text blocks, which have their own painter.
-func (panel *aiPanel) selectionFor(index int) components.MarkdownSelection {
-	if panel.textSelect.row != index || panel.textSelect.part != aiTextPrimary {
-		return components.MarkdownSelection{}
-	}
-	return panel.textSelect.sel
+func (panel *aiPanel) selectionFor(index int) ui.TextRange {
+	return panel.textSelect.In(aiTextSurface(index, aiTextPrimary))
 }
 
 // hasAITextSelection reports whether there is text to copy.
 func (panel *aiPanel) hasAITextSelection() bool {
-	row := panel.textSelect.row
-	return row >= 0 && panel.textSelect.sel.Anchor != panel.textSelect.sel.Focus
+	return !panel.textSelect.Empty()
 }
 
-// aiTextSelectionText is the selected source text, when it is still there.
+// aiTextSelectionText is the selected source text, when it is still there. A
+// selection that runs through several messages copies each one's part, a blank
+// line between them.
 func (panel *aiPanel) aiTextSelectionText() (string, bool) {
-	if !panel.hasAITextSelection() || panel.textSelect.row >= len(panel.rows) {
+	if !panel.hasAITextSelection() {
 		return "", false
 	}
-	view := &panel.rows[panel.textSelect.row]
-	layout := view.textLayout(panel.textSelect.part)
-	if layout == nil {
-		return "", false
-	}
-	text := layout.SelectedText(panel.textSelect.sel)
+	text := panel.textSelect.Text(panel.textSurfaces(), "\n\n", func(surface int, part ui.TextRange) string {
+		row, block := aiTextSurfaceRow(surface)
+		if layout := panel.rows[row].textLayout(block); layout != nil {
+			return layout.SelectedText(part)
+		}
+		return ""
+	})
 	return text, text != ""
+}
+
+// aiSelectionEnds is the text of the blocks of one row that hold an end of the
+// selection, taken before the row is rebuilt.
+type aiSelectionEnds [2]struct {
+	held bool
+	text string
+}
+
+// selectionEnds records the blocks of row that hold the selection's ends. A
+// selection indexes source text, so an end survives a rebuild only when the new
+// block still begins with the old one.
+func (panel *aiPanel) selectionEnds(row int) (ends aiSelectionEnds) {
+	if panel.textSelect.Empty() {
+		return ends
+	}
+	for end, point := range [2]ui.TextPoint{panel.textSelect.Anchor, panel.textSelect.Focus} {
+		if pointRow, part := aiTextSurfaceRow(point.Surface); pointRow == row && row < len(panel.rows) {
+			if layout := panel.rows[row].textLayout(part); layout != nil {
+				ends[end].held = true
+				ends[end].text = layout.SelectedText(ui.TextRange{Focus: layout.TextLen()})
+			}
+		}
+	}
+	return ends
+}
+
+// keepSelectionEnds clears the selection when a rebuilt row no longer begins
+// with the text an end of the selection pointed into.
+func (panel *aiPanel) keepSelectionEnds(row int, ends aiSelectionEnds) {
+	for end, point := range [2]ui.TextPoint{panel.textSelect.Anchor, panel.textSelect.Focus} {
+		if !ends[end].held {
+			continue
+		}
+		_, part := aiTextSurfaceRow(point.Surface)
+		layout := panel.rows[row].textLayout(part)
+		if layout == nil || !strings.HasPrefix(layout.SelectedText(ui.TextRange{Focus: layout.TextLen()}), ends[end].text) {
+			panel.clearAITextSelection()
+			return
+		}
+	}
+}
+
+// textPointAt is where a window point lies in the conversation's text, for a
+// selection that is being dragged: the block under it, or else the nearest
+// painted block, so a drag that leaves a message or crosses the gap between two
+// goes on into the next. Above a block it is the block's start and below it its
+// end.
+func (panel *aiPanel) textPointAt(point gfx.Point) (ui.TextPoint, bool) {
+	var (
+		best     ui.TextPoint
+		found    bool
+		bestDist float32
+	)
+	for row := panel.textFirst; row >= 0 && row <= panel.textLast && row < len(panel.rows); row++ {
+		view := &panel.rows[row]
+		for part := aiTextPart(0); part < aiTextPartCount; part++ {
+			bounds, painted := view.textBounds(part)
+			layout := view.textLayout(part)
+			if !painted || layout == nil {
+				continue
+			}
+			dy := max(bounds.Y-point.Y, point.Y-(bounds.Y+bounds.Height), 0)
+			dx := max(bounds.X-point.X, point.X-(bounds.X+bounds.Width), 0)
+			dist := dy*1_000_000 + dx
+			if found && dist >= bestDist {
+				continue
+			}
+			offset := 0
+			switch {
+			case point.Y < bounds.Y:
+			case point.Y > bounds.Y+bounds.Height:
+				offset = layout.TextLen()
+			default:
+				at, ok := layout.OffsetAt(point)
+				if !ok {
+					continue
+				}
+				offset = at
+			}
+			best, bestDist, found = ui.TextPoint{Surface: aiTextSurface(row, part), Offset: offset}, dist, true
+		}
+	}
+	return best, found
 }
 
 // aiScrollbarState is the active list's painted geometry, accessible value and
 // pointer gesture. dragGeometry stays fixed while content streams beneath it.
 type aiScrollbarState struct {
 	geometry     components.MessageScrollerGeometry
-	dragGeometry components.MessageScrollerGeometry
 	value        string
 	percent      int
 	valueHistory bool
-	dragging     bool
-	history      bool
-	grab         float32
 }
 
 // aiPanel is what the panel keeps beyond the conversation itself: layout caches,
@@ -189,7 +301,7 @@ type aiScrollbarState struct {
 // cosmetic; nothing here is saved.
 type aiPanel struct {
 	targetOpen                  bool
-	targetBounds                ui.Rect
+	targetBounds                gfx.Rect
 	targetTitle, targetValue    string
 	targetWidth, targetFontSize float32
 	rows                        []aiRowView
@@ -197,17 +309,53 @@ type aiPanel struct {
 	// history shows the saved conversations in place of the messages.
 	history      bool
 	historyDates []string
-	historyTop   float32
+
+	// The conversation and the saved-conversation history are page Lists: Viva
+	// measures and places their rows, keeps which are on screen and owns their
+	// scroll offsets. The panel keeps the scratch a paint needs, and the policy
+	// the lists cannot express: following the conversation's end, and the offset
+	// a reader comes back to after the history replaced the conversation.
+	messageList ui.ListState
+	historyList ui.ListState
+	// messageScroll and historyScroll are the Lists' scroll states of the paint
+	// in progress. They are only valid in the paint that declared them.
+	messageScroll, historyScroll *ui.ScrollState
+	// messageRow, historyRow, messageChrome and historyChrome are kept so a paint
+	// makes no closures: the Lists declare their rows with them.
+	messageRow, historyRow       func(ui.ListRow)
+	messageChrome, historyChrome func(*ui.DrawContext)
+	// scrollToEnd asks the next conversation paint to jump to the end; the
+	// reader's place is kept across a visit to the history by restoreMessage and
+	// restoreOffset. followSuppressed holds the conversation where the reader
+	// left it after a scrollbar drag, until they reach its end again.
+	scrollToEnd                bool
+	restoreMessage             bool
+	restoreOffset              float32
+	followSuppressed           bool
+	rowWidth, cell, cellHeight float32
+	paintedRows                []aiPaintedRow
+	paintedHistory             []aiPaintedHistoryRow
+	copySlots                  []aiCopySlot
+	statusLabel                string
+	historyTop                 float32
+	// drawerOpen is the page Drawer's visibility in drawer mode, kept between
+	// paints so its scope and presence stay stable.
+	drawerOpen bool
+
+	// focusBack asks the next paint to put the keyboard back in the terminal
+	// after the panel closed from inside itself, which a trapped drawer used to
+	// do for the user.
+	focusBack bool
 
 	// Geometry of the last paint, for the wheel and the text input.
-	rect      ui.Rect // the whole panel; empty when it was not painted
-	list      ui.Rect // the message list (or the history list)
-	listing   bool    // list is the history list
-	maxScroll float32 // largest scroll offset of the message list
-	maxTop    float32 // and of the history list
+	rect      gfx.Rect // the whole panel; empty when it was not painted
+	list      gfx.Rect // the message list (or the history list)
+	listing   bool     // list is the history list
+	maxScroll float32  // largest scroll offset of the message list
+	maxTop    float32  // and of the history list
 
-	// fitted is the width the terminals were last sized for.
-	fitted float32
+	// fitted is the room the panel took when the terminals were last sized.
+	fitted gfx.Rect
 
 	input app.TextInput // the native editor of the message box, reused
 
@@ -218,11 +366,10 @@ type aiPanel struct {
 	chipRows int
 
 	copyTargets [aiMaxCopyBlocks]string
-	// rowSlots and copies are where flex put the rows on screen and, in the row
-	// being painted, the copy buttons of its code blocks. They are only valid
-	// during the paint that filled them and are emptied at the start of the next.
-	rowSlots  []flex.Box
-	copies    []aiCopySlot
+	// rowSlots are the row elements of the last paint, in the order the List
+	// declared them. They are only valid during the paint that filled them and
+	// are emptied at the start of the next.
+	rowSlots  []ui.Box
 	copyCount int
 	copied    string // the code last copied, so its button shows it
 	copiedAt  time.Duration
@@ -234,23 +381,28 @@ type aiPanel struct {
 	linkBase  int
 
 	// Scratch space reused by every layout so a paint allocates nothing.
-	wrapped []string
+	wrapped     []string
+	statusLines []string
+	usageLines  []string
 
 	// inputLayout is the message box's rows and scroll, and composer where the box
 	// was painted, for the wheel.
 	inputLayout components.TextareaLayout
-	composer    ui.Rect
+	composer    gfx.Rect
 
 	// pointer is the last pointer position in the window, for hover-only message
 	// actions. answer is where the last answer, with its action row, was painted;
 	// answerOver is whether the pointer was in it at the last paint or move.
-	pointer    ui.Point
-	answer     ui.Rect
+	pointer    gfx.Point
+	answer     gfx.Rect
 	answerOver bool
 
 	// textSelect is the conversation text selected with the pointer, and the drag
-	// that is extending it. It belongs to one block and is never saved.
-	textSelect aiTextSelection
+	// that is extending it. It may run through several messages and is never
+	// saved. textFirst and textLast are the rows the last paint put on screen,
+	// the ones a drag can reach; -1 when none was painted.
+	textSelect          ui.TextSelection
+	textFirst, textLast int
 
 	// The active message or history scrollbar's geometry and pointer drag.
 	scrollbar aiScrollbarState
@@ -261,24 +413,39 @@ type aiPanel struct {
 	dragStart float32 // and how tall the box was
 	boxHeight float32 // how tall it was painted
 
-	// The model chip and its menu.
-	modelMenu     bool
-	modelProvider int                     // which provider of the menu is open
-	modelList     components.MenuScroll   // where the list of that provider's models is scrolled to
-	modelSubmenu  components.SubmenuState // which provider's model list is open
-	modelHover    components.HoverIntent  // the provider row the pointer is resting on
-	// modelTypeahead is the typed prefix that highlights a model by name.
-	modelTypeahead components.MenuTypeahead
-	modelsRect     ui.Rect // where the list of models was painted, for the wheel
-	window         ui.Rect // the whole window, for the menu to be dismissed from
-	chip           ui.Rect
-	approvalLay    aiApprovalLayout
+	// The model chip and its menu: modelMenu is whether the ui.Menu is open,
+	// menusShown whether the last paint declared one of the chip menus.
+	modelMenu   bool
+	menusShown  bool
+	approvalLay aiApprovalLayout
+
+	// mode is how the workbench page placed the panel in its last paint, and
+	// declared whether it declared it at all.
+	mode     aiPanelMode
+	declared bool
+
+	// overDraw paints what the page's declaration left for the last pass: the
+	// hand-painted controls and the chrome over them. It runs on the page's
+	// DrawOver, after its children, whose own backgrounds would otherwise cover
+	// a control's surface. composerDraw paints the native textarea into the box
+	// the page reserved. Both are kept as method values so a paint allocates
+	// nothing.
+	overDraw     func(*ui.DrawContext)
+	composerDraw func(*ui.DrawContext)
+	body         aiBody
+	pageScratch  aiPanelPageScratch
+
+	// importPages is the provider import dialog's page and the slots its
+	// hand-painted buttons go into.
+	importPages aiImportPages
 
 	// The approval scope chip and the menu it opens. The scope itself belongs to
 	// the conversation (ai.autoUpTo); this is only its view state.
-	autoMenu   bool
-	autoScroll components.MenuScroll
-	scopeChip  ui.Rect // where the chip was painted, for the menu to hang above
+	autoMenu bool
+
+	// Reasoning effort chip and menu
+	reasoningMenu   bool
+	reasoningEffort string
 
 	// mentions is what the @ before the caret can name, from the last layout.
 	mentionBuf       [maxMentionSuggestions]mentionName
@@ -293,6 +460,8 @@ type aiPanel struct {
 	storeNotice                   string
 	storeNoticeFor                error
 	confirmFor                    *aiApproval
+	confirmField                  ui.Field // the confirmation word's page field, bound to ai.confirm
+	confirmBound                  bool
 	confirmFormat, confirmText    string
 	moreCount                     int
 	moreFormat, moreText          string
@@ -303,81 +472,105 @@ func (state *State) aiPanelVisible() bool {
 	return state.ai.open
 }
 
-// aiSectionReserve is the width the panel takes from the section beside it when
-// no host is open, and zero while a workspace exists: the panel then belongs to
-// the workspace's terminals (aiReserve).
-func (state *State) aiSectionReserve(size ui.Size) float32 {
-	if state.terminalPage() {
-		return 0
-	}
-	if reserve := state.aiReserve(0, size); reserve > 0 {
-		// Replace the terminal divider with a gap between cards and an outer margin.
-		return reserve - 1 + 2*sectionCardMargin
-	}
-	return 0
+// aiDocked reports whether the open panel has its place beside the panes of the
+// workspace; when it has not, it is a drawer over them.
+func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
-// aiReserve is the width a docked panel takes from the panes of a workspace, its
-// divider included, or zero when the panel is closed or the window is too narrow
-// to share (it is then a drawer over the panes).
-func (state *State) aiReserve(workspaceID layoutcore.WorkspaceID, size ui.Size) float32 {
-	if !state.ai.open || size.Width < aiDockAt {
-		return 0
-	}
-	panel := state.aiPanelExtent(size) + 1
-	if state.aiSharedWidth(workspaceID, size)-panel < aiMinTerminal {
-		return 0
-	}
-	return panel
+// aiSectionGeometry is how the panel stands beside a section, where it is a card
+// of its own and the section's card makes room for it.
+type aiSectionGeometry struct {
+	// ok is whether the panel stands beside the section; it does not on a
+	// terminal page, where it belongs to the workspace's terminals (aiDocked),
+	// or where there is no room for it.
+	ok bool
+	// card is the panel's card, gap the strip between it and the section's card,
+	// and area the room the two share.
+	card, gap, area gfx.Rect
+	// plan is the panel's place as the dock sees it, for sizing it by its edge.
+	plan dockPlan
+	// The margins the section's card keeps, which grow by the room the panel
+	// takes on the edge it is docked to.
+	right, left, bottom float32
 }
 
-// aiSharedWidth is the width the docked panel divides with the content beside it:
-// the panes of a workspace, which may have a context panel of their own, or a
-// section card, which sits under the fixed navigation rail. A workspace ID of
-// zero names a section, as aiSectionReserve does.
-func (state *State) aiSharedWidth(workspaceID layoutcore.WorkspaceID, size ui.Size) float32 {
-	base := state.baseWorkspacePixelBounds(size)
-	if workspaceID == 0 {
-		return size.Width - navigationWidth
+// aiSection places the panel beside the section when no host is open. Replace the
+// terminal divider with a gap between cards and an outer margin.
+func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
+	m := sectionCardMargin
+	geometry := aiSectionGeometry{right: m, bottom: m}
+	if state.terminalPage() || !state.aiPanelVisible() {
+		return geometry
 	}
-	available := base.Width
-	available -= state.independentMonitorReserve(workspaceID, size)
-	if context, ok := state.deck.Context(workspaceID); ok && context.Open {
-		available -= state.contextPanelWidth(base, context) + 1
+	edge := state.panelEdge(sidePanelAssistant)
+	if size.Width < aiDockAt && edge != components.DockBottom {
+		return geometry
 	}
-	return available
-}
-
-// aiPanelExtent is the width of the docked panel: what the user dragged it to,
-// within the room the window has, or the default.
-func (state *State) aiPanelExtent(size ui.Size) float32 {
-	if state.ai.panelWidth <= 0 {
-		return min(aiPanelWidth, size.Width*0.42)
+	left, right := state.toolbarDockSideReserveFor(true, false), state.toolbarDockSideReserveFor(false, false)
+	reserve := state.toolbarDockBottomReserve(false)
+	rail := state.navigationRailWidth()
+	area := gfx.Rect{X: left + rail, Y: windowBarHeight, Width: max(size.Width-left-rail-right, 0), Height: max(size.Height-windowBarHeight-reserve, 0)}
+	var level dockLevel
+	spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), area)
+	if edge != components.DockBottom {
+		spec.Min, spec.Keep = aiPanelMin, aiMinTerminal
+		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
-	least, most := state.aiPanelLimits(size)
-	return min(max(state.ai.panelWidth, least), most)
-}
-
-// aiPanelLimits is how narrow and how wide the panel may be: the content beside
-// it keeps its minimum, and nothing else caps it. A wide window therefore gives a
-// panel as wide as the user drags it, which long answers and code blocks need.
-func (state *State) aiPanelLimits(size ui.Size) (least, most float32) {
-	workspaceID := state.deck.ActiveWorkspace()
-	if !state.terminalPage() {
-		workspaceID = 0
+	level.add(sidePanelAssistant, spec)
+	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	placement := plan.at[sidePanelAssistant]
+	if !placement.Docked {
+		return geometry
 	}
-	return aiPanelMin, max(state.aiSharedWidth(workspaceID, size)-aiMinTerminal-1, aiPanelMin)
+	height := max(size.Height-windowBarHeight-m-reserve, 0)
+	switch edge {
+	case components.DockLeft:
+		extent := placement.Panel.Width
+		x := left + rail
+		if !state.navigationRailShown() {
+			x += m
+		}
+		geometry.card = gfx.Rect{X: x, Y: windowBarHeight, Width: extent, Height: height}
+		geometry.gap = gfx.Rect{X: x + extent, Y: windowBarHeight, Width: m, Height: height}
+		geometry.left = extent + m
+	case components.DockRight:
+		extent := placement.Panel.Width
+		x := size.Width - right - extent - m
+		geometry.card = gfx.Rect{X: x, Y: windowBarHeight, Width: extent, Height: height}
+		geometry.gap = gfx.Rect{X: x - m, Y: windowBarHeight, Width: m, Height: height}
+		geometry.right = extent + 2*m
+	default:
+		extent := placement.Panel.Height
+		x := left + rail
+		if !state.navigationRailShown() {
+			x += m
+		}
+		y := size.Height - reserve - m - extent
+		width := max(size.Width-right-m-x, 0)
+		geometry.card = gfx.Rect{X: x, Y: y, Width: width, Height: extent}
+		geometry.gap = gfx.Rect{X: x, Y: y - m, Width: width, Height: m}
+		geometry.bottom = extent + 2*m
+	}
+	geometry.ok, geometry.area = true, area
+	geometry.plan = plan
+	geometry.plan.at[sidePanelAssistant].Panel = geometry.card
+	geometry.plan.at[sidePanelAssistant].Divider = geometry.gap
+	return geometry
 }
 
 // aiPanelSync resizes the terminals when the panel's claim on the window
 // changed. Opening, closing and the posted events that open it all go through
 // here, so the rows and columns always follow what the panes are given.
 func (state *State) aiPanelSync() {
-	reserve := state.aiReserve(state.deck.ActiveWorkspace(), state.viewport)
-	if reserve == state.ai.panel.fitted {
+	var claim gfx.Rect
+	if state.aiPanelVisible() {
+		claim = state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).rect(sidePanelAssistant)
+	}
+	if claim == state.ai.panel.fitted {
 		return
 	}
-	state.ai.panel.fitted = reserve
+	state.ai.panel.fitted = claim
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 }
@@ -385,26 +578,61 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
+	if ai.open == open {
+		return
+	}
 	if open {
+		id := state.deck.ActiveWorkspace()
+		if state.monitorShown(id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+			state.closeMonitor()
+		}
+		// A stale hand-back from an earlier close must not fire after a reopen.
+		ai.panel.focusBack = false
 		// The model line reads what the database holds, so open it now rather
 		// than during a paint.
 		_, _ = state.aiStore()
 	}
 	ai.open = open
 	if !open {
+		if ai.panel.messageScroll != nil {
+			// The panel's List stops being declared, so the page drops its offset;
+			// remember where the reader was for the next open.
+			ai.panel.restoreOffset = ai.panel.messageScroll.Offset
+			ai.panel.restoreMessage = !ai.panel.messageScroll.AtEnd()
+		}
 		ai.panel.targetOpen = false
 		ai.panel.history = false
 		ai.panel.modelMenu = false
 		ai.panel.autoMenu = false
-		ai.panel.scrollbar.dragging = false
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
 }
 
+// reconcileAIPanelWithMonitor keeps the assistant and the monitor from being
+// left as two drawers at once: when both are open and the window cannot dock
+// them side by side, the monitor keeps the space and the assistant closes, its
+// conversation preserved, as showMonitor already decides for the reverse order.
+// The window must never hold two drawers, and never a scope-less assistant
+// drawer under the monitor's trapped one. Resize and a question the assistant
+// raises on its own call this.
+func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
+	if !state.ai.open {
+		return
+	}
+	workspace := state.deck.ActiveWorkspace()
+	if !state.monitorShown(workspace) || state.monitorAndAICanCoexist(workspace, size) {
+		return
+	}
+	state.setAIPanelOpen(false)
+}
+
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:
 // it only controls panel visibility, preserving the current page and tab.
 func (state *State) toggleAIPanel() {
+	if state.elevated {
+		return // no agent belongs in an administrator's shell
+	}
 	if state.aiPanelVisible() {
 		state.setAIPanelOpen(false)
 		return
@@ -433,13 +661,34 @@ func (state *State) aiPanelReset() {
 	panel := &state.ai.panel
 	clear(panel.rows)
 	panel.rows = panel.rows[:0]
+	panel.messageList = ui.ListState{}
+	panel.scrollToEnd = true
+	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.history = false
 	panel.copied = ""
-	panel.scrollbar.dragging = false
 	panel.clearAITextSelection()
 }
 
-func (state *State) aiPanelClick(id ui.ID) bool {
+// aiPanelResetMessages forgets the heights measured for the conversation shown
+// and asks the next paint to put the reader at its end.
+func (state *State) aiPanelResetMessages() {
+	panel := &state.ai.panel
+	panel.messageList = ui.ListState{}
+	state.aiMessagesToEnd()
+}
+
+// aiMessagesToEnd puts the conversation at its newest row, and makes it follow
+// the rows that arrive after it.
+func (state *State) aiMessagesToEnd() {
+	panel := &state.ai.panel
+	panel.scrollToEnd = true
+	panel.followSuppressed, panel.restoreMessage = false, false
+	if panel.messageScroll != nil {
+		panel.messageScroll.ScrollToEnd()
+	}
+}
+
+func (state *State) aiPanelClick(id gfx.ID) bool {
 	// Modal controls (including AI rename) are dispatched by State.Click.
 	if state.modal != modalNone || !inAIPanel(id) {
 		return false
@@ -459,24 +708,15 @@ func (state *State) aiPanelClick(id ui.ID) bool {
 		state.aiChooseTarget(id)
 	case id == hitAIToggle:
 		state.toggleAIPanel()
-	case id == hitAIClose || id == hitAIDrawerDismiss:
-		state.setAIPanelOpen(false)
+	case id == hitAIDrawerDismiss:
+		state.closeAIPanel()
 	case id == hitAIAttach:
 		state.aiPickAttachments()
+	case id == hitAIUpload:
+		state.aiPickUploads()
 	case id.Scope() == hitAIAttachRemove:
 		if index, ok := id.In(hitAIAttachRemove); ok {
 			state.aiRemoveAttachment(index)
-		}
-	case id == hitAINew:
-		state.aiNewConversation()
-		if ai.run == nil {
-			state.aiPanelReset()
-		}
-	case id == hitAIHistory:
-		panel.history = !panel.history
-		panel.clearAITextSelection()
-		if panel.history {
-			state.aiPanelLoadHistory()
 		}
 	case id == hitAIMode:
 		state.dropEscalationApprovals()
@@ -486,8 +726,7 @@ func (state *State) aiPanelClick(id ui.ID) bool {
 			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
-		state.openSettings()
-		state.selectSettingsCategory(settingsAssistant)
+		state.openSettingsCategory(settingsAssistant)
 		if ai.needLogin != "" {
 			id := ai.needLogin
 			ai.cfg.selected, ai.needLogin = id, ""
@@ -496,44 +735,18 @@ func (state *State) aiPanelClick(id ui.ID) bool {
 	case id == hitAIModelChip:
 		panel.targetOpen = false
 		panel.autoMenu = false
+		panel.reasoningMenu = false
 		panel.modelMenu = !panel.modelMenu
-		panel.modelTypeahead.Reset()
-		panel.modelHover.Reset()
-		if panel.modelMenu {
-			panel.modelProvider, panel.modelList = state.aiMenuOpening()
-			panel.modelSubmenu = panel.modelSubmenu.Open(hitAIModelProviders.At(panel.modelProvider))
-		} else {
-			panel.modelSubmenu = panel.modelSubmenu.Close()
-		}
-	case id.Scope() == hitAIModelProviders:
-		if index, ok := id.In(hitAIModelProviders); ok {
-			panel.modelProvider, panel.modelList = index, components.MenuScroll{BarID: hitAIModelBar}
-			panel.modelSubmenu = panel.modelSubmenu.Open(id)
-			panel.modelTypeahead.Reset()
-		}
-	case id == hitAIModelDismiss:
-		panel.modelMenu = false
-		panel.modelSubmenu = panel.modelSubmenu.Close()
-	case id == hitAIModelSubDismiss:
-		panel.modelSubmenu = panel.modelSubmenu.Close()
 	case id == hitAIAutoScope:
-		if !state.aiScopeLocked() {
-			panel.targetOpen = false
-			panel.modelMenu = false
-			panel.autoMenu = !panel.autoMenu
-			panel.autoScroll = components.MenuScroll{}
-		}
-	case id == hitAIAutoScopeDismiss:
+		panel.targetOpen = false
+		panel.modelMenu = false
+		panel.reasoningMenu = false
+		panel.autoMenu = !panel.autoMenu
+	case id == hitAIReasoningChip:
+		panel.targetOpen = false
+		panel.modelMenu = false
 		panel.autoMenu = false
-	case id.Scope() == hitAIAutoScopeLevels:
-		if index, ok := id.In(hitAIAutoScopeLevels); ok && index < len(state.aiScopes()) {
-			state.aiSetAutoUpTo(state.aiScopes()[index].level)
-			panel.autoMenu = false
-		}
-	case id.Scope() == hitAIModels:
-		if index, ok := id.In(hitAIModels); ok {
-			state.aiChooseModel(index)
-		}
+		panel.reasoningMenu = !panel.reasoningMenu
 	case id == hitAISend:
 		if ai.run != nil {
 			state.aiStop()
@@ -545,7 +758,7 @@ func (state *State) aiPanelClick(id ui.ID) bool {
 	case id == hitAIDecline:
 		state.aiAnswerApproval(false)
 	case id == hitAIToEnd:
-		ai.scroll.ScrollToEnd()
+		state.aiMessagesToEnd()
 	case id.Scope() == hitAIExamples:
 		_, _, examples := state.aiEmptyTexts()
 		index, _ := id.In(hitAIExamples)
@@ -590,6 +803,47 @@ func (state *State) aiPanelClick(id ui.ID) bool {
 	return true
 }
 
+// closeAIPanel closes the panel from inside itself: the keyboard goes back to
+// the terminal the panel covered.
+func (state *State) closeAIPanel() {
+	state.ai.panel.focusBack = true
+	state.setAIPanelOpen(false)
+}
+
+// newAIConversationFromPanel is the title row's New button: it starts a new
+// conversation, and forgets the layout of the old one when nothing is running.
+// While a request is in flight it stops it first: the run's messages still
+// belong to the old conversation, so the new one begins when the run has
+// finished (aiFinished).
+func (state *State) newAIConversationFromPanel() {
+	if run := state.ai.run; run != nil {
+		state.ai.newAfterRun = true
+		state.aiCancelRun(run)
+		return
+	}
+	state.aiNewConversation()
+	if state.ai.run == nil {
+		state.aiPanelReset()
+	}
+}
+
+// toggleAIHistory shows the saved conversations in place of the messages, or
+// the messages again. The conversation's List is not declared while its history
+// is, so the page drops its scroll state; the panel remembers where the reader
+// was and puts them back when the conversation returns.
+func (state *State) toggleAIHistory() {
+	panel := &state.ai.panel
+	if !panel.history && panel.messageScroll != nil {
+		panel.restoreOffset = panel.messageScroll.Offset
+		panel.restoreMessage = !panel.messageScroll.AtEnd()
+	}
+	panel.history = !panel.history
+	panel.clearAITextSelection()
+	if panel.history {
+		state.aiPanelLoadHistory()
+	}
+}
+
 // aiCopyAnswer copies the last assistant answer as Markdown.
 func (state *State) aiCopyAnswer() {
 	ai := &state.ai
@@ -609,8 +863,26 @@ func (state *State) aiCopyAnswer() {
 
 // aiPanelSend sends the message box; the model line is read from the settings,
 // so a send without a model only tells the user how to get one.
+//
+// The history page is for reading, so a question sent from it starts a
+// conversation of its own instead of continuing the one the page covers, and
+// the page gives way to it once it goes out. An interjection while a request
+// runs belongs to that request's conversation, which the page gives way to.
+// Only the user's own send does this: a queued interjection or a retry the
+// assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
-	state.aiSend()
+	ai := &state.ai
+	if !ai.panel.history {
+		state.aiSend()
+		return
+	}
+	if ai.run != nil {
+		if state.aiInterject() {
+			ai.panel.history = false
+		}
+		return
+	}
+	state.aiSendIn(true)
 }
 
 // aiPanelLoadHistory reads the saved conversations for the history list.
@@ -618,6 +890,7 @@ func (state *State) aiPanelLoadHistory() {
 	ai := &state.ai
 	panel := &ai.panel
 	panel.historyTop = 0
+	panel.historyList = ui.ListState{}
 	st, err := state.aiStore()
 	if err != nil || st == nil {
 		ai.conversations, panel.historyDates = nil, panel.historyDates[:0]
@@ -658,20 +931,20 @@ func (state *State) aiPanelDeleteConversation(index int) {
 // answer. Nothing under the pointer is a hit while it rests on the answer's text,
 // so the runtime would not repaint when it enters or leaves; this reports whether
 // it did, and the caller asks for the repaint.
-func (state *State) aiTrackPointer(event ui.PointerEvent) (repaint bool) {
+func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	panel := &state.ai.panel
 	switch event.Kind {
-	case ui.PointerDown, ui.PointerMove:
-		panel.pointer = ui.Point{X: event.X, Y: event.Y}
-	case ui.PointerExit:
-		panel.pointer = ui.Point{}
+	case gfx.PointerDown, gfx.PointerMove:
+		panel.pointer = gfx.Point{X: event.X, Y: event.Y}
+	case gfx.PointerExit:
+		panel.pointer = gfx.Point{}
 	default:
 		return false
 	}
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
-	if event.Kind == ui.PointerDown && (event.Button == ui.PointerButtonPrimary || event.Button == ui.PointerButtonNone) &&
+	if event.Kind == gfx.PointerDown && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
 		panel.hasAITextSelection() {
 		if _, _, onText := aiTextTarget(event.Target); !onText {
 			panel.clearAITextSelection()
@@ -682,7 +955,7 @@ func (state *State) aiTrackPointer(event ui.PointerEvent) (repaint bool) {
 }
 
 // aiTextTarget resolves a selectable-text hit to its conversation row and block.
-func aiTextTarget(id ui.ID) (row int, part aiTextPart, ok bool) {
+func aiTextTarget(id gfx.ID) (row int, part aiTextPart, ok bool) {
 	switch id.Scope() {
 	case hitAIAnswerText:
 		row, ok = id.In(hitAIAnswerText)
@@ -695,82 +968,46 @@ func aiTextTarget(id ui.ID) (row int, part aiTextPart, ok bool) {
 	}
 }
 
-// aiReleaseMessageScroll disengages the live edge without moving the reader.
-// Restoring the offset with AutoScroll temporarily off prevents ScrollTo from
-// immediately taking hold of the edge again.
-func aiReleaseMessageScroll(scroll *components.MessageScrollState) {
-	offset, autoScroll := scroll.Offset(), scroll.AutoScroll
-	scroll.AutoScroll = false
-	scroll.ScrollToStart()
-	scroll.ScrollTo(offset)
-	scroll.AutoScroll = autoScroll
+// aiScrollbarGeometry turns the message scroller's painted geometry into the
+// scroll area geometry viva's scrollbar gesture reads.
+func aiScrollbarGeometry(g components.MessageScrollerGeometry) base.ScrollAreaGeometry {
+	return base.ScrollAreaGeometry{
+		Bounds:        g.Bounds,
+		Viewport:      g.Viewport,
+		Content:       g.Content,
+		VerticalTrack: g.Track,
+		VerticalThumb: g.Thumb,
+		OffsetY:       g.Offset,
+		MaxOffsetY:    g.MaxOffset,
+	}
 }
 
-// aiPanelScrollbarPointer drags the active message or history thumb and pages
-// when its track is pressed. Painting owns the geometry; the panel owns the offset.
-func (state *State) aiPanelScrollbarPointer(event ui.PointerEvent) (ui.EventResult, bool) {
+// dragAIScrollbar hands the press on the panel's bar to viva's scrollbar: a press
+// on the thumb drags it, and a press beside it pages towards the pointer, one page
+// at a time, repeating while it is held and stopping when the thumb reaches the
+// pointer. The panel keeps only the policy that a conversation being held must not
+// be dragged to its end by streaming.
+func (state *State) dragAIScrollbar(canvas *gfx.Canvas, scroll *ui.ScrollState, bar gfx.ID, g components.MessageScrollerGeometry, history bool) {
+	if scroll == nil || g.MaxOffset <= 0 || g.Viewport.Height <= 0 {
+		return
+	}
+	scroll.Content, scroll.Viewport, scroll.Offset = g.Content.Height, g.Viewport.Height, g.Offset
+	frame := base.Frame{Surface: canvas}
+	frame.DragScrollbar(scroll, bar, aiScrollbarGeometry(g), base.AxisY)
+	if history {
+		return
+	}
 	panel := &state.ai.panel
-	bar := &panel.scrollbar
-	// A window that deactivates mid-drag (Cmd-Tab) never delivers the PointerUp.
-	// Cancel on a press elsewhere and let that press through, so the panel does
-	// not answer every later click with the stale gesture.
-	if event.Kind == ui.PointerDown && bar.dragging &&
-		event.Target != hitAIMessageBar && event.Target != hitAIHistoryBar {
-		bar.dragging = false
-		return ui.EventResult{}, false
+	if scroll.Dragging() {
+		// A held conversation stays where the reader put it: streaming must not
+		// drag it to the end under their hand.
+		panel.followSuppressed = true
+		scroll.Follow(false)
+		return
 	}
-	history := event.Target == hitAIHistoryBar
-	if event.Kind == ui.PointerDown && (history || event.Target == hitAIMessageBar) {
-		primary := event.Button == ui.PointerButtonPrimary || event.Button == ui.PointerButtonNone
-		geometry := bar.geometry
-		if !primary || history != panel.listing || geometry.MaxOffset <= 0 {
-			return ui.EventResult{}, false
-		}
-		page := panel.list.Height * 0.9
-		switch {
-		case event.Y < geometry.Thumb.Y:
-			return state.aiPanelScrollBy(-page), true
-		case event.Y >= geometry.Thumb.Y+geometry.Thumb.Height:
-			return state.aiPanelScrollBy(page), true
-		}
-		result := ui.EventResult{Handled: true, Repaint: true, Focus: event.Target}
-		if geometry.Track.Height <= geometry.Thumb.Height {
-			return result, true
-		}
-		if !history {
-			aiReleaseMessageScroll(&state.ai.scroll)
-		}
-		bar.dragging = true
-		bar.history = history
-		bar.grab = event.Y - geometry.Thumb.Y
-		bar.dragGeometry = geometry
-		return result, true
+	if scroll.AtEnd() {
+		panel.followSuppressed = false
 	}
-	if !bar.dragging {
-		return ui.EventResult{}, false
-	}
-	if event.Kind == ui.PointerExit {
-		bar.dragging = false
-		return ui.EventResult{Handled: true, Repaint: true}, true
-	}
-	if bar.history != panel.listing || !state.aiPanelVisible() {
-		bar.dragging = false
-		return ui.EventResult{Handled: true}, true
-	}
-	if event.Kind == ui.PointerUp {
-		// Moves already applied the gesture. Recomputing on Up would jump if the
-		// content extent changed while the pointer stayed still.
-		bar.dragging = false
-		return ui.EventResult{Handled: true}, true
-	}
-	if event.Kind == ui.PointerMove && !event.Captured {
-		return ui.EventResult{}, false
-	}
-	if event.Kind != ui.PointerMove {
-		return ui.EventResult{Handled: true}, true
-	}
-	offset := bar.dragGeometry.OffsetForThumb(event.Y - bar.grab)
-	return state.aiPanelScrollTo(offset), true
 }
 
 // aiPanelPointer moves the focus to the message box when an example is released,
@@ -779,280 +1016,278 @@ func (state *State) aiPanelScrollbarPointer(event ui.PointerEvent) (ui.EventResu
 // It begins, extends and ends a selection of one conversation text block. The
 // text hit is a focusable group outside the Tab order; links and copy buttons
 // are declared after it and still win the press.
-func (state *State) aiPanelPointer(event ui.PointerEvent) (ui.EventResult, bool) {
+func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
+	// The panel and its menus are part of the workbench page now: WindowConfig
+	// gives its controls and the open menu's backdrop their presses first. The
+	// identities this file paints by hand are outside the page, so a press on
+	// them falls through to the gestures below.
+	if state.aiMenuShown() {
+		if windowPageOwns(event.Target) {
+			// The page's menu rows take their choice in the click's event pass.
+			return gfx.EventResult{}, true
+		}
+		// An open chip menu owns the pointer over the rest of the window.
+		return gfx.EventResult{Handled: true}, true
+	}
+	return state.aiPanelPointerGesture(event)
+}
+
+// aiPanelPointerGesture is what the panel does with a pointer event after the
+// page has had it: the scrollbar, a text selection, the mentions, the examples
+// and a drag of an edge. A press on a List row that the page gives to its rows
+// and one that falls through to the panel's painted identities act the same way.
+func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
-	if result, handled := state.aiPanelScrollbarPointer(event); handled {
-		return result, true
+	if state.aiMenuShown() {
+		// Called by the page for a press while a chip menu is open: the menu owns
+		// the window and the press goes nowhere.
+		return gfx.EventResult{Handled: true}, true
 	}
-	primary := event.Button == ui.PointerButtonPrimary || event.Button == ui.PointerButtonNone
-	if event.Kind == ui.PointerDown && primary {
-		if index, part, ok := aiTextTarget(event.Target); ok && index < len(panel.rows) {
-			if layout := panel.rows[index].textLayout(part); layout != nil {
-				if offset, painted := layout.OffsetAt(ui.Point{X: event.X, Y: event.Y}); painted {
-					panel.textSelect = aiTextSelection{
-						row: index, part: part, sel: components.MarkdownSelection{Anchor: offset, Focus: offset}, dragging: true,
-					}
-					return ui.EventResult{Handled: true, Repaint: true, Focus: event.Target}, true
-				}
+	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
+	if event.Kind == gfx.PointerDown && primary {
+		if _, _, ok := aiTextTarget(event.Target); ok {
+			if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
+				return gfx.EventResult{Handled: true, Repaint: result.Changed, Focus: event.Target}, true
 			}
 		}
-	}
-	if panel.textSelect.dragging && event.Kind == ui.PointerMove && !event.Captured {
-		// A hovered move that does not belong to the press must not extend the
-		// selection, matching the terminal's drag.
-		return ui.EventResult{}, false
-	}
-	if panel.textSelect.dragging && event.Kind == ui.PointerExit {
-		// Leaving the window may mean no Up ever arrives; end the drag and keep
-		// what was selected.
-		panel.textSelect.dragging = false
-		return ui.EventResult{Handled: true, Repaint: true}, true
-	}
-	if panel.textSelect.dragging && (event.Kind == ui.PointerMove || event.Kind == ui.PointerUp) {
-		index := panel.textSelect.row
-		if index >= 0 && index < len(panel.rows) {
-			if layout := panel.rows[index].textLayout(panel.textSelect.part); layout != nil {
-				if offset, painted := layout.OffsetAt(ui.Point{X: event.X, Y: event.Y}); painted {
-					changed := offset != panel.textSelect.sel.Focus
-					panel.textSelect.sel.Focus = offset
-					if event.Kind == ui.PointerUp {
-						panel.textSelect.dragging = false
-						if panel.textSelect.sel.Anchor == panel.textSelect.sel.Focus {
-							panel.clearAITextSelection()
-						}
-						return ui.EventResult{Handled: true, Repaint: true}, true
-					}
-					return ui.EventResult{Handled: true, Repaint: changed}, true
-				}
-			}
+	} else if panel.textSelect.Dragging() {
+		// A hovered move does not belong to the press and does not extend the
+		// selection, matching the terminal's drag; leaving the window ends the
+		// drag and keeps what was selected.
+		if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
+			return gfx.EventResult{Handled: true, Repaint: result.Changed}, true
 		}
 	}
-	if event.Kind == ui.PointerMove {
+	if event.Kind == gfx.PointerMove {
 		if index, ok := event.Target.In(hitAIMentions); ok && index < len(panel.mentions) && panel.mentionIndex != index {
 			panel.mentionIndex = index
-			return ui.EventResult{Repaint: true}, true
+			return gfx.EventResult{Repaint: true}, true
 		}
 	}
-	if event.Kind == ui.PointerUp && (event.Target.Scope() == hitAIExamples || event.Target.Scope() == hitAIMentions) && event.Button == ui.PointerButtonPrimary {
+	if event.Kind == gfx.PointerUp && (event.Target.Scope() == hitAIExamples || event.Target.Scope() == hitAIMentions) && event.Button == gfx.PointerButtonPrimary {
 		// The click that follows fills the prompt in; the box takes the focus so the
 		// user can edit it or press Enter.
-		return ui.EventResult{Focus: hitAIInput, Repaint: true}, true
+		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
 	}
-	if event.Kind == ui.PointerDown && (event.Target == hitAIDivider || event.Target == hitAIComposerGrip) {
-		if event.Button != ui.PointerButtonPrimary && event.Button != ui.PointerButtonNone {
-			return ui.EventResult{}, true
+	if event.Kind == gfx.PointerDown && event.Target == hitAIComposerGrip {
+		if event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone {
+			return gfx.EventResult{}, true
 		}
-		panel.drag = aiDragWidth
-		panel.dragFrom, panel.dragStart = event.X, panel.rect.Width
-		if event.Target == hitAIComposerGrip {
-			panel.drag, panel.dragFrom, panel.dragStart = aiDragHeight, event.Y, panel.boxHeight
-		}
+		panel.drag, panel.dragFrom, panel.dragStart = aiDragHeight, event.Y, panel.boxHeight
 		return state.aiDrag(event), true
 	}
 	if panel.drag == aiDragNone {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 	switch event.Kind {
-	case ui.PointerMove:
+	case gfx.PointerMove:
 		if event.Captured {
 			return state.aiDrag(event), true
 		}
-	case ui.PointerUp:
+	case gfx.PointerUp:
 		result := state.aiDrag(event)
 		panel.drag = aiDragNone
 		state.save()
 		result.Handled = true
 		return result, true
-	case ui.PointerExit:
+	case gfx.PointerExit:
 		panel.drag = aiDragNone
-		return ui.EventResult{Handled: true}, true
+		return gfx.EventResult{Handled: true}, true
 	}
-	return ui.EventResult{Handled: true}, true
+	return gfx.EventResult{Handled: true}, true
 }
 
-// aiDrag follows the pointer while the panel's left edge or the message box's top
-// edge is being dragged.
-func (state *State) aiDrag(event ui.PointerEvent) ui.EventResult {
+// aiDrag follows the pointer while the panel's inner edge or the message box's
+// top edge is being dragged.
+func (state *State) aiDrag(event gfx.PointerEvent) gfx.EventResult {
 	ai, panel := &state.ai, &state.ai.panel
 	switch panel.drag {
-	case aiDragWidth:
-		least, most := state.aiPanelLimits(event.Viewport)
-		ai.panelWidth = min(max(panel.dragStart+panel.dragFrom-event.X, least), most)
-		state.aiPanelSync()
 	case aiDragHeight:
 		ai.composerHeight = max(panel.dragStart+panel.dragFrom-event.Y, 0)
 	}
-	return ui.EventResult{Handled: true, Repaint: true}
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 // aiPanelScroll scrolls the message list, or the history list. A wheel over the
 // rest of the panel is swallowed: it must not scroll the terminal behind it.
-func (state *State) aiPanelScroll(event ui.ScrollEvent) (ui.EventResult, bool) {
-	panel := &state.ai.panel
-	if panel.autoMenu {
-		return ui.EventResult{Handled: true, Repaint: panel.autoScroll.Wheel(event)}, true
+func (state *State) aiPanelScroll(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	// The chip menus are the workbench page's popups: WindowConfig offers the
+	// wheel to the page first, and an open menu owns the wheel over the whole
+	// window, scrolling its own list where the pointer is over it and going
+	// nowhere otherwise.
+	if state.aiMenuShown() {
+		return gfx.EventResult{Handled: true}, true
 	}
-	if panel.modelMenu && pointInRect(event.X, event.Y, panel.modelsRect) {
-		return ui.EventResult{Handled: true, Repaint: panel.modelList.Wheel(event)}, true
+	return state.aiPanelScrollGesture(event)
+}
+
+// aiPanelScrollGesture is the wheel's work before the page's other scroll
+// areas: the composer's own scroll, the conversation or history list, and
+// swallowing a wheel over the rest of the panel so the terminal behind it stays
+// still.
+func (state *State) aiPanelScrollGesture(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	panel := &state.ai.panel
+	if state.aiMenuShown() {
+		// Called from the page for a wheel over the list control while a chip
+		// menu is open: the menu owns the window's wheel.
+		return gfx.EventResult{Handled: true}, true
 	}
 	if panel.rect.Width <= 0 || !pointInRect(event.X, event.Y, panel.rect) {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
+	}
+	if approval := &panel.approvalLay; approval.scroll != nil && pointInRect(event.X, event.Y, approval.bounds) {
+		return approval.scroll.Wheel(event), true
 	}
 	if pointInRect(event.X, event.Y, panel.composer) {
-		panel.inputLayout.ScrollBy(event.DeltaY)
-		return ui.EventResult{Handled: true, Repaint: true}, true
+		step := event.DeltaY
+		if event.Pages != 0 {
+			step = event.StepYIn(1, panel.inputLayout.Content.Height)
+		}
+		panel.inputLayout.ScrollBy(step)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if !pointInRect(event.X, event.Y, panel.list) {
-		return ui.EventResult{Handled: true}, true
+		return gfx.EventResult{Handled: true}, true
 	}
-	return state.aiPanelScrollBy(event.StepY(24)), true
+	return state.aiPanelScrollBy(event.StepYIn(24, panel.list.Height)), true
+}
+
+// aiActiveScroll is the scroll state of the list the panel is showing, or nil
+// before its first paint.
+func (state *State) aiActiveScroll() (scroll *ui.ScrollState, history bool) {
+	panel := &state.ai.panel
+	if panel.listing {
+		return panel.historyScroll, true
+	}
+	return panel.messageScroll, false
 }
 
 // aiPanelScrollTo moves the active list to an absolute offset.
-func (state *State) aiPanelScrollTo(offset float32) ui.EventResult {
-	ai := &state.ai
-	panel := &ai.panel
-	if panel.listing {
-		before := panel.historyTop
-		panel.historyTop = min(max(offset, 0), panel.maxTop)
-		return ui.EventResult{Handled: true, Repaint: panel.historyTop != before}
+func (state *State) aiPanelScrollTo(offset float32) gfx.EventResult {
+	panel := &state.ai.panel
+	scroll, history := state.aiActiveScroll()
+	if scroll == nil {
+		return gfx.EventResult{Handled: true}
 	}
-	before := ai.scroll.Offset()
-	ai.scroll.ScrollTo(offset)
-	return ui.EventResult{Handled: true, Repaint: ai.scroll.Offset() != before}
+	before := scroll.Offset
+	scroll.ScrollTo(min(max(offset, 0), scroll.Max()))
+	if history {
+		panel.historyTop = scroll.Offset
+	} else if scroll.AtEnd() {
+		panel.followSuppressed = false
+	}
+	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }
 
 // aiPanelScrollbarKey gives the focused slider the same keyboard and
 // accessibility-increment behavior as a scroll area.
-func (state *State) aiPanelScrollbarKey(event ui.KeyEvent) (ui.EventResult, bool) {
+func (state *State) aiPanelScrollbarKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
 	history := event.Target == hitAIHistoryBar
 	if (!history && event.Target != hitAIMessageBar) || history != panel.listing {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
-	offset, maximum := state.ai.scroll.Offset(), panel.maxScroll
+	scroll, _ := state.aiActiveScroll()
+	if scroll == nil {
+		return gfx.EventResult{}, false
+	}
+	result := scroll.Key(event, 24)
+	if !result.Handled {
+		return gfx.EventResult{}, false
+	}
 	if history {
-		offset, maximum = panel.historyTop, panel.maxTop
+		panel.historyTop = scroll.Offset
+	} else if scroll.AtEnd() {
+		panel.followSuppressed = false
 	}
-	area := components.BeginScrollArea(nil, state.Theme(), panel.list, ui.Size{Width: panel.list.Width, Height: panel.list.Height + maximum}).Offset(0, offset)
-	_, next, ok := area.ScrollForKey(0, offset, event.Key, 24)
-	if !ok {
-		return ui.EventResult{}, false
-	}
-	return state.aiPanelScrollTo(next), true
+	return gfx.EventResult{Handled: true, Repaint: result.Repaint}, true
 }
 
 // aiPanelScrollBy moves the list by step pixels. Reaching the end of the
 // conversation makes it follow new messages again; leaving it stops that.
-func (state *State) aiPanelScrollBy(step float32) ui.EventResult {
-	ai := &state.ai
-	panel := &ai.panel
-	if panel.listing {
-		before := panel.historyTop
-		panel.historyTop = min(max(before+step, 0), panel.maxTop)
-		return ui.EventResult{Handled: true, Repaint: panel.historyTop != before}
+func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
+	panel := &state.ai.panel
+	scroll, history := state.aiActiveScroll()
+	if scroll == nil {
+		return gfx.EventResult{Handled: true}
 	}
-	before := ai.scroll.Offset()
-	ai.scroll.ScrollBy(step)
-	return ui.EventResult{Handled: true, Repaint: ai.scroll.Offset() != before}
+	before := scroll.Offset
+	scroll.ScrollTo(min(max(before+step, 0), scroll.Max()))
+	if history {
+		panel.historyTop = scroll.Offset
+	} else if scroll.AtEnd() {
+		panel.followSuppressed = false
+	}
+	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }
 
-// aiAutoScopeKey moves through and closes the approval chip's menu. A scope that
-// is fixed for the running request is not opened again: its rows would report a
-// choice the request does not take.
-func (state *State) aiAutoScopeKey(event ui.KeyEvent) (ui.EventResult, bool) {
-	panel := &state.ai.panel
-	onChip := event.Target == hitAIAutoScope
-	onRow := event.Target.Scope() == hitAIAutoScopeLevels
-	if !panel.autoMenu {
-		if !onChip || event.Repeat || (event.Key != ui.KeyDown && event.Key != ui.KeyUp) || state.aiScopeLocked() {
-			return ui.EventResult{}, false
+func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.modal != modalNone || event.Target == hitAIToggle {
+		return gfx.EventResult{}, false
+	}
+	// WindowConfig gives the page's controls and shortcuts their keys first; the
+	// chip menus are the page's popups, so their rows take keys there too. The
+	// identities this file declares by hand are outside the page, so their keys
+	// fall through to the handling below.
+	if state.aiMenuShown() {
+		return state.aiPanelKeyGesture(event)
+	}
+	if !inAIPanel(event.Target) {
+		return gfx.EventResult{}, false
+	}
+	return state.aiPanelKeyGesture(event)
+}
+
+// aiPanelKeyGesture is the panel's key handling for an event the page leaves to
+// the window. A key the page gives to one of its List rows acts like one aimed
+// at the panel's painted identities.
+func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.modal != modalNone || event.Target == hitAIToggle {
+		return gfx.EventResult{}, false
+	}
+	ai := &state.ai
+	panel := &ai.panel
+	if state.aiMenuShown() {
+		switch event.Key {
+		case gfx.KeyEscape, gfx.KeyEnter, gfx.KeySpace, gfx.KeyTab:
+			return gfx.EventResult{}, true
 		}
+		return gfx.EventResult{Handled: true}, true
+	}
+	if !inAIPanel(event.Target) {
+		return gfx.EventResult{}, false
+	}
+	if event.Target.Scope() == hitAIExamples && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat {
+		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
+	}
+	// Up and Down on the closed approval chip open its menu, as they always
+	// have. The page menu takes the keyboard itself, so the first row is
+	// reached by the next Up or Down; there is no way to name it before it is
+	// declared.
+	if event.Target == hitAIAutoScope && !panel.autoMenu && !event.Repeat &&
+		(event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		panel.targetOpen = false
 		panel.modelMenu = false
+		panel.reasoningMenu = false
 		panel.autoMenu = true
-		panel.autoScroll = components.MenuScroll{}
-		return ui.EventResult{Handled: true, Repaint: true, Focus: hitAIAutoScopeLevels.At(0), FocusVisible: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if !onChip && !onRow {
-		return ui.EventResult{}, false
-	}
-	backToChip := ui.EventResult{Handled: true, Repaint: true, Focus: hitAIAutoScope, FocusVisible: true}
-	switch event.Key {
-	case ui.KeyEscape:
-		panel.autoMenu = false
-		return backToChip, true
-	case ui.KeyEnter, ui.KeySpace:
-		if event.Repeat || !onRow {
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		}
-		if index, ok := event.Target.In(hitAIAutoScopeLevels); ok && index < len(state.aiScopes()) {
-			state.aiSetAutoUpTo(state.aiScopes()[index].level)
-			panel.autoMenu = false
-		}
-		return backToChip, true
-	case ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown:
-		if event.Repeat {
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		}
-		if id, ok := panel.autoScroll.Navigate(event.Key, event.Target, true); ok {
-			return ui.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}, true
-		}
-		return ui.EventResult{}, false
-	}
-	return ui.EventResult{}, false
-}
-
-func (state *State) aiPanelKey(event ui.KeyEvent) (ui.EventResult, bool) {
-	if state.modal != modalNone || !inAIPanel(event.Target) || event.Target == hitAIToggle {
-		return ui.EventResult{}, false
-	}
-	ai := &state.ai
-	panel := &ai.panel
-	if event.Target.Scope() == hitAIExamples && (event.Key == ui.KeyEnter || event.Key == ui.KeySpace) && !event.Repeat {
-		return ui.EventResult{Focus: hitAIInput, Repaint: true}, true
-	}
-	if result, handled := state.aiAutoScopeKey(event); handled {
-		return result, true
-	}
-	handled := ui.EventResult{Handled: true, Repaint: true}
+	handled := gfx.EventResult{Handled: true, Repaint: true}
 	if result, handled := state.aiPanelScrollbarKey(event); handled {
 		return result, true
 	}
-	if event.Target == hitAITarget && ai.run == nil && !panel.targetOpen && (event.Key == ui.KeyDown || event.Key == ui.KeyUp) {
+	if event.Target == hitAITarget && ai.run == nil && !panel.targetOpen && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		panel.targetOpen = true
 		panel.modelMenu = false
 		return handled, true
 	}
-	// Right opens the provider's models and Left returns to the provider row,
-	// as a submenu moves between levels in Base UI.
-	if command, ok := components.SubmenuCommandForKey(event.Key); ok && !event.Repeat {
-		if _, providerRow := event.Target.In(hitAIModelProviders); providerRow && command == components.SubmenuCommandOpen {
-			if index, _ := event.Target.In(hitAIModelProviders); index < len(state.aiMenuProviders()) {
-				panel.modelProvider = index
-				panel.modelList = components.MenuScroll{BarID: hitAIModelBar}
-				panel.modelSubmenu = panel.modelSubmenu.Open(event.Target)
-				panel.modelTypeahead.Reset()
-				providers := state.aiMenuProviders()
-				if len(providers[index].models) > 0 {
-					return ui.EventResult{Handled: true, Repaint: true, Focus: hitAIModels.At(0), FocusVisible: true}, true
-				}
-				return handled, true
-			}
-		}
-		if command == components.SubmenuCommandClose && panel.modelSubmenu.IsAnyOpen() {
-			trigger := panel.modelSubmenu.Trigger()
-			panel.modelSubmenu = panel.modelSubmenu.Close()
-			return ui.EventResult{Handled: true, Repaint: true, Focus: trigger, FocusVisible: true}, true
-		}
-	}
 	if event.Target == hitAIInput {
 		if _, composing := ai.input.Composition(); composing {
-			return ui.EventResult{}, false
+			return gfx.EventResult{}, false
 		}
 	}
 	if state.aiMentionKey(event) {
-		return ui.EventResult{Handled: true, Repaint: true, Focus: hitAIInput}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIInput}, true
 	}
 	if event.Target == hitAIInput {
 		// Up, Down, Home, End and the page keys move by the rows the box wrapped to.
@@ -1064,7 +1299,7 @@ func (state *State) aiPanelKey(event ui.KeyEvent) (ui.EventResult, bool) {
 		}
 	}
 	switch event.Key {
-	case ui.KeyEscape:
+	case gfx.KeyEscape:
 		if event.Repeat {
 			return handled, true
 		}
@@ -1083,19 +1318,25 @@ func (state *State) aiPanelKey(event ui.KeyEvent) (ui.EventResult, bool) {
 			return handled, true
 		}
 		if _, composing := ai.input.Composition(); composing && event.Target == hitAIInput {
-			return ui.EventResult{}, false // the input method owns Escape
+			return gfx.EventResult{}, false // the input method owns Escape
 		}
 		if event.Target == hitAIInput {
 			// Back to the terminal the panel is about.
-			return ui.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
 		}
-	case ui.KeyEnter:
+	case gfx.KeyEnter:
 		switch event.Target {
 		case hitAIInput:
 			if event.Repeat {
 				return handled, true
 			}
-			if event.Modifiers&ui.ModifierShift != 0 {
+			if event.Modifiers&gfx.ModifierShift != 0 {
+				ai.input.Insert("\n")
+				return handled, true
+			}
+			if !state.ai.settings.sendKey.sendsOnEnter() && !isSendChord(event) {
+				// The reader asked for Ctrl+Enter to send: a bare Enter makes a
+				// line, the way Shift+Enter does on the default.
 				ai.input.Insert("\n")
 				return handled, true
 			}
@@ -1107,17 +1348,17 @@ func (state *State) aiPanelKey(event ui.KeyEvent) (ui.EventResult, bool) {
 			}
 			return handled, true
 		}
-	case ui.KeyPageUp, ui.KeyPageDown:
+	case gfx.KeyPageUp, gfx.KeyPageDown:
 		if event.Target == hitAIInput || panel.list.Height <= 0 {
-			return ui.EventResult{}, false
+			return gfx.EventResult{}, false
 		}
-		step := panel.list.Height * 0.9
-		if event.Key == ui.KeyPageUp {
+		step := gfx.ScrollPage(panel.list.Height)
+		if event.Key == gfx.KeyPageUp {
 			step = -step
 		}
 		return state.aiPanelScrollBy(step), true
 	}
-	return ui.EventResult{}, false
+	return gfx.EventResult{}, false
 }
 
 // aiPanelEnter is Enter in the message box. With a question waiting for an
@@ -1133,28 +1374,41 @@ func (state *State) aiPanelEnter() {
 }
 
 // aiPanelShortcut handles the chords of the message box that the native text
-// system must not see first. Ctrl+J (Cmd+J on macOS) starts a new line too, for
-// keyboards and input methods where Shift+Enter is taken; Shift+Enter itself
-// reaches the native editor as app.TextInsertLineBreak (see aiPanelText). On
-// selectable conversation text it owns the copy chord, so a selection never
-// falls through to the terminal's copy.
-func (state *State) aiPanelShortcut(event ui.KeyEvent) (ui.EventResult, bool) {
+// system must not see first. With Ctrl+Enter chosen as the send key,
+// Ctrl+Enter (Cmd+Enter on macOS) sends; on the default it is left alone as it
+// always was. Ctrl+J (Cmd+J on macOS) starts a new
+// line too, for keyboards and input methods where Shift+Enter is taken;
+// Shift+Enter itself reaches the native editor as app.TextInsertLineBreak (see
+// aiPanelText). On selectable conversation text it owns the copy chord, so a
+// selection never falls through to the terminal's copy.
+func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if _, _, onText := aiTextTarget(event.Target); onText {
-		if chord, ok := shortcutChordFromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutCopy {
+		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutCopy {
 			if !event.Repeat {
 				state.aiCopyTextSelection()
 			}
-			return ui.EventResult{Handled: true, Repaint: true}, true
+			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
-	if event.Target != hitAIInput || event.Text != "j" || event.Modifiers&(ui.ModifierControl|ui.ModifierMeta) == 0 ||
-		event.Modifiers&^(ui.ModifierControl|ui.ModifierMeta) != 0 {
-		return ui.EventResult{}, false
+	if event.Target == hitAIInput && isSendChord(event) && !state.ai.settings.sendKey.sendsOnEnter() {
+		if _, composing := state.ai.input.Composition(); composing {
+			// An input method holding a composition owns the keys it is
+			// reading, the same way the named-key route leaves them alone.
+			return gfx.EventResult{}, false
+		}
+		if !event.Repeat {
+			state.aiPanelEnter()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if event.Target != hitAIInput || event.Text != "j" || event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 ||
+		event.Modifiers&^(gfx.ModifierControl|gfx.ModifierMeta) != 0 {
+		return gfx.EventResult{}, false
 	}
 	if !event.Repeat {
 		state.ai.input.Insert("\n")
 	}
-	return ui.EventResult{Handled: true, Repaint: true}, true
+	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
 // aiCopyTextSelection writes the selected conversation text to the clipboard.
@@ -1173,7 +1427,7 @@ func (state *State) aiCopyTextSelection() {
 // aiPanelEditor serves the single-line fields of the panel: the word that a
 // critical action asks to be typed. The message box is a multi-line editor and
 // is served by AIPanelInput.
-func (state *State) aiPanelEditor(hit ui.ID) *text.Editor {
+func (state *State) aiPanelEditor(hit gfx.ID) *text.Editor {
 	if hit == hitAIConfirm && len(state.ai.approvals) > 0 && state.ai.approvals[0].request.NeedsText {
 		return &state.ai.confirm
 	}
@@ -1201,11 +1455,28 @@ func (state *State) AIPanelInput(context app.TextInputContext) *app.TextInput {
 
 func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 	ai := &state.ai
+	if event.Kind == app.TextPasteNoText || event.Kind == app.TextPaste {
+		// What a file manager copied is attached before anything else is done
+		// with the paste: it also puts the files' names there as text.
+		if state.aiPasteFiles() {
+			result := app.TextStateOf(&ai.input)
+			result.Redraw = true // the chips changed, not the editor
+			return result
+		}
+	}
 	if event.Kind == app.TextPasteNoText {
 		// Nothing to insert: a picture on the clipboard is attached instead.
 		state.aiPasteImage()
 		result := app.TextStateOf(&ai.input)
 		result.Redraw = true // the chips changed, not the editor
+		return result
+	}
+	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) {
+		// Long text is attached as a file rather than dumped into the message box,
+		// keeping the composer responsive and preventing renderer overflow.
+		state.aiPasteText(event.Text)
+		result := app.TextStateOf(&ai.input)
+		result.Redraw = true
 		return result
 	}
 	_, composing := ai.input.Composition()
@@ -1216,10 +1487,15 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 			return result
 		}
 		if event.Command == app.TextInsertNewline {
-			state.aiPanelEnter()
-			result := app.TextStateOf(&ai.input)
-			result.Redraw = true // the conversation changed, not only the editor
-			return result
+			if state.ai.settings.sendKey.sendsOnEnter() {
+				state.aiPanelEnter()
+				result := app.TextStateOf(&ai.input)
+				result.Redraw = true // the conversation changed, not only the editor
+				return result
+			}
+			// Ctrl+Enter sends here, so Enter reaches the editor as a new line.
+			event.Apply(&ai.input)
+			return app.TextStateOf(&ai.input)
 		}
 	}
 	event.Apply(&ai.input)

@@ -4,30 +4,49 @@ import (
 	"fmt"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
 var toolbarSettingsHits = tree.Feature("toolbar-settings")
 var (
-	hitToolbarSettingsOpen    = [3]ui.ID{tree.ID(toolbarSettingsHits, "window"), tree.ID(toolbarSettingsHits, "terminal"), tree.ID(toolbarSettingsHits, "sftp")}
+	hitToolbarSettingsOpen    = [3]gfx.ID{tree.ID(toolbarSettingsHits, "window"), tree.ID(toolbarSettingsHits, "terminal"), tree.ID(toolbarSettingsHits, "sftp")}
 	hitToolbarSettingsClose   = tree.ID(toolbarSettingsHits, "close")
 	hitToolbarSettingsDismiss = tree.ID(toolbarSettingsHits, "dismiss")
 	hitToolbarEnableAll       = tree.ID(toolbarSettingsHits, "enable-all")
 	hitToolbarDisableAll      = tree.ID(toolbarSettingsHits, "disable-all")
 	hitToolbarReset           = tree.ID(toolbarSettingsHits, "reset")
-	hitToolbarScroll          = tree.ID(toolbarSettingsHits, "scroll")
-	hitToolbarHandles         = tree.Sub(toolbarSettingsHits, tree.Name("handle"))
 	hitToolbarToggles         = tree.Sub(toolbarSettingsHits, tree.Name("toggle"))
+	hitToolbarHandles         = tree.Sub(toolbarSettingsHits, tree.Name("handle"))
+)
+
+const (
+	toolbarEntryCardHeight = float32(44)
+	toolbarEntryGap        = float32(4)
+	toolbarEntryHeight     = toolbarEntryCardHeight + toolbarEntryGap
 )
 
 type toolbarSettingsUI struct {
-	group        toolbarGroup
-	list         components.ReorderListState
-	scroll       float32
-	geometry     components.ScrollAreaGeometry
-	scrollDrag   bool
-	thumbOffset  float32
-	handleLabels []string
+	group toolbarGroup
+	// rows is the entries' list: its rows are dragged, or moved with Alt and the
+	// arrows, to reorder them.
+	rows ui.ListState
+	// body and footer declare the dialog's parts, and current is the C they
+	// declare with. They are made once, when the editor opens, so a paint does
+	// not allocate them again; current is only read while the page declares.
+	body, footer func()
+	current      ui.C
+	rowDecl      func(ui.ListRow)
+	// zones holds each entry's dock zone for its Select to write, and zoneLabel
+	// names a zone. A Select keeps its open list by the address of its value, so
+	// every entry has a value of its own that outlives a paint, and the label
+	// func is made once so a row's paint does not allocate one.
+	zones          []toolbarDockZone
+	zoneLabel      func(toolbarDockZone) string
+	bodyWidth      float32
+	controlsHeight float32
+	bodyHeight     float32
+	list           ui.Box
 }
 
 func (state *State) toolbarGroupName(group toolbarGroup) string {
@@ -48,6 +67,31 @@ func toolbarEntryIndex(group toolbarGroup, key string) int {
 	return -1
 }
 
+// reorderHandle draws the six-dot grip a reorder row starts with: a 28px
+// button at the row's left, as the painted ReorderList's handle was.
+func reorderHandle(c ui.C, id gfx.ID, label string, disabled bool, height float32) ui.Box {
+	color := c.Theme().MutedForeground
+	if disabled {
+		color.Alpha *= .5
+	}
+	// The grip is drawn from elements rather than a Draw callback: a callback
+	// made for each row in each paint allocates.
+	handle := ui.Slot(c).Size(28, max(height-8, 0)).Shrink(0).
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Disabled: disabled}).
+		Focus(ui.Look{}.Ring(1, c.Theme().Ring))
+	handle.Children(func() {
+		ui.Column(c).Fill().Gap(2).Items(ui.Center).Justify(ui.Center).Children(func() {
+			for range 3 {
+				ui.Row(c).Gap(2).Children(func() {
+					ui.Slot(c).Size(2, 2).Radius(1).Background(color)
+					ui.Slot(c).Size(2, 2).Radius(1).Background(color)
+				})
+			}
+		})
+	})
+	return handle
+}
+
 func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 	m := state.messages.Toolbars
 	if state.toolbars.summaryFormat != m.EnabledFmt {
@@ -58,7 +102,8 @@ func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 		entries := state.toolbars.entries(group)
 		enabled := 0
 		for _, entry := range entries {
-			if entry.Enabled {
+			spec, ok := toolbarSpecFor(group, entry.Key)
+			if ok && state.toolbarVisible(group, spec.id) {
 				enabled++
 			}
 		}
@@ -72,14 +117,25 @@ func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 }
 
 func (state *State) openToolbarSettings(group toolbarGroup) {
-	state.toolbarEditor = toolbarSettingsUI{group: group, handleLabels: make([]string, len(toolbarCatalog[group]))}
-	for i, spec := range toolbarCatalog[group] {
-		state.toolbarEditor.handleLabels[i] = fmt.Sprintf(state.messages.Toolbars.DragFmt, state.toolbarLabel(spec.id))
+	editor := &state.toolbarEditor
+	*editor = toolbarSettingsUI{group: group}
+	editor.body = func() { state.declareToolbarSettingsBody(editor.current) }
+	editor.footer = func() { state.declareToolbarSettingsFooter(editor.current) }
+	editor.rowDecl = state.declareToolbarEntry
+	editor.zoneLabel = state.toolbarDockZoneLabel
+	editor.zones = make([]toolbarDockZone, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
+	editor.rows.Key = func(i int) int { return toolbarEntryIndex(group, state.toolbars.entries(group)[i].Key) }
+	editor.rows.Label = func(i int) string {
+		spec, _ := toolbarSpecFor(group, state.toolbars.entries(group)[i].Key)
+		return state.toolbarLabel(spec.id)
 	}
+	editor.rows.NoTypeahead = true
+	editor.rows.Reorder = func(rows []int, to int) { state.moveToolbarEntry(rows[0], to) }
+	editor.rows.Handle = hitToolbarHandles
 	state.modal = modalToolbarSettings
 }
 
-func (state *State) clickToolbarSettings(id ui.ID) {
+func (state *State) clickToolbarSettings(id gfx.ID) {
 	editor := &state.toolbarEditor
 	switch {
 	case id == hitToolbarSettingsClose || id == hitToolbarSettingsDismiss:
@@ -87,11 +143,18 @@ func (state *State) clickToolbarSettings(id ui.ID) {
 		return
 	case id == hitToolbarReset:
 		state.toolbars.layouts[editor.group] = nil
-		editor.list.Cancel()
+		state.resetToolbarDockGroup(editor.group)
+		if editor.group == toolbarTerminal {
+			state.terminalToolbarSize = terminalToolbarSmall
+		}
 	case id == hitToolbarEnableAll || id == hitToolbarDisableAll:
 		entries := state.toolbars.customize(editor.group)
 		for i := range entries {
 			entries[i].Enabled = id == hitToolbarEnableAll
+		}
+		// The latency row's switch is the Show latency preference itself.
+		if editor.group == toolbarTerminal {
+			state.terminalShowLatency = id == hitToolbarEnableAll
 		}
 	case id.Scope() == hitToolbarToggles:
 		index := item(id)
@@ -101,6 +164,18 @@ func (state *State) clickToolbarSettings(id ui.ID) {
 		}
 		key := toolbarCatalog[editor.group][index-first].key
 		entries := state.toolbars.customize(editor.group)
+		if editor.group == toolbarTerminal && key == "latency" {
+			// The switch shows the Show latency preference, so it toggles that
+			// preference rather than a possibly stale mirror in the layout.
+			state.terminalShowLatency = !state.terminalShowLatency
+			for i := range entries {
+				if entries[i].Key == key {
+					entries[i].Enabled = state.terminalShowLatency
+					break
+				}
+			}
+			break
+		}
 		for i := range entries {
 			if entries[i].Key == key {
 				entries[i].Enabled = !entries[i].Enabled
@@ -110,127 +185,190 @@ func (state *State) clickToolbarSettings(id ui.ID) {
 	default:
 		return
 	}
-	state.save()
+	state.toolbarDockChanged()
 }
 
-func (state *State) moveToolbarEntry(move components.ReorderMove) {
-	if !move.Valid() {
-		return
-	}
+// moveToolbarEntry puts the entry at row from before row to (the number of entries for
+// the end), as ListState.Reorder says.
+func (state *State) moveToolbarEntry(from, to int) {
 	editor := &state.toolbarEditor
 	entries := state.toolbars.customize(editor.group)
-	if move.From >= len(entries) || move.To >= len(entries) || hitToolbarHandles.At(toolbarEntryIndex(editor.group, entries[move.From].Key)) != move.ID {
+	if from < 0 || from >= len(entries) || to < 0 || to > len(entries) {
 		return
 	}
-	entry := entries[move.From]
-	if move.From < move.To {
-		copy(entries[move.From:move.To], entries[move.From+1:move.To+1])
+	entry := entries[from]
+	if from < to {
+		to--
+		copy(entries[from:to], entries[from+1:to+1])
 	} else {
-		copy(entries[move.To+1:move.From+1], entries[move.To:move.From])
+		copy(entries[to+1:from+1], entries[to:from])
 	}
-	entries[move.To] = entry
-	// Keep the row the move landed on in view. The list knows the row geometry
-	// and the viewport it was painted in, so the caller keeps no stride here.
-	editor.scroll = max(editor.scroll+editor.list.RevealScroll(move.To), 0)
-	state.save()
+	entries[to] = entry
+	state.reorderToolbarDockGroup(editor.group)
+	state.toolbarDockChanged()
 }
 
-func (state *State) toolbarSettingsPointer(event ui.PointerEvent) ui.EventResult {
+func (state *State) toolbarSettingsKey(event gfx.KeyEvent) gfx.EventResult {
 	if state.modal != modalToolbarSettings {
-		return ui.EventResult{}
+		return gfx.EventResult{}
 	}
-	editor := &state.toolbarEditor
-	if event.Target == hitToolbarScroll || editor.scrollDrag {
-		if event.Kind == ui.PointerExit {
-			editor.scrollDrag = false
-			return ui.EventResult{Handled: true}
-		}
-		switch event.Kind {
-		case ui.PointerDown:
-			if event.Button != ui.PointerButtonPrimary {
-				return ui.EventResult{}
-			}
-			editor.scrollDrag = true
-			editor.thumbOffset = event.Y - editor.geometry.VerticalThumb.Y
-			if editor.thumbOffset < 0 || editor.thumbOffset > editor.geometry.VerticalThumb.Height {
-				editor.thumbOffset = editor.geometry.VerticalThumb.Height / 2
-			}
-		case ui.PointerUp:
-			editor.scrollDrag = false
-		}
-		editor.scroll = editor.geometry.VerticalOffsetForThumb(event.Y - editor.thumbOffset)
-		return ui.EventResult{Handled: true, Repaint: true}
+	// The size switch is a page Choice and the entries a page List: the page
+	// routes their keys. The List owns the arrows rows and reorders with Alt and
+	// the arrows; it has no plain-key reorder or handle-only drag yet.
+	if event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
+		state.closeModal()
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	move, result := editor.list.Pointer(event)
-	state.moveToolbarEntry(move)
+	return gfx.EventResult{}
+}
+
+// toolbarSettingsScroll gives the wheel over the entries to the page's list and keeps
+// it from reaching what lies behind the dialog.
+func (state *State) toolbarSettingsScroll(event gfx.ScrollEvent) gfx.EventResult {
+	result := gfx.EventResult{Handled: true}
+	if pointInRect(event.X, event.Y, state.toolbarEditor.list.Rect()) {
+		result = state.windowPage().RouteWheel(event)
+		result.Handled = true
+	}
 	return result
 }
 
-func (state *State) toolbarSettingsKey(event ui.KeyEvent) ui.EventResult {
+// toolbarSizeChoices are the three sizes the switch offers.
+var toolbarSizeChoices = [...]terminalToolbarSize{terminalToolbarSmall, terminalToolbarMedium, terminalToolbarLarge}
+
+func (state *State) toolbarSizeLabel(size terminalToolbarSize) string {
+	switch size {
+	case terminalToolbarMedium:
+		return state.messages.SettingsToolbarSizeMedium
+	case terminalToolbarLarge:
+		return state.messages.SettingsToolbarSizeLarge
+	}
+	return state.messages.SettingsToolbarSizeSmall
+}
+
+// declareToolbarSize declares the terminal toolbar's size switch in the dialog
+// body. It is a page Choice, so its arrows move between the options.
+func (state *State) declareToolbarSize(c ui.C, bodyWidth float32) {
+	theme := c.Theme()
+	labelWidth := min(200, bodyWidth/2)
+	ui.Text(c, state.messages.SettingsToolbarSize).Width(labelWidth).FontSize(theme.Metrics.FontSizeM).Color(theme.MutedForeground).Ellipsis()
+	if ui.Choice(c, &state.terminalToolbarSize, toolbarSizeChoices[:], state.toolbarSizeLabel).Grow(1).Height(32).Changed() {
+		state.applyTerminalToolbarSize()
+	}
+}
+
+// declareToolbarSettings declares the toolbar editor as a dialog of the
+// workbench page: the size switch is a page Choice and the reorder list is
+// painted into the room the page leaves for it.
+func (state *State) declareToolbarSettings(c ui.C) {
 	if state.modal != modalToolbarSettings {
-		return ui.EventResult{}
+		return
 	}
-	move, result := state.toolbarEditor.list.Key(event)
-	if result.Handled {
-		state.moveToolbarEntry(move)
-		return result
-	}
-	if event.Key == ui.KeyEscape && !event.Release && !event.Repeat {
-		state.closeModal()
-		return ui.EventResult{Handled: true, Repaint: true}
-	}
-	return ui.EventResult{}
-}
-
-func (state *State) toolbarSettingsScroll(event ui.ScrollEvent) ui.EventResult {
-	editor := &state.toolbarEditor
-	if !pointInRect(event.X, event.Y, editor.geometry.Viewport) {
-		return ui.EventResult{Handled: true}
-	}
-	before := editor.scroll
-	editor.scroll = min(max(before+event.DeltaY, 0), editor.geometry.MaxOffsetY)
-	return ui.EventResult{Handled: true, Repaint: before != editor.scroll}
-}
-
-func (state *State) paintToolbarSettings(canvas *ui.Canvas, viewport ui.Rect) {
-	editor, m, theme := &state.toolbarEditor, state.messages.Toolbars, state.Theme()
+	editor, m := &state.toolbarEditor, state.messages.Toolbars
 	entries := state.toolbars.entries(editor.group)
-	height := float32(len(entries))*48 - 4
-	dialog := components.BeginDialog(canvas, theme, viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope, DismissID: hitToolbarSettingsDismiss, CloseID: hitToolbarSettingsClose,
-		ContentSize: ui.Size{Width: 560}, FitBody: true, BodyHeight: min(height, max(viewport.Height-250, 96)),
+	listHeight := float32(len(entries)) * toolbarEntryHeight
+	editor.controlsHeight = 0
+	if editor.group == toolbarTerminal {
+		editor.controlsHeight = 48
+	}
+	viewport := dialogViewport(c)
+	bodyHeight := min(listHeight+editor.controlsHeight, max(viewport.Height-250, 96))
+	editor.bodyHeight = bodyHeight
+	editor.bodyWidth = 560 - 2*c.Theme().Metrics.PadSurface
+	editor.current = c
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: state.toolbarGroupName(editor.group), Description: m.Hint,
+		Width: 560, Layer: dialogLayer, Scope: dialogScope,
+		DismissID: hitToolbarSettingsDismiss, CloseID: hitToolbarSettingsClose,
 	})
-	layout := dialog.Begin(state.toolbarGroupName(editor.group), m.Hint)
-	area := components.BeginScrollArea(canvas, theme, layout.Body, ui.Size{Width: layout.Body.Width, Height: height}).Offset(0, editor.scroll).VerticalScrollbar(hitToolbarScroll, "", "")
-	geometry := area.BeginContent()
-	editor.geometry, editor.scroll = geometry, geometry.OffsetY
-	bounds := geometry.Content
-	if geometry.MaxOffsetY > 0 {
-		bounds.Width = max(bounds.Width-14, 0)
-	}
-	list := components.BeginReorderList(canvas, theme, bounds, &editor.list).Viewport(geometry.Viewport)
-	first := toolbarEntryIndex(editor.group, toolbarCatalog[editor.group][0].key)
-	for _, entry := range entries {
-		spec, _ := toolbarSpecFor(editor.group, entry.Key)
-		label := state.toolbarLabel(spec.id)
-		index := toolbarEntryIndex(editor.group, entry.Key)
-		row := list.Row(hitToolbarHandles.At(index), editor.handleLabels[index-first], false)
-		color := theme.Foreground
-		if !entry.Enabled {
-			color = theme.MutedForeground
+	dialog.Body(editor.body)
+	dialog.Footer(editor.footer)
+}
+
+// declareToolbarSettingsBody declares the dialog's body: the terminal size
+// switch over the room the reorder list is painted into.
+func (state *State) declareToolbarSettingsBody(c ui.C) {
+	editor := &state.toolbarEditor
+	ui.Column(c).FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
+		if editor.group == toolbarTerminal {
+			ui.Row(c).Height(editor.controlsHeight).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
+				state.declareToolbarSize(c, editor.bodyWidth)
+			})
 		}
-		canvas.DrawIcon(lucideIcons[spec.icon], ui.Rect{X: row.Content.X, Y: row.Content.Y + (row.Content.Height-18)/2, Width: 18, Height: 18}, color)
-		caption := ui.Rect{X: row.Content.X + 28, Y: row.Content.Y, Width: max(row.Content.Width-80, 0), Height: row.Content.Height}
-		canvas.Label(canvas.FitLine(label, theme.Metrics.FontSizeM, ui.WeightRegular, caption.Width), caption, ui.TextStyle{Size: theme.Metrics.FontSizeM, Color: color})
-		components.BeginSwitch(canvas, state.switchTheme(), hitToolbarToggles.At(index), ui.Rect{X: row.Content.X + row.Content.Width - 42, Y: row.Content.Y + (row.Content.Height-22)/2, Width: 38, Height: 22}, entry.Enabled).Label(label).Paint()
-	}
-	list.End()
-	area.EndContent()
-	dialog.Actions(layout,
+		entries := state.toolbars.entries(editor.group)
+		editor.list = ui.List(c, &editor.rows, len(entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
+			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
+			Label(state.toolbarGroupName(editor.group))
+	})
+}
+
+// declareToolbarSettingsFooter declares the dialog's actions in its footer.
+func (state *State) declareToolbarSettingsFooter(c ui.C) {
+	m := state.messages.Toolbars
+	state.dialogActionFooter(c,
 		components.ButtonAction{ID: hitToolbarEnableAll, Label: m.EnableAll, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitToolbarDisableAll, Label: m.DisableAll, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitToolbarReset, Label: m.Reset, Variant: components.ButtonOutline},
 		components.ButtonAction{ID: hitToolbarSettingsClose, Label: m.Close, Variant: components.ButtonSecondary},
 	)
-	dialog.End()
+}
+
+// declareToolbarEntry declares one entry of the editor's list: its icon, name, dock
+// position and switch, in a row that is dragged to move it.
+func (state *State) declareToolbarEntry(row ui.ListRow) {
+	c, editor, theme := row.C, &state.toolbarEditor, state.Theme()
+	entry := state.toolbars.entries(editor.group)[row.Index]
+	spec, _ := toolbarSpecFor(editor.group, entry.Key)
+	label := state.toolbarLabel(spec.id)
+	index := toolbarEntryIndex(editor.group, entry.Key)
+	color := theme.Foreground
+	if !entry.Enabled {
+		color = theme.MutedForeground
+	}
+	// The List measures the element it declares. Give it the card and the gap as
+	// one row so scrolling reaches the card's whole height at the end.
+	row.Element.Height(toolbarEntryHeight).Children(func() {
+		ui.Row(c).FillWidth().Height(toolbarEntryCardHeight).MarginBottom(toolbarEntryGap).PadSides(0, 7, 0, 3).Gap(8).Items(ui.Center).
+			Radius(theme.Metrics.RadiusControl).Border(1, theme.Border).Background(theme.Background).Children(func() {
+			// The handle is named by its row: the list starts a drag from the handle
+			// the row's index names (ListState.Handle).
+			reorderHandle(c, hitToolbarHandles.At(row.Index), label, false, toolbarEntryCardHeight)
+			ui.Row(c).Grow(1).Gap(10).Items(ui.Center).Children(func() {
+				ui.Icon(c, lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
+				ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
+				if editor.group <= toolbarTerminal {
+					state.declareToolbarEntryZone(c, spec, label, index)
+				}
+				checked := entry.Enabled
+				if editor.group == toolbarTerminal && entry.Key == "latency" {
+					// This switch is the same preference as Settings > Show latency.
+					checked = state.terminalShowLatency
+				}
+				ui.Switch(c, state.pageFlag(checked), "").Hit(hitToolbarToggles.At(index), label).Shrink(0)
+			})
+		})
+	})
+}
+
+// toolbarZoneChoices are the zones an entry's dropdown offers, grouped by the
+// edge they lie along.
+var toolbarZoneChoices = [...]toolbarDockZone{
+	toolbarDockTop,
+	toolbarDockLeftTop, toolbarDockLeftBottom,
+	toolbarDockSideTop, toolbarDockSideBottom,
+	toolbarDockBottom, toolbarDockBottomRight,
+}
+
+// declareToolbarEntryZone declares the dropdown that places one entry. The
+// entry keeps its row in the list, so what the reader just moved stays where
+// they are looking (#1854).
+func (state *State) declareToolbarEntryZone(c ui.C, spec toolbarSpec, label string, index int) {
+	editor := &state.toolbarEditor
+	// index counts the entries of the groups before this one, so it is unique.
+	zone := &editor.zones[index]
+	*zone = state.toolbarDockZoneFor(editor.group, spec.key)
+	if ui.Select(c, zone, toolbarZoneChoices[:], editor.zoneLabel).Small().Width(150).Shrink(0).Label(label).Changed() {
+		target := *zone
+		c.After(func() { state.moveToolbarDockTool(spec.id, target, gfx.ID{}, false) })
+	}
 }

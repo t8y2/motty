@@ -41,11 +41,12 @@ func TestTheHostDialogEditsAndValidatesTheAlgorithmChoice(t *testing.T) {
 	state.Click(hitAddHost)
 	state.editor.label.Insert("Old switch")
 	state.editor.address.Insert("switch.example.com")
-	state.Click(hitDialogAlgoCompatible)
+	state.editor.advancedOpen = true
+	clickHostChoice(t, state, state.messages.Tools.AlgoCompatible)
 	if state.editor.algoMode != algoCompatible {
 		t.Fatal("compatible was not chosen")
 	}
-	state.Click(hitDialogAlgoCustom)
+	clickHostChoice(t, state, state.messages.Tools.AlgoCustom)
 	state.Click(hitDialogSubmit)
 	if state.modal != modalNewHost || state.dialogError != state.messages.Tools.ErrAlgoRequired {
 		t.Fatalf("an empty custom list: modal %d, error %q", state.modal, state.dialogError)
@@ -144,5 +145,20 @@ func TestAdvancedSectionOpensWhereItMatters(t *testing.T) {
 	state.submitHostDialog()
 	if state.dialogError == "" || !state.editor.advancedOpen {
 		t.Fatalf("an empty custom algorithm list: error %q, advanced open %v", state.dialogError, state.editor.advancedOpen)
+	}
+}
+
+// A new host starts with the session switches off, whatever the host edited
+// before it had: a device CLI or interactive-only setting carried into the next
+// host would keep that host's terminal_exec from wrapping its commands.
+func TestNewHostDoesNotInheritSessionSwitches(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.editor.load(Host{Label: "switch", Address: "switch.example", Port: 22, InteractiveOnly: true, DeviceConsole: true})
+	if !state.editor.interactiveOnly || !state.editor.deviceConsole {
+		t.Fatal("editing a device host does not show its switches")
+	}
+	state.openHostDialog()
+	if state.editor.interactiveOnly || state.editor.deviceConsole {
+		t.Fatalf("a new host starts with interactive only %v, device CLI %v", state.editor.interactiveOnly, state.editor.deviceConsole)
 	}
 }

@@ -6,17 +6,19 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 )
 
 func sftpPathFocusDriver(t *testing.T, state *State) *app.Driver {
 	t.Helper()
 	var fallback app.TextInput
-	driver, err := app.NewDriver(app.Config{
+	invalidator := new(app.Invalidator)
+	state.options.Invalidate = invalidator.Invalidate
+	driver, err := app.NewDriver(state.WindowConfig(app.Config{
 		Title: "SFTP path focus", Width: 1400, Height: 900, Tree: Tree(),
 		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut,
-		OnScroll: state.Scroll, OnResize: state.Resize, OnWake: state.Wake,
+		OnScroll: state.Scroll, OnResize: state.Resize, OnWake: state.Wake, Invalidator: invalidator,
 		TextInput: func(context app.TextInputContext) *app.TextInput {
 			if context.Terminal {
 				return state.TerminalInput(context)
@@ -30,7 +32,7 @@ func sftpPathFocusDriver(t *testing.T, state *State) *app.Driver {
 			}
 			return nil
 		},
-	}, nil)
+	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +40,7 @@ func sftpPathFocusDriver(t *testing.T, state *State) *app.Driver {
 	return driver
 }
 
-func clickSFTPPathFocusHit(t *testing.T, driver *app.Driver, id ui.ID) {
+func clickSFTPPathFocusHit(t *testing.T, driver *app.Driver, id gfx.ID) {
 	t.Helper()
 	hit := hitOf(t, driver, id)
 	if err := driver.Click(hit.Bounds.X+hit.Bounds.Width-3, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
@@ -91,7 +93,7 @@ func TestSFTPPathTemporaryInputRevertsWhenClickingAFile(t *testing.T) {
 			}
 			typeSFTPPathDraft(t, driver, state, "unsubmitted-folder")
 			before, reads := view.active().path, remote.readCount(view.path)
-			row := contextID(hitSFTPEntryList.At(1))
+			row := sftpListRowID(t, view.active(), 1)
 			clickSFTPPathFocusHit(t, driver, row)
 			assertSFTPPathBreadcrumbs(t, driver, view)
 			if driver.Snapshot().Focused != row || !view.active().rows[1].selected {
@@ -105,13 +107,13 @@ func TestSFTPPathTemporaryInputRevertsWhenClickingAFile(t *testing.T) {
 }
 
 func TestSFTPPathTemporaryInputRevertsOnKeyboardFocusTraversal(t *testing.T) {
-	for _, modifiers := range []ui.Modifiers{0, ui.ModifierShift} {
-		t.Run(map[ui.Modifiers]string{0: "tab", ui.ModifierShift: "shift-tab"}[modifiers], func(t *testing.T) {
+	for _, modifiers := range []gfx.Modifiers{0, gfx.ModifierShift} {
+		t.Run(map[gfx.Modifiers]string{0: "tab", gfx.ModifierShift: "shift-tab"}[modifiers], func(t *testing.T) {
 			state, session, _, _ := openTestSFTP(t)
 			driver := sftpPathFocusDriver(t, state)
 			clickSFTPPathFocusHit(t, driver, contextID(hitSFTPPathEdit))
 			typeSFTPPathDraft(t, driver, state, "unsubmitted-folder")
-			if err := driver.Key(ui.KeyTab, modifiers); err != nil {
+			if err := driver.Key(gfx.KeyTab, modifiers); err != nil {
 				t.Fatal(err)
 			}
 			assertSFTPPathBreadcrumbs(t, driver, session.files)
@@ -140,7 +142,7 @@ func TestSFTPPathPermanentInputKeepsItsDraftAfterFocusLoss(t *testing.T) {
 	driver := sftpPathFocusDriver(t, state)
 	clickSFTPPathFocusHit(t, driver, contextID(hitSFTPPath))
 	typeSFTPPathDraft(t, driver, state, "permanent draft")
-	clickSFTPPathFocusHit(t, driver, contextID(hitSFTPEntryList.At(1)))
+	clickSFTPPathFocusHit(t, driver, sftpListRowID(t, session.files.active(), 1))
 	hitOf(t, driver, contextID(hitSFTPPath))
 	if !state.sftpPathInput || session.files.pathInput().String() != "permanent draft" {
 		t.Fatal("focus loss changed the permanent-input setting or its draft")
@@ -150,9 +152,9 @@ func TestSFTPPathPermanentInputKeepsItsDraftAfterFocusLoss(t *testing.T) {
 func TestSFTPPathShortcutFocusAndInternalEditingSurviveUntilTerminalClick(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	driver := sftpPathFocusDriver(t, state)
-	clickSFTPPathFocusHit(t, driver, contextID(hitSFTPEntryList.At(1)))
-	shortcut := state.shortcuts.chords[shortcutFilesPath]
-	if err := driver.Chord(shortcut.Modifiers, string(shortcut.Key)); err != nil {
+	clickSFTPPathFocusHit(t, driver, sftpListRowID(t, session.files.active(), 1))
+	shortcut := state.shortcuts.chords.Chord(shortcutFilesPath)
+	if err := driver.Chord(shortcut.Modifiers, string(shortcut.Char)); err != nil {
 		t.Fatal(err)
 	}
 	if driver.Snapshot().Focused != contextID(hitSFTPPath) {
@@ -206,7 +208,7 @@ func TestSFTPPathFailedNativeNavigationKeepsTheFocusedDraft(t *testing.T) {
 	driver := sftpPathFocusDriver(t, state)
 	clickSFTPPathFocusHit(t, driver, contextID(hitSFTPPathEdit))
 	typeSFTPPathDraft(t, driver, state, "missing")
-	if err := driver.Key(ui.KeyEnter, 0); err != nil {
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.Pump(); err != nil {
@@ -277,7 +279,7 @@ func TestSFTPPathEscapeAbandonsAPendingNavigation(t *testing.T) {
 	driver := sftpPathFocusDriver(t, state)
 	clickSFTPPathFocusHit(t, driver, contextID(hitSFTPPathEdit))
 	typeSFTPPathDraft(t, driver, state, "docs")
-	if err := driver.Key(ui.KeyEnter, 0); err != nil {
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.Pump(); err != nil {
@@ -286,7 +288,7 @@ func TestSFTPPathEscapeAbandonsAPendingNavigation(t *testing.T) {
 	if !view.busy || view.pathRequest != "/home/test/docs" {
 		t.Fatalf("navigation was not pending: busy=%v request=%q", view.busy, view.pathRequest)
 	}
-	if result, handled := state.sftpPathKey(ui.KeyEvent{Target: hitSFTPPath, Key: ui.KeyEscape}); !handled || !result.Handled {
+	if result, handled := state.sftpPathKey(gfx.KeyEvent{Target: hitSFTPPath, Key: gfx.KeyEscape}); !handled || !result.Handled {
 		t.Fatalf("Escape in the path input was not handled: %+v", result)
 	}
 	if view.pathRequest != "" || view.abandonedPath != "/home/test/docs" {
@@ -296,5 +298,44 @@ func TestSFTPPathEscapeAbandonsAPendingNavigation(t *testing.T) {
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy })
 	if view.path != "/home/test" {
 		t.Fatalf("abandoned navigation moved the panel to %q", view.path)
+	}
+}
+
+func TestSFTPPathLongInputUsesPlatformEditingForHorizontalScrollAndCaret(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	longPath := "/tmp/systemd-private-f1317be7e2274b868a6079aa96f6be32-ModemManager.service-ohi6Kq"
+	view.path = longPath
+	view.crumbs = prepareSFTPCrumbs(view.crumbs, longPath)
+	driver := sftpPathFocusDriver(t, state)
+	clickSFTPPathFocusHit(t, driver, contextID(hitSFTPPathEdit))
+	if driver.Snapshot().Focused != contextID(hitSFTPPath) {
+		t.Fatalf("clicking breadcrumb bar focused %v, want %v", driver.Snapshot().Focused, contextID(hitSFTPPath))
+	}
+	hit := hitOf(t, driver, contextID(hitSFTPPath))
+	if hit.HideNativeOverlays {
+		t.Fatal("focused SFTP path input hid native overlays, blocking platform horizontal scrolling")
+	}
+	if err := driver.Type("/tmp"); err != nil {
+		t.Fatal(err)
+	}
+	editor := state.EditorFor(contextID(hitSFTPPath))
+	if got := editor.String(); got != longPath+"/tmp" {
+		t.Fatalf("typed suffix lost on long path: got %q", got)
+	}
+	if err := driver.Key(gfx.KeyHome, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyRight, 0); err != nil {
+		t.Fatal(err)
+	}
+	if caret := editor.Caret(); caret != 1 {
+		t.Fatalf("caret after Home + Right = %d, want 1", caret)
+	}
+	if err := driver.Key(gfx.KeyEnd, 0); err != nil {
+		t.Fatal(err)
+	}
+	if caret := editor.Caret(); caret != editor.RuneCount() {
+		t.Fatalf("caret after End = %d, want %d", caret, editor.RuneCount())
 	}
 }

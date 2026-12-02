@@ -1,0 +1,113 @@
+package workbench
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+)
+
+// customEditorChoice is customEditorSupported with a seam for the paint
+// goldens: the Files page has a row for a custom executable only where one can
+// be chosen, and a golden renders one platform's page everywhere. Choosing and
+// running a custom editor stays limited to the platform build that supports it.
+var customEditorChoice = customEditorSupported
+
+func (state *State) chooseCustomEditor() {
+	if !customEditorSupported() {
+		state.status = state.messages.Tools.FilesCustomEditorUnavailable
+		return
+	}
+	request := app.OpenFileOptions{Title: state.messages.Tools.FilesCustomEditorPicker}
+	if pattern := customEditorFilterPattern(); pattern != "" {
+		request.Filters = []app.FileFilter{{Name: state.messages.Tools.FilesCustomEditorFilter, Pattern: pattern}}
+	}
+	paths, err := state.options.OpenFiles(request)
+	if errors.Is(err, app.ErrCanceled) {
+		return
+	}
+	if err != nil {
+		state.status = state.messages.Tools.FilesCustomEditorPickerFailed
+		return
+	}
+	if len(paths) != 1 {
+		return
+	}
+	path := strings.TrimSpace(paths[0])
+	if !validCustomEditorPath(path) {
+		state.status = state.messages.Tools.FilesCustomEditorInvalid
+		return
+	}
+	state.customEditorPath = path
+	state.defaultEditor = editorCustom
+	state.status = state.messages.Tools.FilesCustomEditorSaved
+	state.save()
+}
+
+func (state *State) clearCustomEditor() {
+	wasCustom := state.defaultEditor == editorCustom
+	state.customEditorPath = ""
+	if wasCustom {
+		state.defaultEditor = editorNone
+	}
+	state.save()
+}
+
+func validCustomEditorPath(value string) bool {
+	if value == "" || !filepath.IsAbs(value) ||
+		customEditorSupported() && !customEditorPathAllowed(value) {
+		return false
+	}
+	for _, char := range value {
+		if char < ' ' || char == '\x7f' {
+			return false
+		}
+	}
+	return true
+}
+
+func customEditorPathAllowed(value string) bool {
+	return customEditorExtension() == "" || strings.EqualFold(filepath.Ext(value), customEditorExtension())
+}
+
+// openWithConfiguredEditor hands path to the editor the settings name. The
+// answer is whether the handoff was set up: a custom executable is started
+// detached, so neither this call nor the window thread its caller runs on waits
+// for another application, and a start that fails afterwards is a toast instead
+// of a return value nothing is there to read.
+func (state *State) openWithConfiguredEditor(path string, origin *sftpWindow) error {
+	if state.defaultEditor != editorCustom {
+		return state.options.OpenPath(path)
+	}
+	if !customEditorSupported() {
+		return errors.New(state.messages.Tools.FilesCustomEditorUnavailable)
+	}
+	if !validCustomEditorPath(state.customEditorPath) {
+		return errors.New(state.messages.Tools.FilesCustomEditorInvalid)
+	}
+	state.startCustomEditor(state.customEditorPath, path, origin)
+	return nil
+}
+
+// startCustomEditor asks the launcher for the program in the background. The
+// window thread must never spend another application's launch time: the launcher
+// reports what the platform says about starting a program, and on macOS that is
+// the handoff to an application that may be busy for as long as it likes.
+func (state *State) startCustomEditor(executable, path string, origin *sftpWindow) {
+	launch := state.options.LaunchCustomEditor
+	m := state.messages.Tools
+	name := state.defaultEditor.name(m)
+	title := fmt.Sprintf(m.FilesEditorOpenFailedTitleFmt, name)
+	go func() {
+		err := launch(executable, path)
+		if err == nil {
+			return
+		}
+		state.aiPost(func(*State) {
+			state.fileOpenPathReason(origin, title, m.FilesEditorOpenFailedFmt, path, firstLines(err.Error(), 3), components.ToastError)
+		})
+	}()
+}

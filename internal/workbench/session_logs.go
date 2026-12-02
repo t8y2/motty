@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
@@ -29,8 +30,10 @@ import (
 
 // sessionLogs is the metadata journal owned by one window.
 type sessionLogs struct {
-	store *sessionlog.Store
-	queue *sessionlog.Queue
+	calendar    sessionLogCalendar
+	preferences *savedSessionLogsView
+	store       *sessionlog.Store
+	queue       *sessionlog.Queue
 	// runID names this process run. It is the same for every window of the
 	// process, so one window's startup recovery never marks another window's
 	// live row interrupted.
@@ -58,12 +61,17 @@ type sessionLogs struct {
 // filters carry the choices the query is built from. See session_logs_paint.go
 // for the projection and session_logs_input.go for the interactions.
 type sessionLogsView struct {
-	query   sessionlog.Query
-	rows    []sessionlog.Record
-	next    sessionlog.Cursor
-	more    bool
-	loading bool
-	err     string
+	query      sessionlog.Query
+	rows       []sessionlog.Record
+	next       sessionlog.Cursor
+	more       bool
+	loading    bool
+	err        string
+	matched    int64
+	total      int64
+	items      []sessionLogListItem
+	groupCount int
+	clockStamp sessionLogClockStamp
 
 	unavailable bool
 
@@ -79,7 +87,10 @@ type sessionLogsView struct {
 	selectedLive    bool
 
 	// The page.
-	search         text.Editor
+	search text.Editor
+	// searchField is the page's text field over search, bound when first declared.
+	searchField    ui.Field
+	searchBound    bool
 	appliedSearch  string
 	page           []sessionLogRow
 	loaded         bool
@@ -100,28 +111,43 @@ type sessionLogsView struct {
 
 	// The filters. query.Status, query.Protocol, query.Favorite, query.Since and
 	// query.Until are the applied form of these choices.
-	timeRange      sessionLogTimeRange
-	statusFilter   sessionlog.Status
-	protocolFilter sessionlog.Protocol
-	favoriteOnly   bool
-	filterMenu     sessionLogFilterMenu
-	// filterBounds are the three filter triggers' places, recorded while the page
-	// paints; the popup opens under the one whose menu is open.
-	filterBounds [3]ui.Rect
+	timeRange       sessionLogTimeRange
+	statusFilter    sessionlog.Status
+	protocolFilter  sessionlog.Protocol
+	favoriteOnly    bool
+	customStartDate string
+	customEndDate   string
+	customRangeHint string
+	filterMenu      sessionLogFilterMenu
+	// filterOpen is the open state of the page menu the open filter declares.
+	// The page closes it on Escape, Tab or a press away; the declaration then
+	// clears filterMenu.
+	filterOpen bool
+	moreMenu   bool
 
-	// Scrolling and the geometry the wheel is aimed at, recorded while painting.
-	scrollRows   float32
-	scrollEvents float32
-	dragging     sessionLogDragging
-	dragGrab     float32
-	tableBody    ui.Rect
-	eventsBody   ui.Rect
-	// rowCells holds one row's cell rectangles so painting a row does not
-	// allocate: the table appends its geometry to this reused slice.
-	rowCells []ui.Rect
+	// The record list is a page List: it owns its rows' identities, its scroll
+	// offset and its selection. rowsInit is set once the row functions are made,
+	// so a warm paint builds no closures; rowDecl is the record rows' builder.
+	// rowScope is the scope of the rows the last paint declared, which tells a
+	// key aimed at one of them from the page's other keys.
+	rowsList   ui.ListState
+	rowsInit   bool
+	rowDecl    func(ui.ListRow)
+	rowScope   gfx.Scope
+	tableWidth float32
+	// rowClicked records that the paint delivered a click on a record row, which
+	// opens it. The arrows and typing move the list's current row without
+	// opening the record.
+	rowClicked bool
+	// scrollRows mirrors the list's offset, recorded by the paint. It is not
+	// the authority: the List is, and a new query asks it to scroll to the top.
+	scrollRows float32
+	// resetEvents asks the detail panel's event list to scroll to the top at
+	// its next declaration.
+	resetEvents bool
 	// focusPending is a focus move requested by an event handler and delivered
 	// by the next paint, which is the only place a focus request may be made.
-	focusPending ui.ID
+	focusPending gfx.ID
 }
 
 // sessionLogsResult is one background query completion. Exactly one of page and
@@ -237,6 +263,9 @@ func (state *State) sessionLogWriteSettled(operation sessionlog.Operation, err e
 		state.reportSessionLogProblem("write", err)
 		view.statusText = state.messages.SessionLogs.WriteFailed
 		view.statusDanger = true
+		if operation.Kind == sessionlog.OpDeleteSelection && state.activeSection != sectionSessionLogs {
+			state.showActionError(state.messages.SessionLogs.Title, state.messages.SessionLogs.WriteFailed)
+		}
 	} else {
 		switch operation.Kind {
 		case sessionlog.OpSetFavorite:
@@ -266,16 +295,27 @@ func (state *State) sessionLogWriteSettled(operation sessionlog.Operation, err e
 					} else {
 						view.selected = view.rows[next].ID
 					}
-					view.focusPending = hitSessionLogsRowList.At(next)
+					if id := view.rowsList.RowID(state.sessionLogSelectedItemIndex()); !id.IsZero() {
+						view.focusPending = id
+					}
 				}
 				view.detailOpen = false
 				view.events = nil
 				view.eventsFor = ""
 				view.eventsLoad = false
 			}
+		case sessionlog.OpDeleteSelection:
+			view.statusDanger = false
+			view.statusText = state.messages.SessionLogs.ClearedUnfavorited
+			if operation.IncludeFavorites {
+				view.statusText = state.messages.SessionLogs.ClearedAll
+			}
 		}
 	}
 	state.sessionLogs.settings.requested = false
+	if err == nil && state.options.Group != nil {
+		state.options.Group.invalidateSessionLogViews()
+	}
 	if state.activeSection == sectionSessionLogs {
 		state.sessionLogs.view.dirty = true
 		state.invalidateWindow()
@@ -305,10 +345,30 @@ func (state *State) startSessionLog(session *Session, host Host) {
 		Account:   sessionLogText(state.login(host)),
 		Protocol:  sessionLogProtocol(host),
 		StartedAt: state.wallNow().UTC(),
+		Port:      sessionLogPort(host),
+	}
+	switch {
+	case host.ID == localHostID:
+		record.TargetKind = sessionlog.TargetLocal
+		record.Port = 0
+		if host.localShell != "" {
+			record.ShellName = sessionLogText(filepath.Base(host.localShell))
+		}
+	case session.shared || session.containerCommand != "":
+		record.TargetKind = sessionlog.TargetShared
+	default:
+		if saved, ok := state.hostByID(host.ID); ok && !host.tunnel {
+			record.CatalogID = saved.CatalogID
+			record.TargetKind = sessionlog.TargetSavedHost
+		}
+	}
+	if record.Protocol == sessionlog.ProtocolSerial {
+		record.Port = 0
 	}
 	session.logRecordID = id
 	session.logFinished = false
 	session.logStatus = sessionlog.StatusConnecting
+	session.logLastEvent = sessionlog.EventStarted
 	state.submitSessionLog(sessionlog.Operation{Kind: sessionlog.OpStart, Record: record, Wait: session.logBarrier})
 }
 
@@ -329,6 +389,10 @@ func (state *State) submitSessionLogEvent(session *Session, kind sessionlog.Even
 	if session == nil || session.logRecordID == "" || session.logFinished || !state.sessionLogsRecording() {
 		return
 	}
+	if (kind == sessionlog.EventHostKeyPrompt || kind == sessionlog.EventAuthenticating) && session.logLastEvent == kind {
+		return
+	}
+	session.logLastEvent = kind
 	state.submitSessionLog(sessionlog.Operation{
 		Kind: sessionlog.OpAppendEvent,
 		Wait: session.logBarrier,
@@ -370,6 +434,10 @@ func (state *State) journalConnectionEvent(session *Session, kind connectionEven
 		return
 	}
 	switch kind {
+	case connectionEventHostKeyPrompt:
+		state.submitSessionLogEvent(session, sessionlog.EventHostKeyPrompt, 0)
+	case connectionEventAuthenticating:
+		state.submitSessionLogEvent(session, sessionlog.EventAuthenticating, 0)
 	case connectionEventConnected:
 		// journalConnectionOutcome records it once the endpoint role is known.
 	case connectionEventClosed:
@@ -416,6 +484,9 @@ func (state *State) journalConnectionOutcome(session *Session, status sshconn.St
 			return
 		}
 		outcome, reason := sessionLogOutcome(status)
+		if session.disconnected {
+			outcome, reason = sessionlog.StatusEnded, sessionlog.ReasonUserClosed
+		}
 		state.finishSessionLog(session, outcome, reason)
 	}
 }
@@ -469,6 +540,7 @@ func (state *State) setSessionLogsEnabled(on bool) {
 // closeSessionLogs flushes pending rows and closes the journal. Call it after
 // the window's sessions are finalized: the queue drains before its store closes.
 func (state *State) closeSessionLogs() {
+	state.stopSessionLogCalendar()
 	if state.sessionLogs.done != nil {
 		select {
 		case <-state.sessionLogs.done:
@@ -494,7 +566,22 @@ func (state *State) closeSessionLogs() {
 // Late answers are dropped by generation, so typing or filtering never lets an
 // older result replace a newer one.
 func (state *State) refreshSessionLogs() {
+	state.refreshSessionLogsAt(true)
+}
+
+// refreshSessionLogsKeepingScroll refreshes a result whose order the change
+// cannot alter, such as a favourite or a delete, so the list does not jump back
+// to the top under the reader.
+func (state *State) refreshSessionLogsKeepingScroll() {
+	state.refreshSessionLogsAt(false)
+}
+
+func (state *State) refreshSessionLogsAt(resetScroll bool) {
 	view := &state.sessionLogs.view
+	if resetScroll {
+		state.resetSessionLogsScroll()
+	}
+	view.dirty = false
 	state.sessionLogs.requestGeneration++
 	view.loading = true
 	view.loadingMore = false
@@ -606,6 +693,7 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 			return
 		}
 		view.eventsLoad = false
+		view.eventsFor = result.eventsFor
 		view.events = result.events
 		view.eventsMore = false
 		if record, ok := state.sessionLogRecord(view.selected); ok {
@@ -641,9 +729,25 @@ func (state *State) applySessionLogsResult(result sessionLogsResult) {
 	}
 	view.next = result.page.Next
 	view.more = result.page.More
+	view.matched, view.total = result.page.Matched, result.page.Total
 	view.unavailable = false
 	view.err = ""
 	state.prepareSessionLogsView()
+	if view.detailOpen && view.selected != "" {
+		state.loadSessionLogEvents(view.selected)
+		state.prepareSessionLogDetail()
+	}
+}
+
+func (group *Group) invalidateSessionLogViews() {
+	group.mu.Lock()
+	members := append([]*State(nil), group.members...)
+	group.mu.Unlock()
+	for _, member := range members {
+		member.sessionLogs.view.dirty = true
+		member.sessionLogs.settings.requested = false
+		member.invalidateWindow()
+	}
 }
 
 // setSessionLogFavorite marks one record, without touching any other history.
@@ -688,11 +792,30 @@ func (state *State) sessionForLogRecord(id string) *Session {
 		return nil
 	}
 	for index := range state.sessions {
-		if state.sessions[index].logRecordID == id && !state.sessions[index].logFinished {
+		session := &state.sessions[index]
+		if session.logRecordID == id && (!session.logFinished || session.logStatus == sessionlog.StatusTrackingStopped && session.phase == sshconn.PhaseConnected) {
 			return &state.sessions[index]
 		}
 	}
 	return nil
+}
+
+func (state *State) sessionLogOwner(id string) (*State, *Session) {
+	if session := state.sessionForLogRecord(id); session != nil {
+		return state, session
+	}
+	if group := state.options.Group; group != nil {
+		group.mu.Lock()
+		defer group.mu.Unlock()
+		for _, member := range group.members {
+			if member != state {
+				if session := member.sessionForLogRecord(id); session != nil {
+					return member, session
+				}
+			}
+		}
+	}
+	return nil, nil
 }
 
 // sessionLogHostName is the bounded display name of a host: its label, or the
@@ -723,7 +846,7 @@ func sessionLogText(value string) string {
 
 // sessionLogProtocol maps the workbench's host protocol to the stored enum.
 func sessionLogProtocol(host Host) sessionlog.Protocol {
-	if host.ID == localHostID {
+	if host.isLocal() {
 		return sessionlog.ProtocolLocal
 	}
 	switch host.Protocol {
@@ -738,6 +861,16 @@ func sessionLogProtocol(host Host) sessionlog.Protocol {
 	default:
 		return sessionlog.ProtocolSSH
 	}
+}
+
+func sessionLogPort(host Host) uint16 {
+	if host.isLocal() || host.Protocol == protocolSerial {
+		return 0
+	}
+	if host.Port == 0 {
+		return host.defaultPort()
+	}
+	return host.Port
 }
 
 // broadcastSessionLogsEnabled tells every window of the process about a capture

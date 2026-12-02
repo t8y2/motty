@@ -7,22 +7,27 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/keymap"
 )
 
 // Command+Left, Command+Right and Command+Backspace used to be swallowed as
 // application chords, so a Mac user could not jump to either end of the command
-// line or clear it. On macOS they now reach the program as the Control chords
-// they stand for (Ctrl+A, Ctrl+E, Ctrl+U), in whichever keyboard mode the
-// program is in, full-screen programs included. Elsewhere Meta is the Super or
-// Windows key and the chords stay local, as do the chords that drive tabs and
-// copying.
+// line or clear it. On macOS they reach a shell that negotiated no keyboard
+// protocol as the Control chords they stand for (Ctrl+A, Ctrl+E, Ctrl+U). A
+// full-screen program does not read Ctrl+A and Ctrl+E as line ends (vim does
+// not), so it gets Home and End, and nothing for the delete. A program that
+// negotiated a keyboard protocol gets the real Super chord, which it can bind.
+// Other Command chords use Super encoding only after kitty negotiation,
+// including on non-macOS platforms.
 func TestTerminalCommandLineEditKeysReachTheProgram(t *testing.T) {
 	const alternateScreen = "\x1b[?1049h"
 	legacy := [3]string{"\x01", "\x05", "\x15"}
-	kitty := [3]string{"\x1b[97;5u", "\x1b[101;5u", "\x1b[117;5u"}
-	kittyPress := [3]string{"\x1b[97;5:1u", "\x1b[101;5:1u", "\x1b[117;5:1u"}
+	home := [3]string{"\x1b[H", "\x1b[F", ""}
+	applicationHome := [3]string{"\x1bOH", "\x1bOF", ""}
+	super := [3]string{"\x1b[1;9D", "\x1b[1;9C", "\x1b[127;9u"}
+	superPress := [3]string{"\x1b[1;9:1D", "\x1b[1;9:1C", "\x1b[127;9:1u"}
 	for _, test := range []struct {
 		name   string
 		say    string // what the program asks of the terminal before the keys
@@ -31,12 +36,13 @@ func TestTerminalCommandLineEditKeysReachTheProgram(t *testing.T) {
 		want   [3]string
 	}{
 		{"shell with the legacy keyboard", "", false, 0, legacy},
-		{"shell with kitty disambiguation", "\x1b[=1u", false, 1, kitty},
-		{"shell with kitty event types", "\x1b[=3u", false, 3, kittyPress},
-		{"full-screen program with the legacy keyboard", alternateScreen, true, 0, legacy},
-		{"full-screen program with kitty disambiguation", alternateScreen + "\x1b[=1u", true, 1, kitty},
-		{"full-screen program that reports every key", alternateScreen + "\x1b[=8u", true, 8, kitty},
-		{"full-screen program that reports every key and its event types", alternateScreen + "\x1b[=11u", true, 11, kittyPress},
+		{"shell with kitty disambiguation", "\x1b[=1u", false, 1, super},
+		{"shell with kitty event types", "\x1b[=3u", false, 3, superPress},
+		{"full-screen program with the legacy keyboard", alternateScreen, true, 0, home},
+		{"full-screen program with application cursor keys", alternateScreen + "\x1b[?1h", true, 0, applicationHome},
+		{"full-screen program with kitty disambiguation", alternateScreen + "\x1b[=1u", true, 1, super},
+		{"full-screen program that reports every key", alternateScreen + "\x1b[=8u", true, 8, super},
+		{"full-screen program that reports every key and its event types", alternateScreen + "\x1b[=11u", true, 11, superPress},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state, _, _, shell := liveSession(t)
@@ -62,8 +68,20 @@ func TestTerminalCommandLineEditKeysReachTheProgram(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := test.want
-			if defaultShortcutModifier() != ui.ModifierMeta {
-				want = [3]string{} // no Command key: the chords stay local
+			eventType := ""
+			if test.flags&2 != 0 {
+				eventType = ":1"
+			}
+			if keymap.Primary != gfx.ModifierMeta {
+				// Only macOS has a Command key; elsewhere Meta is the Super key,
+				// which a program receives only after negotiating kitty.
+				want = [3]string{}
+				if test.flags != 0 {
+					want = super
+					if test.flags&2 != 0 {
+						want = superPress
+					}
+				}
 			}
 			for i, chord := range []string{"cmd+left", "cmd+right", "cmd+backspace"} {
 				shell.input = nil
@@ -74,14 +92,23 @@ func TestTerminalCommandLineEditKeysReachTheProgram(t *testing.T) {
 					t.Errorf("%s sent %q, want %q", chord, got, want[i])
 				}
 			}
-			// Further modifiers and other keys are not line edits: nothing is sent.
-			for _, chord := range []string{"cmd+shift+left", "cmd+alt+backspace", "cmd+up", "cmd+delete"} {
+			// These are not line edits; kitty receives the original Super chords.
+			for _, key := range []struct{ chord, kitty string }{
+				{"cmd+shift+left", "\x1b[1;10%sD"},
+				{"cmd+alt+backspace", "\x1b[127;11%su"},
+				{"cmd+up", "\x1b[1;9%sA"},
+				{"cmd+delete", "\x1b[3;9%s~"},
+			} {
 				shell.input = nil
-				if err := session.Keys(chord); err != nil {
-					t.Fatalf("%s: %v", chord, err)
+				if err := session.Keys(key.chord); err != nil {
+					t.Fatalf("%s: %v", key.chord, err)
 				}
-				if got := string(shell.input); got != "" {
-					t.Errorf("%s sent %q, want nothing", chord, got)
+				want := ""
+				if test.flags != 0 {
+					want = fmt.Sprintf(key.kitty, eventType)
+				}
+				if got := string(shell.input); got != want {
+					t.Errorf("%s sent %q, want %q", key.chord, got, want)
 				}
 			}
 		})

@@ -83,16 +83,27 @@ func darwinSample(before, after darwinReading, elapsed time.Duration) Sample {
 }
 
 // StartDarwin samples a macOS host the way Start samples a Linux one.
-func StartDarwin(runner Runner, notify func(), seconds int) *Worker {
+func StartDarwin(runner Runner, notify func(), seconds int, selected ...Metrics) *Worker {
 	if !validInterval(seconds) {
 		seconds = 2
 	}
-	return startCommand(runner, notify, firstReadingTimeout, time.Duration(seconds)*time.Second+readingTimeout, darwinScript(seconds), kindDarwin)
+	script := darwinScript(seconds)
+	if len(selected) > 0 {
+		script = selectedDarwin(script, seconds, selection(selected))
+	}
+	return startCommand(runner, notify, firstReadingTimeout, time.Duration(seconds)*time.Second+readingTimeout, script, kindDarwin, selected...)
 }
 
 // StartDetailsDarwin is StartDetailsWithInterval for a macOS host.
-func StartDetailsDarwin(runner DetailRunner, notify func(), seconds int) *DetailsWorker {
-	return startDetails(runner, notify, seconds, detailsCommandDarwin)
+func StartDetailsDarwin(runner DetailRunner, notify func(), seconds int, selected ...Metrics) *DetailsWorker {
+	script := detailsCommandDarwin
+	if len(selected) > 0 {
+		if selection(selected)&(Disks|NetworkIO) == 0 {
+			return nil
+		}
+		script = selectedDetails(script, true, selection(selected))
+	}
+	return startDetails(runner, notify, seconds, script, selected...)
 }
 
 // top's first sample is not an interval's figure: its sys share ran well above
@@ -107,6 +118,12 @@ func StartDetailsDarwin(runner DetailRunner, notify func(), seconds int) *Detail
 // one), read from the <Link#> rows of netstat, which lose their address column
 // when the interface has none.
 //
+// The page size vm_stat's counters are in comes from vm_stat's own header, not
+// from hw.pagesize: a translated process (Rosetta) is told 4096 there while the
+// counters are still in the Mac's own pages, 16384 on Apple Silicon, which read
+// memory as a quarter of what it is. vm.pagesize is the fallback for an output
+// whose header cannot be read.
+//
 // Nothing here relies on word splitting of unquoted variables: the command may
 // be run by zsh, bash or dash as the login shell.
 const darwinCommand = `# motty-stats-darwin-v1
@@ -117,21 +134,13 @@ if [ "$(uname -s 2>/dev/null)" != Darwin ]; then
 	exit 0
 fi
 memsize=$(sysctl -n hw.memsize 2>/dev/null)
-pagesize=$(sysctl -n hw.pagesize 2>/dev/null)
+pagesize=$(sysctl -n vm.pagesize 2>/dev/null)
+[ -n "$pagesize" ] || pagesize=$(sysctl -n hw.pagesize 2>/dev/null)
 boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*{ sec = \([0-9]*\),.*/\1/p')
-[ -n "$memsize" ] && [ -n "$pagesize" ] && [ -n "$boot" ] || exit 1
+[ -n "$memsize" ] && [ -n "$boot" ] || exit 1
 emit() {
-	avail=$(vm_stat 2>/dev/null | awk -v ps="$pagesize" -v total="$memsize" '
-		/^Pages wired down:/ { wired = $4 + 0 }
-		/^Pages purgeable:/ { purgeable = $3 + 0 }
-		/^Anonymous pages:/ { anonymous = $3 + 0 }
-		/^Pages occupied by compressor:/ { compressed = $5 + 0 }
-		END {
-			used = (anonymous - purgeable + wired + compressed) * ps
-			if (used < 0) used = 0
-			if (used > total) used = total
-			printf "%d", (total - used) / 1024
-		}')
+	avail=$(vm_stat 2>/dev/null | awk -v ps="$pagesize" -v total="$memsize" '` + darwinMemoryAwk + `')
+	[ -n "$avail" ] || return 1
 	primary=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2; exit }')
 	traffic=$(netstat -ibn 2>/dev/null | awk -v primary="$primary" '` + darwinTrafficAwk + `')
 	now=$(date +%s)
@@ -155,8 +164,44 @@ loop() {
 		esac
 	done
 }
+gpu_probe() {
+	/usr/sbin/system_profiler SPDisplaysDataType -timeout 3 2>/dev/null | awk '
+		index($0, "Chipset Model:") {
+			name = $0
+			sub(/^.*Chipset Model:[[:space:]]*/, "", name)
+			gsub(/[[:space:]]+$/, "", name)
+			gsub(/[[:space:]]+/, " ", name)
+			if (name == "" || count >= 16) next
+			printf "gop-gpu-darwin %d\t%s\n", count, name
+			count++
+		}'
+}
+gpu_probe
 top -l 2 -s 1 -n 0 2>/dev/null | loop warm
 top -l 0 -s __INTERVAL__ -n 0 2>/dev/null | loop skip`
+
+// darwinMemoryAwk prints vm_stat's free bytes as KiB. The first line is where
+// vm_stat states the size of its own counters, and that is the page size to
+// multiply by; ps, the value sysctl reported, is only the fallback for an output
+// without one. Output that is missing a counter or a page size prints nothing,
+// so the caller reports no reading rather than a made-up one.
+const darwinMemoryAwk = `
+	NR == 1 {
+		for (i = 1; i < NF; i++) if ($i == "of" && $(i + 1) ~ /^[0-9]+$/) ps = $(i + 1) + 0
+		next
+	}
+	/^Pages wired down:/ { wired = $4 + 0; seen++ }
+	/^Pages purgeable:/ { purgeable = $3 + 0; seen++ }
+	/^Anonymous pages:/ { anonymous = $3 + 0; seen++ }
+	/^Pages occupied by compressor:/ { compressed = $5 + 0; seen++ }
+	END {
+		if (ps > 0 && seen == 4) {
+			used = (anonymous - purgeable + wired + compressed) * ps
+			if (used < 0) used = 0
+			if (used > total) used = total
+			printf "%d", (total - used) / 1024
+		}
+	}`
 
 // darwinTrafficAwk sums the received and sent bytes of the default route's
 // interface (primary), or of the ordinary network interfaces without one.
@@ -256,6 +301,75 @@ now=$(date +%s)
 printf 'info\t%s\t%s\t%s\t%s\n' "$cores" "$load" "$((now - boot))" "$(uname -r 2>/dev/null)"
 { mount 2>/dev/null; printf '__MOTTY_DF__\n'; df -Pk -l 2>/dev/null; } | awk '` + darwinDiskAwk + `'
 netstat -ibn 2>/dev/null | awk '` + darwinInterfaceAwk + `'
+# The addresses of those interfaces: ifconfig prints one block per interface,
+# the name at the start of the unindented line that opens it.
+ifconfig -a 2>/dev/null | awk '
+    /^[^ \t]/ { name = $1; sub(/:$/, "", name) }
+    name ~ /^lo/ { next }
+    $1 == "inet" || $1 == "inet6" {
+        address = $2; sub(/^addr:/, "", address); sub(/\/.*/, "", address); sub(/%.*/, "", address)
+        printf "netaddr\t%s\t%s\n", name, address
+    }
+'
+# The sockets macOS is listening on: netstat's LISTEN rows, whose local address
+# ends in .port. Ownership needs lsof, which an unprivileged reader cannot use
+# for another user's socket, so the process is left to the row.
+netstat -an -p tcp 2>/dev/null | awk '
+    $6 == "LISTEN" {
+        proto = $1; local = $4
+        host = local; sub(/\.[^.]*$/, "", host)
+        port = local; sub(/.*\./, "", port)
+        if (port !~ /^[0-9]+$/) next
+        if (host == "" || host == "*") host = "0.0.0.0"
+        printf "listen\t%s\t%s\t%s\t-\t0\n", proto, host, port
+        if (++count >= 64) exit
+    }'
+` + loginsCommand + darwinProcessesCommand + `
+`
+
+// darwinProcessesCommand is processesCommand for a Mac: top's neighbours in ps,
+// ordered by CPU, and the memory pools vm_stat counts. macOS keeps no buffer
+// cache of its own, so the page cache is the inactive and purgeable pages and
+// the buffers are zero; the free pages, that cache and nothing else are what the
+// host can hand out, which is the available figure. The page size comes from
+// vm_stat's own header, for the reason darwinMemoryAwk gives.
+const darwinProcessesCommand = `
+ps -Ao pid,pcpu,pmem,rss,comm -r 2>/dev/null | awk '
+	NR > 1 {
+		name = $5
+		for (i = 6; i <= NF; i++) name = name " " $i
+		printf "proc\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, name
+	}'
+procmem=$(sysctl -n hw.memsize 2>/dev/null)
+set -- $(sysctl -n vm.swapusage 2>/dev/null | awk '
+function kb(v,   n, u) {
+    n = v + 0; u = substr(v, length(v), 1)
+    if (u == "G") return n * 1024 * 1024
+    if (u == "M") return n * 1024
+    return n
+}
+{
+    for (i = 1; i <= NF; i++) {
+        if ($i == "total") total = kb($(i + 2))
+        if ($i == "free") free = kb($(i + 2))
+    }
+    printf "%d %d", total, free
+}')
+vm_stat 2>/dev/null | awk -v total="$procmem" -v swaptotal="${1:-0}" -v swapfree="${2:-0}" '
+	NR == 1 {
+		for (i = 1; i < NF; i++) if ($i == "of" && $(i + 1) ~ /^[0-9]+$/) page = $(i + 1) + 0
+		next
+	}
+	/^Pages free:/ { idle = $3 + 0 }
+	/^Pages inactive:/ { inactive = $3 + 0 }
+	/^Pages purgeable:/ { purgeable = $3 + 0 }
+	END {
+		if (page > 0 && total > 0) {
+			available = (idle + inactive + purgeable) * page
+			if (available > total) available = total
+			printf "mem\t%d\t%d\t%d\t0\t%d\t%d\t%d\n", total / 1024, available / 1024, idle * page / 1024, (inactive + purgeable) * page / 1024, swaptotal, swapfree
+		}
+	}'
 `
 
 func darwinScript(seconds int) string {

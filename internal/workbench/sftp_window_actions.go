@@ -1,13 +1,13 @@
 package workbench
 
 import (
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 )
 
-var sftpWindowActionIDs = [...]ui.ID{hitSFTPOpenEntry, hitSFTPDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPRename, hitSFTPChmod, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink}
+var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize}
 
-func sftpWindowActionIndex(id ui.ID) int {
+func sftpWindowActionIndex(id gfx.ID) int {
 	for i, action := range sftpWindowActionIDs {
 		if action == id {
 			return i
@@ -51,7 +51,7 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 	folder := w.folder(local)
 	selection := w.selection(local)
 	count, selected := selection.count, selection.index
-	add := func(id ui.ID, glyph uint8, label string) {
+	add := func(id gfx.ID, glyph uint8, label string) {
 		actions = append(actions, sftpWindowAction{sftpWindowActionIndex(id), glyph, label})
 	}
 	if count == 1 {
@@ -61,7 +61,16 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		if count == 1 && folder.rows[selected].entry.Mode.IsRegular() {
 			add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
 		}
-		add(hitSFTPSend, iconUpload, m.Tools.SendToServer)
+		add(hitSFTPSend, iconSFTPUpload, m.Tools.SendToServer)
+		if count > 0 {
+			if count == 1 {
+				add(hitSFTPRename, iconPencil, m.SFTPRename)
+			}
+			if localChmodEnabled() {
+				add(hitSFTPChmod, iconLock, m.SFTPPermissions)
+			}
+			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
+		}
 		return actions
 	}
 	add(hitSFTPDownload, iconDownload, m.SFTPDownload)
@@ -72,26 +81,47 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 			add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
 		}
 		add(hitSFTPRename, iconPencil, m.SFTPRename)
-		add(hitSFTPChmod, iconLock, m.SFTPPermissions)
+		if sftpOwnershipAvailable(&w.session, w.view) {
+			add(hitSFTPChown, iconWrench, m.SFTPOwnership)
+		}
 		if !entry.IsDir() && archiveKindOf(entry.Name) != archiveNone && w.session.host.System != sshconn.SystemWindows {
 			add(hitSFTPExtract, iconArchive, m.Tools.Extract)
 		}
 		if entry.IsDir() && !entry.IsLink() && w.session.host.System != sshconn.SystemWindows {
 			add(hitSFTPCompress, iconArchive, m.Tools.Compress)
 		}
+	}
+	if count > 0 {
+		add(hitSFTPChmod, iconLock, m.SFTPPermissions)
+		add(hitSFTPMove, iconFolderOpen, m.SFTPMove)
 		add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 	}
 	return actions
 }
 
-func (w *sftpWindow) fileAction(local bool, id ui.ID) {
-	defer w.window.Invalidate()
+func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
+	defer w.invalidate()
 	w.selectionChanged(local)
-	if w.browse.pending != nil || w.pendingLocal != "" || !local && (w.view.busy || !w.connected()) {
+	w.activeLocal, w.view.local = local, local
+	if id == hitSFTPCalculateDirectorySize {
+		w.owner.calculateSFTPDirectorySize(w.view)
+		return
+	}
+	if id == hitSFTPProperties {
+		folder := w.folder(local)
+		properties, ok := captureSFTPProperties(folder, local)
+		if !ok {
+			return
+		}
+		w.fileProperties.close()
+		w.fileProperties = properties
+		w.owner.calculateSFTPPropertiesSize(w.view, folder, &w.fileProperties)
+		return
+	}
+	if w.browse.pending != nil || w.pendingLocal != "" || local && w.view.localBusy || !local && (w.view.busy || !w.connected()) {
 		return
 	}
 	w.cancelDrag()
-	w.activeLocal, w.view.local = local, local
 	switch id {
 	case hitSFTPOpenEntry:
 		for i := range w.folder(local).rows {
@@ -117,6 +147,8 @@ func (w *sftpWindow) fileAction(local bool, id ui.ID) {
 		if !local {
 			w.owner.uploadSFTPDirectory(w.view)
 		}
+	case hitSFTPNewFile:
+		w.owner.openSFTPDialog(w.view, sftpDialogCreateFile)
 	case hitSFTPNewDirectory:
 		w.owner.openSFTPDialog(w.view, sftpDialogCreateDirectory)
 	case hitSFTPNewLink:
@@ -129,18 +161,39 @@ func (w *sftpWindow) fileAction(local bool, id ui.ID) {
 		} else {
 			w.owner.startExternalEdit(&w.session, w.view)
 		}
-	case hitSFTPRename:
+	case hitSFTPReveal:
+		if local {
+			w.owner.revealLocalSelected(w.view)
+		}
+	case hitSFTPOpenFolder:
+		if local && validLocalDirectory(w.view.lfolder.path) {
+			w.owner.openLocalFolder(w.view.lfolder.path)
+		}
+	case hitSFTPGoToLink:
 		if !local {
-			w.owner.openSFTPDialog(w.view, sftpDialogRename)
+			for _, row := range w.folder(false).rows {
+				if row.selected && sftpLinkJumpable(row.entry) {
+					w.navigate(false, sftpLinkDestination(w.folder(false).path, row.entry))
+					break
+				}
+			}
+		}
+	case hitSFTPRename:
+		w.owner.beginSFTPRename(w.view)
+	case hitSFTPMove:
+		if !local {
+			w.owner.openSFTPDialog(w.view, sftpDialogMove)
 		}
 	case hitSFTPChmod:
-		if !local {
+		if !local || localChmodEnabled() {
 			w.owner.openSFTPDialog(w.view, sftpDialogChmod)
 		}
-	case hitSFTPDelete:
-		if !local {
-			w.owner.openSFTPDialog(w.view, sftpDialogDelete)
+	case hitSFTPChown:
+		if !local && sftpOwnershipAvailable(&w.session, w.view) {
+			w.owner.openSFTPDialog(w.view, sftpDialogChown)
 		}
+	case hitSFTPDelete:
+		w.owner.openSFTPDialog(w.view, sftpDialogDelete)
 	case hitSFTPExtract:
 		if !local {
 			w.owner.openSFTPExtractDialog(w.view)

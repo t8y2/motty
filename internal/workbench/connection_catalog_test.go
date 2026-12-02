@@ -8,12 +8,37 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"motty/internal/i18n"
 	"motty/internal/sshconn"
 )
+
+// A state file that says nothing gets the default interval: a half-open
+// connection is otherwise discovered only by the next keystroke. "Off" is a
+// separate key, so choosing it can be told apart from never having chosen.
+func TestKeepAliveIsOnUnlessTheUserTurnedItOff(t *testing.T) {
+	cases := []struct {
+		name  string
+		saved savedState
+		want  time.Duration
+	}{
+		{name: "a state file that says nothing", want: 30 * time.Second},
+		{name: "a chosen interval", saved: savedState{ConnectionKeepAliveSeconds: 60}, want: 60 * time.Second},
+		{name: "the off choice", saved: savedState{ConnectionKeepAliveOff: true}, want: 0},
+		{name: "off wins over a stale interval", saved: savedState{ConnectionKeepAliveSeconds: 60, ConnectionKeepAliveOff: true}, want: 0},
+		{name: "an interval this build does not offer", saved: savedState{ConnectionKeepAliveSeconds: 45}, want: 30 * time.Second},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := connectionKeepAlive(test.saved); got != test.want {
+				t.Fatalf("connectionKeepAlive = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
 
 // writeTestIdentity saves an unencrypted ed25519 private key and returns its
 // path and fingerprint.
@@ -89,6 +114,15 @@ func TestWindowAndHeadlessCatalogResolveEveryHostToTheSameConnection(t *testing.
 		session := &Session{host: host}
 		want, wantValid := state.sshConfigFor(session, host)
 		want.Notify = nil
+		// The window prepares the hardware-key agent its connections sign
+		// through; the headless catalog has no window to prepare one.
+		want.SecurityKeyAgent = nil
+		// The window reads stored keys from its vault; this headless catalog has none.
+		if want.StoredKey == nil {
+			t.Fatalf("%s: the window's connection cannot read stored keys", host.Label)
+		}
+		want.StoredKey = nil
+		want.StoredCertificate = nil
 		other, found := Host{}, false
 		for _, candidate := range catalog.hosts {
 			if candidate.CatalogID == host.CatalogID {
@@ -118,7 +152,7 @@ func TestWindowAndHeadlessCatalogResolveEveryHostToTheSameConnection(t *testing.
 		t.Fatalf("Deep leaves by %+v with timeout %v and keep-alive %+v", config.Proxy, config.DialTimeout, config.KeepAlive)
 	}
 	inner, _ := catalog.hostByConnection("10.0.0.5", "deploy", 22)
-	if auth := catalog.authenticationFor(inner); auth.Methods != sshconn.AuthPublicKey || len(auth.IdentityFiles) != 1 || auth.IdentityFiles[0] != keyPath {
+	if auth := catalog.authenticationFor(inner); auth.Methods != sshconn.AuthPublicKey|sshconn.AuthKeyboardInteractive || !auth.RequirePublicKey || len(auth.IdentityFiles) != 1 || auth.IdentityFiles[0] != keyPath {
 		t.Fatalf("Inner signs in with %+v, want the key %s", auth, keyPath)
 	}
 }
@@ -174,5 +208,27 @@ func TestHeadlessServerReadsWhatTheWindowSaved(t *testing.T) {
 	allowed := catalog.agentHostList()
 	if len(catalog.hosts) != 2 || len(allowed) != 1 || allowed[0].Label != "Web" || allowed[0].Address != "web.example.com" {
 		t.Fatalf("hosts %d, opened %+v", len(catalog.hosts), allowed)
+	}
+}
+
+func TestKeepAliveUsesCountMaxByDefault(t *testing.T) {
+	catalog := hostCatalog{connectionKeepAlive: 30 * time.Second}
+	host := Host{Address: "example.com", Port: 22}
+	keepAlive := catalog.keepAliveFor(host)
+	if keepAlive.Interval != 30*time.Second {
+		t.Fatalf("Interval = %v, want 30s", keepAlive.Interval)
+	}
+	if keepAlive.Timeout != 0 {
+		t.Fatalf("Timeout = %v, want 0", keepAlive.Timeout)
+	}
+	if keepAlive.CountMax == nil || *keepAlive.CountMax != 3 {
+		t.Fatalf("CountMax = %v, want 3", keepAlive.CountMax)
+	}
+
+	// An interactive-only host keeps its liveness on the socket, so the same
+	// count becomes the TCP keepalive count as well.
+	interactive := catalog.keepAliveFor(Host{Address: "example.com", Port: 22, InteractiveOnly: true})
+	if !interactive.UseTCP || interactive.CountMax == nil || *interactive.CountMax != 3 {
+		t.Fatalf("interactive keepalive = %+v, want TCP with CountMax 3", interactive)
 	}
 }

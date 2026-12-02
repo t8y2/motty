@@ -1,0 +1,28 @@
+{
+  "Connections": [
+    {"ConnectionType": 25, "Name": "Lab"},
+    {
+      "ConnectionType": 1,
+      "Name": "win-e2e",
+      "Group": "Lab\\Desktop",
+      "Url": "win.e2e.example",
+      "RDP": {
+        "UserName": "alice",
+        "Domain": "CORP",
+        "Port": 3390,
+        "SafePassword": "t5mnLQOur5MXXvNoEHuDDA=="
+      }
+    },
+    {
+      "ConnectionType": 77,
+      "Name": "ssh-e2e",
+      "Group": "Lab\\Servers",
+      "Terminal": {
+        "Host": "ssh.e2e.example",
+        "HostPort": 2222,
+        "Username": "root",
+        "SafePassword": "vx9ULqtJDr07cm38vw95WA=="
+      }
+    }
+  ]
+}

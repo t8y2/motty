@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -28,7 +30,8 @@ type Phase uint8
 const (
 	// PhaseConnecting covers the TCP dial and the key exchange.
 	PhaseConnecting Phase = iota
-	// PhaseHostKeyPrompt waits for the user to trust or reject an unknown key.
+	// PhaseHostKeyPrompt waits for the user to accept or reject a new or
+	// changed host key.
 	PhaseHostKeyPrompt
 	// PhaseAuthenticating covers key and agent attempts, no input needed.
 	PhaseAuthenticating
@@ -52,6 +55,12 @@ var (
 	ErrAuthFailed       = errors.New("sshconn: authentication failed")
 	ErrDisconnected     = errors.New("sshconn: disconnected")
 	ErrKeepAliveTimeout = errors.New("sshconn: keepalive timed out")
+	// ErrTooManyAuthAttempts is the authentication failure of a server that
+	// ended the connection because the client offered too many keys. It is also
+	// ErrAuthFailed, so callers that only distinguish refused credentials keep
+	// working; a caller that can name the setting which avoids it tests this
+	// error first.
+	ErrTooManyAuthAttempts = errors.New("sshconn: too many authentication attempts")
 )
 
 // maxPasswordAttempts is how many passwords the user may try per method.
@@ -65,8 +74,12 @@ type HostKeyInfo struct {
 	Type string
 	// Fingerprint is the SHA256 fingerprint in the form OpenSSH prints.
 	Fingerprint string
-	// Known lists the fingerprints on file for this address when the key
-	// changed; it is empty for a first connection.
+	// Changed says the address has a trusted key of this type and the server
+	// presented a different one.
+	Changed bool
+	// Known lists the fingerprints on file for this address whose key type
+	// matches the presented key when Changed is set; it is empty for a first
+	// connection.
 	Known []string
 	// File is the known-hosts file that holds (or will hold) the entry.
 	File string
@@ -79,13 +92,15 @@ type Endpoint struct {
 	User string
 }
 
-// Authentication describes which credentials one endpoint may use. A zero
-// Methods value enables every supported SSH method; identity files and agent
-// use remain explicit fields.
+// Authentication describes which credentials one endpoint may use.
 type Authentication struct {
-	// Methods limits the SSH authentication methods offered. Zero enables every
-	// supported method for compatibility with callers that do not set a policy.
+	// Methods limits the SSH authentication methods offered. Zero uses the
+	// default methods. Kerberos is opt-in.
 	Methods AuthMethods
+	// RequirePublicKey permits other methods only after the server reports
+	// partial success for publickey. A rejected or unavailable key cannot fall
+	// back to a password or keyboard-interactive login.
+	RequirePublicKey bool
 	// IdentityFiles lists private keys to try. Nil means the default OpenSSH
 	// identities; an empty slice disables identity files.
 	IdentityFiles []string
@@ -93,8 +108,44 @@ type Authentication struct {
 	// default identities when IdentityFiles is nil.
 	AdditionalIdentityFiles []string
 	// Agent controls whether the running ssh-agent is offered.
-	Agent bool
+	Agent          bool
+	IdentitiesOnly bool
 }
+
+// Equal reports whether two endpoints would authenticate the same way: the
+// methods, identities and agent they offer. A connection authenticated under
+// one policy is not another endpoint's connection, so it must not stand in for
+// a login that endpoint is configured to make (and that the server may refuse).
+// Nil and empty identity lists differ: nil tries the default identities, empty
+// tries none.
+func (authentication Authentication) Equal(other Authentication) bool {
+	return authentication.Methods == other.Methods &&
+		authentication.RequirePublicKey == other.RequirePublicKey &&
+		authentication.Agent == other.Agent &&
+		authentication.IdentitiesOnly == other.IdentitiesOnly &&
+		equalIdentities(authentication.IdentityFiles, other.IdentityFiles) &&
+		equalIdentities(authentication.AdditionalIdentityFiles, other.AdditionalIdentityFiles)
+}
+
+func equalIdentities(left, right []string) bool {
+	return (left == nil) == (right == nil) && slices.Equal(left, right)
+}
+
+// SecurityKeyRequest names one hardware security-key identity the connection
+// has to use. Path is a file path, or a StoredKeyPrefix reference.
+type SecurityKeyRequest struct {
+	Path      string
+	PublicKey ssh.PublicKey
+}
+
+// StoredKeyPrefix starts the name of a private key that is not a file but is
+// kept by the application, which Config.StoredKey reads. An absolute path never
+// starts with it.
+const StoredKeyPrefix = "sshkey:"
+
+// IsStoredKey reports whether an entry of an identity list names a key kept by
+// the application and not a file.
+func IsStoredKey(ref string) bool { return strings.HasPrefix(ref, StoredKeyPrefix) }
 
 // AuthMethods is a bit set of SSH authentication methods.
 type AuthMethods uint8
@@ -103,6 +154,7 @@ const (
 	AuthPublicKey AuthMethods = 1 << iota
 	AuthKeyboardInteractive
 	AuthPassword
+	AuthKerberos
 	AuthAll = AuthPublicKey | AuthKeyboardInteractive | AuthPassword
 )
 
@@ -129,7 +181,10 @@ type Status struct {
 	// Version increases with every change, so a reader can tell cheaply
 	// whether anything happened since it last looked.
 	Version uint64
-	Phase   Phase
+	// ConnectionGeneration identifies this authenticated transport for its
+	// lifetime. Shared tabs keep the value of the connection they borrow.
+	ConnectionGeneration uint64
+	Phase                Phase
 	// Endpoint is the account currently being connected or authenticated.
 	Endpoint Endpoint
 	// EndpointRole distinguishes the final target from its jump hosts.
@@ -148,9 +203,27 @@ type Status struct {
 	ServerVersion string
 	// Method names how the user authenticated, once connected.
 	Method string
+	// SecurityKey is set while an ssh-agent is waiting for the user to touch
+	// or approve a hardware security key.
+	SecurityKey bool
 	// System is detected after authentication without writing to the user's
 	// interactive shell. It remains unknown when command sessions are refused.
 	System RemoteSystem
+	// SystemProvisional marks System as the identification string's guess
+	// rather than the host's own answer. A derivative shares its parent's
+	// OpenSSH, so the guess may name the distribution the host was built from
+	// instead of the one it is: it fills a blank, and never more than that.
+	SystemProvisional bool
+	// ProbeRefused reports that the server ended an established connection on
+	// the client's own optional command probes: the pty and shell it permits
+	// were evidently not the whole of what it accepts. The owner should retry
+	// with Config.InteractiveOnly, which is what such a server requires.
+	ProbeRefused bool
+	// ProbesAnswered reports that the server ran one of the client's optional
+	// command probes, so it permits command sessions. A close of such a
+	// connection is never a probe refusal, and neither is one of the host's
+	// later connections.
+	ProbesAnswered bool
 	// Negotiated is what the last endpoint agreed on, once its handshake is done.
 	Negotiated Negotiated
 	// Skipped names identity files not offered to the server: those the user
@@ -161,6 +234,8 @@ type Status struct {
 	Err error
 }
 
+var nextConnectionGeneration atomic.Uint64
+
 // KeepAliveConfig probes an established SSH connection for liveness. A zero
 // value is disabled and starts no timer or goroutine.
 type KeepAliveConfig struct {
@@ -168,7 +243,11 @@ type KeepAliveConfig struct {
 	// keepalive; zero disables it.
 	Interval time.Duration
 	// Timeout bounds each probe response. It must be positive when Interval is.
-	Timeout time.Duration
+	Timeout  time.Duration
+	CountMax *int
+	// UseTCP avoids SSH global requests on gateways that accept interactive
+	// traffic only. Non-TCP streams retain the request-based probe as a fallback.
+	UseTCP bool
 }
 
 // Config describes one connection attempt.
@@ -189,6 +268,17 @@ type Config struct {
 	// AdditionalIdentityFiles are tried after IdentityFiles (or the default
 	// identities when IdentityFiles is nil).
 	AdditionalIdentityFiles []string
+	// StoredKey reads the private key the application keeps for itself, named in
+	// the identity lists by a StoredKeyPrefix reference instead of a file path.
+	// It is called from the connection's goroutine, only after the host key is
+	// accepted. Nil means the application keeps none, and such a reference is
+	// skipped.
+	StoredKey func(ref string) ([]byte, error)
+	// StoredCertificate reads the OpenSSH user certificate the application keeps
+	// with the stored key ref. Nil, an empty slice, or a nil error with no
+	// certificate means the key has none, and it is offered on its own. Like
+	// StoredKey it is called only after the host key is accepted.
+	StoredCertificate func(ref string) ([]byte, error)
 	// Agent controls whether the running ssh-agent is offered. It is ignored
 	// when there is no agent to offer (see AgentAddress).
 	Agent bool
@@ -196,6 +286,13 @@ type Config struct {
 	// Windows a named pipe such as \\.\pipe\openssh-ssh-agent. Empty uses
 	// SSH_AUTH_SOCK, and on Windows the OpenSSH pipe when that is unset.
 	AgentAddress string
+	// SecurityKeyAgent prepares an agent for a hardware security key (an
+	// OpenSSH sk-* identity). It is called only after the host key is accepted,
+	// once for each security-key identity. The returned release is called when
+	// the connection closes; nil means nothing to release. Nil disables the
+	// preparation, and such a key then uses the default agent or is reported
+	// as skipped.
+	SecurityKeyAgent func(SecurityKeyRequest) (address string, release func(), err error)
 	// Authentication overrides the legacy identity, agent and password policy
 	// for individual endpoints. An endpoint not in the map uses the fields
 	// above and every supported authentication method.
@@ -212,7 +309,34 @@ type Config struct {
 	// hosts. Zero disables the timeout.
 	DialTimeout time.Duration
 	// KeepAlive optionally detects an unresponsive established connection.
-	KeepAlive KeepAliveConfig
+	KeepAlive         KeepAliveConfig
+	EndpointKeepAlive map[Endpoint]KeepAliveConfig
+	// InteractiveOnly keeps the connection to the interactive session alone:
+	// the client asks for the pty and the shell, and for nothing else. A
+	// gateway that permits only an interactive login ends the whole connection
+	// on a command session, a shell integration probe or a locale request, so
+	// none of those may be sent to one. The cost is that the host's system and
+	// default shell stay unknown, and that directories cannot be followed.
+	InteractiveOnly bool
+	// DeviceConsole says the interactive session is a network device's command
+	// line rather than a shell: one command line at a time, a prompt when it
+	// returns, no shell syntax and no exit status. The shell is reported as
+	// shellkind.Console. A device takes nothing beside its CLI, so this implies
+	// InteractiveOnly. A server whose identification string names a device
+	// vendor is treated the same way without it.
+	DeviceConsole bool
+	// PrimaryShell says this connection will carry an interactive shell, so the
+	// optional command sessions must not open before it. sshd sends the
+	// connection's login message (PAM's MOTD, pam_lastlog) to the first session
+	// channel and drops it for a command session: a probe that opens first
+	// consumes the user's login banner. With PrimaryShell the probes wait for
+	// OpenShell to accept its shell request (see ADR 0025).
+	PrimaryShell bool
+	// NoProbes keeps optional command sessions off this connection entirely.
+	// It is for a connection that carries one service of its own — a file
+	// transport, say — where a server may allow only that channel and where a
+	// probe could take its place.
+	NoProbes bool
 	// Algorithms sets what each endpoint negotiates, keyed by "host:port" as
 	// Endpoint formats it. An endpoint without an entry keeps the defaults.
 	Algorithms map[string]Algorithms
@@ -220,6 +344,10 @@ type Config struct {
 	// Status. It must be safe to call from any goroutine and must not block.
 	Notify func()
 }
+
+// interactiveOnly reports whether the connection is confined to its interactive
+// session: by the owner's choice, or because that session is a device CLI.
+func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.
 type Conn struct {
@@ -236,17 +364,38 @@ type Conn struct {
 	attempts   int
 	lastMethod string
 	closers    []io.Closer
+	// closersClosed is set by closeAuxiliary under mu: a closer registered
+	// afterwards is closed at once instead of waiting for a drain that already
+	// happened.
+	closersClosed bool
 	// disconnectErr records why an established connection was force-closed.
 	disconnectErr error
+	// disconnectLocal is true when the client itself closed the transport
+	// (such as a keepalive timeout or link change), so an aborted auxiliary
+	// probe must not be attributed to server refusal.
+	disconnectLocal bool
+	// tcpKeepAlive reports that the target transport is probed by the operating
+	// system's TCP keepalive instead of keepalive@openssh.com requests. It is
+	// written by the target handshake and read by the keepalive worker and the
+	// probe methods, always under mu.
+	tcpKeepAlive bool
+	// alive is the target transport's byte watcher, written by the target
+	// handshake and read by Verify under mu. It is what lets Verify tell a
+	// keepalive answer queued behind a transfer's data from one that never
+	// comes.
+	alive *aliveSocket
+	// verifySilence overrides verifyTimeout for tests; zero keeps the package
+	// bound.
+	verifySilence time.Duration
 
 	// x11 serves the X11 channels of the current client for every tab on it.
 	x11mu     sync.Mutex
 	x11client *ssh.Client
 	x11       *x11fwd.Hub
 
-	// agentClient is the local ssh-agent, dialed once for authentication and
-	// agent forwarding alike; agentForwardClient is the client whose
-	// "auth-agent@openssh.com" channels are already being served from it.
+	// agentClient is the local ssh-agent, dialed once for authentication;
+	// agentForwardClient is the client whose "auth-agent@openssh.com" channels
+	// are already being served, each over its own link to the agent.
 	agentmu            sync.Mutex
 	agentClient        agent.ExtendedAgent
 	agentForwardClient *ssh.Client
@@ -255,11 +404,31 @@ type Conn struct {
 	// the owner: it holds the client and the goroutine, and lives on, retired,
 	// while shares remain after its own tab has closed. A shared Conn has the
 	// owner it borrows from and no goroutine.
-	owner      *Conn
-	shares     []*Conn
-	retired    bool
-	terminated bool
-	doneOnce   sync.Once
+	owner         *Conn
+	shares        []*Conn
+	retired       bool
+	terminated    bool
+	listenPending chan struct{}
+	doneOnce      sync.Once
+	// pingPending is set while one global request of this transport is waiting
+	// for its answer, whichever code sent it. The SSH client answers global
+	// requests one at a time, so a second one would only queue behind the first.
+	pingPending atomic.Bool
+	// probeSince is when that request was sent, in Unix nanoseconds, so a probe
+	// can be judged by its own age rather than by how long a later one waited.
+	probeSince atomic.Int64
+
+	// probes tracks the optional command sessions opened beside the user's
+	// shell. It is shared by every tab on this transport, because the server's
+	// answer to one is about the connection, not the tab.
+	probes *auxiliaryProbes
+
+	// primary is closed once the interactive shell this connection is for has
+	// been accepted, or the connection ends without one. The optional probes
+	// wait on it so the login message reaches the shell, not a command session
+	// that sshd prints nothing for.
+	primary     chan struct{}
+	primaryOnce sync.Once
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and
@@ -282,9 +451,77 @@ type reply struct {
 // Dial starts connecting in the background and returns at once.
 func Dial(config Config) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
-	conn := &Conn{config: config, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	generation := nextConnectionGeneration.Add(1)
+	conn := &Conn{config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}), probes: newAuxiliaryProbes()}
+	if config.PrimaryShell {
+		conn.primary = make(chan struct{})
+	}
+	conn.status.ConnectionGeneration = generation
 	go conn.run()
 	return conn
+}
+
+// releasePrimaryShell lets the optional command sessions run. The interactive
+// shell has been accepted (or can no longer come), so the connection's login
+// message has already reached the session that was going to display it.
+func (conn *Conn) releasePrimaryShell() {
+	conn = conn.transport()
+	if conn.primary == nil {
+		return
+	}
+	conn.primaryOnce.Do(func() { close(conn.primary) })
+}
+
+// transport is the Conn that dialed the SSH connection: a tab sharing it has
+// no gate of its own, because the login message is the transport's.
+func (conn *Conn) transport() *Conn {
+	if conn.owner != nil {
+		return conn.owner
+	}
+	return conn
+}
+
+// waitPrimaryShell blocks until the shell this connection is for has been
+// accepted. A connection that never asked for one is not delayed.
+func (conn *Conn) waitPrimaryShell() {
+	conn = conn.transport()
+	if conn.primary == nil {
+		return
+	}
+	select {
+	case <-conn.primary:
+	case <-conn.ctx.Done():
+	}
+}
+
+// SessionClient returns the authenticated client for a session that is not the
+// connection's interactive shell: a command, a file transfer, a monitor. Such a
+// session waits until the shell has been accepted, because sshd gives the
+// connection's login message to the first session that starts a program and
+// drops it for anything but a shell (ADR 0025). It returns early, with the
+// error that ended the wait, when ctx or the connection is done.
+func (conn *Conn) SessionClient(ctx context.Context) (*ssh.Client, error) {
+	if gate := conn.transport(); gate.primary != nil {
+		// A tab sharing the transport also stops waiting when it lets go.
+		var own <-chan struct{}
+		if conn.ctx != nil {
+			own = conn.ctx.Done()
+		}
+		select {
+		case <-gate.primary:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-own:
+			return nil, ErrCanceled
+		case <-gate.ctx.Done():
+			return nil, ErrCanceled
+		}
+	}
+	client := conn.Client()
+	if client == nil {
+		return nil, errors.New("sshconn: not connected")
+	}
+	return client, nil
 }
 
 // Status returns the current snapshot.
@@ -315,13 +552,29 @@ func (conn *Conn) DialContext(ctx context.Context, network, address string) (net
 	return client.DialContext(ctx, network, address)
 }
 
+// IsChannelRefused reports whether err is the server declining to open an SSH
+// channel, which is how a server that disallows forwarding answers a forwarded
+// connection: administratively prohibited.
+func IsChannelRefused(err error) bool {
+	var refused *ssh.OpenChannelError
+	return errors.As(err, &refused) && refused.Reason == ssh.Prohibited
+}
+
+// IsRemoteForwardRefused reports whether err is the server declining a
+// tcpip-forward request, such as when AllowTcpForwarding is disabled or
+// PermitListen forbids the requested listener. The vendored ssh package reports
+// the refusal as a plain error (third_party/golang.org/x/crypto/ssh/tcpip.go),
+// so the text is the only thing to match; update this with that file.
+func IsRemoteForwardRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "tcpip-forward request denied by peer")
+}
+
 // Listen asks the authenticated SSH server to open one remote listener.
 func (conn *Conn) Listen(network, address string) (net.Listener, error) {
-	client := conn.Client()
-	if client == nil {
-		return nil, errors.New("sshconn: not connected")
-	}
-	return client.Listen(network, address)
+	return conn.ListenContext(context.Background(), network, address, nil)
 }
 
 // TrustHostKey answers a host-key prompt by accepting the key. With save the
@@ -450,6 +703,10 @@ func (endpoint Endpoint) address() string {
 func (conn *Conn) run() {
 	defer conn.finish()
 	defer conn.closeAuxiliary()
+	// A connection that ends before its shell opened (or one that never opens
+	// one) must not leave the optional probes waiting for a session that will
+	// not come.
+	defer conn.releasePrimaryShell()
 	err := conn.connect()
 	conn.mu.Lock()
 	client := conn.client
@@ -465,15 +722,28 @@ func (conn *Conn) run() {
 			<-keepAlive.done
 		}
 		closedErr := conn.closedError(waitErr)
+		// A gateway that permits only an interactive login answers the client's
+		// own probes by ending the transport. Whether a probe reports the refusal
+		// or the connection's own end is woken first is a race, so the reports
+		// get a bounded moment to name the cause. A client-initiated close
+		// (keepalive timeout or link change) aborts in-flight probes too, so it
+		// must not be mistaken for a server refusal.
+		probeRefused := closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
 		conn.update(func(status *Status) {
 			status.Phase = PhaseClosed
 			status.Err = closedErr
+			status.ProbeRefused = probeRefused
 		})
-		conn.endShares(closedErr)
+		conn.endShares(closedErr, probeRefused)
 		return
 	}
 	if conn.ctx.Err() != nil && !errors.Is(err, ErrHostKeyChanged) {
 		err = ErrCanceled
+		conn.mu.Lock()
+		if conn.disconnectErr != nil {
+			err = conn.disconnectErr
+		}
+		conn.mu.Unlock()
 	}
 	conn.update(func(status *Status) {
 		status.Phase = PhaseFailed
@@ -536,21 +806,31 @@ func (conn *Conn) connect() error {
 	conn.client = client
 	method := conn.lastMethod
 	conn.mu.Unlock()
+	// The banner names the distribution whose OpenSSH the host serves, and a
+	// derivative serves its parent's: Ubuntu or Debian here is a guess that the
+	// probe below corrects. Reporting it would badge the host as its parent
+	// until the answer arrives, so a guess that is about to be checked is not
+	// published at all.
+	guess := classifyBanner(serverVersion)
+	ask := !conn.config.interactiveOnly() && !conn.config.NoProbes && standardImplementation(serverVersion) &&
+		(guess == SystemUnknown || guess == SystemUbuntu || guess == SystemDebian)
 	conn.update(func(status *Status) {
 		status.Phase = PhaseConnected
 		status.ServerVersion = serverVersion
 		status.Method = method
-		status.System = classifyBanner(serverVersion)
+		if !ask {
+			status.System = guess
+			status.SystemProvisional = false
+		}
 	})
-	if system := conn.Status().System; standardImplementation(serverVersion) &&
-		(system == SystemUnknown || system == SystemUbuntu || system == SystemDebian) {
+	if ask {
 		go conn.detectSystem(client, serverVersion)
 	}
 	return nil
 }
 
 func (conn *Conn) detectSystem(client *ssh.Client, serverVersion string) {
-	system := detectRemoteSystem(client, serverVersion)
+	system, confirmed := conn.detectRemoteSystem(client, serverVersion)
 	if system == SystemUnknown || conn.ctx.Err() != nil {
 		return
 	}
@@ -560,9 +840,17 @@ func (conn *Conn) detectSystem(client *ssh.Client, serverVersion string) {
 		return
 	}
 	conn.status.System = system
+	conn.status.SystemProvisional = !confirmed
 	conn.status.Version++
 	conn.mu.Unlock()
 	conn.notify()
+}
+
+// tcpDialer leaves keepalive policy to the SSH transport. A zero KeepAlive
+// enables Go's implicit operating-system keepalive, which can time out before
+// the configured SSH probes and bypass the application's keepalive settings.
+func tcpDialer(timeout time.Duration) net.Dialer {
+	return net.Dialer{Timeout: timeout, KeepAlive: -1}
 }
 
 // dialTCP opens the first connection of a route: straight to the endpoint, or
@@ -572,7 +860,7 @@ func (conn *Conn) dialTCP(endpoint Endpoint) (net.Conn, error) {
 	if conn.config.Proxy.Uses(address) {
 		return conn.config.Proxy.DialAs(conn.ctx, conn.config.DialTimeout, address, endpoint.User)
 	}
-	dialer := net.Dialer{Timeout: conn.config.DialTimeout}
+	dialer := tcpDialer(conn.config.DialTimeout)
 	return dialer.DialContext(conn.ctx, "tcp", address)
 }
 
@@ -621,6 +909,7 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.status.ServerVersion = ""
 	conn.status.Method = ""
 	conn.status.System = SystemUnknown
+	conn.status.SystemProvisional = false
 	conn.status.Skipped = nil
 	conn.status.Err = nil
 	conn.mu.Unlock()
@@ -628,13 +917,45 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 }
 
 func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys) (*ssh.Client, string, error) {
+	keepAlive := conn.keepAliveFor(endpoint)
+	target := (Endpoint{Host: conn.config.Host, Port: conn.config.Port, User: conn.config.User}).normalized()
+	// Restricted gateways can end the transport on a global keepalive request;
+	// TCP probes detect a lost network path without sending SSH protocol traffic.
+	useTCP := keepAlive.UseTCP || conn.config.interactiveOnly() && endpoint.normalized() == target
+	tcpKeepAlive := useTCP && configureTCPKeepAlive(socket, keepAlive)
+	if endpoint.normalized() == target {
+		conn.mu.Lock()
+		conn.tcpKeepAlive = tcpKeepAlive
+		conn.mu.Unlock()
+	}
+	// Watch the bytes every SSH transport delivers, even one whose keepalive is
+	// off: a link change still asks Verify, and a busy transfer is evidence the
+	// transport is up whether or not the user asked for probes.
+	var monitored *aliveSocket
+	if !tcpKeepAlive {
+		monitored = &aliveSocket{Conn: socket, received: make(chan struct{}, 1)}
+		socket = monitored
+		if endpoint.normalized() == target {
+			conn.mu.Lock()
+			conn.alive = monitored
+			conn.mu.Unlock()
+		}
+	}
 	address := endpoint.address()
 	wanted := conn.config.Algorithms[address]
+	keyExchanges := wanted.KeyExchanges
+	if len(keyExchanges) == 0 {
+		keyExchanges = defaultKeyExchanges()
+	}
 	authentication := conn.authentication(endpoint)
+	if authentication.Methods&AuthKerberos != 0 && !KerberosAvailable {
+		socket.Close()
+		return nil, "", errors.New("Kerberos authentication is not available in this build")
+	}
 	clientConfig := &ssh.ClientConfig{
-		Config: ssh.Config{KeyExchanges: wanted.KeyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
+		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
-		Auth:   conn.authMethods(authentication),
+		Auth:   conn.authMethods(endpoint.Host, authentication),
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			return conn.verifyHostKey(known, hostname, remote, key)
 		},
@@ -644,6 +965,10 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		},
 		HostKeyAlgorithms: hostKeyAlgorithms(known.algorithms(address), wanted.HostKeys),
 		ClientVersion:     "SSH-2.0-Motty",
+	}
+
+	if authentication.RequirePublicKey {
+		clientConfig.AuthCallback = requirePublicKey
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is
@@ -659,7 +984,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	if negotiated, ok := negotiatedFrom(sshConn); ok {
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
 	}
-	return ssh.NewClient(sshConn, channels, requests), string(sshConn.ServerVersion()), nil
+	client := ssh.NewClient(sshConn, channels, requests)
+	if monitored != nil && keepAlive.Interval > 0 && keepAlive.CountMax != nil {
+		conn.startCountKeepAlive(client, monitored, keepAlive)
+	}
+	return client, string(sshConn.ServerVersion()), nil
 }
 
 func (conn *Conn) authentication(endpoint Endpoint) Authentication {
@@ -683,19 +1012,49 @@ func (conn *Conn) explain(err error) error {
 	switch {
 	case errors.Is(err, ErrCanceled), errors.Is(err, ErrHostKeyRejected), errors.Is(err, ErrHostKeyChanged):
 		return err
+	case containsTooManyAuthAttempts(err):
+		return &tooManyAuthAttemptsError{cause: err}
 	case status.Attempt >= maxPasswordAttempts || containsAuthFailure(err):
 		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
 	}
 	return err
 }
 
+// tooManyAuthAttemptsError keeps the server's own message while matching both
+// ErrTooManyAuthAttempts and ErrAuthFailed.
+type tooManyAuthAttemptsError struct{ cause error }
+
+func (err *tooManyAuthAttemptsError) Error() string { return err.cause.Error() }
+
+func (err *tooManyAuthAttemptsError) Unwrap() error { return err.cause }
+
+func (err *tooManyAuthAttemptsError) Is(target error) bool {
+	return target == ErrTooManyAuthAttempts || target == ErrAuthFailed
+}
+
 func containsAuthFailure(err error) bool {
 	message := err.Error()
-	return strings.Contains(message, "unable to authenticate") || strings.Contains(message, "no supported methods remain")
+	return strings.Contains(message, "unable to authenticate") ||
+		strings.Contains(message, "no supported methods remain") ||
+		containsTooManyAuthAttempts(err)
+}
+
+// containsTooManyAuthAttempts reports the disconnect OpenSSH servers send once
+// refused key offers reach MaxAuthTries. The message is the only signal: SSH has
+// no error code for it, and servers differ in capitalization.
+func containsTooManyAuthAttempts(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "too many authentication failures")
 }
 
 func (conn *Conn) addCloser(closer io.Closer) {
 	conn.mu.Lock()
+	if conn.closersClosed {
+		conn.mu.Unlock()
+		// The drain is over; releasing it here keeps "released with the
+		// connection" true even when Close races the probe's timeout.
+		closer.Close()
+		return
+	}
 	conn.closers = append(conn.closers, closer)
 	conn.mu.Unlock()
 }
@@ -705,6 +1064,7 @@ func (conn *Conn) closeAuxiliary() {
 	conn.mu.Lock()
 	closers := conn.closers
 	conn.closers = nil
+	conn.closersClosed = true
 	conn.mu.Unlock()
 	for index := len(closers) - 1; index >= 0; index-- {
 		closers[index].Close()

@@ -57,7 +57,7 @@ func TestRemoteImageSizeAndCreationSortNumericallyWithMissingValuesLast(t *testi
 	}
 }
 
-func TestRemoteSortPrecedesPaginationAndKeepsConfirmationTarget(t *testing.T) {
+func TestRemoteSortCoversWholeSnapshotAndKeepsConfirmationTarget(t *testing.T) {
 	state, _, _ := openRemoteToolsDialog(t)
 	state.remote.procs = nil
 	for i := 0; i < 30; i++ {
@@ -66,12 +66,20 @@ func TestRemoteSortPrecedesPaginationAndKeepsConfirmationTarget(t *testing.T) {
 	state.rebuildRemoteRows()
 	state.remote.procs[0].StartIdentity = "linux:12345678-1234-1234-1234-123456789abc:100001"
 	state.rebuildRemoteRows()
-	state.remote.selected, state.remote.page = remotetools.ProcessKey(state.remote.procs[0]), 2
-	state.Click(remoteTableHeaderID(remoteProcesses, 0))
-	if state.remote.rows[0].key != "971" || state.remote.page != 0 {
-		t.Fatal("PID sorted lexically, sorted only a page, or did not return to the first page")
+	state.remote.selected = remotetools.ProcessKey(state.remote.procs[0])
+	remoteToolsPaint(t, state)
+	if scroll := state.remote.tableScroll; scroll != nil {
+		scroll.ScrollTo(100)
 	}
-	state.Click(hitRemoteKill)
+	clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteProcesses, 0))
+	if state.remote.rows[0].key != "971" {
+		t.Fatal("PID sorted lexically or sorted only visible rows")
+	}
+	remoteToolsPaint(t, state)
+	if scroll := state.remote.tableScroll; scroll != nil && scroll.Offset != 0 {
+		t.Fatalf("sort did not return the table to the top: offset %g", scroll.Offset)
+	}
+	clickRemoteToolsAction(t, state, hitRemoteKill)
 	if state.modal != modalForm || !strings.Contains(state.form.description, "1000") {
 		t.Fatal("confirmation targeted a row index instead of the selected PID")
 	}
@@ -80,28 +88,28 @@ func TestRemoteSortPrecedesPaginationAndKeepsConfirmationTarget(t *testing.T) {
 
 func TestRemoteSortSurvivesRefreshAndIsRememberedForEachTab(t *testing.T) {
 	state, _, _ := openRemoteToolsDialog(t)
-	state.Click(remoteTableHeaderID(remoteProcesses, 1))
-	state.Click(remoteTableHeaderID(remoteProcesses, 1)) // username descending
+	clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteProcesses, 1))
+	clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteProcesses, 1)) // username descending
 	selectedOrder := state.remote.tableSort()
-	state.Click(hitRemoteIntervals.At(0))
+	clickRemoteToolsInterval(t, state, 0)
 	state.tickRemoteRefresh(5 * time.Second)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if state.remote.tableSort() != selectedOrder || state.remote.rows[0].cells[0] != "2211" {
 		t.Fatal("auto refresh reset the selected column or direction")
 	}
-	state.Click(hitRemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	for column := 0; column < remoteColumnCounts[remoteContainers]; column++ {
-		state.Click(remoteTableHeaderID(remoteContainers, column))
+		clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteContainers, column))
 		if order := state.remote.tableSort(); order.Column != column || order.Direction != components.TableSortAscending {
 			t.Fatal("Docker header did not start in ascending order")
 		}
-		state.Click(remoteTableHeaderID(remoteContainers, column))
+		clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteContainers, column))
 		if state.remote.tableSort().Direction != components.TableSortDescending {
 			t.Fatal("Docker header did not switch to descending")
 		}
 	}
-	state.Click(hitRemoteTabProcesses)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabProcesses)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if state.remote.tableSort() != selectedOrder {
 		t.Fatal("switching tabs discarded the process table's ordering")
@@ -120,6 +128,7 @@ func TestRemoteSortValueParsers(t *testing.T) {
 		{"1.5 GiB", remoteSizeBytes, 1.5 * (1 << 30), true}, {"900MB", remoteSizeBytes, 9e8, true}, {"N/A", remoteSizeBytes, 0, false},
 		{"About an hour ago", remoteCreatedAge, 3600, true}, {"Less than a second ago", remoteCreatedAge, 0, true},
 		{"3 months ago", remoteCreatedAge, 90 * 86400, true}, {"unknown", remoteCreatedAge, 0, false},
+		{"12.5MiB / 7.6GiB", remoteContainerMemoryBytes, 12.5 * (1 << 20), true}, {"—", remoteContainerMemoryBytes, 0, false},
 	} {
 		t.Run(fmt.Sprintf("%s/%v", test.value, test.want), func(t *testing.T) {
 			got, ok := test.parse(test.value)

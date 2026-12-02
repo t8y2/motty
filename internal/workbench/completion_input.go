@@ -7,6 +7,7 @@ import (
 
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
+	"motty/internal/pathcomp"
 )
 
 // A suggestion is proof about one echoed line, not permission to type into a
@@ -30,7 +31,7 @@ func (state *State) captureSuggestion(session *Session, line string) suggestionS
 
 func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	session := state.inputOwnerAfterDrain(snapshot.sessionID, snapshot.owner)
-	if session == nil || state.broadcast != 0 || state.historyClearing() || state.history.suggestOff {
+	if session == nil || state.broadcastOn() || state.historyClearing() || state.history.suggestOff {
 		return nil
 	}
 	t := session.term
@@ -43,7 +44,7 @@ func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	if len(t.rx) > 0 {
 		return nil
 	}
-	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})
+	line, ok := t.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
 	if !ok || line != snapshot.line || cmdhistory.Secret(line) {
 		return nil
 	}
@@ -69,12 +70,35 @@ func (state *State) sendSuggestion(session *Session, suffix string, fromCatalog 
 	}
 	// Draining again here could invalidate the proof after checking it. The
 	// owner was drained immediately above, and broadcasting is not permitted.
-	line, ok := session.term.recorder.Line(cmdhistory.TermScreen{Term: session.term.screen})
+	line, ok := session.term.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: session.term.screen})
 	if !ok {
 		return
 	}
-	if session.term.sendInput([]byte(suffix), false) {
+	if session.term.sendInput([]byte(suffix), false, true) {
 		session.term.suggestionPending = &suggestionEcho{line: line + suffix, token: session.term.folderToken, epoch: session.term.inputGuard.epoch}
+	}
+}
+
+// sendReplacement types a whole line in place of the text the prompt shows:
+// Ctrl+U deletes back to the start of the line, then the line is typed as the
+// user's own keys. Readline and zle bind Ctrl+U without any setup — it is the
+// key Command+Backspace already stands for at a shell prompt (see
+// term.CommandLineEdit) — and the caller proved a prompt with the cursor at the
+// end of its line, so no full-screen program sees the chord. Only a row that
+// named the typed text reaches here, a quick command's name, so what is deleted
+// is exactly the label that was matched.
+func (state *State) sendReplacement(session *Session, line string) {
+	if line == "" || len(line) > cmdhistory.MaxCommand || !utf8.ValidString(line) {
+		return
+	}
+	if strings.IndexFunc(line, unicode.IsControl) >= 0 {
+		return
+	}
+	input := make([]byte, 0, len(line)+1)
+	input = append(input, 0x15) // Ctrl+U: delete back to the start of the line.
+	input = append(input, line...)
+	if session.term.sendInput(input, false, true) {
+		session.term.suggestionPending = &suggestionEcho{line: line, token: session.term.folderToken, epoch: session.term.inputGuard.epoch}
 	}
 }
 
@@ -96,11 +120,37 @@ func (state *State) reconcileSuggestionEcho(session *Session) {
 		t.suggestionPending = nil
 		return
 	}
-	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})
+	line, ok := t.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
 	if !ok {
 		return
 	}
 	if line == pending.line || t.inputGuard.active && t.inputGuard.known && line == t.inputGuard.prefix {
 		t.suggestionPending = nil
+	}
+}
+
+// sendPathSuggestion types one path suffix into the session. The text came from
+// a directory listing, which a server may shape; pathcomp.SafeInsert is the last
+// check before it becomes input. The owner, line and prompt proof are the same
+// as for a catalog suggestion, so a stale list never types.
+func (state *State) sendPathSuggestion(session *Session, suffix string) {
+	body := suffix
+	if strings.HasPrefix(body, " ") {
+		// A bare path command has no separator after it yet; the completion
+		// supplies the one space and escapes the rest as usual.
+		body = body[1:]
+	}
+	if body == "" || len(body) > pathcomp.MaxLineBytes || !utf8.ValidString(body) {
+		return
+	}
+	if strings.IndexFunc(body, unicode.IsControl) >= 0 || !pathcomp.SafeInsert(body) {
+		return
+	}
+	line, ok := session.term.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: session.term.screen})
+	if !ok {
+		return
+	}
+	if session.term.sendInput([]byte(suffix), false, true) {
+		session.term.suggestionPending = &suggestionEcho{line: line + suffix, token: session.term.folderToken, epoch: session.term.inputGuard.epoch}
 	}
 }

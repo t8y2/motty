@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"motty/internal/keyidentity"
 )
 
 // testServer is a real SSH server on the loopback interface: it performs the
@@ -35,20 +37,34 @@ type testServer struct {
 	version    string // identification string; empty keeps SSH-2.0-GopTest
 	// oneChannel ends the connection when a second channel is opened, the way
 	// a restricted gateway does.
-	oneChannel  bool
-	port        uint16 // fixed port to listen on; zero picks one
-	direct      string // exact direct-tcpip destination; empty refuses forwarding
-	exec        func(string) (string, uint32)
+	oneChannel bool
+	port       uint16 // fixed port to listen on; zero picks one
+	direct     string // exact direct-tcpip destination; empty refuses forwarding
+	exec       func(string) (string, uint32)
+	// execChannel, when set, is handed the channel of an accepted system probe
+	// before its command runs, so a test can watch whether the client closes a
+	// session whose command is still running.
+	execChannel func(ssh.Channel)
 	remote      bool // permits loopback-only tcpip-forward requests
 	blockDirect bool // leaves direct-tcpip requests unanswered
 	// envFatal ends the connection on an env request, the way a gateway with a
 	// menu it starts itself may when the request is not one it implements.
-	envFatal  bool
+	envFatal bool
+	// execFatal ends the connection on an exec request, the way a gateway that
+	// permits only an interactive login does.
+	execFatal bool
 	request   func(*ssh.ServerConn, *ssh.Request)
 	connected func(*ssh.ServerConn)
 	// algorithms, when set, restricts what the server will negotiate, to stand
 	// in for an old device.
 	algorithms *ssh.Config
+	// pubKeyAuths, when set, restricts the public-key authentication algorithms
+	// the server accepts, to stand in for a server that refuses SHA-1 RSA.
+	pubKeyAuths []string
+	// maxAuthTries overrides the server's failed-authentication budget, to
+	// stand in for a server that gives up before every key is offered. Zero
+	// keeps the library's default.
+	maxAuthTries int
 
 	// shell, when set, runs for every session that asks for a shell, with the
 	// pty it requested. command handles exec requests. Without either every
@@ -104,6 +120,12 @@ func startServer(t *testing.T, configure func(*testServer)) *testServer {
 	config := &ssh.ServerConfig{ServerVersion: version}
 	if server.algorithms != nil {
 		config.Config = *server.algorithms
+	}
+	if len(server.pubKeyAuths) > 0 {
+		config.PublicKeyAuthAlgorithms = server.pubKeyAuths
+	}
+	if server.maxAuthTries > 0 {
+		config.MaxAuthTries = server.maxAuthTries
 	}
 	config.AddHostKey(server.hostKey)
 	if server.banner != "" {
@@ -470,6 +492,32 @@ func (h *harness) knownHosts() string {
 	return string(data)
 }
 
+// encryptedIdentity writes an OpenSSH private key locked with passphrase,
+// without the .pub file, and returns its path.
+func encryptedIdentity(t *testing.T, passphrase string) string {
+	t.Helper()
+	_, private := newPrivate(t)
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte(passphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(path, pemEncode(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// publicOf reads an identity file's public key without unlocking it.
+func publicOf(t *testing.T, path string) ssh.PublicKey {
+	t.Helper()
+	public, err := keyidentity.PublicKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return public
+}
+
 func writeKey(t *testing.T, dir string) (string, ssh.Signer) {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
@@ -528,22 +576,32 @@ type fakeShell struct {
 	term    string
 	cols    int
 	rows    int
+	pixelW  int
+	pixelH  int
+	modes   string // the pty request's encoded terminal modes
 	env     map[string]string
-	resizes [][2]int
+	resizes [][4]int // cols, rows, width and height in pixels, per window change
 	x11     *x11Request
 	// agentComments are the key comments the forwarded ssh-agent listed, once
 	// this session asked for agent forwarding and the server queried it.
 	agentComments []string
 }
 
-func (shell *fakeShell) state() (term string, cols, rows int, env map[string]string, resizes [][2]int) {
+func (shell *fakeShell) state() (term string, cols, rows int, env map[string]string, resizes [][4]int) {
 	shell.mu.Lock()
 	defer shell.mu.Unlock()
 	copied := map[string]string{}
 	for key, value := range shell.env {
 		copied[key] = value
 	}
-	return shell.term, shell.cols, shell.rows, copied, append([][2]int(nil), shell.resizes...)
+	return shell.term, shell.cols, shell.rows, copied, append([][4]int(nil), shell.resizes...)
+}
+
+// ptyPixels is the text area the pty request named, in pixels.
+func (shell *fakeShell) ptyPixels() (width, height int) {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	return shell.pixelW, shell.pixelH
 }
 
 // exit ends the session with a status the way sshd does.
@@ -578,6 +636,8 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			ssh.Unmarshal(request.Payload, &payload)
 			shell.mu.Lock()
 			shell.term, shell.cols, shell.rows = payload.Term, int(payload.Columns), int(payload.Rows)
+			shell.pixelW, shell.pixelH = int(payload.Width), int(payload.Height)
+			shell.modes = payload.Modes
 			shell.mu.Unlock()
 			request.Reply(true, nil)
 		case "x11-req":
@@ -594,7 +654,7 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			var payload struct{ Columns, Rows, Width, Height uint32 }
 			ssh.Unmarshal(request.Payload, &payload)
 			shell.mu.Lock()
-			shell.resizes = append(shell.resizes, [2]int{int(payload.Columns), int(payload.Rows)})
+			shell.resizes = append(shell.resizes, [4]int{int(payload.Columns), int(payload.Rows), int(payload.Width), int(payload.Height)})
 			shell.mu.Unlock()
 		case "auth-agent-req@openssh.com":
 			if !server.agentForward {
@@ -614,6 +674,10 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 				go server.shell(shell)
 			}
 		case "exec":
+			if server.execFatal {
+				conn.Close()
+				return
+			}
 			var payload struct{ Command string }
 			if err := ssh.Unmarshal(request.Payload, &payload); err != nil {
 				request.Reply(false, nil)
@@ -631,6 +695,9 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			if accepted {
 				started = true
 				if system {
+					if server.execChannel != nil {
+						server.execChannel(channel)
+					}
 					output, status := server.exec(payload.Command)
 					_, _ = channel.Write([]byte(output))
 					_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))

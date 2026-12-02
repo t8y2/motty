@@ -4,27 +4,41 @@ package i18n
 // keyword highlighting, snippets and broadcast input.
 type ToolsMessages struct {
 	// Color schemes.
-	SchemeGroup       string
-	SchemeDescription string
-	SchemeDefault     string
-	SchemeLookDark    string
-	SchemeLookLight   string
+	SchemeGroup             string
+	SchemeDescription       string
+	SchemeDefault           string
+	SchemeLookDark          string
+	SchemeLookLight         string
+	SchemeDark              string
+	SchemeLight             string
+	SchemeSearchPlaceholder string
+	SchemeNoMatches         string
+	SchemeDirHintFmt        string
+	SchemeQuickPicks        string
+	SchemeMoreFmt           string
+	SchemeAll               string
+	// SchemeSearchInFmt is the drawer's search placeholder: the search and how
+	// many schemes it searches, so the count needs no line of its own. The
+	// field's accessible name stays SchemeSearchPlaceholder.
+	SchemeSearchInFmt string
+	SchemeBuiltin     string
+	SchemeCommunity   string
+	SchemeMine        string
+	SchemeResultsFmt  string
 
 	// Keyword highlighting.
 	HighlightGroup               string
-	HighlightBuiltin             string
-	HighlightBuiltinDescription  string
-	HighlightCustom              string
-	HighlightCustomDescription   string
+	HighlightEnabled             string
+	HighlightEnabledDescription  string
+	HighlightRules               string
 	HighlightAdd                 string
 	HighlightImport              string
-	HighlightImportDescription   string
+	HighlightImportFormat        string
 	HighlightImportPickerTitle   string
 	HighlightImportNothing       string
 	HighlightImportAllSkippedFmt string
 	HighlightImportTooLarge      string
 	HighlightImportResultFmt     string
-	HighlightDelete              string
 	HighlightKindText            string
 	HighlightKindRegex           string
 	HighlightKindTextCase        string
@@ -32,9 +46,27 @@ type ToolsMessages struct {
 	HighlightDialogTitle         string
 	HighlightPattern             string
 	HighlightPatternPlaceholder  string
+	HighlightName                string
+	HighlightNamePlaceholder     string
+	HighlightRestoreDefault      string
+	HighlightTurnOnFmt           string
+	HighlightTurnOffFmt          string
+	HighlightHandleFmt           string
+	HighlightPresetURL           string
+	HighlightPresetError         string
+	HighlightPresetWarning       string
+	HighlightPresetSuccess       string
+	HighlightPresetInfo          string
+	HighlightPresetDebug         string
+	HighlightPresetTrace         string
+	HighlightPresetIPv4          string
+	HighlightPresetMAC           string
+	HighlightPresetUUID          string
+	HighlightPresetDateTime      string
 	HighlightRegex               string
 	HighlightCase                string
 	HighlightColor               string
+	HighlightCustomColor         string
 	HighlightErrorEmpty          string
 	HighlightErrorTooLong        string
 	HighlightErrorEverywhere     string
@@ -50,19 +82,77 @@ type ToolsMessages struct {
 
 	// Snippets.
 	SnippetsTitle             string
+	SnippetTip                string
+	SnippetPickerPlaceholder  string
+	SnippetPickerEmpty        string
+	SnippetPickerAdd          string
 	SnippetsPageDescription   string
 	SnippetEmpty              string
 	SnippetEmptySub           string
 	SnippetCountFmt           string
+	SnippetListScroll         string
 	SnippetColumnName         string
 	SnippetColumnShortcut     string
+	SnippetColumnGroup        string
+	SnippetFilterAll          string
+	SnippetFilterNone         string
+	SnippetGroupsManage       string
+	SnippetTreeToggle         string
+	SnippetTreeResize         string
+	SnippetTreeExpandAll      string
+	SnippetTreeCollapseAll    string
+	SnippetTreeSearch         string
+	SnippetFolderAdd          string
+	SnippetFolderMore         string
+	SnippetGroupsTitle        string
+	SnippetGroupsDescription  string
+	SnippetGroupCountFmt      string
+	SnippetGroupEmpty         string
+	SnippetGroupRename        string
+	SnippetGroupRenameTitle   string
+	SnippetGroupRenameField   string
+	SnippetGroupParentField   string
+	SnippetGroupParentRoot    string
+	SnippetGroupNameHint      string
+	SnippetGroupRenameSave    string
+	SnippetGroupRenameInvalid string
+	SnippetGroupConflict      string
+	SnippetGroupMissing       string
+	SnippetGroupDelete        string
+	SnippetGroupDeleteTitle   string
+	SnippetGroupDeleteBodyFmt string
+	SnippetGroupDeleteKeep    string
+	SnippetGroupDeletePurge   string
+	SnippetGroupPurgeBodyFmt  string
+	SnippetGroupDeleteConfirm string
+	SnippetGroupsClose        string
+	StatusGroupRenamedFmt     string
+	StatusGroupDeletedFmt     string
+	StatusGroupPurgedFmt      string
+	SnippetCountFilteredFmt   string
 	SnippetColumnCommand      string
+	SnippetSortAction         string
+	SnippetSortAscending      string
+	SnippetSortDescending     string
+	SnippetExpand             string
+	SnippetCollapse           string
+	SnippetMoveToGroup        string
+	SnippetMoveGroupTitle     string
+	SnippetMoveGroupField     string
+	SnippetMoveGroupRoot      string
+	SnippetMoveGroupConfirm   string
+	StatusSnippetMovedFmt     string
+	SnippetMoveUp             string
+	SnippetMoveDown           string
 	StatusSnippetRemovedFmt   string
 	SnippetAdd                string
 	SnippetEdit               string
 	SnippetSend               string
 	SnippetSendCurrent        string
 	SnippetDelete             string
+	SnippetDeleteTitle        string
+	SnippetDeleteBodyFmt      string
+	SnippetDeleteConfirm      string
 	SnippetDialogAddTitle     string
 	SnippetDialogEditTitle    string
 	SnippetName               string
@@ -70,6 +160,7 @@ type ToolsMessages struct {
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
 	SnippetRun                string
+	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string
 	SnippetShortcutRecording  string
@@ -77,14 +168,87 @@ type ToolsMessages struct {
 	SnippetShortcutInvalid    string
 	SnippetErrorName          string
 	SnippetErrorCommand       string
+	SnippetErrorTooLong       string
 	SnippetErrorTooMany       string
+	// SnippetDroppedFmt says how many snippets a restore could not keep
+	// because the list was already at its cap, and how many a workspace keeps.
+	SnippetDroppedFmt         string
 	SnippetSave               string
 	SnippetPaletteFmt         string
 	StatusSnippetSentFmt      string
 	StatusSnippetNoTerminal   string
 	StatusSnippetNotConnected string
+	// SnippetVarNote is the help beside the Command title of the snippet
+	// editor: how a variable is written in the command.
+	SnippetVarNote string
+	// Snippet dynamic variables.
+	SnippetVarTitle        string
+	SnippetVarDescFmt      string
+	SnippetVarHint         string
+	SnippetVarPreview      string
+	SnippetVarRun          string
+	SnippetVarRequired     string
+	SnippetVarPlaceholder  string
+	SnippetVarDefaultFmt   string
+	SendCommandLabel       string
+	SendCommandPlaceholder string
+	SendCommandButton      string
+	SendTargetCurrent      string
+	SendTargetAll          string
+	SendTargetChosen       string
+	SendRun                string
+	SendChosenFmt          string
+	SendTargetsPlaceholder string
+	SendTargetsEmpty       string
+	StatusSendSentFmt      string
+	StatusSendNoTarget     string
+	StatusSendChooseNone   string
+
+	// The strip of saved commands under the terminal.
+	CommandsAdd   string
+	CommandsClose string
+	// CommandsResize is the tooltip of the strip along the bar's inner edge that
+	// drags its width (side) or its rows (bottom); a double-click resets it.
+	CommandsResize string
+	// CommandsEmpty fills the bottom strip while no command exists.
+	CommandsEmpty string
+	// CommandsMoveLeft and CommandsMoveRight are the tooltips of the side bar's
+	// arrow, which moves it to the other side.
+	CommandsMoveLeft, CommandsMoveRight string
+	// CommandsBarShow is the label of the picker's quiet checkbox for that strip;
+	// CommandsBarHidden is that checkbox's tooltip while unticked. Neither names
+	// the strip: the UI uses the language's own word for saved commands.
+	CommandsBarHidden string
+	CommandsBarShow   string
+	// CommandsPlacement labels the picker's dock control, and
+	// CommandsPlaceBottom / CommandsPlaceSide name its two docks: the strip
+	// under the terminal or the sidebar beside it.
+	CommandsPlacement   string
+	CommandsPlaceBottom string
+	CommandsPlaceSide   string
+	// CommandsFilter is the tooltip of the group-filter button at the bar's left
+	// and the heading of the menu it opens.
+	CommandsFilter string
+	// CommandsUngrouped is the checkbox for commands with no group in the filter.
+	CommandsUngrouped string
+	// CommandsCollapse and CommandsExpand are the hints of a group's heading in
+	// the bar: it folds the group's commands away, or lists them again.
+	CommandsCollapse string
+	CommandsExpand   string
+	// CommandsShowAll checks every group in the filter; CommandsHideAll clears them.
+	CommandsShowAll string
+	CommandsHideAll string
+	// CommandsNoGroups is the disabled placeholder when no snippet has a group yet.
+	CommandsNoGroups string
+	// The bar's order: the tooltip of its order button, and the three orders that
+	// button offers.
+	CommandsSortRow     string
+	CommandsSortCreated string
+	CommandsSortName    string
+	CommandsSortGroup   string
 
 	// The categories of the settings page, and what each holds.
+	CatAppearance string
 	CatGeneral    string
 	CatTerminal   string
 	CatConnection string
@@ -99,8 +263,8 @@ type ToolsMessages struct {
 	PaddingCompact             string
 	PaddingNormal              string
 	PaddingRoomy               string
+	LineHeightRow              string
 	GutterRow                  string
-	GutterDescription          string
 	GutterOff                  string
 	GutterNumbers              string
 	GutterTime                 string
@@ -117,15 +281,32 @@ type ToolsMessages struct {
 	IntensePlain               string
 	CursorRow                  string
 	CursorDescription          string
+	CursorThicknessRow         string
+	CursorThin                 string
+	CursorNormal               string
+	CursorThick                string
+	CursorShapeRow             string
+	CursorShapeBlock           string
+	CursorShapeBar             string
+	CursorShapeUnderline       string
+	CursorProgramRow           string
+	CursorProgramDescription   string
 	ScrollbarLabel             string
 	CopyOnSelectRow            string
-	CopyOnSelectDescription    string
+	WordSeparatorsRow          string
+	WordSeparatorsDescription  string
+	WordSeparatorsPlaceholder  string
 	RightClickPasteRow         string
 	RightClickPasteDescription string
+	InputClickRow              string
+	InputClickDescription      string
 	LinkPlainClickRow          string
 	LinkPlainClickDescription  string
 	BellRow                    string
 	BellDescription            string
+	TabTitleConnection         string
+	TabTitleTerminal           string
+	TabTitleDirectory          string
 	TabTitleRow                string
 	TabTitleDescription        string
 	LatencyRow                 string
@@ -136,13 +317,18 @@ type ToolsMessages struct {
 	FontCurrentFmt          string
 	FontMissingFmt          string
 	FontPickerTitle         string
-	FontPickerDescription   string
 	FontPickerPlaceholder   string
 	FontPickerLoading       string
 	FontPickerEmpty         string
 	FontPickerSample        string
 	FontPickerSampleSymbols string
 	FontPickerConfirm       string
+
+	// The two weights an interface font is chosen by: the weight its main text
+	// is drawn at, the weight its bold text is drawn at, and the family's own.
+	FontWeightMain    string
+	FontWeightBold    string
+	FontWeightDefault string
 
 	// The fonts that draw what the terminal's font lacks.
 	FontFallbackRow         string
@@ -157,12 +343,20 @@ type ToolsMessages struct {
 	NotifyDescription string
 
 	// Pasting an image into a terminal on a server.
-	PasteImageRow         string
-	PasteImageDescription string
-	PasteImageUploading   string
-	PasteImageDoneFmt     string // the path on the server
-	PasteImageFailedFmt   string // the reason
-	PasteImageTooLarge    string
+	PasteImageRow           string
+	PasteImageDescription   string
+	PasteImageUploading     string
+	PasteImageDoneFmt       string // the path on the server
+	PasteImageFailedFmt     string // the reason
+	PasteImageTooLarge      string
+	PasteConfirmRow         string
+	PasteConfirmDescription string
+	PasswordHintRow         string
+	PasswordHintDescription string
+	CloseConfirmRow         string
+
+	// Closing a window that still has sessions.
+	CloseWindowConfirmRow string
 
 	// The outbound proxy.
 	ProxyRow                    string
@@ -195,6 +389,15 @@ type ToolsMessages struct {
 	HostProxyDialogTitle        string
 	HostProxyDialogDescription  string
 	HostProxyPasswordNotCarried string
+	// The host form's jump route row: whether the host is reached through
+	// another, and the way to add or edit that route.
+	HostJumpRow                           string
+	HostJumpDescriptionDirect             string
+	HostJumpDescriptionFmt                string // the jump host's label
+	HostJumpDescriptionUnsaved            string
+	HostJumpDescriptionUnavailable        string
+	HostJumpDescriptionUnavailableDesktop string
+	HostJumpDescriptionMissing            string
 
 	// A proxy command: a local program that carries a host's first connection.
 	ProxyCommand                   string
@@ -213,40 +416,112 @@ type ToolsMessages struct {
 	SearchEmptyFmt    string
 
 	// Importing sessions from other clients.
-	ImportSessions            string
-	ImportChooserTitle        string
-	ImportChooserBody         string
-	ImportGuide               string // the link to the docs on exporting from each client
-	ImportGuideURL            string
-	ImportPickerFmt           string // the client's name
-	ImportCanceled            string
-	ImportFailedFmt           string
-	ImportSummaryFmt          string // hosts, client, duplicates
-	ImportWarningKeysFmt      string
-	ImportWarningSkippedFmt   string
-	ImportWarningPasswords    string
-	ImportWarningCleartextFmt string // sessions whose file held readable passwords or keys
-	ImportWarningLoopback     string // a session aimed at 127.0.0.1 / localhost
+	ImportSessions               string
+	ImportChooserTitle           string
+	ImportChooserBody            string
+	ImportEncodingTitle          string
+	ImportEncodingBody           string
+	ImportEncodingSampleUTF8Fmt  string
+	ImportEncodingSampleGBFmt    string
+	ImportEncodingOneFile        string
+	ImportGuide                  string // the link to the docs on exporting from each client
+	ImportGuideURL               string
+	ImportPickerFmt              string // the client's name
+	ImportFolderPickerFmt        string // the client's name; it keeps sessions in a folder
+	ImportConfigFolderPickerFmt  string // the client's name; it keeps its data in a folder
+	ImportCanceled               string
+	ImportFailedFmt              string
+	ImportSummaryFmt             string // hosts, client, duplicates
+	ImportWarningKeysFmt         string
+	ImportWarningSkippedFmt      string
+	ImportWarningSkippedHostFmt  string // a skipped repeat: its label and address
+	ImportWarningPasswords       string
+	ImportWarningCleartextFmt    string // sessions whose file held readable passwords or keys
+	ImportWarningLoopback        string // a session aimed at 127.0.0.1 / localhost
+	ImportPasswordPreviewTitle   string
+	ImportPasswordPreviewBodyFmt string
+	// ImportConnectionsBodyFmt is the preview text for a source that carries no
+	// passwords: the host count and what stays out.
+	ImportConnectionsBodyFmt     string
+	ImportConnectionsOnly        string
+	ImportSavePasswords          string
+	ImportPasswordsSavedFmt      string
+	ImportPasswordConflictFmt    string
+	ImportHostSaveUnavailable    string
+	ImportPreviewStale           string
+	ImportHostSaveFailedFmt      string
+	ImportHostSaveRollbackFailed string
+
+	TabbyImportTitle          string
+	TabbyImportDescription    string
+	TabbyImportSave           string
+	TabbyImportSavedFmt       string
+	TabbyImportKeysSkippedFmt string
+
+	TabbyVaultTitle        string
+	TabbyVaultDescription  string
+	TabbyVaultOptional     string
+	TabbyVaultSkip         string
+	TabbyVaultPassword     string
+	TabbyVaultUnlock       string
+	TabbyVaultReadFailed   string
+	TabbyVaultUnlockFailed string
+	TabbyVaultPreviewFmt   string
+	TabbyVaultSave         string
 
 	// Broadcast input.
 	BroadcastStart            string
 	BroadcastStop             string
+	BroadcastScopeAll         string
+	BroadcastScopeTab         string
+	BroadcastGo               string
+	BroadcastEnd              string
+	BroadcastTip              string
+	BroadcastAllStart         string
+	StatusBroadcastAllOnFmt   string
 	StatusBroadcastOnFmt      string
 	StatusBroadcastOff        string
 	StatusBroadcastNeedsSplit string
+	StatusBroadcastWait       string
+	StatusBroadcastNeedsTwo   string
 
 	// Telnet and serial hosts.
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
+	ProtocolMosh           string
+	MoshHint               string
+	ErrMoshEncoding        string
+	ErrMoshForwarding      string
+	ErrMoshInteractive     string
+	MoshServerMissing      string
+	MoshLocaleMissing      string
+	MoshUDPUnreachable     string
+	MoshWaiting            string
+	MoshBootstrapFailedFmt string
+	// Eternal Terminal hosts: an SSH host whose terminal runs over etserver.
+	ProtocolET             string
+	ETHint                 string
+	FieldETPort            string
+	ErrETPort              string
+	ErrETForwarding        string
+	ErrETInteractive       string
+	ETServerMissing        string
+	ETBootstrapFailedFmt   string
+	ETUnreachableFmt       string
+	ETJumpUnsupported      string
 	FieldDevice            string
 	FieldDevicePlaceholder string
 	FieldLine              string
 	FieldLinePlaceholder   string
+	FieldBaudRates         string
 	FieldFlow              string
 	FlowNone               string
 	FlowHardware           string
 	FlowSoftware           string
+	FieldBackspace         string
+	BackspaceDEL           string
+	BackspaceCtrlH         string
 	PortsPicker            string
 	PortsNone              string
 	ErrSerialLine          string
@@ -255,68 +530,91 @@ type ToolsMessages struct {
 	SerialOpenedFmt        string
 
 	// File transfer over the terminal (ZMODEM).
-	TransferSentFmt           string
-	TransferReceivedFmt       string
-	TransferCancelled         string
-	TransferFailedFmt         string
-	TransferDeclined          string
-	TransferChooseFolderTitle string
-	TransferNoDownloads       string
-	TransferChooseFilesTitle  string
-	TransferTooManyFmt        string
-	TransferNotFileFmt        string
-	TransferTooBigFmt         string
-	TransferReceiveTitle      string
-	TransferSendTitle         string
-	TransferReceiveOfferFmt   string
-	TransferSendOfferFmt      string
-	TransferDecline           string
-	TransferChooseFiles       string
-	TransferChooseFolder      string
-	TransferToDownloads       string
+	TransferSentFmt               string
+	TransferReceivedFmt           string
+	TransferCancelled             string
+	TransferFailedFmt             string
+	TransferDeclined              string
+	TransferChooseFolderTitle     string
+	TransferNoDownloads           string
+	TransferChooseFilesTitle      string
+	TransferChooseSendFolderTitle string
+	TransferTooManyFmt            string
+	TransferNotFileFmt            string
+	TransferTooBigFmt             string
+	TransferReceiveTitle          string
+	TransferSendTitle             string
+	TransferReceiveOfferFmt       string
+	TransferSendOfferFmt          string
+	TransferDecline               string
+	TransferChooseFiles           string
+	TransferChooseFolder          string
+	TransferToFolderFmt           string
 
 	// The file panel.
-	CatFiles                        string
-	FilesPanelAutoOpen              string
-	FilesPanelAutoOpenDescription   string
-	FilesPanelPosition              string
-	FilesPanelPositionDescription   string
-	FilesPanelLeft, FilesPanelRight string
-	FilesMoveLeft, FilesMoveRight   string
-	FilesParallel                   string
-	FilesPathInput                  string
-	FilesPathStyle                  string
-	FilesPathDescription            string
-	FilesPathBreadcrumbs            string
-	FilesPathLabel                  string
-	FilesPathPlaceholder            string
-	FilesPathRequired               string
-	FilesPathErrorTitle             string
-	FilesPathNotFoundFmt            string
-	FilesPathFailedFmt              string
-	FilesFilterLabel                string
-	FilesFilterPlaceholder          string
-	FilesFilterClear                string
-	FilesFilterCountFmt             string
-	FilesBack                       string
-	FilesForward                    string
-	FilesRecent                     string
-	FilesLoadedIncompleteFmt        string
-	FilesLoadedFilterOnly           string
-	FilesLoadedLimitFmt             string
-	FilesLoadedSkippedFmt           string
-	FilesLoadedReadErrorFmt         string
-	FilesLoadedEmpty                string
-	FilesLoadedNoneVisible          string
-	FilesLoadedNoMatches            string
-	FilesLoadedMatchesHidden        string
-	FilesMore                       string
-	FilesShowHidden                 string
-	FilesHideHidden                 string
+	CatFiles                                       string
+	FilesPanelAutoOpen                             string
+	FilesDirectoryTree                             string
+	FilesPreviewLimit                              string
+	FilesPreviewLimitDescription                   string
+	FilesWindowOrder                               string
+	FilesWindowOrderDescription                    string
+	FilesWindowLocalLeft                           string
+	FilesWindowRemoteLeft                          string
+	FilesOpenMode                                  string
+	FilesOpenModeDescription                       string
+	FilesOpenWindow                                string
+	FilesOpenTab                                   string
+	PanelMoveLeft, PanelMoveRight, PanelMoveBottom string
+	FilesParallel                                  string
+	FilesPathInput                                 string
+	FilesPathStyle                                 string
+	FilesPathDescription                           string
+	FilesPathBreadcrumbs                           string
+	FilesPathLabel                                 string
+	FilesPathPlaceholder                           string
+	FilesPathRequired                              string
+	FilesPathErrorTitle                            string
+	FilesPathNotFoundFmt                           string
+	FilesPathFailedFmt                             string
+	FilesFilterLabel                               string
+	FilesFilterPlaceholder                         string
+	FilesFilterClear                               string
+	FilesFilterCountFmt                            string
+	FilesBack                                      string
+	FilesForward                                   string
+	FilesRecent                                    string
+	FilesLoadedIncompleteFmt                       string
+	FilesLoadedFilterOnly                          string
+	FilesLoadedLimitFmt                            string
+	FilesLoadedSkippedFmt                          string
+	FilesLoadedReadErrorFmt                        string
+	FilesLoadedEmpty                               string
+	FilesLoadedNoneVisible                         string
+	FilesLoadedNoMatches                           string
+	FilesLoadedMatchesHidden                       string
+	FilesMore                                      string
+	FilesShowHidden                                string
+	// Searching the folders below the current one by name.
+	FilesSearchSubfolders           string
+	FilesSearchPlaceholder          string
+	FilesSearchScanningFmt          string // matches, entries read
+	FilesSearchDoneFmt              string // matches, entries read
+	FilesSearchShownFmt             string // results shown
+	FilesSearchTruncated            string
+	FilesSearchFailedFmt            string // folders that could not be read
+	FilesSearchUnavailable          string
+	FilesSearchUnavailableFmt       string // the error
+	FilesSearchSearching            string
+	FilesSearchNoMatches            string
+	FilesRevealMissingFmt           string
 	FilesKeepTimes                  string
 	FilesKeepTimesDescription       string
 	FilesFollow                     string
 	FilesFollowDescription          string
+	FilesLocateTerminal             string
+	FilesLocateTerminalSkipped      string
+	FilesLocateTerminalMissing      string
 	FilesTerminalFollow             string
 	FilesTerminalFollowDescription  string
 	FilesTerminalFollowSkipped      string
@@ -330,6 +628,9 @@ type ToolsMessages struct {
 	FilesEditorNone                 string
 	FilesEditorVSCode               string
 	FilesEditorZed                  string
+	FilesEditorCustom               string
+	FilesEditorCustomDescription    string
+	FilesCustomEditorRemoteOnly     string
 	FilesEditorUnknownFmt           string
 	FilesEditorOpenFmt              string
 	FilesEditorOpenFailedTitleFmt   string
@@ -337,6 +638,16 @@ type ToolsMessages struct {
 	FilesEditorPortFmt              string
 	FilesEditorJump                 string
 	FilesEditorNotFound             string
+	FilesCustomEditor               string
+	FilesCustomEditorNotSet         string
+	FilesCustomEditorChoose         string
+	FilesCustomEditorClear          string
+	FilesCustomEditorPicker         string
+	FilesCustomEditorFilter         string
+	FilesCustomEditorPickerFailed   string
+	FilesCustomEditorInvalid        string
+	FilesCustomEditorSaved          string
+	FilesCustomEditorUnavailable    string
 	TipNewLink                      string
 	LinkTitle                       string
 	LinkName                        string
@@ -354,6 +665,9 @@ type ToolsMessages struct {
 	Extract                         string
 	ExtractTitle                    string
 	ExtractDescriptionFmt           string
+	ExtractCurrentDescriptionFmt    string
+	ExtractCurrentZipDescriptionFmt string
+	ExtractDirect                   string
 	ExtractFolder                   string
 	ExtractConfirm                  string
 	ExtractErrorFolder              string
@@ -399,22 +713,60 @@ type ToolsMessages struct {
 	DropTerminalUploadFmt           string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
+	DropDesktopFiles                string
+	DesktopFilesTitle               string
+	DesktopFilesOfferedFmt          string // count, size
+	DesktopFilesSkippedFmt          string // count, first path
+	DesktopFilesUnsupported         string
+	DesktopFilesClipboardOff        string
+	DesktopFilesNotReady            string
+	DesktopFilesNothing             string
+	DesktopFilesTooManyFmt          string // limit
+	DesktopFilesPendingFmt          string // count, size
+	DesktopFilesPendingUnknownFmt   string // count
+	DesktopFilesReceive             string
+	DesktopFilesPathTooLongFmt      string // path
+	DesktopFilesFailedFmt           string // error
+	DesktopFilesReceivedFmt         string // count, size
+	DesktopFilesReceivedSkippedFmt  string // count
+	DesktopFilesReceiveFailedFmt    string // error
 	LaunchTitle                     string
 	LaunchWarning                   string
 	LaunchDescriptionFmt            string
+	LaunchFilesDescriptionFmt       string // user@host:port
+	LaunchPasswordWarning           string
+	LaunchFTPUnsupported            string
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name
 	GeneralLogin                    string
-	GeneralLoginDescription         string
+	GeneralTrayIcon                 string
+	GeneralTrayIconDescription      string
 	GeneralClose                    string
-	GeneralCloseDescription         string
 	GeneralCloseTray                string
 	GeneralCloseQuit                string
+	GeneralKeepWindows              string
+	GeneralKeepWindowsDescription   string
+	GeneralKeepWindowsKeep          string
+	GeneralKeepWindowsDiscard       string
+	GeneralKeepWindowsAsk           string
+	QuitKeepWindowsTitle            string
+	QuitKeepWindowsDescription      string
+	QuitKeepWindowsKeep             string
+	QuitKeepWindowsDiscard          string
+	GeneralRelaunch                 string
+	GeneralRelaunchRaise            string
+	GeneralRelaunchNewWindow        string
 	GeneralUpdate                   string
 	GeneralUpdateDescription        string
 	GeneralUpdateCheck              string
+	GeneralUpdateDirectRetry        string
+	GeneralUpdateDirectRetryNote    string
 	GeneralUpdateDownload           string
+	GeneralUpdateSource             string
+	GeneralUpdateSourceDescription  string
+	GeneralUpdateSourceOfficial     string
+	GeneralUpdateSourceCNB          string
 	GeneralUpdateStartup            string
 	GeneralUpdateStartupDescription string
 	UpdateChecking                  string
@@ -428,28 +780,42 @@ type ToolsMessages struct {
 	UpdateSkip                      string
 	UpdateInstall                   string
 	UpdateInstallDescriptionFmt     string
+	UpdateDebDescriptionFmt         string
 	UpdateWhyNotUserInstall         string
 	UpdateWhyNotWritable            string
 	UpdateWhyTranslocated           string
 	UpdateWhySystemInstall          string
+	UpdateWhyNoPolkit               string
 	UpdateWhyNoPackage              string
+	UpdateWhyPackageUnknown         string
 	UpdateWhyUnsigned               string
 	GeneralUpdateInstall            string
+	UpdateNoticeDetail              string
+	UpdateNoticeAction              string
 	UpdateConfirmTitle              string
 	UpdateConfirmDescriptionFmt     string
 	UpdateConfirmSubmit             string
 	UpdateDownloadingTitleFmt       string
 	UpdateVerifying                 string
+	UpdateInstallingTitleFmt        string
+	UpdateInstalling                string
 	UpdateRestarting                string
 	UpdateFailedTitle               string
 	UpdateFailedBodyFmt             string
+	UpdateBlockedBySystem           string
 	UpdateOpenPage                  string
 	UpdateNoReleaseText             string
 	ActionSSHFmt                    string
 	ActionBrowserFmt                string
 	ActionFilesFmt                  string
+	ActionRevealFmt                 string
+	ActionReveal                    string
+	ActionRevealFailed              string
+	ActionRevealMissing             string
+	GoToLinkTarget                  string
 	ActionExtractFmt                string
 	ActionCopyFmt                   string
+	ActionDownloadFmt               string
 	DiagnosticsRow                  string
 	DiagnosticsDescription          string
 	DiagnosticsExport               string
@@ -458,6 +824,9 @@ type ToolsMessages struct {
 	DiagnosticsFailedFmt            string
 	PreviousCrashTitle              string
 	PreviousCrashBodyFmt            string
+	PreviousCrashReveal             string
+	PreviousCrashRevealFailed       string
+	PreviousCrashRevealMissing      string
 	CatBackup                       string
 	CatMCP                          string
 	BackupGroupFile                 string
@@ -520,6 +889,7 @@ type ToolsMessages struct {
 	SyncFailedFmt                   string
 	SyncErrUnauthorized             string
 	SyncErrNotFound                 string
+	SyncErrChanged                  string
 	SyncErrInsecure                 string
 	SyncAllowInsecureHTTP           string
 	SyncInsecureHTTPDescription     string
@@ -528,7 +898,32 @@ type ToolsMessages struct {
 	SyncErrAddress                  string
 	SyncConfigureS3                 string
 	SyncConfigureGist               string
+	SyncConfigureGitee              string
 	SyncErrTooLarge                 string
+	SyncScopeGroup                  string
+	SyncScopeDescription            string
+	SyncErrNothingSelected          string
+	SyncScopeHosts                  string
+	SyncScopeHostsDescription       string
+	SyncScopeSettings               string
+	SyncScopeSettingsDescription    string
+	SyncScopeNotes                  string
+	SyncScopeNotesDescription       string
+	SyncScopeSnippets               string
+	SyncScopeRoutes                 string
+	SyncScopeForwards               string
+	SyncScopeWorkspaces             string
+	SyncScopeWorkspacesDescription  string
+	SyncScopeCredentials            string
+	SyncScopeCredentialsDescription string
+	SyncScopeKeys                   string
+	SyncScopeKeysDescription        string
+	SyncScopeAI                     string
+	SyncScopeAIDescription          string
+	SyncScopeRules                  string
+	SyncScopeRulesDescription       string
+	SyncScopeKnownHosts             string
+	SyncScopeKnownHostsDescription  string
 	S3DialogTitle                   string
 	S3DialogDescription             string
 	S3Endpoint                      string
@@ -538,6 +933,7 @@ type ToolsMessages struct {
 	S3PathStyle                     string
 	S3LoginTitle                    string
 	S3LoginDescription              string
+	S3Next, S3Back, S3Stop          string
 	S3AccessKey                     string
 	S3Secret                        string
 	S3ErrFields                     string
@@ -547,9 +943,34 @@ type ToolsMessages struct {
 	GistID                          string
 	GistFile                        string
 	GistAPI                         string
+	GistTokenPlaceholder            string
+	GistErrBackupPassword           string
+	GistErrNoCLI                    string
+	GistErrCLISignedOut             string
 	GistErrFields                   string
 	GistErrTooLarge                 string
+	GiteeDialogTitle                string
+	GiteeDialogDescription          string
+	GiteeID                         string
+	GiteeErrTooLarge                string
+	SyncConfigureGitea              string
+	SyncConfigureGitLab             string
+	SyncConfigureCNB                string
+	GiteaDialogTitle                string
+	GiteaDialogDescription          string
+	GitLabDialogTitle               string
+	GitLabDialogDescription         string
+	CNBDialogTitle                  string
+	CNBDialogDescription            string
+	RepofileServer                  string
+	RepofileRepository              string
+	RepofileFile                    string
+	RepofileErrFields               string
+	RepofileErrRepository           string
 	MenuSaveOutput                  string
+	MenuEncoding                    string
+	EncodingTipFmt                  string
+	StatusEncodingFmt               string
 	MenuSearchSelection             string
 	OutputSaveTitle                 string
 	OutputSavedFmt                  string
@@ -561,6 +982,9 @@ type ToolsMessages struct {
 	RemoteMenu                      string
 	RemoteTitle                     string
 	RemoteDescriptionFmt            string
+	RemoteDockOpenWindow            string
+	RemoteDockSelectProcess         string
+	RemoteDockClose                 string
 	RemoteTabProcesses              string
 	RemoteTabContainers             string
 	RemoteTabImages                 string
@@ -580,6 +1004,7 @@ type ToolsMessages struct {
 	RemoteReniceDoneFmt             string
 	RemoteColSize                   string
 	RemoteColCreated                string
+	RemoteColSubnet                 string
 	RemoteColDriver                 string
 	RemoteColScope                  string
 	RemoteEmptyImages               string
@@ -602,155 +1027,267 @@ type ToolsMessages struct {
 	RemoteColMemory                 string
 	RemoteColTime                   string
 	RemoteColCommand                string
-	RemoteColName                   string
-	RemoteColImage                  string
-	RemoteColState                  string
-	RemoteColStatus                 string
-	RemoteColID                     string
-	RemoteRefresh                   string
-	RemoteAutoRefresh               string
-	RemoteAutoStart                 string
-	RemoteAutoStop                  string
-	RemoteRefreshIntervalFmt        string
-	RemoteDockerMissing             string
-	RemoteDockerMissingHint         string
-	RemoteTerminate                 string
-	RemoteForceKill                 string
-	RemoteStart                     string
-	RemoteStop                      string
-	RemoteRestart                   string
-	RemoteLogs                      string
-	RemoteEnterShell                string
-	RemoteErrNoShell                string
-	RemoteShellRequiresRunning      string
-	RemoteShellUnsupportedHost      string
-	RemoteRemove                    string
-	RemotePull                      string
-	RemotePullTitle                 string
-	RemotePullDescription           string
-	RemoteImageField                string
-	RemoteImagePlaceholder          string
-	RemoteBadImage                  string
-	RemoteCreate                    string
-	RemoteCreateVolumeTitle         string
-	RemoteCreateVolumeDescription   string
-	RemoteCreateNetworkTitle        string
-	RemoteCreateNetworkDescription  string
-	RemoteNameField                 string
-	RemoteBadName                   string
-	RemoteLoading                   string
-	RemoteLoadedFmt                 string
-	RemoteSearch                    string
-	RemoteSearchPlaceholder         string
-	RemoteSearchClear               string
-	RemoteSearchCountFmt            string
-	RemoteSearchLimited             string
-	RemoteEmptyContainers           string
-	RemoteErrUnsupportedFmt         string
-	RemoteErrNoDocker               string
-	RemoteErrFailedFmt              string
-	RemoteSnapshotCollectedFmt      string
-	RemoteSnapshotStaleFmt          string
-	RemoteRefreshRequired           string
-	RemoteProcessChanged            string
-	RemoteProcessUnverifiable       string
-	RemoteNeedSelection             string
-	RemoteSignalSentFmt             string
-	RemoteActionDoneFmt             string
-	RemoteConfirmTerminateTitle     string
-	RemoteConfirmKillTitle          string
-	RemoteConfirmProcessFmt         string
-	RemoteConfirmRemoveTitle        string
-	RemoteConfirmRemoveFmt          string
-	RemoteLogsFmt                   string
-	RemoteClose                     string
-	ExtEditButton                   string
-	ExtEditOpenedFmt                string
-	ExtEditSentFmt                  string
-	ExtEditSendFailedFmt            string
-	ExtEditBadFmt                   string
-	ExtEditRefused                  string
-	ExtEditOpenFailedFmt            string
-	ExtEditConflictTitle            string
-	ExtEditConflictDescriptionFmt   string
-	ExtEditReplace                  string
-	HostViewList                    string
-	HostViewGrid                    string
-	BgGroup                         string
-	BgRow                           string
-	BgRowNone                       string
-	BgRowSetFmt                     string
-	BgChoose                        string
-	BgRemove                        string
-	BgPickerTitle                   string
-	BgVisibility                    string
-	BgSubtle                        string
-	BgMedium                        string
-	BgStrong                        string
-	BgLoading                       string
-	BgErrFmt                        string
-	BgErrTooLarge                   string
-	BgErrTooManyPixels              string
-	BgErrFormat                     string
-	TabMoveBusy                     string
-	OTPField                        string
-	OTPPlaceholder                  string
-	OTPSavedPlaceholder             string
-	OTPRemovingPlaceholder          string
-	OTPRemove                       string
-	OTPScan                         string
-	OTPPaste                        string
-	ErrOTPPasteNoImage              string
-	OTPScanTitle                    string
-	OTPScanFilter                   string
-	OTPScannedFmt                   string
-	ErrOTPScanTooLarge              string
-	ErrOTPScanDimension             string
-	ErrOTPScanNotImage              string
-	ErrOTPScanNoCode                string
-	ErrOTPScanNotOTP                string
-	ErrOTPScanMigration             string
-	ErrOTPScanManyFmt               string
-	ErrOTPScanReadFmt               string
-	X11Forward                      string
-	X11UnavailableFmt               string
-	X11NoServerFmt                  string
-	X11UnreachableFmt               string
-	X11Refused                      string
-	X11HintMac                      string
-	X11HintWindows                  string
-	X11HintOther                    string
-	AgentForward                    string
-	AgentAccess                     string
-	AgentAccessNote                 string
-	AdvancedSession                 string
-	AdvancedAgents                  string
-	AgentForwardUnavailableFmt      string
-	OTPKeep                         string
-	ErrOTPInvalid                   string
-	ErrOTPNoVault                   string
-	ErrOTPLocked                    string
-	ErrOTPCheckFmt                  string
-	OTPSavedFmt                     string
-	OTPRemovedFmt                   string
-	AlgoField                       string
-	AdvancedOptions                 string
-	TransferField                   string
-	TransferAuto                    string
-	AlgoDefault                     string
-	AlgoCompatible                  string
-	AlgoCustom                      string
-	AlgoCustomField                 string
-	AlgoCustomPlaceholder           string
-	ErrAlgoRequired                 string
-	LoginCommandField               string
-	LoginCommandPlaceholder         string
-	ErrLoginCommand                 string
-	ErrAlgoUnknownFmt               string
-	AlgoWeakFmt                     string
-	AlgoNegotiatedFmt               string
-	UpdateFailedFmt                 string
-	LoginFailedFmt                  string
+	RemoteProcessDetails            string
+	RemoteProcessDetailsTitle       string
+	RemoteProcessPID                string
+	RemoteProcessParentPID          string
+	RemoteProcessUser               string
+	RemoteProcessState              string
+	RemoteProcessCPU                string
+	RemoteProcessMemory             string
+	RemoteProcessResidentMemory     string
+	RemoteProcessVirtualMemory      string
+	RemoteProcessElapsed            string
+	RemoteProcessCommand            string
+	RemoteProcessCommandLoading     string
+	RemoteProcessCommandSummary     string
+	RemoteProcessCommandTooLarge    string
+	RemoteProcessCollectedAt        string
+
+	RemoteProcessEnvironment            string
+	RemoteProcessEnvironmentName        string
+	RemoteProcessEnvironmentValue       string
+	RemoteProcessEnvironmentLoading     string
+	RemoteProcessEnvironmentEmpty       string
+	RemoteProcessEnvironmentTooLarge    string
+	RemoteProcessEnvironmentUnsupported string
+	RemoteProcessEnvironmentUnreadable  string
+	RemoteContainerDetails              string
+	RemoteContainerDetailsTitle         string
+	RemoteContainerOverview             string
+	RemoteContainerEnvironmentEmpty     string
+	RemoteContainerConfiguration        string
+	RemoteContainerConfigurationLoading string
+	RemoteContainerCreated              string
+	RemoteContainerCommand              string
+	RemoteContainerImageID              string
+	RemoteContainerRestartPolicy        string
+	RemoteContainerPorts                string
+	RemoteContainerNetworks             string
+	RemoteContainerMounts               string
+	RemoteContainerNetworkIO            string
+	RemoteContainerBlockIO              string
+	RemoteContainerPIDs                 string
+	RemoteContainerUsageFailedFmt       string
+
+	RemoteProcessCopyPID              string
+	RemoteProcessCopyUser             string
+	RemoteProcessCopyCommand          string
+	RemoteProcessStateReady           string
+	RemoteProcessStateRunning         string
+	RemoteProcessStateSleeping        string
+	RemoteProcessStateWaiting         string
+	RemoteProcessStateZombie          string
+	RemoteProcessStateStopped         string
+	RemoteProcessStatePaging          string
+	RemoteProcessStateIdle            string
+	RemoteProcessStateBlocked         string
+	RemoteProcessStateSuspended       string
+	RemoteProcessStateTerminated      string
+	RemoteProcessStateGrowing         string
+	RemoteProcessStateNotResponding   string
+	RemoteProcessStateUnknown         string
+	RemoteColName                     string
+	RemoteColImage                    string
+	RemoteColState                    string
+	RemoteColStatus                   string
+	RemoteColID                       string
+	RemoteColContainerMemory          string
+	RemoteRefresh                     string
+	RemoteAutoRefresh                 string
+	RemoteAutoStart                   string
+	RemoteAutoStop                    string
+	RemoteRefreshIntervalFmt          string
+	RemoteDockerMissing               string
+	RemoteDockerMissingHint           string
+	RemoteTerminate                   string
+	RemoteForceKill                   string
+	RemoteStart                       string
+	RemoteStop                        string
+	RemoteRestart                     string
+	RemoteLogs                        string
+	RemoteEnterShell                  string
+	RemoteErrNoShell                  string
+	RemoteShellRequiresRunning        string
+	RemoteShellUnsupportedHost        string
+	RemoteRemove                      string
+	RemotePull                        string
+	RemotePullTitle                   string
+	RemotePullDescription             string
+	RemoteImageField                  string
+	RemoteImagePlaceholder            string
+	RemoteBadImage                    string
+	RemoteExport                      string
+	RemoteExportTitle                 string
+	RemoteExportDescription           string
+	RemoteExportPathField             string
+	RemoteBadExportPath               string
+	RemoteCreate                      string
+	RemoteCreateVolumeTitle           string
+	RemoteCreateVolumeDescription     string
+	RemoteCreateNetworkTitle          string
+	RemoteCreateNetworkDescription    string
+	RemoteNameField                   string
+	RemoteBadName                     string
+	RemoteLoading                     string
+	RemoteLoadedFmt                   string
+	RemoteSearch                      string
+	RemoteSearchPlaceholder           string
+	RemoteSearchClear                 string
+	RemoteSearchCountFmt              string
+	RemoteSearchLimited               string
+	RemoteEmptyContainers             string
+	RemoteErrUnsupportedFmt           string
+	RemoteErrNoDocker                 string
+	RemoteErrFailedFmt                string
+	RemoteSnapshotCollectedFmt        string
+	RemoteSnapshotStaleFmt            string
+	RemoteRefreshRequired             string
+	RemoteProcessChanged              string
+	RemoteProcessUnverifiable         string
+	RemoteNeedSelection               string
+	RemoteSignalSentFmt               string
+	RemoteActionDoneFmt               string
+	RemoteConfirmTerminateTitle       string
+	RemoteConfirmKillTitle            string
+	RemoteConfirmProcessFmt           string
+	RemoteConfirmRemoveTitle          string
+	RemoteConfirmRemoveFmt            string
+	RemoteLogsFmt                     string
+	RemoteClose                       string
+	ExtEditButton                     string
+	ExtEditOpenedFmt                  string
+	ExtEditSentFmt                    string
+	ExtEditUnsentFmt                  string
+	ExtEditGoneFmt                    string
+	ExtEditSendFailedFmt              string
+	ExtEditBadFmt                     string
+	ExtEditTooLargeFmt                string
+	ExtEditRefused                    string
+	ExtEditOpenFailedFmt              string
+	ExtEditConflictTitle              string
+	ExtEditConflictDescriptionFmt     string
+	ExtEditReplace                    string
+	HostViewList                      string
+	HostViewGrid                      string
+	HostViewTree                      string
+	HostSort                          string
+	HostSortDone                      string
+	HostPrivacy                       string
+	HostPrivacyFields                 string
+	HostPrivacyName                   string
+	HostPrivacyAddress                string
+	HostPrivacyUser                   string
+	HostPrivacyHiddenHost             string
+	BgGroup                           string
+	BgRow                             string
+	BgRowNone                         string
+	BgRowSetFmt                       string
+	BgChoose                          string
+	BgRemove                          string
+	BgPickerTitle                     string
+	BgEnabled                         string
+	BgHideApplication                 string
+	BgHideApplicationDescription      string
+	BgVisibility                      string
+	BgLoading                         string
+	BgErrFmt                          string
+	BgErrTooLarge                     string
+	BgErrTooManyPixels                string
+	BgErrFormat                       string
+	TabMoveBusy                       string
+	OTPField                          string
+	OTPPlaceholder                    string
+	OTPSavedPlaceholder               string
+	OTPRemovingPlaceholder            string
+	OTPRemove                         string
+	OTPScan                           string
+	OTPPaste                          string
+	ErrOTPPasteNoImage                string
+	OTPScanTitle                      string
+	OTPScanFilter                     string
+	OTPScannedFmt                     string
+	ErrOTPScanTooLarge                string
+	ErrOTPScanDimension               string
+	ErrOTPScanNotImage                string
+	ErrOTPScanNoCode                  string
+	ErrOTPScanNotOTP                  string
+	ErrOTPScanMigration               string
+	ErrOTPScanManyFmt                 string
+	ErrOTPScanReadFmt                 string
+	X11Forward                        string
+	X11UnavailableFmt                 string
+	X11NoServerFmt                    string
+	X11UnreachableFmt                 string
+	X11Refused                        string
+	X11HintMac                        string
+	X11HintWindows                    string
+	X11HintOther                      string
+	AgentForward                      string
+	InteractiveOnly                   string
+	DeviceConsole                     string
+	AgentAccess                       string
+	AgentAccessNote                   string
+	IdentitiesOnly                    string
+	IdentitiesOnlyNote                string
+	AdvancedSession                   string
+	AdvancedAgents                    string
+	AgentForwardUnavailableFmt        string
+	OTPKeep                           string
+	ErrOTPInvalid                     string
+	ErrOTPNoVault                     string
+	ErrOTPLocked                      string
+	ErrOTPCheckFmt                    string
+	OTPSavedFmt                       string
+	OTPRemovedFmt                     string
+	AlgoField                         string
+	AdvancedOptions                   string
+	TransferField                     string
+	TransferAuto                      string
+	AlgoDefault                       string
+	AlgoCompatible                    string
+	AlgoCustom                        string
+	AlgoCustomField                   string
+	AlgoCustomPlaceholder             string
+	ErrAlgoRequired                   string
+	LoginCommandField                 string
+	LoginCommandPlaceholder           string
+	ErrLoginCommand                   string
+	LoginCommandPolicyField           string
+	LoginPasswordField                string
+	LoginPasswordPlaceholder          string
+	LoginCommandStopOnError           string
+	LoginCommandContinueOnError       string
+	LoginCommandStepSuccessFmt        string
+	LoginCommandStepFailedStopFmt     string
+	LoginCommandStepFailedContinueFmt string
+	LoginCommandOutputFmt             string
+	LoginCommandAbortDisconnectFmt    string
+	LoginCommandAbortTimeoutFmt       string
+	LoginCommandAbortPromptFmt        string
+	IdleKeepAliveHeading              string
+	IdleKeepAliveField                string
+	IdleKeepAliveOff                  string
+	IdleKeepAliveOneMinute            string
+	IdleKeepAliveFiveMinutes          string
+	IdleKeepAliveTenMinutes           string
+	IdleKeepAliveCustom               string
+	IdleKeepAliveCustomInterval       string
+	IdleKeepAliveUnitSeconds          string
+	IdleKeepAliveUnitMinutes          string
+	IdleKeepAliveInputField           string
+	IdleKeepAliveInputCR              string
+	IdleKeepAliveInputNUL             string
+	IdleKeepAliveInputCustom          string
+	IdleKeepAliveCustomInput          string
+	IdleKeepAliveCustomPlaceholder    string
+	ErrIdleKeepAliveInterval          string
+	ErrIdleKeepAliveInput             string
+	ErrAlgoUnknownFmt                 string
+	AlgoWeakFmt                       string
+	AlgoNegotiatedFmt                 string
+	UpdateFailedFmt                   string
+	LoginFailedFmt                    string
 
 	// The file list's configurable columns and default download destination.
 	FilesColumns                         string
@@ -766,6 +1303,7 @@ type ToolsMessages struct {
 	FilesColumnsReset                    string
 	FilesColumnsClose                    string
 	FilesDownloadDirectory               string
+	FilesResizeColumn                    string
 	FilesDownloadAskDescription          string
 	FilesDownloadCurrentFmt              string
 	FilesDownloadChoose                  string
@@ -775,4 +1313,11 @@ type ToolsMessages struct {
 	FilesDownloadDirectorySavedFmt       string
 	FilesDownloadAskSaved                string
 	FilesDownloadDirectoryUnavailableFmt string
+
+	FilesTransferAutoOpen                               string
+	FilesClearCompleted, FilesClearCompletedDescription string
+
+	FilesPanelGroup  string
+	FilesWindowGroup string
+	FilesCommonGroup string
 }

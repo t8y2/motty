@@ -1,0 +1,51 @@
+# End to end: the Deploy-to-hosts dialog's host list scrolls with the wheel and
+# shows a scrollbar, so hosts below the room it has are reachable (issue #1934).
+#
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/deploy_key_scroll_e2e.txt
+#
+# lang: en
+resize 1400 900
+settle 600
+click id:shell/import-menu
+settle 600
+openfiles tools/e2e/fixtures/deploy_key_many_hosts.json
+click "Import Catalog"
+settle 1200
+click "Keychain"
+settle 300
+click "Add Key"
+click "Paste Private Key"
+settle 300
+type -----BEGIN OPENSSH PRIVATE KEY-----
+key enter
+type b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+key enter
+type QyNTUxOQAAACAwkhSpAVaoBwyStIj8e+A5IMlqD6RdMjQ/9n5au2mlqAAAAJDBQ+USwUPl
+key enter
+type EgAAAAtzc2gtZWQyNTUxOQAAACAwkhSpAVaoBwyStIj8e+A5IMlqD6RdMjQ/9n5au2mlqA
+key enter
+type AAAECalp/u8g6u0e09J/z7aZ+8gmdO0HW++911+VNxIsFwQDCSFKkBVqgHDJK0iPx74Dkg
+key enter
+type yWoPpF0yND/2flq7aaWoAAAACnBhc3RlZEBlMmUBAgM=
+key enter
+type -----END OPENSSH PRIVATE KEY-----
+key enter
+key tab
+type deploy key
+click "Add"
+settle 500
+click "More"
+settle 300
+click "Deploy to Hosts…"
+settle 600
+# The last host is below the room the dialog gives the list: it is not reachable
+# until the wheel scrolls the list, and the list shows its bar while it can scroll.
+move 700 600
+scroll 700 600 0 3000
+settle 400
+shot /tmp/deploy-scroll-1.png
+find "web-30"
+click checkbox:web-30
+settle 200
+expect state checkbox:web-30 checked

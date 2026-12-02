@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/highlight"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -28,7 +28,7 @@ func TestHighlightColorsTheMatchedWordsAndKeepsEveryOtherCell(t *testing.T) {
 	if entry.text != "ok: Permission denied now" {
 		t.Fatalf("text = %q", entry.text)
 	}
-	green, red := ui.RGB(140, 230, 168), ui.RGB(255, 150, 150)
+	green, red := gfx.RGB(140, 230, 168), gfx.RGB(255, 150, 150)
 	colorAt := func(column int32) any {
 		for _, run := range entry.runs {
 			if column >= run.Column && column < run.Column+run.Cells {
@@ -51,9 +51,27 @@ func TestHighlightColorsTheMatchedWordsAndKeepsEveryOtherCell(t *testing.T) {
 	}
 }
 
+func TestBuiltinLogLevelsTakeTheirTerminalColors(t *testing.T) {
+	for _, test := range []struct {
+		level string
+		color highlight.Color
+	}{
+		{"TRACE", highlight.Magenta},
+		{"DEBUG", highlight.Blue},
+		{"INFO", highlight.Green},
+		{"WARN", highlight.Yellow},
+		{"ERROR", highlight.Red},
+	} {
+		entry := buildWith(t, test.level+" job", highlight.Builtin())
+		if want := darkPalette.highlightColor(test.color, false); len(entry.runs) != 2 || entry.runs[0].Color != want || entry.runs[1].Color != darkPalette.termFG {
+			t.Errorf("%s: got %#v, want a %s level and default text", test.level, entry.runs, test.color.Name())
+		}
+	}
+}
+
 func TestHighlightLeavesTextAProgramAlreadyColoredAlone(t *testing.T) {
 	entry := buildWith(t, "\x1b[34merror\x1b[0m error", highlight.Builtin())
-	red := ui.RGB(255, 150, 150)
+	red := gfx.RGB(255, 150, 150)
 	first, last := entry.runs[0], entry.runs[len(entry.runs)-1]
 	if first.Color == red {
 		t.Errorf("a word the program colored blue was recolored: %+v", first)
@@ -65,7 +83,7 @@ func TestHighlightLeavesTextAProgramAlreadyColoredAlone(t *testing.T) {
 
 func TestHighlightFollowsWideCharactersToTheirCells(t *testing.T) {
 	entry := buildWith(t, "你好 error", highlight.Builtin())
-	red := ui.RGB(255, 150, 150)
+	red := gfx.RGB(255, 150, 150)
 	for _, run := range entry.runs {
 		if run.Column >= 5 && run.Color != red {
 			t.Errorf("run at cell %d is %+v, want red: the word starts at cell 5 after two wide characters", run.Column, run)
@@ -90,7 +108,7 @@ func TestHighlightingNothingCostsNoExtraWork(t *testing.T) {
 }
 
 // schemeCard is the Settings card showing the color scheme with this id.
-func schemeCard(t *testing.T, id string) ui.ID {
+func schemeCard(t *testing.T, id string) gfx.ID {
 	t.Helper()
 	for index := range colorSchemes {
 		if colorSchemes[index].id == id {
@@ -98,7 +116,7 @@ func schemeCard(t *testing.T, id string) ui.ID {
 		}
 	}
 	t.Fatalf("no color scheme %q", id)
-	return ui.ID{}
+	return gfx.ID{}
 }
 
 func TestSchemeChangesTheTerminalNotTheWindow(t *testing.T) {
@@ -112,10 +130,10 @@ func TestSchemeChangesTheTerminalNotTheWindow(t *testing.T) {
 	if state.activeScheme() != "dracula" {
 		t.Fatalf("scheme = %q", state.activeScheme())
 	}
-	if state.termPal.terminal == dark || state.termPal.terminal != ui.RGB(0x28, 0x2a, 0x36) {
+	if state.termPal.terminal == dark || state.termPal.terminal != gfx.RGB(0x28, 0x2a, 0x36) {
 		t.Errorf("terminal background = %v", state.termPal.terminal)
 	}
-	if state.termPal.termFG != ui.RGB(0xf8, 0xf8, 0xf2) || state.termPal.ansi[1] != [3]uint8{0xff, 0x55, 0x55} {
+	if state.termPal.termFG != gfx.RGB(0xf8, 0xf8, 0xf2) || state.termPal.ansi[1] != [3]uint8{0xff, 0x55, 0x55} {
 		t.Errorf("text %v, red %v", state.termPal.termFG, state.termPal.ansi[1])
 	}
 	if state.pal.workspace != window {
@@ -134,7 +152,7 @@ func TestSchemeChangesTheTerminalNotTheWindow(t *testing.T) {
 	look := state.termPal
 	cache.begin()
 	after := cache.row(screen.Row(0), 40, -1, cellSpan{}, &look, false).runs[0].Color
-	if before == after || after != ui.RGB(0xff, 0x55, 0x55) {
+	if before == after || after != gfx.RGB(0xff, 0x55, 0x55) {
 		t.Errorf("red before %v, after %v", before, after)
 	}
 
@@ -208,7 +226,7 @@ func TestEveryColorSchemeIsLegible(t *testing.T) {
 			t.Errorf("scheme %q is duplicated or unnamed", scheme.id)
 		}
 		seen[scheme.id] = true
-		for _, slot := range highlight.Slots() {
+		for _, slot := range highlight.Colors() {
 			ink := scheme.ansi[slot.ANSI()]
 			if contrast(ink, scheme.background) < 2.0 {
 				t.Errorf("%s: highlight %s has contrast %.1f against its background", scheme.name, slot.Name(), contrast(ink, scheme.background))
@@ -244,7 +262,8 @@ func TestAddingAHighlightRuleThroughTheDialogCompilesKeepsAndRestoresIt(t *testi
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	state.Click(hitSettings)
-	state.Click(hitSettingsHighlightAdd)
+	state.Click(hitSettingsHighlightManage)
+	state.Click(hitRuleManagerAdd)
 	if state.modal != modalHighlightRule {
 		t.Fatalf("modal = %d", state.modal)
 	}
@@ -254,27 +273,49 @@ func TestAddingAHighlightRuleThroughTheDialogCompilesKeepsAndRestoresIt(t *testi
 	}
 	typeInto(state, hitHighlightPattern, "5\\d\\d")
 	state.Click(hitHighlightRegex)
-	state.Click(hitHighlightColorList.At(2)) // Green in the dialog's order: Red, Yellow, Green
+	// The color chips are controls of the dialog's page: press one through an
+	// event pass, as the window does, rather than through the stable-hit
+	// dispatcher.
+	driver := modalEventDriver(t, state)
+	green := hitHighlightColorList.At(2) // Green in the dialog's order: Red, Yellow, Green
+	var chip gfx.Hit
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID == green && !hit.IsLabel {
+			chip = hit
+			break
+		}
+	}
+	if chip.Bounds.Width == 0 {
+		t.Fatal("the dialog painted no green color chip")
+	}
+	if err := driver.Click(chip.Bounds.X+chip.Bounds.Width/2, chip.Bounds.Y+chip.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if state.highlighting.color != highlight.Green {
+		t.Fatalf("the green chip did not choose its color: slot %v", state.highlighting.color)
+	}
 	state.Click(hitHighlightSubmit)
-	if state.modal != modalNone || len(state.highlighting.rules) != 1 {
+	if state.modal != modalRuleManager || len(customHighlights(state)) != 1 {
 		t.Fatalf("modal %d, rules %v", state.modal, state.highlighting.rules)
 	}
+	// A new rule goes above the presets, so it takes effect over them.
 	rule := state.highlighting.rules[0]
-	if rule.Pattern != "5\\d\\d" || !rule.Regex || rule.Slot != highlight.Green {
+	if rule.Pattern != "5\\d\\d" || !rule.Regex || rule.Color != highlight.Green {
 		t.Fatalf("rule = %+v", rule)
 	}
-	if !state.highlights.Mark([]byte("HTTP 503"), make([]highlight.Slot, 8)) {
+	if !state.highlights.Mark([]byte("HTTP 503"), make([]highlight.Color, 8)) {
 		t.Fatal("the new rule is not in the compiled set")
 	}
 
 	restarted := newTestState(t, options)
-	if len(restarted.highlighting.rules) != 1 || restarted.highlighting.rules[0] != rule {
+	if len(restarted.highlighting.rules) != len(state.highlighting.rules) || restarted.highlighting.rules[0] != rule {
 		t.Fatalf("restored rules = %+v", restarted.highlighting.rules)
 	}
 
-	state.Click(hitHighlightDeleteList.At(0))
+	state.Click(hitRuleManagerSelect.At(0))
+	state.Click(hitRuleManagerDelete)
 	state.Click(hitRuleDeleteConfirm)
-	if len(state.highlighting.rules) != 0 {
+	if len(customHighlights(state)) != 0 || len(state.highlighting.rules) != len(highlight.Presets()) {
 		t.Fatalf("rules after delete = %v", state.highlighting.rules)
 	}
 }
@@ -297,16 +338,16 @@ func TestAHighlightRuleThatCannotWorkIsRefusedWithAReason(t *testing.T) {
 		}
 		state.Click(hitHighlightCancel)
 	}
-	if len(state.highlighting.rules) != 0 {
+	if len(customHighlights(state)) != 0 {
 		t.Fatalf("rules = %v", state.highlighting.rules)
 	}
 }
 
-func TestTheBuiltInHighlightsCanBeTurnedOffAndStayOff(t *testing.T) {
+func TestKeywordHighlightingCanBeTurnedOffAndStaysOff(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	if state.highlights.Empty() {
-		t.Fatal("the built-in rules are not on by default")
+		t.Fatal("the presets are not on by default")
 	}
 	state.Click(hitSettings)
 	state.Click(hitSettingsHighlightToggle)
@@ -338,11 +379,11 @@ func TestADamagedStateFileCannotInstallAnUnusableRuleOrSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newTestState(t, options)
-	if len(state.highlighting.rules) != 1 || state.highlighting.rules[0].Pattern != "ok" {
-		t.Errorf("rules = %+v", state.highlighting.rules)
+	if custom := customHighlights(state); len(custom) != 1 || custom[0].Pattern != "ok" {
+		t.Errorf("rules = %+v", custom)
 	}
-	if len(state.snippets.list) != 1 || state.snippets.list[0].Command != "[2Jls" {
-		t.Errorf("snippets = %+v: control characters must not survive into keystrokes", state.snippets.list)
+	if len(state.snippets.list) != 1 || state.snippets.list[0].Command != "[2Jls\n" {
+		t.Errorf("snippets = %+v: unsafe control characters must not survive into keystrokes", state.snippets.list)
 	}
 	if state.activeScheme() != defaultSchemeID {
 		t.Errorf("scheme = %q", state.activeScheme())
@@ -357,19 +398,20 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 
 	state.Click(hitSnippets)
 	state.Click(hitSnippetAdd)
-	state.Click(hitSnippetSubmit)
-	if state.modal != modalSnippet || state.snippets.dialogError != state.messages.Tools.SnippetErrorName {
-		t.Fatalf("modal %d, error %q", state.modal, state.snippets.dialogError)
+	state.applyInlineSnippetEdits()
+	if !state.snippets.inline.draft || state.snippets.inline.error != state.messages.Tools.SnippetErrorName {
+		t.Fatalf("draft %v, error %q", state.snippets.inline.draft, state.snippets.inline.error)
 	}
-	typeInto(state, hitSnippetName, "Restart nginx")
-	state.Click(hitSnippetSubmit)
-	if state.snippets.dialogError != state.messages.Tools.SnippetErrorCommand {
-		t.Fatalf("error = %q", state.snippets.dialogError)
+	typeInto(state, hitSnippetInlineName, "Restart nginx")
+	state.applyInlineSnippetEdits()
+	if state.snippets.inline.error != state.messages.Tools.SnippetErrorCommand {
+		t.Fatalf("error = %q", state.snippets.inline.error)
 	}
-	typeInto(state, hitSnippetCommand, "systemctl restart nginx")
-	state.Click(hitSnippetSubmit)
-	if state.modal != modalNone || len(state.snippets.list) != 1 {
-		t.Fatalf("modal %d, snippets %+v", state.modal, state.snippets.list)
+	typeInto(state, hitSnippetInlineCommand, "systemctl restart nginx")
+	state.applyInlineSnippetEdits()
+	state.flushInlineSnippetSave()
+	if state.snippets.inline.draft || len(state.snippets.list) != 1 {
+		t.Fatalf("draft %v, snippets %+v", state.snippets.inline.draft, state.snippets.list)
 	}
 	if got := state.snippets.list[0]; got.Name != "Restart nginx" || got.Command != "systemctl restart nginx" || !got.Run {
 		t.Fatalf("snippet = %+v", got)
@@ -378,7 +420,7 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 	// It is on the command palette, and choosing it types into the active shell.
 	state.openCommandPalette()
 	found := false
-	for index := 0; index < int(state.commandPalette.entryCount); index++ {
+	for index := 0; index < len(state.commandPalette.entries); index++ {
 		if strings.Contains(state.commandPalette.entries[index].label, "Restart nginx") {
 			found = true
 		}
@@ -395,13 +437,11 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 		t.Fatalf("status = %q", state.status)
 	}
 
-	// Edited without Enter, it only types.
-	state.Click(hitSnippetEdit)
-	if state.modal != modalSnippet || state.snippets.name.String() != "Restart nginx" {
-		t.Fatalf("editing opened modal %d with name %q", state.modal, state.snippets.name.String())
+	// Edited inline without Enter, it only types.
+	if state.snippets.inline.name.String() != "Restart nginx" {
+		t.Fatalf("inline editor name = %q", state.snippets.inline.name.String())
 	}
-	state.Click(hitSnippetRun)
-	state.Click(hitSnippetSubmit)
+	state.Click(hitSnippetInlineRun)
 	state.Click(hitSnippetSendList.At(0))
 	if got := shell.typed(); got != "systemctl restart nginx\rsystemctl restart nginx" {
 		t.Fatalf("the shell heard %q", got)
@@ -411,6 +451,10 @@ func TestSnippetsAreAddedEditedSentAndKept(t *testing.T) {
 		t.Fatalf("restored snippets = %+v", restarted.snippets.list)
 	}
 	state.Click(hitSnippetRemove)
+	if state.modal != modalSnippetDelete {
+		t.Fatalf("deleting a snippet opened modal %d, want a confirmation", state.modal)
+	}
+	state.Click(hitSnippetDeleteConfirm)
 	if len(state.snippets.list) != 0 {
 		t.Fatalf("snippets after delete = %+v", state.snippets.list)
 	}
@@ -436,6 +480,10 @@ func twoPanes(t *testing.T) (state *State, first, second *fakeShell, firstID, se
 	firstID = firstSession.ID
 	state.Click(hitPaneSplitHorizontal)
 	secondID = state.activeSessionID
+	firstSession.term.live = true
+	secondSession, _ := state.sessionByIDPointer(secondID)
+	secondSession.term.live = true
+	state.Wake()
 	if secondID == firstID || len(world.shared) != 1 {
 		t.Fatalf("split did not make a second pane: %d %d", firstID, secondID)
 	}
@@ -454,7 +502,7 @@ func TestBroadcastTypesIntoEveryPaneOfTheTabUntilItIsTurnedOff(t *testing.T) {
 		t.Fatalf("before broadcast: first %q, second %q", first.typed(), second.typed())
 	}
 
-	state.Click(hitBroadcast)
+	state.Click(hitBroadcastTab)
 	if state.broadcast == 0 || !state.broadcasting(firstID) || !state.broadcasting(secondID) {
 		t.Fatalf("broadcast = %d", state.broadcast)
 	}
@@ -472,12 +520,12 @@ func TestBroadcastTypesIntoEveryPaneOfTheTabUntilItIsTurnedOff(t *testing.T) {
 	if !strings.HasSuffix(second.typed(), "echo hi") {
 		t.Fatalf("paste did not reach the other pane: %q", second.typed())
 	}
-	state.Key(ui.KeyEvent{Key: ui.KeyEnter, Target: hitTerminalList.At(int(firstID))})
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalTestHitByID(state, firstID)})
 	if !strings.HasSuffix(second.typed(), "\r") {
 		t.Fatalf("Enter did not reach the other pane: %q", second.typed())
 	}
 
-	state.Click(hitBroadcast)
+	state.Click(hitBroadcastTab)
 	if state.broadcast != 0 {
 		t.Fatal("broadcast stayed on")
 	}
@@ -492,13 +540,13 @@ func TestBroadcastNeedsAtLeastTwoPanes(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
 	world.connectFirst(t, state)
-	state.Click(hitBroadcast)
+	state.Click(hitBroadcastTab)
 	if state.broadcast != 0 || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
 		t.Fatalf("broadcast %d, status %q", state.broadcast, state.status)
 	}
 	canvas, _ := paintedTexts(state)
-	if _, ok := hitByID(canvas, hitBroadcast); ok {
-		t.Fatal("a tab with one pane offers a broadcast button")
+	if hit, ok := hitByID(canvas, hitBroadcast); !ok || !hit.Disabled {
+		t.Fatalf("a lone tab without a split: broadcast button %+v, present=%v; want it there and disabled", hit, ok)
 	}
 }
 
@@ -509,10 +557,11 @@ func TestBroadcastStaysInItsTabAndNeverCarriesProtocolReplies(t *testing.T) {
 	firstSession, _ := state.sessionByIDPointer(state.activeSessionID)
 	state.Click(hitPaneSplitHorizontal)
 	secondID := state.activeSessionID
-	state.Click(hitBroadcast)
+	state.Click(hitBroadcastTab)
 
 	// Another tab, on a connection of its own.
 	state.shareConnections = shareConnectionsOff
+	state.startupReuse = false // the other tab must dial its own connection
 	openEmptyTab(state)
 	state.Click(hitHosts)
 	openHost(state)
@@ -561,5 +610,28 @@ func BenchmarkPrepareALogLine(b *testing.B) {
 				cache.row(row, 120, -1, cellSpan{}, &look, false)
 			}
 		})
+	}
+}
+
+// A custom color still overrides the built-in color after a restart.
+func TestAHighlightRuleWithAnExplicitColorIsKeptAcrossRestarts(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	const level = "INFO"
+	ink := highlight.RGB(0x50, 0xfa, 0x7b)
+	state.highlighting.rules = []highlightRule{{Pattern: level, Color: ink}}
+	state.recompileHighlights()
+	state.save()
+	saved, _, err := loadState(options.StatePath)
+	if err != nil || len(saved.Highlights) != 1 || saved.Highlights[0].Color != "#50fa7b" {
+		t.Fatalf("saved highlights = %+v, %v; want #50fa7b", saved.Highlights, err)
+	}
+	restarted := newTestState(t, options)
+	if custom := customHighlights(restarted); len(custom) != 1 || custom[0].Color != ink {
+		t.Fatalf("restored rules = %+v, want %v", custom, ink)
+	}
+	marks := make([]highlight.Color, len(level))
+	if !restarted.highlights.Mark([]byte(level), marks) || marks[0] != ink {
+		t.Fatalf("restored rule did not mark with its explicit color: %v", marks)
 	}
 }

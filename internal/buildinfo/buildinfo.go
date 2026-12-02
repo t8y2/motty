@@ -1,9 +1,21 @@
 // Package buildinfo names the program variant selected at build time.
 package buildinfo
 
-// ProductName is the user-visible name of this build. The dev tag changes only
-// the identity; data directories and vault keys stay shared with release builds.
+// Version is the release version of this build, the one the updater compares
+// against and the one a program learns from TERM_PROGRAM_VERSION.
+const Version = "0.4.51"
+
+// TerminalProgram is the name this terminal reports to the programs it runs in
+// TERM_PROGRAM. It stays the released name in a development build: a program
+// asking which terminal runs it should get the same answer for every Motty
+// build, and a "Dev" suffix would name a terminal nothing supports.
+const TerminalProgram = "Motty"
+
+// ProductName is the user-visible name of this build.
 const ProductName = productName
+
+// DataName separates development data from the installed application's data.
+const DataName = dataName
 
 // Development reports whether this binary was built with the dev tag.
 const Development = development

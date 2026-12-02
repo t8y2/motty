@@ -7,7 +7,9 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"net"
+	"time"
 )
 
 // Rect is a region of the remote picture in pixels.
@@ -106,11 +108,17 @@ const (
 // system cannot say. A backend that names characters (VNC) sends it instead of
 // the Rune; a backend that names keys (RDP) ignores it, the remote applies the
 // modifiers itself.
+//
+// Repeat marks a press that repeats a key the remote already has down: the
+// local system's auto-repeat. A backend whose server repeats a held key by
+// itself ignores it; one whose server waits for the client (RDP) sends the key
+// down again and says that it was already down.
 type KeyEvent struct {
-	Key   Key
-	Rune  rune
-	Typed rune
-	Down  bool
+	Key    Key
+	Rune   rune
+	Typed  rune
+	Down   bool
+	Repeat bool
 }
 
 // Info describes a connection for display.
@@ -149,6 +157,12 @@ type Session interface {
 	// rectangles, so the cost of a call follows what changed and not the picture's
 	// size.
 	Present(dst Presenter) bool
+	// Snapshot copies the whole current picture into dst, growing it when it
+	// is too small, as BGRA rows width*4 bytes apart (the fourth byte is not
+	// meaningful), and returns it with the picture's size: zero before the
+	// first picture. It may be called from any goroutine and does not touch
+	// what Present has yet to deliver.
+	Snapshot(dst []byte) (pix []byte, width, height int)
 	// Done is closed when the connection has ended; Err then says why (nil for a
 	// close requested by Close).
 	Done() <-chan struct{}
@@ -180,6 +194,155 @@ type Session interface {
 	Close() error
 }
 
+// AccountSource is a Session whose server authenticated a system account and
+// still holds the password that account was let in with. Authentication signs
+// in the connection, not the user's session: macOS Screen Sharing accepts the
+// account with ARD and then shows its own login window, where the same account
+// still has to be signed in by hand. The workbench types that password when the
+// user asks it to, because the protocol cannot do it for them. A session that
+// authenticated no account (a password-only VNC server) does not implement it.
+type AccountSource interface {
+	Session
+	// Account returns the account the server accepted and its password; ok is
+	// false when the session no longer holds them.
+	Account() (username, password string, ok bool)
+}
+
+// FileClipboard is a Session that can give files from this computer to the
+// remote system's clipboard, so that the remote user pastes them: RDP does, as
+// a clipboard file transfer; VNC has no such transfer and does not implement it.
+type FileClipboard interface {
+	Session
+	// SetClipboardFiles makes the files and folders at paths what the remote
+	// clipboard holds. The list is made before it returns, which walks folders, so
+	// a caller does not call it from a goroutine that paints. What the remote then
+	// pastes is read from this computer when it does. The error is one of the
+	// Err values below or a failure of the connection; the FileOffer comes back
+	// with it so the path that caused it can be named.
+	SetClipboardFiles(paths []string) (FileOffer, error)
+}
+
+// ImageClipboard is a Session that can give the picture on this computer's
+// clipboard to the remote system's clipboard, so that its user pastes it: RDP
+// does; VNC carries text only.
+type ImageClipboard interface {
+	Session
+	// SetClipboardImage makes the PNG picture what the remote clipboard holds,
+	// replacing the text it held before.
+	SetClipboardImage(png []byte) error
+}
+
+// FileReceiver is a Session that can take files the remote system put on its
+// clipboard. The files are saved beside this computer's own clipboard, so the
+// user can paste them where they are working.
+type FileReceiver interface {
+	Session
+	// RemoteFiles returns the files the remote clipboard delivered since the
+	// previous call, if any. Paths names the top-level entries to put on the
+	// local clipboard; Err says why none or only some arrived.
+	RemoteFiles() (ReceivedFiles, bool)
+	// ReceivingFiles reports the files the remote copied that are being saved
+	// now, and false when none are; a change wakes the window like the rest.
+	ReceivingFiles() (FileProgress, bool)
+	// CancelReceivingFiles stops saving them. What arrived is deleted and
+	// RemoteFiles delivers nothing for them.
+	CancelReceivingFiles()
+}
+
+// FileListing is one entry of the file list a remote system's clipboard holds:
+// Name is the path inside the copied selection (`\` separated), Size is the
+// length the server named, and Dir says the entry is a folder.
+type FileListing struct {
+	Name string
+	Size int64
+	Dir  bool
+}
+
+// ClipboardFileList is a remote clipboard's file list, or why none arrived.
+type ClipboardFileList struct {
+	Files []FileListing
+	// Version names this list: a read, release or download of it passes it back,
+	// so one that has since been replaced is left alone.
+	Version uint64
+	Err     error
+}
+
+// FileLister is a Session that can take the file list the remote system put on
+// its clipboard and leave the content on the server until a paste here reads
+// it. The workbench promises the files to the local clipboard (Windows), so a
+// copy inside the remote session transfers nothing until it is pasted; the
+// promise reads the content a range at a time.
+type FileLister interface {
+	Session
+	// RemoteFileList returns the list the remote clipboard delivered since the
+	// previous call, if any.
+	RemoteFileList() (ClipboardFileList, bool)
+	// ReadRemoteFile returns up to length bytes at offset of the file at index
+	// of the list called version. It blocks until the server answers.
+	ReadRemoteFile(version uint64, index int, offset int64, length int) ([]byte, error)
+	// ReleaseRemoteFileList drops the list called version and lets the server's
+	// clipboard data go, once the local clipboard no longer holds the promise.
+	// A newer list is left alone.
+	ReleaseRemoteFileList(version uint64)
+	// DownloadRemoteFileList reads the list called version into a staging
+	// directory instead, for a caller that decided not to promise it; the files
+	// then arrive through FileReceiver. It fails when the list is gone.
+	DownloadRemoteFileList(version uint64) error
+}
+
+// FileProgress is how far files being received have come.
+type FileProgress struct {
+	// Name is the entry being saved, a `/` separated path inside the selection.
+	Name string
+	// Done is the bytes saved so far out of Size, which is -1 when the remote
+	// did not say how large its files are.
+	Done, Size int64
+}
+
+// ReceivedFiles is a remote file list saved on this computer.
+type ReceivedFiles struct {
+	// Paths are the top-level files and folders, absolute and local.
+	Paths []string
+	// Files and Folders count what arrived; Bytes is their total size.
+	Files, Folders int
+	Bytes          uint64
+	// Skipped counts entries that could not be saved.
+	Skipped int
+	// Err reports a failure, including one that left only some entries saved.
+	Err error
+}
+
+// FileOffer says what SetClipboardFiles put on the remote clipboard.
+type FileOffer struct {
+	// Files and Folders count what is offered; Bytes is the total size of the files.
+	Files, Folders int
+	Bytes          uint64
+	// Skipped counts what could not be offered (links, devices, files the server
+	// cannot take, unreadable entries) and FirstSkipped names the first. With an
+	// error, FirstSkipped names the path that caused it.
+	Skipped      int
+	FirstSkipped string
+}
+
+// Why SetClipboardFiles refuses.
+var (
+	// ErrFilesUnsupported: the server does not take files through the clipboard.
+	ErrFilesUnsupported = errors.New("the remote system does not take files through the clipboard")
+	// ErrClipboardOff: the host shares no clipboard.
+	ErrClipboardOff = errors.New("clipboard sharing is off for this host")
+	// ErrClipboardNotReady: the clipboard channel is still starting.
+	ErrClipboardNotReady = errors.New("the clipboard channel is not ready")
+	// ErrNothingToOffer: none of the paths can be offered.
+	ErrNothingToOffer = errors.New("there is nothing to offer")
+	// ErrTooManyFiles: the selection is larger than one offer holds (MaxOfferFiles).
+	ErrTooManyFiles = errors.New("the selection holds too many files")
+	// ErrPathTooLong: a path inside the selection does not fit what the remote can name.
+	ErrPathTooLong = errors.New("a path in the selection is too long")
+)
+
+// MaxOfferFiles is the most files and folders one offer holds, as RDP counts them.
+const MaxOfferFiles = 20000
+
 // Resizer is a Session whose server changes the desktop's size while the
 // session runs, so that the picture can be kept the size of the pane and shown
 // pixel for pixel, as a window of the remote machine would be.
@@ -192,6 +355,49 @@ type Resizer interface {
 	// interface is drawn at scale (see Options.Scale). The new size arrives
 	// through Present, when the server has made it.
 	Resize(width, height int, scale float32) error
+}
+
+// Monitor is one display of a multi-monitor desktop, in the pixels of the
+// remote desktop. The primary monitor's top-left corner is the origin, so a
+// monitor left of or above it has a negative X or Y.
+type Monitor struct {
+	X, Y, Width, Height int
+	// Scale is the interface scale the server draws this monitor at (see
+	// Options.Scale).
+	Scale float32
+	// Primary marks the monitor the origin is on; exactly one is primary.
+	Primary bool
+}
+
+// MonitorResizer is a Resizer whose server can show several monitors as one
+// desktop, as the RDP display channel does. A Resize afterwards returns the
+// desktop to one monitor.
+type MonitorResizer interface {
+	Resizer
+	// MaxMonitors is how many monitors the server accepts: zero until its
+	// display channel is open, one for a server that takes a single monitor.
+	MaxMonitors() int
+	// ResizeMonitors asks for the desktop the monitors make together, kept
+	// in the running session. The new size arrives through Present, when the
+	// server has made it.
+	ResizeMonitors(monitors []Monitor) error
+}
+
+// QualityAdjuster is a Session whose colour depth and encoding can change while
+// it runs, without a new connection (VNC). RDP fixes both in its handshake and
+// is not one: a change there needs the session opened again.
+type QualityAdjuster interface {
+	Session
+	// SetQuality asks the server for colorDepth bits per pixel (see
+	// Options.ColorDepth) and the encoding preferred (see Options.Encoding). The
+	// whole picture is sent again in the new format.
+	SetQuality(colorDepth int, encoding Encoding) error
+}
+
+// LatencySource reports the remote server's last network RTT measurement.
+// A zero timestamp means the server has not supplied a measurement.
+type LatencySource interface {
+	NetworkRTT() (time.Duration, time.Time)
 }
 
 // PointerKind is what a session's remote system last said about its pointer.
@@ -212,21 +418,33 @@ const (
 // PointerShape is a pointer as the remote system paints it: BGRA rows, top
 // down, the color not multiplied by alpha, with the hotspot that names which
 // pixel of it is the pointer's point.
+//
+// Invert, when not empty, holds one entry per pixel for those that show the
+// inverse of the picture behind them instead of a color: the remote's
+// monochrome inverting pointer, whose body is white over a dark picture and
+// black over a light one. A static system cursor cannot express that, so the
+// workbench makes a picture of the shape for the pointer's place, each
+// inverting pixel the inverse of the picture under it, and hands that to the
+// system as the pointer; the BGRA entry there is transparent and says nothing.
 type PointerShape struct {
 	Width, Height int
 	HotX, HotY    int
 	BGRA          []byte
+	Invert        []bool
 }
 
 // PointerSource is a Session whose remote system names its pointer's shape.
-// The workbench has the system draw the bitmap as the local pointer over the
-// picture, the way a native client of that system would.
+// The workbench hands the bitmap to the system as the local pointer over the
+// picture, which draws and moves it like any pointer. A shape with inverting
+// pixels becomes a picture made for the pointer's place, so it follows what
+// lies under the pointer.
 type PointerSource interface {
 	Session
 	// PointerShape returns what the remote last said about its pointer, the
 	// shape itself when the kind is PointerBitmap, and a version that changes
-	// whenever the answer does. The BGRA bytes belong to the caller: a session
-	// makes new ones for every shape and never writes to them again.
+	// whenever the answer does. The BGRA bytes and the invert mask belong to
+	// the caller: a session makes new ones for every shape and never writes to
+	// them again.
 	PointerShape() (PointerKind, PointerShape, int)
 }
 
@@ -238,6 +456,9 @@ type Options struct {
 	// Password is empty. It may block until the user has answered; the same
 	// connection then goes on. An error ends the attempt.
 	AskPassword func() (string, error)
+	// AskCredentials obtains a VNC RSA-AES account and its password, separately
+	// from a legacy VNC password.
+	AskCredentials func() (username, password string, err error)
 	// Notify is called, from any goroutine, when the session has something new:
 	// a changed picture, a clipboard, the end of the connection. It must not
 	// block.
@@ -248,14 +469,59 @@ type Options struct {
 	// Clipboard allows the clipboard to cross in both directions. Off, the
 	// backend neither sends the local clipboard nor keeps the remote's.
 	Clipboard bool
+	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
+	// the remote clipboard's file list without its content, so the caller reads
+	// the content later (see FileLister): when a local paste asks for it, or
+	// once the user has decided to receive the files. A backend that cannot
+	// leaves it false and downloads as usual.
+	DeferClipboardFiles bool
+	// Audio plays the remote system's sound on this computer's default output
+	// device. Off, the backend asks the server for no audio at all. A machine
+	// whose device cannot be opened, or whose server offers no PCM format,
+	// simply plays nothing; the connection is unaffected.
+	Audio bool
+	// Microphone redirects this computer's default input device to the remote
+	// system when the backend supports it (RDP). Off, the backend asks the
+	// server for no microphone redirection. A machine whose input device cannot
+	// be opened simply sends no microphone audio; the connection is unaffected.
+	Microphone bool
 	// Console asks an RDP server for its console (administrative) session
 	// instead of a new one, as mstsc /admin does. Windows decides whether the
 	// request is granted: the account still needs the right to log on, and what
 	// happens when someone is already at the console is its decision, not the
 	// client's. VNC has no such session.
 	Console bool
-	// Username and Domain are the account a protocol with accounts (RDP) signs
-	// in as; VNC has none.
+	// StandardSecurity makes an RDP connection use Standard RDP Security only,
+	// with no TLS and no NLA, for a server that offers nothing else or whose
+	// administrator chose that layer. Its traffic is encrypted from a server key
+	// that is never authenticated, so anyone on the path can read and alter the
+	// session; the backend reports the connection as not encrypted. VNC chooses
+	// its security types with the server and ignores this.
+	StandardSecurity bool
+	// TLSOnly makes an RDP connection use TLS without CredSSP.
+	TLSOnly bool
+	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key
+	// exchange (with AES-CBC, AES-GCM or 3DES) to a server that offers nothing newer.
+	// They have no forward secrecy and CBC has known weaknesses, so this is an
+	// explicit accommodation for an old server, not a default. Modern suites
+	// stay in the offer; VNC ignores this.
+	LegacyTLS bool
+	// ColorDepth is the bits per pixel to ask the server for, to spend less
+	// bandwidth at the cost of colours: 32, 16 or 8 for VNC, 32, 24 or 16 for
+	// RDP. Zero, and any depth the protocol has no format for, is 32. An RDP
+	// depth below 32 also leaves out the graphics pipeline, which draws in 32
+	// bits whatever the session's depth says, so that the server sends the
+	// bitmaps at the depth asked for.
+	ColorDepth int
+	// Encoding is the pixel encoding a VNC server is asked to prefer; the empty
+	// value lets the client list them in its own order. RDP ignores it.
+	Encoding Encoding
+	// Effects is which visual effects an RDP server may render into the session.
+	// Nil is DefaultEffects. VNC ignores it: its server draws the desktop as it
+	// is.
+	Effects *Effects
+	// Username and Domain are the account a protocol with accounts signs in as.
+	// VNC account authentication uses Username; Domain belongs to RDP.
 	Username, Domain string
 	// Width and Height are the size, in device pixels, of the desktop to ask for
 	// when the protocol lets the client choose it (RDP); zero lets the backend
@@ -266,13 +532,68 @@ type Options struct {
 	// its interface at that scale (RDP), so that text and controls come out the
 	// size the user's own display makes them; zero is 1.
 	Scale float32
-	// VerifyCertificate is called with the DER certificate a server presents over
-	// TLS (RDP), after the handshake and before any secret is sent. A server's
-	// self-signed certificate cannot be checked against an authority, so the
-	// caller decides, typically by pinning: an error ends the attempt. address is
-	// what the user typed (the name the pin is kept under), not necessarily where
-	// the bytes went. Nil accepts any certificate, which only tests do.
+	// VerifyCertificate checks an RDP server's DER certificate before any
+	// secret is sent. address is the user-entered name used for pinning.
+	// A callback error ends the connection. Nil is only used by tests.
 	VerifyCertificate func(address string, der []byte) error
+	// VerifyServerKey checks a RealVNC server's canonical PKIX RSA public key
+	// before the client sends credentials. Nil does not trust an RSA-AES server.
+	VerifyServerKey func(address string, publicKeyDER []byte) error
+}
+
+// Encoding is a VNC pixel encoding the user may ask the server to prefer.
+type Encoding string
+
+const (
+	// EncodingAuto lets the client list the encodings in the order of its
+	// choice: the most compact first.
+	EncodingAuto Encoding = ""
+	// EncodingZRLE is compact and cheap to decode; the usual choice of a slow link.
+	EncodingZRLE Encoding = "zrle"
+	// EncodingHextile is lighter on the server's processor than ZRLE and
+	// heavier on the network.
+	EncodingHextile Encoding = "hextile"
+	// EncodingRaw is uncompressed pixels: the least work for both ends and the
+	// most bytes, for a fast local link.
+	EncodingRaw Encoding = "raw"
+)
+
+// Valid reports whether encoding is one of the constants above.
+func (encoding Encoding) Valid() bool {
+	switch encoding {
+	case EncodingAuto, EncodingZRLE, EncodingHextile, EncodingRaw:
+		return true
+	}
+	return false
+}
+
+// Effects are the visual effects of a remote Windows session: each one that is
+// on costs bandwidth on the screen updates it produces, and the experience
+// settings of Windows' own remote desktop client switch the same ones.
+type Effects struct {
+	// Wallpaper shows the desktop background picture instead of a plain colour.
+	Wallpaper bool `json:"wallpaper,omitempty"`
+	// FontSmoothing smooths the edges of text (ClearType).
+	FontSmoothing bool `json:"font_smoothing,omitempty"`
+	// Composition renders windows with the desktop window manager (transparent
+	// glass, live thumbnails).
+	Composition bool `json:"composition,omitempty"`
+	// WindowDrag shows a window's contents while it is dragged, instead of only
+	// its outline.
+	WindowDrag bool `json:"window_drag,omitempty"`
+	// Animations animates menus and windows.
+	Animations bool `json:"animations,omitempty"`
+	// Themes draws windows and controls in the system's visual style.
+	Themes bool `json:"themes,omitempty"`
+	// CursorShadow draws a shadow under the pointer.
+	CursorShadow bool `json:"cursor_shadow,omitempty"`
+}
+
+// DefaultEffects are the effects of a host that never chose: what a session
+// has always had, with the effects that cost the most (the wallpaper, window
+// contents while dragging, animations, composition) off.
+func DefaultEffects() Effects {
+	return Effects{FontSmoothing: true, Themes: true, CursorShadow: true}
 }
 
 // Dialer opens the byte stream to the server: a direct TCP connection, or a

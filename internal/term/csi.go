@@ -50,8 +50,9 @@ func (t *Terminal) escDispatchInter(inter, b byte) {
 			t.top, t.bot = 0, t.rows-1
 			t.cx, t.cy, t.pend = 0, 0, false
 			for _, l := range t.scr.lines {
-				for i := range l.cells {
-					l.cells[i] = Cell{R: 'E'}
+				cells := l.span(0, len(l.cells))
+				for i := range cells {
+					cells[i] = Cell{R: 'E'}
 				}
 				l.marks = l.marks[:0]
 				l.hyperlinks = nil
@@ -131,15 +132,18 @@ func (t *Terminal) csiStandard(final byte) {
 	case 'D':
 		t.pend = false
 		t.cx = max(t.cx-n, 0)
+		t.notePromptColumn()
 	case 'E':
 		t.moveVertical('B', n)
 		t.cx = 0
 	case 'F':
 		t.moveVertical('A', n)
 		t.cx = 0
+		t.notePromptColumn()
 	case 'G', '`':
 		t.pend = false
 		t.cx = min(n-1, t.cols-1)
+		t.notePromptColumn()
 	case 'a':
 		t.pend = false
 		t.cx = min(t.cx+n, t.cols-1)
@@ -210,14 +214,48 @@ func (t *Terminal) csiStandard(final byte) {
 			t.restoreCursor()
 		}
 	case 't':
-		if t.arg(0, 0) == 18 {
-			b := append(t.scratch[:0], "\x1b[8;"...)
-			b = strconv.AppendInt(b, int64(t.rows), 10)
-			b = append(b, ';')
-			b = strconv.AppendInt(b, int64(t.cols), 10)
-			b = append(b, 't')
-			t.send(b)
+		t.reportWindowSize()
+	}
+}
+
+// reportWindowSize answers the size reports of XTWINOPS (CSI Ps t) with the
+// window size, height first: "CSI <answer> ; height ; width t". Programs that
+// place images by the character cell — the kitty graphics protocol, yazi,
+// chafa — ask for the text area and the cell in pixels and fall back to a
+// guessed cell when the terminal stays silent, so a terminal that can measure
+// its font answers. The pixel reports stay unanswered until the owner has
+// measured the cell (SetCellPixels): a wrong cell stretches the program's
+// image, which is worse than the guess it would otherwise pick.
+func (t *Terminal) reportWindowSize() {
+	reply := func(answer byte, height, width int) {
+		b := append(t.scratch[:0], '\x1b', '[')
+		b = append(b, answer, ';')
+		b = strconv.AppendInt(b, int64(height), 10)
+		b = append(b, ';')
+		b = strconv.AppendInt(b, int64(width), 10)
+		b = append(b, 't')
+		t.send(b)
+	}
+	switch report := t.arg(0, 0); report {
+	case 18:
+		reply('8', t.rows, t.cols)
+	case 19:
+		// The screen holds no chrome of its own, so it is the text area.
+		reply('9', t.rows, t.cols)
+	case 14, 15:
+		if t.cellPixelsW <= 0 || t.cellPixelsH <= 0 {
+			return
 		}
+		answer := byte('4') // 14: the text area; 15: the screen, which is the same here
+		if report == 15 {
+			answer = '5'
+		}
+		reply(answer, t.rows*t.cellPixelsH, t.cols*t.cellPixelsW)
+	case 16:
+		if t.cellPixelsW <= 0 || t.cellPixelsH <= 0 {
+			return
+		}
+		reply('6', t.cellPixelsH, t.cellPixelsW)
 	}
 }
 
@@ -265,6 +303,7 @@ func (t *Terminal) moveTo(row, col int) {
 		t.cy = min(row-1, t.rows-1)
 	}
 	t.cx = min(col-1, t.cols-1)
+	t.notePromptColumn()
 }
 
 func (t *Terminal) setMargins() {
@@ -293,6 +332,15 @@ func (t *Terminal) eraseDisplay(mode int) {
 		}
 		t.eraseRange(lines[t.cy], 0, t.cx+1)
 	case 2:
+		// A full-screen program on the main screen clears the screen before it
+		// draws over it (top does this on startup). The desktop terminals users
+		// compare against — Windows Terminal, VTE, Terminal.app and iTerm2 — move
+		// the rows they wipe into the scrollback first, so the content before the
+		// program is still there with the wheel. xterm erases in place; following
+		// it would leave a session that ran top with no scrollback to go back to.
+		if !t.onAlt {
+			t.pushScreenToHistory()
+		}
 		for _, l := range lines {
 			t.eraseLine2(l)
 			// Wiping the whole display takes the shell's command blocks with
@@ -300,9 +348,15 @@ func (t *Terminal) eraseDisplay(mode int) {
 			// redraws itself in place is still the prompt of its command.
 			l.mark = 0
 		}
+		if !t.onAlt && t.screenClearedFn != nil {
+			t.screenClearedFn()
+		}
 	case 3:
 		t.clearHistory()
 		t.version++
+		if t.scrollbackClearedFn != nil {
+			t.scrollbackClearedFn()
+		}
 	}
 }
 
@@ -332,16 +386,16 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	if t.images != nil {
 		t.images.insert(l.id, x, n, t.cols)
 	}
+	// The shift carries the row's text to the right, so it can now reach the
+	// last column.
+	l.touch(t.cols)
 	copy(l.cells[x+n:], l.cells[x:t.cols-n])
 	if l.hyperlinks != nil {
 		links := *l.hyperlinks
 		copy(links[x+n:], links[x:t.cols-n])
 		clear(links[x : x+n])
 	}
-	blank := t.blankCell()
-	for i := x; i < x+n; i++ {
-		l.cells[i] = blank
-	}
+	l.fill(x, x+n, t.blankCell())
 	if len(l.marks) > 0 {
 		kept := l.marks[:0]
 		for _, m := range l.marks {
@@ -376,10 +430,7 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 		copy(links[x:], links[x+n:])
 		clear(links[t.cols-n:])
 	}
-	blank := t.blankCell()
-	for i := t.cols - n; i < t.cols; i++ {
-		l.cells[i] = blank
-	}
+	l.fill(t.cols-n, t.cols, t.blankCell())
 	if len(l.marks) > 0 {
 		kept := l.marks[:0]
 		for _, m := range l.marks {
@@ -423,6 +474,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 		return
 	}
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
+	t.inputStartSet = false
 	t.view = 0
 	if clearScreen {
 		if t.images != nil {
@@ -436,6 +488,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	}
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
+	t.generation++
 	t.version++
 }
 
@@ -456,6 +509,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 	t.onAlt, t.scr, t.modes.AltScreen = false, &t.main, false
 	t.top, t.bot = 0, t.rows-1
 	t.pend = false
+	t.generation++
 	t.version++
 }
 
@@ -465,12 +519,22 @@ func (t *Terminal) softReset() {
 	t.top, t.bot = 0, t.rows-1
 	t.pen = pen{}
 	t.charsets, t.gl = [4]charset{}, 0
-	t.cursor, t.cursorSteady = CursorBlock, false
+	t.cursor, t.cursorSteady = t.defaultCursor, false
+	t.cursorStyled = false
 	t.scr.saved = savedCursor{}
 }
 
 func (t *Terminal) setCursorStyle(n int) {
 	t.cursorSteady = n == 2 || n == 4 || n == 6
+	if !t.cursorFromProgram {
+		// The user's shape stands, but a program's steady/blink request still
+		// applies. Leaving cursorStyled false keeps the shape following the
+		// user's own choice.
+		t.cursor = t.defaultCursor
+		t.cursorStyled = false
+		return
+	}
+	t.cursorStyled = true
 	switch n {
 	case 3, 4:
 		t.cursor = CursorUnderline

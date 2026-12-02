@@ -9,8 +9,9 @@ import (
 )
 
 // Algorithms narrows or widens what one endpoint negotiates. An empty list keeps
-// the library's own choice for that kind, which excludes the algorithms with
-// known weaknesses; those have to be asked for by name.
+// the connection default for that kind, which excludes the algorithms with
+// known weaknesses; those have to be asked for by name. The default key
+// exchange offer is defaultKeyExchanges; the other kinds are the library's own.
 type Algorithms struct {
 	KeyExchanges []string
 	Ciphers      []string
@@ -18,14 +19,15 @@ type Algorithms struct {
 	HostKeys     []string
 }
 
-// IsZero reports whether the library's defaults apply to everything.
+// IsZero reports whether the host made no choice, so the connection
+// defaults apply.
 func (algorithms Algorithms) IsZero() bool {
 	return len(algorithms.KeyExchanges)+len(algorithms.Ciphers)+len(algorithms.MACs)+len(algorithms.HostKeys) == 0
 }
 
-// CompatibleAlgorithms offers everything the library implements: the defaults
-// first, in their order, then the weak ones, so a modern server still gets a
-// modern choice and an old device can be reached at all.
+// CompatibleAlgorithms offers everything the library implements: the secure
+// ones first, in the library's order, then the weak ones, so a modern server
+// still gets a modern choice and an old device can be reached at all.
 func CompatibleAlgorithms() Algorithms {
 	supported, weak := ssh.SupportedAlgorithms(), ssh.InsecureAlgorithms()
 	return Algorithms{
@@ -34,6 +36,21 @@ func CompatibleAlgorithms() Algorithms {
 		MACs:         slices.Concat(supported.MACs, weak.MACs),
 		HostKeys:     slices.Concat(supported.HostKeys, weak.HostKeys),
 	}
+}
+
+// defaultKeyExchanges is what a host with no algorithm choice offers: every key
+// exchange the library implements and considers secure, in its own preference
+// order, then diffie-hellman-group14-sha1, which the library keeps last in its
+// default offer for old servers.
+//
+// The library leaves diffie-hellman-group-exchange-sha256 out of its default
+// because it costs an extra round trip, but a server may support no other key
+// exchange; OpenSSH offers it by default, so a host that only speaks group
+// exchange must still be reachable. The library's support for it is what the
+// negotiated key exchange is checked against, so offering it here cannot send a
+// name this build cannot run.
+func defaultKeyExchanges() []string {
+	return append(ssh.SupportedAlgorithms().KeyExchanges, ssh.InsecureKeyExchangeDH14SHA1)
 }
 
 // UnknownAlgorithmError names a requested algorithm this build does not implement.
@@ -141,24 +158,45 @@ func negotiatedFrom(metadata ssh.ConnMetadata) (Negotiated, bool) {
 
 // hostKeyAlgorithms picks what to offer for the host key. known are the
 // signature algorithms of keys already on file for the host (nil for a new one),
-// wanted the caller's list (nil for the defaults). A known key narrows the offer
-// to it, so a server with several key types is checked against the one the user
-// trusted, as before.
+// wanted the caller's list (nil for the library's defaults).
+//
+// The client's order decides which key the server signs with, so the known keys
+// go first: a server with several key types is still checked against the one the
+// user trusted. The rest of the list follows rather than being dropped, as
+// OpenSSH does: a server that no longer has the saved key type (a replaced
+// firmware, a regenerated key set) would otherwise end in "no common algorithm
+// for host key". Its other key is then a type never stored for the address, which
+// verifyHostKey asks about.
 func hostKeyAlgorithms(known, wanted []string) []string {
-	if len(wanted) == 0 {
-		return known
-	}
 	if len(known) == 0 {
 		return wanted
 	}
-	var offer []string
-	for _, name := range wanted {
-		if slices.Contains(known, name) {
+	rest := wanted
+	if len(rest) == 0 {
+		rest = defaultHostKeys()
+	}
+	var first []string
+	for _, name := range known {
+		if slices.Contains(rest, name) {
+			first = append(first, name)
+		}
+	}
+	if len(first) == 0 {
+		first = known // the list leaves the trusted key out; it still wins
+	}
+	offer := slices.Clone(first)
+	for _, name := range rest {
+		if !slices.Contains(offer, name) {
 			offer = append(offer, name)
 		}
 	}
-	if len(offer) == 0 {
-		return known
-	}
 	return offer
+}
+
+// defaultHostKeys is the set the library offers when no list is given: its
+// supported host-key algorithms and the weak ones it still keeps (ssh-rsa), the
+// same set CompatibleAlgorithms ends with. The library does not export the
+// default list itself.
+func defaultHostKeys() []string {
+	return slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys)
 }

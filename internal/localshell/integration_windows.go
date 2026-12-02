@@ -5,8 +5,8 @@ package localshell
 import (
 	"encoding/base64"
 	"encoding/binary"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf16"
 )
@@ -14,7 +14,8 @@ import (
 // Windows Terminal's OSC 9;9 carries a native path without URI escaping. Wrap
 // the existing prompt, only for recognized interactive shells. Never write a
 // startup command into a running terminal or modify a profile on disk.
-func integrateWindowsShell(config Config, program string) Config {
+// inheritedPrompt is the CMD prompt the shell's environment already has.
+func integrateWindowsShell(config Config, program, inheritedPrompt string) Config {
 	token := config.DirectoryToken
 	if token == "" || len(token) > 128 || len(config.Args) != 0 || strings.IndexFunc(token, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
@@ -23,10 +24,18 @@ func integrateWindowsShell(config Config, program string) Config {
 	}
 	switch strings.ToLower(filepath.Base(program)) {
 	case "pwsh.exe", "powershell.exe":
+		if !powerShellStaysInteractive(config.UserArgs) {
+			return config // the user's arguments run something else; the report would replace it
+		}
 		script := strings.ReplaceAll(powerShellDirectoryIntegration, "__MOTTY_TOKEN__", token)
-		config.Args = []string{"-NoLogo", "-NoExit", "-EncodedCommand", encodePowerShellCommand(script)}
+		// No -NoLogo: the shell's own version banner is part of starting it, as
+		// in Windows Terminal, and the integration runs after it.
+		// The user's switches come first, so the integration is the command
+		// PowerShell is left with.
+		config.Args = append(slices.Clone(config.UserArgs), "-NoExit", "-EncodedCommand", encodePowerShellCommand(script))
+		config.UserArgs = nil
 	case "cmd.exe":
-		prompt := os.Getenv("PROMPT")
+		prompt := inheritedPrompt
 		for _, entry := range config.Env {
 			if key, value, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, "PROMPT") {
 				prompt = value

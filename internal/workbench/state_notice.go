@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -75,34 +76,63 @@ func (state *State) buildStateNotice() {
 	notice.body = fmt.Sprintf(messages.StateUnreadableBodyFmt, notice.file)
 }
 
-func (state *State) paintStateNotice(canvas *ui.Canvas, viewport ui.Rect) {
+func (state *State) declareStateNoticeDialog(c ui.C) {
 	state.buildStateNotice() // in the current language: it can change while the dialog is up
 	// The body is as tall as its text, so a short message leaves no gap above the button.
 	const contentWidth float32 = 560
+	canvas := c.Canvas()
 	bodyWidth := contentWidth - 2*(metrics.PadSurface+metrics.GapItem)
 	lines := min(wrappedLines(canvas, state.stateNotice.body, metrics.FontSizeM, bodyWidth), stateNoticeLines)
-	dialog := components.BeginDialog(canvas, state.Theme(), viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitStateNoticeDismiss, CloseID: hitStateNoticeClose, InitialFocusID: hitStateNoticeOK,
-		ContentSize: ui.Size{Width: contentWidth}, FitBody: true, BodyHeight: float32(lines) * stateNoticeLine,
+	viewport := dialogViewport(c)
+	height := dialogContentHeight(canvas, *c.Theme(), viewport, contentWidth, "", float32(lines)*stateNoticeLine)
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: state.stateNotice.title, Width: contentWidth, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitStateNoticeDismiss, CloseID: hitStateNoticeClose, InitialFocusID: hitStateNoticeOK,
 	})
 	// The dialog's own description is a single line; this text is longer.
-	layout := dialog.Begin(state.stateNotice.title, "")
-	f := state.chrome.dialog.Begin(canvas, state.Theme(), layout.Body)
-	f.Column().Fill().Children(func() {
-		f.Paragraph(state.stateNotice.body, lines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(stateNoticeLine)
+	dialog.Body(func() {
+		ui.Column(c).Fill().Children(func() {
+			ui.Paragraph(c, state.stateNotice.body, lines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(stateNoticeLine)
+		})
 	})
-	f.End()
-	dialog.Actions(layout, components.ButtonAction{ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK})
-	dialog.End()
+	dialog.Footer(func() {
+		actions := make([]components.ButtonAction, 0, 2)
+		if state.stateNotice.crashReport != "" {
+			actions = append(actions, components.ButtonAction{
+				ID: hitStateNoticeReveal, Label: state.messages.Tools.PreviousCrashReveal,
+				Variant: components.ButtonSecondary, Disabled: state.revealBusy,
+			})
+		}
+		actions = append(actions, components.ButtonAction{ID: hitStateNoticeOK, Label: state.messages.StateNoticeOK})
+		state.dialogActionFooter(c, actions...)
+	})
 }
 
-func (state *State) clickStateNotice(id ui.ID) {
-	if id != hitStateNoticeDismiss && id != hitStateNoticeClose && id != hitStateNoticeOK {
+func (state *State) clickStateNotice(id gfx.ID) {
+	switch id {
+	case hitStateNoticeReveal:
+		// The report is named in the body; opening its folder is the same next
+		// step as mentioning it there, so the dialog stays up to be read.
+		state.revealCrashReport()
+		return
+	case hitStateNoticeDismiss, hitStateNoticeClose, hitStateNoticeOK:
+	default:
 		return
 	}
 	state.closeModal()
+	state.offerDevelopmentImport()
 	state.showNextPrompt()
+}
+
+// revealCrashReport shows the crash report the dialog names in the system's
+// file manager, selected, so the user can attach it without retyping the path.
+func (state *State) revealCrashReport() {
+	report := state.stateNotice.crashReport
+	if report == "" {
+		return
+	}
+	m := state.messages.Tools
+	state.revealLocalPath(report, m.PreviousCrashReveal, m.PreviousCrashRevealFailed, m.PreviousCrashRevealMissing)
 }
 
 // explainPreviousCrash tells the user, once, that the last run ended abnormally

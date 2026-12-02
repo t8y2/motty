@@ -1,55 +1,86 @@
 package i18n
 
 type MonitorMessages struct {
-	MoveLeft, MoveRight                                                        string
-	AvailableMemory, LoadAverages, Uptime                                      string
-	UnsupportedPlatform                                                        string
-	PrimaryDisk                                                                string
-	PartialCoresFmt                                                            string
-	Overview, CoresTitleFmt, CoresMoreFmt, DiskSection, NetworkSection         string
-	NoCores, Unavailable, LoadUnavailable, LoadShortFmt                        string
-	IntervalLabels                                                             [3]string
-	Title                                                                      string
-	CPU, Memory, Disks, Network                                                string
-	LoadFmt, UptimeFmt, CPUCountFmt                                            string
-	MoreDisksFmt, AllNetworks, Hardware, NoHardware                            string
-	NoDisks, WaitingDetails, DetailsUnavailable                                string
-	Pause, Resume, Paused, Updated, Interval, IntervalFmt, Retry, NotConnected string
-	Collapse                                                                   string
+	AvailableMemory, LoadAverages, Uptime                                             string
+	UnsupportedPlatform                                                               string
+	PrimaryDisk                                                                       string
+	PartialCoresFmt                                                                   string
+	Overview, CoresTitleFmt, CoresMoreFmt, DiskSection, NetworkSection                string
+	NoCores, Unavailable, LoadUnavailable, LoadShortFmt                               string
+	IntervalLabels                                                                    [4]string
+	Title                                                                             string
+	CPU, Memory, Disks, Network                                                       string
+	LoadFmt, UptimeFmt, CPUCountFmt                                                   string
+	MoreDisksFmt, AllNetworks, Hardware                                               string
+	HardwareSystem, HardwareSystemVersion, HardwareKernelVersion                      string
+	HardwareLogicalProcessors, HardwarePhysicalMemory                                 string
+	GPUMemory, Utilization, Power, Temperature, Processes, NoProcesses                string
+	NoDisks, WaitingDetails, DetailsUnavailable                                       string
+	Pause, Resume, Paused, Updated, Interval, IntervalFmt, Retry, NotConnected        string
+	GPU, GPUMetricsUnavailable                                                        string
+	Collapse                                                                          string
+	Logins, LoginsHint, NoLogins, LoginsUnavailable, LoginsTruncated, CurrentSSHLogin string
+	AddressCopied, AddressCopyFailed, AddressCopy                                     string
+	ListenSection, NoListens                                                          string
+	MemorySwap, ProcessEmpty, ProcessNoMatch                                          string
+	ProcessSection, SortBy, SortCPU, SortMemory, SortPID, SortName                    string
+	ProcessSearch, ProcessSearchPlaceholder, ProcessFullListHint                      string
+	MemoryInfoSection                                                                 string
+	MemoryTotal, MemoryFree, MemoryBuffers, MemoryCached, MemoryAvailable             string
 }
 
 var chineseMonitor = MonitorMessages{
-	MoveLeft: "将监控移到左侧", MoveRight: "将监控移到右侧",
 	AvailableMemory: "可用内存", LoadAverages: "负载 · 1 / 5 / 15 分钟", Uptime: "运行时长",
 	UnsupportedPlatform: "当前监控支持 Linux、macOS 和 Windows，此主机暂不支持。",
 	PrimaryDisk:         "主磁盘",
 	PartialCoresFmt:     "查看已采集的 %d / %d 核",
 	Overview:            "概览", CoresTitleFmt: "CPU 核心分布（%d核）", CoresMoreFmt: "显示全部 %d 核", DiskSection: "磁盘挂载分区", NetworkSection: "网络接口",
 	NoCores: "主机未提供核心读数", Unavailable: "不可用", LoadUnavailable: "负载不可用", LoadShortFmt: "负载 %.2f",
-	IntervalLabels: [3]string{"1 秒", "2 秒", "5 秒"},
+	IntervalLabels: [4]string{"1 秒", "2 秒", "5 秒", "10 秒"},
 	Title:          "监控",
 	CPU:            "CPU", Memory: "内存", Disks: "磁盘", Network: "网络",
 	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小时", CPUCountFmt: "%d 逻辑核",
-	MoreDisksFmt: "更多（%d）", AllNetworks: "总流量", Hardware: "硬件信息", NoHardware: "未获取到加速卡指标",
+	MoreDisksFmt: "更多（%d）", AllNetworks: "总流量", Hardware: "硬件信息",
+	HardwareSystem: "系统", HardwareSystemVersion: "系统版本", HardwareKernelVersion: "内核版本",
+	HardwareLogicalProcessors: "逻辑处理器", HardwarePhysicalMemory: "物理内存",
+	GPUMemory: "显存", Utilization: "负载", Power: "功耗", Temperature: "温度", Processes: "GPU 计算进程 / 显存", NoProcesses: "当前没有 GPU 计算进程",
 	NoDisks: "没有可用的磁盘信息", WaitingDetails: "正在读取主机信息…", DetailsUnavailable: "部分主机信息暂不可用，稍后自动重试",
 	Pause: "暂停监控", Resume: "继续监控", Paused: "已暂停", Updated: "自动刷新 · 刚刚更新", Interval: "刷新间隔", IntervalFmt: "%d 秒", Retry: "重试", NotConnected: "连接到服务器后可查看监控。",
-	Collapse: "收起",
+	GPU: "GPU", GPUMetricsUnavailable: "未获取到显卡指标",
+	Collapse:      "收起",
+	AddressCopied: "地址已复制", AddressCopyFailed: "复制地址失败", AddressCopy: "复制地址",
+	Logins: "当前登录用户", LoginsHint: "当前通过终端或远程连接登录到主机的用户", NoLogins: "当前没有终端登录会话", LoginsUnavailable: "无法读取登录会话", LoginsTruncated: "仅显示前 32 条会话", CurrentSSHLogin: "当前 SSH 连接", ListenSection: "监听端口", NoListens: "没有监听端口", MemorySwap: "交换分区", ProcessEmpty: "当前没有进程",
+	ProcessSection: "进程", SortBy: "排序方式", SortCPU: "CPU", SortMemory: "内存", SortPID: "PID", SortName: "名称",
+	ProcessSearch: "搜索进程", ProcessSearchPlaceholder: "按名称或 PID 搜索", ProcessNoMatch: "没有匹配的进程",
+	ProcessFullListHint: "完整进程请打开「容器和进程」查看",
+	MemoryInfoSection:   "内存信息",
+	MemoryTotal:         "总内存", MemoryFree: "空闲", MemoryBuffers: "缓冲区", MemoryCached: "页面缓存", MemoryAvailable: "可用",
 }
 
 var englishMonitor = MonitorMessages{
-	MoveLeft: "Move monitor left", MoveRight: "Move monitor right",
 	AvailableMemory: "Available memory", LoadAverages: "Load · 1 / 5 / 15 min", Uptime: "Uptime",
 	UnsupportedPlatform: "Monitoring supports Linux, macOS and Windows. This host is not supported yet.",
 	PrimaryDisk:         "System disk",
 	PartialCoresFmt:     "Show %d / %d available cores",
 	Overview:            "Overview", CoresTitleFmt: "CPU cores (%d)", CoresMoreFmt: "Show all %d cores", DiskSection: "Disk volumes", NetworkSection: "Network interfaces",
 	NoCores: "Per-core readings unavailable", Unavailable: "Unavailable", LoadUnavailable: "Load unavailable", LoadShortFmt: "Load %.2f",
-	IntervalLabels: [3]string{"1s", "2s", "5s"},
+	IntervalLabels: [4]string{"1s", "2s", "5s", "10s"},
 	Title:          "Monitor",
 	CPU:            "CPU", Memory: "Memory", Disks: "Disks", Network: "Network",
 	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%dd %dh", CPUCountFmt: "%d vCPU",
-	MoreDisksFmt: "More (%d)", AllNetworks: "Total traffic", Hardware: "Hardware", NoHardware: "No accelerator metrics available",
+	MoreDisksFmt: "More (%d)", AllNetworks: "Total traffic", Hardware: "Hardware",
+	HardwareSystem: "System", HardwareSystemVersion: "System version", HardwareKernelVersion: "Kernel version",
+	HardwareLogicalProcessors: "Logical processors", HardwarePhysicalMemory: "Physical memory",
+	GPUMemory: "VRAM", Utilization: "Load", Power: "Power", Temperature: "Temp", Processes: "GPU compute processes / VRAM", NoProcesses: "No GPU compute processes are running",
 	NoDisks: "No disk information available", WaitingDetails: "Reading host information…", DetailsUnavailable: "Some host information is unavailable. Retrying automatically.",
 	Pause: "Pause monitoring", Resume: "Resume monitoring", Paused: "Paused", Updated: "Auto refresh · just updated", Interval: "Refresh interval", IntervalFmt: "%ds", Retry: "Retry", NotConnected: "Connect to a server to view monitoring.",
-	Collapse: "Collapse",
+	GPU: "GPU", GPUMetricsUnavailable: "No graphics adapter metrics available",
+	Collapse:      "Collapse",
+	AddressCopied: "Address copied", AddressCopyFailed: "Could not copy address", AddressCopy: "Copy address",
+	Logins: "Active login sessions", LoginsHint: "Users currently signed in through a terminal or remote connection", NoLogins: "No active terminal login sessions", LoginsUnavailable: "Login sessions unavailable", LoginsTruncated: "Showing the first 32 sessions", CurrentSSHLogin: "Current SSH connection", ListenSection: "Listening ports", NoListens: "No listening sockets", MemorySwap: "Swap", ProcessEmpty: "No processes",
+	ProcessSection: "Processes", SortBy: "Sort by", SortCPU: "CPU", SortMemory: "Memory", SortPID: "PID", SortName: "Name",
+	ProcessSearch: "Search processes", ProcessSearchPlaceholder: "Search by name or PID", ProcessNoMatch: "No processes match",
+	ProcessFullListHint: "Open Containers & processes for the full list",
+	MemoryInfoSection:   "Memory",
+	MemoryTotal:         "Total", MemoryFree: "Free", MemoryBuffers: "Buffers", MemoryCached: "Cached", MemoryAvailable: "Available",
 }

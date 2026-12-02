@@ -15,12 +15,12 @@ type PaneID uint32
 // Deck limits keep accidental splits and corrupted persistence bounded.
 const (
 	MaxWorkspaces       = 32
-	MaxPanes            = 8
+	MaxPanes            = 12
 	MinPaneRatio        = float32(0.15)
 	MaxPaneRatio        = float32(0.85)
 	DefaultContextWidth = float32(340)
 	MinContextWidth     = float32(280)
-	MaxContextWidth     = float32(480)
+	MaxContextWidth     = float32(640)
 	DefaultMonitorWidth = float32(320)
 	MinMonitorWidth     = float32(280)
 	MaxMonitorWidth     = float32(640)
@@ -37,8 +37,9 @@ const (
 	ContextSessionDetails
 )
 
-// ContextSide is the edge at which a workspace's context panel is docked.
-// The zero value preserves the original left-docked layout.
+// ContextSide is an edge a panel docks at. A workspace no longer keeps one:
+// the application docks each panel at the side of the tool that opens it, and
+// ContextStateDTO only reads the sides older files kept.
 type ContextSide uint8
 
 const (
@@ -51,11 +52,9 @@ const (
 type ContextState struct {
 	MonitorOpen  bool    // independent monitor, alongside the shared context panel
 	MonitorWidth float32 // zero uses DefaultMonitorWidth
-	MonitorLeft  bool    // false preserves the original right-docked monitor
 	Kind         ContextKind
 	Open         bool
 	Width        float32
-	Side         ContextSide
 }
 
 var (
@@ -74,8 +73,11 @@ type Pane struct {
 
 // WorkspaceInfo is the stable metadata needed to paint workspace tabs.
 type WorkspaceInfo struct {
-	ID     WorkspaceID
-	Title  string
+	ID    WorkspaceID
+	Title string
+	// An empty Color inherits the connection's colour; "none" means the user
+	// explicitly cleared the tab's colour.
+	Color  string
 	Locked bool
 	// Named is set once the user chose Title; a title the terminal reports then
 	// no longer takes its place on the tab.
@@ -85,15 +87,17 @@ type WorkspaceInfo struct {
 }
 
 type workspaceRecord struct {
-	id         WorkspaceID
-	title      string
-	locked     bool
-	named      bool
-	layout     Layout
-	panes      []Pane
-	activePane PaneID
-	context    ContextState
-	revision   uint64
+	paneMaximized bool
+	id            WorkspaceID
+	title         string
+	color         string
+	locked        bool
+	named         bool
+	layout        Layout
+	panes         []Pane
+	activePane    PaneID
+	context       ContextState
+	revision      uint64
 }
 
 // Deck owns workspace tabs, their independent split trees, and pane/session
@@ -130,7 +134,7 @@ func (deck *Deck) Workspaces(dst []WorkspaceInfo) []WorkspaceInfo {
 	for index := range deck.workspaces {
 		workspace := &deck.workspaces[index]
 		dst = append(dst, WorkspaceInfo{
-			ID: workspace.id, Title: workspace.title, Locked: workspace.locked, Named: workspace.named,
+			ID: workspace.id, Title: workspace.title, Color: workspace.color, Locked: workspace.locked, Named: workspace.named,
 			ActivePane: workspace.activePane, PaneCount: len(workspace.panes),
 		})
 	}
@@ -185,6 +189,17 @@ func (deck *Deck) Rename(id WorkspaceID, title string) error {
 	return nil
 }
 
+// SetColor sets a tab's own colour without touching the connection's
+// configuration or any other tab.
+func (deck *Deck) SetColor(id WorkspaceID, color string) error {
+	workspace, ok := deck.workspace(id)
+	if !ok {
+		return ErrWorkspaceNotFound
+	}
+	workspace.color = color
+	return nil
+}
+
 // RemoveWorkspace removes a tab and returns the sessions it owned. The next
 // tab at the same index wins; removing the last tab selects its predecessor.
 func (deck *Deck) RemoveWorkspace(id WorkspaceID, sessions []SessionID) ([]SessionID, error) {
@@ -217,7 +232,8 @@ func (deck *Deck) Panes(workspaceID WorkspaceID, dst []Pane) []Pane {
 	if !ok {
 		return dst
 	}
-	order := workspace.layout.Sessions(nil)
+	var scratch [MaxPanes]SessionID
+	order := workspace.layout.Sessions(scratch[:0])
 	for _, item := range order {
 		if pane, ok := workspace.pane(PaneID(item)); ok {
 			dst = append(dst, *pane)
@@ -370,6 +386,9 @@ func (deck *Deck) ClosePane(workspaceID WorkspaceID, paneID PaneID) (SessionID, 
 		return 0, err
 	}
 	workspace.panes = slices.Delete(workspace.panes, index, index+1)
+	if len(workspace.panes) < 2 {
+		workspace.paneMaximized = false
+	}
 	workspace.revision++
 	if len(workspace.panes) == 0 {
 		workspace.activePane = 0
@@ -565,7 +584,7 @@ func normalizeContext(context ContextState) ContextState {
 }
 
 func validateContext(context ContextState) error {
-	if context.Kind > ContextSessionDetails || context.Side > ContextRight || context.Open && context.Kind == ContextNone ||
+	if context.Kind > ContextSessionDetails || context.Open && context.Kind == ContextNone ||
 		context.Width != context.Width || context.Width != 0 && (context.Width < MinContextWidth || context.Width > MaxContextWidth) {
 		return ErrInvalidLayout
 	}

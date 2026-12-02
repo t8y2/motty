@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/filecontent"
 	"motty/internal/i18n"
 )
@@ -25,7 +25,7 @@ func documentFixture(t *testing.T) *fileDocument {
 		source:   "docker-ubuntu · 127.0.0.1",
 		local:    true,
 	}
-	decoded, err := filecontent.Decode([]byte("name: 中文\n# configuration\nenabled: true\n"), "")
+	decoded, err := filecontent.Decode([]byte("name: 中文\n# configuration\nenabled: true\n"), "", 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,11 +55,11 @@ func (w *documentTestWindow) Close() {
 func (w *documentTestWindow) Hide() {}
 func (w *documentTestWindow) Show() { w.shows++ }
 
-func (w *documentTestWindow) Frame() (ui.Rect, bool) {
-	return ui.Rect{Width: float32(w.config.Width), Height: float32(w.config.Height)}, true
+func (w *documentTestWindow) Frame() (gfx.Rect, bool) {
+	return gfx.Rect{Width: float32(w.config.Width), Height: float32(w.config.Height)}, true
 }
 
-func (h *documentTestHost) OpenWindow(config app.Config, _ *ui.Canvas, closed func()) (app.WindowControl, error) {
+func (h *documentTestHost) OpenWindow(config app.Config, _ *gfx.Canvas, closed func()) (app.WindowControl, error) {
 	w := &documentTestWindow{config: config, closed: closed}
 	h.windows = append(h.windows, w)
 	return w, nil
@@ -70,9 +70,16 @@ func (h *documentTestHost) AddStatusItem(app.StatusItemConfig) (app.StatusItemCo
 }
 
 func (h *documentTestHost) SetDockBadge(string) {}
+func (h *documentTestHost) SetProgress(float32) {}
 
 func (h *documentTestHost) Quit() {
 	for _, w := range h.windows {
 		w.Close()
+	}
+}
+
+func (h *documentTestHost) Post(fn func()) {
+	if fn != nil {
+		fn()
 	}
 }

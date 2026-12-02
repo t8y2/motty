@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,13 +69,31 @@ func TestWindowsShellReportsDirectoryAfterChangingIt(t *testing.T) {
 
 func TestWindowsIntegrationLeavesCommandsAndUnknownShellsUntouched(t *testing.T) {
 	for _, config := range []Config{{DirectoryToken: "bad';command"}, {DirectoryToken: "valid", Args: []string{"-Command", "echo test"}}, {}} {
-		actual := integrateWindowsShell(config, "pwsh.exe")
+		actual := integrateWindowsShell(config, "pwsh.exe", "")
 		if strings.Join(actual.Args, "|") != strings.Join(config.Args, "|") || len(actual.Env) != len(config.Env) {
 			t.Fatal("integration changed an explicit command or invalid configuration")
 		}
 	}
-	if config := integrateWindowsShell(Config{DirectoryToken: "valid"}, "other.exe"); len(config.Args) != 0 || len(config.Env) != 0 {
+	if config := integrateWindowsShell(Config{DirectoryToken: "valid"}, "other.exe", ""); len(config.Args) != 0 || len(config.Env) != 0 {
 		t.Fatal("integration modified an unknown shell")
+	}
+}
+
+// A user's PowerShell switches stay in front of the prompt report, so the
+// directory is still reported; a switch that gives PowerShell something to run
+// keeps the report out of its way.
+func TestWindowsIntegrationKeepsUserArgsAheadOfThePromptReport(t *testing.T) {
+	user := []string{"-NoProfile", "-NonInteractive"}
+	config := integrateWindowsShell(Config{DirectoryToken: "valid", UserArgs: user}, `C:\Program Files\PowerShell\7\pwsh.exe`, "")
+	if len(config.Args) != 5 || !slices.Equal(config.Args[:4], []string{"-NoProfile", "-NonInteractive", "-NoExit", "-EncodedCommand"}) {
+		t.Fatalf("args = %q, want the user's switches before the integration", config.Args)
+	}
+	if len(config.UserArgs) != 0 {
+		t.Fatalf("user args %q would be passed twice", config.UserArgs)
+	}
+	command := Config{DirectoryToken: "valid", UserArgs: []string{"-Command", "echo hi"}}
+	if got := integrateWindowsShell(command, "pwsh.exe", ""); len(got.Args) != 0 || !slices.Equal(got.UserArgs, command.UserArgs) {
+		t.Fatalf("the report replaced what the user asked PowerShell to run: %q %q", got.Args, got.UserArgs)
 	}
 }
 

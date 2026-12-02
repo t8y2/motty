@@ -3,11 +3,13 @@ package sftpclient
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -193,13 +195,17 @@ func TestWorkerCancelInterruptsDownloadAndRemovesPartialFile(t *testing.T) {
 // network: the folders listed and the paths removed come back in order.
 type treeRemote struct {
 	*fakeRemote
-	dirs    map[string][]os.FileInfo
-	links   map[string]string
-	listed  []string
-	removed []string
+	mu         sync.Mutex // removals are pipelined, so the fake is called concurrently
+	dirs       map[string][]os.FileInfo
+	links      map[string]string
+	failRemove map[string]error
+	listed     []string
+	removed    []string
 }
 
 func (remote *treeRemote) ReadDir(directory string) ([]os.FileInfo, error) {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
 	remote.listed = append(remote.listed, directory)
 	entries, ok := remote.dirs[directory]
 	if !ok {
@@ -209,6 +215,8 @@ func (remote *treeRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 }
 
 func (remote *treeRemote) Lstat(name string) (os.FileInfo, error) {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
 	if _, ok := remote.links[name]; ok {
 		return fakeInfo{name: path.Base(name), mode: os.ModeSymlink | 0o777}, nil
 	}
@@ -224,11 +232,21 @@ func (remote *treeRemote) Lstat(name string) (os.FileInfo, error) {
 }
 
 func (remote *treeRemote) Remove(name string) error {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if err := remote.failRemove[name]; err != nil {
+		return err
+	}
 	remote.removed = append(remote.removed, name)
 	return nil
 }
 
 func (remote *treeRemote) RemoveDirectory(name string) error {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if err := remote.failRemove[name]; err != nil {
+		return err
+	}
 	delete(remote.dirs, name)
 	remote.removed = append(remote.removed, name)
 	return nil
@@ -260,9 +278,24 @@ func TestWorkerEmptiesAFolderFromTheBottomUpWithoutFollowingLinks(t *testing.T) 
 	if slices.Contains(remote.listed, "/elsewhere") {
 		t.Fatal("the link was followed: the folder it points at was emptied")
 	}
+	// Removals are pipelined, so only the order that matters is fixed: a folder
+	// goes after everything inside it.
 	want := []string{"/data/a.txt", "/data/sub/b.txt", "/data/sub", "/data/outside", "/data"}
-	if !slices.Equal(remote.removed, want) {
-		t.Fatalf("removed %q, want %q", remote.removed, want)
+	if len(remote.removed) != len(want) {
+		t.Fatalf("removed %q, want the same entries as %q", remote.removed, want)
+	}
+	for _, entry := range want {
+		if !slices.Contains(remote.removed, entry) {
+			t.Fatalf("removed %q, missing %q", remote.removed, entry)
+		}
+	}
+	for _, folder := range []string{"/data/sub", "/data"} {
+		position := slices.Index(remote.removed, folder)
+		for _, inside := range remote.removed[position+1:] {
+			if strings.HasPrefix(inside, folder+"/") {
+				t.Fatalf("%s was removed before %s inside it: %q", folder, inside, remote.removed)
+			}
+		}
 	}
 	if len(remote.dirs["/elsewhere"]) != 1 {
 		t.Fatalf("what the link points at = %+v", remote.dirs["/elsewhere"])
@@ -294,11 +327,93 @@ func TestWorkerRemovesALinkToAFolderAsTheLinkItIs(t *testing.T) {
 	}
 }
 
+// A forced removal is rm -rf's useful half: one refused entry does not stop the
+// rest of the tree, and the result says what was left behind.
+func TestWorkerForceRemovalKeepsGoingAfterAFailure(t *testing.T) {
+	remote := newTreeRemote(map[string][]os.FileInfo{
+		"/data": {
+			fakeInfo{name: "blocked.txt", size: 1},
+			fakeInfo{name: "later.txt", size: 1},
+		},
+		"/data/sub": {fakeInfo{name: "inner.txt", size: 1}},
+	}, nil)
+	remote.dirs["/data"] = append(remote.dirs["/data"], fakeInfo{name: "sub", mode: os.ModeDir | 0o755})
+	remote.failRemove = map[string]error{"/data/blocked.txt": os.ErrPermission}
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+
+	if !worker.RemoveDirectoryForce("/data") {
+		t.Fatal("the forced removal was not queued")
+	}
+	result := waitResult(t, worker)
+	var partial *PartialRemoveError
+	if !errors.As(result.Err, &partial) || partial.Failed != 1 {
+		t.Fatalf("forced removal result = %+v", result)
+	}
+	if result.Removed != 4 || result.Failures != 1 {
+		t.Fatalf("removed=%d failures=%d, want 4/1", result.Removed, result.Failures)
+	}
+	if slices.Contains(remote.removed, "/data/blocked.txt") {
+		t.Fatal("the refused file was reported as removed")
+	}
+	for _, want := range []string{"/data/later.txt", "/data/sub/inner.txt", "/data/sub", "/data"} {
+		if !slices.Contains(remote.removed, want) {
+			t.Fatalf("forced removal did not reach %q: %q", want, remote.removed)
+		}
+	}
+}
+
+func TestWorkerNormalRemovalStopsAtTheFirstFailure(t *testing.T) {
+	remote := newTreeRemote(map[string][]os.FileInfo{
+		"/data": {
+			fakeInfo{name: "blocked.txt", size: 1},
+			fakeInfo{name: "later.txt", size: 1},
+		},
+	}, nil)
+	remote.failRemove = map[string]error{"/data/blocked.txt": os.ErrPermission}
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+
+	if !worker.RemoveDirectory("/data") {
+		t.Fatal("the normal removal was not queued")
+	}
+	if result := waitResult(t, worker); !errors.Is(result.Err, os.ErrPermission) {
+		t.Fatalf("normal removal result = %+v", result)
+	}
+	if slices.Contains(remote.removed, "/data/later.txt") {
+		t.Fatal("a normal removal kept going after the first failure")
+	}
+}
+
+func TestWorkerForceRemovalTreatsAMissingPathAsRemoved(t *testing.T) {
+	remote := newTreeRemote(map[string][]os.FileInfo{}, nil)
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+
+	if !worker.RemoveFileForce("/data/gone.txt") {
+		t.Fatal("the forced file removal was not queued")
+	}
+	result := waitResult(t, worker)
+	if result.Err != nil || result.Removed != 1 {
+		t.Fatalf("forced missing file result = %+v", result)
+	}
+
+	if !worker.RemoveDirectoryForce("/data/gone-dir") {
+		t.Fatal("the forced folder removal was not queued")
+	}
+	result = waitResult(t, worker)
+	if result.Err != nil || result.Removed != 1 {
+		t.Fatalf("forced missing folder result = %+v", result)
+	}
+}
+
 // endlessRemote lists one more folder inside every folder it is asked about, as
 // a looping mount or a hostile server would.
 type endlessRemote struct{ *treeRemote }
 
 func (remote endlessRemote) ReadDir(directory string) ([]os.FileInfo, error) {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
 	remote.listed = append(remote.listed, directory)
 	return []os.FileInfo{fakeInfo{name: "again", mode: os.ModeDir | 0o755}}, nil
 }
@@ -354,5 +469,101 @@ func BenchmarkEntriesFrom(b *testing.B) {
 		if entries := entriesFrom(infos); len(entries) != len(infos) {
 			b.Fatal(len(entries))
 		}
+	}
+}
+
+// linkRemote can follow links, and counts the round trips a listing spends on
+// them. Path completion must not pay for a followed link per entry.
+type linkRemote struct {
+	fakeRemote
+	lookups int
+}
+
+func (remote *linkRemote) ReadLink(string) (string, error) {
+	remote.lookups++
+	return "/target", nil
+}
+
+func (remote *linkRemote) Stat(string) (os.FileInfo, error) {
+	remote.lookups++
+	return fakeInfo{name: "target", mode: os.ModeDir}, nil
+}
+
+func (remote *linkRemote) Symlink(string, string) error { return nil }
+
+func TestWorkerListNamesSkipsOwnerAndLinkWork(t *testing.T) {
+	remote := &linkRemote{fakeRemote: fakeRemote{cwd: "/home/test", closed: make(chan struct{}), infos: []os.FileInfo{
+		fakeInfo{name: "z.txt", size: 9},
+		fakeInfo{name: "src", mode: os.ModeDir | 0o755},
+		fakeInfo{name: "link", mode: os.ModeSymlink | 0o777},
+	}}}
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+	if !worker.ListNames("/home/test") {
+		t.Fatal("names listing was not queued")
+	}
+	result := waitResult(t, worker)
+	if result.Err != nil || !result.NamesOnly || result.Path != "/home/test" {
+		t.Fatalf("result = %+v", result)
+	}
+	want := []string{"src", "link", "z.txt"}
+	if len(result.Entries) != len(want) {
+		t.Fatalf("entries = %+v", result.Entries)
+	}
+	for index, entry := range result.Entries {
+		if entry.Name != want[index] || entry.HasOwner || entry.LinkDir {
+			t.Fatalf("entry %d = %+v, want %q without owner or link work", index, entry, want[index])
+		}
+	}
+	if remote.lookups != 0 {
+		t.Fatalf("the names listing followed %d links", remote.lookups)
+	}
+}
+
+// pipelinedRemote holds every file removal until several are in flight at once,
+// which a removal that sends one request and waits for its answer never reaches.
+type pipelinedRemote struct {
+	*treeRemote
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (remote *pipelinedRemote) Remove(name string) error {
+	remote.arrived <- struct{}{}
+	select {
+	case <-remote.release:
+	case <-time.After(5 * time.Second):
+		return errors.New("removals were sent one at a time")
+	}
+	return remote.treeRemote.Remove(name)
+}
+
+func TestWorkerRemovalKeepsSeveralRequestsInFlight(t *testing.T) {
+	const files = 8
+	entries := make([]os.FileInfo, 0, files)
+	for index := range files {
+		entries = append(entries, fakeInfo{name: fmt.Sprintf("f%d.js", index), size: 1})
+	}
+	remote := &pipelinedRemote{
+		treeRemote: newTreeRemote(map[string][]os.FileInfo{"/data": entries}, nil),
+		arrived:    make(chan struct{}, files),
+		release:    make(chan struct{}),
+	}
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+
+	if !worker.RemoveDirectory("/data") {
+		t.Fatal("the removal was not queued")
+	}
+	for range files {
+		select {
+		case <-remote.arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the removal did not send its requests ahead of the answers")
+		}
+	}
+	close(remote.release)
+	if result := waitResult(t, worker); result.Err != nil || result.Removed != files+1 {
+		t.Fatalf("remove directory result = %+v", result)
 	}
 }

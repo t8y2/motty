@@ -12,30 +12,128 @@ only (`go list -deps` shows nothing else).
 This is a fork; it does not track upstream. Every change is listed, and marked
 "Motty" in a comment where it is in code:
 
-Removed (no Motty use): `client/`, `display/`, `util/ppm.go`, and the protocol
-packages `audin`, `rdpdr`, `rdpecam`, `rdpsnd`, `urbdrc` (audio, drive, printer,
+Removed: `client/`, `display/`, `util/ppm.go`, and the protocol packages
+`audin`, `rdpdr`, `rdpecam`, `rdpsnd`, `urbdrc` (audio input, drive, printer,
 serial, parallel, smartcard, USB and camera redirection), with the options and
 code in `client.go` that used them, and `Dump*` debugging functions that wrote
-files.
+files. Audio output came back as a new `protocol/rdpsnd` package (PCM only)
+and microphone input as a new `protocol/audin` package (PCM only) after the
+copy was taken; see `docs/remote-desktop.md`.
 
 Changed:
 
+* Network characteristics auto-detection (MS-RDPBCGR 2.2.14): negotiate and join
+  the MCS message channel, answer server RTT/bandwidth requests during licensing
+  and the connected session, and expose the server's average RTT with its sample
+  timestamp. No synthetic input, graphics probes or client polling are added.
+  Continuous bandwidth measurements count normal slow-path, fast-path and
+  virtual-channel PDU data after the security header and before decompression;
+  connect-time measurements count only their explicit payloads.
 * `Options.Dial`, `Options.VerifyCertificate`: the connection comes from the
   caller (SSH tunnel, proxy) and the server's certificate is passed to the caller
   before any credential is sent, instead of `net.DialTimeout` and a blanket
   `InsecureSkipVerify`. A refused certificate ends the attempt (`ErrCertificateRejected`)
   and does not fall back to other TLS versions.
-* Standard RDP Security (RC4 without TLS) is off unless `Options.AllowLegacySecurity`.
+* Standard RDP Security (RC4 without TLS) is used only when
+  `Options.Security` is `SecurityStandard`; the default refuses a server that
+  offers nothing else.
+* `Options.LegacyTLS` adds the RSA key exchange cipher suites (AES-CBC,
+  AES-GCM, and 3DES) to the TLS offer for a server that leaves nothing newer
+  reachable. They are named explicitly because Go's default offer leaves RSA key exchange
+  out (`tlsrsakex`) and CBC-SHA256 out of every list it builds.
+* When TLS handshake fails on the standard TLS (non-NLA) path, the client probes
+  pinned TLS versions (1.2, 1.1, 1.0) before giving up, matching the CredSSP path.
 * A wrong password stops after one attempt (`%w` instead of `%v` kept
-  `nla.ErrCredentialsFatal` visible; a server that drops the connection after the
-  credentials were sent counts as a refusal). Upstream made 14 logon attempts for
-  one wrong password, which locks an account out.
+  `nla.ErrCredentialsFatal` visible). A server that drops the connection after the
+  credentials were sent is still not retried, but it is reported as an unproven
+  outcome (`nla.ErrClosedAfterCredentials`) instead of a refusal, and the saved
+  password is kept: Windows Server 2012 and other old CredSSP peers close on
+  handshake mismatches as well. Upstream made 14 logon attempts for one wrong
+  password, which locks an account out.
+* CredSSP can reconnect once with raw NTLM tokens when SPNEGO negotiation fails
+  before credentials are sent, for older WinPR servers. Raw NTLM keeps TLS,
+  NTLMv2 MIC/channel binding and public-key verification, but does not consume
+  SPNEGO mechanism-list MIC sequence numbers. Failures after an Authenticate
+  write stop probing and TLS-only fallback; protocol errors remain distinct
+  from credential refusals so the UI does not discard a saved password for them.
+* CredSSP runs the SPNEGO token exchange to its end before sending the
+  public-key binding. When the acceptor requests a mechListMIC (WinPR never
+  treats NTLM as its preferred mechanism, so GNOME Remote Desktop does), the
+  client signs the mechanism list it offered and verifies the acceptor's MIC
+  with sequence zero; the binding then travels in a separate TSRequest. The MIC
+  exchange counts as a signed message on both peers — WinPR's Negotiate layer
+  adds one to every later EncryptMessage/DecryptMessage sequence and Windows
+  advances its own counters — so the CredSSP sealing sequences start at one,
+  while the RC4 handles stay at their start (MS-SPNG 3.2.5.1). Sending the
+  Authenticate token and the binding in one TSRequest made libfreerdp 3.x
+  answer with its own token in a message that still carried the client's
+  pubKeyAuth bytes; the client unsealed them as the server's binding and failed
+  the MAC check (issue #661). Windows accepts both forms.
+* CredSSP keeps the client's own supported version in every TSRequest and uses
+  the server's lower version only to pick the public-key binding. Echoing the
+  server's version back made every target older than Windows 10 abort the TLS
+  session (internal_error) right after the Authenticate message; patched
+  Windows 7 and Server 2008 R2 report version 5 and expect the client's own.
 * Extended scancodes (`0xE0xx`) set the extended flag. `ReadRectBGRA` and
   `SetOutputSuppressed` were added. The receive loop recovers from a panic in a
   decoder and ends the connection.
+* A key's auto-repeat is sent instead of left to the server, which does not
+  repeat a held key: `SendKeyboard` and `SendUnicode` take a `repeat` argument
+  and a repeat press carries `KBD_FLAGS_DOWN` (`0x4000`), the flag FreeRDP and
+  mstsc set on a key the server already has down.
+* The heartbeat pauses while output is suppressed and starts a fresh window on
+  resume. A hidden tab tells the server to stop sending picture updates, so the
+  expected silence was being read as a dead link and ended the connection about
+  ten seconds after switching away; the keepalive is skipped meanwhile because
+  a suppressed server must not answer it.
+* A 32bpp pointer's alpha channel decides transparency, with the AND mask able
+  only to hide a pixel; 32bpp data with no alpha at all still falls back to the
+  masks. A server that omits the AND mask entirely (`lengthAndMask = 0`) leaves
+  each pixel to its alpha; GNOME Remote Desktop sends Debian 13's cursor this
+  way, and reading the absent mask as "hide" rendered the whole cursor
+  invisible. xrdp sends X cursors at 32bpp with per-pixel alpha and a zero AND
+  mask, which upstream's rule rendered as an opaque black square around the
+  pointer.
+* The EGFX RemoteFX (CAVIDEO) codec is decoded (`protocol/rfx/remotefx.go`). It
+  is the only bitmap codec the RDP 8.0 graphics pipeline offers, so Windows 8
+  and Windows Server 2012 (not R2), which cannot use the progressive codec,
+  send every frame in it; without a decoder their sessions showed black or
+  shredded pictures. The decoder parses MS-RDPRFX's blocks and reuses the
+  progressive codec's RLGR, inverse DWT and colour conversion; the only state
+  that crosses a message is the context's entropy mode. A 1280x720 frame
+  captured from a live server is the test fixture.
+* The EGFX `ResetGraphics` PDU clears surfaces, output maps and frame state but
+  keeps the progressive-codec decoder. Its tile context (SYNC, CONTEXT and
+  simple tiles) is not part of the graphics output; Windows sends only UPGRADE
+  tiles for a surface it recreates after resizing and does not repeat the first
+  pass. Rebuilding the decoder dropped those base tiles and left the resized
+  desktop black or fragmented.
 * The Bitmap Codecs capability advertises NSCodec only (RemoteFX was advertised
   without being usable by the session's pixel path and made xrdp send surface
   commands that were not drawn).
 * Fixes found by fuzzing (`fuzz_test.go`, corpus in `testdata/fuzz`): zero-length
   runs in the Planar codec, ZGFX history distance, padding and expansion limits,
   an MPPC history bound.
+* The progressive decoder keeps a coefficient's sign in one byte instead of two.
+  The value is +1, -1 or 0, so the byte is exact; every tile the decoder keeps
+  for a later UPGRADE is 12 KiB smaller. Coefficients stay for the surface's
+  whole lifetime because a later tile may be differential to them.
+* The EGFX pixel budget is split in two: surfaces keep the 512 MiB bound, and the
+  bitmap cache is held to the 100 MiB ceiling MS-RDPEGFX 3.3.1.4 gives a client
+  that does not ask for the small cache (the cache is evicted instead of dropping
+  the connection). One shared budget had let a session hold 512 MiB of cache
+  alone, five times what the protocol allows.
+* `disp.Handler.Resize` and `ResizeMulti` compute physical monitor dimensions at
+  96 DPI (100% scale) instead of 75 DPI, matching `ResizeWithDPI` and the
+  `TS_UD_CS_CORE` handshake calculation (rounded to the nearest millimeter).
+* `Client.ResizeMulti` sizes the desktop as the box around the monitors, so a
+  monitor left of or above the primary one (which is at the origin) counts,
+  refuses more monitors than the server's display control capabilities allow
+  (`MaxMonitors`), takes `displayMu` as `ResizeDisplay` does, and keeps the
+  primary monitor's scale as the session's.
+* Uncompressed legacy bitmaps (bitmap updates, Cache Bitmap Rev1/Rev2) are taken
+  as bottom-up, the order the wire carries them in (MS-RDPBCGR 2.2.9.1.1.3.1.2.2)
+  and the framebuffer and cache keep. Upstream flipped them as if top-down, so
+  every tile a server sent uncompressed was drawn upside down. Servers do that
+  for 64x64 tiles run-length coding cannot shrink, such as a remote desktop shown
+  inside the session (issue #1932).

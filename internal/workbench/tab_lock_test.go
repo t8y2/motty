@@ -3,14 +3,14 @@ package workbench
 import (
 	"testing"
 
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
 )
 
 func lockTab(t *testing.T, state *State, id layoutcore.WorkspaceID) {
 	t.Helper()
 	rightClickTab(state, hitTabList.At(int(id)))
-	state.Click(hitTabMenuLock)
+	chooseMenu(t, state, hitTabMenuLock)
 	if !state.deck.Locked(id) {
 		t.Fatal("the menu did not lock the tab")
 	}
@@ -29,7 +29,7 @@ func TestLockedTabCloseRoutesRequireConfirmation(t *testing.T) {
 					state.Click(hitTabCloseList.At(int(id)))
 				case "menu":
 					rightClickTab(state, hitTabList.At(int(id)))
-					state.Click(hitTabMenuClose)
+					chooseMenu(t, state, hitTabMenuClose)
 				case "shortcut":
 					commandW(state)
 				case "pane":
@@ -69,13 +69,13 @@ func TestLockedTabStateRestoresAndUnlockAllowsImmediateClose(t *testing.T) {
 		t.Fatal("lock did not survive session restoration")
 	}
 	rightClickTab(state, hitTabList.At(int(id)))
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1100, Height: 700})
-	hit, ok := hitByID(&canvas, hitTabMenuLock)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1100, Height: 700})
+	hit, ok := menuHit(&canvas, state, hitTabMenuLock)
 	if !ok || hit.Label != state.messages.MenuUnlockTab {
 		t.Fatalf("unlock menu = %+v", hit)
 	}
-	state.Click(hitTabMenuLock)
+	chooseMenu(t, state, hitTabMenuLock)
 	state.closeWorkspace(id)
 	if state.modal != modalNone || len(tabsOf(state)) != 0 {
 		t.Fatal("an unlocked tab still requires confirmation")
@@ -86,13 +86,13 @@ func TestLockedTabBulkCloseConfirmsOneLockedTabAndKeepsStableTargets(t *testing.
 	state, tabs := fourTabs(t)
 	lockTab(t, state, tabs[3])
 	rightClickTab(state, hitTabList.At(int(tabs[2])))
-	state.Click(hitTabMenuCloseRight)
+	chooseMenu(t, state, hitTabMenuCloseRight)
 	if state.modal != modalCloseTabs || state.tabsClose.locked != 1 || len(tabsOf(state)) != 4 {
 		t.Fatal("closing a single locked neighbour bypassed confirmation")
 	}
 	state.Click(hitTabsCloseCancel)
 	rightClickTab(state, hitTabList.At(int(tabs[1])))
-	state.Click(hitTabMenuCloseRight)
+	chooseMenu(t, state, hitTabMenuCloseRight)
 	// A background/new-window operation may change the deck while the dialog
 	// is open. The confirmation must still apply only to the displayed targets.
 	newID, _, err := state.deck.Create("new tab")
@@ -138,7 +138,7 @@ func TestLockedTabKeepsItsTitleRoomInACrowdedStrip(t *testing.T) {
 			}
 			state.rebuildTabOptions()
 		}
-		state.Paint(&ui.Canvas{}, ui.Size{Width: 900, Height: 600})
+		state.Paint(&gfx.Canvas{}, gfx.Size{Width: 900, Height: 600})
 		return state.chrome.geometry.tabWidth
 	}
 	if got := measure(false); got != barTabMin {
@@ -155,18 +155,18 @@ func TestLockedTabAnnouncesItsProtection(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	openHost(state)
 	id := state.deck.ActiveWorkspace()
-	hit := func() ui.Hit {
+	hit := func() gfx.Hit {
 		t.Helper()
-		canvas := &ui.Canvas{}
-		state.Paint(canvas, ui.Size{Width: 1400, Height: 900})
+		canvas := &gfx.Canvas{}
+		state.Paint(canvas, gfx.Size{Width: 1400, Height: 900})
 		found, ok := hitByID(canvas, hitTabList.At(int(id)))
 		if !ok {
 			t.Fatal("the tab is not painted")
 		}
 		return found
 	}
-	if hint := hit().Hint; hint != "" {
-		t.Fatalf("an unlocked tab announces %q", hint)
+	if tab := hit(); tab.Hint != tab.Label {
+		t.Fatalf("an unlocked tab announces %q, want its full label %q", tab.Hint, tab.Label)
 	}
 	lockTab(t, state, id)
 	if hint := hit().Hint; hint != state.messages.TabLockedHint {

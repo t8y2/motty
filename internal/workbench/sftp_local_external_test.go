@@ -8,7 +8,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestLocalSFTPContextMenuOpensOriginalFileWithoutRemoteEditing(t *testing.T) {
@@ -21,12 +21,12 @@ func TestLocalSFTPContextMenuOpensOriginalFileWithoutRemoteEditing(t *testing.T)
 			clickSFTPLocalRow(t, state, view, "report.txt")
 			opened := ""
 			state.options.OpenPath = func(location string) error { opened = location; return nil }
-			state.sftpMenu = sftpMenu{open: true, session: session.ID, at: ui.Point{X: 300, Y: 200}}
+			state.sftpMenu = sftpMenu{open: true, session: session.ID, at: gfx.Point{X: 300, Y: 200}}
 			canvas, _ := paintedTexts(state)
-			if hit, ok := hitByID(canvas, hitSFTPMenuEdit); !ok || hit.Disabled {
+			if hit, ok := menuHit(canvas, state, hitSFTPMenuEdit); !ok || hit.Disabled {
 				t.Fatal("local editor menu action is missing or disabled")
 			}
-			state.Click(hitSFTPMenuEdit)
+			chooseMenu(t, state, hitSFTPMenuEdit)
 			if opened != filepath.Join(root, "report.txt") || state.edits.opening.active || len(state.edits.list) != 0 || len(view.worker.Transfers(nil)) != 0 {
 				t.Fatal("local editor did not open the original file directly")
 			}
@@ -80,9 +80,9 @@ func TestLocalSFTPDirectoryAndMultipleSelectionHaveNoEditorAction(t *testing.T) 
 		for _, name := range names {
 			clickSFTPLocalRow(t, state, view, name)
 		}
-		state.sftpMenu = sftpMenu{open: true, session: session.ID, at: ui.Point{X: 300, Y: 200}}
+		state.sftpMenu = sftpMenu{open: true, session: session.ID, at: gfx.Point{X: 300, Y: 200}}
 		canvas, _ := paintedTexts(state)
-		if _, ok := hitByID(canvas, hitSFTPMenuEdit); ok {
+		if _, ok := menuHit(canvas, state, hitSFTPMenuEdit); ok {
 			t.Fatal("directory or multi-selection exposed an editor action")
 		}
 		state.sftpMenu.open = false
@@ -98,9 +98,9 @@ func TestLocalSFTPSpecialFileHasNoEditorAction(t *testing.T) {
 			view.lfolder.rows[i].entry.Mode = os.ModeNamedPipe | 0o600
 		}
 	}
-	state.sftpMenu = sftpMenu{open: true, session: session.ID, at: ui.Point{X: 300, Y: 200}}
+	state.sftpMenu = sftpMenu{open: true, session: session.ID, at: gfx.Point{X: 300, Y: 200}}
 	canvas, _ := paintedTexts(state)
-	if _, ok := hitByID(canvas, hitSFTPMenuEdit); ok {
+	if _, ok := menuHit(canvas, state, hitSFTPMenuEdit); ok {
 		t.Fatal("a special local file exposed an editor action")
 	}
 }

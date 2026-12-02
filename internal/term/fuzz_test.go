@@ -43,8 +43,8 @@ func checkInvariants(t testing.TB, term *Terminal) {
 	if term.view < 0 || term.view > term.histCount {
 		t.Fatalf("view offset %d with %d history lines", term.view, term.histCount)
 	}
-	if term.histBudget > 0 && term.histBytes > term.histBudget {
-		t.Fatalf("history holds %d bytes, budget %d", term.histBytes, term.histBudget)
+	if term.histBytes > term.historyBudget() {
+		t.Fatalf("history holds %d bytes, budget %d", term.histBytes, term.historyBudget())
 	}
 	for i := 0; i < term.histCount; i++ {
 		checkLine(t, term.histAt(i), -1)
@@ -64,6 +64,19 @@ func checkLine(t testing.TB, l *line, cols int) {
 	t.Helper()
 	if l.hyperlinks != nil && len(*l.hyperlinks) != len(l.cells) {
 		t.Fatalf("%d hyperlink cells for %d text cells", len(*l.hyperlinks), len(l.cells))
+	}
+	if l.used < 0 || l.used > len(l.cells) {
+		t.Fatalf("used %d outside %d cells", l.used, len(l.cells))
+	}
+	for x := l.used; x < len(l.cells); x++ {
+		if l.cells[x] != (Cell{}) {
+			t.Fatalf("cell %d past used %d is not blank: %+v", x, l.used, l.cells[x])
+		}
+		// pushHistory trims on a blank cell and an empty link slot, so a link
+		// left past used would be trimmed away without this check.
+		if l.hyperlinkAt(x) != 0 {
+			t.Fatalf("hyperlink %d past used %d is set", x, l.used)
+		}
 	}
 	for x, c := range l.cells {
 		if c.Attr&WideHead != 0 {

@@ -38,13 +38,22 @@ The application is built from a clean local clone with a real `.git` directory.
 Go 1.26 does not automatically stamp Git metadata from the `.git` file of a
 linked worktree. Before each generated executable is packaged, `tools/checkbuild`
 reads its Go build information and checks the exact commit, commit time, clean
-source status and target OS/architecture. Viva packages that checked executable
+source status and target OS/architecture; for Linux and Windows it also refuses
+an executable built with cgo, so a package cannot silently take the build
+machine's C library. Viva packages that checked executable
 through `--program`, so the Windows executable is Authenticode-signed with the
 configured options before the check reads it: Viva uses a supplied program as it
 is and would otherwise package it unsigned. The check also works for
 cross-compiled Windows binaries.
 The optional `--installer` input is an externally built installer and is not
 covered by this executable check; the automated release workflow does not use it.
+
+Linux and Windows programs are built without cgo: Viva reaches those systems
+through purego and their own system calls, so `viva build` pins `CGO_ENABLED=0`
+for both targets. The Linux packages therefore do not link the C library of the
+runner that built them (a cgo build would take that runner's glibc, and an
+Ubuntu 24.04 binary refuses to start on a distribution with glibc 2.28). They
+need only the libraries they load at run time: Vulkan, XCB and Cairo.
 
 ## What each job does
 
@@ -53,7 +62,8 @@ covered by this executable check; the automated release workflow does not use it
 | Pin viva | Ubuntu | resolves `vivaui/viva` main to one commit |
 | Release draft ready | Ubuntu | checks the tag body is the committed notes, waits for the draft release, and holds its body to those notes |
 | macOS | macOS 15 (arm64) | `.dmg` and `.zip` for arm64 and amd64; signed, notarized and stapled |
-| Linux and Windows | Ubuntu | `.tar.gz` and `.deb` (amd64, arm64), and an NSIS installer for Windows amd64 and arm64; the Windows programs and the installers signed |
+| Linux | Ubuntu | `.tar.gz` and `.deb` (amd64, arm64), and a `PKGBUILD` and `.SRCINFO` for each architecture; not code-signed |
+| Windows | Windows Server 2022 | an NSIS installer and a portable zip for amd64 and arm64; the programs and the installers signed, then checked to carry the certificate's signature (`windows-package.yml`) |
 | Checksums | Ubuntu | signs every package of the release, writes `SIGNATURES` and `SHA256SUMS`, and verifies the whole release |
 | Publish | Ubuntu | copies the packages to the mirror, publishes the verified draft, then flips `latest.json` |
 
@@ -71,13 +81,42 @@ and where `SHA256SUMS` is written: a build job that signed only its own platform
 would have its manifest replaced by the other job's upload. The Linux packages
 are not code-signed.
 
+## The Viva update feed
+
+Every release publishes two update feeds during the migration:
+
+- `https://dl.motty.page/latest.json`, the existing one read by installed
+  versions, with a minisign signature per package;
+- `https://dl.motty.page/viva/latest.json`, the signed Ed25519 feed
+  `github.com/vivaui/viva/update` reads, with a patch per asset for the previous
+  release (macOS zip, Linux tar.gz, Windows portable zip).
+
+`tools/mirror-release.sh --announce` writes the second one when
+`MOTTY_VIVA_UPDATE_KEY` is set. The key is the base64 64-byte Ed25519 private
+key (`viva update-keygen`); its public half is `VivaPublicKey` in
+`internal/update`. The private key lives only in CI secrets and the owner's
+offline copy. Without the secret only the existing feed is written, which is
+what old versions read.
+
+The Viva feed names the release's own assets and patches at
+`releases/<tag>/`, so a patch URL is immutable. Patches are made from the
+previous published release's matching archives; a first release, or a failed
+download, simply has none and clients download the full archive. The Windows
+portable zip's `motty-data` folder is excluded from its patch, because it is
+the user's data.
+
+Both feeds are published for 12 months after the first version that reads the
+Viva feed ships; then the existing one and `tools/updatesign` are retired. The
+migration stages and decisions are in
+`.private/decisions/0021-updates-converge-on-viva.md`.
+
 ## What the gate checks
 
 The tag is a promise that the artifacts are right, so the *Checksums* job proves
 it before *Publish* runs. `tools/release.sh --sums TAG --expect-viva SHA` stops
 the release unless
 
-- the draft holds exactly the fourteen assets of the matrix and nothing else;
+- the draft holds exactly the eighteen assets of the matrix and nothing else;
 - `SHA256SUMS` lists every package and matches the uploaded bytes;
 - `SIGNATURES` has one line per package and each signature verifies against the
   key compiled into the app, bound to that file name and version;
@@ -172,6 +211,33 @@ fails the job rather than shipping an image Gatekeeper would block.
 | `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | a code signing certificate as a `.pfx` (`base64 -i code-signing.pfx`) and its password |
 | `WINDOWS_SIGN_COMMAND` | instead: a command that signs `{file}` in place, for a key that lives in a token or a service such as Azure Trusted Signing. It runs on the Ubuntu runner, which has no `signtool`, so it must be something that runs there |
 
+The Windows job runs on a Windows runner, so a signing service whose client only
+runs on Windows can be used. TrustAsia VSign is wired in through the
+`release-signing` environment (`tools/vsign/`). The workflow passes only these
+settings to the Windows job, not `WINDOWS_CERTIFICATE` or `WINDOWS_SIGN_COMMAND`
+(Viva refuses a certificate and a sign command together); those two remain for
+a local `tools/release.sh` run.
+
+| Setting | What |
+| --- | --- |
+| variable `VSIGN_SERVER` | the signing service URL (`https://vsign.trustasia.com`); leave it unset to build unsigned |
+| variables `VSIGN_CERT_HASH`, `VSIGN_OPERATOR_NAME`, `VSIGN_OPERATOR_SHA1` | the SHA1 of the certificate in the order, the operator's name, and the SHA1 of the operator's own certificate (the two hashes are different values) |
+| variables `VSIGN_TOOL_URL`, `VSIGN_TOOL_SHA256` | an HTTPS address that serves the vendor's `ssigncode.exe`, and its SHA256; the file is refused if the hash differs |
+| secrets `VSIGN_OPERATOR_PFX_B64`, `VSIGN_OPERATOR_PWD`, `VSIGN_KEY_PIN` | the operator's `.pfx` as base64, its password, and the key PIN set in the order |
+
+The Windows job lives in `.github/workflows/windows-package.yml`, which the release
+and the manually started *Windows package check* both run. The check builds and
+signs the installers and zips, verifies their signatures, keeps the packages for a
+day, and publishes nothing: run it before tagging a release that touches the
+Windows build or the signing.
+
+Create the operator in the certificate order; one order can serve several
+repositories, but give each its own operator so its signing log and revocation
+stay separate. An operator certificate expires (a year), and the secret must be
+replaced before then. With `VSIGN_SERVER` set, a missing setting stops the
+build rather than shipping an unsigned package. Each signed file is checked to
+be valid and to carry the order's certificate before it replaces the original.
+
 Current certificates mostly keep the key where a file cannot reach it; check what
 your certificate authority issues before buying one. Packages are timestamped by
 DigiCert's server unless `WINDOWS_TIMESTAMP_URL` says otherwise.
@@ -182,6 +248,15 @@ Motty builds against the `main` branch of `vivaui/viva`, checked out beside it. 
 repository is private, add `REED_REPO_TOKEN`, a token that can read it. Because
 `main` moves, a rebuild of an old tag can differ from the original build; tag only
 when Viva's `main` is what you want to ship.
+
+**CNB mirror**
+
+| Secret | What |
+| --- | --- |
+| `CNB_TOKEN` | a CNB access token with write access to `dbxio.com/motty`, used by the code and release mirrors |
+
+Optional: a release without it skips the CNB copy with a notice. The code mirror
+and the repair workflow fail instead, because they exist only to mirror.
 
 ## Building by hand
 
@@ -270,6 +345,39 @@ The mirror steps need `CLOUDFLARE_API_TOKEN` with *Workers R2 Storage: Edit* (th
 Pages token from docs/website.md covers the site only) and `CLOUDFLARE_ACCOUNT_ID`
 (the same value the website workflow uses).
 
+## The CNB mirror
+
+`https://cnb.cool/dbxio.com/motty` is a copy of this repository for readers in
+mainland China. GitHub stays the source of record; the copy only makes the code
+reachable from a faster link. `.github/workflows/sync-cnb.yml` force-pushes every
+branch and tag on each push to `main`, on a tag or a deleted ref, and on a
+three-times-daily schedule that repairs a missed run. A branch or tag deleted on
+GitHub is deleted on the mirror too.
+
+`https://atomgit.com/t8y2/motty` is the same kind of copy of the code only,
+kept by `.github/workflows/sync-atomgit.yml` on the same triggers. It needs the
+`ATOMGIT_TOKEN` secret and does not carry release packages.
+
+The CNB host also mirrors release packages: the *Copy the release to CNB* job runs
+after *Publish*, and `tools/sync-cnb-release.mjs` copies the GitHub release's
+metadata and every asset to CNB Releases, skipping files that are already there.
+An asset is then downloadable at
+`https://cnb.cool/dbxio.com/motty/-/releases/download/<tag>/<asset>`. The job also
+attaches the signed Viva feed as `latest.json` and `latest.json.sig`, marks the
+release as CNB's latest, and that alias is what the app's CNB update source
+reads. The *Mirror release to CNB* workflow is the repair path: run it with the
+tag to finish a copy that failed or to add a release that predates the mirror.
+It only uploads what CNB does not already hold, and only attaches the feed when
+the tag is the one the feed announces.
+
+Both workflows need `CNB_TOKEN` as a repository secret: a CNB access token with
+write access to `dbxio.com/motty`. The release job reports a missing token as a
+notice and skips the copy so a release does not depend on the mirror being set
+up; the repair workflow fails instead, because nothing was mirrored. `CNB_TOKEN`
+is not needed by the app or the R2 mirror. Without the token the code workflow
+stops with an error rather than syncing nothing. The destinations are fixed in
+the workflows, and the jobs refuse to run from a fork.
+
 ## In-app updates
 
 The app updates itself from the mirror: it reads `https://dl.motty.page/latest.json`
@@ -277,6 +385,22 @@ The app updates itself from the mirror: it reads `https://dl.motty.page/latest.j
 send the user to the page but cannot install). The release notes in the update
 dialog are the `notes` field of that file, which `tools/mirror-release.sh` copies
 from the GitHub release body.
+
+The *Update source* choice on About and in the update dialog says where the
+check and the download go. **Official mirror** is the path above. **CNB** reads
+the same signed feed from
+`https://cnb.cool/dbxio.com/motty/-/releases/latest/download/latest.json`,
+verifies it with the same key, and downloads the package from the CNB copy of
+that release. The signed size and SHA-256 still hold the bytes, so only the host
+changes. The delta patches the feed lists are on CNB too: the release jobs fetch
+them from the official mirror, check them against the feed's size and SHA-256 and
+upload them beside the packages (`--feed` of `tools/sync-cnb-release.mjs`), and the
+app points each patch at that copy. A patch that is missing or does not apply is
+not a failed update; the full package is downloaded instead. The repair workflow
+adds patches only for the tag the feed announces, because the feed lists patches
+for its latest release alone. A CNB
+check that cannot read the feed falls back to the official feeds, which is why
+the choice cannot leave an installation unable to update.
 
 Every package carries a minisign signature from the release key, and the feed
 copies it into the `signature` field of that file. The signature's signed comment
@@ -287,9 +411,13 @@ anything and refuses a release without a signature.
 
 What the app downloads is chosen by name, so these must stay as they are:
 
-- the stable asset names in `update.StableName` (`motty-darwin-<arch>.zip`,
-  `motty-linux-<arch>.tar.gz`, `motty-windows-amd64-setup.exe`) match what
+- the stable asset names in `update.StableNamePackage` (`motty-darwin-<arch>.zip`,
+  `motty-linux-<arch>.tar.gz`, `motty_<arch>.deb`,
+  `motty-windows-<arch>-setup.exe`, `motty-windows-<arch>.zip`) match what
   `viva package` produces, after the mirror takes the version out;
+- each Linux architecture also carries `motty-<version>-linux-<arch>.PKGBUILD`
+  and `.SRCINFO`, which install the released `tar.gz` under `/opt` and link it
+  into `/usr/bin`; they are release assets, not packages the app downloads;
 - `latest.json` keeps `version`, `tag` (`v` plus the version) and, per file, `name`,
   `size`, `sha256` and `signature`;
 - the release carries `SIGNATURES`, one `name<TAB>base64` line per package, and
@@ -302,18 +430,37 @@ copy. An unsigned Windows installer is accepted on the strength of the update
 signature alone, which is what lets Windows update without a code-signing
 certificate.
 
-Only a user-owned installation replaces itself (an app bundle in a writable folder,
-the per-user Windows installer, a Linux `install.sh` prefix). On Windows, custom
+Only a user-owned installation replaces its own files (an app bundle in a writable folder,
+the per-user Windows installer, a self-managed portable ZIP, a Linux `install.sh` prefix). On Windows, custom
 directories are recognised from the application's per-user uninstall registration
 and still require the uninstaller and write access. The helper passes that exact
-directory to the installer. An installation the
-system owns — a distribution package or an all-users Windows installation — is never
-replaced by the app: the dialog says to update it with the package manager or to run
-the new installer, and a portable copy is sent to the release page. No update path
-asks for administrator rights.
+directory to the installer. A dpkg-registered `/usr/bin/motty` selects the signed
+DEB for the installed architecture. After checksum and release-signature checks,
+Motty quits and its unprivileged helper requests administrator authorization via
+`pkexec /usr/bin/motty install-deb`. The privileged entrypoint copies the user-owned
+package to a private root-owned directory and verifies the copy against the embedded
+release key before invoking `dpkg --install`. The helper starts Motty again as the
+original user, even after authorization is cancelled or installation fails. Failed
+attempts keep the downloaded package for a checked retry. This does not make dpkg
+transactional: a failure during package unpacking or maintainer scripts may require
+repair with the system package manager. Missing Polkit, unregistered system installs,
+Snap, Flatpak, and all-users Windows installations use the manual update path.
+An unregistered writable Windows copy with a writable `motty-data` marker selects
+the signed portable ZIP. The updater extracts and checks its executable before
+the helper replaces `motty.exe` and the `conpty` runtime folder; the data folder,
+vault key and every other file are untouched.
+Scoop's version directories remain externally managed and use `scoop update motty`.
 
-The replacement is made by a helper that outlives the app, so it never touches a
-file the running app holds. On macOS the helper is a copy of the whole bundle,
+The replacement is made by a helper that outlives the app and waits for the
+desktop process to exit. On Windows, stdio MCP servers may still be using the
+installed executable. The helper first renames that image into a private backup
+directory on the installation's volume, then runs the installer at the original
+path. Existing MCP connections continue on the retired image; later launches use
+the new version. A failed installation restores the previous executable (not a
+transactional rollback of every installer change). Retired images still held by
+processes are left in place and cleaned on a later successful update.
+
+On macOS the helper is a copy of the whole bundle,
 not of the executable: a Developer ID signature covers the bundle's `Info.plist`,
 and the executable on its own no longer verifies, so the system kills it as it
 starts (exit 137, `amfid` logs `Code=-420`) and nothing is replaced. The app
@@ -333,18 +480,25 @@ Every release carries the packages below for every platform and architecture:
 
 The macOS `.zip` holds the same signed bundle; it is what the
 in-app updater downloads, so a release without it would leave macOS unable to
-update in place. `viva package` staples the ticket to the `.dmg`, not to a
-bundle it also zips, so the zip's first launch checks the signature online.
+update in place. `viva package` notarizes the bundle and staples its ticket
+before the zip is written, so the app that comes out of the zip is accepted
+without asking Apple, which is what the updater's Gatekeeper check needs on a
+machine that is offline or cannot reach the notarization service; the `.dmg` is
+notarized and stapled separately, because the system judges the image itself
+when it is opened.
 
 The Windows `.zip` is the portable copy, made by `tools/portablezip` from the same
-signed program the installer carries: `motty.exe` beside a `motty-data` folder, which
-is what switches Motty to keeping its data next to itself (`internal/datadir`). It is
-not offered to the in-app updater, which only replaces installations it owns; a
-portable copy sends the user to the download page.
+signed program the installer carries: `motty.exe` beside the `conpty` runtime
+folder and a `motty-data` folder, which is what switches Motty to keeping its data
+next to itself (`internal/datadir`). The `conpty` folder is the Windows local
+terminal's ConPTY pair; the installer carries the same tree.
+Self-managed copies can update in place using this signed ZIP, without overwriting
+their data. Scoop-managed copies must use `scoop update motty`; read-only or otherwise
+unsupported copies still go to the download page.
 
 A signed release also carries `SIGNATURES`, the minisign signature of every
-package. That is 14 release assets: the packages above, `SHA256SUMS` and
-`SIGNATURES`.
+package. That is 18 release assets: the packages above, the two PKGBUILD and
+.SRCINFO files for each Linux architecture, `SHA256SUMS` and `SIGNATURES`.
 
 `tools/release.sh` refuses to upload when one of those is missing, so a run with
 a broken makensis stops instead of publishing a release with a hole in it. The

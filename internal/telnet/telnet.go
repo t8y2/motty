@@ -12,7 +12,11 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"motty/internal/shellkind"
+	"motty/internal/termsize"
 )
 
 // Telnet commands (RFC 854) and options.
@@ -88,6 +92,8 @@ type Session struct {
 	pendingBytes int
 	wake         chan struct{}
 	done         chan struct{}
+	// watch, while set, receives output wakes instead of Notify.
+	watch atomic.Pointer[func()]
 }
 
 // Start runs a session over an open connection.
@@ -105,8 +111,41 @@ func Start(socket net.Conn, config Config) *Session {
 }
 
 func (session *Session) notify() {
+	if watch := session.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if session.config.Notify != nil {
 		session.config.Notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (session *Session) WatchOutput(fn func()) {
+	if fn == nil {
+		session.watch.Store(nil)
+		session.mu.Lock()
+		pending := len(session.output) > 0
+		session.mu.Unlock()
+		if pending {
+			session.notify()
+		}
+		return
+	}
+	session.watch.Store(&fn)
+	session.mu.Lock()
+	pending := len(session.output) > 0
+	session.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-session.done:
+		fn()
+	default:
 	}
 }
 
@@ -203,8 +242,11 @@ func (session *Session) Write(p []byte) bool {
 	return session.queue(encoded, false)
 }
 
-// Resize tells the server the new window size, if it asked for it.
-func (session *Session) Resize(cols, rows int) {
+// Resize tells the server the new window size, if it asked for it. NAWS
+// carries the grid in cells and nothing about pixels, so the size's pixel
+// fields have no one to go to.
+func (session *Session) Resize(size termsize.Size) {
+	cols, rows := size.Cols, size.Rows
 	session.mu.Lock()
 	session.cols, session.rows = max(cols, 1), max(rows, 1)
 	enabled := session.us[optNAWS]
@@ -251,6 +293,12 @@ func (session *Session) Err() error {
 
 // Close ends the session.
 func (session *Session) Close() { session.finish(nil) }
+
+// Kind reports that this is a raw terminal, not a known shell. A Telnet host may
+// serve a network device CLI or a login shell; without probing the far end (which
+// would type a command the user did not ask for) the only safe assumption is to
+// send a command exactly as typed and wait for the prompt to return.
+func (session *Session) Kind() shellkind.Kind { return shellkind.Console }
 
 type parseState uint8
 

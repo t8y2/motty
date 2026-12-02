@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
@@ -15,6 +16,82 @@ type tabsClose struct {
 	count  int
 	locked int
 	title  string
+	// session is the one pane to close when a pane, not a tab, was asked for.
+	session uint32
+	// running names the sessions that are still connected; quiet is the "do not ask
+	// again" box.
+	running []string
+	quiet   bool
+}
+
+// sessionRunning reports whether closing the session would end something live: a
+// shell that has not ended and is not merely waiting at its prompt. The shell's
+// own command reports are the only trustworthy evidence, and they hold on Unix,
+// over SSH, and inside WSL. The tab is idle only when a prompt is on screen, no
+// key has been typed since it (a key can start a program the shell never reports,
+// such as an editor opened from a readline binding), and nothing has been
+// submitted (a command typed but not yet reported as started still counts as
+// running). A Windows native shell reports only its prompt, never a command start,
+// so it cannot be told apart from one that is running something and keeps the old,
+// safe answer. A background job left at the prompt is still treated as idle: no
+// terminal can tell it from a prompt without the shell saying so.
+func sessionRunning(session *Session) bool {
+	if session == nil || session.term == nil || session.term.shell == nil || session.term.ended {
+		return false
+	}
+	term := session.term
+	if term.commandReporting {
+		// A line submitted but not yet reported as started still counts as
+		// running. Once the user has touched the prompt, or no prompt is showing,
+		// the tab may be running something the shell never reports, so ask.
+		return term.submittedLines > 0 || term.promptDirty || !term.screen.AtPrompt() || term.keyedSincePrompt
+	}
+	// A shell that never reports command starts may be running something, so
+	// fall back to the old, always-ask answer.
+	return true
+}
+
+func (state *State) runningLabel(session *Session) string {
+	if session.Address == "" || session.Address == session.Title {
+		return session.Title
+	}
+	return session.Title + ": " + session.Address
+}
+
+// runningSessions names the live sessions in the given tabs.
+func (state *State) runningSessions(ids []layoutcore.WorkspaceID) []string {
+	if state.closeConfirmOff {
+		return nil
+	}
+	var names []string
+	var panes []layoutcore.Pane
+	for _, id := range ids {
+		panes = state.deck.Panes(id, panes[:0])
+		for _, pane := range panes {
+			if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && sessionRunning(session) {
+				names = append(names, state.runningLabel(session))
+			}
+		}
+	}
+	return names
+}
+
+// requestCloseSession closes one pane's session on the user's word, asking first
+// when it is still running. A locked tab's only pane keeps the lock's question.
+func (state *State) requestCloseSession(id uint32) {
+	session, ok := state.sessionByIDPointer(id)
+	if !ok {
+		return
+	}
+	workspace, _, found := state.deck.PaneForSession(layoutcore.SessionID(id))
+	if state.closeConfirmOff || !found || !sessionRunning(session) ||
+		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
+		state.closeSession(id)
+		state.leaveClosedTerminalOnly()
+		return
+	}
+	state.tabsClose = tabsClose{session: id, count: 1, running: []string{state.runningLabel(session)}}
+	state.modal = modalCloseTabs
 }
 
 // askCloseTabs confirms a batch or a protected tab; one unlocked tab closes
@@ -31,7 +108,8 @@ func (state *State) askCloseTabs(keep layoutcore.WorkspaceID, pick func(position
 			}
 		}
 	}
-	if pending.count < 2 && pending.locked == 0 {
+	pending.running = state.runningSessions(pending.ids)
+	if pending.count < 2 && pending.locked == 0 && len(pending.running) == 0 {
 		state.closeTabs(pending)
 		return
 	}
@@ -48,35 +126,67 @@ func (state *State) askCloseLockedTab(id layoutcore.WorkspaceID) {
 	state.modal = modalCloseTabs
 }
 
-func (state *State) clickCloseTabsDialog(id ui.ID) {
+func (state *State) tabMiddlePointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
+	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonMiddle || state.modal != modalNone || state.tabMenu.open {
+		return gfx.EventResult{}, false
+	}
+	switch event.Target.Scope() {
+	case hitTabList, hitTabCloseList:
+		state.closeWorkspace(layoutcore.WorkspaceID(item(event.Target)))
+	case fileTabList, fileTabCloseList:
+		state.requestCloseSFTPTab(state.sftpWindows[uint32(item(event.Target))])
+	default:
+		if !settingsTabHit(event.Target) {
+			return gfx.EventResult{}, false
+		}
+		state.closeSettingsTab()
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
+func (state *State) clickCloseTabsDialog(id gfx.ID) {
 	switch id {
 	case hitTabsCloseDismiss, hitTabsCloseClose, hitTabsCloseCancel:
 		state.modal = modalNone
 		state.tabsClose = tabsClose{}
+	case hitTabsCloseQuiet:
+		state.tabsClose.quiet = !state.tabsClose.quiet
 	case hitTabsCloseConfirm:
 		pending := state.tabsClose
 		state.modal = modalNone
 		state.tabsClose = tabsClose{}
+		if pending.quiet && pending.locked == 0 {
+			state.closeConfirmOff = true
+			state.save()
+		}
+		if pending.session != 0 {
+			state.closeSession(pending.session)
+			state.leaveClosedTerminalOnly()
+			return
+		}
 		state.closeTabs(pending)
 	}
 }
 
 // closeTabsKey makes Enter on the confirm button confirm.
-func (state *State) closeTabsKey(event ui.KeyEvent) (ui.EventResult, bool) {
-	if state.modal != modalCloseTabs || event.Key != ui.KeyEnter || event.Target != hitTabsCloseConfirm || event.Repeat {
-		return ui.EventResult{}, false
+func (state *State) closeTabsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.modal != modalCloseTabs {
+		return gfx.EventResult{}, false
+	}
+	if event.Key != gfx.KeyEnter || event.Target != hitTabsCloseConfirm || event.Repeat {
+		return gfx.EventResult{}, false
 	}
 	state.clickCloseTabsDialog(hitTabsCloseConfirm)
-	return ui.EventResult{Handled: true, Repaint: true}, true
+	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-func (state *State) paintCloseTabsDialog(canvas *ui.Canvas, viewport ui.Rect) {
+// declareCloseTabsDialog declares the close-tab confirmation as a dialog of the
+// workbench page.
+func (state *State) declareCloseTabsDialog(c ui.C) {
 	messages := state.messages
-	dialog := components.BeginDialog(canvas, state.Theme(), viewport, components.DialogOptions{
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitTabsCloseDismiss, CloseID: hitTabsCloseClose, InitialFocusID: hitTabsCloseCancel,
-		ContentSize: ui.Size{Width: 520}, FitBody: true,
-	})
+	// A tab that asks because of its lock keeps that question; the running one
+	// lists what would stop and offers to stop asking.
+	asking := state.tabsClose.locked == 0 && len(state.tabsClose.running) > 0
 	title := fmt.Sprintf(messages.CloseTabsTitleFmt, state.tabsClose.count)
 	description := messages.CloseTabsDescription
 	if state.tabsClose.locked > 0 {
@@ -86,10 +196,46 @@ func (state *State) paintCloseTabsDialog(canvas *ui.Canvas, viewport ui.Rect) {
 			description = fmt.Sprintf(messages.CloseLockedTabDescriptionFmt, state.tabsClose.title)
 		}
 	}
-	layout := dialog.Begin(title, description)
-	dialog.Actions(layout,
-		components.ButtonAction{ID: hitTabsCloseCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-		components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDestructive},
-	)
-	dialog.End()
+	if asking {
+		title, description = messages.CloseRunningTitle, messages.CloseRunningDescription
+	}
+	bodyHeight := float32(0)
+	if asking {
+		bodyHeight = float32(20*min(len(state.tabsClose.running), 6)) + 44
+	}
+	viewport := dialogViewport(c)
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, description, bodyHeight)
+	dialog := ui.Dialog(c, ui.DialogSpec{
+		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitTabsCloseDismiss, CloseID: hitTabsCloseClose, InitialFocusID: hitTabsCloseCancel,
+	})
+	dialog.Body(func() {
+		if !asking {
+			return
+		}
+		ui.Column(c).Fill().Children(func() {
+			state.declareCloseTabsBody(c)
+		})
+	})
+	dialog.Footer(func() {
+		state.dialogActionFooter(c,
+			components.ButtonAction{ID: hitTabsCloseCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDestructive},
+		)
+	})
+}
+
+// declareCloseTabsBody lays out the running sessions, at most six, and the box
+// that stops asking.
+func (state *State) declareCloseTabsBody(c ui.C) {
+	pending, messages := &state.tabsClose, state.messages
+	for index, name := range pending.running {
+		if index == 6 {
+			ui.Textf(c, "+%d", len(pending.running)-index).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(20)
+			break
+		}
+		ui.Text(c, name).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(20)
+	}
+	ui.Spacer(c).Grow(1)
+	state.declareDialogCheck(c, hitTabsCloseQuiet, messages.CloseRunningAsk, pending.quiet, 0, 0)
 }

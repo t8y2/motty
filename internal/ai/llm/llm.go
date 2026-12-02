@@ -1,7 +1,7 @@
 // Package llm is a small streaming client for two LLM wire protocols:
 // OpenAI-compatible Chat Completions and Anthropic Messages. It uses only the
-// standard library, never logs, and never lets the API key reach an error
-// message or an event.
+// standard library, never logs, and never lets the API key or proxy password
+// reach an error message or an event.
 package llm
 
 import (
@@ -37,9 +37,13 @@ type ToolCall struct {
 	Name string
 	// Arguments is raw JSON text: a JSON object, or "{}" when empty.
 	Arguments string
+	// ExtraContent is opaque provider state returned with the call that the
+	// next request must echo back unchanged. Gemini's OpenAI-compatible
+	// endpoint puts the thought signature it requires there.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
-// Image is a picture sent with a user message. MediaType is one of the four
+// Image is a picture sent with a user message or a tool result. MediaType is one of the four
 // formats every vision endpoint accepts; DetectImage finds it from the bytes.
 type Image struct {
 	MediaType string
@@ -71,14 +75,29 @@ func DetectImage(data []byte) string {
 }
 
 // Message is one conversation turn. RoleTool messages carry the result text
-// of the call named by ToolCallID. Images belong to user messages only; they
-// stay out of the JSON form, which the CLI backends embed in their prompt.
+// of the call named by ToolCallID, and the pictures it returned. Images belong
+// to user and tool messages; they stay out of the JSON form, which the CLI
+// backends embed in their prompt.
 type Message struct {
 	Role       Role
 	Text       string
 	Images     []Image `json:"-"`
 	ToolCalls  []ToolCall
 	ToolCallID string
+	// Thinking is the reasoning blocks of an assistant turn that Anthropic
+	// requires back, unchanged, while the turn continues through tool calls.
+	// It is kept for the run in progress only, so it stays out of the JSON form.
+	Thinking []ThinkingBlock `json:"-"`
+}
+
+// ThinkingBlock is one thinking or redacted_thinking block of a Messages API
+// response, with the signature that proves it came from the model.
+type ThinkingBlock struct {
+	Text      string
+	Signature string
+	// Redacted marks a redacted_thinking block, whose opaque payload is in Data.
+	Redacted bool
+	Data     string
 }
 
 // ToolSpec declares a tool the model may call.
@@ -91,12 +110,17 @@ type ToolSpec struct {
 
 // Request is one model invocation.
 type Request struct {
-	Model       string
-	System      string
-	Messages    []Message
-	Tools       []ToolSpec
-	MaxTokens   int
-	Temperature *float64
+	Model           string
+	System          string
+	Messages        []Message
+	Tools           []ToolSpec
+	MaxTokens       int
+	Temperature     *float64
+	ReasoningEffort string
+	// SessionID identifies the conversation the request continues. Providers
+	// that route on it (OpenCode's x-opencode-session) receive it; empty means
+	// a one-off request.
+	SessionID string
 }
 
 // EventKind classifies a streamed Event.
@@ -108,6 +132,9 @@ const (
 	EventToolCall
 	EventDone
 	EventError
+	// EventThinking carries one finished ThinkingBlock to keep for replay; the
+	// readable text already went out as EventReasoning deltas.
+	EventThinking
 )
 
 // Usage is the token accounting reported by the provider, when it reports any.
@@ -139,6 +166,7 @@ type Event struct {
 	Kind       EventKind
 	Text       string
 	ToolCall   *ToolCall
+	Thinking   *ThinkingBlock
 	Usage      Usage
 	StopReason string
 	Err        error
@@ -154,8 +182,14 @@ const (
 
 // Config selects the endpoint and credentials of a Provider.
 type Config struct {
-	BaseURL string
-	APIKey  string
+	BaseURL   string
+	ModelsURL string
+	APIKey    string
+	// ProxyURL is the provider's own outbound proxy: http, https, socks5 or
+	// socks5h. Empty follows the environment's proxy settings. A password in
+	// the URL is used as-is; ProxyPassword is the vault-backed equivalent.
+	ProxyURL      string
+	ProxyPassword string
 	// AuthStyle applies to Anthropic only. AuthStyleBearer sends the key as
 	// Authorization: Bearer instead of x-api-key. OpenAI-compatible requests
 	// always use bearer authentication.
@@ -204,6 +238,7 @@ type base struct {
 	endpoint  string // normalized base, no trailing slash
 	key       string
 	authStyle string
+	proxyPass string
 	client    *http.Client
 	max       int64
 	idle      time.Duration
@@ -212,7 +247,7 @@ type base struct {
 func newBase(cfg Config, endpoint string) base {
 	c := cfg.Client
 	if c == nil {
-		c = defaultClient()
+		c = defaultClient(cfg)
 	}
 	m := cfg.MaxResponseBytes
 	if m <= 0 {
@@ -222,13 +257,17 @@ func newBase(cfg Config, endpoint string) base {
 	if idle <= 0 {
 		idle = defaultIdle
 	}
-	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, client: c, max: m, idle: idle}
+	_, proxyPass, _ := ParseProxyURL(cfg.ProxyURL)
+	if cfg.ProxyPassword != "" {
+		proxyPass = cfg.ProxyPassword
+	}
+	return base{endpoint: endpoint, key: cfg.APIKey, authStyle: cfg.AuthStyle, proxyPass: proxyPass, client: c, max: m, idle: idle}
 }
 
-func defaultClient() *http.Client {
+func defaultClient(cfg Config) *http.Client {
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 proxyFor(cfg.ProxyURL, cfg.ProxyPassword),
 		DialContext:           d.DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 120 * time.Second,
@@ -237,14 +276,16 @@ func defaultClient() *http.Client {
 	}}
 }
 
-// scrub removes the API key (raw and JSON-escaped) from s.
+// scrub removes the API key and proxy password (raw and JSON-escaped) from s.
 func (b *base) scrub(s string) string {
-	if b.key == "" {
-		return s
-	}
-	s = strings.ReplaceAll(s, b.key, "***")
-	if esc, err := json.Marshal(b.key); err == nil && len(esc) > 2 {
-		s = strings.ReplaceAll(s, string(esc[1:len(esc)-1]), "***")
+	for _, secret := range []string{b.key, b.proxyPass} {
+		if secret == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, secret, "***")
+		if esc, err := json.Marshal(secret); err == nil && len(esc) > 2 {
+			s = strings.ReplaceAll(s, string(esc[1:len(esc)-1]), "***")
+		}
 	}
 	return s
 }
@@ -258,10 +299,10 @@ func (e *scrubbedError) Error() string { return e.msg }
 func (e *scrubbedError) Unwrap() error { return e.err }
 
 func (b *base) scrubErr(err error) error {
-	if err == nil || b.key == "" {
+	if err == nil || (b.key == "" && b.proxyPass == "") {
 		return err
 	}
-	if m := err.Error(); strings.Contains(m, b.key) || b.scrub(m) != m {
+	if m := err.Error(); strings.Contains(m, b.key) || (b.proxyPass != "" && strings.Contains(m, b.proxyPass)) || b.scrub(m) != m {
 		return &scrubbedError{msg: b.scrub(m), err: errors.Unwrap(err)}
 	}
 	return err
@@ -364,8 +405,8 @@ func validateRequest(req Request) error {
 		}
 	}
 	for _, m := range req.Messages {
-		if len(m.Images) > 0 && m.Role != RoleUser {
-			return errors.New("llm: only user messages carry images")
+		if len(m.Images) > 0 && m.Role != RoleUser && m.Role != RoleTool {
+			return errors.New("llm: only user and tool messages carry images")
 		}
 		for _, image := range m.Images {
 			if len(image.Data) == 0 || image.MediaType == "" || DetectImage(image.Data) != image.MediaType {

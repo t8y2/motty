@@ -2,10 +2,14 @@ package capture
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"motty/internal/shellkind"
 )
 
 const testNonce = "abc123"
@@ -203,6 +207,69 @@ func TestDisplayReplacesAContinuationPromptEcho(t *testing.T) {
 	}
 }
 
+// zshEcho replays how zsh's line editor echoes a freshly typed wrapper, as
+// captured from a real zsh 5.9 pty: it toggles bracketed paste, redraws the
+// first brace with a backspace, and prefixes the continuation line with the
+// secondary prompt and cursor/colour reset sequences. Each typed line ends with
+// a carriage-return pair before the line feed.
+func zshEcho(sent []byte) string {
+	lines := splitEcho(sent)
+	var b strings.Builder
+	for i, line := range lines {
+		if i == 0 {
+			b.WriteString("{\b")
+		} else {
+			b.WriteString("\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jcursh> \x1b[K\x1b[?2004h")
+			if i == len(lines)-1 {
+				b.WriteString("}\b")
+			}
+		}
+		b.WriteString(string(line))
+		b.WriteString("\x1b[?2004l\r\r\n")
+	}
+	return b.String()
+}
+
+// A real zsh echo carries ANSI prompt redraws, bracketed-paste toggles and
+// backspace overwrites. The display filter must see through them and replace the
+// whole wrapper with the logical command instead of dumping the raw echo.
+func TestDisplayReplacesAZshRedrawnEcho(t *testing.T) {
+	sent := Wrap("df -h", testNonce)
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay("df -h")
+	display, done := tp.Feed([]byte(zshEcho(sent) + "out\r\n\r\n" + marker(0) + "\r\nPROMPT% "))
+	if !done || string(display) != "df -h\r\nout\r\nPROMPT% " {
+		t.Fatalf("display = %q, done %v", display, done)
+	}
+	for _, leak := range []string{"GOPAI_", "printf", "};", "cursh>", "\x1b["} {
+		if strings.Contains(string(display), leak) {
+			t.Fatalf("wrapper leaked %q: %q", leak, display)
+		}
+	}
+	if r := tp.Result(); r.Output != "out" || r.ExitCode != 0 {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+// On a narrow terminal zsh scrolls a long echoed line horizontally and redraws
+// only its tail. The visible tail is still the end of the wrapper line, so the
+// display filter replaces it rather than falling back to the raw echo.
+func TestDisplayReplacesAHorizontallyScrolledEcho(t *testing.T) {
+	sent := Wrap("df -h", testNonce)
+	tail := "GOPAI_ " + testNonce + " $?"
+	scrolled := "{\b{ df -h" + "\x1b[?2004l\r\r\n" +
+		"\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jcursh> \x1b[K\x1b[?2004h}\b}; printf '\\n%s%s%d\\n' " +
+		"\r\x1b[K" + tail + "\x1b[?2004l\r\r\n"
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay("df -h")
+	display, done := tp.Feed([]byte(scrolled + "out\r\n\r\n" + marker(0) + "\r\nPROMPT% "))
+	if !done || string(display) != "df -h\r\nout\r\nPROMPT% " {
+		t.Fatalf("display = %q, done %v", display, done)
+	}
+}
+
 func TestDisplayFlushesHeldEchoOnAbort(t *testing.T) {
 	sent := Wrap("echo hi", testNonce)
 	echo := strings.ReplaceAll(string(sent), "\n", "\r\n")
@@ -282,6 +349,90 @@ func TestTruncation(t *testing.T) {
 	short := feedChunks([]byte("small\n\n"+marker(0)+"\n"), func(int) int { return 3 }, 200)
 	if short.res.Truncated || short.res.Output != "small" {
 		t.Fatalf("%+v", short.res)
+	}
+}
+
+func TestRetainedOutputSurvivesPreviewTruncationAndSplitInput(t *testing.T) {
+	output := strings.Repeat("MCPLOG:中文日志\n", 10000)
+	stream := []byte(output + "\n" + marker(7) + "\n")
+	for _, size := range []int{len(stream), 1, 17, 4096} {
+		tap := NewTap(testNonce, 64<<10)
+		tap.Retain(4 << 20)
+		for len(stream) > 0 {
+			chunk := min(size, len(stream))
+			tap.Feed(stream[:chunk])
+			stream = stream[chunk:]
+		}
+		result := tap.Result()
+		if !result.Truncated || result.RetainLost || result.Retained != strings.TrimSuffix(output, "\n") || result.ExitCode != 7 {
+			t.Fatalf("size %d: preview=%d retained=%d lost=%t exit=%d", size, len(result.Output), len(result.Retained), result.RetainLost, result.ExitCode)
+		}
+		stream = []byte(output + "\n" + marker(7) + "\n")
+	}
+}
+
+func TestRetentionBudgetDoesNotClaimLostOutputIsReadable(t *testing.T) {
+	tap := NewTap(testNonce, 64)
+	tap.Retain(100)
+	tap.Feed([]byte(strings.Repeat("line\n", 100) + "\n" + marker(0) + "\n"))
+	result := tap.Result()
+	if !result.Truncated || !result.RetainLost || result.Retained != "" {
+		t.Fatalf("unexpected retained output: %+v", result)
+	}
+}
+
+func TestLongLineCanBePagedWithinTheRetentionBudget(t *testing.T) {
+	line := strings.Repeat("中文日志", 12000)
+	tap := NewTap(testNonce, 64<<10)
+	tap.Retain(4 << 20)
+	tap.Feed([]byte(line + "\n\n" + marker(0) + "\n"))
+	result := tap.Result()
+	if !result.Truncated || result.RetainLost || result.Retained != line {
+		t.Fatalf("long line: lost=%t preview=%d retained=%d", result.RetainLost, len(result.Output), len(result.Retained))
+	}
+}
+
+func TestWrappedShellEchoDoesNotEnterRetainedOutput(t *testing.T) {
+	sent := Wrap("echo '"+strings.Repeat("x", 140)+"'", testNonce)
+	lines := splitEcho(sent)
+	stream := []byte("shell redraw fragment\r\n> " + string(lines[len(lines)-1]) + "\r\nMCPLOG:0001:中文日志\r\n\r\n" + marker(7) + "\r\n")
+	for _, size := range []int{1, 11, len(stream)} {
+		tap := NewTap(testNonce, 100)
+		tap.Retain(1024)
+		tap.SetEcho(sent)
+		for pending := stream; len(pending) > 0; {
+			chunk := min(size, len(pending))
+			tap.Feed(pending[:chunk])
+			pending = pending[chunk:]
+		}
+		result := tap.Result()
+		if !result.Done || result.Retained != "MCPLOG:0001:中文日志" || result.Output != result.Retained || result.ExitCode != 7 {
+			t.Fatalf("size %d: %+v", size, result)
+		}
+	}
+}
+
+func TestIncompleteEchoFallsBackToCapturedOutput(t *testing.T) {
+	tap := NewTap(testNonce, 100)
+	tap.SetEcho(Wrap("echo hi", testNonce))
+	tap.Feed([]byte("real output\n"))
+	tap.Abort()
+	if result := tap.Result(); result.Output != "real output" {
+		t.Fatalf("incomplete echo was lost: %+v", result)
+	}
+}
+
+func BenchmarkRetainedTap(b *testing.B) {
+	stream := []byte(strings.Repeat("MCPLOG:中文日志\n", 10000) + "\n" + marker(0) + "\n")
+	b.ReportAllocs()
+	b.SetBytes(int64(len(stream)))
+	for range b.N {
+		tap := NewTap(testNonce, 64<<10)
+		tap.Retain(4 << 20)
+		tap.Feed(stream)
+		if !tap.Result().Done {
+			b.Fatal("capture did not complete")
+		}
 	}
 }
 
@@ -374,5 +525,208 @@ func BenchmarkTap1MiB(b *testing.B) {
 		if !tp.Result().Done {
 			b.Fatal("not done")
 		}
+	}
+}
+
+func TestWrapForRefusesShellsWithNoWrapper(t *testing.T) {
+	for _, kind := range []shellkind.Kind{shellkind.Cmd, shellkind.Fish, shellkind.Nushell} {
+		sent, err := WrapFor(kind, "hostname", "n1")
+		var unsupported ErrUnsupportedShell
+		if !errors.As(err, &unsupported) || unsupported.Kind != kind || sent != nil {
+			t.Errorf("%v: WrapFor = %q, %v; want ErrUnsupportedShell and nothing to type", kind, sent, err)
+		}
+		if !strings.Contains(err.Error(), kind.String()) {
+			t.Errorf("%v: the error does not name the shell: %v", kind, err)
+		}
+	}
+}
+
+func TestWrapForUnknownShellKeepsThePOSIXWrapper(t *testing.T) {
+	got, err := WrapFor(shellkind.Unknown, "echo hi", "n1")
+	if err != nil || string(got) != string(Wrap("echo hi", "n1")) {
+		t.Fatalf("WrapFor(Unknown) = %q, %v; want the POSIX wrapper", got, err)
+	}
+}
+
+func TestConsoleWrapperSendsTheCommandExactlyAsTyped(t *testing.T) {
+	tests := map[string]string{
+		"show version": "show version\r",
+		"a\nb":         "a\rb\r",
+		"":             "\r",
+		"a\\":          "a\\\r",
+	}
+	for command, want := range tests {
+		sent, err := WrapFor(shellkind.Console, command, "n1")
+		if err != nil || string(sent) != want {
+			t.Errorf("WrapFor(Console, %q) = %q, %v; want %q", command, sent, err, want)
+		}
+		if strings.Contains(string(sent), "GOPAI_") || strings.Contains(string(sent), "printf") || strings.Contains(string(sent), "};") {
+			t.Errorf("WrapFor(Console, %q) leaked a shell wrapper: %q", command, sent)
+		}
+	}
+}
+
+func TestConsoleTapLeavesThePromptOutOfTheOutput(t *testing.T) {
+	tests := []struct {
+		name, command, stream, want string
+	}{
+		{"command with output", "show version", "Switch#show version\r\nVersion 1.0\r\nSwitch#", "Version 1.0"},
+		{"command with no output", "terminal length 0", "Switch#terminal length 0\r\nSwitch#", ""},
+	}
+	for _, tc := range tests {
+		sent, err := WrapFor(shellkind.Console, tc.command, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tap := NewConsoleTap(4096)
+		tap.SetEcho(sent)
+		display, done := tap.Feed([]byte(tc.stream))
+		if done || string(display) != tc.stream {
+			t.Fatalf("%s: display = %q done=%v; want the stream unchanged", tc.name, display, done)
+		}
+		tap.FinishConsole("Switch#", -1)
+		result := tap.Result()
+		if !result.Done || result.ExitCode != -1 || result.Output != tc.want {
+			t.Errorf("%s: result = %+v; want done, no exit status, output %q", tc.name, result, tc.want)
+		}
+	}
+}
+
+func TestPowerShellWrapperInvariants(t *testing.T) {
+	for _, command := range []string{"hostname", "a\nb", `dir C:\`, "", "x `"} {
+		sent, err := WrapFor(shellkind.PowerShell, command, "n1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(sent)
+		// What is typed ends the line the way Enter does, and has no bare line
+		// feed that PSReadLine would not take as a line break.
+		if strings.Contains(text, "\n") || !strings.HasSuffix(text, "\r") {
+			t.Errorf("%q: lines must be separated by carriage returns only: %q", command, text)
+		}
+		// The terminal's echo must never contain the contiguous marker.
+		if strings.Contains(text, markerPrefix+"n1") {
+			t.Errorf("%q: the echoed line contains the marker: %q", command, text)
+		}
+	}
+	if got := DisplayCommandFor(shellkind.PowerShell, `dir C:\`); got != `dir C:\` {
+		t.Errorf("a trailing backslash is part of a PowerShell path, got %q", got)
+	}
+	if got := DisplayCommandFor(shellkind.PowerShell, "dir `"); got != "dir" {
+		t.Errorf("a pending backtick continuation is dropped, got %q", got)
+	}
+	if got := DisplayCommandFor(shellkind.PowerShell, ""); got != "$null" {
+		t.Errorf("an empty command is a no-op, got %q", got)
+	}
+}
+
+// A PowerShell echo that repeats the line, as PSReadLine redraws it, must not
+// stop the tap from finding the marker, and the echo stays out of the output.
+func TestPowerShellEchoIsLeftOutOfTheOutput(t *testing.T) {
+	sent, err := WrapFor(shellkind.PowerShell, "hostname", "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(sent), "\r"), "\r")
+	stream := "PS C:\\> " + lines[0] + "\r\n>> " + lines[1] + "\r\nBOX\r\n\r\nGOPAI_n10\r\nPS C:\\> "
+	tp := NewTap("n1", 4096)
+	tp.SetEcho(sent)
+	var shown []byte
+	for i := 0; i < len(stream); i += 7 {
+		display, _ := tp.Feed([]byte(stream[i:min(i+7, len(stream))]))
+		shown = append(shown, display...)
+	}
+	r := tp.Result()
+	if !r.Done || r.ExitCode != 0 || r.Output != "BOX" {
+		t.Fatalf("got %+v", r)
+	}
+	if strings.Contains(string(shown), "GOPAI_n1") {
+		t.Fatalf("the marker was shown: %q", shown)
+	}
+}
+
+func TestTapPageReadsWhileRunningAndReportsDroppedOutput(t *testing.T) {
+	tap := NewTap("n", 1<<16)
+	tap.RetainWindow(64)
+	tap.SetEcho(Wrap("x", "n"))
+	feed := func(s string) { tap.Feed([]byte(s)) }
+	feed(strings.ReplaceAll(string(Wrap("x", "n")), "\n", "\r\n"))
+	feed("one\r\ntwo\r\npart")
+
+	page := tap.Page(0, 1024)
+	if page.Data != "one\ntwo\n" || page.Next != len(page.Data) || page.Total != page.Next || page.Pending != "part" {
+		t.Fatalf("running page %+v", page)
+	}
+	if again := tap.Page(page.Next, 1024); again.Data != "" || again.Next != page.Next {
+		t.Fatalf("a page at the end must be empty and not move: %+v", again)
+	}
+	// Reading in small steps never splits a character and never loops.
+	feed("\r\n界界界界界界界界界界界界界界界界界界界界界界界界界界界界界\r\n")
+	var got strings.Builder
+	for offset, steps := 0, 0; ; steps++ {
+		p := tap.Page(offset, 4)
+		got.WriteString(p.Data)
+		if p.Next == offset || steps > 1000 {
+			break
+		}
+		if !utf8.ValidString(p.Data) {
+			t.Fatalf("page split a character: %q", p.Data)
+		}
+		offset = p.Next
+	}
+	// Pushing the window past twice its size drops the oldest bytes, and the
+	// absolute offsets say so.
+	for range 10 {
+		feed("0123456789012345678901234567890123456789\r\n")
+	}
+	late := tap.Page(0, 1024)
+	if late.Start == 0 || late.Total < 200 || late.Total-late.Start > 128 {
+		t.Fatalf("expected dropped output to be reported through Start: %+v", late)
+	}
+	if got.Len() == 0 {
+		t.Fatal("small pages returned nothing")
+	}
+}
+
+func TestDisplayToleratesPromptOutputBeforeTheWrapperEcho(t *testing.T) {
+	sent := Wrap("df -h", testNonce)
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay("df -h")
+	stream := "arch%\r\n" + zshEcho(sent) + "out\r\n\r\n" + marker(0) + "\r\nPROMPT% "
+	display, done := tp.Feed([]byte(stream))
+	if !done {
+		t.Fatal("the command did not finish")
+	}
+	for _, leak := range []string{"GOPAI_", "printf", "};", "cursh>", "\x1b["} {
+		if strings.Contains(string(display), leak) {
+			t.Fatalf("wrapper leaked %q into %q", leak, display)
+		}
+	}
+	if !strings.Contains(string(display), "df -h") {
+		t.Fatalf("logical command missing from %q", display)
+	}
+}
+
+func TestDisplayReplacesASyntaxHighlightedRedraw(t *testing.T) {
+	sent := Wrap("free -h", testNonce)
+	highlight := " \x1b[49D\x1b[33m}\x1b[39m\x1b[2C\x1b[32mp\x1b[32mr\x1b[32mi\x1b[32mn\x1b[32mt\x1b[32mf\x1b[39m \x1b[33m'\x1b[33m\\\x1b[33mn\x1b[33m%\x1b[33ms\x1b[33m%\x1b[33ms\x1b[33m%\x1b[33md\x1b[33m\\\x1b[33mn\x1b[33m'\x1b[39m\x1b[27C"
+	stream := "{\b{ free -h\x1b[?2004l\r\r\n" +
+		"\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jcursh> \x1b[K\x1b[?2004h}\b}; printf '\\n%s%s%d\\n' GOPAI_ " + testNonce + " $?" + highlight + "\x1b[?2004l\r\r\n" +
+		"out\r\n\r\n" + marker(0) + "\r\nPROMPT% "
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay("free -h")
+	display, done := tp.Feed([]byte(stream))
+	if !done || !strings.Contains(string(display), "free -h") {
+		t.Fatalf("display = %q, done %v", display, done)
+	}
+	for _, leak := range []string{"GOPAI_", "printf", "};", "cursh>"} {
+		if strings.Contains(string(display), leak) {
+			t.Fatalf("wrapper leaked %q into %q", leak, display)
+		}
+	}
+	if r := tp.Result(); r.Output != "out" || r.ExitCode != 0 {
+		t.Fatalf("result = %+v", r)
 	}
 }

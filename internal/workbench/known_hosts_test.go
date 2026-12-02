@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"golang.org/x/crypto/ssh"
 	sshknownhosts "golang.org/x/crypto/ssh/knownhosts"
 	"motty/internal/knownhosts"
@@ -27,7 +27,7 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 		t.Fatalf("section=%d rows=%d", state.activeSection, len(state.knownHosts.rows))
 	}
 	canvas, texts := paintedTexts(state)
-	for _, id := range []ui.ID{
+	for _, id := range []gfx.ID{
 		hitKnownHostsSearch, hitKnownHostsRefresh, hitKnownHostsDelete, hitKnownHostsRetrust,
 		hitKnownHostRowList.At(0), hitKnownHostCheckList.At(0),
 	} {
@@ -40,6 +40,13 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 	}
 	if hit, _ := hitByID(canvas, hitKnownHostsDelete); !hit.Disabled {
 		t.Fatal("Delete is enabled without a selection")
+	}
+	if hit, _ := hitByID(canvas, hitKnownHostRowList.At(0)); hit.Label != knownHostRowLabel(state.knownHosts.rows[0].cells) {
+		t.Fatalf("row names only part of itself: %q", hit.Label)
+	}
+	// The table is one page tall and has no scrollbar of its own.
+	if _, ok := hitByLabel(canvas, "Vertical scrollbar"); ok {
+		t.Fatal("the known-hosts table added an in-page scrollbar")
 	}
 	for _, text := range []string{
 		"@revoked", "|1|", ssh.KeyAlgoED25519, entries[0].Fingerprint[:20], "primary server", "compromised",
@@ -65,7 +72,7 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 		t.Fatalf("selected=%d, want 2", state.knownHosts.selected)
 	}
 	canvas, _ = paintedTexts(state)
-	if hit, _ := hitByID(canvas, hitKnownHostCheckList.At(0)); !hit.Checked || hit.Role != ui.RoleCheckbox {
+	if hit, _ := hitByID(canvas, hitKnownHostCheckList.At(0)); !hit.Checked || hit.Role != gfx.RoleCheckbox {
 		t.Fatalf("first checkbox hit=%+v", hit)
 	}
 	if hit, _ := hitByID(canvas, hitKnownHostsRetrust); hit.Disabled {
@@ -84,16 +91,16 @@ func TestKnownHostsSearchAndKeyboardSelection(t *testing.T) {
 		t.Fatal("Known Hosts search has no text editor")
 	}
 	app.TextEvent{Kind: app.TextInsert, Text: "compromised"}.Apply(editor)
-	state.Paint(&ui.Canvas{}, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	if len(state.knownHosts.visible) != 1 {
 		t.Fatalf("visible=%v", state.knownHosts.visible)
 	}
 	index := state.knownHosts.visible[0]
-	result := state.Key(ui.KeyEvent{Target: hitKnownHostRowList.At(index), Key: ui.KeySpace})
+	result := state.Key(gfx.KeyEvent{Target: hitKnownHostRowList.At(index), Key: gfx.KeySpace})
 	if !result.Handled || !state.knownHosts.rows[index].selected {
 		t.Fatalf("space result=%+v selected=%v", result, state.knownHosts.rows[index].selected)
 	}
-	result = state.Key(ui.KeyEvent{Target: hitKnownHostsSearch, Key: ui.KeyEscape})
+	result = state.Key(gfx.KeyEvent{Target: hitKnownHostsSearch, Key: gfx.KeyEscape})
 	if !result.Handled || state.knownHosts.search.RuneCount() != 0 || len(state.knownHosts.visible) != len(state.knownHosts.rows) {
 		t.Fatalf("escape result=%+v search=%q visible=%d", result, state.knownHosts.search.String(), len(state.knownHosts.visible))
 	}
@@ -105,11 +112,11 @@ func TestKnownHostsDeleteRequiresConfirmationAndRefreshes(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitKnownHosts)
 
-	result := state.Key(ui.KeyEvent{Target: hitKnownHostRowList.At(0), Key: ui.KeySpace})
+	result := state.Key(gfx.KeyEvent{Target: hitKnownHostRowList.At(0), Key: gfx.KeySpace})
 	if !result.Handled {
 		t.Fatal("keyboard did not select the row")
 	}
-	result = state.Key(ui.KeyEvent{Target: hitKnownHostRowList.At(0), Key: ui.KeyDelete})
+	result = state.Key(gfx.KeyEvent{Target: hitKnownHostRowList.At(0), Key: gfx.KeyDelete})
 	if !result.Handled || state.knownHosts.action != knownHostsActionDelete {
 		t.Fatalf("delete result=%+v action=%d", result, state.knownHosts.action)
 	}
@@ -121,7 +128,7 @@ func TestKnownHostsDeleteRequiresConfirmationAndRefreshes(t *testing.T) {
 	if _, ok := hitByID(canvas, hitKnownHostsDialogConfirm); !ok || !contains(texts, state.messages.KnownHostsDeleteTitle) {
 		t.Fatal("delete confirmation is not headless-visible")
 	}
-	result = state.Key(ui.KeyEvent{Target: hitKnownHostsDialogConfirm, Key: ui.KeyEnter})
+	result = state.Key(gfx.KeyEvent{Target: hitKnownHostsDialogConfirm, Key: gfx.KeyEnter})
 	if !result.Handled || state.knownHosts.action != knownHostsActionNone || len(state.knownHosts.rows) != 2 {
 		t.Fatalf("confirm result=%+v action=%d rows=%d", result, state.knownHosts.action, len(state.knownHosts.rows))
 	}
@@ -188,8 +195,8 @@ func TestKnownHostsSteadyStatePaintDoesNotAllocate(t *testing.T) {
 	writeKnownHostsFixture(t, options.KnownHostsPath)
 	state := newTestState(t, options)
 	state.Click(hitKnownHosts)
-	var canvas ui.Canvas
-	size := ui.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&canvas, size)
 
 	if allocations := testing.AllocsPerRun(100, func() {
@@ -204,7 +211,7 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 	options := freshOptions(t)
 	key := workbenchKnownHostKey(t)
 	var data strings.Builder
-	for index := range knownHostsPageSize + 1 {
+	for index := range defaultKnownHostsPageSize + 2 {
 		data.WriteString(sshknownhosts.Line([]string{fmt.Sprintf("host-%02d.example.com", index)}, key))
 		data.WriteByte('\n')
 	}
@@ -213,21 +220,64 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 	}
 	state := newTestState(t, options)
 	state.Click(hitKnownHosts)
-	canvas, _ := paintedTexts(state)
+	canvas, texts := paintedTexts(state)
 	if _, ok := hitByID(canvas, hitKnownHostsNext); !ok {
 		t.Fatal("first page has no Next hit")
 	}
-	if _, ok := hitByID(canvas, hitKnownHostRowList.At(int(knownHostsPageSize))); ok {
+	if _, ok := hitByID(canvas, hitKnownHostRowList.At(defaultKnownHostsPageSize)); ok {
 		t.Fatal("second-page row was painted on the first page")
 	}
+	if contains(texts, fmt.Sprintf("host-%02d.example.com", defaultKnownHostsPageSize)) {
+		t.Fatal("second-page host text was painted on the first page")
+	}
+	// 页码文本（如 "第 1 / 2 页"）所在区域不能被截断成 30px 正方形。
+	if !contains(texts, state.knownHosts.pageText) {
+		t.Fatalf("pagination text %q was not painted", state.knownHosts.pageText)
+	}
 
+	state.knownHosts.list.Select(2)
 	state.Click(hitKnownHostsNext)
-	canvas, _ = paintedTexts(state)
-	if _, ok := hitByID(canvas, hitKnownHostRowList.At(int(knownHostsPageSize))); !ok {
+	if got := state.knownHosts.list.Selected(); got != -1 {
+		t.Fatalf("paging did not clear list selection: got %d, want -1", got)
+	}
+	canvas, texts = paintedTexts(state)
+	if !contains(texts, fmt.Sprintf("host-%02d.example.com", defaultKnownHostsPageSize)) {
 		t.Fatal("last entry is not reachable on the second page")
+	}
+	if _, ok := hitByID(canvas, hitKnownHostRowList.At(defaultKnownHostsPageSize)); !ok {
+		t.Fatal("second page first row has no hit")
 	}
 	if _, ok := hitByID(canvas, hitKnownHostsPrevious); !ok {
 		t.Fatal("second page has no Previous hit")
+	}
+
+	// 切换每页显示数量枚举为 30 后，所有记录应在第一页直接可见、不再分页且清除列表选中行。
+	state.knownHosts.list.Select(0)
+	state.setKnownHostsPageSize(30)
+	if got := state.knownHosts.list.Selected(); got != -1 {
+		t.Fatalf("changing page size did not clear list selection: got %d, want -1", got)
+	}
+	canvas, texts = paintedTexts(state)
+	if _, ok := hitByID(canvas, hitKnownHostsNext); ok {
+		t.Fatal("pagination should be hidden when page size covers all rows")
+	}
+	if !contains(texts, fmt.Sprintf("host-%02d.example.com", defaultKnownHostsPageSize+1)) {
+		t.Fatal("last entry is not visible after increasing page size to 30")
+	}
+
+	// 刷新与筛选时同样清除列表选中行。
+	state.knownHosts.list.Select(3)
+	state.refreshKnownHosts(true)
+	if got := state.knownHosts.list.Selected(); got != -1 {
+		t.Fatalf("refresh did not clear list selection: got %d, want -1", got)
+	}
+	state.knownHosts.list.Select(1)
+	if editor := state.EditorFor(hitKnownHostsSearch); editor != nil {
+		app.TextEvent{Kind: app.TextInsert, Text: "host-00"}.Apply(editor)
+		state.syncKnownHostsVisible()
+		if got := state.knownHosts.list.Selected(); got != -1 {
+			t.Fatalf("filtering did not clear list selection: got %d, want -1", got)
+		}
 	}
 }
 

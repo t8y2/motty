@@ -30,7 +30,36 @@ func logDirectory() string {
 			return ""
 		}
 	}
+	if elevatedRun {
+		// The user's copy may be running and owns the files of its own directory:
+		// opening them again would take its live crash report for a past one.
+		return filepath.Join(crashlog.Dir(dir), "elevated")
+	}
 	return crashlog.Dir(dir)
+}
+
+// logWriters forwards each write to every destination and ignores per-writer
+// errors. On Windows, a GUI process without a console has an invalid stderr
+// handle, which makes io.MultiWriter stop before reaching later writers.
+type logWriters []io.Writer
+
+func (writers logWriters) Write(p []byte) (int, error) {
+	for _, writer := range writers {
+		if writer != nil {
+			_, _ = writer.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func logOutput(writers ...io.Writer) io.Writer {
+	out := make(logWriters, 0, len(writers))
+	for _, writer := range writers {
+		if writer != nil {
+			out = append(out, writer)
+		}
+	}
+	return out
 }
 
 // startLogging keeps what the program logs, and what the Go runtime prints when
@@ -48,7 +77,7 @@ func startLogging() {
 		return
 	}
 	logSession = session
-	log.SetOutput(io.MultiWriter(os.Stderr, recentLog, session))
+	log.SetOutput(logOutput(os.Stderr, recentLog, session))
 	app.SetFaultHandler(func(fault app.Fault) {
 		log.Printf("motty: caught a panic in %s: %s\n%s", fault.Where, fault.Message, fault.Stack)
 	})
@@ -82,7 +111,14 @@ func stopLogging() { logSession.Close() }
 func fatal(err error) {
 	log.Print(err)
 	if os.Getenv("VIVA_HEADLESS") == "" {
-		title, body := fatalText(launchLanguage(), err, logDirectory())
+		// Only a run that opened the log can say where it is. The claim comes
+		// before startLogging, and a launch that fails there has written no
+		// file: naming one would send the user after a log that is not there.
+		logDir := ""
+		if logSession != nil {
+			logDir = logDirectory()
+		}
+		title, body := fatalText(launchLanguage(), err, logDir)
 		app.ShowFatalError(title, body)
 	}
 	stopLogging()
@@ -95,6 +131,14 @@ func fatalText(language i18n.Language, err error, logDir string) (title, body st
 		body = fmt.Sprintf("%v", err)
 		if logDir != "" {
 			body += "\n\n日志保存在:\n" + filepath.ToSlash(logDir) + "\n反馈问题时请附上其中的 motty.log。"
+		}
+		return title, body
+	}
+	if language == i18n.TraditionalChinese {
+		title = buildinfo.ProductName + " 無法啟動"
+		body = fmt.Sprintf("%v", err)
+		if logDir != "" {
+			body += "\n\n記錄儲存在：\n" + filepath.ToSlash(logDir) + "\n回報問題時請附上其中的 motty.log。"
 		}
 		return title, body
 	}

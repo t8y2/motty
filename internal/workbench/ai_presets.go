@@ -4,8 +4,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/store"
 	"motty/internal/i18n"
 	"motty/internal/workbench/icons"
@@ -16,7 +16,7 @@ import (
 // nothing.
 type aiPreset struct {
 	label string
-	icon  ui.Icon
+	icon  gfx.Icon
 	kind  string
 	url   string
 	// urlZH is the address for the Chinese interface when the vendor runs a
@@ -37,10 +37,32 @@ var aiPresets = [...]aiPreset{
 	{label: "Claude Code CLI", icon: icons.AiClaude, kind: store.KindClaudeCLI},
 	{label: "Codex CLI", icon: icons.AiOpenai, kind: store.KindCodexCLI},
 	{label: "OpenCode CLI", icon: icons.Terminal, kind: store.KindOpenCodeCLI},
+	{label: "Pi CLI", icon: icons.Bot, kind: store.KindPiCLI},
+	{label: "Qoder CLI", icon: icons.Terminal, kind: store.KindQoderCLI},
 	{icon: icons.Plug, kind: store.KindOpenAI}, // custom
 }
 
 const aiPresetCustom = len(aiPresets) - 1
+
+// aiPresetChoices numbers aiPresets for the form's Select, whose value is the
+// preset's index.
+var aiPresetChoices = func() []int {
+	choices := make([]int, len(aiPresets))
+	for index := range choices {
+		choices[index] = index
+	}
+	return choices
+}()
+
+// aiPresetIcons is what the preset Select paints for each choice, indexed like
+// aiPresetChoices.
+var aiPresetIcons = func() []gfx.Icon {
+	icons := make([]gfx.Icon, len(aiPresetChoices))
+	for index, choice := range aiPresetChoices {
+		icons[index] = aiPresetIcon(choice)
+	}
+	return icons
+}()
 
 func (preset aiPreset) address(language i18n.Language) string {
 	if language == i18n.Chinese && preset.urlZH != "" {
@@ -57,23 +79,31 @@ func (state *State) aiPresetLabel(index int) string {
 	return aiPresets[index].label
 }
 
-// aiChoosePreset fills the form from a preset. The name follows the preset
-// only while it is still what a preset put there, so a name typed by hand
-// stays.
+// aiChoosePreset fills the form from a preset, the form's preset being the one
+// it came from.
 func (state *State) aiChoosePreset(index int) {
+	state.aiChoosePresetFrom(state.ai.cfg.preset, index)
+}
+
+// aiChoosePresetFrom fills the form from a preset, from being the preset the
+// form was showing before. The name follows the preset only while it is still
+// what a preset put there, so a name typed by hand stays.
+func (state *State) aiChoosePresetFrom(from, index int) {
 	cfg := &state.ai.cfg
 	if index < 0 || index >= len(aiPresets) {
 		return
 	}
 	preset := aiPresets[index]
-	if name := cfg.name.String(); name == "" || name == state.aiPresetName(cfg.preset) {
+	if name := cfg.name.String(); name == "" || name == state.aiPresetName(from) {
 		cfg.name.SetSelection(text.Range{Start: 0, End: cfg.name.RuneCount()})
 		cfg.name.Insert(state.aiPresetName(index))
 	}
 	cfg.baseURL.SetSelection(text.Range{Start: 0, End: cfg.baseURL.RuneCount()})
 	cfg.baseURL.Insert(preset.address(state.language))
+	cfg.modelsURL.SetSelection(text.Range{Start: 0, End: cfg.modelsURL.RuneCount()})
+	cfg.modelsURL.Insert("")
 	if store.IsCLIKind(preset.kind) {
-		if cfg.preset != index {
+		if from != index {
 			// A path belongs to one CLI executable, not to the preset slot.
 			cfg.cliPath = text.Editor{}
 			cfg.cliPath.Restrict(printableLine, 4096)
@@ -82,7 +112,7 @@ func (state *State) aiChoosePreset(index int) {
 		cfg.apiKey = text.Editor{}
 		cfg.hadKey = false
 	}
-	cfg.kind, cfg.preset, cfg.presetOpen = preset.kind, index, false
+	cfg.kind, cfg.preset = preset.kind, index
 	state.aiDiscoverCLIPath()
 }
 
@@ -145,6 +175,6 @@ func aiHost(address string) string {
 
 // aiProviderIcon is the mark shown for a saved provider: its preset's, or the
 // gear of the custom entry.
-func aiProviderIcon(provider store.Provider) ui.Icon {
+func aiProviderIcon(provider store.Provider) gfx.Icon {
 	return aiPresets[aiPresetOf(provider)].icon
 }

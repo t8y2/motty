@@ -343,8 +343,8 @@ func TestClearingTheDisplayTakesTheBlocksWithIt(t *testing.T) {
 	if boxes != 1 {
 		t.Fatalf("%d boxes after clear, want 1", boxes)
 	}
-	if got := screen.LineNumber(1); got != 2 {
-		t.Fatalf("row 1 is numbered %d after the clear, want the rows to count on without a hidden gap", got)
+	if got, prev := screen.LineNumber(1), screen.LineNumber(0); got != prev+1 {
+		t.Fatalf("row 1 is numbered %d after the clear, want %d to count on without a hidden gap", got, prev+1)
 	}
 }
 

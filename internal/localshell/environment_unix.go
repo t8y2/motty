@@ -2,7 +2,14 @@
 
 package localshell
 
-import "strings"
+import (
+	"strings"
+
+	"motty/internal/buildinfo"
+)
+
+// terminalTerm is the terminal type local shells are told they run in.
+const terminalTerm = "xterm-256color"
 
 // shellLocale is the locale a local shell starts in when the environment it
 // inherits names none. It changes the character type only: messages, collation
@@ -33,4 +40,37 @@ func withUTF8Locale(environment []string) []string {
 		return result
 	}
 	return append(result, "LANG="+shellLocale)
+}
+
+// terminalEnvironment is the environment a local shell starts in. TERM,
+// COLORTERM and TERM_PROGRAM describe the terminal the shell runs on, so the
+// values inherited from whatever started this program are dropped: a shell
+// opened from another terminal would otherwise report that terminal's identity,
+// and a duplicate TERM_PROGRAM would keep the inherited one. extra is applied
+// last, so the caller can override any of it.
+func terminalEnvironment(inherited, extra []string) []string {
+	environment := make([]string, 0, len(inherited)+len(extra)+4)
+	for _, entry := range inherited {
+		if name, _, _ := strings.Cut(entry, "="); terminalVariable(name) {
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	environment = append(environment,
+		"TERM="+terminalTerm,
+		"COLORTERM=truecolor",
+		"TERM_PROGRAM="+buildinfo.TerminalProgram,
+		"TERM_PROGRAM_VERSION="+buildinfo.Version,
+	)
+	return append(environment, extra...)
+}
+
+// terminalVariable reports whether name describes the terminal itself rather
+// than the program's surroundings.
+func terminalVariable(name string) bool {
+	switch name {
+	case "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION":
+		return true
+	}
+	return false
 }

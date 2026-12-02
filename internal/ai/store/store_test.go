@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,7 @@ func TestProvidersModelsSettings(t *testing.T) {
 	}
 	p.Name = "A2"
 	p.Enabled = false
+	p.ModelsURL = "https://models.example.com/v1"
 	if err := s.SaveProvider(p); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func TestProvidersModelsSettings(t *testing.T) {
 	if err := s.SaveProvider(Provider{ID: "bad", Kind: "nope"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("kind: %v", err)
 	}
-	if err := s.SaveModels("p1", []Model{{"p1", "m1", true}, {"p1", "m2", false}}); err != nil {
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "m1", Enabled: true}, {ProviderID: "p1", Name: "m2", Enabled: false}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetModelEnabled("p1", "m2", true); err != nil {
@@ -75,7 +77,7 @@ func TestProvidersModelsSettings(t *testing.T) {
 	if len(ms) != 2 || !ms[1].Enabled {
 		t.Fatalf("%v", ms)
 	}
-	if err := s.SaveModels("p1", []Model{{"p1", "m3", true}}); err != nil {
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "m3", Enabled: true}}); err != nil {
 		t.Fatal(err)
 	}
 	if ms, _ = s.Models(); len(ms) != 1 || ms[0].Name != "m3" {
@@ -107,6 +109,33 @@ func TestProvidersModelsSettings(t *testing.T) {
 	}
 	if ms, _ = s.Models(); len(ms) != 0 {
 		t.Fatalf("models survived provider delete: %v", ms)
+	}
+}
+
+func TestProviderProxyRoundTrip(t *testing.T) {
+	s, _ := openTemp(t)
+	want := Provider{
+		ID: "p1", Name: "Relay", Kind: KindOpenAI, BaseURL: "https://relay.example.com/v1",
+		ProxyURL: "socks5://alice@127.0.0.1:1080", HasProxyPassword: true, Enabled: true,
+	}
+	if err := s.SaveProvider(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Providers()
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got[0].ProxyURL != want.ProxyURL || !got[0].HasProxyPassword {
+		t.Fatalf("proxy = %q has password %t", got[0].ProxyURL, got[0].HasProxyPassword)
+	}
+	if got[0].ProxyPassword != "" {
+		t.Fatal("the store must not hand out a proxy password")
+	}
+	if err := s.SaveProvider(Provider{ID: "orphan", Kind: KindOpenAI, HasProxyPassword: true}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("orphan proxy password: %v", err)
+	}
+	if err := s.SaveProvider(Provider{ID: "cli", Kind: KindCodexCLI, ProxyURL: "http://127.0.0.1:7890"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CLI proxy: %v", err)
 	}
 }
 
@@ -214,20 +243,20 @@ func TestVersion2DatabaseMigratesWithTheDefaultAuthStyle(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("providers = %v, err %v", got, err)
 	}
-	if got[0].ID != "old" || got[0].AuthStyle != "" || got[0].APIFormat != "" {
+	if got[0].ID != "old" || got[0].AuthStyle != "" || got[0].APIFormat != "" || got[0].ProxyURL != "" || got[0].HasProxyPassword {
 		t.Fatalf("migrated provider = %#v", got[0])
 	}
 }
 
 func TestKeyRedaction(t *testing.T) {
 	const key = "sk-very-secret"
-	p := Provider{ID: "p", Kind: KindOpenAI, APIKey: key}
+	p := Provider{ID: "p", Kind: KindOpenAI, APIKey: key, ProxyPassword: "proxy-secret"}
 	for _, out := range []string{
 		fmt.Sprint(p), fmt.Sprintf("%v", p), fmt.Sprintf("%+v", p), fmt.Sprintf("%#v", p), fmt.Sprintf("%s", p),
 		fmt.Sprintf("%v", &p), fmt.Sprintf("%v", []Provider{p}),
 	} {
-		if strings.Contains(out, key) {
-			t.Fatalf("key leaked: %s", out)
+		if strings.Contains(out, key) || strings.Contains(out, "proxy-secret") {
+			t.Fatalf("secret leaked: %s", out)
 		}
 	}
 	s, _ := openTemp(t)
@@ -647,5 +676,131 @@ func TestAuditCutsALongSummaryOnACharacterBoundaryAndNeedsAToolAndOutcome(t *tes
 	}
 	if err := s.RecordAudit(AuditEntry{Tool: "x"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no outcome: %v", err)
+	}
+}
+
+func TestModelReasoningPersistenceAndRetention(t *testing.T) {
+	s, _ := openTemp(t)
+	p := Provider{ID: "p1", Name: "Provider", Kind: "openai", BaseURL: "https://api.openai.com", Enabled: true}
+	if err := s.SaveProvider(p); err != nil {
+		t.Fatal(err)
+	}
+
+	modelWithReasoning := Model{
+		ProviderID: "p1",
+		Name:       "o3-mini",
+		Enabled:    true,
+		Reasoning: &ReasoningConfig{
+			Levels:  []string{"low", "medium", "high"},
+			Default: "medium",
+		},
+	}
+	modelPlain := Model{
+		ProviderID: "p1",
+		Name:       "gpt-4o",
+		Enabled:    true,
+	}
+
+	if err := s.SaveModels("p1", []Model{modelWithReasoning, modelPlain}); err != nil {
+		t.Fatal(err)
+	}
+
+	models, err := s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("expected 2 models, got %d", len(models))
+	}
+
+	var foundO3, found4o *Model
+	for i := range models {
+		if models[i].Name == "o3-mini" {
+			foundO3 = &models[i]
+		} else if models[i].Name == "gpt-4o" {
+			found4o = &models[i]
+		}
+	}
+
+	if foundO3 == nil || foundO3.Reasoning == nil {
+		t.Fatalf("expected o3-mini to have reasoning config, got %+v", foundO3)
+	}
+	if !slices.Equal(foundO3.Reasoning.Levels, []string{"low", "medium", "high"}) || foundO3.Reasoning.Default != "medium" {
+		t.Fatalf("unexpected o3 reasoning: %+v", foundO3.Reasoning)
+	}
+	if found4o == nil || found4o.Reasoning != nil {
+		t.Fatalf("expected gpt-4o to have nil reasoning, got %+v", found4o)
+	}
+
+	// Test SetModelReasoning
+	updatedCfg := &ReasoningConfig{
+		Levels:  []string{"low", "high"},
+		Default: "high",
+	}
+	if err := s.SetModelReasoning("p1", "o3-mini", updatedCfg, false); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	for _, m := range models {
+		if m.Name == "o3-mini" {
+			if !slices.Equal(m.Reasoning.Levels, []string{"low", "high"}) || m.Reasoning.Default != "high" {
+				t.Fatalf("updated reasoning mismatch: %+v", m.Reasoning)
+			}
+		}
+	}
+
+	// Test SetModelReasoning disabled
+	if err := s.SetModelReasoning("p1", "o3-mini", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	for _, m := range models {
+		if m.Name == "o3-mini" {
+			if !m.ReasoningDisabled || m.Reasoning != nil {
+				t.Fatalf("expected o3-mini to be ReasoningDisabled, got %+v", m)
+			}
+		}
+	}
+
+	// Re-enable with custom config
+	_ = s.SetModelReasoning("p1", "o3-mini", updatedCfg, false)
+
+	// Test retention: SaveModels without reasoning config should keep existing reasoning config
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	if len(models) != 1 || models[0].Reasoning == nil || models[0].Reasoning.Default != "high" {
+		t.Fatalf("expected retained reasoning after SaveModels, got %+v", models)
+	}
+}
+
+func TestAuditForHostsMatchesWholeIDsNewestFirst(t *testing.T) {
+	s, _ := openTemp(t)
+	now := time.Now()
+	for index, entry := range []AuditEntry{
+		{HostID: "host_a", Tool: "terminal_exec", Summary: "one"},
+		{HostID: "hostXa", Tool: "terminal_exec", Summary: "looks like host_a to a wildcard"},
+		{HostID: "host_b,host_a", Tool: "terminal_exec_many", Summary: "two"},
+		{HostID: "host_ab", Tool: "terminal_exec", Summary: "a longer id that contains host_a"},
+		{Tool: "note_query", HostLabel: "notes", Summary: "list"},
+	} {
+		entry.At, entry.Outcome = now.Add(time.Duration(index)*time.Second), AuditOK
+		if err := s.RecordAudit(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := s.AuditForHosts([]string{"host_a"}, 10)
+	if err != nil || len(entries) != 2 || entries[0].Summary != "two" || entries[1].Summary != "one" {
+		t.Fatalf("host_a entries = %+v, %v", entries, err)
+	}
+	if entries, _ := s.AuditForHosts([]string{"host_a"}, 1); len(entries) != 1 || entries[0].Summary != "two" {
+		t.Fatalf("limit not applied: %+v", entries)
+	}
+	if entries, _ := s.AuditForHosts([]string{"host_b", "host_ab"}, 10); len(entries) != 2 {
+		t.Fatalf("several hosts = %+v", entries)
+	}
+	if entries, err := s.AuditForHosts(nil, 10); err != nil || len(entries) != 0 {
+		t.Fatalf("no hosts must mean no entries: %+v, %v", entries, err)
 	}
 }

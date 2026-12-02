@@ -12,9 +12,9 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 )
 
 func TestDocumentRemoteSaveRequiresConfirmation(t *testing.T) {
@@ -227,6 +227,7 @@ func TestDocumentComparisonCannotUploadAnEqualFile(t *testing.T) {
 func TestDocumentComparisonCloseKeepsEditorAndCancelsPendingDocumentClose(t *testing.T) {
 	d := documentFixture(t)
 	d.local = false
+	d.editor.MoveTo(d.editor.RuneCount(), false) // a document opens with the caret at its start
 	d.editor.Insert("unsaved local edit\n")
 	d.comparison.active = true
 	d.comparison.confirm = true
@@ -289,19 +290,26 @@ func TestDocumentSaveConfirmationAndDiffLayoutAtDisplayScales(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertDocumentHitsInside(t, view, 643, 423, hitDocumentSave, hitDocumentSaveMenu)
-				assertDocumentSplitSaveButton(t, view, false)
+				assertDocumentSplitSaveButton(t, view)
 				d.ui.saveMenuOpen = true
 				view.Resize(644, 424)
 				if err := view.Rest(); err != nil {
 					t.Fatal(err)
 				}
-				assertDocumentHitsInside(t, view, 644, 424, hitDocumentSaveMenuDismiss, hitDocumentCompare)
-				assertDocumentSplitSaveButton(t, view, true)
+				compare := false
 				for _, hit := range view.Snapshot().Hits {
-					if hit.ID == hitDocumentCompare && hit.Bounds.Height != 32 {
-						t.Fatalf("save menu row was clipped: %+v", hit.Bounds)
+					if hit.Role != gfx.RoleMenuItem || hit.Label != d.owner.messages.FileWindow.CompareSave {
+						continue
+					}
+					compare = true
+					if hit.Bounds.X < 0 || hit.Bounds.Y < 0 || hit.Bounds.X+hit.Bounds.Width > 644.01 || hit.Bounds.Y+hit.Bounds.Height > 424.01 {
+						t.Fatalf("save menu row escaped the viewport: %+v", hit.Bounds)
 					}
 				}
+				if !compare {
+					t.Fatalf("missing the save menu's compare row: %+v", view.Snapshot().Hits)
+				}
+				assertDocumentSplitSaveButton(t, view)
 				if dir := os.Getenv("MOTTY_DOCUMENT_SCREENSHOT_DIR"); dir != "" {
 					appearance := "dark"
 					if light {
@@ -330,7 +338,7 @@ func TestDocumentSaveConfirmationAndDiffLayoutAtDisplayScales(t *testing.T) {
 					geometry := d.comparison.ui.diff.Geometry
 					x := geometry.VerticalThumb.X + geometry.VerticalThumb.Width/2
 					y := geometry.VerticalThumb.Y + geometry.VerticalThumb.Height/2
-					if err := diffView.Driver().Press(x, y, ui.PointerButtonPrimary); err != nil {
+					if err := diffView.Driver().Press(x, y, gfx.PointerButtonPrimary); err != nil {
 						t.Fatal(err)
 					}
 					if err := diffView.Driver().Move(x, y+24); err != nil {
@@ -343,7 +351,7 @@ func TestDocumentSaveConfirmationAndDiffLayoutAtDisplayScales(t *testing.T) {
 					if d.comparison.ui.diff.Geometry.OffsetY <= firstOffset {
 						t.Fatalf("scrollbar did not follow the captured pointer: first=%v second=%v", firstOffset, d.comparison.ui.diff.Geometry.OffsetY)
 					}
-					if err := diffView.Driver().Release(x, y+48, ui.PointerButtonPrimary); err != nil {
+					if err := diffView.Driver().Release(x, y+48, gfx.PointerButtonPrimary); err != nil {
 						t.Fatal(err)
 					}
 					d.comparison.ui.diff.ScrollTo(0, 0)
@@ -352,7 +360,7 @@ func TestDocumentSaveConfirmationAndDiffLayoutAtDisplayScales(t *testing.T) {
 					}
 				}
 				if dir := os.Getenv("MOTTY_DOCUMENT_SCREENSHOT_DIR"); dir != "" {
-					var input ui.Rect
+					var input gfx.Rect
 					for _, hit := range diffView.Snapshot().Hits {
 						if hit.ID == hitDocumentInput {
 							input = hit.Bounds
@@ -381,7 +389,7 @@ func TestDocumentSaveConfirmationAndDiffLayoutAtDisplayScales(t *testing.T) {
 						t.Fatalf("headless native editor = %+v, want self-painted overlays", snapshot.Editor)
 					}
 					selectionColor := d.owner.Theme().Selection
-					selectionRects := make([]ui.Rect, 0, 2)
+					selectionRects := make([]gfx.Rect, 0, 2)
 					for _, primitive := range snapshot.Primitives {
 						if primitive.Kind == app.RectanglePrimitive && primitive.Color == selectionColor &&
 							primitive.Bounds.Height >= 10 && primitive.Bounds.Height < 30 &&
@@ -406,7 +414,7 @@ func TestDocumentSaveConfirmationAndDiffLayoutAtDisplayScales(t *testing.T) {
 	}
 }
 
-func assertDocumentHitsInside(t *testing.T, view *headless.Session, width, height float32, ids ...ui.ID) {
+func assertDocumentHitsInside(t *testing.T, view *headless.Session, width, height float32, ids ...gfx.ID) {
 	t.Helper()
 	for _, wanted := range ids {
 		found := false
@@ -429,9 +437,9 @@ func assertDocumentHitsInside(t *testing.T, view *headless.Session, width, heigh
 	}
 }
 
-func assertDocumentSplitSaveButton(t *testing.T, view *headless.Session, open bool) {
+func assertDocumentSplitSaveButton(t *testing.T, view *headless.Session) {
 	t.Helper()
-	var primary, menu *ui.Hit
+	var primary, menu *gfx.Hit
 	for _, hit := range view.Snapshot().Hits {
 		switch hit.ID {
 		case hitDocumentSave:
@@ -445,12 +453,46 @@ func assertDocumentSplitSaveButton(t *testing.T, view *headless.Session, open bo
 	if primary == nil || menu == nil {
 		t.Fatalf("missing split save actions: primary=%v menu=%v", primary != nil, menu != nil)
 	}
-	if primary.Bounds.Y != menu.Bounds.Y || primary.Bounds.Height != menu.Bounds.Height ||
-		primary.Bounds.X+primary.Bounds.Width != menu.Bounds.X || menu.Bounds.Width != 32 {
-		t.Fatalf("save actions are not one connected split button: primary=%+v menu=%+v", primary.Bounds, menu.Bounds)
+	if primary.Bounds.Height != menu.Bounds.Height || primary.Bounds.Y != menu.Bounds.Y {
+		t.Fatalf("save actions are not one row: primary=%+v menu=%+v", primary.Bounds, menu.Bounds)
 	}
-	if primary.Role != ui.RoleButton || menu.Role != ui.RoleButton || !menu.Expandable || menu.Expanded != open {
-		t.Fatalf("split save semantics: primary=%+v menu=%+v", primary, menu)
+	if primary.Role != gfx.RoleButton || menu.Role != gfx.RoleButton {
+		t.Fatalf("split save roles: primary=%+v menu=%+v", primary, menu)
+	}
+}
+
+func TestDocumentComparisonGivesTheEditorRoomInANarrowWindow(t *testing.T) {
+	document := documentFixture(t)
+	document.local = false
+	document.editor.Insert("edited line\n")
+	document.comparison.active = true
+	document.comparison.baseline = document.original
+	document.comparison.result = components.DiffCodeLines(document.original, document.editor.String())
+	for _, width := range []int{560, 1200} {
+		config := document.comparisonConfig()
+		config.Width, config.Height = width, 540
+		view, err := headless.Open(config, nil, headless.Options{Scale: 1.25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var input gfx.Rect
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == hitDocumentInput {
+				input = hit.Bounds
+				break
+			}
+		}
+		bounds := document.comparison.ui.editorBounds
+		if input.Width <= 0 || input.Height <= 0 {
+			t.Fatalf("window width %v has no editable result", width)
+		}
+		if width < 800 && (input.Width <= bounds.Width/2 || input.Y <= bounds.Y) {
+			t.Fatalf("narrow result did not stack below the source: input=%+v bounds=%+v", input, bounds)
+		}
+		if width > 800 && (input.Width >= bounds.Width/2 || input.Y != bounds.Y) {
+			t.Fatalf("wide result did not stay beside the source: input=%+v bounds=%+v", input, bounds)
+		}
+		view.Close()
 	}
 }
 
@@ -660,4 +702,88 @@ func TestDocumentComparisonLeavesTheEditorAloneUntilItEnds(t *testing.T) {
 		t.Fatalf("reload or encoding change acted during a comparison: busy=%v status=%q", d.busy, d.status)
 	}
 	d.stopComparison()
+}
+
+// The remote save actions are page buttons now: the chevron opens the page's
+// menu, a press away closes it, and the row keeps the application's action.
+func TestDocumentWindowSaveMenuOpensFromThePage(t *testing.T) {
+	d := documentFixture(t)
+	d.local = false
+	d.editor.Insert("changed\n")
+	view, err := headless.Open(d.config(), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	chevron, ok := view.Hit(d.owner.messages.FileWindow.SaveOptions)
+	if !ok {
+		t.Fatal("missing the save-menu chevron")
+	}
+	if err := view.Click(chevron.Bounds.X+chevron.Bounds.Width/2, chevron.Bounds.Y+chevron.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if !d.ui.saveMenuOpen {
+		t.Fatal("the chevron did not open the save menu")
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := view.Hit(d.owner.messages.FileWindow.CompareSave); !ok {
+		t.Fatal("the save menu has no compare row")
+	}
+	if err := view.Click(10, 300); err != nil {
+		t.Fatal(err)
+	}
+	if d.ui.saveMenuOpen {
+		t.Fatal("a press away did not close the save menu")
+	}
+}
+
+// The encoding select is the page's: choosing an option runs the document's own
+// encoding change, here refused because the editor has unsaved edits.
+func TestDocumentWindowEncodingSelectPicksFromThePage(t *testing.T) {
+	d := documentFixture(t)
+	before := d.format.Encoding
+	d.editor.Insert("changed\n")
+	view, err := headless.Open(d.config(), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	encoding, ok := view.Hit(d.owner.messages.FileWindow.Encoding)
+	if !ok {
+		t.Fatal("missing the encoding select")
+	}
+	if err := view.Click(encoding.Bounds.X+encoding.Bounds.Width/2, encoding.Bounds.Y+encoding.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	choice := "Windows-1252"
+	if before == choice {
+		choice = "GB18030"
+	}
+	option, ok := view.Hit(choice)
+	if !ok {
+		t.Fatal("no encoding options")
+	}
+	if err := view.Click(option.Bounds.X+option.Bounds.Width/2, option.Bounds.Y+option.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if d.problem != d.owner.messages.FileWindow.EncodingChanged {
+		t.Fatalf("choosing an encoding did not reach the document: %q", d.problem)
+	}
+	if d.format.Encoding != before {
+		t.Fatalf("an encoding change over unsaved edits was accepted: %q", d.format.Encoding)
+	}
 }

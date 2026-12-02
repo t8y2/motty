@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 )
 
@@ -33,7 +33,7 @@ func TestHostTagsNativeQueryKeepsFocusAndDoesNotSubmitTheHost(t *testing.T) {
 		if err := view.Rest(); err != nil {
 			t.Fatal(err)
 		}
-		click := func(id ui.ID) {
+		click := func(id gfx.ID) {
 			t.Helper()
 			for _, hit := range view.Snapshot().Hits {
 				if hit.ID == id {
@@ -44,6 +44,16 @@ func TestHostTagsNativeQueryKeepsFocusAndDoesNotSubmitTheHost(t *testing.T) {
 				}
 			}
 			t.Fatal("missing hit", id)
+		}
+		clickLabel := func(label string) {
+			t.Helper()
+			hit, ok := hitByLabelSnapshot(view.Snapshot().Hits, label)
+			if !ok {
+				t.Fatal("missing button", label)
+			}
+			if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
 		}
 		click(hitDialogTags)
 		if dir := os.Getenv("MOTTY_TAGS_SCREENSHOTS"); dir != "" && scale == 1 {
@@ -89,7 +99,7 @@ func TestHostTagsNativeQueryKeepsFocusAndDoesNotSubmitTheHost(t *testing.T) {
 		if p.control.Open {
 			t.Fatal("Shift+Tab did not leave the popup")
 		}
-		for tries := 0; view.Snapshot().Focused != hitHostTagRemove.At(1) && tries < 24; tries++ {
+		for tries := 0; view.Snapshot().Focused != hitHostTagRemove.At(1) && tries < 2*state.editor.form.count+8; tries++ {
 			if err := view.Keys("Tab"); err != nil {
 				t.Fatal(err)
 			}
@@ -126,10 +136,120 @@ func TestHostTagsNativeQueryKeepsFocusAndDoesNotSubmitTheHost(t *testing.T) {
 		if p.control.Open || state.modal != modalNewHost {
 			t.Fatal("outside click closed host dialog instead of dropdown")
 		}
-		click(hitDialogSubmit)
+		clickLabel(state.messages.AddHost)
 		if len(state.hosts) != 1 || state.hosts[0].Tags != "生产, 测试" {
 			t.Fatal("native tag save failed", state.dialogError)
 		}
 		view.Close()
+	}
+}
+
+func TestHostTagPopupCanSelectOutsideScrolledForm(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.Click(hitAddHost)
+	picker := state.hostTagPicker()
+	picker.control.SetValues([]string{"extra"}) // a fourth row crosses the form's bottom clip at this window size
+	state.syncHostTags()
+	view, err := headless.Open(app.Config{Width: 960, Height: 600, Tree: Tree(), Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, TextInput: func(c app.TextInputContext) *app.TextInput {
+		if editor := state.EditorFor(c.ID); editor != nil {
+			return &app.TextInput{Editor: editor}
+		}
+		return nil
+	}}, nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == hitDialogTags {
+			if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	clip := state.editor.form.viewport
+	var option gfx.Hit
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == hitHostTagOptions.At(3) {
+			option = hit
+		}
+	}
+	if option.Bounds.Y+option.Bounds.Height <= clip.Y+clip.Height || option.Bounds.Height < 30 || option.Bounds.Y+option.Bounds.Height > state.viewport.Height {
+		t.Fatalf("last tag row was clipped by the scrolled form: row=%+v form=%+v window=%+v", option, clip, state.viewport)
+	}
+	if err := view.Click(option.Bounds.X+option.Bounds.Width/2, option.Bounds.Y+option.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if state.editor.value(fieldTags) != "" || state.modal != modalNewHost || !picker.control.Open {
+		t.Fatalf("option beyond the form footer was not selected: tags=%q modal=%v open=%v", state.editor.value(fieldTags), state.modal, picker.control.Open)
+	}
+}
+
+// Hovering a tag row names that row: Enter must choose the row under the
+// pointer, not the row the popup opened on.
+func TestHostTagPopupEnterChoosesTheHoveredRow(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.Click(hitAddHost)
+	picker := state.hostTagPicker()
+	view, err := headless.Open(app.Config{Width: 1100, Height: 820, Tree: Tree(), Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, TextInput: func(c app.TextInputContext) *app.TextInput {
+		if editor := state.EditorFor(c.ID); editor != nil {
+			return &app.TextInput{Editor: editor}
+		}
+		return nil
+	}}, nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	click := func(id gfx.ID) {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == id {
+				if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatal("missing hit", id)
+	}
+	click(hitDialogTags)
+	choices := picker.control.Choices()
+	if len(choices) < 3 {
+		t.Fatalf("fixture has %d tag options", len(choices))
+	}
+	wanted := choices[2].Value
+	var option gfx.Hit
+	for _, hit := range view.Snapshot().Hits {
+		if hit.ID == hitHostTagOptions.At(2) {
+			option = hit
+		}
+	}
+	if option.Bounds.Height <= 0 {
+		t.Fatal("third tag option was not painted")
+	}
+	if err := view.Move(option.Bounds.X+option.Bounds.Width/2, option.Bounds.Y+option.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if picker.control.Active != 2 {
+		t.Fatalf("hovering the third row left the cursor at %d", picker.control.Active)
+	}
+	if err := view.Keys("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if values := picker.control.Values(); len(values) != 1 || values[0] != wanted {
+		t.Fatalf("Enter after hovering the third row selected %v, want [%s]", values, wanted)
 	}
 }

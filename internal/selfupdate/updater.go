@@ -9,12 +9,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	vivaupdate "github.com/vivaui/viva/update"
 	"motty/internal/update"
 	"motty/internal/updatesign"
 )
+
+// vivaAsset is the Viva package type for a feed-verified asset.
+func vivaAsset(asset update.Asset) vivaupdate.Asset {
+	return vivaupdate.Asset{OS: runtime.GOOS, Arch: runtime.GOARCH, Format: asset.Format, URL: asset.URL, Size: asset.Size, SHA256: asset.SHA256}
+}
 
 // Phase is what Prepare is doing, for the progress it shows.
 type Phase uint8
@@ -34,11 +41,18 @@ var releaseKey = updatesign.ReleaseKey
 
 // Staged is a downloaded and checked version, ready to replace the running one.
 type Staged struct {
-	Install Install
-	Version string
+	Install   Install
+	Version   string
+	Signature string
 	// Path is the new .app, the installer, or the directory of the unpacked
 	// archive, depending on the installation's Kind.
 	Path string
+	// Payload marks Path as a directory a patch applied: the application's
+	// files, ready for the platform installer, not an archive to unpack.
+	Payload bool
+	// Asset and App are what Install needs when Payload is set.
+	Asset update.Asset
+	App   string
 }
 
 // Updater replaces the program it runs in.
@@ -69,6 +83,9 @@ func New(dir string) *Updater {
 // Support says whether this installation can be updated in place, and if not why.
 func (updater *Updater) Support() Reason { return updater.reason }
 
+// Package selects the release asset for the detected installation.
+func (updater *Updater) Package() update.Package { return updater.install.Package() }
+
 // TakeFailure is why the last update failed, if it did.
 func (updater *Updater) TakeFailure() string { return TakeFailure(updater.Dir) }
 
@@ -88,9 +105,13 @@ func (updater *Updater) clean() {
 // Prepare downloads the release's package and checks it against the running
 // program: its checksum, and where there is a signature, who signed it. Nothing
 // is changed on the system; a failure or a cancelled context leaves it as it was.
-func (updater *Updater) Prepare(ctx context.Context, release update.Release, progress func(Progress), phase func(Phase)) (Staged, error) {
+// When client is nil, updater.Client is used.
+func (updater *Updater) Prepare(ctx context.Context, client *http.Client, release update.Release, progress func(Progress), phase func(Phase)) (Staged, error) {
 	if updater.reason != ReasonNone || !release.Asset.Has() {
 		return Staged{}, ErrUnsupported
+	}
+	if client == nil {
+		client = updater.Client
 	}
 	install := updater.install
 	// Who signed the running program decides who may sign its replacement, and
@@ -101,7 +122,7 @@ func (updater *Updater) Prepare(ctx context.Context, release update.Release, pro
 	switch install.Kind {
 	case KindMacApp:
 		want, err = macIdentity(ctx, install.Root)
-	case KindWindowsSetup:
+	case KindWindowsSetup, KindWindowsPortable:
 		// A Windows installer may be unsigned: the release signature is what
 		// decides whether it can be installed. If this copy is signed, the new
 		// installer still has to be signed by the same subject.
@@ -114,17 +135,36 @@ func (updater *Updater) Prepare(ctx context.Context, release update.Release, pro
 		return Staged{}, err
 	}
 	// A signature that is missing, malformed or from another key cannot pass
-	// the check after the download, so stop before spending the bandwidth.
-	if err := updatesign.UsableWith(releaseKey(), release.Asset.Signature); err != nil {
-		return Staged{}, err
+	// the check after the download, so stop before spending the bandwidth. A
+	// package named by the signed Viva feed has no per-package signature: the
+	// feed's Ed25519 signature and the digest it carries are the check.
+	if !release.Asset.FeedVerified {
+		if err := updatesign.UsableWith(releaseKey(), release.Asset.Signature); err != nil {
+			return Staged{}, err
+		}
+	}
+	// A delta is tried first when the signed feed lists one for the running
+	// version. A patch that does not fit, or cannot be applied, is not a failed
+	// update: the full archive is downloaded instead.
+	if release.Asset.FeedVerified {
+		if patch, ok := release.Asset.PatchFrom(update.Current); ok {
+			if staged, err := updater.preparePatch(ctx, client, release, patch, progress, phase); err == nil {
+				return staged, nil
+			}
+		}
 	}
 
-	updater.clean()
+	if install.Kind != KindLinuxDeb {
+		updater.clean()
+	}
 	dir := filepath.Join(updater.Dir, release.Version)
 	if phase != nil {
 		phase(PhaseDownloading)
 	}
-	archive, err := Download(ctx, updater.Client, release.Asset, dir, progress)
+	archive := filepath.Join(dir, release.Asset.Name)
+	if install.Kind != KindLinuxDeb || ctx.Err() != nil || verifyCachedPackage(archive, release) != nil {
+		archive, err = Download(ctx, client, release.Asset, dir, progress)
+	}
 	if err != nil {
 		return Staged{}, err
 	}
@@ -134,7 +174,7 @@ func (updater *Updater) Prepare(ctx context.Context, release update.Release, pro
 	if err := verifyReleasePackage(archive, release); err != nil {
 		return Staged{}, err
 	}
-	staged := Staged{Install: install, Version: release.Version}
+	staged := Staged{Install: install, Version: release.Version, Signature: release.Asset.Signature}
 	switch install.Kind {
 	case KindMacApp:
 		unpacked := filepath.Join(dir, "unpacked")
@@ -156,6 +196,21 @@ func (updater *Updater) Prepare(ctx context.Context, release update.Release, pro
 			}
 		}
 		staged.Path = archive
+	case KindWindowsPortable:
+		unpacked := filepath.Join(dir, "unpacked")
+		if err := extractPortable(archive, unpacked); err != nil {
+			return Staged{}, err
+		}
+		candidate := filepath.Join(unpacked, "motty.exe")
+		if err := verifyPortableArchitecture(candidate); err != nil {
+			return Staged{}, err
+		}
+		if want.Subject != "" {
+			if err := verifyWindows(ctx, candidate, want); err != nil {
+				return Staged{}, err
+			}
+		}
+		staged.Path = candidate
 	case KindLinuxPrefix:
 		unpacked := filepath.Join(dir, "unpacked")
 		if err := ExtractTarGz(archive, unpacked); err != nil {
@@ -169,14 +224,56 @@ func (updater *Updater) Prepare(ctx context.Context, release update.Release, pro
 			return Staged{}, fmt.Errorf("selfupdate: the package does not hold %s", filepath.Base(install.Exe))
 		}
 		staged.Path = script
+	case KindLinuxDeb:
+		staged.Path = archive
 	}
 	return staged, nil
+}
+
+// preparePatch downloads a delta and applies it to the running installation in
+// a staging directory. Nothing installed is changed; the platform installer
+// swaps the payload in when the application quits.
+func (updater *Updater) preparePatch(ctx context.Context, client *http.Client, release update.Release, patch update.Patch, progress func(Progress), phase func(Phase)) (Staged, error) {
+	dir := filepath.Join(updater.Dir, release.Version+".patch")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Staged{}, err
+	}
+	if phase != nil {
+		phase(PhaseDownloading)
+	}
+	if progress != nil {
+		progress(Progress{Done: 0, Size: patch.Size})
+	}
+	path, err := update.DownloadPatch(ctx, client, release.Asset, patch, dir, func(done, total int64) {
+		if progress != nil {
+			progress(Progress{Done: done, Size: total})
+		}
+	})
+	if err != nil {
+		os.RemoveAll(dir)
+		return Staged{}, err
+	}
+	if phase != nil {
+		phase(PhaseVerifying)
+	}
+	payload, err := update.ApplyPatch(path, patch.FromVersion, release.Version)
+	if err != nil {
+		os.RemoveAll(dir)
+		return Staged{}, err
+	}
+	return Staged{
+		Install: updater.install, Version: release.Version, Path: payload,
+		Payload: true, Asset: release.Asset, App: update.AppID,
+	}, nil
 }
 
 // verifyReleasePackage holds the downloaded package to the signature the feed
 // carries: the bytes, the version and the file name all have to be the ones the
 // release key signed. The package is streamed, not read into memory.
 func verifyReleasePackage(path string, release update.Release) error {
+	if release.Asset.FeedVerified {
+		return nil
+	}
 	return updatesign.VerifyFile(releaseKey(), path, release.Asset.Signature, release.Version, release.Asset.Name)
 }
 
@@ -211,7 +308,18 @@ const helperStartTimeout = 10 * time.Second
 // it holds no file of the installation that is being replaced. Launch returns
 // only once the helper has started: one the system refuses to run, or that
 // cannot read its job, is an error and the caller keeps running.
-func (updater *Updater) Launch(staged Staged) error {
+func (updater *Updater) Launch(staged Staged, quit func()) error {
+	if staged.Payload {
+		err := vivaupdate.Install(vivaupdate.InstallOptions{
+			Payload: staged.Path, Asset: vivaAsset(staged.Asset),
+			Version: staged.Version, App: staged.App,
+		}, quit)
+		if err != nil {
+			os.RemoveAll(staged.Path)
+			return fmt.Errorf("selfupdate: %w", err)
+		}
+		return nil
+	}
 	exe := staged.Install.Exe
 	helper, err := stageHelper(staged.Install, filepath.Join(updater.Dir, "helper"))
 	if err != nil {
@@ -219,6 +327,7 @@ func (updater *Updater) Launch(staged Staged) error {
 	}
 	job := Job{
 		Kind: staged.Install.Kind, PID: os.Getpid(), Staged: staged.Path,
+		Version: staged.Version, Signature: staged.Signature,
 		Root: staged.Install.Root, Exe: exe, Dir: updater.Dir,
 	}
 	cmd := exec.Command(helper, job.Arguments()...)

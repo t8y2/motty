@@ -36,6 +36,11 @@ func (state *State) scheduleSync() {
 		leader.scheduleSync()
 		return
 	}
+	if state.syncScope.empty() {
+		// Every category is closed: there is nothing to send or receive, so a
+		// change here must not open a request or keep a timer.
+		return
+	}
 	switch {
 	case state.closed || !state.sync.configured() || state.sync.manual:
 	case state.sync.working:
@@ -53,7 +58,7 @@ func (state *State) scheduleSync() {
 // then the oldest window still open takes the request.
 func (state *State) requestSync() {
 	target := state
-	if state.closed && state.options.Group != nil {
+	if state.callbacksClosed.Load() && state.options.Group != nil {
 		target = state.options.Group.first()
 	}
 	if target != nil {
@@ -116,7 +121,7 @@ func syncRetryable(err error) bool {
 	switch {
 	case errors.Is(err, cloudsync.ErrUnauthorized), errors.Is(err, cloudsync.ErrInsecure), errors.Is(err, cloudsync.ErrTooLarge),
 		errors.Is(err, backup.ErrWrongPassword), errors.Is(err, backup.ErrNotBackup), errors.Is(err, backup.ErrTooNew),
-		errors.Is(err, backup.ErrWeakPassword), errors.Is(err, vault.ErrNeedsConversion):
+		errors.Is(err, backup.ErrWeakPassword), errors.Is(err, vault.ErrNeedsConversion), errors.Is(err, vault.ErrTooLarge):
 		return false
 	}
 	return true
@@ -125,7 +130,7 @@ func syncRetryable(err error) bool {
 // first is the oldest window still open.
 func (group *Group) first() *State {
 	for _, window := range group.windows() {
-		if !window.closed {
+		if !window.callbacksClosed.Load() {
 			return window
 		}
 	}

@@ -3,7 +3,7 @@ package i18n
 type FileWindowMessages struct {
 	Title, Save, Reload, Encoding, Auto, Fit, Actual, ZoomIn, ZoomOut          string
 	Ready, Saved, Dirty, Saving, Loading, ChooseEncoding, EncodingLoss         string
-	CannotOpen, Unsupported, TooLarge, TooMany, ImageTooLarge                  string
+	CannotOpen, Unsupported, TooLargeFmt, TooMany, ImageTooLarge               string
 	ConfirmTitle, ConfirmClose, ConfirmReload, SaveClose, Discard, Cancel      string
 	Local, Remote, ReadOnly, EncodingChanged                                   string
 	ReturnToEdit, CompareRetry                                                 string
@@ -14,4 +14,5 @@ type FileWindowMessages struct {
 	Uploading, SavingChanges                                                   string
 	SaveConfirmTitle, SaveConfirmDescription, SaveDirect                       string
 	SaveConfirmFinalTitle, SaveConfirmFinalDescription                         string
+	CloseTabFmt, TabsScrollbar                                                 string
 }

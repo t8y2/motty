@@ -11,21 +11,28 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"time"
 )
+
+// NoVersion is the tag Get returns for a file the service holds but gives no
+// version for: no ETag, no revision. It is the HTTP wildcard, not a version, so
+// Put can only replace whatever is there; it cannot tell a file another
+// computer wrote in the meantime apart from the one this computer read.
+const NoVersion = "*"
 
 // Store is one remote file.
 type Store interface {
 	// Test checks that the service answers and accepts the login. A file that is
 	// not there yet is fine.
 	Test(ctx context.Context) error
-	// Get downloads the file. The tag identifies this version of it. A file that
-	// is not there is ErrNotFound.
+	// Get downloads the file. The tag identifies this version of it: what the
+	// service calls the ETag or the revision, or NoVersion when the service names
+	// none. A file that is not there is ErrNotFound.
 	Get(ctx context.Context) (data []byte, tag string, err error)
 	// Put uploads the file. Only the version previous names is replaced, and
 	// another one is ErrChanged; an empty previous means there is none yet, so a
-	// file that exists is ErrChanged too. It returns the tag of what it stored, or
-	// "" when the service does not say.
+	// file that exists is ErrChanged too, while NoVersion means the file is there
+	// without a version to compare. It returns the tag of what it stored, or ""
+	// when the service does not say.
 	Put(ctx context.Context, data []byte, previous string) (tag string, err error)
 }
 
@@ -64,12 +71,13 @@ func CheckAddress(address *url.URL, allowInsecureHTTP bool) error {
 	return errors.New("not an http or https address")
 }
 
-// HTTPClient returns a copy of client (nil: one with a 60 second timeout) that
-// does not follow a redirect to another host, so a login is not handed to a
-// server the user did not name.
+// HTTPClient returns a copy of client (nil: a default client) that does not
+// follow a redirect to another host, so a login is not handed to a server the
+// user did not name. The caller's context bounds the whole operation, including
+// reading the response body; an HTTP client timeout must not cut it short.
 func HTTPClient(client *http.Client, allowInsecureHTTP bool) *http.Client {
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{}
 	}
 	copied := *client
 	copied.CheckRedirect = func(request *http.Request, via []*http.Request) error {

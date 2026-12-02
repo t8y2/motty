@@ -9,7 +9,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 )
 
@@ -26,8 +26,8 @@ func TestSFTPSidebarHeadersSortEveryColumnWithFoldersFirst(t *testing.T) {
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 5 })
 	view := session.files
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	for column, label := range []string{
 		state.messages.SFTPWindow.Name,
 		state.messages.SFTPWindow.Size,
@@ -71,7 +71,7 @@ func TestSFTPSidebarHeadersSortEveryColumnWithFoldersFirst(t *testing.T) {
 		t.Fatalf("time ascending = %v", got)
 	}
 	canvas.Reset()
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	foundDirection := false
 	for _, text := range canvas.Texts() {
 		foundDirection = foundDirection || text.Value == state.messages.SFTPWindow.Modified+" ↑"
@@ -85,8 +85,8 @@ func TestSFTPSidebarColumnVisibilityTracksSettings(t *testing.T) {
 	state, _, _, _ := openTestSFTP(t)
 	state.sftpColumns.setEnabled(sftpColumnSize, false)
 	state.sftpColumns.setEnabled(sftpColumnModified, false)
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if _, ok := hitByID(&canvas, contextID(hitSFTPColumnList.At(0))); !ok {
 		t.Fatal("the fixed name header was hidden")
 	}
@@ -106,8 +106,8 @@ func TestSFTPColumnOrderAppliesToSidebarAndDetachedWindow(t *testing.T) {
 		t.Fatalf("column order = %q, want %q", got, want)
 	}
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	sizeHeader, sizeOK := hitByID(&canvas, contextID(hitSFTPColumnList.At(int(sftpColumnSize))))
 	modifiedHeader, modifiedOK := hitByID(&canvas, contextID(hitSFTPColumnList.At(int(sftpColumnModified))))
 	if !sizeOK || !modifiedOK || modifiedHeader.Bounds.X >= sizeHeader.Bounds.X {
@@ -115,8 +115,8 @@ func TestSFTPColumnOrderAppliesToSidebarAndDetachedWindow(t *testing.T) {
 	}
 
 	w := &sftpWindow{owner: state, session: *session, view: session.files}
-	canvas = ui.Canvas{}
-	w.paintPane(&canvas, ui.Rect{Width: 600, Height: 500}, false)
+	canvas = gfx.Canvas{}
+	w.paint(&canvas, gfx.Size{Width: 600, Height: 500})
 	sizeHeader, sizeOK = hitByID(&canvas, sftpWindowSortHits[1].At(int(sftpColumnSize)))
 	modifiedHeader, modifiedOK = hitByID(&canvas, sftpWindowSortHits[1].At(int(sftpColumnModified)))
 	if !sizeOK || !modifiedOK || modifiedHeader.Bounds.X >= sizeHeader.Bounds.X {
@@ -195,6 +195,27 @@ func TestSFTPDefaultDownloadDirectoryUsesTheSystemDownloadsPlace(t *testing.T) {
 	}
 }
 
+func TestSFTPLocalSideOpensInTheConfiguredDownloadFolder(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	destination := t.TempDir()
+	state.sftpDownloadDirectory = destination
+	if got := state.localSideStart(); got != destination {
+		t.Fatalf("local side opens in %q, want the configured download folder %q", got, destination)
+	}
+	if window := state.newSFTPWindow(source); window.initialLocal != destination {
+		t.Fatalf("transfer window local side opens in %q, want %q", window.initialLocal, destination)
+	}
+
+	// A configured folder that is not on disk is not browsed: the default
+	// stands in until a download creates it. Ask-every-time has none either.
+	for _, configured := range []string{"", filepath.Join(t.TempDir(), "not-created")} {
+		state.sftpDownloadDirectory = configured
+		if got, want := state.localSideStart(), localDefaultStart(); got != want {
+			t.Fatalf("local side opens in %q for configured %q, want %q", got, configured, want)
+		}
+	}
+}
+
 func TestSFTPDefaultDownloadDirectorySkipsThePicker(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	destination := t.TempDir()
@@ -224,9 +245,11 @@ func TestSFTPWindowColumnVisibilityMatchesSidebarSettings(t *testing.T) {
 	w := &sftpWindow{owner: state, session: *session, view: session.files}
 	hiddenValues := []string{session.files.rows[0].cells[2], session.files.rows[0].cells[3]}
 
-	paint := func() (*ui.Canvas, map[string]bool) {
-		var canvas ui.Canvas
-		w.paintPane(&canvas, ui.Rect{Width: 600, Height: 500}, false)
+	paint := func() (*gfx.Canvas, map[string]bool) {
+		var canvas gfx.Canvas
+		// Wide enough for both split panes to show the full modified time; the
+		// columns being checked are the window's, not the compact pane's.
+		w.paint(&canvas, gfx.Size{Width: 1200, Height: 500})
 		texts := make(map[string]bool)
 		for _, text := range canvas.Texts() {
 			texts[text.Value] = true
@@ -295,32 +318,44 @@ func TestSFTPUnavailableDefaultDirectoryFallsBackToThePicker(t *testing.T) {
 func TestSFTPSidebarScrollbarDragReachesTheWholeListAtDifferentWindowSizes(t *testing.T) {
 	state, session := openLargeSFTP(t, 500)
 	view := session.files
-	for _, size := range []ui.Size{{Width: 900, Height: 600}, {Width: 1400, Height: 900}, {Width: 1900, Height: 1200}} {
+	for _, size := range []gfx.Size{{Width: 900, Height: 600}, {Width: 1400, Height: 900}, {Width: 1900, Height: 1200}} {
 		view.first, view.scrollOffset = 0, 0
-		var canvas ui.Canvas
-		state.Paint(&canvas, size)
-		geometry := view.scroll
-		if geometry.VerticalTrack.Width != 10 || geometry.VerticalThumb.Height < 18 || geometry.MaxOffsetY <= 0 {
-			t.Fatalf("%.0fx%.0f scrollbar geometry = %+v", size.Width, size.Height, geometry)
+		driver := modalEventDriverSize(t, state, int(size.Width), int(size.Height))
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
 		}
-		down := ui.PointerEvent{
-			Kind: ui.PointerDown, Button: ui.PointerButtonPrimary, Target: hitSFTPListScrollbar,
-			Y: geometry.VerticalThumb.Y + geometry.VerticalThumb.Height/2,
+		list := state.chrome.sftpPanel.listSlot.Rect()
+		if list.Width <= 0 || list.Height <= 0 {
+			t.Fatalf("%.0fx%.0f the panel has no list", size.Width, size.Height)
 		}
-		if result, handled := state.sftpListPointer(down); !handled || !result.Handled {
-			t.Fatalf("%.0fx%.0f scrollbar press = %+v, handled=%t", size.Width, size.Height, result, handled)
+		// Hover the list so the page reveals its scrollbar, then take its thumb.
+		if err := driver.Move(list.X+list.Width-4, list.Y+20); err != nil {
+			t.Fatal(err)
 		}
-		move := down
-		move.Kind, move.Captured = ui.PointerMove, true
-		move.Y = geometry.VerticalTrack.Y + geometry.VerticalTrack.Height/2
-		if result, handled := state.sftpListPointer(move); !handled || !result.Handled {
-			t.Fatalf("%.0fx%.0f scrollbar drag = %+v, handled=%t", size.Width, size.Height, result, handled)
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
 		}
-		up := move
-		up.Kind, up.Captured = ui.PointerUp, false
-		if result, handled := state.sftpListPointer(up); !handled || !result.Handled {
-			t.Fatalf("%.0fx%.0f scrollbar release = %+v, handled=%t", size.Width, size.Height, result, handled)
+		var bar gfx.Rect
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Role == gfx.RoleSeparator && hit.Bounds.X+hit.Bounds.Width >= list.X+list.Width-1 && pointInRect(hit.Bounds.X+1, hit.Bounds.Y+1, list) {
+				bar = hit.Bounds
+				break
+			}
 		}
+		if bar.Width <= 0 {
+			t.Fatalf("%.0fx%.0f the panel list has no vertical scrollbar", size.Width, size.Height)
+		}
+		x, y := bar.X+bar.Width/2, bar.Y+bar.Height/2
+		if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Move(x, list.Y+list.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Release(x, list.Y+list.Height/2, gfx.PointerButtonPrimary); err != nil {
+			t.Fatal(err)
+		}
+		driver.Close()
 		if view.first <= 0 || view.first >= len(view.rows)-view.visibleRows {
 			t.Fatalf("%.0fx%.0f midpoint drag reached row %d of %d with %d visible", size.Width, size.Height, view.first, len(view.rows), view.visibleRows)
 		}
@@ -331,18 +366,30 @@ func TestSFTPSaveRefreshesTheShownDirectoryAndReportsSuccess(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := openSFTPTextEditor(t, state, session, "notes.txt")
 	readsBefore := remote.readCount("/home/test")
-	replaceSFTPText(t, state, "saved and refreshed\n")
-	state.Click(hitSFTPEditSave)
+	const saved = "saved and refreshed\n"
+	replaceSFTPText(t, state, saved)
+	clickSFTPPageButton(t, state, state.messages.SFTPEditSave)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && view.status == state.messages.SFTPEditSaved &&
-			len(state.fileNotices.items) == 1
+		if view.busy || sftpEditorDirty(view) || view.errorText != "" || len(state.fileNotices.items) != 1 {
+			return false
+		}
+		// Listing completion may replace the transient status with a count.
+		// Wait for the saved metadata, not just for the read to start.
+		for _, row := range view.rows {
+			if row.entry.Name == "notes.txt" {
+				return row.entry.Size == int64(len(saved))
+			}
+		}
+		return false
 	})
-	waitFor(t, state, func() bool { return remote.readCount("/home/test") > readsBefore })
+	if remote.readCount("/home/test") <= readsBefore {
+		t.Fatal("save did not refresh the shown directory")
+	}
 	notice := state.fileNotices.items[0]
 	if notice.title != "notes.txt" || notice.detail != state.messages.SFTPEditSaved || notice.kind != components.ToastSuccess {
 		t.Fatalf("save notice = %+v", notice)
 	}
-	if view.selected >= len(view.rows) || view.rows[view.selected].entry.Name != "notes.txt" {
+	if view.selected < 0 || view.selected >= len(view.rows) || view.rows[view.selected].entry.Name != "notes.txt" {
 		t.Fatalf("refresh lost the selected file: selected=%d rows=%v", view.selected, view.rows)
 	}
 }

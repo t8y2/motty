@@ -77,9 +77,9 @@ func (t *Terminal) SetFolding(on bool) {
 	t.version++
 }
 
-// markPromptStart records OSC 133 A on the row under the cursor. A full-screen
+// markFoldPrompt records OSC 133 A on the row under the cursor. A full-screen
 // program owns every row of the alternate screen and has no prompt to mark.
-func (t *Terminal) markPromptStart() {
+func (t *Terminal) markFoldPrompt() {
 	if t.onAlt {
 		return
 	}
@@ -90,10 +90,10 @@ func (t *Terminal) markPromptStart() {
 	}
 }
 
-// markOutputStart records OSC 133 C. The output starts on the row under the
+// markFoldOutput records OSC 133 C. The output starts on the row under the
 // cursor, so a cursor still inside the typed command marks nothing: hiding that
 // row would hide the command.
-func (t *Terminal) markOutputStart() {
+func (t *Terminal) markFoldOutput() {
 	if t.onAlt || t.cx != 0 {
 		return
 	}
@@ -190,6 +190,10 @@ func (t *Terminal) identity() bool {
 	t.viewRows()
 	return t.shownIdentity
 }
+
+// FoldsActive reports whether a fold is hiding rows of the main screen, so a
+// view row is not the buffer row at the same offset.
+func (t *Terminal) FoldsActive() bool { return t.blocks() && !t.identity() }
 
 // windowIndex is the row in the window of the buffer that view row i shows.
 func (t *Terminal) windowIndex(i int) (int, bool) {

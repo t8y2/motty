@@ -2,9 +2,10 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"io/fs"
 	"motty/internal/configstore"
 	"os"
@@ -13,32 +14,42 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
+	"motty/internal/gist"
 	"motty/internal/i18n"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
 
-// Backup and sync. A backup is the hosts, settings, trusted host keys and saved
-// passwords sealed in one file under a password the user chooses (package
+// Backup and sync. A backup is the shared configuration, trusted host keys and
+// saved passwords sealed in one file under a password the user chooses (package
 // backup). It can be written to a file, or kept in the cloud (a WebDAV server,
-// S3-compatible storage or a GitHub Gist, all behind cloudsync.Store) and
-// fetched from another computer. Sessions, the open layout and the cloud login
+// S3-compatible storage, a GitHub Gist, a Gitee snippet or a repository on a
+// self-hosted git service such as Gitea or GitLab, all behind cloudsync.Store)
+// and fetched from another computer. Sessions, the open layout and the cloud login
 // itself stay on the computer they belong to.
 
 // backupUiHits is the place of the controls this file paints.
 var backupUiHits = tree.Feature("backup-ui")
 
 var (
-	hitBackupExport      = tree.ID(backupUiHits, "backup-export")
-	hitBackupRestore     = tree.ID(backupUiHits, "backup-restore")
-	hitSyncConfigure     = tree.ID(backupUiHits, "sync-configure")
-	hitSyncConfigureS3   = tree.ID(backupUiHits, "sync-configure-s3")
-	hitSyncConfigureGist = tree.ID(backupUiHits, "sync-configure-gist")
-	hitSyncNow           = tree.ID(backupUiHits, "sync-now")
-	hitSyncRestore       = tree.ID(backupUiHits, "sync-restore")
-	hitSyncAuto          = tree.ID(backupUiHits, "sync-auto")
+	hitBackupExport        = tree.ID(backupUiHits, "backup-export")
+	hitBackupRestore       = tree.ID(backupUiHits, "backup-restore")
+	hitSyncConfigure       = tree.ID(backupUiHits, "sync-configure")
+	hitSyncConfigureS3     = tree.ID(backupUiHits, "sync-configure-s3")
+	hitSyncConfigureGist   = tree.ID(backupUiHits, "sync-configure-gist")
+	hitSyncConfigureGitee  = tree.ID(backupUiHits, "sync-configure-gitee")
+	hitSyncConfigureGitea  = tree.ID(backupUiHits, "sync-configure-gitea")
+	hitSyncConfigureGitLab = tree.ID(backupUiHits, "sync-configure-gitlab")
+	hitSyncConfigureCNB    = tree.ID(backupUiHits, "sync-configure-cnb")
+	hitSyncNow             = tree.ID(backupUiHits, "sync-now")
+	hitSyncRestore         = tree.ID(backupUiHits, "sync-restore")
+	hitSyncAuto            = tree.ID(backupUiHits, "sync-auto")
+	// hitSyncCategories is the list of content switches; an item is its index in
+	// syncCategories.
+	hitSyncCategories = tree.Sub(backupUiHits, tree.Name("sync-category"))
 )
 
 const (
@@ -52,14 +63,15 @@ const (
 // savedSync is the cloud service in the state file: WebDAV by default, or the
 // one Kind names. Its passwords and tokens are in the saved-passwords vault.
 type savedSync struct {
-	Kind     string     `json:"kind,omitempty"` // "" is WebDAV
-	URL      string     `json:"url"`
-	User     string     `json:"user,omitempty"`
-	Path     string     `json:"path,omitempty"`
-	S3       *savedS3   `json:"s3,omitempty"`
-	Gist     *savedGist `json:"gist,omitempty"`
-	ETag     string     `json:"etag,omitempty"`
-	LastSync string     `json:"last_sync,omitempty"`
+	Kind     string         `json:"kind,omitempty"` // "" is WebDAV
+	URL      string         `json:"url"`
+	User     string         `json:"user,omitempty"`
+	Path     string         `json:"path,omitempty"`
+	S3       *savedS3       `json:"s3,omitempty"`
+	Gist     *savedGist     `json:"gist,omitempty"`
+	Repofile *savedRepofile `json:"repofile,omitempty"`
+	ETag     string         `json:"etag,omitempty"`
+	LastSync string         `json:"last_sync,omitempty"`
 	// Manual is set when the user turned automatic syncing off.
 	Manual            bool `json:"manual,omitempty"`
 	AllowInsecureHTTP bool `json:"allow_insecure_http,omitempty"`
@@ -73,6 +85,7 @@ type syncState struct {
 	allowInsecureHTTP bool
 	s3                s3Settings
 	gist              gistSettings
+	repofile          repofileSettings
 	// etag identifies the version of the file this computer last uploaded or
 	// downloaded, so an upload never replaces one it has not seen.
 	etag string
@@ -102,7 +115,20 @@ type syncState struct {
 	textLanguage     i18n.Language
 }
 
+// restoreSync replaces the account this window syncs with. What the engine has
+// in hand belongs to the window running it rather than to the account: a start
+// waiting on its timer, a request on its way, the retries and what the progress
+// row says carry on, which is what lets the settings be loaded again when
+// another window changes the account.
 func (state *State) restoreSync(saved *savedSync) {
+	work := state.sync
+	defer func() {
+		state.sync.working, state.sync.again, state.sync.err = work.working, work.again, work.err
+		state.sync.retries, state.sync.waitingForVault, state.sync.holdBack = work.retries, work.waitingForVault, work.holdBack
+		state.sync.timer = work.timer
+		state.sync.rowText, state.sync.runText, state.sync.runFor = work.rowText, work.runText, work.runFor
+		state.sync.textLanguage = work.textLanguage
+	}()
 	state.sync = syncState{}
 	if saved == nil {
 		return
@@ -119,6 +145,11 @@ func (state *State) restoreSync(saved *savedSync) {
 			return
 		}
 		next.kind, next.gist = syncGist, saved.Gist.settings()
+	case savedKindRepofile:
+		if saved.Repofile == nil {
+			return
+		}
+		next.kind, next.repofile = syncRepofile, saved.Repofile.settings()
 	default:
 		next.url, next.user, next.path = saved.URL, saved.User, saved.Path
 	}
@@ -142,6 +173,8 @@ func (state *State) savedSyncValue() *savedSync {
 		saved.Kind, saved.S3 = savedKindS3, view.s3.saved()
 	case syncGist:
 		saved.Kind, saved.Gist = savedKindGist, view.gist.saved()
+	case syncRepofile:
+		saved.Kind, saved.Repofile = savedKindRepofile, view.repofile.saved()
 	default:
 		saved.URL, saved.User, saved.Path = view.url, view.user, view.path
 	}
@@ -155,16 +188,26 @@ func (state *State) savedSyncValue() *savedSync {
 // logins that reach the backup itself.
 func excludedFromBackup(name string) bool {
 	switch name {
-	case webdavPasswordSecret, s3SecretName, gistTokenSecret, backupPasswordSecret:
+	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret:
 		return true
 	}
 	return false
 }
 
-// backupDocument gathers what a backup holds: every shared record, deleted ones
-// as tombstones, the trusted keys and the saved passwords. A locked vault is
+// backupDocument gathers what a file backup holds: shared records, device-local
+// shortcuts, trusted keys and saved passwords. A locked vault is
 // reported as vault.ErrNeedsConversion, since the passwords cannot be read.
 func (state *State) backupDocument() (backup.Document, error) {
+	if state.appAccessBlocked() {
+		return backup.Document{}, errAppLocked
+	}
+	if !state.flushNoteDraft() {
+		return backup.Document{}, errors.New(state.noteText("Finish composing or resolve the note save error before backing up.", "请完成输入法输入或处理笔记保存错误后再备份。"))
+	}
+	state.save()
+	if state.hasUnsavedNotes() {
+		return backup.Document{}, errors.New(state.notes.error)
+	}
 	if state.config == nil {
 		return backup.Document{}, errors.New(state.messages.Tools.SyncErrNoStore)
 	}
@@ -172,7 +215,39 @@ func (state *State) backupDocument() (backup.Document, error) {
 	if err != nil {
 		return backup.Document{}, err
 	}
-	document := backup.Document{Created: state.options.WallNow().UTC(), Device: state.config.Device(), Format: configFormat, Records: records}
+	snapshot := state.snapshot()
+	toolbarIndex := -1
+	for index, record := range records {
+		if record.Kind == kindSetting && record.ID == "toolbars" {
+			toolbarIndex = index
+			break
+		}
+	}
+	if toolbarIndex < 0 || records[toolbarIndex].Deleted {
+		data, err := json.Marshal(snapshot.Toolbars)
+		if err != nil {
+			return backup.Document{}, err
+		}
+		payload, err := json.Marshal(recordPayload{Data: data})
+		if err != nil {
+			return backup.Document{}, err
+		}
+		stamp, err := state.config.NextStamp()
+		if err != nil {
+			return backup.Document{}, err
+		}
+		record := configstore.Record{Kind: kindSetting, ID: "toolbars", Stamp: stamp, Payload: payload}
+		if toolbarIndex < 0 {
+			records = append(records, record)
+		} else {
+			records[toolbarIndex] = record
+		}
+	}
+	document := backup.Document{Created: state.options.WallNow().UTC(), Device: state.config.Device(), Format: configFormat, Writer: configWriter(), Records: records}
+	document.ShortcutPreferences = &backup.ShortcutPreferences{DefaultsGeneration: snapshot.ShortcutDefaultsGeneration, Shortcuts: make([]backup.Shortcut, 0, len(snapshot.Shortcuts))}
+	for _, entry := range snapshot.Shortcuts {
+		document.ShortcutPreferences.Shortcuts = append(document.ShortcutPreferences.Shortcuts, backup.Shortcut{Action: entry.Action, Key: entry.Key, Modifiers: entry.Modifiers})
+	}
 	if data, err := os.ReadFile(state.options.KnownHostsPath); err == nil {
 		document.KnownHosts = string(data)
 	}
@@ -204,18 +279,33 @@ func (state *State) backupErrorText(err error) string {
 		return m.BackupErrTooNew
 	case errors.Is(err, vault.ErrNeedsConversion):
 		return m.BackupErrVault
+	case errors.Is(err, vault.ErrTooLarge):
+		return state.messages.VaultTooLarge
 	case errors.Is(err, cloudsync.ErrUnauthorized):
 		// The service's own words (an S3 error code, GitHub's message) follow.
 		if _, detail, found := strings.Cut(err.Error(), " ("); found {
 			return m.SyncErrUnauthorized + " (" + detail
 		}
 		return m.SyncErrUnauthorized
+	case errors.Is(err, gist.ErrNoCLI):
+		return m.GistErrNoCLI
+	case errors.Is(err, gist.ErrCLINotSignedIn):
+		// gh's own words (which host, what to run) follow.
+		if _, detail, found := strings.Cut(err.Error(), " ("); found {
+			return m.GistErrCLISignedOut + " (" + detail
+		}
+		return m.GistErrCLISignedOut
 	case errors.Is(err, cloudsync.ErrNotFound):
 		return m.SyncErrNotFound
+	case errors.Is(err, cloudsync.ErrChanged):
+		return m.SyncErrChanged
 	case errors.Is(err, cloudsync.ErrInsecure):
 		return m.SyncErrInsecure
 	case errors.Is(err, cloudsync.ErrTooLarge):
 		if state.sync.kind == syncGist {
+			if state.sync.gist.provider == gist.Gitee {
+				return m.GiteeErrTooLarge
+			}
 			return m.GistErrTooLarge
 		}
 		return m.SyncErrTooLarge
@@ -230,11 +320,21 @@ type partialRestoreError struct{ message string }
 
 func (err *partialRestoreError) Error() string { return err.message }
 
-// applyBackup replaces the hosts, settings, host keys and saved passwords with a
-// backup's, keeping what was there in a safety copy. It returns an error before
-// changing anything when the restore cannot go through, and a
+// applyBackup replaces the shared configuration, host keys and saved passwords
+// with a backup's, keeping what was there in a safety copy. It returns an error
+// before changing anything when the restore cannot go through, and a
 // *partialRestoreError, with the hosts restored, when part of it could not.
 func (state *State) applyBackup(document backup.Document) (hosts int, err error) {
+	return state.applyBackupScope(document, syncScope{})
+}
+
+// applyBackupScope is applyBackup for a selection of what to restore: the
+// records, passwords and host keys of a closed category are left as they are.
+// A zero scope restores everything, which is what a backup file does.
+func (state *State) applyBackupScope(document backup.Document, scope syncScope) (hosts int, err error) {
+	if state.appAccessBlocked() {
+		return 0, errAppLocked
+	}
 	m := state.messages.Tools
 	if len(state.sessions) > 0 {
 		return 0, errors.New(m.BackupErrSessions)
@@ -250,44 +350,109 @@ func (state *State) applyBackup(document backup.Document) (hosts int, err error)
 		return 0, vault.ErrNeedsConversion
 	}
 
-	if data, readErr := os.ReadFile(state.options.StatePath); readErr == nil {
-		if err := keepBeforeRestore(state.options.StatePath, data); err != nil {
-			return 0, err
-		}
+	if _, refused := holdableRecords(document.Records); refused > 0 {
+		return 0, backup.ErrNotBackup
 	}
-	var entries []configstore.Entry
+	var entries, applied []configstore.Entry
+	seen := map[configstore.Key]bool{}
+	hasCLICollection := false
 	for _, record := range document.Records {
+		hasCLICollection = hasCLICollection || record.Kind == kindAICLIProvider
+		key := configstore.Key{Kind: record.Kind, ID: record.ID}
+		if seen[key] {
+			return 0, backup.ErrNotBackup
+		}
+		seen[key] = true
 		if !record.Deleted {
-			entries = append(entries, configstore.Entry{Kind: record.Kind, ID: record.ID, Payload: record.Payload})
+			entry := configstore.Entry{Kind: record.Kind, ID: record.ID, Payload: record.Payload}
+			entries = append(entries, entry)
+			if scope.allowsRecord(record.Kind) {
+				applied = append(applied, entry)
+			}
 		}
 	}
-	incoming, _, err := joinState(entries, state.configBase.local)
+	_, _, err = joinState(entries, state.configBase.local)
 	if err != nil {
 		return 0, backup.ErrNotBackup
 	}
-	if incoming.AIProviders == nil && state.recordedProviders(kindAIProvider) > 0 {
-		incoming.AIProviders = &[]savedAIProvider{} // a restore replaces what was recorded
+	data, err := state.config.Snapshot()
+	if err != nil {
+		return 0, err
 	}
-	state.restoreShared(incoming)
-	state.hostDataChanged()
-	state.rebuildTabOptions()
-	state.save()
+	if err := keepBeforeRestore(state.options.StatePath, data); err != nil {
+		return 0, err
+	}
+	current, _, err := state.config.Load()
+	if err != nil {
+		return 0, err
+	}
+	live := map[configstore.Key]bool{}
+	for _, entry := range applied {
+		live[configstore.Key{Kind: entry.Kind, ID: entry.ID}] = true
+	}
+	change := configstore.Change{Writer: configWriter(), Put: applied}
+	for _, entry := range current {
+		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
+		if !scope.allowsRecord(key.Kind) {
+			continue // a closed category is not this restore's to replace
+		}
+		if key.Kind == kindAICLIProvider && !hasCLICollection {
+			continue // legacy backups predate the independent CLI collection
+		}
+		if key.Kind == kindSetting && key.ID == "toolbars" && !seen[key] {
+			// Earlier backups never carried these device-local preferences.
+			// Absence keeps the destination's layout; an explicit toolbar
+			// record, including a reset, is still applied.
+			continue
+		}
+		if !live[key] {
+			change.Delete = append(change.Delete, key)
+		}
+	}
+	if _, err := state.config.Commit(change); err != nil {
+		return 0, err
+	}
+	if err := state.reloadShared(); err != nil {
+		return 0, &partialRestoreError{fmt.Sprintf(m.BackupFailedFmt, err)}
+	}
+	if preferences := document.ShortcutPreferences; preferences != nil {
+		saved := make([]savedShortcut, 0, len(preferences.Shortcuts))
+		for _, entry := range preferences.Shortcuts {
+			saved = append(saved, savedShortcut{Action: entry.Action, Key: entry.Key, Modifiers: entry.Modifiers})
+		}
+		state.shortcuts = restoreShortcuts(saved, state.snippets.list...)
+		if preferences.DefaultsGeneration < shortcutDefaultsGeneration && len(saved) > 0 {
+			state.shortcuts.migrateChangedDefaults(func(chord keymap.Chord) bool { return state.snippetNamed(chord) != "" })
+		}
+		if err := state.saveWithResultMode(false); err != nil {
+			return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupFailedFmt, err)}
+		}
+	}
+	state.reloadOtherWindows()
 
 	var incomplete error
-	if err := state.mergeKnownHosts(document.KnownHosts); err != nil {
-		incomplete = &partialRestoreError{fmt.Sprintf(state.messages.Tools.BackupFailedFmt, err)}
+	if scope.allowsKnownHosts() {
+		if err := state.mergeKnownHosts(document.KnownHosts); err != nil {
+			incomplete = &partialRestoreError{fmt.Sprintf(state.messages.Tools.BackupFailedFmt, err)}
+		}
 	}
 	if opened != nil {
+		secretsSet := false
 		for _, secret := range document.Secrets {
-			if secret.Deleted || excludedFromBackup(secret.Name) {
+			if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
 				continue
 			}
 			if err := opened.Set(secret.Name, secret.Value); err != nil {
 				return len(state.hosts), &partialRestoreError{fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.vaultErrorText(err))}
 			}
+			secretsSet = true
 		}
-		// A backup made before secrets were kept under hosts has them under logins.
-		state.migrateSecretsToHosts(true)
+		if secretsSet || len(scope.excluded) == 0 {
+			// A backup made before secrets were kept under hosts has them under logins.
+			// A restore of everything keeps doing this even when the backup carries no
+			// password; a partial restore only when it actually wrote one.
+			state.migrateSecretsToHosts(true)
+		}
 	}
 	return len(state.hosts), incomplete
 }
@@ -517,7 +682,7 @@ func (state *State) clearSync() {
 	state.syncEpoch++
 	state.sync = syncState{}
 	if opened := state.secrets.vault; opened != nil {
-		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, backupPasswordSecret} {
+		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret} {
 			_ = opened.Delete(name)
 		}
 	}
@@ -551,7 +716,12 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		state.openVaultUnlock(nil, retry)
 		return nil, "", false
 	}
-	secret, foundSecret, err := opened.Get(state.sync.secretName())
+	var secret string
+	foundSecret := true // a service with no secret (the GitHub CLI login) has none to miss
+	var err error
+	if name := state.sync.secretName(); name != "" {
+		secret, foundSecret, err = opened.Get(name)
+	}
 	if err == nil {
 		var foundBackup bool
 		backupPassword, foundBackup, err = opened.Get(backupPasswordSecret)
@@ -662,6 +832,10 @@ func (state *State) openSyncRestore() {
 		state.showActionWarning(m.SyncRestoreTitle, m.BackupErrSessions)
 		return
 	}
+	if state.syncScope.empty() {
+		state.status = m.SyncErrNothingSelected
+		return
+	}
 	store, password, ok := state.syncLogin(func() { state.openSyncRestore() }, false)
 	if !ok {
 		return
@@ -685,6 +859,8 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 		return m.SyncRestoreChanged
 	case state.sync.working:
 		return m.SyncWorking
+	case state.syncScope.empty():
+		return m.SyncErrNothingSelected
 	case len(state.sessions) > 0:
 		return m.BackupErrSessions
 	}
@@ -736,10 +912,14 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 		fail(state.messages.Tools.BackupErrSessions)
 		return
 	}
+	if state.syncScope.empty() {
+		fail(state.messages.Tools.SyncErrNothingSelected)
+		return
+	}
 
 	state.stopSyncTimer()
 	state.sync.holdBack = true
-	_, err = state.applyBackup(remote)
+	_, err = state.applyBackupScope(remote, state.syncScope)
 	// What the restore itself asks of the sync engine (a saved password changed
 	// by the vault is posted from the vault) is queued ahead of this.
 	if !state.aiPost(func(state *State) { state.sync.holdBack = false }) {
@@ -762,7 +942,7 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 
 // --- settings page -------------------------------------------------------
 
-func (state *State) clickBackupSettings(id ui.ID) bool {
+func (state *State) clickBackupSettings(id gfx.ID) bool {
 	switch id {
 	case hitBackupExport:
 		state.openExportBackup()
@@ -774,6 +954,14 @@ func (state *State) clickBackupSettings(id ui.ID) bool {
 		state.openS3Configure()
 	case hitSyncConfigureGist:
 		state.openGistConfigure()
+	case hitSyncConfigureGitee:
+		state.openGiteeConfigure()
+	case hitSyncConfigureGitea:
+		state.openGiteaConfigure()
+	case hitSyncConfigureGitLab:
+		state.openGitLabConfigure()
+	case hitSyncConfigureCNB:
+		state.openCNBConfigure()
 	case hitSyncNow:
 		if state.sync.configured() {
 			state.syncNow()
@@ -793,9 +981,27 @@ func (state *State) clickBackupSettings(id ui.ID) bool {
 			}
 		}
 	default:
+		if index, ok := id.In(hitSyncCategories); ok && index >= 0 && index < len(syncCategories) {
+			state.toggleSyncCategory(syncCategories[index])
+			return true
+		}
 		return false
 	}
 	return true
+}
+
+// toggleSyncCategory opens or closes one kind of content for this computer. The
+// choice is local: closing never deletes anything here or on the server, and
+// opening asks for a sync so that what was held back is exchanged soon.
+func (state *State) toggleSyncCategory(category syncCategory) {
+	state.syncScope = state.syncScope.toggled(category)
+	if state.syncScope.allows(category) {
+		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+	}
+	state.save()
+	if state.syncScope.allows(category) {
+		state.scheduleSync()
+	}
 }
 
 // syncTexts keeps the two descriptions of the cloud rows up to date; they are
@@ -835,15 +1041,61 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			)
 		})
 		page.group(m.BackupGroupSync, func() {
-			page.actionRow(m.SyncRow, row, false,
+			// The services are seven buttons: in a narrow card they fold under one
+			// another instead of leaving the card.
+			page.actionRowFlow(m.SyncRow, row, false,
 				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonOutline},
+			)
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
 			)
 		})
+		page.group(m.SyncScopeGroup, func() {
+			page.hintRow(m.SyncScopeDescription)
+			for index, category := range syncCategories {
+				label, description := state.syncCategoryText(category)
+				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+			}
+		})
 	})
+}
+
+// syncCategoryText is the settings page's words for one kind of content.
+func (state *State) syncCategoryText(category syncCategory) (label, description string) {
+	m := state.messages.Tools
+	switch category {
+	case syncCategoryHosts:
+		return m.SyncScopeHosts, m.SyncScopeHostsDescription
+	case syncCategorySettings:
+		return m.SyncScopeSettings, m.SyncScopeSettingsDescription
+	case syncCategoryNotes:
+		return m.SyncScopeNotes, m.SyncScopeNotesDescription
+	case syncCategorySnippets:
+		return m.SyncScopeSnippets, ""
+	case syncCategoryRoutes:
+		return m.SyncScopeRoutes, ""
+	case syncCategoryForwards:
+		return m.SyncScopeForwards, ""
+	case syncCategoryWorkspaces:
+		return m.SyncScopeWorkspaces, m.SyncScopeWorkspacesDescription
+	case syncCategoryCredentials:
+		return m.SyncScopeCredentials, m.SyncScopeCredentialsDescription
+	case syncCategoryKeys:
+		return m.SyncScopeKeys, m.SyncScopeKeysDescription
+	case syncCategoryAI:
+		return m.SyncScopeAI, m.SyncScopeAIDescription
+	case syncCategoryRules:
+		return m.SyncScopeRules, m.SyncScopeRulesDescription
+	case syncCategoryKnownHosts:
+		return m.SyncScopeKnownHosts, m.SyncScopeKnownHostsDescription
+	}
+	return "", ""
 }

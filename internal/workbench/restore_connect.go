@@ -1,7 +1,7 @@
 package workbench
 
 import (
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
 )
@@ -63,14 +63,12 @@ func (state *State) connectRestoredSessions() {
 	if state.restoreConnect == restoreConnectOff {
 		return
 	}
-	// "Active" means what is in front: every pane of the active tab, not just the
-	// focused one, since a split tab shows them all.
+	// A startup local tab may already be in front. Restore every pane of the
+	// tab that was active when the window was saved.
 	var visible map[uint32]bool
 	if state.restoreConnect == restoreConnectActive {
-		workspaceID := state.deck.ActiveWorkspace()
-		panes := state.deck.Panes(workspaceID, nil)
-		visible = make(map[uint32]bool, len(panes)+1)
-		visible[state.activeSessionID] = true
+		panes := state.deck.Panes(state.savedActiveWorkspace, nil)
+		visible = make(map[uint32]bool, len(panes))
 		for _, pane := range panes {
 			visible[uint32(pane.SessionID)] = true
 		}
@@ -87,6 +85,8 @@ func (state *State) connectRestoredSessions() {
 		if dialed == maxAutoRestoreConnections {
 			break
 		}
+		// Mark the origin before dialing: a local shell can succeed synchronously.
+		session.autoRestore = true
 		state.reconnect(session)
 		session.autoRestore = true
 		dialed++
@@ -113,6 +113,7 @@ func (state *State) abandonRestoredConnect(session *Session) {
 		state.closeModal()
 	}
 	session.conn = nil
+	session.sudoCommands, session.sudoPassword = false, ""
 	session.term = nil
 	session.restored = true
 	session.autoRestore = false
@@ -136,22 +137,22 @@ func (state *State) setRestoreConnectPolicy(policy restoreConnectPolicy) bool {
 
 // restoredPageKey lets Enter bring a restored tab back from its page. Nothing on
 // that page has the keyboard (it has no terminal yet), so the key is the page's.
-func (state *State) restoredPageKey(event ui.KeyEvent) (ui.EventResult, bool) {
-	if event.Key != ui.KeyEnter || event.Repeat || state.modal != modalNone || state.activeSection != sectionTerminal {
-		return ui.EventResult{}, false
+func (state *State) restoredPageKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Key != gfx.KeyEnter || event.Repeat || state.modal != modalNone || state.activeSection != sectionTerminal {
+		return gfx.EventResult{}, false
 	}
 	// Choosing a tab leaves the keyboard on that tab, and a live terminal takes it
 	// from there by itself. This page has nothing to take it with, so Enter on the
 	// tab that is already showing it means the page's one action.
 	if !event.Target.IsZero() && event.Target != hitTabList.At(int(state.deck.ActiveWorkspace())) {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || !session.restored || session.term != nil {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
 	state.reconnect(session)
-	return ui.EventResult{Handled: true, Repaint: true}, true
+	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
 // shareConnectionsPolicy is whether a new tab on a host that another tab of the

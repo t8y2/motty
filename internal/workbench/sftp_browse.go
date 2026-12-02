@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"motty/internal/charset"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,7 +50,7 @@ func (w *sftpWindow) toggleBrowseSync() {
 	}
 	// Keep an explicitly opened profile's roots when the panels still show
 	// matching children of that pair. Toggling must not turn a child into a root.
-	if counterpart, ok := browseCounterpart(true, w.browse.roots, w.view.lfolder.path); !ok || counterpart != path.Clean(w.view.path) {
+	if counterpart, ok := browseCounterpart(true, w.browse.roots, w.view.lfolder.path, w.view.filenameEncoding); !ok || counterpart != path.Clean(w.view.path) {
 		w.browse.roots = [2]string{filepath.Clean(w.view.lfolder.path), path.Clean(w.view.path)}
 	}
 	w.browse.enabled = true
@@ -58,7 +59,11 @@ func (w *sftpWindow) toggleBrowseSync() {
 // Map paths by components, never by a string prefix ("web2" is not in "web").
 // Local paths retain the host OS's volume, UNC and case rules; remote paths
 // always retain SFTP's slash-separated, case-sensitive spelling.
-func browseCounterpart(local bool, roots [2]string, destination string) (string, bool) {
+//
+// The names below the roots are the same names on both sides: a remote one is
+// in the server's encoding (charset.Encodings; "" is UTF-8), a local one is
+// text.
+func browseCounterpart(local bool, roots [2]string, destination, encoding string) (string, bool) {
 	var relative string
 	if local {
 		var err error
@@ -66,7 +71,10 @@ func browseCounterpart(local bool, roots [2]string, destination string) (string,
 		if err != nil || relative != "." && !filepath.IsLocal(relative) {
 			return "", false
 		}
-		relative = filepath.ToSlash(relative)
+		relative, err = charset.EncodeFilename(filepath.ToSlash(relative), encoding)
+		if err != nil {
+			return "", false
+		}
 		return path.Join(roots[1], relative), true
 	}
 	root := path.Clean(roots[1])
@@ -81,6 +89,7 @@ func browseCounterpart(local bool, roots [2]string, destination string) (string,
 	default:
 		return "", false
 	}
+	relative = charset.DecodeFilename(relative, encoding)
 	converted := filepath.FromSlash(relative)
 	if runtime.GOOS == "windows" && relative != "." {
 		for _, component := range strings.Split(relative, "/") {
@@ -121,7 +130,7 @@ func (w *sftpWindow) startBrowseNavigation(local bool, destination string) {
 
 func (w *sftpWindow) startBrowseNavigationHistory(local bool, destination string, kind sftpNavigationKind, index int) {
 	if w.browse.enabled {
-		counterpart, ok := browseCounterpart(local, w.browse.roots, destination)
+		counterpart, ok := browseCounterpart(local, w.browse.roots, destination, w.view.filenameEncoding)
 		if !ok {
 			w.browse.enabled = false
 			w.notices.show(w.owner.messages.SFTPWindow.BrowseSync, w.owner.messages.SFTPWindow.BrowseOutside, components.ToastInfo)
@@ -141,7 +150,7 @@ func (w *sftpWindow) readBrowseDirectory(local bool, destination string) {
 func (w *sftpWindow) readBrowseDirectoryHistory(local bool, destination string, kind sftpNavigationKind, index int) {
 	if local {
 		w.pendingLocal = destination
-		if err := w.owner.listLocalNavigation(w.view, destination, kind, index); err != nil {
+		if err := w.owner.listLocalNavigation(w.view, destination, kind, index, false); err != nil {
 			w.pendingLocal = ""
 			if !w.browseListingFailed(true, destination, err) {
 				w.view.errorText = ""
@@ -241,7 +250,7 @@ func (w *sftpWindow) createBrowseDirectory() {
 		return
 	}
 	w.view.busy, w.view.operation = true, sftpclient.OperationCreateDirectory
-	w.view.status = fmt.Sprintf(w.owner.messages.SFTPCreatingDirectoryFmt, directory)
+	w.view.status = fmt.Sprintf(w.owner.messages.SFTPCreatingDirectoryFmt, w.view.displayFilename(directory))
 }
 
 func (w *sftpWindow) browseDirectoryFailed(directory string, err error) {
@@ -300,6 +309,10 @@ func (w *sftpWindow) openPairedBookmark(bookmark sftpBookmark) {
 		return
 	}
 	if bookmark.local == "" {
+		// A remote-only profile cannot establish a synchronized pair. Clear a
+		// previous pair before opening it so the toolbar reflects the profile.
+		w.browse.enabled = false
+		w.browse.pending = nil
 		w.navigate(false, bookmark.path)
 		return
 	}
@@ -308,7 +321,7 @@ func (w *sftpWindow) openPairedBookmark(bookmark sftpBookmark) {
 		return
 	}
 	w.cancelDrag()
-	enabled := w.browse.enabled
+	enabled := bookmark.sync
 	w.browse.enabled = false
 	w.browse.pending = &sftpBrowseRequest{paths: [2]string{filepath.Clean(bookmark.local), path.Clean(bookmark.path)}, side: 1, rebase: true, enable: enabled}
 	w.readBrowseDirectory(false, bookmark.path)

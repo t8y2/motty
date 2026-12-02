@@ -2,13 +2,16 @@ package workbench
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/flex"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -20,7 +23,9 @@ var terminalMenuHits = tree.Feature("terminal-menu")
 
 // Two more rows of the menu, outside the range the window's other menus use.
 var (
+	hitTerminalMenuFolder  = tree.ID(terminalMenuHits, "terminal-menu-folder")
 	hitTerminalMenuSave    = tree.ID(terminalMenuHits, "terminal-menu-save")
+	hitTerminalMenuLog     = tree.ID(terminalMenuHits, "terminal-menu-log")
 	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
@@ -30,7 +35,7 @@ var (
 const maxMenuActions = 4
 
 // hitTerminalMenuAction is the row of one detected action.
-var hitTerminalMenuAction = [maxMenuActions]ui.ID{
+var hitTerminalMenuAction = [maxMenuActions]gfx.ID{
 	tree.ID(terminalMenuHits, "terminal-menu-action-0"), tree.ID(terminalMenuHits, "terminal-menu-action-1"),
 	tree.ID(terminalMenuHits, "terminal-menu-action-2"), tree.ID(terminalMenuHits, "terminal-menu-action-3"),
 }
@@ -43,25 +48,47 @@ const maxSearchQuery = 300
 type terminalMenu struct {
 	open    bool
 	session uint32
-	at      ui.Point // window coordinates of the press that opened it
-	pointer ui.Point // window coordinates of the latest pointer event
+	at      gfx.Point // window coordinates of the press that opened it
+	pointer gfx.Point // window coordinates of the latest pointer event
 	// found is what can be done with the text the menu was opened on.
 	found [maxMenuActions]detected
 	count int
 }
 
-// terminalMenuPointer closes an open menu on a press of any button outside it:
-// the backdrop swallows the press, and only a primary one is also a click.
-func (state *State) terminalMenuPointer(event ui.PointerEvent) (ui.EventResult, bool) {
-	if !state.terminalMenu.open || event.Target != hitTerminalMenuDismiss || event.Kind != ui.PointerDown || event.Button == ui.PointerButtonPrimary {
-		return ui.EventResult{}, false
-	}
-	state.terminalMenu.open = false
-	return ui.EventResult{Handled: true, Repaint: true}, true
+func (state *State) openTerminalMenu(session *Session) {
+	state.ghostMenu.open = false
+	state.terminalMenu = terminalMenu{open: true, session: session.ID, at: state.terminalMenu.pointer, pointer: state.terminalMenu.pointer}
 }
 
-func (state *State) openTerminalMenu(session *Session) {
-	state.terminalMenu = terminalMenu{open: true, session: session.ID, at: state.terminalMenu.pointer, pointer: state.terminalMenu.pointer}
+// Install the mnemonics outside ui.Configure: the page's own menu typeahead
+// gets printable keys before the base handlers and can consume C or E.
+func (state *State) configureTerminalMenuKeys(config *app.Config) {
+	config.CaptureMenuKeys = func() bool { return state.terminalMenu.open && state.modal == modalNone }
+	keys, shortcuts := config.OnKey, config.OnShortcut
+	menu := func(event gfx.KeyEvent) gfx.EventResult {
+		if result, ok := state.terminalMenuKey(event); ok {
+			state.afterEvent(&result)
+			return result
+		}
+		if result, ok := state.windowPage().MenuKey(event); ok {
+			return result
+		}
+		// The runtime activates a focused row on Enter or Space. Other keys
+		// left unclaimed by the menu must not reach an underlying shell.
+		return gfx.EventResult{Handled: event.Key != gfx.KeyEnter && event.Key != gfx.KeySpace}
+	}
+	config.OnShortcut = func(event gfx.KeyEvent) gfx.EventResult {
+		if state.terminalMenu.open && state.modal == modalNone {
+			return menu(event)
+		}
+		return shortcuts(event)
+	}
+	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if state.terminalMenu.open && state.modal == modalNone {
+			return menu(event)
+		}
+		return keys(event)
+	}
 }
 
 // offerActionsAt lets the open menu offer what can be done with the text at a
@@ -72,7 +99,23 @@ func (state *State) offerActionsAt(session *Session, position term.Position) {
 	if !session.isLocal() {
 		user = session.host.User
 	}
-	for _, item := range classifyToken(session.term.screen.TokenAt(position), user) {
+	token := session.term.screen.TokenAt(position)
+	found := classifyToken(token, user)
+	if link, ok := session.term.screen.LinksAt(terminalLinkPosition(session.term.screen, position)); ok {
+		// A link says what it points at; plain text is read for what it looks like.
+		found = state.linkActions(session, link.Target)
+	} else if name, ok := underlinedFileTarget(session, position); ok {
+		found = state.fileActions(name, true)
+	} else if session.isLocal() && session.wslDistro() == "" && !offersPlace(found) {
+		// A path in a local terminal is an entry of this computer, so the
+		// system's file manager shows it where the text says it is; the file
+		// panel stays the transfer surface it is, one menu row away.
+		if target, ok := state.localRevealTarget(session, token); ok {
+			label := pathLine.ReplaceAllString(token, "")
+			found = append([]detected{{kind: actionReveal, target: target, label: label}}, found...)
+		}
+	}
+	for _, item := range found {
 		if menu.count == maxMenuActions {
 			break
 		}
@@ -84,11 +127,33 @@ func (state *State) offerActionsAt(session *Session, position term.Position) {
 	}
 }
 
+// offersPlace reports whether the text already reads as an address to reach
+// rather than as a path to look at.
+func offersPlace(found []detected) bool {
+	for _, item := range found {
+		if item.kind == actionSSH || item.kind == actionBrowser {
+			return true
+		}
+	}
+	return false
+}
+
+// localRevealTarget resolves text under the pointer against the folder the
+// local shell reported, falling back to where the shell started.
+func (state *State) localRevealTarget(session *Session, token string) (string, bool) {
+	home, _ := os.UserHomeDir()
+	return localFilePath(token, localShellDirectory(session), home)
+}
+
 // actionAvailable is whether an action can be taken from this session now.
 func (state *State) actionAvailable(session *Session, item detected) bool {
 	switch item.kind {
 	case actionFiles:
-		return session.isLocal() || session.conn != nil && session.hasServer()
+		return state.filesReachable(session)
+	case actionReveal:
+		return session.isLocal() && session.wslDistro() == ""
+	case actionDownload:
+		return !session.isLocal() && state.filesReachable(session)
 	case actionExtract:
 		return session.term.shell != nil && session.host.System != sshconn.SystemWindows && !(session.isLocal() && runtime.GOOS == "windows")
 	}
@@ -110,6 +175,10 @@ func (state *State) actionLabel(item detected) string {
 		format = m.ActionBrowserFmt
 	case actionFiles:
 		format = m.ActionFilesFmt
+	case actionReveal:
+		format = m.ActionRevealFmt
+	case actionDownload:
+		format = m.ActionDownloadFmt
 	case actionExtract:
 		format = m.ActionExtractFmt
 	}
@@ -139,35 +208,73 @@ func (state *State) runAction(session *Session, item detected) {
 			state.status = err.Error()
 		}
 	case actionFiles:
-		state.showInFiles(session, item.target)
+		state.showInFiles(session, item.target, sftpReveal{search: item.search, shellStays: item.link})
+	case actionReveal:
+		m := state.messages.Tools
+		state.revealLocalPath(item.target, m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
+	case actionDownload:
+		state.showInFiles(session, item.target, sftpReveal{download: true, shellStays: item.link})
 	case actionExtract:
 		// Typed, not run: the user reads the line and presses Enter.
 		state.typed(session, []byte(item.target))
 	}
 }
 
-// showInFiles opens the file panel on the folder that holds a path.
-func (state *State) showInFiles(session *Session, target string) {
-	dir := path.Dir(target)
-	if strings.HasSuffix(target, "/") {
-		dir = path.Clean(target)
-	}
+// showInFiles opens the file panel on the folder that holds a path and selects
+// the path there. how says what else to do once it is listed: download it, or
+// search the subfolders for its name when it is not there. A path that ends in
+// a slash is a folder to open rather than an entry to select.
+func (state *State) showInFiles(session *Session, target string, how sftpReveal) {
 	// Showing a folder only ever opens the panel: a panel that is already up
 	// keeps the view it has, and the navigation below runs on it.
 	state.showFilesPanel(session)
 	view := session.files
-	switch {
-	case view == nil:
-	case view.local:
-		state.navigateLocalDirectory(view, filepath.FromSlash(dir))
-	default:
-		state.navigateSFTPDirectory(view, dir)
+	if view == nil {
+		return
 	}
+	if session.term != nil {
+		session.term.followPath = "" // the panel goes where it was sent, not to the shell's folder
+	}
+	folder := &view.sftpFolder
+	if view.localOnly {
+		folder = &view.lfolder
+	} else if view.local {
+		state.toggleSFTPPane(view) // the path is on the server
+	}
+	how.dir, how.name = revealPlace(target, view.localOnly)
+	state.revealSFTPEntry(view, folder, how)
+}
+
+// revealPlace is the folder a path is shown in and the entry to select there,
+// on a server or on this computer. A path that ends in a separator, or a root,
+// is a folder to open.
+func revealPlace(target string, local bool) (dir, name string) {
+	clean, dirOf, baseOf := path.Clean, path.Dir, path.Base
+	trailing := strings.HasSuffix(target, "/")
+	if local {
+		clean, dirOf, baseOf = filepath.Clean, filepath.Dir, filepath.Base
+		target = filepath.FromSlash(target)
+		trailing = strings.HasSuffix(target, string(filepath.Separator))
+	}
+	target = clean(target)
+	if trailing || dirOf(target) == target {
+		return target, ""
+	}
+	return dirOf(target), baseOf(target)
 }
 
 // terminalMenuSession is the session an open menu acts on, if it is still there.
 func (state *State) terminalMenuSession() (*Session, bool) {
-	if !state.terminalMenu.open || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if !state.terminalMenu.open {
+		return nil, false
+	}
+	return state.terminalMenuTarget()
+}
+
+// terminalMenuTarget is the session the menu was opened on, while the terminal is
+// still the page: a choice is run once the menu has closed.
+func (state *State) terminalMenuTarget() (*Session, bool) {
+	if state.activeSection != sectionTerminal || state.modal != modalNone {
 		return nil, false
 	}
 	session, ok := state.sessionByIDPointer(state.terminalMenu.session)
@@ -181,7 +288,10 @@ func (state *State) terminalMenuSplits(session *Session) bool {
 	return ok && len(state.deck.Panes(workspaceID, nil)) > 1
 }
 
-func (state *State) paintTerminalMenu(canvas *ui.Canvas, viewport ui.Rect) {
+func (state *State) declareTerminalMenu(c ui.C) {
+	if !state.terminalMenu.open {
+		return
+	}
 	session, ok := state.terminalMenuSession()
 	if !ok {
 		state.terminalMenu.open = false
@@ -190,50 +300,80 @@ func (state *State) paintTerminalMenu(canvas *ui.Canvas, viewport ui.Rect) {
 	messages := state.messages
 	live := session.term.shell != nil
 	hasSelection := session.term.selection.selected
-	// One keycap per key of the bound chord. The slices are fixed-size scratch,
-	// so painting the menu allocates nothing.
-	var keys [shortcutActionCount][5]string
-	caps := func(action shortcutAction) []string {
-		return state.shortcuts.chords[action].keys(keys[action][:0])
-	}
-	icon := func(kind uint8) ui.Icon { return lucideIcons[kind] }
+	chord := func(action shortcutAction) keymap.Chord { return state.shortcuts.chords.Chord(action) }
+	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	for index := 0; index < state.terminalMenu.count; index++ {
 		found := state.terminalMenu.found[index]
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAction[index], Label: state.actionLabel(found), Icon: icon(actionIcon(found.kind))})
 	}
 	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopy, Label: messages.MenuCopy, Icon: icon(iconCopy), Keys: caps(shortcutCopy), Disabled: !hasSelection})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPaste, Label: messages.MenuPaste, Icon: icon(iconPaste), Keys: caps(shortcutPaste), Disabled: !live})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopy, Label: messages.MenuCopy, Mnemonic: "C", Icon: icon(iconCopy), Disabled: !hasSelection})
+	rows.chord(chord(shortcutCopy))
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPaste, Label: messages.MenuPaste, Icon: icon(iconPaste), Disabled: !live})
+	rows.chord(chord(shortcutPaste))
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSelectAll, Label: messages.MenuSelectAll, Icon: icon(iconSelectAll)})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClearScreen, Label: messages.MenuClearScreen, Icon: icon(iconEraser), Keys: caps(shortcutClearScreen), Disabled: session.term.screen.Modes().AltScreen})
+	rows.chord(chord(shortcutSelectAll))
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClearScreen, Label: messages.MenuClearScreen, Icon: icon(iconEraser), Disabled: session.term.screen.Modes().AltScreen})
+	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconFileDown)})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
+	logLabel := messages.MenuOutputLogFile
+	if session.term.outputLog.active {
+		logLabel = messages.MenuOutputLogStop
+	}
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+	if state.sessionSupportsEncoding(session) {
+		rows.addSubmenu(components.ContextMenuItem{
+			Label: state.encodingToolHint(session),
+			Icon:  icon(iconGlobe),
+		}, func(sub *ui.MenuItems) {
+			state.declareEncodingSubmenu(c, sub, session)
+		})
+	}
 	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitRight, Label: messages.PaneSplitHorizontal, Icon: icon(iconColumns2), Keys: caps(shortcutPaneSplitHorizontal)})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2), Keys: caps(shortcutPaneSplitVertical)})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitRight, Label: messages.PaneSplitHorizontal, Icon: icon(iconColumns2)})
+	rows.chord(chord(shortcutPaneSplitHorizontal))
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
+	rows.chord(chord(shortcutPaneSplitVertical))
+	rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
+		sub.RowHeight(contextMenuRow)
+		if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
+			c.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+		}
+		if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
+			c.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+		}
+	})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
 		// The tab's own Rename names a one-terminal tab; in a split tab each
 		// terminal needs a name of its own for the assistant to be told apart.
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuRename, Label: messages.MenuRenameTerminal, Icon: icon(iconPencil)})
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuClosePane, Label: messages.PaneClose, Icon: icon(iconClose), Keys: caps(shortcutPaneClose)})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuClosePane, Label: messages.PaneClose, Icon: icon(iconClose)})
+		rows.chord(chord(shortcutPaneClose))
 	}
 	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Keys: caps(shortcutSFTP), Disabled: !session.isLocal() && (session.conn == nil || !session.hasServer())})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || state.transfer.phase != transferNone})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuFolder, Label: messages.ShortcutTerminalFolder, Icon: icon(iconFolderOpen), Disabled: !canOpenSessionFolder(session)})
+	rows.chord(chord(shortcutTerminalFolder))
+	// The terminal-only window has no files panel.
+	if !state.terminalOnly {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Kind: components.ContextMenuCheckbox, Checked: state.filesPanelShown(), Disabled: !session.isLocal() && (session.conn == nil || !session.hasServer())})
+	}
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Keys: caps(shortcutHistory), Disabled: !state.historyAvailable(session)})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Disabled: !state.historyAvailable(session)})
+	rows.chord(chord(shortcutHistory))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSearch, Label: messages.Tools.MenuSearchSelection, Icon: icon(iconSearch), Disabled: !hasSelection})
-	const switchWidth = float32(32)
 	if _, _, monitor := state.remoteStatsToggle(session); monitor {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuStats, Label: messages.MenuResourceMonitor, Icon: icon(iconActivity), TrailingWidth: switchWidth})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuStats, Label: messages.MenuResourceMonitor, Icon: icon(iconGauge), Kind: components.ContextMenuCheckbox, Checked: session.stats != nil})
 	}
 	if state.remoteToolsOffered(session) {
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTools, Label: messages.Tools.RemoteMenu, Icon: icon(iconWrench)})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTools, Label: messages.Tools.RemoteMenu, Icon: icon(iconProcess)})
 	}
 	reconnect, restart, disconnect := state.canReconnect(session), state.canReconnectLive(session), state.canDisconnect(session)
 	if reconnect || restart || disconnect {
@@ -249,32 +389,7 @@ func (state *State) paintTerminalMenu(canvas *ui.Canvas, viewport ui.Rect) {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
 	}
 
-	width, height := rows.size(canvas, state.contextMenuTheme())
-	at := state.terminalMenu.at
-	bounds := ui.Rect{
-		X:     min(at.X, max(viewport.Width-width-6, 0)),
-		Y:     min(at.Y, max(viewport.Height-height-6, 0)),
-		Width: width, Height: height,
-	}
-	// Anything outside the menu closes it, and the press does nothing else: the
-	// menu declares its own backdrop from Viewport.
-	menu := components.BeginContextMenu(canvas, state.contextMenuTheme(), bounds, components.ContextMenuOptions{
-		Layer: dialogLayer, Scope: dialogScope, DismissID: hitTerminalMenuDismiss, Viewport: viewport, Scroll: state.menuScrollFor(hitTerminalMenuDismiss),
-		RowHeight: contextMenuRow,
-	})
-	state.menuPlaced(menu.Bounds())
-	// The row is the click target; the switch in its slot only shows the state,
-	// so it is painted without a hit of its own.
-	rows.paint(&menu, func(_ components.ContextMenuItem, slot ui.Rect) {
-		var track flex.Box
-		f := state.paneChrome.Begin(canvas, state.Theme(), slot)
-		f.Row().Fill().Items(flex.Center).Children(func() {
-			track = f.Slot().Size(switchWidth, 18)
-		})
-		f.End()
-		components.BeginSwitch(canvas, state.switchTheme(), ui.ID{}, track.Rect(), session.stats != nil).Small().Paint()
-	})
-	menu.End()
+	state.declareRowsMenu(c, &state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
 }
 
 // actionIcon is the icon of the menu row of a detected action.
@@ -286,26 +401,26 @@ func actionIcon(kind actionKind) uint8 {
 		return iconGlobe
 	case actionFiles:
 		return iconFolderOpen
+	case actionReveal:
+		return iconFolderOpen
+	case actionDownload:
+		return iconDownload
 	case actionExtract:
 		return iconArchive
 	}
 	return iconCopy
 }
 
-// clickTerminalMenu runs a menu choice. A press anywhere else only closes the menu.
-func (state *State) clickTerminalMenu(id ui.ID) bool {
-	if !state.terminalMenu.open {
-		return false
-	}
-	session, ok := state.terminalMenuSession()
-	state.terminalMenu.open = false
+// chooseTerminalMenu runs a choice of the menu, which closed with it.
+func (state *State) chooseTerminalMenu(id gfx.ID) {
+	session, ok := state.terminalMenuTarget()
 	if !ok {
-		return true
+		return
 	}
 	for index := 0; index < state.terminalMenu.count; index++ {
 		if id == hitTerminalMenuAction[index] {
 			state.runAction(session, state.terminalMenu.found[index])
-			return true
+			return
 		}
 	}
 	switch id {
@@ -317,17 +432,19 @@ func (state *State) clickTerminalMenu(id ui.ID) bool {
 		}
 	case hitTerminalMenuPaste:
 		state.pasteIntoTerminal(session)
+	case hitTerminalMenuPasteSelection:
+		state.pasteSelectionIntoTerminal(session)
 	case hitTerminalMenuSelectAll:
-		cols, rows := session.term.screen.Size()
-		session.term.selection.selectRange(
-			session.term.screen.PointAt(term.Position{}),
-			session.term.screen.PointAt(term.Position{Row: rows - 1, Column: cols - 1}))
+		session.term.selectAll()
 	case hitTerminalMenuClearScreen:
 		session.term.clearScreen(state.messages)
 	case hitTerminalMenuClear:
 		session.term.screen.ClearScrollback()
+		session.term.selection.trim(session.term.screen)
 	case hitTerminalMenuSave:
 		state.saveTerminalOutput(session)
+	case hitTerminalMenuLog:
+		state.toggleTerminalOutputLog(session)
 	case hitTerminalMenuSearch:
 		state.searchSelection(session)
 	case hitTerminalMenuHistory:
@@ -341,7 +458,9 @@ func (state *State) clickTerminalMenu(id ui.ID) bool {
 	case hitTerminalMenuClosePane:
 		// The session the menu was opened on, not whichever pane has the
 		// keyboard: a right click does not move focus.
-		state.closeSession(session.ID)
+		state.requestCloseSession(session.ID)
+	case hitTerminalMenuFolder:
+		state.openSessionFolder(session)
 	case hitTerminalMenuFiles:
 		state.Click(hitSFTPOpen)
 	case hitTerminalMenuAsk:
@@ -351,7 +470,7 @@ func (state *State) clickTerminalMenu(id ui.ID) bool {
 	case hitTerminalMenuTransfer:
 		state.openXYSetup(session)
 	case hitTerminalMenuTools:
-		state.openRemoteTools(session)
+		state.openToolsWindow(session)
 	case hitTerminalMenuStats:
 		state.Click(hitRemoteStats)
 	case hitTerminalMenuReconnect:
@@ -361,5 +480,56 @@ func (state *State) clickTerminalMenu(id ui.ID) bool {
 	case hitTerminalMenuDisconnect:
 		state.askSessionLink(session, true)
 	}
-	return true
+}
+
+// terminalMenuKey handles the two selection actions before generic menu
+// typeahead. They are intentionally scoped to this menu so C and E remain
+// ordinary terminal input everywhere else.
+func (state *State) terminalMenuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if !state.terminalMenu.open || event.Release || event.Repeat || event.Modifiers != 0 {
+		return gfx.EventResult{}, false
+	}
+	if event.Key == gfx.KeyEscape {
+		state.terminalMenu.open = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	var id gfx.ID
+	switch event.Text {
+	case "c", "C":
+		id = hitTerminalMenuCopy
+	case "e", "E":
+		id = hitTerminalMenuPasteSelection
+	default:
+		return gfx.EventResult{}, false
+	}
+	if session, ok := state.terminalMenuTarget(); !ok {
+		state.terminalMenu.open = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	} else if (id == hitTerminalMenuCopy && !session.term.selection.selected) ||
+		(id == hitTerminalMenuPasteSelection && (session.term.shell == nil || !session.term.selection.selected)) {
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	state.chooseTerminalMenu(id)
+	state.terminalMenu.open = false
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
+// pasteSelectionIntoTerminal sends the terminal's current selection as a
+// paste payload, retaining the same review and input checks as clipboard paste.
+func (state *State) pasteSelectionIntoTerminal(session *Session) {
+	if session == nil || session.term == nil || session.term.shell == nil || state.modal != modalNone || !session.term.selection.selected {
+		return
+	}
+	value := session.term.selection.text(session.term.screen)
+	if value == "" {
+		return
+	}
+	state.cancelPasteQueue(session.term)
+	if state.reviewTerminalPaste(session, value) {
+		return
+	}
+	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
+		return
+	}
+	state.typed(session, encodeTerminalPaste(value, session.term))
 }

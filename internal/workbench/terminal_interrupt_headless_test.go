@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 )
@@ -25,7 +26,7 @@ func TestTerminalInterruptPassesTheCopyShortcut(t *testing.T) {
 		t.Run(fmt.Sprintf("kitty=%v", kitty), func(t *testing.T) {
 			state, _, _, shell := liveSession(t)
 			// Also exercise the Windows/Linux copy binding when run on macOS.
-			state.shortcuts.chords[shortcutCopy] = shortcutChord{Modifiers: ui.ModifierControl, Key: 'c'}
+			state.shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
 			if kitty {
 				shell.say("\x1b[=1u")
 				state.Wake()
@@ -126,7 +127,7 @@ func TestTerminalInterruptSSH(t *testing.T) {
 			}
 			state, _, _, _ := liveSession(t)
 			state.sessions[0].term.shell = remote
-			state.shortcuts.chords[shortcutCopy] = shortcutChord{Modifiers: ui.ModifierControl, Key: 'c'}
+			state.shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
 			session, err := headless.Open(app.Config{Title: "SSH interrupt", Width: 1400, Height: 900, Paint: state.Paint, TextInput: state.TerminalInput, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize}, nil, headless.Options{})
 			if err != nil {
 				t.Fatal(err)
@@ -143,5 +144,40 @@ func TestTerminalInterruptSSH(t *testing.T) {
 			remote.Write([]byte("printf '\\nINTERRUPT-%s\\n' PASSED\r"))
 			until("INTERRUPT-PASSED")
 		})
+	}
+}
+
+// The file panel's cut binding must not take its chords from the terminal:
+// Ctrl+X is nano's exit and readline's prefix, Shift+Delete is the shell's.
+func TestTerminalReceivesTheCutChords(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	// The Windows/Linux binding, also when run on macOS.
+	state.shortcuts.chords.Set(shortcutCut, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'x'})
+	session, err := headless.Open(app.Config{
+		Title: "terminal cut", Width: 1400, Height: 900,
+		Paint: state.Paint, TextInput: state.TerminalInput,
+		OnPointer: state.Pointer, OnKey: state.Key,
+		OnShortcut: state.Shortcut, OnResize: state.Resize,
+	}, nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.ClickLabel(fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)); err != nil {
+		t.Fatal(err)
+	}
+	shell.input = nil
+	if err := session.Keys("ctrl+x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(shell.input); got != "\x18" {
+		t.Fatalf("Ctrl+X = %q, want %q", got, "\x18")
+	}
+	shell.input = nil
+	if err := session.Keys("shift+delete"); err != nil {
+		t.Fatal(err)
+	}
+	if len(shell.input) == 0 {
+		t.Fatal("Shift+Delete did not reach the shell")
 	}
 }

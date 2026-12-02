@@ -48,6 +48,12 @@ type AISettingsMessages struct {
 	FormBaseURL              string
 	FormBaseURLOpenAI        string // placeholder: the official default
 	FormBaseURLClaude        string
+	FormModelsURL            string
+	FormModelsURLPH          string
+	FormProxy                string
+	FormProxyPH              string
+	FormProxyHelp            string
+	FormProxySaved           string
 	FormKey                  string
 	FormKeyPH                string
 	FormKeySaved             string
@@ -55,9 +61,12 @@ type AISettingsMessages struct {
 	FormAdd                  string
 	ErrFormName              string
 	ErrFormBaseURL           string
+	ErrFormModelsURL         string
+	ErrFormProxyURL          string
 	ErrFormKey               string
 	ErrFormSaveFmt           string
 	ErrModelName             string
+	ErrModelNotChat          string
 	CLIPath                  string
 	CLIPathDefault           string
 	CLIPathDetected          string
@@ -141,48 +150,101 @@ type AISettingsMessages struct {
 	DeleteConfirm string
 
 	// Models.
-	ModelsTitle      string
-	ModelsNoProvider string
-	ModelsOfFmt      string
-	ModelsDescFmt    string
-	ModelsFetch      string
-	ModelsFetching   string
-	ModelsCancel     string
-	ModelsFetchedFmt string
-	ModelsFailedFmt  string
-	ModelsEmpty      string
-	ModelDefault     string
-	ModelUse         string
-	ModelEnabled     string // accessible name of a model's switch
-	ModelAddPH       string
-	ModelAdd         string
-	ModelPageFmt     string
-	ModelPrev        string
-	ModelNext        string
+	ModelsTitle       string
+	ModelsNoProvider  string
+	ModelsOfFmt       string
+	ModelsDescFmt     string
+	ModelsFetch       string
+	ModelsFetching    string
+	ModelsCancel      string
+	ModelsFetchedFmt  string
+	ModelsFailedFmt   string
+	ModelsEmpty       string
+	ModelDefault      string
+	ModelUse          string
+	ModelEnabled      string // accessible name of a model's switch
+	ModelAddPH        string
+	ModelAdd          string
+	ModelPageFmt      string
+	ModelPrev         string
+	ModelNext         string
+	ModelSearchPH     string
+	ModelsSearchEmpty string
+
+	// Model filtering and sorting
+	ModelFilterAll       string
+	ModelFilterAvailable string
+	ModelFilterFailed    string
+	ModelFilterEnabled   string
+	ModelSortLabel       string
+	ModelSortDefault     string
+	ModelSortLatencyAsc  string
+	ModelSortLatencyDesc string
+	ModelSortNameAsc     string
+
+	// Probing.
+	ModelsProbeAll    string
+	ModelsProbeCancel string
+	ProbeDialogTitle  string
+	ProbeDialogDesc   string
+	ProbeStartAction  string
+	ModelsProbingFmt  string
+	ProbeConcurrency  string
+	ProbeTimeout      string
+	ModelProbe        string
+	ModelProbing      string
+	ModelProbeSkipped string
+	ModelProbeFailed  string
+	ModelTagReasoning string
+
+	// Model Reasoning configuration dialog
+	ModelReasoningTitle       string
+	ModelReasoningDesc        string
+	ModelReasoningMode        string
+	ModelReasoningAuto        string
+	ModelReasoningAutoDesc    string
+	ModelReasoningEnable      string
+	ModelReasoningEnableDesc  string
+	ModelReasoningDisable     string
+	ModelReasoningDisableDesc string
+	ModelReasoningPreset      string
+	ModelReasoningPresetDesc0 string
+	ModelReasoningPresetDesc1 string
+	ModelReasoningPresetDesc2 string
+	ModelReasoningPreset3     string
+	ModelReasoningPreset6     string
+	ModelReasoningPreset2     string
+	ModelReasoningSave        string
+	ModelReasoningTagAuto     string
+	ModelReasoningTagManual   string
+	ModelReasoningTagOff      string
 
 	// Behaviour.
-	BehaviourTitle   string
-	AutoRun          string
-	AutoRunDesc      string
-	RiskLow          string
-	RiskMedium       string
-	RiskHigh         string
-	MaxSteps         string
-	MaxStepsDesc     string
-	ContextLines     string
-	ContextLinesDesc string
-	ContextOff       string
-	Redact           string
-	RedactDesc       string
-	History          string
-	HistoryDesc      string
-	ClearHistory     string
-	ClearHistoryDesc string
-	ClearHistoryDone string
-	ClearHistoryBusy string
-	ClearTitle       string
-	ClearBody        string
-	ClearConfirm     string
+	BehaviourTitle          string
+	AutoRun                 string
+	AutoRunDesc             string
+	RiskLow                 string
+	RiskMedium              string
+	RiskHigh                string
+	MaxSteps                string
+	MaxStepsDesc            string
+	ContextLines            string
+	ContextLinesDesc        string
+	ContextOff              string
+	AttachmentTextLimit     string
+	AttachmentTextLimitDesc string
+	SendKey                 string
+	Redact                  string
+	RedactDesc              string
+	History                 string
+	HistoryDesc             string
+	ClearHistory            string
+	ClearHistoryDesc        string
+	ClearHistoryDone        string
+	ClearHistoryBusy        string
+	ClearTitle              string
+	ClearBody               string
+	ClearConfirm            string
 
 	// External access.
 	MCPEnable          string
@@ -208,6 +270,7 @@ type AISettingsMessages struct {
 	MCPConfigDesc      string
 	MCPCopyURL         string
 	MCPCopyToken       string
+	MCPAntigravityHint string
 	MCPClaudeHint      string
 	MCPCursorHint      string
 	MCPCodexHint       string
@@ -232,23 +295,39 @@ type AISettingsMessages struct {
 	MCPAllowAllWarning string
 
 	// Agents that work without the window (motty mcp-serve).
-	AgentsTitle          string
-	AgentsDescription    string
-	AgentAllowAllBody    string
-	AgentAllowAllWarning string
-	AgentMode            string
-	AgentModeDesc        string
-	AgentModeObserve     string
-	AgentModeRun         string
-	AgentHosts           string
-	AgentHostsNoneDesc   string
-	AgentConfig          string
-	AgentConfigDesc      string
-	AgentActivity        string
-	AgentActivityNone    string
-	AgentActivityDesc    string
-	AgentActivityClear   string
-	AgentOutcomeOK       string
-	AgentOutcomeFailed   string
-	AgentOutcomeRefused  string
+	AgentsTitle              string
+	AgentsDescription        string
+	AgentAllowAllBody        string
+	AgentAllowAllWarning     string
+	AgentMode                string
+	AgentModeDesc            string
+	AgentModeObserve         string
+	AgentModeRun             string
+	AgentTransfer            string
+	AgentTransferNoneDesc    string
+	AgentTransferDesc        string
+	AgentTransferAdd         string
+	AgentTransferRemove      string
+	AgentTransferChoose      string
+	AgentHosts               string
+	AgentHostsNone           string
+	AgentHostsFollow         string
+	AgentHostsAll            string
+	AgentHostsNoneDesc       string
+	AgentHostsView           string
+	AgentHostsClose          string
+	AgentHostsCountFmt       string
+	AgentHostsSearch         string
+	AgentHostsSearchCountFmt string
+	AgentHostsSearchEmpty    string
+	AgentHostsSearchHint     string
+	AgentConfig              string
+	AgentConfigDesc          string
+	AgentActivity            string
+	AgentActivityNone        string
+	AgentActivityDesc        string
+	AgentActivityClear       string
+	AgentOutcomeOK           string
+	AgentOutcomeFailed       string
+	AgentOutcomeRefused      string
 }

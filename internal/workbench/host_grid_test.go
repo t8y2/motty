@@ -11,22 +11,22 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/serial"
 )
 
 // paintHostCardTexts paints one card on a canvas of its own and returns what it
 // wrote, so a test can check the words a user reads rather than the fields behind
 // them.
-func paintHostCardTexts(t *testing.T, state *State, host Host, width float32) []ui.Text {
+func paintHostCardTexts(t *testing.T, state *State, host Host, width float32) []gfx.Text {
 	t.Helper()
-	card := ui.Rect{X: 20, Y: 20, Width: width, Height: hostCardHeight}
-	var canvas ui.Canvas
+	card := gfx.Rect{X: 20, Y: 20, Width: width, Height: hostCardHeight}
+	var canvas gfx.Canvas
 	view, err := headless.Open(app.Config{
 		Width: int(width + 40), Height: 104, Tree: Tree(),
-		Paint: func(canvas *ui.Canvas, _ ui.Size) {
-			canvas.Fill(ui.Rect{Width: width + 40, Height: 104}, state.pal.workspace)
+		Paint: func(canvas *gfx.Canvas, _ gfx.Size) {
+			canvas.Fill(gfx.Rect{Width: width + 40, Height: 104}, state.pal.workspace)
 			state.paintHostCard(canvas, card, host)
 		},
 	}, &canvas, headless.Options{Scale: 1})
@@ -86,7 +86,7 @@ func TestHostCardTruncatesALongConnectionLine(t *testing.T) {
 	host.Address = "a-very-long-host-name-that-does-not-fit-any-narrow-card.example.internal"
 	host.Port = 2222
 	host.finish()
-	var line ui.Text
+	var line gfx.Text
 	found := false
 	for _, text := range paintHostCardTexts(t, state, host, hostCardMinWidth) {
 		if strings.Contains(text.Value, host.User) && strings.Contains(text.Value, " · ") {
@@ -119,12 +119,12 @@ func TestHostCardShowsConnectionAndCentersCheckbox(t *testing.T) {
 				state := manyHostsState(t, 1)
 				host := state.hosts[0]
 				host.Label = test.label
-				card := ui.Rect{X: 20, Y: 20, Width: test.width, Height: hostCardHeight}
-				var canvas ui.Canvas
+				card := gfx.Rect{X: 20, Y: 20, Width: test.width, Height: hostCardHeight}
+				var canvas gfx.Canvas
 				view, err := headless.Open(app.Config{
 					Width: int(test.width + 40), Height: 104, Tree: Tree(),
-					Paint: func(canvas *ui.Canvas, _ ui.Size) {
-						canvas.Fill(ui.Rect{Width: test.width + 40, Height: 104}, state.pal.workspace)
+					Paint: func(canvas *gfx.Canvas, _ gfx.Size) {
+						canvas.Fill(gfx.Rect{Width: test.width + 40, Height: 104}, state.pal.workspace)
 						state.paintHostCard(canvas, card, host)
 					},
 				}, &canvas, headless.Options{Scale: scale})
@@ -166,5 +166,138 @@ func TestHostCardShowsConnectionAndCentersCheckbox(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A card grows with the window while it has the row to itself. The grid must not
+// keep a column no host fills: widening the window past the point where one more
+// column would fit would shrink the only card, and widening again would grow it
+// back, which reads as the card changing length for no reason.
+func TestHostGridDoesNotReserveAColumnNoHostFills(t *testing.T) {
+	state := manyHostsState(t, 1)
+	state.hostView = hostViewGrid
+	last := float32(0)
+	paint := func(width float32) {
+		t.Helper()
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: width, Height: 700})
+		card, ok := hitByID(&canvas, hitHostList.At(int(state.hosts[0].ID)))
+		if !ok {
+			t.Fatalf("the only host has no card at width %.0f", width)
+		}
+		if card.Bounds.Width+0.01 < last {
+			t.Fatalf("the only host's card shrank from %.2f to %.2f as the window widened to %.0f", last, card.Bounds.Width, width)
+		}
+		last = card.Bounds.Width
+	}
+	// The card can only shrink where another column starts to fit, so painting
+	// the range ends and each of those widths covers every constant-column run.
+	// A full-window paint at all 761 widths cost seventeen seconds.
+	paint(640)
+	for width := float32(640); width < 1400; {
+		// The viewport width at which the next column would fit if the grid did
+		// not cap its columns at the widest run. The viewport widens with the
+		// window by the same amount, so it is also the window's next step.
+		columns := hostGridColumns(state.hostsGridViewport.Width)
+		next := float32(columns+1)*(hostCardMinWidth+hostCardGap) - hostCardGap
+		width = min(width+max(next-state.hostsGridViewport.Width, 1), 1400)
+		paint(width)
+	}
+}
+
+// The cap is the widest run of cards between group headers: a grid with more
+// hosts than that still takes every column its width allows.
+func TestHostGridColumnsStopAtTheWidestRun(t *testing.T) {
+	few := manyHostsState(t, 3)
+	if got := few.hostGridColumnCount(4000); got != 3 {
+		t.Fatalf("a three-host grid asks for %d columns, want 3", got)
+	}
+	many := manyHostsState(t, 10)
+	if got, want := many.hostGridColumnCount(1000), hostGridColumns(1000); got != want {
+		t.Fatalf("a ten-host grid asks for %d columns at 1000px, want the %d its width allows", got, want)
+	}
+}
+
+// The reveal offset a session log entry computes must place the host exactly
+// where the grid paints it, so the two must count columns the same way.
+func TestSessionLogRevealUsesTheGridColumnCount(t *testing.T) {
+	state := manyHostsState(t, 2)
+	state.hostView = hostViewGrid
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 700})
+	second := state.hosts[1]
+	row, ok := hitByID(&canvas, hitHostList.At(int(second.ID)))
+	if !ok {
+		t.Fatal("the second host has no card")
+	}
+	offset := state.sessionLogHostOffset(second.ID, state.hostsGridViewport.Width)
+	if want := row.Bounds.Y - state.hostsGridViewport.Y; math.Abs(float64(offset-want)) > 0.01 {
+		t.Fatalf("the reveal offset is %.2f, but the card is painted %.2f below the list top", offset, want)
+	}
+}
+
+func TestHostGridSeparatesParentDirectHostsFromSubgroup(t *testing.T) {
+	for _, filtered := range []bool{false, true} {
+		name := "all"
+		if filtered {
+			name = "filtered"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := manyHostsState(t, 4)
+			state.hostView = hostViewGrid
+			state.hosts[0].Label, state.hosts[0].Group = "Prod-1", "Team/Prod"
+			state.hosts[1].Label, state.hosts[1].Group = "Prod-2", "Team/Prod"
+			state.hosts[2].Label, state.hosts[2].Group = "Team-Root-1", "Team"
+			state.hosts[3].Label, state.hosts[3].Group = "Team-Root-2", "Team"
+			state.hostDataChanged()
+			if filtered {
+				state.setHostFilter(true, "Team")
+			}
+			var canvas gfx.Canvas
+			view, err := headless.Open(app.Config{
+				Width: 1400, Height: 700, Tree: Tree(),
+				Paint: func(c *gfx.Canvas, size gfx.Size) {
+					state.Paint(c, size)
+				},
+			}, &canvas, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			if dir := os.Getenv("MOTTY_HOST_GRID_SCREENSHOTS"); dir != "" {
+				if err := view.Screenshot(filepath.Join(dir, name+".png")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			prodCard, ok := hitByID(&canvas, hitHostList.At(int(state.hosts[0].ID)))
+			if !ok {
+				t.Fatal("missing subgroup card")
+			}
+			rootCard, ok := hitByID(&canvas, hitHostList.At(int(state.hosts[2].ID)))
+			if !ok {
+				t.Fatal("missing parent direct card")
+			}
+			if math.Abs(float64(prodCard.Bounds.Y-rootCard.Bounds.Y)) < 1 {
+				t.Fatalf("parent direct card shares row with subgroup card: prodY=%.2f rootY=%.2f", prodCard.Bounds.Y, rootCard.Bounds.Y)
+			}
+			if rootCard.Bounds.Y <= prodCard.Bounds.Y+prodCard.Bounds.Height {
+				t.Fatalf("parent direct card is not below subgroup card: prodBottom=%.2f rootY=%.2f", prodCard.Bounds.Y+prodCard.Bounds.Height, rootCard.Bounds.Y)
+			}
+			dividerFound := false
+			for _, txt := range canvas.Texts() {
+				if txt.Value == "Team" && txt.Bounds.Y >= prodCard.Bounds.Y+prodCard.Bounds.Height && txt.Bounds.Y+txt.Bounds.Height <= rootCard.Bounds.Y {
+					dividerFound = true
+					break
+				}
+			}
+			if !dividerFound {
+				t.Fatalf("expected parent group section divider between subgroup (y=%.2f) and direct host (y=%.2f)", prodCard.Bounds.Y, rootCard.Bounds.Y)
+			}
+			offset := state.sessionLogHostOffset(state.hosts[2].ID, state.hostsGridViewport.Width)
+			if want := rootCard.Bounds.Y - state.hostsGridViewport.Y; math.Abs(float64(offset-want)) > 0.01 {
+				t.Fatalf("sessionLogHostOffset = %.2f, want %.2f", offset, want)
+			}
+		})
 	}
 }

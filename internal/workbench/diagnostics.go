@@ -98,6 +98,10 @@ func (state *State) diagnosticsRedactor() (*diag.Redactor, map[uint32]string) {
 	if state.proxy.address != "" {
 		hideProxy(&state.proxy)
 	}
+	for _, profile := range state.proxyProfiles {
+		proxy := profile.outboundProxy()
+		hideProxy(&proxy)
+	}
 	if name, err := os.Hostname(); err == nil {
 		redactor.Hide(name, "this-computer")
 	}
@@ -130,6 +134,7 @@ func (state *State) diagnosticReport() string {
 	report.Fact("appearance", orDefault(state.appearanceMode.saved(), "system"))
 	report.Fact("state file", state.stateFileOutcome)
 	report.Fact("ssh agent", os.Getenv("SSH_AUTH_SOCK") != "")
+	report.Fact("command catalog", state.catalogProvenance())
 
 	saved := state.snapshot()
 	report.Section("Settings")
@@ -147,12 +152,17 @@ func (state *State) diagnosticReport() string {
 	}
 	report.Fact("sync", saved.Sync != nil)
 	report.Fact("background image", saved.Background != nil)
-	report.Fact("counts", fmt.Sprintf("hosts=%d groups=%d keys=%d forwards=%d routes=%d snippets=%d highlights=%d bookmarks=%d",
-		len(saved.Hosts), len(saved.HostGroups), len(saved.IdentityFiles), len(saved.Forwards), len(saved.Proxies), len(saved.Snippets), len(saved.Highlights), len(saved.SFTPBookmarks)))
+	report.Fact("counts", fmt.Sprintf("hosts=%d groups=%d keys=%d forwards=%d routes=%d snippets=%d highlights=%d bookmarks=%d proxy-profiles=%d",
+		len(saved.Hosts), len(saved.HostGroups), len(saved.IdentityFiles), len(saved.Forwards), len(saved.Proxies), len(saved.Snippets), len(saved.Highlights), len(saved.SFTPBookmarks), len(state.proxyProfiles)))
 
 	report.Section("Hosts")
 	for _, host := range state.hosts {
 		line := fmt.Sprintf("%s protocol=%s port=%d system=%s", aliases[host.ID], protocolOf(host), host.Port, host.System)
+		if host.mosh() {
+			line += " terminal=mosh"
+		} else if host.et() {
+			line += fmt.Sprintf(" terminal=et et-port=%d", host.ETPort)
+		}
 		if host.Algo != nil {
 			line += " custom-algorithms"
 		}
@@ -178,6 +188,9 @@ func (state *State) diagnosticReport() string {
 		}
 		status := session.conn.Status()
 		report.Fact("  phase", phaseName(status.Phase))
+		for _, line := range session.transferTrace() {
+			report.Fact("  zmodem", line)
+		}
 		if status.Method != "" {
 			report.Fact("  method", status.Method)
 		}

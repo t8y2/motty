@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"motty/internal/desktop"
+	"motty/internal/rfb"
 )
 
 // fakeServer speaks the part of RFB 3.8 (no security) a Session needs, and
@@ -25,7 +26,7 @@ func fakeServer(t *testing.T, conn net.Conn) {
 	init := []byte{0, 4, 0, 2}
 	init = append(init, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 4)
 	conn.Write(append(init, "demo"...))
-	io.ReadFull(conn, make([]byte, 20+4+4*6)) // pixel format and six encodings
+	io.ReadFull(conn, make([]byte, 20+4+4*len(rfb.DefaultEncodings))) // pixel format and the encodings
 }
 
 func open(t *testing.T, opts desktop.Options) (*Session, net.Conn) {
@@ -183,5 +184,255 @@ func TestServerHangupEndsTheSessionWithAnError(t *testing.T) {
 	}
 	if session.Err() == nil {
 		t.Fatal("a dropped connection must report why")
+	}
+}
+
+// A host's color depth and encoding preference are what the server is asked
+// for in the first messages after ServerInit.
+func TestSessionAsksTheServerForTheHostsQuality(t *testing.T) {
+	for _, test := range []struct {
+		opts     desktop.Options
+		bits     byte
+		encoding int32
+	}{
+		{desktop.Options{}, 32, 16},
+		{desktop.Options{ColorDepth: 16, Encoding: desktop.EncodingRaw}, 16, 0},
+		{desktop.Options{ColorDepth: 8, Encoding: desktop.EncodingHextile}, 8, 5},
+		{desktop.Options{ColorDepth: 24}, 32, 16}, // not a VNC format: the default
+	} {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		type asked struct {
+			bits     byte
+			encoding int32
+		}
+		got := make(chan asked, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			conn.Write([]byte("RFB 003.008\n"))
+			io.ReadFull(conn, make([]byte, 12))
+			conn.Write([]byte{1, 1})
+			io.ReadFull(conn, make([]byte, 1))
+			conn.Write([]byte{0, 0, 0, 0})
+			io.ReadFull(conn, make([]byte, 1))
+			init := []byte{0, 4, 0, 2, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 4}
+			conn.Write(append(init, "demo"...))
+			format := make([]byte, 20)
+			io.ReadFull(conn, format)
+			header := make([]byte, 4)
+			io.ReadFull(conn, header)
+			first := make([]byte, 4)
+			io.ReadFull(conn, first)
+			got <- asked{format[4], int32(binary.BigEndian.Uint32(first))}
+		}()
+		session, err := Open(context.Background(), func(ctx context.Context, network, address string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+		}, "x:5900", test.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer := <-got; answer.bits != test.bits || answer.encoding != test.encoding {
+			t.Errorf("%+v asked for %d bits and encoding %d, want %d and %d", test.opts, answer.bits, answer.encoding, test.bits, test.encoding)
+		}
+		session.Close()
+		listener.Close()
+	}
+}
+
+func TestSessionFlushesOncePerUpdate(t *testing.T) {
+	woken := make(chan struct{}, 16)
+	session, server := open(t, desktop.Options{Notify: func() { woken <- struct{}{} }})
+	defer session.Close()
+
+	// Drain initial resize notify
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no initial notify")
+	}
+
+	io.ReadFull(server, make([]byte, 10)) // the first update request
+
+	// A single FramebufferUpdate with 3 rectangles
+	update := []byte{0, 0, 0, 3}
+	// Rect 1 (1x1 at 0,0)
+	update = append(update, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0)
+	update = append(update, 1, 2, 3, 0)
+	// Rect 2 (1x1 at 1,0)
+	update = append(update, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0)
+	update = append(update, 4, 5, 6, 0)
+	// Rect 3 (1x1 at 2,0)
+	update = append(update, 0, 2, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0)
+	update = append(update, 7, 8, 9, 0)
+
+	server.Write(update)
+	io.ReadFull(server, make([]byte, 10)) // the next request, after the update completes
+
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after update")
+	}
+
+	// Ensure there are no additional spurious wakes from individual rects
+	select {
+	case <-woken:
+		t.Fatal("spurious wake from individual rectangle instead of single flush")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestSessionPointerSource(t *testing.T) {
+	woken := make(chan struct{}, 16)
+	session, server := open(t, desktop.Options{Notify: func() { woken <- struct{}{} }})
+	defer session.Close()
+
+	// Initial pointer shape is PointerSystem
+	kind, shape, version := session.PointerShape()
+	if kind != desktop.PointerSystem || version != 1 {
+		t.Fatalf("initial pointer = %v, version %d; want PointerSystem, version 1", kind, version)
+	}
+
+	// Drain initial resize notify
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no initial notify")
+	}
+
+	io.ReadFull(server, make([]byte, 10)) // first FramebufferUpdateRequest
+
+	// Send cursor update: 2x2 cursor at hotspot (1, 0)
+	// Encoding -239 (0xFFFFFF11)
+	update := []byte{0, 0, 0, 1}
+	// x=1, y=0, w=2, h=2, encoding=-239
+	update = append(update, 0, 1, 0, 0, 0, 2, 0, 2, 0xff, 0xff, 0xff, 0x11)
+	// 4 pixels (32-bit: B, G, R, pad)
+	update = append(update,
+		1, 2, 3, 0,
+		0, 0, 0, 0,
+		0, 0, 0, 0,
+		4, 5, 6, 0,
+	)
+	// 2 mask bytes (stride = (2+7)/8 = 1 byte):
+	// row 0: pixel 0 opaque, pixel 1 transparent -> 0x80
+	// row 1: pixel 0 transparent, pixel 1 opaque -> 0x40
+	update = append(update, 0x80, 0x40)
+
+	server.Write(update)
+	io.ReadFull(server, make([]byte, 10)) // request after update
+
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after cursor update")
+	}
+
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerBitmap || version != 2 {
+		t.Fatalf("pointer = %v, version %d; want PointerBitmap, version 2", kind, version)
+	}
+	if shape.Width != 2 || shape.Height != 2 || shape.HotX != 1 || shape.HotY != 0 {
+		t.Fatalf("shape geometry = %dx%d at %d,%d; want 2x2 at 1,0", shape.Width, shape.Height, shape.HotX, shape.HotY)
+	}
+	wantBGRA := []byte{
+		1, 2, 3, 255,
+		0, 0, 0, 0,
+		0, 0, 0, 0,
+		4, 5, 6, 255,
+	}
+	if !bytes.Equal(shape.BGRA, wantBGRA) {
+		t.Fatalf("shape BGRA = %v, want %v", shape.BGRA, wantBGRA)
+	}
+
+	// Send 0x0 cursor (hidden)
+	hideUpdate := []byte{0, 0, 0, 1}
+	hideUpdate = append(hideUpdate, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x11)
+	server.Write(hideUpdate)
+	io.ReadFull(server, make([]byte, 10))
+
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after cursor hide")
+	}
+
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerHidden || version != 3 {
+		t.Fatalf("pointer = %v, version %d; want PointerHidden, version 3", kind, version)
+	}
+
+	session.Close()
+	select {
+	case <-session.Done():
+	case <-time.After(time.Second):
+		t.Fatal("session did not end after close")
+	}
+	kind, _, version = session.PointerShape()
+	if kind != desktop.PointerSystem || version != 4 {
+		t.Fatalf("pointer after close = %v, version %d; want PointerSystem, version 4", kind, version)
+	}
+}
+
+func TestSessionSendPointerDeduplicates(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+
+	io.ReadFull(server, make([]byte, 10)) // first FramebufferUpdateRequest
+
+	readPointerEvent := func() (x, y int, buttons uint8) {
+		t.Helper()
+		var msg [6]byte
+		server.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := io.ReadFull(server, msg[:]); err != nil {
+			t.Fatalf("read pointer event: %v", err)
+		}
+		if msg[0] != 5 {
+			t.Fatalf("message type = %d, want 5 (PointerEvent)", msg[0])
+		}
+		return int(binary.BigEndian.Uint16(msg[2:])), int(binary.BigEndian.Uint16(msg[4:])), msg[1]
+	}
+
+	// 1. Send first pointer event
+	if err := session.SendPointer(100, 200, desktop.ButtonLeft); err != nil {
+		t.Fatal(err)
+	}
+	x, y, buttons := readPointerEvent()
+	if x != 100 || y != 200 || buttons != 1 {
+		t.Fatalf("pointer event = %d,%d, btn %d; want 100,200, btn 1", x, y, buttons)
+	}
+
+	// 2. Send same pointer event again -> should be deduplicated (no wire write)
+	if err := session.SendPointer(100, 200, desktop.ButtonLeft); err != nil {
+		t.Fatal(err)
+	}
+	server.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	var dummy [1]byte
+	if _, err := server.Read(dummy[:]); err == nil {
+		t.Fatal("expected no data on wire for duplicate pointer event")
+	}
+
+	// 3. Send moved coordinate
+	if err := session.SendPointer(105, 200, desktop.ButtonLeft); err != nil {
+		t.Fatal(err)
+	}
+	x, y, buttons = readPointerEvent()
+	if x != 105 || y != 200 || buttons != 1 {
+		t.Fatalf("pointer event = %d,%d, btn %d; want 105,200, btn 1", x, y, buttons)
+	}
+
+	// 4. Send button change
+	if err := session.SendPointer(105, 200, 0); err != nil {
+		t.Fatal(err)
+	}
+	x, y, buttons = readPointerEvent()
+	if x != 105 || y != 200 || buttons != 0 {
+		t.Fatalf("pointer event = %d,%d, btn %d; want 105,200, btn 0", x, y, buttons)
 	}
 }

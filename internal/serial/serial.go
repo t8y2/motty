@@ -11,6 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+
+	"motty/internal/shellkind"
+	"motty/internal/termsize"
 )
 
 // Parity is how a frame's parity bit is chosen.
@@ -148,6 +152,9 @@ type Session struct {
 
 	input   chan []byte
 	pending int
+
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 }
 
 // Start opens the port and starts its reader and writer.
@@ -171,8 +178,41 @@ func newSession(port io.ReadWriteCloser, notify func()) *Session {
 }
 
 func (session *Session) wake() {
+	if watch := session.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if session.notify != nil {
 		session.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (session *Session) WatchOutput(fn func()) {
+	if fn == nil {
+		session.watch.Store(nil)
+		session.mu.Lock()
+		pending := len(session.data) > 0
+		session.mu.Unlock()
+		if pending && session.notify != nil {
+			session.notify()
+		}
+		return
+	}
+	session.watch.Store(&fn)
+	session.mu.Lock()
+	pending := len(session.data) > 0
+	session.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-session.done:
+		fn()
+	default:
 	}
 }
 
@@ -262,7 +302,7 @@ func (session *Session) Write(p []byte) bool {
 }
 
 // Resize does nothing: a serial line has no notion of the terminal's size.
-func (session *Session) Resize(cols, rows int) {}
+func (session *Session) Resize(termsize.Size) {}
 
 // Done is closed once the port has gone and its output is complete.
 func (session *Session) Done() <-chan struct{} { return session.done }
@@ -283,3 +323,8 @@ func (session *Session) Close() {
 	session.space.Broadcast()
 	session.port.Close()
 }
+
+// Kind reports that this is a raw terminal, not a known shell. A serial line may
+// reach a device console or a login shell; the command is sent exactly as typed
+// and the prompt returning marks the end.
+func (session *Session) Kind() shellkind.Kind { return shellkind.Console }

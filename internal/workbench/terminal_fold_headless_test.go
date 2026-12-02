@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/term"
 )
 
@@ -133,10 +133,10 @@ func TestHeadlessFoldBoxIsAButtonThatSaysWhetherItIsFolded(t *testing.T) {
 	if !ok {
 		t.Fatal("no fold button")
 	}
-	if hit.Role != ui.RoleButton || !hit.Expandable || !hit.Expanded {
+	if hit.Role != gfx.RoleButton || !hit.Expandable || !hit.Expanded {
 		t.Fatalf("open box = role %v expandable %v expanded %v", hit.Role, hit.Expandable, hit.Expanded)
 	}
-	if hit.Cursor != ui.PointerCursorHand {
+	if hit.Cursor != gfx.PointerCursorHand {
 		t.Fatalf("pointer over the box is %v, want the hand", hit.Cursor)
 	}
 	if hit.Focusable {

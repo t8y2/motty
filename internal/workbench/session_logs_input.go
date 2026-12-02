@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sessionlog"
@@ -18,14 +18,14 @@ import (
 // openSessionLogs shows the journal and loads its first page.
 func (state *State) openSessionLogs() {
 	if state.activeSection != sectionSessionLogs {
-		state.activeSection = sectionSessionLogs
+		state.setActiveSection(sectionSessionLogs)
 		state.save()
-		state.refreshSessionLogs()
+		state.refreshSessionLogFilters()
 		return
 	}
 	view := &state.sessionLogs.view
 	if !view.loaded && !view.loading {
-		state.refreshSessionLogs()
+		state.refreshSessionLogFilters()
 	}
 }
 
@@ -36,7 +36,18 @@ func (state *State) openSessionLogs() {
 // the platform's text service, so the comparison here is what notices them.
 func (state *State) syncSessionLogs() {
 	view := &state.sessionLogs.view
-	if !view.synced || view.syncedLanguage != state.language {
+	if state.activeSection != sectionSessionLogs {
+		state.stopSessionLogCalendar()
+		return
+	}
+	state.updateSessionLogCalendar()
+	clockChanged := view.synced && view.clockStamp != state.sessionLogClockStamp()
+	if clockChanged && view.timeRange != sessionLogTimeAll {
+		state.refreshSessionLogFilters()
+		return
+	}
+	if !view.synced || view.syncedLanguage != state.language || clockChanged {
+		view.clockStamp = state.sessionLogClockStamp()
 		state.prepareSessionLogsView()
 	}
 	query := strings.TrimSpace(view.search.String())
@@ -44,7 +55,7 @@ func (state *State) syncSessionLogs() {
 		view.appliedSearch = query
 		view.query.Search = query
 		view.query.Cursor = sessionlog.Cursor{}
-		view.scrollRows = 0
+		state.resetSessionLogsScroll()
 		view.detailOpen = false
 		view.selected = ""
 		state.refreshSessionLogs()
@@ -52,20 +63,26 @@ func (state *State) syncSessionLogs() {
 	}
 	if state.activeSection == sectionSessionLogs && view.dirty {
 		view.dirty = false
-		state.refreshSessionLogs()
+		// A record can finish while the list is sorted by duration, which moves
+		// it; every other order a settled write leaves alone.
+		if view.query.Sort == sessionlog.SortDurationAsc || view.query.Sort == sessionlog.SortDurationDesc {
+			state.refreshSessionLogs()
+		} else {
+			state.refreshSessionLogsKeepingScroll()
+		}
 		return
 	}
 	if state.activeSection == sectionSessionLogs && !view.loaded && !view.loading && !view.unavailable {
-		state.refreshSessionLogs()
+		state.refreshSessionLogFilters()
 	}
 }
 
 // sessionLogRange is the query's time window for a filter choice.
 func sessionLogRange(now time.Time, span sessionLogTimeRange) (since, until time.Time) {
-	local := now.In(time.Local)
+	local := now
 	switch span {
 	case sessionLogTimeToday:
-		midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+		midnight := sessionLogCalendarBoundary(sessionLogCalendarDate(local), local.Location())
 		return midnight, time.Time{}
 	case sessionLogTimeWeek:
 		return now.Add(-7 * 24 * time.Hour), time.Time{}
@@ -79,7 +96,16 @@ func sessionLogRange(now time.Time, span sessionLogTimeRange) (since, until time
 // applySessionLogFilters pushes the filter choices into the query and reloads
 // the first page. It runs from a click, never from Paint.
 func (state *State) applySessionLogFilters() {
+	if state.refreshSessionLogFilters() {
+		state.rememberSessionLogsView()
+	}
+}
+
+// Opening a page or crossing midnight recalculates relative bounds without
+// replacing defaults most recently chosen in another window.
+func (state *State) refreshSessionLogFilters() bool {
 	view := &state.sessionLogs.view
+	state.updateSessionLogCalendar()
 	view.query.Status = nil
 	if view.statusFilter != 0 {
 		status := view.statusFilter
@@ -95,23 +121,53 @@ func (state *State) applySessionLogFilters() {
 		favorite := true
 		view.query.Favorite = &favorite
 	}
-	view.query.Since, view.query.Until = sessionLogRange(state.wallNow(), view.timeRange)
+	view.query.Since, view.query.Until = sessionLogRange(state.wallNow().In(state.sessionLogLocation()), view.timeRange)
+	if view.timeRange == sessionLogTimeCustom {
+		since, until, err := sessionLogDateRange(view.customStartDate, view.customEndDate, state.sessionLogLocation())
+		if err != nil {
+			view.statusText, view.statusDanger = state.messages.SessionLogs.InvalidDateRange, true
+			return false
+		}
+		view.query.Since, view.query.Until = since, until
+	}
 	view.query.Cursor = sessionlog.Cursor{}
-	view.scrollRows = 0
+	state.resetSessionLogsScroll()
 	view.filterMenu = sessionLogFilterNone
+	view.filterOpen = false
+	view.clockStamp = state.sessionLogClockStamp()
 	state.refreshSessionLogs()
+	return true
 }
 
 // chooseSessionLogFilter applies one choice of the open filter menu.
 func (state *State) chooseSessionLogFilter(index int) {
+	state.chooseSessionLogFilterIn(state.sessionLogs.view.filterMenu, index)
+}
+
+// chooseSessionLogFilterIn applies one choice of menu. The menu closes as the
+// choice is delivered, so the page menu carries the filter it belonged to
+// instead of reading it back after the popup has gone.
+func (state *State) chooseSessionLogFilterIn(menu sessionLogFilterMenu, index int) {
 	view := &state.sessionLogs.view
-	menu := view.filterMenu
+	view.filterMenu = sessionLogFilterNone
+	view.filterOpen = false
 	if index < 0 {
-		view.filterMenu = sessionLogFilterNone
 		return
 	}
 	switch menu {
+	case sessionLogFilterSortMenu:
+		if index < 4 {
+			view.query.Sort = sessionlog.SortOrder(index)
+		}
+	case sessionLogFilterOutcomeMenu:
+		if index < 4 {
+			view.query.Outcome = sessionlog.OutcomeFilter(index)
+		}
 	case sessionLogFilterTimeMenu:
+		if index == int(sessionLogTimeCustom) {
+			state.askSessionLogCustomRange()
+			return
+		}
 		if index < 4 {
 			view.timeRange = sessionLogTimeRange(index)
 		}
@@ -127,6 +183,40 @@ func (state *State) chooseSessionLogFilter(index int) {
 	state.applySessionLogFilters()
 }
 
+// toggleSessionLogHeaderSort sorts by the column whose heading was clicked: the
+// started column and the duration column, the two orders the store offers. A
+// narrow table shows the duration in the started column while the order is one
+// of the duration orders, so clicking it keeps sorting by what it shows.
+func (state *State) toggleSessionLogHeaderSort(column int) {
+	view := &state.sessionLogs.view
+	_, _, count := state.sessionLogColumns(view.tableWidth)
+	duration := view.query.Sort >= sessionlog.SortDurationDesc
+	started := view.query.Sort <= sessionlog.SortStartedAsc
+	switch {
+	case column == 4:
+		if duration && view.query.Sort == sessionlog.SortDurationAsc {
+			view.query.Sort = sessionlog.SortDurationDesc
+		} else {
+			view.query.Sort = sessionlog.SortDurationAsc
+		}
+	case column == 1 && count < 6 && duration:
+		if view.query.Sort == sessionlog.SortDurationAsc {
+			view.query.Sort = sessionlog.SortDurationDesc
+		} else {
+			view.query.Sort = sessionlog.SortDurationAsc
+		}
+	case column == 1:
+		if started && view.query.Sort == sessionlog.SortStartedAsc {
+			view.query.Sort = sessionlog.SortStartedDesc
+		} else {
+			view.query.Sort = sessionlog.SortStartedAsc
+		}
+	default:
+		return
+	}
+	state.applySessionLogFilters()
+}
+
 // clearSessionLogFilters returns the page to its widest query.
 func (state *State) clearSessionLogFilters() {
 	view := &state.sessionLogs.view
@@ -137,7 +227,9 @@ func (state *State) clearSessionLogFilters() {
 	view.statusFilter = 0
 	view.protocolFilter = 0
 	view.favoriteOnly = false
+	view.query.Outcome = sessionlog.OutcomeAll
 	view.filterMenu = sessionLogFilterNone
+	view.filterOpen = false
 	view.statusText = ""
 	view.statusDanger = false
 	state.applySessionLogFilters()
@@ -153,10 +245,18 @@ func (state *State) clearSessionLogSearch() {
 	view.appliedSearch = ""
 	view.query.Search = ""
 	view.query.Cursor = sessionlog.Cursor{}
-	view.scrollRows = 0
+	state.resetSessionLogsScroll()
 	view.detailOpen = false
 	view.selected = ""
 	state.refreshSessionLogs()
+}
+
+// resetSessionLogsScroll asks the record list to show its first row at the next
+// declaration and forgets the offset the paint last recorded.
+func (state *State) resetSessionLogsScroll() {
+	view := &state.sessionLogs.view
+	view.rowsList.ScrollTo(0, ui.ListStart)
+	view.scrollRows = 0
 }
 
 // selectSessionLogRecord opens one record: it becomes the selected row and its
@@ -168,12 +268,12 @@ func (state *State) selectSessionLogRecord(id string) {
 	}
 	view.selected = id
 	view.detailOpen = true
-	view.scrollEvents = 0
+	view.resetEvents = true
 	view.statusText = ""
 	view.statusDanger = false
 	state.loadSessionLogEvents(id)
 	state.prepareSessionLogDetail()
-	view.focusPending = ui.ID{}
+	view.focusPending = gfx.ID{}
 }
 
 // closeSessionLogDetail closes the detail panel and gives the keyboard back to
@@ -182,23 +282,42 @@ func (state *State) closeSessionLogDetail() {
 	view := &state.sessionLogs.view
 	view.detailOpen = false
 	view.focusPending = hitSessionLogsSearch
-	for index := range view.page {
-		if view.page[index].id == view.selected {
-			view.focusPending = hitSessionLogsRowList.At(index)
-			break
+	if item := state.sessionLogSelectedItemIndex(); item >= 0 {
+		if id := view.rowsList.RowID(item); !id.IsZero() {
+			view.focusPending = id
 		}
 	}
+}
+
+// sessionLogSelectedItemIndex is the record list's row for the selected record,
+// or -1: the list interleaves the date headings with the records, so a record's
+// index in the page is not its row.
+func (state *State) sessionLogSelectedItemIndex() int {
+	view := &state.sessionLogs.view
+	if view.selected == "" {
+		return -1
+	}
+	for index, item := range view.items {
+		if item.row >= 0 && item.row < len(view.page) && view.page[item.row].id == view.selected {
+			return index
+		}
+	}
+	return -1
 }
 
 // toggleSessionLogFavorite waits for the writer before claiming success. A
 // failed write leaves the currently painted favorite unchanged.
 func (state *State) toggleSessionLogFavorite() {
+	state.toggleSessionLogFavoriteID(state.sessionLogs.view.selected)
+}
+
+func (state *State) toggleSessionLogFavoriteID(id string) {
 	view := &state.sessionLogs.view
 	if view.favoritePending != "" {
 		return
 	}
-	record := state.sessionLogSelectedRecord()
-	if record == nil {
+	record, ok := state.sessionLogRecord(id)
+	if !ok {
 		return
 	}
 	view.favoritePending = record.ID
@@ -242,17 +361,47 @@ func (state *State) deleteSessionLogRecord(id string) {
 // what the confirmation covers: unfavorited records only, or every record.
 func (state *State) askClearSessionLogs(includeFavorites bool) {
 	m := &state.messages.SessionLogs
-	title, description, submit := m.ClearUnfavoritedTitle, m.ClearUnfavoritedPrompt, m.ClearUnfavoritedConfirm
+	title, scope, submit := m.ClearUnfavoritedTitle, m.ClearUnfavorited, m.ClearUnfavoritedConfirm
 	if includeFavorites {
-		title, description, submit = m.ClearAllTitle, m.ClearAllPrompt, m.ClearAllConfirm
+		title, scope, submit = m.ClearAllTitle, m.ClearAll, m.ClearAllConfirm
 	}
+	store := state.sessionLogs.store
+	var selection sessionlog.ClearSelection
+	ready := false
 	state.openForm(formDialog{
-		title: title, description: description, submit: submit, danger: true,
+		title: title, description: m.Loading, submit: submit, danger: true,
+		cancel: func(state *State) { state.sessionLogs.view.focusPending = hitSessionLogsMore },
 		run: func(state *State, _ *formDialog) string {
-			state.clearSessionLogRecords(includeFavorites)
+			if !ready {
+				return m.Loading
+			}
+			state.submitSessionLog(sessionlog.Operation{Kind: sessionlog.OpDeleteSelection, IDs: selection.IDs, IncludeFavorites: includeFavorites})
+			state.sessionLogs.view.statusText = m.Loading
+			state.sessionLogs.view.statusDanger = false
 			return ""
 		},
 	})
+	serial := state.formSerial
+	if store == nil {
+		state.form.dialogError = m.Unavailable
+		return
+	}
+	invalidate := state.options.Invalidate
+	go func() {
+		preview, err := store.PreviewClear(includeFavorites)
+		state.aiPostWithInvalidator(func(state *State) {
+			if state.modal != modalForm || state.formSerial != serial {
+				return
+			}
+			if err != nil {
+				state.form.dialogError = m.ListFailedHint
+				return
+			}
+			selection, ready = preview, true
+			state.form.description = fmt.Sprintf(m.ClearSelectionFmt, scope, len(preview.IDs), preview.Favorites)
+			state.form.dialogError = ""
+		}, invalidate)
+	}()
 }
 
 // clearSessionLogRecords clears this journal only; command history, manual
@@ -274,22 +423,33 @@ func (state *State) jumpToLiveSession() {
 	if record == nil {
 		return
 	}
-	session := state.sessionForLogRecord(record.ID)
-	if session == nil {
+	if !state.jumpToLogSession(record.ID) {
 		view.statusDanger = false
 		view.statusText = state.messages.SessionLogs.SessionClosed
 		state.prepareSessionLogDetail()
-		return
 	}
-	state.ActivatePane(session.ID)
-	state.status = state.messages.StatusOpened + session.Title
-	state.save()
+}
+
+func (state *State) jumpToLogSession(id string) bool {
+	owner, session := state.sessionLogOwner(id)
+	if session == nil {
+		return false
+	}
+	owner.ActivatePane(session.ID)
+	owner.status = owner.messages.StatusOpened + session.Title
+	owner.save()
+	if owner != state && owner.options.Raise != nil {
+		owner.options.Raise()
+	}
+	owner.invalidateWindow()
+	view := &state.sessionLogs.view
 	view.statusText = ""
 	view.statusDanger = false
+	return true
 }
 
 // clickSessionLogs handles one click on the page or its sidebar row.
-func (state *State) clickSessionLogs(id ui.ID) bool {
+func (state *State) clickSessionLogs(id gfx.ID) bool {
 	if id == hitSessionLogs {
 		if state.modal != modalNone {
 			return false
@@ -301,19 +461,30 @@ func (state *State) clickSessionLogs(id ui.ID) bool {
 	if state.activeSection != sectionSessionLogs || state.modal != modalNone {
 		return false
 	}
+	if view.moreMenu && id != hitSessionLogsMore {
+		view.moreMenu = false
+		if id != hitSessionLogsClearFavorite && id != hitSessionLogsClearAll && id != hitSessionLogsOpenRecording {
+			return true
+		}
+	}
 	switch id {
+	case hitSessionLogsMore:
+		view.moreMenu = !view.moreMenu
+		view.filterMenu = sessionLogFilterNone
+		view.filterOpen = false
+		return true
 	case hitSessionLogsSearch:
 		return true
-	case hitSessionLogsTime, hitSessionLogsStatus, hitSessionLogsProtocol:
+	case hitSessionLogsTime, hitSessionLogsStatus, hitSessionLogsProtocol, hitSessionLogsOutcome, hitSessionLogsSort:
+		view.moreMenu = false
 		filter := sessionLogFilterFor(id)
-		if view.filterMenu == filter {
+		if view.filterMenu == filter && view.filterOpen {
 			view.filterMenu = sessionLogFilterNone
+			view.filterOpen = false
 		} else {
 			view.filterMenu = filter
+			view.filterOpen = true
 		}
-		return true
-	case hitSessionLogsFilterDismiss:
-		view.filterMenu = sessionLogFilterNone
 		return true
 	case hitSessionLogsFavoriteFilter:
 		view.favoriteOnly = !view.favoriteOnly
@@ -324,6 +495,9 @@ func (state *State) clickSessionLogs(id ui.ID) bool {
 		return true
 	case hitSessionLogsDelete:
 		state.askDeleteSessionLog()
+		return true
+	case hitSessionLogsOpenRecording:
+		state.chooseRecording()
 		return true
 	case hitSessionLogsClearFavorite:
 		state.askClearSessionLogs(false)
@@ -341,167 +515,72 @@ func (state *State) clickSessionLogs(id ui.ID) bool {
 		state.closeSessionLogDetail()
 		return true
 	case hitSessionLogsLive:
-		state.jumpToLiveSession()
+		state.reopenSessionLogRecord(view.selected)
 		return true
+	case hitSessionLogsCopy:
+		state.copySessionLogMetadata(view.selected)
+		return true
+	case hitSessionLogsLocate:
+		state.locateSessionLogHost(view.selected)
+		return true
+	}
+	if column, ok := id.In(hitSessionLogsSortHeader); ok {
+		state.toggleSessionLogHeaderSort(column)
+		return true
+	}
+	if index, ok := id.In(hitSessionLogsRowFavorite); ok {
+		if index >= 0 && index < len(view.page) {
+			state.toggleSessionLogFavoriteID(view.page[index].id)
+			return true
+		}
 	}
 	if view.filterMenu != sessionLogFilterNone {
 		if index, ok := id.In(hitSessionLogsFilterList); ok {
 			state.chooseSessionLogFilter(index)
 			return true
 		}
-		// A press anywhere else belongs to the page again; the popup closes as
-		// any workbench menu does.
+		// A press anywhere else belongs to the page again; a page menu closes
+		// itself on a press away, and the declaration clears the filter.
 		view.filterMenu = sessionLogFilterNone
+		view.filterOpen = false
 		return true
-	}
-	if index, ok := id.In(hitSessionLogsRowList); ok {
-		if index >= 0 && index < len(view.page) {
-			state.selectSessionLogRecord(view.page[index].id)
-			return true
-		}
-		return false
 	}
 	return false
 }
 
-// sessionLogsKey handles the page's keys: Escape, row activation, a row's
-// context keys and the scrolling keys of the two lists. Arrow keys walk the rows
-// so the timeline stays reachable without tabbing through every record.
-func (state *State) sessionLogsKey(event ui.KeyEvent) (ui.EventResult, bool) {
+// sessionLogsKey handles the page's keys: Escape, and Delete on a row or on the
+// open record. The record list and the event list are page controls, so their
+// arrows, page keys, Home and End are the page's, routed before this handler.
+func (state *State) sessionLogsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	view := &state.sessionLogs.view
 	if state.modal != modalNone || state.activeSection != sectionSessionLogs || event.Repeat {
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
-	if event.Key == ui.KeyEscape {
+	if event.Key == gfx.KeyEscape {
 		switch {
-		case view.filterMenu != sessionLogFilterNone:
-			view.filterMenu = sessionLogFilterNone
-			return ui.EventResult{Handled: true, Repaint: true}, true
+		case view.moreMenu:
+			view.moreMenu = false
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSessionLogsMore, FocusVisible: true}, true
 		case event.Target == hitSessionLogsSearch && view.search.RuneCount() > 0:
 			state.clearSessionLogSearch()
-			return ui.EventResult{Handled: true, Repaint: true}, true
+			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case view.detailOpen:
 			state.closeSessionLogDetail()
-			return ui.EventResult{Handled: true, Repaint: true, Focus: view.focusPending, FocusVisible: true}, true
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: view.focusPending, FocusVisible: true}, true
 		}
-		return ui.EventResult{}, false
+		return gfx.EventResult{}, false
 	}
-	if index, ok := event.Target.In(hitSessionLogsRowList); ok && index >= 0 && index < len(view.page) {
-		switch event.Key {
-		case ui.KeyEnter, ui.KeySpace:
-			state.selectSessionLogRecord(view.page[index].id)
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		case ui.KeyDelete:
-			state.selectSessionLogRecord(view.page[index].id)
+	if event.Key == gfx.KeyDelete {
+		if index, ok := event.Target.In(view.rowScope); ok && view.rowScope != (gfx.Scope(0)) &&
+			index >= 0 && index < len(view.items) && view.items[index].row >= 0 {
+			state.selectSessionLogRecord(view.page[view.items[index].row].id)
 			state.askDeleteSessionLog()
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		case ui.KeyUp, ui.KeyDown:
-			next := index - 1
-			if event.Key == ui.KeyDown {
-				next = index + 1
-			}
-			if next >= 0 && next < len(view.page) {
-				return ui.EventResult{Handled: true, Repaint: true, Focus: hitSessionLogsRowList.At(next), FocusVisible: true}, true
-			}
-			return ui.EventResult{Handled: true}, true
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		if view.selected != "" {
+			state.askDeleteSessionLog()
+			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}
-	if event.Key == ui.KeyDelete && view.selected != "" {
-		state.askDeleteSessionLog()
-		return ui.EventResult{Handled: true, Repaint: true}, true
-	}
-	if event.Target == hitSessionLogsScroll {
-		if _, y, ok := state.sessionLogsTableArea().ScrollForKey(0, view.scrollRows, event.Key, sessionLogEventHeight+14); ok {
-			view.scrollRows = y
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		}
-	}
-	if event.Target == hitSessionLogsEventsScroll {
-		if _, y, ok := state.sessionLogsEventsArea().ScrollForKey(0, view.scrollEvents, event.Key, sessionLogEventHeight); ok {
-			view.scrollEvents = y
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		}
-	}
-	return ui.EventResult{}, false
-}
-
-// sessionLogsTableArea is the record list's scroll geometry. Paint records where
-// it painted the body; before the first paint the area is empty and inert.
-func (state *State) sessionLogsTableArea() components.ScrollArea {
-	view := &state.sessionLogs.view
-	rowHeight := components.TableRowHeight(state.Theme())
-	return components.BeginScrollArea(nil, state.Theme(), view.tableBody,
-		ui.Size{Width: view.tableBody.Width, Height: float32(len(view.page)) * rowHeight}).Offset(0, view.scrollRows)
-}
-
-// sessionLogsEventsArea is the detail panel's event list geometry.
-func (state *State) sessionLogsEventsArea() components.ScrollArea {
-	view := &state.sessionLogs.view
-	return components.BeginScrollArea(nil, state.Theme(), view.eventsBody,
-		ui.Size{Width: view.eventsBody.Width, Height: float32(len(view.detail.events)) * sessionLogEventHeight}).Offset(0, view.scrollEvents)
-}
-
-// scrollSessionLogs moves the list under the pointer, or the event list of an
-// open detail panel. The page behind an open filter menu stays still.
-func (state *State) scrollSessionLogs(event ui.ScrollEvent) ui.EventResult {
-	view := &state.sessionLogs.view
-	if state.modal != modalNone || state.activeSection != sectionSessionLogs {
-		return ui.EventResult{}
-	}
-	if view.filterMenu != sessionLogFilterNone {
-		return ui.EventResult{Handled: true}
-	}
-	if pointInRect(event.X, event.Y, view.eventsBody) {
-		before := view.scrollEvents
-		maximum := state.sessionLogsEventsArea().Geometry().MaxOffsetY
-		view.scrollEvents = min(max(0, before+event.DeltaY), maximum)
-		return ui.EventResult{Handled: true, Repaint: view.scrollEvents != before}
-	}
-	if pointInRect(event.X, event.Y, view.tableBody) {
-		before := view.scrollRows
-		maximum := state.sessionLogsTableArea().Geometry().MaxOffsetY
-		view.scrollRows = min(max(0, before+event.DeltaY), maximum)
-		return ui.EventResult{Handled: true, Repaint: view.scrollRows != before}
-	}
-	return ui.EventResult{}
-}
-
-// sessionLogsPointer drags the scrollbar of either list.
-func (state *State) sessionLogsPointer(event ui.PointerEvent) (ui.EventResult, bool) {
-	view := &state.sessionLogs.view
-	if state.activeSection != sectionSessionLogs || state.modal != modalNone {
-		return ui.EventResult{}, false
-	}
-	if view.dragging != sessionLogDragNone {
-		switch event.Kind {
-		case ui.PointerMove, ui.PointerUp:
-			rows := view.dragging == sessionLogDragRows
-			if rows {
-				view.scrollRows = state.sessionLogsTableArea().Geometry().VerticalOffsetForThumb(event.Y - view.dragGrab)
-			} else {
-				view.scrollEvents = state.sessionLogsEventsArea().Geometry().VerticalOffsetForThumb(event.Y - view.dragGrab)
-			}
-			if event.Kind == ui.PointerUp {
-				view.dragging = sessionLogDragNone
-			}
-			return ui.EventResult{Handled: true, Repaint: true}, true
-		case ui.PointerExit:
-			view.dragging = sessionLogDragNone
-		}
-		return ui.EventResult{Handled: true}, true
-	}
-	if event.Kind != ui.PointerDown || event.Button != ui.PointerButtonPrimary {
-		return ui.EventResult{}, false
-	}
-	switch event.Target {
-	case hitSessionLogsThumb:
-		view.dragging = sessionLogDragRows
-		view.dragGrab = event.Y - state.sessionLogsTableArea().Geometry().VerticalThumb.Y
-		return ui.EventResult{Handled: true, Focus: hitSessionLogsScroll}, true
-	case hitSessionLogsEventsThumb:
-		view.dragging = sessionLogDragEvents
-		view.dragGrab = event.Y - state.sessionLogsEventsArea().Geometry().VerticalThumb.Y
-		return ui.EventResult{Handled: true, Focus: hitSessionLogsEventsScroll}, true
-	}
-	return ui.EventResult{}, false
+	return gfx.EventResult{}, false
 }

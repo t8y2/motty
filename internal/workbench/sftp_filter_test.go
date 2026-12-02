@@ -3,13 +3,15 @@ package workbench
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -55,10 +57,10 @@ func TestSFTPFilterMatchesCaseAndUnicodeAndHighlightsTheMatch(t *testing.T) {
 		t.Fatalf("Unicode filter rows=%v, range=%d:%d", rowNames(view.rows), view.rows[0].matchStart, view.rows[0].matchEnd)
 	}
 
-	var canvas ui.Canvas
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	filter, ok := hitByID(&canvas, contextID(hitSFTPFilter))
-	if !ok || filter.Role != ui.RoleTextField || filter.Label != state.messages.Tools.FilesFilterLabel {
+	if !ok || filter.Role != gfx.RoleTextField || filter.Label != state.messages.Tools.FilesFilterLabel {
 		t.Fatalf("filter hit=%+v, present=%v", filter, ok)
 	}
 	foundAccent := false
@@ -128,19 +130,36 @@ func TestSFTPFilterRefreshesTheCompleteListingWhileFiltered(t *testing.T) {
 
 func TestSFTPFilterShortcutUsesTheFileListFocusAndLeavesTerminalFindAlone(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
-	find := state.shortcuts.chords[shortcutFind]
-	result := state.Shortcut(ui.KeyEvent{
-		Target: contextID(hitSFTPEntryList.At(0)), Modifiers: find.Modifiers, Text: string(find.Key),
+	find := state.shortcuts.chords.Chord(shortcutFind)
+	result := state.Shortcut(gfx.KeyEvent{
+		Target: contextID(hitSFTPEntryList.At(0)), Modifiers: find.Modifiers, Text: string(find.Char),
 	})
 	if !result.Handled || result.Focus != contextID(hitSFTPFilter) || !session.files.active().filterOpen || session.term.find.open {
 		t.Fatalf("file-list find result=%+v filter=%v terminal=%v", result, session.files.active().filterOpen, session.term.find.open)
 	}
 
-	result = state.Shortcut(ui.KeyEvent{
-		Target: contextID(hitTerminalList.At(int(session.ID))), Modifiers: find.Modifiers, Text: string(find.Key),
+	result = state.Shortcut(gfx.KeyEvent{
+		Target: contextID(terminalTestHit(state, session)), Modifiers: find.Modifiers, Text: string(find.Char),
 	})
 	if !result.Handled || result.Focus != hitTerminalFindField || !session.term.find.open {
 		t.Fatalf("terminal find result=%+v open=%v", result, session.term.find.open)
+	}
+}
+
+func TestSFTPFilterShortcutSelectsTheRetainedQuery(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	replaceSFTPFilter(t, state, session, false, "notes")
+	folder := session.files.active()
+	folder.filterEditor.SetSelection(text.Range{Start: 0, End: 0})
+	find := state.shortcuts.chords.Chord(shortcutFind)
+	result := state.Shortcut(gfx.KeyEvent{
+		Target: contextID(hitSFTPEntryList.At(0)), Modifiers: find.Modifiers, Text: string(find.Char),
+	})
+	if !result.Handled || result.Focus != contextID(hitSFTPFilter) {
+		t.Fatalf("file-list find result=%+v", result)
+	}
+	if selected := folder.filterInputEditor().Selection(); selected.Start != 0 || selected.End != folder.filterInputEditor().RuneCount() {
+		t.Fatalf("filter selection = %+v, want all %d runes", selected, folder.filterInputEditor().RuneCount())
 	}
 }
 
@@ -163,12 +182,12 @@ func TestSFTPHiddenLocalDefaultsOffAndToggleHasVisibleState(t *testing.T) {
 	if view.lfolder.showHidden || fmt.Sprint(rowNames(view.lfolder.rows)) != "[visible.txt]" || len(view.lfolder.allRows) != 3 {
 		t.Fatalf("local hidden default=%v rows=%v complete=%v", view.lfolder.showHidden, rowNames(view.lfolder.rows), rowNames(view.lfolder.allRows))
 	}
-	assertSFTPHiddenToggleLabel(t, state, state.messages.Tools.FilesShowHidden)
-	state.Click(contextID(hitSFTPHeaderHidden))
+	assertSFTPHiddenToggle(t, state)
+	state.Click(hitSFTPHiddenToggle)
 	if !view.lfolder.showHidden || len(view.lfolder.rows) != 3 {
 		t.Fatalf("shown hidden=%v rows=%v", view.lfolder.showHidden, rowNames(view.lfolder.rows))
 	}
-	assertSFTPHiddenToggleLabel(t, state, state.messages.Tools.FilesHideHidden)
+	assertSFTPHiddenToggle(t, state)
 	clickSFTPLocalRow(t, state, view, ".secret")
 	state.Click(hitSFTPHiddenToggle)
 	if view.lfolder.showHidden || selectedSFTPCount(view) != 0 || fmt.Sprint(rowNames(view.lfolder.rows)) != "[visible.txt]" {
@@ -220,20 +239,41 @@ func TestSFTPHiddenRemoteDefaultsOnAndStaysIndependentWithoutIO(t *testing.T) {
 	}
 }
 
-func assertSFTPHiddenToggleLabel(t *testing.T, state *State, want string) {
+func TestSFTPHiddenChoiceSurvivesRestart(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	// A server lists its dotfiles until the user hides them.
+	state.Click(hitSFTPHiddenToggle)
+	if session.files.sftpFolder.showHidden {
+		t.Fatal("the server pane did not hide dotfiles")
+	}
+	openLocalPane(t, state, session, localFixture(t))
+	if session.files.lfolder.showHidden {
+		t.Fatal("the local pane did not start with dotfiles hidden")
+	}
+	state.Click(hitSFTPHiddenToggle)
+	if !session.files.lfolder.showHidden {
+		t.Fatal("the local pane did not show dotfiles")
+	}
+
+	restored := newTestState(t, state.options)
+	if restored.sftpShowHidden || !restored.sftpLocalShowHidden {
+		t.Fatalf("restored choices: server show=%v local show=%v", restored.sftpShowHidden, restored.sftpLocalShowHidden)
+	}
+	w := restored.newSFTPWindow(session)
+	if w.view.sftpFolder.showHidden || !w.view.lfolder.showHidden {
+		t.Fatalf("a new window opened server show=%v local show=%v", w.view.sftpFolder.showHidden, w.view.lfolder.showHidden)
+	}
+}
+
+// assertSFTPHiddenToggle checks the panel's hidden-files toggle: it is on the
+// bar whether or not hidden entries show, and keeps one name in both states.
+func assertSFTPHiddenToggle(t *testing.T, state *State) {
 	t.Helper()
-	var canvas ui.Canvas
-	if want == state.messages.Tools.FilesShowHidden {
-		state.Click(contextID(hitSFTPHeaderMore))
-	}
-	state.Paint(&canvas, ui.Size{Width: 1400, Height: 900})
-	id := contextID(hitSFTPHiddenToggle)
-	if want == state.messages.Tools.FilesShowHidden {
-		id = contextID(hitSFTPHeaderHidden)
-	}
-	hit, ok := hitByID(&canvas, id)
-	if !ok || hit.Label != want {
-		t.Fatalf("hidden toggle=%+v, present=%v, want label %q", hit, ok, want)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	hit, ok := hitByID(&canvas, contextID(hitSFTPHiddenToggle))
+	if !ok || hit.Label != state.messages.Tools.FilesShowHidden {
+		t.Fatalf("hidden toggle=%+v, present=%v, want label %q", hit, ok, state.messages.Tools.FilesShowHidden)
 	}
 }
 
@@ -291,7 +331,7 @@ func TestSFTPFilterKeepsVisibleSelectionAndDropsHiddenRows(t *testing.T) {
 	})
 	folder := &view.sftpFolder
 	folder.selectRow(0, 0)
-	folder.selectRow(len(folder.rows)-1, ui.ModifierShift)
+	folder.selectRow(len(folder.rows)-1, gfx.ModifierShift)
 	replaceSFTPFilter(t, state, session, false, "beta")
 	if len(view.rows) != 1 || view.rows[0].entry.Name != "beta.txt" {
 		t.Fatalf("filtered rows = %v", rowNames(view.rows))
@@ -316,8 +356,8 @@ func TestSFTPHeaderOverflowUsesMoreMenuForSecondaryFolderControls(t *testing.T) 
 	if _, ok := hitByID(canvas, contextID(hitSFTPFilterToggle)); ok {
 		t.Fatal("filter toggle still consumes the narrow header")
 	}
-	if _, ok := hitByID(canvas, contextID(hitSFTPHiddenToggle)); ok {
-		t.Fatal("disabled hidden toggle still consumes the narrow header")
+	if _, ok := hitByID(canvas, contextID(hitSFTPHiddenToggle)); !ok {
+		t.Fatal("the hidden-files toggle left the narrow header")
 	}
 	if !containsCanvasText(canvas, state.messages.SFTPFiles) {
 		t.Fatal("file panel title was clipped out of the narrow header")
@@ -325,28 +365,36 @@ func TestSFTPHeaderOverflowUsesMoreMenuForSecondaryFolderControls(t *testing.T) 
 
 	state.Click(contextID(hitSFTPHeaderMore))
 	canvas, _ = paintedTexts(state)
-	if _, ok := hitByID(canvas, contextID(hitSFTPHeaderFilter)); !ok {
+	if !containsCanvasHitLabel(canvas, gfx.RoleMenuItem, state.messages.Tools.FilesFilterLabel) {
 		t.Fatal("more menu has no filter action")
 	}
-	if _, ok := hitByID(canvas, contextID(hitSFTPHeaderHidden)); !ok {
-		t.Fatal("more menu has no hidden-file action")
+	if containsCanvasHitLabel(canvas, gfx.RoleMenuItem, state.messages.Tools.FilesShowHidden) {
+		t.Fatal("more menu repeats the hidden-files toggle on the bar")
 	}
 	state.Click(contextID(hitSFTPHeaderFilter))
 	if !session.files.sftpFolder.filterOpen {
 		t.Fatal("more menu filter action did not open the filter")
 	}
-	state.Click(contextID(hitSFTPHeaderMore))
-	state.Click(contextID(hitSFTPHeaderHidden))
+	state.Click(contextID(hitSFTPHiddenToggle))
 	if !session.files.sftpFolder.showHidden {
-		t.Fatal("more menu hidden-file action did not enable hidden entries")
+		t.Fatal("the hidden-files toggle did not enable hidden entries")
 	}
 	canvas, _ = paintedTexts(state)
 	if _, ok := hitByID(canvas, contextID(hitSFTPHiddenToggle)); !ok {
-		t.Fatal("enabled hidden state is not visible in the header")
+		t.Fatal("the hidden-files toggle left the header once pressed")
 	}
 }
 
-func containsCanvasText(canvas *ui.Canvas, value string) bool {
+func containsCanvasHitLabel(canvas *gfx.Canvas, role gfx.Role, label string) bool {
+	for _, hit := range canvas.Hits() {
+		if hit.Role == role && strings.HasPrefix(hit.Label, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsCanvasText(canvas *gfx.Canvas, value string) bool {
 	for _, text := range canvas.Texts() {
 		if text.Value == value {
 			return true
@@ -373,7 +421,9 @@ func TestSFTPFilterEscapeClearsThenClosesWithoutClosingThePanel(t *testing.T) {
 		return ok && context.Open && context.Kind == layoutcore.ContextSFTP
 	}
 
-	result := state.Key(ui.KeyEvent{Target: contextID(hitSFTPFilter), Key: ui.KeyEscape})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	result := state.Key(gfx.KeyEvent{Target: contextID(hitSFTPFilter), Key: gfx.KeyEscape})
 	if !result.Handled || !panelOpen() {
 		t.Fatalf("Escape in the filter closed the panel: %+v", result)
 	}
@@ -385,11 +435,82 @@ func TestSFTPFilterEscapeClearsThenClosesWithoutClosingThePanel(t *testing.T) {
 		t.Fatalf("focus left the filter: %v", result.Focus)
 	}
 
-	result = state.Key(ui.KeyEvent{Target: contextID(hitSFTPFilter), Key: ui.KeyEscape})
+	result = state.Key(gfx.KeyEvent{Target: contextID(hitSFTPFilter), Key: gfx.KeyEscape})
 	if !result.Handled || !panelOpen() || view.sftpFolder.filterOpen {
 		t.Fatalf("second Escape did not close the filter or closed the panel: %+v open=%v", result, view.sftpFolder.filterOpen)
 	}
-	if result.Focus != contextID(hitSFTPEntryList.At(0)) {
+	if result.Focus != sftpListRowID(t, view.active(), 0) {
 		t.Fatalf("closing the filter left focus at %v, want the first file", result.Focus)
+	}
+}
+
+func TestSFTPFilterShortcutIgnoresMountedPaneAndEmptyContextPanelWithoutFiles(t *testing.T) {
+	world, options := newWorld(t)
+	first := newTestState(t, options)
+	openHost(first)
+	openHostInSplit(t, first, 2, layoutcore.Horizontal)
+	first.save()
+
+	state := newTestState(t, options)
+	panes := state.Panes(nil)
+	if len(panes) != 2 {
+		t.Fatalf("restored panes = %+v", panes)
+	}
+	restored, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !restored.restored || restored.files != nil {
+		t.Fatalf("setup: active restored session=%v files=%v", ok, restored.files)
+	}
+	var livePane Pane
+	for _, pane := range panes {
+		if uint32(pane.SessionID) != restored.ID {
+			livePane = pane
+		}
+	}
+	live, _ := state.sessionByIDPointer(uint32(livePane.SessionID))
+	state.reconnect(live)
+	liveConn := world.conns[len(world.conns)-1]
+	liveConn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	liveConn.shell(t).say("ready")
+	state.Wake()
+
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	driver := paneDriver(t, state, size)
+
+	clickPanePage(t, state, driver, size, restored)
+	retryID := pagedIdentity(state, restored, hitConnRetry)
+	if got := driver.Snapshot().Focused; got != retryID {
+		t.Fatalf("focused = %v, want mounted retry button %v", got, retryID)
+	}
+	if decoded, local, ok := state.decodePaneHit(retryID); !ok || decoded != restored || local != hitConnRetry {
+		t.Fatalf("decodePaneHit(%v) = (%v, %v, %v), want (%v, %v, true)", retryID, decoded, local, ok, restored, hitConnRetry)
+	}
+
+	find := state.shortcuts.chords.Chord(shortcutFind)
+	result := state.Shortcut(gfx.KeyEvent{
+		Target: retryID, Modifiers: find.Modifiers, Text: string(find.Char),
+	})
+	if !result.Handled {
+		t.Fatalf("Ctrl+F on mounted retry button result = %+v, want handled no-op", result)
+	}
+	if restored.files != nil {
+		t.Fatal("Ctrl+F unexpectedly initialized SFTP files on restored pane")
+	}
+
+	// Also cover the empty docked SFTP context panel before files exist.
+	if err := state.deck.SetContext(state.deck.ActiveWorkspace(), layoutcore.ContextState{
+		Kind: layoutcore.ContextSFTP, Open: true, Width: layoutcore.DefaultContextWidth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if state.contextPanelScope.IsZero() {
+		t.Fatal("setup: empty context panel did not record its scope")
+	}
+	emptyPanelHit := tree.ID(state.contextPanelScope, "empty-panel-action")
+	if _, handled := state.sftpFilterShortcut(emptyPanelHit); handled {
+		t.Fatal("sftpFilterShortcut handled a hit inside an empty context panel without files")
 	}
 }

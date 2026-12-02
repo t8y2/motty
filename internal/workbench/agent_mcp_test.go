@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -38,12 +39,15 @@ type agentServer struct {
 	root     string
 	port     uint16
 
-	mu          sync.Mutex
-	connections int // authenticated connections accepted so far
-	active      int // and how many are open now
-	commands    []string
-	conns       []*ssh.ServerConn
-	group       sync.WaitGroup
+	mu             sync.Mutex
+	connections    int // authenticated connections accepted so far
+	active         int // and how many are open now
+	commands       []string
+	conns          []*ssh.ServerConn
+	group          sync.WaitGroup
+	stallSFTP      chan struct{}
+	commandHandler func(ssh.Channel, string, <-chan struct{})
+	refuseSFTP     bool
 }
 
 func startAgentServer(t *testing.T) *agentServer {
@@ -159,7 +163,7 @@ func (server *agentServer) session(channel ssh.Channel, requests <-chan *ssh.Req
 			}()
 		case "subsystem":
 			var payload struct{ Name string }
-			if ssh.Unmarshal(request.Payload, &payload) != nil || payload.Name != "sftp" {
+			if ssh.Unmarshal(request.Payload, &payload) != nil || payload.Name != "sftp" || server.refuseSFTP {
 				request.Reply(false, nil)
 				continue
 			}
@@ -167,6 +171,14 @@ func (server *agentServer) session(channel ssh.Channel, requests <-chan *ssh.Req
 			running.Add(1)
 			go func() {
 				defer running.Done()
+				if server.stallSFTP != nil {
+					select {
+					case server.stallSFTP <- struct{}{}:
+					default:
+					}
+					<-closed
+					return
+				}
 				files, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(server.root))
 				if err == nil {
 					_ = files.Serve()
@@ -182,6 +194,10 @@ func (server *agentServer) session(channel ssh.Channel, requests <-chan *ssh.Req
 }
 
 func (server *agentServer) run(channel ssh.Channel, command string, closed <-chan struct{}) {
+	if server.commandHandler != nil && !strings.HasPrefix(command, "printf 'kernel=") {
+		server.commandHandler(channel, command, closed)
+		return
+	}
 	status := uint32(0)
 	switch command {
 	case "echo hello":
@@ -300,6 +316,13 @@ func TestAgentHostsAreOnlyTheOnesOpenedToAgents(t *testing.T) {
 	other.ID, other.CatalogID, other.Label = 2, "host_db", "db"
 	world.catalog.hosts = append(world.catalog.hosts, other)
 	backend := world.backend()
+	hosts, err := backend.Hosts(context.Background())
+	if err != nil || len(hosts) != 1 || hosts[0].ID != "host_web" || hosts[0].Title != "web" {
+		t.Fatalf("authorized hosts = %+v, %v", hosts, err)
+	}
+	if connections, _ := world.server.counts(); connections != 0 {
+		t.Fatalf("listing hosts opened %d SSH connections", connections)
+	}
 
 	sessions, _ := backend.Sessions(context.Background())
 	if len(sessions) != 1 || sessions[0].ID != "host_web" || sessions[0].Title != "web" || !sessions[0].Ready {
@@ -317,6 +340,245 @@ func TestAgentHostsAreOnlyTheOnesOpenedToAgents(t *testing.T) {
 	}
 	if result, err := backend.Exec(context.Background(), tools.TerminalExecArgs{Command: "echo hello"}); err != nil || result.Output != "hello\n" {
 		t.Fatalf("by default: %+v, %v", result, err)
+	}
+}
+
+// TestListHostsSeesAHostCreatedAfterStart covers a client that keeps the server
+// running for days: a host created in Motty after the server started is listed
+// and usable without restarting the client, and the hosts already known keep
+// their run-local numbers.
+func TestListHostsSeesAHostCreatedAfterStart(t *testing.T) {
+	world := newAgentWorld(t)
+	other := savedHost{ID: "host_old", Label: "old", Address: "127.0.0.1", User: "ops", Port: world.server.port, savedTransport: savedTransport{Authentication: "password"}}
+	saveAgentHosts(t, world, []savedHost{other}, []string{"host_old"})
+	catalog, err := readAgentCatalog(world.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newAgentBackend(catalog, world.options.withDefaults())
+	t.Cleanup(backend.Close)
+	list := func() string {
+		return (gate.Gate{Backend: backend}).Run(context.Background(), tools.NameListHosts, []byte(`{}`)).Text
+	}
+	if got := list(); !strings.Contains(got, "host_old") || strings.Contains(got, "host_web") {
+		t.Fatalf("before the new host exists, list_hosts = %q", got)
+	}
+	oldNumber := backend.snapshot().hosts[0].ID
+
+	web := savedHost{ID: "host_web", Label: "web", Address: "127.0.0.1", User: "ops", Port: world.server.port, savedTransport: savedTransport{Authentication: "password"}}
+	// The new record is saved ahead of the old one, so numbering by position
+	// would give it the old host's number.
+	saveAgentHosts(t, world, []savedHost{web, other}, []string{"host_web", "host_old"})
+	if got := list(); !strings.Contains(got, "host_web: web ") || !strings.Contains(got, "host_old") {
+		t.Fatalf("after a host is created, list_hosts = %q", got)
+	}
+	for _, host := range backend.snapshot().hosts {
+		if host.CatalogID == "host_old" && host.ID != oldNumber {
+			t.Fatalf("a known host was renumbered from %d to %d", oldNumber, host.ID)
+		}
+	}
+	if _, err := backend.Exec(context.Background(), tools.TerminalExecArgs{Session: "host_web", Command: "echo hello"}); err != nil {
+		t.Fatalf("the host created after start cannot run a command: %v", err)
+	}
+}
+
+func TestAgentHostListEmptyWithoutPermission(t *testing.T) {
+	world := newAgentWorld(t)
+	world.catalog.agentHosts = nil
+	backend := world.backend()
+	result := (gate.Gate{Backend: backend}).Run(context.Background(), tools.NameListHosts, []byte(`{}`))
+	if result.IsError || result.Text != "no hosts are open to agents" {
+		t.Fatalf("list_hosts = %+v", result)
+	}
+	if connections, _ := world.server.counts(); connections != 0 {
+		t.Fatalf("listing hosts opened %d SSH connections", connections)
+	}
+}
+
+// TestListHostsFollowsTheSavedState keeps the server's host list in step with
+// the saved state: a host the user opens to agents in Motty while the server is
+// running is listed without restarting the client's server, and a host closed
+// again drops out.
+func TestListHostsFollowsTheSavedState(t *testing.T) {
+	world := newAgentWorld(t)
+	saveAgentState(t, world, false)
+	catalog, err := readAgentCatalog(world.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newAgentBackend(catalog, world.options.withDefaults())
+	t.Cleanup(backend.Close)
+	list := func() string {
+		return (gate.Gate{Backend: backend}).Run(context.Background(), tools.NameListHosts, []byte(`{}`)).Text
+	}
+	if got := list(); got != "no hosts are open to agents" {
+		t.Fatalf("before a host is opened, list_hosts = %q", got)
+	}
+	saveAgentState(t, world, true)
+	if got := list(); !strings.Contains(got, "host_web: web ") {
+		t.Fatalf("after a host is opened, list_hosts = %q, want it to list host_web", got)
+	}
+	if _, err := backend.resolve("host_web"); err != nil {
+		t.Fatalf("the newly opened host cannot be resolved: %v", err)
+	}
+	if _, err := backend.Exec(context.Background(), tools.TerminalExecArgs{Session: "host_web", Command: "echo hello"}); err != nil {
+		t.Fatalf("the newly opened host cannot run a command: %v", err)
+	}
+	saveAgentState(t, world, false)
+	if got := list(); got != "no hosts are open to agents" {
+		t.Fatalf("after a host is closed, list_hosts = %q", got)
+	}
+	if _, err := backend.resolve("host_web"); err == nil {
+		t.Fatal("a host closed to agents still resolves")
+	}
+	if len(backend.entries) != 0 {
+		t.Fatalf("a host closed to agents kept %d connections", len(backend.entries))
+	}
+
+	// A call already using a connection keeps it to the end of that call: the
+	// connection is only closed once the last use releases it, so the read in
+	// progress never sees it drop underneath.
+	saveAgentState(t, world, true)
+	backend.RefreshPermissions(context.Background())
+	held, err := backend.acquire(context.Background(), "host_web")
+	if err != nil {
+		t.Fatalf("the reopened host cannot be acquired: %v", err)
+	}
+	saveAgentState(t, world, false)
+	backend.RefreshPermissions(context.Background())
+	backend.currentHosts()
+	held.mu.Lock()
+	keptConnection, revoked := held.conn != nil, held.revoked
+	held.mu.Unlock()
+	if !keptConnection || !revoked {
+		t.Fatalf("a connection in use was closed under its call: conn=%v revoked=%v", keptConnection, revoked)
+	}
+	held.release()
+	held.mu.Lock()
+	closed := held.conn == nil
+	held.mu.Unlock()
+	if !closed {
+		t.Fatal("the connection stayed open after its last use ended")
+	}
+
+	// Listings and state changes come from different goroutines in the app, so
+	// they must not race while the file is rewritten under them.
+	var group sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for round := 0; round < 5; round++ {
+				list()
+			}
+		}()
+	}
+	for round := 0; round < 5; round++ {
+		saveAgentState(t, world, round%2 == 0)
+	}
+	group.Wait()
+}
+
+// TestClosingAHostCancelsItsJobsAndTransfers checks a host closed to agents does
+// not keep running background work: its jobs and transfers are canceled, not
+// just left to finish.
+func TestClosingAHostCancelsItsJobsAndTransfers(t *testing.T) {
+	world := newAgentWorld(t)
+	saveAgentState(t, world, true)
+	catalog, err := readAgentCatalog(world.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newAgentBackend(catalog, world.options.withDefaults())
+	t.Cleanup(backend.Close)
+	host := backend.snapshot().hosts[0]
+	entry := &agentEntry{backend: backend, host: host}
+	backend.entries[host.CatalogID] = entry
+	jobCanceled, transferCanceled := false, false
+	backend.jobs = map[string]*agentJob{"job": {entry: entry, cancel: func() { jobCanceled = true }}}
+	backend.transfers = []*agentTransfer{{value: gate.Transfer{Session: host.CatalogID}, cancel: func() { transferCanceled = true }}}
+
+	saveAgentState(t, world, false)
+	backend.RefreshPermissions(context.Background())
+
+	if !jobCanceled || !transferCanceled {
+		t.Fatalf("a closed host kept its work: job=%v transfer=%v", jobCanceled, transferCanceled)
+	}
+	if len(backend.entries) != 0 {
+		t.Fatalf("a closed host kept %d entries", len(backend.entries))
+	}
+}
+
+// TestWorkIsCanceledEvenWithoutAnEntry checks the cancel pass looks at the new
+// set, not at the entries it dropped: a transfer never writes an entry, and a
+// job can outlive the entry it started on.
+func TestWorkIsCanceledEvenWithoutAnEntry(t *testing.T) {
+	world := newAgentWorld(t)
+	saveAgentState(t, world, true)
+	catalog, err := readAgentCatalog(world.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newAgentBackend(catalog, world.options.withDefaults())
+	t.Cleanup(backend.Close)
+	host := backend.snapshot().hosts[0]
+	jobCanceled, transferCanceled := false, false
+	backend.jobs = map[string]*agentJob{"job": {
+		entry:  &agentEntry{backend: backend, host: host},
+		cancel: func() { jobCanceled = true },
+	}}
+	backend.transfers = []*agentTransfer{{value: gate.Transfer{Session: host.CatalogID}, cancel: func() { transferCanceled = true }}}
+	if len(backend.entries) != 0 {
+		t.Fatal("the test was meant to start with no entry")
+	}
+
+	saveAgentState(t, world, false)
+	backend.RefreshPermissions(context.Background())
+
+	if !jobCanceled || !transferCanceled {
+		t.Fatalf("work with no entry kept running: job=%v transfer=%v", jobCanceled, transferCanceled)
+	}
+}
+
+// TestACorruptStateClosesEveryHost checks an unreadable state is a definite
+// answer: a permission boundary must not fail open just because the file cannot
+// be parsed.
+func TestACorruptStateClosesEveryHost(t *testing.T) {
+	world := newAgentWorld(t)
+	saveAgentState(t, world, true)
+	catalog, err := readAgentCatalog(world.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newAgentBackend(catalog, world.options.withDefaults())
+	t.Cleanup(backend.Close)
+	if len(*backend.permitted.Load()) == 0 {
+		t.Fatal("the test started with no host open")
+	}
+
+	if err := os.WriteFile(world.options.StatePath, []byte("not a config store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend.RefreshPermissions(context.Background())
+	if got := len(*backend.permitted.Load()); got != 0 {
+		t.Fatalf("a corrupt state kept %d hosts open", got)
+	}
+}
+
+// TestOnlyABusyStoreIsATransientFailure keeps the two failures apart by type: a
+// busy store keeps the last set, every other read failure closes every host.
+func TestOnlyABusyStoreIsATransientFailure(t *testing.T) {
+	if !errors.Is(fmt.Errorf("config store: load: %w", configstore.ErrBusy), configstore.ErrBusy) {
+		t.Fatal("a busy store was taken for a definite answer")
+	}
+	for _, err := range []error{
+		configstore.ErrCorrupt,
+		&configstore.TooNewError{Found: "format 9", Supported: "format 8"},
+		errors.New("device values: unexpected end of JSON input"),
+	} {
+		if errors.Is(err, configstore.ErrBusy) {
+			t.Fatalf("%v was taken for a passing error", err)
+		}
 	}
 }
 
@@ -556,16 +818,20 @@ func (w *syncWriter) Write(data []byte) (int, error) {
 // application does, with the host opened to agents.
 func saveAgentState(t *testing.T, world *agentWorld, open bool) {
 	t.Helper()
-	saved := savedState{
-		Hosts: []savedHost{{
-			ID: "host_web", Label: "web", Address: "127.0.0.1", User: "ops", Port: world.server.port,
-			savedTransport: savedTransport{Authentication: "password"},
-		}},
-	}
+	var opened []string
 	if open {
-		saved.AgentHosts = []string{"host_web"}
+		opened = []string{"host_web"}
 	}
-	entries, local, err := splitState(saved, newConfigBase(), nil)
+	saveAgentHosts(t, world, []savedHost{{
+		ID: "host_web", Label: "web", Address: "127.0.0.1", User: "ops", Port: world.server.port,
+		savedTransport: savedTransport{Authentication: "password"},
+	}}, opened)
+}
+
+func saveAgentHosts(t *testing.T, world *agentWorld, hosts []savedHost, opened []string) {
+	t.Helper()
+	saved := savedState{Hosts: hosts, AgentHosts: opened}
+	entries, local, _, err := splitState(saved, newConfigBase(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,16 +852,23 @@ func TestServeAgentMCPOffersReadingUntilTheUserAllowsCommands(t *testing.T) {
 	list := `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
 	hosts := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`
 	run := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"terminal_exec","arguments":{"command":"echo hello"}}}`
+	listHosts := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}`
 
-	replies := serveAgent(t, world.options, initialize, list, hosts, run)
-	if strings.Contains(replies[2], "terminal_exec") || strings.Contains(replies[2], "terminal_read") || strings.Contains(replies[2], "sftp_write") || !strings.Contains(replies[2], "sftp_list") {
+	replies := serveAgent(t, world.options, initialize, list, hosts, run, listHosts)
+	if strings.Contains(replies[2], `"name":"terminal_exec"`) || strings.Contains(replies[2], `"name":"terminal_read"`) || strings.Contains(replies[2], `"name":"sftp_write"`) || !strings.Contains(replies[2], `"name":"sftp_list"`) {
 		t.Errorf("the read-only catalog = %s", replies[2])
+	}
+	if !strings.Contains(replies[2], `"name":"host_resources"`) || !strings.Contains(replies[2], `"name":"host_activity"`) {
+		t.Errorf("the read-only catalog lacks the host status tools: %s", replies[2])
 	}
 	if !strings.Contains(replies[3], "host_web") || !strings.Contains(replies[3], "ops@127.0.0.1") {
 		t.Errorf("list_sessions = %s", replies[3])
 	}
 	if !strings.Contains(replies[4], "unknown tool") {
 		t.Errorf("a command on a read-only server = %s", replies[4])
+	}
+	if !strings.Contains(replies[5], "host_web") || !strings.Contains(replies[5], "ops@127.0.0.1") {
+		t.Errorf("list_hosts = %s", replies[5])
 	}
 	if got := world.server.ran(); len(got) != 0 {
 		t.Fatalf("the read-only server ran %q", got)
@@ -633,9 +906,13 @@ func TestServeAgentMCPServesNoHostThatWasNotOpened(t *testing.T) {
 	world := newAgentWorld(t)
 	saveAgentState(t, world, false)
 	replies := serveAgent(t, world.options,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`)
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}`)
 	if strings.Contains(replies[1], "host_web") {
 		t.Fatalf("a host that was not opened to agents is listed: %s", replies[1])
+	}
+	if !strings.Contains(replies[2], "no hosts are open to agents") || strings.Contains(replies[2], "host_web") {
+		t.Fatalf("list_hosts exposed an unauthorized host: %s", replies[2])
 	}
 }
 
@@ -660,7 +937,7 @@ func TestServeAgentMCPFullAccessRunsCommandsAndChangesFilesOnlyOnAuthorizedHosts
 	// The fixture SSH server records this command; it never executes a shell.
 	run := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"terminal_exec","arguments":{"session":"host_web","command":"rm -rf /tmp/motty-test-only"}}}`
 	replies := serveAgent(t, world.options, list, write, run)
-	if !strings.Contains(replies[1], "sftp_write") || !strings.Contains(replies[1], "sftp_remove") || strings.Contains(replies[1], "terminal_read") {
+	if !strings.Contains(replies[1], `"name":"sftp_write"`) || !strings.Contains(replies[1], `"name":"sftp_remove"`) || strings.Contains(replies[1], `"name":"terminal_read"`) {
 		t.Fatalf("wrong full-access tool catalog: %s", replies[1])
 	}
 	if strings.Contains(replies[2], `"isError":true`) || strings.Contains(replies[4], `"isError":true`) {

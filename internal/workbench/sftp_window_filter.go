@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -18,8 +19,14 @@ func (w *sftpWindow) closeHeaderMenu() {
 	w.view.lfolder.headerMenuOpen, w.view.sftpFolder.headerMenuOpen = false, false
 }
 
-func (w *sftpWindow) targetSide(id ui.ID) (bool, bool) {
+func (w *sftpWindow) targetSide(id gfx.ID) (bool, bool) {
 	for side := range 2 {
+		if _, ok := id.In(sftpWindowBreadcrumbs[side]); ok {
+			return side == 0, true
+		}
+		if id == sftpWindowPathEdit[side] {
+			return side == 0, true
+		}
 		if _, ok := id.In(sftpWindowRecentHits[side]); ok {
 			return side == 0, true
 		}
@@ -28,7 +35,7 @@ func (w *sftpWindow) targetSide(id ui.ID) (bool, bool) {
 		}
 	}
 	switch id {
-	case hitSFTPLocationProfiles, hitSFTPBrowseSync, hitSFTPLocalPlaces, hitSFTPLocalStar:
+	case hitSFTPLocationProfiles, hitSFTPProfileQuick, hitSFTPBrowseSync, hitSFTPLocalPlaces, hitSFTPLocalStar:
 		return true, true
 	case hitSFTPBookmarkList, hitSFTPBookmarkToggle, hitSFTPNewLink, hitSFTPWindowUpload, hitSFTPWindowDownload:
 		return false, true
@@ -37,13 +44,22 @@ func (w *sftpWindow) targetSide(id ui.ID) (bool, bool) {
 		return local, true
 	}
 	for side := range 2 {
+		if id == sftpWindowTreeToggle[side] {
+			return side == 0, true
+		}
+		if _, ok := id.In(sftpWindowTreeRows[side]); ok {
+			return side == 0, true
+		}
+		if _, ok := id.In(sftpWindowTreeDisclosures[side]); ok {
+			return side == 0, true
+		}
 		if _, ok := id.In(sftpWindowSortHits[side]); ok {
 			return side == 0, true
 		}
 		if _, ok := id.In(sftpWindowActions[side]); ok {
 			return side == 0, true
 		}
-		for _, ids := range [][2]ui.ID{sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore, sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden, sftpWindowHeaderHidden, sftpWindowRefresh, sftpWindowUp, sftpWindowNewFolder, sftpWindowBar} {
+		for _, ids := range [][2]gfx.ID{sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore, sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden, sftpWindowRefresh, sftpWindowUp, sftpWindowNewFile, sftpWindowNewFolder, sftpWindowTreeBar} {
 			if id == ids[side] {
 				return side == 0, true
 			}
@@ -60,7 +76,7 @@ func (w *sftpWindow) applyFolderFilter(local bool) {
 	w.ui.offset[sideIndex(local)] = float32(folder.first) * sftpRowHeight
 }
 
-func (w *sftpWindow) clickFilterControl(id ui.ID) bool {
+func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 	if local, ok := w.targetSide(id); ok {
 		w.activeLocal, w.view.local = local, local
 	}
@@ -81,7 +97,6 @@ func (w *sftpWindow) clickFilterControl(id ui.ID) bool {
 			w.cancelDrag()
 			w.activeLocal, w.view.local = local, local
 			folder.headerMenuOpen = true
-			w.ui.headerScroll = components.MenuScroll{}
 			return true
 		case sftpWindowFilterToggle[side]:
 			w.activeLocal, w.view.local = local, local
@@ -91,9 +106,10 @@ func (w *sftpWindow) clickFilterControl(id ui.ID) bool {
 			w.activeLocal, w.view.local = local, local
 			w.owner.openSFTPInEditor(w.view)
 			return true
-		case sftpWindowHidden[side], sftpWindowHeaderHidden[side]:
+		case sftpWindowHidden[side]:
 			w.activeLocal, w.view.local = local, local
 			folder.showHidden = !folder.showHidden
+			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(local)
 			return true
 		case sftpWindowFilterClear[side]:
@@ -106,13 +122,13 @@ func (w *sftpWindow) clickFilterControl(id ui.ID) bool {
 	return false
 }
 
-func (w *sftpWindow) filterEscape(event ui.KeyEvent) (ui.EventResult, bool) {
+func (w *sftpWindow) filterEscape(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	for side, id := range sftpWindowFilter {
 		folder := w.folder(side == 0)
 		if event.Target != id || !folder.filterOpen {
 			continue
 		}
-		result := ui.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}
+		result := gfx.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}
 		if _, composing := folder.filterInputEditor().Composition(); composing || event.Repeat {
 			return result, true
 		}
@@ -123,48 +139,79 @@ func (w *sftpWindow) filterEscape(event ui.KeyEvent) (ui.EventResult, bool) {
 			folder.filterOpen = false
 			result.Focus = sftpWindowList[side]
 			if len(folder.rows) > 0 {
-				result.Focus = sftpWindowRows[side].At(max(0, folder.selected))
+				result.Focus = w.rowID(side, max(0, folder.selected))
 			}
 		}
 		return result, true
 	}
-	return ui.EventResult{}, false
+	return gfx.EventResult{}, false
 }
 
-func (w *sftpWindow) paintHeaderMenu(canvas *ui.Canvas, side int) {
+// headerMenuRows is one pane's More menu as page menu rows: the history the pane
+// can reach, the filters and hidden toggle, and the actions the bar could not fit.
+func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	m, folder, local := w.owner.messages, w.folder(side == 0), side == 0
-	anchor := w.ui.headerAnchor[side]
-	count := 6 + len(folder.history.recent)
-	if label, _ := w.owner.sftpEditorItem(w.view, folder); label != "" {
-		count++
-	}
-	if !local {
-		count++
-	}
-	narrow := w.ui.list[side].Width < 400
-	if !local && narrow {
-		count += 2
-	}
-	bounds := ui.Rect{X: anchor.X + anchor.Width - 224, Y: anchor.Y + anchor.Height + 4, Width: 224, Height: float32(count*32 + 8)}
-	menu := components.BeginDropdownMenu(canvas, w.owner.Theme(), bounds, components.DropdownMenuOptions{Layer: popupLayer, Scope: hitSFTPWindowHeaderDismiss, DismissID: hitSFTPWindowHeaderDismiss, Viewport: ui.Rect{Width: w.ui.size.Width, Height: w.ui.size.Height}, Scroll: &w.ui.headerScroll})
-	w.owner.paintSFTPHistoryMenu(&menu, w.view, local, sftpWindowHistoryBack[side], sftpWindowHistoryForward[side], sftpWindowRecentHits[side])
-	menu.AddItem(components.DropdownMenuItem{ID: sftpWindowFilterToggle[side], Label: m.Tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Selected: folder.filterOpen || folder.filterInputEditor().String() != ""})
-	hiddenIcon, hiddenLabel := uint8(iconEyeOff), m.Tools.FilesShowHidden
-	if folder.showHidden {
-		hiddenIcon, hiddenLabel = iconEye, m.Tools.FilesHideHidden
-	}
-	menu.AddItem(components.DropdownMenuItem{ID: sftpWindowHeaderHidden[side], Label: hiddenLabel, Icon: lucideIcons[hiddenIcon], Selected: folder.showHidden})
-	if label, disabled := w.owner.sftpEditorItem(w.view, folder); label != "" {
-		menu.AddItem(components.DropdownMenuItem{ID: sftpWindowHeaderEditor[side], Label: label, Icon: lucideIcons[iconExternal], Disabled: disabled})
-	}
-	busy := w.browse.pending != nil || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected())
-	menu.AddItem(components.DropdownMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconFolderPlus], Disabled: busy})
-	if !local {
-		menu.AddItem(components.DropdownMenuItem{ID: hitSFTPNewLink, Label: m.Tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
-		if narrow {
-			menu.AddItem(components.DropdownMenuItem{ID: hitSFTPWindowUpload, Label: m.SFTPWindow.Upload, Icon: lucideIcons[iconUpload], Disabled: !w.canTransfer(true)})
-			menu.AddItem(components.DropdownMenuItem{ID: hitSFTPWindowDownload, Label: m.SFTPWindow.Download, Icon: lucideIcons[iconDownload], Disabled: !w.canTransfer(false)})
+	tools := m.Tools
+	var rows menuRows
+	ready := w.owner.sftpNavigationReady(w.view, local)
+	_, canBack := folder.historyTarget(-1)
+	_, canForward := folder.historyTarget(1)
+	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryBack[side], Label: tools.FilesBack, Shortcut: "Alt+Left", Disabled: !ready || !canBack})
+	rows.add(components.ContextMenuItem{ID: sftpWindowHistoryForward[side], Label: tools.FilesForward, Shortcut: "Alt+Right", Disabled: !ready || !canForward})
+	if len(folder.history.recent) > 0 {
+		rows.add(components.ContextMenuItem{Label: tools.FilesRecent, Disabled: true})
+		for index, directory := range folder.history.recent {
+			rows.add(components.ContextMenuItem{ID: sftpWindowRecentHits[side].At(index), Label: directory, Hint: directory, Disabled: !ready, Selected: directory == folder.path})
 		}
 	}
-	menu.End()
+	rows.separate()
+	rows.add(components.ContextMenuItem{ID: sftpWindowFilterToggle[side], Label: tools.FilesFilterLabel, Icon: lucideIcons[iconSearch], Kind: components.ContextMenuCheckbox, Checked: folder.filterOpen || folder.filterInputEditor().String() != ""})
+	if label, disabled := w.owner.sftpEditorItem(w.view, folder); label != "" {
+		rows.add(components.ContextMenuItem{ID: sftpWindowHeaderEditor[side], Label: label, Icon: lucideIcons[iconExternal], Disabled: disabled})
+	}
+	busy := w.browse.pending != nil || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected())
+	rows.add(components.ContextMenuItem{
+		ID:    sftpWindowActions[side].At(sftpWindowActionIndex(hitSFTPCalculateDirectorySize)),
+		Label: m.SFTPWindow.CalculateDirectorySize, Icon: lucideIcons[iconInfo], Disabled: folder.path == "" || !local && w.view.openFiles == nil,
+	})
+	rows.add(components.ContextMenuItem{ID: sftpWindowNewFile[side], Label: m.SFTPNewFile, Icon: lucideIcons[iconSFTPNewFile], Disabled: busy})
+	rows.add(components.ContextMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconSFTPNewDirectory], Disabled: busy})
+	if !local {
+		rows.add(components.ContextMenuItem{ID: hitSFTPNewLink, Label: tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
+		narrow := paneWidth < 400
+		if narrow {
+			rows.add(components.ContextMenuItem{ID: hitSFTPWindowUpload, Label: m.SFTPWindow.Upload, Icon: lucideIcons[iconSFTPUpload], Disabled: !w.canTransfer(true)})
+			rows.add(components.ContextMenuItem{ID: hitSFTPWindowDownload, Label: m.SFTPWindow.Download, Icon: lucideIcons[iconDownload], Disabled: !w.canTransfer(false)})
+		}
+	}
+	return rows
+}
+
+// declareHeaderMenus declares each pane's open More menu over the page, so its
+// backdrop covers the window bar too. The menu hangs off the More button's own
+// box: the page places it from the rectangle the control is laid out at, not the
+// one the declaration can read before layout.
+func (w *sftpWindow) declareHeaderMenus(c ui.C, anchors *[2]ui.Box) {
+	for side := range 2 {
+		folder := w.folder(side == 0)
+		if !folder.headerMenuOpen {
+			continue
+		}
+		if !w.owner.sftpHeaderMenuAvailable(w.view) || !anchors[side].Valid() {
+			folder.headerMenuOpen = false
+			continue
+		}
+		rows := w.headerMenuRows(side, w.ui.panes[side].bounds.Width)
+		w.owner.declareMenuOn(c, &folder.headerMenuOpen, anchors[side], &rows, func(id gfx.ID) {
+			// The menu's rows are the pane's own controls. The filter, its
+			// history and the editor answer to the dispatcher above; the folder
+			// size, New file, New folder, New link, Upload and Download are the
+			// actions the bar's buttons run, so they take the pane's click path.
+			// A page menu takes the press for itself: a row it does not hand on
+			// is a row that does nothing.
+			if !w.clickFilterControl(id) {
+				w.click(id)
+			}
+		})
+	}
 }

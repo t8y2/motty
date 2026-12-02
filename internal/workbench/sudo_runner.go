@@ -1,0 +1,77 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+
+	"motty/internal/localshell"
+	"motty/internal/remotestats"
+	"motty/internal/sshconn"
+)
+
+var errSudoCommandUnavailable = errors.New("sshconn: sudo is unavailable for this connection")
+
+type sudoCommandRunner struct {
+	connection Connection
+	password   string
+}
+
+// commandRunnerFor is where a session's fixed commands run: this computer for a
+// local terminal, the distribution for a WSL terminal (the processes and
+// containers the tools list live there), and the authenticated connection for a
+// server, with the sudo switch applied when it is on.
+func commandRunnerFor(session *Session) sessionRunner {
+	if session.isLocal() {
+		if distro := session.wslDistro(); distro != "" {
+			conn := session.conn.(*localConn) // wslDistro only reports a local connection
+			return remotestats.WSL{Exe: localshell.WSLExecutable(), Distro: distro, User: conn.wslUser}
+		}
+		return remotestats.Local{}
+	}
+	if !session.sudoCommands {
+		return session.conn
+	}
+	return sudoCommandRunner{connection: session.conn, password: session.sudoPassword}
+}
+
+func (runner sudoCommandRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	connection, ok := runner.connection.(interface {
+		RunSudoCommand(context.Context, string, string, int) ([]byte, error)
+	})
+	if !ok {
+		return nil, errSudoCommandUnavailable
+	}
+	return connection.RunSudoCommand(ctx, command, runner.password, limit)
+}
+
+func (runner sudoCommandRunner) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
+	connection, ok := runner.connection.(interface {
+		ExecSudo(context.Context, string, string, int) (sshconn.ExecResult, error)
+	})
+	if !ok {
+		return sshconn.ExecResult{}, errSudoCommandUnavailable
+	}
+	return connection.ExecSudo(ctx, command, runner.password, limit)
+}
+
+func (runner sudoCommandRunner) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	connection, ok := runner.connection.(interface {
+		StreamSudoCommand(context.Context, string, string, int, func([]byte) bool) error
+	})
+	if !ok {
+		return errSudoCommandUnavailable
+	}
+	return connection.StreamSudoCommand(ctx, command, runner.password, limit, line)
+}
+
+// StreamCommandSkippingLongLines keeps a privileged stream alive over a line
+// longer than limit, as the connection's own tolerant stream does.
+func (runner sudoCommandRunner) StreamCommandSkippingLongLines(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	connection, ok := runner.connection.(interface {
+		StreamSudoCommandSkippingLongLines(context.Context, string, string, int, func([]byte) bool) error
+	})
+	if !ok {
+		return errSudoCommandUnavailable
+	}
+	return connection.StreamSudoCommandSkippingLongLines(ctx, command, runner.password, limit, line)
+}

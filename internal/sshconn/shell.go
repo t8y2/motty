@@ -2,14 +2,19 @@ package sshconn
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"motty/internal/buildinfo"
+	"motty/internal/shellkind"
+	"motty/internal/termsize"
 	"motty/internal/x11fwd"
 )
 
@@ -26,15 +31,35 @@ const (
 type ShellConfig struct {
 	// Cols and Rows are the terminal size in cells.
 	Cols, Rows int
+	// PixelWidth and PixelHeight are the text area in device pixels, the pty
+	// window size's own pixel fields. Zero means the terminal has not measured
+	// its font: the server is then told no pixel size rather than a guess.
+	PixelWidth, PixelHeight int
 	// Term is the TERM value. Empty means xterm-256color.
 	Term string
 	// Command starts in this PTY instead of the remote login shell when nonempty.
 	Command string
-	// IntegrateShell enables session-local Bash/Zsh directory reporting. An
-	// unsupported shell keeps the ordinary shell request; Command takes priority.
+	// Sudo starts Command under sudo, for a command that needs a privilege the
+	// login user lacks, such as a container engine's socket. Command must be
+	// nonempty: a login shell is never started this way.
+	Sudo bool
+	// SudoPassword answers sudo's prompt for Sudo; empty is a sudo that asks
+	// for none. Echo is off while it is sent, so it never reaches the host's
+	// shell command line or the terminal, and it is not kept after the command
+	// starts.
+	SudoPassword string
+	// IntegrateShell asks the caller to install folder and prompt reporting in
+	// this shell. A local shell receives a startup wrapper; an SSH shell starts
+	// as a plain login session and the caller injects the hooks afterwards
+	// (UploadIntegration), because a wrapped shell would lose the server's login
+	// message (ADR 0025).
 	IntegrateShell bool
 	// IntegrationToken binds prompt readiness to this shell, not nested logins.
 	IntegrationToken string
+	// StartDirectory is the absolute directory an integrated shell starts in. A
+	// shell that cannot be integrated, or a directory the server does not have,
+	// starts where it always does.
+	StartDirectory string
 	// Notify is called after output arrives and when the shell ends. It may be
 	// called from any goroutine and must not block; the owner then calls Drain
 	// on its own thread.
@@ -47,6 +72,20 @@ type ShellConfig struct {
 	// reach the local ssh-agent. Forwarding that cannot be set up never stops
 	// the shell; see Shell.AgentForwardNote.
 	AgentForward bool
+	// SkipUTF8Locale keeps the client from asking the server for a UTF-8 LANG.
+	// A host whose remote charset is configured (e.g. GB18030) wants the server
+	// to keep its own locale; the client decodes that stream instead.
+	SkipUTF8Locale bool
+	// Erase is the byte the Backspace key sends, which the pty names as its
+	// erase character so that the server's line editor deletes what the key
+	// deletes: DEL (0x7f) or Ctrl+H (0x08). Zero means DEL.
+	Erase byte
+}
+
+// Size is the terminal size the config describes: the grid in cells and the
+// text area in device pixels.
+func (config ShellConfig) Size() termsize.Size {
+	return termsize.Size{Cols: config.Cols, Rows: config.Rows, PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight}
 }
 
 // Shell is a remote shell on a pty. Reading is done by Drain from one thread;
@@ -59,6 +98,8 @@ type Shell struct {
 
 	output outputBuffer
 	input  inputQueue
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 
 	mu      sync.Mutex
 	exitErr error
@@ -67,44 +108,80 @@ type Shell struct {
 	x11Err error
 
 	agentForwardErr error
+
+	kind shellkind.Kind
 }
 
 // OpenShell starts the user's login shell on a pty. The connection must be
 // connected (see Status). It returns once the shell is running.
+//
+// The shell is always started with a shell request, never as a command
+// wrapped in a startup script: OpenSSH prints the connection's login message
+// (PAM's MOTD, last login) only to a session that is not a command, and only
+// on the first session of the connection. Shell integration is installed
+// afterwards, into the running shell; see UploadIntegration.
 func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	client := conn.Client()
 	if client == nil {
 		return nil, errors.New("sshconn: not connected")
 	}
+	// The optional probes wait for this: the login message belongs to the
+	// interactive session, not to a command session that sshd prints nothing
+	// for (ADR 0025).
+	defer conn.releasePrimaryShell()
 	command := config.Command
-	// The integration probe opens a command channel of its own before the
-	// shell, and a gateway that refuses a second channel ends the whole
-	// connection, so only an implementation the banner names is probed.
-	if command == "" && config.IntegrateShell && standardImplementation(conn.Status().ServerVersion) {
-		command = conn.shellIntegrationCommand(config.IntegrationToken)
+	if config.Sudo && command == "" {
+		return nil, errors.New("sshconn: a command started under sudo needs a command")
+	}
+	if config.Sudo && hasTerminalControl(config.SudoPassword) {
+		// The password goes through a pty's line discipline: its signal, erase
+		// and kill characters would act on the line instead of reaching sudo.
+		return nil, errors.New("sshconn: the sudo password contains a terminal control character")
+	}
+	// What the shell is decides how a command can be typed into it. A command
+	// of the user's own starts something nobody can name from here. A network
+	// device's CLI is known before it starts, from the host's setting or from
+	// the vendor's own server; otherwise the family is learned after the shell
+	// starts, by ProbeShell.
+	kind := shellkind.Unknown
+	if command == "" && (conn.config.DeviceConsole || deviceBanner(conn.Status().ServerVersion)) {
+		kind = shellkind.Console
 	}
 	session, err := client.NewSession()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open session: %w", err)
 	}
 	// A gateway with its own menu may end the connection on an env request it
 	// does not implement, before the shell ever starts, so only a standard
-	// implementation is asked. Servers usually accept LANG; without a UTF-8
+	// implementation is asked, and only when the host has not been confined to
+	// the interactive session. Servers usually accept LANG; without a UTF-8
 	// locale the shell would mangle multibyte input, which the charset handling
 	// then reports, but staying connected comes first. A refusal is harmless.
-	if standardImplementation(conn.Status().ServerVersion) {
-		_ = session.Setenv("LANG", utf8Locale())
+	// COLORTERM is how a program learns this terminal draws 24-bit color:
+	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
+	// its own remote charset keeps its locale too, but the charset says nothing
+	// about the color depth, so COLORTERM is asked for either way. TERM_PROGRAM
+	// says which terminal this is: a program that reaches the desktop only
+	// through the terminal, such as a multiplexer forwarding a notification,
+	// has to tell one terminal from another.
+	if !conn.config.interactiveOnly() && standardImplementation(conn.Status().ServerVersion) {
+		if !config.SkipUTF8Locale {
+			_ = session.Setenv("LANG", utf8Locale())
+		}
+		_ = session.Setenv("COLORTERM", "truecolor")
+		_ = session.Setenv("TERM_PROGRAM", buildinfo.TerminalProgram)
+		_ = session.Setenv("TERM_PROGRAM_VERSION", buildinfo.Version)
 	}
 	term := config.Term
 	if term == "" {
 		term = "xterm-256color"
 	}
-	modes := ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}
-	if err := session.RequestPty(term, max(config.Rows, 1), max(config.Cols, 1), modes); err != nil {
+	size := config.Size()
+	if err := requestPty(session, term, size, ptyModes(config.Erase)); err != nil {
 		session.Close()
-		return nil, err
+		return nil, fmt.Errorf("request pty: %w", err)
 	}
-	shell := &Shell{session: session, notify: config.Notify, done: make(chan struct{})}
+	shell := &Shell{session: session, notify: config.Notify, done: make(chan struct{}), kind: kind}
 	if config.X11 != nil {
 		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11)
 	}
@@ -119,30 +196,40 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	}
 	shell.output.init(shell.wake)
 	shell.input.init()
-	session.Stdout = outputWriter{shell}
-	session.Stderr = outputWriter{shell}
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		shell.releaseX11()
 		session.Close()
-		return nil, err
+		return nil, fmt.Errorf("open stdin: %w", err)
+	}
+	var startup *sudoShellStartup
+	if config.Sudo {
+		startup = &sudoShellStartup{
+			stdin: stdin, password: config.SudoPassword, forward: outputWriter{shell},
+			ready: make(chan struct{}), failed: make(chan struct{}),
+		}
+		session.Stdout, session.Stderr = startup, startup
+	} else {
+		session.Stdout = outputWriter{shell}
+		session.Stderr = outputWriter{shell}
 	}
 	var startErr error
-	if command == "" {
+	switch {
+	case command == "":
 		startErr = session.Shell()
-	} else {
+	case config.Sudo:
+		startErr = session.Start(sudoShellCommand(command))
+	default:
 		startErr = session.Start(command)
 	}
 	if startErr != nil {
 		shell.releaseX11()
 		session.Close()
-		if config.Command == "" && command != "" {
-			config.IntegrateShell = false
-			return conn.OpenShell(config)
+		if command == "" {
+			return nil, fmt.Errorf("start shell: %w", startErr)
 		}
-		return nil, startErr
+		return nil, fmt.Errorf("start command: %w", startErr)
 	}
-	go shell.sendLoop(stdin)
 	go func() {
 		err := session.Wait()
 		shell.releaseX11()
@@ -154,6 +241,13 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		close(shell.done)
 		shell.wake()
 	}()
+	if startup != nil {
+		if err := startup.handshake(shell.done, sudoShellStartupTimeout); err != nil {
+			session.Close()
+			return nil, err
+		}
+	}
+	go shell.sendLoop(stdin)
 	return shell, nil
 }
 
@@ -167,10 +261,46 @@ func utf8Locale() string {
 }
 
 func (shell *Shell) wake() {
+	if watch := shell.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if shell.notify != nil {
 		shell.notify()
 	}
 }
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (shell *Shell) WatchOutput(fn func()) {
+	if fn == nil {
+		shell.watch.Store(nil)
+		if shell.Pending() > 0 && shell.notify != nil {
+			shell.notify()
+		}
+		return
+	}
+	shell.watch.Store(&fn)
+	if shell.Pending() > 0 {
+		fn()
+		return
+	}
+	select {
+	case <-shell.done:
+		fn()
+	default:
+	}
+}
+
+// Kind is the family of the shell the session runs, Unknown when it could not be
+// learned. A shell started over SSH is classified after it starts (ProbeShell);
+// the caller records the answer with SetKind.
+func (shell *Shell) Kind() shellkind.Kind { return shell.kind }
+
+// SetKind records what ProbeShell learned about this shell. It is safe to call
+// from the goroutine that owns the shell.
+func (shell *Shell) SetKind(kind shellkind.Kind) { shell.kind = kind }
 
 // Done is closed once the remote shell has ended and its output is complete in
 // the buffer Drain reads from.
@@ -201,13 +331,14 @@ func (shell *Shell) Write(p []byte) bool {
 	return shell.input.put(inputItem{data: append([]byte(nil), p...)})
 }
 
-// Resize tells the remote pty the new terminal size. Resizes queued behind
-// each other collapse into the last one.
-func (shell *Shell) Resize(cols, rows int) {
-	if cols < 1 || rows < 1 {
+// Resize tells the remote pty the new terminal size: the grid in cells and the
+// text area in device pixels. Resizes queued behind each other collapse into
+// the last one.
+func (shell *Shell) Resize(size termsize.Size) {
+	if size.Cols < 1 || size.Rows < 1 {
 		return
 	}
-	shell.input.putResize(cols, rows)
+	shell.input.putResize(size)
 }
 
 // Close ends the session and releases its goroutines. It does not wait for the
@@ -232,7 +363,7 @@ func (shell *Shell) sendLoop(stdin io.WriteCloser) {
 				}
 				continue
 			}
-			if err := shell.session.WindowChange(item.rows, item.cols); err != nil {
+			if err := windowChange(shell.session, item.size); err != nil {
 				shell.input.close()
 				return
 			}
@@ -308,8 +439,8 @@ func (buffer *outputBuffer) finish() {
 
 // inputItem is bytes for the shell, or (when data is nil) a window change.
 type inputItem struct {
-	data       []byte
-	cols, rows int
+	data []byte
+	size termsize.Size
 }
 
 // inputQueue carries input from the window thread to the sender goroutine.
@@ -335,16 +466,17 @@ func (queue *inputQueue) put(item inputItem) bool {
 	return true
 }
 
-func (queue *inputQueue) putResize(cols, rows int) {
+func (queue *inputQueue) putResize(size termsize.Size) {
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
 	if queue.closed {
 		return
 	}
+	item := inputItem{size: size}
 	if last := len(queue.items) - 1; last >= 0 && queue.items[last].data == nil {
-		queue.items[last] = inputItem{cols: cols, rows: rows}
+		queue.items[last] = item
 	} else {
-		queue.items = append(queue.items, inputItem{cols: cols, rows: rows})
+		queue.items = append(queue.items, item)
 	}
 	queue.ready.Signal()
 }
@@ -366,4 +498,78 @@ func (queue *inputQueue) close() {
 	queue.closed = true
 	queue.mu.Unlock()
 	queue.ready.Broadcast()
+}
+
+// deleteByte is DEL, the byte the Backspace key sends unless a host chose
+// Ctrl+H (term.EncodeKey).
+const deleteByte byte = 0x7f
+
+// ptyModes are the terminal modes a pty is asked for. They name the erase
+// character, as OpenSSH does from its own terminal: a system whose terminals
+// erase with Control+H by default, AIX and HP-UX among them, would otherwise
+// echo every Backspace as ^? instead of deleting. erase is the byte the
+// Backspace key sends, so the server erases what the key erases.
+func ptyModes(erase byte) ssh.TerminalModes {
+	if erase == 0 {
+		erase = deleteByte
+	}
+	return ssh.TerminalModes{ssh.ECHO: 1, ssh.VERASE: uint32(erase), ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}
+}
+
+// requestPty sends RFC 4254's pty-req for the given terminal. ssh.Session's own
+// RequestPty fills the window size's pixel fields with eight pixels per cell, a
+// placeholder that programs laying images out by the character cell — the kitty
+// graphics protocol, yazi, chafa — then size their pictures to, so the image is
+// stretched by however far the real cell is from 8×8. The request here is the
+// one that method sends, with the terminal's own pixel size in place of the
+// placeholder.
+func requestPty(session *ssh.Session, term string, size termsize.Size, modes ssh.TerminalModes) error {
+	ok, err := session.SendRequest("pty-req", true, ssh.Marshal(&struct {
+		Term          string
+		Columns, Rows uint32
+		Width, Height uint32
+		Modelist      string
+	}{
+		Term:     term,
+		Columns:  uint32(max(size.Cols, 1)),
+		Rows:     uint32(max(size.Rows, 1)),
+		Width:    uint32(max(size.PixelWidth, 0)),
+		Height:   uint32(max(size.PixelHeight, 0)),
+		Modelist: string(encodeTerminalModes(modes)),
+	}))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("ssh: pty-req failed")
+	}
+	return nil
+}
+
+// windowChange sends RFC 4254's window-change for the given terminal. It is
+// ssh.Session's own window-change, whose pixel fields carry the same placeholder
+// as RequestPty's.
+func windowChange(session *ssh.Session, size termsize.Size) error {
+	_, err := session.SendRequest("window-change", false, ssh.Marshal(&struct {
+		Columns, Rows, Width, Height uint32
+	}{
+		Columns: uint32(max(size.Cols, 1)),
+		Rows:    uint32(max(size.Rows, 1)),
+		Width:   uint32(max(size.PixelWidth, 0)),
+		Height:  uint32(max(size.PixelHeight, 0)),
+	}))
+	return err
+}
+
+// encodeTerminalModes encodes terminal modes the way RFC 4254 section 8 does:
+// a byte opcode and a uint32 value for each, ended by tty_OP_END.
+func encodeTerminalModes(modes ssh.TerminalModes) []byte {
+	encoded := make([]byte, 0, len(modes)*5+1)
+	for key, value := range modes {
+		encoded = append(encoded, ssh.Marshal(&struct {
+			Key byte
+			Val uint32
+		}{key, value})...)
+	}
+	return append(encoded, 0) // tty_OP_END
 }

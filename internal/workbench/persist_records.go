@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"motty/internal/ai/store"
 	"motty/internal/buildinfo"
@@ -33,11 +35,11 @@ import (
 // tabs, the language and look, the fonts, what this computer does at start) is
 // kept as one value of this device and never synced.
 
-// configFormat is the version of the record payloads this build writes. A change
-// that an older build could not read back unchanged (a new field it would drop
-// when it saved the record, a value it would reject) raises it; a build refuses a
-// store or a synced file with a higher number than its own, so that it never
-// saves over data it only half understands.
+// configFormat is the minimum reader/writer compatibility epoch, NOT the
+// version of the program that last saved. Since epoch 23, optional object fields
+// survive older writers. Only incompatible semantics or structures raise it.
+// Arrays are atomic: extending their element schema requires a new epoch if
+// older clients must still be able to edit them.
 //
 // Version 3 was assigned independently by two lines of work: one added the
 // synchronized SFTP path input, the other the AI provider authentication style.
@@ -66,22 +68,51 @@ import (
 // Version 13 preserves the device-local network proxy choice.
 // Version 14 preserves the device-local tab orientation and auto-hide choice.
 // Version 15 preserves the device-local vertical tab grouping switch.
-const configFormat = 15
+// Version 16 preserves the interface font.
+// Version 17 preserves the device-local terminal toolbar position.
+// Version 18 preserves the device-local interface text size.
+// Version 19 preserves the SFTP transfer layout and custom editor path: an
+// older build's full save would otherwise drop these device-local fields.
+// Version 20 preserves the host group explicit, pinned and order metadata.
+// Version 21 preserves toolbar dock zones and mixed-context ordering.
+// Version 22 preserves the device-local docked toolbar size.
+// Version 23 requires lossless transactional field patches from every writer.
+// Workspace templates travel as shared records; the layout they restore is a
+// device-local object, which epoch 23 preserves without a version of its own.
+// Version 24 preserves the SFTP location profile synchronization flag. Profiles
+// are array records, so an older writer would otherwise drop the new field.
+// Version 25 preserves an AI provider's models URL, on the same terms: providers
+// are array records too.
+// Version 26 adds the saved passwords and the hosts' reference to one: an older
+// writer would drop the records it does not know.
+// Version 27 preserves the latency readout's docked position and order: older
+// writers would drop the new toolbar key and silently move it back.
+// Version 28 preserves the device-local interface text size as a pixel number:
+// an older full save would drop the field and reset the size.
+// Version 29 lists the shipped highlight rules with the user's and gives every
+// highlight a name, an off switch and a place in the list: highlights are array
+// records, so an older writer would drop those fields and reorder the list.
+// Toolbar preferences use optional setting records. Older clients preserve
+// unknown setting IDs, so promoting them from local state needs no new epoch.
+const configFormat = 29
 
 const (
 	kindSetting             = "setting"
+	kindWorkspaceTemplate   = "workspace-template"
 	localKey                = "state"
 	developmentWorkspaceKey = "development_workspace"
 )
 
 // savedWorkspace is the restore state that differs between release and
-// development builds. It is deliberately limited to these four fields: all
-// other settings remain shared in local state.
+// development builds. Workspace identity travels with its deck; all other
+// settings remain shared in local state.
 type savedWorkspace struct {
-	Workspace     string              `json:"workspace,omitempty"`
-	Sessions      []savedSession      `json:"sessions,omitempty"`
-	ActiveSession int                 `json:"active_session,omitempty"`
-	Deck          *layoutcore.DeckDTO `json:"deck,omitempty"`
+	NoteSidebars     *savedNoteSidebars     `json:"note_sidebars,omitempty"`
+	Workspace        string                 `json:"workspace,omitempty"`
+	Sessions         []savedSession         `json:"sessions,omitempty"`
+	ActiveSession    int                    `json:"active_session,omitempty"`
+	Deck             *layoutcore.DeckDTO    `json:"deck,omitempty"`
+	WorkspaceLayouts []savedWorkspaceLayout `json:"workspace_layouts,omitzero"`
 }
 
 func clearSavedWorkspace(saved *savedState) {
@@ -89,6 +120,8 @@ func clearSavedWorkspace(saved *savedState) {
 	saved.Sessions = nil
 	saved.ActiveSession = 0
 	saved.Deck = nil
+	saved.WorkspaceLayouts = nil
+	saved.NoteSidebars = nil
 }
 
 func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
@@ -116,6 +149,8 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 	saved.Sessions = workspace.Sessions
 	saved.ActiveSession = workspace.ActiveSession
 	saved.Deck = workspace.Deck
+	saved.WorkspaceLayouts = workspace.WorkspaceLayouts
+	saved.NoteSidebars = workspace.NoteSidebars
 	return nil
 }
 
@@ -125,6 +160,23 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 type recordPayload struct {
 	Ord  int64           `json:"o,omitempty"`
 	Data json.RawMessage `json:"d"`
+}
+
+// snippetRecordFits reports whether a snippet can be written as one record. A
+// snippet is stored as one configstore record, and the store refuses a payload
+// over MaxPayload. The editor measures the same JSON before it keeps a command,
+// so a command too large for the store is refused in the dialog instead of
+// being kept in memory and lost at the next start. The largest ordinal the
+// record format can carry makes the envelope an upper bound rather than a guess.
+func snippetRecordFits(entry snippet, order int) bool {
+	data, err := json.Marshal(savedSnippet{
+		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: order,
+	})
+	if err != nil {
+		return false
+	}
+	payload, err := json.Marshal(recordPayload{Ord: 1 << 62, Data: data})
+	return err == nil && len(payload) <= configstore.MaxPayload
 }
 
 // entityField is a list in the state that is stored a record per item.
@@ -141,6 +193,8 @@ type entityField struct {
 }
 
 var entityFields = []entityField{
+	{field: "notes", kind: "note", key: func(f map[string]json.RawMessage) string { return fieldText(f, "id") }},
+	{field: "note_folders", kind: "note-folder", key: func(f map[string]json.RawMessage) string { return fieldText(f, "id") }},
 	{field: "hosts", kind: "host", key: func(fields map[string]json.RawMessage) string {
 		if id := fieldText(fields, "id"); id != "" {
 			return id
@@ -148,18 +202,23 @@ var entityFields = []entityField{
 		return joinKey("anonymous", fieldText(fields, "label"), fieldText(fields, "address"), fieldText(fields, "user"), fieldText(fields, "port"))
 	}},
 	{field: "host_groups", kind: "group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
+	{field: "workspace_templates", kind: kindWorkspaceTemplate, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "forwards", kind: "forward", key: func(fields map[string]json.RawMessage) string {
 		return joinKey(fieldText(fields, "mode"), fieldText(fields, "host_address"), fieldText(fields, "host_user"), fieldText(fields, "host_port"),
 			fieldText(fields, "local_port"), fieldText(fields, "destination_host"), fieldText(fields, "destination_port"))
 	}},
-	{field: "proxies", kind: "proxy", key: func(fields map[string]json.RawMessage) string {
-		return joinKey(fieldText(fields, "target_user"), fieldText(fields, "target_address"), fieldText(fields, "target_port"))
-	}},
+	{field: "proxies", kind: "proxy", key: proxyRecordKey},
 	{field: "snippets", kind: "snippet", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
+	{field: "snippet_groups", kind: "snippet-group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "highlights", kind: "highlight", key: func(fields map[string]json.RawMessage) string {
+		if preset := fieldText(fields, "preset"); preset != "" {
+			return joinKey("preset", preset)
+		}
 		return joinKey(fieldText(fields, "pattern"), fieldText(fields, "regex"), fieldText(fields, "case_sensitive"))
 	}},
 	{field: "autofill_rules", kind: "autofill", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
+	{field: "credentials", kind: "credential", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
+	{field: "proxy_profiles", kind: "proxy-profile", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "sftp_bookmarks", kind: "bookmark", key: func(fields map[string]json.RawMessage) string {
 		if name := fieldText(fields, "name"); name != "" {
 			return joinKey("profile", fieldText(fields, "host"), fieldText(fields, "shared"), name)
@@ -171,46 +230,132 @@ var entityFields = []entityField{
 	{field: "outbound_proxy", kind: "outbound-proxy", single: true, key: func(map[string]json.RawMessage) string { return "main" }},
 }
 
-// syncedSettings are the scalar settings every device shares.
+// proxyRecordKey names a route by its target: where the target connects, which is
+// what every build has always done. When the target host is not the first at its
+// destination (its catalog ID is not the one that destination gives) the route
+// is named by that ID instead, so two targets behind one bastion do not share a
+// record.
+func proxyRecordKey(fields map[string]json.RawMessage) string {
+	user, address, port := fieldText(fields, "target_user"), fieldText(fields, "target_address"), fieldText(fields, "target_port")
+	if id := fieldText(fields, "target_id"); id != "" {
+		number, _ := strconv.ParseUint(port, 10, 16)
+		if id != catalogIDFor(Host{Protocol: protocolSSH, Address: address, User: user, Port: uint16(number)}) {
+			return joinKey("host", id)
+		}
+	}
+	return joinKey(user, address, port)
+}
+
+// syncedSettings are the scalar or object settings every device shares.
 var syncedSettings = map[string]bool{
+	"host_order":                   true,
+	"hidden_host_tags":             true,
+	"custom_host_tags":             true,
 	"highlight_builtin":            true,
+	"highlight_off":                true,
 	"terminalOption":               true,
 	"terminal_scrollback":          true,
 	"connection_timeout_seconds":   true,
 	"connection_keepalive_seconds": true,
+	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
 	"terminal_clipboard":           true,
 	"terminal_cursor_steady":       true,
+	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
+	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
-	"terminal_tab_title":           true,
+	"terminal_tab_title":           true, // read legacy shared preference
+	"tab_title_mode":               true,
 	"terminal_show_latency":        true,
+	"toolbars":                     true,
+	"toast_position":               true,
 	"terminal_bell_off":            true,
 	"terminal_link_plain_click":    true,
+	"terminal_input_click_off":     true,
 	"terminal_scheme":              true,
 	"terminal_scheme_dark":         true,
 	"terminal_scheme_light":        true,
+	"appearance_follow_terminal":   true,
 	"terminal_padding":             true,
 	"terminal_gutter":              true,
 	"terminal_intense":             true,
+	"terminal_line_height":         true,
+	"terminal_line_height_percent": true,
+	"terminal_scrollbar_size":      true,
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
+	"terminal_password_hint":       true,
+	"terminal_close_confirm":       true,
+	"close_window_confirm":         true,
 	"sftp_parallel":                true,
+	"file_preview_mb":              true,
 	"sftp_keep_times":              true,
 	"sftp_follow":                  true,
 	"sftp_terminal_follow":         true,
 	"sftp_path_input":              true,
 	"sftp_panel_auto_open":         true,
+	"sftp_clear_uploads":           true,
+	"sftp_transfer_auto_open_off":  true,
 	"sftp_panel_side":              true,
+	"sftp_window_order":            true,
+	"sftp_open_mode":               true,
+	"sftp_directory_tree":          true,
+	"sftp_hidden_off":              true,
+	"sftp_local_show_hidden":       true,
+	"sftp_columns":                 true,
 	"command_history":              true,
+	"command_completion_mode":      true,
 	"command_suggest_off":          true,
 	"command_inline_suggest_off":   true,
+	"command_accept_hint_off":      true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
 var stateVersionFields = map[string]bool{"version": true, "host_catalog_version": true, "shortcut_version": true}
 
+// windowStateFields are the saved fields one window owns: the tabs it has open,
+// the deck they fill, the workspace it is in, and where it sits on screen. They
+// live in that window's own local value rather than in this device's document,
+// so two windows of one process never write each other's tabs.
+var windowStateFields = map[string]bool{
+	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true,
+	"workspace": true, "workspace_layouts": true,
+	"window_x": true, "window_y": true, "window_width": true, "window_height": true, "window_maximized": true,
+}
+
+// windowKey names the local value holding one window's own state. A development
+// build keeps its windows apart from the ones an installed copy remembers, the
+// way the rest of its data is kept apart.
+func windowKey(id int, development bool) string {
+	if development {
+		return fmt.Sprintf("dev-window-%d", id)
+	}
+	return fmt.Sprintf("window-%d", id)
+}
+
 const collapsedGroupsKey = "collapsed_groups"
+
+// linkedNotesKey is the device-local list of notes whose text lives in a file.
+// They are notes in the state, but not records: nothing about them is shared. A
+// build that does not know the field leaves it in the store, as epoch 23 requires
+// of every device-local field, so it needs no format version of its own.
+const linkedNotesKey = "linked_notes"
+
+// linkedNoteFoldersKey is the same for the folders that mirror a directory.
+const linkedNoteFoldersKey = "linked_note_folders"
+
+// linkedLocalKey names the device-local field holding the linked items of a
+// record kind, or "" for a kind that has none.
+func linkedLocalKey(kind string) string {
+	switch kind {
+	case "note":
+		return linkedNotesKey
+	case "note-folder":
+		return linkedNoteFoldersKey
+	}
+	return ""
+}
 
 func fieldText(fields map[string]json.RawMessage, name string) string {
 	raw := fields[name]
@@ -318,7 +463,21 @@ type configBase struct {
 	hostRecords map[string]hostRecord
 	// development is the raw local development_workspace value. Release
 	// builds neither read nor write it.
-	development []byte
+	development        []byte
+	developmentDamaged bool
+	// windowName and window are this window's own local value: the tabs it has
+	// open, the deck they fill and where it sits. Read when the window starts and
+	// written by this window only, so no other window's save can replace it. An
+	// empty name is a state built without a window (a test, or a save that writes
+	// one document), which keeps its tabs in the device document as before.
+	windowName string
+	window     []byte
+	// stored says the last write put something in the store: records that
+	// changed, or this device's own values, which the store counts separately.
+	// False says the save found the store already holding what this window has,
+	// so the other windows have nothing new to read. writeEntries sets it, and a
+	// save reads it right after the write returns.
+	stored bool
 }
 
 // hostRecord remembers the state a host was last encoded from, its ordinal, and
@@ -344,7 +503,7 @@ type configDefaults map[configstore.Key]string
 
 // defaultsOf is the defaults a pristine state's records stand for.
 func defaultsOf(pristine savedState) configDefaults {
-	entries, _, err := splitState(pristine, newConfigBase(), nil)
+	entries, _, _, err := splitState(pristine, newConfigBase(), nil)
 	if err != nil {
 		return nil
 	}
@@ -358,10 +517,12 @@ func defaultsOf(pristine savedState) configDefaults {
 	return defaults
 }
 
-// splitState turns a state into records and this device's own values. Items new
-// since the base are numbered after the ones it knows. Records that only hold
-// their defaults, and that the base has never had, are left out.
-func splitState(saved savedState, base *configBase, defaults configDefaults) (entries []configstore.Entry, local []byte, err error) {
+// splitState turns a state into records, this device's own values, and the value
+// of the window that wrote it. Items new since the base are numbered after the
+// ones it knows. Records that only hold their defaults, and that the base has
+// never had, are left out. A base without a window name keeps the window fields
+// in the device document, which is what a save that names no window writes.
+func splitState(saved savedState, base *configBase, defaults configDefaults) (entries []configstore.Entry, local, window []byte, err error) {
 	var collapsed []string
 	groups := make([]savedHostGroup, len(saved.HostGroups))
 	for index, group := range saved.HostGroups {
@@ -375,17 +536,18 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 
 	whole, err := json.Marshal(saved)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(whole, &fields); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	entityKeys := make(map[string]bool, len(entityFields))
 	for _, entity := range entityFields {
 		entityKeys[entity.field] = true
 	}
 	own := map[string]json.RawMessage{}
+	mine := map[string]json.RawMessage{}
 	for name, value := range fields {
 		switch {
 		case entityKeys[name], stateVersionFields[name]:
@@ -396,9 +558,11 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 			}
 			payload, err := json.Marshal(recordPayload{Data: value})
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			entries = append(entries, configstore.Entry{Kind: kindSetting, ID: name, Payload: payload})
+		case windowStateFields[name] && base.windowName != "":
+			mine[name] = value
 		default:
 			own[name] = value
 		}
@@ -408,6 +572,13 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	}
 
 	for _, entity := range entityFields {
+		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
+			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
 		raw, present := fields[entity.field]
 		if !present && entity.keepWhenAbsent {
 			for key, payload := range base.payloads {
@@ -424,13 +595,18 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 		if entity.single {
 			items = []json.RawMessage{raw}
 		} else if err := json.Unmarshal(raw, &items); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", entity.field, err)
+			return nil, nil, nil, fmt.Errorf("%s: %w", entity.field, err)
 		}
 		used := map[string]bool{}
+		var linked []json.RawMessage
 		for _, item := range items {
 			var itemFields map[string]json.RawMessage
 			if err := json.Unmarshal(item, &itemFields); err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", entity.field, err)
+				return nil, nil, nil, fmt.Errorf("%s: %w", entity.field, err)
+			}
+			if linkedLocalKey(entity.kind) != "" && isLinkedNote(itemFields) {
+				linked = append(linked, item)
+				continue
 			}
 			id := boundKey(entity.key(itemFields))
 			if id == "" {
@@ -453,16 +629,85 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 			}
 			payload, err := json.Marshal(recordPayload{Ord: ord, Data: item})
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			entries = append(entries, configstore.Entry{Kind: entity.kind, ID: id, Payload: payload})
+		}
+		if len(linked) > 0 {
+			own[linkedLocalKey(entity.kind)], _ = json.Marshal(linked)
 		}
 	}
 	local, err = json.Marshal(own)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return entries, local, nil
+	if base.windowName == "" {
+		return entries, local, nil, nil
+	}
+	window, err = json.Marshal(mine)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return entries, local, window, nil
+}
+
+// isLinkedNote reports whether a note's fields name the file it lives in.
+func isLinkedNote(fields map[string]json.RawMessage) bool {
+	raw := fields["link"]
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+}
+
+// linkedSavedFolders is the folders of a list that mirror a directory.
+func linkedSavedFolders(folders []savedNoteFolder) []savedNoteFolder {
+	var linked []savedNoteFolder
+	for _, folder := range folders {
+		if folder.Link != nil {
+			linked = append(linked, folder)
+		}
+	}
+	return linked
+}
+
+// linkedSavedNotes is the notes of a list that live in a file.
+func linkedSavedNotes(notes []savedNote) []savedNote {
+	var linked []savedNote
+	for _, note := range notes {
+		if note.Link != nil {
+			linked = append(linked, note)
+		}
+	}
+	return linked
+}
+
+// mergeLinkedNotes appends the device's linked notes to the shared ones. A note
+// the shared records also hold by id stays the shared one: that is a note that was
+// unlinked, and the stale local entry must not shadow it.
+func mergeLinkedNotes(shared, linked json.RawMessage) json.RawMessage {
+	var held, local []json.RawMessage
+	if json.Unmarshal(shared, &held) != nil && len(shared) > 0 && !bytes.Equal(shared, []byte("null")) {
+		return shared
+	}
+	if json.Unmarshal(linked, &local) != nil {
+		return shared
+	}
+	ids := make(map[string]bool, len(held))
+	for _, item := range held {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(item, &fields) == nil {
+			ids[fieldText(fields, "id")] = true
+		}
+	}
+	for _, item := range local {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(item, &fields) == nil && !ids[fieldText(fields, "id")] {
+			held = append(held, item)
+		}
+	}
+	merged, err := json.Marshal(held)
+	if err != nil {
+		return shared
+	}
+	return merged
 }
 
 // joinState builds a state from records and this device's own values, and the
@@ -476,6 +721,14 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 		}
 	}
 	base.local = local
+	if raw, present := fields["toolbars"]; present {
+		var legacy savedToolbars
+		if json.Unmarshal(raw, &legacy) == nil && !legacy.specified() {
+			// An object containing only future fields is not a customization.
+			// Keep its raw fields in local state without inventing a shared one.
+			delete(fields, "toolbars")
+		}
+	}
 
 	type item struct {
 		ord  int64
@@ -492,6 +745,12 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			// One this build does not know or cannot read stays in the store as
 			// it is: not part of the state, so never taken for deleted.
 			continue
+		}
+		if entry.Kind == kindWorkspaceTemplate {
+			var template WorkspaceTemplate
+			if json.Unmarshal(payload.Data, &template) != nil || template.Validate() != nil || template.ID != entry.ID {
+				continue
+			}
 		}
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		base.payloads[key] = entry.Payload
@@ -526,6 +785,14 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 		}
 		fields[entity.field], _ = json.Marshal(list)
 	}
+	if raw, ok := fields[linkedNotesKey]; ok {
+		fields["notes"] = mergeLinkedNotes(fields["notes"], raw)
+		delete(fields, linkedNotesKey)
+	}
+	if raw, ok := fields[linkedNoteFoldersKey]; ok {
+		fields["note_folders"] = mergeLinkedNotes(fields["note_folders"], raw)
+		delete(fields, linkedNoteFoldersKey)
+	}
 	var collapsed []string
 	if raw, ok := fields[collapsedGroupsKey]; ok {
 		_ = json.Unmarshal(raw, &collapsed)
@@ -548,6 +815,49 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 		}
 	}
 	return saved, base, nil
+}
+
+// applyWindowState puts one window's own work back: what its record holds, and,
+// for the first window only, what the device document still holds from before
+// windows had records of their own. Every other window starts empty rather than
+// opening another window's tabs.
+func applyWindowState(saved savedState, window []byte, id int) savedState {
+	held := map[string]json.RawMessage{}
+	if len(window) > 0 {
+		if err := json.Unmarshal(window, &held); err != nil {
+			return saved
+		}
+	}
+	if id != 1 && len(held) == 0 {
+		clearSavedWorkspace(&saved)
+		return saved
+	}
+	whole, err := json.Marshal(saved)
+	if err != nil {
+		return saved
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(whole, &fields); err != nil {
+		return saved
+	}
+	for name := range windowStateFields {
+		if value, ok := held[name]; ok {
+			fields[name] = value
+			continue
+		}
+		if id != 1 {
+			delete(fields, name)
+		}
+	}
+	whole, err = json.Marshal(fields)
+	if err != nil {
+		return saved
+	}
+	var merged savedState
+	if err := json.Unmarshal(whole, &merged); err != nil {
+		return saved
+	}
+	return merged
 }
 
 // diff is what a save must write: the records that are new or changed since the
@@ -582,20 +892,26 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 	for _, entry := range entries {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		payloads[key] = entry.Payload
-		// A record that was already known keeps the ordinal the base gave it:
-		// entries either reuse an old payload or encode the Ord the base holds,
-		// so only a record new to this base has to be decoded.
-		if ord, known := base.ords[key]; known {
+		// A host's ordinal is the catalog position the user can change, so it has
+		// to be read back from the record that was just written. Every other kind
+		// keeps the ordinal this base already knows: their payloads do not carry a
+		// meaningful one (recordPayload.Ord is omitted when it is zero, and synced
+		// settings never set it), so decoding would replace a known ordinal with 0.
+		var payload recordPayload
+		decoded := json.Unmarshal(entry.Payload, &payload) == nil
+		if ord, known := base.ords[key]; known && !(decoded && entry.Kind == kindHost) {
 			ords[key] = ord
 			continue
 		}
-		var payload recordPayload
-		if json.Unmarshal(entry.Payload, &payload) == nil {
+		if decoded {
 			ords[key] = payload.Ord
 		}
 	}
 	base.payloads, base.ords = payloads, ords
 	base.local = local.state
+	if local.windowName != "" {
+		base.window = local.window
+	}
 	if local.includeDevelopment {
 		base.development = local.development
 	}
@@ -604,7 +920,7 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 // writeConfig stores a state through a store and updates the base. It says
 // whether a shared record changed, which is what other computers will want.
 func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState) (shared bool, err error) {
-	entries, local, err := splitState(saved, base, defaults)
+	entries, local, window, err := splitState(saved, base, defaults)
 	if err != nil {
 		return false, err
 	}
@@ -612,21 +928,27 @@ func writeConfig(store *configstore.Store, base *configBase, defaults configDefa
 	if err != nil {
 		return false, err
 	}
+	localValues.windowName, localValues.window = base.windowName, window
 	return writeEntries(store, base, entries, localValues)
 }
 
-// localWrite is the two local values a save can replace. A release save does
-// not include the development key at all, so it cannot remove one it did not
-// read.
+// localWrite is the local values a save can replace: this device's document, the
+// development workspace beside it, and the value of the window that is saving. A
+// release save does not include the development key at all, so it cannot remove
+// one it did not read.
 type localWrite struct {
 	state              []byte
 	development        []byte
 	includeDevelopment bool
+	// windowName and window are the saving window's own value. An empty name is a
+	// state with no window of its own, whose tabs stay in the device document.
+	windowName string
+	window     []byte
 }
 
 func isWorkspaceField(name string) bool {
 	switch name {
-	case "workspace", "sessions", "active_session", "deck":
+	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars":
 		return true
 	default:
 		return false
@@ -643,6 +965,8 @@ func savedStateFieldNames() map[string]bool {
 		}
 	}
 	names[collapsedGroupsKey] = true
+	names[linkedNotesKey] = true
+	names[linkedNoteFoldersKey] = true
 	return names
 }
 
@@ -708,35 +1032,179 @@ func routeLocalState(base *configBase, local []byte) (localWrite, error) {
 	return localWrite{state: releaseBytes, development: developmentBytes, includeDevelopment: true}, nil
 }
 
+// mergeRecentConnectionTimes keeps successes recorded by other windows even
+// when this window writes an older local snapshot or changes another setting.
+func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
+	var previous struct {
+		RecentConnections map[string]time.Time `json:"recent_connections"`
+	}
+	if len(current) == 0 {
+		return next, nil
+	}
+	if err := json.Unmarshal(current, &previous); err != nil {
+		return nil, err
+	}
+	if len(previous.RecentConnections) == 0 {
+		return next, nil
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(next, &values); err != nil {
+		return nil, err
+	}
+	times := make(map[string]time.Time)
+	if raw := values["recent_connections"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &times); err != nil {
+			return nil, err
+		}
+	}
+	if times == nil {
+		times = make(map[string]time.Time)
+	}
+	for key, at := range previous.RecentConnections {
+		if at.After(times[key]) {
+			times[key] = at
+		}
+	}
+	raw, err := json.Marshal(times)
+	if err != nil {
+		return nil, err
+	}
+	values["recent_connections"] = raw
+	return json.Marshal(values)
+}
+
 // writeEntries commits the difference between entries and base, then makes the
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
 func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite) (shared bool, err error) {
+	base.stored = false
 	puts, deletes := base.diff(entries)
-	change := configstore.Change{Put: puts, Delete: deletes}
+	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
+	patchedPayloads := make(map[configstore.Key][]byte, len(puts))
+	for _, entry := range puts {
+		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
+		previous, held := base.payloads[key]
+		if !held {
+			change.Put = append(change.Put, entry)
+			change.Expected[key] = nil
+			continue
+		}
+		before, err := projectRecord(key, previous)
+		if err != nil {
+			return false, err
+		}
+		after, err := projectRecord(key, entry.Payload)
+		if err != nil {
+			return false, err
+		}
+		patch := configstore.JSONChange{Before: before, After: after}
+		kept, err := patch.Apply(previous)
+		if err != nil {
+			return false, err
+		}
+		patchedPayloads[key] = kept
+		change.Patch = append(change.Patch, configstore.PatchEntry{Key: key, JSONChange: patch})
+	}
+	for _, key := range deletes {
+		change.Expected[key] = base.payloads[key]
+	}
 	if !bytes.Equal(local.state, base.local) || local.includeDevelopment && !bytes.Equal(local.development, base.development) {
-		change.Local = map[string][]byte{}
+		change.LocalPatch = map[string]configstore.JSONChange{}
 		if !bytes.Equal(local.state, base.local) {
-			change.Local[localKey] = local.state
+			patch, err := localPatch(base.local, local.state)
+			if err != nil {
+				return false, err
+			}
+			change.LocalPatch[localKey] = patch
+			desired := local.state
+			change.MergeLocal = map[string]func([]byte, []byte) ([]byte, error){
+				localKey: func(current, next []byte) ([]byte, error) {
+					merged, err := mergeRecentConnectionTimes(desired, next)
+					if err == nil {
+						local.state = merged
+					}
+					return merged, err
+				},
+			}
 		}
 		if local.includeDevelopment && !bytes.Equal(local.development, base.development) {
-			change.Local[developmentWorkspaceKey] = local.development
+			if base.developmentDamaged {
+				change.Local = map[string][]byte{developmentWorkspaceKey: local.development}
+				change.ExpectedLocal = map[string][]byte{developmentWorkspaceKey: base.development}
+			} else {
+				patch, err := localPatch(base.development, local.development)
+				if err != nil {
+					return false, err
+				}
+				change.LocalPatch[developmentWorkspaceKey] = patch
+			}
 		}
 	}
-	if len(puts) == 0 && len(deletes) == 0 && change.Local == nil {
+	if local.windowName != "" && !bytes.Equal(local.window, base.window) {
+		if change.LocalPatch == nil {
+			change.LocalPatch = map[string]configstore.JSONChange{}
+		}
+		patch, err := localPatch(base.window, local.window)
+		if err != nil {
+			return false, err
+		}
+		change.LocalPatch[local.windowName] = patch
+	}
+	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil {
 		return false, nil
 	}
-	if _, err := store.Commit(change); err != nil {
+	for key, patch := range change.LocalPatch {
+		previous := base.local
+		switch key {
+		case developmentWorkspaceKey:
+			previous = base.development
+		case local.windowName:
+			previous = base.window
+		}
+		if len(previous) == 0 {
+			previous = []byte("{}")
+		}
+		value, err := patch.Apply(previous)
+		if err != nil {
+			return false, err
+		}
+		switch key {
+		case developmentWorkspaceKey:
+			local.development = value
+		case local.windowName:
+			local.window = value
+		default:
+			local.state = value
+		}
+	}
+	if err := guardNoteGraphChange(store, &change); err != nil {
 		return false, err
 	}
+	written, err := store.Commit(change)
+	if err != nil {
+		return false, err
+	}
+	base.stored = written > 0 || change.LocalPatch != nil || len(change.Local) > 0
+	for index := range entries {
+		entry := &entries[index]
+		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
+		if payload, exists := patchedPayloads[key]; exists {
+			entry.Payload = payload
+			if cached, ok := base.hostRecords[entry.ID]; entry.Kind == kindHost && ok {
+				cached.payload = payload
+				base.hostRecords[entry.ID] = cached
+			}
+		}
+	}
 	base.acceptLocal(entries, local)
+	base.developmentDamaged = false
 	return len(puts) > 0 || len(deletes) > 0, nil
 }
 
-// openConfig opens the store at path and reads the state in it. A file that is
-// not a store is set aside and a new one is started; one from a newer build is
-// left alone and reported, with no store.
-func openConfig(path string) (store *configstore.Store, saved savedState, base *configBase, report loadReport, err error) {
+// openConfig opens the store at path and reads the state in it, including the
+// record of window id. A file that is not a store is set aside and a new one is
+// started; one from a newer build is left alone and reported, with no store.
+func openConfig(path string, id int) (store *configstore.Store, saved savedState, base *configBase, report loadReport, err error) {
 	fresh := savedState{Version: stateFileVersion, HostCatalogVersion: hostCatalogSchemaVersion, ShortcutVersion: shortcutSchemaVersion}
 	store, err = configstore.OpenShared(path, configFormat)
 	var tooNew *configstore.TooNewError
@@ -758,14 +1226,41 @@ func openConfig(path string) (store *configstore.Store, saved savedState, base *
 	}
 	entries, local, err := store.Load()
 	if err == nil {
+		migrated, migrationErr := migrateLocalToolbars(store, entries, local[localKey])
+		if migrationErr != nil {
+			store.Close()
+			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
+		}
+		if migrated {
+			entries, local, err = store.Load()
+			if err != nil {
+				store.Close()
+				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated toolbar preferences: %w", err)
+			}
+		}
+	}
+	if err == nil {
 		saved, base, err = joinState(entries, local[localKey])
 		if err == nil {
 			base.development = local[developmentWorkspaceKey]
-		}
-		if err == nil && buildinfo.Development {
-			clearSavedWorkspace(&saved)
-			if raw, ok := local[developmentWorkspaceKey]; ok {
-				report.workspaceErr = applySavedWorkspace(&saved, raw)
+			// The window reads its own value and nothing else writes it, so two
+			// windows of this process never share their tabs.
+			base.windowName = windowKey(id, buildinfo.Development)
+			base.window = local[base.windowName]
+			saved = applyWindowState(saved, base.window, id)
+			if buildinfo.Development {
+				// A development build used to keep its workspace in a document of
+				// its own; that document is read once for a window that has no
+				// record yet, and a damaged one is reported the same either way.
+				// The workspace is cleared first, so a record that does not read
+				// leaves the window empty instead of half restored.
+				clearSavedWorkspace(&saved)
+				if len(base.window) > 0 {
+					report.workspaceErr = applySavedWorkspace(&saved, base.window)
+				} else if raw, ok := local[developmentWorkspaceKey]; ok {
+					report.workspaceErr = applySavedWorkspace(&saved, raw)
+				}
+				base.developmentDamaged = report.workspaceErr != nil
 			}
 		}
 	}
