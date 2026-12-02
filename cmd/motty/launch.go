@@ -277,7 +277,8 @@ func claimLaunchAs(dataDir string, elevated bool, args []string, onLaunch func([
 	if elevated {
 		id += elevatedClaimSuffix
 	}
-	claim, primary, err = singleinstance.SingleInstance(id, args, onLaunch)
+	_, localLaunch := workbench.ParseLocalTerminalLaunch(args)
+	claim, primary, err = singleinstance.SingleInstanceWithOptions(id, args, onLaunch, singleinstance.Options{AllowForeground: localLaunch && !elevated})
 	if err != nil {
 		return false, nil, fmt.Errorf("single instance: %w", err)
 	}
@@ -358,10 +359,13 @@ func reportStarted(err error) {
 // arguments, and that it was started in the background (at login), which must
 // not bring the window to the front.
 func handoffArguments(args []string, background bool) []string {
-	if !background {
-		if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
-			return request.Arguments()
+	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
+		if background {
+			return []string{"--background"}
 		}
+		return request.Arguments()
+	}
+	if !background {
 		return args
 	}
 	return append(slices.Clone(args), "--background")

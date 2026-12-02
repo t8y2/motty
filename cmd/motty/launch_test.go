@@ -29,12 +29,15 @@ func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
 func TestHandoffKeepsLocalDirectoryRelativeToCaller(t *testing.T) {
 	caller := t.TempDir()
 	t.Chdir(caller)
-	args := handoffArguments([]string{"--dir", "项目 A"}, false)
+	args := handoffArguments([]string{"--reuse-window", "--dir", "项目 A"}, false)
 	t.Chdir(t.TempDir()) // The running copy started in a different directory.
 	want := filepath.Join(caller, "项目 A")
 	request, ok := workbench.ParseLocalTerminalLaunch(args)
-	if !ok || request.Directory != want {
+	if !ok || request.Directory != want || !request.ReuseWindow {
 		t.Fatalf("forwarded directory = %q, want %q", request.Directory, want)
+	}
+	if got := handoffArguments(args, true); !reflect.DeepEqual(got, []string{"--background"}) {
+		t.Fatalf("background launch forwarded an interactive request: %q", got)
 	}
 }
 

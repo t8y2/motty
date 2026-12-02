@@ -104,7 +104,7 @@ func main() {
 	startLogging()
 	defer stopLogging()
 	var firstLocal *workbench.LocalTerminalLaunch
-	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok && !background {
+	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
 		firstLocal = &request
 	} else if len(args) > 0 {
 		windows.launch(args)
@@ -690,6 +690,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			hub.Add(state, mainWindow.Show)
 		}
 		windows.add(state)
+		// Show the requested window itself, after its native handle is ready.
+		if place.localTerminal != nil && !background {
+			mainWindow.Show()
+		}
 		// The desktop sessions forward the local clipboard; watching it means
 		// a change reaches them without the pointer moving first. It hangs on
 		// the window's messages, so it starts once the window exists; where

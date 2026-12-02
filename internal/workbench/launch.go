@@ -146,10 +146,16 @@ func (state *State) launchReady() bool {
 
 func (state *State) openLaunch(args []string) {
 	if request, ok := ParseLocalTerminalLaunch(args); ok {
-		if !state.elevated && state.options.NewLocalTerminalWindow != nil {
-			if err := state.options.NewLocalTerminalWindow(request); err != nil {
-				state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+		if state.elevated || state.options.NewLocalTerminalWindow == nil {
+			return
+		}
+		if request.ReuseWindow {
+			if state.options.Raise != nil {
+				state.options.Raise()
 			}
+			state.openInitialLocalTerminal(request)
+		} else if err := state.options.NewLocalTerminalWindow(request); err != nil {
+			state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
 		}
 		return
 	}

@@ -147,6 +147,8 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 从命令行或文件管理器运行 `motty --dir "项目 A"`，即可在指定目录打开本地终端。
 相对路径以调用方的工作目录为准。也可以用 `motty --local-shell=powershell --dir "项目 A"`
 指定 Shell。省略目录或目录不存在时，沿用原有起始目录设置。已有普通权限的 Motty 实例时，终端会在新窗口打开。
+添加 `--reuse-window` 可在最近打开的 Motty 窗口中新建标签页，并将窗口带到前台，
+例如 `motty --reuse-window --dir "项目 A"`。首次启动时会照常打开窗口。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
