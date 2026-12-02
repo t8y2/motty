@@ -236,9 +236,9 @@ func TestCommandWOnTheHostListLeavesTabsOpenBehindIt(t *testing.T) {
 func TestCloseTabShortcutClosesEndedAndReleasedRDPTabs(t *testing.T) {
 	t.Run("ended RDP tab", func(t *testing.T) {
 		for _, tc := range []struct {
-			name  string
-			chord keymap.Chord
-			event func(gfx.ID) gfx.KeyEvent
+			name   string
+			chord  keymap.Chord
+			event  func(gfx.ID) gfx.KeyEvent
 			viaKey bool
 		}{
 			{
@@ -256,9 +256,11 @@ func TestCloseTabShortcutClosesEndedAndReleasedRDPTabs(t *testing.T) {
 				},
 			},
 			{
-				name:   "Ctrl+F4 via Key",
-				chord:  keymap.Chord{Modifiers: gfx.ModifierControl, Key: gfx.KeyF4},
-				event:  func(target gfx.ID) gfx.KeyEvent { return gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl, Key: gfx.KeyF4} },
+				name:  "Ctrl+F4 via Key",
+				chord: keymap.Chord{Modifiers: gfx.ModifierControl, Key: gfx.KeyF4},
+				event: func(target gfx.ID) gfx.KeyEvent {
+					return gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl, Key: gfx.KeyF4}
+				},
 				viaKey: true,
 			},
 		} {
