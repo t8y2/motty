@@ -518,6 +518,11 @@ type Options struct {
 	// explicit accommodation for an old server, not a default. Modern suites
 	// stay in the offer; VNC ignores this.
 	LegacyTLS bool
+	// RawNTLM starts an RDP connection's CredSSP with unwrapped NTLM tokens
+	// instead of SPNEGO, for a server whose SPNEGO support is broken. TLS,
+	// NTLMv2 MIC/channel binding and the CredSSP public-key check stay in
+	// force. VNC ignores this.
+	RawNTLM bool
 	// ColorDepth is the bits per pixel to ask the server for, to spend less
 	// bandwidth at the cost of colours: 32, 16 or 8 for VNC, 32, 24 or 16 for
 	// RDP. Zero, and any depth the protocol has no format for, is 32. An RDP

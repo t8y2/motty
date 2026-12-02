@@ -153,9 +153,10 @@ type hostEditor struct {
 	// console, noAudio, microphone, allMonitors and the security switches
 	// are RDP's own: the server's console (administrative) session, muting
 	// remote sound, forwarding the local microphone, covering every monitor
-	// when fullscreen, Standard RDP Security, TLS without NLA and the legacy
-	// TLS suites an old server needs.
-	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, chromeless bool
+	// when fullscreen, Standard RDP Security, TLS without NLA, raw NTLM tokens
+	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
+	// server needs.
+	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, chromeless bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -501,6 +502,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
+	editor.rawNTLM = host.Protocol == protocolRDP && host.RawNTLM
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 	editor.resolution, editor.resolutionCustom, editor.desktopScale = desktopSize{}, text.Editor{}, desktopScaleDefault
 	switch host.Protocol {
@@ -586,6 +588,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.StandardSecurity = editor.standardSecurity
 		host.TLSOnly = editor.tlsOnly
 		host.LegacyTLS = editor.legacyTLS
+		host.RawNTLM = editor.rawNTLM
 		host.ColorDepth = rdpColorDepth(editor.colorDepth)
 		if size, ok := editor.resolutionSize(); ok {
 			host.DesktopWidth, host.DesktopHeight = savedDesktopSize(size.width, size.height)
@@ -688,7 +691,7 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
-	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS = false, false, false
+	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM = false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
 

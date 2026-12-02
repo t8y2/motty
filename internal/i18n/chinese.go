@@ -3351,6 +3351,8 @@ var chineseDesktop = DesktopMessages{
 	StandardSecurityNote:      "仅在服务器要求时使用。标准 RDP 安全层使用服务器从未证明其持有的密钥加密，网络中的任何人都能读取或篡改会话内容，包括你的密码。状态栏会显示为未加密。",
 	LegacyTLS:                 "TLS 兼容模式（允许旧版 TLS / TLS 1.0）",
 	LegacyTLSNote:             "用于仅支持 TLS 1.0/1.1 或 RSA 密钥交换的旧版 Windows 服务器。RSA 密钥交换没有前向保密，AES-CBC 与 3DES 也有已知弱点；日后取得服务器密钥的被动攻击者可以解密本次会话。较新的密码套件仍会保留在协商列表中。",
+	RawNTLM:                   "CredSSP 兼容模式（裸 NTLM）",
+	RawNTLMNote:               "仅用于 SPNEGO 支持有问题的服务器：CredSSP 令牌不再包在 SPNEGO 中。TLS、证书校验、NTLMv2 通道绑定与 CredSSP 公钥校验仍会生效。要求 SPNEGO 的服务器会拒绝此模式。",
 	QualityHeading:            "画质与带宽",
 	Quality:                   "画质",
 	QualityReconnectNote:      "更改后将重新连接此会话",

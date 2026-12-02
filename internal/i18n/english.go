@@ -3351,6 +3351,8 @@ var englishDesktop = DesktopMessages{
 	StandardSecurityNote:      "Only for a server that requires it. Standard RDP security encrypts with a key the server never proves it holds, so anyone on the path can read or alter the session, including the password. The status line reports it as not encrypted.",
 	LegacyTLS:                 "TLS compatibility mode (allow legacy TLS / TLS 1.0)",
 	LegacyTLSNote:             "Only for an old server that offers no newer TLS (such as TLS 1.0/1.1 or RSA key exchange). RSA key exchange gives no forward secrecy and CBC/3DES have known weaknesses, so a passive attacker who later obtains the server's key can decrypt this session. Modern cipher suites stay in the offer.",
+	RawNTLM:                   "CredSSP compatibility mode (raw NTLM tokens)",
+	RawNTLMNote:               "Only for a server whose SPNEGO support is broken: the CredSSP tokens are not wrapped in SPNEGO. TLS, the certificate check, NTLMv2 channel binding and the CredSSP public-key check stay in force. A server that requires SPNEGO rejects this mode.",
 	QualityHeading:            "Quality and bandwidth",
 	Quality:                   "Quality",
 	QualityReconnectNote:      "Changes reconnect this session",

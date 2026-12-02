@@ -319,8 +319,10 @@ carries 20,000 lines for audio input, drive, printer, camera and USB redirection
 that Motty does not expose; the audio output channel was reimplemented
 (`internal/rdpcore/protocol/rdpsnd`). 37,000 lines remain in the tree (24,000 of code, the rest tests). It is
 a fork that does not track upstream; `NOTICE.md` lists every change. The cost of
-the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB), with no new
-module in `go.mod`.
+the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB). H.264
+pictures are decoded by the operating system's decoder through
+`github.com/shibukawa/hwmediacodec` (see "What it speaks"); that is the one
+module this path added.
 
 ### What it speaks
 
@@ -341,8 +343,12 @@ down to TLS 1.0 when needed. It is off by default because RSA key exchange has
 no forward secrecy and CBC/3DES have known weaknesses. NLA starts with
 SPNEGO; if token negotiation fails before credentials are sent, it reconnects
 once using raw NTLM tokens for older WinPR servers such as GNOME Remote Desktop
-on Ubuntu 22.04. Both paths keep certificate checks, NTLMv2 MIC/channel binding
-and CredSSP public-key verification. The client always signs the SPNEGO
+on Ubuntu 22.04. A server that breaks on the SPNEGO wrapping itself, after the
+challenge or the Authenticate message, cannot be retried automatically without
+a second logon attempt, so the host's **CredSSP compatibility mode (raw NTLM
+tokens)** switch starts the handshake with raw tokens instead. Both paths keep
+certificate checks, NTLMv2 MIC/channel binding and CredSSP public-key
+verification. The client always signs the SPNEGO
 mechanism list it offered; Windows 11 24H2 and Server 2025 reject the
 public-key binding when that MIC is absent, even though their challenge does
 not request it. The MIC exchange counts as a signed message, so both directions
@@ -356,9 +362,9 @@ that same TSRequest; Windows tears the TLS session down with an internal_error
 when the two are split. After sending an Authenticate
 message, failures stop automatic retries and TLS-only fallback.
 Bitmap updates (RLE, Planar, NSCodec, drawing orders) and the RDPGFX
-pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264 is
-not offered),
-fast-path updates, 32-bit colour. Input: keys as scancodes of a US keyboard (the
+pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
+through the operating system's decoder, see below), fast-path updates, 32-bit
+colour. Input: keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
 `internal/desktop/rdp/scancode.go`), the committed text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode
@@ -616,13 +622,34 @@ way as in the other direction; paths are limited to 32 levels and the list to
 20000 entries. An entry that cannot be written is counted in the notice rather
 than leaving a paste that looks complete.
 
+### H.264 pictures
+
+The server sends AVC420 only after the client advertises it in the RDPGFX
+capabilities, and this client does so only when the operating system has a
+decoder: VideoToolbox on macOS, Media Foundation on Windows, and VA-API, Intel
+VPL or NVDEC on Linux. A machine without one keeps the old path, where the
+server paints with RemoteFX or ClearCodec. The library
+`github.com/shibukawa/hwmediacodec` loads the system decoder at run time, so the
+decoder itself needs no cgo and the Windows and Linux builds still cross-compile
+with `CGO_ENABLED=0`. Each AVC surface has its own decoder
+and its own stream; the picture is copied into the surface at its destination
+rectangle and then takes the same surface-to-output and dirty-rectangle path as
+every other codec. A stream that errors is dropped, and the next IDR restarts it
+with a fresh decoder. The decoded picture is requested in RGBA display order:
+RDP's low-latency streams have no B-frames, and a remote desktop wants the
+newest picture rather than an intermediate one. AVC444 needs its luma and chroma
+streams combined after decoding, which the platform decoders do not do, so its
+capability flag is not advertised and a server that sends it anyway paints
+nothing rather than a broken picture.
+
 ### Limits
 
 Drive, printer, smartcard and USB redirection,
 multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,
-H.264, clipboard formats other than text, images and files, the auto-reconnect
+AVC444, H.264 on a machine whose operating system has no hardware decoder,
+clipboard formats other than text, images and files, the auto-reconnect
 cookie variant of MS-RDSTLS. A fresh Windows logon
 that finds the user signed in elsewhere asks the usual "sign out the other user?"
 question inside the picture, and a console session is disconnected when the same
@@ -686,7 +713,16 @@ text, an inverting I-beam reached the system at the pointer's place as a 64x64
 picture whose body was the inverse of the white page under it (`cursor` ->
 `image=64x64 hot=19,20 scale=2`), and moving the pointer did not repaint the
 picture.
-The workbench's certificate question (new, trusted, changed, rejected) is
+The H.264 path was exercised on this Mac (Apple Silicon): an IDR generated with
+x264 decodes through VideoToolbox into a 64x64 RGBA picture
+(`TestH264DecoderDecodesAPicture` in `internal/desktop/rdp`), and the graphics
+handler decodes an AVC420 PDU with a stub decoder, blits it into the surface at
+the PDU's destination rectangle and reports that rectangle
+(`TestAVC420DecodedPictureIsBlittedIntoItsSurface`,
+`TestAVC420DecoderFailureLeavesTheSurfaceAlone`). Not exercised: a live server
+that sends AVC420 (a Windows host with hardware video, or macrdp), the Media
+Foundation and VA-API/VPL/NVDEC decoders, and a picture that changes size
+between IDRs. The workbench's certificate question (new, trusted, changed, rejected) is
 covered by a unit test with a fake server. Not exercised: a domain-joined server,
 Windows Server editions, Windows 10, an RD Gateway, Kerberos, a real window,
 physical keyboards and input-method composition, the macOS and Linux builds of the

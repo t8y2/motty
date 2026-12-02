@@ -120,6 +120,19 @@ func (session *Session) NetworkRTT() (time.Duration, time.Time) {
 	return session.client.NetworkRTT()
 }
 
+// applySecurity sets the protocol and the compatibility switches an RDP host
+// chose. They are independent of each other, as the host's switches are: a
+// server that needs raw NTLM may also be an old one that needs legacy TLS.
+func applySecurity(config *rdpcore.Options, opts desktop.Options) {
+	if opts.TLSOnly {
+		config.Security = rdpcore.SecurityTLSOnly
+	} else if opts.StandardSecurity {
+		config.Security = rdpcore.SecurityStandard
+	}
+	config.LegacyTLS = opts.LegacyTLS
+	config.RawNTLM = opts.RawNTLM
+}
+
 // applyQuality sets the picture quality a host asked for: the session's color
 // depth and the visual effects the server may render.
 func applyQuality(config *rdpcore.Options, opts desktop.Options) {
@@ -198,15 +211,15 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// choice once the channel exists. Data only crosses while sharing is on.
 	config.Clipboard = true
 	config.ConsoleSession = opts.Console
-	if opts.TLSOnly {
-		config.Security = rdpcore.SecurityTLSOnly
-	} else if opts.StandardSecurity {
-		config.Security = rdpcore.SecurityStandard
-	}
-	config.LegacyTLS = opts.LegacyTLS
+	applySecurity(config, opts)
 	applyQuality(config, opts)
 	applyAudio(config, opts)
-	config.NoAVC = true // no H.264 decoder: the server then sends RemoteFX or ClearCodec
+	// H.264 is offered only where this machine has a decoder for it. Without
+	// one the capability is not advertised, and the server paints with
+	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
+	if h264Supported() {
+		config.H264DecoderFactory = newH264Decoder
+	}
 	config.Dial = transport.dialConn
 	// The user is asked while the handshake waits, so its timeout is suspended
 	// for the question. The certificate comes first and the password after it,

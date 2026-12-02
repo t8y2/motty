@@ -69,6 +69,27 @@ func TestQualityOptionsReachTheRDPClient(t *testing.T) {
 	}
 }
 
+func TestSecurityOptionsReachTheRDPClient(t *testing.T) {
+	apply := func(opts desktop.Options) *rdpcore.Options {
+		config := rdpcore.DefaultOptions()
+		applySecurity(config, opts)
+		return config
+	}
+	config := apply(desktop.Options{})
+	if config.Security != rdpcore.SecurityNegotiate || config.LegacyTLS || config.RawNTLM {
+		t.Errorf("default: security %d, legacy TLS %v, raw NTLM %v", config.Security, config.LegacyTLS, config.RawNTLM)
+	}
+	if config := apply(desktop.Options{TLSOnly: true}); config.Security != rdpcore.SecurityTLSOnly {
+		t.Errorf("TLS only: security %d", config.Security)
+	}
+	if config := apply(desktop.Options{StandardSecurity: true}); config.Security != rdpcore.SecurityStandard {
+		t.Errorf("standard security: security %d", config.Security)
+	}
+	if config := apply(desktop.Options{LegacyTLS: true, RawNTLM: true}); !config.LegacyTLS || !config.RawNTLM {
+		t.Errorf("compatibility switches: legacy TLS %v, raw NTLM %v", config.LegacyTLS, config.RawNTLM)
+	}
+}
+
 func TestAudioOptionsReachTheRDPClient(t *testing.T) {
 	config := rdpcore.DefaultOptions()
 	applyAudio(config, desktop.Options{})
