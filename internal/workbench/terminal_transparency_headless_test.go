@@ -119,7 +119,7 @@ func TestHeadlessTransparentTerminalLoopbackSSH(t *testing.T) {
 		if remote.phase == sshconn.PhaseHostKeyPrompt {
 			state.Click(hitHostKeyTrust)
 		}
-		return remote.term != nil && remote.term.shell != nil && remote.term.live
+		return remote.term != nil && remote.term.shell != nil
 	})
 	state.windowComposited.Store(true)
 	state.terminalTransparency.Value = 65

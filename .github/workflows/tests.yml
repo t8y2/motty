@@ -164,7 +164,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go -C tools/e2esshd build -o "$RUNNER_TEMP/transparency-sshd" .
+          go build -o "$RUNNER_TEMP/transparency-sshd" ./tools/e2esshd
           "$RUNNER_TEMP/transparency-sshd" 2222 > "$RUNNER_TEMP/transparency-sshd.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT

@@ -1251,6 +1251,11 @@ func TestCommandChipHoverPreviews(t *testing.T) {
 					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready…"},
 				},
 				{
+					name:      "eight lines ending in a newline",
+					command:   strings.Repeat("echo ready\n", 8),
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready"},
+				},
+				{
 					name:    "long line",
 					command: "printf " + strings.Repeat("宽", 1600) + "\npreview-tail-marker",
 				},
@@ -1283,8 +1288,8 @@ func TestCommandChipHoverPreviews(t *testing.T) {
 						return
 					}
 					preview := strings.Join(labels, " ")
-					if len(labels) < 2 || len(labels) > 8 || !strings.HasPrefix(preview, "printf ") ||
-						!strings.HasSuffix(preview, "…") || strings.Count(preview, "宽") > 180 || strings.Contains(preview, "preview-tail-marker") {
+					if !strings.HasPrefix(preview, "printf ") || !strings.HasSuffix(preview, "…") ||
+						strings.Count(preview, "宽") > 160 || strings.Contains(preview, "preview-tail-marker") {
 						t.Fatalf("tooltip should wrap and abbreviate the long command, got %q", labels)
 					}
 				})

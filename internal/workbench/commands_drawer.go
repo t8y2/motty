@@ -1232,6 +1232,8 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 // passed to the tooltip's line wrapping.
 func commandChipPreview(command string) string {
 	const maxLines, maxRunes = 8, 160
+	// Trailing newlines hold nothing to cut, so they never earn an ellipsis.
+	command = strings.TrimRight(command, "\r\n")
 	lines, runes := 1, 0
 	for offset, char := range command {
 		if runes == maxRunes || (char == '\n' && lines == maxLines) {
