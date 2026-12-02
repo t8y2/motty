@@ -141,16 +141,25 @@ type highlightUI struct {
 // recompileHighlights rebuilds the compiled rules after any change to them, and
 // with them the terminal's look, so every line is painted again.
 func (state *State) recompileHighlights() {
-	var rules []highlight.Rule
+	var rules, logRules []highlight.Rule
 	if !state.highlighting.off {
 		rules = make([]highlight.Rule, 0, len(state.highlighting.rules))
 		for _, rule := range state.highlighting.rules {
-			if !rule.Off {
-				rules = append(rules, rule.compiled())
+			if rule.Off {
+				continue
+			}
+			compiled := rule.compiled()
+			rules = append(rules, compiled)
+			// Server logs already color lines by severity. Overlay the rules
+			// the user configured, including changes to a shipped preset.
+			preset, shipped := highlight.PresetByID(rule.Preset)
+			if !shipped || rule.patternEdited(preset) || rule.Color != preset.Rule.Color {
+				logRules = append(logRules, compiled)
 			}
 		}
 	}
 	state.highlights = highlight.Compile(rules)
+	state.remoteLogHighlights = highlight.Compile(logRules)
 	state.rebuildTerminalLook()
 }
 
