@@ -69,7 +69,7 @@ var (
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
 		"connection_timeout_seconds", "connection_keepalive_seconds", "connection_keepalive_off",
-		"connection_reconnect", "restore_connect", "share_connections", "startup_local", "startup_shell",
+		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser",
 	}}
