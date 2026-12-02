@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/ai/capture"
+	"motty/internal/ai/tools"
+	"motty/internal/shellkind"
 	"motty/internal/term"
 )
 
@@ -2934,5 +2937,101 @@ func TestSelectingANewBlockAfterExpandingThePreviousOneUsesTheNewRow(t *testing.
 	if centre := hit.Bounds.Y + hit.Bounds.Height/2; centre < wantTop || centre >= wantTop+state.cellHeight {
 		t.Logf("selected=%d start=%d topLine=%d row=%d display=%v first=%d exec=%d start=%d", terminal.blockSelected, start, terminal.screen.LineNumber(0), row, terminal.display, second.startLine(), second.exec.line, start)
 		t.Fatalf("toolbar centre y = %.1f, want inside the new block row [%.1f, %.1f)", centre, wantTop, wantTop+state.cellHeight)
+	}
+}
+
+func TestALargeFoldAfterAMoreRecentBlockKeepsToolbarActions(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	terminal := session.term
+	terminal.screen.SetScrollbackLimit(5000)
+	startBlockPrompt(state, shell, session)
+	shell.say("cat ~/.zsh_history | tail -4883\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say(strings.Repeat(strings.Repeat("x", 200)+"\r\n", 2600))
+	for i := 0; i < 50; i++ {
+		state.Wake()
+	}
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+	// The shell's next prompt arrives before the user folds the block, as it
+	// does after any command; folding must not stale that prompt anchor.
+	startBlockPrompt(state, shell, session)
+	large := &terminal.blocks[0]
+	if !state.toggleBlock(session, large) {
+		t.Fatalf("initial fold failed: %d lines", blockFoldLines(large))
+	}
+	// A click on the folded block selects it. Typing clears that selection;
+	// the assistant's input path is what the user reports as different.
+	terminal.blockSelected = 0
+
+	state.setAIPanelOpen(true)
+	terminal.integrated = true
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "free -h"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	wrapped := shell.typed()
+	at := strings.Index(wrapped, "GOPAI_")
+	if at < 0 {
+		t.Fatalf("wrapper has no capture marker: %q", wrapped)
+	}
+	rest := wrapped[at+len("GOPAI_"):]
+	end := 0
+	for end < len(rest) && (rest[end] >= 'a' && rest[end] <= 'z' || rest[end] >= 'A' && rest[end] <= 'Z' || rest[end] >= '0' && rest[end] <= '9') {
+		end++
+	}
+	nonce := rest[:end]
+	exec.tap = capture.NewTap(nonce, 1<<20)
+	exec.tap.SetEcho([]byte(wrapped))
+	exec.tap.SetDisplay(capture.DisplayCommandFor(shellkind.POSIX, "free -h"))
+	// A real shell echoes the wrapper before the C marker; the capture tap
+	// replaces that echo with the command the assistant asked for.
+	shell.say(wrapped)
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say("               total        used        free      shared  buff/cache   available\r\nMem:            30Gi        24Gi       1.1Gi       399Mi       4.4Gi       5.2Gi\r\nSwap:           63Gi        19Gi        44Gi\r\n")
+	shell.say("\nGOPAI_" + nonce + "0\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+	if len(terminal.blocks) != 2 {
+		t.Fatalf("blocks = %d, want 2", len(terminal.blocks))
+	}
+	// A real shell draws the next prompt immediately; the resize then captures
+	// and recycles that prompt row's identity.
+	startBlockPrompt(state, shell, session)
+
+	state.Resize(gfx.Size{Width: 700, Height: 600})
+	_, rows := terminal.screen.Size()
+	terminal.buildDisplayMap(rows)
+	if got := blockFoldLines(large); got < 5000 {
+		t.Skipf("resize did not cross 5000 folded lines: %d", got)
+	}
+	if got := terminal.foldLinesAt(1, &terminal.blocks[1]); got == 0 {
+		t.Fatalf("the AI block lost its fold range: block=%+v", terminal.blocks[1])
+	}
+	for _, size := range []gfx.Size{{Width: 800, Height: 600}, {Width: 900, Height: 600}, {Width: 1000, Height: 700}, {Width: 1200, Height: 700}} {
+		for index := range terminal.blocks {
+			terminal.blockSelected = index
+			canvas, _ := paintAt(state, size)
+			parts := terminalControlParts(session.ID)
+			for _, part := range []int{terminalPartBlockCopyCommand, terminalPartBlockCopyOutput, terminalPartBlockToggleFold} {
+				if _, ok := hitByID(canvas, parts.At(part)); !ok {
+					t.Fatalf("size %+v block %d is missing toolbar part %d: foldLines=%d end=%+v exec=%+v", size, index, part, terminal.foldLinesAt(index, &terminal.blocks[index]), terminal.blocks[index].end, terminal.blocks[index].exec)
+				}
+			}
+		}
+	}
+	if !state.setBlockCollapsed(session, &terminal.blocks[1], true) {
+		t.Fatal("the AI block could not fold after the resize")
+	}
+	if !state.setBlockCollapsed(session, &terminal.blocks[1], false) {
+		t.Fatal("the AI block could not expand after the resize")
 	}
 }

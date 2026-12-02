@@ -177,9 +177,9 @@ func blockActionLabel(state *State, action blockAction, block *commandBlock) str
 // The buttons are control parts, declared after the grid, so the page's own
 // routing makes them real buttons for hover, press and accessibility while the
 // grid keeps the rest of the pointer.
-func blockToolbarActions(block *commandBlock) []blockAction {
+func blockToolbarActions(terminal *terminal, index int, block *commandBlock) []blockAction {
 	actions := []blockAction{blockCopyCommand, blockCopyOutput, blockCopyAll}
-	if blockFoldLines(block) > 0 {
+	if terminal.foldLinesAt(index, block) > 0 {
 		actions = append(actions, blockToggleFold)
 	}
 	return actions
@@ -226,7 +226,7 @@ func (state *State) paintBlockToolbar(canvas *gfx.Canvas, session *Session, geom
 	if label != "" {
 		labelWidth = canvas.TextWidthWeight(label, size, gfx.WeightMedium)
 	}
-	actions := blockToolbarActions(block)
+	actions := blockToolbarActions(terminal, index, block)
 	warning := terminal.blockTruncated(block)
 	gap, pad, dot := float32(3), float32(5), float32(10)
 	width := pad*2 + labelWidth + dot + gap + float32(len(actions))*height + float32(len(actions)-1)*gap

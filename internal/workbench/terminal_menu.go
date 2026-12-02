@@ -347,7 +347,7 @@ func (state *State) declareTerminalMenu(c ui.C) {
 		if block.collapsed {
 			foldLabel, foldIcon = messages.Blocks.Expand, icon(iconChevronDown)
 		}
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuBlockFold, Label: foldLabel, Icon: foldIcon, Disabled: blockFoldLines(block) == 0})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuBlockFold, Label: foldLabel, Icon: foldIcon, Disabled: session.term.foldLines(block) == 0})
 		rows.separate()
 	}
 	for index := 0; index < state.terminalMenu.count; index++ {

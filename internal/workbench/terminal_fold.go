@@ -24,9 +24,11 @@ type displayEntry struct {
 	hidden uint64
 }
 
-// blockFoldLines counts the physical output rows a finished block owns. The
-// summary replaces the first output row; D's next-prompt row belongs to the
-// next command unless no-newline output shares its last row.
+// blockFoldLines counts the physical output rows a finished block owns from the
+// raw D anchor. The summary replaces the first output row; D's next-prompt row
+// belongs to the next command unless no-newline output shares its last row.
+// Production fold decisions use [terminal.foldLinesAt], which can recover an
+// end anchor whose row identity was recycled by a resize.
 func blockFoldLines(block *commandBlock) uint64 {
 	if block.status == blockRunning || !block.exec.ok || !block.end.ok {
 		return 0
@@ -39,6 +41,32 @@ func blockFoldLines(block *commandBlock) uint64 {
 		}
 	}
 	return lines
+}
+
+// foldLinesAt counts the rows a finished block can fold using its authoritative
+// range, not the raw D anchor. A resize can recycle the prompt row's identity,
+// leaving the stored end line stale; the range recomputes the bottom from the
+// next block, prompt or cursor. All fold decisions use this so a stale end line
+// cannot remove the fold button while the block itself is still foldable.
+func (t *terminal) foldLinesAt(index int, block *commandBlock) uint64 {
+	if block == nil || block.status == blockRunning || !block.exec.ok {
+		return 0
+	}
+	_, stop, ok := t.blockRange(index, block)
+	if !ok || stop <= block.exec.line {
+		return 0
+	}
+	return stop - block.exec.line
+}
+
+// foldLines is foldLinesAt for a block pointer held by the menu or a click.
+func (t *terminal) foldLines(block *commandBlock) uint64 {
+	for index := range t.blocks {
+		if &t.blocks[index] == block {
+			return t.foldLinesAt(index, block)
+		}
+	}
+	return 0
 }
 
 // blockFoldRows is how many rows the display map removes while collapsed. The
@@ -105,7 +133,7 @@ func (t *terminal) ensureFolds() {
 		if !block.collapsed {
 			continue
 		}
-		lines := blockFoldLines(block)
+		lines := t.foldLinesAt(index, block)
 		if lines == 0 {
 			continue
 		}
@@ -535,7 +563,7 @@ func (state *State) toggleBlock(session *Session, block *commandBlock) bool {
 // and only a wheel scroll brings them back.
 func (state *State) setBlockCollapsed(session *Session, block *commandBlock, collapsed bool) bool {
 	terminal := session.term
-	if block.collapsed == collapsed || !terminal.blocksEnabled || blockFoldLines(block) == 0 {
+	if block.collapsed == collapsed || !terminal.blocksEnabled || terminal.foldLines(block) == 0 {
 		return false
 	}
 	if !terminal.hasFolds() {
