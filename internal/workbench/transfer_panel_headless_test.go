@@ -126,7 +126,7 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 					}
 				}
 				m := state.messages.SFTPWindow
-				for _, label := range []string{m.PropertiesSize, m.PropertiesModified} {
+				for _, label := range []string{m.PropertiesSize, m.PropertiesModified, state.messages.SFTPDownloadKeepBoth} {
 					if _, ok := dialogText[label]; !ok {
 						t.Errorf("upload conflict dialog is missing %q", label)
 					}
@@ -143,7 +143,7 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 					}
 				}
 				lastRight := float32(0)
-				for _, id := range []gfx.ID{hitTransferConflictCancel, hitTransferConflictSkipAll, hitTransferConflictRename, hitTransferConflictReplaceAll, hitTransferConflictReplace} {
+				for _, id := range []gfx.ID{hitTransferConflictCancel, hitTransferConflictSkipAll, hitTransferConflictKeepBoth, hitTransferConflictReplaceAll, hitTransferConflictReplace} {
 					hit, ok := findSnapshotHit(view.Snapshot(), id)
 					if !ok || hit.Bounds.Width <= 0 || hit.Bounds.X < lastRight || hit.Bounds.X+hit.Bounds.Width > float32(config.Width) {
 						t.Fatalf("dialog action is missing or overlaps: %v, %+v", id, hit.Bounds)
@@ -181,39 +181,18 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 					t.Fatal(err)
 				}
 				if language == i18n.English {
-					dualClickID(t, view, hitTransferConflictRename)
-					if err := view.Keys("Escape"); err != nil {
-						t.Fatal(err)
-					}
-					if browser.conflictRename != nil || len(browser.conflictPrompt.targets) != 1 {
-						t.Fatal("canceling the name lost the pending choice")
-					}
-					dualClickID(t, view, hitTransferConflictRename)
-					if err := view.Type("../outside.txt"); err != nil {
-						t.Fatal(err)
-					}
-					if err := view.Keys("Enter"); err != nil {
-						t.Fatal(err)
-					}
-					if browser.conflictRename == nil || browser.conflictRename.err == "" {
-						t.Fatal("an invalid name was accepted")
-					}
-					typed := browser.conflictRename.field.Text()
-					if err := view.Driver().SelectText(0, len([]rune(typed))); err != nil {
-						t.Fatal(err)
-					}
-					if err := view.Type("new name.txt"); err != nil {
-						t.Fatal(err)
-					}
-					if err := view.Keys("Enter"); err != nil {
-						t.Fatal(err)
-					}
+					bulkSource(remote, "/home/test/notes (1).txt", "earlier copy")
+					dualClickID(t, view, hitTransferConflictKeepBoth)
 					snapshot := bulkAwait(t, state, browser, 1, sftpclient.TransferCompleted)
+					if snapshot.Destination != "/home/test/notes (2).txt" {
+						t.Fatalf("destination = %q", snapshot.Destination)
+					}
 					remote.mu.Lock()
-					renamed, original := string(remote.files["/home/test/new name.txt"]), string(remote.files["/home/test/notes.txt"])
-					remote.mu.Unlock()
-					if renamed != replacement || original != "hello world" || snapshot.Destination != "/home/test/new name.txt" {
-						t.Fatalf("rename = %q, original %q, queued destination %q", renamed, original, snapshot.Destination)
+					defer remote.mu.Unlock()
+					for name, want := range map[string]string{"notes.txt": "hello world", "notes (1).txt": "earlier copy", "notes (2).txt": replacement} {
+						if got := string(remote.files["/home/test/"+name]); got != want {
+							t.Errorf("%s contains %q, want %q", name, got, want)
+						}
 					}
 					return
 				}
@@ -230,7 +209,7 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 	}
 }
 
-func TestTransferConflictRenameLeavesOtherChoicesPending(t *testing.T) {
+func TestTransferConflictKeepBothLeavesOtherChoicesPending(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	browser, remote := bulkTestView(t, state)
@@ -247,22 +226,69 @@ func TestTransferConflictRenameLeavesOtherChoicesPending(t *testing.T) {
 		bulkAwait(t, state, browser, id, sftpclient.TransferFailed)
 	}
 	state.showTransferConflict(browser)
-	if len(browser.conflictPrompt.targets) != 2 || !state.clickTransferConflict(browser, hitTransferConflictRename) {
-		t.Fatal("the two-item prompt did not open its first item's rename")
+	if len(browser.conflictPrompt.targets) != 2 {
+		t.Fatal("the two-item prompt did not contain both conflicts")
 	}
 	first, second := browser.conflictPrompt.targets[0], browser.conflictPrompt.targets[1]
 	firstName := filepath.Base(state.transfers.capturedEntry(first).snapshot.Source)
-	browser.conflictRename.field.SetText("separate.txt")
-	state.submitUploadRename(browser, browser.conflictRename)
+	secondName := filepath.Base(state.transfers.capturedEntry(second).snapshot.Source)
+	if handled, _ := state.transferConflictKey(browser, gfx.KeyEvent{Target: hitTransferConflictKeepBoth, Key: gfx.KeyEnter}); !handled.Handled {
+		t.Fatal("Keep Both did not accept the current choice")
+	}
 	bulkAwait(t, state, browser, first.id, sftpclient.TransferCompleted)
 	bulkAwait(t, state, browser, second.id, sftpclient.TransferFailed)
-	if len(browser.conflictPrompt.targets) != 1 || browser.conflictPrompt.targets[0] != second || browser.conflictRename != nil {
-		t.Fatal("renaming one upload changed the other pending choice")
+	if len(browser.conflictPrompt.targets) != 1 || browser.conflictPrompt.targets[0] != second {
+		t.Fatal("keeping both copies of one upload changed the other pending choice")
 	}
 	remote.mu.Lock()
-	defer remote.mu.Unlock()
-	for name, want := range map[string]string{"/first.txt": "old first.txt", "/second.txt": "old second.txt", "/separate.txt": "new " + firstName} {
+	for name, want := range map[string]string{"/first.txt": "old first.txt", "/second.txt": "old second.txt", "/" + sftpclient.NumberedCopyName(firstName, 1): "new " + firstName} {
 		if got := string(remote.files[name]); got != want {
+			t.Errorf("%s contains %q, want %q", name, got, want)
+		}
+	}
+	remote.mu.Unlock()
+	state.clickTransferConflict(browser, hitTransferConflictReplace)
+	snapshot := bulkAwait(t, state, browser, second.id, sftpclient.TransferCompleted)
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if got := string(remote.files["/"+secondName]); snapshot.Destination != "/"+secondName || got != "new "+secondName {
+		t.Fatalf("Replace on the remaining upload wrote %q to %q", got, snapshot.Destination)
+	}
+}
+
+func TestTransferConflictKeepBothUploadsViaSCP(t *testing.T) {
+	state, session, _, server := openScpFallback(t, transferSCP, nil)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.rows) == 1 })
+	state.sftpTransferAutoOpenOff = true
+	server.mu.Lock()
+	server.files["/home/test/notes (1).txt"] = "earlier copy"
+	server.mu.Unlock()
+	source := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(source, []byte("new upload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	browser := session.files
+	state.queueSFTPUploadTo(browser, source, false, "/home/test")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return len(v.conflictPrompt.targets) == 1 })
+	view, err := headless.Open(state.WindowConfig(app.Config{Width: 560, Height: 640, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(state.messages.SFTPDownloadKeepBoth); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := bulkAwait(t, state, browser, 1, sftpclient.TransferCompleted)
+	if snapshot.Destination != "/home/test/notes (2).txt" {
+		t.Fatal(snapshot.Destination)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	for name, want := range map[string]string{"notes.txt": "hello world", "notes (1).txt": "earlier copy", "notes (2).txt": "new upload"} {
+		if got := server.files["/home/test/"+name]; got != want {
 			t.Errorf("%s contains %q, want %q", name, got, want)
 		}
 	}

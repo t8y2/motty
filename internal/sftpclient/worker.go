@@ -115,6 +115,8 @@ const (
 	// ExistingSkip leaves files that are already there alone and merges
 	// folders: what is missing is copied, what exists is kept.
 	ExistingSkip
+	// ExistingKeepBoth retries a single-file upload under a numbered name.
+	ExistingKeepBoth
 )
 
 type TransferState uint8
@@ -157,11 +159,9 @@ type TransferSnapshot struct {
 	SourceModTime time.Time
 	// UploadConflict is a read-only comparison for this attempt, when available.
 	UploadConflict *UploadConflictDetails
-	// NewDestinationOnly keeps a renamed upload from replacing a file that
-	// appears at its new name, including after a disconnect and resume.
-	NewDestinationOnly bool
-	// CanRenameUpload marks a single-file conflict on a transport that supports exclusive creation.
-	CanRenameUpload bool
+	// keepBothBase is the original conflicting path, even after Destination
+	// starts showing the numbered copy. A reconnect must keep that choice.
+	keepBothBase string
 	// BytesPerSecond is the recent speed of a running transfer, smoothed; zero
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
@@ -209,7 +209,6 @@ const maxLinkLookups = 200
 
 // Result is the immutable completion of one worker request.
 type Result struct {
-	canRenameUpload bool
 	// ListID echoes the caller's opaque listing token, including deferred links.
 	// Legacy List/Prefetch calls use zero; transfer task identity is independent.
 	ListID uint64
@@ -298,18 +297,17 @@ type request struct {
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
-	force              bool
-	local              string
-	destination        string
-	mode               os.FileMode
-	owner              string
-	group              string
-	text               string
-	revision           Revision
-	utf8BOM            bool
-	recursive          bool
-	policy             ExistingPolicy
-	newDestinationOnly bool
+	force       bool
+	local       string
+	destination string
+	mode        os.FileMode
+	owner       string
+	group       string
+	text        string
+	revision    Revision
+	utf8BOM     bool
+	recursive   bool
+	policy      ExistingPolicy
 	// limit is how many bytes a document read may return; the caller sizes it
 	// from the preview setting.
 	limit int
@@ -567,17 +565,27 @@ func (worker *Worker) QueueUpload(localPath, remotePath string, recursive bool, 
 // source's modification time; if the source is no longer that file the upload
 // verifies the partial instead.
 func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, trustedTotal int64, sourceModTime time.Time) (uint64, bool) {
-	return worker.ContinueUpload(TransferSnapshot{Source: localPath, Destination: remotePath, BytesDone: trusted, BytesTotal: trustedTotal, SourceModTime: sourceModTime})
+	if trusted <= 0 || trustedTotal <= 0 || trusted > trustedTotal || sourceModTime.IsZero() {
+		// Nothing pins the prefix to a known source, so let the upload verify
+		// the partial instead of adopting it.
+		return worker.QueueUpload(localPath, remotePath, false, ExistingResume)
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationUpload, local: localPath, remote: remotePath,
+		policy: ExistingResume, trusted: trusted, trustedTotal: trustedTotal,
+		trustedModTime: sourceModTime,
+	})
 }
 
-// ContinueUpload resumes the interrupted attempt on a reconnected worker.
+// ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
 func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
-	next := request{operation: OperationUpload, local: snapshot.Source, remote: snapshot.Destination,
-		recursive: snapshot.Recursive, policy: ExistingResume, newDestinationOnly: snapshot.NewDestinationOnly}
-	if !snapshot.Recursive && snapshot.BytesDone > 0 && snapshot.BytesDone <= snapshot.BytesTotal && !snapshot.SourceModTime.IsZero() {
-		next.trusted, next.trustedTotal, next.trustedModTime = snapshot.BytesDone, snapshot.BytesTotal, snapshot.SourceModTime
+	if snapshot.keepBothBase != "" {
+		return worker.QueueUpload(snapshot.Source, snapshot.keepBothBase, false, ExistingKeepBoth)
 	}
-	return worker.enqueueTransfer(next)
+	if !snapshot.Recursive {
+		return worker.QueueUploadResume(snapshot.Source, snapshot.Destination, snapshot.BytesDone, snapshot.BytesTotal, snapshot.SourceModTime)
+	}
+	return worker.QueueUpload(snapshot.Source, snapshot.Destination, true, ExistingResume)
 }
 
 // QueueRemoteCopy queues one batch that reads files from another server and
@@ -726,6 +734,13 @@ func (worker *Worker) SaveText(remotePath, value string, revision Revision, utf8
 }
 
 func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
+	var keepBothBase string
+	if next.policy == ExistingKeepBoth {
+		if next.operation != OperationUpload || next.recursive {
+			return 0, false
+		}
+		keepBothBase = next.remote
+	}
 	worker.mu.Lock()
 	if worker.closedLocked() || !worker.makeTransferRoomLocked() {
 		worker.mu.Unlock()
@@ -744,7 +759,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source,
-			Destination: destination, Recursive: next.recursive, State: TransferQueued, NewDestinationOnly: next.newDestinationOnly,
+			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			QueuedAt: worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
 	})
@@ -1223,19 +1238,6 @@ func (worker *Worker) Transfers(dst []TransferSnapshot) []TransferSnapshot {
 
 // Retry requeues a failed or canceled transfer with an explicit destination policy.
 func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
-	return worker.retry(id, policy, 0, "")
-}
-
-// RetryUploadAs changes only the captured single-file upload's destination.
-// name is the base name in the server's filename encoding.
-func (worker *Worker) RetryUploadAs(id, attempt uint64, name string) bool {
-	if attempt == 0 || strings.TrimSpace(name) == "" || !safeRemoteName(name) || strings.ContainsAny(name, "\r\n") || strings.Contains(worker.localRelative(name), `\`) {
-		return false
-	}
-	return worker.retry(id, ExistingFail, attempt, name)
-}
-
-func (worker *Worker) retry(id uint64, policy ExistingPolicy, attempt uint64, name string) bool {
 	worker.mu.Lock()
 	index := worker.transferIndexLocked(id)
 	if index < 0 {
@@ -1247,18 +1249,19 @@ func (worker *Worker) retry(id uint64, policy ExistingPolicy, attempt uint64, na
 		worker.mu.Unlock()
 		return false
 	}
-	if name != "" {
-		if record.snapshot.QueueOrder != attempt || record.snapshot.State != TransferFailed || !record.snapshot.CanRenameUpload {
+	if record.snapshot.keepBothBase != "" && policy == ExistingResume {
+		policy = ExistingKeepBoth
+	}
+	if policy == ExistingKeepBoth {
+		if record.request.operation != OperationUpload || record.request.recursive || (!record.conflict && record.snapshot.keepBothBase == "") {
 			worker.mu.Unlock()
 			return false
 		}
-		record.request.remote = path.Join(path.Dir(record.request.remote), name)
-		record.snapshot.Destination = record.request.remote
-		record.request.newDestinationOnly = true
-	} else if policy == ExistingReplace {
-		record.request.newDestinationOnly = false
+		record.snapshot.keepBothBase = record.request.remote
+	} else if record.snapshot.keepBothBase != "" {
+		record.request.remote = record.snapshot.Destination
+		record.snapshot.keepBothBase = ""
 	}
-	record.snapshot.NewDestinationOnly = record.request.newDestinationOnly
 	record.request.policy = policy
 	record.request.trusted = 0
 	record.request.trustedTotal = 0
@@ -1278,7 +1281,6 @@ func (worker *Worker) retry(id uint64, policy ExistingPolicy, attempt uint64, na
 	record.snapshot.State = TransferQueued
 	record.snapshot.Error = ""
 	record.snapshot.UploadConflict = nil
-	record.snapshot.CanRenameUpload = false
 	record.snapshot.FilesDone = 0
 	record.snapshot.BytesDone = 0
 	record.snapshot.Resumed = 0
@@ -1557,7 +1559,6 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 			var conflict *ConflictError
 			if result.Operation == OperationUpload && errors.As(result.Err, &conflict) {
 				record.snapshot.UploadConflict = conflict.uploadDetails()
-				record.snapshot.CanRenameUpload = result.canRenameUpload
 			}
 		default:
 			record.snapshot.State = TransferCompleted
@@ -1663,9 +1664,10 @@ func (worker *Worker) execute(next request) Result {
 	case OperationDownload:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
 	case OperationUpload:
-		result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
-		if !next.recursive && errors.Is(result.Err, ErrDestinationExists) {
-			_, result.canRenameUpload = client.(transferRemote)
+		if next.policy == ExistingKeepBoth {
+			worker.uploadKeepBoth(client, next, generation, &result)
+		} else {
+			result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
 		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
@@ -1962,9 +1964,6 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 		return 0, 0, 0, fmt.Errorf("sftp: upload requires local and remote paths")
 	}
 	if remote, isSCP := client.(*scpRemote); isSCP {
-		if next.newDestinationOnly {
-			return 0, 0, 0, errors.New("scp: cannot guarantee an exclusive upload destination")
-		}
 		return worker.scpUpload(remote, next, generation)
 	}
 	advanced, ok := client.(transferRemote)
@@ -1991,7 +1990,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 			trusted = 0
 		}
 		sink := newFileSink(worker, next.id, 0, 0)
-		bytes, resumed, err = worker.uploadFileWithOptions(advanced, next.local, next.remote, info, next.policy, generation, next.id, trusted, sink, uploadStreamOptions{newDestinationOnly: next.newDestinationOnly})
+		bytes, resumed, err = worker.uploadFile(advanced, next.local, next.remote, info, next.policy, generation, next.id, trusted, sink)
 		if err == nil {
 			files = 1
 		}
@@ -3034,15 +3033,18 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 }
 
 type uploadStreamOptions struct {
-	newDestinationOnly bool
-	stop               <-chan struct{}
-	onBackoff          func()
-	finalInfo          os.FileInfo
-	finalExists        bool
-	finalKnown         bool
-	partialInfo        os.FileInfo
-	partialExists      bool
-	partialKnown       bool
+	stop          <-chan struct{}
+	onBackoff     func()
+	finalInfo     os.FileInfo
+	finalExists   bool
+	finalKnown    bool
+	partialInfo   os.FileInfo
+	partialExists bool
+	partialKnown  bool
+}
+
+func (worker *Worker) uploadFile(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
+	return worker.uploadFileWithOptions(client, localPath, remotePath, sourceInfo, policy, generation, transferID, trusted, sink, uploadStreamOptions{})
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
@@ -3066,9 +3068,6 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 	}
 	if finalExists {
-		if opts.newDestinationOnly && policy != ExistingSkip {
-			return 0, 0, &ConflictError{Path: remotePath, source: sourceInfo, destination: finalInfo}
-		}
 		if finalInfo.Mode()&os.ModeSymlink != 0 {
 			return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 		}
@@ -3243,13 +3242,13 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			chmodErr := client.Chmod(partial, sourceInfo.Mode().Perm())
 			<-timesDone
 			return chmodErr
-		}); errors.Is(err, ErrUploadFinalizeTimeout) || (opts.newDestinationOnly && err != nil) {
+		}); errors.Is(err, ErrUploadFinalizeTimeout) {
 			return written, resumed, err
 		}
 	} else {
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chmod", func() error {
 			return client.Chmod(partial, sourceInfo.Mode().Perm())
-		}); errors.Is(err, ErrUploadFinalizeTimeout) || (opts.newDestinationOnly && err != nil) {
+		}); errors.Is(err, ErrUploadFinalizeTimeout) {
 			return written, resumed, err
 		}
 		if keepTimes {
@@ -3260,87 +3259,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			}
 		}
 	}
-	if opts.newDestinationOnly {
-		err = worker.publishNewUpload(client, partial, remotePath, sourceInfo, generation, transferID)
-		if policy == ExistingSkip && errors.Is(err, ErrDestinationExists) {
-			err = nil
-		}
-	} else {
-		err = worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "rename", func() error {
-			return commitRemote(client, partial, remotePath, finalExists)
-		})
+	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "rename", func() error {
+		return commitRemote(client, partial, remotePath, finalExists)
+	}); err != nil {
+		return written, resumed, err
 	}
-	return written, resumed, err
-}
-
-// publishNewUpload installs a completed partial without replacing an entry
-// created since the initial conflict check. Some SFTP v3 servers implement
-// ordinary RENAME with overwrite semantics, just like POSIX rename.
-func (worker *Worker) publishNewUpload(client transferRemote, partial, final string, source os.FileInfo, generation, id uint64) error {
-	conflict := func(cause error) error {
-		info, exists, err := remoteLstat(client, final)
-		if err == nil && exists {
-			worker.removeRemotePartial(client, generation, partial)
-			return &ConflictError{Path: final, source: source, destination: info}
-		}
-		return cause
-	}
-	if linker, ok := client.(interface {
-		HasExtension(string) (string, bool)
-		Link(string, string) error
-	}); ok {
-		if _, offered := linker.HasExtension("hardlink@openssh.com"); offered {
-			err := worker.finalizeUpload(generation, id, "link", func() error { return linker.Link(partial, final) })
-			if err == nil {
-				worker.removeRemotePartial(client, generation, partial)
-				return nil
-			}
-			if errors.Is(err, ErrUploadFinalizeTimeout) {
-				return err
-			}
-			if err := conflict(err); errors.Is(err, ErrDestinationExists) {
-				return err
-			}
-			// A server can advertise the extension on a filesystem without hard links.
-		}
-	}
-	// Basic SFTP has exclusive create even without the hard-link extension.
-	// Keep the staged data for a retry until the exclusive file is complete.
-	staged, err := client.Open(partial)
-	if err != nil {
-		return err
-	}
-	defer staged.Close()
-	out, releaseHandle, err := worker.openRemoteTransferFile(client, final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, nil, generation, id, nil)
-	if err != nil {
-		return conflict(err)
-	}
-	defer releaseHandle(false)
-	// OPEN with EXCL makes the name ours, but uses the server's default
-	// permissions. Protect it before writing the first byte.
-	copyErr := worker.finalizeUpload(generation, id, "chmod", func() error { return client.Chmod(final, source.Mode().Perm()) })
-	if copyErr == nil {
-		_, copyErr = worker.copyTo(out, staged, generation, id, &fileSink{})
-	}
-	closeErr := worker.finalizeUpload(generation, id, "close", out.Close)
-	if closeErr == nil {
-		releaseHandle(true)
-	}
-	if copyErr != nil || closeErr != nil {
-		if closeErr == nil {
-			worker.removeRemotePartial(client, generation, final)
-		}
-		return errors.Join(copyErr, closeErr)
-	}
-	if timer, ok := client.(remoteChtimes); ok && worker.preserveTimes() {
-		if err := worker.finalizeUpload(generation, id, "times", func() error {
-			return timer.Chtimes(final, source.ModTime(), source.ModTime())
-		}); errors.Is(err, ErrUploadFinalizeTimeout) {
-			return err
-		}
-	}
-	worker.removeRemotePartial(client, generation, partial)
-	return nil
+	return written, resumed, nil
 }
 
 // plannedFileInfo is the metadata a remote copy's plan carries for one source

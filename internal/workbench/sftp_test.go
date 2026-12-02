@@ -249,14 +249,10 @@ func (remote *workbenchSFTPRemote) Create(remotePath string) (io.WriteCloser, er
 
 func (remote *workbenchSFTPRemote) OpenTransferFile(remotePath string, flags int) (sftpclient.TransferFile, error) {
 	remote.mu.Lock()
-	defer remote.mu.Unlock()
 	content, exists := remote.files[remotePath]
-	if flags&os.O_EXCL != 0 {
-		if exists {
-			return nil, os.ErrExist
-		}
-		remote.files[remotePath] = nil
-		remote.putEntryLocked(path.Dir(remotePath), workbenchFileInfo{name: path.Base(remotePath), mode: 0o644})
+	remote.mu.Unlock()
+	if flags&os.O_EXCL != 0 && exists {
+		return nil, os.ErrExist
 	}
 	if flags == os.O_RDONLY && !exists {
 		return nil, os.ErrNotExist

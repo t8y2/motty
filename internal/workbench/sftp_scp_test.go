@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -96,9 +97,15 @@ func (s *scpServer) start(command string) (scpclient.Channel, error) {
 						toClientW.Write([]byte{0})
 						continue
 					}
-					var mode, size int
-					var name string
-					fmt.Sscanf(line, "C%o %d %s", &mode, &size, &name)
+					header := strings.SplitN(strings.TrimSuffix(line, "\n"), " ", 3)
+					if len(header) != 3 {
+						return
+					}
+					size, err := strconv.Atoi(header[1])
+					if err != nil {
+						return
+					}
+					name := header[2]
 					toClientW.Write([]byte{0})
 					data := make([]byte, size+1)
 					if _, err := io.ReadFull(in, data); err != nil {

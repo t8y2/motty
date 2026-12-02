@@ -131,7 +131,7 @@ var ChineseMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
-		Pending: "待处理", ConflictTitle: "文件已存在", ConflictPromptFmt: "%s 已存在。当前连接有 %d 个待处理冲突。", UploadAs: "使用新文件名上传",
+		Pending: "待处理", ConflictTitle: "文件已存在", ConflictPromptFmt: "%s 已存在，是否覆盖？当前连接有 %d 个待处理冲突。",
 		Title: "传输中心", Description: "所有连接的上传、下载与传输记录", Close: "关闭传输中心",
 		Empty: "还没有传输任务", EmptyFiltered: "暂无此类传输任务",
 		EmptyHint: "上传或下载文件后，进度和记录会显示在这里。", EmptyFilteredHint: "试试切换筛选条件，或清空文件名搜索。",

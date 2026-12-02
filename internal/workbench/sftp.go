@@ -152,7 +152,6 @@ type sftpFolder struct {
 
 type sftpView struct {
 	conflictPrompt transferBatch
-	conflictRename *uploadRename
 
 	detached  *sftpWindow // optional native dual-pane owner; transport/navigation stay per view
 	worker    *sftpclient.Worker
@@ -1781,17 +1780,14 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 		return target
 	}
 	directoryPath, name := filepath.Split(target)
-	extension := ""
-	stem := name
-	if !directory {
-		extension = filepath.Ext(name)
-		stem = strings.TrimSuffix(name, extension)
-		if stem == "" {
-			stem, extension = name, ""
-		}
-	}
 	for attempt := 1; attempt <= 1000; attempt++ {
-		candidate := filepath.Join(directoryPath, fmt.Sprintf("%s (%d)%s", stem, attempt, extension))
+		var copyName string
+		if directory {
+			copyName = fmt.Sprintf("%s (%d)", name, attempt)
+		} else {
+			copyName = sftpclient.NumberedCopyName(name, attempt)
+		}
+		candidate := filepath.Join(directoryPath, copyName)
 		if free(candidate) {
 			taken[strings.ToLower(filepath.Clean(candidate))] = true
 			return candidate

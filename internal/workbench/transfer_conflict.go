@@ -3,13 +3,10 @@ package workbench
 import (
 	"cmp"
 	"fmt"
-	"path"
 	"slices"
-	"strings"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 )
@@ -17,19 +14,10 @@ import (
 var (
 	hitTransferConflictCancel     = tree.ID(transferCenterHits, "conflict-cancel")
 	hitTransferConflictSkipAll    = tree.ID(transferCenterHits, "conflict-skip-all")
+	hitTransferConflictKeepBoth   = tree.ID(transferCenterHits, "conflict-keep-both")
 	hitTransferConflictReplaceAll = tree.ID(transferCenterHits, "conflict-replace-all")
 	hitTransferConflictReplace    = tree.ID(transferCenterHits, "conflict-replace")
-	hitTransferConflictRename     = tree.ID(transferCenterHits, "conflict-rename")
-	hitTransferRenameField        = tree.ID(transferCenterHits, "rename-field")
-	hitTransferRenameSubmit       = tree.ID(transferCenterHits, "rename-submit")
-	transferRenameScope           = tree.ID(transferCenterHits, "rename-scope")
 )
-
-type uploadRename struct {
-	target transferTarget
-	field  ui.Field
-	err    string
-}
 
 // A prompt captures a finite set of conflicts from one connection. New tasks,
 // other connections and newer retry attempts cannot inherit its overwrite choice.
@@ -39,9 +27,6 @@ func (state *State) pruneTransferConflict(view *sftpView) bool {
 		entry := state.transfers.capturedEntry(target)
 		return entry == nil || entry.snapshot.QueueOrder != target.attempt || !transferRetryEligible(entry, true)
 	})
-	if rename := view.conflictRename; rename != nil && (len(prompt.targets) == 0 || prompt.targets[0] != rename.target) {
-		view.conflictRename = nil
-	}
 	return len(prompt.targets) > 0
 }
 
@@ -107,14 +92,7 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 	}
 	prompt, m := &view.conflictPrompt, state.messages.Transfers
 	entry := state.transfers.capturedEntry(prompt.targets[0])
-	if rename := view.conflictRename; rename != nil {
-		state.declareUploadRename(c, rename)
-		return
-	}
 	name, details := entry.title, entry.snapshot.UploadConflict
-	if entry.snapshot.Operation == sftpclient.OperationUpload {
-		name = view.displayFilename(path.Base(entry.snapshot.Destination))
-	}
 	if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	}
@@ -152,8 +130,8 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
 			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
 		}
-		if entry.snapshot.CanRenameUpload {
-			actions = append(actions, components.ButtonAction{ID: hitTransferConflictRename, Label: state.messages.SFTPRename, Variant: components.ButtonOutline})
+		if canKeepBothUpload(entry) {
+			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonOutline})
 		}
 		actions = append(actions,
 			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonOutline},
@@ -163,91 +141,34 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 	})
 }
 
-func (state *State) declareUploadRename(c ui.C, rename *uploadRename) {
-	m := state.messages
-	dialog := ui.Dialog(c, ui.DialogSpec{Title: m.Transfers.UploadAs, Width: 460, Scope: transferRenameScope, Layer: dialogLayer + 2,
-		CloseID: hitTransferConflictCancel, InitialFocusID: hitTransferRenameField, NoClose: true})
-	dialog.Body(func() {
-		ui.TextField(c, &rename.field, m.SFTPNewName, m.SFTPNewName, ui.WithID(hitTransferRenameField)).FillWidth()
-		if rename.err != "" {
-			ui.Text(c, rename.err).Color(state.pal.danger)
-		}
-	})
-	dialog.Footer(func() {
-		state.dialogActionFooterSmall(c,
-			components.ButtonAction{ID: hitTransferConflictCancel, Label: m.Cancel, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitTransferRenameSubmit, Label: m.SFTPUpload, Variant: components.ButtonDefault})
-	})
-}
-
-func (state *State) submitUploadRename(view *sftpView, rename *uploadRename) {
-	name := rename.field.Text()
-	if strings.TrimSpace(name) == "" || !validRemoteBaseName(name) || strings.ContainsAny(name, "\r\n") {
-		rename.err = state.messages.SFTPErrRenameInvalid
-		return
-	}
-	raw, err := view.remoteFilename(name)
-	if err != nil {
-		rename.err = state.sftpNameEncodingError(view, name)
-		return
-	}
-	target := rename.target
-	if !target.worker.RetryUploadAs(target.id, target.attempt, raw) {
-		state.refreshSFTPTransfers(view)
-		state.pruneTransferConflict(view)
-		if view.conflictRename == rename {
-			rename.err = state.messages.SFTPUnavailable
-		}
-		return
-	}
-	view.conflictRename = nil
-	view.errorText = ""
-	state.refreshSFTPTransfers(view)
-	state.showTransferConflict(view)
+func canKeepBothUpload(entry *transferEntry) bool {
+	return entry.snapshot.Operation == sftpclient.OperationUpload && !entry.snapshot.Recursive
 }
 
 func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	if !state.transferConflictAllowed(view) || !state.pruneTransferConflict(view) {
 		return false
 	}
-	if rename := view.conflictRename; rename != nil {
-		switch id {
-		case hitTransferConflictCancel:
-			view.conflictRename = nil
-		case hitTransferRenameSubmit:
-			state.submitUploadRename(view, rename)
-		default:
-			return false
-		}
-		view.invalidateDetached()
-		return true
-	}
 	switch id {
-	case hitTransferConflictRename:
-		target := view.conflictPrompt.targets[0]
-		entry := state.transfers.capturedEntry(target)
-		if !entry.snapshot.CanRenameUpload {
-			return false
-		}
-		rename := &uploadRename{target: target}
-		editor := text.NewEditor(view.displayFilename(path.Base(entry.snapshot.Destination)))
-		editor.SetSelection(text.Range{End: editor.RuneCount()})
-		rename.field.Bind(editor)
-		view.conflictRename = rename
-		view.invalidateDetached()
 	case hitTransferConflictCancel:
 		view.conflictPrompt = transferBatch{}
 		view.invalidateDetached()
-	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace:
+	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
 		batch := view.conflictPrompt
-		view.conflictPrompt = transferBatch{}
-		if id == hitTransferConflictSkipAll {
-			batch.policy = sftpclient.ExistingSkip
+		if id == hitTransferConflictKeepBoth && !canKeepBothUpload(state.transfers.capturedEntry(batch.targets[0])) {
+			return false
 		}
-		if id == hitTransferConflictReplace {
+		view.conflictPrompt = transferBatch{}
+		if id == hitTransferConflictReplace || id == hitTransferConflictKeepBoth {
 			view.conflictPrompt = batch
 			view.conflictPrompt.targets = slices.Clone(batch.targets[1:])
 			batch.targets = batch.targets[:1]
+		}
+		switch id {
+		case hitTransferConflictSkipAll:
+			batch.policy = sftpclient.ExistingSkip
+		case hitTransferConflictKeepBoth:
+			batch.policy = sftpclient.ExistingKeepBoth
 		}
 		state.dispatchTransferBatch(batch)
 		// Conflicts that arrived after this prompt need their own choice.
@@ -265,10 +186,6 @@ func (state *State) transferConflictKey(view *sftpView, event gfx.KeyEvent) (gfx
 	}
 	if event.Key == gfx.KeyEscape {
 		state.clickTransferConflict(view, hitTransferConflictCancel)
-		return gfx.EventResult{Handled: true, Repaint: true}, true
-	}
-	if view.conflictRename != nil && event.Target == hitTransferRenameField && event.Key == gfx.KeyEnter && !event.Repeat {
-		state.clickTransferConflict(view, hitTransferRenameSubmit)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat && state.clickTransferConflict(view, event.Target) {
