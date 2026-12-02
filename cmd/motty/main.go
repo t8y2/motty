@@ -104,7 +104,7 @@ func main() {
 	startLogging()
 	defer stopLogging()
 	var firstLocal *workbench.LocalTerminalLaunch
-	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok && !background {
+	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
 		firstLocal = &request
 	} else if len(args) > 0 {
 		windows.launch(args)
@@ -394,6 +394,10 @@ type placement struct {
 	// rememberFrame makes this window keep its own place and size. Every window
 	// opened at start does; a torn-off one belongs to one session and does not.
 	rememberFrame bool
+}
+
+func (place placement) raiseForLocalLaunch(background bool) bool {
+	return !background && place.localTerminal != nil && place.localTerminal.ReuseWindow
 }
 
 // windowIDs numbers the windows of this run. The first is 1, and each window
@@ -690,6 +694,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			hub.Add(state, mainWindow.Show)
 		}
 		windows.add(state)
+		// A first --reuse-window launch raises its window once the handle is ready.
+		if place.raiseForLocalLaunch(background) {
+			mainWindow.Show()
+		}
 		// The desktop sessions forward the local clipboard; watching it means
 		// a change reaches them without the pointer moving first. It hangs on
 		// the window's messages, so it starts once the window exists; where

@@ -219,6 +219,7 @@ type Options struct {
 	// InitialLocalTerminal asks this window to open a local shell after unlock.
 	InitialLocalTerminal *LocalTerminalLaunch
 	// NewLocalTerminalWindow opens a separate window for a command-line request.
+	// A nil callback disables all forwarded local shells, including tab reuse.
 	NewLocalTerminalWindow func(LocalTerminalLaunch) error
 	// OpenContentWindow is Viva's reusable native content-window factory.
 	OpenContentWindow func(app.Config, *gfx.Canvas) (*app.ContentWindow, error)
