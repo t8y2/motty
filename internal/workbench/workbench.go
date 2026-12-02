@@ -628,6 +628,7 @@ type State struct {
 	selectedBastionTargets map[uint32]bool
 	proxyChecked           map[uint32]bool
 	proxyPendingDeleteID   uint32
+	proxyDeleteFromForm    bool
 	bastionHubs            []bastionHub
 	bastionAllChipText     string
 	bastionAllCountText    string
@@ -2119,6 +2120,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalNewProxy:
 		state.clickProxyDialog(id)
+		return
+	case modalProxyDeleteConfirm:
+		state.clickProxyDeleteConfirm(id)
 		return
 	case modalProxyBatchAssociate:
 		state.clickProxyBatchDialog(id)

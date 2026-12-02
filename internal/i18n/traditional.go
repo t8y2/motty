@@ -2288,6 +2288,7 @@ var traditionalTools = ToolsMessages{
 	HostProxyPasswordNotCarried: "已儲存的代理密碼未複製，因為密碼保險庫尚未解鎖。",
 
 	HostJumpRow:                           "跳板路由",
+	HostJumpClear:                         "清除跳板主機",
 	HostJumpDescriptionDirect:             "直連：不經過其他主機。",
 	HostJumpDescriptionFmt:                "經由 %s 跳轉。",
 	HostJumpDescriptionUnsaved:            "儲存主機後可新增跳板路由。",

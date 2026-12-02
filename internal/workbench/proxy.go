@@ -561,19 +561,6 @@ func (state *State) clickProxies(id gfx.ID) {
 	if state.activeSection != sectionProxies {
 		return
 	}
-	// 二次确认弹窗的处理
-	if state.modal == modalProxyDeleteConfirm {
-		switch id {
-		case hitProxyDeleteConfirmSubmit:
-			state.removeProxyByID(state.proxyPendingDeleteID)
-			state.modal = modalNone
-			state.proxyPendingDeleteID = 0
-		case hitProxyDeleteConfirmClose, hitProxyDeleteConfirmCancel:
-			state.modal = modalNone
-			state.proxyPendingDeleteID = 0
-		}
-		return
-	}
 	if state.modal == modalProxyBatchDeleteConfirm {
 		switch id {
 		case hitProxyBatchDeleteConfirmSubmit:
@@ -641,7 +628,7 @@ func (state *State) clickProxies(id gfx.ID) {
 		}
 	case id.Scope() == hitProxyRowDeleteList:
 		if index, ok := id.In(hitProxyRowDeleteList); ok {
-			state.openProxyDeleteConfirm(uint32(index))
+			state.openProxyDeleteConfirm(uint32(index), false)
 		}
 	case id.Scope() == hitProxyHubTabList:
 		if index, ok := id.In(hitProxyHubTabList); ok {
@@ -730,12 +717,37 @@ func (state *State) toggleSelectedProxy() {
 }
 
 // openProxyDeleteConfirm 打开单条路由删除确认弹窗
-func (state *State) openProxyDeleteConfirm(routeID uint32) {
+func (state *State) openProxyDeleteConfirm(routeID uint32, fromHostForm bool) {
 	if _, ok := state.proxyByID(routeID); !ok {
 		return
 	}
 	state.proxyPendingDeleteID = routeID
+	state.proxyDeleteFromForm = fromHostForm
 	state.modal = modalProxyDeleteConfirm
+}
+
+func (state *State) clickProxyDeleteConfirm(id gfx.ID) {
+	switch id {
+	case hitProxyDeleteConfirmSubmit:
+		state.removeProxyByID(state.proxyPendingDeleteID)
+		state.closeProxyDeleteConfirm(true)
+	case hitProxyDeleteConfirmClose, hitProxyDeleteConfirmCancel:
+		state.closeProxyDeleteConfirm(false)
+	}
+}
+
+func (state *State) closeProxyDeleteConfirm(removed bool) {
+	fromHostForm := state.proxyDeleteFromForm
+	state.proxyPendingDeleteID = 0
+	state.proxyDeleteFromForm = false
+	state.modal = modalNone
+	if fromHostForm {
+		if removed {
+			state.closeProxyDialog()
+		} else {
+			state.modal = modalNewProxy
+		}
+	}
 }
 
 // openProxyBatchDeleteConfirm 打开批量删除确认弹窗

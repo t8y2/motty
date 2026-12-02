@@ -2288,6 +2288,7 @@ var chineseTools = ToolsMessages{
 	HostProxyPasswordNotCarried: "已保存的代理密码未复制，因为密码保险库尚未解锁。",
 
 	HostJumpRow:                           "跳板路由",
+	HostJumpClear:                         "清除跳板机",
 	HostJumpDescriptionDirect:             "直连：不经过其他主机。",
 	HostJumpDescriptionFmt:                "经由 %s 跳转。",
 	HostJumpDescriptionUnsaved:            "保存主机后可添加跳板路由。",
