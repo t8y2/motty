@@ -520,6 +520,13 @@ func sameEndpoint(a Host, b Host) bool {
 	return a.Protocol == protocolSerial || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
 }
 
+// sameDestination reports whether two hosts dial the same server. Unlike
+// sameEndpoint, the account, the terminal transport and the route are left out:
+// they say how the server is reached, not which server reported what it runs.
+func sameDestination(a, b Host) bool {
+	return a.Protocol == b.Protocol && a.Address == b.Address && a.Port == b.Port
+}
+
 // streamRequest is what opening a Telnet or serial stream needs.
 type streamRequest struct {
 	Host    Host
