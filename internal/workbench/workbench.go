@@ -972,15 +972,11 @@ type State struct {
 	// sftpTypeIcons is the system icon of each file extension, shared by every
 	// row and every listing. A nil map means none has been asked for yet.
 	sftpTypeIcons map[string]*fileIconSlot
-	// sftpColumnSizeWidth and sftpColumnModifiedWidth are the widths the user
-	// dragged the file lists' columns to; zero until a width was chosen, when
-	// the lists keep their width-based defaults. sftpColumnWidthsChosen says a
-	// drag or a double click has replaced those defaults.
+	// Column widths are keyed by their identity, so a reordered column keeps its width.
 	// sftpColumnModifiedText and sftpColumnShortText are what the modification
 	// time and its year-less form measure at the current interface font and
 	// text size, refreshed on every paint.
-	sftpColumnSizeWidth     float32
-	sftpColumnModifiedWidth float32
+	sftpColumnDraggedWidths sftpColumnMetrics
 	sftpColumnWidthsChosen  bool
 	sftpColumnModifiedText  float32
 	sftpColumnShortText     float32
