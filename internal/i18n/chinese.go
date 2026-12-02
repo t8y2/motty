@@ -880,6 +880,7 @@ var ChineseMessages = Messages{
 	HostKeyForget:                "忘记此服务器",
 	HostKeyForgetHint:            "若你确认服务器发生了变更，可忘记此服务器，重连后重新核对身份。",
 	PasswordTitle:                "需要密码",
+	VerificationTitle:            "需要验证",
 	PasswordDescription:          "以 %s 登录",
 	PasswordLabel:                "密码",
 	PasswordHint:                 "按回车提交。仅在勾选下方选项时才会保存。",
@@ -2288,6 +2289,7 @@ var chineseTools = ToolsMessages{
 	HostProxyPasswordNotCarried: "已保存的代理密码未复制，因为密码保险库尚未解锁。",
 
 	HostJumpRow:                           "跳板路由",
+	HostJumpClear:                         "清除跳板机",
 	HostJumpDescriptionDirect:             "直连：不经过其他主机。",
 	HostJumpDescriptionFmt:                "经由 %s 跳转。",
 	HostJumpDescriptionUnsaved:            "保存主机后可添加跳板路由。",
@@ -2647,6 +2649,7 @@ var chineseTools = ToolsMessages{
 	LaunchWarning:                   "其他程序请求了这次连接。仅在你预期它时才连接。",
 	LaunchPasswordWarning:           "链接还带有密码。它只用于这次连接，不会被保存。",
 	LaunchFTPUnsupported:            "Motty 只支持 SFTP 链接，不支持纯 FTP。",
+	LaunchJMSUnsupportedFmt:         "Motty 暂不支持从 JumpServer 链接打开 %s 连接。",
 	LaunchConnect:                   "连接",
 	LaunchXshellFailedFmt:           "无法打开 %s：%v",
 	LaunchXshellEmptyFmt:            "%s 里没有可打开的 SSH 或 Telnet 会话。",

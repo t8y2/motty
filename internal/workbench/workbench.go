@@ -628,6 +628,7 @@ type State struct {
 	selectedBastionTargets map[uint32]bool
 	proxyChecked           map[uint32]bool
 	proxyPendingDeleteID   uint32
+	proxyDeleteFromForm    bool
 	bastionHubs            []bastionHub
 	bastionAllChipText     string
 	bastionAllCountText    string
@@ -1257,6 +1258,7 @@ type State struct {
 	sudoSFTP                    sudoSFTPDialog
 	passwordInputs              []dialogField
 	passwordQuestions           []sshconn.Question
+	passwordContextScratch      []string
 	passwordError               string
 	passwordDescription         string
 	passwordCredential          string
@@ -2120,6 +2122,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalNewProxy:
 		state.clickProxyDialog(id)
 		return
+	case modalProxyDeleteConfirm:
+		state.clickProxyDeleteConfirm(id)
+		return
 	case modalProxyBatchAssociate:
 		state.clickProxyBatchDialog(id)
 		return
@@ -2915,6 +2920,9 @@ func (state *State) connectParsed(parsed connection) {
 	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target
+	if parsed.label != "" {
+		adhoc.Label = parsed.label
+	}
 	state.openParsedHost(adhoc, parsed.files)
 }
 

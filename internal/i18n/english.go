@@ -880,6 +880,7 @@ var EnglishMessages = Messages{
 	HostKeyForget:                "Forget this server",
 	HostKeyForgetHint:            "If you expected this change, forget this server and reconnect to check its new identity.",
 	PasswordTitle:                "Password required",
+	VerificationTitle:            "Verification required",
 	PasswordDescription:          "Sign in as %s",
 	PasswordLabel:                "Password",
 	PasswordHint:                 "Enter submits. It is saved only if you tick the box below.",
@@ -2288,6 +2289,7 @@ var englishTools = ToolsMessages{
 	HostProxyPasswordNotCarried: "The saved proxy password was not copied because saved passwords are locked.",
 
 	HostJumpRow:                           "Jump route",
+	HostJumpClear:                         "Clear jump host",
 	HostJumpDescriptionDirect:             "Direct: no other host in between.",
 	HostJumpDescriptionFmt:                "Through %s.",
 	HostJumpDescriptionUnsaved:            "Save the host to add a jump route.",
@@ -2647,6 +2649,7 @@ var englishTools = ToolsMessages{
 	LaunchWarning:                   "Another program asked for this connection. Connect only if you expect it.",
 	LaunchPasswordWarning:           "The link also carries a password. It is used once for this connection and is not saved.",
 	LaunchFTPUnsupported:            "Motty opens SFTP links; plain FTP is not supported.",
+	LaunchJMSUnsupportedFmt:         "Motty does not open %s connections from JumpServer links.",
 	LaunchConnect:                   "Connect",
 	LaunchXshellFailedFmt:           "Could not open %s: %v",
 	LaunchXshellEmptyFmt:            "%s has no SSH or Telnet session to open.",

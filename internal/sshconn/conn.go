@@ -170,8 +170,14 @@ const (
 // authentication. The plain password method is one secret question without
 // wording.
 type Question struct {
-	// Text is the server's own wording.
+	// Text is the server's own wording of what to answer: the last line of
+	// the prompt, as a terminal client leaves the cursor after it.
 	Text string
+	// Context is what the server said before that line and the user must read
+	// to answer it: the round's name and instruction ahead of the first
+	// question, then the earlier lines of a multi-line prompt such as a menu
+	// of second factors. Empty for most questions.
+	Context string
 	// Secret marks an answer that must not be shown as it is typed.
 	Secret bool
 }

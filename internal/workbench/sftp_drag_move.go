@@ -381,7 +381,9 @@ func sftpPathDropAllowed(local bool, session *Session) bool {
 
 // insertSFTPPaths types the entries' absolute paths into the terminal, quoted
 // for its shell, the way dropping files from this computer on a local terminal
-// does. A space follows, so the next word is not part of the path.
+// does. A space follows, so the next word is not part of the path. Once the
+// path is sent, keyboard focus returns to that terminal so typing can continue
+// without clicking it first.
 func (state *State) insertSFTPPaths(session *Session, local bool, directory string, entries []sftpclient.Entry) bool {
 	if session == nil || session.term == nil || session.term.shell == nil || directory == "" || len(entries) == 0 {
 		return false
@@ -405,7 +407,27 @@ func (state *State) insertSFTPPaths(session *Session, local bool, directory stri
 		}
 		text = strings.Join(quoted, " ")
 	}
-	return session.term.send([]byte(text + " "))
+	if !session.term.send([]byte(text + " ")) {
+		return false
+	}
+	state.focusTerminalAfterPathDrop(session)
+	return true
+}
+
+// focusTerminalAfterPathDrop makes session the active pane and returns keyboard
+// focus to its terminal control on the next paint.
+func (state *State) focusTerminalAfterPathDrop(session *Session) {
+	if session == nil || session.term == nil {
+		return
+	}
+	if state.activeSessionID != session.ID {
+		state.ActivatePane(session.ID)
+	}
+	session.term.pageIdentity(session.ID)
+	if focus := state.paneIdentity(session, session.term.controlID); !focus.IsZero() {
+		state.pendingFocus = focus
+	}
+	state.invalidateWindow()
 }
 
 // sftpPanelDragMoved lets a drag of a row leave the application: once the

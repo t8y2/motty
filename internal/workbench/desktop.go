@@ -1011,8 +1011,8 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 	return key, true
 }
 
-// focusedDesktop is the desktop a keyboard event is for: the session whose
-// picture has the focus.
+// focusedDesktop is the live desktop a keyboard event is for: the session whose
+// picture has the focus. An ended desktop no longer holds the keyboard.
 func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 	if _, local, ok := state.decodePaneHit(target); ok {
 		target = local
@@ -1021,7 +1021,7 @@ func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 		return nil, nil
 	}
 	session := state.terminalSession(target)
-	if session == nil || session.desk == nil {
+	if session == nil || session.desk == nil || session.desk.ended {
 		return nil, nil
 	}
 	return session, session.desk
@@ -1136,15 +1136,15 @@ func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.E
 // desktopKey sends a raw key to the remote desktop.
 func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	view := session.desk
-	if isEscapeChord(event) {
-		return state.desktopShortcut(view, event)
-	}
 	if view.ended {
 		if event.Key == gfx.KeyEnter && !event.Repeat && state.canReconnect(session) {
 			state.reconnect(session)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	if isEscapeChord(event) {
+		return state.desktopShortcut(view, event)
 	}
 	if view.released {
 		return gfx.EventResult{}

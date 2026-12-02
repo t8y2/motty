@@ -768,7 +768,7 @@ func TestThePasswordDialogHintAndErrorLinesDoNotOverlap(t *testing.T) {
 	if overlap {
 		t.Fatalf("the hint line %v overlaps the error line %v", hint, problem)
 	}
-	if height := state.passwordBodyHeight(); height < 66+18+18 {
+	if height := state.passwordFieldsHeight(); height < 66+18+18 {
 		t.Fatalf("body height %v does not reserve the hint and error lines", height)
 	}
 }

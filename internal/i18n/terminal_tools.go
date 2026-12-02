@@ -389,6 +389,7 @@ type ToolsMessages struct {
 	// The host form's jump route row: whether the host is reached through
 	// another, and the way to add or edit that route.
 	HostJumpRow                           string
+	HostJumpClear                         string
 	HostJumpDescriptionDirect             string
 	HostJumpDescriptionFmt                string // the jump host's label
 	HostJumpDescriptionUnsaved            string
@@ -733,6 +734,7 @@ type ToolsMessages struct {
 	LaunchFilesDescriptionFmt       string // user@host:port
 	LaunchPasswordWarning           string
 	LaunchFTPUnsupported            string
+	LaunchJMSUnsupportedFmt         string // protocol name
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name

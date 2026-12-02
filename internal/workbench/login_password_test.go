@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/autofill"
 )
@@ -163,5 +164,118 @@ func TestTheHostFormOffersTheLoginCommandPasswordForAnSuLineOrASavedOne(t *testi
 	editor.loginPasswordSaved = true
 	if !editor.loginPasswordShown() {
 		t.Fatal("a saved password was hidden, so it could not be taken away")
+	}
+}
+
+func TestMultilineLoginCommandContinuesAfterSuSwitchesToUnintegratedShell(t *testing.T) {
+	state, shell, now := loginCommandSession(t, "su - root\nls -l /root\nwhoami")
+	if err := state.secrets.vault.Set(hostLoginPasswordName(state.sessions[0].host), "rootpw"); err != nil {
+		t.Fatal(err)
+	}
+	token := state.sessions[0].term.folderToken
+
+	// Initial ordinary user shell reports OSC 133 shell integration.
+	shell.say("\x1b]133;C;motty=" + token + "\x07\x1b]133;A;motty=" + token + "\x07[ops@edge ~]$ \x1b]133;B;motty=" + token + "\x07")
+	state.Wake()
+	if got := shell.typed(); got != "su - root\r" {
+		t.Fatalf("step 1 typed %q, want %q", got, "su - root\r")
+	}
+
+	// Ordinary user shell starts su - root and prompts for the root password.
+	shell.say("\x1b]133;C;motty=" + token + "\x07su - root\r\nPassword: ")
+	state.Wake()
+	pause(state, now)
+	if got := shell.typed(); got != "su - root\rrootpw\r" {
+		t.Fatalf("after password prompt typed %q", got)
+	}
+
+	// su - root enters a fresh root login shell without OSC 133 hooks.
+	shell.say("\r\nLast login: Wed Dec  2 12:00:00 2026\r\n[root@edge ~]# ")
+	state.Wake()
+	var canvas gfx.Canvas
+	state.requestLoginCommandFrames(&canvas)
+	if delay, ok := canvas.NextFrame(); !ok || delay <= 0 || delay > loginCommandQuiet {
+		t.Fatalf("expected quiet frame request after root prompt, got delay=%v ok=%v", delay, ok)
+	}
+	*now += loginCommandQuiet
+	state.Wake()
+	wantAfterStep2 := "su - root\rrootpw\rls -l /root\r"
+	if got := shell.typed(); got != wantAfterStep2 {
+		t.Fatalf("step 2 not executed after su - root: typed %q, want %q", got, wantAfterStep2)
+	}
+
+	// Step 2 completes in the unintegrated root shell -> step 3 must also run.
+	shell.say("ls -l /root\r\ntotal 0\r\n[root@edge ~]# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	wantAfterStep3 := wantAfterStep2 + "whoami\r"
+	if got := shell.typed(); got != wantAfterStep3 {
+		t.Fatalf("step 3 not executed in root shell: typed %q, want %q", got, wantAfterStep3)
+	}
+}
+
+func TestMultilineLoginCommandWaitsPastSuEchoAndAuthDelayAndStopsOnAuthFailure(t *testing.T) {
+	state, shell, now := loginCommandSession(t, "su - root\nls -l /root")
+	session := &state.sessions[0]
+	if err := state.secrets.vault.Set(hostLoginPasswordName(session.host), "wrongpw"); err != nil {
+		t.Fatal(err)
+	}
+	token := session.term.folderToken
+
+	shell.say("\x1b]133;C;motty=" + token + "\x07\x1b]133;A;motty=" + token + "\x07[ops@edge ~]$ \x1b]133;B;motty=" + token + "\x07")
+	state.Wake()
+	if got := shell.typed(); got != "su - root\r" {
+		t.Fatalf("step 1 typed %q", got)
+	}
+
+	// Slow echo of the su line before newline/Password prompt must not advance step 2.
+	shell.say("\x1b]133;C;motty=" + token + "\x07su - root")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "su - root\r" {
+		t.Fatalf("advanced on echoed su command: %q", got)
+	}
+
+	// Password prompt arrives and the saved password is sent.
+	shell.say("\r\nPassword: ")
+	state.Wake()
+	pause(state, now)
+	if got := shell.typed(); got != "su - root\rwrongpw\r" {
+		t.Fatalf("password not sent: %q", got)
+	}
+
+	// While PAM authenticates silently after password submission, step 2 must wait.
+	*now += loginCommandQuiet * 2
+	state.Wake()
+	if got := shell.typed(); got != "su - root\rwrongpw\r" {
+		t.Fatalf("advanced during silent PAM delay: %q", got)
+	}
+
+	// Authentication fails and control returns to the ordinary user shell with exit code 1.
+	shell.say("\r\nsu: Authentication failure\r\n\x1b]133;D;1;motty=" + token + "\x07\x1b]133;A;motty=" + token + "\x07[ops@edge ~]$ \x1b]133;B;motty=" + token + "\x07")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "su - root\rwrongpw\r" {
+		t.Fatalf("executed step 2 after su authentication failure: %q", got)
+	}
+	results := session.LoginCommandResults()
+	if len(results) != 1 || results[0].Success || results[0].ExitCode != 1 {
+		t.Fatalf("unexpected results after auth failure: %+v", results)
+	}
+}
+
+func TestSwitchesInteractiveShellClassification(t *testing.T) {
+	for _, cmd := range []string{"su", "su -", "su - root", "command su - root", "builtin su root", "sudo -i", "sudo -s", "sudo --login", "sudo -u root -i", "sudo -u root su -", "sudo -is", "sudo -u root -s", "sudo -i -u root"} {
+		if !switchesInteractiveShell(cmd) {
+			t.Fatalf("switchesInteractiveShell(%q) = false, want true", cmd)
+		}
+	}
+	for _, cmd := range []string{"su -c id", "su - root -c 'ls /root'", "su --command=whoami", "sudo ls -la", "sudo -u root su -c id", "sudo -i ls", "sudo -s id -u", "sudo --login whoami", "sudo -usam ls", "sudo -i -- ls", "cd /srv", "echo su"} {
+		if switchesInteractiveShell(cmd) {
+			t.Fatalf("switchesInteractiveShell(%q) = true, want false", cmd)
+		}
 	}
 }
