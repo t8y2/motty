@@ -245,7 +245,7 @@ func TestProxyBatchDialogSwitchJumpHost(t *testing.T) {
 	}
 
 	// 在页面的选择器里切换为 jump2: 选项名带着地址，按地址也能搜到
-	chooseSelectOption(t, state, state.messages.ProxyFieldJump, state.proxyBatchJumpName(jump2.ID))
+	chooseSelectOption(t, state, state.messages.ProxyFieldJump, jump2.Label)
 	if state.proxyBatch.jumpID != jump2.ID {
 		t.Fatalf("after selecting jump2: jumpID=%d, want %d", state.proxyBatch.jumpID, jump2.ID)
 	}
@@ -525,16 +525,16 @@ func TestProxyMultiHopChainResolutionAndDisplay(t *testing.T) {
 	}
 }
 
-func TestProxyBatchComboboxNamesAHostByLabelAndAddress(t *testing.T) {
+func TestProxyBatchComboboxDescribesAHostByLabelAndAddress(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	jump1, jump2 := state.hosts[0], state.hosts[1]
 	jump1.Address, jump2.Address = "192.168.1.10", "10.0.0.88"
 	state.hosts[0], state.hosts[1] = jump1, jump2
 	state.openProxyBatchAssociate(jump1.ID)
-	if got := state.proxyBatchJumpName(jump2.ID); !strings.Contains(got, jump2.Label) || !strings.Contains(got, "10.0.0.88") {
-		t.Fatalf("a jump host is named %q, want its label and address", got)
+	if got := state.hostPickerOption(jump2.ID); got.Label != jump2.Label || !strings.Contains(got.Detail, "10.0.0.88") {
+		t.Fatalf("a jump host is described as %+v, want its label and address", got)
 	}
-	chooseSelectOption(t, state, state.messages.ProxyFieldJump, state.proxyBatchJumpName(jump2.ID))
+	chooseSelectOption(t, state, state.messages.ProxyFieldJump, jump2.Label)
 	if state.proxyBatch.jumpID != jump2.ID {
 		t.Fatalf("after choosing jump2: jumpID=%d, want %d", state.proxyBatch.jumpID, jump2.ID)
 	}

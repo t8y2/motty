@@ -278,8 +278,8 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 				ui.Text(c, messages.ProxyFieldJump).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
 				before := dialog.jumpID
 				jumpChoices := state.proxyBatchJumpChoices()
-				ui.Combobox(c, &dialog.jumpID, jumpChoices, state.proxyBatchJumpName, messages.ProxyFieldJump).
-					Describe(func(i int) ui.ComboboxOption { return state.proxyBatchJumpOption(jumpChoices[i]) }).
+				ui.Combobox(c, &dialog.jumpID, jumpChoices, state.hostPickerName, messages.ProxyFieldJump).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(jumpChoices[i]) }).
 					FillWidth().Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches)
 				if dialog.jumpID != before {
 					delete(dialog.selected, dialog.jumpID)
@@ -394,29 +394,6 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 			c.After(func() { state.submitProxyBatchAssociate() })
 		}
 	})
-}
-
-// proxyBatchJumpName is how the jump host picker names a host: its label and, so a
-// search by address finds it, its address.
-func (state *State) proxyBatchJumpName(id uint32) string {
-	host, ok := state.hostByID(id)
-	if !ok {
-		return ""
-	}
-	return host.Label + " · " + host.Address
-}
-
-// proxyBatchJumpOption adds the host's group as the picker's muted detail so
-// duplicate host names across groups remain distinguishable and searchable by group.
-func (state *State) proxyBatchJumpOption(id uint32) ui.ComboboxOption {
-	host, ok := state.hostByID(id)
-	if !ok {
-		return ui.ComboboxOption{}
-	}
-	return ui.ComboboxOption{
-		Label:  state.proxyBatchJumpName(id),
-		Detail: strings.TrimSpace(host.Group),
-	}
 }
 
 // clickProxyBatchDialog 处理批量弹窗点击事件

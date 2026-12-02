@@ -856,8 +856,15 @@ func TestJumpRouteHostPickersShowAndFilterByGroup(t *testing.T) {
 	state.hosts = append(state.hosts, hostA, hostB)
 	state.indexHosts()
 
-	if opt := state.hostPickerOption(hostA.ID); opt.Label != "A1-14" || opt.Detail != "GroupA" || opt.Search != "10.1.0.14" {
+	if opt := state.hostPickerOption(hostA.ID); opt.Label != "A1-14" || opt.Detail != "GroupA · 10.1.0.14" {
 		t.Fatalf("hostPickerOption(hostA) = %+v", opt)
+	}
+	ungrouped := state.hosts[0]
+	ungrouped.Group = ""
+	state.hosts[0] = ungrouped
+	state.indexHosts()
+	if opt := state.hostPickerOption(ungrouped.ID); opt.Detail != ungrouped.Address {
+		t.Fatalf("an ungrouped host is described as %+v, want its address", opt)
 	}
 
 	state.Click(hitProxies)
