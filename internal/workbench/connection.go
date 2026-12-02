@@ -1031,6 +1031,7 @@ func (state *State) Wake() {
 		state.pumpRemoteStats(session)
 		state.pumpDesktop(session)
 		state.pump(session)
+		state.checkPendingExec(session.term)
 		state.pumpCompletionPath(session)
 		state.advanceInjection(session, findNow)
 		state.advancePasteQueue(session, findNow)

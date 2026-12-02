@@ -570,6 +570,108 @@ type integratedShell struct {
 
 func (shell integratedShell) Integrated() bool { return shell.integrated }
 
+// nestedExecWorld is an integrated terminal that has handed the session to an
+// interactive child shell, as "sudo -s" does: the parent reported the command
+// start, the child drew its own prompt, and no marker follows (#2152).
+type nestedExecWorld struct {
+	state *State
+	shell *fakeShell
+	term  *terminal
+	now   time.Duration
+}
+
+func newNestedExecWorld(t *testing.T) *nestedExecWorld {
+	t.Helper()
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	w := &nestedExecWorld{state: state, shell: shell, term: state.sessions[0].term, now: time.Second}
+	state.options.Now = func() time.Duration { return w.now }
+	session := &state.sessions[0]
+	w.term.integrated = true
+	w.term.folderIntegrationSeen = true
+	w.term.commandReporting = true
+	w.term.promptStarted = true
+	w.term.promptReady = true
+	shell.say("sudo -s\r\n" + folderSyncMarker(session, "C") + "root@AT:/home/fsec# ")
+	state.Wake()
+	return w
+}
+
+func (w *nestedExecWorld) tick(d time.Duration) { w.now += d }
+
+// A prompt that carries no marker is proven by the screen, not refused: the
+// child shell cannot report its prompt, and the user asked for the command to
+// run in it.
+func TestAssistantExecRunsInANestedShellWithoutAPromptMarker(t *testing.T) {
+	w := newNestedExecWorld(t)
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+	if w.term.promptIdle() {
+		t.Fatal("the fixture still proves an integrated prompt; it must be a nested shell")
+	}
+	exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo nested"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	if len(exec.pending) != 0 || !exec.sent {
+		t.Fatalf("a nested shell's prompt was not proven: pending=%q sent=%v", exec.pending, exec.sent)
+	}
+	if typed := w.shell.typed(); !strings.Contains(typed, "echo nested") {
+		t.Fatalf("the command was not typed: %q", typed)
+	}
+}
+
+// A prompt that arrived just now may belong to a program that is still writing,
+// so the screen alone proves it only once the terminal has been quiet.
+func TestAssistantExecWaitsForANestedPromptToSettle(t *testing.T) {
+	w := newNestedExecWorld(t)
+	exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo nested"})
+	if err != nil || exec == nil || len(exec.pending) == 0 || exec.sent {
+		t.Fatalf("beginExec = %v, %v; want a queued command", exec, err)
+	}
+	w.tick(100 * time.Millisecond)
+	w.state.checkPendingExec(w.term)
+	if exec.sent {
+		t.Fatalf("the command was typed %v after the prompt, before the quiet window", 100*time.Millisecond)
+	}
+	w.tick(aiPromptQuiet)
+	w.state.checkPendingExec(w.term)
+	if len(exec.pending) != 0 || !exec.sent {
+		t.Fatalf("the nested prompt was not accepted after it settled: pending=%q sent=%v", exec.pending, exec.sent)
+	}
+}
+
+// A program's own prompt, or a line the user has already begun typing, is not a
+// shell waiting for a line: the command must still be refused.
+func TestAssistantExecRefusesToTypeAtANestedShellsProgram(t *testing.T) {
+	tests := []struct {
+		name string
+		draw func(w *nestedExecWorld)
+	}{
+		{"repl prompt", func(w *nestedExecWorld) { w.shell.say(">>> ") }},
+		{"partially typed line", func(w *nestedExecWorld) { w.state.typed(&w.state.sessions[0], []byte("rm -rf")) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newNestedExecWorld(t)
+			tc.draw(w)
+			w.state.Wake()
+			typedBefore := w.shell.typed()
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo not-here"})
+			if err != nil || exec == nil || len(exec.pending) == 0 || exec.sent {
+				t.Fatalf("beginExec = %v, %v; want a queued command", exec, err)
+			}
+			w.tick(aiPromptWait)
+			w.state.checkPendingExec(w.term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+			}
+			if typed := w.shell.typed(); typed != typedBefore {
+				t.Fatalf("the command was typed into a program: %q", typed)
+			}
+		})
+	}
+}
+
 func TestShellOpenedClearsIntegratedForUnintegratedLocalShell(t *testing.T) {
 	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
 	session := &state.sessions[0]
