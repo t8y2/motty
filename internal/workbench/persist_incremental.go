@@ -297,7 +297,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.System == right.System && left.ProbesAnswered == right.ProbesAnswered &&
 		left.Protocol == right.Protocol && left.Encoding == right.Encoding &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
-		left.Terminal == right.Terminal &&
+		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
 		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace &&
 		sameSavedProxy(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
