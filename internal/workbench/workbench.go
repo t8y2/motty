@@ -1010,9 +1010,9 @@ type State struct {
 	terminalCursorSteady bool
 	// terminalCursorThickness is how thick the bar and underline cursors draw.
 	terminalCursorThickness cursorThickness
-	// terminalCopyOnSelect copies a selection the moment the mouse finishes it,
-	// and terminalRightClickPaste makes a right click paste instead of opening
-	// the terminal menu.
+	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
+	// All creates it. terminalRightClickPaste makes a right click paste instead of
+	// opening the terminal menu.
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalWordSeparators                        string
 	terminalWordEditor                            text.Editor

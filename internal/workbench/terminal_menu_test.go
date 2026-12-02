@@ -749,8 +749,8 @@ func TestTerminalMenuSelectAllCoversScrollbackAndAltScreen(t *testing.T) {
 		t.Fatalf("terminal context menu missing Select All shortcut keycap before %q in %v", state.messages.MenuSelectAll, texts)
 	}
 	chooseMenu(t, state, hitTerminalMenuSelectAll)
-	if !session.term.selection.selected || session.term.selection.copied != "" || copied != "" {
-		t.Fatalf("Select All copied prematurely or failed: selected=%v internal=%q clipboard=%q",
+	if !session.term.selection.selected || session.term.selection.copied != copied || copied != session.term.selection.text(session.term.screen) {
+		t.Fatalf("Select All did not select and copy the retained output: selected=%v internal=%q clipboard=%q",
 			session.term.selection.selected, session.term.selection.copied, copied)
 	}
 	got := copyViaMenu()
@@ -765,6 +765,9 @@ func TestTerminalMenuSelectAllCoversScrollbackAndAltScreen(t *testing.T) {
 	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	rightClick(state, session, 400, 300)
 	chooseMenu(t, state, hitTerminalMenuSelectAll)
+	if copied != session.term.selection.text(session.term.screen) || session.term.selection.copied != copied {
+		t.Fatalf("scrolled Select All did not copy the retained output: clipboard=%q internal=%q", copied, session.term.selection.copied)
+	}
 	gotScrolled := copyViaMenu()
 	if !strings.Contains(gotScrolled, "line-001") || !strings.Contains(gotScrolled, "prompt-end") {
 		t.Fatalf("scrolled Select All copy missed retained range: %q", gotScrolled)
@@ -777,6 +780,9 @@ func TestTerminalMenuSelectAllCoversScrollbackAndAltScreen(t *testing.T) {
 	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	rightClick(state, session, 400, 300)
 	chooseMenu(t, state, hitTerminalMenuSelectAll)
+	if copied != session.term.selection.text(session.term.screen) || session.term.selection.copied != copied {
+		t.Fatalf("alternate-screen Select All did not copy the selection: clipboard=%q internal=%q", copied, session.term.selection.copied)
+	}
 	gotAlt := copyViaMenu()
 	if !strings.Contains(gotAlt, "alt-first") || !strings.Contains(gotAlt, "alt-last") || strings.Contains(gotAlt, "line-001") {
 		t.Fatalf("alt screen Select All copy = %q", gotAlt)
