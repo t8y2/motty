@@ -555,6 +555,8 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
 				func() { state.applyReconnectPolicy(); state.save() }, nil)
+			settingsChoiceRow(page, messages.SettingsCloseOnEnd, "", &state.closeOnEnd, settingsCloseOnEndChoices[:], state.settingsCloseOnEndLabel,
+				func() { state.save() }, nil)
 			page.toggleRow(messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)
 			settingsChoiceRow(page, messages.SettingsRestore, messages.SettingsRestoreDescription, &state.restoreConnect, settingsRestoreChoices[:], state.settingsRestoreLabel,
 				func() { state.save() }, nil)

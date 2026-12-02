@@ -800,6 +800,7 @@ type State struct {
 	search               text.Editor
 	visible              []int
 	visibleQuery         string
+	hostSearchGroups     hostSearchGroups
 	visibleHosts         int
 	status               string
 	language             i18n.Language
@@ -893,6 +894,7 @@ type State struct {
 	// asks for through ConPTY does not cover spaces and backspaced cells.
 	terminalCursorProgram bool
 	connectionReconnect   reconnectPolicy
+	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
@@ -1009,9 +1011,9 @@ type State struct {
 	terminalCursorSteady bool
 	// terminalCursorThickness is how thick the bar and underline cursors draw.
 	terminalCursorThickness cursorThickness
-	// terminalCopyOnSelect copies a selection the moment the mouse finishes it,
-	// and terminalRightClickPaste makes a right click paste instead of opening
-	// the terminal menu.
+	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
+	// All creates it. terminalRightClickPaste makes a right click paste instead of
+	// opening the terminal menu.
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalWordSeparators                        string
 	terminalWordEditor                            text.Editor
@@ -1180,10 +1182,15 @@ type State struct {
 	completion       completionUI
 	// broadcast is the tab whose panes type together, or zero.
 	broadcast layoutcore.WorkspaceID
-	// broadcastAll sends typing to every connected pane of every tab.
+	// broadcastAll sends typing to the panes the user picked, of any tab, or to
+	// every pane while broadcastPanes is nil.
 	broadcastAll bool
-	// broadcastTabs narrows broadcastAll to some tabs; nil is every tab.
-	broadcastTabs []layoutcore.WorkspaceID
+	// broadcastPanes narrows broadcastAll to those panes, as session IDs; nil is
+	// every pane of the window.
+	broadcastPanes []uint32
+	// broadcastRows is the picker's pane order: every pane's session, tab by
+	// tab. It is rebuilt while the picker is open and reused between paints.
+	broadcastRows []uint32
 	broadcastMenu broadcastMenu
 	encodingMenu  encodingMenu
 

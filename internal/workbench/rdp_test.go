@@ -232,11 +232,15 @@ func TestRDPLegacyTLSIsAnRDPOnlySwitch(t *testing.T) {
 		t.Fatal("a VNC host was offered legacy TLS")
 	}
 	state.editor.setProtocol(protocolRDP)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	state.editor.form.scrollTo(100000)
 	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	if _, ok := hitByID(canvas, hitDialogLegacyTLS); !ok {
 		t.Fatal("an RDP host was not offered legacy TLS")
 	}
 	state.Click(hitDialogLegacyTLS)
+	state.editor.form.scrollTo(0)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
 	typeInto(state, hitDialogLabel, "Old Windows")
 	typeInto(state, hitDialogAddress, "old.example.com")
 	typeInto(state, hitDialogUser, `CORP\alice`)
@@ -254,6 +258,52 @@ func TestRDPLegacyTLSIsAnRDPOnlySwitch(t *testing.T) {
 	}
 	var restored Host
 	if !restored.applyTransport(host.transport()) || !restored.LegacyTLS {
+		t.Fatalf("restored = %+v", restored)
+	}
+}
+
+// Raw NTLM is an RDP-only switch: a VNC host cannot ask for it, and the
+// choice is saved with the host.
+func TestRDPRawNTLMIsAnRDPOnlySwitch(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolVNC)
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	for _, control := range []gfx.ID{hitDialogRawNTLM, hitDialogRawNTLMHelp} {
+		if _, ok := hitByID(canvas, control); ok {
+			t.Fatal("a VNC host was offered the CredSSP raw NTLM mode")
+		}
+	}
+	state.editor.setProtocol(protocolRDP)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	state.editor.form.scrollTo(100000)
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	if _, ok := hitByID(canvas, hitDialogRawNTLM); !ok {
+		t.Fatal("an RDP host was not offered the CredSSP raw NTLM mode")
+	}
+	state.Click(hitDialogRawNTLM)
+	if !state.editor.rawNTLM {
+		t.Fatal("the raw NTLM switch did not turn on")
+	}
+	state.editor.form.scrollTo(0)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	typeInto(state, hitDialogLabel, "Raw NTLM")
+	typeInto(state, hitDialogAddress, "raw.example.com")
+	typeInto(state, hitDialogUser, `CORP\alice`)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone || state.dialogError != "" {
+		t.Fatalf("submit: modal=%d error=%q", state.modal, state.dialogError)
+	}
+	index := state.hostIndexByEndpoint(Host{Protocol: protocolRDP, Address: "raw.example.com", User: `CORP\alice`, Port: 3389})
+	if index < 0 {
+		t.Fatal("the RDP host was not added")
+	}
+	host := state.hosts[index]
+	if !host.RawNTLM {
+		t.Fatal("the raw NTLM switch was not saved with the host")
+	}
+	var restored Host
+	if !restored.applyTransport(host.transport()) || !restored.RawNTLM {
 		t.Fatalf("restored = %+v", restored)
 	}
 }
@@ -639,5 +689,54 @@ func TestRDPPasswordSavedAtThePromptAnswersTheNextConnection(t *testing.T) {
 	})
 	if state.modal == modalPassword {
 		t.Fatal("the saved RDP password was asked for again")
+	}
+}
+
+// H.264 is on by default and an RDP-only switch: turning it off is saved with
+// the host, and a VNC host is never offered it.
+func TestRDPH264IsAnRDPOnlySwitchThatIsOnByDefault(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolVNC)
+	canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	for _, control := range []gfx.ID{hitDialogH264, hitDialogH264Help} {
+		if _, ok := hitByID(canvas, control); ok {
+			t.Fatal("a VNC host was offered the H.264 switch")
+		}
+	}
+	state.editor.setProtocol(protocolRDP)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	state.editor.form.scrollTo(100000)
+	canvas, _ = paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	if _, ok := hitByID(canvas, hitDialogH264); !ok {
+		t.Fatal("an RDP host was not offered the H.264 switch")
+	}
+	if state.editor.noH264 {
+		t.Fatal("H.264 starts off")
+	}
+	state.Click(hitDialogH264)
+	if !state.editor.noH264 {
+		t.Fatal("the H.264 switch did not turn it off")
+	}
+	state.editor.form.scrollTo(0)
+	paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+	typeInto(state, hitDialogLabel, "No H264")
+	typeInto(state, hitDialogAddress, "noh264.example.com")
+	typeInto(state, hitDialogUser, `CORP\alice`)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone || state.dialogError != "" {
+		t.Fatalf("submit: modal=%d error=%q", state.modal, state.dialogError)
+	}
+	index := state.hostIndexByEndpoint(Host{Protocol: protocolRDP, Address: "noh264.example.com", User: `CORP\alice`, Port: 3389})
+	if index < 0 {
+		t.Fatal("the RDP host was not added")
+	}
+	host := state.hosts[index]
+	if !host.NoH264 {
+		t.Fatal("turning H.264 off was not saved with the host")
+	}
+	var restored Host
+	if !restored.applyTransport(host.transport()) || !restored.NoH264 {
+		t.Fatalf("restored = %+v", restored)
 	}
 }

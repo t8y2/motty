@@ -856,18 +856,24 @@ func TestTransferProgressCancelAndDisconnectCleanup(t *testing.T) {
 	}
 }
 
-func TestTransferQueueIsBounded(t *testing.T) {
+// A selection larger than any fixed batch queues every transfer of every kind:
+// none is dropped for want of room.
+func TestTransferQueueTakesEveryTransfer(t *testing.T) {
 	remote := newProgressRemote()
 	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
 	defer worker.Close()
 	worker.SetParallel(1) // the fake has one shared file
-	for index := range maxQueuedRequests {
+	const count = 3 * maxQueuedRequests
+	for index := range count {
 		if id, queued := worker.QueueDownload("large.bin", filepath.Join(t.TempDir(), "file"), false, ExistingResume); !queued || id == 0 {
-			t.Fatalf("queue item %d rejected", index)
+			t.Fatalf("download %d rejected", index)
 		}
 	}
-	if id, queued := worker.QueueDownload("overflow", filepath.Join(t.TempDir(), "overflow"), false, ExistingResume); queued || id != 0 {
-		t.Fatalf("overflow transfer = %d, %t", id, queued)
+	if id, queued := worker.QueueUpload(filepath.Join(t.TempDir(), "upload"), "upload", false, ExistingFail); !queued || id == 0 {
+		t.Fatal("an upload after many downloads was rejected")
+	}
+	if got := len(worker.Transfers(nil)); got != count+1 {
+		t.Fatalf("the worker holds %d transfers, want %d", got, count+1)
 	}
 }
 

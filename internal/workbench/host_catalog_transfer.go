@@ -264,8 +264,9 @@ func catalogContainsGroup(hosts []Host, name string) bool {
 
 func (state *State) importHostCatalog() {
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:   state.messages.HostCatalogPickerTitle,
-		Filters: []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
+		Title:           state.messages.HostCatalogPickerTitle,
+		ShowHiddenFiles: true,
+		Filters:         []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return

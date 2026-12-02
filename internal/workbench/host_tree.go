@@ -135,7 +135,7 @@ func (state *State) hostListNode(i int) ui.TreeNode {
 		group := state.hostGroups[entry.GroupIndex]
 		return ui.TreeNode{
 			Depth: int(entry.Depth), Branch: true, Height: hostGroupRowHeight,
-			Expanded: group.Expanded || strings.TrimSpace(state.visibleQuery) != "",
+			Expanded: state.hostSearchGroups.expanded(group),
 		}
 	}
 	host := state.hosts[entry.HostIndex]

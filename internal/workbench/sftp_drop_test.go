@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/vivaui/viva/components"
@@ -47,6 +48,8 @@ func waitTransfersDone(t *testing.T, state *State, session *Session, count int) 
 
 func TestDroppedFilesUploadIntoTheFolderShown(t *testing.T) {
 	state, session, remote, panel, paths := dropFixture(t)
+	missing := filepath.Join(filepath.Dir(paths[0]), "missing.txt")
+	paths = append([]string{missing}, paths...)
 	at := gfx.FileDropEvent{X: panel.X + panel.Width/2, Y: panel.Y + panel.Height - 40, Paths: paths}
 	at.Phase = gfx.FileDropOver
 	if result := state.FileDrop(at); !result.Handled || !session.files.dropping {
@@ -59,6 +62,10 @@ func TestDroppedFilesUploadIntoTheFolderShown(t *testing.T) {
 	if session.files.dropping {
 		t.Fatal("the drop target highlight stayed after the drop")
 	}
+	wantStatus := fmt.Sprintf(state.messages.Tools.DropUploadingFmt, 2, session.files.path)
+	if session.files.status != wantStatus || !strings.Contains(session.files.errorText, "missing.txt") {
+		t.Fatalf("drop status = %q, error = %q", session.files.status, session.files.errorText)
+	}
 	waitTransfersDone(t, state, session, 2)
 	remote.mu.Lock()
 	file, leaf := string(remote.files["/home/test/dropped.txt"]), string(remote.files["/home/test/tree/leaf.txt"])
@@ -69,6 +76,66 @@ func TestDroppedFilesUploadIntoTheFolderShown(t *testing.T) {
 	waitSFTP(t, state, session, func(v *sftpView) bool {
 		return !v.busy && sftpRowIndexOrNegative(v, "dropped.txt") >= 0 && sftpRowIndexOrNegative(v, "tree") >= 0
 	})
+}
+
+func TestDroppedMixedBatchUploadsEveryItem(t *testing.T) {
+	const count = 40
+	source := t.TempDir()
+	var paths, files []string
+	for index := range count {
+		name := fmt.Sprintf("item-%02d", index)
+		local := filepath.Join(source, name)
+		paths = append(paths, local)
+		if index%2 == 0 {
+			if err := os.MkdirAll(filepath.Join(local, "nested"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			name += "/nested/leaf.txt"
+		}
+		if err := os.WriteFile(filepath.Join(source, filepath.FromSlash(name)), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, name)
+	}
+	for _, protocol := range []string{"SFTP", "SCP"} {
+		t.Run(protocol, func(t *testing.T) {
+			var state *State
+			var session *Session
+			var mu *sync.Mutex
+			var read func(string) string
+			if protocol == "SFTP" {
+				var remote *workbenchSFTPRemote
+				state, session, _, remote = openTestSFTP(t)
+				mu = &remote.mu
+				read = func(name string) string { return string(remote.files[name]) }
+			} else {
+				var remote *scpServer
+				state, session, _, remote = openScpFallback(t, transferSCP, nil)
+				waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 1 })
+				mu = &remote.mu
+				read = func(name string) string { return remote.files[name] }
+			}
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+			panel := state.contextRect
+			// Hold back the server so early uploads cannot free queue slots.
+			mu.Lock()
+			at := gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: panel.X + panel.Width/2, Y: panel.Y + panel.Height - 40, Paths: paths}
+			result := state.FileDrop(at)
+			mu.Unlock()
+			if !result.Handled || len(session.files.transfers) != count {
+				t.Fatalf("drop handled=%t, queued %d of %d, status = %q", result.Handled, len(session.files.transfers), count, session.files.status)
+			}
+			waitTransfersDone(t, state, session, count)
+			mu.Lock()
+			defer mu.Unlock()
+			for _, name := range files {
+				if got := read("/home/test/" + name); got != name {
+					t.Errorf("remote %s = %q, want %q", name, got, name)
+				}
+			}
+		})
+	}
 }
 
 func TestDroppedFilesOnAFolderRowGoIntoThatFolder(t *testing.T) {

@@ -36,7 +36,7 @@ waitfor "tester@e2e" 8000
 click "Broadcast input"
 settle 300
 shot /tmp/broadcast-menu.png
-click "Start broadcast"
+click id:broadcast/broadcast-menu-switch
 settle 300
 shot /tmp/broadcast-all-on.png
 type echo bcast-$((6*7))
@@ -51,6 +51,6 @@ shot /tmp/broadcast-all-first-tab.png
 click "Broadcast input"
 settle 300
 shot /tmp/broadcast-menu-on.png
-click "Stop broadcast"
+click id:broadcast/broadcast-menu-switch
 settle 300
 shot /tmp/broadcast-all-off.png

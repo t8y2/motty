@@ -943,7 +943,7 @@ func (r *sshReconciler) offerIdentities() {
 		if slices.ContainsFunc(state.identities, func(known identityRecord) bool { return known.Path == path }) {
 			continue
 		}
-		record := inspectIdentity(state.nextIdentityID, path, state.keyMessages())
+		record := inspectIdentity(state.nextIdentityID, path, state.keyMessages(), state.secrets.vault)
 		if record.Error != "" {
 			if _, err := keyidentity.PublicKey(path); err == nil {
 				continue

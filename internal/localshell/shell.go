@@ -70,6 +70,11 @@ type Config struct {
 	// DirectoryToken enables prompt directory reports for supported local shells.
 	// Empty leaves the shell's startup and prompt untouched.
 	DirectoryToken string
+	// Integrated records whether the caller already wrapped this shell with
+	// prompt and directory integration hooks (used on Unix, where the caller
+	// builds the /bin/sh shim). Windows backends set this themselves when they
+	// wrap a supported shell.
+	Integrated bool
 	// WSLScript is the sh program a WSL distribution runs to start its user's
 	// login shell with directory reports (Shell "wsl:<distribution>"). Empty
 	// starts the distribution's own login shell untouched.
@@ -92,6 +97,8 @@ type backend struct {
 	// program is the executable that actually started, when the backend chose
 	// a default or fallback shell.
 	program string
+	// integrated reports whether prompt/directory integration was installed.
+	integrated bool
 	// foreground reads the argv of the program the user is looking at. Nil
 	// where the platform cannot tell.
 	foreground func() ([]string, bool)
@@ -135,12 +142,17 @@ type Shell struct {
 	resizeMu   sync.Mutex
 	want, cur  termsize.Size
 
-	kind shellkind.Kind
+	kind       shellkind.Kind
+	integrated bool
 }
 
 // Kind is the family of the shell this session runs, Unknown when the program is
 // not a shell Start recognizes.
 func (shell *Shell) Kind() shellkind.Kind { return shell.kind }
+
+// Integrated reports whether the local shell was started with prompt and
+// directory integration hooks.
+func (shell *Shell) Integrated() bool { return shell.integrated }
 
 // liveShells counts shells that were started and not yet closed: each holds a
 // pty and four goroutines until Close.
@@ -160,7 +172,7 @@ func Start(config Config) (*Shell, error) {
 	}
 	shell := &Shell{
 		b: b, notify: config.Notify, done: make(chan struct{}), readDone: make(chan struct{}),
-		input: make(chan []byte, 256), kind: kind,
+		input: make(chan []byte, 256), kind: kind, integrated: b.integrated,
 		resizeWake: make(chan struct{}, 1),
 		want:       size, cur: size,
 	}
