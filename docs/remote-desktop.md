@@ -231,6 +231,13 @@ DesktopSize; pointer, key and cut-text messages.
   answers in whichever format it has when it answers, then asks for the whole
   desktop again. JPEG quality needs
   the Tight encoding, which is not implemented.
+* An idle connection sends nothing of its own: RFB is demand-driven, so a
+  visible desktop with no changes has one update request outstanding and no
+  traffic. A server or middlebox that expires idle clients then drops it. When
+  the server offers one, the client uses the server's own keepalive: the Fence
+  extension (RealVNC, TigerVNC), whose server requests are answered in any case,
+  or UltraVNC's one-byte KeepAlive. One is sent every 15 seconds while the
+  connection is up. A server that offers neither is sent nothing it might refuse.
 * Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG,
   extended clipboard, images in the clipboard, audio, file transfer, changing
   the remote resolution, multiple screens.
