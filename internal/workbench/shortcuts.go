@@ -1032,7 +1032,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		state.toggleBroadcastAll()
 	case shortcutSelectAll:
 		session = state.selectAllTerminalSession(gfx.ID{})
-		if session == nil || !session.term.selectAll() {
+		if !state.selectAllTerminal(session) {
 			return gfx.EventResult{}
 		}
 	}
@@ -1076,7 +1076,7 @@ func (state *State) runSelectAllShortcut(event gfx.KeyEvent) gfx.EventResult {
 	if event.Repeat {
 		return gfx.EventResult{Handled: true}
 	}
-	if !session.term.selectAll() {
+	if !state.selectAllTerminal(session) {
 		return gfx.EventResult{}
 	}
 	return gfx.EventResult{Handled: true, Repaint: true}
