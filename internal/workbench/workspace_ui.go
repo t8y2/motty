@@ -157,6 +157,7 @@ func (state *State) paintsTerminalPane(session *Session) bool {
 // names them, so focus, keys, text, wheel and hits all use the page's routing;
 // the window bar, pane tabs, dividers and the docked SFTP panel stay outside.
 func (state *State) declareWorkspacePanes(c ui.C) {
+	state.syncPaneSplittersFromKeyboard()
 	state.refreshWorkspaceViews()
 	for index := range state.sessionBodies {
 		state.sessionBodies[index].declared = false
@@ -688,6 +689,7 @@ func (state *State) declarePaneSplitters(c ui.C, frame gfx.Rect) {
 				if first <= 0 || second <= 0 {
 					continue
 				}
+				first, second = paneSplitterLimits(bounds, node.Axis, first, second, split.Ratio)
 				state.declarePaneSplitter(c, frame, bounds, split, entry, first, second)
 				continue
 			}
@@ -696,6 +698,30 @@ func (state *State) declarePaneSplitters(c ui.C, frame gfx.Rect) {
 		entry.state.Pos = 0
 	}
 	state.paneSplitters = state.paneSplitters[:used]
+}
+
+// paneSplitterLimits bounds the child minimums passed to ui.Splitter so they
+// never exceed the available span or push the divider off the deck's live seam
+// when a narrow window or wide side panel compresses a split workspace.
+func paneSplitterLimits(bounds gfx.Rect, axis layoutcore.Axis, first, second, ratio float32) (minFirst, minSecond float32) {
+	span := bounds.Width
+	if axis == layoutcore.Vertical {
+		span = bounds.Height
+	}
+	usable := max(span-1, 0)
+	if usable <= 0 {
+		return 0, 0
+	}
+	if total := first + second; total > usable {
+		scale := usable / total
+		first *= scale
+		second *= scale
+	}
+	if seam := ratio * usable; seam > 0 && seam < usable {
+		first = min(first, seam)
+		second = min(second, usable-seam)
+	}
+	return first, second
 }
 
 // paneSplitterAt returns the SplitterState kept for a split, reusing the entry
@@ -718,7 +744,29 @@ func (state *State) paneSplitterAt(index int, split PaneSplit) *paneSplitterUI {
 	return &state.paneSplitters[len(state.paneSplitters)-1]
 }
 
+// syncPaneSplittersFromKeyboard commits any ratio change a focused pane
+// splitter's keyboard handler (arrow keys, Home, End) made since the previous
+// paint, before the workspace lays its panes out for this frame.
+func (state *State) syncPaneSplittersFromKeyboard() {
+	changed := false
+	for index := range state.paneSplitters {
+		splitter := &state.paneSplitters[index]
+		if splitter.state.Dragging() || splitter.dragging {
+			continue
+		}
+		if splitter.state.Ratio > 0 && splitter.state.Ratio != splitter.deckRatio {
+			splitter.deckRatio = splitter.state.Ratio
+			state.applyPaneSplitRatio(splitter.node, splitter.state.Ratio)
+			changed = true
+		}
+	}
+	if changed {
+		state.save()
+	}
+}
+
 func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split PaneSplit, entry *paneSplitterUI, minFirst, minSecond float32) {
+	id := hitPaneDividerList.At(splitterIndex(state.paneSplits, split.NodeID))
 	container := ui.Row(c)
 	if split.Axis == layoutcore.Vertical {
 		container = ui.Column(c)
@@ -726,9 +774,15 @@ func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split Pa
 	container.Absolute().
 		Left(bounds.X - frame.X).Top(bounds.Y - frame.Y).
 		Width(bounds.Width).Height(bounds.Height).Children(func() {
-		ui.Slot(c).Width(entry.state.Pos).Shrink(0)
+		slot := ui.Slot(c).Shrink(0)
+		if split.Axis == layoutcore.Vertical {
+			slot.Height(entry.state.Pos)
+		} else {
+			slot.Width(entry.state.Pos)
+		}
 		ui.Splitter(c, &entry.state).SplitterThickness(1).Mins(minFirst, minSecond).
-			Hit(hitPaneDividerList.At(splitterIndex(state.paneSplits, split.NodeID)), state.messages.PaneResize)
+			Hit(id, state.messages.PaneResize)
+		entry.state.ID = id
 		ui.Slot(c).Grow(1)
 	})
 	// A drag is handled by the Splitter while the page paints, after this
@@ -746,8 +800,8 @@ func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split Pa
 				state.save()
 				// The drag took the keyboard: give it back to the terminal the
 				// workspace was typing in, as the old divider did on release.
-				if id := state.activeTerminalFocusHit(); !id.IsZero() {
-					c.Canvas().RequestFocus(id)
+				if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
+					c.Canvas().RequestFocus(focus)
 				}
 			}
 			splitter.dragging = false

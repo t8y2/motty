@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -1152,5 +1153,192 @@ func TestContextPanelMaxWidthMatchesMonitor(t *testing.T) {
 	}
 	if context.Width != layoutcore.MaxMonitorWidth {
 		t.Fatalf("dragged file sidebar width = %v, want %v", context.Width, layoutcore.MaxMonitorWidth)
+	}
+}
+
+func TestWorkspacePaneSplitterResizesWithKeyboard(t *testing.T) {
+	tests := []struct {
+		name      string
+		axis      layoutcore.Axis
+		growKey   gfx.Key
+		shrinkKey gfx.Key
+	}{
+		{name: "horizontal", axis: layoutcore.Horizontal, growKey: gfx.KeyRight, shrinkKey: gfx.KeyLeft},
+		{name: "vertical", axis: layoutcore.Vertical, growKey: gfx.KeyDown, shrinkKey: gfx.KeyUp},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, options := newWorld(t)
+			state := newTestState(t, options)
+			openHost(state)
+			openHostInSplit(t, state, 2, test.axis)
+			for index := range state.sessions {
+				state.sessions[index].term.live = true
+			}
+			size := gfx.Size{Width: 1200, Height: 800}
+			view, err := headless.Open(state.WindowConfig(app.Config{
+				Title: "Motty", Width: int(size.Width), Height: int(size.Height), Tree: Tree(),
+				Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+			}), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			driver := view.Driver()
+
+			// Focus the pane divider through the real keyboard traversal path
+			// (Shift+Tab backwards from the AI panel input).
+			for _, h := range view.Snapshot().Hits {
+				if h.ID == hitAIToggle {
+					if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
+			}
+			if h, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAIInput); ok {
+				if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dividerID := hitPaneDividerList.At(0)
+			focused := false
+			for range 20 {
+				if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil {
+					t.Fatal(err)
+				}
+				if view.Snapshot().Focused == dividerID {
+					focused = true
+					break
+				}
+			}
+			if !focused {
+				t.Fatalf("Shift+Tab never focused pane divider %v (last focus %v)", dividerID, view.Snapshot().Focused)
+			}
+
+			before := state.PaneSplits(nil)[0].Ratio
+			if err := driver.Key(test.growKey, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Key(test.growKey, 0); err != nil {
+				t.Fatal(err)
+			}
+			afterGrow := state.PaneSplits(nil)[0].Ratio
+			if afterGrow <= before {
+				t.Fatalf("grow key did not increase ratio: before=%v after=%v", before, afterGrow)
+			}
+			if got := view.Snapshot().Focused; got != dividerID {
+				t.Fatalf("focus left divider during keyboard resize: got %v, want %v", got, dividerID)
+			}
+
+			if err := driver.Key(test.shrinkKey, 0); err != nil {
+				t.Fatal(err)
+			}
+			afterShrink := state.PaneSplits(nil)[0].Ratio
+			if afterShrink >= afterGrow {
+				t.Fatalf("shrink key did not decrease ratio: afterGrow=%v afterShrink=%v", afterGrow, afterShrink)
+			}
+
+			if err := driver.Key(gfx.KeyEnd, 0); err != nil {
+				t.Fatal(err)
+			}
+			afterEnd := state.PaneSplits(nil)[0].Ratio
+			if afterEnd <= afterGrow {
+				t.Fatalf("End key did not move splitter to max: afterGrow=%v afterEnd=%v", afterGrow, afterEnd)
+			}
+
+			if err := driver.Key(gfx.KeyHome, 0); err != nil {
+				t.Fatal(err)
+			}
+			afterHome := state.PaneSplits(nil)[0].Ratio
+			if afterHome >= before {
+				t.Fatalf("Home key did not move splitter to min: before=%v afterHome=%v", before, afterHome)
+			}
+
+			// Verify divider hit stays aligned with the deck seam and PTYs refitted.
+			hit, ok := hitByIDSnapshot(view.Snapshot().Hits, dividerID)
+			if !ok {
+				t.Fatal("divider hit missing after keyboard resize")
+			}
+			split := state.PaneSplits(nil)[0]
+			bounds := pixelBounds(state.workspacePixelBounds(size), split.Bounds)
+			if test.axis == layoutcore.Horizontal {
+				want := bounds.X + (bounds.Width-1)*split.Ratio + 0.5
+				center := hit.Bounds.X + hit.Bounds.Width/2
+				if center < want-0.5 || center > want+0.5 {
+					t.Fatalf("horizontal divider centre %v, want seam %v", center, want)
+				}
+			} else {
+				want := bounds.Y + (bounds.Height-1)*split.Ratio + 0.5
+				center := hit.Bounds.Y + hit.Bounds.Height/2
+				if center < want-0.5 || center > want+0.5 {
+					t.Fatalf("vertical divider centre %v, want seam %v", center, want)
+				}
+			}
+			for index := range state.sessions {
+				geometry := state.layoutForSession(state.sessions[index].ID)
+				cols, rows := state.sessions[index].term.screen.Size()
+				if cols != geometry.cols || rows != geometry.rows {
+					t.Fatalf("session %d screen=%dx%d geometry=%dx%d", index, cols, rows, geometry.cols, geometry.rows)
+				}
+			}
+
+			restored := newTestState(t, options)
+			restoredSplits := restored.PaneSplits(nil)
+			if len(restoredSplits) != 1 || restoredSplits[0].Ratio != split.Ratio {
+				t.Fatalf("restored splits = %+v, want ratio %v", restoredSplits, split.Ratio)
+			}
+		})
+	}
+}
+
+func TestWorkspacePaneSplitterStaysOnSeamWhenCompressed(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+
+	// Expand the AI assistant panel all the way to the left so the 2-pane split
+	// workspace is narrower than 2*minPaneWidth+1 (481px), matching pressing
+	// Left/End on hitAIDivider.
+	state.setAIPanelOpen(true)
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.Resize(size)
+	canvas, _ := paintAt(state, size)
+	aiDivider := panelHit(t, canvas, hitAIDivider)
+	x, y := aiDivider.Bounds.X+aiDivider.Bounds.Width/2, aiDivider.Bounds.Y+100
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Target: hitAIDivider, X: x, Y: y, Viewport: size, Captured: true, Button: gfx.PointerButtonPrimary})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hitAIDivider, X: -500, Y: y, Viewport: size, Captured: true, Button: gfx.PointerButtonPrimary})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Target: hitAIDivider, X: -500, Y: y, Viewport: size, Captured: true, Button: gfx.PointerButtonPrimary})
+	canvas, _ = paintAt(state, size)
+
+	split := state.PaneSplits(nil)[0]
+	bounds := pixelBounds(state.workspacePixelBounds(size), split.Bounds)
+	if bounds.Width >= minPaneWidth*2+1 {
+		t.Fatalf("test setup did not compress workspace below 2*minPaneWidth+1: width=%v", bounds.Width)
+	}
+	hit := panelHit(t, canvas, hitPaneDividerList.At(0))
+	want := bounds.X + (bounds.Width-1)*split.Ratio + 0.5
+	center := hit.Bounds.X + hit.Bounds.Width/2
+	if center < want-0.5 || center > want+0.5 {
+		t.Fatalf("compressed divider centre %v detached from deck seam %v (workspace width=%v)", center, want, bounds.Width)
+	}
+
+	// Also verify an asymmetric ratio (seam < minPaneWidth) stays aligned when
+	// the workspace narrows after a wide drag.
+	if err := state.SetPaneRatio(split.NodeID, 0.25); err != nil {
+		t.Fatal(err)
+	}
+	state.setAIPanelOpen(false)
+	narrow := gfx.Size{Width: 640, Height: 800}
+	state.Resize(narrow)
+	canvas, _ = paintAt(state, narrow)
+	split = state.PaneSplits(nil)[0]
+	bounds = pixelBounds(state.workspacePixelBounds(narrow), split.Bounds)
+	hit = panelHit(t, canvas, hitPaneDividerList.At(0))
+	want = bounds.X + (bounds.Width-1)*split.Ratio + 0.5
+	center = hit.Bounds.X + hit.Bounds.Width/2
+	if center < want-0.5 || center > want+0.5 {
+		t.Fatalf("asymmetric divider centre %v detached from deck seam %v (workspace width=%v, ratio=%v)", center, want, bounds.Width, split.Ratio)
 	}
 }
