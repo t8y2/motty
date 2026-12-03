@@ -585,31 +585,46 @@ const (
 )
 
 // SendCapsAdvertise sends a CAPS_ADVERTISE PDU advertising supported RDPGFX versions.
-// Advertises v10.7 through v8.0 (highest first) so the server picks the best it supports.
-// When avcEnabled is true, v10.x sets omit AVC_DISABLED and v8.1 sets AVC420_ENABLED.
+// When the built-in H.264 decoder is active (avcEnabled && h264Factory != nil), only
+// v8.1 (with AVC420_ENABLED) and v8.0 are advertised: under MS-RDPEGFX 2.2.3.3–2.2.3.10,
+// any v10.x capability set without AVC_DISABLED advertises AVC444/AVC444v2 support,
+// which the built-in decoder does not decode. Otherwise v10.7 through v8.0 are
+// advertised (highest first), with AVC_DISABLED omitted on v10.x only when avcEnabled
+// is set for raw H.264 pass-through.
 func (h *Handler) SendCapsAdvertise() error {
 	type capEntry struct {
 		version uint32
 		flags   uint32
 	}
 
-	v10flags := uint32(CapsFlagAVCDisabled)
-	v81flags := uint32(0)
-	if h.avcEnabled {
-		v10flags = 0 // omit AVC_DISABLED → server may send H.264
-		v81flags = FlagAVC420Enabled
-	}
-
-	caps := []capEntry{
-		{CapVersion107, v10flags},
-		{CapVersion106, v10flags},
-		{CapVersion105, v10flags},
-		{CapVersion104, v10flags},
-		{CapVersion103, v10flags},
-		{CapVersion102, v10flags},
-		{CapVersion10, v10flags},
-		{CapVersion81, v81flags},
-		{CapVersion8, 0},
+	var caps []capEntry
+	if h.avcEnabled && h.h264Factory != nil {
+		// The built-in H.264 decoder decodes AVC420 only, not AVC444/AVC444v2.
+		// Advertising v10.x without CapsFlagAVCDisabled tells the server that
+		// AVC444/AVC444v2 is supported, whereas v8.1 with FlagAVC420Enabled
+		// (MS-RDPEGFX 2.2.3.2) negotiates AVC420 without AVC444.
+		caps = []capEntry{
+			{CapVersion81, FlagAVC420Enabled},
+			{CapVersion8, 0},
+		}
+	} else {
+		v10flags := uint32(CapsFlagAVCDisabled)
+		v81flags := uint32(0)
+		if h.avcEnabled {
+			v10flags = 0 // omit AVC_DISABLED → server may send H.264 (AVC420/AVC444)
+			v81flags = FlagAVC420Enabled
+		}
+		caps = []capEntry{
+			{CapVersion107, v10flags},
+			{CapVersion106, v10flags},
+			{CapVersion105, v10flags},
+			{CapVersion104, v10flags},
+			{CapVersion103, v10flags},
+			{CapVersion102, v10flags},
+			{CapVersion10, v10flags},
+			{CapVersion81, v81flags},
+			{CapVersion8, 0},
+		}
 	}
 
 	const capsetSize = 12 // version(4) + capsDataLength(4) + flags(4)
