@@ -307,6 +307,8 @@ type Messages struct {
 	SettingsFileRenameOnClickDescription   string
 	SettingsOutputAlertsDescription        string
 	SettingsTabOrientation                 string
+	SettingsHorizontalTabWidth             string
+	SettingsHorizontalTabWidthDescription  string
 	SettingsTabDoubleClick                 string
 	SettingsTabDoubleClickNone             string
 	SettingsTabsHorizontal                 string

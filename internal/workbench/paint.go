@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -299,10 +300,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	scroll := float32(0)
 	if state.tabOrientation == tabsHorizontal {
 		count := state.windowTabCount()
-		scroll = state.tabStrip.layoutIndex(geometry.area, float32(count)*(geometry.tabWidth+barGap), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth)
+		scroll = state.tabStrip.layoutIndex(geometry.area, geometry.contentWidth(count), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth, geometry.tabWidths)
 	} else if state.fileTabCount() > 0 {
 		fileTabs := state.fileTabCount()
-		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth)
+		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth, nil)
 	} else {
 		state.fileTabStrip.area = gfx.Rect{}
 		state.fileTabStrip.max = 0
@@ -526,6 +527,99 @@ type barGeometry struct {
 	valid             bool
 	area, row         gfx.Rect
 	tabWidth          float32
+	// tabWidths is non-nil only for custom horizontal widths, where each tab's
+	// content determines its width up to the configured maximum.
+	tabWidths []float32
+}
+
+func windowTabMinWidth(geometry barGeometry) float32 {
+	minimum := barTabMin
+	if geometry.locked {
+		minimum += 18
+	}
+	if geometry.numbers {
+		minimum += tabNumberMinExtra
+	}
+	return minimum
+}
+
+func (geometry barGeometry) widthAt(index int) float32 {
+	if index >= 0 && index < len(geometry.tabWidths) {
+		return geometry.tabWidths[index]
+	}
+	return geometry.tabWidth
+}
+
+func (geometry barGeometry) startAt(slot int) float32 {
+	if len(geometry.tabWidths) == 0 {
+		return float32(slot) * (geometry.tabWidth + barGap)
+	}
+	start := float32(0)
+	for index := 0; index < min(slot, len(geometry.tabWidths)); index++ {
+		start += geometry.tabWidths[index] + barGap
+	}
+	return start
+}
+
+func (geometry barGeometry) contentWidth(count int) float32 {
+	if len(geometry.tabWidths) == 0 {
+		return float32(count) * (geometry.tabWidth + barGap)
+	}
+	return geometry.startAt(count)
+}
+
+func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked, light bool, maximum float32) float32 {
+	// Border, horizontal padding, badge and its gap, and the close button.
+	natural := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 2 + 4 + 20 + 7 + 20 + 3
+	minimum := barTabMin
+	if light {
+		natural += 9 + 7
+	}
+	if locked {
+		natural += 13 + 5
+		minimum += 18
+	}
+	if number != "" {
+		natural += canvas.TextWidthWeight(number, metrics.FontSizeS, gfx.WeightMedium) + tabNumberGap
+		minimum += tabNumberMinExtra
+	}
+	return min(maximum, max(natural, minimum))
+}
+
+func (state *State) customWindowTabWidths(canvas *gfx.Canvas) []float32 {
+	maximum := state.horizontalTabMaxWidth()
+	if state.tabOrientation != tabsHorizontal || maximum == barTabMax {
+		return nil
+	}
+	widths := make([]float32, state.windowTabCount())
+	for index := range widths {
+		tab, _ := state.windowTabAt(index)
+		label, number := "", ""
+		locked, light := false, true
+		if state.tabNumbers {
+			number = tabNumber(index + 1)
+		}
+		switch tab.kind {
+		case windowTabWorkspace:
+			for _, workspace := range state.workspaceTabs {
+				if uint32(workspace.ID) == tab.id {
+					label, locked = state.tabLabel(workspace), workspace.Locked
+					break
+				}
+			}
+		case windowTabFile:
+			for _, fileTab := range state.sftpTabs {
+				if fileTab != nil && !fileTab.closed && fileTab.session.ID == tab.id {
+					label = state.sftpFileTabTitle(fileTab)
+					break
+				}
+			}
+		case windowTabSettings:
+			label, light = state.messages.NavSettings, false
+		}
+		widths[index] = horizontalTabContentWidth(canvas, label, number, locked, light, maximum)
+	}
+	return widths
 }
 
 // windowPage is the page the workbench window declares its shell in. Paint draws
@@ -867,8 +961,9 @@ func (state *State) declareShell(c ui.C) {
 }
 
 // windowBarGeometry lays the bar out once without its contents to find out how
-// wide the tabs come out: they stay barTabMax wide and shrink together to barTabMin
-// to share the room left of the buttons.
+// wide the tabs come out. Default-width tabs shrink together to barTabMin;
+// custom widths follow each tab's contents up to the configured maximum and
+// never shrink to fit.
 func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeometry {
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
@@ -883,6 +978,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	for _, tab := range state.workspaceTabs {
 		locked = locked || tab.Locked
 	}
+	tabWidths := state.customWindowTabWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
 		geometry.barButtons == buttons && geometry.broadcastLabel == broadcastLabel &&
@@ -890,10 +986,11 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		geometry.locked == locked &&
 		geometry.numbers == state.tabNumbers &&
 		geometry.leading == leading && geometry.trailing == trailing &&
-		geometry.padLeft == padLeft && geometry.padRight == padRight {
+		geometry.padLeft == padLeft && geometry.padRight == padRight &&
+		slices.Equal(geometry.tabWidths, tabWidths) {
 		return *geometry
 	}
-	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel}
+	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths}
 	if chrome.probePage == nil {
 		chrome.probePage = ui.NewPage(ui.PageConfig{Root: shellProbeRoot, Theme: &state.theme})
 		chrome.probeView = state.declareProbeBar
@@ -905,12 +1002,24 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		numbers:        state.tabNumbers,
 		orientation:    state.tabOrientation,
 		broadcastLabel: broadcastLabel,
-		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: barTabMax,
+		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
+		tabWidths: tabWidths,
 	}
-	if len(chrome.probeBar.tabs) > 0 {
+	if len(geometry.tabWidths) == 0 && len(chrome.probeBar.tabs) > 0 {
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
 	}
 	return *geometry
+}
+
+func (state *State) declareWindowTabProbe(c ui.C, geometry barGeometry, index int) barTab {
+	width, minimum := state.horizontalTabMaxWidth(), windowTabMinWidth(geometry)
+	shrink := float32(1)
+	if index >= 0 && index < len(geometry.tabWidths) {
+		width, minimum, shrink = geometry.tabWidths[index], geometry.tabWidths[index], 0
+	}
+	tab := ui.Slot(c).Width(width).MinWidth(minimum).Height(barTabHeight).Shrink(shrink).MarginSides(0, barGap, 0, 0)
+	state.chrome.probeTabs = append(state.chrome.probeTabs, tab)
+	return barTab{}
 }
 
 // declareProbeBar declares the window bar for measurement only: no picture, no
@@ -971,9 +1080,10 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 				bar.titleLabel = state.windowBarTitle()
 			}
 		}
-		// The room of the tabs and the new-tab button. The tabs stay as wide as they
-		// like (barTabMax) and shrink together to barTabMin; the new-tab button
-		// follows the last of them, or ends the room when they do not fit.
+		// The room of the tabs and the new-tab button. Custom widths follow each
+		// tab's contents up to their maximum; default-width tabs shrink together to
+		// barTabMin. The new-tab button follows the last tab, or ends the room when
+		// they do not fit.
 		tabRoom := ui.Stack(c).Grow(1).MarginSides(0, barGap, 0, 0)
 		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
@@ -996,7 +1106,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 						if firstPending {
 							first, firstPending = -scroll, false
 						}
-						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, first, scroll))
+						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), first, scroll))
 						settingsDeclared = true
 					}
 					for index := range state.workspaceTabs {
@@ -1004,32 +1114,19 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							break
 						}
 						workspace := state.workspaceTabs[index]
-						var tab ui.Box
 						if probe {
-							minimum := barTabMin
-							if geometry.locked {
-								// Leave the title its normal minimum room even with a
-								// lock beside it. The strip uses a uniform tab pitch.
-								minimum += 18
-							}
-							if geometry.numbers {
-								// The number sits beside the name, which keeps its room.
-								minimum += tabNumberMinExtra
-							}
-							tab = ui.Slot(c).Width(barTabMax).MinWidth(minimum).Height(barTabHeight).Shrink(1).MarginSides(0, barGap, 0, 0)
-							chrome.probeTabs = append(chrome.probeTabs, tab)
-							bar.tabs = append(bar.tabs, barTab{})
+							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(c, geometry, len(bar.tabs)))
 						} else {
 							first := float32(0)
 							if firstPending {
 								first, firstPending = -scroll, false
 							}
 							number := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspace.ID)}) + 1
-							entry := state.declareWorkspaceTab(c, workspace, geometry.tabWidth, barTabHeight, first, gfx.Point{X: scroll}, false, false, number)
+							entry := state.declareWorkspaceTab(c, workspace, geometry.widthAt(len(bar.tabs)), barTabHeight, first, gfx.Point{X: scroll}, false, false, number)
 							bar.tabs = append(bar.tabs, entry)
 						}
 						if settingsPlace == index+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, 0, scroll))
+							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
 						}
 					}
@@ -1042,16 +1139,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 						visibleFileIndex++
 						id, closeID := sftpFileTabID(fileTab.session.ID), sftpFileTabCloseID(fileTab.session.ID)
 						if probe {
-							minimum := barTabMin
-							if geometry.locked {
-								minimum += 18
-							}
-							if geometry.numbers {
-								minimum += tabNumberMinExtra
-							}
-							tab := ui.Slot(c).Width(barTabMax).MinWidth(minimum).Height(barTabHeight).Shrink(1).MarginSides(0, barGap, 0, 0)
-							chrome.probeTabs = append(chrome.probeTabs, tab)
-							bar.tabs = append(bar.tabs, barTab{})
+							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(c, geometry, len(bar.tabs)))
 						} else {
 							entry := barTab{fileSession: fileTab.session.ID, id: id, closeID: closeID}
 							if state.tabNumbers {
@@ -1085,7 +1173,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							}
 							label := state.sftpFileTabTitle(fileTab)
 							entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
-							entry.box = ui.Row(c).Size(geometry.tabWidth, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
+							entry.box = ui.Row(c).Size(geometry.widthAt(len(bar.tabs)), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 								Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 								HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
 								entry.badge = ui.Slot(c).Size(20, 20).MarginSides(0, 7, 0, 0)
@@ -1116,12 +1204,12 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							bar.tabs = append(bar.tabs, entry)
 						}
 						if settingsPlace == baseIndex+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, 0, scroll))
+							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
 						}
 					}
 					if settingsPlace >= 0 && !settingsDeclared {
-						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, 0, scroll))
+						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), 0, scroll))
 					}
 				})
 				state.barButton(c, probe, hitNewTab, iconPlus, m.LabelNewTab)
