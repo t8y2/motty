@@ -168,10 +168,13 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 // TrustedHostRecords returns the lines of the known-hosts file at path that
-// record a trusted key for address (a dial address, "host" or "host:port").
-// Marked lines (@cert-authority, @revoked) and comments are not returned: a
-// caller hands these records to an OpenSSH client elsewhere, and a plain key
-// is what that client can use.
+// record a verdict for address (a dial address, "host" or "host:port"): the
+// trusted keys and the @revoked ones. A caller hands these records to an
+// OpenSSH client elsewhere, and OpenSSH refuses a key that has a revoked
+// record even while a plain record for it remains, so the revocations must
+// travel with the trust. @cert-authority lines are not returned: trusting a
+// certificate stores the certificate itself as the known key for the address,
+// and comments stay out because a copy needs no annotation.
 func TrustedHostRecords(path, address string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -184,7 +187,8 @@ func TrustedHostRecords(path, address string) []string {
 			continue
 		}
 		marker, hosts, _, _, _, err := ssh.ParseKnownHosts([]byte(line))
-		if err != nil || marker != "" {
+		// The parser reports the marker without its '@' sigil; accept both.
+		if err != nil || (marker != "" && strings.TrimPrefix(marker, "@") != "revoked") {
 			continue
 		}
 		for _, pattern := range hosts {

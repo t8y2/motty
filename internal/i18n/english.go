@@ -137,7 +137,7 @@ var EnglishMessages = Messages{
 		EmptyHint: "Upload or download a file to see its progress and history here.", EmptyFilteredHint: "Try changing the filters or clearing the file name search.",
 		All: "All", Active: "Running", Waiting: "Waiting", Ended: "Finished", Clear: "Clear history", Remove: "Delete record", CancelAll: "Cancel all",
 		Upload: "Upload", Download: "Download", RemoteCopy: "Remote copy", To: "to", From: "from", Queued: "Queued", Running: "Transferring", Finalizing: "Finalizing", Paused: "Paused", Completed: "Completed", Failed: "Failed", Canceled: "Canceled", Interrupted: "Interrupted",
-		Mode:   "Route", Direct: "Server-run (direct)",
+		Mode: "Route", Direct: "Server-run (direct)",
 		InterruptedHint: "The connection was lost. This transfer continues from where it stopped once the host's files are open again.",
 		SummaryFmt:      "%d active · %s/s", Idle: "No transfers currently running", ProgressFmt: "%s / %s", FilesFmt: "%d / %d files", TimeFmt: "%s · Duration %s",
 		Retry: "Retry", Replace: "Replace", Resume: "Resume", Skip: "Skip", Conflict: "Destination exists. Choose an action:",

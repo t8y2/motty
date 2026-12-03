@@ -1049,11 +1049,14 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 }
 
 // Pause holds a transfer back: one that has not started stays where it is, one
-// that is running stops moving data and keeps its files open.
+// that is running stops moving data and keeps its files open. A server-run
+// direct copy cannot be paused: the transfer lives on another machine once it
+// starts, so the job offers no pause rather than one that only changes the
+// label while the copy goes on.
 func (worker *Worker) Pause(id uint64) bool {
 	worker.mu.Lock()
 	record := worker.transferLocked(id)
-	if record == nil || record.settled || record.paused ||
+	if record == nil || record.settled || record.paused || record.snapshot.Operation == OperationDirectCopy ||
 		(record.snapshot.State != TransferQueued && record.snapshot.State != TransferRunning) {
 		worker.mu.Unlock()
 		return false

@@ -163,9 +163,12 @@ func (state *State) describeTransferScope() {
 		center.count++
 		if transferActive(entry.snapshot) {
 			center.visibleActive++
-			if entry.snapshot.State == sftpclient.TransferPaused {
+			switch {
+			case entry.snapshot.State == sftpclient.TransferPaused:
 				center.paused++
-			} else {
+			case entry.snapshot.Operation == sftpclient.OperationDirectCopy:
+				// A running server-run copy honors no pause; bulk pause skips it.
+			default:
 				center.pausable++
 			}
 		} else {

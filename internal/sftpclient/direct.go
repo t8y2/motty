@@ -70,15 +70,28 @@ func (worker *Worker) directCopy(next request, generation uint64) (files int, by
 		cancel()
 		return 0, 0, ErrCanceled
 	}
+	// Report may arrive from any goroutine, so the forward-only bookkeeping
+	// needs its own lock; the worker's setter calls stay outside it.
+	var lastMu sync.Mutex
 	last := DirectProgress{}
+	lastOf := func() DirectProgress {
+		lastMu.Lock()
+		defer lastMu.Unlock()
+		return last
+	}
 	err = run(ctx, func(p DirectProgress) {
+		lastMu.Lock()
 		if p.FilesDone < last.FilesDone || p.BytesDone < last.BytesDone {
+			lastMu.Unlock()
 			return // a runner may only move forward
 		}
-		if p.FilesTotal > last.FilesTotal || p.BytesTotal > last.BytesTotal {
-			worker.setTotals(next.id, max(p.FilesTotal, last.FilesTotal), max(p.BytesTotal, last.BytesTotal))
-		}
+		totals := p.FilesTotal > last.FilesTotal || p.BytesTotal > last.BytesTotal
+		files, bytes := max(p.FilesTotal, last.FilesTotal), max(p.BytesTotal, last.BytesTotal)
 		last = p
+		lastMu.Unlock()
+		if totals {
+			worker.setTotals(next.id, files, bytes)
+		}
 		worker.setProgress(next.id, p.FilesDone, p.BytesDone, 0)
 	})
 	worker.mu.Lock()
@@ -92,5 +105,6 @@ func (worker *Worker) directCopy(next request, generation uint64) (files int, by
 	if ctxErr := ctx.Err(); ctxErr != nil && err == nil {
 		err = ErrCanceled
 	}
-	return last.FilesDone, last.BytesDone, err
+	final := lastOf()
+	return final.FilesDone, final.BytesDone, err
 }

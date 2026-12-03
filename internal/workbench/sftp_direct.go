@@ -202,6 +202,22 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 	if knownHosts == "" || strings.ContainsRune(knownHosts, '\n') {
 		return errors.New("ssh: the source server could not store the destination host keys")
 	}
+	// The relayed copy refuses an existing destination (ExistingFail); a
+	// server-run copy must say the same thing rather than skip it quietly. One
+	// ssh round checks every top-level name first, so a clash ends the attempt
+	// before a byte moves and the automatic fallback reports it per file; a
+	// folder that exists on the target merges under the relayed route, so the
+	// direct route simply declines the batch when any top-level name is taken.
+	// rsync still runs with --ignore-existing: a file created on the
+	// destination between the check and the transfer is left alone instead of
+	// silently overwritten.
+	checks := make([]string, 0, len(plan.sources))
+	for _, source := range plan.sources {
+		checks = append(checks, "test ! -e -- "+shellQuote(path.Join(targetDir, path.Base(source))))
+	}
+	conflictProbe := "ssh -p " + strconv.Itoa(plan.port) +
+		` -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$motty_known_hosts"` +
+		" -- " + shellQuote(plan.target) + " " + shellQuote(strings.Join(checks, " && "))
 	var command strings.Builder
 	command.WriteString(`rsync -a --ignore-existing --info=progress2 --timeout=300`)
 	fmt.Fprintf(&command, ` -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" --`, plan.port)
@@ -215,9 +231,14 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 motty_known_hosts=` + shellQuote(knownHosts) + `
 trap 'rm -f "$motty_known_hosts"' EXIT
 export LC_ALL=C
+` + conflictProbe + ` || { rc=$?; if [ "$rc" -eq 1 ]; then echo motty-direct-exists; fi; exit "$rc"; }
 ` + command.String() + ` 2>&1 | tr '\r' '\n'
 exit ${PIPESTATUS[0]}`
+	conflict := false
 	if err := plan.runner.StreamCommandAgentForwarded(ctx, "bash "+shellQuote(script), 4096, func(line []byte) bool {
+		if strings.Contains(string(line), "motty-direct-exists") {
+			conflict = true
+		}
 		if progress, ok := parseRsyncProgress(string(line)); ok {
 			report(progress)
 		}
@@ -225,6 +246,9 @@ exit ${PIPESTATUS[0]}`
 	}); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
+		}
+		if conflict {
+			return fmt.Errorf("direct copy: %w: the destination already holds one of these names", sftpclient.ErrDestinationExists)
 		}
 		return err
 	}

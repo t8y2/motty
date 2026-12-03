@@ -3,6 +3,7 @@ package sftpclient
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"time"
@@ -102,6 +103,37 @@ func TestDirectCopyFailureKeepsTheReason(t *testing.T) {
 	}
 }
 
+// A server-run copy keeps going after this computer lets go of it, so pause
+// must refuse rather than relabel a transfer that would not slow down.
+func TestDirectCopyCannotBePaused(t *testing.T) {
+	worker, _ := newProtocolWorker(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	id, queued := worker.QueueDirectCopy(DirectCopyRequest{
+		SourceRoot: "one", Sources: []string{"/srv/one"}, Destination: "/opt",
+		Job: DirectJob{Run: func(ctx context.Context, report func(DirectProgress)) error {
+			close(started)
+			<-release
+			return ctx.Err()
+		}},
+	})
+	if !queued {
+		t.Fatal("direct copy was not queued")
+	}
+	<-started
+	if worker.Pause(id) {
+		t.Fatal("a direct copy must not accept a pause")
+	}
+	if snapshot := snapshotOf(worker, id); snapshot.State != TransferRunning {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	close(release)
+	waitTransferResult(t, worker)
+	if snapshot := snapshotOf(worker, id); snapshot.State != TransferCompleted {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+}
+
 // Counters that move backwards are a broken report, not progress: the worker
 // keeps the highest counters it has seen.
 func TestDirectCopyReportOnlyMovesForward(t *testing.T) {
@@ -109,8 +141,18 @@ func TestDirectCopyReportOnlyMovesForward(t *testing.T) {
 	id, queued := worker.QueueDirectCopy(DirectCopyRequest{
 		SourceRoot: "one", Sources: []string{"/srv/one"}, Destination: "/opt",
 		Job: DirectJob{Run: func(ctx context.Context, report func(DirectProgress)) error {
-			report(DirectProgress{FilesDone: 3, BytesDone: 300})
-			report(DirectProgress{FilesDone: 1, BytesDone: 10})
+			var group sync.WaitGroup
+			for i := 0; i < 8; i++ {
+				group.Add(1)
+				go func() {
+					defer group.Done()
+					// Report may arrive from any goroutine; racing calls must
+					// neither corrupt the counters nor panic.
+					report(DirectProgress{FilesDone: i % 3, BytesDone: int64(i) * 10})
+					report(DirectProgress{FilesDone: 8, BytesDone: 80})
+				}()
+			}
+			group.Wait()
 			return nil
 		}},
 	})
@@ -119,7 +161,7 @@ func TestDirectCopyReportOnlyMovesForward(t *testing.T) {
 	}
 	waitTransferResult(t, worker)
 	snapshot := snapshotOf(worker, id)
-	if snapshot.State != TransferCompleted || snapshot.FilesDone != 3 || snapshot.BytesDone != 300 {
+	if snapshot.State != TransferCompleted || snapshot.BytesDone != 80 || snapshot.FilesDone != 8 {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }

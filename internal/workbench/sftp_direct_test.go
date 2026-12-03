@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type directTestConn struct {
 	records    string
 	streamCmd  string
 	streamOut  []string
+	streamErr  error
 }
 
 func (conn *directTestConn) ExecAgentForwarded(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
@@ -53,13 +55,14 @@ func (conn *directTestConn) StreamCommandAgentForwarded(ctx context.Context, com
 	conn.mu.Lock()
 	conn.streamCmd = command
 	out := append([]string(nil), conn.streamOut...)
+	err := conn.streamErr
 	conn.mu.Unlock()
 	for _, text := range out {
 		if !line([]byte(text + "\n")) {
 			return nil
 		}
 	}
-	return nil
+	return err
 }
 
 // trustDestination records the destination host's key in the known-hosts file,
@@ -78,6 +81,22 @@ func trustDestination(t *testing.T, state *State, address string) {
 	if err := os.WriteFile(state.options.KnownHostsPath, []byte(line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// revokeHostKey is a @revoked record for an older key of the address, the way
+// a rotation alarm handled by revocation lands in the file.
+func revokeHostKey(t *testing.T, state *State, address string) string {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSuffix(knownhosts.Line([]string{knownhosts.Normalize(address)}, signer.PublicKey()), "\n")
+	return "@revoked " + line
 }
 
 // twoRemoteViews opens two SSH servers with file panels, a file on the first,
@@ -110,6 +129,16 @@ func twoRemoteViews(t *testing.T) (*State, *world, *Session, *sftpView, *Session
 func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
 	trustDestination(t, state, "staging.example.com:22")
+	// A revoked record for the same host must travel to the source server too,
+	// so its ssh refuses that key even while the plain trust remains.
+	revokedLine := revokeHostKey(t, state, "staging.example.com:22")
+	data, err := os.ReadFile(state.options.KnownHostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state.options.KnownHostsPath, append(data, revokedLine+"\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	runner := &directTestConn{fakeConn: world.conns[0]}
 	runner.streamOut = []string{"100 50% 0:00:02 0 12 3 (xfr#1, to-chk=1/2)"}
 	sourceView.transport.use(runner)
@@ -136,9 +165,18 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 	if !strings.Contains(input, "mktemp") || !strings.Contains(records, "staging.example.com ") {
 		t.Fatalf("host-key install: cmd %q records %q", input, records)
 	}
+	if !strings.Contains(records, revokedLine) {
+		t.Fatalf("the revoked record did not travel to the source: %q", records)
+	}
 	if !strings.Contains(stream, "rsync -a") || !strings.Contains(stream, "deploy@staging.example.com:") ||
 		!strings.Contains(stream, "/home/test/notes.txt") || !strings.Contains(stream, "UserKnownHostsFile=") {
 		t.Fatalf("rsync command = %q", stream)
+	}
+	// The batch refuses a taken top-level name before rsync runs, the way the
+	// relayed ExistingFail route does. (The script is quoted once more for
+	// bash, so only the unquoted fragments can be matched here.)
+	if !strings.Contains(stream, "test ! -e") || !strings.Contains(stream, "motty-direct-exists") {
+		t.Fatalf("the script misses the existence probe: %q", stream)
 	}
 	// The direct job never touches the destination's SFTP or this computer's disk.
 	destRemote.mu.Lock()
@@ -223,6 +261,54 @@ func TestSFTPDirectCopyNeedsATrustedDestinationKey(t *testing.T) {
 	destRemote.mu.Unlock()
 	if body != "hello world" {
 		t.Fatalf("relayed file = %q", body)
+	}
+}
+
+// A name already on the destination must fail the direct attempt the way the
+// relayed ExistingFail route does — never a silent skip reported as success.
+// The zero-byte failure then falls back, where the clash is reported properly.
+func TestSFTPDirectCopyRefusesAnExistingDestination(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	// The destination already holds the name: the direct route must refuse it
+	// and the relayed fallback must report a conflict, not overwrite.
+	destRemote.mu.Lock()
+	destRemote.entries["/home/test"] = []os.FileInfo{workbenchFileInfo{name: "notes.txt", size: 8, mode: 0o644, when: time.Unix(1_700_000_000, 0)}}
+	destRemote.files["/home/test/notes.txt"] = []byte("old text")
+	destRemote.mu.Unlock()
+	runner := &directTestConn{fakeConn: world.conns[0]}
+	runner.streamOut = []string{"motty-direct-exists"}
+	runner.streamErr = errors.New("Process exited with status 1")
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		for _, snapshot := range view.transfers {
+			if snapshot.Operation == sftpclient.OperationDirectCopy && snapshot.State == sftpclient.TransferFailed &&
+				strings.Contains(snapshot.Error, "destination exists") {
+				return true
+			}
+		}
+		return false
+	})
+	// The relayed fallback reports the clash with the ordinary conflict actions.
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		for _, snapshot := range view.transfers {
+			if snapshot.Operation == sftpclient.OperationRemoteCopy && snapshot.State == sftpclient.TransferFailed {
+				return true
+			}
+		}
+		return false
+	})
+	destRemote.mu.Lock()
+	body := string(destRemote.files["/home/test/notes.txt"])
+	destRemote.mu.Unlock()
+	if body != "old text" {
+		t.Fatalf("an existing destination file was written over: %q", body)
 	}
 }
 
