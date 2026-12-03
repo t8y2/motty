@@ -128,6 +128,10 @@ func (state *State) disconnect(session *Session) {
 	// Not every connection reports its own end (a local shell has no peer), and
 	// the shell is already gone, so the tab is ended here rather than by a status.
 	session.term.ended = true
+	// The screen stays, as it does when a shell ends by itself: a silent serial
+	// line would otherwise hand the window back to the connection page, which
+	// would call this deliberate end a failed connection.
+	state.goLive(session)
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.tone = toneBusy
 	if session.finished == 0 {
