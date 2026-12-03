@@ -175,14 +175,16 @@ func remoteSystemProbe() string {
 // integration probes, which open a second session, and the locale environment
 // request. A gateway may answer any of those by ending the whole connection,
 // so an unrecognized banner only gets the pty and shell its menu needs.
-// Tailscale SSH is a full server of its own, not a menu gateway: it names
-// itself "Tailscale" and answers command channels like the servers above.
+// Tailscale SSH and OrbStack are full servers of their own, not menu gateways:
+// each names itself on the banner line and answers command channels like the
+// servers above. OrbStack's built-in SSH server serves all its Linux machines.
 func standardImplementation(banner string) bool {
 	banner = strings.ToLower(banner)
 	return strings.Contains(banner, "openssh") ||
 		strings.Contains(banner, "dropbear") ||
 		strings.Contains(banner, "libssh") ||
-		strings.Contains(banner, "tailscale")
+		strings.Contains(banner, "tailscale") ||
+		strings.Contains(banner, "orbstack")
 }
 
 // deviceSoftware names the SSH servers of network devices, as they identify
