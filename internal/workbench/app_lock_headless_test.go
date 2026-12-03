@@ -365,4 +365,47 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 		t.Fatalf("the canceled prompt reopened on its own with %v", err)
 	default:
 	}
+
+	// The fallback works: the focused field takes the master password, which
+	// unlocks without the system method.
+	for _, r := range password {
+		key := string(r)
+		if r == ' ' {
+			key = "space"
+		}
+		if err := view.Keys(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if submit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAppLockSubmit); !ok {
+		t.Fatal("missing the master-password unlock button")
+	} else if err := view.Click(submit.Bounds.X+submit.Bounds.Width/2, submit.Bounds.Y+submit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.WaitFor(func(app.Snapshot) bool { return !s.appLocked() }, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next lock starts the same prompt and unlocks with no input at all.
+	released = make(chan struct{})
+	promptErr = nil
+	s.lockApplication()
+	if !s.appLocked() {
+		t.Fatal("the profile did not lock again")
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-prompted:
+		if err != nil {
+			t.Fatalf("the automatic prompt failed with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("relocking did not start system verification")
+	}
+	close(released)
+	if err := view.WaitFor(func(app.Snapshot) bool { return !s.appLocked() }, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
 }
