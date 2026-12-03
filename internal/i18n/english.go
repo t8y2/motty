@@ -123,9 +123,11 @@ var EnglishMessages = Messages{
 
 	PasteReview: PasteReviewMessages{
 		Title: "Multi-line paste", SummaryFmt: "%d lines · %d characters", EditorLabel: "Paste preview",
-		Hint:        "Paste sends the text as the program expects it. Send line by line submits every line with Enter, 250 ms apart.",
-		TooLargeFmt: "This text is too large to edit here. The preview shows its beginning; all %d lines will still be sent.",
-		Whole:       "Paste", Lines: "Send line by line",
+		HintFmt:             "Paste sends the text as the program expects it. Send line by line submits every line with Enter, %d ms apart.",
+		Interval:            "Line-by-line paste interval (ms)",
+		IntervalDescription: "Delay between lines when you choose Send line by line. Enter 1–60000 ms (default 250).",
+		TooLargeFmt:         "This text is too large to edit here. The preview shows its beginning; all %d lines will still be sent.",
+		Whole:               "Paste", Lines: "Send line by line",
 		Stale:   "The terminal changed. Nothing was sent; paste again.",
 		Stopped: "The terminal could not take the rest of this paste. Lines already sent were not repeated.",
 	},

@@ -123,9 +123,11 @@ var ChineseMessages = Messages{
 
 	PasteReview: PasteReviewMessages{
 		Title: "多行粘贴", SummaryFmt: "%d 行 · %d 个字符", EditorLabel: "粘贴内容预览",
-		Hint:        "“粘贴”按程序当前的方式整段发送；“逐行发送”为每行补一个回车，间隔 250 毫秒。",
-		TooLargeFmt: "文本过大，无法在这里编辑。预览只显示开头部分，发送的仍是全部 %d 行。",
-		Whole:       "粘贴", Lines: "逐行发送",
+		HintFmt:             "“粘贴”按程序当前的方式整段发送；“逐行发送”为每行补一个回车，间隔 %d 毫秒。",
+		Interval:            "逐行粘贴间隔（毫秒）",
+		IntervalDescription: "选择“逐行发送”时，两行之间的等待时间。可设为 1 至 60000 毫秒，默认 250 毫秒。",
+		TooLargeFmt:         "文本过大，无法在这里编辑。预览只显示开头部分，发送的仍是全部 %d 行。",
+		Whole:               "粘贴", Lines: "逐行发送",
 		Stale:   "终端已变化，未发送任何内容；请重新粘贴。",
 		Stopped: "终端无法接收本次粘贴的剩余行；已发送的行不会重发。",
 	},

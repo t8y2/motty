@@ -123,9 +123,11 @@ var TraditionalMessages = Messages{
 
 	PasteReview: PasteReviewMessages{
 		Title: "多行貼上", SummaryFmt: "%d 行 · %d 個字元", EditorLabel: "貼上內容預覽",
-		Hint:        "「貼上」按程式目前的方式整段傳送；「逐行傳送」為每行補一個Enter，間隔 250 毫秒。",
-		TooLargeFmt: "文字過大，無法在這裡編輯。預覽只顯示開頭部分，傳送的仍是全部 %d 行。",
-		Whole:       "貼上", Lines: "逐行傳送",
+		HintFmt:             "「貼上」按程式目前的方式整段傳送；「逐行傳送」會在每行送出 Enter，間隔 %d 毫秒。",
+		Interval:            "逐行貼上間隔（毫秒）",
+		IntervalDescription: "選擇「逐行傳送」時，兩行之間的等待時間。可設為 1 至 60000 毫秒，預設 250 毫秒。",
+		TooLargeFmt:         "文字過大，無法在這裡編輯。預覽只顯示開頭部分，傳送的仍是全部 %d 行。",
+		Whole:               "貼上", Lines: "逐行傳送",
 		Stale:   "終端機已變化，未傳送任何內容；請重新貼上。",
 		Stopped: "終端機無法接收本次貼上的剩餘行；已傳送的行不會重發。",
 	},
