@@ -23,6 +23,11 @@ var (
 type sessionLink struct {
 	session    uint32
 	disconnect bool
+	// A host may have desktops in other windows. Their IDs are window-local,
+	// and reconnecting a tab replaces the connection without changing its ID.
+	rdpOwner *State
+	rdpConn  Connection
+	rdpTitle string
 }
 
 // canDisconnect reports whether a tab has a connection to end: a running
@@ -38,11 +43,30 @@ func (state *State) canReconnectLive(session *Session) bool {
 	return state.canDisconnect(session) && session.containerCommand == ""
 }
 
-// askSessionLink confirms ending or restarting a live session: both stop
-// whatever runs in it, which a close button's neighbour must not do unasked.
+// askSessionLink confirms ending or restarting a live session.
 func (state *State) askSessionLink(session *Session, disconnect bool) {
 	state.sessionLink = sessionLink{session: session.ID, disconnect: disconnect}
+	if disconnect && session.dialedProtocol == protocolRDP {
+		state.sessionLink.rdpOwner = state
+		state.sessionLink.rdpConn = session.conn
+		state.sessionLink.rdpTitle = session.Title
+	}
 	state.modal = modalSessionLink
+}
+
+func (state *State) askRDPHostDisconnect(owner *State, session *Session) {
+	if owner == nil || owner.closed || !owner.canDisconnect(session) || session.dialedProtocol != protocolRDP {
+		return
+	}
+	if owner != state && (state.options.Group == nil || owner.options.Group != state.options.Group) {
+		return
+	}
+	state.askSessionLink(session, true)
+	state.sessionLink.rdpOwner = owner
+	state.sessionLink.rdpTitle = sessionMentionName(session)
+	if owner != state {
+		state.sessionLink.rdpTitle = fmt.Sprintf(state.messages.RDPWindowSessionFmt, state.sessionLink.rdpTitle, owner.windowID)
+	}
 }
 
 func (state *State) clickSessionLinkDialog(id gfx.ID) {
@@ -54,18 +78,28 @@ func (state *State) clickSessionLinkDialog(id gfx.ID) {
 		pending := state.sessionLink
 		state.modal = modalNone
 		state.sessionLink = sessionLink{}
-		session, ok := state.sessionByIDPointer(pending.session)
-		if !ok {
+		owner := state
+		if pending.rdpOwner != nil {
+			owner = pending.rdpOwner
+			if owner.closed {
+				return
+			}
+		}
+		session, ok := owner.sessionByIDPointer(pending.session)
+		if !ok || (pending.rdpOwner != nil && session.conn != pending.rdpConn) {
 			return
 		}
 		if pending.disconnect {
-			if state.canDisconnect(session) {
-				state.disconnect(session)
+			if owner.canDisconnect(session) {
+				owner.disconnect(session)
 			}
-		} else if state.canReconnectLive(session) {
-			state.reconnect(session)
+		} else if owner.canReconnectLive(session) {
+			owner.reconnect(session)
 		}
-		state.save()
+		owner.save()
+		if owner != state {
+			owner.invalidateWindow()
+		}
 	}
 }
 
@@ -87,7 +121,10 @@ func (state *State) declareSessionLinkDialog(c ui.C) {
 		title, description, confirm = messages.DisconnectTitleFmt, messages.DisconnectDescription, messages.DisconnectConfirm
 	}
 	name := ""
-	if session, ok := state.sessionByIDPointer(state.sessionLink.session); ok {
+	if state.sessionLink.rdpOwner != nil {
+		description = messages.RDPDisconnectDescription
+		name = state.sessionLink.rdpTitle
+	} else if session, ok := state.sessionByIDPointer(state.sessionLink.session); ok {
 		name = session.Title
 	}
 	title = fmt.Sprintf(title, name)

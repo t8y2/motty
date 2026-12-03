@@ -793,6 +793,8 @@ type Messages struct {
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	RDPDisconnectDescription      string
+	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
 	RenameTerminalTitle           string
 	RenameTerminalPlaceholder     string

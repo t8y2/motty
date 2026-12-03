@@ -801,6 +801,8 @@ var ChineseMessages = Messages{
 	ReconnectConfirm:               "重新连接",
 	DisconnectTitleFmt:             "断开「%s」？",
 	DisconnectDescription:          "此会话中正在运行的程序会停止。标签页会保留，之后可以在其中重新连接。",
+	RDPDisconnectDescription:       "将断开与远程桌面的连接。标签页会保留，之后可以重新连接。",
+	RDPWindowSessionFmt:            "%s · 窗口 %d",
 	DisconnectConfirm:              "断开连接",
 	RenameTerminalTitle:            "重命名终端",
 	RenameTerminalPlaceholder:      "终端名称",

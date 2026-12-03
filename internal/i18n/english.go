@@ -801,6 +801,8 @@ var EnglishMessages = Messages{
 	ReconnectConfirm:               "Reconnect",
 	DisconnectTitleFmt:             "Disconnect “%s”?",
 	DisconnectDescription:          "Whatever is running in this session stops. The tab stays open, and you can connect again from it.",
+	RDPDisconnectDescription:       "The remote desktop will disconnect. The tab stays open so you can reconnect.",
+	RDPWindowSessionFmt:            "%s · Window %d",
 	DisconnectConfirm:              "Disconnect",
 	RenameTerminalTitle:            "Rename Terminal",
 	RenameTerminalPlaceholder:      "Terminal name",

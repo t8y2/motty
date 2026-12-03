@@ -1434,7 +1434,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	} else {
 		session.host.Clipboard = shared
 	}
-	session.reusePolicy = reusePolicyFor(session.host)
+	session.reusePolicy.clipboard = shared
 }
 
 // typeLoginPassword types the password of the system account the session's
