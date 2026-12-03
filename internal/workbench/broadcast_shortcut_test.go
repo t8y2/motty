@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +12,55 @@ import (
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
+
+func TestOrdinaryTabsShowAndStopTheActiveBroadcast(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	var tabs []layoutcore.WorkspaceID
+	for _, name := range []string{"web", "db", "cache"} {
+		state.newHostSession(testWorkspaceHost(name, name+".example.com"))
+		tabs = append(tabs, state.deck.ActiveWorkspace())
+		finishWorkspaceConnection(t, state, world.conns[len(world.conns)-1])
+	}
+	state.Click(hitBroadcast)
+	state.Click(hitBroadcastMenuPanes.At(int(state.activeSessionID))) // leave the cache out
+	state.Click(hitBroadcastMenuGo)
+	if !state.broadcastAll || state.broadcastMenu.open {
+		t.Fatal("could not start a broadcast to the two selected terminals")
+	}
+	label := fmt.Sprintf(state.messages.WorkspaceHeaderBroadcastingFmt, 2)
+	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
+	for _, tab := range tabs {
+		state.activateWorkspace(tab)
+		canvas, texts := paintAt(state, size)
+		if !hasText(texts, label) {
+			t.Fatalf("ordinary tab %v does not show %q after closing the picker", tab, label)
+		}
+		hit := panelHit(t, canvas, hitWorkspaceHeaderBroadcast)
+		if hit.Bounds.Y+hit.Bounds.Height > windowBarHeight || hit.Bounds.X < 0 ||
+			hit.Bounds.X+hit.Bounds.Width > size.Width || hit.Disabled || !hit.Checked ||
+			hit.Label != state.messages.Tools.BroadcastStop || hit.Description != label {
+			t.Fatalf("unexpected broadcast control in the title bar: %+v", hit)
+		}
+	}
+	view, err := headless.Open(state.WindowConfig(app.Config{Width: MinimumWindowWidth, Height: MinimumWindowHeight,
+		Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnResize: state.Resize,
+		TextInput: state.TerminalInput}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitWorkspaceHeaderBroadcast)
+	if !ok {
+		t.Fatal("broadcast switch missing from the window")
+	}
+	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if _, texts := paintAt(state, size); state.broadcastOn() || hasText(texts, label) {
+		t.Fatal("stopping from the title bar did not clear the broadcast and its indicator")
+	}
+}
 
 // The broadcast key is the command palette's and the toolbar button's toggle on
 // a chord: in a split tab it starts and stops the broadcast, and in a tab that

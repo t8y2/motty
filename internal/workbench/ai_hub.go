@@ -63,8 +63,9 @@ type AIHub struct {
 	// The standalone server can edit the note library only with full access.
 	// Once that has been enabled the process watches the configuration
 	// directory so a running window reloads what another process wrote. The
-	// watch is latched: a client started under full access keeps that mode, so
-	// following the setting off could miss its writes.
+	// watch is latched: a server lowered from full access may still be
+	// finishing an edit it started, so following the setting off could miss
+	// that write.
 	notesExternal    bool
 	notesWatch       *app.DirectoryWatch
 	notesVersion     int64
@@ -278,8 +279,8 @@ func (hub *AIHub) Close() {
 }
 
 // setExternalNotes turns on the configuration-directory watch once full access
-// to the standalone server has been enabled. It never turns it off: a child
-// started under full access keeps that mode after the setting changes.
+// to the standalone server has been enabled. It never turns it off: an edit the
+// server started under full access can still land after the setting changes.
 func (hub *AIHub) setExternalNotes(on bool) {
 	if !on {
 		return

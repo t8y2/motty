@@ -20,13 +20,15 @@ type CompletionMessages struct {
 	KeysShell             string
 	KeysShellDescription  string
 	// The accept-suggestion badge, its setting and its menu.
-	AcceptHintAction  string
-	AcceptHintBadge   string
-	AcceptHintRow     string
-	AcceptHintCustom  string
-	AcceptHintTurnOff string
-	Group             string
-	CatalogRow        string
+	AcceptHintAction    string
+	AcceptHintBadge     string
+	AcceptHintRow       string
+	TabCycleRow         string
+	TabCycleDescription string
+	AcceptHintCustom    string
+	AcceptHintTurnOff   string
+	Group               string
+	CatalogRow          string
 	// CatalogLatest says the last check found the catalog current; it shares
 	// the row with the release and CheckedFmt's time.
 	CatalogLatest  string

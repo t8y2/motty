@@ -236,6 +236,16 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
 		}
 	}
+	if entity.kind == "note" {
+		if notes, ok := value.([]savedNote); ok {
+			return appendNoteEntries(entries, nil, base, defaults, notes, nextOrd)
+		}
+	}
+	if entity.kind == "note-folder" {
+		if folders, ok := value.([]savedNoteFolder); ok {
+			return appendNoteFolderEntries(entries, nil, base, defaults, folders, nextOrd)
+		}
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, nextOrd, err

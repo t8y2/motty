@@ -303,6 +303,8 @@ type Messages struct {
 	SettingsInterfaceFontDefault           string
 	SettingsInterfaceFontUnsupportedFmt    string
 	SettingsOutputAlerts                   string
+	SettingsFileRenameOnClick              string
+	SettingsFileRenameOnClickDescription   string
 	SettingsOutputAlertsDescription        string
 	SettingsTabOrientation                 string
 	SettingsHorizontalTabWidth             string

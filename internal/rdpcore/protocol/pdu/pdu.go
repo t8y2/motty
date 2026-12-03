@@ -598,7 +598,7 @@ func EncodeMouseEvent(flags, x, y uint16) []byte {
 }
 
 // AppendMouseXEvent appends a 12-byte extended mouse input event to dst.
-// Used for wheel scrolling and X1/X2 (back/forward) buttons.
+// Used for X1/X2 (back/forward) buttons, never for the wheel.
 func AppendMouseXEvent(dst []byte, flags, x, y uint16) []byte {
 	var buf [MouseXEventSize]byte
 	binary.LittleEndian.PutUint16(buf[4:6], InputMouseX)

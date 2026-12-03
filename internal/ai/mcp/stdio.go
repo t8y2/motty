@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
+
+	"motty/internal/ai/tools"
 )
 
 // ServeStdio serves cfg over the stdio transport: newline-delimited JSON-RPC
@@ -15,16 +18,93 @@ import (
 // ended and the pending replies are written, or the context's error if ctx ends
 // first, and it cancels any tool call still running when it returns.
 func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, cfg Config) error {
+	// Its tools never change, so it does not promise a notification it will
+	// not send; a caller whose tools do change uses NewStdio.
+	server, err := newStdio(cfg, false)
+	if err != nil {
+		return err
+	}
+	return server.Serve(ctx, in, out)
+}
+
+// Stdio is a server on the stdio transport whose tools can change while it
+// runs. Unlike the HTTP transport it has a channel to the client between
+// requests, so it declares the tools capability's listChanged and tells the
+// client when SetTools changed the list.
+type Stdio struct {
+	server *Server
+	token  string
+
+	mu  sync.Mutex // guards out, and is held while a notification is written
+	out io.Writer  // the client's side while Serve runs; nil otherwise
+}
+
+// listChangedLine is the notification that makes a client fetch tools/list
+// again.
+var listChangedLine = []byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\n")
+
+// NewStdio validates cfg and builds a stdio server. Serve runs it.
+func NewStdio(cfg Config) (*Stdio, error) { return newStdio(cfg, true) }
+
+func newStdio(cfg Config, listChanged bool) (*Stdio, error) {
 	if cfg.Token == "" {
 		cfg.Token = GenerateToken()
 	}
 	server, err := New(cfg)
 	if err != nil {
+		return nil, err
+	}
+	server.listChanged = listChanged
+	return &Stdio{server: server, token: cfg.Token}, nil
+}
+
+// Serve answers the requests on in with replies on out, as ServeStdio does. A
+// Stdio serves once.
+func (s *Stdio) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	defer s.server.Shutdown(context.Background())
+	lines := &lineWriter{w: out}
+	s.mu.Lock()
+	s.out = lines
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.out = nil
+		s.mu.Unlock()
+	}()
+	client := &http.Client{Transport: inProcess{s.server.Handler()}}
+	return Bridge(ctx, in, lines, "http://127.0.0.1"+Path, s.token, client)
+}
+
+// SetTools replaces the tools offered. When the list changed and the client
+// has finished initializing, the client is sent
+// notifications/tools/list_changed so it fetches the list again; before that,
+// its first tools/list reads the new list anyway. A client that ignores the
+// notification still has every call checked against the new list.
+func (s *Stdio) SetTools(specs []tools.Spec) error {
+	changed, err := s.server.SetTools(specs)
+	if err != nil || !changed || !s.server.initialized.Load() {
 		return err
 	}
-	defer server.Shutdown(context.Background())
-	client := &http.Client{Transport: inProcess{server.Handler()}}
-	return Bridge(ctx, in, out, "http://127.0.0.1"+Path, cfg.Token, client)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.out == nil {
+		return nil
+	}
+	_, err = s.out.Write(listChangedLine)
+	return err
+}
+
+// lineWriter writes each line in one piece, so a notification never lands in
+// the middle of a reply the bridge is writing.
+type lineWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (writer *lineWriter) Write(line []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	return writer.w.Write(line)
 }
 
 // inProcess is an http.RoundTripper that hands each request to a handler in the

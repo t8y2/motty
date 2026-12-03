@@ -21,6 +21,7 @@ import (
 	"motty/internal/desktop"
 	rdpcore "motty/internal/rdpcore"
 	"motty/internal/rdpcore/protocol/disp"
+	"motty/internal/rdpcore/protocol/pdu"
 )
 
 // ErrAuthFailed is returned by Open when the server refused the account or the
@@ -959,19 +960,20 @@ func (session *Session) PointerShape() (desktop.PointerKind, desktop.PointerShap
 	return session.pointerKind, session.pointerShape, session.pointerVersion
 }
 
-// RDP pointer event flags.
-const (
-	ptrMove   = 0x0800
-	ptrDown   = 0x8000
-	ptrLeft   = 0x1000
-	ptrRight  = 0x2000
-	ptrMiddle = 0x4000
-)
-
+// The mouse buttons RDP carries: the three main buttons in a TS_POINTER_EVENT,
+// and the X1/X2 side buttons in a TS_POINTERX_EVENT, which is how a server that
+// was told the client sends them reads buttons 4 and 5 (MS-RDPBCGR 2.2.8.1.1.3.1.1.4).
 var buttonFlags = [...]struct {
-	button desktop.Buttons
-	flag   uint16
-}{{desktop.ButtonLeft, ptrLeft}, {desktop.ButtonRight, ptrRight}, {desktop.ButtonMiddle, ptrMiddle}}
+	button   desktop.Buttons
+	flag     uint16
+	extended bool
+}{
+	{desktop.ButtonLeft, pdu.PtrFlagsButton1, false},
+	{desktop.ButtonRight, pdu.PtrFlagsButton2, false},
+	{desktop.ButtonMiddle, pdu.PtrFlagsButton3, false},
+	{desktop.ButtonBack, pdu.PtrXFlagsButton1, true},
+	{desktop.ButtonForward, pdu.PtrXFlagsButton2, true},
+}
 
 // SendPointer sends a move, and a press or release for each button whose state
 // changed since the last event.
@@ -982,7 +984,7 @@ func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
 	session.buttons = buttons
 	session.mu.Unlock()
 	if changed == 0 {
-		return session.client.SendMouse(x, y, ptrMove)
+		return session.client.SendMouse(x, y, pdu.PtrFlagsMove)
 	}
 	for _, entry := range buttonFlags {
 		if changed&entry.button == 0 {
@@ -990,9 +992,19 @@ func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
 		}
 		flags := entry.flag
 		if buttons&entry.button != 0 {
-			flags |= ptrDown
+			if entry.extended {
+				flags |= pdu.PtrXFlagsDown
+			} else {
+				flags |= pdu.PtrFlagsDown
+			}
 		}
-		if err := session.client.SendMouse(x, y, flags); err != nil {
+		var err error
+		if entry.extended {
+			err = session.client.SendMouseX(x, y, flags)
+		} else {
+			err = session.client.SendMouse(x, y, flags)
+		}
+		if err != nil {
 			return err
 		}
 	}

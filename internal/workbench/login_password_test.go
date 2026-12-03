@@ -88,6 +88,64 @@ func TestWithoutASavedLoginCommandPasswordTheSuPromptIsLeftToThePerson(t *testin
 	}
 }
 
+// enableSession connects a host whose login command runs enable, like a
+// network device's CLI that reports no shell integration, with the enable
+// password saved for it.
+func enableSession(t *testing.T, secret string) (*State, *fakeShell, *time.Duration) {
+	t.Helper()
+	state, shell, now := loginCommandSession(t, "enable\nterminal length 0")
+	if secret != "" {
+		if err := state.secrets.vault.Set(hostLoginPasswordName(state.sessions[0].host), secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shell.say("\r\nfw> ")
+	state.Wake()
+	*now += state.loginQuiet(&state.sessions[0])
+	state.Wake()
+	if got := shell.typed(); got != "enable\r" {
+		t.Fatalf("login command not typed: %q", got)
+	}
+	return state, shell, now
+}
+
+func TestTheLoginCommandPasswordAnswersEnablesPromptWithoutOpeningTheList(t *testing.T) {
+	state, shell, now := enableSession(t, "enablepw")
+
+	shell.say("enable\r\nPassword: ")
+	state.Wake()
+	pause(state, now)
+	if got := shell.typed(); got != "enable\renablepw\r" {
+		t.Fatalf("typed %q", got)
+	}
+	if state.modal != modalNone || state.autofillRules.pick.open {
+		t.Fatal("the saved passwords list opened over enable's prompt instead of the saved enable password")
+	}
+
+	// The privileged prompt ends the step; the next line runs in it.
+	shell.say("\r\nfw# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "enable\renablepw\rterminal length 0\r" {
+		t.Fatalf("typed %q", got)
+	}
+	session := &state.sessions[0]
+	if session.LoginCommandAborted() != "" || len(session.LoginCommandResults()) != 1 {
+		t.Fatalf("aborted %q, results %+v", session.LoginCommandAborted(), session.LoginCommandResults())
+	}
+}
+
+func TestWithoutASavedEnablePasswordThePromptIsLeftToThePerson(t *testing.T) {
+	state, shell, now := enableSession(t, "")
+	shell.say("enable\r\nPassword: ")
+	state.Wake()
+	pause(state, now)
+	if got := shell.typed(); got != "enable\r" {
+		t.Fatalf("typed %q with nothing saved", got)
+	}
+}
+
 func TestTheHostFormKeepsTheLoginCommandPasswordInTheVaultAndShowsItAgain(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
@@ -141,19 +199,19 @@ func TestOnlyAnSuLineOpensTheWindowForTheLoginCommandPassword(t *testing.T) {
 	}
 }
 
-func TestTheHostFormOffersTheLoginCommandPasswordForAnSuLineOrASavedOne(t *testing.T) {
+func TestTheHostFormOffersTheLoginCommandPasswordForACommandThatAsksForOneOrASavedOne(t *testing.T) {
 	editor := &hostEditor{protocol: protocolSSH}
 	if editor.loginPasswordShown() {
 		t.Fatal("offered with no login command")
 	}
-	for _, command := range []string{"cd /srv\n# su - root", "sudo -i", "sum", "mysql -p"} {
+	for _, command := range []string{"cd /srv\n# su - root", "sudo -i", "sum", "mysql -p", "enabler", "enable_secret"} {
 		editor.loginCommand = text.Editor{}
 		editor.loginCommand.Insert(command)
 		if editor.loginPasswordShown() {
 			t.Fatalf("offered for %q", command)
 		}
 	}
-	for _, command := range []string{"su - root", "cd /srv\n  su", "command su -c id", "builtin su root"} {
+	for _, command := range []string{"su - root", "cd /srv\n  su", "command su -c id", "builtin su root", "enable", "enable 15", "cd /tmp\nsuper 3"} {
 		editor.loginCommand = text.Editor{}
 		editor.loginCommand.Insert(command)
 		if !editor.loginPasswordShown() {

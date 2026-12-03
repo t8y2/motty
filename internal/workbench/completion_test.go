@@ -43,6 +43,7 @@ func newCompletionWorldWith(t *testing.T, integrated bool) *completionWorld {
 	// The world starts in inline mode, where the ghost is the offer. Tests of
 	// the automatic list set the list mode themselves.
 	state.history.suggestOff, state.history.inlineOff = false, false
+	state.history.tabCycle = true
 	shell.onWrite = func(p []byte) {
 		shell.say(completionShellEcho(string(p)))
 	}
@@ -1517,5 +1518,21 @@ func TestTheListOpensAndAcceptsBesideAShellPrediction(t *testing.T) {
 	w2.state.openCompletions()
 	if !w2.state.completion.list.active {
 		t.Fatal("explicit open failed in a nested shell with shell prediction")
+	}
+}
+
+// Tab belongs to the shell unless the user turned the cycle on: an open list
+// closes and the key reaches the terminal.
+func TestCompletionTabGoesToShellByDefault(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.tabCycle = false
+	w.type_("git ")
+	w.state.openCompletions()
+	if !w.state.completion.list.active {
+		t.Skip("no list to test against")
+	}
+	result, handled := w.state.completionKey(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	if handled || result.Handled || w.state.completion.list.active {
+		t.Fatal("Tab was taken by the list instead of the shell")
 	}
 }

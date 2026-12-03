@@ -477,6 +477,7 @@ var rowGlideMotion = gfx.SpringMotion(220*time.Millisecond, 0)
 type windowBar struct {
 	assistant  ui.Box
 	transfers  ui.Box
+	broadcast  ui.Box
 	title      ui.Box
 	titleLabel string
 	tabs       []barTab
@@ -517,6 +518,7 @@ type barGeometry struct {
 	width             float32
 	tabCount          int
 	barButtons        int
+	broadcastLabel    string
 	locked            bool
 	numbers           bool
 	orientation       tabOrientation
@@ -967,6 +969,10 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
 	buttons := state.windowBarButtons()
+	var broadcastLabel string
+	if state.broadcastOn() && state.terminalPage() && !state.workspaceManaged(state.deck.ActiveWorkspace()) {
+		broadcastLabel = state.activeBroadcastLabel()
+	}
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
 	locked := false
 	for _, tab := range state.workspaceTabs {
@@ -975,7 +981,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	tabWidths := state.customWindowTabWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
-		geometry.barButtons == buttons &&
+		geometry.barButtons == buttons && geometry.broadcastLabel == broadcastLabel &&
 		geometry.orientation == state.tabOrientation &&
 		geometry.locked == locked &&
 		geometry.numbers == state.tabNumbers &&
@@ -984,7 +990,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		slices.Equal(geometry.tabWidths, tabWidths) {
 		return *geometry
 	}
-	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, tabWidths: tabWidths}
+	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths}
 	if chrome.probePage == nil {
 		chrome.probePage = ui.NewPage(ui.PageConfig{Root: shellProbeRoot, Theme: &state.theme})
 		chrome.probeView = state.declareProbeBar
@@ -992,10 +998,11 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
 	*geometry = barGeometry{
 		width: width, tabCount: tabCount, barButtons: buttons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
-		locked:      locked,
-		numbers:     state.tabNumbers,
-		orientation: state.tabOrientation,
-		area:        chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
+		locked:         locked,
+		numbers:        state.tabNumbers,
+		orientation:    state.tabOrientation,
+		broadcastLabel: broadcastLabel,
+		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
 		tabWidths: tabWidths,
 	}
 	if len(geometry.tabWidths) == 0 && len(chrome.probeBar.tabs) > 0 {
@@ -1221,6 +1228,9 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 				chrome.probeArea = area
 			}
 		})
+		if geometry.broadcastLabel != "" {
+			bar.broadcast = ui.Slot(c).Size(broadcastControlWidth(c.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
+		}
 		state.declareToolbarDockTop(c, probe)
 	})
 }
@@ -1419,6 +1429,9 @@ func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	bar := &state.chrome.bar
 	state.paintWorkspaceTabParts(canvas, state.windowBarTabsRoom(canvas, strip), bar.tabs)
 	state.paintWindowBarTitle(canvas)
+	if label := state.chrome.geometry.broadcastLabel; label != "" {
+		state.paintWorkspaceBroadcast(canvas, bar.broadcast.Rect(), label, workspaceConnectionState{}, true)
+	}
 	state.paintToolbarDockTop(canvas)
 }
 
