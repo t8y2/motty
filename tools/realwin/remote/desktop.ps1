@@ -76,6 +76,20 @@ function Click-At([int]$X, [int]$Y, [string]$Button = "left") {
   Start-Sleep -Milliseconds 300
 }
 
+# Drag-At presses at one physical point and releases at another, moving in steps.
+function Drag-At([int]$X0, [int]$Y0, [int]$X1, [int]$Y1) {
+  [RW]::SetCursorPos($X0, $Y0) | Out-Null
+  Start-Sleep -Milliseconds 200
+  [RW]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  for ($i = 1; $i -le 20; $i++) {
+    [RW]::SetCursorPos([int]($X0 + ($X1 - $X0) * $i / 20), [int]($Y0 + ($Y1 - $Y0) * $i / 20)) | Out-Null
+    Start-Sleep -Milliseconds 30
+  }
+  Start-Sleep -Milliseconds 300
+  [RW]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 500
+}
+
 # SendKeys types what the keyboard state says, so two things on the user's machine must be
 # neutral for a run and put back afterwards:
 #  - Caps Lock: "settings" would arrive as SETTINGS. Toggled with a raw key event, read back.

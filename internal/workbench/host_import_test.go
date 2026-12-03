@@ -33,6 +33,9 @@ Host imported
 	if request.Title != state.messages.SSHConfigPickerTitle || request.AllowMultiple {
 		t.Fatalf("OpenFiles request = %+v", request)
 	}
+	if !request.ShowHiddenFiles {
+		t.Fatalf("the SSH config picker hides .ssh: %+v", request)
+	}
 	if state.modal != modalHostImportResult || len(state.hosts) != 1 {
 		t.Fatalf("modal=%d hosts=%+v", state.modal, state.hosts)
 	}

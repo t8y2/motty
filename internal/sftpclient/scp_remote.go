@@ -17,10 +17,6 @@ import (
 	"motty/internal/scpclient"
 )
 
-// ErrSCPNoEdit reports that saving an edited file needs SFTP: the SCP backend
-// cannot replace a file atomically.
-var ErrSCPNoEdit = errors.New("scp: saving edits needs SFTP; this server only offers SCP")
-
 // scpRemote is the file backend for a server without an SFTP subsystem. Every
 // operation is one exec channel: transfers run `scp`, the rest a fixed command
 // with strictly quoted paths. The listing is whatever `ls` prints, so it is

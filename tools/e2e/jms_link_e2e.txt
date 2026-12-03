@@ -1,0 +1,19 @@
+# End to end: JumpServer's "connect with client" link (jms:// and a base64
+# JSON payload) opens after asking, names the asset, and logs in to the
+# endpoint as JMS-<token id> with the token value, so no password dialog
+# appears. The trailing "/" is what Windows appends. Against the loopback SSH
+# fixture (it accepts the password "secret" for any user):
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   go build -o /tmp/motty-e2esshd ./tools/e2esshd
+#   /tmp/motty-e2esshd 2257 &
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/jms_link_e2e.txt
+# lang: zh-CN
+
+openurl jms://eyJ2ZXJzaW9uIjogMiwgImlkIjogInByb2JlLXRva2VuIiwgInZhbHVlIjogInNlY3JldCIsICJuYW1lIjogInRlc3RlckDnoJTlj5HmtYvor5VbMjAyNi0xMi0wMl8xMTowMDowN10iLCAicHJvdG9jb2wiOiAic3NoIiwgInRva2VuIjogInNlY3JldCIsICJmaWxlIjogIiIsICJjb21tYW5kIjogIiIsICJhc3NldCI6IHsiaWQiOiAiYSIsICJjYXRlZ29yeSI6ICJob3N0IiwgInR5cGUiOiAibGludXgiLCAibmFtZSI6ICLnoJTlj5HmtYvor5UiLCAiYWRkcmVzcyI6ICIxMC4wLjAuOSIsICJpbmZvIjogIiJ9LCAiZW5kcG9pbnQiOiB7Imhvc3QiOiAiMTI3LjAuMC4xIiwgInBvcnQiOiAyMjU3fX0=/
+waitfor "研发测试 (127.0.0.1:2257)" 3000
+click "连接"
+waitfor "信任" 3000
+click "信任并保存"
+waitfor "JMS-probe-token@e2e" 8000
+expect text "研发测试" within 1000

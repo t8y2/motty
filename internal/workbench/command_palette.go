@@ -195,12 +195,13 @@ func (state *State) rebuildCommandPalette() {
 	if state.options.NewWindow != nil {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
-	palette.add(messages.LocalTerminal, hitLocalTerminal)
+	palette.add(messages.LocalTerminal, hitHostsLocalTerminal)
 	if state.canStartElevated() {
 		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
 	}
 	if full {
 		palette.add(messages.NewHost, hitAddHost)
+		palette.add(messages.NewGroup, hitNewHostGroup)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
 		palette.add(messages.Tools.ImportSessions, hitImportSessions)
 	}

@@ -141,6 +141,10 @@ type Host struct {
 	// with no TLS or NLA, for a server that requires it. LegacyTLS is an RDP
 	// host's too: the TLS offer includes the RSA key exchange suites (AES-CBC
 	// and AES-GCM) that an old server offers and Go leaves out by default.
+	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
+	// for a server whose SPNEGO support is broken. NoH264 is an RDP host's
+	// too: the connection does not offer H.264, and the server paints with
+	// RemoteFX or ClearCodec.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
 	ViaSSH           bool
@@ -150,7 +154,10 @@ type Host struct {
 	Microphone       bool
 	AllMonitors      bool
 	StandardSecurity bool
+	TLSOnly          bool // use TLS without CredSSP
 	LegacyTLS        bool
+	RawNTLM          bool
+	NoH264           bool
 	Chromeless       bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
@@ -198,7 +205,10 @@ type reuseHostPolicy struct {
 	microphone       bool
 	allMonitors      bool
 	standardSecurity bool
+	tlsOnly          bool
 	legacyTLS        bool
+	rawNTLM          bool
+	noH264           bool
 	interactiveOnly  bool
 	deviceConsole    bool
 	colorDepth       int
@@ -213,7 +223,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		legacyTLS: host.LegacyTLS, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
@@ -357,9 +367,31 @@ type Session struct {
 	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// containerSudo starts containerCommand under sudo, with containerSudoPassword
+	// as the answer, when the tools' sudo switch authorized it. Both last only
+	// until the shell starts.
+	containerSudo         bool
+	containerSudoPassword string
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool
+	// sharedFrom is the tab whose connection this one borrows. Where the server
+	// refuses the borrowed shell, the tab connects on its own and asks that tab
+	// for the password it was let in with, so the same account is not typed twice.
+	sharedFrom uint32
+	// splitFrom is the pane this one was split from. A split repeats the shell
+	// beside it, so it borrows that pane's transport; every other session dials
+	// its own, since a bastion binds a transport to the asset picked on it and
+	// another tab of the same host must still see the menu.
+	splitFrom uint32
+	// typedPassword is the account password this tab's connection was answered
+	// with, kept in memory for as long as the connection stands: typedPending*
+	// is the answer still waiting for the server's acceptance. inheritedPassword
+	// is what a tab borrowed from the tab it shared with; it answers one
+	// question and is dropped.
+	typedPasswordName, typedPassword         string
+	typedPendingName, typedPendingValue      string
+	inheritedPasswordName, inheritedPassword string
 	// fileConnectionSeparate says the server refused a session channel on this
 	// terminal's transport, so the file panel opens its own connection instead
 	// of asking it again. A new terminal connection forgets it.
@@ -373,10 +405,12 @@ type Session struct {
 	// filledSecret is the saved secret the last question was answered with, to be
 	// forgotten if the server refuses it. pendingSecret* is what the user asked
 	// to save, kept until the server accepts it.
-	filledSecret       string
-	pendingSecretName  string
-	pendingSecretValue string
-	term               *terminal
+	filledSecret            string
+	pendingSecretName       string
+	pendingSecretValue      string
+	pendingCredentialHostID uint32
+	pendingCredentialID     string
+	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for

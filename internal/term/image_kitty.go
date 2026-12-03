@@ -64,15 +64,22 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 		control, encoded = payload[1:separator], payload[separator+1:]
 	}
 	params, ok := parseKittyParams(control)
+	replyParams := params
+	if t.kitty != nil {
+		replyParams = t.kitty.params
+		if params.present&kittyQuiet != 0 {
+			replyParams.quiet = params.quiet
+		}
+	}
 	if !ok {
-		t.replyKitty(params, "EINVAL:invalid control data")
+		t.replyKitty(replyParams, "EINVAL:invalid control data")
 		t.kitty = nil
 		return
 	}
 	if t.kitty != nil {
 		transfer := t.kitty
 		if !kittyContinuationMatches(transfer.params, params) {
-			t.replyKitty(transfer.params, "EINVAL:conflicting continuation control")
+			t.replyKitty(replyParams, "EINVAL:conflicting continuation control")
 			t.kitty = nil
 			return
 		}
@@ -122,23 +129,27 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 		}
 	}
 	if params.medium != 0 && params.medium != 'd' {
-		t.replyKitty(params, "EINVAL:only direct transmission is accepted")
+		t.replyKitty(replyParams, "EINVAL:only direct transmission is accepted")
+		t.kitty = nil
 		return
 	}
 	chunk, err := decodeBase64Image(encoded)
 	if err != nil {
-		t.replyKitty(params, "EINVAL:invalid base64")
+		t.replyKitty(replyParams, "EINVAL:invalid base64")
 		t.kitty = nil
 		return
 	}
 	if t.kitty != nil {
 		transfer := t.kitty
 		if len(transfer.data)+len(chunk) > maxImageBytes {
-			t.replyKitty(transfer.params, "EFBIG:image payload exceeds limit")
+			t.replyKitty(replyParams, "EFBIG:image payload exceeds limit")
 			t.kitty = nil
 			return
 		}
 		transfer.data = append(transfer.data, chunk...)
+		if params.present&kittyQuiet != 0 {
+			transfer.params.quiet = params.quiet
+		}
 		if params.more {
 			return
 		}
@@ -246,7 +257,7 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			}
 			params.delete = value[0]
 			params.present |= kittyDelete
-		case 'f', 's', 'v', 'i', 'p', 'c', 'r', 'X', 'Y', 'w', 'h', 'z', 'm', 'q':
+		case 'f', 's', 'v', 'i', 'p', 'c', 'r', 'x', 'y', 'w', 'h', 'z', 'm', 'q':
 			n, valid := number()
 			if !valid || key != 'z' && n < 0 {
 				return params, false
@@ -273,10 +284,10 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			case 'r':
 				params.rows = n
 				params.present |= kittyRows
-			case 'X':
+			case 'x':
 				params.sourceX = n
 				params.present |= kittySourceX
-			case 'Y':
+			case 'y':
 				params.sourceY = n
 				params.present |= kittySourceY
 			case 'w':

@@ -10,16 +10,19 @@ import (
 )
 
 var (
-	hitSettingsTabsHorizontal       = tree.ID(settingsHits, "tabs-horizontal")
-	hitSettingsTabsVertical         = tree.ID(settingsHits, "tabs-vertical")
-	hitSettingsVerticalTabsAutoHide = tree.ID(settingsHits, "vertical-tabs-auto-hide")
-	hitSettingsVerticalTabsGrouping = tree.ID(settingsHits, "vertical-tabs-grouping")
-	hitVerticalTabs                 = tree.ID(shellHits, "vertical-tabs")
-	hitVerticalTabsBar              = tree.ID(shellHits, "vertical-tabs-scrollbar")
-	hitVerticalTabsResize           = tree.ID(shellHits, "vertical-tabs-resize")
-	hitVerticalTabsPin              = tree.ID(shellHits, "vertical-tabs-pin")
-	hitVerticalTabsNew              = tree.ID(shellHits, "vertical-tabs-new")
-	hitVerticalTabGroups            = tree.Sub(shellHits, tree.Name("vertical-tab-group"))
+	hitSettingsTabsHorizontal          = tree.ID(settingsHits, "tabs-horizontal")
+	hitSettingsTabsVertical            = tree.ID(settingsHits, "tabs-vertical")
+	hitSettingsHorizontalTabWidthDown  = tree.ID(settingsHits, "horizontal-tab-width-down")
+	hitSettingsHorizontalTabWidthReset = tree.ID(settingsHits, "horizontal-tab-width-reset")
+	hitSettingsHorizontalTabWidthUp    = tree.ID(settingsHits, "horizontal-tab-width-up")
+	hitSettingsVerticalTabsAutoHide    = tree.ID(settingsHits, "vertical-tabs-auto-hide")
+	hitSettingsVerticalTabsGrouping    = tree.ID(settingsHits, "vertical-tabs-grouping")
+	hitVerticalTabs                    = tree.ID(shellHits, "vertical-tabs")
+	hitVerticalTabsBar                 = tree.ID(shellHits, "vertical-tabs-scrollbar")
+	hitVerticalTabsResize              = tree.ID(shellHits, "vertical-tabs-resize")
+	hitVerticalTabsPin                 = tree.ID(shellHits, "vertical-tabs-pin")
+	hitVerticalTabsNew                 = tree.ID(shellHits, "vertical-tabs-new")
+	hitVerticalTabGroups               = tree.Sub(shellHits, tree.Name("vertical-tab-group"))
 )
 
 const (
@@ -58,6 +61,34 @@ func tabOrientationFromString(value string) tabOrientation {
 		return tabsVertical
 	}
 	return tabsHorizontal
+}
+
+const (
+	horizontalTabWidthDefault = int(barTabMax)
+	horizontalTabWidthMin     = 100
+	horizontalTabWidthMax     = 500
+	horizontalTabWidthStep    = 10
+)
+
+func normalizeHorizontalTabWidth(value int) int {
+	if value == 0 {
+		return horizontalTabWidthDefault
+	}
+	return min(max(value, horizontalTabWidthMin), horizontalTabWidthMax)
+}
+
+func (state *State) horizontalTabMaxWidth() float32 {
+	return float32(normalizeHorizontalTabWidth(state.horizontalTabWidth))
+}
+
+func (state *State) setHorizontalTabWidth(value int) bool {
+	value = normalizeHorizontalTabWidth(value)
+	if int(state.horizontalTabMaxWidth()) == value {
+		return false
+	}
+	state.horizontalTabWidth = value
+	state.chrome.geometry.valid = false
+	return true
 }
 
 type verticalTabs struct {

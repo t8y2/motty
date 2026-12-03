@@ -239,10 +239,5 @@ func (t *Terminal) RevealLine(line int) bool {
 	}
 	top := clampInt(line-t.rows/2, 0, t.histCount)
 	view := t.histCount - top
-	if view == t.view {
-		return false
-	}
-	t.view = view
-	t.version++
-	return true
+	return t.Scroll(view - t.view)
 }

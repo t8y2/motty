@@ -25,6 +25,49 @@ func (state *State) openSnippetPicker() {
 	state.rebuildCommandPalette()
 }
 
+// openSnippetPickerAt opens the snippet picker on the snippet at index, with its
+// group open and its row selected. The completion list uses it for a quick
+// command that cannot be typed as one line and has no template variable: the
+// row hands the command here, so the user confirms the send instead of the
+// automatic list running it (#2156). A templated command goes to its own
+// variable dialog directly, which asks for the values and shows the preview.
+func (state *State) openSnippetPickerAt(index int) {
+	if index < 0 || index >= len(state.snippets.list) || state.modal != modalNone {
+		return
+	}
+	// The send form's sticky target can replace the snippet list with the
+	// terminal choices. A command picked from one terminal's line goes to that
+	// terminal, so the list it names must be the one shown.
+	state.snippetSend.target = sendCurrent
+	state.openSnippetPicker()
+	if state.modal != modalCommandPalette || !state.commandPalette.snippets {
+		return
+	}
+	palette := &state.commandPalette
+	group := state.snippets.list[index].Group
+	if group == "" {
+		if !palette.groupExpanded(ungroupedFoldKey) {
+			palette.expandedGroups = append(palette.expandedGroups, ungroupedFoldKey)
+		}
+	}
+	for parent := group; parent != ""; parent = snippetGroupParent(parent) {
+		key := strings.ToLower(parent)
+		if !palette.groupExpanded(key) {
+			palette.expandedGroups = append(palette.expandedGroups, key)
+		}
+	}
+	state.rebuildCommandPalette()
+	target := hitSnippetSendList.At(index)
+	for row, visible := range palette.visible {
+		if palette.entries[visible].target != target {
+			continue
+		}
+		palette.selected = row
+		palette.follow()
+		return
+	}
+}
+
 // ungroupedFoldKey names the fold of the snippets that belong to no group; no
 // group name can be it, because a group name holds no control characters.
 const ungroupedFoldKey = "\x00"

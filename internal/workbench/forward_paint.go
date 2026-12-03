@@ -266,7 +266,9 @@ func (state *State) declareForwardDialogBody(c ui.C) {
 	column.Children(func() {
 		state.declareForwardDialogField(c, hitForwardDialogLabel, forwardFieldLabel, messages.ForwardFieldName, "").FillWidth()
 		ui.FormField(c, &editor.hostRow, messages.ForwardFieldHost).Height(rowHeight).Children(func() {
-			ui.Combobox(c, &editor.hostChoice, state.forwardHostChoices(), state.hostPickerName, messages.ForwardFieldHost).
+			choices := state.forwardHostChoices()
+			ui.Combobox(c, &editor.hostChoice, choices, state.hostPickerName, messages.ForwardFieldHost).
+				Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 				Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).FillWidth()
 		})
 		if editor.hostChoice != editor.hostID {

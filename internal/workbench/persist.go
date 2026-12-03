@@ -47,9 +47,11 @@ type savedState struct {
 	Theme                      string                  `json:"theme,omitempty"`
 	IconColor                  string                  `json:"icon_color,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
+	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
+	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
@@ -95,6 +97,7 @@ type savedState struct {
 	// nothing gets the default interval.
 	ConnectionKeepAliveOff bool   `json:"connection_keepalive_off,omitempty"`
 	ConnectionReconnect    string `json:"connection_reconnect,omitempty"`
+	CloseOnEnd             string `json:"close_on_end,omitempty"`
 	RestoreConnect         string `json:"restore_connect,omitempty"`
 	ShareConnections       string `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
@@ -109,57 +112,60 @@ type savedState struct {
 	// sessions at launch switches to an existing session in this window. It
 	// is off by default, so a state without this key opens a separate session
 	// each time; the older negated "startup_no_reuse" key is no longer read.
-	StartupReuse             bool         `json:"startup_reuse,omitempty"`
-	TerminalClipboard        string       `json:"terminal_clipboard,omitempty"`
-	TerminalCursorSteady     bool         `json:"terminal_cursor_steady,omitempty"`
-	TerminalCursorThickness  string       `json:"terminal_cursor_thickness,omitempty"`
-	TerminalCopyOnSelect     bool         `json:"terminal_copy_on_select,omitempty"`
-	TerminalWordSeparators   string       `json:"terminal_word_separators,omitempty"`
-	TerminalRightClickPaste  bool         `json:"terminal_right_click_paste,omitempty"`
-	TabTitleMode             tabTitleMode `json:"tab_title_mode,omitempty"`
-	TerminalTabTitle         bool         `json:"terminal_tab_title,omitempty"`
-	TerminalShowLatency      bool         `json:"terminal_show_latency,omitempty"`
-	TerminalToolbarPosition  string       `json:"terminal_toolbar_position,omitempty"`
-	ToastPlacement           string       `json:"toast_position,omitempty"`
-	TerminalToolbarSize      string       `json:"terminal_toolbar_size,omitempty"`
-	TerminalBellOff          bool         `json:"terminal_bell_off,omitempty"`
-	TerminalLigaturesOff     bool         `json:"terminal_ligatures_off,omitempty"`
-	TerminalPasteConfirmOff  bool         `json:"terminal_paste_confirm_off,omitempty"`
-	TerminalInputClickOff    bool         `json:"terminal_input_click_off,omitempty"`
-	TerminalLinkPlainClick   bool         `json:"terminal_link_plain_click,omitempty"`
-	AIPanelWidth             float32      `json:"ai_panel_width,omitempty"`
-	AIComposerHeight         float32      `json:"ai_composer_height,omitempty"`
-	MonitorPanelWidth        float32      `json:"monitor_panel_width,omitempty"`
-	WindowX                  int          `json:"window_x,omitempty"`
-	WindowY                  int          `json:"window_y,omitempty"`
-	WindowWidth              int          `json:"window_width,omitempty"`
-	WindowHeight             int          `json:"window_height,omitempty"`
-	WindowMaximized          bool         `json:"window_maximized,omitempty"`
-	TerminalScheme           string       `json:"terminal_scheme,omitempty"` // read only: before the scheme was kept per look
-	TerminalSchemeDark       string       `json:"terminal_scheme_dark,omitempty"`
-	TerminalSchemeLight      string       `json:"terminal_scheme_light,omitempty"`
-	AppearanceFollowTerminal bool         `json:"appearance_follow_terminal,omitempty"`
-	TerminalPadding          string       `json:"terminal_padding,omitempty"`
-	TerminalGutter           string       `json:"terminal_gutter,omitempty"`
-	TerminalIntense          string       `json:"terminal_intense,omitempty"`
-	TerminalLineHeight       string       `json:"terminal_line_height,omitempty"`
-	TerminalScrollbarSize    string       `json:"terminal_scrollbar_size,omitempty"`
-	TerminalNotifications    string       `json:"terminal_notifications,omitempty"`
-	TerminalPasteImage       string       `json:"terminal_paste_image,omitempty"`
-	TerminalPasswordHint     string       `json:"terminal_password_hint,omitempty"`
-	TerminalCloseConfirm     string       `json:"terminal_close_confirm,omitempty"`
-	CloseWindowConfirm       string       `json:"close_window_confirm,omitempty"`
-	SFTPParallel             int          `json:"sftp_parallel,omitempty"`
-	SFTPKeepTimes            string       `json:"sftp_keep_times,omitempty"`
-	SFTPFollow               string       `json:"sftp_follow,omitempty"`
-	SFTPTerminalFollow       bool         `json:"sftp_terminal_follow,omitempty"`
-	SFTPPathInput            bool         `json:"sftp_path_input,omitempty"`
-	SFTPPanelAutoOpen        bool         `json:"sftp_panel_auto_open,omitempty"`
-	SFTPClearCompleted       bool         `json:"sftp_clear_uploads,omitempty"`
-	SFTPTransferAutoOpenOff  bool         `json:"sftp_transfer_auto_open_off,omitempty"`
-	SFTPDirectoryTree        bool         `json:"sftp_directory_tree,omitempty"`
-	SFTPHiddenOff            bool         `json:"sftp_hidden_off,omitempty"`
-	SFTPLocalShowHidden      bool         `json:"sftp_local_show_hidden,omitempty"`
+	StartupReuse              bool         `json:"startup_reuse,omitempty"`
+	TerminalClipboard         string       `json:"terminal_clipboard,omitempty"`
+	TerminalCursorSteady      bool         `json:"terminal_cursor_steady,omitempty"`
+	TerminalCursorThickness   string       `json:"terminal_cursor_thickness,omitempty"`
+	TerminalCopyOnSelect      bool         `json:"terminal_copy_on_select,omitempty"`
+	TerminalWordSeparators    string       `json:"terminal_word_separators,omitempty"`
+	TerminalRightClickPaste   bool         `json:"terminal_right_click_paste,omitempty"`
+	TabTitleMode              tabTitleMode `json:"tab_title_mode,omitempty"`
+	TerminalTabTitle          bool         `json:"terminal_tab_title,omitempty"`
+	TerminalShowLatency       bool         `json:"terminal_show_latency,omitempty"`
+	TerminalToolbarPosition   string       `json:"terminal_toolbar_position,omitempty"`
+	ToastPlacement            string       `json:"toast_position,omitempty"`
+	TerminalToolbarSize       string       `json:"terminal_toolbar_size,omitempty"`
+	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
+	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
+	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
+	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
+	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
+	TerminalLinkPlainClick    bool         `json:"terminal_link_plain_click,omitempty"`
+	AIPanelWidth              float32      `json:"ai_panel_width,omitempty"`
+	AIComposerHeight          float32      `json:"ai_composer_height,omitempty"`
+	MonitorPanelWidth         float32      `json:"monitor_panel_width,omitempty"`
+	WindowX                   int          `json:"window_x,omitempty"`
+	WindowY                   int          `json:"window_y,omitempty"`
+	WindowWidth               int          `json:"window_width,omitempty"`
+	WindowHeight              int          `json:"window_height,omitempty"`
+	WindowMaximized           bool         `json:"window_maximized,omitempty"`
+	TerminalScheme            string       `json:"terminal_scheme,omitempty"` // read only: before the scheme was kept per look
+	TerminalSchemeDark        string       `json:"terminal_scheme_dark,omitempty"`
+	TerminalSchemeLight       string       `json:"terminal_scheme_light,omitempty"`
+	AppearanceFollowTerminal  bool         `json:"appearance_follow_terminal,omitempty"`
+	TerminalPadding           string       `json:"terminal_padding,omitempty"`
+	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
+	TerminalIntense           string       `json:"terminal_intense,omitempty"`
+	TerminalLineHeight        string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
+	TerminalLineHeightPercent int          `json:"terminal_line_height_percent,omitempty"`
+	TerminalScrollbarSize     string       `json:"terminal_scrollbar_size,omitempty"`
+	TerminalNotifications     string       `json:"terminal_notifications,omitempty"`
+	TerminalPasteImage        string       `json:"terminal_paste_image,omitempty"`
+	TerminalPasswordHint      string       `json:"terminal_password_hint,omitempty"`
+	TerminalCloseConfirm      string       `json:"terminal_close_confirm,omitempty"`
+	CloseWindowConfirm        string       `json:"close_window_confirm,omitempty"`
+	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
+	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
+	SFTPFollow                string       `json:"sftp_follow,omitempty"`
+	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
+	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
+	SFTPPanelAutoOpen         bool         `json:"sftp_panel_auto_open,omitempty"`
+	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
+	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
+	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
+	SFTPRenameOnClick         bool         `json:"sftp_rename_on_click,omitempty"`
+	SFTPHiddenOff             bool         `json:"sftp_hidden_off,omitempty"`
+	SFTPLocalShowHidden       bool         `json:"sftp_local_show_hidden,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
 	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
@@ -203,6 +209,7 @@ type savedState struct {
 	CommandHistory       bool                `json:"command_history,omitempty"`
 	CommandSuggestOff    bool                `json:"command_suggest_off,omitempty"`
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
+	CommandTabCycle      bool                `json:"command_tab_cycle,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
@@ -263,6 +270,7 @@ type savedState struct {
 	MuxPanelWidth          float32          `json:"mux_panel_width,omitempty"`
 	MuxKind                uint8            `json:"mux_kind,omitempty"`
 	HiddenHostTags         []string         `json:"hidden_host_tags,omitempty"`
+	CustomHostTags         []string         `json:"custom_host_tags,omitempty"`
 	HostPrivacy            bool             `json:"host_privacy,omitempty"`
 	HostPrivacyShowName    bool             `json:"host_privacy_show_name,omitempty"`
 	HostPrivacyShowAddress bool             `json:"host_privacy_show_address,omitempty"`
@@ -607,8 +615,10 @@ func (state *State) snapshot() savedState {
 		IconColor:                  state.iconColor.saved(),
 		Corners:                    state.cornerStyle.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
+		D3D11LowMemoryUploads:      state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
+		HorizontalTabWidth:         state.horizontalTabWidth,
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		HiddenNav:                  state.hiddenNav.savedKeys(),
@@ -653,6 +663,7 @@ func (state *State) snapshot() savedState {
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
+		CloseOnEnd:                 state.closeOnEnd.String(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
 		StartupLocal:               state.startupLocal,
@@ -674,6 +685,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
+		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
 		TerminalInputClickOff:      state.terminalInputClickOff,
 		TerminalLinkPlainClick:     state.terminalLinkPlainClick,
 		AIPanelWidth:               state.ai.panelWidth,
@@ -685,7 +697,7 @@ func (state *State) snapshot() savedState {
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalIntense:            state.terminalIntense.String(),
-		TerminalLineHeight:         state.terminalLineHeight.String(),
+		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
 		TerminalScrollbarSize:      state.terminalScrollbarSize.String(),
 		TerminalNotifications:      notifyString(state.notifyOff),
 		TerminalPasteImage:         notifyString(state.pasteImageOff),
@@ -696,6 +708,7 @@ func (state *State) snapshot() savedState {
 		CommandSuggestOff:          state.history.suggestOff,
 		CommandCompletionMode:      state.completionMode().persistName(),
 		CommandAcceptHintOff:       state.history.acceptHintOff,
+		CommandTabCycle:            state.history.tabCycle,
 		SessionLogsOff:             state.sessionLogsOff,
 		SessionLogsView:            state.snapshotSessionLogsView(),
 		CommandInlineSuggestOff:    state.history.inlineOff,
@@ -708,6 +721,7 @@ func (state *State) snapshot() savedState {
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
+		SFTPRenameOnClick:          state.sftpRenameOnClick,
 		// Stored negated so a state written before the choice was remembered
 		// keeps the server pane's default of showing dotfiles.
 		SFTPHiddenOff:              !state.sftpShowHidden,
@@ -746,13 +760,7 @@ func (state *State) snapshot() savedState {
 	if state.localProxyPortSet {
 		saved.LocalProxyPort = int(state.localProxyPort)
 	}
-	if frame, ok := state.savedWindowFrame(); ok {
-		saved.WindowX = int(math.Round(float64(frame.X)))
-		saved.WindowY = int(math.Round(float64(frame.Y)))
-		saved.WindowWidth = int(math.Round(float64(frame.Width)))
-		saved.WindowHeight = int(math.Round(float64(frame.Height)))
-	}
-	saved.WindowMaximized = state.savedWindowMaximized()
+	state.saveWindowPlacement(&saved)
 	saved.HighlightOff = state.highlighting.off
 	saved.Highlights = state.savedHighlightRules()
 	saved.Autofill = state.savedAutofillRules()
@@ -907,6 +915,7 @@ func (state *State) snapshot() savedState {
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
+	saved.CustomHostTags = state.customHostTags
 	saved.HostPrivacy = state.hostPrivacy.enabled
 	saved.HostPrivacyShowName = !state.hostPrivacy.maskName
 	saved.HostPrivacyShowAddress = !state.hostPrivacy.maskAddress
@@ -961,12 +970,11 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	}
 	defer func() {
 		message := state.noteSaveFailure()
-		unsaved := state.hasUnsavedNotes()
 		// Pending note text is not by itself a failure: a draft inside an IME
 		// composition is deliberately left unflushed by flushNoteBuffer, and a
 		// save made through pauseSave never reached the store. Only a write the
 		// store actually refused may claim the notes could not be saved.
-		failed := saveErr != nil && unsaved && state.config != nil && state.pauseSave == 0
+		failed := saveErr != nil && state.config != nil && state.pauseSave == 0 && state.hasUnsavedNotes()
 		for id, d := range state.noteDrafts() {
 			if state.noteIndex(id) < 0 {
 				continue
@@ -1149,6 +1157,8 @@ func (state *State) restoreSettings(saved savedState) {
 	// The cursor shape and whether a program may change it reach the terminals
 	// this window already has, not only the ones opened later.
 	state.applyTerminalCursorStyle()
+	// restoreShared replaced the hosts: lookups by ID need the new places.
+	state.indexHosts()
 }
 
 // reloadSettings makes this window show the configuration the store now holds,
@@ -1200,6 +1210,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreDashboard(saved.MonitorPanels, saved.MonitorActive)
 	state.backgroundOutputAlerts = saved.BackgroundOutputAlerts
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
+	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
@@ -1296,6 +1307,16 @@ func (state *State) restoreLocal(saved savedState) {
 	}
 }
 
+func (state *State) saveWindowPlacement(saved *savedState) {
+	if frame, ok := state.savedWindowFrame(); ok {
+		saved.WindowX = int(math.Round(float64(frame.X)))
+		saved.WindowY = int(math.Round(float64(frame.Y)))
+		saved.WindowWidth = int(math.Round(float64(frame.Width)))
+		saved.WindowHeight = int(math.Round(float64(frame.Height)))
+	}
+	saved.WindowMaximized = state.savedWindowMaximized()
+}
+
 func (state *State) restoreWindowPlacement(saved savedState) {
 	if saved.WindowWidth > 0 && saved.WindowHeight > 0 {
 		state.restoreWindowFrame(gfx.Rect{
@@ -1329,6 +1350,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
+	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
 	if state.hostOrder != hostOrderManual {
 		state.hostSort.enabled = false
 		state.hostSort.grid.Cancel()
@@ -1343,6 +1365,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalCursorProgram = saved.TerminalCursorProgram
 	state.connectionTimeout, state.connectionKeepAlive = connectionTimes(saved)
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
+	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)
 	state.terminalCursorSteady = saved.TerminalCursorSteady
@@ -1372,6 +1395,10 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
+	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
+	if state.pasteLineDelayMS < 1 || state.pasteLineDelayMS > maxPasteLineDelayMS {
+		state.pasteLineDelayMS = defaultPasteLineDelayMS
+	}
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick
 	if saved.TerminalSchemeDark == "" && saved.TerminalSchemeLight == "" && saved.TerminalScheme != "" {
@@ -1382,7 +1409,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalPad = terminalPadFromString(saved.TerminalPadding)
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
-	state.terminalLineHeight = lineHeightFromString(saved.TerminalLineHeight)
+	state.restoreTerminalLineHeight(saved)
 	state.terminalScrollbarSize = scrollbarSizeFromString(saved.TerminalScrollbarSize)
 	state.appearanceFollowTerminal = saved.AppearanceFollowTerminal
 	state.rebuildTerminalLook()
@@ -1393,6 +1420,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.closeWindowConfirmOff = saved.CloseWindowConfirm == "off"
 	state.history.on = saved.CommandHistory
 	state.history.acceptHintOff = saved.CommandAcceptHintOff
+	state.history.tabCycle = saved.CommandTabCycle
 	switch saved.CommandCompletionMode {
 	case "off":
 		state.history.suggestOff, state.history.inlineOff = true, true
@@ -1760,6 +1788,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 	state.messages = i18n.For(state.language)
 	state.refreshEditMenu()
 	state.appearanceMode = appearanceModeFromString(saved.Theme)
+	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.syncNativeAppearance()
 	// The theme setAppearance builds copies the metrics by value, so the saved

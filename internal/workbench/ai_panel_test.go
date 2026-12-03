@@ -37,7 +37,8 @@ func (model quietModel) Stream(context.Context, llm.Request) (<-chan llm.Event, 
 	return out, nil
 }
 
-func (quietModel) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (quietModel) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 // panelState is a window with one live session and the assistant pointed at a
 // temporary database, painted once at the wide size. It has no model yet.
@@ -656,6 +657,23 @@ func approvalFixture(state *State, level risk.Level, needsText bool) *aiApproval
 	state.ai.approvals = append(state.ai.approvals, approval)
 	state.ai.open = true
 	return approval
+}
+
+// A long command is laid out in full (the details area scrolls), never cut to a few lines.
+func TestApprovalCardLaysOutEveryLineOfALongCommand(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	approval := approvalFixture(state, risk.Medium, false)
+	lines := make([]string, 0, 20)
+	for i := range 20 {
+		lines = append(lines, fmt.Sprintf("echo step-%02d", i))
+	}
+	lines = append(lines, "final-line-of-the-command")
+	approval.request.Summary = strings.Join(lines, "\n")
+	paintAt(state, panelWide)
+	if got := len(state.ai.panel.approvalLay.summary); got < len(lines) {
+		t.Fatalf("approval command laid out in %d lines, want at least %d", got, len(lines))
+	}
 }
 
 func TestApprovalCardShowsRiskReasonsAndGatesTheCriticalWord(t *testing.T) {

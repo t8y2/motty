@@ -40,6 +40,7 @@ var (
 	hitTabMenuFit        = tree.ID(tabMenuHits, "tab-menu-fit")
 	hitTabMenuActual     = tree.ID(tabMenuHits, "tab-menu-actual")
 	hitTabMenuCtrlAltDel = tree.ID(tabMenuHits, "tab-menu-ctrl-alt-del")
+	hitTabMenuLogin      = tree.ID(tabMenuHits, "tab-menu-type-login-password")
 	hitTabMenuHideBars   = tree.ID(tabMenuHits, "tab-menu-hide-bars")
 	hitTabMenuFullscreen = tree.ID(tabMenuHits, "tab-menu-fullscreen")
 	hitTabMenuLatency    = tree.ID(tabMenuHits, "tab-menu-latency")
@@ -178,6 +179,9 @@ func (state *State) declareTabMenu(c ui.C) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFit, Label: desktop.Fit, Icon: icon(iconDesktop), Kind: components.ContextMenuRadio, Selected: session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuActual, Label: desktop.Actual, Icon: icon(iconGrid2x2), Kind: components.ContextMenuRadio, Selected: !session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCtrlAltDel, Label: desktop.CtrlAltDel, Icon: icon(iconKeyboard), Disabled: session.desk.ended})
+		if session.desk.account != nil {
+			rows.add(components.ContextMenuItem{ID: hitTabMenuLogin, Label: desktop.TypeLoginPassword, Icon: icon(iconKey), Disabled: session.desk.ended})
+		}
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCapture, Label: desktop.CaptureKeyboard, Icon: icon(iconKeyboard), Kind: components.ContextMenuCheckbox,
 			Checked: !session.desk.released && !session.desk.ended, Keys: desktopEscapeKeys, Disabled: session.desk.ended})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuHideBars, Label: messages.Desktop.HideBars, Icon: icon(iconEyeOff), Kind: components.ContextMenuCheckbox, Checked: session.desk.chromeless})
@@ -286,7 +290,7 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 				state.openEditHostID(host.ID)
 			}
 		}
-	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
+	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
 		session, ok := state.tabMenuSessionFor(workspace)
 		if !ok || session.desk == nil {
 			return
@@ -301,6 +305,8 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			if !session.desk.ended {
 				session.desk.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 			}
+		case hitTabMenuLogin:
+			session.desk.typeLoginPassword()
 		case hitTabMenuCapture:
 			if !session.desk.ended {
 				state.toggleCapture(session.desk)

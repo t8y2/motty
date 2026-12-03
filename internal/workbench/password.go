@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/otp"
 	"motty/internal/sshconn"
@@ -53,23 +54,20 @@ func (state *State) preparePassword(session *Session) {
 	}
 	state.passwordInputs = nil
 	state.passwordError = ""
+	state.passwordCredential = ""
+	state.passwordCredentialOpen = false
+	state.passwordCredentialAnchor = gfx.Rect{}
 	state.offerToSave()
-	passwordIndex := passwordQuestionIndex(questions)
-	if passwordIndex < 0 || state.passwordShared(session) {
-		// Nothing here is the account password, so there is nothing worth
-		// saving under the password's name; and a saved password is changed in
-		// Settings, not by whatever one host was last answered with.
-		state.secrets.canSave = false
-	}
+	state.updatePasswordCanSave(session)
 	switch {
-	case session.attempt > 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0:
+	case session.attempt > 1 && passwordQuestionIndex(questions) >= 0 && otpQuestionIndex(questions) < 0:
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry
 		if state.forgetRefusedSecret(session, state.passwordName(session)) {
 			state.passwordError = state.messages.PasswordSavedRefused
 		}
-	case session.attempt > 1 && passwordIndex >= 0:
+	case session.attempt > 1 && passwordQuestionIndex(questions) >= 0:
 		// A round that only asks for a later factor keeps the dialog quiet: the
 		// server moved on, and the password was not what it refused.
 		state.passwordError = state.messages.PasswordRetryFactor
@@ -193,8 +191,36 @@ func (state *State) submitPassword() {
 	for index := range state.passwordFields {
 		answers[index] = state.passwordFields[index].String()
 	}
+	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	usingCredential := state.passwordCredential != "" && passwordIndex >= 0 && passwordIndex < len(answers)
+	if usingCredential {
+		entry, ok := state.credentialByID(state.passwordCredential)
+		if !ok {
+			state.passwordCredential = ""
+			state.updatePasswordCanSave(session)
+			state.passwordError = state.messages.Credentials.SourceMissing
+			return
+		}
+		secretName := credentialSecretName(entry.ID)
+		vaultFile := state.secrets.vault
+		if vaultFile == nil {
+			state.passwordError = state.messages.VaultUnavailable
+			return
+		}
+		value, found, err := vaultFile.Get(secretName)
+		if err != nil {
+			state.passwordError = state.vaultErrorText(err)
+			return
+		}
+		if !found {
+			state.passwordError = state.messages.Credentials.SourceMissing
+			return
+		}
+		answers[passwordIndex] = value
+		session.filledSecret = secretName
+	}
 	if session.host.Protocol == protocolVNC && (session.endpoint.User == vncAccount || strings.HasPrefix(session.endpoint.User, vncAccountPrefix)) {
-		if index := passwordQuestionIndex(state.passwordQuestions); index >= 0 && index < len(answers) && answers[index] == "" {
+		if passwordIndex >= 0 && passwordIndex < len(answers) && answers[passwordIndex] == "" {
 			state.passwordError = state.messages.Desktop.ErrVNCPassword
 			return
 		}
@@ -205,12 +231,133 @@ func (state *State) submitPassword() {
 		session.endpoint.User = vncAccountPrefix + answers[0]
 	}
 	session.conn.SubmitAnswers(answers)
-	if index := passwordQuestionIndex(state.passwordQuestions); index >= 0 && index < len(answers) {
-		state.stageSecret(session, state.passwordName(session), answers[index])
+	if usingCredential {
+		state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
+	} else if passwordIndex >= 0 && passwordIndex < len(answers) {
+		state.stageSecret(session, state.passwordName(session), answers[passwordIndex])
+	}
+	if passwordIndex >= 0 && passwordIndex < len(answers) {
+		session.typedPendingName, session.typedPendingValue = state.passwordName(session), answers[passwordIndex]
 	}
 	if otpQuestionIndex(state.passwordQuestions) >= 0 {
 		// A refused code is the user's to retype, not one to refill.
 		session.otpSent = true
 	}
 	state.answered(session)
+}
+
+// passwordCredentialCandidates 返回排序后的共享凭证列表：匹配当前连接用户名或未指定
+// 用户名的凭证排在前面，其余凭证排在后面，全部展示供用户选择。
+func (state *State) passwordCredentialCandidates(session *Session) []credential {
+	if len(state.credentials) == 0 {
+		return nil
+	}
+	user := ""
+	if session != nil {
+		user = session.endpoint.User
+		if account, ok := strings.CutPrefix(user, vncAccountPrefix); ok {
+			user = account
+		} else if account, ok := strings.CutPrefix(user, rdpAccountPrefix); ok {
+			user = account
+		}
+		if user == vncAccount {
+			user = ""
+		}
+	}
+	preferred := make([]credential, 0, len(state.credentials))
+	others := make([]credential, 0, len(state.credentials))
+	for _, entry := range state.credentials {
+		if entry.User == "" || (user != "" && entry.User == user) {
+			preferred = append(preferred, entry)
+		} else {
+			others = append(others, entry)
+		}
+	}
+	return append(preferred, others...)
+}
+
+// passwordBindableHostID 返回当前密码弹窗可绑定共享凭证的已保存主机 ID；
+// 临时主机或未匹配到已保存主机时返回 0。
+func (state *State) passwordBindableHostID(session *Session) uint32 {
+	if session == nil {
+		return 0
+	}
+	if session.role == sshconn.EndpointTarget && session.host.ID != 0 {
+		if _, ok := state.hostByID(session.host.ID); ok {
+			return session.host.ID
+		}
+	}
+	if session.role != sshconn.EndpointTarget && session.endpoint.Host != "" {
+		if owner, ok := state.hostByConnection(session.endpoint.Host, session.endpoint.User, session.endpoint.Port); ok && owner.ID != 0 {
+			return owner.ID
+		}
+	}
+	return 0
+}
+
+// updatePasswordCanSave 根据当前是手动输入还是已选共享凭证，更新保存复选框的可用状态。
+func (state *State) updatePasswordCanSave(session *Session) {
+	vaultFile := state.secrets.vault
+	canUseVault := vaultFile != nil && vaultFile.Prepare() == nil
+	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	if passwordIndex < 0 {
+		state.secrets.canSave = false
+		return
+	}
+	if state.passwordCredential != "" {
+		hostID := state.passwordBindableHostID(session)
+		if hostID == 0 {
+			state.secrets.canSave = false
+			state.secrets.save = false
+			return
+		}
+		host, ok := state.hostByID(hostID)
+		if !ok || host.Credential == state.passwordCredential {
+			state.secrets.canSave = false
+			state.secrets.save = false
+			return
+		}
+		state.secrets.canSave = canUseVault
+		return
+	}
+	if state.passwordShared(session) {
+		state.secrets.canSave = false
+		return
+	}
+	state.secrets.canSave = canUseVault
+}
+
+// clickPasswordCredential 处理连接密码弹窗中共享凭证下拉选择器的点击事件。
+func (state *State) clickPasswordCredential(id gfx.ID) bool {
+	session := state.promptSession()
+	switch {
+	case id == hitPasswordCredential, id == hitPasswordCredentialValue:
+		if len(state.credentials) == 0 {
+			return false
+		}
+		state.passwordCredentialOpen = !state.passwordCredentialOpen
+	case id == hitPasswordCredentialClear, id == hitPasswordCredentialOwn:
+		state.passwordCredential = ""
+		state.passwordCredentialOpen = false
+		state.passwordError = ""
+		state.updatePasswordCanSave(session)
+	case id.Scope() == hitPasswordCredentialItems:
+		candidates := state.passwordCredentialCandidates(session)
+		index := item(id)
+		if index < 0 || index >= len(candidates) {
+			return false
+		}
+		chosen := candidates[index]
+		state.passwordCredential = chosen.ID
+		state.passwordCredentialOpen = false
+		state.passwordError = ""
+		if session != nil && isVNCCredentialsQuestion(session) && len(state.passwordFields) > 0 &&
+			state.passwordFields[0].String() == "" && chosen.User != "" {
+			state.passwordFields[0].Insert(chosen.User)
+		}
+		state.updatePasswordCanSave(session)
+	default:
+		return false
+	}
+	return true
 }

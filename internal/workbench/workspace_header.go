@@ -2,9 +2,11 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
@@ -13,7 +15,19 @@ import (
 // three so the bar reads as a row.
 const workspaceHeaderLabelSize = float32(13)
 
-const workspaceHeaderHeight = float32(38)
+const (
+	workspaceHeaderHeight       = float32(38)
+	workspaceHeaderButtonHeight = float32(30)
+)
+
+// workspaceHeaderActionWidth sizes a small icon+label ui.Button in the header
+// to its full content width (padding, icon, gap and label) so Button.paint
+// never clips the label.
+func workspaceHeaderActionWidth(canvas *gfx.Canvas, label string) float32 {
+	_, padding, _, _ := style.ButtonGeometry(metrics, style.SizeSmall)
+	chrome := padding*2 + style.ButtonIconExtent(workspaceHeaderButtonHeight) + style.ButtonIconGap
+	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, workspaceHeaderLabelSize, gfx.WeightMedium)))) + chrome
+}
 
 var workspaceHeaderHits = tree.Feature("workspace-header")
 
@@ -85,20 +99,16 @@ func (state *State) planWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (work
 	plan.light, plan.color = state.workspaceConnectionLight(plan.status)
 	plan.color = state.workspaceStatusInk(plan.color)
 	connectionWidth := canvas.TextWidthWeight(plan.connection, metrics.FontSizeS, gfx.WeightMedium) + 28
-	plan.broadcasting = state.broadcastAll || state.broadcast == workspaceID
-	plan.broadcastLabel = m.WorkspaceHeaderBroadcast
-	if plan.broadcasting {
-		connected := plan.status.Connected
-		if state.broadcastAll {
-			connected, _ = state.broadcastAllStatus()
-		}
-		plan.broadcastLabel = fmt.Sprintf(m.WorkspaceHeaderBroadcastingFmt, connected)
+	plan.broadcastLabel = state.activeBroadcastLabel()
+	plan.broadcasting = plan.broadcastLabel != ""
+	if !plan.broadcasting {
+		plan.broadcastLabel = m.WorkspaceHeaderBroadcast
 	}
-	plan.broadcastWidth = canvas.TextWidthWeight(plan.broadcastLabel, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.broadcastWidth = broadcastControlWidth(canvas, plan.broadcastLabel)
 	plan.layoutLabel = m.WorkspaceHeaderLayout
-	plan.layoutWidth = canvas.TextWidthWeight(plan.layoutLabel, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.layoutWidth = workspaceHeaderActionWidth(canvas, plan.layoutLabel)
 	_, plan.temporary = state.temporaryWorkspaceLayouts[workspaceID]
-	plan.saveWidth = canvas.TextWidthWeight(m.WorkspaceDraftSave, workspaceHeaderLabelSize, gfx.WeightMedium) + 36
+	plan.saveWidth = workspaceHeaderActionWidth(canvas, m.WorkspaceDraftSave)
 	compactWidth := float32(640)
 	if plan.temporary {
 		compactWidth = max(compactWidth, connectionWidth+plan.broadcastWidth+plan.layoutWidth+plan.saveWidth+180)
@@ -184,6 +194,10 @@ func (state *State) paintWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (ope
 	return state.workspaceHeaderMenu != workspaceHeaderMenuNone
 }
 
+func broadcastControlWidth(canvas *gfx.Canvas, label string) float32 {
+	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, workspaceHeaderLabelSize, gfx.WeightMedium)))) + 36
+}
+
 // Broadcast uses a warning treatment because it changes where keystrokes go.
 // The text and switch semantics change immediately; only the surface eases.
 func (state *State) paintWorkspaceBroadcast(canvas *gfx.Canvas, bounds gfx.Rect, label string, status workspaceConnectionState, enabled bool) {
@@ -260,6 +274,10 @@ func (state *State) workspaceTitle(workspaceID layoutcore.WorkspaceID) string {
 
 func (state *State) clickWorkspaceHeader(id gfx.ID) bool {
 	if state.clickWorkspaceArrangement(id) || state.clickWorkspacePaneTools(id) {
+		return true
+	}
+	if id == hitWorkspaceHeaderBroadcast && state.terminalPage() && state.broadcastOn() {
+		state.toggleBroadcast()
 		return true
 	}
 	if !state.workspaceManaged(state.deck.ActiveWorkspace()) || state.activeSection != sectionTerminal {

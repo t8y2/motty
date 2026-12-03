@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/buildinfo"
 	"motty/internal/sshconn"
 )
 
@@ -25,6 +26,10 @@ func TestMoshServerCarriesTheColorDepth(t *testing.T) {
 	}
 	if command := fake.commandCalls[0]; !strings.Contains(command, "-l COLORTERM=truecolor") {
 		t.Fatalf("mosh-server command %q does not carry COLORTERM", command)
+	}
+	if command := fake.commandCalls[0]; !strings.Contains(command, "-l TERM_PROGRAM="+buildinfo.TerminalProgram) ||
+		!strings.Contains(command, "-l TERM_PROGRAM_VERSION="+buildinfo.Version) {
+		t.Fatalf("mosh-server command %q does not carry TERM_PROGRAM", command)
 	}
 }
 

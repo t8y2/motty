@@ -1142,3 +1142,283 @@ func TestIntegrationActivationBypassesUserRmAliases(t *testing.T) {
 		})
 	}
 }
+
+// Powerlevel10k and similar Zsh themes reorder precmd_functions to run last and
+// rebuild PROMPT from scratch on every prompt, wiping out the OSC 133;B suffix
+// Motty appends to PS1 from the second prompt onward (issue #1445). The
+// zle-line-init fallback must keep reporting 133;B for primary prompts without
+// duplicating it on plain prompts, firing on PS2/vared, or breaking existing
+// zle-line-init hooks.
+func TestIntegrationZshPromptReadySurvivesThemeRebuildingPrompt(t *testing.T) {
+	program, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+
+	t.Run("p10k-local-startup", func(t *testing.T) {
+		home, runtimeDir := t.TempDir(), t.TempDir()
+		profile := `typeset -ga precmd_functions
+_p9k_wrapped=0
+_p9k_precmd() {
+    if (( ! _p9k_wrapped )); then
+        _p9k_wrapped=1
+        zmodload zsh/zleparameter 2>/dev/null
+        if (( $+widgets[zle-line-init] )); then
+            zle -A zle-line-init ._p9k_orig_zle-line-init
+            _p9k_widget_zle_line_init() { zle ._p9k_orig_zle-line-init -- "$@"; }
+            zle -N zle-line-init _p9k_widget_zle_line_init
+        fi
+    fi
+    PROMPT=$'~/repo\n> '
+    RPROMPT='12:00:00'
+    precmd_functions=(${(@)precmd_functions:#_p9k_precmd} _p9k_precmd)
+}
+precmd_functions+=(_p9k_precmd)
+`
+		if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(profile), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell, err := localshell.Start(localshell.Config{
+			Shell: "/bin/sh", Args: IntegrationArgs(program, "p10k-local-token"), Dir: home,
+			Env:  []string{"HOME=" + home, "ZDOTDIR=" + home, "SHELL=" + program, "TMPDIR=" + runtimeDir, "TERM=xterm-256color", "LANG=en_US.UTF-8"},
+			Cols: 120, Rows: 24,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(shell.Close)
+		screen := term.New(120, 24, 100)
+		screen.SetPromptToken("p10k-local-token")
+		ready, output := 0, ""
+		screen.SetPromptReady(func() { ready++ })
+		await := func(what string, done func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				data := shell.Drain(nil)
+				output += string(data)
+				screen.Write(data)
+				if done() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("waiting for %s (ready=%d): %q", what, ready, output)
+		}
+		settle := func() {
+			time.Sleep(150 * time.Millisecond)
+			data := shell.Drain(nil)
+			output += string(data)
+			screen.Write(data)
+		}
+
+		await("first prompt", func() bool { return ready >= 1 })
+		settle()
+		if ready != 1 {
+			t.Fatalf("first prompt ready count = %d, want 1", ready)
+		}
+
+		// Second prompt: _p9k_precmd now runs after __motty_report and wipes PS1.
+		shell.Write([]byte("echo cmd-one\r"))
+		await("second prompt after theme rebuilt PROMPT", func() bool {
+			return ready >= 2 && strings.Contains(output, "cmd-one\r\n")
+		})
+		settle()
+		if ready != 2 {
+			t.Fatalf("second prompt ready count = %d, want 2", ready)
+		}
+		if !screen.AtPrompt() {
+			t.Fatal("screen.AtPrompt() = false on second prompt")
+		}
+		// Verify 133;B landed at the exact start of user input (after "> "),
+		// even with a multiline prompt and RPROMPT.
+		shell.Write([]byte("git st"))
+		await("echoed input on second prompt", func() bool {
+			return strings.Contains(screen.RowText(screen.Cursor().Y), "> git st")
+		})
+		cursor := screen.Cursor()
+		if moves, ok := screen.InputMove(term.Position{Row: cursor.Y, Column: 2}); !ok || moves != -6 {
+			t.Fatalf("InputMove to input start on second prompt = (%d, %v), want (-6, true); row=%q cursor=%+v", moves, ok, screen.RowText(cursor.Y), cursor)
+		}
+		shell.Write([]byte("\x15")) // Ctrl+U clears the typed text
+
+		// PS2 continuation prompt (CONTEXT=cont) must NOT emit 133;B.
+		beforePS2 := ready
+		shell.Write([]byte("echo \"multi\r"))
+		await("PS2 continuation prompt", func() bool { return strings.Contains(output, "dquote>") })
+		settle()
+		if ready != beforePS2 {
+			t.Fatalf("PS2 continuation emitted PromptReady: ready=%d, want %d", ready, beforePS2)
+		}
+		shell.Write([]byte("line\"\r"))
+		await("third prompt after PS2", func() bool { return ready >= beforePS2+1 && strings.Contains(output, "line\r\n") })
+		settle()
+		if ready != beforePS2+1 {
+			t.Fatalf("third prompt ready count = %d, want %d", ready, beforePS2+1)
+		}
+
+		// vared (CONTEXT=vared) must NOT emit 133;B either.
+		beforeVared := ready
+		shell.Write([]byte("foo=bar; vared foo\r"))
+		await("vared editor", func() bool { return strings.Contains(screen.RowText(screen.Cursor().Y), "bar") })
+		settle()
+		if ready != beforeVared {
+			t.Fatalf("vared emitted PromptReady: ready=%d, want %d", ready, beforeVared)
+		}
+		shell.Write([]byte("\r"))
+		await("fourth prompt after vared", func() bool { return ready >= beforeVared+1 })
+		settle()
+		if ready != beforeVared+1 {
+			t.Fatalf("fourth prompt ready count = %d, want %d", ready, beforeVared+1)
+		}
+
+		shell.Write([]byte("exit 0\r"))
+		select {
+		case <-shell.Done():
+		case <-time.After(8 * time.Second):
+			t.Fatal("integrated zsh did not exit")
+		}
+		if files, err := os.ReadDir(runtimeDir); err != nil || len(files) != 0 {
+			t.Fatalf("session files leaked: %v, %v", files, err)
+		}
+	})
+
+	t.Run("p10k-ssh-injection-preserves-user-zle-line-init", func(t *testing.T) {
+		profile := `user_line_init() { printf '[USER_INIT:%s]' "$WIDGET"; }
+zle -N zle-line-init user_line_init
+typeset -ga precmd_functions
+_theme_precmd() {
+    PROMPT='> '
+    precmd_functions=(${(@)precmd_functions:#_theme_precmd} _theme_precmd)
+}
+precmd_functions+=(_theme_precmd)
+`
+		h := integrationPTYServerWithProfile(t, "zsh", program, profile)
+		s := startIntegratedShell(t, h, "p10k-ssh-token", "")
+		rest1 := s.nextPrompt(t, "second SSH prompt after theme rebuilt PROMPT", "echo ssh-one")
+		if !strings.Contains(rest1, "[USER_INIT:zle-line-init]") {
+			t.Fatalf("user zle-line-init did not run with preserved $WIDGET on second prompt: %q", rest1)
+		}
+		rest2 := s.nextPrompt(t, "third SSH prompt", "echo ssh-two")
+		if !strings.Contains(rest2, "[USER_INIT:zle-line-init]") {
+			t.Fatalf("user zle-line-init did not run on third prompt: %q", rest2)
+		}
+		s.w.shell.Write([]byte("exit\r"))
+		s.w.waitDone()
+	})
+
+	t.Run("add-zle-hook-widget-and-no-unset", func(t *testing.T) {
+		home, runtimeDir := t.TempDir(), t.TempDir()
+		profile := `autoload -Uz add-zle-hook-widget
+my_azhw_init() { printf '[AZHW_INIT]'; }
+add-zle-hook-widget line-init my_azhw_init
+typeset -ga precmd_functions
+_theme_precmd() {
+    PROMPT='> '
+    precmd_functions=(${(@)precmd_functions:#_theme_precmd} _theme_precmd)
+}
+precmd_functions+=(_theme_precmd)
+setopt NO_UNSET
+`
+		if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(profile), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell, err := localshell.Start(localshell.Config{
+			Shell: "/bin/sh", Args: IntegrationArgs(program, "azhw-token"), Dir: home,
+			Env:  []string{"HOME=" + home, "ZDOTDIR=" + home, "SHELL=" + program, "TMPDIR=" + runtimeDir, "TERM=xterm-256color", "LANG=en_US.UTF-8"},
+			Cols: 120, Rows: 24,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(shell.Close)
+		screen := term.New(120, 24, 0)
+		screen.SetPromptToken("azhw-token")
+		ready, output := 0, ""
+		screen.SetPromptReady(func() { ready++ })
+		await := func(what string, done func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				data := shell.Drain(nil)
+				output += string(data)
+				screen.Write(data)
+				if done() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("waiting for %s (ready=%d): %q", what, ready, output)
+		}
+		await("first prompt", func() bool { return ready >= 1 })
+		shell.Write([]byte("echo one\r"))
+		await("second prompt", func() bool { return ready >= 2 && strings.Contains(output, "one\r\n") })
+		shell.Write([]byte("echo two\r"))
+		await("third prompt", func() bool { return ready >= 3 && strings.Contains(output, "two\r\n") })
+		if got := strings.Count(output, "[AZHW_INIT]"); got < 3 {
+			t.Fatalf("add-zle-hook-widget hook ran %d time(s), want >= 3: %q", got, output)
+		}
+		if strings.Contains(output, "parameter not set") {
+			t.Fatalf("NO_UNSET error in output: %q", output)
+		}
+		shell.Write([]byte("exit 0\r"))
+		select {
+		case <-shell.Done():
+		case <-time.After(8 * time.Second):
+			t.Fatal("integrated zsh did not exit")
+		}
+	})
+
+	t.Run("plain-prompt-does-not-duplicate-prompt-ready", func(t *testing.T) {
+		home, runtimeDir := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("PS1='plain$ '\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell, err := localshell.Start(localshell.Config{
+			Shell: "/bin/sh", Args: IntegrationArgs(program, "plain-token"), Dir: home,
+			Env:  []string{"HOME=" + home, "ZDOTDIR=" + home, "SHELL=" + program, "TMPDIR=" + runtimeDir, "TERM=xterm-256color", "LANG=en_US.UTF-8"},
+			Cols: 120, Rows: 24,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(shell.Close)
+		screen := term.New(120, 24, 0)
+		screen.SetPromptToken("plain-token")
+		ready, output := 0, ""
+		screen.SetPromptReady(func() { ready++ })
+		await := func(what string, done func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				data := shell.Drain(nil)
+				output += string(data)
+				screen.Write(data)
+				if done() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("waiting for %s (ready=%d): %q", what, ready, output)
+		}
+		await("first prompt", func() bool { return ready >= 1 })
+		time.Sleep(150 * time.Millisecond)
+		screen.Write(shell.Drain(nil))
+		if ready != 1 {
+			t.Fatalf("first plain prompt emitted PromptReady %d times, want 1", ready)
+		}
+		shell.Write([]byte("echo ok\r"))
+		await("second prompt", func() bool { return ready >= 2 && strings.Contains(output, "ok\r\n") })
+		time.Sleep(150 * time.Millisecond)
+		screen.Write(shell.Drain(nil))
+		if ready != 2 {
+			t.Fatalf("second plain prompt emitted PromptReady %d times total, want 2", ready)
+		}
+		shell.Write([]byte("exit 0\r"))
+		select {
+		case <-shell.Done():
+		case <-time.After(8 * time.Second):
+			t.Fatal("integrated zsh did not exit")
+		}
+	})
+}

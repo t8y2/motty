@@ -173,6 +173,16 @@ than typing `wsl` into PowerShell: only a shell Motty starts itself can report
 its folder. The choice stays on this computer and applies to new or reconnected
 local terminals.
 
+From a shell or file manager, run `motty --dir "my project"` to open a local
+terminal in that folder. Relative paths start in the caller's working directory.
+Use `motty --local-shell=powershell --dir "my project"` to pick a shell.
+If the directory is omitted or no longer exists, Motty uses the usual starting
+folder. If a regular Motty instance is already running, it opens the terminal
+in a new window. Add `--reuse-window` to open a tab in the most recently
+opened Motty window and bring it forward, for example
+`motty --reuse-window --dir "my project"`. With no running copy, this opens
+the first window as usual.
+
 ## Features
 
 ### The terminal

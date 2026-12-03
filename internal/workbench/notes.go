@@ -357,7 +357,7 @@ func (s *State) addNote(n *notesUI) {
 	s.newLinkedNote(&entry)
 	s.notes.list = append(s.notes.list, entry)
 	if n == &s.notes {
-		s.selectNote(entry.ID)
+		s.selectNoteWithoutSave(entry.ID)
 		n.view.treeFolderSelection = false
 		n.view.drawer = false
 		s.noteOpenAncestors(entry.Folder)

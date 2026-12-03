@@ -75,6 +75,8 @@ type AISettingsMessages struct {
 	CLIDefaultModel          string
 	CLIModelsNote            string
 	CLIModelsCheck           string
+	CodexModelsRefresh       string
+	CodexModelsUnavailable   string
 
 	CLIAuthTitle      string
 	CLIAuthLogin      string
@@ -270,6 +272,7 @@ type AISettingsMessages struct {
 	MCPConfigDesc      string
 	MCPCopyURL         string
 	MCPCopyToken       string
+	MCPAntigravityHint string
 	MCPClaudeHint      string
 	MCPCursorHint      string
 	MCPCodexHint       string

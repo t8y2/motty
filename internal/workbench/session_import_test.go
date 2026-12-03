@@ -820,6 +820,9 @@ func TestImportingSecureCRTSessionsAsksForItsSessionsFolder(t *testing.T) {
 	if !strings.Contains(request.Title, "SecureCRT") || !strings.Contains(request.Title, "Sessions") {
 		t.Fatalf("OpenDirectory request = %+v", request)
 	}
+	if !request.ShowHiddenFiles {
+		t.Fatalf("the sessions folder picker hides dotfolders: %+v", request)
+	}
 	if state.modal != modalHostImportResult || len(state.hosts) != 1 {
 		t.Fatalf("modal %d, hosts %d", state.modal, len(state.hosts))
 	}
@@ -835,6 +838,41 @@ func TestImportingSecureCRTSessionsAsksForItsSessionsFolder(t *testing.T) {
 	warnings := strings.Join(result.warnings[:result.visible], "\n")
 	if !strings.Contains(warnings, "No readable SSH passwords") {
 		t.Fatalf("warnings = %q", warnings)
+	}
+}
+
+// A SecureCRT session that signs in with a credential entry has no login name
+// of its own in the session file; the import takes the entry's, so the host
+// does not fall back to the account this computer signs in with.
+func TestImportingSecureCRTSessionsTakesTheCredentialManagersLoginName(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "Config")
+	sessions := filepath.Join(config, "Sessions")
+	for _, path := range []string{sessions, filepath.Join(config, "Credentials")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := "S:\"Protocol Name\"=SSH2\r\nS:\"Hostname\"=prod.example.test\r\n" +
+		"S:\"Username\"=\r\nS:\"Credential Title\"=ops\r\n"
+	credential := "S:\"Username\"=deploy\r\nS:\"Password V2\"=03:7f59810d05b03f8e49b96e091dad49cb\r\n"
+	if err := os.WriteFile(filepath.Join(sessions, "prod.ini"), []byte(session), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "Credentials", "ops.ini"), []byte(credential), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := freshOptions(t)
+	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "state.json")
+	options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return sessions, nil }
+	state := newTestState(t, options)
+
+	state.Click(hitImportSessions)
+	state.Click(hitImportSecureCRT)
+	if state.modal != modalHostImportResult || len(state.hosts) != 1 {
+		t.Fatalf("modal %d, hosts %d", state.modal, len(state.hosts))
+	}
+	if host := state.hosts[0]; host.Address != "prod.example.test" || host.User != "deploy" {
+		t.Fatalf("host = %+v", host)
 	}
 }
 

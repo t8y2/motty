@@ -458,8 +458,6 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.terminalOption == terminalOptionMeta })
 	rove(settingsTerminal, m.Tools.PaddingRow, m.Tools.PaddingNormal, m.Tools.PaddingRoomy,
 		func() bool { return state.terminalPad == padRoomy })
-	rove(settingsTerminal, m.Tools.LineHeightRow, m.Tools.LineHeightNormal, m.Tools.LineHeightRoomy,
-		func() bool { return state.terminalLineHeight == lineHeightRoomy })
 	rove(settingsTerminal, m.Tools.CursorThicknessRow, m.Tools.CursorNormal, m.Tools.CursorThick,
 		func() bool { return state.terminalCursorThickness == cursorThick })
 	rove(settingsTerminal, m.Tools.GutterRow, m.Tools.GutterOff, m.Tools.GutterNumbers,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/components"
@@ -118,8 +119,29 @@ func (state *State) remoteTabLabel(tab remoteTab) string {
 	return m.RemoteTabContainers
 }
 
-// applyRemoteTab resets the view for the tab the page's choice already wrote and
-// reads the objects that tab lists.
+// remoteTabCache is one tab's last completed read. Switching back to a tab
+// shows it instead of reading the server again; the status line keeps the time
+// of that reading, and Refresh or auto refresh reads the objects again.
+type remoteTabCache struct {
+	attempted           bool
+	procs               []remotetools.Process
+	containers          []remotetools.Container
+	containerUsage      map[string]remotetools.ContainerUsage
+	containerUsageError string
+	compose             []remotetools.ComposeProject
+	resources           []remotetools.Resource
+	processesTruncated  bool
+	commandsTruncated   bool
+	collectedAt         time.Time
+	stale               bool
+	needsPrivilege      bool
+	failed              bool
+	status              string
+}
+
+// applyRemoteTab resets the view for the tab the page's choice already wrote.
+// A tab that has already been read is shown from its cache; only a tab that has
+// not been read runs the commands that list its objects.
 func (state *State) applyRemoteTab() {
 	view := &state.remote
 	m := state.messages.Tools
@@ -130,15 +152,59 @@ func (state *State) applyRemoteTab() {
 	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
 	view.containerUsage, view.containerUsageError = nil, ""
 	view.processesTruncated, view.commandsTruncated = false, false
-	state.rebuildRemoteRows()
 	if view.noDocker && view.tab != remoteProcesses {
-		// Docker availability belongs to the connection, not its tab. Keep the
-		// empty state until an explicit or timed refresh rechecks it.
+		// Docker availability belongs to the connection, not its tab, and wins
+		// over a listing read before the engine went away. Keep the empty state
+		// until an explicit or timed refresh rechecks it.
+		state.rebuildRemoteRows()
 		view.serial++
 		view.loading, view.failed, view.status = false, true, m.RemoteErrNoDocker
 		return
 	}
+	if state.restoreRemoteTab(view.tab) {
+		state.rebuildRemoteRows()
+		state.updateRemoteSnapshotStatus()
+		return
+	}
+	state.rebuildRemoteRows()
 	state.refreshRemoteTools()
+}
+
+// restoreRemoteTab puts a tab's last read back into the view and reports
+// whether the tab has been read at all.
+func (state *State) restoreRemoteTab(tab remoteTab) bool {
+	view := &state.remote
+	cache := &view.tabCache[tab]
+	view.loading = false
+	view.procs, view.containers, view.compose, view.resources = cache.procs, cache.containers, cache.compose, cache.resources
+	view.containerUsage, view.containerUsageError = cache.containerUsage, cache.containerUsageError
+	view.processesTruncated, view.commandsTruncated = cache.processesTruncated, cache.commandsTruncated
+	view.collectedAt, view.stale = cache.collectedAt, cache.stale
+	view.needsPrivilege = cache.needsPrivilege
+	view.failed, view.status = cache.failed, cache.status
+	return cache.attempted
+}
+
+// storeRemoteTab keeps the read the view now shows, so switching away and back
+// does not run it again.
+func (state *State) storeRemoteTab(tab remoteTab) {
+	view := &state.remote
+	view.tabCache[tab] = remoteTabCache{
+		attempted: true, procs: view.procs, containers: view.containers,
+		containerUsage: view.containerUsage, containerUsageError: view.containerUsageError,
+		compose: view.compose, resources: view.resources,
+		processesTruncated: view.processesTruncated, commandsTruncated: view.commandsTruncated,
+		collectedAt: view.collectedAt, stale: view.stale, needsPrivilege: view.needsPrivilege,
+		failed: view.failed, status: view.status,
+	}
+}
+
+// bindsEngine reports whether the tab's read runs more than one container
+// command: the containers and their usage sample, or a network listing and the
+// inspect that adds each subnet. Those reads resolve the engine once; a tab
+// that runs a single command keeps it inline, which stays one command.
+func (tab remoteTab) bindsEngine() bool {
+	return tab == remoteContainers || tab == remoteNetworks
 }
 
 // kind is the Docker object kind of an images, volumes or networks tab.
@@ -251,6 +317,9 @@ type remoteToolsView struct {
 	collectedAt                           time.Time
 	stale                                 bool
 	snapshotStatus                        string
+	// tabCache is each tab's last completed read, so switching back shows the
+	// listing instead of reading it again.
+	tabCache [6]remoteTabCache
 
 	loading  bool
 	noDocker bool
@@ -712,17 +781,35 @@ func (state *State) refreshRemoteTools() {
 			usageErr   error
 			err        error
 		)
-		if kind, isResource := tab.kind(); isResource {
-			resources, err = remotetools.Resources(ctx, runner, kind)
-		} else if tab == remoteCompose {
-			compose, err = remotetools.Compose(ctx, runner)
-		} else if tab == remoteProcesses {
-			snapshot, err = remotetools.ReadSafeProcessSnapshot(ctx, runner, key)
-			procs = snapshot.Processes
-		} else {
-			containers, err = remotetools.Containers(ctx, runner)
-			if err == nil {
-				usages, usageErr = remotetools.ContainerUsages(ctx, runner)
+		// A read that runs several container commands resolves the engine once,
+		// instead of running the discovery chain — and on a WSL distribution
+		// whose Docker Desktop CLI reaches no engine, two failed version probes —
+		// before each one.
+		if tab.bindsEngine() {
+			runner, _, err = remotetools.ResolveEngine(ctx, runner)
+		}
+		if err == nil {
+			if kind, isResource := tab.kind(); isResource {
+				resources, err = remotetools.Resources(ctx, runner, kind)
+			} else if tab == remoteCompose {
+				compose, err = remotetools.Compose(ctx, runner)
+			} else if tab == remoteProcesses {
+				snapshot, err = remotetools.ReadSafeProcessSnapshot(ctx, runner, key)
+				procs = snapshot.Processes
+			} else {
+				// The list and its usage sample are independent commands; one
+				// stats sample can take seconds, so both are read at once.
+				var waiting sync.WaitGroup
+				waiting.Add(2)
+				go func() {
+					defer waiting.Done()
+					containers, err = remotetools.Containers(ctx, runner)
+				}()
+				go func() {
+					defer waiting.Done()
+					usages, usageErr = remotetools.ContainerUsages(ctx, runner)
+				}()
+				waiting.Wait()
 			}
 		}
 		collectedAt := time.Now()
@@ -741,6 +828,7 @@ func (state *State) refreshRemoteTools() {
 				view.stale = !view.collectedAt.IsZero()
 				state.updateRemoteSnapshotStatus()
 				state.rebuildRemoteRows()
+				state.storeRemoteTab(tab)
 				return
 			}
 			view.collectedAt, view.stale = collectedAt, false
@@ -781,6 +869,7 @@ func (state *State) refreshRemoteTools() {
 			if view.note != "" {
 				view.status, view.note = view.note+" "+view.status, ""
 			}
+			state.storeRemoteTab(tab)
 		})
 	}()
 }
@@ -915,7 +1004,9 @@ func (state *State) runContainerTerminalAction(
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
 		defer cancel()
 		var command string
-		runtime, err := remotetools.DetectRuntime(ctx, runner)
+		// A container action may inspect and try several shells; resolve the
+		// engine once for all of them instead of once per command.
+		runner, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		if err == nil {
 			command, err = build(ctx, runner, runtime)
 		}

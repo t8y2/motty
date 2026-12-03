@@ -11,6 +11,10 @@ var (
 
 func (state *State) toggleDashboardMatches() {
 	groups, _, _ := state.dashboardPickerGroups()
+	selected := make(map[string]bool, len(state.dashboard.editor.selected))
+	for _, id := range state.dashboard.editor.selected {
+		selected[id] = true
+	}
 	matching := make(map[string]bool)
 	var missing []string
 	for _, group := range groups {
@@ -19,7 +23,7 @@ func (state *State) toggleDashboardMatches() {
 				continue
 			}
 			matching[host.CatalogID] = true
-			if !slices.Contains(state.dashboard.editor.selected, host.CatalogID) {
+			if !selected[host.CatalogID] {
 				missing = append(missing, host.CatalogID)
 			}
 		}

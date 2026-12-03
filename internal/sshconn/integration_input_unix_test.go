@@ -3,6 +3,7 @@
 package sshconn
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,6 +135,72 @@ func TestInputEnvironmentProbeReadsUnexportedShellLocale(t *testing.T) {
 			if err != nil || !strings.Contains(string(output), ";input-test;other;") || !strings.Contains(string(output), "__COUNT__6") || !strings.Contains(string(output), "__VALUE__C") {
 				t.Fatalf("unexported actual shell locale was ignored or changed: %q %v", output, err)
 			}
+		})
+	}
+}
+
+func TestInputEnvironmentProbeSuppressesSetlocaleWarnings(t *testing.T) {
+	bin := t.TempDir()
+	stubLocale := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-a\" ]; then\n" +
+		"    printf 'motty_missing_locale.UTF-8\\nPOSIX\\n'\n" +
+		"    exit 0\n" +
+		"fi\n" +
+		"if [ \"$1\" = \"charmap\" ]; then\n" +
+		"    case \"${LC_ALL-}\" in\n" +
+		"        POSIX) printf 'UTF-8\\n' ;;\n" +
+		"        *) printf 'GBK\\n' ;;\n" +
+		"    esac\n" +
+		"    exit 0\n" +
+		"fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "locale"), []byte(stubLocale), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"/bin/bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			program, err := exec.LookPath(name)
+			if err != nil {
+				t.Skipf("shell unavailable: %v", err)
+			}
+			t.Run("missing_candidate", func(t *testing.T) {
+				script := strings.ReplaceAll(inputEnvironmentFunction, "__MOTTY_INPUT_TOKEN__", "input-test") + "\n__motty_input_report\n"
+				command := exec.Command(program, "-c", script)
+				home := t.TempDir()
+				command.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "LC_ALL=C", "HOME=" + home, "ZDOTDIR=" + home}
+				var stdout, stderr bytes.Buffer
+				command.Stdout = &stdout
+				command.Stderr = &stderr
+				if err := command.Run(); err != nil {
+					t.Fatalf("probe failed: %v (stdout=%q stderr=%q)", err, stdout.String(), stderr.String())
+				}
+				if stderr.Len() != 0 {
+					t.Fatalf("expected no stderr warnings while probing unavailable locales, got: %q", stderr.String())
+				}
+				if !strings.Contains(stdout.String(), ";input-test;other;POSIX\a") {
+					t.Fatalf("expected probe to resolve fallback UTF-8 candidate, got stdout=%q", stdout.String())
+				}
+			})
+			t.Run("invalid_session_locale", func(t *testing.T) {
+				script := "unset LC_ALL LANG\n{ LC_CTYPE=motty_missing_locale.UTF-8; } 2>/dev/null\n" +
+					strings.ReplaceAll(inputEnvironmentFunction, "__MOTTY_INPUT_TOKEN__", "input-test") + "\n__motty_input_report\n"
+				command := exec.Command(program, "-c", script)
+				home := t.TempDir()
+				command.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + home, "ZDOTDIR=" + home}
+				var stdout, stderr bytes.Buffer
+				command.Stdout = &stdout
+				command.Stderr = &stderr
+				if err := command.Run(); err != nil {
+					t.Fatalf("probe failed: %v (stdout=%q stderr=%q)", err, stdout.String(), stderr.String())
+				}
+				if stderr.Len() != 0 {
+					t.Fatalf("expected no stderr warnings for invalid session locale, got: %q", stderr.String())
+				}
+				if !strings.Contains(stdout.String(), ";input-test;other;POSIX\a") {
+					t.Fatalf("expected probe to resolve fallback UTF-8 candidate, got stdout=%q", stdout.String())
+				}
+			})
 		})
 	}
 }

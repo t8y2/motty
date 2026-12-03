@@ -12,7 +12,7 @@ import (
 	"motty/internal/remotetools"
 )
 
-var remoteColumnCounts = [...]int{remoteProcesses: 6, remoteContainers: 7, remoteImages: 4, remoteVolumes: 3, remoteNetworks: 4, remoteCompose: 3}
+var remoteColumnCounts = [...]int{remoteProcesses: 6, remoteContainers: 7, remoteImages: 4, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
 
 func remoteTableHeaderID(tab remoteTab, column int) gfx.ID {
 	if tab == remoteProcesses {

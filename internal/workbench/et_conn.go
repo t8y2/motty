@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"motty/internal/buildinfo"
 	"motty/internal/et"
 	"motty/internal/i18n"
 	"motty/internal/sshconn"
@@ -102,8 +103,12 @@ func launchET(dial func(context.Context) (net.Conn, error), viaJump bool) bootLa
 			ID:      match[1],
 			Passkey: match[2],
 			Size:    et.Size{Cols: boot.cols, Rows: boot.rows},
-			Env:     []et.Environment{{Name: "COLORTERM", Value: "truecolor"}},
-			Notify:  boot.notify,
+			Env: []et.Environment{
+				{Name: "COLORTERM", Value: "truecolor"},
+				{Name: "TERM_PROGRAM", Value: buildinfo.TerminalProgram},
+				{Name: "TERM_PROGRAM_VERSION", Value: buildinfo.Version},
+			},
+			Notify: boot.notify,
 		})
 		if err != nil {
 			var netErr net.Error
@@ -149,6 +154,8 @@ func (session etSession) shell(size termsize.Size, _ func(), _ i18n.ToolsMessage
 type etShell struct{ client *et.Client }
 
 func (shell *etShell) Drain(dst []byte) []byte { return shell.client.Drain(dst) }
+
+func (shell *etShell) WatchOutput(fn func()) { shell.client.WatchOutput(fn) }
 
 func (shell *etShell) Write(p []byte) bool { return shell.client.Write(p) }
 

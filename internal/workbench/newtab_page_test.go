@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 func newTabState(t *testing.T) *State {
@@ -177,4 +180,99 @@ func TestNewTabPageClicksThroughTheDriver(t *testing.T) {
 	if !ok || !session.isLocal() {
 		t.Fatalf("active session = %+v, want the local terminal the row opened", session)
 	}
+}
+
+// A pane is most often given a machine already at hand: the hosts with a live
+// connection come first on the page, wherever they sit in the host list.
+func TestNewTabPageListsHostsWithALiveConnectionFirst(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	if len(state.hosts) < 2 {
+		t.Skip("needs two hosts")
+	}
+	live := state.hosts[len(state.hosts)-1]
+	state.selectedHostID = live.ID
+	fake := connect(t, state, world)
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.term.live = true
+
+	openEmptyTab(state)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if host, ok := state.newTabHost(0); !ok || host.ID != live.ID {
+		t.Fatalf("first row = %+v, want the connected host %d", host, live.ID)
+	}
+	before := len(world.conns)
+	newTabClick(t, state, hitNewTabHostList.At(0))
+	chosen, _ := state.sessionByIDPointer(state.activeSessionID)
+	if len(world.conns) != before+1 || chosen == nil || chosen.HostID != live.ID {
+		t.Fatalf("choosing the first row connected host %v, want %d", chosen, live.ID)
+	}
+}
+
+// Another host for a split is chosen in the new pane, so splitting that way
+// connects nothing and leaves the pane showing where it can connect.
+func TestSplitToOtherHostLeavesAnEmptyPane(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	connect(t, state, world)
+	before := len(world.conns)
+	state.splitToOtherHost(layoutcore.Horizontal)
+	if len(world.conns) != before || len(state.panes) != 2 {
+		t.Fatalf("dials %d -> %d, panes %d: want an empty second pane and no new connection", before, len(world.conns), len(state.panes))
+	}
+	var empty int
+	for _, pane := range state.panes {
+		if pane.SessionID == 0 {
+			empty++
+		}
+	}
+	if empty != 1 {
+		t.Fatalf("%d empty panes, want 1", empty)
+	}
+}
+
+// The empty pane's bar is chrome, not glass: the picture behind the terminals
+// must not show through the "New Tab" header of a pane split to another host.
+func TestEmptyPaneBarStaysOpaqueOverTheBackgroundPicture(t *testing.T) {
+	picked := filepath.Join(t.TempDir(), "wall.png")
+	writePNG(t, picked, 400, 200)
+	state, _ := backgroundTestState(t, picked)
+	state.Click(hitBgChoose)
+	waitFor(t, state, state.backgroundOn)
+	inTerminal(t, state)
+	state.splitToOtherHost(layoutcore.Horizontal)
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if _, ok := backdropOf(&canvas); !ok {
+		t.Fatal("the picture is not on screen behind the terminals")
+	}
+	frame := state.workspacePixelBounds(size)
+	var bar gfx.Rect
+	found := false
+	for _, pane := range state.Panes(nil) {
+		if pane.SessionID != 0 {
+			continue
+		}
+		bounds := pixelBounds(frame, pane.Bounds)
+		bar = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: infoBarHeight}
+		found = true
+	}
+	if !found {
+		t.Fatal("no empty pane after splitting to another host")
+	}
+	for _, rectangle := range canvas.Rectangles() {
+		if rectangle.Color.Alpha < 1 {
+			continue
+		}
+		b := rectangle.Bounds
+		if b.X <= bar.X+0.5 && b.Y <= bar.Y+0.5 &&
+			b.X+b.Width >= bar.X+bar.Width-0.5 && b.Y+b.Height >= bar.Y+bar.Height-0.5 {
+			return
+		}
+	}
+	t.Fatalf("no opaque ground under the empty pane's bar %+v", bar)
 }

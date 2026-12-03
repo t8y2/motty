@@ -18,7 +18,6 @@ var (
 	ErrDisconnected           = errors.New("disconnected by server")
 	ErrNotConnected           = errors.New("not connected")
 	ErrReconnectFailed        = errors.New("reconnect failed")
-	ErrHeartbeatTimeout       = errors.New("heartbeat timeout")
 	ErrMonitorPrimaryCount    = errors.New("exactly one primary monitor required")
 	ErrMonitorPrimaryPosition = errors.New("primary monitor must be at position (0,0)")
 	ErrCertificateRejected    = errors.New("server certificate not accepted")

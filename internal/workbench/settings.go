@@ -715,6 +715,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsSFTPRenameOnClick:
+		state.sftpRenameOnClick = !state.sftpRenameOnClick
+		changed = true
 	case hitSettingsOutputAlerts:
 		state.backgroundOutputAlerts = !state.backgroundOutputAlerts
 		state.clearOutputAlerts()
@@ -723,10 +726,22 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
 		changed = state.setVerticalTabsGrouping(!state.verticalTabs.grouping)
+	case hitSettingsHorizontalTabWidthDown:
+		changed = state.setHorizontalTabWidth(int(state.horizontalTabMaxWidth()) - horizontalTabWidthStep)
+	case hitSettingsHorizontalTabWidthReset:
+		changed = state.setHorizontalTabWidth(horizontalTabWidthDefault)
+	case hitSettingsHorizontalTabWidthUp:
+		changed = state.setHorizontalTabWidth(int(state.horizontalTabMaxWidth()) + horizontalTabWidthStep)
 	case hitSettingsAppearanceFollowTerminal:
 		state.appearanceFollowTerminal = !state.appearanceFollowTerminal
 		state.rebuildTerminalLook()
 		state.invalidateRemoteToolsWindows()
+		changed = true
+	case hitD3D11LowMemoryUploads:
+		if !state.options.D3D11Renderer {
+			return false
+		}
+		state.d3d11LowMemoryUploads = !state.d3d11LowMemoryUploads
 		changed = true
 	case hitSettingsTextSizeDown:
 		changed = state.setInterfaceTextSize(state.interfaceTextSize - interfaceTextSizeStep)
@@ -740,6 +755,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = state.setTerminalFontSize(state.terminalFontSize + 1)
 	case hitSettingsFontSizeReset:
 		changed = state.setTerminalFontSize(terminalFontSizeDefault)
+	case hitSettingsPasteLineDelayValue:
+		state.beginPasteLineDelayEdit()
 	case hitSettingsScrollbackMinus:
 		changed = state.stepTerminalScrollback(-terminalScrollbackStep)
 	case hitSettingsScrollbackPlus:
@@ -868,6 +885,10 @@ func (state *State) settingsTabOrientationLabel(orientation tabOrientation) stri
 	return state.messages.SettingsTabsHorizontal
 }
 
+func (state *State) horizontalTabWidthLabel() string {
+	return strconv.Itoa(int(state.horizontalTabMaxWidth())) + " px"
+}
+
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {
 	switch action {
 	case tabDoubleClickRename:
@@ -909,7 +930,6 @@ func (state *State) settingsRelaunchLabel(action relaunchAction) string {
 // binds.
 var (
 	settingsOptionChoices          = [...]terminalOptionMode{terminalOptionText, terminalOptionMeta}
-	settingsLineHeightChoices      = [...]lineHeight{lineHeightCompact, lineHeightNormal, lineHeightRoomy}
 	settingsScrollbarSizeChoices   = [...]scrollbarSize{scrollbarThin, scrollbarMedium, scrollbarWide}
 	settingsPaddingChoices         = [...]terminalPad{padCompact, padNormal, padRoomy}
 	settingsGutterChoices          = [...]terminalGutter{gutterOff, gutterNumbers, gutterTime, gutterBoth}
@@ -941,17 +961,6 @@ func (state *State) settingsScrollbarSizeLabel(size scrollbarSize) string {
 	default:
 		return state.messages.SettingsTerminalScrollbarWide
 	}
-}
-
-func (state *State) settingsLineHeightLabel(mode lineHeight) string {
-	m := state.messages.Tools
-	switch mode {
-	case lineHeightCompact:
-		return m.LineHeightCompact
-	case lineHeightRoomy:
-		return m.LineHeightRoomy
-	}
-	return m.LineHeightNormal
 }
 
 func (state *State) settingsPaddingLabel(pad terminalPad) string {
@@ -1082,6 +1091,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 	}
 	if state.settingsCategory == settingsTerminal {
+		if result, handled := state.stepperKey(event, &state.pasteLineDelayEdit, hitSettingsPasteLineDelayValue, state.commitPasteLineDelayEdit); handled {
+			return result, true
+		}
 		if result, handled := state.stepperKey(event, &state.scrollbackEdit, hitSettingsScrollbackValue, state.commitScrollbackEdit); handled {
 			return result, true
 		}

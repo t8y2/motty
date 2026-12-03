@@ -13,6 +13,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/vault"
+	"motty/internal/workbench"
 )
 
 func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
@@ -22,6 +23,54 @@ func TestLaunchArgumentsDropWhatTheSystemAdds(t *testing.T) {
 	}
 	if rest, background := launchArguments(nil); background || len(rest) != 0 {
 		t.Fatalf("rest %q background %v", rest, background)
+	}
+}
+
+func TestHandoffKeepsLocalDirectoryRelativeToCaller(t *testing.T) {
+	caller := t.TempDir()
+	t.Chdir(caller)
+	args := handoffArguments([]string{"--reuse-window", "--dir", "项目 A"}, false)
+	t.Chdir(t.TempDir()) // The running copy started in a different directory.
+	want := filepath.Join(caller, "项目 A")
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Directory != want || !request.ReuseWindow {
+		t.Fatalf("forwarded directory = %q, want %q", request.Directory, want)
+	}
+}
+
+func TestBackgroundLocalLaunchIsIgnoredOnStartupAndHandoff(t *testing.T) {
+	for _, args := range [][]string{
+		{"--background", "--dir", "project"},
+		{"--local-shell=pwsh", "--reuse-window", "--background", "--dir", "project"},
+	} {
+		initial, background := launchArguments(args)
+		if !background || len(initial) != 0 {
+			t.Errorf("%q on startup: background %v, requests %q", args, background, initial)
+		}
+		if got := handoffArguments(initial, background); !reflect.DeepEqual(got, []string{"--background"}) {
+			t.Errorf("%q on handoff: got %q, want only --background", args, got)
+		}
+	}
+}
+
+func TestOnlyReuseWindowRaisesTheInitialLocalWindow(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--dir", dir}, false},
+		{[]string{"--reuse-window", "--dir", dir}, true},
+		{[]string{"--background", "--reuse-window", "--dir", dir}, false},
+	} {
+		args, background := launchArguments(test.args)
+		place := placement{}
+		if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
+			place.localTerminal = &request
+		}
+		if got := place.raiseForLocalLaunch(background); got != test.want {
+			t.Errorf("%q: raise = %v, want %v", test.args, got, test.want)
+		}
 	}
 }
 

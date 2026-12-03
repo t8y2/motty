@@ -32,6 +32,7 @@ type localConn struct {
 	status            sshconn.Status
 	dir               string
 	shell             string
+	fallbackShells    []string // alternative default shells when shell is blocked by system policy
 	args              []string // the user's launch arguments for shell, frozen when the connection was made
 	startErr          error
 	wslUser           string
@@ -116,12 +117,13 @@ func (conn *localConn) proxyEnvironment() []string {
 // reporting the shell supports there.
 func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) localshell.Config {
 	shell := localshell.Config{
-		Shell: conn.shell, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
+		Shell: conn.shell, FallbackShells: conn.fallbackShells, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
 	}
 	shell.Env = conn.proxyEnvironment()
 	if config.Command != "" {
+		shell.FallbackShells = nil
 		// A container shell runs the command instead of a login shell. wsl.exe
 		// starts the distribution's /bin/sh with it, and exec leaves the
 		// terminal and its signals to the container's shell.
@@ -157,6 +159,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		// gave arguments starts as itself with them and reports no folder.
 		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil && len(conn.args) == 0 {
 			shell.Shell, shell.Args = "/bin/sh", args
+			shell.Integrated = true
 		}
 	}
 	return shell
@@ -278,18 +281,51 @@ func (state *State) openLocalTerminalWith(shell localshell.Choice) *Session {
 	return state.createHostSession(host, host.Address)
 }
 
-// localSystem is the operating system this program runs on, so the tab wears
-// the same badge a remote machine of that kind would.
-func localSystem() sshconn.RemoteSystem {
-	switch runtime.GOOS {
-	case "darwin":
-		return sshconn.SystemDarwin
-	case "windows":
-		return sshconn.SystemWindows
-	case "linux":
-		return sshconn.SystemLinux
+// defaultLocalShellFallbacks lists alternative local shells to try when the
+// automatically selected default shell is blocked by system policy (for example
+// Windows AppLocker or Software Restriction Policies blocking powershell.exe).
+// Explicit shell choices do not use fallbacks.
+func (state *State) defaultLocalShellFallbacks(primary string) []string {
+	if runtime.GOOS != "windows" {
+		return nil
 	}
-	return sshconn.SystemUnknown
+	var fallbacks []string
+	add := func(program string) {
+		program = strings.TrimSpace(program)
+		if program == "" {
+			return
+		}
+		if _, wsl := localshell.WSLDistro(program); wsl {
+			return
+		}
+		cleaned := filepath.Clean(program)
+		if primary != "" && strings.EqualFold(filepath.Clean(primary), cleaned) {
+			return
+		}
+		for _, existing := range fallbacks {
+			if strings.EqualFold(filepath.Clean(existing), cleaned) {
+				return
+			}
+		}
+		fallbacks = append(fallbacks, program)
+	}
+	for _, choice := range state.localShellMenu.shells {
+		add(choice.Path)
+	}
+	if comspec := os.Getenv("COMSPEC"); comspec != "" {
+		add(comspec)
+	} else {
+		add("cmd.exe")
+	}
+	return fallbacks
+}
+
+// localSystem is the operating system this program runs on, so the tab wears
+// the same badge a remote machine of that kind would. localshell reads this
+// machine's own files through the same systemid classification a remote probe
+// uses, so a local Deepin terminal wears Deepin's badge.
+func localSystem() sshconn.RemoteSystem {
+	return localshell.LocalSystem()
 }
 
 // sessionAddress is what a session shows as its address: user, host and port for

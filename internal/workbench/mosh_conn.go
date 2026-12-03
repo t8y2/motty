@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"motty/internal/buildinfo"
 	"motty/internal/i18n"
 	"motty/internal/mosh"
 	"motty/internal/termsize"
@@ -115,8 +116,11 @@ func (conn *moshConn) startServer(ctx context.Context, locale string) (int, stri
 		return 0, "", errMoshLocale
 	}
 	// mosh-server carries the client's terminal environment beside the locale:
-	// the remote shell is this terminal, so it draws the same 24-bit color.
-	command := "mosh-server new -c 256 -l LANG=" + locale + " -l LC_ALL=" + locale + " -l COLORTERM=truecolor"
+	// the remote shell is this terminal, so it draws the same 24-bit color and
+	// answers to the same TERM_PROGRAM.
+	command := "mosh-server new -c 256 -l LANG=" + locale + " -l LC_ALL=" + locale +
+		" -l COLORTERM=truecolor -l TERM_PROGRAM=" + buildinfo.TerminalProgram +
+		" -l TERM_PROGRAM_VERSION=" + buildinfo.Version
 	result, err := conn.inner.Exec(ctx, command, 256<<10)
 	if err != nil {
 		return 0, "", fmt.Errorf(conn.messages.MoshBootstrapFailedFmt, err)

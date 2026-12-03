@@ -76,7 +76,8 @@ func (f *fakeRepo) standard(releases, runs string) {
 	f.gh["release list --limit 50 --json tagName,isDraft,isPrerelease"] = releases
 	f.gh["run list --workflow tests.yml --commit "+headSHA+" --limit 1 --json status,conclusion,url"] = runs
 	f.files[manifestFile] = "name = \"Motty\"\nversion = \"0.1.6\"\n"
-	f.files[updateFile] = "package update\n\n// Current is the version of this build.\nconst Current = \"0.1.6\"\n"
+	f.files[versionFile] = "package buildinfo\n\n// Version is the release version of this build.\nconst Version = \"0.1.6\"\n"
+	f.files[updateFile] = "package update\n\nimport \"motty/internal/buildinfo\"\n\n// Current is the version of this build.\nconst Current = buildinfo.Version\n"
 	f.files["docs/releases/0.1.7.md"] = "Motty 0.1.7：something\n\n## 新功能\n"
 	f.git["status --porcelain"] = "?? docs/releases/0.1.7.md"
 }
@@ -96,8 +97,11 @@ func TestPrepareBumpsBothVersionFiles(t *testing.T) {
 	if got := repo.writes[manifestFile]; got != "name = \"Motty\"\nversion = \"0.1.7\"\n" {
 		t.Fatalf("manifest = %q", got)
 	}
-	if got := repo.writes[updateFile]; !strings.Contains(got, `const Current = "0.1.7"`) {
-		t.Fatalf("update = %q", got)
+	if got := repo.writes[versionFile]; !strings.Contains(got, `const Version = "0.1.7"`) {
+		t.Fatalf("buildinfo = %q", got)
+	}
+	if got := repo.writes[updateFile]; got != "" {
+		t.Fatalf("the updater file was written without a version literal in it: %q", got)
 	}
 	for _, want := range []string{"next after v0.1.6", "0.1.7 exists neither locally nor on origin", "tests for 0123456 passed"} {
 		if !strings.Contains(out.String(), want) {
@@ -204,16 +208,23 @@ func TestPrepareBlocks(t *testing.T) {
 				o.version = "0.1.6"
 				r.git["status --porcelain"] = ""
 				r.files[manifestFile] = "version = \"0.1.5\"\n"
-				r.files[updateFile] = "const Current = \"0.1.5\"\n"
+				r.files[versionFile] = "const Version = \"0.1.5\"\n"
 			},
 			want: "not newer than the last release v0.1.6",
 		},
 		{
 			name: "version files disagree",
 			mutate: func(r *fakeRepo, o *options) {
-				r.files[updateFile] = "const Current = \"0.1.5\"\n"
+				r.files[versionFile] = "const Version = \"0.1.5\"\n"
 			},
 			want: "make them agree first",
+		},
+		{
+			name: "the updater stops reading buildinfo",
+			mutate: func(r *fakeRepo, o *options) {
+				r.files[updateFile] = "const Current = \"0.1.6\"\n"
+			},
+			want: "must set `const Current = buildinfo.Version`",
 		},
 	}
 	for _, test := range tests {
@@ -273,7 +284,7 @@ func TestVersionWritersRejectMissingLines(t *testing.T) {
 	if _, err := setManifestVersion([]byte("[app]\nname = \"Motty\"\n"), "0.1.7"); err == nil {
 		t.Fatal("a manifest without a version should be refused")
 	}
-	if _, err := setUpdateVersion([]byte("package update\n"), "0.1.7"); err == nil {
-		t.Fatal("an update file without Current should be refused")
+	if _, err := setBuildVersion([]byte("package buildinfo\n"), "0.1.7"); err == nil {
+		t.Fatal("a buildinfo file without Version should be refused")
 	}
 }

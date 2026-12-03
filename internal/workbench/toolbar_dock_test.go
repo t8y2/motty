@@ -32,7 +32,7 @@ func toolbarDockViewAtScale(t *testing.T, scale float64) (*State, *headless.Sess
 	options := Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")}
 	state := newTestState(t, options)
 	state.setLanguage(i18n.Chinese)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Wake()
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); !ok || session.term == nil || session.term.shell == nil {
 		t.Fatal("local PTY did not start")
@@ -903,7 +903,7 @@ func TestToolbarLatencySwitchSharesTheSetting(t *testing.T) {
 func TestToolbarDockMovedActionFollowsTheActiveLocalSplit(t *testing.T) {
 	state, view, _ := toolbarDockView(t)
 	first := state.activeSessionID
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Wake()
 	second := state.activeSessionID
 	// Move the new terminal tab beside the first through the same docking path
@@ -934,7 +934,7 @@ func TestToolbarDockMovedActionFollowsTheActiveLocalSplit(t *testing.T) {
 func TestToolbarDockVerticalTabsSideAndBottom(t *testing.T) {
 	state, view, options := toolbarDockView(t)
 	first := state.activeSessionID
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	state.Wake()
 	firstWorkspace, firstPane, _ := state.deck.PaneForSession(layoutcore.SessionID(first))
 	secondWorkspace := state.deck.ActiveWorkspace()
@@ -1212,7 +1212,7 @@ func TestToolbarDockZoneSelectFitsEveryLabel(t *testing.T) {
 		dir := t.TempDir()
 		state := newTestState(t, Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")})
 		state.setLanguage(language)
-		state.Click(hitLocalTerminal)
+		state.Click(hitHostsLocalTerminal)
 		state.Wake()
 		// Give the rows different zones so every label is painted.
 		for i, spec := range toolbarCatalog[toolbarTerminal] {

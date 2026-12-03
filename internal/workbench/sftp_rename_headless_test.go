@@ -65,23 +65,27 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			local := false
 			rowID := func(name string) gfx.ID {
 				t.Helper()
 				if window != nil {
-					return dualRow(t, window, false, name)
+					return dualRow(t, window, local, name)
 				}
-				index := sftpRowNameIndex(view.rows, name)
-				return sftpListRowID(t, &view.sftpFolder, index)
+				folder := view.active()
+				return sftpListRowID(t, folder, sftpRowNameIndex(folder.rows, name))
 			}
-			begin := func() {
+			begin := func(name string) {
 				t.Helper()
-				dualClickID(t, preview, rowID("notes.txt"))
+				if err := preview.Driver().Paint(); err != nil {
+					t.Fatal(err)
+				}
+				dualClickID(t, preview, rowID(name))
 				key(gfx.KeyF2)
 				rest()
 				if view.dialog != sftpDialogNone || view.rename == nil || preview.Snapshot().Focused != hitSFTPInlineRename {
 					t.Fatalf("did not focus the inline editor: focus=%v edit=%t", preview.Snapshot().Focused, view.rename != nil)
 				}
-				field, row := dualHit(t, preview, hitSFTPInlineRename), dualHit(t, preview, rowID("notes.txt"))
+				field, row := dualHit(t, preview, hitSFTPInlineRename), dualHit(t, preview, rowID(name))
 				if field.X <= row.X || field.Y < row.Y || field.Y+field.Height > row.Y+row.Height {
 					t.Fatalf("input is outside the file name row: %v within %v", field, row)
 				}
@@ -97,7 +101,7 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 			}
 			rest()
 
-			begin()
+			begin("notes.txt")
 			if err := preview.Type("改名"); err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +113,7 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 				t.Fatal("Escape did not discard the edit")
 			}
 
-			begin()
+			begin("notes.txt")
 			key(gfx.KeyEnd)
 			if err := preview.Type(strings.Repeat("-long", 32) + "-末尾"); err != nil {
 				t.Fatal(err)
@@ -152,7 +156,7 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 			}
 			key(gfx.KeyEscape)
 
-			begin()
+			begin("notes.txt")
 			if err := preview.Type("discard"); err != nil {
 				t.Fatal(err)
 			}
@@ -162,7 +166,7 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 				t.Fatal("clicking another row submitted or kept an inactive draft")
 			}
 
-			begin()
+			begin("notes.txt")
 			remote.mu.Lock()
 			remote.renameErrAt = map[string]error{"/home/test/notes.txt": errors.New("rename refused by server")}
 			remote.mu.Unlock()
@@ -175,9 +179,10 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 				t.Fatal("server error removed the original row")
 			}
 
-			begin()
+			begin("notes.txt")
 			remote.mu.Lock()
 			remote.renameErrAt = nil
+			remote.putEntryLocked("/home/test", workbenchFileInfo{name: "middle.txt"})
 			remote.mu.Unlock()
 			if err := preview.Compose("改名"); err != nil {
 				t.Fatal(err)
@@ -205,6 +210,66 @@ func TestSFTPInlineRenameThroughTheFileLists(t *testing.T) {
 			if len(toasts) < 2 || toasts[len(toasts)-2].kind != components.ToastError ||
 				toasts[len(toasts)-1].kind != components.ToastSuccess {
 				t.Fatalf("expected a failure followed by a success toast: %+v", toasts)
+			}
+
+			section := state.activeSection
+			state.activeSection = sectionSettings
+			state.Click(hitSettingsSFTPRenameOnClick)
+			state.activeSection = section
+			begin("改名.txt")
+			if err := preview.Compose("composing"); err != nil {
+				t.Fatal(err)
+			}
+			dualClickID(t, preview, rowID("docs"))
+			rest()
+			if view.rename == nil || view.busy || preview.Snapshot().Focused != hitSFTPInlineRename {
+				t.Fatal("clicking outside submitted or discarded an unfinished composition")
+			}
+			view.rename.editor.Unmark()
+			key(gfx.KeyEscape)
+			begin("改名.txt")
+			if err := preview.Type("clicked"); err != nil {
+				t.Fatal(err)
+			}
+			dualClickID(t, preview, rowID("docs"))
+			wait(func() bool { return !view.busy })
+			if sftpRowNameIndex(view.rows, "clicked.txt") < 0 || sftpRowNameIndex(view.rows, "改名.txt") >= 0 {
+				t.Fatal("clicking outside with click-to-confirm enabled did not rename the file")
+			}
+			if count, selected := selectedSFTP(view); count != 1 || selected.Name != "docs" {
+				t.Fatalf("remote rename replaced the clicked selection with %d items, %q", count, selected.Name)
+			}
+			begin("clicked.txt")
+			if err := preview.Type("zzz"); err != nil {
+				t.Fatal(err)
+			}
+			before := sftpRowNameIndex(view.rows, "middle.txt")
+			dualClickID(t, preview, rowID("middle.txt"))
+			wait(func() bool { return !view.busy && sftpRowNameIndex(view.rows, "zzz.txt") >= 0 })
+			if count, selected := selectedSFTP(view); count != 1 || selected.Name != "middle.txt" || sftpRowNameIndex(view.rows, "middle.txt") == before {
+				t.Fatal("remote rename lost the clicked file when sorting moved it")
+			}
+
+			local = true
+			dir := localFixture(t)
+			if window == nil {
+				openLocalPane(t, state, session, dir)
+			} else {
+				if err := state.listLocal(view, dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			begin("report.txt")
+			if err := preview.Type("zzz"); err != nil {
+				t.Fatal(err)
+			}
+			// Renaming report.txt to zzz.txt moves Zeta.txt into the previous
+			// row. The click still names Zeta.txt after the list is sorted.
+			before = sftpRowNameIndex(view.lfolder.rows, "Zeta.txt")
+			dualClickID(t, preview, rowID("Zeta.txt"))
+			rest()
+			if sftpRowNameIndex(view.lfolder.rows, "Zeta.txt") == before || !localRowSelected(view, "Zeta.txt") || localRowSelected(view, "zzz.txt") {
+				t.Fatal("local rename selected the new occupant of the clicked row")
 			}
 		})
 	}

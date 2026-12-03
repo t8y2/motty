@@ -109,6 +109,13 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 			w.initialLocal = source.files.lfolder.path
 		}
 	}
+	// Opened from a terminal, the remote side starts where the shell is, as
+	// the docked panel does when it opens. The docked panel's folder is only
+	// a stand-in: it is stale while that panel shows its local side, was
+	// browsed away or was never opened.
+	if directory, ok := state.followedTerminalDirectory(source); ok {
+		w.initialRemote = directory
+	}
 	if state.sftpWindows == nil {
 		state.sftpWindows = make(map[uint32]*sftpWindow)
 	}

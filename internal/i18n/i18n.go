@@ -285,6 +285,8 @@ type Messages struct {
 	SettingsTerminalScrollbarWide          string
 	SettingsTransparency                   string
 	SettingsTransparencyDescription        string
+	SettingsD3D11Memory                    string
+	SettingsD3D11MemoryDescription         string
 	SettingsCorners                        string
 	SettingsCornersRounded                 string
 	SettingsCornersSquare                  string
@@ -301,8 +303,12 @@ type Messages struct {
 	SettingsInterfaceFontDefault           string
 	SettingsInterfaceFontUnsupportedFmt    string
 	SettingsOutputAlerts                   string
+	SettingsFileRenameOnClick              string
+	SettingsFileRenameOnClickDescription   string
 	SettingsOutputAlertsDescription        string
 	SettingsTabOrientation                 string
+	SettingsHorizontalTabWidth             string
+	SettingsHorizontalTabWidthDescription  string
 	SettingsTabDoubleClick                 string
 	SettingsTabDoubleClickNone             string
 	SettingsTabsHorizontal                 string
@@ -398,6 +404,10 @@ type Messages struct {
 	SettingsConnectionReconnectOff         string
 	SettingsConnectionReconnectThree       string
 	SettingsConnectionReconnectForever     string
+	SettingsCloseOnEnd                     string
+	SettingsCloseOnEndKeep                 string
+	SettingsCloseOnEndClean                string
+	SettingsCloseOnEndAlways               string
 	SettingsShare                          string
 	SettingsShareDescription               string
 	ConnShareRefusedFmt                    string
@@ -524,6 +534,7 @@ type Messages struct {
 	ShortcutPreviousTab                  string
 	ShortcutTabNumber                    string
 	ShortcutClearScreen                  string
+	ShortcutSelectAll                    string
 	RecordingStart                       string
 	RecordingStop                        string
 	RecordingExport                      string
@@ -822,6 +833,7 @@ type Messages struct {
 	PaneNext            string
 	PaneSplitHorizontal string
 	PaneSplitVertical   string
+	PaneSplitOtherHost  string
 	PaneMaximize        string
 	PaneRestore         string
 	PaneMaximizeToggle  string
@@ -881,6 +893,7 @@ type Messages struct {
 	HostKeyForget                  string
 	HostKeyForgetHint              string
 	PasswordTitle                  string
+	VerificationTitle              string // a keyboard-interactive round with no password question
 	PasswordDescription            string
 	PasswordLabel                  string
 	PasswordHint                   string

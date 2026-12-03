@@ -102,6 +102,22 @@ func TestSFTPWindowQueuePreview(t *testing.T) {
 				}
 			}
 			save("-details")
+			const completedID = 1
+			completed := dualHit(t, view, sftpWindowQueueRows.At(completedID))
+			if err := view.Move(completed.X+20, completed.Y+completed.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Wait(transferDetailDelay + 40*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			for elapsed := time.Duration(0); elapsed <= transferDetailDelay+transferDetailLinger; elapsed += 40 * time.Millisecond {
+				if _, ok := findSnapshotHit(view.Snapshot(), hitSFTPQueueDetails); !ok || w.ui.queueDetails.showing != completedID {
+					t.Fatalf("completed download details disappeared with the pointer still on its name after %v", elapsed)
+				}
+				if err := view.Wait(40 * time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := view.Move(4, 4); err != nil {
 				t.Fatal(err)
 			}

@@ -34,8 +34,9 @@ func (c *captureProvider) Stream(ctx context.Context, req llm.Request) (<-chan l
 	return out, nil
 }
 
-func (c *captureProvider) Models(ctx context.Context) ([]string, error) {
-	return []string{"o3-mini", "gpt-4o"}, nil
+// Models returns the model IDs used by reasoning tests.
+func (c *captureProvider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
+	return []llm.ModelInfo{{ID: "o3-mini"}, {ID: "gpt-4o"}}, nil
 }
 
 func TestAIReasoningInferenceAndEffectiveEffort(t *testing.T) {

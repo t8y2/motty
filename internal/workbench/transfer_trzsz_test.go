@@ -72,7 +72,10 @@ func (s *trzszScript) write(p []byte) {
 	case !s.sending && s.step == 4 && strings.HasPrefix(line, "#SUCC:"):
 		s.say("#DATA:" + trzsz.EncodeText([]byte("hello")) + "\n")
 		if s.stall {
-			s.step = 5
+			// The acknowledgement of this data is not answered, so the transfer
+			// stays running. Replies are read as soon as they are written, so
+			// leaving the next step armed would finish the file in the same turn.
+			s.step = 0
 			return
 		}
 		s.step = 5

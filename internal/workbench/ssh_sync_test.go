@@ -110,7 +110,7 @@ func (state *State) hostByLabel(label string) (Host, bool) {
 func TestSSHSyncOffTouchesNothing(t *testing.T) {
 	state, path := newSyncState(t, "Host mine\n    HostName mine.example\n")
 	addSyncHost(t, state, "web", "web.example", "deploy", 22)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	if len(state.hosts) != 1 || readSyncFile(t, path) != "Host mine\n    HostName mine.example\n" {
 		t.Fatalf("hosts=%+v file=%q", state.hosts, readSyncFile(t, path))
 	}
@@ -177,7 +177,7 @@ func TestSSHSyncCarriesEditsBothWays(t *testing.T) {
 	// A change made in the file, and a new host there, come in at the next click.
 	writeSyncFile(t, path, strings.Replace(readSyncFile(t, path), "web2.example", "web3.example", 1)+"\nHost extra\n    HostName extra.example\n    User root\n")
 	state.sshSync.checked = time.Time{}
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	if web := syncedHost(t, state, "web"); web.Address != "web3.example" || web.Port != 2200 {
 		t.Fatalf("web after the file changed = %+v", web)
 	}
@@ -186,6 +186,27 @@ func TestSSHSyncCarriesEditsBothWays(t *testing.T) {
 	}
 	if got := state.sshSync.result; !strings.Contains(got, "SSH config") {
 		t.Fatalf("result = %q", got)
+	}
+}
+
+// What a server reports about itself belongs to that server. When the file
+// moves a synced alias to another destination, the old answer describes the
+// server that used to be there, so the badge waits for the next connection.
+func TestSSHSyncForgetsTheOldServerWhenAnAliasMoves(t *testing.T) {
+	state, path := newSyncState(t, "Host mine\n    HostName mine.example\n    User me\n")
+	enableSync(t, state)
+	editSyncHost(t, state, "mine", func(host *Host) {
+		host.System = sshconn.SystemLinux
+		host.ProbesAnswered = true
+	})
+	writeSyncFile(t, path, strings.Replace(readSyncFile(t, path), "mine.example", "other.example", 1))
+	state.syncSSHConfig(true)
+	mine := syncedHost(t, state, "mine")
+	if mine.Address != "other.example" {
+		t.Fatalf("the file's new destination did not reach the host: %+v", mine)
+	}
+	if mine.System != sshconn.SystemUnknown || mine.ProbesAnswered {
+		t.Fatalf("the host kept what the old server reported: system=%v probes=%v", mine.System, mine.ProbesAnswered)
 	}
 }
 

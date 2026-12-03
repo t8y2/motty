@@ -236,6 +236,16 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
 		}
 	}
+	if entity.kind == "note" {
+		if notes, ok := value.([]savedNote); ok {
+			return appendNoteEntries(entries, nil, base, defaults, notes, nextOrd)
+		}
+	}
+	if entity.kind == "note-folder" {
+		if folders, ok := value.([]savedNoteFolder); ok {
+			return appendNoteFolderEntries(entries, nil, base, defaults, folders, nextOrd)
+		}
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, nextOrd, err
@@ -297,7 +307,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.System == right.System && left.ProbesAnswered == right.ProbesAnswered &&
 		left.Protocol == right.Protocol && left.Encoding == right.Encoding &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
-		left.Terminal == right.Terminal &&
+		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
 		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace &&
 		sameSavedProxy(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
@@ -313,7 +323,8 @@ func sameSavedHost(left, right savedHost) bool {
 		slices.Equal(left.RemoteLogPaths, right.RemoteLogPaths) &&
 		left.ViaSSH == right.ViaSSH && left.Clipboard == right.Clipboard && left.Console == right.Console &&
 		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors &&
-		left.StandardSecurity == right.StandardSecurity && left.LegacyTLS == right.LegacyTLS &&
+		left.StandardSecurity == right.StandardSecurity && left.TLSOnly == right.TLSOnly && left.LegacyTLS == right.LegacyTLS &&
+		left.RawNTLM == right.RawNTLM && left.NoH264 == right.NoH264 &&
 		left.Chromeless == right.Chromeless &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&

@@ -221,9 +221,7 @@ func (state *State) editableHostRow(target gfx.ID) (Host, bool) {
 		if target.Scope() != hitNewTabHostList {
 			return state.hostsPanelHostFromHit(target)
 		}
-		if index := item(target); index < len(state.hosts) {
-			return state.hosts[index], true
-		}
+		return state.newTabHost(item(target))
 	} else if state.activeSection == sectionHosts && !state.hostSort.enabled {
 		return state.hostForRow(target)
 	}
@@ -337,12 +335,14 @@ func (state *State) submitHostDialog() {
 	candidate := state.editor.host(candidateID)
 	if previous != nil {
 		candidate.CatalogID = previous.CatalogID
-		if !candidate.isWSL() && !previous.isWSL() {
-			candidate.System = previous.System
-		}
-		// What a server did is a fact about that server: another address or
-		// port is not it.
-		if candidate.Protocol == previous.Protocol && candidate.Address == previous.Address && candidate.Port == previous.Port {
+		// What a server is and did is a fact about that server: another
+		// address or port is not it. A host that now points somewhere else
+		// keeps no system badge until the new endpoint answers, and starts
+		// over with what it has learned about probes.
+		if sameDestination(candidate, *previous) {
+			if !candidate.isWSL() && !previous.isWSL() {
+				candidate.System = previous.System
+			}
 			candidate.ProbesAnswered = previous.ProbesAnswered
 		}
 	} else {
@@ -803,6 +803,11 @@ func (state *State) isHostDialogKeyLost() bool {
 	return state.dialogError != "" && (state.dialogError == state.editor.keyLostError || state.dialogError == state.hostPasswordSaveError(vault.ErrKeyLost))
 }
 
+// hostErrorInBody reports whether the dialog's error lies in the form's body
+// rather than the footer: the key-lost one, which carries the vault's "forget
+// all" button under its text. Every other error is the footer's status line.
+func (state *State) hostErrorInBody() bool { return state.isHostDialogKeyLost() }
+
 func (state *State) hostIndex(id uint32) int {
 	for index := range state.hosts {
 		if state.hosts[index].ID == id {
@@ -1097,6 +1102,7 @@ func (state *State) applyHostGroup(group string) bool {
 }
 
 func (state *State) hostDataChanged() {
+	state.indexHosts()
 	state.reconcileDashboard()
 	state.sshSyncMark()
 	state.visible = nil

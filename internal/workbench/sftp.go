@@ -33,11 +33,11 @@ type sftpRow struct {
 	entry                sftpclient.Entry
 	sortName             string
 	selected             bool
-	cells                [5]string
-	icon                 *gfx.Icon     // the file-type glyph, chosen when the listing arrives
-	mono                 bool          // the glyph has no colors of its own and is tinted
-	appIcon              *fileIconSlot // the system's icon for a local application bundle, once it has answered
-	typeIcon             *fileIconSlot // the system's icon for this file type, shared by every row with the extension
+	cells                [1 + sftpColumnCount]string // selection mark followed by display columns
+	icon                 *gfx.Icon                   // the file-type glyph, chosen when the listing arrives
+	mono                 bool                        // the glyph has no colors of its own and is tinted
+	appIcon              *fileIconSlot               // the system's icon for a local application bundle, once it has answered
+	typeIcon             *fileIconSlot               // the system's icon for this file type, shared by every row with the extension
 	hidden               bool
 	matchStart, matchEnd int // byte range highlighted by the current folder filter
 	// where is the folder a search result is in, relative to where the search
@@ -274,6 +274,7 @@ type sftpView struct {
 	dialogError           string
 	dialogErrorSelection  ui.TextSelectionState // what the user selected of dialogError, to copy it
 	moveAfterRename       bool
+	keepRenameSelection   bool
 	moveTargetDir         string
 	panelDrag             sftpPanelDrag
 	deferredPanelListings [2]func()
@@ -580,6 +581,12 @@ func (state *State) clickSFTP(id gfx.ID) {
 	}
 	if view.bookmarksOpen {
 		sftpPlaceBrowser{owner: state, session: session, view: view}.clickDirectoryPlace(id)
+		return
+	}
+	if id == hitSFTPCopyName {
+		if err := state.copySFTPNames(view.active()); err != nil {
+			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
+		}
 		return
 	}
 	if id == hitSFTPCopyPath {
@@ -1774,17 +1781,14 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 		return target
 	}
 	directoryPath, name := filepath.Split(target)
-	extension := ""
-	stem := name
-	if !directory {
-		extension = filepath.Ext(name)
-		stem = strings.TrimSuffix(name, extension)
-		if stem == "" {
-			stem, extension = name, ""
-		}
-	}
 	for attempt := 1; attempt <= 1000; attempt++ {
-		candidate := filepath.Join(directoryPath, fmt.Sprintf("%s (%d)%s", stem, attempt, extension))
+		var copyName string
+		if directory {
+			copyName = fmt.Sprintf("%s (%d)", name, attempt)
+		} else {
+			copyName = sftpclient.NumberedCopyName(name, attempt)
+		}
+		candidate := filepath.Join(directoryPath, copyName)
 		if free(candidate) {
 			taken[strings.ToLower(filepath.Clean(candidate))] = true
 			return candidate
@@ -1796,6 +1800,15 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 
 func (state *State) uploadSFTP(view *sftpView) {
 	localPaths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
+	state.queuePickedSFTPUploads(view, localPaths, err, false)
+}
+
+func (state *State) uploadSFTPDirectory(view *sftpView) {
+	localPaths, err := state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
+	state.queuePickedSFTPUploads(view, localPaths, err, true)
+}
+
+func (state *State) queuePickedSFTPUploads(view *sftpView, localPaths []string, err error, recursive bool) {
 	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
 		return
 	}
@@ -1803,21 +1816,17 @@ func (state *State) uploadSFTP(view *sftpView) {
 		view.status = state.messages.SFTPUploadCanceled
 		return
 	}
+	var firstError string
 	for _, localPath := range localPaths {
-		state.queueSFTPUpload(view, localPath, false)
+		if id := state.queueSFTPUpload(view, localPath, recursive); id == 0 && firstError == "" {
+			firstError = view.errorText
+		}
 	}
+	view.errorText = firstError
 }
 
-func (state *State) uploadSFTPDirectory(view *sftpView) {
-	localPath, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
-	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
-		return
-	}
-	state.queueSFTPUpload(view, localPath, true)
-}
-
-func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) {
-	state.queueSFTPUploadTo(view, localPath, recursive, view.path)
+func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) uint64 {
+	return state.queueSFTPUploadTo(view, localPath, recursive, view.path)
 }
 
 // queueSFTPUploadTo uploads localPath into the server's folder remoteDir.
@@ -3140,6 +3149,7 @@ func (state *State) pumpSFTP(session *Session) {
 					state.fileOpenNotice(view.detached, state.messages.SFTPRename, state.formatSFTPError(result.Err), components.ToastError)
 				}
 				view.moveAfterRename = false
+				view.keepRenameSelection = false
 			}
 			if result.Operation == sftpclient.OperationList && result.ListID == 0 && view.abandonedPath != "" && result.Path == view.abandonedPath {
 				// The user canceled this navigation: keep the listing they are
@@ -3255,7 +3265,7 @@ func (state *State) pumpSFTP(session *Session) {
 				if wasMove {
 					view.refreshStatus = fmt.Sprintf(state.messages.SFTPMovedFmt, result.Path, result.Destination)
 				} else {
-					if path.Dir(result.Destination) == view.path {
+					if !view.keepRenameSelection && path.Dir(result.Destination) == view.path {
 						view.reveal = sftpReveal{dir: view.path, name: path.Base(result.Destination)}
 					}
 					state.fileOpenNotice(view.detached, state.messages.SFTPRename,
@@ -3263,7 +3273,13 @@ func (state *State) pumpSFTP(session *Session) {
 				}
 				view.moveAfterRename = false
 				view.moveTargetDir = ""
-				state.listSFTP(view, view.path)
+				if view.keepRenameSelection {
+					nav := state.beginSFTPNavigation(view, false, view.path, sftpNavigationRefresh, 0)
+					state.queueSFTPListing(view, view.path, nav)
+				} else {
+					state.listSFTP(view, view.path)
+				}
+				view.keepRenameSelection = false
 				if wasMove && view.detached != nil {
 					view.detached.refreshDirectoryTreeNode(false, view.path)
 					view.detached.refreshDirectoryTreeNode(false, targetDir)
@@ -3334,7 +3350,6 @@ func prepareSFTPRows(rows []sftpRow, entries []sftpclient.Entry) []sftpRow {
 		rows = rows[:len(entries)]
 	}
 	for index, entry := range entries {
-		kind := entry.Mode.String()
 		size := formatBytes(entry.Size)
 		if entry.IsDir() {
 			size = "—"
@@ -3342,10 +3357,33 @@ func prepareSFTPRows(rows []sftpRow, entries []sftpclient.Entry) []sftpRow {
 		icon, mono := sftpFileIcon(entry)
 		rows[index] = sftpRow{
 			entry: entry, icon: icon, mono: mono, hidden: strings.HasPrefix(entry.Name, "."),
-			cells: [5]string{"", entry.Name, size, entry.ModTime.Local().Format(sftpModifiedLayout), kind},
+			cells: [1 + sftpColumnCount]string{
+				"", entry.Name, size, entry.ModTime.Local().Format(sftpModifiedLayout),
+				sftpOwnershipValue(entry.Owner, entry.UID, entry.HasOwner),
+				sftpOwnershipValue(entry.Group, entry.GID, entry.HasOwner), sftpPermissionText(entry.Mode),
+			},
 		}
 	}
 	return rows
+}
+
+// sftpPermissionText includes the special POSIX bits above the nine rwx bits.
+func sftpPermissionText(mode os.FileMode) string {
+	bits := uint32(mode.Perm())
+	if mode&os.ModeSetuid != 0 {
+		bits |= 0o4000
+	}
+	if mode&os.ModeSetgid != 0 {
+		bits |= 0o2000
+	}
+	if mode&os.ModeSticky != 0 {
+		bits |= 0o1000
+	}
+	return fmt.Sprintf("%04o", bits)
+}
+
+func (row *sftpRow) columnText(key sftpColumnKey) string {
+	return row.cells[1+key]
 }
 
 func prepareSFTPCrumbs(crumbs []sftpCrumb, remotePath string) []sftpCrumb {

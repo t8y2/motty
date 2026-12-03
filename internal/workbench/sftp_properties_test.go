@@ -29,7 +29,7 @@ func TestSinglePaneMenuSharesFileActionsPathsAndProperties(t *testing.T) {
 	ids := sftpMenuRowIDs(state.sftpMenuRows(session, view))
 	for _, id := range []gfx.ID{
 		hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink,
-		hitSFTPCopyPath, hitSFTPProperties,
+		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPProperties,
 	} {
 		if !ids[id] {
 			t.Errorf("single-pane remote menu lacks action %v", id)
@@ -46,6 +46,11 @@ func TestSinglePaneMenuSharesFileActionsPathsAndProperties(t *testing.T) {
 	state.Click(hitSFTPCopyPath)
 	if copied != "/home/test/notes.txt" {
 		t.Fatalf("copied path = %q", copied)
+	}
+	state.sftpMenu = sftpMenu{open: true, session: session.ID}
+	state.Click(hitSFTPCopyName)
+	if copied != "notes.txt" {
+		t.Fatalf("copied name = %q", copied)
 	}
 	state.sftpMenu = sftpMenu{open: true, session: session.ID}
 	state.Click(hitSFTPProperties)
@@ -74,7 +79,7 @@ func TestSinglePaneMenuSharesFileActionsPathsAndProperties(t *testing.T) {
 	openLocalPane(t, state, session, localDir)
 	clickSFTPLocalRow(t, state, view, "report.txt")
 	ids = sftpMenuRowIDs(state.sftpMenuRows(session, view))
-	for _, id := range []gfx.ID{hitSFTPNewDirectory, hitSFTPCopyPath, hitSFTPProperties} {
+	for _, id := range []gfx.ID{hitSFTPNewDirectory, hitSFTPCopyName, hitSFTPCopyPath, hitSFTPProperties} {
 		if !ids[id] {
 			t.Errorf("single-pane local menu lacks action %v", id)
 		}
@@ -85,10 +90,38 @@ func TestSinglePaneMenuSharesFileActionsPathsAndProperties(t *testing.T) {
 		t.Fatalf("copied local path = %q, want %q", copied, want)
 	}
 	state.sftpMenu = sftpMenu{open: true, session: session.ID}
+	state.Click(hitSFTPCopyName)
+	if copied != "report.txt" {
+		t.Fatalf("copied local name = %q", copied)
+	}
+	state.sftpMenu = sftpMenu{open: true, session: session.ID}
 	state.Click(hitSFTPProperties)
 	if state.modal != modalFileProperties || !state.fileProperties.local ||
 		state.fileProperties.entry.Name != "report.txt" {
 		t.Fatalf("local properties = %+v, modal = %d", state.fileProperties, state.modal)
+	}
+}
+
+func TestDualPaneMenuCopiesTheSelectedFileName(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1.25)
+	view := host.windows[0].view
+	var copied string
+	state.options.SetClipboardText = func(value string) error {
+		copied = value
+		return nil
+	}
+	dualClickID(t, view, dualRow(t, w, false, "notes.txt"))
+	var named bool
+	rows := w.windowMenuRows()
+	for i := range rows.entries[:rows.count] {
+		named = named || rows.entries[i].item.ID == hitSFTPWindowMenuCopyName
+	}
+	if !named {
+		t.Fatal("the dual-pane file menu lacks the copy file name row")
+	}
+	w.clickFileMenuAction(hitSFTPWindowMenuCopyName)
+	if copied != "notes.txt" {
+		t.Fatalf("copied name = %q", copied)
 	}
 }
 

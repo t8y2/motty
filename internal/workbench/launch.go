@@ -91,7 +91,7 @@ func launchText(args []string) (text string, link bool) {
 		strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
-		strings.HasPrefix(lower, "xftp://")
+		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
 	return text, link
 }
 
@@ -123,11 +123,19 @@ func (state *State) afterEvent(result *gfx.EventResult) {
 // runLaunches starts the requests that came in, one at a time, while no dialog
 // is in the way. It reports whether it started any.
 func (state *State) runLaunches() bool {
-	ran := len(state.launchBacklog) > 0 && state.launchReady()
+	ran := false
+	if request := state.options.InitialLocalTerminal; request != nil && !state.restorePending && state.launchReady() {
+		state.options.InitialLocalTerminal = nil
+		if !state.elevated {
+			state.openInitialLocalTerminal(*request)
+		}
+		ran = true
+	}
 	for len(state.launchBacklog) > 0 && state.launchReady() {
 		args := state.launchBacklog[0]
 		state.launchBacklog = slices.Delete(state.launchBacklog, 0, 1)
 		state.openLaunch(args)
+		ran = true
 	}
 	return ran
 }
@@ -137,6 +145,20 @@ func (state *State) launchReady() bool {
 }
 
 func (state *State) openLaunch(args []string) {
+	if request, ok := ParseLocalTerminalLaunch(args); ok {
+		if state.elevated || state.options.NewLocalTerminalWindow == nil {
+			return
+		}
+		if request.ReuseWindow {
+			if state.options.Raise != nil {
+				state.options.Raise()
+			}
+			state.openInitialLocalTerminal(request)
+		} else if err := state.options.NewLocalTerminalWindow(request); err != nil {
+			state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+		}
+		return
+	}
 	if shell, ok := ParseElevatedTerminal(args); ok && state.elevated {
 		if state.options.Raise != nil {
 			state.options.Raise()
@@ -175,9 +197,13 @@ func (state *State) openLaunch(args []string) {
 	parsed, err := parseConnection(text)
 	if err != nil {
 		state.setActiveSection(sectionHosts)
-		if errors.Is(err, errUnsupportedLink) {
+		var jmsProtocol jmsProtocolError
+		switch {
+		case errors.Is(err, errUnsupportedLink):
 			state.status = state.messages.Tools.LaunchFTPUnsupported
-		} else {
+		case errors.As(err, &jmsProtocol):
+			state.status = fmt.Sprintf(state.messages.Tools.LaunchJMSUnsupportedFmt, strings.ToUpper(jmsProtocol.protocol))
+		default:
 			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, redactLaunchText(text))
 		}
 		return
@@ -195,7 +221,12 @@ func (state *State) openLaunch(args []string) {
 func (state *State) launchDescription() string {
 	target := state.launchTarget
 	where := net.JoinHostPort(target.host, strconv.Itoa(int(target.port)))
-	if target.user != "" {
+	switch {
+	case target.label != "":
+		// A named link logs in with a token account, not a name the user
+		// would recognize: name what it opens and where it connects.
+		where = target.label + " (" + where + ")"
+	case target.user != "":
 		where = target.user + "@" + where
 	}
 	if target.files {
@@ -231,9 +262,16 @@ func (state *State) launchKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 func (state *State) declareLaunchDialog(c ui.C) {
 	m := state.messages
 	viewport := dialogViewport(c)
-	lines := 3
+	// The warnings take the lines their words wrap to at the body's width,
+	// measured the way they are drawn, so the dialog has no empty band under
+	// them in a language whose sentences are short.
+	probe := dialogContentRect(c.Canvas(), *c.Theme(), viewport, 520, state.launchDescription(), 0)
+	width := max(probe.Body.Width, 1)
+	var scratch [3]string
+	lines := len(c.Canvas().WrapLines(scratch[:0], m.Tools.LaunchWarning, metrics.FontSizeS, gfx.WeightRegular, width, 3))
 	if state.launchTarget.password != "" {
-		lines += 3 // the link carries a password, and that is worth saying
+		// The link carries a password, and that is worth saying.
+		lines += len(c.Canvas().WrapLines(scratch[:0], m.Tools.LaunchPasswordWarning, metrics.FontSizeS, gfx.WeightRegular, width, 3))
 	}
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, state.launchDescription(), float32(lines*18))
 	dialog := ui.Dialog(c, ui.DialogSpec{
@@ -424,7 +462,8 @@ func (state *State) updateIndicatorVisible() bool {
 // announceUpdate tells the user a version is available without a dialog.
 func (state *State) announceUpdate(version string) {
 	m := state.messages.Tools
-	state.fileNotices.showAction(fmt.Sprintf(m.UpdateAvailableFmt, version), m.UpdateNoticeDetail, components.ToastInfo, hitUpdateNoticeAction, m.UpdateNoticeAction)
+	state.fileNotices.showAction(fileNotice{title: fmt.Sprintf(m.UpdateAvailableFmt, version), detail: m.UpdateNoticeDetail,
+		kind: components.ToastInfo, action: hitUpdateNoticeAction, actionLabel: m.UpdateNoticeAction})
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}

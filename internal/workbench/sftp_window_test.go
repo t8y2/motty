@@ -1128,3 +1128,53 @@ func TestSFTPWindowTripleClickEntersOneFolderAndSelectsTheNext(t *testing.T) {
 		t.Fatal("the press after the opening double click did not select the row under the pointer")
 	}
 }
+
+// A transfer window opened from a terminal starts its remote side where the
+// shell is, every time it is opened, not only when a follow report happens to
+// be waiting for it (#2177). With following off it keeps its own start.
+func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
+	state, _, fake, shell := liveSession(t)
+	fake.mu.Lock()
+	fake.sftp = &workbenchSFTPRemote{cwd: "/home/test", entries: map[string][]os.FileInfo{"/home/test": nil, "/srv/app": nil}}
+	fake.mu.Unlock()
+	session := &state.sessions[0]
+	reportDirectory(state, session, shell, "/srv/app")
+
+	host := &sftpNativeHost{scale: 1}
+	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
+	open := func() *sftpWindow {
+		t.Helper()
+		var w *sftpWindow
+		if err := app.RunApplication(func(application *app.Application) error {
+			state.options.OpenContentWindow = application.OpenContentWindow
+			state.openSFTPWindow(session)
+			w = state.sftpWindows[session.ID]
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view := host.windows[len(host.windows)-1].view
+		dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path != "" })
+		// Let a follow report that was waiting for a panel land before looking.
+		for range 20 {
+			state.Wake()
+			if err := view.Driver().Pump(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		w := open()
+		if w.view.path != "/srv/app" {
+			t.Fatalf("opening %d showed %q, want the terminal's /srv/app", attempt, w.view.path)
+		}
+		host.windows[len(host.windows)-1].Close()
+	}
+
+	state.sftpFollowOff = true
+	if w := open(); w.view.path != "/home/test" {
+		t.Fatalf("with following off the window opened in %q, want the server's start /home/test", w.view.path)
+	}
+}

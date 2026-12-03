@@ -3,6 +3,7 @@ package workbench
 import (
 	"math"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -33,7 +34,7 @@ type terminalSelection struct {
 	block bool
 	// copied is the text copy-on-select last put on the clipboard for this
 	// selection, so a right-click does not copy it again over whatever the user
-	// copied since. A selection made another way (Select All) was never copied.
+	// copied since. Empty means this selection has not been copied automatically.
 	copied string
 }
 
@@ -259,6 +260,45 @@ func (selection *terminalSelection) selectRange(anchor, focus term.Point) {
 	selection.unit = unitCell
 	selection.block = false
 	selection.edge = selectionEdge{}
+	selection.copied = ""
+}
+
+// selectAll highlights the terminal's complete retained output, including
+// scrollback history and the active screen.
+func (t *terminal) selectAll() bool {
+	if t == nil || t.screen == nil {
+		return false
+	}
+	cols, _ := t.screen.Size()
+	count := t.screen.RetainedLines()
+	firstLine, ok := t.screen.RetainedFrom()
+	if !ok || cols <= 0 || count <= 0 {
+		return false
+	}
+	lastLine := t.screen.RetainedLine(count - 1)
+	t.selection.selectRange(
+		term.Point{Line: firstLine, Column: 0},
+		term.Point{Line: lastLine, Column: cols - 1},
+	)
+	return true
+}
+
+// selectAllTerminal applies the copy-on-select preference to every Select All
+// entry point. A failed copy keeps the selection so the user can try again.
+func (state *State) selectAllTerminal(session *Session) bool {
+	if session == nil || !session.term.selectAll() {
+		return false
+	}
+	if state.terminalCopyOnSelect {
+		selection := &session.term.selection
+		text := selection.text(session.term.screen)
+		if err := state.options.SetClipboardText(text); err != nil {
+			state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
+		} else {
+			selection.copied = text
+		}
+	}
+	return true
 }
 
 // text is the selected text, wherever in the retained buffer it lies.
@@ -267,6 +307,70 @@ func (selection terminalSelection) text(screen *term.Terminal) string {
 		return screen.BlockRange(selection.anchor, selection.focus)
 	}
 	return screen.SelectedRange(selection.anchor, selection.focus)
+}
+
+func (t *terminal) selectedRowBounds(geometry terminalGeometry, row, cols int, cellWidth, cellHeight float32) gfx.Rect {
+	from, to, ok := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols)
+	if !ok {
+		return gfx.Rect{}
+	}
+	left := geometry.left + float32(from)*cellWidth
+	right := geometry.left + float32(to)*cellWidth
+	return intersectRect(gfx.Rect{
+		X: left, Y: geometry.top + float32(row)*cellHeight, Width: right - left, Height: cellHeight,
+	}, geometry.area)
+}
+
+type terminalSelectionTextKey struct {
+	anchor, focus term.Point
+	block         bool
+	bufferVersion uint64
+}
+
+type terminalSelectionKey struct {
+	text                  terminalSelectionTextKey
+	viewOffset            int
+	geometry              terminalGeometry
+	cellWidth, cellHeight float32
+}
+
+// accessibleSelection describes the same cells the grid paints and Copy reads.
+// Reuse an immutable snapshot across paints, especially when Select All includes
+// a long scrollback. During synchronized output the live text can be newer than
+// the held frame; publish it once the screen is presented.
+func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cellHeight float32, sensitive bool) *gfx.TextSelection {
+	if !t.selection.selected || t.sync != nil || sensitive {
+		t.selectionSnapshot = nil
+		return nil
+	}
+	key := terminalSelectionKey{
+		text: terminalSelectionTextKey{
+			anchor: t.selection.anchor, focus: t.selection.focus, block: t.selection.block, bufferVersion: t.screen.BufferVersion(),
+		},
+		viewOffset: t.screen.ViewOffset(), geometry: geometry, cellWidth: cellWidth, cellHeight: cellHeight,
+	}
+	if t.selectionSnapshot != nil && key == t.selectionSnapshotKey {
+		return t.selectionSnapshot
+	}
+	selection := &gfx.TextSelection{}
+	if t.selectionSnapshot != nil && key.text == t.selectionSnapshotKey.text {
+		selection.Text = t.selectionSnapshot.Text
+	} else {
+		selection.Text = t.selection.text(t.screen)
+	}
+	cols, rows := t.screen.Size()
+	for row := range rows {
+		if bounds := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); bounds.Width > 0 {
+			selection.Bounds = append(selection.Bounds, bounds)
+		}
+	}
+	t.selectionSnapshotKey = key
+	// The shell can update unselected rows. Preserve a reader's existing
+	// range when the selected output and its position are unchanged.
+	if prev := t.selectionSnapshot; prev == nil || prev.Text != selection.Text || !slices.Equal(prev.Bounds, selection.Bounds) {
+		t.selectionSnapshot = selection
+	}
+	return t.selectionSnapshot
 }
 
 // span is the part of one displayed row the selection covers; lineNumber is the

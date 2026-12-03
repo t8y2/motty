@@ -86,30 +86,42 @@ func (s *scpServer) start(command string) (scpclient.Channel, error) {
 			in.ReadByte()
 		case strings.HasPrefix(command, "scp -t"):
 			toClientW.Write([]byte{0})
+			directory := quoted
 			for {
-				for {
-					line, err := in.ReadString('\n')
-					if err != nil {
+				line, err := in.ReadString('\n')
+				if err != nil {
+					return
+				}
+				switch line[0] {
+				case 'C', 'D':
+					// The third field is the full name and can contain spaces.
+					fields := strings.SplitN(strings.TrimSuffix(line[1:], "\n"), " ", 3)
+					var mode, size int
+					if _, err := fmt.Sscanf(line[1:], "%o %d", &mode, &size); err != nil || len(fields) != 3 {
+						io.WriteString(toClientW, "\x01bad SCP file header\n")
 						return
 					}
-					if strings.HasPrefix(line, "T") {
-						toClientW.Write([]byte{0})
-						continue
+					name := fields[2]
+					if line[0] == 'D' {
+						directory = path.Join(directory, name)
+						break
 					}
-					var mode, size int
-					var name string
-					fmt.Sscanf(line, "C%o %d %s", &mode, &size, &name)
 					toClientW.Write([]byte{0})
 					data := make([]byte, size+1)
 					if _, err := io.ReadFull(in, data); err != nil {
 						return
 					}
 					s.mu.Lock()
-					s.files[quoted+"/"+name] = string(data[:size])
+					s.files[path.Join(directory, name)] = string(data[:size])
 					s.mu.Unlock()
-					toClientW.Write([]byte{0})
-					break
+				case 'E':
+					directory = path.Dir(directory)
+				case 'T':
+				default:
+					io.WriteString(toClientW, "\x01unexpected SCP record\n")
+					return
 				}
+				toClientW.Write([]byte{0})
 			}
 		}
 	}()

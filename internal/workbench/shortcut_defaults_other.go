@@ -28,3 +28,16 @@ func defaultBroadcastAllChord() keymap.Chord {
 func defaultBroadcastChord() keymap.Chord {
 	return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'i'}
 }
+
+// defaultSelectAllChord is Control+Shift+A, the Select All of Windows Terminal
+// and GNOME Terminal: the plain Control+A belongs to the shell. The Assistant,
+// which held it before, moved to defaultAssistantChord.
+func defaultSelectAllChord() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'a'}
+}
+
+// defaultAssistantChord keeps the letter and swaps Control for Alt, as the
+// Duplicate Terminal default does with Alt+Shift+T.
+func defaultAssistantChord() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Char: 'a'}
+}

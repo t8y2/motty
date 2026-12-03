@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,6 +146,8 @@ const (
 	iconShield
 	// iconPanelsTopLeft is the terminal multiplexer panel's glyph.
 	iconPanelsTopLeft
+	// iconTerminalEncoding is the terminal character encoding switch glyph (文 ⇄ A).
+	iconTerminalEncoding
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -236,10 +240,20 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// asks for its first field; let it keep the keyboard. The request is
 		// dropped either way so a later paint does not steal it back.
 		// The terminal has to be the page on screen to take the keyboard too.
-		if state.modal == modalNone && state.terminalPage() {
+		if state.modal == modalNone && state.terminalPage() && !state.tabInlineActive() {
 			canvas.RequestFocusOnce(state.pendingFocus)
 		}
 		state.pendingFocus = gfx.ID{}
+	}
+	// A window with no session opens on the hosts page, where the one thing to
+	// type is the connection the search box names: the keyboard starts there,
+	// not on nothing. It is asked once, as the window opens; a click, a dialog
+	// or a session decides focus from then on.
+	if !state.hostsSearchFocusDone {
+		state.hostsSearchFocusDone = true
+		if len(state.sessions) == 0 && state.paintsHostsPage() {
+			canvas.RequestFocus(hitSearch)
+		}
 	}
 	// A panel closed from inside itself returns the keyboard to the terminal it
 	// covered. The request is made once: a later click decides focus again.
@@ -286,10 +300,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	scroll := float32(0)
 	if state.tabOrientation == tabsHorizontal {
 		count := state.windowTabCount()
-		scroll = state.tabStrip.layoutIndex(geometry.area, float32(count)*(geometry.tabWidth+barGap), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth)
+		scroll = state.tabStrip.layoutIndex(geometry.area, geometry.contentWidth(count), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth, geometry.tabWidths)
 	} else if state.fileTabCount() > 0 {
 		fileTabs := state.fileTabCount()
-		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth)
+		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth, nil)
 	} else {
 		state.fileTabStrip.area = gfx.Rect{}
 		state.fileTabStrip.max = 0
@@ -463,6 +477,7 @@ var rowGlideMotion = gfx.SpringMotion(220*time.Millisecond, 0)
 type windowBar struct {
 	assistant  ui.Box
 	transfers  ui.Box
+	broadcast  ui.Box
 	title      ui.Box
 	titleLabel string
 	tabs       []barTab
@@ -503,6 +518,7 @@ type barGeometry struct {
 	width             float32
 	tabCount          int
 	barButtons        int
+	broadcastLabel    string
 	locked            bool
 	numbers           bool
 	orientation       tabOrientation
@@ -511,6 +527,99 @@ type barGeometry struct {
 	valid             bool
 	area, row         gfx.Rect
 	tabWidth          float32
+	// tabWidths is non-nil only for custom horizontal widths, where each tab's
+	// content determines its width up to the configured maximum.
+	tabWidths []float32
+}
+
+func windowTabMinWidth(geometry barGeometry) float32 {
+	minimum := barTabMin
+	if geometry.locked {
+		minimum += 18
+	}
+	if geometry.numbers {
+		minimum += tabNumberMinExtra
+	}
+	return minimum
+}
+
+func (geometry barGeometry) widthAt(index int) float32 {
+	if index >= 0 && index < len(geometry.tabWidths) {
+		return geometry.tabWidths[index]
+	}
+	return geometry.tabWidth
+}
+
+func (geometry barGeometry) startAt(slot int) float32 {
+	if len(geometry.tabWidths) == 0 {
+		return float32(slot) * (geometry.tabWidth + barGap)
+	}
+	start := float32(0)
+	for index := 0; index < min(slot, len(geometry.tabWidths)); index++ {
+		start += geometry.tabWidths[index] + barGap
+	}
+	return start
+}
+
+func (geometry barGeometry) contentWidth(count int) float32 {
+	if len(geometry.tabWidths) == 0 {
+		return float32(count) * (geometry.tabWidth + barGap)
+	}
+	return geometry.startAt(count)
+}
+
+func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked, light bool, maximum float32) float32 {
+	// Border, horizontal padding, badge and its gap, and the close button.
+	natural := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 2 + 4 + 20 + 7 + 20 + 3
+	minimum := barTabMin
+	if light {
+		natural += 9 + 7
+	}
+	if locked {
+		natural += 13 + 5
+		minimum += 18
+	}
+	if number != "" {
+		natural += canvas.TextWidthWeight(number, metrics.FontSizeS, gfx.WeightMedium) + tabNumberGap
+		minimum += tabNumberMinExtra
+	}
+	return min(maximum, max(natural, minimum))
+}
+
+func (state *State) customWindowTabWidths(canvas *gfx.Canvas) []float32 {
+	maximum := state.horizontalTabMaxWidth()
+	if state.tabOrientation != tabsHorizontal || maximum == barTabMax {
+		return nil
+	}
+	widths := make([]float32, state.windowTabCount())
+	for index := range widths {
+		tab, _ := state.windowTabAt(index)
+		label, number := "", ""
+		locked, light := false, true
+		if state.tabNumbers {
+			number = tabNumber(index + 1)
+		}
+		switch tab.kind {
+		case windowTabWorkspace:
+			for _, workspace := range state.workspaceTabs {
+				if uint32(workspace.ID) == tab.id {
+					label, locked = state.tabLabel(workspace), workspace.Locked
+					break
+				}
+			}
+		case windowTabFile:
+			for _, fileTab := range state.sftpTabs {
+				if fileTab != nil && !fileTab.closed && fileTab.session.ID == tab.id {
+					label = state.sftpFileTabTitle(fileTab)
+					break
+				}
+			}
+		case windowTabSettings:
+			label, light = state.messages.NavSettings, false
+		}
+		widths[index] = horizontalTabContentWidth(canvas, label, number, locked, light, maximum)
+	}
+	return widths
 }
 
 // windowPage is the page the workbench window declares its shell in. Paint draws
@@ -526,13 +635,19 @@ func (state *State) windowPage() *ui.Page {
 	return chrome.windowPage
 }
 
+// windowRendererConfig applies the device's choice when Viva creates a renderer.
+func (state *State) windowRendererConfig(config app.Config) app.Config {
+	config.D3D11LowMemoryUploads = state.options.D3D11Renderer && state.d3d11LowMemoryUploads
+	return config
+}
+
 // WindowConfig returns base with the workbench page routing the shell's own
 // controls: its dialogs, choices, fields, lists and the assistant's menus take
 // their keys, pointer, wheel and text before the application's handlers. The
 // window's Paint stays its own, because it also paints the panes, the docks and
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
-	config := ui.Configure(state.windowPage(), base)
+	config := ui.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
 		// The terminal's default fill is translucent over the desktop, so the
@@ -815,6 +930,7 @@ func (state *State) declareShell(c ui.C) {
 	state.declareAIDialogs(c)
 	state.declareCredentialDialog(c)
 	state.declareImportSessions(c)
+	state.declareImportAgent(c)
 	state.declareMobaEncoding(c)
 	state.declareSessionImportPreview(c)
 	state.declareDevelopmentImport(c)
@@ -845,29 +961,36 @@ func (state *State) declareShell(c ui.C) {
 }
 
 // windowBarGeometry lays the bar out once without its contents to find out how
-// wide the tabs come out: they stay barTabMax wide and shrink together to barTabMin
-// to share the room left of the buttons.
+// wide the tabs come out. Default-width tabs shrink together to barTabMin;
+// custom widths follow each tab's contents up to the configured maximum and
+// never shrink to fit.
 func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeometry {
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
 	buttons := state.windowBarButtons()
+	var broadcastLabel string
+	if state.broadcastOn() && state.terminalPage() && !state.workspaceManaged(state.deck.ActiveWorkspace()) {
+		broadcastLabel = state.activeBroadcastLabel()
+	}
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
 	locked := false
 	for _, tab := range state.workspaceTabs {
 		locked = locked || tab.Locked
 	}
+	tabWidths := state.customWindowTabWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
-		geometry.barButtons == buttons &&
+		geometry.barButtons == buttons && geometry.broadcastLabel == broadcastLabel &&
 		geometry.orientation == state.tabOrientation &&
 		geometry.locked == locked &&
 		geometry.numbers == state.tabNumbers &&
 		geometry.leading == leading && geometry.trailing == trailing &&
-		geometry.padLeft == padLeft && geometry.padRight == padRight {
+		geometry.padLeft == padLeft && geometry.padRight == padRight &&
+		slices.Equal(geometry.tabWidths, tabWidths) {
 		return *geometry
 	}
-	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers}
+	chrome.probeInput = barGeometry{locked: locked, numbers: state.tabNumbers, broadcastLabel: broadcastLabel, tabWidths: tabWidths}
 	if chrome.probePage == nil {
 		chrome.probePage = ui.NewPage(ui.PageConfig{Root: shellProbeRoot, Theme: &state.theme})
 		chrome.probeView = state.declareProbeBar
@@ -875,15 +998,28 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
 	*geometry = barGeometry{
 		width: width, tabCount: tabCount, barButtons: buttons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
-		locked:      locked,
-		numbers:     state.tabNumbers,
-		orientation: state.tabOrientation,
-		area:        chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: barTabMax,
+		locked:         locked,
+		numbers:        state.tabNumbers,
+		orientation:    state.tabOrientation,
+		broadcastLabel: broadcastLabel,
+		area:           chrome.probeArea.Rect(), row: chrome.probeRow.Rect(), tabWidth: state.horizontalTabMaxWidth(),
+		tabWidths: tabWidths,
 	}
-	if len(chrome.probeBar.tabs) > 0 {
+	if len(geometry.tabWidths) == 0 && len(chrome.probeBar.tabs) > 0 {
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
 	}
 	return *geometry
+}
+
+func (state *State) declareWindowTabProbe(c ui.C, geometry barGeometry, index int) barTab {
+	width, minimum := state.horizontalTabMaxWidth(), windowTabMinWidth(geometry)
+	shrink := float32(1)
+	if index >= 0 && index < len(geometry.tabWidths) {
+		width, minimum, shrink = geometry.tabWidths[index], geometry.tabWidths[index], 0
+	}
+	tab := ui.Slot(c).Width(width).MinWidth(minimum).Height(barTabHeight).Shrink(shrink).MarginSides(0, barGap, 0, 0)
+	state.chrome.probeTabs = append(state.chrome.probeTabs, tab)
+	return barTab{}
 }
 
 // declareProbeBar declares the window bar for measurement only: no picture, no
@@ -944,9 +1080,10 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 				bar.titleLabel = state.windowBarTitle()
 			}
 		}
-		// The room of the tabs and the new-tab button. The tabs stay as wide as they
-		// like (barTabMax) and shrink together to barTabMin; the new-tab button
-		// follows the last of them, or ends the room when they do not fit.
+		// The room of the tabs and the new-tab button. Custom widths follow each
+		// tab's contents up to their maximum; default-width tabs shrink together to
+		// barTabMin. The new-tab button follows the last tab, or ends the room when
+		// they do not fit.
 		tabRoom := ui.Stack(c).Grow(1).MarginSides(0, barGap, 0, 0)
 		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
@@ -969,7 +1106,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 						if firstPending {
 							first, firstPending = -scroll, false
 						}
-						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, first, scroll))
+						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), first, scroll))
 						settingsDeclared = true
 					}
 					for index := range state.workspaceTabs {
@@ -977,32 +1114,19 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							break
 						}
 						workspace := state.workspaceTabs[index]
-						var tab ui.Box
 						if probe {
-							minimum := barTabMin
-							if geometry.locked {
-								// Leave the title its normal minimum room even with a
-								// lock beside it. The strip uses a uniform tab pitch.
-								minimum += 18
-							}
-							if geometry.numbers {
-								// The number sits beside the name, which keeps its room.
-								minimum += tabNumberMinExtra
-							}
-							tab = ui.Slot(c).Width(barTabMax).MinWidth(minimum).Height(barTabHeight).Shrink(1).MarginSides(0, barGap, 0, 0)
-							chrome.probeTabs = append(chrome.probeTabs, tab)
-							bar.tabs = append(bar.tabs, barTab{})
+							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(c, geometry, len(bar.tabs)))
 						} else {
 							first := float32(0)
 							if firstPending {
 								first, firstPending = -scroll, false
 							}
 							number := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspace.ID)}) + 1
-							entry := state.declareWorkspaceTab(c, workspace, geometry.tabWidth, barTabHeight, first, gfx.Point{X: scroll}, false, false, number)
+							entry := state.declareWorkspaceTab(c, workspace, geometry.widthAt(len(bar.tabs)), barTabHeight, first, gfx.Point{X: scroll}, false, false, number)
 							bar.tabs = append(bar.tabs, entry)
 						}
 						if settingsPlace == index+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, 0, scroll))
+							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
 						}
 					}
@@ -1015,16 +1139,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 						visibleFileIndex++
 						id, closeID := sftpFileTabID(fileTab.session.ID), sftpFileTabCloseID(fileTab.session.ID)
 						if probe {
-							minimum := barTabMin
-							if geometry.locked {
-								minimum += 18
-							}
-							if geometry.numbers {
-								minimum += tabNumberMinExtra
-							}
-							tab := ui.Slot(c).Width(barTabMax).MinWidth(minimum).Height(barTabHeight).Shrink(1).MarginSides(0, barGap, 0, 0)
-							chrome.probeTabs = append(chrome.probeTabs, tab)
-							bar.tabs = append(bar.tabs, barTab{})
+							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(c, geometry, len(bar.tabs)))
 						} else {
 							entry := barTab{fileSession: fileTab.session.ID, id: id, closeID: closeID}
 							if state.tabNumbers {
@@ -1058,7 +1173,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							}
 							label := state.sftpFileTabTitle(fileTab)
 							entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
-							entry.box = ui.Row(c).Size(geometry.tabWidth, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
+							entry.box = ui.Row(c).Size(geometry.widthAt(len(bar.tabs)), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 								Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 								HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
 								entry.badge = ui.Slot(c).Size(20, 20).MarginSides(0, 7, 0, 0)
@@ -1089,12 +1204,12 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 							bar.tabs = append(bar.tabs, entry)
 						}
 						if settingsPlace == baseIndex+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, 0, scroll))
+							bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), 0, scroll))
 							settingsDeclared = true
 						}
 					}
 					if settingsPlace >= 0 && !settingsDeclared {
-						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, 0, scroll))
+						bar.tabs = append(bar.tabs, state.declareSettingsTab(c, probe, geometry, len(bar.tabs), 0, scroll))
 					}
 				})
 				state.barButton(c, probe, hitNewTab, iconPlus, m.LabelNewTab)
@@ -1113,6 +1228,9 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 				chrome.probeArea = area
 			}
 		})
+		if geometry.broadcastLabel != "" {
+			bar.broadcast = ui.Slot(c).Size(broadcastControlWidth(c.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
+		}
 		state.declareToolbarDockTop(c, probe)
 	})
 }
@@ -1311,6 +1429,9 @@ func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	bar := &state.chrome.bar
 	state.paintWorkspaceTabParts(canvas, state.windowBarTabsRoom(canvas, strip), bar.tabs)
 	state.paintWindowBarTitle(canvas)
+	if label := state.chrome.geometry.broadcastLabel; label != "" {
+		state.paintWorkspaceBroadcast(canvas, bar.broadcast.Rect(), label, workspaceConnectionState{}, true)
+	}
 	state.paintToolbarDockTop(canvas)
 }
 
@@ -1485,6 +1606,9 @@ type chromeLayout struct {
 	lockup ui.Box
 	// newTabBadges are the places of the systems' badges on the new-tab page.
 	newTabBadges []ui.Box
+	// newTabOrder is the saved hosts the page lists, as indexes into state.hosts,
+	// in the order its rows are painted.
+	newTabOrder []int
 	// newTabShells is the arrow beside the Local Terminal row that opens the
 	// shell menu, kept to place that menu under it.
 	newTabShells ui.Box
@@ -1544,10 +1668,12 @@ type hostToggleBoxes struct {
 }
 
 // declareNavigation declares the sidebar: the name of the application over the
-// pages, and the way to a shell on this computer and to the settings at the bottom.
-// A page the user hid from Settings keeps everything but its row here. With the
-// tabs down the sidebar, the page rows are part of the session list below them,
-// which declares them itself: the two scroll together, so a window too short for
+// pages, and the way to the settings at the bottom. A shell on this computer
+// has its entry on the hosts page's toolbar, on every window's new-tab page
+// and in the command palette, so the sidebar does not repeat it. A page the
+// user hid from Settings keeps everything but its row here. With the tabs down
+// the sidebar, the page rows are part of the session list below them, which
+// declares them itself: the two scroll together, so a window too short for
 // both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation(c ui.C) {
 	m := state.messages
@@ -1562,14 +1688,12 @@ func (state *State) declareNavigation(c ui.C) {
 		} else {
 			ui.Spacer(c)
 		}
-		// A shell on this computer needs no host, so its way in is always at hand:
-		// above the Settings, at the bottom of the sidebar. A dev build also puts
-		// the component gallery there (see devDeclareNavigation).
+		// Above the Settings, at the bottom of the sidebar, the lock when the
+		// application has one. A dev build also puts the component gallery there
+		// (see devDeclareNavigation).
 		if state.appLockEnabled() {
 			state.navigationItem(c, hitAppLock, iconLock, m.AppLock.Lock, false, 4)
 		}
-		state.navigationItem(c, hitLocalTerminal, iconTerminal, m.LocalTerminal, false, 4)
-		state.openLocalShellPickerOn(c.Canvas(), hitLocalTerminal, false)
 		state.devDeclareNavigation(c)
 		state.navigationItem(c, hitSettings, iconSettings, m.NavSettings, state.activeSection == sectionSettings, 16)
 	})
@@ -1830,7 +1954,12 @@ func (state *State) declareHostsToolbar(c ui.C, width float32, plan hostsHeaderP
 			if state.search.RuneCount() > 0 && !state.hostSort.enabled {
 				field = field.Action(lucideIcons[iconClose], m.SearchClear)
 				if field.ActionClicked() {
-					state.clearSearch()
+					// The toolbar is declared after the host Tree, whose rows
+					// are already declared from this query. Clearing them here
+					// would repaint those rows as other rows (#2059): the slots
+					// a row painter kept belong to the rows it declared, so the
+					// clear runs after the paint, as a menu's action does.
+					c.After(func() { state.clearSearch() })
 				}
 			}
 		})
@@ -2074,6 +2203,7 @@ func (state *State) declareImportMenu(c ui.C, anchor ui.Box) {
 			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
 			{hitImportSSHConfig, m.SSHConfigImport},
+			{hitImportAgent, m.Tools.ImportAgent},
 		} {
 			if menu.Item(source.label).Clicked() {
 				c.After(func() { state.click(source.id, true) })
@@ -3082,6 +3212,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,
 	iconSFTPNewFile:         icons.SftpNewFile,
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
+	iconTerminalEncoding:    icons.TerminalEncoding,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
@@ -3295,7 +3426,7 @@ func (state *State) declareHostDialog(c ui.C) {
 	form.count = 0
 	if form.lastError != state.dialogError {
 		form.lastError = state.dialogError
-		if state.dialogError != "" {
+		if state.hostErrorInBody() {
 			form.offset = state.hostFormHeight()
 		}
 	}
@@ -3335,8 +3466,23 @@ func (state *State) declareHostDialogFooter(c ui.C, cancel, submit string) {
 		}
 		// The message starts half an item gap nearer than the row's gap, as the
 		// painted footer's gap*1.5 from the test button did.
-		chrome.hostTestMessage = ui.Slot(c).Grow(1).MarginLeft(gap / 2)
-		chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
+		failed := state.dialogError != "" && !state.hostErrorInBody()
+		if failed {
+			// The dialog's own error is the footer's status line, over the
+			// test's result, which it hides until the form changes. The slot
+			// stays, empty, for the footer's tab stops.
+			chrome.hostTestMessage = ui.Slot(c).Width(0)
+			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
+			ui.Column(c).Grow(1).Justify(ui.Center).Children(func() {
+				ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
+					ui.Paragraph(c, state.dialogError, 2).FontSize(c.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
+						Color(state.pal.danger).LineHeight(16)
+				})
+			})
+		} else {
+			chrome.hostTestMessage = ui.Slot(c).Grow(1).MarginLeft(gap / 2)
+			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
+		}
 		chrome.hostCancelButton = ui.Button(c, cancel).Secondary().Hit(hitDialogCancel, cancel)
 		chrome.hostSubmitButton = ui.Button(c, submit).Hit(hitDialogSubmit, submit)
 	})
@@ -3507,18 +3653,15 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 					b.vncRows = ui.Slot(c).Height(state.desktopRowsHeight())
 					b.vncRows.Children(func() { state.declareHostVNCRows(c) })
 				}
-				if state.dialogError != "" {
-					// The serial line's error is long: up to two lines.
+				if state.hostErrorInBody() {
 					ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
 						ui.Paragraph(c, state.dialogError, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(16)
 					})
-					if state.isHostDialogKeyLost() {
-						ui.Row(c).Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
-							ui.Button(c, state.messages.SettingsVaultForgetAll).Small().
-								DestructiveOutline().
-								Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
-						})
-					}
+					ui.Row(c).Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
+						ui.Button(c, state.messages.SettingsVaultForgetAll).Small().
+							DestructiveOutline().
+							Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
+					})
 				}
 				// The choices are declared after the rows they sit in: the frame that
 				// delivers a click lays out what it did before it, the choice writes
@@ -3987,7 +4130,8 @@ func hostIconChoices() []hostIcon {
 }
 
 // declareHostKeyDialog declares the host-key question as a dialog of the
-// workbench page. The safe choice, Reject, holds the initial focus.
+// workbench page. A first connection focuses Trust and Save so Enter accepts;
+// a changed-key warning keeps the safe choice, Reject, focused.
 func (state *State) declareHostKeyDialog(c ui.C) {
 	m := state.messages
 	session := state.promptSession()
@@ -3995,9 +4139,9 @@ func (state *State) declareHostKeyDialog(c ui.C) {
 		return
 	}
 	changed := session.hostKey.Changed
-	title, trustLabel := m.HostKeyTitle, m.HostKeyTrust
+	title, trustLabel, initialFocus := m.HostKeyTitle, m.HostKeyTrust, hitHostKeyTrust
 	if changed {
-		title, trustLabel = m.HostKeyChangedTitle, m.HostKeyUpdateAndContinue
+		title, trustLabel, initialFocus = m.HostKeyChangedTitle, m.HostKeyUpdateAndContinue, hitHostKeyReject
 	}
 	saved := 0
 	if changed {
@@ -4009,7 +4153,7 @@ func (state *State) declareHostKeyDialog(c ui.C) {
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: title, Description: state.hostKeyDescription,
 		Width: 540, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, DismissID: hitHostKeyDismiss, CloseID: hitHostKeyClose, InitialFocusID: hitHostKeyReject,
+		Scope: dialogScope, DismissID: hitHostKeyDismiss, CloseID: hitHostKeyClose, InitialFocusID: initialFocus,
 	})
 	dialog.Body(func() { state.declareHostKeyBody(c) })
 	dialog.Footer(func() {
@@ -4069,15 +4213,20 @@ func (state *State) declareHostKeyBody(c ui.C) {
 func (state *State) declarePasswordDialog(c ui.C) {
 	m := state.messages
 	viewport := dialogViewport(c)
-	bodyHeight := state.passwordBodyHeight()
+	probe := dialogContentRect(c.Canvas(), *c.Theme(), viewport, 460, state.passwordDescription, 0)
+	bodyHeight := state.passwordBodyHeight(c.Canvas(), probe.Body.Width-passwordBodyInset)
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, state.passwordDescription, bodyHeight)
+	initialFocus := hitPasswordField
+	if state.passwordCredential != "" && passwordQuestionIndex(state.passwordQuestions) == 0 {
+		initialFocus = hitPasswordCredentialValue
+	}
 	// No scrim dismiss: a press beside the dialog must not discard typed
 	// credentials or cancel an active MFA/password prompt. Cancel, the close
 	// button and Escape still cancel it.
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.PasswordTitle, Description: state.passwordDescription,
+		Title: state.passwordTitle(), Description: state.passwordDescription,
 		Width: 460, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitPasswordClose, InitialFocusID: hitPasswordField,
+		Scope: dialogScope, CloseID: hitPasswordClose, InitialFocusID: initialFocus,
 	})
 	dialog.Body(func() { state.declarePasswordBody(c) })
 	dialog.Footer(func() {
@@ -4088,6 +4237,7 @@ func (state *State) declarePasswordDialog(c ui.C) {
 			c.After(func() { state.clickPassword(hitPasswordSubmit) })
 		}
 	})
+	state.declarePasswordCredentialMenu(c)
 }
 
 // declarePasswordBody lays out one field per question, the hint and error under
@@ -4099,17 +4249,67 @@ func (state *State) declarePasswordBody(c ui.C) {
 		state.passwordInputs = make([]dialogField, len(state.passwordQuestions))
 	}
 	state.chrome.passwordSave = ui.Box{}
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	hasCredentials := len(state.credentials) > 0
+	column := ui.Column(c).Fill().PadSides(2, passwordBodyInset/2, 0, passwordBodyInset/2)
 	column.Children(func() {
 		for index, question := range state.passwordQuestions {
 			label := strings.TrimSpace(question.Text)
 			if label == "" {
 				label = state.messages.PasswordLabel
 			}
-			ui.Column(c.KeyInt(index)).Height(62).MarginSides(0, 0, 4, 0).Children(func() {
+			if question.Context != "" {
+				// What the server printed before the question, a menu of second
+				// factors for one, is read before answering: in full, above the
+				// field, as a terminal shows it.
+				ui.Paragraph(c.KeyInt(-1-index), question.Context, passwordContextMaxLines).FontSize(metrics.FontSizeS).
+					Weight(gfx.WeightRegular).Color(state.pal.text).LineHeight(passwordContextLine).
+					MarginSides(0, 0, passwordContextGap, 0).FillWidth().Shrink(0)
+			}
+			isPasswordRow := index == passwordIndex && hasCredentials
+			row := ui.Column(c.KeyInt(index)).Height(62).MarginSides(0, 0, 4, 0)
+			if !isPasswordRow {
+				row.Children(func() {
+					state.passwordInputs[index].declare(c, state, &state.passwordFields[index], dialogFieldSpec{
+						ID: hitPasswordFields.At(index + 1), Label: label, Secret: question.Secret,
+						Invalid: state.passwordError != "", Height: 62,
+					})
+				})
+				continue
+			}
+			if entry, ok := state.credentialByID(state.passwordCredential); ok && state.passwordCredential != "" {
+				theme := c.Theme()
+				m := state.messages.Credentials
+				invalid := state.passwordError != ""
+				row.Gap(theme.Metrics.GapItem / 2).Children(func() {
+					ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(theme.Metrics.FontSizeM + 4).Ellipsis().LabelFor(hitPasswordCredentialValue)
+					slot := ui.Slot(c).FillWidth().Height(theme.Metrics.ControlHeight)
+					slot.Draw(func(d *ui.DrawContext) {
+						state.passwordCredentialAnchor = d.Rect
+						components.PaintInputGroup(d.Canvas, state.Theme(), d.Rect, components.InputGroupSnapshot{
+							ID: hitPasswordCredentialValue, Label: label, Value: entry.Name, ReadOnly: true, Invalid: invalid,
+							InlineStart: components.InputGroupSlot{
+								Kind: components.InputGroupSlotButton, ID: hitPasswordCredentialClear, Icon: lucideIcons[iconClose], Label: m.SourceOwn,
+								ButtonSize: components.InputGroupButtonIconXS,
+							},
+							InlineEnd: components.InputGroupSlot{
+								Kind: components.InputGroupSlotButton, ID: hitPasswordCredential, Icon: lucideIcons[iconChevronDown], Label: m.FieldSource,
+								ButtonSize: components.InputGroupButtonIconXS,
+							},
+						})
+					})
+				})
+				continue
+			}
+			row.Children(func() {
+				ctrlH := c.Theme().Metrics.ControlHeight
 				state.passwordInputs[index].declare(c, state, &state.passwordFields[index], dialogFieldSpec{
 					ID: hitPasswordFields.At(index + 1), Label: label, Secret: question.Secret,
 					Invalid: state.passwordError != "", Height: 62,
+					Anchor: &state.passwordCredentialAnchor,
+					Trailing: func() {
+						ui.Button(c, state.messages.Credentials.FieldSource).Outline().Icon(lucideIcons[iconChevronDown]).IconOnly().Size(ctrlH, ctrlH).Hit(hitPasswordCredential, state.messages.Credentials.FieldSource)
+					},
 				})
 			})
 		}
@@ -4128,9 +4328,87 @@ func (state *State) declarePasswordBody(c ui.C) {
 	})
 }
 
-// passwordBodyHeight is tall enough for every question's field, the error line
-// and the box that offers to save the password.
-func (state *State) passwordBodyHeight() float32 {
+// declarePasswordCredentialMenu 在连接密码弹窗上方声明已保存共享凭证的下拉选择菜单。
+func (state *State) declarePasswordCredentialMenu(c ui.C) {
+	if !state.passwordCredentialOpen || len(state.credentials) == 0 {
+		return
+	}
+	anchor := state.passwordCredentialAnchor
+	if anchor.Width <= 0 {
+		return
+	}
+	session := state.promptSession()
+	m := state.messages.Credentials
+	candidates := state.passwordCredentialCandidates(session)
+	var rows menuRows
+	rows.add(components.ContextMenuItem{
+		ID: hitPasswordCredentialOwn, Label: m.SourceOwn, Kind: components.ContextMenuRadio,
+		Checked: state.passwordCredential == "", Selected: state.passwordCredential == "",
+	})
+	for index, entry := range candidates {
+		label := entry.Name
+		if entry.User != "" {
+			label = fmt.Sprintf("%s (%s)", entry.Name, entry.User)
+		}
+		rows.add(components.ContextMenuItem{
+			ID: hitPasswordCredentialItems.At(index), Label: label, Kind: components.ContextMenuRadio,
+			Checked: entry.ID == state.passwordCredential, Selected: entry.ID == state.passwordCredential,
+		})
+	}
+	ui.PopupLayer(c, dialogLayer)
+	ui.MenuAt(c, &state.passwordCredentialOpen, anchor, func(menu *ui.MenuItems) {
+		menu.WidthRange(anchor.Width, anchor.Width)
+		rows.declare(c, menu, func(id gfx.ID) {
+			state.clickPassword(id)
+		})
+	})
+}
+
+const (
+	// passwordBodyInset is the password body's left and right padding together.
+	passwordBodyInset = float32(8)
+	// A question's context lines: their height, the most shown, and the gap
+	// to the field under them.
+	passwordContextLine     = float32(18)
+	passwordContextMaxLines = 12
+	passwordContextGap      = float32(6)
+)
+
+// passwordTitle names what the round asks for: a password when one of its
+// questions is one, otherwise a later step such as choosing or entering a
+// second factor.
+func (state *State) passwordTitle() string {
+	if len(state.passwordQuestions) > 0 && passwordQuestionIndex(state.passwordQuestions) < 0 {
+		return state.messages.VerificationTitle
+	}
+	return state.messages.PasswordTitle
+}
+
+// passwordBodyHeight is tall enough for every question's context and field,
+// the error line and the box that offers to save the password. width is where
+// the context lines wrap.
+func (state *State) passwordBodyHeight(canvas *gfx.Canvas, width float32) float32 {
+	return state.passwordFieldsHeight() + state.passwordContextHeight(canvas, width)
+}
+
+// passwordContextHeight is the room the questions' context lines take,
+// wrapped at width the way they are drawn.
+func (state *State) passwordContextHeight(canvas *gfx.Canvas, width float32) float32 {
+	height := float32(0)
+	for _, question := range state.passwordQuestions {
+		if question.Context == "" {
+			continue
+		}
+		state.passwordContextScratch = canvas.WrapLines(state.passwordContextScratch[:0], question.Context,
+			metrics.FontSizeS, gfx.WeightRegular, max(width, 1), passwordContextMaxLines)
+		height += float32(len(state.passwordContextScratch))*passwordContextLine + passwordContextGap
+	}
+	return height
+}
+
+// passwordFieldsHeight is the body without context lines: the fields, hint,
+// error and save rows.
+func (state *State) passwordFieldsHeight() float32 {
 	count := max(len(state.passwordQuestions), 1)
 	if count == 1 {
 		// One field is 62 high plus its 4px bottom margin. The hint line under

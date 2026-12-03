@@ -83,7 +83,7 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 	case hitSFTPMenuPasteFiles:
 		return hitSFTPPasteFiles, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink,
-		hitSFTPCopyPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
+		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
 	}
 	return gfx.ID{}, false
@@ -266,6 +266,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	paste := state.sftpPasteReady(view)
 	rows.add(components.ContextMenuItem{ID: hitSFTPMenuPasteFiles, Label: messages.SFTPWindow.PasteFiles, Icon: icon(iconPaste), Disabled: busy || view.busy || !paste || view.active().searching() || !local && view.worker == nil})
 	if count > 0 {
+		rows.add(components.ContextMenuItem{ID: hitSFTPCopyName, Label: messages.SFTPWindow.CopyName, Icon: icon(iconCopy)})
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyPath, Label: messages.SFTPWindow.CopyPath, Icon: icon(iconCopy)})
 	}
 	if count > 0 {

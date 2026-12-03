@@ -190,6 +190,46 @@ for label, log in (("vendor-switch", vendor_log), ("plain-switch", plain_log)):
     check(f"{label}: a rejected command returns the device's error at once",
           not failed and "Unrecognized command" in text and "timed out" not in text, text)
 
+    # A command that enters a view changes the prompt text (<switch> to
+    # [switch] to [switch-GigabitEthernet1/0/1]). Each must return at that new
+    # prompt, not wait for the timeout.
+    for command in ("system-view", "interface GigabitEthernet1/0/1"):
+        before = len(log_commands(log))
+        failed, text = call("terminal_exec", {"session": sid, "command": command, "timeout_seconds": 10})
+        sent = log_commands(log)[before:]
+        check(f"{label}: {command} is typed as it is", sent == [command], sent)
+        check(f"{label}: {command} returns at the new prompt",
+              not failed and "timed out" not in text, text)
+    failed, text = call("terminal_exec", {"session": sid, "command": "display clock", "timeout_seconds": 10})
+    check(f"{label}: a command runs in the sub-view",
+          not failed and "2026-11-30 10:04:05" in text and "timed out" not in text, text)
+    if label == "vendor-switch":
+        cmd("shot /tmp/device-console-2013.png")
+    for _ in range(2):
+        failed, text = call("terminal_exec", {"session": sid, "command": "quit", "timeout_seconds": 10})
+        check(f"{label}: quit returns through the views without a timeout",
+              not failed and "timed out" not in text, text)
+
+    # With paging on, the command stops at ---- More ---- with no prompt. The
+    # console must answer the pager, not time out and interrupt the device.
+    failed, text = call("terminal_exec", {"session": sid, "command": "display interface brief", "timeout_seconds": 15})
+    check(f"{label}: a paginated command returns all of its output",
+          not failed and "GigabitEthernet1/0/1 " in text and "GigabitEthernet1/0/24 " in text and
+          "timed out" not in text and "More" not in text, text)
+
+    with open(log) as f:
+        interrupts = f.read().count("device-cli interrupt")
+    failed, text = call("terminal_exec", {"session": sid, "command": "display hang", "timeout_seconds": 1})
+    check(f"{label}: a command that does not return reports a timeout",
+          failed and "timed out" in text, text)
+    cmd("settle 2500")
+    with open(log) as f:
+        check(f"{label}: a console timeout sends no interrupt to the device",
+              f.read().count("device-cli interrupt") == interrupts, "the device saw Ctrl-C")
+    failed, text = call("terminal_exec", {"session": sid, "command": "display clock", "timeout_seconds": 10})
+    check(f"{label}: the session still works after a timeout",
+          not failed and "2026-11-30 10:04:05" in text and "timed out" not in text, text)
+
 # The control: the same device reached as a shell gets the wrapper and rejects it.
 connect("plain-unset")
 sid = session_of("plain-unset")

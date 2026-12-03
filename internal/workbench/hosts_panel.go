@@ -1,8 +1,6 @@
 package workbench
 
 import (
-	"strings"
-
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -14,6 +12,7 @@ var (
 	hitHostsPanel         = tree.ID(hostsPanelHits, "toggle")
 	hitHostsPanelClose    = tree.ID(hostsPanelHits, "close")
 	hitHostsPanelNew      = tree.ID(hostsPanelHits, "new-host")
+	hitHostsPanelNewGroup = tree.ID(hostsPanelHits, "new-group")
 	hitHostsPanelManage   = tree.ID(hostsPanelHits, "manage")
 	hitHostsPanelSearch   = tree.ID(hostsPanelHits, "search")
 	hitHostsPanelDivider  = tree.ID(hostsPanelHits, "divider")
@@ -61,10 +60,10 @@ type hostsPanel struct {
 	body   gfx.Rect
 	bounds gfx.Rect
 	// stale says the rows no longer follow the catalog or the search.
-	stale     bool
-	filtering bool
-	hosts     []int
-	rows      []hostTreeRow
+	stale  bool
+	groups hostSearchGroups
+	hosts  []int
+	rows   []hostTreeRow
 
 	tree    ui.TreeState
 	node    func(int) ui.TreeNode
@@ -152,23 +151,22 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	words := strings.Fields(strings.ToLower(panel.search.Text()))
-	panel.filtering = len(words) != 0
+	words := panel.groups.setQuery(panel.search.Text())
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
-		if !panel.filtering || matchesHost(host, words) {
+		if len(words) == 0 || matchesHost(host, words) {
 			panel.hosts = append(panel.hosts, index)
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "", hostGroupExpanded)
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "", panel.groups.expanded)
 }
 
 // hostsPanelExpansionActions says which of expand-all and collapse-all would
-// change the panel. A search opens every group it finds a host in, and a catalog
-// without named groups lists no group headers, so neither has anything to do.
+// change the panel. The bulk controls act on the saved layout, so they stay
+// disabled during a search and when there are no named groups.
 func (state *State) hostsPanelExpansionActions() (expand, collapse bool) {
-	if state.hostsPanel.filtering || state.namedHostGroups() == 0 {
+	if state.hostsPanel.groups.query != "" || state.namedHostGroups() == 0 {
 		return false, false
 	}
 	for _, group := range state.hostGroups {
@@ -213,7 +211,7 @@ func (state *State) hostsPanelNode(i int) ui.TreeNode {
 	panel := &state.hostsPanel
 	if entry.Kind == hostTreeGroup {
 		group := state.hostGroups[entry.GroupIndex]
-		return ui.TreeNode{Depth: int(entry.Depth), Branch: true, Expanded: group.Expanded || panel.filtering, Height: hostsPanelGroupRow}
+		return ui.TreeNode{Depth: int(entry.Depth), Branch: true, Expanded: panel.groups.expanded(group), Height: hostsPanelGroupRow}
 	}
 	return ui.TreeNode{Depth: int(entry.Depth), Height: hostsPanelHostRow, Selected: state.hosts[entry.HostIndex].ID == panel.selected}
 }
@@ -248,7 +246,7 @@ func (state *State) hostsPanelDeclareRow(i int) {
 		}
 		ui.Row(c).Fill().Gap(6).Items(ui.Center).Children(func() {
 			folder := lucideIcons[iconFolderSolid]
-			if group.Expanded || panel.filtering {
+			if panel.groups.expanded(group) {
 				folder = lucideIcons[iconFolderSolidOpen]
 			}
 			ui.Icon(c, folder).Size(16, 16).Shrink(0)
@@ -319,6 +317,10 @@ func (state *State) declareHostsPanel(c ui.C) {
 			if ui.Button(c, m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
 				c.After(state.openHostDialog)
 			}
+			// The press is taken by the click path through the button's own
+			// identity, the way the page's toolbar buttons are: a second
+			// handler here would open the dialog twice for one press.
+			ui.Button(c, m.NewGroup).Hit(hitHostsPanelNewGroup, m.NewGroup).Icon(lucideIcons[iconFolderPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewGroup)
 			if ui.Button(c, m.HostsPanel.Manage).Icon(lucideIcons[iconHosts]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.HostsPanel.Manage).Clicked() {
 				c.After(state.manageHostsFromPanel)
 			}
@@ -346,7 +348,7 @@ func (state *State) declareHostsPanel(c ui.C) {
 				c.Canvas().RequestFocus(panel.tree.RowID(0))
 			}
 			// The rows follow this frame's search before the buttons ask whether
-			// a search holds the groups open.
+			// the bulk controls are available.
 			if panel.stale {
 				state.rebuildHostsPanelRows()
 			}
@@ -402,14 +404,14 @@ func (state *State) hostsPanelChanges(c ui.C, panel *hostsPanel) {
 	if i, ok := panel.tree.Toggled(); ok {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
 			group := entry.GroupIndex
-			c.After(func() { state.toggleHostGroup(group) })
+			c.After(func() { state.toggleHostGroupForSearch(group, &panel.groups) })
 		}
 	}
 	if i, ok := panel.tree.Chosen(); ok {
 		if entry, found := state.hostsPanelEntry(i); found {
 			if entry.Kind == hostTreeGroup {
 				group := entry.GroupIndex
-				c.After(func() { state.toggleHostGroup(group) })
+				c.After(func() { state.toggleHostGroupForSearch(group, &panel.groups) })
 			} else {
 				panel.selected = state.hosts[entry.HostIndex].ID
 			}
