@@ -64,22 +64,22 @@ func TestTransferFolderScrollEndAndChangeGroup(t *testing.T) {
 	paint()
 	state.transfers.listState.ScrollToEnd()
 	canvas := paint()
-	last, ok := hitByLabelRoleLast(canvas, "large-2047.txt", gfx.RoleStatus)
-	if !ok || last.Description != state.messages.Transfers.NotTransferred {
-		t.Fatalf("last file at end of folder: found %t, status %q", ok, last.Description)
+	last, ok := hitByLabelRoleLast(canvas, "large-2047.txt, "+state.messages.Transfers.NotTransferred, gfx.RoleOption)
+	if !ok {
+		t.Fatalf("last file at end of folder: found %t, hit %+v", ok, last)
 	}
-	if _, ok := hitByLabelRoleLast(canvas, "large-0000.txt", gfx.RoleStatus); ok {
+	if _, ok := hitByLabelRoleLast(canvas, "large-0000.txt, "+state.messages.Transfers.NotTransferred, gfx.RoleOption); ok {
 		t.Fatal("the first file is still painted at the end of a 2048-file folder")
 	}
 
 	state.Click(hitTransfersFilter.At(transferFilterEnded))
 	state.Click(hitTransfersFolderFiles.At(small))
 	canvas = paint()
-	if hit, ok := hitByLabelRoleLast(canvas, "guide.md", gfx.RoleStatus); !ok || hit.Description != state.messages.Transfers.Completed {
-		t.Fatalf("completed folder after switching groups: found %t, status %q", ok, hit.Description)
+	if hit, ok := hitByLabelRoleLast(canvas, "guide.md, "+state.messages.Transfers.Completed, gfx.RoleOption); !ok {
+		t.Fatalf("completed folder after switching groups: found %t, hit %+v", ok, hit)
 	}
 	for _, hit := range canvas.Hits() {
-		if hit.Role == gfx.RoleStatus && strings.HasPrefix(hit.Label, "large-") {
+		if hit.Role == gfx.RoleOption && strings.HasPrefix(hit.Label, "large-") {
 			t.Fatalf("file %q from the failed group appeared in the completed folder", hit.Label)
 		}
 	}

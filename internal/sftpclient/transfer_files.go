@@ -106,6 +106,8 @@ func (files *TransferFiles) finish(index int, err error) {
 		files.states[index] = TransferCompleted
 	case errors.Is(err, ErrCanceled):
 		files.states[index] = TransferCanceled
+	case errors.Is(err, ErrInterrupted):
+		files.states[index] = TransferInterrupted
 	default:
 		files.states[index] = TransferFailed
 		if files.errors == nil {
@@ -113,4 +115,24 @@ func (files *TransferFiles) finish(index int, err error) {
 		}
 		files.errors[index] = err.Error()
 	}
+}
+
+// Settle the file against the same locked transfer state that cancellation
+// updates, before exposing a terminal file state to snapshot readers.
+func (worker *Worker) finishTransferFile(generation, id uint64, files *TransferFiles, index int, err error) error {
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if err != nil {
+		record := worker.transferLocked(id)
+		switch {
+		case record != nil && record.interrupted:
+			err = ErrInterrupted
+		case record != nil && record.snapshot.State == TransferCanceled:
+			err = ErrCanceled
+		case worker.generation != generation && !errors.Is(err, ErrUploadFinalizeTimeout):
+			err = ErrCanceled
+		}
+	}
+	files.finish(index, err)
+	return err
 }

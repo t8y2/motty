@@ -232,6 +232,7 @@ func (center *transferCenter) handlers(state *State) {
 		return
 	}
 	center.listState.Key = center.keyOf
+	center.listState.Name = state.transferRowName
 	center.compactListState.Key = center.compactKeyOf
 	center.rowDecl = state.declareTransferRow
 	center.bodyDraw = state.paintTransferCenterBody

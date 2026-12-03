@@ -1,8 +1,10 @@
 package sftpclient
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -17,6 +19,7 @@ func transferFilesByPath(t *testing.T, files *TransferFiles) map[string]Transfer
 		if !ok || detail.Path == "" {
 			t.Fatalf("missing detail at %d", i)
 		}
+
 		if _, duplicated := result[detail.Path]; duplicated {
 			t.Fatalf("duplicate file %q", detail.Path)
 		}
@@ -161,5 +164,57 @@ func TestDirectorySnapshotReadsVisibleFilesWithoutCopyingPlan(t *testing.T) {
 	}
 	if _, ok := files.At(files.Len()); ok {
 		t.Fatal("row beyond the end was visible")
+	}
+}
+
+type gatedFolderRemote struct{ *gateRemote }
+
+func (remote *gatedFolderRemote) Lstat(name string) (os.FileInfo, error) {
+	if path.Clean(name) == "/folder" {
+		return fakeInfo{name: "folder", mode: os.ModeDir | 0o755}, nil
+	}
+	return remote.gateRemote.Lstat(name)
+}
+
+func (remote *gatedFolderRemote) ReadDir(name string) ([]os.FileInfo, error) {
+	if path.Clean(name) == "/folder" {
+		return []os.FileInfo{fakeInfo{name: "file", size: chunk, mode: 0o600}}, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestBlockedDirectoryDownloadSettlesFileWithParent(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		name := "cancel"
+		if interrupted {
+			name = "interrupt"
+		}
+		t.Run(name, func(t *testing.T) {
+			remote := &gatedFolderRemote{newGateRemote(1, "file")}
+			worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+			defer worker.Close()
+			id, queued := worker.QueueDownload("/folder", filepath.Join(t.TempDir(), "folder"), true, ExistingReplace)
+			if !queued {
+				t.Fatal("download was not queued")
+			}
+			waitFor(t, "file read to block", func() bool { return remote.reads.Load() > 0 })
+			want := TransferCanceled
+			if interrupted {
+				worker.Interrupt()
+				worker.Cancel()
+				want = TransferInterrupted
+			} else if !worker.CancelTransfer(id) {
+				t.Fatal("download could not be canceled")
+			}
+			result := waitResult(t, worker)
+			if !errors.Is(result.Err, ErrCanceled) && !errors.Is(result.Err, ErrInterrupted) {
+				t.Fatalf("download result = %v", result.Err)
+			}
+			snapshot := snapshotOf(worker, id)
+			file, ok := snapshot.Files.At(0)
+			if snapshot.State != want || !ok || file.State != want || file.Error != "" {
+				t.Fatalf("parent state = %v, file = %+v, found = %t", snapshot.State, file, ok)
+			}
+		})
 	}
 }

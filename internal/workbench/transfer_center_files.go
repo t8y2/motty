@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 	"motty/internal/workbench/icons"
@@ -65,6 +64,23 @@ func (state *State) declareTransferFile(row ui.ListRow, parent *transferEntry, i
 	if !ok {
 		return
 	}
+	label := state.transferFileLabel(parent, file)
+	pal := state.pal
+	row.Element.PadX(32)
+	if row.Focused() {
+		row.Element.Radius(radius.control).Border(1.5, pal.focus)
+	}
+	row.Element.Children(func() {
+		ui.Icon(row.C, icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
+		ui.Text(row.C, file.Path).Color(pal.text).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		if file.Error != "" {
+			ui.Text(row.C, file.Error).Color(pal.danger).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		}
+		ui.Text(row.C, label).Color(pal.muted).FontSize(metrics.FontSizeS).Shrink(0)
+	})
+}
+
+func (state *State) transferFileLabel(parent *transferEntry, file sftpclient.TransferFileDetail) string {
 	label := state.transferStateLabel(file.State)
 	if file.State == sftpclient.TransferQueued || file.State == sftpclient.TransferRunning {
 		switch parent.snapshot.State {
@@ -74,17 +90,23 @@ func (state *State) declareTransferFile(row ui.ListRow, parent *transferEntry, i
 			label = state.messages.Transfers.NotTransferred
 		}
 	}
-	pal := state.pal
-	hint := file.Path
-	if file.Error != "" {
-		hint = file.Error
+	return label
+}
+
+func (state *State) transferRowName(index int) string {
+	center := &state.transfers
+	row, index := center.rowAt(index)
+	if index < 0 {
+		return ""
 	}
-	row.Element.PadX(32).HitWith(row.ID, file.Path, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Description: label, Hint: hint}).Children(func() {
-		ui.Icon(row.C, icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
-		ui.Text(row.C, file.Path).Color(pal.text).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
-		if file.Error != "" {
-			ui.Text(row.C, file.Error).Color(pal.danger).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
-		}
-		ui.Text(row.C, label).Color(pal.muted).FontSize(metrics.FontSizeS).Shrink(0)
-	})
+	parent := &center.entries[row.entry]
+	file, ok := parent.snapshot.Files.At(index)
+	if !ok {
+		return ""
+	}
+	name := file.Path + ", " + state.transferFileLabel(parent, file)
+	if file.Error != "" {
+		name += ", " + file.Error
+	}
+	return name
 }

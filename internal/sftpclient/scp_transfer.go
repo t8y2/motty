@@ -63,7 +63,7 @@ func (worker *Worker) scpDownload(remote *scpRemote, next request, generation ui
 	downloader := &scpDownloader{worker: worker, next: next, generation: generation, activeFile: -1}
 	stats, err := remote.client.Download(next.remote, next.recursive, downloader)
 	if downloader.activeFile >= 0 {
-		downloader.details.finish(downloader.activeFile, err)
+		err = worker.finishTransferFile(generation, next.id, downloader.details, downloader.activeFile, err)
 	}
 	return stats.Files, stats.Bytes, 0, err
 }
@@ -327,7 +327,7 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 					err = sender.File(name, info.Mode(), modTime, info.Size(), reader(source))
 				}
 				if details != nil {
-					details.finish(index, err)
+					err = worker.finishTransferFile(generation, next.id, details, index, err)
 				}
 				if err != nil {
 					return err

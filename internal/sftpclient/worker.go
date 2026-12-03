@@ -2804,7 +2804,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		details.start(index)
 		worker.changed()
 		_, resumed, err := worker.uploadFileWithOptions(client, task.local, task.remote, task.info, next.policy, generation, next.id, 0, progress, opts)
-		details.finish(index, err)
+		err = worker.finishTransferFile(generation, next.id, details, index, err)
 		if releaseLarge != nil {
 			releaseLarge()
 		}
@@ -3413,11 +3413,10 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			})
 			bytes += written
 			resumed += continued
-			if copyErr != nil && worker.canceledByUser(next.id) {
-				copyErr = ErrCanceled
-			}
 			if details != nil {
-				details.finish(files, copyErr)
+				copyErr = worker.finishTransferFile(generation, next.id, details, files, copyErr)
+			} else if copyErr != nil && worker.canceledByUser(next.id) {
+				copyErr = ErrCanceled
 			}
 			if copyErr != nil {
 				return files, bytes, resumed, copyErr
@@ -3606,7 +3605,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		bytes += written
 		resumed += continued
 		if details != nil {
-			details.finish(files, err)
+			err = worker.finishTransferFile(generation, next.id, details, files, err)
 		}
 		if err != nil {
 			return files, bytes, resumed, err

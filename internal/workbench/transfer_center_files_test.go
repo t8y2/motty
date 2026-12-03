@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -40,10 +41,11 @@ func TestTransferCenterExpandsOnlyFolderTasksAndKeepsTheirFiles(t *testing.T) {
 	canvas, _ = paintAt(state, size)
 	findChild := func(c *gfx.Canvas) bool {
 		for _, hit := range c.Hits() {
-			if hit.Label == "guide.md" && hit.Description == state.messages.Transfers.Completed {
+			if hit.Role == gfx.RoleOption && hit.Label == "guide.md, "+state.messages.Transfers.Completed {
 				return true
 			}
 		}
+
 		return false
 	}
 	if !findChild(canvas) {
@@ -53,5 +55,51 @@ func TestTransferCenterExpandsOnlyFolderTasksAndKeepsTheirFiles(t *testing.T) {
 	canvas, _ = paintAt(state, size)
 	if findChild(canvas) {
 		t.Fatal("collapsed folder still displays a child")
+	}
+}
+
+func TestTransferFolderFilesSupportArrowNavigation(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.entries["/home/test/docs"] = append(remote.entries["/home/test/docs"],
+		workbenchFileInfo{name: "other.md", size: 5, mode: 0o644})
+	remote.files["/home/test/docs/other.md"] = []byte("other")
+	remote.mu.Unlock()
+	docs := session.files.rows[sftpRowIndex(t, session.files, "docs")].entry
+	state.queueSFTPDownload(session.files, docs, filepath.Join(t.TempDir(), "docs"))
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	folder := state.transfers.entries[0].id
+	state.Click(hitTransfersExpand)
+	state.Click(hitTransfersFolderFiles.At(folder))
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	var children []gfx.Hit
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleOption && (strings.HasPrefix(hit.Label, "guide.md, ") || strings.HasPrefix(hit.Label, "other.md, ")) {
+			children = append(children, hit)
+		}
+	}
+	if len(children) != 2 || !children[0].Focusable || !children[1].Focusable {
+		t.Fatalf("folder file rows are not focusable options: %+v", children)
+	}
+	clickPaintedHit(t, driver, children[0].ID)
+	if got := driver.Snapshot().Focused; got != children[0].ID {
+		t.Fatalf("first file focus = %v", got)
+	}
+	if err := driver.Key(gfx.KeyDown, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != children[1].ID {
+		t.Fatalf("Down focus = %v, want second file %v", got, children[1].ID)
+	}
+	if err := driver.Key(gfx.KeyUp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != children[0].ID {
+		t.Fatalf("Up focus = %v, want first file %v", got, children[0].ID)
 	}
 }
