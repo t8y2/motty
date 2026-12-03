@@ -137,34 +137,41 @@ func TestAKnownRSAKeyStillAllowsAServerThatOnlySignsWithSHA1(t *testing.T) {
 }
 
 // An old device offers only a weak cipher: the defaults cannot reach it, a
-// compatible connection can, and says what it agreed on.
+// compatible connection can, and says what it agreed on. The AES-CBC key sizes
+// are all covered because a device that names only one of them cannot fall back
+// to another: a controller that offers just aes256-cbc was unreachable while the
+// library implemented only aes128-cbc.
 func TestACompatibleConnectionReachesAServerThatOnlyOffersAWeakCipher(t *testing.T) {
-	legacy := &ssh.Config{Ciphers: []string{ssh.InsecureCipherAES128CBC}}
-	server := startServer(t, func(s *testServer) { s.password = "pw"; s.algorithms = legacy })
+	for _, cipher := range []string{ssh.InsecureCipherAES128CBC, ssh.InsecureCipherAES192CBC, ssh.InsecureCipherAES256CBC} {
+		t.Run(cipher, func(t *testing.T) {
+			legacy := &ssh.Config{Ciphers: []string{cipher}}
+			server := startServer(t, func(s *testServer) { s.password = "pw"; s.algorithms = legacy })
 
-	refused := dial(t, server, nil)
-	failed := refused.until("the default connection to fail", func(s Status) bool { return s.Phase == PhaseFailed || s.Phase == PhaseHostKeyPrompt })
-	if failed.Phase != PhaseFailed {
-		t.Fatalf("the defaults negotiated with a cipher they exclude: %+v", failed)
-	}
+			refused := dial(t, server, nil)
+			failed := refused.until("the default connection to fail", func(s Status) bool { return s.Phase == PhaseFailed || s.Phase == PhaseHostKeyPrompt })
+			if failed.Phase != PhaseFailed {
+				t.Fatalf("the defaults negotiated with a cipher they exclude: %+v", failed)
+			}
 
-	host, port := server.host()
-	allowed := dial(t, server, func(c *Config) {
-		c.Algorithms = map[string]Algorithms{EndpointKey(host, port): CompatibleAlgorithms()}
-	})
-	allowed.phase(PhaseHostKeyPrompt)
-	allowed.conn.TrustHostKey(true)
-	allowed.phase(PhasePasswordPrompt)
-	allowed.conn.SubmitPassword("pw")
-	connected := allowed.phase(PhaseConnected)
-	if connected.Negotiated.Cipher != ssh.InsecureCipherAES128CBC {
-		t.Fatalf("negotiated %+v", connected.Negotiated)
-	}
-	if weak := connected.Negotiated.Weak(); !slices.Contains(weak, ssh.InsecureCipherAES128CBC) {
-		t.Fatalf("weak = %v", weak)
-	}
-	if !strings.Contains(connected.Negotiated.String(), ssh.InsecureCipherAES128CBC) {
-		t.Fatalf("description %q", connected.Negotiated)
+			host, port := server.host()
+			allowed := dial(t, server, func(c *Config) {
+				c.Algorithms = map[string]Algorithms{EndpointKey(host, port): CompatibleAlgorithms()}
+			})
+			allowed.phase(PhaseHostKeyPrompt)
+			allowed.conn.TrustHostKey(true)
+			allowed.phase(PhasePasswordPrompt)
+			allowed.conn.SubmitPassword("pw")
+			connected := allowed.phase(PhaseConnected)
+			if connected.Negotiated.Cipher != cipher {
+				t.Fatalf("negotiated %+v", connected.Negotiated)
+			}
+			if weak := connected.Negotiated.Weak(); !slices.Contains(weak, cipher) {
+				t.Fatalf("weak = %v", weak)
+			}
+			if !strings.Contains(connected.Negotiated.String(), cipher) {
+				t.Fatalf("description %q", connected.Negotiated)
+			}
+		})
 	}
 }
 

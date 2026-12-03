@@ -31,9 +31,21 @@ OpenSSH private-key ciphers (`3des-cbc`, `blowfish-cbc`, `aes128-cbc`,
 `ssh/openssh_key_ciphers_test.go` covers these ciphers with encrypted test keys
 and wrong-passphrase handling.
 
+`ssh/common.go` and `ssh/cipher.go`: `aes192-cbc` and `aes256-cbc` are
+implemented next to the existing `aes128-cbc`, on the same CBC packet layer and
+registered with the insecure ciphers (RFC 4253 defines the three as alike, but
+upstream implements only the 128-bit one). A device that offers just
+`aes256-cbc` was unreachable with the defaults and with every opt-in list,
+because the library had no name for it (Motty issue #2162). They are counted as
+AES block ciphers for rekeying like `aes128-cbc`. `ssh/cbc_ciphers_test.go`
+covers each key size and a handshake on each cipher against OpenSSH 9.9, which
+served `Ciphers aes128-cbc`, `aes192-cbc` and `aes256-cbc` in turn.
+
 ## Removal
 
 Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
-both changes (handling the partial success flag on the key query, and
-decrypting the full set of OpenSSH private-key ciphers). Nothing else in this
-tree differs from v0.59.0.
+both upstreamable changes (handling the partial success flag on the key query,
+and decrypting the full set of OpenSSH private-key ciphers). The AES-CBC cipher
+additions are Motty's own, not an upstream patch: keep them until `x/crypto`
+implements `aes192-cbc` and `aes256-cbc` itself. Nothing else in this tree
+differs from v0.59.0.

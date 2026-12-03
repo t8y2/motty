@@ -100,6 +100,12 @@ func main() {
 	if kex := os.Getenv("E2ESSHD_KEX"); kex != "" {
 		config.KeyExchanges = strings.Split(kex, ",")
 	}
+	// E2ESSHD_CIPHERS restricts the ciphers to a comma-separated list, so a test
+	// can stand in for a server that offers only one cipher the client keeps out
+	// of its default offer.
+	if ciphers := os.Getenv("E2ESSHD_CIPHERS"); ciphers != "" {
+		config.Ciphers = strings.Split(ciphers, ",")
+	}
 	keyOnly := certs.userCert != nil || len(certs.extraKeys) > 0
 	if keyOnly {
 		// The certificate and extra-key fixtures must be proven by the key

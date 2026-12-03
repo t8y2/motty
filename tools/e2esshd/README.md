@@ -38,6 +38,8 @@ With `E2E_ALLOW_EXEC=1` a command requested together with a terminal runs on a p
 
 `E2ESSHD_KEX=name[,name]` restricts the key exchange to those algorithms, so a test can stand in for a server that offers only one, old or unusual KEX (see `tools/e2e/group_exchange_e2e.txt`).
 
+`E2ESSHD_CIPHERS=name[,name]` restricts the ciphers to those algorithms, so a test can stand in for a device that offers only a cipher the client keeps out of its default offer, such as `aes256-cbc` (see `tools/e2e/legacy_cipher_e2e.txt`). It needs the patched `golang.org/x/crypto` in `third_party`, which `go.mod` replaces the fixture's dependency with.
+
 `E2E_LOGIN_MESSAGE='line one\nline two'` gives the server a login message (PAM's MOTD, last login) that behaves as in OpenSSH: it belongs to the connection, the first session that starts a program takes it, and only a shell request prints it. A command or an SFTP subsystem that comes first drops it for good, so a client that opens one before its shell loses the banner; the log says `login-message shown to shell` or `login-message dropped by <exec|subsystem>` (see `tools/e2e/login_message_e2e.txt`).
 
 `E2E_DEVICE_CLI=1` makes the shell request start a network device's command line instead of Bash: a `<switch>` prompt, echo and line editing by the server, `display clock` and `quit`, and every other line answered with a caret and `Error: Unrecognized command found at '^' position.`, as a VRP device answers it. Each line is logged as `device-cli command=...`. Pair it with `E2ESSHD_BANNER=SSH-2.0-HUAWEI-1.5` to stand in for a device whose server names its vendor (see `tools/e2e/device_console_e2e.py`).
