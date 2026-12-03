@@ -198,6 +198,21 @@ func (state *State) broadcastAllStatus() (connected, pending int) {
 	return state.broadcastCount(state.broadcastPanes)
 }
 
+// activeBroadcastLabel is shared by the window bar and the managed workspace
+// header. A window-wide broadcast remains on as the user moves between tabs.
+func (state *State) activeBroadcastLabel() string {
+	var connected int
+	switch {
+	case state.broadcastAll:
+		connected, _ = state.broadcastAllStatus()
+	case state.broadcast != 0 && state.broadcast == state.deck.ActiveWorkspace():
+		connected = state.workspaceConnectionState(state.broadcast).Connected
+	default:
+		return ""
+	}
+	return fmt.Sprintf(state.messages.WorkspaceHeaderBroadcastingFmt, connected)
+}
+
 // broadcastCount is broadcastAllStatus for some panes, or for every pane when
 // nil.
 func (state *State) broadcastCount(panes []uint32) (connected, pending int) {
