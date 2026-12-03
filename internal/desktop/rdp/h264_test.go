@@ -22,18 +22,15 @@ func TestH264DecoderDecodesAPicture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer decoder.Close()
-	var pix []byte
-	var stride, width, height int
-	// A decoder that reorders may hold the first unit back; an IDR repeated
-	// until a picture comes out keeps the test independent of that policy.
-	for attempt := 0; attempt < 3 && pix == nil; attempt++ {
-		pix, stride, width, height, err = decoder.Decode(stream)
-		if err != nil {
-			t.Fatal(err)
-		}
+	// A remote desktop sends few access units while the screen is idle, so a
+	// decoder that holds pictures back leaves the last ones unseen: the first
+	// unit must already come out.
+	pix, stride, width, height, err := decoder.Decode(stream)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if pix == nil {
-		t.Fatal("the decoder produced no picture for an IDR")
+		t.Fatal("the decoder produced no picture for the first access unit")
 	}
 	if width != 64 || height != 64 {
 		t.Fatalf("picture = %dx%d, want 64x64", width, height)
