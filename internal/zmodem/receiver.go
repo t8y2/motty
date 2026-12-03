@@ -349,7 +349,7 @@ func (r *Receiver) Timeout() {
 	case r.file != nil:
 		r.reply(zRPOS, positionBytes(r.position))
 		r.state = rResync
-		r.p.wantData(r.wide)
+		r.p.resyncData(r.wide)
 	case len(r.last) > 0:
 		r.out = append(r.out, r.last...)
 	default:

@@ -709,3 +709,34 @@ func TestAnUploadOfferWhoseFilesCannotBeReadFallsBackToTheDialog(t *testing.T) {
 		t.Fatalf("transfer = %+v", session.transfer)
 	}
 }
+
+// While the native file picker blocks the window thread, remote rz repeats
+// ZRINIT into the shell's output buffer. startTransfer must drain and fold
+// those buffered copies before feeding the engine so ZFILE is sent only once.
+func TestStartTransferFoldsRepeatedHeadersBufferedDuringPicker(t *testing.T) {
+	state, session, shell := transferState(t)
+	file := filepath.Join(t.TempDir(), "delayed.bin")
+	if err := os.WriteFile(file, []byte("hello zmodem"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var writes [][]byte
+	shell.onWrite = func(p []byte) {
+		writes = append(writes, append([]byte(nil), p...))
+	}
+	state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		// Simulate remote rz repeating ZRINIT while the picker is open.
+		shell.say(zrinit)
+		shell.say(zrinit)
+		return []string{file}, nil
+	}
+	shell.say("rz waiting to receive.\r\n" + zrinit)
+	waitUntil(t, state, "the upload to start", func() bool {
+		return session.transfer.phase == transferRunning && len(writes) > 0
+	})
+	// Give the transfer loop a moment to drain anything left in the shell.
+	time.Sleep(50 * time.Millisecond)
+	if len(writes) != 1 {
+		t.Fatalf("expected 1 ZFILE write after folding buffered ZRINITs, got %d writes", len(writes))
+	}
+	state.abandonTransfer(session)
+}

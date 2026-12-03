@@ -560,6 +560,12 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	state.releaseTransferModal(session)
 	held := transfer.held
 	transfer.held = nil
+	if session.term != nil && session.term.shell != nil {
+		// Repeated start headers that arrived while the file or folder picker
+		// blocked the window thread are still sitting in the shell's buffer.
+		// Drain them before folding so only the newest copy reaches the engine.
+		held = session.term.shell.Drain(held)
+	}
 	fed := held
 	if transfer.protocol != transferTrzsz {
 		fed = newestTransferStart(held, transfer.sending)
