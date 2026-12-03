@@ -72,6 +72,20 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 	session.term.followSeq++
 }
 
+// followedTerminalDirectory is the remote folder a file view opened from this
+// terminal starts in: the last report following accepted from its shell, while
+// following is on.
+func (state *State) followedTerminalDirectory(session *Session) (string, bool) {
+	if state.sftpFollowOff || session == nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
+		return "", false
+	}
+	directory := session.term.reportedDirectory.Path
+	if !validSyncDirectory(directory) {
+		return "", false
+	}
+	return path.Clean(directory), true
+}
+
 func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 	state.navigateSFTPDirectoryNavigation(view, directory, sftpNavigationManual, 0)
 }
