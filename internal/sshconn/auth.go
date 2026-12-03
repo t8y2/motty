@@ -71,14 +71,15 @@ func (conn *Conn) publicKeySigners(authentication Authentication) ([]ssh.Signer,
 	var skipped []string
 	if authentication.Agent {
 		agentSigners, err := conn.agentSigners()
-		switch {
-		case err == nil:
+		if err == nil {
 			agents = append(agents, agentSigners...)
-		case conn.config.AgentAddress != "":
-			// The user pointed at this agent; saying nothing would leave a
-			// failed login with no hint that the agent was never reached.
+		} else if conn.config.AgentAddress != "" {
+			// The user pointed at this agent, and its address is what a
+			// warning about the unreachable socket is worth printing.
 			skipped = append(skipped, fmt.Sprintf("ssh-agent (%v)", err))
 		}
+		agentErr := conn.agentFailure(authentication, agentSigners, err)
+		conn.update(func(status *Status) { status.AgentErr = agentErr })
 	}
 	if !authentication.Agent && conn.config.SecurityKeyAgent == nil && conn.hasSecurityKeyIdentity(authentication) {
 		// A security key can only sign through an agent. Ask the default
@@ -99,6 +100,29 @@ func (conn *Conn) publicKeySigners(authentication Authentication) ([]ssh.Signer,
 	}
 	return signers, nil
 }
+
+// agentFailure is why the agent supplied a login no key, or nil when it did.
+// An endpoint that offers only the agent's keys, or whose agent the user named,
+// depends on it: a refused login then belongs to the agent, not to the server
+// that was never offered anything. A host that also takes a password or a key
+// file logs in on a machine without an agent, which is the ordinary case, so it
+// hears nothing.
+func (conn *Conn) agentFailure(authentication Authentication, signers []ssh.Signer, err error) error {
+	if authentication.Methods != AuthPublicKey && conn.config.AgentAddress == "" {
+		return nil
+	}
+	switch {
+	case err != nil:
+		return err
+	case len(signers) == 0:
+		return errAgentWithoutKeys
+	}
+	return nil
+}
+
+// errAgentWithoutKeys is the state of an agent that answered and holds
+// nothing, as a password manager's does while its vault is locked.
+var errAgentWithoutKeys = errors.New("the ssh-agent holds no keys")
 
 // identityFiles is the identity list one endpoint tries, in order: the
 // configured files, or the default OpenSSH names when none were configured,

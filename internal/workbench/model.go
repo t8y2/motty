@@ -475,6 +475,7 @@ type Session struct {
 	serverVersion string
 	method        string
 	err           error  // why the connection or its shell failed
+	agentErr      error  // why the ssh-agent supplied no key, when the login depended on it
 	shellFailed   bool   // err came from asking for the shell
 	restored      bool   // tab metadata was restored without opening a connection
 	autoRestore   bool   // the connection in progress was started by restoring the session

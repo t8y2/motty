@@ -123,6 +123,7 @@ func (state *State) abandonRestoredConnect(session *Session) {
 	session.tone = toneBusy // the zero tone, as a freshly restored tab has
 	session.stage, session.since, session.finished = stageConnect, 0, 0
 	session.err = nil
+	session.agentErr = nil
 	session.restoreNote = state.messages.SessionRestoreNeedsYou
 	state.status = state.messages.StatusReadyIdle
 }

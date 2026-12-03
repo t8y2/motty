@@ -865,6 +865,7 @@ var ChineseMessages = Messages{
 	ConnRejected:                   "已拒绝主机密钥,未向服务器发送任何内容。",
 	ConnFailedFmt:                  "连接失败:%s",
 	ConnAuthFailed:                 "认证失败,服务器拒绝了凭据。",
+	ConnAgentNoKey:                 "认证失败：SSH agent 未提供密钥，请检查“设置 > 连接”中的选项。",
 	ConnTooManyAuthAttempts:        "认证失败,服务器在尝试完所有密钥前结束了连接:尝试的密钥超过了它的认证次数上限。请在主机设置的“高级选项”中打开“仅使用已配置的身份”,或为该主机选择具体的私钥。",
 	ConnSkippedKeyFmt:              "本次连接已跳过 %s。",
 	ConnProbeRefused:               "服务器拒绝了后台探测命令,已将该主机设为仅交互会话模式。",

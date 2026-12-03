@@ -865,6 +865,7 @@ var TraditionalMessages = Messages{
 	ConnRejected:                   "已拒絕主機金鑰，未向伺服器傳送任何內容。",
 	ConnFailedFmt:                  "連線失敗：%s",
 	ConnAuthFailed:                 "認證失敗，伺服器拒絕了認證資訊。",
+	ConnAgentNoKey:                 "認證失敗：SSH agent 未提供金鑰，請檢查「設定 > 連線」中的選項。",
 	ConnTooManyAuthAttempts:        "認證失敗，伺服器在嘗試完所有金鑰前結束了連線：嘗試的金鑰超過了它的認證次數上限。請在主機設定的「進階選項」中開啟「僅使用已設定的身分」,或為該主機選擇具體的私密金鑰。",
 	ConnSkippedKeyFmt:              "本次連線已跳過 %s。",
 	ConnProbeRefused:               "伺服器拒絕了背景探測指令，已將該主機設為僅互動工作階段模式。",

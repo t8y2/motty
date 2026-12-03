@@ -865,6 +865,7 @@ var EnglishMessages = Messages{
 	ConnRejected:                   "Host key rejected. Nothing was sent to the server.",
 	ConnFailedFmt:                  "Connection failed: %s",
 	ConnAuthFailed:                 "Authentication failed. The server refused the credentials.",
+	ConnAgentNoKey:                 "Authentication failed: the ssh-agent supplied no key. Check the ssh-agent in Settings > Connection.",
 	ConnTooManyAuthAttempts:        "Authentication failed: the server ended the connection before all keys were tried, because more keys were offered than it allows. Turn on \"Only use configured identities\" in the host's Advanced section, or choose a specific private key for this host.",
 	ConnSkippedKeyFmt:              "Skipped %s for this connection.",
 	ConnProbeRefused:               "The server refused the background probe commands. This host is now set to interactive session only.",
