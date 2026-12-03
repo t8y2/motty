@@ -18,3 +18,6 @@ __pycache__/
 # website
 /website/node_modules/
 /.wrangler/
+
+# ide
+/.idea/
