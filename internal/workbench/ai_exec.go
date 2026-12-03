@@ -43,9 +43,10 @@ type aiExec struct {
 	pendingDue time.Duration
 	// promptCheck is the armed screen-proof check for a command waiting on a
 	// nested shell's prompt; nil when none is armed.
-	promptCheck *time.Timer
-	sent        bool
-	startErr    error
+	promptCheck   *time.Timer
+	sent          bool
+	countedSubmit bool
+	startErr      error
 }
 
 const (
@@ -267,6 +268,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 		return false
 	}
 	t.exec.sent = true
+	t.exec.countedSubmit = true
 	return true
 }
 
@@ -594,6 +596,12 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 	t.exec = nil
 	if !exec.sent && exec.startErr == nil && end != endShell {
 		exec.startErr = errPromptNotReady
+	}
+	if exec.countedSubmit && (end == endMarker || (interrupt && exec.sent && t.shell != nil && t.shellKind() != shellkind.Console)) {
+		exec.countedSubmit = false
+		if t.submittedLines > 0 {
+			t.submittedLines--
+		}
 	}
 	if exec.consoleTimer != nil {
 		exec.consoleTimer.Stop()
