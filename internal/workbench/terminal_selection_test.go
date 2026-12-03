@@ -38,6 +38,107 @@ func cellPoint(geometry terminalGeometry, row, column int, cellWidth, cellHeight
 	return geometry.left + (float32(column)+0.5)*cellWidth, geometry.top + (float32(row)+0.5)*cellHeight
 }
 
+// TestTerminalSelectionHighlightsExactMatches checks the rendered highlights
+// for a single character and a phrase, including a match inside another word.
+func TestTerminalSelectionHighlightsExactMatches(t *testing.T) {
+	state, session, geometry := selectionState()
+	session.term.write([]byte("a A zaa a A"))
+	screen := session.term.screen
+	state.termPal = darkPalette
+	background := withAlpha(state.termPal.termFG, 0.25)
+	// Count the extra highlight fills, excluding the original selection.
+	fills := func() int {
+		var canvas gfx.Canvas
+		state.paintGrid(&canvas, session, geometry)
+		count := 0
+		for _, rectangle := range canvas.Rectangles() {
+			if rectangle.Color == background {
+				count++
+			}
+		}
+		return count
+	}
+	hit := terminalTestHit(state, session)
+	x, y := cellPoint(geometry, 0, 0, state.cellWidth, state.cellHeight)
+	event := gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2,
+		Target: hit, X: x, Y: y, Viewport: state.viewport,
+	}
+	state.Pointer(event)
+	if got := fills(); got != 0 {
+		t.Fatalf("highlights before completing selection = %d, want 0", got)
+	}
+	event.Kind, event.Captured = gfx.PointerUp, true
+	if result := state.Pointer(event); !result.Repaint {
+		t.Fatalf("completing the selection did not request a repaint: %+v", result)
+	}
+	if got := fills(); got != 3 {
+		t.Fatalf("single-character highlights = %d, want 3", got)
+	}
+	session.term.selection.selectRange(screen.PointAt(term.Position{}), screen.PointAt(term.Position{Column: 2}))
+	if got := fills(); got != 1 {
+		t.Fatalf("phrase highlights = %d, want 1", got)
+	}
+	session.term.selection.clear()
+	if got := fills(); got != 0 {
+		t.Fatalf("highlights after clearing the selection = %d, want 0", got)
+	}
+}
+
+// TestTerminalSelectionMatchesTabs checks that matching uses the visible tab
+// width while copying a complete tab retains the original character.
+func TestTerminalSelectionMatchesTabs(t *testing.T) {
+	terminal := newTerminal(20, 3)
+	terminal.write([]byte("\tfoo foo\r\n\tfoo foo"))
+	screen := terminal.screen
+	focus := screen.PointAt(term.Position{Column: 14})
+	for _, tc := range []struct {
+		name   string
+		column int
+		copied string
+	}{
+		{name: "complete tab", copied: "\tfoo foo"},
+		{name: "partial tab", column: 3, copied: "     foo foo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminal.selection.selectRange(screen.PointAt(term.Position{Column: tc.column}), focus)
+			if got := terminal.selection.text(screen); got != tc.copied {
+				t.Fatalf("copy text = %q, want %q", got, tc.copied)
+			}
+			want := []term.SearchMatch{
+				{Start: term.BufferPosition{Line: 0, Column: tc.column}, End: term.BufferPosition{Line: 0, Column: 15}},
+				{Start: term.BufferPosition{Line: 1, Column: tc.column}, End: term.BufferPosition{Line: 1, Column: 15}},
+			}
+			if got := terminalSelectionMatches(terminal); !slices.Equal(got, want) {
+				t.Fatalf("selection matches = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestTerminalSelectionMatchesWithDifferentWraps covers a three-row selection
+// whose text fits in the two-row viewport when it starts at an earlier column.
+func TestTerminalSelectionMatchesWithDifferentWraps(t *testing.T) {
+	terminal := newTerminal(4, 2)
+	terminal.write([]byte("xxxABCDEF\r\nABCDEF"))
+	screen := terminal.screen
+	top := screen.LineNumber(0)
+	terminal.selection.selectRange(term.Point{Line: top - 3, Column: 3}, term.Point{Line: top - 1})
+
+	want := []term.SearchMatch{{
+		Start: term.BufferPosition{Line: screen.ViewLine(0)},
+		End:   term.BufferPosition{Line: screen.ViewLine(1), Column: 2},
+	}}
+	if got := terminalSelectionMatches(terminal); !slices.Equal(got, want) {
+		t.Fatalf("selection matches = %+v, want %+v", got, want)
+	}
+
+	screen.Scroll(1)
+	if got := terminalSelectionMatches(terminal); len(got) != 0 {
+		t.Fatalf("matches after scrolling the last row out of view = %+v", got)
+	}
+}
+
 func TestDraggingTerminalCellsSelectsAndCopiesText(t *testing.T) {
 	state, session, geometry := selectionState()
 	session.term.write([]byte("alpha beta\r\ngamma\r\n"))

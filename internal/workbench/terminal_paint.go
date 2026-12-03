@@ -544,12 +544,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	} else {
 		t.rowIDs = t.rowIDs[:rows]
 	}
-	firstFindMatch := 0
+	firstMatch := 0
 	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
 	}
+	selectionMatches := terminalSelectionMatches(t)
+	selectionBackground := withAlpha(pal.termFG, 0.25)
 	var predictedRow *rowEntry
 	if predicting && cursor.Y < rows {
 		cursorCol := -1
@@ -581,7 +583,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
 		if finding {
-			firstFindMatch = state.paintTerminalFindMatches(canvas, &t.find, geometry, row, t.screen.ViewLine(row), firstFindMatch, findInk, findBackground)
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.screen.ViewLine(row), firstMatch, findInk, findBackground, cellSpan{})
+		} else if len(selectionMatches) > 0 {
+			from, to, _ := t.selection.span(t.screen.LineNumber(row), line, cols)
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.screen.ViewLine(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
@@ -592,7 +597,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		edge := geometry.left - gutterRuleGap/2
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
-	firstFindMatch = 0
+	firstMatch = 0
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
@@ -606,7 +611,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		y := geometry.top + float32(row)*cellHeight
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			canvas.Fill(selected, withAlpha(pal.termFG, 0.25))
+			canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
 		}
 		if gutterShown && row <= cursor.Y {
 			// Rows below the cursor have not been written yet.
@@ -627,7 +632,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstFindMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstFindMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}

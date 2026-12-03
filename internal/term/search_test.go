@@ -2,9 +2,29 @@ package term
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// TestSearchViewMatchesOnlyVisibleText covers soft wraps and the viewport edge.
+func TestSearchViewMatchesOnlyVisibleText(t *testing.T) {
+	screen := New(4, 2, 8)
+	screen.Write([]byte("xxxABCDEF"))
+	want := []SearchMatch{{
+		Start: BufferPosition{Line: 1, Column: 0},
+		End:   BufferPosition{Line: 2, Column: 1},
+	}}
+	if got := screen.SearchView(nil, "BCDEF"); !slices.Equal(got, want) {
+		t.Fatalf("visible wrapped match = %+v, want %+v", got, want)
+	}
+	if got := screen.SearchView(nil, "ABCDEF"); len(got) != 0 {
+		t.Fatalf("match beginning above the viewport = %+v", got)
+	}
+	if got := screen.SearchView(nil, "BcDEF"); len(got) != 0 {
+		t.Fatalf("mixed-case match = %+v", got)
+	}
+}
 
 func TestSearchRetainedTerminalText(t *testing.T) {
 	tests := []struct {

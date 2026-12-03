@@ -101,12 +101,12 @@ func (state *State) declareFindButton(c ui.C, id gfx.ID, icon gfx.Icon, label st
 }
 
 // terminalFindRow walks the matches intersecting a row in buffer order.
-func terminalFindRow(find *terminalFind, line, first int) (start, end int) {
-	for first < len(find.matches) && find.matches[first].End.Line < line {
+func terminalFindRow(matches []term.SearchMatch, line, first int) (start, end int) {
+	for first < len(matches) && matches[first].End.Line < line {
 		first++
 	}
 	end = first
-	for end < len(find.matches) && find.matches[end].Start.Line <= line {
+	for end < len(matches) && matches[end].Start.Line <= line {
 		end++
 	}
 	return first, end
@@ -129,11 +129,23 @@ func (state *State) terminalFindBounds(geometry terminalGeometry, row int, span 
 	return gfx.Rect{X: left, Y: geometry.top + float32(row)*state.cellHeight, Width: right - left, Height: state.cellHeight}
 }
 
-func (state *State) paintTerminalFindMatches(canvas *gfx.Canvas, find *terminalFind, geometry terminalGeometry, row, line, first int, ink, background gfx.Color) int {
-	start, end := terminalFindRow(find, line, first)
+// paintTerminalMatches fills the hits on one row, leaving the selection intact.
+func (state *State) paintTerminalMatches(canvas *gfx.Canvas, matches []term.SearchMatch, activeIndex int, geometry terminalGeometry, row, line, first int, ink, background gfx.Color, omit cellSpan) int {
+	start, end := terminalFindRow(matches, line, first)
 	var fill, active cellSpan
+	paint := func(span cellSpan) {
+		if omit.from < omit.to && span.from < omit.to && span.to > omit.from {
+			if span.from < omit.from {
+				canvas.Fill(state.terminalFindBounds(geometry, row, cellSpan{from: span.from, to: omit.from}), background)
+			}
+			span.from = omit.to
+		}
+		if span.from < span.to {
+			canvas.Fill(state.terminalFindBounds(geometry, row, span), background)
+		}
+	}
 	for index := start; index < end; index++ {
-		match := find.matches[index]
+		match := matches[index]
 		if match.End.Line < line {
 			continue
 		}
@@ -141,7 +153,7 @@ func (state *State) paintTerminalFindMatches(canvas *gfx.Canvas, find *terminalF
 		if span.to <= span.from {
 			continue
 		}
-		if index == find.active {
+		if index == activeIndex {
 			active = span
 		}
 		// Overlapping hits share one fill so their opacity does not stack.
@@ -151,12 +163,12 @@ func (state *State) paintTerminalFindMatches(canvas *gfx.Canvas, find *terminalF
 		case span.from < fill.to:
 			fill.to = max(fill.to, span.to)
 		default:
-			canvas.Fill(state.terminalFindBounds(geometry, row, fill), background)
+			paint(fill)
 			fill = span
 		}
 	}
 	if fill.to > fill.from {
-		canvas.Fill(state.terminalFindBounds(geometry, row, fill), background)
+		paint(fill)
 	}
 	if active.to > active.from {
 		outline := ink
@@ -171,7 +183,7 @@ func (state *State) paintTerminalFindMatches(canvas *gfx.Canvas, find *terminalF
 // terminalFindRuns splits only ASCII runs, where each byte is one cell. Wide
 // glyphs and combining marks are already standalone runs and stay intact.
 func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, find *terminalFind, line, cols, first int, ink gfx.Color) ([]gfx.TextRun, int) {
-	start, end := terminalFindRow(find, line, first)
+	start, end := terminalFindRow(find.matches, line, first)
 	if start == end {
 		return dst[:0], start
 	}
