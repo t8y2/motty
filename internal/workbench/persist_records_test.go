@@ -114,6 +114,9 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// Ligatures depend on the font this computer has installed, which is
 		// its own choice, like the font itself.
 		"terminal_ligatures_off": true,
+		// Launch arguments and panel edges belong to this computer's setup; the
+		// global log paths name servers this window reaches, so they stay here.
+		"local_shell_args": true, "panel_docks": true, "global_log_paths": true,
 	}
 	entity := map[string]bool{}
 	for _, field := range entityFields {

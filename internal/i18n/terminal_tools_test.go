@@ -17,6 +17,8 @@ var sameInEveryLanguage = map[string]bool{
 	"GiteeDialogTitle": true, "GeneralUpdateSourceCNB": true,
 	"FilesEditorVSCode": true, "FilesEditorZed": true,
 	"HighlightPresetUUID": true,
+	// Example folder and log paths: a path is the same in every language.
+	"PathFavoritesPathPlaceholder": true, "PathLogsPathPlaceholder": true,
 }
 
 // The terminal tools' texts sit in a nested struct that the catalog-wide test

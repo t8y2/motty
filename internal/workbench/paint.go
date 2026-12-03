@@ -166,7 +166,8 @@ func (state *State) paintsHostsPage() bool {
 	}
 	switch state.activeSection {
 	case sectionWorkspaces, sectionDashboard, sectionKeys, sectionForwards, sectionProxies,
-		sectionSettings, sectionKnownHosts, sectionNotes, sectionSnippets, sectionSessionLogs, sectionDebug:
+		sectionSettings, sectionKnownHosts, sectionNotes, sectionSnippets, sectionSessionLogs, sectionDebug,
+		sectionPathCommands:
 		return false
 	}
 	return true
@@ -3389,6 +3390,16 @@ func (state *State) declareDialogs(c ui.C) {
 		state.declareProxyBatchDeleteConfirmDialog(c)
 	case modalXYTransfer:
 		state.declareXYDialog(c)
+	case modalPathCommandEdit:
+		state.declarePathCommandEditDialog(c)
+	case modalPathCommandMove:
+		state.declarePathCommandMoveDialog(c)
+	case modalPathCommandDelete:
+		state.declarePathCommandDeleteDialog(c)
+	case modalPathFavoriteEdit:
+		state.declarePathFavoriteEditDialog(c)
+	case modalPathLogEdit:
+		state.declarePathLogEditDialog(c)
 	case modalSnippetDelete:
 		state.declareSnippetDeleteDialog(c)
 	case modalSnippetGroups:

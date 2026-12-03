@@ -151,7 +151,7 @@ func (state *State) restoreSFTPLocalFavorites(favorites []string) {
 func (w sftpPlaceBrowser) directoryFavorites() []sftpBookmark {
 	var result []sftpBookmark
 	for _, bookmark := range w.owner.sftpBookmarks {
-		if bookmark.host == w.session.host.CatalogID && !bookmark.shared && bookmark.local == "" && bookmark.name == "" {
+		if (bookmark.host == w.session.host.CatalogID || bookmark.shared) && bookmark.local == "" && bookmark.name == "" {
 			result = append(result, bookmark)
 		}
 	}
@@ -163,7 +163,7 @@ func (w sftpPlaceBrowser) directoryFavorite(local bool) bool {
 		return localFavoriteIndex(w.owner.sftpLocalBookmarks, w.view.lfolder.path) >= 0
 	}
 	for _, bookmark := range w.owner.sftpBookmarks {
-		if bookmark.host == w.session.host.CatalogID && !bookmark.shared && bookmark.local == "" && bookmark.name == "" && bookmark.path == w.view.path {
+		if (bookmark.host == w.session.host.CatalogID || bookmark.shared) && bookmark.local == "" && bookmark.name == "" && bookmark.path == w.view.path {
 			return true
 		}
 	}
@@ -186,11 +186,17 @@ func (w sftpPlaceBrowser) toggleDirectoryFavorite(local bool) {
 		}
 	} else {
 		bookmark := sftpBookmark{host: w.session.host.CatalogID, path: w.view.path}
-		if index := slices.Index(state.sftpBookmarks, bookmark); index >= 0 {
-			state.sftpBookmarks = slices.Delete(state.sftpBookmarks, index, index+1)
-		} else if state.bookmarkScopeSize(bookmark.host, false) < maxBookmarksPerHost && len(state.sftpBookmarks) < maxBookmarks {
+		global := sftpBookmark{path: w.view.path, shared: true}
+		switch {
+		case slices.Contains(state.sftpBookmarks, global):
+			// The folder is kept for every server: unfavoriting takes that one
+			// back, rather than adding this host's copy over it.
+			state.sftpBookmarks = slices.DeleteFunc(state.sftpBookmarks, func(other sftpBookmark) bool { return other == global })
+		case slices.Contains(state.sftpBookmarks, bookmark):
+			state.sftpBookmarks = slices.DeleteFunc(state.sftpBookmarks, func(other sftpBookmark) bool { return other == bookmark })
+		case state.bookmarkScopeSize(bookmark.host, false) < maxBookmarksPerHost && len(state.sftpBookmarks) < maxBookmarks:
 			state.sftpBookmarks = append(state.sftpBookmarks, bookmark)
-		} else {
+		default:
 			w.noticeLimit()
 			return
 		}

@@ -249,7 +249,13 @@ func (state *State) restartRemoteLog(session *Session, view *remoteLogView) {
 func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remoteLogView, width float32) {
 	m, p := state.messages.RemoteLogs, state.pal
 	host, saved := state.hostByID(session.HostID)
-	paths := host.RemoteLogPaths
+	// The paths saved for every server come first in the list, then this host's.
+	paths := slices.Clone(state.globalLogPaths)
+	for _, entry := range host.RemoteLogPaths {
+		if !slices.Contains(paths, entry) {
+			paths = append(paths, entry)
+		}
+	}
 	selected := slices.IndexFunc(paths, func(path remoteLogPath) bool { return path.Path == view.selected.Path })
 	if !view.paths.Changed() {
 		view.paths.Select(selected)

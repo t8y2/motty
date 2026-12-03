@@ -591,7 +591,7 @@ func playsIconMotion(id gfx.ID) bool {
 	}
 	switch id {
 	case hitHosts, hitWorkspaces, hitDashboard, hitSessionLogs, hitKeychain, hitProxies, hitPortForwarding,
-		hitKnownHosts, hitSnippets, hitNotes, hitSettings:
+		hitKnownHosts, hitSnippets, hitPathCommands, hitNotes, hitSettings:
 		return true
 	}
 	return false

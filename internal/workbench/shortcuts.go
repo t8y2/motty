@@ -504,6 +504,9 @@ func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	if state.modal == modalNone && state.activeSection == sectionSnippets && state.snippets.inline.capturing {
 		return state.captureInlineSnippetShortcut(event, chord, ok)
 	}
+	if state.modal == modalPathCommandEdit && state.pathCommands.edit.capturing {
+		return state.capturePathCommandShortcut(event, chord, ok)
+	}
 	if !ok {
 		if state.modal == modalShortcutCapture && !event.Release {
 			state.shortcutError = state.messages.ShortcutsInvalid

@@ -178,7 +178,8 @@ func (state *State) rebuildSnippetPicker() {
 		}
 	}
 	if len(state.snippets.list) == 0 {
-		palette.add(state.messages.Tools.SnippetPickerAdd, hitSnippets)
+		// Adding one means the Paths & Commands page now; the old page is retired.
+		palette.add(state.messages.Tools.SnippetPickerAdd, hitPathCommands)
 	}
 	palette.rawQuery = ""
 	palette.query = ""

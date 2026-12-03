@@ -1330,4 +1330,61 @@ type ToolsMessages struct {
 	FilesPanelGroup  string
 	FilesWindowGroup string
 	FilesCommonGroup string
+
+	// Paths & Commands page: the three tabs (snippets, folder favorites and log
+	// paths), their tables and their editors.
+	PathCommandsTitle         string
+	PathCommandsTabSnippets   string
+	PathCommandsTabFavorites  string
+	PathCommandsTabLogPaths   string
+	PathCommandsAdd           string
+	PathCommandsCountFmt      string
+	PathCommandsColName       string
+	PathCommandsColGroup      string
+	PathCommandsColScope      string
+	PathCommandsColCommand    string
+	PathCommandsColPath       string
+	PathCommandsColType       string
+	PathCommandsEditTitle     string
+	PathCommandsNewTitle      string
+	PathCommandsScopeField    string
+	PathCommandsScopeGlobal   string
+	PathCommandsScopeAdd      string
+	PathCommandsScopeNone     string
+	PathCommandsNoHosts       string
+	PathCommandsMoveTitle     string
+	PathCommandsDeleteTitle   string
+	PathCommandsDeleteBodyFmt string
+	PathCommandsScopeRemove   string
+	PathCommandsFilterClear   string
+	PathCommandsFilterNone    string
+	// Folder favorites tab.
+	PathFavoritesAdd             string
+	PathFavoritesNewTitle        string
+	PathFavoritesEditTitle       string
+	PathFavoritesEmpty           string
+	PathFavoritesEmptySub        string
+	PathFavoritesCountFmt        string
+	PathFavoritesDeleteTitle     string
+	PathFavoritesDeleteBodyFmt   string
+	PathFavoritesTypeField       string
+	PathFavoritesTypeLocal       string
+	PathFavoritesTypeRemote      string
+	PathFavoritesScopeLocal      string
+	PathFavoritesPathPlaceholder string
+	PathFavoritesInvalid         string
+	PathFavoritesLimit           string
+	// Log paths tab.
+	PathLogsAdd             string
+	PathLogsNewTitle        string
+	PathLogsEditTitle       string
+	PathLogsEmpty           string
+	PathLogsEmptySub        string
+	PathLogsCountFmt        string
+	PathLogsDeleteTitle     string
+	PathLogsDeleteBodyFmt   string
+	PathLogsNamePlaceholder string
+	PathLogsPathPlaceholder string
+	PathLogsInvalid         string
+	PathLogsLimit           string
 }

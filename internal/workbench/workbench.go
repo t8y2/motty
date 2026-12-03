@@ -458,6 +458,10 @@ const (
 	// sectionWorkspaces is the saved-workspace library. It follows the existing
 	// section values so adding it does not renumber them.
 	sectionWorkspaces
+	// sectionPathCommands is the Paths & Commands management page: the snippet
+	// table plus (later) folder favorites and log paths. It comes last so the
+	// existing section values never shift.
+	sectionPathCommands
 )
 
 // State owns the complete interactive state of the window.
@@ -1000,16 +1004,19 @@ type State struct {
 	sftpPanelWidth          float32
 	sftpBookmarks           []sftpBookmark
 	sftpLocalBookmarks      []string
-	secrets                 secretsUI
-	shareConnections        shareConnectionsPolicy
-	tooltip                 components.HoverTooltip
-	selectTypeahead         selectTypeahead
-	restorePending          bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
-	savedActiveWorkspace    layoutcore.WorkspaceID // the tab that was active in the saved window
-	preparingInitialLocal   bool                   // local startup sessions use the background shell path
-	startupTextSession      uint32                 // the one terminal holding early input for the focused control
-	terminalClipboard       terminalClipboardPolicy
-	terminalIntense         terminalIntense
+	// globalLogPaths are the log paths saved for every server: the log-path tab
+	// stores a path chosen with no scope here, once, rather than on each host.
+	globalLogPaths        []remoteLogPath
+	secrets               secretsUI
+	shareConnections      shareConnectionsPolicy
+	tooltip               components.HoverTooltip
+	selectTypeahead       selectTypeahead
+	restorePending        bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
+	savedActiveWorkspace  layoutcore.WorkspaceID // the tab that was active in the saved window
+	preparingInitialLocal bool                   // local startup sessions use the background shell path
+	startupTextSession    uint32                 // the one terminal holding early input for the focused control
+	terminalClipboard     terminalClipboardPolicy
+	terminalIntense       terminalIntense
 
 	terminalDirectoryDirty bool
 	// terminalCursorSteady keeps the terminal cursor from blinking.
@@ -1180,6 +1187,7 @@ type State struct {
 	noteExit         *noteExitRequest
 	noteTarget       *notesUI
 	snippets         snippetsUI
+	pathCommands     pathCommandsUI
 	snippetGroups    snippetGroupsUI
 	commands         commandsUI
 	snippetSend      snippetSender
@@ -2192,6 +2200,21 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalSnippetDelete:
 		state.clickSnippetDeleteDialog(id)
 		return
+	case modalPathCommandEdit:
+		state.clickPathCommandEditDialog(id)
+		return
+	case modalPathCommandMove:
+		state.clickPathCommandMoveDialog(id)
+		return
+	case modalPathCommandDelete:
+		state.clickPathCommandDeleteDialog(id)
+		return
+	case modalPathFavoriteEdit:
+		state.clickPathFavoriteEditDialog(id)
+		return
+	case modalPathLogEdit:
+		state.clickPathLogEditDialog(id)
+		return
 	case modalSnippetGroups:
 		state.clickSnippetGroups(id)
 		return
@@ -2410,8 +2433,13 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.save()
 	case state.clickNotes(id):
 	case id == hitSnippets:
+		// The old snippets page is retired: its entry points land on the new one.
 		state.clearBroadcast()
-		state.setActiveSection(sectionSnippets)
+		state.setActiveSection(sectionPathCommands)
+		state.save()
+	case id == hitPathCommands:
+		state.clearBroadcast()
+		state.setActiveSection(sectionPathCommands)
 		state.save()
 	case id == hitKnownHosts:
 		state.openKnownHosts()
@@ -2525,6 +2553,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case tree.Within(id.Scope(), proxiesHits):
 		state.clickProxies(id)
 	case state.clickSnippetsPage(id):
+	case state.clickPathCommandsPage(id):
 	case state.clickCredentialPage(id):
 	case id == hitInterfaceFontChoose:
 		state.openInterfaceFontPicker()
@@ -2996,6 +3025,14 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	// The Paths & Commands tables' column dividers own a drag before any other
+	// handling, so a press that starts a resize never also sorts or selects.
+	if result, handled := state.pathCommandColumnPointer(event); handled {
+		return result
+	}
+	if result, handled := state.pathTabColumnPointer(event); handled {
+		return result
 	}
 	// A drag owns the pointer from the press it captures to its release: the
 	// panes may change size on every motion, and the shells wait for the end.
@@ -3651,6 +3688,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if state.modal == modalNone && state.activeSection == sectionSnippets && state.snippets.inline.capturing && event.Key == gfx.KeyEscape && !event.Repeat {
 		state.snippets.inline.capturing = false
 		state.refreshInlineShortcutLabel()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.modal == modalPathCommandEdit && state.pathCommands.edit.capturing && event.Key == gfx.KeyEscape && !event.Repeat {
+		state.pathCommands.edit.capturing = false
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if result, handled := state.snippetTreeKeyEvent(event); handled {

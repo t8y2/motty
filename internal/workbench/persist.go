@@ -193,6 +193,7 @@ type savedState struct {
 	UpdateSkipped         string              `json:"update_skipped,omitempty"`
 	SFTPBookmarks         []savedBookmark     `json:"sftp_bookmarks,omitempty"`
 	SFTPLocalBookmarks    []string            `json:"sftp_local_bookmarks,omitempty"`
+	GlobalLogPaths        []remoteLogPath     `json:"global_log_paths,omitempty"`
 	OutboundProxy         *savedOutboundProxy `json:"outbound_proxy,omitempty"`
 	SSHBrowser            string              `json:"ssh_browser,omitempty"` // which Chromium-family browser the SSH tab opens
 	// HighlightBuiltin is read from a file of before the presets were listed,
@@ -331,6 +332,9 @@ type savedSnippet struct {
 	Lines   bool   `json:"lines,omitempty"`
 	Group   string `json:"group,omitempty"`
 	Order   int    `json:"order,omitempty"`
+	// Scope is the host catalog ids the snippet applies to; empty is global. A
+	// file from before scopes existed has none, which restores as global.
+	Scope []string `json:"scope,omitempty"`
 }
 
 // savedSnippetGroup is an explicit snippet folder kept even while it has no
@@ -771,7 +775,7 @@ func (state *State) snapshot() savedState {
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
-		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: index})
+		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: index, Scope: append([]string(nil), entry.Scope...)})
 		if entry.Shortcut.Valid() {
 			saved.SnippetShortcuts = append(saved.SnippetShortcuts, savedSnippetKey{
 				Name: entry.Name, Key: string([]byte{entry.Shortcut.Char}), Modifiers: uint8(entry.Shortcut.Modifiers),
@@ -845,6 +849,7 @@ func (state *State) snapshot() savedState {
 		saved.SFTPBookmarks = append(saved.SFTPBookmarks, savedBookmark{Host: bookmark.host, Path: bookmark.path, Name: bookmark.name, Local: bookmark.local, Shared: bookmark.shared, Sync: bookmark.sync})
 	}
 	saved.SFTPLocalBookmarks = slices.Clone(state.sftpLocalBookmarks)
+	saved.GlobalLogPaths = slices.Clone(state.globalLogPaths)
 	for _, group := range state.hostGroups {
 		saved.HostGroups = append(saved.HostGroups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order})
 	}
@@ -1220,6 +1225,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
+	state.globalLogPaths = restoreRemoteLogPaths(saved.GlobalLogPaths)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
 	state.localShell = saved.LocalShell
 	state.localStartupCommands = cleanLocalStartupCommands(saved.LocalStartupCommands)
@@ -1535,6 +1541,8 @@ func (state *State) workspaceName() string {
 		return "notes"
 	case sectionSnippets:
 		return "snippets"
+	case sectionPathCommands:
+		return "path-commands"
 	case sectionSettings:
 		if state.settingsCategory == settingsShortcuts {
 			return "shortcuts"
@@ -1619,7 +1627,10 @@ func (state *State) restoreWorkspace(workspace string) {
 	case "notes":
 		state.activeSection = sectionNotes
 	case "snippets":
-		state.activeSection = sectionSnippets
+		// The old snippets page is gone; a window saved on it opens the new page.
+		state.activeSection = sectionPathCommands
+	case "path-commands":
+		state.activeSection = sectionPathCommands
 	case "settings":
 		state.activeSection, state.settingsTab = sectionSettings, true
 	case "shortcuts":

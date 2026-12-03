@@ -35,6 +35,12 @@ type snippet struct {
 	// kept on this device only: the modifier that is free differs by platform.
 	Shortcut keymap.Chord
 
+	// Scope names the hosts (their catalog ids) the snippet applies to. Empty is
+	// global: offered to every host. It is edited on the Paths & Commands page and
+	// saved with the snippet; a host id that no longer exists is kept, so removing
+	// a host does not silently widen the command to all of them.
+	Scope []string
+
 	// cells is what the page's table shows of it, made by refreshSnippets.
 	cells [4]string
 	// inlineDraft keeps unvalidated edits made in the Snippets page's inline
