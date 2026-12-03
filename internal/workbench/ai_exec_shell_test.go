@@ -619,6 +619,166 @@ func TestAssistantExecRunsInANestedShellWithoutAPromptMarker(t *testing.T) {
 	}
 }
 
+// A nested shell never emits OSC 133;C or 133;D for commands executed inside
+// it. Finishing the first command via its completion marker must release the
+// submittedLines count that sendAssistant added, otherwise every subsequent
+// command fails with errPromptNotReady (#2166).
+func TestAssistantExecRunsMultipleCommandsInANestedShell(t *testing.T) {
+	w := newNestedExecWorld(t)
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	for _, cmd := range []string{"echo first", "echo second", "echo third"} {
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: cmd})
+		if err != nil || exec == nil {
+			t.Fatalf("%q: beginExec = %v, %v", cmd, exec, err)
+		}
+		if len(exec.pending) != 0 || !exec.sent {
+			t.Fatalf("%q: nested prompt not ready: pending=%q sent=%v submitted=%d", cmd, exec.pending, exec.sent, w.term.submittedLines)
+		}
+		w.term.finishExec(endMarker)
+		w.shell.say("\r\nroot@AT:/home/fsec# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+	}
+}
+
+// Even when an integrated shell has commandReporting enabled, a command that
+// completes via its marker without a preceding OSC 133;C/D must not leave
+// submittedLines stuck above zero and block promptReady on the next prompt.
+func TestAssistantExecReleasesSubmittedLineWhenCommandStartIsMissing(t *testing.T) {
+	state, _ := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = true
+	term.folderIntegrationSeen = true
+	term.promptStarted = true
+	term.promptReady = true
+	term.promptDirty = false
+	term.inputLine = true
+	term.submittedLines = 0
+	token := term.folderToken
+
+	first, err := state.beginExec(tools.TerminalExecArgs{Command: "echo first"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	term.finishExec(endMarker)
+	term.screen.Write([]byte("\x1b]133;A;motty=" + token + "\x07$ "))
+	term.screen.Write([]byte("\x1b]133;B;motty=" + token + "\x07"))
+	if !term.promptIdle() {
+		t.Fatalf("shell is not idle after first command without 133;C: submitted=%d ready=%v", term.submittedLines, term.promptReady)
+	}
+
+	second, err := state.beginExec(tools.TerminalExecArgs{Command: "echo second"})
+	if err != nil || second == nil || !second.sent {
+		t.Fatalf("second beginExec = %v, %v; want it sent", second, err)
+	}
+}
+
+// Releasing the assistant's own submitted line on completion must only remove
+// the one line sendAssistant added, preserving any typeahead submitted by the
+// user while the command was running.
+func TestAssistantExecPreservesUserTypeaheadOnFinish(t *testing.T) {
+	w := newNestedExecWorld(t)
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	first, err := w.state.beginExec(tools.TerminalExecArgs{Command: "sleep 1"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	w.state.typed(&w.state.sessions[0], []byte("ls\r"))
+	w.term.finishExec(endMarker)
+	if w.term.submittedLines != 1 {
+		t.Fatalf("submittedLines = %d; want 1 for the user's queued line", w.term.submittedLines)
+	}
+	w.shell.say("\r\nroot@AT:/home/fsec# ")
+	w.state.Wake()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	second, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo second"})
+	if err != nil || second == nil || second.sent || len(second.pending) == 0 {
+		t.Fatalf("second beginExec = %v, %v; want queued while user typeahead is pending", second, err)
+	}
+}
+
+// When a sent command times out in a nested shell and is interrupted with
+// Ctrl-C, its submittedLines entry must be released so the next command can run
+// once the prompt returns.
+func TestAssistantExecReleasesSubmittedLineAfterTimeoutInterrupt(t *testing.T) {
+	w := newNestedExecWorld(t)
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	first, err := w.state.beginExec(tools.TerminalExecArgs{Command: "sleep 60"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	w.term.finishExec(endTimeout)
+	if w.term.submittedLines != 0 {
+		t.Fatalf("submittedLines = %d after timeout interrupt; want 0", w.term.submittedLines)
+	}
+	w.shell.say("^C\r\nroot@AT:/home/fsec# ")
+	w.state.Wake()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	second, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo recovered"})
+	if err != nil || second == nil || !second.sent {
+		t.Fatalf("second beginExec = %v, %v; want it sent after interrupt recovery", second, err)
+	}
+}
+
+// When a second command arrives immediately after the first finishes in a nested
+// shell, it waits only for the prompt quiet window and then sends cleanly.
+func TestAssistantExecQueuesImmediateSecondNestedCommandUntilPromptSettles(t *testing.T) {
+	w := newNestedExecWorld(t)
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	first, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo first"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	w.term.finishExec(endMarker)
+	w.shell.say("\r\nroot@AT:/home/fsec# ")
+	w.state.Wake()
+
+	second, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo second"})
+	if err != nil || second == nil || second.sent || len(second.pending) == 0 {
+		t.Fatalf("second beginExec = %v, %v; want queued until quiet window", second, err)
+	}
+	w.tick(aiPromptQuiet)
+	w.state.checkPendingExec(w.term)
+	if !second.sent || len(second.pending) != 0 {
+		t.Fatalf("second command did not send after quiet window: sent=%v pending=%q err=%v", second.sent, second.pending, second.startErr)
+	}
+}
+
+// When an integrated shell already reported OSC 133;C for the assistant command,
+// finishExec(endMarker) must not decrement submittedLines a second time and
+// swallow a command the user queued afterwards.
+func TestAssistantExecDoesNotDoubleDecrementAfterCommandStart(t *testing.T) {
+	state, _ := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.integrated = true
+	term.commandReporting = true
+	term.folderIntegrationSeen = true
+	term.promptStarted = true
+	term.promptReady = true
+	term.promptDirty = false
+	term.inputLine = true
+	term.submittedLines = 0
+	token := term.folderToken
+
+	first, err := state.beginExec(tools.TerminalExecArgs{Command: "sleep 1"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	term.screen.Write([]byte("\x1b]133;C;motty=" + token + "\x07"))
+	state.typed(&state.sessions[0], []byte("ls\r"))
+	term.finishExec(endMarker)
+	if term.submittedLines != 1 {
+		t.Fatalf("submittedLines = %d after 133;C + user typeahead + endMarker; want 1", term.submittedLines)
+	}
+}
+
 // A prompt that arrived just now may belong to a program that is still writing,
 // so the screen alone proves it only once the terminal has been quiet.
 func TestAssistantExecWaitsForANestedPromptToSettle(t *testing.T) {
