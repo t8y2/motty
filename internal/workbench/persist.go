@@ -127,6 +127,7 @@ type savedState struct {
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
+	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
 	TerminalLinkPlainClick    bool         `json:"terminal_link_plain_click,omitempty"`
 	AIPanelWidth              float32      `json:"ai_panel_width,omitempty"`
@@ -681,6 +682,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
+		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
 		TerminalInputClickOff:      state.terminalInputClickOff,
 		TerminalLinkPlainClick:     state.terminalLinkPlainClick,
 		AIPanelWidth:               state.ai.panelWidth,
@@ -1389,6 +1391,10 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
+	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
+	if state.pasteLineDelayMS < 1 || state.pasteLineDelayMS > maxPasteLineDelayMS {
+		state.pasteLineDelayMS = defaultPasteLineDelayMS
+	}
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick
 	if saved.TerminalSchemeDark == "" && saved.TerminalSchemeLight == "" && saved.TerminalScheme != "" {

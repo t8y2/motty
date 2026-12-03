@@ -437,7 +437,7 @@ func (state *State) sendSnippet(index int) bool {
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run) {
+		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run, pasteLineGap) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}

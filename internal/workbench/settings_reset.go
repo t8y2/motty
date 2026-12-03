@@ -62,7 +62,7 @@ var (
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
 		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
-		"terminal_paste_confirm_off", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
+		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
 		"terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
 		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
 		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode",

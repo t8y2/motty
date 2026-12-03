@@ -746,6 +746,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = state.setTerminalFontSize(state.terminalFontSize + 1)
 	case hitSettingsFontSizeReset:
 		changed = state.setTerminalFontSize(terminalFontSizeDefault)
+	case hitSettingsPasteLineDelayValue:
+		state.beginPasteLineDelayEdit()
 	case hitSettingsScrollbackMinus:
 		changed = state.stepTerminalScrollback(-terminalScrollbackStep)
 	case hitSettingsScrollbackPlus:
@@ -1076,6 +1078,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 	}
 	if state.settingsCategory == settingsTerminal {
+		if result, handled := state.stepperKey(event, &state.pasteLineDelayEdit, hitSettingsPasteLineDelayValue, state.commitPasteLineDelayEdit); handled {
+			return result, true
+		}
 		if result, handled := state.stepperKey(event, &state.scrollbackEdit, hitSettingsScrollbackValue, state.commitScrollbackEdit); handled {
 			return result, true
 		}
