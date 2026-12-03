@@ -86,30 +86,40 @@ func (s *scpServer) start(command string) (scpclient.Channel, error) {
 			in.ReadByte()
 		case strings.HasPrefix(command, "scp -t"):
 			toClientW.Write([]byte{0})
+			directory := quoted
 			for {
-				for {
-					line, err := in.ReadString('\n')
-					if err != nil {
-						return
-					}
-					if strings.HasPrefix(line, "T") {
-						toClientW.Write([]byte{0})
-						continue
-					}
+				line, err := in.ReadString('\n')
+				if err != nil {
+					return
+				}
+				switch line[0] {
+				case 'C', 'D':
 					var mode, size int
 					var name string
-					fmt.Sscanf(line, "C%o %d %s", &mode, &size, &name)
+					if _, err := fmt.Sscanf(line[1:], "%o %d %s", &mode, &size, &name); err != nil {
+						io.WriteString(toClientW, "\x01bad SCP file header\n")
+						return
+					}
+					if line[0] == 'D' {
+						directory = path.Join(directory, name)
+						break
+					}
 					toClientW.Write([]byte{0})
 					data := make([]byte, size+1)
 					if _, err := io.ReadFull(in, data); err != nil {
 						return
 					}
 					s.mu.Lock()
-					s.files[quoted+"/"+name] = string(data[:size])
+					s.files[path.Join(directory, name)] = string(data[:size])
 					s.mu.Unlock()
-					toClientW.Write([]byte{0})
-					break
+				case 'E':
+					directory = path.Dir(directory)
+				case 'T':
+				default:
+					io.WriteString(toClientW, "\x01unexpected SCP record\n")
+					return
 				}
+				toClientW.Write([]byte{0})
 			}
 		}
 	}()

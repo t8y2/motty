@@ -362,8 +362,8 @@ func TestLocateTerminalPlainPromptRecognition(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := locateShellPrompt.MatchString(tt.prompt); got != tt.want {
-				t.Fatalf("locateShellPrompt(%q) = %v, want %v", tt.prompt, got, tt.want)
+			if got := familiarShellPrompt.MatchString(tt.prompt); got != tt.want {
+				t.Fatalf("familiarShellPrompt(%q) = %v, want %v", tt.prompt, got, tt.want)
 			}
 		})
 	}

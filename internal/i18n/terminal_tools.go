@@ -472,8 +472,6 @@ type ToolsMessages struct {
 	BroadcastStop             string
 	BroadcastScopeAll         string
 	BroadcastScopeTab         string
-	BroadcastGo               string
-	BroadcastEnd              string
 	BroadcastTip              string
 	BroadcastAllStart         string
 	StatusBroadcastAllOnFmt   string
@@ -977,6 +975,8 @@ type ToolsMessages struct {
 	OutputEmpty                     string
 	CloseAppTitle                   string
 	CloseAppDescriptionFmt          string
+	CloseWindowTitle                string
+	CloseWindowDescriptionFmt       string
 	CloseAppConfirm                 string
 	RemoteMenu                      string
 	RemoteTitle                     string

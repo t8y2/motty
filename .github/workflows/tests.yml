@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 0fb56e9542f627d7e3cd3b780702fc595c865109
+  VIVA_REF: c2a8373f9d9752883c1c9a0b8125c702c0975fc9
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -25,15 +25,17 @@ env:
 #
 # main is deliberately never cancelled. The commit that reaches main is the one
 # a release is tagged from, so every one of them has to see the whole suite
-# finish, even when the next push arrives before it does; those runs queue
-# instead of replacing each other.
+# finish, even when the next push arrives before it does. A concurrency group
+# keeps only one pending run and cancels the one it replaces, even with
+# cancel-in-progress off, so a push run gets a group of its own commit instead
+# of sharing the branch's.
 #
 # The trigger is not filtered by path. A workflow that does not run at all never
 # reports its checks, and the required ones would stay "Expected" forever on a
 # docs-only pull request. The `changes` job decides instead; a job it skips
 # reports itself as skipped, which is a passing check.
 concurrency:
-  group: go-tests-${{ github.ref }}
+  group: go-tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -494,14 +494,22 @@ func TestShowHiddenBringsBackEveryHiddenWindowAndLeavesTheRest(t *testing.T) {
 	}
 }
 
-func TestWindowWithSessionsWantsToStayAndOneWithoutDoesNot(t *testing.T) {
+// Closing a window that is not the last one closes it even when it has
+// sessions: hiding it into the status area left its record behind, so it came
+// back at the next launch. Only the last window hides, and only when the user
+// chose to stay there.
+func TestOnlyTheLastWindowHidesInTheStatusArea(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	if state.WantsToStay() {
-		t.Fatal("an empty window wants to stay")
-	}
 	openHost(state)
-	if !state.WantsToStay() {
-		t.Fatal("a window with a session does not")
+	if state.HidesOnClose(2) {
+		t.Fatal("a window with another one open hides instead of closing")
+	}
+	if !state.HidesOnClose(1) {
+		t.Fatal("the last window does not hide")
+	}
+	state.closeAction = closeQuits
+	if state.HidesOnClose(1) {
+		t.Fatal("the last window hides after the user chose to quit on close")
 	}
 }
 
@@ -547,8 +555,11 @@ func TestTrayCountsEveryListedWindow(t *testing.T) {
 func TestClosingAWindowWithSessionsAsksFirst(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	closed := 0
-	if !state.ConfirmClose(func() { closed++ }) || state.modal != modalForm || closed != 0 {
+	if !state.ConfirmClose(true, func() { closed++ }) || state.modal != modalForm || closed != 0 {
 		t.Fatalf("no question: modal %d, closed %d", state.modal, closed)
+	}
+	if state.form.title != state.messages.Tools.CloseAppTitle {
+		t.Fatalf("title %q, want %q", state.form.title, state.messages.Tools.CloseAppTitle)
 	}
 	if !strings.HasPrefix(state.form.description, "1 ") {
 		t.Fatalf("description %q", state.form.description)
@@ -557,21 +568,41 @@ func TestClosingAWindowWithSessionsAsksFirst(t *testing.T) {
 	if closed != 0 || state.modal != modalNone {
 		t.Fatalf("cancelling closed: %d, modal %d", closed, state.modal)
 	}
-	state.ConfirmClose(func() { closed++ })
+	state.ConfirmClose(true, func() { closed++ })
 	state.Click(hitFormSubmit)
 	if closed != 1 {
 		t.Fatalf("confirming closed %d times", closed)
 	}
 	// Asked again while the question is up: the user insists.
-	state.ConfirmClose(func() { closed++ })
-	if state.ConfirmClose(func() { closed++ }) {
+	state.ConfirmClose(true, func() { closed++ })
+	if state.ConfirmClose(true, func() { closed++ }) {
 		t.Fatal("a second request should be left to close")
+	}
+}
+
+// Closing one window while another stays open names the window, not the
+// application: Motty is not quitting, only that window is.
+func TestClosingOneOfSeveralWindowsNamesTheWindow(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	closed := 0
+	if !state.ConfirmClose(false, func() { closed++ }) || state.modal != modalForm {
+		t.Fatalf("no question: modal %d", state.modal)
+	}
+	if state.form.title != state.messages.Tools.CloseWindowTitle {
+		t.Fatalf("title %q, want %q", state.form.title, state.messages.Tools.CloseWindowTitle)
+	}
+	if !strings.HasPrefix(state.form.description, "1 ") {
+		t.Fatalf("description %q", state.form.description)
+	}
+	state.Click(hitFormSubmit)
+	if closed != 1 {
+		t.Fatalf("confirming closed %d times", closed)
 	}
 }
 
 func TestClosingAnEmptyWindowDoesNotAsk(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	if state.ConfirmClose(func() {}) || state.modal != modalNone {
+	if state.ConfirmClose(true, func() {}) || state.modal != modalNone {
 		t.Fatalf("an empty window asked: modal %d", state.modal)
 	}
 }
@@ -586,14 +617,14 @@ func TestTheCloseWindowQuestionCanBeTurnedOff(t *testing.T) {
 		t.Fatal("the choice is not saved")
 	}
 	closed := 0
-	if state.ConfirmClose(func() { closed++ }) || state.modal != modalNone {
+	if state.ConfirmClose(true, func() { closed++ }) || state.modal != modalNone {
 		t.Fatalf("the window asked with the setting off: modal %d", state.modal)
 	}
 	state.Click(hitSettingsCloseWindowConfirmToggle)
 	if state.closeWindowConfirmOff {
 		t.Fatal("the setting did not turn the question back on")
 	}
-	if !state.ConfirmClose(func() { closed++ }) || state.modal != modalForm {
+	if !state.ConfirmClose(true, func() { closed++ }) || state.modal != modalForm {
 		t.Fatalf("the window did not ask with the setting on: modal %d", state.modal)
 	}
 	if closed != 0 {
@@ -637,7 +668,7 @@ func TestTheDisabledCloseWindowQuestionSurvivesRestore(t *testing.T) {
 	if !other.closeWindowConfirmOff {
 		t.Fatal("restoring the shared settings lost the choice")
 	}
-	if other.ConfirmClose(func() {}) {
+	if other.ConfirmClose(true, func() {}) {
 		t.Fatal("a restored state asked the question with the setting off")
 	}
 }

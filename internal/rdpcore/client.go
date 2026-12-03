@@ -358,6 +358,7 @@ func NewClient(opts *Options) (*Client, error) {
 		logPtr:    opts.Logger.With("component", "POINTER"),
 		done:      make(chan struct{}),
 		serverBpp: int(opts.Depth), // default to requested depth, updated by server bitmap cap
+		rawNTLM:   opts.RawNTLM,
 	}, nil
 }
 
@@ -648,7 +649,7 @@ func (c *Client) connect() error {
 						break // this TLS leg not supported, try next
 					}
 					c.credsspVersion = csvVer
-					c.rawNTLM = false
+					c.rawNTLM = c.opts.RawNTLM
 					credsspErr = c.tryCredSSP()
 					if credsspErr == nil {
 						break probeLoop
@@ -659,7 +660,7 @@ func (c *Client) connect() error {
 				}
 			}
 			c.credsspVersion = 0 // reset
-			c.rawNTLM = false
+			c.rawNTLM = c.opts.RawNTLM
 		}
 		if credsspErr != nil && !canRetryCredSSP(credsspErr) {
 			// Do not repeat a logon attempt, bypass NLA after submitting
@@ -1464,7 +1465,10 @@ func (c *Client) mcsConnect() error {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
 			c.egfxHandler.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
-			if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
+			if !c.opts.NoAVC && c.opts.H264DecoderFactory != nil {
+				c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+				c.egfxHandler.SetAVCEnabled(true)
+			} else if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
 				c.egfxHandler.SetAVCEnabled(true)
 				c.egfxHandler.OnH264Frame(func(f *egfx.H264Frame) {
 					c.loadOnH264Frame()(f)
@@ -2850,7 +2854,7 @@ func (c *Client) resetForReconnect() {
 	c.tlsHello = helloGo
 	c.tlsCert = nil
 	c.credsspVersion = 0
-	c.rawNTLM = false
+	c.rawNTLM = c.opts.RawNTLM
 	c.channelIDs = nil
 	c.channelNames = nil
 	c.channelHandlers = nil

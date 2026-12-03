@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -102,8 +102,9 @@ func TestDebugPagePaintDoesNotAllocateOnceWarm(t *testing.T) {
 
 // The page's caret blinks on the framework's clock: lit when it first gets the
 // keyboard and after moving, dark a half period later, and lit again a full
-// period later. A background window rests lit and asks for no frames.
-func TestDebugCaretBlinksAndRestsInAnInactiveWindow(t *testing.T) {
+// period later, for as long as the window is active, as a platform text field
+// does. A window in the background shows it lit and asks for no frames.
+func TestDebugCaretBlinksAndRestsInTheBackground(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitDebug)
 	paintDebug := func(canvas *gfx.Canvas, now time.Duration) bool {
@@ -120,23 +121,29 @@ func TestDebugCaretBlinksAndRestsInAnInactiveWindow(t *testing.T) {
 	if !paintDebug(&canvas, 0) {
 		t.Fatal("the caret is dark on the first focused frame")
 	}
-	if !paintDebug(&canvas, base.CaretBlinkHalf/2) {
+	if !paintDebug(&canvas, components.CaretBlinkHalf/2) {
 		t.Fatal("the caret went dark inside the first half period")
 	}
-	if paintDebug(&canvas, base.CaretBlinkHalf+time.Millisecond) {
+	if paintDebug(&canvas, components.CaretBlinkHalf+time.Millisecond) {
 		t.Fatal("the caret is still lit a half period after it was drawn")
 	}
-	if !paintDebug(&canvas, 2*base.CaretBlinkHalf+time.Millisecond) {
+	if !paintDebug(&canvas, 2*components.CaretBlinkHalf+time.Millisecond) {
 		t.Fatal("the caret did not come back a full period after it was drawn")
 	}
 
-	// An inactive window rests the caret lit and asks for no frames.
+	// Left alone in the active window it keeps blinking.
+	paintDebug(&canvas, time.Hour)
+	if _, ok := canvas.NextFrame(); !ok {
+		t.Fatal("the focused caret in the active window stopped asking for frames")
+	}
+
+	// In a background window it rests lit and the canvas comes to rest.
 	canvas.SetWindowActive(false)
-	if !paintDebug(&canvas, base.CaretBlinkHalf+time.Hour) {
-		t.Fatal("the caret in an inactive window is dark")
+	if !paintDebug(&canvas, time.Hour+components.CaretBlinkHalf+time.Millisecond) {
+		t.Fatal("the caret in a background window is dark")
 	}
 	if _, ok := canvas.NextFrame(); ok {
-		t.Fatal("the caret in an inactive window still asks for a frame")
+		t.Fatal("the caret in a background window still asks for a frame")
 	}
 }
 

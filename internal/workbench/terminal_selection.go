@@ -34,7 +34,7 @@ type terminalSelection struct {
 	block bool
 	// copied is the text copy-on-select last put on the clipboard for this
 	// selection, so a right-click does not copy it again over whatever the user
-	// copied since. A selection made another way (Select All) was never copied.
+	// copied since. Empty means this selection has not been copied automatically.
 	copied string
 }
 
@@ -280,6 +280,24 @@ func (t *terminal) selectAll() bool {
 		term.Point{Line: firstLine, Column: 0},
 		term.Point{Line: lastLine, Column: cols - 1},
 	)
+	return true
+}
+
+// selectAllTerminal applies the copy-on-select preference to every Select All
+// entry point. A failed copy keeps the selection so the user can try again.
+func (state *State) selectAllTerminal(session *Session) bool {
+	if session == nil || !session.term.selectAll() {
+		return false
+	}
+	if state.terminalCopyOnSelect {
+		selection := &session.term.selection
+		text := selection.text(session.term.screen)
+		if err := state.options.SetClipboardText(text); err != nil {
+			state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
+		} else {
+			selection.copied = text
+		}
+	}
 	return true
 }
 

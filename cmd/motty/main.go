@@ -445,18 +445,25 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	invalidate := invalidator.Invalidate
 	var state *workbench.State
 	var mainWindow *app.Window
-	// The close button and Command+W end up here. With a tray, a window that
-	// has sessions hides (the connections go on, and the icon brings the window
-	// back), and so does the last window, so that closing it leaves the
-	// application in the status area instead of quitting it. Any other window
-	// with nothing in it just closes, and so does every window when the user
-	// chose in Settings that closing quits.
+	// The close button and Command+W end up here. With a status-area icon and
+	// the choice to stay there, closing the last window hides it: the
+	// application keeps running and the icon brings the window back. Any other
+	// window closes, asking first about the sessions it would end. Without a
+	// status area, or with "closing quits" chosen, every window closes.
 	requestClose := func(allow func()) {
 		// A window that closes or hides while it holds the keep-windows question
 		// dismisses it first; otherwise the question's guard would outlive it and
 		// swallow every later quit.
 		windows.cancelKeepWindows(state)
-		if status.hasStatusArea() && state.StaysInTray() && (state.WantsToStay() || status.list.WindowCount() <= 1) {
+		// The window set is the count for a window without a status-area list;
+		// both list every window, hidden ones included.
+		windowCount := func() int {
+			if status != nil {
+				return status.list.WindowCount()
+			}
+			return windows.count()
+		}
+		if status.hasStatusArea() && state.HidesOnClose(windowCount()) {
 			log.Print("motty: window hidden to the status area; the program keeps running")
 			mainWindow.Hide()
 			// A window that disappears into the status area is otherwise
@@ -465,13 +472,18 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			state.NoteHiddenToTray()
 			return
 		}
-		closeWindow := allow
-		if (status == nil && windows.count() == 1) || (status != nil && status.list.WindowCount() == 1) {
-			// The last window ends the program just as the quit command does,
-			// so it makes the same decision about keeping the windows.
-			closeWindow = func() { windows.closeLastWindow(state, allow) }
+		// Decided again when the question is answered: another window may have
+		// closed while it was up, which leaves this close ending the program.
+		closeWindow := func() {
+			if windowCount() <= 1 {
+				// The last window ends the program just as the quit command
+				// does, so it makes the same decision about keeping the windows.
+				windows.closeLastWindow(state, allow)
+				return
+			}
+			allow()
 		}
-		if state.ConfirmClose(closeWindow) {
+		if state.ConfirmClose(windowCount() <= 1, closeWindow) {
 			invalidate()
 			return
 		}

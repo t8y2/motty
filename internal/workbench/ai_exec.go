@@ -41,8 +41,11 @@ type aiExec struct {
 	// pendingDue bounds that wait; an unsent command never receives Ctrl-C.
 	pending    []byte
 	pendingDue time.Duration
-	sent       bool
-	startErr   error
+	// promptCheck is the armed screen-proof check for a command waiting on a
+	// nested shell's prompt; nil when none is armed.
+	promptCheck *time.Timer
+	sent        bool
+	startErr    error
 }
 
 const (
@@ -72,6 +75,12 @@ const maxExecOutput = 64 << 10
 // A command still unsent at the deadline fails; it is never typed into a busy
 // or partially edited line.
 const aiPromptWait = 2 * time.Second
+
+// aiPromptQuiet is how long the terminal must have been silent before the
+// screen alone may prove a nested shell's prompt. A program that prints a line
+// shaped like a prompt is not waiting for one; a shell that has just drawn its
+// prompt is.
+const aiPromptQuiet = 400 * time.Millisecond
 
 var (
 	errNoSession  = errors.New("no such session; call list_sessions")
@@ -182,9 +191,10 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		t: t, tap: tap, done: make(chan gate.ExecResult, 1),
 		consolePrompt: consolePrompt, consoleRow: line,
 	}
-	if kind != shellkind.Console && t.integrated && !t.promptIdle() {
+	if kind != shellkind.Console && t.integrated && !t.execPromptReady() {
 		t.exec.pending = append([]byte(nil), wrapped...)
 		t.exec.pendingDue = t.recordingNow() + aiPromptWait
+		state.armPendingExecCheck(t)
 		time.AfterFunc(aiPromptWait, func() {
 			state.aiPost(func(state *State) { state.failExpiredPendingExec(t) })
 		})
@@ -195,6 +205,37 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		return nil, errExecRefuse
 	}
 	return t.exec, nil
+}
+
+// execPromptReady reports whether the assistant may type its command now. The
+// shell's own prompt marker is the strong proof. A shell that handed the
+// terminal to an interactive child (#2152: sudo -s, su, a nested ssh) will not
+// report that child's prompt: the child does not run the parent's hooks, and
+// sudo resets the environment that could carry them. No marker comes until the
+// child exits, so the screen has to prove it, the same screen-line proof
+// command completion uses for a nested shell (ADR 0020, ADR 0029): the cursor
+// at the end of a familiar empty shell prompt, no full-screen or key-hungry
+// program, nothing typed, and a quiet terminal so an output line that merely
+// looks like a prompt cannot pass.
+func (t *terminal) execPromptReady() bool {
+	if t.promptIdle() {
+		return true
+	}
+	if t.inputGuard.active || t.promptDirty || t.submittedLines != 0 ||
+		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
+		t.recordingNow()-t.lastShellOutput < aiPromptQuiet {
+		return false
+	}
+	cursor := t.screen.Cursor()
+	if cursor.Y < 0 || cursor.X <= 0 {
+		return false
+	}
+	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	if !ok || strings.TrimSpace(t.screen.RowText(cursor.Y)) != strings.TrimSpace(string(prompt)) {
+		return false
+	}
+	return familiarShellPrompt.MatchString(strings.TrimSpace(string(prompt)))
 }
 
 // cursorLine is the number of the screen line the cursor is on, in the numbering
@@ -229,19 +270,74 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	return true
 }
 
-// flushPendingExec sends a command only when the shell is looking at a clean
-// prompt. Nothing is typed into a busy or partially edited line.
+// flushPendingExec sends a command only when the shell is looking at a prompt
+// the assistant may type into. Nothing is typed into a busy or partially edited
+// line.
 func (state *State) flushPendingExec(t *terminal) {
-	if t == nil || t.exec == nil || len(t.exec.pending) == 0 || !t.promptIdle() {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 || !t.execPromptReady() {
 		return
 	}
+	state.sendPendingExec(t)
+}
+
+// sendPendingExec types a queued command and stops the check that was waiting
+// for its prompt.
+func (state *State) sendPendingExec(t *terminal) {
 	exec := t.exec
 	p := exec.pending
 	exec.pending = nil
+	if exec.promptCheck != nil {
+		exec.promptCheck.Stop()
+		exec.promptCheck = nil
+	}
 	if !state.sendExec(t, p) {
 		exec.startErr = errExecRefuse
 		t.finishExec(endStop)
 	}
+}
+
+// armPendingExecCheck wakes the window at the terminal's quiet deadline, so a
+// queued command is sent as soon as the screen can prove a nested shell's
+// prompt; the wait's own deadline still bounds it.
+func (state *State) armPendingExecCheck(t *terminal) {
+	exec := t.exec
+	if exec == nil || len(exec.pending) == 0 || exec.promptCheck != nil {
+		return
+	}
+	now := t.recordingNow()
+	wait := t.lastShellOutput + aiPromptQuiet - now
+	if wait <= 0 {
+		// The terminal is already quiet and the screen does not prove a prompt.
+		// Only output can change that, and Wake checks again when it arrives, so
+		// there is nothing to do before the wait's deadline.
+		wait = exec.pendingDue - now
+	}
+	wait = max(min(wait, exec.pendingDue-now), time.Millisecond)
+	exec.promptCheck = time.AfterFunc(wait, func() {
+		state.aiPost(func(state *State) { state.checkPendingExec(t) })
+	})
+}
+
+// checkPendingExec sends a queued command once the screen proves a nested
+// shell's prompt, and otherwise waits for the next quiet deadline.
+func (state *State) checkPendingExec(t *terminal) {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 {
+		return
+	}
+	exec := t.exec
+	if exec.promptCheck != nil {
+		exec.promptCheck.Stop()
+		exec.promptCheck = nil
+	}
+	if t.recordingNow() >= exec.pendingDue {
+		state.failExpiredPendingExec(t)
+		return
+	}
+	if t.execPromptReady() {
+		state.sendPendingExec(t)
+		return
+	}
+	state.armPendingExecCheck(t)
 }
 
 // failExpiredPendingExec reports an unsent command when the prompt never became
@@ -502,6 +598,10 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 	if exec.consoleTimer != nil {
 		exec.consoleTimer.Stop()
 		exec.consoleTimer = nil
+	}
+	if exec.promptCheck != nil {
+		exec.promptCheck.Stop()
+		exec.promptCheck = nil
 	}
 	if rest := exec.tap.Abort(); len(rest) > 0 {
 		t.writeRemote(rest, t.recordingNow())

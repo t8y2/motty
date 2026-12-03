@@ -581,7 +581,10 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 func (state *State) trimTransferHistory() {
 	center := &state.transfers
 	for len(center.entries) > maxTransferHistory {
-		index := slices.IndexFunc(center.entries, func(entry transferEntry) bool { return !transferActive(entry.snapshot) })
+		// A reconnect or a conflict decision can still continue these tasks.
+		index := slices.IndexFunc(center.entries, func(entry transferEntry) bool {
+			return !transferActive(entry.snapshot) && entry.snapshot.State != sftpclient.TransferInterrupted && !entry.conflict
+		})
 		if index < 0 {
 			break
 		}

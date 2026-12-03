@@ -161,20 +161,20 @@ func TestBroadcastToAllTabsStopsWhenAConnectionStarts(t *testing.T) {
 	}
 }
 
-// The toolbar's broadcast button opens a list of tabs to tick, and the broadcast
-// reaches only the ticked ones.
-func TestBroadcastButtonLetsTheUserPickTabs(t *testing.T) {
+// The toolbar's broadcast button opens a list of panes to tick, and the
+// broadcast reaches only the ticked ones.
+func TestBroadcastButtonLetsTheUserPickPanes(t *testing.T) {
 	state, _, _, firstID, secondID := twoPanes(t)
 	state.Click(hitBroadcast)
 	if !state.broadcastMenu.open || state.broadcastOn() {
 		t.Fatalf("button: menu open=%v, broadcast on=%v; want the list and no broadcast yet", state.broadcastMenu.open, state.broadcastOn())
 	}
-	state.Click(hitBroadcastMenuGo)
+	state.Click(hitBroadcastMenuSwitch)
 	if state.broadcastMenu.open {
 		t.Fatal("starting left the list open")
 	}
 	if !state.broadcastOn() || !state.broadcasting(firstID) || !state.broadcasting(secondID) {
-		t.Fatalf("start over the ticked tabs: status %q", state.status)
+		t.Fatalf("start over the ticked panes: status %q", state.status)
 	}
 	state.Click(hitBroadcast)
 	state.Click(hitBroadcastMenuGo)
@@ -183,8 +183,8 @@ func TestBroadcastButtonLetsTheUserPickTabs(t *testing.T) {
 	}
 }
 
-// A tab left unticked in the list is not broadcast to.
-func TestBroadcastReachesOnlyTheTickedTabs(t *testing.T) {
+// A pane left unticked in the list is not broadcast to.
+func TestBroadcastReachesOnlyTheTickedPanes(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	var ids []layoutcore.WorkspaceID
@@ -210,37 +210,37 @@ func TestBroadcastReachesOnlyTheTickedTabs(t *testing.T) {
 	state.activateWorkspace(ids[0])
 	state.activeSection = sectionTerminal
 
+	cacheSession := uint32(state.deck.Panes(ids[2], nil)[0].SessionID)
 	state.Click(hitBroadcast)
-	state.Click(hitBroadcastMenuTabs.At(2)) // untick the third tab
+	state.Click(hitBroadcastMenuPanes.At(int(cacheSession))) // untick the third pane
 	state.Click(hitBroadcastMenuGo)
 	insertText(state, first[0].ID, "ls")
 	if web.typed() != "ls" || db.typed() != "ls" || cache.typed() != "" {
-		t.Fatalf("web %q, db %q, cache %q; want the unticked tab left alone", web.typed(), db.typed(), cache.typed())
+		t.Fatalf("web %q, db %q, cache %q; want the unticked pane left alone", web.typed(), db.typed(), cache.typed())
 	}
-	// Typing into an unticked tab must not broadcast to the ticked tabs either.
-	cacheSession, _ := state.deck.Panes(ids[2], nil)[0], true
-	insertText(state, uint32(cacheSession.SessionID), "id")
+	// Typing into an unticked pane must not broadcast to the ticked ones either.
+	insertText(state, cacheSession, "id")
 	if web.typed() != "ls" || db.typed() != "ls" || cache.typed() != "id" {
-		t.Fatalf("typing into unticked tab leaked: web %q, db %q, cache %q", web.typed(), db.typed(), cache.typed())
+		t.Fatalf("typing into unticked pane leaked: web %q, db %q, cache %q", web.typed(), db.typed(), cache.typed())
 	}
 
-	// "This tab" ticks only the one in view, "All tabs" every tab.
+	// "This tab" ticks only its pane, "All tabs" every pane of the window.
 	state.Click(hitBroadcast)
 	state.Click(hitBroadcastMenuGo) // stop
 	state.Click(hitBroadcast)
 	state.Click(hitBroadcastMenuCurrent)
-	if len(state.broadcastMenu.picked) != 1 || state.broadcastMenu.picked[0] != ids[0] {
+	if len(state.broadcastMenu.picked) != 1 || state.broadcastMenu.picked[0] != first[0].ID {
 		t.Fatalf("this tab picked %v", state.broadcastMenu.picked)
 	}
 	state.Click(hitBroadcastMenuAll)
-	if len(state.broadcastMenu.picked) != len(ids) {
+	if len(state.broadcastMenu.picked) != len(state.sessions) {
 		t.Fatalf("all tabs picked %v", state.broadcastMenu.picked)
 	}
 }
 
 // Clicking radio or checkbox rows in the toolbar's broadcast popover must leave
 // the popover open so the user can change the selection before starting.
-func TestHeadlessBroadcastMenuStaysOpenWhilePickingTabs(t *testing.T) {
+func TestHeadlessBroadcastMenuStaysOpenWhilePickingPanes(t *testing.T) {
 	world, options := newWorld(t)
 	var invalidator app.Invalidator
 	options.Invalidate = invalidator.Invalidate
@@ -320,8 +320,27 @@ func TestHeadlessBroadcastMenuStaysOpenWhilePickingTabs(t *testing.T) {
 	}
 
 	m := state.messages.Tools
+	clickSwitch := func(label string) {
+		t.Helper()
+		hits := view.Snapshot().Hits
+		for index := len(hits) - 1; index >= 0; index-- {
+			hit := hits[index]
+			if hit.Role != gfx.RoleSwitch || hit.Label != label || hit.Block || hit.Disabled {
+				continue
+			}
+			if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Wait(100 * time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		t.Fatalf("no switch named %q", label)
+	}
+	cacheSession, _ := state.sessionByIDPointer(sessions[2][0].ID)
 	clickID(hitBroadcast)
-	if !state.broadcastMenu.open || len(state.broadcastMenu.picked) != len(ids) {
+	if !state.broadcastMenu.open || len(state.broadcastMenu.picked) != len(state.sessions) {
 		t.Fatalf("open: open=%v picked=%v", state.broadcastMenu.open, state.broadcastMenu.picked)
 	}
 
@@ -329,7 +348,7 @@ func TestHeadlessBroadcastMenuStaysOpenWhilePickingTabs(t *testing.T) {
 	if !state.broadcastMenu.open {
 		t.Fatal("clicking This tab closed the broadcast menu")
 	}
-	if len(state.broadcastMenu.picked) != 1 || state.broadcastMenu.picked[0] != ids[0] {
+	if len(state.broadcastMenu.picked) != 1 || state.broadcastMenu.picked[0] != sessions[0][0].ID {
 		t.Fatalf("after clicking This tab: picked=%v", state.broadcastMenu.picked)
 	}
 
@@ -337,26 +356,26 @@ func TestHeadlessBroadcastMenuStaysOpenWhilePickingTabs(t *testing.T) {
 	if !state.broadcastMenu.open {
 		t.Fatal("clicking All tabs closed the broadcast menu")
 	}
-	if len(state.broadcastMenu.picked) != len(ids) {
+	if len(state.broadcastMenu.picked) != len(state.sessions) {
 		t.Fatalf("after clicking All tabs: picked=%v", state.broadcastMenu.picked)
 	}
 
-	clickMenuItem(state.tabLabel(state.workspaceTabs[2]))
+	clickMenuItem(state.broadcastPaneLabel(cacheSession))
 	if !state.broadcastMenu.open {
-		t.Fatal("unticking a tab checkbox closed the broadcast menu")
+		t.Fatal("unticking a pane checkbox closed the broadcast menu")
 	}
 	if len(state.broadcastMenu.picked) != 2 || state.broadcasting(sessions[2][0].ID) {
-		t.Fatalf("after unticking third tab: picked=%v", state.broadcastMenu.picked)
+		t.Fatalf("after unticking the third pane: picked=%v", state.broadcastMenu.picked)
 	}
 
-	clickMenuItem(m.BroadcastGo)
+	clickSwitch(m.BroadcastTip)
 	if state.broadcastMenu.open || !state.broadcastOn() {
-		t.Fatalf("after Start broadcast: open=%v broadcastOn=%v", state.broadcastMenu.open, state.broadcastOn())
+		t.Fatalf("after the broadcast switch: open=%v broadcastOn=%v", state.broadcastMenu.open, state.broadcastOn())
 	}
 
 	insertText(state, sessions[0][0].ID, "ls")
 	if web.typed() != "ls" || db.typed() != "ls" || cache.typed() != "" {
-		t.Fatalf("after starting over picked tabs: web=%q db=%q cache=%q", web.typed(), db.typed(), cache.typed())
+		t.Fatalf("after starting over picked panes: web=%q db=%q cache=%q", web.typed(), db.typed(), cache.typed())
 	}
 }
 
@@ -383,7 +402,56 @@ func TestBroadcastMenuReflectsSingleTabBroadcast(t *testing.T) {
 	state.broadcast = ids[0]
 
 	state.Click(hitBroadcast)
-	if len(state.broadcastMenu.picked) != 1 || state.broadcastMenu.picked[0] != ids[0] {
-		t.Fatalf("single-tab broadcast menu picked=%v, want [%d]", state.broadcastMenu.picked, ids[0])
+	pane := uint32(state.deck.Panes(ids[0], nil)[0].SessionID)
+	if len(state.broadcastMenu.picked) != 1 || state.broadcastMenu.picked[0] != pane {
+		t.Fatalf("single-tab broadcast menu picked=%v, want [%d]", state.broadcastMenu.picked, pane)
+	}
+}
+
+// A split tab is broadcast to pane by pane: the picker lists its panes, and the
+// ones left unticked keep what is typed to themselves (issue #2143).
+func TestBroadcastPicksPanesOfASplitTab(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	_, sessions, err := state.launchWorkspace(WorkspaceLaunchPlan{
+		Hosts: []Host{
+			testWorkspaceHost("kylin102", "10.0.1.102"),
+			testWorkspaceHost("kylin100", "10.0.1.100"),
+			testWorkspaceHost("other", "10.133.133.14"),
+		},
+		Layout: layoutcore.GridSpec(3),
+	}, "split")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range world.conns {
+		world.conns[index].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	}
+	state.Wake()
+	for index := range state.sessions {
+		state.sessions[index].term.live = true
+	}
+	state.activeSection = sectionTerminal
+
+	state.Click(hitBroadcast)
+	if got := len(state.broadcastMenu.picked); got != 3 {
+		t.Fatalf("the picker listed %d panes of the split tab, want 3", got)
+	}
+	state.Click(hitBroadcastMenuPanes.At(int(sessions[1].ID)))
+	state.Click(hitBroadcastMenuGo)
+	if !state.broadcastOn() {
+		t.Fatalf("the broadcast did not start: %q", state.status)
+	}
+
+	insertText(state, sessions[0].ID, "uptime")
+	for index, launched := range sessions {
+		session, _ := state.sessionByIDPointer(launched.ID)
+		want := "uptime"
+		if index == 1 {
+			want = ""
+		}
+		if got := session.term.shell.(*fakeShell).typed(); got != want {
+			t.Fatalf("pane %d received %q, want %q", index, got, want)
+		}
 	}
 }

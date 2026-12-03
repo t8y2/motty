@@ -400,6 +400,10 @@ type Messages struct {
 	SettingsConnectionReconnectOff         string
 	SettingsConnectionReconnectThree       string
 	SettingsConnectionReconnectForever     string
+	SettingsCloseOnEnd                     string
+	SettingsCloseOnEndKeep                 string
+	SettingsCloseOnEndClean                string
+	SettingsCloseOnEndAlways               string
 	SettingsShare                          string
 	SettingsShareDescription               string
 	ConnShareRefusedFmt                    string

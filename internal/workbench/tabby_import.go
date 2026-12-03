@@ -21,7 +21,7 @@ func (state *State) importTabby() {
 	m := state.messages.Tools
 	state.modal = modalNone
 	title := fmt.Sprintf(m.ImportPickerFmt, importClientName(sessionimport.Tabby))
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: title, AllowMultiple: true})
+	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: title, AllowMultiple: true, ShowHiddenFiles: true})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		state.status = m.ImportCanceled
 		return

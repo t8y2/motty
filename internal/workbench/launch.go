@@ -462,7 +462,8 @@ func (state *State) updateIndicatorVisible() bool {
 // announceUpdate tells the user a version is available without a dialog.
 func (state *State) announceUpdate(version string) {
 	m := state.messages.Tools
-	state.fileNotices.showAction(fmt.Sprintf(m.UpdateAvailableFmt, version), m.UpdateNoticeDetail, components.ToastInfo, hitUpdateNoticeAction, m.UpdateNoticeAction)
+	state.fileNotices.showAction(fileNotice{title: fmt.Sprintf(m.UpdateAvailableFmt, version), detail: m.UpdateNoticeDetail,
+		kind: components.ToastInfo, action: hitUpdateNoticeAction, actionLabel: m.UpdateNoticeAction})
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}

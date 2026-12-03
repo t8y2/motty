@@ -719,7 +719,11 @@ func (worker *Worker) SaveText(remotePath, value string, revision Revision, utf8
 
 func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	worker.mu.Lock()
-	if worker.closedLocked() || !worker.makeTransferRoomLocked() {
+	// Every transfer asked for is kept: a selection may queue any number of
+	// them, and the scheduler limits how many run. Ended transfers stay until
+	// the owner forgets them (ForgetTransfer), so the list it shows, retries and
+	// resumes from is the worker's own.
+	if worker.closedLocked() {
 		worker.mu.Unlock()
 		return 0, false
 	}
@@ -1147,21 +1151,6 @@ func (worker *Worker) holdWhilePaused(generation, id uint64) bool {
 	}
 }
 
-func (worker *Worker) makeTransferRoomLocked() bool {
-	if len(worker.transfers) < maxQueuedRequests {
-		return true
-	}
-	for index := range worker.transfers {
-		record := &worker.transfers[index]
-		state := record.snapshot.State
-		if record.settled && !record.active && (state == TransferCompleted || state == TransferFailed || state == TransferCanceled || state == TransferInterrupted) {
-			worker.transfers = slices.Delete(worker.transfers, index, index+1)
-			return true
-		}
-	}
-	return false
-}
-
 func (worker *Worker) enqueue(next request) bool {
 	select {
 	case <-worker.done:
@@ -1197,7 +1186,8 @@ func (worker *Worker) ForgetTransfer(id uint64) bool {
 	return false
 }
 
-// Transfers copies the bounded transfer history into dst.
+// Transfers copies the pending transfers and the ended ones not yet forgotten
+// (ForgetTransfer) into dst.
 func (worker *Worker) Transfers(dst []TransferSnapshot) []TransferSnapshot {
 	worker.mu.Lock()
 	count := len(worker.transfers)
