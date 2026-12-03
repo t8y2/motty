@@ -151,6 +151,7 @@ type TransferSnapshot struct {
 	State       TransferState
 	FilesDone   int
 	FilesTotal  int
+	Files       *TransferFiles // regular files of this folder transfer attempt
 	BytesDone   int64
 	BytesTotal  int64
 	// SourceModTime is the local source's modification time when this attempt
@@ -1031,6 +1032,7 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 	if record := worker.transferLocked(id); record != nil {
 		now := worker.clock()
 		record.snapshot.FilesDone = 0
+		record.snapshot.Files = nil
 		record.snapshot.BytesDone = 0
 		record.snapshot.Resumed = 0
 		record.snapshot.BytesPerSecond = 0
@@ -1278,6 +1280,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.snapshot.QueuedAt = worker.clock()
 	record.snapshot.QueueOrder = transferQueueOrder.Add(1)
 	record.snapshot.StartedAt, record.snapshot.FinishedAt = time.Time{}, time.Time{}
+	record.snapshot.Files = nil
 	record.snapshot.BytesPerSecond, record.rate = 0, 0
 	record.settled = false
 	record.paused = false
@@ -1999,6 +2002,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 		}
 		return files, bytes, resumed, err
 	}
+	details := worker.beginTransferFiles(next.id, localTransferPaths(plan, totalFiles))
 	rootFresh, err := ensureRemoteRootState(advanced, next.remote, next.policy)
 	if err != nil {
 		return 0, 0, 0, err
@@ -2063,7 +2067,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 		task.partialInfo, task.partialExists, task.partialKnown = parent.lookup(path.Base(partial))
 	}
 	progress := &transferProgress{worker: worker, id: next.id}
-	if err := worker.uploadPlanned(advanced, next, generation, filesPlan, progress, gate); err != nil {
+	if err := worker.uploadPlanned(advanced, next, generation, filesPlan, progress, gate, details); err != nil {
 		files, bytes, resumed = progress.counts()
 		return files, bytes, resumed, err
 	}
@@ -2764,7 +2768,7 @@ func (worker *Worker) acquireSlot(sem chan struct{}, stop <-chan struct{}, gener
 // serially; serial mode latches for the active subsystem generation only if
 // that single-file probe succeeds, leaving already-committed files untouched
 // and uploading only the remaining files one at a time.
-func (worker *Worker) uploadPlanned(client transferRemote, next request, generation uint64, files []plannedUpload, progress *transferProgress, gate *adaptiveGate) error {
+func (worker *Worker) uploadPlanned(client transferRemote, next request, generation uint64, files []plannedUpload, progress *transferProgress, gate *adaptiveGate, details *TransferFiles) error {
 	serial := worker.uploadInFlightLimit(generation) <= 1
 	completed := make([]bool, len(files))
 	resumedBytes := make([]int64, len(files))
@@ -2797,7 +2801,10 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 			opts.partialExists = task.partialExists
 			opts.partialKnown = task.partialKnown
 		}
+		details.start(index)
+		worker.changed()
 		_, resumed, err := worker.uploadFileWithOptions(client, task.local, task.remote, task.info, next.policy, generation, next.id, 0, progress, opts)
+		err = worker.finishTransferFile(generation, next.id, details, index, err)
 		if releaseLarge != nil {
 			releaseLarge()
 		}
@@ -3012,15 +3019,6 @@ func planLocal(localPath string, recursive bool) (os.FileInfo, []localPlanItem, 
 		return nil, nil, err
 	}
 	return info, plan, nil
-}
-
-func scanLocal(localPath string, recursive bool) (os.FileInfo, int, int64, error) {
-	info, plan, err := planLocal(localPath, recursive)
-	if err != nil {
-		return info, 0, 0, err
-	}
-	files, bytes := planTotals(plan)
-	return info, files, bytes, nil
 }
 
 // planTotals counts the files and bytes a plan moves. Directories and links
@@ -3325,6 +3323,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 		items []remotePlanItem
 	}
 	plans := make([]copyPlan, 0, len(next.copySources))
+	hasFolder := false
 	var totalBytes int64
 	var totalFiles, totalItems int
 	for _, root := range next.copySources {
@@ -3333,6 +3332,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			return 0, 0, 0, err
 		}
 		totalItems += len(items)
+		hasFolder = hasFolder || items[0].directory
 		if totalItems > maxTransferItems {
 			return 0, 0, 0, fmt.Errorf("sftp: transfer exceeds %d items", maxTransferItems)
 		}
@@ -3345,6 +3345,18 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 		plans = append(plans, copyPlan{root: root, items: items})
 	}
 	worker.setTotals(next.id, totalFiles, totalBytes)
+	var details *TransferFiles
+	if hasFolder {
+		paths := make([]string, 0, totalFiles)
+		for _, plan := range plans {
+			var prefix string
+			if len(plans) > 1 {
+				prefix = path.Base(plan.root)
+			}
+			paths = worker.appendRemoteFilePaths(paths, plan.items, prefix)
+		}
+		details = worker.beginTransferFiles(next.id, paths)
+	}
 	for _, plan := range plans {
 		// A name a server made up must not move the target out of the folder
 		// the user chose.
@@ -3387,6 +3399,10 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			info := plannedFileInfo{name: path.Base(sourcePath), size: item.size, mode: item.mode, modTime: item.modTime}
 			bytesBefore, resumedBefore := bytes, resumed
 			sink := newFileSink(worker, next.id, files, bytes)
+			if details != nil {
+				details.start(files)
+				worker.changed()
+			}
 			written, continued, copyErr := worker.uploadStream(client, open, info, sourcePath, targetPath, next.policy, generation, next.id, 0, sink)
 			copyErr = worker.retryOverlapped(generation, next.id, copyErr, func() {
 				worker.setProgress(next.id, files, bytesBefore, resumedBefore)
@@ -3397,10 +3413,12 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			})
 			bytes += written
 			resumed += continued
+			if details != nil {
+				copyErr = worker.finishTransferFile(generation, next.id, details, files, copyErr)
+			} else if copyErr != nil && worker.canceledByUser(next.id) {
+				copyErr = ErrCanceled
+			}
 			if copyErr != nil {
-				if worker.canceledByUser(next.id) {
-					copyErr = ErrCanceled
-				}
 				return files, bytes, resumed, copyErr
 			}
 			files++
@@ -3534,15 +3552,17 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	totalFiles := 0
-	for index := range plan {
-		if !plan[index].directory && plan[index].link == "" {
-			totalFiles++
-		}
+	rootIsDirectory := plan[0].directory
+	var paths []string
+	totalFiles := 1
+	if rootIsDirectory {
+		paths = worker.appendRemoteFilePaths(nil, plan, "")
+		totalFiles = len(paths)
 	}
 	worker.setTotals(next.id, totalFiles, totalBytes)
-	rootIsDirectory := len(plan) > 0 && plan[0].directory
+	var details *TransferFiles
 	if rootIsDirectory {
+		details = worker.beginTransferFiles(next.id, paths)
 		if err := ensureLocalRoot(next.local, next.policy); err != nil {
 			return 0, 0, 0, err
 		}
@@ -3571,6 +3591,10 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			continue
 		}
 		bytesBefore, resumedBefore := bytes, resumed
+		if details != nil {
+			details.start(files)
+			worker.changed()
+		}
 		written, continued, err := worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytes)
 		err = worker.retryOverlapped(generation, next.id, err, func() {
 			worker.setProgress(next.id, files, bytesBefore, resumedBefore)
@@ -3580,6 +3604,9 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		})
 		bytes += written
 		resumed += continued
+		if details != nil {
+			err = worker.finishTransferFile(generation, next.id, details, files, err)
+		}
 		if err != nil {
 			return files, bytes, resumed, err
 		}

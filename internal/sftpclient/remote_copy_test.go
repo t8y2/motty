@@ -92,19 +92,21 @@ func TestRemoteCopyStreamsBetweenServers(t *testing.T) {
 		t.Fatalf("partial file leaked: %v, %v", partials, err)
 	}
 	snapshot := snapshotOf(worker, id)
-	if snapshot.State != TransferCompleted || snapshot.Source != "alpha.bin" || snapshot.Destination != "." {
+	if snapshot.State != TransferCompleted || snapshot.Source != "alpha.bin" || snapshot.Destination != "." || snapshot.Files != nil {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }
 
 func TestRemoteCopyDirectoryBatch(t *testing.T) {
 	sourceRoot := t.TempDir()
-	for name, content := range map[string]string{
+	expected := map[string]string{
 		"docs/guide.txt":           "guide",
+		"help/guide.txt":           "help",
 		"docs/api/deep.txt":        "deep",
 		"docs/api/nested/more.txt": "more",
 		"top.txt":                  "top",
-	} {
+	}
+	for name, content := range expected {
 		full := filepath.Join(sourceRoot, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)
@@ -115,10 +117,10 @@ func TestRemoteCopyDirectoryBatch(t *testing.T) {
 	}
 	worker, destinationRoot := newProtocolWorker(t)
 
-	_, queued := worker.QueueRemoteCopy(RemoteCopyRequest{
+	id, queued := worker.QueueRemoteCopy(RemoteCopyRequest{
 		Source:     remoteSourceFor(sourceRoot),
 		SourceRoot: "docs",
-		Sources:    []string{"docs", "top.txt"},
+		Sources:    []string{"docs", "help", "top.txt"},
 		// The batch lands in a folder that already exists on the server.
 		Destination: ".",
 		Recursive:   true,
@@ -128,19 +130,34 @@ func TestRemoteCopyDirectoryBatch(t *testing.T) {
 		t.Fatal("remote copy was not queued")
 	}
 	result := waitTransferResult(t, worker)
-	if result.Err != nil || result.Files != 4 {
+	if result.Err != nil || result.Files != len(expected) {
 		t.Fatalf("remote copy result = %+v", result)
 	}
-	for name, want := range map[string]string{
-		"docs/guide.txt":           "guide",
-		"docs/api/deep.txt":        "deep",
-		"docs/api/nested/more.txt": "more",
-		"top.txt":                  "top",
-	} {
+	details := transferFilesByPath(t, snapshotOf(worker, id).Files)
+	for name, want := range expected {
+		if detail := details[name]; detail.State != TransferCompleted || detail.Error != "" {
+			t.Errorf("file detail for %q = %+v", name, detail)
+		}
 		got, err := os.ReadFile(filepath.Join(destinationRoot, filepath.FromSlash(name)))
 		if err != nil || string(got) != want {
 			t.Fatalf("%s = %q, %v", name, got, err)
 		}
+	}
+
+	// A single selected folder shows names relative to itself, even on failure.
+	if err := os.MkdirAll(filepath.Join(destinationRoot, "conflict", "help", "guide.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id, queued = worker.QueueRemoteCopy(RemoteCopyRequest{
+		Source: remoteSourceFor(sourceRoot), SourceRoot: "help", Sources: []string{"help"},
+		Destination: "conflict", Recursive: true, Policy: ExistingReplace,
+	})
+	if result := queueResult(t, id, queued, worker); result.Err == nil {
+		t.Fatal("expected a directory in place of a file to fail")
+	}
+	files := snapshotOf(worker, id).Files
+	if detail, ok := files.At(0); !ok || files.Len() != 1 || detail.Path != "guide.txt" || detail.State != TransferFailed || detail.Error == "" {
+		t.Errorf("single folder conflict detail = %+v", detail)
 	}
 }
 

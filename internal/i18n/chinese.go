@@ -139,6 +139,7 @@ var ChineseMessages = Messages{
 		EmptyHint: "上传或下载文件后，进度和记录会显示在这里。", EmptyFilteredHint: "试试切换筛选条件，或清空文件名搜索。",
 		All: "全部", Active: "传输中", Waiting: "等待中", Ended: "已结束", Clear: "清空记录", Remove: "删除记录", CancelAll: "全部取消",
 		Upload: "上传", Download: "下载", RemoteCopy: "远程复制", To: "到", From: "从", Queued: "排队中", Running: "传输中", Finalizing: "正在收尾", Paused: "已暂停", Completed: "已完成", Failed: "失败", Canceled: "已取消", Interrupted: "已中断",
+		FolderFiles: "文件夹传输明细", NotTransferred: "未传输",
 		InterruptedHint: "连接已断开；重新连上该主机并打开文件面板后，会从断点继续传输。",
 		SummaryFmt:      "%d 个进行中 · %s/秒", Idle: "当前没有正在传输的任务", ProgressFmt: "%s / %s", FilesFmt: "%d / %d 个文件", TimeFmt: "%s · 用时 %s",
 		Retry: "重试", Replace: "覆盖", Resume: "续传", Skip: "跳过", Conflict: "目标已存在，选择处理方式：",
