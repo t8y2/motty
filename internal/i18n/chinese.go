@@ -324,6 +324,8 @@ var ChineseMessages = Messages{
 	SettingsInterfaceFontDefault:           "默认",
 	SettingsInterfaceFontUnsupportedFmt:    "“%s”未生效：当前平台不支持更改界面字体。",
 	SettingsOutputAlerts:                   "后台终端输出提醒",
+	SettingsFileRenameOnClick:              "点击其他位置确认文件改名",
+	SettingsFileRenameOnClickDescription:   "在文件列表中，按回车或点击名称框以外的位置保存新名称。按 Esc 取消。",
 	SettingsOutputAlertsDescription:        "通过标签标题提示未查看的输出：蓝色表示输出中，绿色表示输出结束或静默，黄色表示命令报告失败。",
 	SettingsTabOrientation:                 "标签方向",
 	SettingsTabDoubleClick:                 "双击标签页",

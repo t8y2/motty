@@ -957,6 +957,7 @@ type State struct {
 	sftpFollowOff      bool
 	sftpTerminalFollow bool
 	sftpPathInput      bool
+	sftpRenameOnClick  bool
 	sftpPanelAutoOpen  bool
 	sftpDirectoryTree  bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
@@ -3009,6 +3010,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
+	if result := state.sftpRenameClick(nil, event); result.Handled {
+		return result
+	}
 	if event.Kind == gfx.PointerDown && event.Target.IsZero() {
 		// A press on bare ground blurs the window; with a desktop holding the keyboard the
 		// keyboard stays the desktop's, as after a click on one of Motty's controls.

@@ -324,6 +324,8 @@ var EnglishMessages = Messages{
 	SettingsInterfaceFontDefault:           "Default",
 	SettingsInterfaceFontUnsupportedFmt:    "“%s” is not in use: this platform cannot change the interface font.",
 	SettingsOutputAlerts:                   "Background terminal output alerts",
+	SettingsFileRenameOnClick:              "Confirm file renames when clicking elsewhere",
+	SettingsFileRenameOnClickDescription:   "In the file list, press Enter or click outside the name field to save. Esc cancels.",
 	SettingsOutputAlertsDescription:        "Color tab titles for unseen output: blue while receiving, green when quiet, yellow on a reported command failure.",
 	SettingsTabOrientation:                 "Tab orientation",
 	SettingsTabDoubleClick:                 "Double-click a tab",
