@@ -248,9 +248,17 @@ func (state *State) copySFTPCurrentPath(view *sftpView) {
 	if folder.path == "" {
 		return
 	}
-	if err := state.options.SetClipboardText(folder.displayFilename(folder.path)); err != nil {
+	if err := state.copySFTPText(folder.displayFilename(folder.path)); err != nil {
 		state.fileOpenNotice(view.detached, state.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 	}
+}
+
+func (state *State) copySFTPText(text string) error {
+	if err := state.options.SetClipboardText(text); err != nil {
+		return err
+	}
+	state.setSFTPRemoteClipboard(sftpClipboard{})
+	return nil
 }
 
 func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
@@ -269,7 +277,7 @@ func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
 		}
 		locations = append(locations, folder.displayFilename(location))
 	}
-	return state.options.SetClipboardText(strings.Join(locations, "\n"))
+	return state.copySFTPText(strings.Join(locations, "\n"))
 }
 
 // copySFTPNames puts the selected entries' names, one per line, on the
@@ -284,7 +292,7 @@ func (state *State) copySFTPNames(folder *sftpFolder) error {
 			names = append(names, folder.displayFilename(row.entry.Name))
 		}
 	}
-	return state.options.SetClipboardText(strings.Join(names, "\n"))
+	return state.copySFTPText(strings.Join(names, "\n"))
 }
 
 func (state *State) sftpFilePropertiesRows(properties *sftpFileProperties) []sftpPropertyRow {
