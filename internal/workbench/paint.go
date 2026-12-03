@@ -145,6 +145,8 @@ const (
 	iconShield
 	// iconPanelsTopLeft is the terminal multiplexer panel's glyph.
 	iconPanelsTopLeft
+	// iconTerminalEncoding is the terminal character encoding switch glyph (文 ⇄ A).
+	iconTerminalEncoding
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3103,6 +3105,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,
 	iconSFTPNewFile:         icons.SftpNewFile,
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
+	iconTerminalEncoding:    icons.TerminalEncoding,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
