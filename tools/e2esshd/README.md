@@ -46,6 +46,8 @@ With `E2E_ALLOW_EXEC=1` a command requested together with a terminal runs on a p
 
 `E2E_SFTP_GBK=1` serves SFTP from memory with file names in GBK bytes (`报告.txt`, `中文资料/测试.txt`) beside a UTF-8 folder (`新建文件夹`), under `/home/motty`, as an old server set to a legacy locale holds them. It is in memory because some file systems refuse a name that is not UTF-8. Every create, write and rename is logged as `legacy-write <method> <hex path>`, so a check can see which encoding Motty wrote in (see `tools/e2e/sftp_legacy_names_e2e.txt`).
 
+`E2E_SFTP_HOLD=1` keeps an SFTP channel open after the client ends its input, until the connection ends, and logs `sftp subsystem held open`. The client waits for a channel close that never comes, as it does on a link that stalled; closing a tab must not wait for it (see `tools/e2e/close_tab_stalled_sftp_e2e.txt`).
+
 `E2E_SFTP_ONLY=1` makes it an account restricted to SFTP: a shell request is accepted, prints `This service allows sftp connections only.` and ends with exit status 1, while the SFTP subsystem keeps working (see `tools/e2e/sftp_only_e2e.txt`).
 
 `E2E_BASTION_ASSETS=alpha[,beta]` turns every shell into a bastion's asset menu: the first shell asks for an asset and, once one is picked, prints `connected to <asset>`; every later shell on the same transport starts inside that asset instead of showing the menu, as an appliance that binds a connection to the asset chosen on it does. A client that opens a second tab of the same host must therefore dial its own transport — a borrowed one skips the menu (see `tools/e2e/bastion_new_tab_e2e.txt`; the log says `bastion asset=<name>` when a transport is bound).
