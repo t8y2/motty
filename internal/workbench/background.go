@@ -188,6 +188,7 @@ func (state *State) reblurBackground(serial uint64) {
 	}
 	// Capture what we need off the window thread; pix is immutable once decoded.
 	src := gfx.Bitmap{Pix: state.bg.pix, Width: state.bg.width, Height: state.bg.height, Stride: state.bg.width * 4}
+	srcWidth := src.Width
 	go func() {
 		// Downscale before blurring so GaussianBlurBitmap (O(w*h*sigma))
 		// finishes in milliseconds even at high sigma values. The target edge
@@ -203,7 +204,7 @@ func (state *State) reblurBackground(serial uint64) {
 		}
 		// Scale sigma proportionally so the visual effect is independent of the
 		// downscale ratio.
-		scaledSigma := sigma * float32(src.Width) / float32(max(state.bg.width, 1))
+		scaledSigma := sigma * float32(src.Width) / float32(max(srcWidth, 1))
 		result := gfx.GaussianBlurBitmap(src, scaledSigma)
 		state.aiPost(func(state *State) {
 			if state.bg.serial != serial || state.bg.blurring != blurSerial {
