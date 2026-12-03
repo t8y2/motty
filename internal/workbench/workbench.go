@@ -801,6 +801,7 @@ type State struct {
 	search               text.Editor
 	visible              []int
 	visibleQuery         string
+	hostSearchType       hostConnectionType
 	hostSearchGroups     hostSearchGroups
 	visibleHosts         int
 	status               string
@@ -2833,17 +2834,25 @@ func (state *State) clearSearch() {
 // otherwise, so painting an unchanged window stays free of work.
 func (state *State) syncVisible() {
 	query := state.search.String()
-	if query == state.visibleQuery && len(state.hosts) == state.visibleHosts && state.visible != nil {
+	if query == state.visibleQuery && state.hostSearchType == state.hostSearchGroups.kind && len(state.hosts) == state.visibleHosts && state.visible != nil {
 		return
 	}
 	state.visibleQuery, state.visibleHosts = query, len(state.hosts)
-	words := strings.Fields(strings.ToLower(query))
+	if state.hostSearchType != state.hostSearchGroups.kind {
+		// As with a group filter, a batch action must not keep old targets.
+		state.hostSelections = state.hostSelections[:0]
+		if host, ok := state.selectedHost(); ok && !state.matchesSearchScope(host) {
+			state.selectedHostID = 0
+		}
+		state.hostsScroll = 0
+	}
+	state.hostSearchGroups.setQuery(query, state.hostSearchType)
 	state.visible = state.visible[:0]
 	if state.visible == nil {
 		state.visible = make([]int, 0, len(state.hosts))
 	}
 	for index, host := range state.hosts {
-		if len(words) == 0 || matchesHost(host, words) {
+		if state.hostSearchGroups.matches(host) {
 			state.visible = append(state.visible, index)
 		}
 	}
@@ -2877,8 +2886,13 @@ func (state *State) connectTyped() {
 		return
 	}
 	var named []Host
+	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			if state.hostSearchType != connectionAll && !state.matchesSearchScope(host) {
+				hiddenMatch = true
+				continue
+			}
 			named = append(named, host)
 		}
 	}
@@ -2893,29 +2907,50 @@ func (state *State) connectTyped() {
 		state.openHostSession(chosen)
 		return
 	}
+	if hiddenMatch {
+		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
+		return
+	}
 	parsed, err := parseConnection(query)
 	if err != nil {
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
+	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
+		state.connectParsedInScope(parsed, state.matchesSearchScope)
+		return
+	}
 	state.connectParsed(parsed)
+}
+
+func (state *State) matchesSearchScope(host Host) bool {
+	return state.hostSearchType.matches(host) && state.inHostFilter(host)
 }
 
 // connectParsed opens a target that was typed or came from outside: the saved
 // host it spells out, or else a temporary one. A link's password rides on the
 // copy for this connection only.
 func (state *State) connectParsed(parsed connection) {
-	open := func(host Host) {
+	state.connectParsedInScope(parsed, nil)
+}
+
+func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool) {
+	hiddenMatch := false
+	open := func(host Host) bool {
+		if allowed != nil && !allowed(host) {
+			hiddenMatch = true
+			return false
+		}
 		chosen := host
 		chosen.linkPassword = parsed.password
 		state.selectedHostID = chosen.ID
 		state.openParsedHost(chosen, parsed.files)
+		return true
 	}
 	// Typing out a saved host in full is opening that host.
 	for _, host := range state.hosts {
 		if host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) {
-			open(host)
+			(parsed.user == "" || parsed.user == host.User) && open(host) {
 			return
 		}
 	}
@@ -2925,11 +2960,14 @@ func (state *State) connectParsed(parsed connection) {
 	if !parsed.explicitProtocol {
 		for _, host := range state.hosts {
 			if strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-				(parsed.user == "" || parsed.user == host.User) {
-				open(host)
+				(parsed.user == "" || parsed.user == host.User) && open(host) {
 				return
 			}
 		}
+	}
+	if hiddenMatch {
+		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
+		return
 	}
 	if parsed.protocol == protocolRDP && parsed.user == "" {
 		// A saved RDP host carries its own account, but a typed target has to

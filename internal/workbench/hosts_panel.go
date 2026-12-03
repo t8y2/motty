@@ -54,6 +54,7 @@ type hostsPanel struct {
 	// page keeps its selection for its own list.
 	selected uint32
 	search   ui.Field
+	kind     hostConnectionType
 	// body is the room below the header and search box; bounds is the whole
 	// panel, where a secondary press off a row offers the catalog's top-level
 	// actions.
@@ -151,22 +152,22 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	words := panel.groups.setQuery(panel.search.Text())
+	panel.groups.setQuery(panel.search.Text(), panel.kind)
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
-		if len(words) == 0 || matchesHost(host, words) {
+		if panel.groups.matches(host) {
 			panel.hosts = append(panel.hosts, index)
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, words, state.namedHostGroups() == 0, false, "", panel.groups.expanded)
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded)
 }
 
 // hostsPanelExpansionActions says which of expand-all and collapse-all would
 // change the panel. The bulk controls act on the saved layout, so they stay
 // disabled during a search and when there are no named groups.
 func (state *State) hostsPanelExpansionActions() (expand, collapse bool) {
-	if state.hostsPanel.groups.query != "" || state.namedHostGroups() == 0 {
+	if state.hostsPanel.groups.active() || state.namedHostGroups() == 0 {
 		return false, false
 	}
 	for _, group := range state.hostGroups {
@@ -347,6 +348,11 @@ func (state *State) declareHostsPanel(c ui.C) {
 			if input.Submitted() && len(panel.rows) > 0 {
 				c.Canvas().RequestFocus(panel.tree.RowID(0))
 			}
+		})
+		ui.Row(c).Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+			if state.hostTypeSelect(c, &panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
+				panel.stale = true
+			}
 			// The rows follow this frame's search before the buttons ask whether
 			// the bulk controls are available.
 			if panel.stale {
@@ -364,8 +370,8 @@ func (state *State) declareHostsPanel(c ui.C) {
 		})
 		panel.bounds = placement.Panel
 		panel.body = gfx.Rect{
-			X: x, Y: y + hostsPanelHeader + hostsPanelSearch,
-			Width: width, Height: max(height-hostsPanelHeader-hostsPanelSearch, 0),
+			X: x, Y: y + hostsPanelHeader + 2*hostsPanelSearch,
+			Width: width, Height: max(height-hostsPanelHeader-2*hostsPanelSearch, 0),
 		}
 		state.declareHostsPanelBody(c, panel)
 	})
