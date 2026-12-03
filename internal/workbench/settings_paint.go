@@ -483,6 +483,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 				func() { state.setCompletionMode(completion); state.save() }, nil)
+			page.toggleRow(messages.Completion.TabCycleRow, messages.Completion.TabCycleDescription, state.history.tabCycle, hitSettingsCompletionTab)
 			page.toggleRow(messages.Completion.AcceptHintRow, "", !state.history.acceptHintOff, hitSettingsCompletionHint)
 			page.toggleRow(messages.History.SettingsRow, messages.History.SettingsDescription, state.history.on, hitSettingsHistoryToggle)
 			page.actionRow(messages.History.ClearRow, messages.History.ClearDescription, false,

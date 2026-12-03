@@ -63,6 +63,9 @@ type historyUI struct {
 	// acceptHintOff hides the badge that names the key accepting the inline
 	// suggestion; the key itself keeps working.
 	acceptHintOff bool
+	// tabCycle makes Tab step through an open completion list; off, Tab goes to
+	// the shell's own completion as it did before the list opened.
+	tabCycle bool
 	// ghost is the candidates of each host for those suggestions, newest first.
 	ghost map[string][]cmdhistory.Entry
 

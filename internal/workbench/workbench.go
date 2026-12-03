@@ -2455,6 +2455,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 			state.ghostMenu.open = false
 		}
 		state.save()
+	case id == hitSettingsCompletionTab:
+		state.history.tabCycle = !state.history.tabCycle
+		state.save()
 	case id == hitCompletionUpdate:
 		state.updateCompletions()
 	case id == hitCompletionUpdateDirectRetry:

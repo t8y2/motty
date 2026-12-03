@@ -206,6 +206,7 @@ type savedState struct {
 	CommandHistory       bool                `json:"command_history,omitempty"`
 	CommandSuggestOff    bool                `json:"command_suggest_off,omitempty"`
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
+	CommandTabCycle      bool                `json:"command_tab_cycle,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
@@ -702,6 +703,7 @@ func (state *State) snapshot() savedState {
 		CommandSuggestOff:          state.history.suggestOff,
 		CommandCompletionMode:      state.completionMode().persistName(),
 		CommandAcceptHintOff:       state.history.acceptHintOff,
+		CommandTabCycle:            state.history.tabCycle,
 		SessionLogsOff:             state.sessionLogsOff,
 		SessionLogsView:            state.snapshotSessionLogsView(),
 		CommandInlineSuggestOff:    state.history.inlineOff,
@@ -1408,6 +1410,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.closeWindowConfirmOff = saved.CloseWindowConfirm == "off"
 	state.history.on = saved.CommandHistory
 	state.history.acceptHintOff = saved.CommandAcceptHintOff
+	state.history.tabCycle = saved.CommandTabCycle
 	switch saved.CommandCompletionMode {
 	case "off":
 		state.history.suggestOff, state.history.inlineOff = true, true

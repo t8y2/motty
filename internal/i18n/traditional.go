@@ -3519,18 +3519,20 @@ var traditionalCompletion = CompletionMessages{
 	KeysAcceptWord:        "接受下一個詞",
 	KeysSelect:            "選擇自動完成候選",
 	KeysCycle:             "切換並填入補全",
-	KeysCycleDescription:  "列表開啟時切換候選並填入，按 Enter 執行。",
+	KeysCycleDescription:  "需在設定中開啟「Tab 切換自動完成」；清單開啟時切換候選並填入，按 Enter 執行。",
 	KeysInsert:            "填入自動完成候選",
 	KeysInsertDescription: "填入選取的候選，不執行指令。",
 	KeysClose:             "關閉自動完成清單",
 	KeysShell:             "Shell 自動完成",
 	KeysShellDescription:  "列表關閉時將 Tab 交給 shell。",
 
-	AcceptHintAction:  "接受自動完成的按鍵",
-	AcceptHintBadge:   "更改接受自動完成建議的按鍵",
-	AcceptHintRow:     "自動完成按鍵提示",
-	AcceptHintCustom:  "自訂…",
-	AcceptHintTurnOff: "關閉此提示",
+	AcceptHintAction:    "接受自動完成的按鍵",
+	AcceptHintBadge:     "更改接受自動完成建議的按鍵",
+	TabCycleRow:         "Tab 切換自動完成",
+	TabCycleDescription: "開啟後，清單開啟時 Tab 切換並填入候選；關閉時 Tab 交給 shell 原生自動完成。",
+	AcceptHintRow:       "自動完成按鍵提示",
+	AcceptHintCustom:    "自訂…",
+	AcceptHintTurnOff:   "關閉此提示",
 }
 
 var traditionalActionFeedback = ActionFeedbackMessages{

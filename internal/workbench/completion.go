@@ -45,6 +45,7 @@ var (
 	hitSettingsCompletionList = tree.ID(settingsHits, "settings-completion-list")
 	hitSettingsCompletionBoth = tree.ID(settingsHits, "settings-completion-both")
 	hitSettingsCompletionHint = tree.ID(settingsHits, "settings-completion-hint")
+	hitSettingsCompletionTab  = tree.ID(settingsHits, "settings-completion-tab")
 )
 
 // completionMode is how much of command completion is on. The settings file
@@ -1367,6 +1368,12 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		state.acceptCompletion(session)
 		return handled, true
 	case gfx.KeyTab:
+		if !state.history.tabCycle {
+			// Tab belongs to the shell's own completion unless the user asked
+			// the list to take it.
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		if event.Modifiers&^gfx.ModifierShift != 0 {
 			return gfx.EventResult{}, false
 		}
