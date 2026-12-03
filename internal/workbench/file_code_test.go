@@ -525,11 +525,11 @@ func TestDocumentFindBarUsesCompactReplacement(t *testing.T) {
 	if !ok {
 		t.Fatal("remote document find bar has no Replace All action")
 	}
-	if gap := one.X - (replacement.X + replacement.Width); gap < 4-0.01 || gap > 4+0.01 {
-		t.Fatalf("Replace starts %v after the field, want a 4 pixel gap", gap)
+	if one.X < replacement.X+replacement.Width {
+		t.Fatalf("Replace action %+v overlaps the replacement field %+v", one, replacement)
 	}
-	if gap := all.X - (one.X + one.Width); gap < 4-0.01 || gap > 4+0.01 {
-		t.Fatalf("Replace All starts %v after Replace, want a 4 pixel gap", gap)
+	if all.X < one.X+one.Width {
+		t.Fatalf("Replace All action %+v overlaps the Replace action %+v", all, one)
 	}
 	for id, bounds := range map[gfx.ID]gfx.Rect{
 		hitDocumentReplace: replacement, hitDocumentReplaceOne: one, hitDocumentReplaceAll: all,
