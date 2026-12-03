@@ -218,7 +218,9 @@ type terminal struct {
 	gutterHeads   []bool
 	// rowIDs are the visible rows' line identities, kept between paints so an
 	// image can find its row without scanning the whole scrollback.
-	rowIDs    []uint64
+	rowIDs []uint64
+	// foldBoxes are the fold boxes the gutter painted in the frame in progress.
+	foldBoxes []foldBox
 	selection terminalSelection
 	find      terminalFind
 	links     terminalLinks

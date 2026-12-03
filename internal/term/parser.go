@@ -541,6 +541,7 @@ func (t *Terminal) endOSC() {
 		if value == "A"+suffix {
 			t.inputStartSet = false
 			t.markPromptStart(own)
+			t.markFoldPrompt()
 			if own {
 				t.ReclaimApplicationModes()
 			}
@@ -558,6 +559,7 @@ func (t *Terminal) endOSC() {
 			t.inputStartSet = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
+			t.markFoldOutput()
 			if t.commandStartFn != nil {
 				t.commandStartFn()
 			}

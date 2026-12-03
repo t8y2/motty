@@ -2442,6 +2442,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openCommandPalette()
 	case id == hitHistoryOpen:
 		state.openHistoryActive()
+	case id == hitFoldLastOutput || id == hitUnfoldAllOutput:
+		state.foldCommand(id)
+	case id.Scope() == hitTerminalFold:
+		state.foldClick(id)
 	case id == hitSettingsHistoryToggle:
 		state.toggleHistory()
 	case id == hitSettingsCompletionHint:
@@ -3317,6 +3321,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 		if result, handled := state.terminalPagePointer(session, event); handled {
 			return result
 		}
+	}
+	if result, handled := state.terminalFoldPointer(event); handled {
+		return result
 	}
 	if session := state.terminalSession(event.Target); session != nil && state.modal == modalNone && state.activeSection == sectionTerminal {
 		if session.desk != nil {

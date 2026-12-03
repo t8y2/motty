@@ -164,7 +164,7 @@ func TestGutterAutoSizesNumberColumn(t *testing.T) {
 	session.term.write([]byte(strings.Repeat("line\r\n", 11)))
 	state.fitTerminal(session)
 	minimum := state.layoutForSession(session.ID)
-	wantMinWidth := snap(float32(gutterMinNumberChars)*state.cellWidth) + gutterRuleGap
+	wantMinWidth := snap(float32(gutterMinNumberChars+1)*state.cellWidth) + state.gutterMarkWidth() + gutterRuleGap
 	if got := state.gutterWidthFor(session.term); got != wantMinWidth {
 		t.Fatalf("12-line gutter width = %v, want %v (%d digits)", got, wantMinWidth, gutterMinNumberChars)
 	}
@@ -196,7 +196,7 @@ func TestGutterAutoSizesNumberColumn(t *testing.T) {
 	session.term.write([]byte("line\r\n"))
 	state.fitTerminal(session)
 	wider := state.layoutForSession(session.ID)
-	wantWiderWidth := snap(float32(gutterMinNumberChars+1)*state.cellWidth) + gutterRuleGap
+	wantWiderWidth := snap(float32(gutterMinNumberChars+1+1)*state.cellWidth) + state.gutterMarkWidth() + gutterRuleGap
 	if got := state.gutterWidthFor(session.term); got != wantWiderWidth {
 		t.Fatalf("line %d gutter width = %v, want %v", cross, got, wantWiderWidth)
 	}
@@ -225,8 +225,9 @@ func TestGutterAutoWidthInBothModeAndPerSession(t *testing.T) {
 	first = &state.sessions[0]
 	secondPtr := &state.sessions[1]
 
-	// Both mode starts with the minimum digits + 1 space + 8 time chars = 11 cells.
-	wantInitial := snap(float32(gutterMinNumberChars+1+gutterTimeChars)*state.cellWidth) + gutterRuleGap
+	// Both mode starts with the minimum digits, the cell before the mark column,
+	// the two cells around the time, and 8 time chars = 14 cells.
+	wantInitial := snap(float32(gutterMinNumberChars+1+gutterTimeChars+1)*state.cellWidth) + state.gutterMarkWidth() + gutterRuleGap
 	if got := state.gutterWidthFor(first.term); got != wantInitial {
 		t.Fatalf("initial both-mode width = %v, want %v", got, wantInitial)
 	}
@@ -389,5 +390,279 @@ func TestGutterSkipsRewrappedRowsAndKeepsNumbersAndTimes(t *testing.T) {
 	}
 	if got, gotLater := countExact(texts, want), countExact(texts, later); got != 3 || gotLater != 0 {
 		t.Fatalf("times after widening: %s painted %d times, %s painted %d times in %q", want, got, later, gotLater, texts)
+	}
+}
+
+// gutterLabel is the bounds of the label the strip painted with this text.
+func gutterLabel(canvas *gfx.Canvas, value string) (gfx.Rect, bool) {
+	for _, text := range canvas.Texts() {
+		if text.Value == value {
+			return text.Bounds, true
+		}
+	}
+	return gfx.Rect{}, false
+}
+
+func TestGutterSetsTheTimeBeforeTheNumber(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local).Unix()
+	state.wallClock = func() int64 { return stamp }
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	session.term.write([]byte("alpha\r\nbeta\r\n"))
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	at, ok := gutterLabel(&canvas, time.Unix(stamp, 0).Format("15:04:05"))
+	if !ok {
+		t.Fatalf("no time in %q", gutterTexts(&canvas))
+	}
+	number, ok := gutterLabel(&canvas, "1")
+	if !ok {
+		t.Fatalf("no line number in %q", gutterTexts(&canvas))
+	}
+	if number.X <= at.X+at.Width-state.cellWidth {
+		t.Fatalf("number at %v does not sit right of the time at %v", number.X, at.X)
+	}
+}
+
+func TestGutterKeepsTheNumbersAgainstTheRuleWithoutTheTime(t *testing.T) {
+	// The number's distance from the text is the same whether or not the strip
+	// also shows a time.
+	distance := func(mode terminalGutter) float32 {
+		state, session, _ := selectionState()
+		state.viewport.Width = 600
+		state.setTerminalGutter(mode)
+		geometry := state.layoutForSession(session.ID)
+		session.term.write([]byte("alpha\r\nbeta\r\n"))
+		var canvas gfx.Canvas
+		state.paintGrid(&canvas, session, geometry)
+		number, ok := gutterLabel(&canvas, "1")
+		if !ok {
+			t.Fatalf("no line number in %q", gutterTexts(&canvas))
+		}
+		return geometry.left - number.X
+	}
+	if both, numbers := distance(gutterBoth), distance(gutterNumbers); both != numbers {
+		t.Fatalf("number is %v from the text with a time and %v without", both, numbers)
+	}
+}
+
+// markBands are the rows of the grid that have something painted in the mark
+// column.
+func markBands(canvas *gfx.Canvas, state *State, geometry terminalGeometry, rows int) []bool {
+	width := state.gutterMarkWidth()
+	x := geometry.left - gutterRuleGap - width
+	bands := make([]bool, rows)
+	for _, rect := range canvas.Rectangles() {
+		if rect.Bounds.X < x || rect.Bounds.X+rect.Bounds.Width > x+width {
+			continue
+		}
+		if row := int((rect.Bounds.Y - geometry.top) / state.cellHeight); row >= 0 && row < rows {
+			bands[row] = true
+		}
+	}
+	return bands
+}
+
+func TestGutterMarksTheRowsThatContinueAWrappedLine(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+
+	var canvas gfx.Canvas
+	// Three full rows of one line: the last two continue it.
+	session.term.write([]byte(strings.Repeat("x", 3*geometry.cols) + "\r\n"))
+	state.paintGrid(&canvas, session, geometry)
+	bands := markBands(&canvas, state, geometry, geometry.rows)
+	for row := 0; row < 4; row++ {
+		if want := session.term.screen.ContinuesAbove(row); bands[row] != want {
+			t.Fatalf("row %d: mark painted = %v, continues the line above = %v", row, bands[row], want)
+		}
+	}
+	if !bands[1] || !bands[2] {
+		t.Fatal("the rows a long line wrapped into carry no corner")
+	}
+
+	canvas.Reset()
+	session.term.screen.ClearScreen()
+	session.term.write([]byte("alpha\r\nbeta\r\n"))
+	state.paintGrid(&canvas, session, geometry)
+	for row, painted := range markBands(&canvas, state, geometry, geometry.rows) {
+		if painted {
+			t.Fatalf("row %d has a mark on a screen that does not wrap", row)
+		}
+	}
+}
+
+// integrated is a terminal that has the shell's markers: it expects the token
+// the shell integration would carry.
+func integrated(state *State, session *Session) string {
+	token := "test-token"
+	session.term.screen.SetPromptToken(token)
+	return ";motty=" + token
+}
+
+func shellBlock(suffix, prompt, command, output string) string {
+	return "\x1b]133;A" + suffix + "\x07" + prompt + "\x1b]133;B" + suffix + "\x07" + command + "\r\n\x1b]133;C" + suffix + "\x07" + output
+}
+
+func TestGutterBoxFoldsTheOutputOfACommandTheShellMarked(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	suffix := integrated(state, session)
+	session.term.write([]byte(shellBlock(suffix, "$ ", "ll", "alpha\r\nbeta\r\ngamma\r\n") + "\x1b]133;A" + suffix + "\x07$ "))
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	state.declareFoldBoxes(&canvas, session)
+	fold := hitTerminalFold.At(foldHitIndex(session.ID, 0))
+	hits := canvas.Hits()
+	if !slices.ContainsFunc(hits, func(hit gfx.Hit) bool { return hit.ID == fold }) {
+		t.Fatal("the command row has no fold button")
+	}
+	if hits[len(hits)-1].ID == hitTerminalList.At(int(session.ID)) {
+		t.Fatal("the terminal's region is declared over the fold button and takes its presses")
+	}
+
+	if !session.term.screen.ToggleFold(0) {
+		t.Fatal("nothing to fold")
+	}
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	if texts := gutterTexts(&canvas); anyContains(texts, "alpha") || !anyContains(texts, "ll") {
+		t.Fatalf("folded block still paints its output or lost its command: %q", texts)
+	}
+	// The rows a fold hides take their numbers with them: the prompt under the
+	// block keeps the number it had, and no hidden row's number is painted.
+	texts := gutterTexts(&canvas)
+	if got := countExact(texts, "5"); got != 1 {
+		t.Fatalf("the prompt after the block is numbered %d times in %q, want once", got, texts)
+	}
+	if got := countExact(texts, "2"); got != 0 {
+		t.Fatalf("a hidden row's number is painted %d times in %q", got, texts)
+	}
+}
+
+func TestTheFoldBoxLightsUnderThePointer(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	suffix := integrated(state, session)
+	session.term.write([]byte(shellBlock(suffix, "$ ", "ll", "alpha\r\nbeta\r\n") + "\x1b]133;A" + suffix + "\x07$ "))
+	fold := hitTerminalFold.At(foldHitIndex(session.ID, 0))
+
+	var rest, lit gfx.Canvas
+	state.paintGrid(&rest, session, geometry)
+	lit.SetInteraction(fold, gfx.ID{}, gfx.ID{}, false)
+	state.paintGrid(&lit, session, geometry)
+	if len(lit.Rectangles()) <= len(rest.Rectangles()) {
+		t.Fatalf("hovered box painted %d rectangles, resting %d: nothing lights it", len(lit.Rectangles()), len(rest.Rectangles()))
+	}
+}
+
+func TestAShellWithoutTheIntegrationHasNoFoldBoxes(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	session.term.write([]byte("$ ll\r\nalpha\r\nbeta\r\n$ "))
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	state.declareFoldBoxes(&canvas, session)
+	for _, hit := range canvas.Hits() {
+		if hit.ID.Scope() == hitTerminalFold {
+			t.Fatal("a fold button for a session with no shell markers")
+		}
+	}
+	// The numbers and times are the gutter's own and need nothing from the shell.
+	if !slices.Contains(gutterTexts(&canvas), "2") {
+		t.Fatalf("no line numbers without the integration: %q", gutterTexts(&canvas))
+	}
+}
+
+func TestTurningTheGutterOffOpensEverythingThatWasFolded(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	suffix := integrated(state, session)
+	session.term.write([]byte(shellBlock(suffix, "$ ", "ll", "alpha\r\nbeta\r\n") + "\x1b]133;A" + suffix + "\x07$ "))
+	session.term.screen.ToggleFold(0)
+
+	state.setTerminalGutter(gutterOff)
+	geometry := state.layoutForSession(session.ID)
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	if texts := gutterTexts(&canvas); !anyContains(texts, "alpha") || !anyContains(texts, "beta") {
+		t.Fatalf("output stayed hidden with no gutter to open it: %q", texts)
+	}
+
+	// The choice is remembered for when the gutter comes back.
+	state.setTerminalGutter(gutterNumbers)
+	geometry = state.layoutForSession(session.ID)
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	if texts := gutterTexts(&canvas); anyContains(texts, "alpha") {
+		t.Fatalf("the fold was forgotten: %q", texts)
+	}
+}
+
+func TestAFullScreenProgramOverScrollbackIsPaintedWithTheGutterOn(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	suffix := integrated(state, session)
+	session.term.write([]byte(shellBlock(suffix, "$ ", "seq 1 30", strings.Repeat("n\r\n", 30)) + "\x1b]133;A" + suffix + "\x07$ vim"))
+	session.term.write([]byte("\x1b[?1049h\x1b[H\x1b[2Jvim-content"))
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	if texts := gutterTexts(&canvas); !anyContains(texts, "vim-content") {
+		t.Fatalf("the alternate screen is blank: %q", texts)
+	}
+}
+
+// BenchmarkPaintTerminalGutterBlocks is a repaint of an unchanged screen with
+// the gutter on, with and without the shell's command blocks, one of them folded.
+func BenchmarkPaintTerminalGutterBlocks(b *testing.B) {
+	for _, blocks := range []bool{false, true} {
+		name := "no markers"
+		if blocks {
+			name = "three blocks, one folded"
+		}
+		b.Run(name, func(b *testing.B) {
+			state, session, _ := selectionState()
+			state.viewport.Width = 600
+			state.setTerminalGutter(gutterBoth)
+			geometry := state.layoutForSession(session.ID)
+			suffix := ""
+			if blocks {
+				suffix = integrated(state, session)
+			}
+			for _, command := range []string{"one", "two", "three"} {
+				if blocks {
+					session.term.write([]byte("\x1b]133;A" + suffix + "\x07$ " + "\x1b]133;B" + suffix + "\x07" + command + "\r\n\x1b]133;C" + suffix + "\x07out\r\n"))
+				} else {
+					session.term.write([]byte("$ " + command + "\r\nout\r\n"))
+				}
+			}
+			if blocks {
+				session.term.screen.ToggleFold(0)
+			}
+			var canvas gfx.Canvas
+			state.paintGrid(&canvas, session, geometry)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				canvas.Reset()
+				state.paintGrid(&canvas, session, geometry)
+			}
+		})
 	}
 }

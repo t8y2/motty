@@ -531,13 +531,28 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.RequestFrameIn(selectionScrollInterval)
 	}
 	canvas.Clip(geometry.area)
+	t.foldBoxes = t.foldBoxes[:0]
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
 	t.prepareLogicalLines()
 	if gutterShown {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
-		// see paintGutter.
-		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(t.gutterNumbers, t.gutterHeads)
+		// see paintGutter. A folded block hides rows from the view, so the
+		// buffer's numbering no longer lines up with the rows painted and the
+		// fold-aware row APIs answer instead.
+		if t.screen.FoldsActive() {
+			if cap(t.gutterNumbers) < rows {
+				t.gutterNumbers = make([]uint64, rows)
+				t.gutterHeads = make([]bool, rows)
+			}
+			t.gutterNumbers, t.gutterHeads = t.gutterNumbers[:rows], t.gutterHeads[:rows]
+			for row := range t.gutterNumbers {
+				t.gutterNumbers[row] = t.screen.LineNumber(row)
+				t.gutterHeads[row] = !t.screen.ContinuesAbove(row)
+			}
+		} else {
+			t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(t.gutterNumbers, t.gutterHeads)
+		}
 	}
 	if cap(t.rowIDs) < rows {
 		t.rowIDs = make([]uint64, rows)
@@ -610,7 +625,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		if gutterShown && row <= cursor.Y {
 			// Rows below the cursor have not been written yet.
-			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
+			state.paintGutter(canvas, entry, session, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
 			if _, ok := t.aiRows[t.rowIDs[row]]; ok {
@@ -702,6 +717,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		// region painted, as it does for the scrollbar.
 		state.declareGhostHintHit(canvas, session, hintRect)
 	}
+	state.declareFoldBoxes(canvas, session)
 }
 
 func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, geometry terminalGeometry, behind bool, visible []uint64) {
