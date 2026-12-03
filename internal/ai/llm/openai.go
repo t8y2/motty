@@ -324,7 +324,8 @@ func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) 
 	}), nil
 }
 
-func (p *openAI) Models(ctx context.Context) ([]string, error) {
+// Models lists the model IDs reported by the OpenAI-compatible endpoint.
+func (p *openAI) Models(ctx context.Context) ([]ModelInfo, error) {
 	if p.modelsErr != nil {
 		return nil, p.modelsErr
 	}
@@ -356,7 +357,7 @@ func (p *openAI) Models(ctx context.Context) ([]string, error) {
 	for _, d := range list.Data {
 		ids = append(ids, d.ID)
 	}
-	return sortedUnique(ids), nil
+	return sortedModels(ids), nil
 }
 
 type oaToolDelta struct {

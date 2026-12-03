@@ -15,6 +15,7 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
+	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
 )
@@ -815,6 +816,13 @@ func (state *State) aiModelText() (string, bool) {
 		provider := &ai.providers[index]
 		if provider.ID != ai.modelProvider || !provider.Enabled {
 			continue
+		}
+		if provider.Kind == store.KindCodexCLI {
+			model := state.aiCurrentModel()
+			if model == nil {
+				model = &store.Model{Name: ai.modelName}
+			}
+			return provider.Name + " · " + state.aiModelLabel(true, *model), true
 		}
 		if panel.modelName != provider.Name || panel.modelID != ai.modelName {
 			panel.modelName, panel.modelID = provider.Name, ai.modelName

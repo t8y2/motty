@@ -341,7 +341,8 @@ func (p *anthropic) Stream(ctx context.Context, req Request) (<-chan Event, erro
 	return p.pump(ctx, resp.Body, &anHandler{}), nil
 }
 
-func (p *anthropic) Models(ctx context.Context) ([]string, error) {
+// Models lists the model IDs reported by the Anthropic-compatible endpoint.
+func (p *anthropic) Models(ctx context.Context) ([]ModelInfo, error) {
 	if p.modelsErr != nil {
 		return nil, p.modelsErr
 	}
@@ -385,7 +386,7 @@ func (p *anthropic) Models(ctx context.Context) ([]string, error) {
 		}
 		after = list.LastID
 	}
-	return sortedUnique(ids), nil
+	return sortedModels(ids), nil
 }
 
 type anHandler struct {

@@ -33,7 +33,7 @@ const testSecretKey = "sk-test-SECRET-0123456789"
 // with and can be held until released.
 type lister struct {
 	mu        sync.Mutex
-	names     []string
+	models    []llm.ModelInfo
 	err       error
 	hold      chan struct{} // when set, Models waits for it or for cancellation
 	calls     int
@@ -41,18 +41,24 @@ type lister struct {
 	cancelled chan struct{}
 }
 
+// newLister creates a test provider for the supplied model IDs.
 func newLister(names ...string) *lister {
-	return &lister{names: names, cancelled: make(chan struct{}, 4)}
+	models := make([]llm.ModelInfo, 0, len(names))
+	for _, name := range names {
+		models = append(models, llm.ModelInfo{ID: name})
+	}
+	return &lister{models: models, cancelled: make(chan struct{}, 4)}
 }
 
 func (l *lister) Stream(context.Context, llm.Request) (<-chan llm.Event, error) {
 	return nil, errors.New("not used")
 }
 
-func (l *lister) Models(ctx context.Context) ([]string, error) {
+// Models returns the configured model list after any test-controlled wait.
+func (l *lister) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	l.mu.Lock()
 	l.calls++
-	hold, names, err := l.hold, l.names, l.err
+	hold, models, err := l.hold, l.models, l.err
 	l.mu.Unlock()
 	if hold != nil {
 		select {
@@ -62,7 +68,7 @@ func (l *lister) Models(ctx context.Context) ([]string, error) {
 			return nil, ctx.Err()
 		}
 	}
-	return names, err
+	return models, err
 }
 
 // settingsWorld is a window on the Settings page with the assistant pointed at
@@ -687,7 +693,7 @@ func TestAIFetchModelsListsThemAndKeepsChoices(t *testing.T) {
 	state.Click(hitAISetModelSwitch.At(0)) // gpt-a
 	state.Click(hitAISetModelUse.At(1))
 	fake.mu.Lock()
-	fake.hold, fake.names = nil, []string{"gpt-b", "gpt-c"}
+	fake.hold, fake.models = nil, []llm.ModelInfo{{ID: "gpt-b"}, {ID: "gpt-c"}}
 	fake.mu.Unlock()
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the second fetch", func() bool { return state.ai.cfg.fetch == nil })

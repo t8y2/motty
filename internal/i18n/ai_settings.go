@@ -75,6 +75,8 @@ type AISettingsMessages struct {
 	CLIDefaultModel          string
 	CLIModelsNote            string
 	CLIModelsCheck           string
+	CodexModelsRefresh       string
+	CodexModelsUnavailable   string
 
 	CLIAuthTitle      string
 	CLIAuthLogin      string

@@ -22,9 +22,10 @@ automatic lookup; editing it saves an explicit path. Discovery does not run the
 CLI or start a login flow.
 
 No Endpoint or API Key is required in Motty. The CLI keeps its own credentials
-and provider configuration. Select **CLI default model** to use its configured
-default, or manually add a model ID. The default entry and a successful version
-probe do not establish that authentication or model access works.
+and provider configuration. Motty loads the Codex CLI model list when you add
+the provider. Select a model in the conversation or use **Refresh models** in
+settings to check for changes. For any CLI provider, select **CLI default
+model** to follow its configuration, or manually add a model ID.
 
 Official-account sign-in is optional when the CLI already has a working
 third-party provider, API key, or gateway configuration. Authentication status

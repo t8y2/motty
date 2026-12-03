@@ -1769,6 +1769,8 @@ var chineseAISettings = AISettingsMessages{
 	CLIDefaultModel:          "CLI 默认模型",
 	CLIModelsNote:            "默认和手工 CLI 模型为本地配置，尚未做远端验证。",
 	CLIModelsCheck:           "检查 CLI",
+	CodexModelsRefresh:       "刷新模型",
+	CodexModelsUnavailable:   "Codex 未能返回模型列表。请检查 CLI 版本和配置后重试。",
 
 	DeleteTitle:   "删除服务商？",
 	DeleteBodyFmt: "将删除“%s”及其模型和已保存的密钥。",

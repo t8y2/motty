@@ -22,13 +22,8 @@ import (
 	"time"
 )
 
-type provider struct{ kind, path string }
-
-func New(kind, path string) llm.Provider { return &provider{kind: kind, path: path} }
-func DefaultProgram(kind string) string  { return adapters[kind].program }
-func (p *provider) Stream(context.Context, llm.Request) (<-chan llm.Event, error) {
-	return nil, errors.New("cli: native_session_required")
-}
+// DefaultProgram returns the executable name used for automatic lookup.
+func DefaultProgram(kind string) string { return adapters[kind].program }
 
 // ExecutablePath locates the CLI entry point without running it. Launcher paths
 // are preserved so displaying or saving a Windows npm shim does not pin node.exe.
@@ -138,7 +133,20 @@ func openCodeConfigDenied(raw []byte) bool {
 	return json.Unmarshal(rules["*"], &wildcard) == nil && wildcard == "deny"
 }
 
-func (p *provider) Models(ctx context.Context) ([]string, error) {
+type provider struct{ kind, path string }
+
+// New creates a provider backed by an installed CLI.
+func New(kind, path string) llm.Provider { return &provider{kind: kind, path: path} }
+
+// Stream reports that CLI providers require the session entry point.
+func (p *provider) Stream(context.Context, llm.Request) (<-chan llm.Event, error) {
+	return nil, errors.New("cli: native_session_required")
+}
+
+// Models checks CLI compatibility and, for Codex, starts app-server to query
+// its model catalog. The discovery phase has a 15-second timeout after the
+// compatibility checks. Call Models off the UI thread.
+func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	c, err := resolve(p.kind, p.path)
 	if err != nil {
 		return nil, err
@@ -146,8 +154,15 @@ func (p *provider) Models(ctx context.Context) ([]string, error) {
 	if err = probe(ctx, p.kind, &c); err != nil {
 		return nil, err
 	}
-	return []string{"default"}, nil
+	models := []llm.ModelInfo{{ID: "default"}}
+	if p.kind != store.KindCodexCLI {
+		return models, nil
+	}
+	catalog, err := codexModels(ctx, c)
+	return append(models, catalog...), err
 }
+
+// RunSession executes a request with Motty-scoped tools.
 func (p *provider) RunSession(parent context.Context, req llm.Request, call func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
@@ -230,6 +245,7 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 	}
 	return streamProcess(ctx, c, newParser(p.kind), emit)
 }
+
 func sessionName() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])

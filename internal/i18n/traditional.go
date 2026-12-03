@@ -1769,6 +1769,8 @@ var traditionalAISettings = AISettingsMessages{
 	CLIDefaultModel:          "CLI 預設模型",
 	CLIModelsNote:            "預設和手動 CLI 模型為本機設定，尚未做遠端驗證。",
 	CLIModelsCheck:           "檢查 CLI",
+	CodexModelsRefresh:       "重新整理模型",
+	CodexModelsUnavailable:   "Codex 無法傳回模型清單。請檢查 CLI 版本和設定後再試。",
 
 	DeleteTitle:   "刪除服務供應商？",
 	DeleteBodyFmt: "將刪除「%s」及其模型和已儲存的金鑰。",
