@@ -1850,7 +1850,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + hostTypeSelectWidth + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
@@ -1963,6 +1963,9 @@ func (state *State) declareHostsToolbar(c ui.C, width float32, plan hostsHeaderP
 				}
 			}
 		})
+		if width >= hostTypeSeparateRowWidth {
+			state.declareHostsTypeFilter(c)
+		}
 		b.connect = state.declareButtonSized(c, hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer(c)
 		state.declareButtonSized(c, hitHostsLocalTerminal, m.LocalTerminal, plan.localIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.localWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
@@ -1971,6 +1974,10 @@ func (state *State) declareHostsToolbar(c ui.C, width float32, plan hostsHeaderP
 		state.declareImportMenu(c, b.importButton)
 		b.newHost = state.declareButtonSized(c, hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
+	if width < hostTypeSeparateRowWidth {
+		ui.Row(c).Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
+			Children(func() { state.declareHostsTypeFilter(c) })
+	}
 }
 
 // declareHostBatchAction declares one of the batch actions over the checked
@@ -2704,7 +2711,7 @@ func (state *State) declareHostGroupTreeRow(c ui.C, d *hostRowDrawer, width floa
 			label = state.messages.HostGroupDefault
 		}
 		folder := lucideIcons[iconFolderSolid]
-		if group.Expanded || strings.TrimSpace(state.visibleQuery) != "" {
+		if state.hostSearchGroups.expanded(group) {
 			folder = lucideIcons[iconFolderSolidOpen]
 		}
 		ui.Icon(c, folder).Size(16, 16).Shrink(0)

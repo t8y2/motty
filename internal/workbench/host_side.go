@@ -1,8 +1,6 @@
 package workbench
 
 import (
-	"strings"
-
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -61,8 +59,12 @@ type hostSideRow struct {
 
 // hostsToolbarHeight is the room the toolbar row keeps: its top margin, the
 // row itself and the air before the panes below it.
-func hostsToolbarHeight() float32 {
-	return hostsToolbarTop + toolbarHeight + hostsBodyGap
+func hostsToolbarHeight(width float32) float32 {
+	height := hostsToolbarTop + toolbarHeight + hostsBodyGap
+	if width < hostTypeSeparateRowWidth {
+		height += toolbarHeight + hostsBodyGap
+	}
+	return height
 }
 
 // hostsLayout places the toolbar, the group tree and the host list inside the
@@ -86,7 +88,7 @@ type hostsLayout struct {
 
 func (state *State) hostsLayout(width, height float32) hostsLayout {
 	layout := hostsLayout{pageWidth: width}
-	top := hostsToolbarHeight()
+	top := hostsToolbarHeight(width)
 	bodyHeight := max(height-top-hostsBodyBottom, 0)
 	inner := max(width-2*hostsBodyMargin, 0)
 	if state.hostSide.open && state.hasHostFilter() && width >= hostsTwoPaneWidth {
@@ -361,22 +363,7 @@ func (state *State) paintHostSideRow(ctx *ui.DrawContext, index int) {
 func (state *State) rebuildHostSideRows() {
 	rows := state.hostSideRows[:0]
 	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
-	visible := make([]int, 0, len(state.hosts))
-	for index := range state.hosts {
-		visible = append(visible, index)
-	}
-	state.sortHostIndexes(visible)
-	words := strings.Fields(strings.ToLower(state.visibleQuery))
-	if len(words) > 0 {
-		kept := visible[:0]
-		for _, index := range visible {
-			if matchesHost(state.hosts[index], words) {
-				kept = append(kept, index)
-			}
-		}
-		visible = kept
-	}
-	treeRows := state.appendHostTreeRows(nil, visible, words, false, false, "", state.hostSearchGroups.expanded)
+	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSearchGroups.expanded)
 	for _, entry := range treeRows {
 		kind := hostSideRowGroup
 		if entry.Kind == hostTreeHost {

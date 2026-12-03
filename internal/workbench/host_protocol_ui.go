@@ -78,7 +78,8 @@ const maxListedPorts = 12
 type hostConnectionType uint8
 
 const (
-	connectionSSH hostConnectionType = iota
+	connectionAll hostConnectionType = iota // unfiltered host search
+	connectionSSH
 	connectionMosh
 	connectionET
 	connectionTelnet
@@ -156,6 +157,8 @@ var (
 // shows it.
 func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 	switch kind {
+	case connectionAll:
+		return state.messages.SessionLogs.ProtocolAll
 	case connectionMosh:
 		return state.messages.Tools.ProtocolMosh
 	case connectionET:
