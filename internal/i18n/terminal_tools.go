@@ -414,7 +414,17 @@ type ToolsMessages struct {
 	SearchEmptyFmt    string
 
 	// Importing sessions from other clients.
-	ImportSessions               string
+	ImportSessions string
+	// Importing hosts through an AI agent: the menu row and dialog title, the
+	// one explanation, the three actions and the two ways the clipboard can fail.
+	ImportAgent                  string
+	ImportAgentBody              string
+	ImportAgentCopy              string
+	ImportAgentCopied            string
+	ImportAgentPaste             string
+	ImportAgentFile              string
+	ImportAgentInvalid           string
+	ImportAgentNoValid           string
 	ImportChooserTitle           string
 	ImportChooserBody            string
 	ImportEncodingTitle          string

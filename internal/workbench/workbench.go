@@ -2194,6 +2194,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalImportSessions:
 		state.clickImportSessions(id)
 		return
+	case modalImportAgent:
+		state.clickImportAgent(id)
+		return
 	case modalFontPicker:
 		state.clickFontPicker(id)
 		return

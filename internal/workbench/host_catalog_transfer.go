@@ -304,11 +304,17 @@ func (state *State) importHostCatalog() {
 		state.showFileReadFailure(state.messages.HostCatalogPickerTitle, err, detail)
 		return
 	}
-	added, duplicates := state.applyHostCatalog(document)
+	state.commitPlainHostCatalog(document)
+}
+
+// commitPlainHostCatalog adds a parsed plain catalog's hosts and saves.
+func (state *State) commitPlainHostCatalog(document hostCatalogDocument) (added, duplicates int) {
+	added, duplicates = state.applyHostCatalog(document)
 	state.status = fmt.Sprintf(state.messages.HostCatalogImportedFmt, added, duplicates)
 	if added > 0 || len(document.Groups) > 0 {
 		state.save()
 	}
+	return added, duplicates
 }
 
 func (state *State) promptEncryptedHostCatalogImport(data []byte) {

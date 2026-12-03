@@ -622,6 +622,7 @@ const (
 	modalSnippetGroupDelete
 	modalSnippetVariables
 	modalImportSessions
+	modalImportAgent
 	modalFontPicker
 	modalOutboundProxy
 	modalForm
