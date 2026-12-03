@@ -60,25 +60,31 @@ func (err *UnknownAlgorithmError) Error() string {
 	return fmt.Sprintf("sshconn: %q is not an algorithm this program implements", err.Name)
 }
 
+// AlgorithmNames splits an editable custom policy without discarding unknown
+// names. The host editor and the connection parser use the same separators.
+func AlgorithmNames(list string) []string {
+	return strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
+}
+
 // ParseAlgorithms reads names separated by commas or blanks and sorts each into
 // the kind it belongs to, keeping the order given: the first is preferred. A
 // kind the list does not mention keeps the defaults. A name this build does not
 // implement is an error rather than silently ignored, so a typo cannot quietly
 // leave a connection on the defaults.
 func ParseAlgorithms(list string) (Algorithms, error) {
-	supported, weak := ssh.SupportedAlgorithms(), ssh.InsecureAlgorithms()
+	available := CompatibleAlgorithms()
 	var result Algorithms
 	type kind struct {
 		known  []string
 		target *[]string
 	}
 	kinds := []kind{
-		{slices.Concat(supported.KeyExchanges, weak.KeyExchanges), &result.KeyExchanges},
-		{slices.Concat(supported.Ciphers, weak.Ciphers), &result.Ciphers},
-		{slices.Concat(supported.MACs, weak.MACs), &result.MACs},
-		{slices.Concat(supported.HostKeys, weak.HostKeys), &result.HostKeys},
+		{available.KeyExchanges, &result.KeyExchanges},
+		{available.Ciphers, &result.Ciphers},
+		{available.MACs, &result.MACs},
+		{available.HostKeys, &result.HostKeys},
 	}
-	for _, name := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
+	for _, name := range AlgorithmNames(list) {
 		placed := false
 		for _, kind := range kinds {
 			if slices.Contains(kind.known, name) {

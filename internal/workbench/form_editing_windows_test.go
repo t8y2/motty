@@ -81,6 +81,16 @@ func TestWindowsHostFormsUseFrameworkEditing(t *testing.T) {
 			state.editor.advancedOpen, state.editor.algoMode = true, algoCustom
 			driver := formEditingDriver(t, state)
 			for _, id := range []gfx.ID{hitDialogLabel, hitDialogAddress, hitDialogUser, hitDialogPort, hitDialogGroup, hitDialogTags, hitDialogAlgorithms, hitDialogOTP} {
+				// Fields below the algorithm picker can start outside the viewport.
+				// Tabbing scrolls the form before the pointer targets the input.
+				for i := 0; i < state.editor.form.count; i++ {
+					if _, visible := hitByIDSnapshot(driver.Snapshot().Hits, id); visible {
+						break
+					}
+					if err := driver.Key(gfx.KeyTab, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
 				focusFormField(t, driver, id)
 				editor := state.EditorFor(id)
 				formChord(t, driver, gfx.ModifierControl, 'a')
