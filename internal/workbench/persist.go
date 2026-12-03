@@ -47,6 +47,7 @@ type savedState struct {
 	Theme                      string                  `json:"theme,omitempty"`
 	IconColor                  string                  `json:"icon_color,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
+	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
@@ -610,6 +611,7 @@ func (state *State) snapshot() savedState {
 		IconColor:                  state.iconColor.saved(),
 		Corners:                    state.cornerStyle.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
+		D3D11LowMemoryUploads:      state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
@@ -1773,6 +1775,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 	state.messages = i18n.For(state.language)
 	state.refreshEditMenu()
 	state.appearanceMode = appearanceModeFromString(saved.Theme)
+	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.syncNativeAppearance()
 	// The theme setAppearance builds copies the metrics by value, so the saved

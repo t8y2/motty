@@ -387,6 +387,9 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if state.options.StartAtLogin != nil {
 				state.paintLoginSetting(page)
 			}
+			if state.options.D3D11Renderer {
+				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
+			}
 			if state.options.SetTrayIcon != nil {
 				state.paintTrayIconSetting(page)
 			}

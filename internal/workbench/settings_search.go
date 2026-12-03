@@ -161,6 +161,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.options.StartAtLogin != nil {
 		row(settingsGeneral, tools.GeneralLogin, "")
 	}
+	if state.options.D3D11Renderer {
+		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
+	}
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
 	}

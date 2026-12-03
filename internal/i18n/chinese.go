@@ -306,6 +306,8 @@ var ChineseMessages = Messages{
 	SettingsTerminalScrollbarWide:          "宽",
 	SettingsTransparency:                   "终端背景透明度",
 	SettingsTransparencyDescription:        "透过终端背景查看桌面。调回 0% 即可恢复原有底色或背景图片。",
+	SettingsD3D11Memory:                    "显卡内存优化",
+	SettingsD3D11MemoryDescription:         "部分显卡驱动下可减少内存占用。重启 Motty 后应用此设置。",
 	SettingsCorners:                        "边角",
 	SettingsCornersRounded:                 "圆角",
 	SettingsCornersSquare:                  "直角",

@@ -115,7 +115,7 @@ func (s *State) attachProtection() {
 			}
 		}
 		config.OnKey, config.OnShortcut = forward(config.OnKey), forward(config.OnShortcut)
-		window, err := open(config, canvas)
+		window, err := open(s.windowRendererConfig(config), canvas)
 		if err == nil && window != nil {
 			s.protectedChildren = slices.DeleteFunc(s.protectedChildren, (*app.ContentWindow).Closed)
 			s.protectedChildren = append(s.protectedChildren, window)

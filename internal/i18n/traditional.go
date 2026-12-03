@@ -306,6 +306,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalScrollbarWide:          "寬",
 	SettingsTransparency:                   "終端機背景透明度",
 	SettingsTransparencyDescription:        "透過終端機背景檢視桌面。調回 0% 即可恢復原有底色或背景圖片。",
+	SettingsD3D11Memory:                    "顯示卡記憶體最佳化",
+	SettingsD3D11MemoryDescription:         "部分顯示卡驅動下可減少記憶體佔用。重新啟動 Motty 後套用此設定。",
 	SettingsCorners:                        "邊角",
 	SettingsCornersRounded:                 "圓角",
 	SettingsCornersSquare:                  "直角",
