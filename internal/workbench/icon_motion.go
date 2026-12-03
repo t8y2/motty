@@ -547,7 +547,7 @@ func iconMotionFor(icon uint8) (iconMotion, bool) {
 		return iconMotionBlink, true
 	case iconPlug:
 		return iconMotionPlug, true
-	case iconColumns2, iconSnippets, iconNotebook, iconInfo, iconBug, iconFileClock, iconLocalProxy:
+	case iconColumns2, iconSnippets, iconNotebook, iconInfo, iconBug, iconFileClock, iconLocalProxy, iconTerminalEncoding:
 		return iconMotionSquash, true
 	}
 	return iconMotion{}, false

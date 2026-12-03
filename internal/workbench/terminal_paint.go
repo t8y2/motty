@@ -121,7 +121,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSaveOutput, icon: iconSave, hint: state.messages.Tools.MenuSaveOutput, style: iconButtonQuiet})
 	tools = append(tools, barTool{
 		id:       hitTerminalEncoding,
-		icon:     iconGlobe,
+		icon:     iconTerminalEncoding,
 		hint:     state.encodingToolHint(session),
 		disabled: !state.sessionSupportsEncoding(session),
 		style:    iconButtonQuiet,
