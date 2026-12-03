@@ -61,6 +61,10 @@ type savedBackground struct {
 // one for the one it holds.
 var backgroundImages atomic.Uint64
 
+// backgroundBlurs numbers blurred results so a renderer sees each as new
+// content rather than a stale texture.
+var backgroundBlurs atomic.Uint64
+
 type backgroundState struct {
 	disabled                  bool
 	hideApplicationBackground bool
@@ -81,10 +85,9 @@ type backgroundState struct {
 	serial  uint64
 
 	// blurredBitmap is the Gaussian-blurred version of the picture, computed
-	// off the window thread. blurredSigma is the sigma it was made at.
-	// blurring is the in-flight blur serial; a result for an older serial is dropped.
+	// off the window thread. blurring is the in-flight blur serial; a result
+	// for an older serial is dropped.
 	blurredBitmap gfx.Bitmap
-	blurredSigma  float32
 	blurring      uint64
 
 	// text is the settings row's description, made again only when what it says
@@ -132,7 +135,7 @@ func (state *State) restoreBackground(saved *savedBackground) {
 		state.bg.visibility.Value = float32(max(0, min(100, *saved.Visibility)))
 	}
 	if saved.Blur != nil {
-		state.bg.blur.Value = float32(max(0, min(100, *saved.Blur)))
+		state.bg.blur.Value = float32(max(0, min(40, *saved.Blur)))
 	}
 	state.decodeBackground(state.bg.serial)
 }
@@ -168,44 +171,46 @@ func (state *State) decodeBackground(serial uint64) {
 // reblurBackground launches a goroutine that blurs the current decoded picture
 // at the current slider value. Must be called on the window thread. A result
 // that arrives after a newer request or a new picture load is discarded.
-// When sigma is zero the blurred cache is cleared immediately (no goroutine).
+// When sigma is zero the blurred cache is cleared immediately; the sequence is
+// still bumped so an in-flight blur cannot write its result back.
 func (state *State) reblurBackground(serial uint64) {
+	// Bump the sequence on every call, including the sigma-zero clear, so a
+	// result from the previous request is dropped when it arrives.
+	state.bg.blurring++
+	blurSerial := state.bg.blurring
 	sigma := state.bg.blur.Value
 	if sigma <= 0 {
 		state.bg.blurredBitmap = gfx.Bitmap{}
-		state.bg.blurredSigma = 0
 		return
 	}
 	if state.bg.pix == nil {
 		return
 	}
-	state.bg.blurring++
-	blurSerial := state.bg.blurring
 	// Capture what we need off the window thread; pix is immutable once decoded.
 	src := gfx.Bitmap{Pix: state.bg.pix, Width: state.bg.width, Height: state.bg.height, Stride: state.bg.width * 4}
 	go func() {
-		// Downscale to at most 512px on the longer side before blurring so that
-		// GaussianBlurBitmap (O(w*h*sigma)) finishes in milliseconds even at
-		// high sigma values.
-		const blurEdge = 512
-		scaled := src
-		if long := max(src.Width, src.Height); long > blurEdge {
-			sw := max(src.Width*blurEdge/long, 1)
-			sh := max(src.Height*blurEdge/long, 1)
+		// Downscale before blurring so GaussianBlurBitmap (O(w*h*sigma))
+		// finishes in milliseconds even at high sigma values. The target edge
+		// grows with sigma: a small sigma keeps more of the picture's detail
+		// (a 512px downscale would make even sigma 1 look heavily blurred),
+		// while a large sigma is only reached on a small bitmap anyway.
+		edge := 128 + int(sigma*8)
+		if long := max(src.Width, src.Height); long > edge {
+			sw := max(src.Width*edge/long, 1)
+			sh := max(src.Height*edge/long, 1)
 			pix := scaleBGRA(src.Pix, src.Width, src.Height, sw, sh)
-			scaled = gfx.Bitmap{Pix: pix, Width: sw, Height: sh, Stride: sw * 4}
+			src = gfx.Bitmap{Pix: pix, Width: sw, Height: sh, Stride: sw * 4}
 		}
 		// Scale sigma proportionally so the visual effect is independent of the
 		// downscale ratio.
-		scaledSigma := sigma * float32(scaled.Width) / float32(max(src.Width, 1))
-		result := gfx.GaussianBlurBitmap(scaled, scaledSigma)
+		scaledSigma := sigma * float32(src.Width) / float32(max(state.bg.width, 1))
+		result := gfx.GaussianBlurBitmap(src, scaledSigma)
 		state.aiPost(func(state *State) {
 			if state.bg.serial != serial || state.bg.blurring != blurSerial {
 				return
 			}
-			result.ID = state.bg.id | (1 << 61)
+			result.ID = 1<<60 | backgroundBlurs.Add(1)
 			state.bg.blurredBitmap = result
-			state.bg.blurredSigma = sigma
 		})
 	}()
 }
@@ -506,10 +511,10 @@ func (state *State) paintBackgroundSettings(page *settingsPage) {
 				control := ui.Slider(page.c, slider).Range(0, 40).Step(1).Label(m.BgBlur).Hit(hitBgBlur, m.BgBlur).Disabled(!bg.set || bg.disabled).Grow(1).Shrink(1)
 				slider.ID = hitBgBlur
 				changed := control.Changed()
-				if changed {
-					state.reblurBackground(state.bg.serial)
-				}
+				// Trigger reblur only when the drag ends (or on a keyboard step), not
+				// on every intermediate value, so at most one goroutine is in flight.
 				if !slider.Dragging() && (wasDragging || changed) {
+					state.reblurBackground(state.bg.serial)
 					state.save()
 				}
 				ui.Text(page.c, strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
