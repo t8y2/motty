@@ -145,6 +145,8 @@ const (
 	iconShield
 	// iconPanelsTopLeft is the terminal multiplexer panel's glyph.
 	iconPanelsTopLeft
+	// iconTerminalEncoding is the terminal character encoding switch glyph (文 ⇄ A).
+	iconTerminalEncoding
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -237,7 +239,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// asks for its first field; let it keep the keyboard. The request is
 		// dropped either way so a later paint does not steal it back.
 		// The terminal has to be the page on screen to take the keyboard too.
-		if state.modal == modalNone && state.terminalPage() {
+		if state.modal == modalNone && state.terminalPage() && !state.tabInlineActive() {
 			canvas.RequestFocusOnce(state.pendingFocus)
 		}
 		state.pendingFocus = gfx.ID{}
@@ -537,13 +539,19 @@ func (state *State) windowPage() *ui.Page {
 	return chrome.windowPage
 }
 
+// windowRendererConfig applies the device's choice when Viva creates a renderer.
+func (state *State) windowRendererConfig(config app.Config) app.Config {
+	config.D3D11LowMemoryUploads = state.options.D3D11Renderer && state.d3d11LowMemoryUploads
+	return config
+}
+
 // WindowConfig returns base with the workbench page routing the shell's own
 // controls: its dialogs, choices, fields, lists and the assistant's menus take
 // their keys, pointer, wheel and text before the application's handlers. The
 // window's Paint stays its own, because it also paints the panes, the docks and
 // the bodies the page only lays out.
 func (state *State) WindowConfig(base app.Config) app.Config {
-	config := ui.Configure(state.windowPage(), base)
+	config := ui.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
 		// The terminal's default fill is translucent over the desktop, so the
@@ -3103,6 +3111,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,
 	iconSFTPNewFile:         icons.SftpNewFile,
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
+	iconTerminalEncoding:    icons.TerminalEncoding,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {

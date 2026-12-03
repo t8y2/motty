@@ -53,9 +53,12 @@ type hostCatalog struct {
 	// walking the list for each of them was quadratic. indexHosts rebuilds it
 	// after the hosts change.
 	hostPlaces map[uint32]int
-	templates  []WorkspaceTemplate
-	proxies    []proxyRecord
-	identities []identityRecord
+	// catalogPlaces is where each host's catalog ID sits in hosts, for the same
+	// reason: a monitor panel names every host it follows in every paint.
+	catalogPlaces map[string]int
+	templates     []WorkspaceTemplate
+	proxies       []proxyRecord
+	identities    []identityRecord
 	// credentials are the saved passwords hosts can share; the secrets are in the vault.
 	credentials []credential
 	// proxyProfiles are the saved outbound proxy routes hosts can share; their
@@ -173,17 +176,42 @@ func (catalog *hostCatalog) hostByID(id uint32) (Host, bool) {
 	return Host{}, false
 }
 
-// indexHosts rebuilds hostPlaces from hosts. The catalog calls it after the
-// hosts change: indexHosts reads the list, so it belongs where the list is
-// written, not in a lookup that may run on another goroutine.
+// hostByCatalogID is the saved host with catalog ID id, the way hostByID finds
+// one by its ID. The empty ID names no host.
+func (catalog *hostCatalog) hostByCatalogID(id string) (Host, bool) {
+	if id == "" {
+		return Host{}, false
+	}
+	if place, ok := catalog.catalogPlaces[id]; ok && place < len(catalog.hosts) && catalog.hosts[place].CatalogID == id {
+		return catalog.hosts[place], true
+	}
+	for place := range catalog.hosts {
+		if catalog.hosts[place].CatalogID == id {
+			return catalog.hosts[place], true
+		}
+	}
+	return Host{}, false
+}
+
+// indexHosts rebuilds hostPlaces and catalogPlaces from hosts. The catalog
+// calls it after the hosts change: indexHosts reads the list, so it belongs
+// where the list is written, not in a lookup that may run on another goroutine.
 func (catalog *hostCatalog) indexHosts() {
 	if catalog.hostPlaces == nil {
 		catalog.hostPlaces = make(map[uint32]int, len(catalog.hosts))
+		catalog.catalogPlaces = make(map[string]int, len(catalog.hosts))
 	} else {
 		clear(catalog.hostPlaces)
+		clear(catalog.catalogPlaces)
 	}
 	for place := range catalog.hosts {
-		catalog.hostPlaces[catalog.hosts[place].ID] = place
+		host := &catalog.hosts[place]
+		catalog.hostPlaces[host.ID] = place
+		// The first host with an ID is the one a scan finds, so a duplicate
+		// does not change the answer.
+		if _, taken := catalog.catalogPlaces[host.CatalogID]; !taken && host.CatalogID != "" {
+			catalog.catalogPlaces[host.CatalogID] = place
+		}
 	}
 }
 

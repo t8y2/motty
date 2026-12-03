@@ -303,7 +303,6 @@ type AISettingsMessages struct {
 	AgentAllowAllWarning     string
 	AgentMode                string
 	AgentModeDesc            string
-	AgentModeRestart         string
 	AgentModeObserve         string
 	AgentModeRun             string
 	AgentTransfer            string

@@ -387,6 +387,9 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if state.options.StartAtLogin != nil {
 				state.paintLoginSetting(page)
 			}
+			if state.options.D3D11Renderer {
+				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
+			}
 			if state.options.SetTrayIcon != nil {
 				state.paintTrayIconSetting(page)
 			}
@@ -480,6 +483,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 				func() { state.setCompletionMode(completion); state.save() }, nil)
+			page.toggleRow(messages.Completion.TabCycleRow, messages.Completion.TabCycleDescription, state.history.tabCycle, hitSettingsCompletionTab)
 			page.toggleRow(messages.Completion.AcceptHintRow, "", !state.history.acceptHintOff, hitSettingsCompletionHint)
 			page.toggleRow(messages.History.SettingsRow, messages.History.SettingsDescription, state.history.on, hitSettingsHistoryToggle)
 			page.actionRow(messages.History.ClearRow, messages.History.ClearDescription, false,

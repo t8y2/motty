@@ -9,6 +9,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,6 +25,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"motty/internal/ai/gate"
@@ -100,9 +102,18 @@ type Server struct {
 	guidance  string
 	maxBody   int64
 	timeout   time.Duration
-	toolsList json.RawMessage
-	allowed   map[string]bool
 	dispatch  func(context.Context, string, []byte) gate.Result
+
+	// catalog is the tools offered now. SetTools replaces it as a whole, so a
+	// tools/list and the tools/call that follows it see one consistent list.
+	catalog   atomic.Pointer[toolCatalog]
+	catalogMu sync.Mutex // serialises SetTools
+	// listChanged is the tools capability's listChanged: set only where the
+	// transport can deliver notifications/tools/list_changed (Stdio).
+	listChanged bool
+	// initialized is set once a client sent notifications/initialized, after
+	// which the server may notify it.
+	initialized atomic.Bool
 
 	base   context.Context
 	cancel context.CancelFunc
@@ -135,7 +146,6 @@ func New(cfg Config) (*Server, error) {
 		maxBody:   cfg.MaxBody,
 		timeout:   cfg.CallTimeout,
 		dispatch:  cfg.Dispatch,
-		allowed:   make(map[string]bool),
 		sessions:  make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
@@ -158,19 +168,52 @@ func New(cfg Config) (*Server, error) {
 	if specs == nil {
 		specs = tools.All()
 	}
+	catalog, err := newToolCatalog(specs)
+	if err != nil {
+		return nil, err
+	}
+	s.catalog.Store(catalog)
+	s.base, s.cancel = context.WithCancel(context.Background())
+	return s, nil
+}
+
+// toolCatalog is the tools a server offers: the tools/list reply and the names
+// a tools/call may use.
+type toolCatalog struct {
+	list    json.RawMessage
+	allowed map[string]bool
+}
+
+func newToolCatalog(specs []tools.Spec) (*toolCatalog, error) {
+	allowed := make(map[string]bool, len(specs))
 	for _, spec := range specs {
-		if spec.Name == "" || s.allowed[spec.Name] {
+		if spec.Name == "" || allowed[spec.Name] {
 			return nil, errors.New("mcp: invalid scoped tool catalog")
 		}
-		s.allowed[spec.Name] = true
+		allowed[spec.Name] = true
 	}
 	list, err := buildToolsListFor(specs)
 	if err != nil {
 		return nil, err
 	}
-	s.toolsList = list
-	s.base, s.cancel = context.WithCancel(context.Background())
-	return s, nil
+	return &toolCatalog{list: list, allowed: allowed}, nil
+}
+
+// SetTools replaces the tools the server offers. A call already running keeps
+// going; the next tools/list and tools/call see the new list. It reports
+// whether the list differs from the one it replaced.
+func (s *Server) SetTools(specs []tools.Spec) (changed bool, err error) {
+	catalog, err := newToolCatalog(specs)
+	if err != nil {
+		return false, err
+	}
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if bytes.Equal(s.catalog.Load().list, catalog.list) {
+		return false, nil
+	}
+	s.catalog.Store(catalog)
+	return true, nil
 }
 
 // GenerateToken returns a fresh random token: 32 bytes, base64url.
@@ -508,7 +551,16 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 		return errorResponse(req.ID, codeInvalidRequest, "invalid request")
 	}
 	if !hasID {
+		if req.Method == "notifications/initialized" {
+			s.initialized.Store(true)
+		}
 		return nil // notification: acknowledged by the transport, never answered
+	}
+	if req.Method != "initialize" && req.Method != "ping" {
+		// A client sends other requests only once it has initialized. The
+		// stdio bridge forwards lines concurrently, so this request can arrive
+		// before the notifications/initialized the client wrote first.
+		s.initialized.Store(true)
 	}
 	switch req.Method {
 	case "initialize":
@@ -516,7 +568,7 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 	case "ping":
 		return resultResponse(req.ID, json.RawMessage(`{}`))
 	case "tools/list":
-		return resultResponse(req.ID, s.toolsList)
+		return resultResponse(req.ID, s.catalog.Load().list)
 	case "tools/call":
 		result, perr := s.callTool(ctx, req.Params)
 		if perr != nil {
@@ -551,7 +603,7 @@ func (s *Server) initialize(params json.RawMessage) json.RawMessage {
 		Instructions    string         `json:"instructions"`
 	}{
 		ProtocolVersion: version,
-		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": false}},
+		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": s.listChanged}},
 		ServerInfo:      map[string]any{"name": s.name, "version": s.ver},
 		Instructions:    s.guidance,
 	})
@@ -642,7 +694,7 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (json.Raw
 	if p.Name == "" {
 		return nil, &rpcError{codeInvalidParams, "name is required"}
 	}
-	if !s.allowed[p.Name] {
+	if !s.catalog.Load().allowed[p.Name] {
 		return nil, &rpcError{codeInvalidParams, "unknown tool: " + p.Name}
 	}
 	args := strings.TrimSpace(string(p.Arguments))

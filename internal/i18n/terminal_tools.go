@@ -1199,6 +1199,7 @@ type ToolsMessages struct {
 	BgHideApplication                 string
 	BgHideApplicationDescription      string
 	BgVisibility                      string
+	BgBlur                            string
 	BgLoading                         string
 	BgErrFmt                          string
 	BgErrTooLarge                     string

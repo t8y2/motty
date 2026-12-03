@@ -1010,3 +1010,11 @@ func newTestSigner(t *testing.T) ssh.Signer {
 	}
 	return signer
 }
+
+// grantForTest publishes mode with the command-line transfer roots, as a read
+// of ai.db would.
+func (b *agentBackend) grantForTest(mode gate.Mode) {
+	b.accessMu.Lock()
+	defer b.accessMu.Unlock()
+	b.applyAccessLocked(&agentAccess{mode: mode, roots: b.commandRoots})
+}

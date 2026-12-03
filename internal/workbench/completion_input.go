@@ -15,7 +15,10 @@ import (
 // the same proof and a single drain before writing.
 type suggestionSnapshot struct {
 	terminalInputConfirmation
-	line              string
+	line string
+	// manual records that a list opened by the shortcut under Off may accept a
+	// row: closing the list clears that grant, so the proof carries it.
+	manual            bool
 	historyGeneration uint64
 	catalogGeneration uint64
 }
@@ -24,6 +27,7 @@ func (state *State) captureSuggestion(session *Session, line string) suggestionS
 	return suggestionSnapshot{
 		terminalInputConfirmation: state.inputAsk(session),
 		line:                      line,
+		manual:                    state.completion.manual,
 		historyGeneration:         state.completion.generation,
 		catalogGeneration:         state.completion.catalogGeneration,
 	}
@@ -31,7 +35,7 @@ func (state *State) captureSuggestion(session *Session, line string) suggestionS
 
 func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	session := state.inputOwnerAfterDrain(snapshot.sessionID, snapshot.owner)
-	if session == nil || state.broadcastOn() || state.historyClearing() || state.history.suggestOff {
+	if session == nil || state.broadcastOn() || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
 		return nil
 	}
 	t := session.term
@@ -102,6 +106,18 @@ func (state *State) sendReplacement(session *Session, line string) {
 	}
 }
 
+// clearPromptLine deletes back to the start of the prompt line, the way
+// accepting a name row does, and reports whether the key was sent. A row that
+// opens the snippet send flow needs the typed label gone before the command is
+// sent there; if the key cannot be sent the row must do nothing rather than
+// send the command after the label.
+func (state *State) clearPromptLine(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	return session.term.sendInput([]byte{0x15}, false, true)
+}
+
 // An accepted suffix must be echoed before the same screen can supply another
 // suggestion. Otherwise two quick acceptance keys can append the suffix twice.
 type suggestionEcho struct {
@@ -153,4 +169,51 @@ func (state *State) sendPathSuggestion(session *Session, suffix string) {
 	if session.term.sendInput([]byte(suffix), false, true) {
 		session.term.suggestionPending = &suggestionEcho{line: line + suffix, token: session.term.folderToken, epoch: session.term.inputGuard.epoch}
 	}
+}
+
+// completionRowSafe reports whether a row's text may be typed at all. The
+// catalog is rechecked as the last defence, as sendSuggestion does; a path is
+// checked against the escape grammar it was built from; history and quick
+// commands keep the control-character refusal.
+func completionRowSafe(candidate completion.Candidate) bool {
+	insert := candidate.Insert
+	if insert == "" || len(insert) > cmdhistory.MaxCommand || !utf8.ValidString(insert) {
+		return false
+	}
+	if strings.IndexFunc(insert, unicode.IsControl) >= 0 {
+		return false
+	}
+	switch {
+	case candidate.FromCatalog:
+		return completion.SafeInsert(insert)
+	case candidate.Kind == completion.KindPath:
+		body := strings.TrimPrefix(insert, " ")
+		return body != "" && pathcomp.SafeInsert(body)
+	}
+	return true
+}
+
+// completionLineEdit is the keys that turn the prompt's current line into
+// target: the part they do not share is erased and the rest typed. Editing the
+// tail rather than the whole line keeps the user's own text untouched, which is
+// the smaller change and does not rewrite the prompt.
+func completionLineEdit(current, target string, backspace byte) []byte {
+	shared := 0
+	for shared < len(current) && shared < len(target) && current[shared] == target[shared] {
+		shared++
+	}
+	for shared > 0 && shared < len(current) && !utf8.RuneStart(current[shared]) {
+		shared--
+	}
+	erased := utf8.RuneCountInString(current[shared:])
+	added := target[shared:]
+	if erased == 0 && added == "" {
+		return nil
+	}
+	edit := make([]byte, 0, erased+len(added))
+	for range erased {
+		edit = append(edit, backspace)
+	}
+	edit = append(edit, added...)
+	return edit
 }

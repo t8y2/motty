@@ -563,7 +563,7 @@ func openStream(ctx context.Context, request streamRequest) (Shell, error) {
 		}
 		return session, nil
 	case protocolSerial:
-		session, err := serial.Start(serial.Config{Device: host.Address, Settings: host.Line, Notify: request.Notify})
+		session, err := serial.Start(ctx, serial.Config{Device: host.Address, Settings: host.Line, Notify: request.Notify})
 		if err != nil {
 			return nil, err
 		}

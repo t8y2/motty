@@ -1130,7 +1130,7 @@ func (worker *Worker) interruptIfAlone(generation, id uint64) bool {
 	worker.client = nil
 	worker.mu.Unlock()
 	if client != nil {
-		go func() { _ = client.Close() }()
+		closeDetached(client)
 	}
 	return true
 }
@@ -1326,7 +1326,7 @@ func (worker *Worker) CancelTransfer(id uint64) bool {
 	worker.wakeSerialLocked()
 	worker.mu.Unlock()
 	if source != nil {
-		_ = source.Close()
+		closeDetached(source)
 	}
 	if active && others == 0 && operation != OperationUpload && operation != OperationRemoteCopy {
 		// Nothing else is using the subsystem, and a read that is waiting on the
@@ -1335,7 +1335,7 @@ func (worker *Worker) CancelTransfer(id uint64) bool {
 		// file (see uploadPipelined). A remote copy needs the same moment, for the
 		// same partial file, on its destination side.
 		if client := worker.invalidate(); client != nil {
-			_ = client.Close()
+			closeDetached(client)
 		}
 	}
 	worker.changed()
@@ -1408,12 +1408,25 @@ func (worker *Worker) Cancel() {
 	worker.wakeLocked()
 	worker.mu.Unlock()
 	for _, source := range sources {
-		_ = source.Close()
+		closeDetached(source)
 	}
 	if client := worker.invalidate(); client != nil {
-		_ = client.Close()
+		closeDetached(client)
 	}
 	worker.changed()
+}
+
+// closeDetached ends a subsystem the worker has already let go of without
+// waiting for it to be gone. pkg/sftp's Close sends the end of input and then
+// waits for the server to end the channel, behind whatever the link still
+// carries, and for the lock a blocked write holds: on a slow link that is a round
+// trip and more, and on a stalled one it lasts until the connection gives up.
+// Cancel, CancelTransfer and Close are called from the window thread, as when a
+// tab closes, and must not wait on the network. The goroutine ends with the
+// close: at the latest when the connection under the subsystem ends, which the
+// caller closing a tab does next.
+func closeDetached(closer io.Closer) {
+	go func() { _ = closer.Close() }()
 }
 
 func (worker *Worker) Close() {

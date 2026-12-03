@@ -44,6 +44,11 @@ const (
 	ButtonLeft Buttons = 1 << iota
 	ButtonMiddle
 	ButtonRight
+	// ButtonBack and ButtonForward are the side buttons of a mouse, which
+	// browsers and file managers use to move through history. A protocol with
+	// no such buttons ignores them.
+	ButtonBack
+	ButtonForward
 )
 
 // Wheel is a scroll of whole notches: positive Y is down (toward newer

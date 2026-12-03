@@ -606,6 +606,12 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 				return
 			}
 			_ = server.Serve()
+			if os.Getenv("E2E_SFTP_HOLD") == "1" {
+				// The client has ended its input, and the channel's end never
+				// reaches it: what a client sees of a link that stalled.
+				log.Printf("sftp subsystem held open")
+				_ = sshConn.Wait()
+			}
 			_ = server.Close()
 			sftpSessionDone()
 			log.Printf("sftp subsystem closed")

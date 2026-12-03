@@ -182,16 +182,37 @@ func snippetHintCandidate(line, command string) bool {
 	return snippetTypable(command)
 }
 
-// snippetNameCandidate reports whether the line names a configured quick command
-// rather than starting one: it is a prefix of the name the user gave the snippet
-// (#2020). A name is a label, not part of the command it stands for, so the
-// workbench replaces the typed text with the command instead of continuing it.
-// The command rules are the same as for a prefix: a line the list could not type
-// whole is left to the snippet picker. The match is case-sensitive on purpose:
-// the same text is real terminal input, so a label that differs only in case
-// must not take over a command the user is typing.
-func snippetNameCandidate(line string, entry snippet) bool {
-	if entry.Name == "" || entry.Command == "" || !strings.HasPrefix(entry.Name, line) {
+// snippetNamePrefixCandidate reports whether the line names a configured quick
+// command by the start of the name the user gave it (#2020). A name is a label,
+// not part of the command it stands for, so the workbench replaces the typed
+// text with the command instead of continuing it. The match is case-sensitive
+// on purpose: the same text is real terminal input, so a label that differs
+// only in case must not take over a command the user is typing.
+func snippetNamePrefixCandidate(line string, entry snippet) bool {
+	if entry.Name == "" || !strings.HasPrefix(entry.Name, line) {
+		return false
+	}
+	return snippetNameUsable(entry)
+}
+
+// snippetNameKeywordCandidate reports whether the line names a keyword inside
+// the quick command's name (#2156). The label is searched like text, not only
+// from its start, so "缓存" finds "更新系统并删除更新后的缓存". Every other
+// rule is the name match's own: a prefix wins because it says more, and a
+// secret-looking command is never named.
+func snippetNameKeywordCandidate(line string, entry snippet) bool {
+	if entry.Name == "" || strings.HasPrefix(entry.Name, line) {
+		return false
+	}
+	return snippetNameUsable(entry) && snippetKeyword(line, entry.Name)
+}
+
+// snippetNameUsable reports whether a name match may be offered at all: the
+// snippet has a label and a command, the command is not hidden from history by
+// a leading blank, and it does not look like it carries a secret. Whether the
+// command can be typed as one line decides only how accepting the row behaves.
+func snippetNameUsable(entry snippet) bool {
+	if entry.Name == "" || entry.Command == "" {
 		return false
 	}
 	// A leading blank keeps a command out of history, and the recorder refuses
@@ -199,7 +220,43 @@ func snippetNameCandidate(line string, entry snippet) bool {
 	if strings.HasPrefix(entry.Command, " ") || strings.HasPrefix(entry.Command, "\t") {
 		return false
 	}
-	return snippetTypable(entry.Command)
+	return !cmdhistory.Secret(entry.Command)
+}
+
+// snippetKeyword reports whether line names a word inside name. Chinese text
+// has no word boundaries and matches anywhere; a Latin word must start a word,
+// so a fragment inside another one ("rod" in "prod") cannot take over the line.
+// A keyword is at least two runes and holds no spaces: one letter or a whole
+// command line would match too much to be offered automatically.
+func snippetKeyword(line, name string) bool {
+	if utf8.RuneCountInString(line) < 2 || strings.Contains(line, " ") {
+		return false
+	}
+	anyPosition := false
+	for _, r := range line {
+		if r >= 0x80 {
+			anyPosition = true
+			break
+		}
+	}
+	for start := 0; start <= len(name)-len(line); {
+		index := strings.Index(name[start:], line)
+		if index < 0 {
+			return false
+		}
+		at := start + index
+		if anyPosition || wordBoundaryBefore(name, at) {
+			return true
+		}
+		start = at + 1
+	}
+	return false
+}
+
+// wordBoundaryBefore reports whether at starts a word of name.
+func wordBoundaryBefore(name string, at int) bool {
+	r, _ := utf8.DecodeLastRuneInString(name[:at])
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
 // snippetTypable reports whether command can become the completed line as the

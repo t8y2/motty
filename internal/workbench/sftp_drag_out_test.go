@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"motty/internal/sftpclient"
 )
 
 // TestDraggingARemoteRowOutPromisesItsContent is the feature the issue asks for:
@@ -158,5 +159,121 @@ func TestOwnWindowAtKnowsTheProcessWindows(t *testing.T) {
 	visible = false
 	if state.ownWindowAt(gfx.Point{X: 200, Y: 200}, nil) {
 		t.Fatal("a hidden window took a drag")
+	}
+}
+
+// linkPromiseFixture is a remote whose conf.d is the layout the drag-out bug
+// was reported on: nginx configs linked into a folder, next to a real file, plus
+// a link that points back at its folder and one that points nowhere.
+func linkPromiseFixture(t *testing.T) *workbenchSFTPRemote {
+	t.Helper()
+	return &workbenchSFTPRemote{
+		cwd: "/home/test",
+		entries: map[string][]os.FileInfo{
+			"/home/test/conf.d": {
+				workbenchFileInfo{name: "site.conf", mode: os.ModeSymlink | 0o777},
+				workbenchFileInfo{name: "nested", mode: os.ModeSymlink | 0o777},
+				workbenchFileInfo{name: "loop", mode: os.ModeSymlink | 0o777},
+				workbenchFileInfo{name: "gone.conf", mode: os.ModeSymlink | 0o777},
+				workbenchFileInfo{name: "local.conf", size: 6, mode: 0o644},
+			},
+			"/usr/local/openresty/nginx/conf": {
+				workbenchFileInfo{name: "site.conf", size: 8, mode: 0o644},
+			},
+			"/usr/local/openresty/nginx/conf/nested": {
+				workbenchFileInfo{name: "inner.conf", size: 5, mode: 0o644},
+			},
+		},
+		files: map[string][]byte{
+			"/usr/local/openresty/nginx/conf/site.conf":         []byte("upstream"),
+			"/usr/local/openresty/nginx/conf/nested/inner.conf": []byte("inner"),
+			"/home/test/conf.d/local.conf":                      []byte("local\n"),
+		},
+		links: map[string]string{
+			"/home/test/conf.d/site.conf": "/usr/local/openresty/nginx/conf/site.conf",
+			"/home/test/conf.d/nested":    "/usr/local/openresty/nginx/conf/nested",
+			"/home/test/conf.d/loop":      "/home/test/conf.d",
+			"/home/test/conf.d/gone.conf": "/nope",
+		},
+	}
+}
+
+// TestDraggingARemoteFolderFollowsItsLinks is the reported regression: a folder
+// whose configs are symbolic links used to arrive empty because every link was
+// dropped. The links now bring the content they name, a link back at an ancestor
+// is not walked, and a dangling one is left out.
+func TestDraggingARemoteFolderFollowsItsLinks(t *testing.T) {
+	remote := linkPromiseFixture(t)
+	openFiles := func() (sftpclient.Remote, error) { return remote, nil }
+	var failures []error
+	promises := remotePromises(openFiles, "/home/test", []sftpclient.Entry{
+		{Name: "conf.d", Mode: os.ModeDir | 0o755},
+	}, func(err error) { failures = append(failures, err) })
+	if len(promises) != 1 || !promises[0].Directory {
+		t.Fatalf("the folder was promised as %+v", promises)
+	}
+	children, err := promises[0].List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("the listing reported %v", failures)
+	}
+	byName := make(map[string]app.FilePromise, len(children))
+	for _, child := range children {
+		byName[child.Name] = child
+	}
+	if len(byName) != 3 {
+		t.Fatalf("the folder listed %+v, want site.conf, nested and local.conf", children)
+	}
+	// The linked file brings the target's bytes, not the link text's length.
+	site := byName["site.conf"]
+	if site.Name == "" || site.Directory || site.Size != int64(len("upstream")) {
+		t.Fatalf("the linked file was promised as %+v", site)
+	}
+	reader, err := site.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil || string(body) != "upstream" {
+		t.Fatalf("the linked file read %q, %v", body, err)
+	}
+	// A link to a folder is walked as the folder.
+	nested := byName["nested"]
+	if !nested.Directory {
+		t.Fatalf("the linked folder was promised as %+v", nested)
+	}
+	inner, err := nested.List()
+	if err != nil || len(inner) != 1 || inner[0].Name != "inner.conf" {
+		t.Fatalf("the linked folder listed %+v, %v", inner, err)
+	}
+}
+
+// TestDraggingALinkedRowOutPromisesWhatItNames keeps a link that is itself a
+// dragged row on the same rule: the target's content, not an empty promise.
+func TestDraggingALinkedRowOutPromisesWhatItNames(t *testing.T) {
+	remote := linkPromiseFixture(t)
+	openFiles := func() (sftpclient.Remote, error) { return remote, nil }
+	promises := remotePromises(openFiles, "/home/test", []sftpclient.Entry{
+		{Name: "conf.d-link", Mode: os.ModeSymlink | 0o777, LinkTarget: "/home/test/conf.d", LinkDir: true},
+		{Name: "site", Mode: os.ModeSymlink | 0o777, LinkTarget: "/usr/local/openresty/nginx/conf/site.conf"},
+	}, func(error) {})
+	if len(promises) != 2 || !promises[0].Directory || promises[1].Directory {
+		t.Fatalf("the links were promised as %+v", promises)
+	}
+	children, err := promises[0].List()
+	if err != nil || len(children) != 3 {
+		t.Fatalf("the linked folder listed %+v, %v", children, err)
+	}
+	reader, err := promises[1].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil || string(body) != "upstream" {
+		t.Fatalf("the linked file read %q, %v", body, err)
 	}
 }

@@ -103,7 +103,8 @@ func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T)
 	if validationErr != nil {
 		t.Fatal(validationErr)
 	}
-	check := &agentBackend{transferRoots: validated}
+	check := &agentBackend{}
+	check.access.Store(&agentAccess{mode: gate.ModeAllowAll, roots: validated})
 	if _, err := check.transferPath(local, false, false); err != nil {
 		t.Fatalf("normalized roots %q do not accept local path %q: %v", validated, local, err)
 	}
@@ -232,7 +233,7 @@ func transferTestBackend(t *testing.T, world *agentWorld) (*agentBackend, string
 	root := t.TempDir()
 	world.options.TransferRoots = []string{root}
 	backend := world.backend()
-	backend.allowWrites = true
+	backend.grantForTest(gate.ModeAllowAll)
 	return backend, root
 }
 
@@ -464,14 +465,14 @@ func TestAgentFileTransfersRefuseUnauthorizedPathsHostsAndModes(t *testing.T) {
 			}
 		})
 	}
-	backend.allowWrites = false
+	backend.grantForTest(gate.ModeObserve)
 	if _, err := backend.StartTransfer(ctx, tools.TransferArgs{LocalPath: filepath.Join(root, "file"), RemotePath: "file", Existing: "fail"}, false); err == nil {
 		t.Fatal("read-only backend wrote a local file")
 	}
 	if connections, _ := world.server.counts(); connections != 0 {
 		t.Fatal("refused transfer still connected")
 	}
-	backend.allowWrites = true
+	backend.grantForTest(gate.ModeAllowAll)
 	backend.Close()
 	if _, err := backend.StartTransfer(ctx, tools.TransferArgs{LocalPath: filepath.Join(root, "file"), RemotePath: "file", Existing: "fail"}, false); err == nil {
 		t.Fatal("closed backend started transfer")

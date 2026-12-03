@@ -121,7 +121,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSaveOutput, icon: iconSave, hint: state.messages.Tools.MenuSaveOutput, style: iconButtonQuiet})
 	tools = append(tools, barTool{
 		id:       hitTerminalEncoding,
-		icon:     iconGlobe,
+		icon:     iconTerminalEncoding,
 		hint:     state.encodingToolHint(session),
 		disabled: !state.sessionSupportsEncoding(session),
 		style:    iconButtonQuiet,
@@ -748,6 +748,9 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			X:     geometry.left + float32(placement.Column)*state.cellWidth,
 			Y:     geometry.top + float32(row)*state.cellHeight,
 			Width: width, Height: height,
+		}
+		if bounds.Y+bounds.Height <= geometry.top || bounds.Y >= geometry.area.Y+geometry.area.Height {
+			continue
 		}
 		canvas.DrawBitmapRegion(gfx.Bitmap{
 			Pix: placement.Image.Pix, Width: placement.Image.Width, Height: placement.Image.Height,

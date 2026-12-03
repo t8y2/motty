@@ -2,10 +2,13 @@
 
 package serial
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestAMissingPortFailsToOpenAndListingWorks(t *testing.T) {
-	if _, err := Start(Config{Device: "COM98", Settings: Default}); err == nil {
+	if _, err := Start(context.Background(), Config{Device: "COM98", Settings: Default}); err == nil {
 		t.Fatal("opened COM98")
 	}
 	for _, port := range Ports() {
