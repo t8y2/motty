@@ -1390,12 +1390,20 @@ func (state *State) acceptCompletion(session *Session) {
 		state.sendPathSuggestion(session, candidate.Insert)
 	case candidate.SnippetSend:
 		// The quick command cannot be typed into the prompt. Clear the label
-		// the row named, then hand the command to the snippet flow, which asks
-		// for variables and sends the lines the way the sidebar does. The
-		// completion list itself never runs anything.
-		if state.clearPromptLine(session) {
-			state.openSnippetPickerAt(candidate.SnippetIndex)
+		// the row named, then hand the command to the flow that sends it: a
+		// template's dialog already shows the resolved preview and asks for its
+		// values, so it is the confirmation itself; several lines have no such
+		// dialog, and the snippet picker is where the user confirms them. The
+		// completion list never runs anything.
+		if !state.clearPromptLine(session) {
+			break
 		}
+		if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
+			snippetHasVariables(state.snippets.list[index].Command) {
+			state.openSnippetVariablesDialog(index, session.ID, false)
+			break
+		}
+		state.openSnippetPickerAt(candidate.SnippetIndex)
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:

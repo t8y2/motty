@@ -27,9 +27,10 @@ func (state *State) openSnippetPicker() {
 
 // openSnippetPickerAt opens the snippet picker on the snippet at index, with its
 // group open and its row selected. The completion list uses it for a quick
-// command that cannot be typed as one line: the row hands the command here, so
-// the user confirms the send (and fills any template variable) instead of the
-// automatic list running it (#2156).
+// command that cannot be typed as one line and has no template variable: the
+// row hands the command here, so the user confirms the send instead of the
+// automatic list running it (#2156). A templated command goes to its own
+// variable dialog directly, which asks for the values and shows the preview.
 func (state *State) openSnippetPickerAt(index int) {
 	if index < 0 || index >= len(state.snippets.list) || state.modal != modalNone {
 		return

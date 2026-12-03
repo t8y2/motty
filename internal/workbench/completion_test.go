@@ -1016,19 +1016,23 @@ func TestAnUnsafeQuickCommandIsNotOfferedByName(t *testing.T) {
 // lines would run as they are typed, and a template has no value yet (#2156).
 func TestAnUntypableQuickCommandIsOfferedForSending(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		command string
-		preview string
+		name      string
+		command   string
+		preview   string
+		variables bool
 	}{
-		{"templated", "git {{branch}}", "git {{branch}}"},
-		{"multi-line", "git log\nstatus", "git log …"},
+		{"templated", "git {{branch}}", "git {{branch}}", true},
+		{"multi-line", "git log\nstatus", "git log …", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newCompletionWorld(t)
 			w.state.history.inlineOff = true // automatic-list mode
-			// A chosen-target send form must not replace the snippet list the
-			// row opens: the command goes to the terminal it was typed in.
-			w.state.snippetSend.target = sendChosen
+			if !tc.variables {
+				// A chosen-target send form must not replace the snippet list
+				// the row opens: the command goes to the terminal it was typed
+				// in.
+				w.state.snippetSend.target = sendChosen
+			}
 			w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: tc.command}}
 			w.type_("Deplo")
 			waitCompletionList(t, w)
@@ -1062,6 +1066,19 @@ func TestAnUntypableQuickCommandIsOfferedForSending(t *testing.T) {
 				t.Fatal("the completion list stayed open")
 			}
 			state := w.state
+			if tc.variables {
+				// The variable dialog is the confirmation: it asks for the
+				// values and shows the resolved command before anything goes
+				// out. The picker would only repeat that step.
+				if state.modal != modalSnippetVariables {
+					t.Fatalf("modal = %v, want the variable dialog", state.modal)
+				}
+				if state.snippetPrompt.snippetIndex != 0 || state.snippetPrompt.targetSessionID != w.session.ID {
+					t.Fatalf("variable dialog for snippet %d/%d, want 0/%d",
+						state.snippetPrompt.snippetIndex, state.snippetPrompt.targetSessionID, w.session.ID)
+				}
+				return
+			}
 			if state.modal != modalCommandPalette || !state.commandPalette.snippets {
 				t.Fatal("the snippet send flow did not open")
 			}
