@@ -125,51 +125,39 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	defer log.Close()
 	_, _ = log.PruneAudit(time.Now().Add(-agentAuditRetained))
 
-	value, _, _ := log.Setting(agentModeSetting)
-	mode := mcpModeFromSetting(value)
-	value, _, _ = log.Setting(agentTransferRootsSetting)
-	options.TransferRoots = mergeTransferRoots(options.TransferRoots, savedTransferRoots(value, options.Log))
 	backend := newAgentBackend(catalog, options)
 	defer backend.Close()
 	if backend.transferRootError != nil {
 		return backend.transferRootError
 	}
-	backend.allowWrites = mode == gate.ModeAllowAll
 	backend.auditLog = log
+	if err := backend.refreshAccess(); err != nil {
+		return fmt.Errorf("cannot read the access level, so no agent is served: %w", err)
+	}
 	if len(backend.currentHosts()) == 0 {
 		fmt.Fprintln(options.Log, "motty mcp-serve: no host is open to agents; turn it on in the host's settings in Motty")
 	}
 	// Only the separately confirmed full-access mode skips approvals. In other
 	// modes nothing can approve a call, so policy requests remain refusals.
-	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, Mode: mode, NotesEnabled: true, NotesWriteFullAccess: true}
-	instructions := "Tools to work on the saved hosts the user opened to you in Motty. Call list_hosts or list_sessions to get a host id. " +
-		"A host connects when you first use it. Commands run without a terminal and keep no state between calls. " +
-		"note_query searches the user's local note library; note_edit changes it and is offered only with full access."
-	if mode != gate.ModeObserve {
-		instructions += " terminal_start runs a command in the background and returns a job id at once; read it with terminal_poll and end it with terminal_stop, so a long command does not hold up the conversation."
-	}
-	if mode == gate.ModeAllowAll {
-		instructions += " The user enabled full access for these hosts. Commands and file changes run without approval. Note edits also write the Markdown file a linked note points to."
-		if len(backend.transferRoots) == 0 {
-			instructions += " File transfer tools (sftp_upload, sftp_download, transfer_cancel) are off: the user can allow a local directory under Settings > Without Motty open, or start the server with --transfer-root <local directory>."
-		}
-	} else {
-		instructions += " Nobody can approve anything here, so a call that would need approval is refused."
-	}
-	return mcp.ServeStdio(ctx, in, out, mcp.Config{
-		Tools: tools.Headless(tools.HeadlessOptions{
-			Commands:   mode != gate.ModeObserve,
-			WriteFiles: mode == gate.ModeAllowAll,
-			LocalFiles: len(backend.transferRoots) > 0,
-			Notes:      true,
-			NoteWrites: mode == gate.ModeAllowAll,
-		}),
-		Dispatch:     backend.audited(agentGate, log),
+	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true}
+	server, err := mcp.NewStdio(mcp.Config{
+		Tools:        backend.currentAccess().tools(),
+		Dispatch:     backend.dispatch(agentGate, log),
 		ServerName:   "motty",
 		Version:      "1",
 		CallTimeout:  mcpCallTimeout,
-		Instructions: instructions,
+		Instructions: agentInstructions,
 	})
+	if err != nil {
+		return err
+	}
+	backend.accessChanged = func(access *agentAccess) {
+		if err := server.SetTools(access.tools()); err != nil {
+			fmt.Fprintln(options.Log, "motty mcp-serve: cannot tell the client the tools changed:", err)
+		}
+	}
+	defer backend.watchAccess()()
+	return server.Serve(ctx, in, out)
 }
 
 // parseTransferRoots decodes the saved list; anything unreadable is no roots.
@@ -184,24 +172,25 @@ func parseTransferRoots(value string) []string {
 // savedTransferRoots are the directories allowed on the settings page that can
 // still be used. One that was deleted or moved since is skipped with a note
 // instead of ending the server, which the command-line roots do.
-func savedTransferRoots(value string, log io.Writer) []string {
-	var usable []string
+func savedTransferRoots(value string, log io.Writer) []agentTransferRoot {
+	var usable []agentTransferRoot
 	for _, root := range parseTransferRoots(value) {
-		if _, err := validateTransferRoots([]string{root}); err != nil {
+		validated, err := validateTransferRoots([]string{root})
+		if err != nil {
 			fmt.Fprintln(log, "motty mcp-serve: ignoring the allowed transfer directory:", err)
 			continue
 		}
-		usable = append(usable, root)
+		usable = append(usable, validated...)
 	}
 	return usable
 }
 
 // mergeTransferRoots appends the roots of extra that first does not already
 // name.
-func mergeTransferRoots(first, extra []string) []string {
+func mergeTransferRoots(first, extra []agentTransferRoot) []agentTransferRoot {
 	merged := slices.Clone(first)
 	for _, root := range extra {
-		if !slices.Contains(merged, root) {
+		if !slices.ContainsFunc(merged, func(known agentTransferRoot) bool { return known.configured == root.configured }) {
 			merged = append(merged, root)
 		}
 	}
@@ -250,17 +239,30 @@ type agentBackend struct {
 	jobs              map[string]*agentJob
 	jobGroup          sync.WaitGroup
 	closed            bool
-	allowWrites       bool // immutable after startup, before requests are accepted
 	transferCtx       context.Context
 	transferCancel    context.CancelFunc
 	transferGroup     sync.WaitGroup
 	transfers         []*agentTransfer
 	nextTransfer      uint64
 	transferPrefix    string
-	transferRoots     []agentTransferRoot
 	transferRootError error
 	auditLog          *store.Store
 	notes             *headlessNotes
+
+	// access is the level and transfer directories, read from ai.db before
+	// every call and whenever it changes (agent_access.go). accessMu
+	// serialises the reads so an older one cannot land after a newer one.
+	access   atomic.Pointer[agentAccess]
+	accessMu sync.Mutex
+	// commandRoots are the validated --transfer-root directories, fixed for
+	// the run. savedRoots is the settings value savedRootsUsable was read
+	// from; both are guarded by accessMu.
+	commandRoots     []agentTransferRoot
+	savedRoots       *string
+	savedRootsUsable []agentTransferRoot
+	// accessChanged, when set, is told about an access that offers a
+	// different catalog. It is set before the server serves.
+	accessChanged func(*agentAccess)
 
 	// permitted holds the catalog ids of the hosts open to agents right now. It
 	// is refreshed from the saved state once per tool call (RefreshPermissions),
@@ -287,7 +289,7 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 		transferCtx:       ctx,
 		transferCancel:    cancel,
 		transferPrefix:    rand.Text(),
-		transferRoots:     roots,
+		commandRoots:      roots,
 		transferRootError: rootError,
 		notes:             newHeadlessNotes(options.StatePath),
 	}
@@ -524,6 +526,7 @@ var (
 	errAgentNoTerminal = errors.New("these hosts have no terminal screen to read")
 	errAgentNotOffered = errors.New("this server does not offer that")
 	errAgentClosed     = errors.New("the server is shutting down")
+	errAgentLowered    = errors.New("the user lowered the access level in Motty, so this cannot run; call tools/list for what is offered now")
 )
 
 // resolve finds the host a handle names: its id, or its label when that is
@@ -761,7 +764,7 @@ func (b *agentBackend) ReadFile(ctx context.Context, args tools.SFTPReadArgs) (s
 }
 
 func (b *agentBackend) WriteFile(ctx context.Context, args tools.SFTPWriteArgs) error {
-	if !b.allowWrites {
+	if !b.currentAccess().writes() {
 		return errAgentNotOffered
 	}
 	entry, err := b.acquire(ctx, args.Session)
@@ -783,7 +786,7 @@ func (b *agentBackend) WriteFile(ctx context.Context, args tools.SFTPWriteArgs) 
 }
 
 func (b *agentBackend) Remove(ctx context.Context, args tools.SFTPRemoveArgs) error {
-	if !b.allowWrites {
+	if !b.currentAccess().writes() {
 		return errAgentNotOffered
 	}
 	entry, err := b.acquire(ctx, args.Session)
@@ -959,93 +962,116 @@ func (b *agentBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (stri
 	return b.notes.Edit(a)
 }
 
+// dispatch runs each call through agentGate at the access level read just
+// before it, and audits it. A level that cannot be read refuses the call.
+func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(context.Context, string, []byte) gate.Result {
+	return func(ctx context.Context, name string, raw []byte) gate.Result {
+		if err := b.refreshAccess(); err != nil {
+			result := gate.Result{Text: "the access level could not be read: " + err.Error(), IsError: true}
+			b.audit(ctx, log, name, raw, result)
+			return result
+		}
+		access := b.currentAccess()
+		call := agentGate
+		call.Mode = access.mode
+		result := call.Run(withCallAccess(ctx, access), name, raw)
+		b.audit(ctx, log, name, raw, result)
+		return result
+	}
+}
+
 // audited wraps the gate so that every call, refused ones too, leaves a line in
-// the audit log: when, which host, which tool, the command or path, and how it
-// ended. Never the output.
+// the audit log.
 func (b *agentBackend) audited(agentGate gate.Gate, log *store.Store) func(context.Context, string, []byte) gate.Result {
 	return func(ctx context.Context, name string, raw []byte) gate.Result {
 		result := agentGate.Run(ctx, name, raw)
-		isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
-		var call struct {
-			Session    string   `json:"session"`
-			Sessions   []string `json:"sessions"`
-			Command    string   `json:"command"`
-			Path       string   `json:"path"`
-			LocalPath  string   `json:"local_path"`
-			RemotePath string   `json:"remote_path"`
-			TransferID string   `json:"transfer_id"`
-			JobID      string   `json:"job_id"`
-			Cwd        string   `json:"cwd"`
-		}
-		_ = json.Unmarshal(raw, &call)
-		if call.JobID == "" && name == tools.NameTerminalStart {
-			var view struct {
-				JobID string `json:"job_id"`
-			}
-			if json.Unmarshal(result.Structured, &view) == nil {
-				call.JobID = view.JobID
-			}
-		}
-		ids := call.Sessions
-		if len(ids) == 0 && call.TransferID != "" {
-			if transfers, err := b.Transfers(ctx, call.TransferID); err == nil && len(transfers) == 1 {
-				ids = []string{transfers[0].Session}
-			}
-		}
-		if len(ids) == 0 && call.JobID != "" {
-			if job := b.findJob(call.JobID); job != nil {
-				ids = []string{job.entry.host.CatalogID}
-			}
-		}
-		if len(ids) == 0 && call.Session != "" {
-			ids = []string{call.Session}
-		}
-		var hostIDs, labels []string
-		for _, id := range ids {
-			if host, err := b.resolve(id); err == nil {
-				hostIDs, labels = append(hostIDs, host.CatalogID), append(labels, host.Label)
-			} else {
-				hostIDs, labels = append(hostIDs, id), append(labels, id)
-			}
-		}
-		if len(ids) == 0 && !isNote && name != tools.NameListSessions && name != tools.NameListHosts {
-			if host, err := b.resolve(""); err == nil { // the only host there is
-				hostIDs, labels = []string{host.CatalogID}, []string{host.Label}
-			}
-		}
-		outcome := store.AuditOK
-		switch {
-		case result.Denied:
-			outcome = store.AuditRefused
-		case result.IsError:
-			outcome = store.AuditFailed
-		}
-		summary := call.Command
-		if summary != "" && call.Cwd != "" {
-			summary = "cwd=" + call.Cwd + ": " + summary
-		}
-		if summary == "" {
-			summary = call.Path
-		}
-		if call.LocalPath != "" {
-			summary = call.LocalPath + " <-> " + call.RemotePath
-		}
-		if call.TransferID != "" {
-			summary = "transfer " + call.TransferID
-		}
-		if call.JobID != "" && summary == "" {
-			summary = "job " + call.JobID
-		}
-		if isNote {
-			hostIDs, labels = nil, []string{"notes"}
-			summary = noteAuditSummary(name, raw)
-		}
-		_ = log.RecordAudit(store.AuditEntry{
-			HostID: strings.Join(hostIDs, ","), HostLabel: strings.Join(labels, ", "),
-			Tool: name, Summary: summary, Outcome: outcome,
-		})
+		b.audit(ctx, log, name, raw, result)
 		return result
 	}
+}
+
+// audit records one call: when, which host, which tool, the command or path,
+// and how it ended. Never the output.
+func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string, raw []byte, result gate.Result) {
+	isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
+	var call struct {
+		Session    string   `json:"session"`
+		Sessions   []string `json:"sessions"`
+		Command    string   `json:"command"`
+		Path       string   `json:"path"`
+		LocalPath  string   `json:"local_path"`
+		RemotePath string   `json:"remote_path"`
+		TransferID string   `json:"transfer_id"`
+		JobID      string   `json:"job_id"`
+		Cwd        string   `json:"cwd"`
+	}
+	_ = json.Unmarshal(raw, &call)
+	if call.JobID == "" && name == tools.NameTerminalStart {
+		var view struct {
+			JobID string `json:"job_id"`
+		}
+		if json.Unmarshal(result.Structured, &view) == nil {
+			call.JobID = view.JobID
+		}
+	}
+	ids := call.Sessions
+	if len(ids) == 0 && call.TransferID != "" {
+		if transfers, err := b.Transfers(ctx, call.TransferID); err == nil && len(transfers) == 1 {
+			ids = []string{transfers[0].Session}
+		}
+	}
+	if len(ids) == 0 && call.JobID != "" {
+		if job := b.findJob(call.JobID); job != nil {
+			ids = []string{job.entry.host.CatalogID}
+		}
+	}
+	if len(ids) == 0 && call.Session != "" {
+		ids = []string{call.Session}
+	}
+	var hostIDs, labels []string
+	for _, id := range ids {
+		if host, err := b.resolve(id); err == nil {
+			hostIDs, labels = append(hostIDs, host.CatalogID), append(labels, host.Label)
+		} else {
+			hostIDs, labels = append(hostIDs, id), append(labels, id)
+		}
+	}
+	if len(ids) == 0 && !isNote && name != tools.NameListSessions && name != tools.NameListHosts {
+		if host, err := b.resolve(""); err == nil { // the only host there is
+			hostIDs, labels = []string{host.CatalogID}, []string{host.Label}
+		}
+	}
+	outcome := store.AuditOK
+	switch {
+	case result.Denied:
+		outcome = store.AuditRefused
+	case result.IsError:
+		outcome = store.AuditFailed
+	}
+	summary := call.Command
+	if summary != "" && call.Cwd != "" {
+		summary = "cwd=" + call.Cwd + ": " + summary
+	}
+	if summary == "" {
+		summary = call.Path
+	}
+	if call.LocalPath != "" {
+		summary = call.LocalPath + " <-> " + call.RemotePath
+	}
+	if call.TransferID != "" {
+		summary = "transfer " + call.TransferID
+	}
+	if call.JobID != "" && summary == "" {
+		summary = "job " + call.JobID
+	}
+	if isNote {
+		hostIDs, labels = nil, []string{"notes"}
+		summary = noteAuditSummary(name, raw)
+	}
+	_ = log.RecordAudit(store.AuditEntry{
+		HostID: strings.Join(hostIDs, ","), HostLabel: strings.Join(labels, ", "),
+		Tool: name, Summary: summary, Outcome: outcome,
+	})
 }
 
 // noteAuditSummary names what a note call was about, never its body.

@@ -86,7 +86,7 @@ func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArg
 		entry: entry, connect: connect, backend: b, cancel: cancel,
 		tap: tap, state: gate.JobRunning, exitCode: -1,
 	}
-	if err := b.addJob(job); err != nil {
+	if err := b.addJob(ctx, job); err != nil {
 		cancel()
 		entry.release()
 		return gate.JobStatus{}, err
@@ -203,11 +203,16 @@ func (j *agentJob) endedAt() (time.Time, bool) {
 
 // addJob registers a job, first dropping expired ones and then the oldest
 // finished ones when the table is full. A running job is never dropped.
-func (b *agentBackend) addJob(job *agentJob) error {
+func (b *agentBackend) addJob(ctx context.Context, job *agentJob) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return errAgentClosed
+	}
+	// A level lowered since the gate let this call through already swept the
+	// running jobs; this one must not start after that sweep.
+	if b.loweredSince(ctx) {
+		return errAgentLowered
 	}
 	now := time.Now()
 	running := 0

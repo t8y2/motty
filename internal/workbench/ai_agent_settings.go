@@ -131,7 +131,9 @@ func (state *State) putAgentTransferRoots(roots []string) {
 }
 
 // applyAIAgentMode stores the stdio server's access level the choice already
-// wrote. Full access is asked for, not written: the confirmation stores it.
+// wrote; a running server reads it before its next call and tells its client
+// when the tools changed. Full access is asked for, not written: the
+// confirmation stores it.
 func (state *State) applyAIAgentMode(mode gate.Mode) {
 	switch mode {
 	case gate.ModeAllowAll:
@@ -139,21 +141,10 @@ func (state *State) applyAIAgentMode(mode gate.Mode) {
 			state.ai.cfg.dialog = aiDialogAgentAllowAll
 		}
 	case gate.ModeAsk:
-		if state.aiPut(agentModeSetting, AgentModeCommands) {
-			state.aiAgentModeChanged()
-		}
+		state.aiPut(agentModeSetting, AgentModeCommands)
 	default:
-		if state.aiPut(agentModeSetting, AgentModeReadOnly) {
-			state.aiAgentModeChanged()
-		}
+		state.aiPut(agentModeSetting, AgentModeReadOnly)
 	}
-}
-
-// aiAgentModeChanged says when the level reaches the standalone service: the
-// client owns that process, so it applies when the client starts it next.
-func (state *State) aiAgentModeChanged() {
-	m := state.messages.AISettings
-	state.showActionInfo(m.AgentMode, m.AgentModeRestart)
 }
 
 // agentExecutable is the program a client has to start.
