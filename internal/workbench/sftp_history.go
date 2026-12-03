@@ -82,6 +82,7 @@ const (
 	sftpNavigationPassive sftpNavigationKind = iota
 	sftpNavigationManual
 	sftpNavigationHistory
+	sftpNavigationRefresh
 )
 
 // A listing owns this value from request to accepted rows, including cache,
@@ -157,6 +158,9 @@ func (folder *sftpFolder) acceptNavigation(directory string, nav sftpNavigation)
 		h.entries[h.cursor].place = folder.place()
 	}
 	folder.navigation = sftpNavigation{}
+	if nav.kind == sftpNavigationRefresh && folder.path == directory {
+		return folder.place(), true
+	}
 	if len(h.entries) == 0 {
 		h.entries = append(h.entries, sftpVisit{path: directory})
 		h.touch(directory)

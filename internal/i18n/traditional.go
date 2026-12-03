@@ -324,6 +324,8 @@ var TraditionalMessages = Messages{
 	SettingsInterfaceFontDefault:           "預設",
 	SettingsInterfaceFontUnsupportedFmt:    "「%s」未生效：目前平台不支援更改介面字型。",
 	SettingsOutputAlerts:                   "背景終端機輸出提醒",
+	SettingsFileRenameOnClick:              "點選其他位置確認檔案重新命名",
+	SettingsFileRenameOnClickDescription:   "在檔案清單中，按 Enter 或點選名稱欄位以外的位置儲存新名稱。按 Esc 取消。",
 	SettingsOutputAlertsDescription:        "透過分頁標題提示未檢視的輸出：藍色表示輸出中，綠色表示輸出結束或靜默，黃色表示指令報告失敗。",
 	SettingsTabOrientation:                 "分頁方向",
 	SettingsTabDoubleClick:                 "雙擊分頁",

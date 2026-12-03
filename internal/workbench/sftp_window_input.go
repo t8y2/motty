@@ -554,6 +554,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 // the scroll bars, the row drags and drops, and the popups. The panes' Lists are
 // part of the window page now, so their clicks complete there first.
 func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
+	if result := w.owner.sftpRenameClick(w, event); result.Handled {
+		return result
+	}
 	if w.view.worker == nil {
 		return gfx.EventResult{}
 	}

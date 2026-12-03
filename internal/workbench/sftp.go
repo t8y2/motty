@@ -274,6 +274,7 @@ type sftpView struct {
 	dialogError           string
 	dialogErrorSelection  ui.TextSelectionState // what the user selected of dialogError, to copy it
 	moveAfterRename       bool
+	keepRenameSelection   bool
 	moveTargetDir         string
 	panelDrag             sftpPanelDrag
 	deferredPanelListings [2]func()
@@ -3148,6 +3149,7 @@ func (state *State) pumpSFTP(session *Session) {
 					state.fileOpenNotice(view.detached, state.messages.SFTPRename, state.formatSFTPError(result.Err), components.ToastError)
 				}
 				view.moveAfterRename = false
+				view.keepRenameSelection = false
 			}
 			if result.Operation == sftpclient.OperationList && result.ListID == 0 && view.abandonedPath != "" && result.Path == view.abandonedPath {
 				// The user canceled this navigation: keep the listing they are
@@ -3263,7 +3265,7 @@ func (state *State) pumpSFTP(session *Session) {
 				if wasMove {
 					view.refreshStatus = fmt.Sprintf(state.messages.SFTPMovedFmt, result.Path, result.Destination)
 				} else {
-					if path.Dir(result.Destination) == view.path {
+					if !view.keepRenameSelection && path.Dir(result.Destination) == view.path {
 						view.reveal = sftpReveal{dir: view.path, name: path.Base(result.Destination)}
 					}
 					state.fileOpenNotice(view.detached, state.messages.SFTPRename,
@@ -3271,7 +3273,13 @@ func (state *State) pumpSFTP(session *Session) {
 				}
 				view.moveAfterRename = false
 				view.moveTargetDir = ""
-				state.listSFTP(view, view.path)
+				if view.keepRenameSelection {
+					nav := state.beginSFTPNavigation(view, false, view.path, sftpNavigationRefresh, 0)
+					state.queueSFTPListing(view, view.path, nav)
+				} else {
+					state.listSFTP(view, view.path)
+				}
+				view.keepRenameSelection = false
 				if wasMove && view.detached != nil {
 					view.detached.refreshDirectoryTreeNode(false, view.path)
 					view.detached.refreshDirectoryTreeNode(false, targetDir)
