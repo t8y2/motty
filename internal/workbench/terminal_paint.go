@@ -749,6 +749,9 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			Y:     geometry.top + float32(row)*state.cellHeight,
 			Width: width, Height: height,
 		}
+		if bounds.Y+bounds.Height <= geometry.top || bounds.Y >= geometry.area.Y+geometry.area.Height {
+			continue
+		}
 		canvas.DrawBitmapRegion(gfx.Bitmap{
 			Pix: placement.Image.Pix, Width: placement.Image.Width, Height: placement.Image.Height,
 			Stride: placement.Image.Stride, ID: placement.Image.ID,
