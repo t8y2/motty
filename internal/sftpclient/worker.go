@@ -115,6 +115,8 @@ const (
 	// ExistingSkip leaves files that are already there alone and merges
 	// folders: what is missing is copied, what exists is kept.
 	ExistingSkip
+	// ExistingKeepBoth retries a single-file upload under a numbered name.
+	ExistingKeepBoth
 )
 
 type TransferState uint8
@@ -157,6 +159,9 @@ type TransferSnapshot struct {
 	SourceModTime time.Time
 	// UploadConflict is a read-only comparison for this attempt, when available.
 	UploadConflict *UploadConflictDetails
+	// keepBothBase is the original conflicting path, even after Destination
+	// starts showing the numbered copy. A reconnect must keep that choice.
+	keepBothBase string
 	// BytesPerSecond is the recent speed of a running transfer, smoothed; zero
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
@@ -572,6 +577,17 @@ func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, t
 	})
 }
 
+// ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
+func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
+	if snapshot.keepBothBase != "" {
+		return worker.QueueUpload(snapshot.Source, snapshot.keepBothBase, false, ExistingKeepBoth)
+	}
+	if !snapshot.Recursive {
+		return worker.QueueUploadResume(snapshot.Source, snapshot.Destination, snapshot.BytesDone, snapshot.BytesTotal, snapshot.SourceModTime)
+	}
+	return worker.QueueUpload(snapshot.Source, snapshot.Destination, true, ExistingResume)
+}
+
 // QueueRemoteCopy queues one batch that reads files from another server and
 // writes them into the destination folder of this worker's server. The data is
 // relayed through memory; no local file is part of the transfer.
@@ -718,6 +734,13 @@ func (worker *Worker) SaveText(remotePath, value string, revision Revision, utf8
 }
 
 func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
+	var keepBothBase string
+	if next.policy == ExistingKeepBoth {
+		if next.operation != OperationUpload || next.recursive {
+			return 0, false
+		}
+		keepBothBase = next.remote
+	}
 	worker.mu.Lock()
 	// Every transfer asked for is kept: a selection may queue any number of
 	// them, and the scheduler limits how many run. Ended transfers stay until
@@ -740,7 +763,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source,
-			Destination: destination, Recursive: next.recursive, State: TransferQueued,
+			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			QueuedAt: worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
 	})
@@ -1216,6 +1239,19 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 		worker.mu.Unlock()
 		return false
 	}
+	if record.snapshot.keepBothBase != "" && policy == ExistingResume {
+		policy = ExistingKeepBoth
+	}
+	if policy == ExistingKeepBoth {
+		if record.request.operation != OperationUpload || record.request.recursive || (!record.conflict && record.snapshot.keepBothBase == "") {
+			worker.mu.Unlock()
+			return false
+		}
+		record.snapshot.keepBothBase = record.request.remote
+	} else if record.snapshot.keepBothBase != "" {
+		record.request.remote = record.snapshot.Destination
+		record.snapshot.keepBothBase = ""
+	}
 	record.request.policy = policy
 	record.request.trusted = 0
 	record.request.trustedTotal = 0
@@ -1618,7 +1654,11 @@ func (worker *Worker) execute(next request) Result {
 	case OperationDownload:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
 	case OperationUpload:
-		result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
+		if next.policy == ExistingKeepBoth {
+			worker.uploadKeepBoth(client, next, generation, &result)
+		} else {
+			result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
+		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
 		result.Path = next.destination
