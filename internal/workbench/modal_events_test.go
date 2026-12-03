@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"motty/internal/autofill"
 	"motty/internal/sshconn"
 )
@@ -209,6 +211,61 @@ func TestHostDialogKeepsTypedContentWhenPressedOutside(t *testing.T) {
 	}
 	if state.modal != modalNone || state.status != state.messages.StatusEditCanceled {
 		t.Fatal("Escape did not cancel the New Host form")
+	}
+}
+
+func TestHostLabelPointerDragPlacesCaretBeforeTheDuplicateSuffix(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitAddHost)
+	label := strings.Repeat("production-", 8) + "副本"
+	typeInto(state, hitDialogLabel, label)
+
+	driver := modalEventDriverSize(t, state, 900, 700)
+	var field gfx.Hit
+	var geometry gfx.HitText
+	for index, hit := range driver.Snapshot().Hits {
+		if hit.ID != hitDialogLabel || hit.IsLabel {
+			continue
+		}
+		field = hit
+		geometry, _ = driver.Snapshot().HitTextAt(index)
+		break
+	}
+	if field.Bounds.Width <= 0 || geometry.Bounds.Width <= 0 || geometry.Scroll <= 0 {
+		t.Fatalf("the long label did not scroll: field=%+v text=%+v", field.Bounds, geometry)
+	}
+	suffix := utf8.RuneCountInString(label) - utf8.RuneCountInString("副本")
+	style := gfx.TextStyle{Size: geometry.Size, Weight: geometry.Weight}
+	before := geometry.Bounds.X + gfx.ReferenceTextEngine().Caret(label, style.Size, style.Weight, state.editor.label.ByteOffset(suffix)) - geometry.Scroll
+	after := geometry.Bounds.X + gfx.ReferenceTextEngine().Caret(label, style.Size, style.Weight, state.editor.label.ByteOffset(suffix+1)) - geometry.Scroll
+	if after <= before || before < field.Bounds.X || after > field.Bounds.X+field.Bounds.Width {
+		t.Fatalf("the duplicate suffix is not wholly in view: before=%.1f after=%.1f field=%+v", before, after, field.Bounds)
+	}
+	x := (before + after) / 2
+	y := geometry.Bounds.Y + geometry.Bounds.Height/2
+
+	if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.editor.label.Caret(); got != suffix && got != suffix+1 {
+		t.Fatalf("pressing the visible suffix put the caret at %d, want %d or %d", got, suffix, suffix+1)
+	}
+	if err := driver.Release(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+
+	start := before + (after-before)/4
+	if err := driver.Press(start, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(after-1, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(after-1, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.editor.label.Selection(); got != (text.Range{Start: suffix, End: suffix + 1}) {
+		t.Fatalf("drag over the visible label selected %+v, want %d..%d", got, suffix, suffix+1)
 	}
 }
 
