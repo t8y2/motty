@@ -97,7 +97,14 @@ func (state *State) transferRowName(index int) string {
 	center := &state.transfers
 	row, index := center.rowAt(index)
 	if index < 0 {
-		return ""
+		switch {
+		case row.hostHeader:
+			return row.host
+		case row.entry < 0:
+			return center.groups[row.group].label
+		default:
+			return center.entries[row.entry].title
+		}
 	}
 	parent := &center.entries[row.entry]
 	file, ok := parent.snapshot.Files.At(index)
