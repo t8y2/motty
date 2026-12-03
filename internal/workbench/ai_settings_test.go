@@ -1502,6 +1502,39 @@ func TestAIStepsFieldKeepsItsRestrictionAfterAnEdit(t *testing.T) {
 	}
 }
 
+func TestMCPPortSettingAcceptsFixedAndAutomaticModes(t *testing.T) {
+	world := newSettingsWorld(t, newLister())
+	state := world.state
+	state.selectSettingsCategory(settingsMCP)
+
+	state.Click(hitAISetMCPPort)
+	world.typeInto(t, hitAISetMCPPort, "45678")
+	state.Key(gfx.KeyEvent{Target: hitAISetMCPPort, Key: gfx.KeyEnter})
+	if got := state.ai.settings.mcpPort; got != 45678 || settingValue(t, world.db(t), "ai.mcp.fixed_port") != "45678" {
+		t.Fatalf("fixed MCP port = %d, stored %q", got, settingValue(t, world.db(t), "ai.mcp.fixed_port"))
+	}
+
+	state.Click(hitAISetMCPPort)
+	world.typeInto(t, hitAISetMCPPort, "65536")
+	state.Key(gfx.KeyEvent{Target: hitAISetMCPPort, Key: gfx.KeyEnter})
+	if state.ai.settings.mcpPort != 45678 || state.ai.cfg.notice != state.messages.AISettings.MCPPortInvalid {
+		t.Fatalf("invalid port changed the setting or was not reported: port=%d notice=%q", state.ai.settings.mcpPort, state.ai.cfg.notice)
+	}
+
+	state.Click(hitAISetMCPPort)
+	editor := state.EditorFor(hitAISetMCPPort)
+	if editor == nil {
+		t.Fatal("the MCP port field has no editor")
+	}
+	for editor.RuneCount() > 0 {
+		editor.DeleteBackward()
+	}
+	state.Key(gfx.KeyEvent{Target: hitAISetMCPPort, Key: gfx.KeyEnter})
+	if state.ai.settings.mcpPort != 0 || settingValue(t, world.db(t), "ai.mcp.fixed_port") != "" {
+		t.Fatalf("clearing the MCP port did not restore automatic selection: port=%d stored=%q", state.ai.settings.mcpPort, settingValue(t, world.db(t), "ai.mcp.fixed_port"))
+	}
+}
+
 // TestAIModelFilterAndSortLayout verifies that the model filter choice and the
 // sort select never overlap or leave the settings workspace, and that neither is
 // squeezed away, at every window width in both languages. When the card is too

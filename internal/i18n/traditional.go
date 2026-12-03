@@ -1882,6 +1882,11 @@ var traditionalAISettings = AISettingsMessages{
 
 	MCPEnable:                "允許外部代理（MCP）",
 	MCPEnableDesc:            "讓 Claude Code 等工具透過本機服務使用你的工作階段。",
+	MCPPort:                  "HTTP 連接埠",
+	MCPPortDesc:              "設定固定的本機連接埠；留空則自動選擇。",
+	MCPPortAutomatic:         "自動",
+	MCPPortInvalid:           "請輸入 1 到 65535 的連接埠，或留空。",
+	MCPListenFailedFmt:       "MCP 服務啟動失敗：%s",
 	MCPMode:                  "存取級別",
 	MCPModeDesc:              "「觀察」只讀；「詢問」低風險自動執行，其餘在 AI 助手面板批准；「全部允許」包括高危操作，無需核准。",
 	MCPModeObserve:           "觀察",

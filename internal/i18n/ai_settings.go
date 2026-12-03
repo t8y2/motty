@@ -253,6 +253,11 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
+	MCPPort            string
+	MCPPortDesc        string
+	MCPPortAutomatic   string
+	MCPPortInvalid     string
+	MCPListenFailedFmt string
 	MCPMode            string
 	MCPModeDesc        string
 	MCPModeObserve     string

@@ -1882,6 +1882,11 @@ var englishAISettings = AISettingsMessages{
 
 	MCPEnable:                "Allow external agents (MCP)",
 	MCPEnableDesc:            "Lets tools such as Claude Code use your sessions through a local server.",
+	MCPPort:                  "HTTP port",
+	MCPPortDesc:              "Set a fixed local port. Leave blank to choose automatically.",
+	MCPPortAutomatic:         "Auto",
+	MCPPortInvalid:           "Enter a port from 1 to 65535, or leave it blank.",
+	MCPListenFailedFmt:       "Could not start the MCP server: %s",
 	MCPMode:                  "Access level",
 	MCPModeDesc:              "Observe is read-only. Ask runs low risk; approve others in Motty's AI panel. Allow all skips every approval.",
 	MCPModeObserve:           "Observe",

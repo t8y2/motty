@@ -194,7 +194,7 @@ func TestAIReasoningSettingsRefresh(t *testing.T) {
 			if err := db.SetModelReasoning("p1", "custom-model", tc.config, tc.disabled); err != nil {
 				t.Fatal(err)
 			}
-			state.setMCPEndpoint("", tc.name)
+			state.setMCPEndpoint("", tc.name, "")
 			pumpSettings(t, state, "reasoning settings", func() bool { return state.ai.mcpToken == tc.name })
 			if got := state.aiEffectiveReasoningEffort(); got != tc.want {
 				t.Fatalf("refreshed effort = %q, want %q", got, tc.want)

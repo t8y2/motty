@@ -1882,6 +1882,11 @@ var chineseAISettings = AISettingsMessages{
 
 	MCPEnable:                "允许外部代理（MCP）",
 	MCPEnableDesc:            "让 Claude Code 等工具通过本地服务使用你的会话。",
+	MCPPort:                  "HTTP 端口",
+	MCPPortDesc:              "设置固定的本机端口；留空则自动选择。",
+	MCPPortAutomatic:         "自动",
+	MCPPortInvalid:           "请输入 1 到 65535 的端口，或留空。",
+	MCPListenFailedFmt:       "MCP 服务启动失败：%s",
 	MCPMode:                  "访问级别",
 	MCPModeDesc:              "“观察”只读；“询问”低风险自动执行，其余在 AI 助手面板批准；“全部允许”包括高危操作，无需审批。",
 	MCPModeObserve:           "观察",
