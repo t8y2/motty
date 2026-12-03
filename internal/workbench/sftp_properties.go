@@ -23,6 +23,7 @@ var (
 
 	hitSFTPCopyName               = tree.ID(sftpHits, "copy-name")
 	hitSFTPCopyPath               = tree.ID(sftpHits, "copy-path")
+	hitSFTPCopyCurrentPath        = tree.ID(sftpHits, "copy-current-path")
 	hitSFTPGoToLink               = tree.ID(sftpHits, "go-to-link")
 	hitSFTPProperties             = tree.ID(sftpHits, "properties")
 	hitSFTPCalculateDirectorySize = tree.ID(sftpHits, "calculate-directory-size")
@@ -240,6 +241,16 @@ func (state *State) calculateSFTPPropertiesSize(view *sftpView, folder *sftpFold
 			properties.selection.total = fmt.Sprintf(state.messages.SFTPWindow.FolderSizePartialFmt, properties.selection.total)
 		}
 	})
+}
+
+func (state *State) copySFTPCurrentPath(view *sftpView) {
+	folder := view.active()
+	if folder.path == "" {
+		return
+	}
+	if err := state.options.SetClipboardText(folder.displayFilename(folder.path)); err != nil {
+		state.fileOpenNotice(view.detached, state.messages.SFTPWindow.Title, err.Error(), components.ToastError)
+	}
 }
 
 func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
