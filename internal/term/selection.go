@@ -37,7 +37,9 @@ func (t *Terminal) SelectedText(anchor, focus Position) string {
 
 // SelectedRange returns the cells between two inclusive buffer points, which
 // may lie outside the view. Points beyond the retained lines clamp to them.
-// Soft-wrapped rows are joined; hard line endings remain newlines.
+// Soft-wrapped rows are joined, a space that fell on the wrap kept in place;
+// hard line endings remain newlines, and blanks past the end of the text are
+// dropped.
 func (t *Terminal) SelectedRange(anchor, focus Point) string {
 	base, count := t.lineBase(), uint64(t.bufferLineCount())
 	if count == 0 {
@@ -59,8 +61,17 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 			to = focus.Column
 		}
 		row := t.rowOf(t.bufferLine(int(line - base)))
+		if line < focus.Line && row.Wrapped {
+			// The line goes on in the row below, so this row's right edge is the
+			// middle of one line and a blank there is a space the program wrote,
+			// not padding the user reached past. Only the cell a wide character
+			// left unwritten goes, as when a word is read across the wrap.
+			next := t.rowOf(t.bufferLine(int(line-base) + 1))
+			result.writeThrough(row, from, t.wrapEnd(row, next))
+			continue
+		}
 		result.writeCells(row, from, to)
-		if line < focus.Line && !row.Wrapped {
+		if line < focus.Line {
 			result.flushPartialTab()
 			result.WriteByte('\n')
 		}
@@ -169,7 +180,7 @@ func (t *Terminal) wordRange(point Point, first, last uint64) (Point, Point) {
 		if !previous.Wrapped {
 			break
 		}
-		left, _, previousKind := t.wordColumns(previous, t.wordWrapEnd(previous, firstRow))
+		left, _, previousKind := t.wordColumns(previous, t.wrapEnd(previous, firstRow))
 		if previousKind != kind {
 			break
 		}
@@ -178,7 +189,7 @@ func (t *Terminal) wordRange(point Point, first, last uint64) (Point, Point) {
 	}
 	for end.Line < last && lastRow.Wrapped && end.Column >= t.cols-2 {
 		next := rowAt(end.Line + 1)
-		if end.Column < t.wordWrapEnd(lastRow, next) {
+		if end.Column < t.wrapEnd(lastRow, next) {
 			break
 		}
 		_, right, nextKind := t.wordColumns(next, 0)
@@ -191,9 +202,11 @@ func (t *Terminal) wordRange(point Point, first, last uint64) (Point, Point) {
 	return start, end
 }
 
-// wordWrapEnd skips the one unwritten cell a wide character can leave when
-// it moves to the next row. Other blank cells at the wrap separate words.
-func (t *Terminal) wordWrapEnd(before, after Row) int {
+// wrapEnd is the last column of a soft-wrapped row that holds text: the row is
+// read on with after, the row below it. A wide character that did not fit left
+// the last cell unwritten, and that one cell is not text, so it goes. Other
+// blanks at the wrap are spaces the program wrote and stay.
+func (t *Terminal) wrapEnd(before, after Row) int {
 	end := t.cols - 1
 	if end > 0 && len(after.Cells) > 0 && after.Cells[0].Attr&WideHead != 0 &&
 		(end >= len(before.Cells) || before.Cells[end].R == 0 && before.Cells[end].Attr&WideTail == 0) {
@@ -273,8 +286,22 @@ func (result *selectionText) flushPartialTab() {
 	result.tabWidth = 0
 }
 
+// writeCells copies from..to and drops the blanks at their right end, so a
+// selection that reaches past the text does not take the padding of the line
+// with it. writeThrough is the same writer for a row that goes on below.
 func (result *selectionText) writeCells(row Row, from, to int) {
-	to = selectedRowEnd(row, from, to, result.preserveTabs)
+	result.writeRange(row, from, selectedRowEnd(row, from, to, result.preserveTabs))
+}
+
+// writeThrough copies from..to as the row holds them, blanks and all: a
+// soft-wrapped row ends in the middle of one line, so a blank at its right edge
+// is the space the program wrote there, not padding. Cells the row never grew to
+// hold are left out rather than written out as blanks.
+func (result *selectionText) writeThrough(row Row, from, to int) {
+	result.writeRange(row, from, min(to, len(row.Cells)-1))
+}
+
+func (result *selectionText) writeRange(row Row, from, to int) {
 	mark := 0
 	for column := from; column <= to; column++ {
 		for mark < len(row.Marks) && int(row.Marks[mark].Col) < column {
