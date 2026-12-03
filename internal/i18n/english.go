@@ -3121,6 +3121,7 @@ var englishTools = ToolsMessages{
 	BgHideApplication:                 "Hide application backgrounds",
 	BgHideApplicationDescription:      "Show the image through application color blocks. This may affect menus and highlights in some applications.",
 	BgVisibility:                      "Image visibility",
+	BgBlur:                            "Background blur",
 	BgLoading:                         "Loading the background image…",
 	BgErrFmt:                          "Could not use that image: %s",
 	BgErrTooLarge:                     "The image file is larger than 30 MB.",

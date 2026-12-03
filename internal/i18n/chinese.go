@@ -3121,6 +3121,7 @@ var chineseTools = ToolsMessages{
 	BgHideApplication:                 "隐藏应用底色",
 	BgHideApplicationDescription:      "让背景图透过应用的色块区域显示，可能影响部分应用的菜单和高亮。",
 	BgVisibility:                      "图片可见度",
+	BgBlur:                            "背景模糊",
 	BgLoading:                         "正在载入背景图片…",
 	BgErrFmt:                          "无法使用该图片：%s",
 	BgErrTooLarge:                     "图片文件超过 30 MB。",
