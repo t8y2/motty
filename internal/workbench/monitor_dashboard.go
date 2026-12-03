@@ -87,6 +87,7 @@ type dashboardEditor struct {
 	orderModeChoice               int
 	groupChoice                   int
 	groupChoices                  []int
+	picker                        dashboardPicker
 	orderList                     ui.ListState
 	orderSelected                 []string
 	orderKeys                     map[string]int
@@ -152,14 +153,7 @@ func (s *State) dashboardPanel() *monitoring.Panel {
 	}
 	return nil
 }
-func (s *State) dashboardHost(id string) (Host, bool) {
-	for _, h := range s.hosts {
-		if h.CatalogID == id {
-			return h, true
-		}
-	}
-	return Host{}, false
-}
+func (s *State) dashboardHost(id string) (Host, bool) { return s.hostByCatalogID(id) }
 
 func (s *State) reconcileDashboard() {
 	d := &s.dashboard
