@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"time"
 
 	"motty/internal/rdpcore/protocol/egfx"
 )
@@ -135,10 +134,6 @@ type Options struct {
 	// Session
 	ConsoleSession bool // Connect to the console (admin) session
 
-	// Heartbeat — detects silent connection loss. Sends keepalive at half
-	// the timeout to provoke server responses. 0 = disabled.
-	HeartbeatTimeout time.Duration // Max time without server data before disconnect (default: 10s)
-
 	// Auto-reconnect
 	AutoReconnect        bool // Reconnect automatically on connection loss
 	MaxReconnectAttempts int  // Max reconnect attempts (0 = unlimited)
@@ -169,17 +164,16 @@ type MonitorConfig struct {
 // DefaultOptions returns Options with sensible defaults.
 func DefaultOptions() *Options {
 	return &Options{
-		Logger:           slog.New(slog.DiscardHandler),
-		Port:             3389,
-		Width:            1600,
-		Height:           900,
-		Depth:            32,
-		Clipboard:        true,
-		Theming:          true,
-		CursorShadow:     true,
-		CursorSettings:   true,
-		FontSmoothing:    true,
-		HeartbeatTimeout: 10 * time.Second,
+		Logger:         slog.New(slog.DiscardHandler),
+		Port:           3389,
+		Width:          1600,
+		Height:         900,
+		Depth:          32,
+		Clipboard:      true,
+		Theming:        true,
+		CursorShadow:   true,
+		CursorSettings: true,
+		FontSmoothing:  true,
 	}
 }
 

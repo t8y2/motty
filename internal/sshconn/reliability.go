@@ -113,7 +113,9 @@ func (conn *Conn) startKeepAlive(client *ssh.Client) *keepAliveWorker {
 	return worker
 }
 
-func configureTCPKeepAlive(socket net.Conn, config KeepAliveConfig) bool {
+// ConfigureTCPKeepAlive enables operating-system TCP keepalive probes on
+// socket according to config and reports whether the socket accepted them.
+func ConfigureTCPKeepAlive(socket net.Conn, config KeepAliveConfig) bool {
 	if config.Interval <= 0 {
 		return false
 	}
