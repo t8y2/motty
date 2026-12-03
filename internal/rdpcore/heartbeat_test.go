@@ -76,39 +76,6 @@ func TestSetOutputSuppressedToggles(t *testing.T) {
 	expectPacket(t, packets, "resume output")
 }
 
-func TestDialConnConfiguresTCPKeepAlive(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
-
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		conn, acceptErr := listener.Accept()
-		if acceptErr == nil {
-			accepted <- conn
-		}
-	}()
-
-	opts := DefaultOptions()
-	opts.Host = "127.0.0.1"
-	client, err := NewClient(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := client.dialConn(listener.Addr().String())
-	if err != nil {
-		t.Fatalf("dialConn: %v", err)
-	}
-	defer conn.Close()
-	if _, ok := conn.(*net.TCPConn); !ok {
-		t.Fatalf("dialConn returned %T, want *net.TCPConn", conn)
-	}
-	server := <-accepted
-	server.Close()
-}
-
 // egfxAckGoroutines counts the graphics handlers' acknowledgement goroutines
 // that are still running.
 func egfxAckGoroutines() int {

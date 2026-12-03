@@ -366,23 +366,8 @@ func (c *Client) dialConn(addr string) (net.Conn, error) {
 	if c.opts.Dial != nil {
 		return c.opts.Dial(ctx, "tcp", addr)
 	}
-	d := net.Dialer{
-		KeepAliveConfig: net.KeepAliveConfig{
-			Enable:   true,
-			Idle:     30 * time.Second,
-			Interval: 5 * time.Second,
-			Count:    3,
-		},
-	}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err == nil {
-		c.log.LogAttrs(context.Background(), slog.LevelInfo, "direct tcp keepalive configured",
-			slog.String("addr", addr),
-			slog.Duration("idle", 30*time.Second),
-			slog.Duration("interval", 5*time.Second),
-			slog.Int("count", 3))
-	}
-	return conn, err
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
 }
 
 // maxRedirections bounds how many Server Redirection PDUs one connection

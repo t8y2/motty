@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -119,12 +118,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			socket, err = dialer.DialContext(ctx, network, address)
 		}
 		if err == nil && keepAlive.Interval > 0 {
-			ok := sshconn.ConfigureTCPKeepAlive(socket, keepAlive)
-			count := 0
-			if keepAlive.CountMax != nil {
-				count = *keepAlive.CountMax
-			}
-			log.Printf("desktop: tcp keepalive (%s, viaProxy=%t): ok=%t idle=%s interval=%s count=%d", address, viaProxy, ok, keepAlive.Interval, keepAlive.Timeout, count)
+			sshconn.ConfigureTCPKeepAlive(socket, keepAlive)
 		}
 		return socket, err
 	}
