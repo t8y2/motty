@@ -595,6 +595,10 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 		return
 	}
+	if id == hitSFTPCopyCurrentPath {
+		state.copySFTPCurrentPath(view)
+		return
+	}
 	if id == hitSFTPCopyFiles {
 		if _, err := state.copySFTPSelection(view); err != nil {
 			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
