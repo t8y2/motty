@@ -2,6 +2,7 @@ package serial
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -188,6 +189,103 @@ func TestCloseDoesNotWaitForTheDeviceToLetGo(t *testing.T) {
 	}
 }
 
+// A new session must not reach the device while the previous one is still
+// letting go of it. A driver holds the port until its close returns, and an
+// exclusive COM port refuses an open issued meanwhile with access denied: that
+// is what made disconnecting a Bluetooth serial line and connecting again fail.
+func TestANewSessionWaitsForThePreviousPortToBeReleased(t *testing.T) {
+	port := &slowPort{fakePort: newFakePort(), closing: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(port.release) }) }
+	t.Cleanup(release)
+	previous := newSession(port, "/dev/tty-wait", nil)
+	previous.Close()
+	select {
+	case <-port.closing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reader never started releasing the port")
+	}
+
+	next := make(chan *Session, 1)
+	failure := make(chan error, 1)
+	go func() {
+		opened, err := start(context.Background(), Config{Device: "/dev/tty-wait", Settings: Default}, func(string, Settings) (device, error) {
+			return newFakePort(), nil
+		})
+		if err != nil {
+			failure <- err
+			return
+		}
+		next <- opened
+	}()
+	select {
+	case opened := <-next:
+		opened.Close()
+		t.Fatal("opened the device while the previous session was still releasing it")
+	case err := <-failure:
+		t.Fatalf("open failed while waiting: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case opened := <-next:
+		opened.Close()
+	case err := <-failure:
+		t.Fatalf("open failed after the release: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the device was never opened after it was released")
+	}
+}
+
+// A caller that gives up, because its tab went away, must not open the device
+// afterwards: that would take the port for a connection nobody is waiting for.
+func TestAWaitingOpenGivesUpWhenTheCallerEnds(t *testing.T) {
+	port := &slowPort{fakePort: newFakePort(), closing: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(port.release) }) }
+	t.Cleanup(release)
+	previous := newSession(port, "/dev/tty-wait", nil)
+	previous.Close()
+	select {
+	case <-port.closing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reader never started releasing the port")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opened := make(chan error, 1)
+	openCalled := make(chan struct{}, 1)
+	go func() {
+		_, err := start(ctx, Config{Device: "/dev/tty-wait", Settings: Default}, func(string, Settings) (device, error) {
+			openCalled <- struct{}{}
+			return newFakePort(), nil
+		})
+		opened <- err
+	}()
+	select {
+	case <-openCalled:
+		t.Fatal("opened the device before the previous session released it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-opened:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v; want the cancelled wait", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the open did not give up after the caller ended")
+	}
+	release()
+	select {
+	case <-openCalled:
+		t.Fatal("opened the device after the caller had ended")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 func TestAnUnpluggedDeviceEndsTheSessionWithAnError(t *testing.T) {
 	port := newFakePort()
 	session := newSession(port, "/dev/tty-test", nil)
@@ -237,7 +335,7 @@ func TestAFailedWriteEndsTheSessionWithItsReason(t *testing.T) {
 }
 
 func TestStartRefusesSettingsThatCannotWork(t *testing.T) {
-	if _, err := Start(Config{Device: "x", Settings: Settings{Baud: 1}}); err == nil {
+	if _, err := Start(context.Background(), Config{Device: "x", Settings: Settings{Baud: 1}}); err == nil {
 		t.Fatal("a 1 baud line was accepted")
 	}
 }

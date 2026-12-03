@@ -158,6 +158,18 @@ func (p *port) enter() bool {
 
 // transfer runs one overlapped read or write and waits for it.
 func (p *port) transfer(data []byte, write bool) (int, error) {
+	// CancelIoEx cancels what is in flight; it is not a flag that a later
+	// request observes. A stop that lands between the caller's enter check and
+	// this request would therefore leave the request waiting with nothing left
+	// to end it, and on a quiet line that is forever: the reader would never
+	// get back to release the handle. So a request issued after a stop is not
+	// started at all, and one that pends anyway is cancelled from here.
+	if p.stopRequested() {
+		if write {
+			return 0, io.ErrClosedPipe
+		}
+		return 0, io.EOF
+	}
 	event, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return 0, err
@@ -171,6 +183,9 @@ func (p *port) transfer(data []byte, write bool) (int, error) {
 		err = windows.ReadFile(p.handle, data, &count, &overlapped)
 	}
 	if errors.Is(err, windows.ERROR_IO_PENDING) {
+		if p.stopRequested() {
+			_ = windows.CancelIoEx(p.handle, &overlapped)
+		}
 		err = windows.GetOverlappedResult(p.handle, &overlapped, &count, true)
 	}
 	if err != nil {
@@ -180,6 +195,13 @@ func (p *port) transfer(data []byte, write bool) (int, error) {
 		return int(count), err
 	}
 	return int(count), nil
+}
+
+// stopRequested reports whether the caller asked to stop the port.
+func (p *port) stopRequested() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopped
 }
 
 func (p *port) Read(buffer []byte) (int, error) {

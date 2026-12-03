@@ -5,6 +5,7 @@
 package serial
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -167,12 +168,28 @@ type Session struct {
 	watch atomic.Pointer[func()]
 }
 
-// Start opens the port and starts its reader and writer.
-func Start(config Config) (*Session, error) {
+// Start opens the port and starts its reader and writer. A session on the same
+// device that is still letting go of it comes first: the driver holds the port
+// until its close returns, so a second open issued meanwhile is refused on an
+// exclusive device. If ctx ends while waiting, Start reports that and opens
+// nothing.
+func Start(ctx context.Context, config Config) (*Session, error) {
+	return start(ctx, config, open)
+}
+
+// start is Start with the platform open passed in, so a test can play a device
+// that releases slowly.
+func start(ctx context.Context, config Config, openPort func(string, Settings) (device, error)) (*Session, error) {
 	if err := config.Settings.Validate(); err != nil {
 		return nil, err
 	}
-	port, err := open(config.Device, config.Settings)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := waitForRelease(ctx, config.Device); err != nil {
+		return nil, err
+	}
+	port, err := openPort(config.Device, config.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -182,9 +199,81 @@ func Start(config Config) (*Session, error) {
 func newSession(port device, path string, notify func()) *Session {
 	session := &Session{port: port, device: path, notify: notify, done: make(chan struct{}), input: make(chan []byte, 256)}
 	session.space = sync.NewCond(&session.mu)
+	trackSession(session)
 	go session.readLoop()
 	go session.writeLoop()
 	return session
+}
+
+// openDevices lists the sessions of each device. A port is one device, and a
+// driver may hold its close for as long as its link takes to drop: until the
+// release is over, the driver either blocks a second open or refuses it
+// outright (an exclusive COM port returns access denied). A new session
+// therefore waits for the ones that are closing instead of racing them.
+var openDevices struct {
+	mu     sync.Mutex
+	byPath map[string][]*Session
+}
+
+func trackSession(session *Session) {
+	openDevices.mu.Lock()
+	defer openDevices.mu.Unlock()
+	if openDevices.byPath == nil {
+		openDevices.byPath = map[string][]*Session{}
+	}
+	openDevices.byPath[session.device] = append(openDevices.byPath[session.device], session)
+}
+
+// untrackSession forgets a session once its port is released.
+func untrackSession(session *Session) {
+	openDevices.mu.Lock()
+	defer openDevices.mu.Unlock()
+	list := openDevices.byPath[session.device]
+	for at, other := range list {
+		if other == session {
+			list = append(list[:at], list[at+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(openDevices.byPath, session.device)
+		return
+	}
+	openDevices.byPath[session.device] = list
+}
+
+// waitForRelease waits until every session on device has let go of it. Sessions
+// that are still live do not count: another tab may hold the same port, which
+// is what the platform's own open already allows or refuses.
+func waitForRelease(ctx context.Context, device string) error {
+	for {
+		openDevices.mu.Lock()
+		var pending []<-chan struct{}
+		for _, session := range openDevices.byPath[device] {
+			session.mu.Lock()
+			releasing := session.closed || session.finished
+			session.mu.Unlock()
+			if !releasing {
+				continue
+			}
+			select {
+			case <-session.done:
+			default:
+				pending = append(pending, session.done)
+			}
+		}
+		openDevices.mu.Unlock()
+		if len(pending) == 0 {
+			return nil
+		}
+		for _, done := range pending {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
 }
 
 func (session *Session) wake() {
@@ -262,6 +351,8 @@ func (session *Session) readLoop() {
 	// close for as long as it likes, and Close is called from the window thread.
 	session.port.Close()
 	close(session.done)
+	// The port is gone, so the next session may open the device.
+	untrackSession(session)
 	session.wake()
 }
 
