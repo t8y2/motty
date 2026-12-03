@@ -99,6 +99,10 @@ const (
 	// server. The source is read through its own subsystem opener; the data
 	// never goes through this computer's disk.
 	OperationRemoteCopy
+	// OperationDirectCopy is a server-to-server copy the servers run between
+	// themselves, so not even the bytes travel over this computer. The work of
+	// one runs in the workbench-provided DirectJob.Run of the request.
+	OperationDirectCopy
 	// OperationChmodSelection changes permissions on selected paths, and can
 	// also walk every folder below a selected directory.
 	OperationChmodSelection
@@ -328,6 +332,8 @@ type request struct {
 	copySource  RemoteSource
 	copySources []string
 	copyRoot    string
+	// direct is the server-run job of an OperationDirectCopy request.
+	direct DirectJob
 }
 
 type transferRecord struct {
@@ -756,7 +762,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	switch next.operation {
 	case OperationUpload:
 		source, destination = next.local, next.remote
-	case OperationRemoteCopy:
+	case OperationRemoteCopy, OperationDirectCopy:
 		source, destination = next.copyRoot, next.destination
 	}
 	worker.transfers = append(worker.transfers, transferRecord{
@@ -1674,6 +1680,11 @@ func (worker *Worker) execute(next request) Result {
 		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
+		result.Path = next.destination
+	case OperationDirectCopy:
+		// The job runs between the two servers; this worker's subsystem is
+		// not opened for it, only kept for the listings that show the result.
+		result.Files, result.Bytes, result.Err = worker.directCopy(next, generation)
 		result.Path = next.destination
 	case OperationCreateDirectory:
 		if next.recursive {

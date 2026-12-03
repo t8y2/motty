@@ -1307,6 +1307,9 @@ type Messages struct {
 	SFTPDownloadDirectoryTitle  string
 	SFTPTransferQueue           string
 	SFTPQueuedFmt               string
+	// SFTPDirectFallback is the panel status when a server-run copy failed
+	// before moving bytes and the streamed route took it over.
+	SFTPDirectFallback string
 	SFTPProgressFmt             string
 	SFTPTransferDoneFmt         string
 	SFTPTransferFailedFmt       string

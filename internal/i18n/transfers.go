@@ -8,6 +8,9 @@ type TransferCenterMessages struct {
 	EmptyHint, EmptyFilteredHint                                                                                          string
 	All, Active, Waiting, Ended, Clear, Remove, CancelAll                                                                 string
 	Upload, Download, RemoteCopy, To, From, Queued, Running, Finalizing, Paused, Completed, Failed, Canceled, Interrupted string
+	// Mode names the route a server-to-server copy took; Direct marks the one
+	// the two servers run between themselves.
+	Mode, Direct string
 	InterruptedHint                                                                                                       string
 	SummaryFmt, Idle, ProgressFmt, FilesFmt, TimeFmt                                                                      string
 	Retry, Replace, Resume, Skip, Conflict                                                                                string

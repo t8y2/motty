@@ -167,6 +167,36 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// TrustedHostRecords returns the lines of the known-hosts file at path that
+// record a trusted key for address (a dial address, "host" or "host:port").
+// Marked lines (@cert-authority, @revoked) and comments are not returned: a
+// caller hands these records to an OpenSSH client elsewhere, and a plain key
+// is what that client can use.
+func TrustedHostRecords(path, address string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	want := knownhosts.Normalize(address)
+	var records []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		marker, hosts, _, _, _, err := ssh.ParseKnownHosts([]byte(line))
+		if err != nil || marker != "" {
+			continue
+		}
+		for _, pattern := range hosts {
+			if pattern == want || hashedHostMatches(pattern, want) {
+				records = append(records, strings.TrimRight(line, "\r"))
+				break
+			}
+		}
+	}
+	return records
+}
+
 // algorithms lists the host-key algorithms to offer for hostname: the types
 // already on file, so a server that also has other key types is checked
 // against the one the user trusted instead of looking changed. Nil means the

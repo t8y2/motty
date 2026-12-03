@@ -1,0 +1,241 @@
+package workbench
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+// directTestConn is a fake connection that can run agent-forwarded commands,
+// the way a live SSH connection can: it answers the capability probe, takes the
+// host-key records and streams back scripted rsync progress.
+type directTestConn struct {
+	*fakeConn
+	mu         sync.Mutex
+	probeCmd   string
+	probeFails bool
+	inputCmd   string
+	records    string
+	streamCmd  string
+	streamOut  []string
+}
+
+func (conn *directTestConn) ExecAgentForwarded(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	conn.probeCmd = command
+	if conn.probeFails {
+		return sshconn.ExecResult{ExitCode: 1}, nil
+	}
+	return sshconn.ExecResult{Stdout: []byte("motty-direct-ok\n")}, nil
+}
+
+func (conn *directTestConn) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	conn.inputCmd = command
+	conn.records = string(input)
+	return []byte("/tmp/.motty-known_hosts.test\n"), nil
+}
+
+func (conn *directTestConn) StreamCommandAgentForwarded(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	conn.mu.Lock()
+	conn.streamCmd = command
+	out := append([]string(nil), conn.streamOut...)
+	conn.mu.Unlock()
+	for _, text := range out {
+		if !line([]byte(text + "\n")) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// trustDestination records the destination host's key in the known-hosts file,
+// the way accepting its prompt would.
+func trustDestination(t *testing.T, state *State, address string) {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSuffix(knownhosts.Line([]string{knownhosts.Normalize(address)}, signer.PublicKey()), "\n")
+	if err := os.WriteFile(state.options.KnownHostsPath, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// twoRemoteViews opens two SSH servers with file panels, a file on the first,
+// and returns the sessions and views: source first, destination second.
+func twoRemoteViews(t *testing.T) (*State, *world, *Session, *sftpView, *Session, *sftpView, *workbenchSFTPRemote, *workbenchSFTPRemote) {
+	t.Helper()
+	state, world, fake, _ := liveSession(t)
+	sourceSession := mustSession(t, state, state.sessions[0].ID)
+	sourceRemote := &workbenchSFTPRemote{
+		cwd: "/home/test",
+		entries: map[string][]os.FileInfo{
+			"/home/test": {workbenchFileInfo{name: "notes.txt", size: 11, mode: 0o644, when: time.Unix(1_700_000_000, 0)}},
+		},
+		files: map[string][]byte{"/home/test/notes.txt": []byte("hello world")},
+	}
+	fake.mu.Lock()
+	fake.sftp = sourceRemote
+	fake.mu.Unlock()
+	state.openSFTP(sourceSession)
+	waitSFTP(t, state, sourceSession, func(view *sftpView) bool { return !view.busy && len(view.rows) == 1 })
+	sourceView := sourceSession.files
+	sourceView.local = false
+
+	destSession, destRemote := secondServer(t, state, world)
+	destView := destSession.files
+	destView.local = false
+	return state, world, sourceSession, sourceView, destSession, destView, sourceRemote, destRemote
+}
+
+func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	runner := &directTestConn{fakeConn: world.conns[0]}
+	runner.streamOut = []string{"100 50% 0:00:02 0 12 3 (xfr#1, to-chk=1/2)"}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	snapshot := destView.transfers[0]
+	if snapshot.Operation != sftpclient.OperationDirectCopy || snapshot.BytesDone != 100 ||
+		snapshot.FilesDone != 1 || snapshot.FilesTotal != 2 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	runner.mu.Lock()
+	probe, input, stream, records := runner.probeCmd, runner.inputCmd, runner.streamCmd, runner.records
+	runner.mu.Unlock()
+	if !strings.Contains(probe, "command -v bash") {
+		t.Fatalf("probe = %q", probe)
+	}
+	if !strings.Contains(input, "mktemp") || !strings.Contains(records, "staging.example.com ") {
+		t.Fatalf("host-key install: cmd %q records %q", input, records)
+	}
+	if !strings.Contains(stream, "rsync -a") || !strings.Contains(stream, "deploy@staging.example.com:") ||
+		!strings.Contains(stream, "/home/test/notes.txt") || !strings.Contains(stream, "UserKnownHostsFile=") {
+		t.Fatalf("rsync command = %q", stream)
+	}
+	// The direct job never touches the destination's SFTP or this computer's disk.
+	destRemote.mu.Lock()
+	_, relayed := destRemote.files["/home/test/notes.txt"]
+	destRemote.mu.Unlock()
+	if relayed {
+		t.Fatal("the direct copy wrote through the destination file panel")
+	}
+	if len(sourceView.outgoingCopies) != 0 || len(state.directCopies) != 0 {
+		t.Fatalf("leases outlived the copy: outgoing %+v fallbacks %d", sourceView.outgoingCopies, len(state.directCopies))
+	}
+}
+
+// A source server without rsync (or without an agent the destination accepts)
+// must fall back to the relayed copy and land the file anyway.
+func TestSFTPDirectCopyFallsBackToRelay(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	trustDestination(t, state, "staging.example.com:22")
+	runner := &directTestConn{fakeConn: world.conns[0], probeFails: true}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		for _, snapshot := range view.transfers {
+			if snapshot.Operation == sftpclient.OperationDirectCopy && snapshot.State == sftpclient.TransferFailed &&
+				view.status == state.messages.SFTPDirectFallback {
+				return true
+			}
+		}
+		return false
+	})
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		for _, snapshot := range view.transfers {
+			if snapshot.Operation == sftpclient.OperationRemoteCopy && snapshot.State == sftpclient.TransferCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	destRemote.mu.Lock()
+	body := string(destRemote.files["/home/test/notes.txt"])
+	destRemote.mu.Unlock()
+	if body != "hello world" {
+		t.Fatalf("fallback file = %q", body)
+	}
+	if len(sourceView.outgoingCopies) != 0 || len(state.directCopies) != 0 {
+		t.Fatalf("leases outlived the fallback: outgoing %+v fallbacks %d", sourceView.outgoingCopies, len(state.directCopies))
+	}
+}
+
+// Without a trusted key for the destination the copy cannot leave this
+// computer on verified terms, so the relayed route is used from the start.
+func TestSFTPDirectCopyNeedsATrustedDestinationKey(t *testing.T) {
+	state, world, _, sourceView, destSession, destView, _, destRemote := twoRemoteViews(t)
+	// No trustDestination call: KnownHostsPath holds nothing for the host.
+	runner := &directTestConn{fakeConn: world.conns[0]}
+	sourceView.transport.use(runner)
+
+	queued, rejected := state.queueRemoteCopies(destView, copySourceFromView(sourceView), "/home/test", "/home/test",
+		[]sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}})
+	if queued != 1 || rejected != 0 {
+		t.Fatalf("queued %d rejected %d", queued, rejected)
+	}
+	waitSFTP(t, state, destSession, func(view *sftpView) bool {
+		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	if destView.transfers[0].Operation != sftpclient.OperationRemoteCopy {
+		t.Fatalf("operation = %v", destView.transfers[0].Operation)
+	}
+	runner.mu.Lock()
+	probe := runner.probeCmd
+	runner.mu.Unlock()
+	if probe != "" {
+		t.Fatalf("an untrusted destination was probed anyway: %q", probe)
+	}
+	destRemote.mu.Lock()
+	body := string(destRemote.files["/home/test/notes.txt"])
+	destRemote.mu.Unlock()
+	if body != "hello world" {
+		t.Fatalf("relayed file = %q", body)
+	}
+}
+
+func TestParseRsyncProgress(t *testing.T) {
+	progress, ok := parseRsyncProgress("1024 25% 0:00:04 250.00kB/s 4096 (xfr#2, to-chk=6/8)")
+	if !ok || progress.BytesDone != 1024 || progress.BytesTotal != 4096 || progress.FilesDone != 2 || progress.FilesTotal != 8 {
+		t.Fatalf("progress = %+v, %t", progress, ok)
+	}
+	progress, ok = parseRsyncProgress("4096 100% 0:00:04 1.00MB/s 4096 (xfr#8, to-chk=0/8)")
+	if !ok || progress.BytesDone != 4096 || progress.BytesTotal != 4096 || progress.FilesDone != 8 || progress.FilesTotal != 8 {
+		t.Fatalf("final progress = %+v, %t", progress, ok)
+	}
+	if _, ok := parseRsyncProgress("sending incremental file list"); ok {
+		t.Fatal("a banner is not progress")
+	}
+}
