@@ -466,3 +466,63 @@ func TestSFTPHistorySidebarNarrowVisual(t *testing.T) {
 		})
 	}
 }
+
+func TestSFTPUpRevealsTheDirectoryJustLeft(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	historyDriverDoubleClick(t, driver, sftpListRowID(t, view.active(), sftpRowIndex(t, view, "docs")))
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	historyDriverClick(t, driver, contextID(hitSFTPUp))
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test" && len(v.prefetching) == 0 })
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	docs := sftpRowIndex(t, view, "docs")
+	if view.selected != docs || !view.rows[docs].selected {
+		t.Fatalf("Up selected row %d, want docs at %d", view.selected, docs)
+	}
+	hitOf(t, driver, sftpListRowID(t, view.active(), docs))
+}
+
+func TestSFTPUpScrollsToTheDirectoryJustLeft(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	const parent = "/long-parent"
+	const child = "zz-tail"
+	entries := make([]os.FileInfo, 0, 81)
+	for i := range 80 {
+		entries = append(entries, workbenchFileInfo{name: fmt.Sprintf("dir-%02d", i), mode: os.ModeDir | 0755})
+	}
+	entries = append(entries, workbenchFileInfo{name: child, mode: os.ModeDir | 0755})
+	remote.mu.Lock()
+	remote.entries[parent] = entries
+	remote.entries[parent+"/"+child] = nil
+	remote.mu.Unlock()
+
+	state.navigateSFTPDirectory(view, parent+"/"+child)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == parent+"/"+child })
+	driver := sftpPathFocusDriver(t, state)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	historyDriverClick(t, driver, contextID(hitSFTPUp))
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == parent })
+	// waitSFTP accepts the result directly; repaint the driver to inspect it.
+	if err := driver.Resize(1401, 900); err != nil {
+		t.Fatal(err)
+	}
+	index := sftpRowIndex(t, view, child)
+	if view.scrollOffset <= 0 || view.selected != index {
+		t.Fatalf("Up did not scroll to the selected directory: offset=%g selected=%d want=%d", view.scrollOffset, view.selected, index)
+	}
+	hitOf(t, driver, sftpListRowID(t, view.active(), index))
+}
