@@ -137,6 +137,7 @@ var TraditionalMessages = Messages{
 		EmptyHint: "上傳或下載檔案後，進度和記錄會顯示在這裡。", EmptyFilteredHint: "試試切換篩選條件，或清空檔名搜尋。",
 		All: "全部", Active: "傳輸中", Waiting: "等待中", Ended: "已結束", Clear: "清空記錄", Remove: "刪除記錄", CancelAll: "全部取消",
 		Upload: "上傳", Download: "下載", RemoteCopy: "遠端複製", To: "到", From: "從", Queued: "排隊中", Running: "傳輸中", Finalizing: "正在收尾", Paused: "已暫停", Completed: "已完成", Failed: "失敗", Canceled: "已取消", Interrupted: "已中斷",
+		FolderFiles: "資料夾傳輸明細", NotTransferred: "未傳輸",
 		InterruptedHint: "連線已中斷；重新連上該主機並開啟檔案面板後，會從斷點繼續傳輸。",
 		SummaryFmt:      "%d 個進行中 · %s/秒", Idle: "目前沒有正在傳輸的任務", ProgressFmt: "%s / %s", FilesFmt: "%d / %d 個檔案", TimeFmt: "%s · 用時 %s",
 		Retry: "重試", Replace: "覆蓋", Resume: "續傳", Skip: "跳過", Conflict: "目標已存在，選擇處理方式：",
