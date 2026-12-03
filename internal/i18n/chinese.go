@@ -424,7 +424,7 @@ var ChineseMessages = Messages{
 	SettingsCloseOnEndClean:                "正常退出时关闭",
 	SettingsCloseOnEndAlways:               "总是关闭",
 	SettingsShare:                          "共享连接",
-	SettingsShareDescription:               "分屏或新开标签时复用连接，不再握手或确认主机密钥。",
+	SettingsShareDescription:               "分屏时复用连接，不再握手或确认主机密钥。",
 	ConnShareRefusedFmt:                    "服务器不再为共享连接打开新的 shell(%v),改为单独连接。",
 	PasswordSave:                           "保存密码",
 	KeyPassphraseSave:                      "保存口令",

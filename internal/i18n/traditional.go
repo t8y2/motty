@@ -424,7 +424,7 @@ var TraditionalMessages = Messages{
 	SettingsCloseOnEndClean:                "正常退出時關閉",
 	SettingsCloseOnEndAlways:               "總是關閉",
 	SettingsShare:                          "共享連線",
-	SettingsShareDescription:               "分割畫面或開新分頁時重複使用連線，不再握手或確認主機金鑰。",
+	SettingsShareDescription:               "分割畫面時重複使用連線，不再握手或確認主機金鑰。",
 	ConnShareRefusedFmt:                    "伺服器不再為共享連線開啟新的 shell(%v),改為單獨連線。",
 	PasswordSave:                           "儲存密碼",
 	KeyPassphraseSave:                      "儲存密碼",

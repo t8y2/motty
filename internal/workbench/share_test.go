@@ -113,18 +113,53 @@ func TestASplitOfAConnectedHostSharesItsConnectionInsteadOfDialing(t *testing.T)
 	}
 }
 
-func TestANewTabOnAConnectedHostSharesToo(t *testing.T) {
+// A new tab of a host another tab is connected to dials its own transport. A
+// bastion binds every channel of a transport to the asset picked on it, so a
+// borrowed one would skip the menu and land on that tab's asset (#2164).
+func TestANewTabOnAConnectedHostDialsItsOwnConnection(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
 	world.connectFirst(t, state)
 
 	state.Click(hitNewTab)
 	clickPickerRow(t, state, state.hosts[0].Label)
-	if len(world.conns) != 1 || len(world.shared) != 1 {
-		t.Fatalf("dials %d, shares %d", len(world.conns), len(world.shared))
+	if len(world.conns) != 2 || len(world.shared) != 0 {
+		t.Fatalf("dials %d, shares %d: a new tab must have its own connection", len(world.conns), len(world.shared))
 	}
-	if len(state.sessions) != 2 || !state.sessions[1].shared {
+	if len(state.sessions) != 2 || state.sessions[1].shared {
 		t.Fatalf("sessions = %+v", state.sessions)
+	}
+}
+
+// A split borrows the transport of the pane it repeats, not the one another tab
+// of the same host dialed: that other tab may sit on a different bastion asset.
+func TestASplitBorrowsThePaneItRepeatsNotAnotherTabs(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+
+	state.Click(hitNewTab)
+	clickPickerRow(t, state, state.hosts[0].Label)
+	second := world.conns[1]
+	second.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+		status.ConnectionGeneration = 2
+		status.HostKey.Fingerprint = "SHA256:test"
+	})
+	state.Wake()
+	if len(world.conns) != 2 || len(world.shared) != 0 {
+		t.Fatalf("dials %d, shares %d before the split", len(world.conns), len(world.shared))
+	}
+	ownerID := state.activeSessionID
+
+	state.Click(hitPaneSplitHorizontal)
+	if len(world.conns) != 2 || len(world.shared) != 1 {
+		t.Fatalf("dials %d, shares %d: the split must borrow the tab it repeats", len(world.conns), len(world.shared))
+	}
+	split, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || split.sharedFrom != ownerID {
+		t.Fatalf("split borrowed from %d, want the pane it split from (%d)", split.sharedFrom, ownerID)
 	}
 }
 
@@ -358,9 +393,9 @@ func TestAChangedEffectiveProxyPolicyNeverSharesTheOldConnection(t *testing.T) {
 			// Host editing updates open tabs for future reconnects, but it cannot
 			// change the transport their live connection already established.
 			state.sessions[0].host = state.hosts[0]
-			state.newHostSession(state.hosts[0])
+			state.Click(hitPaneSplitHorizontal)
 			if len(world.conns) != 2 || len(world.shared) != 0 {
-				t.Fatalf("dials=%d shares=%d", len(world.conns), len(world.shared))
+				t.Fatalf("dials=%d shares=%d: the split borrowed a transport dialed under another proxy policy", len(world.conns), len(world.shared))
 			}
 		})
 	}
@@ -415,9 +450,10 @@ func TestSharingCanBeTurnedOffAndTheChoiceIsKept(t *testing.T) {
 		t.Fatal("the setting did not change")
 	}
 
-	state.newHostSession(state.hosts[0])
+	state.setActiveSection(sectionTerminal)
+	state.Click(hitPaneSplitHorizontal)
 	if len(world.conns) != 2 || len(world.shared) != 0 {
-		t.Fatalf("dials %d, shares %d: with sharing off a tab dials", len(world.conns), len(world.shared))
+		t.Fatalf("dials %d, shares %d: with sharing off a split dials", len(world.conns), len(world.shared))
 	}
 
 	again := newTestState(t, options)
@@ -597,9 +633,7 @@ func TestAnAccountIsSharedOnlyBetweenTheSameAuthentication(t *testing.T) {
 			// change how their live connection already authenticated.
 			state.hosts[0].Auth = next
 			state.sessions[0].host = state.hosts[0]
-			state.Click(hitHosts)
-			state.selectedHostID = state.hosts[0].ID
-			state.newHostSession(state.hosts[0])
+			state.Click(hitPaneSplitHorizontal)
 			if test.wantShares {
 				if len(world.conns) != 1 || len(world.shared) != 1 {
 					t.Fatalf("dials = %d, shares = %d: want the connection lent", len(world.conns), len(world.shared))
@@ -652,9 +686,10 @@ func TestAChangedInteractiveOnlyPolicyNeverSharesTheOldConnection(t *testing.T) 
 				t.Fatalf("the host was not edited: interactive-only %v", state.hosts[0].InteractiveOnly)
 			}
 
-			openHost(state)
+			state.setActiveSection(sectionTerminal)
+			state.Click(hitPaneSplitHorizontal)
 			if len(world.conns) != 2 || len(world.shared) != 0 {
-				t.Fatalf("dials=%d shares=%d: the tab borrowed a transport dialed under the other policy", len(world.conns), len(world.shared))
+				t.Fatalf("dials=%d shares=%d: the split borrowed a transport dialed under the other policy", len(world.conns), len(world.shared))
 			}
 			if world.configs[1].InteractiveOnly != test.next {
 				t.Fatalf("dialed config interactive-only = %v, want %v", world.configs[1].InteractiveOnly, test.next)

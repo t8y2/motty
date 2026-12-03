@@ -1013,18 +1013,19 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 func (state *State) splitWithCurrentHost(axis layoutcore.Axis) {
 	var host Host
 	var directory string
-	repeat := false
+	var repeatFrom uint32
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.activeSection == sectionTerminal && session.host.Address != "" {
-		host, repeat = session.host, true
+		host, repeatFrom = session.host, session.ID
 		directory = session.splitDirectory()
 	}
 	if !state.splitActivePane(axis) {
 		return
 	}
-	if repeat {
+	if repeatFrom != 0 {
 		workspaceID := state.deck.ActiveWorkspace()
 		state.pendingWorkspace, state.pendingPane = workspaceID, state.deck.ActivePane(workspaceID)
 		state.pendingDirectory = directory
+		state.pendingSplitFrom = repeatFrom
 		state.newHostSession(host)
 	}
 	state.save()

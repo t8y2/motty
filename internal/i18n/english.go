@@ -424,7 +424,7 @@ var EnglishMessages = Messages{
 	SettingsCloseOnEndClean:                "Close on clean exit",
 	SettingsCloseOnEndAlways:               "Close always",
 	SettingsShare:                          "Share connections",
-	SettingsShareDescription:               "A split or new tab reuses the connection: no handshake or host-key check.",
+	SettingsShareDescription:               "A split reuses the connection: no handshake or host-key check.",
 	ConnShareRefusedFmt:                    "The server would not open another shell on the shared connection (%v). Connecting separately.",
 	PasswordSave:                           "Save password",
 	KeyPassphraseSave:                      "Save passphrase",

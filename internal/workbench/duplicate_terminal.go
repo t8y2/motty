@@ -17,7 +17,7 @@ func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	// 创建会话可能重新分配 sessions，提前复制源信息。
-	host, directory := session.host, session.splitDirectory()
+	host, directory, sourceID := session.host, session.splitDirectory(), session.ID
 	title, custom := session.Title, session.customTitle
 	balanced := state.duplicateTerminalUsesGrid(workspaceID)
 	previousPane := state.deck.ActivePane(workspaceID)
@@ -57,6 +57,7 @@ func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 	state.refreshWorkspaceViews()
 	state.pendingWorkspace, state.pendingPane = workspaceID, created
 	state.pendingDirectory = directory
+	state.pendingSplitFrom = sourceID
 	if copied := state.newHostSession(host); copied != nil && custom {
 		state.renameSession(copied, title)
 		copied.customTitle = true

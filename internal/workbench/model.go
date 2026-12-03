@@ -379,6 +379,11 @@ type Session struct {
 	// refuses the borrowed shell, the tab connects on its own and asks that tab
 	// for the password it was let in with, so the same account is not typed twice.
 	sharedFrom uint32
+	// splitFrom is the pane this one was split from. A split repeats the shell
+	// beside it, so it borrows that pane's transport; every other session dials
+	// its own, since a bastion binds a transport to the asset picked on it and
+	// another tab of the same host must still see the menu.
+	splitFrom uint32
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword
