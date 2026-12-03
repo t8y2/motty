@@ -44,7 +44,7 @@ func newCompletionWorldWith(t *testing.T, integrated bool) *completionWorld {
 	// the automatic list set the list mode themselves.
 	state.history.suggestOff, state.history.inlineOff = false, false
 	shell.onWrite = func(p []byte) {
-		shell.say(strings.ReplaceAll(string(p), "\r", "\r\n"))
+		shell.say(completionShellEcho(string(p)))
 	}
 	session := &state.sessions[0]
 	if !state.ActivatePane(session.ID) {
@@ -63,6 +63,24 @@ func newCompletionWorldWith(t *testing.T, integrated bool) *completionWorld {
 	state.completion.catalog = catalog
 	w.session = &state.sessions[0]
 	return w
+}
+
+// completionShellEcho is what a shell shows for the keys it accepts: an erase
+// key removes the character before the cursor, as readline and zle do, and
+// Enter starts a new row.
+func completionShellEcho(text string) string {
+	var out strings.Builder
+	for _, r := range text {
+		switch r {
+		case '\x7f', '\b':
+			out.WriteString("\b \b")
+		case '\r':
+			out.WriteString("\r\n")
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }
 
 // tick passes the recorder's quiet window, as typing after a prompt does.
@@ -402,7 +420,7 @@ func TestWindowConfigKeepsCompletionBeforeTheTerminal(t *testing.T) {
 	}
 }
 
-func TestCompletionKeysCloseOrMoveWithoutTyping(t *testing.T) {
+func TestCompletionKeysMoveStepAndClose(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.type_("git s")
 	w.state.openCompletions()
@@ -417,28 +435,290 @@ func TestCompletionKeysCloseOrMoveWithoutTyping(t *testing.T) {
 		t.Fatalf("selected %d", w.state.completion.list.selected)
 	}
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
 	if w.state.completion.list.selected != 0 || w.shell.typed() != before {
 		t.Fatal("movement typed or did not move")
 	}
 
-	// Tab closes the list and forwards exactly one Tab to the shell.
+	// Tab fills the selected row in and keeps the list for the next step.
+	first := w.state.completion.list.candidates[0].Insert
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
-	if w.state.completion.list.active {
-		t.Fatal("Tab left the list open")
+	w.state.Wake()
+	if !w.state.completion.list.active {
+		t.Fatal("Tab closed the list")
 	}
-	if got := w.shell.typed(); got != before+"\t" {
-		t.Fatalf("Tab typed %q", got)
+	if got := w.shell.typed(); got != before+first {
+		t.Fatalf("Tab typed %q, want %q", got, before+first)
 	}
 
-	// Escape closes it without sending anything.
-	w.state.openCompletions()
-	if !w.state.completion.list.active {
-		t.Fatal("the list did not reopen")
-	}
+	// Escape closes it without typing again.
 	before = w.shell.typed()
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
 	if w.state.completion.list.active || w.shell.typed() != before {
 		t.Fatal("Escape typed or left the list open")
+	}
+
+	// With the list closed, Tab is the shell's again.
+	before = w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.shell.typed(); got != before+"\t" {
+		t.Fatalf("Tab on a closed list typed %q", got)
+	}
+}
+
+// Tab steps through the open list one row at a time: each press replaces the
+// previous row's text, Shift+Tab goes back, and Enter runs what the line holds
+// once a row is on it.
+func TestCompletionTabStepsThroughCandidates(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.type_("docker s")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) < 3 {
+		t.Fatalf("docker s offered %d candidates", len(list.candidates))
+	}
+	rows := append([]completion.Candidate(nil), list.candidates...)
+	base := w.line(t)
+
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if !list.active || list.selected != 0 {
+		t.Fatalf("first Tab: active=%v selected=%d", list.active, list.selected)
+	}
+	if got, want := w.line(t), base+rows[0].Insert; got != want {
+		t.Fatalf("first Tab line %q, want %q", got, want)
+	}
+
+	// The arrows follow the highlight while the row is on the line.
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got, want := w.line(t), base+rows[1].Insert; got != want {
+		t.Fatalf("Down line %q, want %q", got, want)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got, want := w.line(t), base+rows[0].Insert; got != want {
+		t.Fatalf("Up line %q, want %q", got, want)
+	}
+
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got, want := w.line(t), base+rows[1].Insert; got != want {
+		t.Fatalf("second Tab line %q, want %q", got, want)
+	}
+
+	// Shift+Tab replaces the row rather than appending to it.
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierShift, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got, want := w.line(t), base+rows[0].Insert; got != want {
+		t.Fatalf("Shift+Tab line %q, want %q", got, want)
+	}
+
+	// Enter runs the line now that a row is on it.
+	before := w.shell.typed()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	if list.active {
+		t.Fatal("Enter left the list open")
+	}
+	if got := w.shell.typed(); got != before+"\r" {
+		t.Fatalf("Enter typed %q after %q", got, before)
+	}
+}
+
+// Shift+Tab starts the cycle at the last row when no row is on the line yet.
+func TestCompletionShiftTabStartsAtTheLastCandidate(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.type_("git s")
+	w.state.openCompletions()
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) < 2 {
+		t.Fatalf("the shortcut did not open the list: %+v", list.candidates)
+	}
+	last := list.candidates[len(list.candidates)-1]
+	base := w.line(t)
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierShift, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got, want := w.line(t), base+last.Insert; got != want {
+		t.Fatalf("line %q, want %q", got, want)
+	}
+}
+
+// Clicking a row after a Tab replaces the row Tab typed instead of appending a
+// second suffix to it.
+func TestCompletionClickAfterTabReplacesTheRow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true
+	w.type_("docker s")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) < 3 {
+		t.Fatalf("docker s offered %d candidates", len(list.candidates))
+	}
+	base := w.line(t)
+	rows := append([]completion.Candidate(nil), list.candidates...)
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	w.state.Click(hitCompletionList.At(2))
+	w.state.Wake()
+	if got, want := w.line(t), base+rows[2].Insert; got != want {
+		t.Fatalf("click line %q, want %q", got, want)
+	}
+	if list.active {
+		t.Fatal("the click left the list open")
+	}
+}
+
+// A quick command that only opens the send flow has no text to type, so a Tab
+// cycle steps over it to the first row it can put on the line.
+func TestCompletionTabSkipsAQuickCommandSendRow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippets.list = []snippet{
+		{Name: "Deploy broken", Command: "git log\nstatus"},
+		{Name: "Deploy prod", Command: "deploy --now"},
+	}
+	w.type_("Deplo")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	send := -1
+	for index, candidate := range list.candidates {
+		if candidate.SnippetSend {
+			send = index
+		}
+	}
+	if send < 0 {
+		t.Fatalf("the untypable quick command has no send row: %+v", list.candidates)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.line(t); got != "deploy --now" {
+		t.Fatalf("line %q, want the typable row's command", got)
+	}
+	if list.selected == send || !list.active {
+		t.Fatalf("Tab selected the send row (%d) or closed the list", list.selected)
+	}
+}
+
+// A click on a send row after a Tab still opens the quick command flow: the row
+// replaces the text Tab typed instead of adding to it.
+func TestCompletionClickAfterTabOnASendRowOpensTheSendFlow(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippetSend.target = sendChosen
+	w.state.snippets.list = []snippet{
+		{Name: "Deploy broken", Command: "git log\nstatus"},
+		{Name: "Deploy prod", Command: "deploy --now"},
+	}
+	w.type_("Deplo")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	send := -1
+	for index, candidate := range list.candidates {
+		if candidate.SnippetSend {
+			send = index
+		}
+	}
+	if send < 0 {
+		t.Fatalf("the untypable quick command has no send row: %+v", list.candidates)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	before := w.shell.typed()
+	w.state.Click(hitCompletionList.At(send))
+	w.state.Wake()
+	if got := w.shell.typed(); got != before+"\x15" {
+		t.Fatalf("click typed %q, want the line clear after %q", got, before)
+	}
+	if list.active {
+		t.Fatal("the completion list stayed open")
+	}
+	if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
+		t.Fatal("the quick command send flow did not open")
+	}
+}
+
+// A unique answer still takes Tab: the row is filled in and the list stays up
+// for Enter (issue #2155).
+func TestCompletionTabFillsASingleCandidate(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true
+	w.type_("docker sy")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	if len(list.candidates) != 1 || list.candidates[0].Text != "system" {
+		t.Fatalf("docker sy = %+v", list.candidates)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.line(t); got != "docker system" {
+		t.Fatalf("line %q", got)
+	}
+	if !list.active {
+		t.Fatal("the list closed after filling its only row")
+	}
+}
+
+// Off stops the automatic list, not the shortcut's: Tab steps through the list
+// the user asked for and its rows can be accepted.
+func TestCompletionTabStepsThroughTheShortcutListUnderOff(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.suggestOff, w.state.history.inlineOff = true, true
+	w.type_("git s")
+	w.state.openCompletions()
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) == 0 {
+		t.Fatal("the shortcut did not open the list")
+	}
+	base := w.line(t)
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got, want := w.line(t), base+list.candidates[0].Insert; got != want {
+		t.Fatalf("line %q, want %q", got, want)
+	}
+}
+
+// The shortcut's list can be accepted under Off as well: closing it used to
+// drop the grant that made the list readable, so a row was never typed.
+func TestCompletionShortcutListAcceptsUnderOff(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.suggestOff, w.state.history.inlineOff = true, true
+	w.type_("git s")
+	w.state.openCompletions()
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) < 2 {
+		t.Fatalf("the shortcut did not open the list: %+v", list.candidates)
+	}
+	index := 1
+	insert := list.candidates[index].Insert
+	before := w.shell.typed()
+	w.state.Click(hitCompletionList.At(index))
+	w.state.Wake()
+	if got, want := w.shell.typed(), before+insert; got != want {
+		t.Fatalf("click typed %q, want %q", got, want)
+	}
+}
+
+// Typing over a Tab row ends the cycle; the list answers the new line.
+func TestCompletionTypingAfterTabEndsTheCycle(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true
+	w.type_("docker s")
+	waitCompletionList(t, w)
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	w.type_("x")
+	for index := 0; index < 10; index++ {
+		w.state.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	if got := w.line(t); got != "docker scanx" {
+		t.Fatalf("line %q", got)
+	}
+	if w.state.completion.list.cycle.active {
+		t.Fatal("the cycle outlived the typed character")
 	}
 }
 

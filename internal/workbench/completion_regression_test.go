@@ -405,20 +405,22 @@ func TestCompletionAutoListDoesNotHijackHistoryNavigation(t *testing.T) {
 		t.Fatal("typing after history recall did not resume automatic completion")
 	}
 
-	// Tab hands completion to the shell and holds the automatic list closed on
-	// the shell's echoed expansion until the user types again.
-	w.shell.onWrite = func(p []byte) {
-		if string(p) == "\t" {
-			w.shell.say("docs/")
-			return
-		}
-		w.shell.say(string(p))
+	// Tab takes the automatic path list's first row and keeps the list, so the
+	// shell never receives the key for its own expansion (#2155).
+	list := &w.state.completion.list
+	if !list.active || len(list.candidates) == 0 {
+		t.Fatalf("no automatic path list: %+v", listTexts(w))
 	}
+	insert := list.candidates[0].Insert
+	before := w.shell.typed()
 	w.tick()
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
 	w.state.Wake()
-	if w.state.completion.list.active {
-		t.Fatalf("automatic list reopened on shell Tab completion echo: %+v", listTexts(w))
+	if got, want := w.shell.typed(), before+insert; got != want {
+		t.Fatalf("Tab typed %q, want %q", got, want)
+	}
+	if !list.active {
+		t.Fatal("Tab closed the automatic path list")
 	}
 }
 

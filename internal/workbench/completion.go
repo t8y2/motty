@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -188,6 +189,9 @@ type completionUI struct {
 	// accepting covers the synchronous revalidation and drain of an acceptance,
 	// which reads output before the hold is set.
 	accepting bool
+	// typingCycle marks a Tab step's own keys while they are written, so the
+	// terminal's input hook does not take them for the user typing over the row.
+	typingCycle bool
 	// manual is set while a list the shortcut opened under Off is on screen: the
 	// data it needs is loaded then, although the automatic modes load it at start.
 	manual bool
@@ -261,6 +265,9 @@ type completionPopup struct {
 	// as if a choice was already made.
 	selected int
 	top      int
+	// cycle is the Tab cycle the list is in, if any: the candidates stay those
+	// of the line the list opened on, while the prompt follows the row.
+	cycle completionCycle
 	// The page Popover that carries the list: open is its visibility, kept
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open list allocates no closures.
@@ -270,6 +277,49 @@ type completionPopup struct {
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
 	visibleRows int
+}
+
+// completionCycle is the state of a list the user steps through with Tab. The
+// rows stay the ones base was matched against: each step replaces the previous
+// row's text on the prompt line with the next row's, so the menu keeps a stable
+// set of choices while the line follows it. Enter then runs the line, as it
+// does in a shell's own completion menu.
+type completionCycle struct {
+	active bool
+	base   string
+	index  int
+	line   string
+}
+
+// completionCycleLine is what typing one row leaves on the prompt. A row that
+// names a label rather than continuing the line replaces it whole.
+func completionCycleLine(base string, candidate completion.Candidate) string {
+	if candidate.ReplaceLine {
+		return candidate.Insert
+	}
+	return base + candidate.Insert
+}
+
+// completionTypableRow reports whether a row puts text on the line. A send row
+// opens the quick command's send flow instead, so a Tab cycle steps over it.
+func completionTypableRow(candidate completion.Candidate) bool {
+	return candidate.Insert != ""
+}
+
+// completionTypableRowNear finds the first typable row at or after index in the
+// direction step, wrapping once. ok is false when the list has none.
+func completionTypableRowNear(candidates []completion.Candidate, index, step int) (int, bool) {
+	n := len(candidates)
+	if n == 0 || step == 0 {
+		return 0, false
+	}
+	for moved := 0; moved < n; moved++ {
+		at := ((index+moved*step)%n + n) % n
+		if completionTypableRow(candidates[at]) {
+			return at, true
+		}
+	}
+	return 0, false
 }
 
 // completionCatalog only reads a prepared snapshot. Wake owns background work;
@@ -690,7 +740,15 @@ func (state *State) completionReady(session *Session) bool {
 	if session == nil || session.term == nil || session.host.NoHistory {
 		return false
 	}
-	return session.term.suggestionPending == nil && !session.term.preedit.Composing
+	// A Tab cycle keeps its list while the row it just typed is still echoing:
+	// the row is expected to be pending there, and hiding or closing the list
+	// would make the menu blink on every press.
+	pending := session.term.suggestionPending != nil
+	cycling := state.completion.list.active && state.completion.list.cycle.active && state.completion.list.sessionID == session.ID
+	if pending && !cycling {
+		return false
+	}
+	return !session.term.preedit.Composing
 }
 
 // completionScreenPrompt is the prompt proof for a shell that reports no
@@ -738,6 +796,11 @@ func (state *State) attachCompletion(session *Session) {
 		return ok && state.completionFeed(owner)
 	}
 	t.completionInput = func(input []byte) {
+		if state.completion.typingCycle {
+			// A Tab step wrote these bytes; the list keeps the row it typed
+			// and its next press steps from there.
+			return
+		}
 		if completionEndsInput(input) {
 			if state.completion.autoHold == nil {
 				state.completion.autoHold = completionAutoHolds{}
@@ -753,6 +816,9 @@ func (state *State) attachCompletion(session *Session) {
 		if !list.active || list.sessionID != sessionID {
 			return
 		}
+		// Typing over a row ends the Tab cycle: the echo rebuilds the list for
+		// what the user is typing now.
+		list.cycle = completionCycle{}
 		// An automatic list follows the line: a typed character filters it and
 		// the echo rebuilds it. Everything an explicit list does, it still does.
 		if list.auto {
@@ -870,6 +936,9 @@ func (state *State) completionRebuild(session *Session) {
 		state.closeCompletionList()
 		return
 	}
+	// A rebuild is always for a line the cycles above do not hold any more: the
+	// rows a rebuild computes belong to this line, not to the cycle's base.
+	list.cycle = completionCycle{}
 	var candidates []completion.Candidate
 	var loading bool
 	if list.auto {
@@ -941,6 +1010,18 @@ func (state *State) completionRefresh(session *Session) {
 	if !ok {
 		state.closeCompletionList()
 		return
+	}
+	if list.cycle.active {
+		// The row the cycle typed is on the line, or still being echoed: the
+		// cycle's rows stay valid. Anything else is the line moving under the
+		// cycle, and the ordinary rebuild below takes the list back.
+		if line == list.cycle.line {
+			return
+		}
+		if strings.HasPrefix(list.cycle.line, line) && session.term.suggestionPending != nil {
+			return
+		}
+		list.cycle = completionCycle{}
 	}
 	if line == list.line && !list.loading {
 		return
@@ -1269,6 +1350,13 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			state.closeCompletionList()
 			return gfx.EventResult{}, false
 		}
+		if list.cycle.active {
+			// Tab has already put a completion on the line: Enter runs it,
+			// like the shell's own completion menu, instead of typing the row
+			// a second time.
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		if list.auto && list.selected < 0 {
 			// The automatic menu is a filter, not the line: Enter runs what was
 			// typed. An arrow key chooses a row and makes Enter accept it.
@@ -1279,41 +1367,94 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		state.acceptCompletion(session)
 		return handled, true
 	case gfx.KeyTab:
-		if event.Modifiers != 0 {
+		if event.Modifiers&^gfx.ModifierShift != 0 {
 			return gfx.EventResult{}, false
 		}
-		state.closeCompletionList()
-		return gfx.EventResult{}, false
+		if event.Repeat {
+			return handled, true
+		}
+		session.term.noteAcceptedKey(event)
+		step := 1
+		if event.Modifiers&gfx.ModifierShift != 0 {
+			step = -1
+		}
+		if !state.completionStep(session, step) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
+		return handled, true
 	case gfx.KeyUp:
 		if event.Modifiers != 0 {
 			return gfx.EventResult{}, false
 		}
 		session.term.noteAcceptedKey(event)
+		if state.completionCycleEchoing(session) {
+			return handled, true
+		}
 		state.completionMove(-1)
+		if !state.completionFollowSelection(session, -1) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		return handled, true
 	case gfx.KeyDown:
 		if event.Modifiers != 0 {
 			return gfx.EventResult{}, false
 		}
 		session.term.noteAcceptedKey(event)
+		if state.completionCycleEchoing(session) {
+			return handled, true
+		}
 		state.completionMove(1)
+		if !state.completionFollowSelection(session, 1) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		return handled, true
 	case gfx.KeyPageUp:
 		session.term.noteAcceptedKey(event)
+		if state.completionCycleEchoing(session) {
+			return handled, true
+		}
 		state.completionMove(-completionRows)
+		if !state.completionFollowSelection(session, -1) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		return handled, true
 	case gfx.KeyPageDown:
 		session.term.noteAcceptedKey(event)
+		if state.completionCycleEchoing(session) {
+			return handled, true
+		}
 		state.completionMove(completionRows)
+		if !state.completionFollowSelection(session, 1) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		return handled, true
 	case gfx.KeyHome:
 		session.term.noteAcceptedKey(event)
+		if state.completionCycleEchoing(session) {
+			return handled, true
+		}
 		list.selected, list.top = 0, 0
+		if !state.completionFollowSelection(session, 1) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		return handled, true
 	case gfx.KeyEnd:
 		session.term.noteAcceptedKey(event)
+		if state.completionCycleEchoing(session) {
+			return handled, true
+		}
 		list.selected = len(list.candidates) - 1
 		list.clamp()
+		if !state.completionFollowSelection(session, -1) {
+			state.closeCompletionList()
+			return gfx.EventResult{}, false
+		}
 		return handled, true
 	}
 	return gfx.EventResult{}, false
@@ -1366,12 +1507,134 @@ func (state *State) completionMove(delta int) {
 	list.clamp()
 }
 
+// completionCycleEchoing reports whether the row a Tab step typed is still
+// echoing. A key must not move past a row the prompt has not shown yet.
+func (state *State) completionCycleEchoing(session *Session) bool {
+	list := &state.completion.list
+	return list.cycle.active && session.term.suggestionPending != nil
+}
+
+// completionStep types the next row of the open list on the prompt line, one
+// row per Tab. delta is +1 for Tab and -1 for Shift+Tab; the cycle wraps. The
+// list keeps the rows it was built with, because the prompt line no longer
+// matches the word those rows answer.
+//
+// It reports whether the key stayed with the list. false means the session can
+// no longer prove this line; the caller closes the list and lets Tab reach the
+// shell, which is what Tab meant before the list opened.
+func (state *State) completionStep(session *Session, delta int) bool {
+	list := &state.completion.list
+	if !list.active || len(list.candidates) == 0 {
+		return false
+	}
+	if state.completionCycleEchoing(session) {
+		// The row just typed has not been shown yet; keep this press for a
+		// moment instead of stepping from a line the user cannot see.
+		return true
+	}
+	t := session.term
+	line, ok := t.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
+	if !ok || cmdhistory.Secret(line) {
+		return false
+	}
+	base, start := line, 0
+	switch {
+	case list.cycle.active && line == list.cycle.line:
+		base, start = list.cycle.base, list.cycle.index+delta
+	case list.selected >= 0 && delta < 0:
+		// The shortcut's list starts on its first row; Shift+Tab steps back
+		// from it, as it would from any highlighted row.
+		base, start = line, list.selected-1
+	case list.selected >= 0:
+		base, start = line, list.selected
+	case delta < 0:
+		base, start = line, len(list.candidates)-1
+	}
+	index, ok := completionTypableRowNear(list.candidates, start, delta)
+	if !ok {
+		return false
+	}
+	return state.completionTypeRow(session, list, index, base, line)
+}
+
+// completionFollowSelection types the typable row the arrows moved to once a
+// Tab cycle has a row on the line, so the highlight and the prompt agree. Rows
+// that only open the quick command flow are stepped over. It reports whether
+// the list may keep the key.
+func (state *State) completionFollowSelection(session *Session, step int) bool {
+	list := &state.completion.list
+	if !list.cycle.active || state.completionCycleEchoing(session) {
+		return true
+	}
+	index, ok := completionTypableRowNear(list.candidates, list.selected, step)
+	if !ok {
+		return false
+	}
+	list.selected = index
+	return state.completionTypeRow(session, list, index, list.cycle.base, list.cycle.line)
+}
+
+// completionTypeRow writes the row at index onto the prompt line, replacing
+// what the previous row of the same cycle put there, without accepting the
+// line. base is the line the rows were matched against; current is the line the
+// prompt shows now.
+//
+// It revalidates the session and the line exactly as accepting does: a row is
+// only typed when the prompt still belongs to the list's snapshot. It reports
+// true when the row is on the line (or already was) and the list may step on.
+func (state *State) completionTypeRow(session *Session, list *completionPopup, index int, base, current string) bool {
+	if index < 0 || index >= len(list.candidates) {
+		return false
+	}
+	candidate := list.candidates[index]
+	if !completionRowSafe(candidate) {
+		return false
+	}
+	target := completionCycleLine(base, candidate)
+	if len(target) > cmdhistory.MaxCommand || strings.IndexFunc(target, unicode.IsControl) >= 0 {
+		return false
+	}
+	owner := state.suggestionOwner(state.captureSuggestion(session, current))
+	if owner == nil || !state.completionEligible(owner) {
+		return false
+	}
+	if edit := completionLineEdit(current, target, owner.term.backspace.byte()); edit != nil {
+		state.completion.typingCycle = true
+		accepted := owner.term.sendInput(edit, false, true)
+		state.completion.typingCycle = false
+		if !accepted {
+			return false
+		}
+		owner.term.suggestionPending = &suggestionEcho{line: target, token: owner.term.folderToken, epoch: owner.term.inputGuard.epoch}
+	}
+	list.cycle = completionCycle{active: true, base: base, index: index, line: target}
+	list.selected = index
+	list.suggestionSnapshot = state.captureSuggestion(owner, target)
+	list.clamp()
+	return true
+}
+
 // acceptCompletion appends the selected suffix, or types the whole line of a row
 // that named the typed text. Before typing it drains queued output and rechecks
 // the session, terminal, prompt version and line the list was built from; a
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
 	list := state.completion.list
+	if list.cycle.active {
+		send := list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend
+		if !send {
+			// Tab has already put a row on the line: a click replaces that row
+			// with the chosen one instead of appending a second suffix to it.
+			ok := state.completionTypeRow(session, &list, list.selected, list.cycle.base, list.cycle.line)
+			state.closeCompletionList()
+			if ok {
+				state.completionHold(session, list.auto)
+			}
+			return
+		}
+		// A send row has no text of its own: the ordinary acceptance below
+		// clears the line and opens the quick command flow.
+	}
 	state.closeCompletionList()
 	// Revalidating drains output, and that pump may try to open the automatic
 	// menu again for a line that has not changed yet.
@@ -1409,14 +1672,19 @@ func (state *State) acceptCompletion(session *Session) {
 	default:
 		state.sendSuggestion(session, candidate.Insert, candidate.FromCatalog)
 	}
-	if list.auto {
-		// The echo of the suffix must not reopen the menu before the next key:
-		// that would put a menu under the Enter that runs the finished line.
-		if state.completion.autoHold == nil {
-			state.completion.autoHold = completionAutoHolds{}
-		}
-		state.completion.autoHold.add(session.ID)
+	state.completionHold(session, list.auto)
+}
+
+// completionHold keeps an automatic list from reopening on the echo of an
+// accepted row: a menu under the next key would take it.
+func (state *State) completionHold(session *Session, auto bool) {
+	if !auto {
+		return
 	}
+	if state.completion.autoHold == nil {
+		state.completion.autoHold = completionAutoHolds{}
+	}
+	state.completion.autoHold.add(session.ID)
 }
 
 // clickCompletion handles the list's controls.

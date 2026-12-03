@@ -12,6 +12,8 @@ type CompletionMessages struct {
 	KeysAccept            string
 	KeysAcceptWord        string
 	KeysSelect            string
+	KeysCycle             string
+	KeysCycleDescription  string
 	KeysInsert            string
 	KeysInsertDescription string
 	KeysClose             string
