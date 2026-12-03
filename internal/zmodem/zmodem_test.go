@@ -862,3 +862,28 @@ func TestABurstOfZRPOSAtEOFResendsOnce(t *testing.T) {
 		t.Fatalf("ZRPOS burst at EOF produced ZDATA headers %v, want %v", got, want)
 	}
 }
+
+// A hex header that carries no data leaves nothing for a later resync to
+// consume: after a timeout the first byte of the resent data is data, not part
+// of that header's trailer.
+func TestATimeoutResyncKeepsTheFirstDataByteAfterAHeaderWithoutData(t *testing.T) {
+	var p parser
+	var got event
+	// The header completes on its last hex digit; stop there, before the
+	// trailer bytes are read.
+	header := appendHexHeader(nil, zEOF, positionBytes(0))
+	for _, b := range header[:len(header)-3] {
+		got = p.step(b)
+	}
+	if got != evHeader {
+		t.Fatalf("hex header not parsed: %v", got)
+	}
+	p.resyncData(false)
+	payload := []byte("\r\nhello")
+	for _, b := range appendSubpacket(nil, payload, zcrcw, false, false) {
+		got = p.step(b)
+	}
+	if got != evData || !bytes.Equal(p.data, payload) {
+		t.Fatalf("got event %v data %q, want %q", got, p.data, payload)
+	}
+}

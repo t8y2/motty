@@ -76,6 +76,14 @@ func (p *parser) wantData(wide bool) {
 	p.state = stData
 }
 
+// resyncData is wantData for a caller that is not answering a header it just
+// read, such as a timeout. A hex header's trailer, if still pending, belongs to
+// that header and not to the data that follows the resync.
+func (p *parser) resyncData(wide bool) {
+	p.hexTrailer = false
+	p.wantData(wide)
+}
+
 // step takes one byte and reports what it completed, if anything.
 func (p *parser) step(b byte) event {
 	p.hexTrailer = false
