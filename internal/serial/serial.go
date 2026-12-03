@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,10 +137,19 @@ const (
 	maxPendingInput = 4 << 20
 )
 
+// device is the open port behind a session. Stop ends a blocked read and refuses
+// new I/O without waiting for the driver; Close releases the port, which may wait
+// as long as the driver does.
+type device interface {
+	io.ReadWriteCloser
+	Stop()
+}
+
 // Session is an open port with a reader and a writer behind it. Output is
 // drained by the window thread and input is queued without blocking it.
 type Session struct {
-	port   io.ReadWriteCloser
+	port   device
+	device string // where the port was opened, for errors that name it
 	notify func()
 	done   chan struct{}
 
@@ -166,11 +176,11 @@ func Start(config Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSession(port, config.Notify), nil
+	return newSession(port, config.Device, config.Notify), nil
 }
 
-func newSession(port io.ReadWriteCloser, notify func()) *Session {
-	session := &Session{port: port, notify: notify, done: make(chan struct{}), input: make(chan []byte, 256)}
+func newSession(port device, path string, notify func()) *Session {
+	session := &Session{port: port, device: path, notify: notify, done: make(chan struct{}), input: make(chan []byte, 256)}
 	session.space = sync.NewCond(&session.mu)
 	go session.readLoop()
 	go session.writeLoop()
@@ -240,12 +250,16 @@ func (session *Session) readLoop() {
 		}
 	}
 	session.mu.Lock()
-	if !session.closed && !errors.Is(failure, io.EOF) {
-		session.err = failure
+	// A writer that failed first has the better reason: it says what was being
+	// done when the port stopped working.
+	if session.err == nil && !session.closed && !errors.Is(failure, io.EOF) {
+		session.err = &os.PathError{Op: "read", Path: session.device, Err: failure}
 	}
 	session.finished = true
 	session.mu.Unlock()
 	session.space.Broadcast()
+	// Releasing the port is the reader's, not Close's: the driver may hold the
+	// close for as long as it likes, and Close is called from the window thread.
 	session.port.Close()
 	close(session.done)
 	session.wake()
@@ -259,12 +273,35 @@ func (session *Session) writeLoop() {
 			session.pending -= len(data)
 			session.mu.Unlock()
 			if _, err := session.port.Write(data); err != nil {
+				// A port that refuses a write cannot take the rest of them
+				// either. End the session with the reason instead of leaving a
+				// tab that still looks connected and silently drops typing.
+				session.fail(&os.PathError{Op: "write", Path: session.device, Err: err})
 				return
 			}
 		case <-session.done:
 			return
 		}
 	}
+}
+
+// fail ends the session because the port itself failed, recording why. Stopping
+// the port ends the reader's blocked read; the reader then releases the port, so
+// the descriptor is never freed under a read still using it.
+func (session *Session) fail(err error) {
+	session.mu.Lock()
+	if session.closed || session.finished {
+		session.mu.Unlock()
+		return
+	}
+	if session.err == nil {
+		session.err = err
+	}
+	// Refuse further input at once: no writer is left to take it.
+	session.finished = true
+	session.mu.Unlock()
+	session.space.Broadcast()
+	session.port.Stop()
 }
 
 // Drain appends the output received since the last call to dst. It never blocks.
@@ -315,13 +352,20 @@ func (session *Session) Err() error {
 	return session.err
 }
 
-// Close ends the session and releases the port.
+// Close ends the session without waiting for the device. Letting go of a port
+// can take as long as the driver does — a Bluetooth serial port holds close(2)
+// for the whole time its link takes to drop — and this is called from the window
+// thread, so the reader releases the port once its read returns.
 func (session *Session) Close() {
 	session.mu.Lock()
+	if session.closed {
+		session.mu.Unlock()
+		return
+	}
 	session.closed = true
 	session.mu.Unlock()
 	session.space.Broadcast()
-	session.port.Close()
+	session.port.Stop()
 }
 
 // Kind reports that this is a raw terminal, not a known shell. A serial line may

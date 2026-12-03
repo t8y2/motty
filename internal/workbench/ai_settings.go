@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
 	"motty/internal/ai/probe"
@@ -601,6 +602,7 @@ func (state *State) aiDialogClick(id gfx.ID) {
 		case hitAISetConfirmAction:
 			if state.aiPut(agentModeSetting, AgentModeAllowAll) {
 				state.aiCloseDialog()
+				state.aiAgentModeChanged()
 			}
 		}
 	case aiDialogProbe:
@@ -1168,7 +1170,7 @@ func (state *State) aiDeleteProvider(id string) {
 // excluding non-chat models.
 func (state *State) aiModelsOf(providerID string) (total, enabled int) {
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && probe.IsChatOrReasoningModel(model.Name) {
+		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
 			total++
 			if model.Enabled {
 				enabled++
@@ -1178,17 +1180,20 @@ func (state *State) aiModelsOf(providerID string) (total, enabled int) {
 	return total, enabled
 }
 
-// aiModelMatchesQuery reports whether model matches the normalized search query,
-// including the localized display label for CLI default models.
-func (state *State) aiModelMatchesQuery(isCLI bool, model store.Model, query string) bool {
-	if query == "" {
-		return true
-	}
-	label := model.Name
+// aiModelLabel names a model for display while its ID stays in Model.Name.
+func (state *State) aiModelLabel(isCLI bool, model store.Model) string {
 	if isCLI && model.Name == "default" {
-		label = state.messages.AISettings.CLIDefaultModel
+		return state.messages.AISettings.CLIDefaultModel
 	}
-	return aiModelMatchesSearch(model.Name, label, query)
+	if model.DisplayName != "" {
+		return model.DisplayName
+	}
+	return model.Name
+}
+
+// aiModelMatchesQuery searches both the ID and the label.
+func (state *State) aiModelMatchesQuery(isCLI bool, model store.Model, query string) bool {
+	return query == "" || aiModelMatchesSearch(model.Name, state.aiModelLabel(isCLI, model), query)
 }
 
 // aiModelCounts reports the total, available, failed and enabled model counts
@@ -1201,7 +1206,7 @@ func (state *State) aiModelCounts(providerID string) (total, available, failed, 
 		isCLI = store.IsCLIKind(provider.Kind)
 	}
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && probe.IsChatOrReasoningModel(model.Name) {
+		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
 			if !state.aiModelMatchesQuery(isCLI, model, query) {
 				continue
 			}
@@ -1225,7 +1230,7 @@ func (state *State) aiModelCounts(providerID string) (total, available, failed, 
 func (state *State) aiAllChatModels(providerID string) []store.Model {
 	var list []store.Model
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && probe.IsChatOrReasoningModel(model.Name) {
+		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
 			list = append(list, model)
 		}
 	}
@@ -1237,7 +1242,7 @@ func (state *State) aiFilteredModels(providerID string) []store.Model {
 
 	var base []store.Model
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && probe.IsChatOrReasoningModel(model.Name) {
+		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
 			base = append(base, model)
 		}
 	}
@@ -1523,8 +1528,8 @@ func (state *State) aiFetchModels() {
 	cfg.fetch, cfg.fetched, cfg.fetchErr, cfg.modelErr = fetch, false, "", ""
 	key := provider.APIKey
 	go func() {
-		names, err := client.Models(ctx)
-		state.aiPost(func(s *State) { s.aiFetchDone(fetch, names, err, key) })
+		models, err := client.Models(ctx)
+		state.aiPost(func(s *State) { s.aiFetchDone(fetch, models, err, key) })
 	}()
 }
 
@@ -1537,46 +1542,63 @@ func (state *State) cancelAIFetch() {
 	}
 }
 
-func (state *State) aiFetchDone(fetch *aiFetch, names []string, err error, key string) {
+// aiFetchDone merges the fetched catalog with the user's existing model choices.
+func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err error, key string) {
 	cfg := &state.ai.cfg
 	if cfg.fetch != fetch {
 		return // cancelled or superseded
 	}
 	cfg.fetch = nil
 	fetch.cancel()
+	provider, ok := state.aiProviderByID(fetch.providerID)
+	if !ok {
+		return
+	}
+	codex := provider.Kind == store.KindCodexCLI
 	if err != nil {
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(err.Error(), key)
-		return
+		if codex && errors.Is(err, cli.ErrModelDiscovery) {
+			cfg.fetchErr = state.messages.AISettings.CodexModelsUnavailable
+		}
+		if !codex || len(models) == 0 || errors.Is(err, context.Canceled) {
+			return
+		}
 	}
-	if _, ok := state.aiProviderByID(fetch.providerID); !ok {
-		return
+
+	existing := state.aiModelList(fetch.providerID)
+	byName := make(map[string]store.Model, len(existing))
+	for _, old := range existing {
+		byName[old.Name] = old
 	}
-	// The new list replaces the old one, except what the user chose: models that
-	// are enabled or are the default stay even when the provider no longer lists
-	// them (a manually added model, say).
-	seen := make(map[string]bool, len(names))
+	seen := make(map[string]bool, len(models))
 	var merged []store.Model
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[name] || !probe.IsChatOrReasoningModel(name) {
+	for _, info := range models {
+		name := strings.TrimSpace(info.ID)
+		if name == "" || seen[name] || (!codex && !probe.IsChatOrReasoningModel(name)) {
 			continue
 		}
 		seen[name] = true
-		merged = append(merged, store.Model{ProviderID: fetch.providerID, Name: name})
+		model := store.Model{
+			ProviderID: fetch.providerID, Name: name, DisplayName: info.DisplayName,
+			Enabled: codex, Discovered: codex && name != "default",
+		}
+		if old, ok := byName[name]; ok {
+			model.Enabled, model.Discovered = old.Enabled, old.Discovered
+		}
+		merged = append(merged, model)
 		if len(merged) >= 2000 {
 			break
 		}
 	}
-	for _, old := range state.aiModelList(fetch.providerID) {
-		for index := range merged {
-			if merged[index].Name == old.Name {
-				merged[index].Enabled = old.Enabled
-			}
-		}
-		// What the user chose stays stored even when the list no longer shows
-		// it: a non-chat model saved by an earlier version is hidden from the
-		// list, not deleted from the database here.
-		if !seen[old.Name] && (old.Enabled || state.aiIsDefault(old.ProviderID, old.Name)) {
+	first := ""
+	if len(merged) > 0 {
+		first = merged[0].Name
+	}
+	// Keep the user's choices. For Codex, discovered models are removed when
+	// they leave the catalog unless a refresh failed or the model is the default.
+	for _, old := range existing {
+		keep := state.aiIsDefault(old.ProviderID, old.Name) || (codex && (err != nil || !old.Discovered)) || (!codex && old.Enabled)
+		if !seen[old.Name] && keep {
 			merged = append(merged, old)
 		}
 	}
@@ -1585,13 +1607,9 @@ func (state *State) aiFetchDone(fetch *aiFetch, names []string, err error, key s
 	if derr == nil {
 		derr = db.SaveModels(fetch.providerID, merged)
 	}
-	// With no default model yet, the assistant cannot answer: take the first
-	// model that can chat, in the order the provider listed them.
-	if derr == nil && !state.aiHasDefault() {
-		if name := firstChatModel(names); name != "" {
-			if derr = db.SetModelEnabled(fetch.providerID, name, true); derr == nil {
-				derr = db.SetDefaultModel(fetch.providerID, name)
-			}
+	if derr == nil && !state.aiHasDefault() && first != "" {
+		if derr = db.SetModelEnabled(fetch.providerID, first, true); derr == nil {
+			derr = db.SetDefaultModel(fetch.providerID, first)
 		}
 	}
 	if derr != nil {
@@ -1599,21 +1617,10 @@ func (state *State) aiFetchDone(fetch *aiFetch, names []string, err error, key s
 		return
 	}
 	cfg.fetched, cfg.fetchCount = true, len(seen)
-	state.aiWrote()
-}
-
-// firstChatModel is the first of names the model list would keep; "" when there
-// is none. It shares probe's classification with the list, so a name that is
-// offered is a name that can become the default.
-func firstChatModel(names []string) string {
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" || !probe.IsChatOrReasoningModel(name) {
-			continue
-		}
-		return name
+	if codex && seen["default"] {
+		cfg.fetchCount--
 	}
-	return ""
+	state.aiWrote()
 }
 
 // aiClearHistory deletes every saved conversation and starts the panel afresh.
@@ -1710,11 +1717,20 @@ func (state *State) aiCancelProbe() {
 	}
 }
 
+// aiCanProbeModels reports whether the provider supports model probing.
+func aiCanProbeModels(kind string) bool {
+	return !store.IsCLIKind(kind) || kind == store.KindCodexCLI
+}
+
+// aiProbeConcurrency returns the dialog's choice or the provider's default.
 func (state *State) aiProbeConcurrency() int {
-	if state.ai.cfg.probeConcurrency <= 0 {
-		return 4
+	if concurrency := state.ai.cfg.probeConcurrency; concurrency > 0 {
+		return concurrency
 	}
-	return state.ai.cfg.probeConcurrency
+	if provider, ok := state.aiSelectedProvider(); ok && provider.Kind == store.KindCodexCLI {
+		return 1
+	}
+	return 4
 }
 
 func (state *State) aiProbeTimeout() time.Duration {
@@ -1724,9 +1740,10 @@ func (state *State) aiProbeTimeout() time.Duration {
 	return state.ai.cfg.probeTimeout
 }
 
+// aiProbeSingleModel tests the model selected by the row's latency button.
 func (state *State) aiProbeSingleModel(row int) {
 	provider, model, ok := state.aiModelOnPage(row)
-	if !ok || store.IsCLIKind(provider.Kind) {
+	if !ok || !aiCanProbeModels(provider.Kind) {
 		return
 	}
 	cfg := &state.ai.cfg
@@ -1768,6 +1785,7 @@ func (state *State) aiProbeSingleModel(row int) {
 	}()
 }
 
+// aiProbeAllModels probes every model of the selected provider.
 func (state *State) aiProbeAllModels() {
 	cfg := &state.ai.cfg
 	if cfg.probeCancel != nil {
@@ -1776,7 +1794,7 @@ func (state *State) aiProbeAllModels() {
 		return
 	}
 	provider, ok := state.aiSelectedProvider()
-	if !ok || store.IsCLIKind(provider.Kind) {
+	if !ok || !aiCanProbeModels(provider.Kind) {
 		return
 	}
 	provider, ready := state.aiKeyedProvider(provider, state.aiProbeAllModels)

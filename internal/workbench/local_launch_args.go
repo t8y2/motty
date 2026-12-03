@@ -8,8 +8,9 @@ import (
 // LocalTerminalLaunch asks for one local shell. Empty fields use the user's
 // default shell and normal starting directory.
 type LocalTerminalLaunch struct {
-	Shell     string
-	Directory string
+	Shell       string
+	Directory   string
+	ReuseWindow bool
 }
 
 // ParseLocalTerminalLaunch recognizes an entire local-terminal command line.
@@ -21,6 +22,11 @@ func ParseLocalTerminalLaunch(args []string) (LocalTerminalLaunch, bool) {
 		name, value, attached := strings.Cut(args[0], "=")
 		args = args[1:]
 		switch name {
+		case "--reuse-window":
+			if request.ReuseWindow || attached {
+				return LocalTerminalLaunch{}, false
+			}
+			request.ReuseWindow = true
 		case "--local-shell":
 			if hasShell || (attached && value == "") {
 				return LocalTerminalLaunch{}, false
@@ -56,6 +62,9 @@ func (request LocalTerminalLaunch) Arguments() []string {
 		shell += "=" + request.Shell
 	}
 	args := []string{shell}
+	if request.ReuseWindow {
+		args = append(args, "--reuse-window")
+	}
 	if request.Directory != "" {
 		args = append(args, "--dir="+request.Directory)
 	}

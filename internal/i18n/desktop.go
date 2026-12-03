@@ -37,6 +37,10 @@ type DesktopMessages struct {
 	TLSOnlyNote               string
 	LegacyTLS                 string
 	LegacyTLSNote             string
+	RawNTLM                   string
+	RawNTLMNote               string
+	H264                      string
+	H264Note                  string
 	QualityHeading            string
 	Quality                   string
 	QualityReconnectNote      string
@@ -95,6 +99,7 @@ type DesktopMessages struct {
 	StripEncrypted            string
 	StripPlain                string
 	StripClipboard            string
+	StripClipboardShare       string
 	Disconnected              string
 	DisconnectedFmt           string
 	Reconnect                 string

@@ -6,7 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"time"
+
+	"motty/internal/rdpcore/protocol/egfx"
 )
 
 // LevelTrace is a custom slog level for per-tile/pixel diagnostic dumps.
@@ -74,6 +75,13 @@ type Options struct {
 	// negotiating ECDHE, because the modern suites stay in the offer.
 	LegacyTLS bool
 
+	// RawNTLM starts CredSSP with unwrapped NTLM tokens instead of SPNEGO
+	// tokens. TLS, NTLMv2 MIC/channel binding and CredSSP public-key
+	// verification stay in force. It is for a server whose SPNEGO support is
+	// broken, such as one built on an old IronRDP/sspi-rs, and is off by
+	// default: a server that requires SPNEGO rejects it.
+	RawNTLM bool
+
 	// Authentication
 	Username string // Login username
 	Password string // Login password
@@ -87,6 +95,12 @@ type Options struct {
 	DeviceScaleFactor  uint32 // Device scale (100, 140, or 180, 0 = don't send)
 	GFX                bool   // Enable RDPGFX graphics pipeline (EGFX)
 	NoAVC              bool   // Disable H.264/AVC codec (force RemoteFX/ClearCodec)
+	// H264DecoderFactory, when set, enables H.264/AVC in the graphics
+	// pipeline: the factory is called once per AVC surface to create that
+	// surface's decoder, and the decoded picture is blitted into the surface.
+	// Nil, or NoAVC, leaves H.264 out of the advertised capabilities so the
+	// server sends RemoteFX or ClearCodec.
+	H264DecoderFactory egfx.H264DecoderFactory
 
 	// Experience (visual effects)
 	Wallpaper          bool // Show desktop wallpaper
@@ -120,10 +134,6 @@ type Options struct {
 	// Session
 	ConsoleSession bool // Connect to the console (admin) session
 
-	// Heartbeat — detects silent connection loss. Sends keepalive at half
-	// the timeout to provoke server responses. 0 = disabled.
-	HeartbeatTimeout time.Duration // Max time without server data before disconnect (default: 10s)
-
 	// Auto-reconnect
 	AutoReconnect        bool // Reconnect automatically on connection loss
 	MaxReconnectAttempts int  // Max reconnect attempts (0 = unlimited)
@@ -154,17 +164,16 @@ type MonitorConfig struct {
 // DefaultOptions returns Options with sensible defaults.
 func DefaultOptions() *Options {
 	return &Options{
-		Logger:           slog.New(slog.DiscardHandler),
-		Port:             3389,
-		Width:            1600,
-		Height:           900,
-		Depth:            32,
-		Clipboard:        true,
-		Theming:          true,
-		CursorShadow:     true,
-		CursorSettings:   true,
-		FontSmoothing:    true,
-		HeartbeatTimeout: 10 * time.Second,
+		Logger:         slog.New(slog.DiscardHandler),
+		Port:           3389,
+		Width:          1600,
+		Height:         900,
+		Depth:          32,
+		Clipboard:      true,
+		Theming:        true,
+		CursorShadow:   true,
+		CursorSettings: true,
+		FontSmoothing:  true,
 	}
 }
 

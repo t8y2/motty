@@ -190,6 +190,12 @@ func (state *State) declareAppLockPage(c ui.C) {
 		u.active = true
 		c.Canvas().RequestFocus(hitAppLockPassword)
 	}
+	// The enrolled system method is the primary way in, so a freshly shown lock
+	// page starts its prompt instead of waiting for a click on the button. The
+	// master password keeps the focus underneath as the fallback.
+	if system && !busy && c.Canvas().WindowActive() {
+		state.startAutoSystemUnlock()
+	}
 }
 
 func (state *State) appLockKey(event gfx.KeyEvent) gfx.EventResult {
@@ -323,13 +329,35 @@ func (state *State) clickAppLock(id gfx.ID) bool {
 }
 
 func (state *State) startAppLockUIAction(action appLockAction, current, next string) {
+	state.startAppLockAction(action, current, next, false)
+}
+
+// startAutoSystemUnlock starts the enrolled system verification the lock page
+// prefers without a click: Touch ID on a Mac, Windows Hello on Windows. It runs
+// once per lock, so a prompt the user dismissed does not reopen on the next
+// paint, and the system button stays for a deliberate retry.
+func (state *State) startAutoSystemUnlock() {
+	p := state.appProtection
+	if p == nil || p.busy || p.systemAuto || !state.appLocked() {
+		return
+	}
+	p.systemAuto = true
+	state.startAppLockAction(appLockSystemUnlock, "", "", true)
+}
+
+func (state *State) startAppLockAction(action appLockAction, current, next string, auto bool) {
 	u := &state.lockUI
 	u.error, u.systemError = "", ""
 	state.runAppLockAction(action, current, next, func(err error) {
 		if err != nil && action == appLockRevoke {
 			u.systemError = state.appLockErrorText(err)
 		} else if err != nil {
-			u.error = state.appLockErrorText(err)
+			// An automatic attempt stays quiet when the window was not in the
+			// foreground: nothing was asked of the user, and the button starts
+			// the same prompt deliberately once the window is back.
+			if !auto || !errors.Is(err, systemauth.ErrForegroundRequired) {
+				u.error = state.appLockErrorText(err)
+			}
 			if action == appLockSystemUnlock && errors.Is(err, systemauth.ErrUnavailable) {
 				u.systemFailed = true
 			}

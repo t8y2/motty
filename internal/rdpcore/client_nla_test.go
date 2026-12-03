@@ -95,17 +95,21 @@ func TestCredSSPFallbackDoesNotRetryCredentials(t *testing.T) {
 		firstError    int
 		authError     int
 		rejectRawCert bool
+		forceRaw      bool
 		wantAuthError bool
 		wantDials     int32
 		wantAttempts  int32
 	}{
-		{"raw protocol error", true, 0x80090308, 0x80090308, false, false, 2, 1},
-		{"raw password refusal", true, 0x80090308, 0xC000006D, false, true, 2, 1},
-		{"SPNEGO protocol error", false, 0, 0x80090308, false, false, 1, 1},
-		{"SPNEGO password refusal", false, 0, 0xC000006D, false, true, 1, 1},
-		{"close after Authenticate", false, 0, closeAfterAuth, false, false, 1, 1},
-		{"explicit refusal before challenge", false, 0xC000006D, 0, false, true, 1, 0},
-		{"raw fallback certificate refused", true, 0x80090308, 0, true, false, 2, 0},
+		{name: "raw protocol error", fallback: true, firstError: 0x80090308, authError: 0x80090308, wantDials: 2, wantAttempts: 1},
+		{name: "raw password refusal", fallback: true, firstError: 0x80090308, authError: 0xC000006D, wantAuthError: true, wantDials: 2, wantAttempts: 1},
+		{name: "SPNEGO protocol error", authError: 0x80090308, wantDials: 1, wantAttempts: 1},
+		{name: "SPNEGO password refusal", authError: 0xC000006D, wantAuthError: true, wantDials: 1, wantAttempts: 1},
+		{name: "close after Authenticate", authError: closeAfterAuth, wantDials: 1, wantAttempts: 1},
+		{name: "explicit refusal before challenge", firstError: 0xC000006D, wantAuthError: true, wantDials: 1},
+		{name: "raw fallback certificate refused", fallback: true, firstError: 0x80090308, rejectRawCert: true, wantDials: 2},
+		// The option starts with raw tokens and does not switch back to SPNEGO.
+		{name: "forced raw protocol error", forceRaw: true, authError: 0x80090308, wantDials: 1, wantAttempts: 1},
+		{name: "forced raw password refusal", forceRaw: true, authError: 0xC000006D, wantAuthError: true, wantDials: 1, wantAttempts: 1},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -161,7 +165,7 @@ func TestCredSSPFallbackDoesNotRetryCredentials(t *testing.T) {
 						if err != nil || len(first.NegoTokens) != 1 {
 							return errors.New("missing first CredSSP token")
 						}
-						raw := test.fallback && index > 1
+						raw := (test.fallback && index > 1) || test.forceRaw
 						if bytes.HasPrefix(first.NegoTokens[0].Data, []byte("NTLMSSP\x00")) != raw {
 							return fmt.Errorf("connection %d: unexpected first token format", index)
 						}
@@ -210,6 +214,7 @@ func TestCredSSPFallbackDoesNotRetryCredentials(t *testing.T) {
 			options := DefaultOptions()
 			options.Host, options.Port = host, mustTestPort(t, port)
 			options.Username, options.Domain, options.Password = "User", "Domain", "Password"
+			options.RawNTLM = test.forceRaw
 			options.VerifyCertificate = func(der []byte) error {
 				count := certificateChecks.Add(1)
 				if !bytes.Equal(der, certificate.Certificate[0]) || test.rejectRawCert && count == 2 {

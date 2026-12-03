@@ -12,6 +12,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/sftpclient"
 )
 
@@ -592,5 +593,169 @@ func TestFileWindowDragOnTerminalTypesTheRemotePath(t *testing.T) {
 	}
 	if state.terminalPathDrop.session != 0 {
 		t.Fatalf("terminal highlight survived the drop: %+v", state.terminalPathDrop)
+	}
+}
+
+func TestDockedPanelDragOnTerminalRestoresTerminalFocus(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	remote.mu.Lock()
+	remote.files["/home/test/notes.txt"] = []byte("hello")
+	remote.putEntryLocked("/home/test", workbenchFileInfo{name: "notes.txt", size: 5, mode: 0o644, when: time.Unix(1_700_000_000, 0)})
+	remote.mu.Unlock()
+	state.Click(hitSFTPRefresh)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return !view.busy && sftpFolderRowIndex(&view.sftpFolder, "notes.txt") >= 0
+	})
+
+	var input app.TextInput
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title:     "SFTP panel drag focus",
+		Width:     1400,
+		Height:    900,
+		Tree:      Tree(),
+		Paint:     state.Paint,
+		OnPointer: state.Pointer,
+		OnKey:     state.Key,
+		OnScroll:  state.Scroll,
+		OnResize:  state.Resize,
+		TextInput: func(context app.TextInputContext) *app.TextInput {
+			if context.Terminal {
+				return state.TerminalInput(context)
+			}
+			if input.Editor = state.EditorFor(context.ID); input.Editor != nil {
+				return &input
+			}
+			return nil
+		},
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	snap := view.Snapshot()
+	idx := sftpFolderRowIndex(&session.files.sftpFolder, "notes.txt")
+	row, ok := hitByIDSnapshot(snap.Hits, session.files.sftpFolder.listRowsScope.At(idx))
+	if !ok {
+		t.Fatal("SFTP row was not painted")
+	}
+	terminal, ok := hitByIDSnapshot(snap.Hits, session.term.controlID)
+	if !ok {
+		t.Fatal("terminal control was not painted")
+	}
+	start, target := sftpHitCenter(row), sftpHitCenter(terminal)
+	if err := view.Press(start.X, start.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Move(target.X, target.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(target.X, target.Y); err != nil {
+		t.Fatal(err)
+	}
+
+	shell := session.term.shell.(*fakeShell)
+	if got, want := shell.typed(), "/home/test/notes.txt "; got != want {
+		t.Fatalf("terminal input = %q, want %q", got, want)
+	}
+	if got, want := view.Snapshot().Focused, session.term.controlID; got != want {
+		t.Fatalf("focused control after SFTP panel drag = %v, want terminal %v", got, want)
+	}
+	if err := view.Type("abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shell.typed(), "/home/test/notes.txt abc"; got != want {
+		t.Fatalf("terminal input after typing = %q, want %q", got, want)
+	}
+}
+
+func TestFileWindowDragOnTerminalRestoresFocusAndRaisesWindow(t *testing.T) {
+	state, w, _, _, _ := dualSFTPFixture(t, 1)
+	raised, invalidated := 0, 0
+	state.options.Raise = func() { raised++ }
+	state.options.Invalidate = func() { invalidated++ }
+
+	var input app.TextInput
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title:     "File window drag focus",
+		Width:     1200,
+		Height:    800,
+		Tree:      Tree(),
+		Paint:     state.Paint,
+		OnPointer: state.Pointer,
+		OnKey:     state.Key,
+		OnScroll:  state.Scroll,
+		OnResize:  state.Resize,
+		TextInput: func(context app.TextInputContext) *app.TextInput {
+			if context.Terminal {
+				return state.TerminalInput(context)
+			}
+			if input.Editor = state.EditorFor(context.ID); input.Editor != nil {
+				return &input
+			}
+			return nil
+		},
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+	state.SetWindow(func() (gfx.Rect, bool) {
+		return gfx.Rect{Width: 1200, Height: 800}, true
+	}, func() bool { return true })
+
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	// Clear focus on the main window before the drop to mirror focus having
+	// moved to the separate file window.
+	if err := view.LoseFocus(); err != nil {
+		t.Fatal(err)
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.term == nil {
+		t.Fatal("the main window has no terminal")
+	}
+	terminal, ok := hitByIDSnapshot(view.Snapshot().Hits, session.term.controlID)
+	if !ok {
+		t.Fatal("the terminal control was not painted")
+	}
+	point := sftpHitCenter(terminal)
+	w.drag = sftpWindowDrag{
+		active: true, fromLocal: false, sourceDir: w.folder(false).path,
+		entries: []sftpclient.Entry{{Name: "notes.txt", Size: 11, Mode: 0o644}},
+	}
+	w.trackFileDrag(gfx.PointerEvent{
+		Kind: gfx.PointerMove, X: -1, Y: -1, ScreenX: point.X, ScreenY: point.Y,
+		Viewport: gfx.Size{Width: 1200, Height: 800},
+	})
+	invalidated = 0
+	w.dropFileDrag()
+	w.cancelDrag()
+	if invalidated == 0 {
+		t.Fatal("expected target main window to be invalidated after file window drop")
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+
+	shell := session.term.shell.(*fakeShell)
+	if got, want := shell.typed(), "/home/test/notes.txt "; got != want {
+		t.Fatalf("terminal input = %q, want %q", got, want)
+	}
+	if raised != 1 {
+		t.Fatalf("target main window Raise count = %d, want 1", raised)
+	}
+	if got, want := view.Snapshot().Focused, session.term.controlID; got != want {
+		t.Fatalf("focused control after file window drag = %v, want terminal %v", got, want)
+	}
+	if err := view.Type("xyz"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shell.typed(), "/home/test/notes.txt xyz"; got != want {
+		t.Fatalf("terminal input after typing = %q, want %q", got, want)
 	}
 }

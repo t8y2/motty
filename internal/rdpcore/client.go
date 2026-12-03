@@ -315,11 +315,8 @@ type Client struct {
 	onClipboardFilesProgress func(cliprdr.RemoteFilesProgress)
 	onClipboardFileList      func(files []cliprdr.RemoteFile, version uint64, err error)
 
-	// Heartbeat: last time we received any data from server (unix nanos)
-	lastReceived atomic.Int64
 	// outputSuppressed says the server was told to stop sending picture
-	// updates because nobody is looking at the desktop. Silence then proves
-	// nothing: the server is doing what it was asked.
+	// updates because nobody is looking at the desktop.
 	outputSuppressed atomic.Bool
 
 	// Control
@@ -358,6 +355,7 @@ func NewClient(opts *Options) (*Client, error) {
 		logPtr:    opts.Logger.With("component", "POINTER"),
 		done:      make(chan struct{}),
 		serverBpp: int(opts.Depth), // default to requested depth, updated by server bitmap cap
+		rawNTLM:   opts.RawNTLM,
 	}, nil
 }
 
@@ -648,7 +646,7 @@ func (c *Client) connect() error {
 						break // this TLS leg not supported, try next
 					}
 					c.credsspVersion = csvVer
-					c.rawNTLM = false
+					c.rawNTLM = c.opts.RawNTLM
 					credsspErr = c.tryCredSSP()
 					if credsspErr == nil {
 						break probeLoop
@@ -659,7 +657,7 @@ func (c *Client) connect() error {
 				}
 			}
 			c.credsspVersion = 0 // reset
-			c.rawNTLM = false
+			c.rawNTLM = c.opts.RawNTLM
 		}
 		if credsspErr != nil && !canRetryCredSSP(credsspErr) {
 			// Do not repeat a logon attempt, bypass NLA after submitting
@@ -780,11 +778,6 @@ func (c *Client) connect() error {
 	c.closeMu.Unlock()
 	c.receiveLoopDone = make(chan struct{})
 	go c.receiveLoop()
-	if c.opts.HeartbeatTimeout > 0 {
-		c.lastReceived.Store(time.Now().UnixNano())
-		go c.keepAliveLoop()
-		go c.heartbeatLoop()
-	}
 
 	return nil
 }
@@ -1464,7 +1457,10 @@ func (c *Client) mcsConnect() error {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
 			c.egfxHandler.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
-			if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
+			if !c.opts.NoAVC && c.opts.H264DecoderFactory != nil {
+				c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+				c.egfxHandler.SetAVCEnabled(true)
+			} else if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
 				c.egfxHandler.SetAVCEnabled(true)
 				c.egfxHandler.OnH264Frame(func(f *egfx.H264Frame) {
 					c.loadOnH264Frame()(f)
@@ -2691,7 +2687,6 @@ func (c *Client) receiveLoop() {
 			c.handleDisconnect(err)
 			return
 		}
-		c.lastReceived.Store(time.Now().UnixNano())
 		if c.dispatchPacket(pktType, actionByte, data) {
 			return
 		}
@@ -2755,68 +2750,6 @@ func (c *Client) dispatchPacket(pktType tpkt.PacketType, actionByte byte, data [
 	return false
 }
 
-// keepAliveLoop periodically sends a RefreshRect PDU to provoke server
-// responses for heartbeat detection. Runs at HeartbeatTimeout/2.
-// Uses a 0×0 refresh request — a pure protocol-level keepalive that
-// does not inject any input events (avoids triggering Sticky Keys, etc.).
-func (c *Client) keepAliveLoop() {
-	c.closeMu.Lock()
-	done := c.done
-	c.closeMu.Unlock()
-	ticker := time.NewTicker(c.opts.HeartbeatTimeout / 2) //appaudit:allow RDP keepalive while the session is connected
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-			if c.State() != StateConnected {
-				return
-			}
-			c.sendKeepAlive()
-		}
-	}
-}
-
-// sendKeepAlive asks the server to repaint a single pixel, which proves it is
-// still reading. While output is suppressed the server was told not to send
-// picture data, so the request would have nothing to prove and nothing to show.
-func (c *Client) sendKeepAlive() {
-	if c.outputSuppressed.Load() {
-		return
-	}
-	_ = c.RefreshRect(0, 0, 0, 0)
-}
-
-// heartbeatLoop monitors lastReceived and triggers disconnect if the server
-// goes silent for longer than HeartbeatTimeout.
-func (c *Client) heartbeatLoop() {
-	c.closeMu.Lock()
-	done := c.done
-	c.closeMu.Unlock()
-	ticker := time.NewTicker(c.opts.HeartbeatTimeout / 2) //appaudit:allow RDP heartbeat check while the session is connected
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-			if c.outputSuppressed.Load() {
-				// The server was told to stop sending picture updates, so its
-				// silence is expected and says nothing about the link. The
-				// window starts again when output resumes.
-				continue
-			}
-			last := time.Unix(0, c.lastReceived.Load())
-			if time.Since(last) > c.opts.HeartbeatTimeout {
-				c.log.LogAttrs(context.Background(), slog.LevelWarn, "heartbeat timeout", slog.Duration("silence", time.Since(last)))
-				c.handleDisconnect(ErrHeartbeatTimeout)
-				return
-			}
-		}
-	}
-}
-
 // resetForReconnect closes network connections and resets negotiated state,
 // preparing the client for a fresh Connect() call. Callbacks and reusable
 // buffers are preserved.
@@ -2850,7 +2783,7 @@ func (c *Client) resetForReconnect() {
 	c.tlsHello = helloGo
 	c.tlsCert = nil
 	c.credsspVersion = 0
-	c.rawNTLM = false
+	c.rawNTLM = c.opts.RawNTLM
 	c.channelIDs = nil
 	c.channelNames = nil
 	c.channelHandlers = nil
@@ -3004,9 +2937,8 @@ func (c *Client) resizeViaReconnect() {
 
 // handleDisconnect is called when the connection is lost.
 // Server-initiated disconnects (logoff, admin kick) are not retried.
-// If auto-reconnect is enabled and the disconnect was unexpected (I/O error,
-// heartbeat timeout), it starts a reconnect loop; otherwise it calls the
-// onDisconnect callback.
+// If auto-reconnect is enabled and the disconnect was unexpected (I/O error),
+// it starts a reconnect loop; otherwise it calls the onDisconnect callback.
 func (c *Client) handleDisconnect(err error) {
 	c.closeMu.Lock()
 	if c.closed || c.reconnecting {
@@ -3014,7 +2946,7 @@ func (c *Client) handleDisconnect(err error) {
 		return
 	}
 
-	// Close done to stop receiveLoop, keepAliveLoop, heartbeatLoop.
+	// Close done to stop receiveLoop.
 	close(c.done)
 
 	// A Server Redirection PDU is the server moving the session to another
@@ -6469,8 +6401,7 @@ func (c *Client) ReadRectBGRA(buffer []byte, x, y, w, h, bandRows int, emit func
 
 // SetOutputSuppressed asks the server to stop (or resume) sending screen
 // updates, as a minimized window does (MS-RDPBCGR 2.2.11.3). Resuming makes the
-// server repaint the whole desktop. While updates are suppressed the heartbeat
-// waits instead of reading the expected silence as a dead link. Motty addition.
+// server repaint the whole desktop. Motty addition.
 func (c *Client) SetOutputSuppressed(suppressed bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
@@ -6489,10 +6420,6 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 	if err := c.sendDataPDU(pdu.PDUType2SuppressOutput, pdu.EncodeSuppressOutput(true, 0, 0, uint16(w-1), uint16(h-1))); err != nil {
 		return err
 	}
-	// The server owes no updates until it is allowed to paint again: the
-	// silence the heartbeat measures starts now, and the repaint that follows
-	// is what proves the link is still there.
-	c.lastReceived.Store(time.Now().UnixNano())
 	c.outputSuppressed.Store(false)
 	return nil
 }

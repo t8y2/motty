@@ -604,6 +604,44 @@ __motty_prompt_sp() {
     fi
 }
 precmd_functions+=(__motty_prompt_sp)
+# Themes that reorder precmd_functions and rebuild PROMPT from scratch (such as
+# Powerlevel10k) wipe _motty_prompt_marker from PS1 from the second prompt
+# onward (issue #1445). Emit 133;B once from zle-line-init when PS1 no longer
+# ends with our marker, restricted to primary prompts (CONTEXT=start) so PS2
+# continuations and vared never claim shell prompt ownership.
+__motty_emit_prompt_ready() {
+    emulate -L zsh
+    if [[ ${CONTEXT-} == start && ${PS1-} != *"$_motty_prompt_marker" ]]; then
+        builtin printf '\033]133;B__MOTTY_SUFFIX__\007'
+    fi
+}
+() {
+    emulate -L zsh
+    builtin zmodload zsh/zleparameter 2>/dev/null || return 0
+    if [[ ${widgets[zle-line-init]-} == user:azhw:* && $+functions[add-zle-hook-widget] -eq 1 ]]; then
+        __motty_zle_line_init() { __motty_emit_prompt_ready; }
+        add-zle-hook-widget line-init __motty_zle_line_init
+    elif [[ ${widgets[zle-line-init]-} != user:__motty_zle_line_init ]]; then
+        if (( $+widgets[zle-line-init] )); then
+            # Leading dot avoids zsh-syntax-highlighting re-wrapping the saved widget.
+            builtin zle -A zle-line-init ._motty_orig_zle-line-init
+            if [[ ${widgets[zle-line-init]-} == user:* ]]; then
+                __motty_zle_line_init() {
+                    __motty_emit_prompt_ready
+                    builtin zle ._motty_orig_zle-line-init -N -- "$@"
+                }
+            else
+                __motty_zle_line_init() {
+                    __motty_emit_prompt_ready
+                    builtin zle ._motty_orig_zle-line-init -Nw -- "$@"
+                }
+            fi
+        else
+            __motty_zle_line_init() { __motty_emit_prompt_ready; }
+        fi
+        builtin zle -N zle-line-init __motty_zle_line_init
+    fi
+}
 __motty_command_start() { printf '\033]133;C__MOTTY_SUFFIX__\007'; }
 typeset -ga preexec_functions
 preexec_functions=(__motty_command_start "${preexec_functions[@]}")

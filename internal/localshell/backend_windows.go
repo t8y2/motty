@@ -116,6 +116,7 @@ func appendUniqueShell(list []string, program string) []string {
 
 func startWindowsBackend(config Config, program string, environment []string) (backend, error) {
 	if distro, ok := WSLDistro(program); ok {
+		config.Integrated = config.DirectoryToken != "" && config.WSLScript != ""
 		var err error
 		if program, config, err = prepareWSL(config, distro, environmentValue(environment, "WSLENV")); err != nil {
 			return backend{}, err
@@ -249,6 +250,7 @@ func startWindowsBackend(config Config, program string, environment []string) (b
 	}
 	return backend{
 		io:         &consoleIO{reader: reader, closeReader: closeReader, output: output, input: input, closeConsole: closeConsole},
+		integrated: config.Integrated,
 		foreground: func() ([]string, bool) { return windowsForeground(shellPID, shellCreated) },
 		// ConPTY sizes its console in cells only: Windows' console API has no
 		// pixel size to carry, so the size's pixel fields stop here.

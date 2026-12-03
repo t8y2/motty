@@ -130,6 +130,7 @@ type terminal struct {
 	live                  bool             // the shell has spoken, or ended: the screen is the page to show
 	inputSent             bool             // the user, or an autofill answer, wrote to the shell: it did not end on its own
 	ended                 bool             // the shell finished, or never started
+	endedClean            bool             // it finished with no error: a clean exit, as an exit status of zero
 	shellOpened           time.Duration    // when the shell was asked for, to give a silent one up
 	opening               chan shellResult // a shell being opened in the background, until pump collects it
 	startupText           []byte           // printable text committed before the first local shell attaches
@@ -140,8 +141,9 @@ type terminal struct {
 	promptReady           bool
 	promptStarted         bool
 	promptDirty           bool
-	promptVersion         uint64 // invalidates a reverse navigation while its directory is being listed
-	inputScreenVersion    uint64 // screen before the latest input; a plain prompt needs a later echo
+	promptVersion         uint64        // invalidates a reverse navigation while its directory is being listed
+	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
+	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
 	folderToken           string
 	folderIntegrationSeen bool
 	commandReporting      bool
@@ -639,6 +641,7 @@ func (state *State) configureTerminal(session *Session) {
 			}
 			t.inputLine = true
 			t.prediction.newPrompt()
+			state.flushPendingExec(t)
 		}
 	})
 	session.term.screen.SetCommandFinished(func(code int) {
@@ -653,6 +656,9 @@ func (state *State) configureTerminal(session *Session) {
 					}
 				} else if current.term.submittedLines > 0 {
 					current.term.submittedLines--
+					if current.term.exec != nil && current.term.exec.countedSubmit {
+						current.term.exec.countedSubmit = false
+					}
 				}
 				current.term.login.noteCommandFinished(current.term, code)
 			}
@@ -674,6 +680,9 @@ func (state *State) configureTerminal(session *Session) {
 			t.promptVersion++
 			if t.submittedLines > 0 {
 				t.submittedLines--
+				if t.exec != nil && t.exec.countedSubmit {
+					t.exec.countedSubmit = false
+				}
 			}
 		}
 	})
@@ -995,7 +1004,12 @@ func (t *terminal) sendAssistant(p []byte) bool {
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		submitted := t.submittedLines
 		t.noteShellInput(p)
+		// The capture wrapper is one compound shell command even though it
+		// contains the newline that ends the user's command and the final
+		// newline that submits it. The shell reports one command start for it.
+		t.submittedLines = submitted + 1
 	}
 	return accepted
 }
@@ -1320,6 +1334,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.decoder.Reset()
 	}
 	t.shell = shell
+	if reporter, ok := shell.(interface{ Integrated() bool }); ok {
+		t.integrated = reporter.Integrated()
+	}
 	t.shellSize = state.terminalSize(t.screen.Size())
 	t.shellWaiting = false
 	t.shellOpened = state.now()
@@ -1455,7 +1472,9 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	default:
 	}
 	data := t.rx
-	wasExec := t.exec != nil
+	// A command still waiting for a clean prompt has typed nothing: what the shell
+	// prints meanwhile is the user's own, not the command's output.
+	wasExec := t.exec != nil && t.exec.sent
 	sliced := !finished && (!wasExec || hidden) && state.options.Invalidate != nil
 	started := time.Now()
 	consumed := 0
@@ -1573,6 +1592,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 		return
 	}
 	state.receiveBackgroundOutput(session)
+	t.lastShellOutput = state.now()
 	t.recording.append(state.now(), terminalRecordingOutput, data)
 	state.appendTerminalOutputLog(t, data)
 	t.writeRemote(data, state.now())
@@ -1614,6 +1634,13 @@ func (state *State) shellEnded(session *Session) {
 	}
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
 	err := t.shell.Err()
+	t.endedClean = err == nil
+	if _, stream := session.conn.(*streamConn); stream && err != nil {
+		// A stream reports no status once it is up, so this end would otherwise
+		// reach the connection log without a cause: the story would stop at
+		// "Connected" while the terminal sat on a closed line.
+		state.recordConnectionEvent(session, connectionEventConnectionError, safeConnectionLogError(err))
+	}
 	shellExit := -1
 	var exit interface{ ExitStatus() int }
 	switch {
@@ -2058,7 +2085,7 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	}
 	geometry := state.layoutForSession(session.ID)
 	cursor := t.screen.Cursor()
-	if _, _, cells, ok := t.prediction.overlay(state.now()); ok {
+	if _, cells, ok := t.prediction.overlay(state.now()); ok {
 		cursor.X += cells
 	}
 	cells := 1

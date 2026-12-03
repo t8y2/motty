@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -84,17 +85,22 @@ func (p *fakePort) received() int {
 	return p.fromHost.Len()
 }
 func (p *fakePort) Close() error {
+	p.Stop()
+	return nil
+}
+
+// Stop ends a blocked read, as a real port does when the session is closed.
+func (p *fakePort) Stop() {
 	select {
 	case <-p.closed:
 	default:
 		close(p.closed)
 	}
-	return nil
 }
 
 func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
 	port := newFakePort()
-	session := newSession(port, func() {})
+	session := newSession(port, "/dev/tty-test", func() {})
 	port.toHost <- []byte("boot ok\r\n")
 	deadline := time.Now().Add(2 * time.Second)
 	var got []byte
@@ -125,9 +131,66 @@ func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
 	}
 }
 
+// slowPort is a device whose release waits, as a Bluetooth serial port's close
+// does for as long as its link takes to drop.
+type slowPort struct {
+	*fakePort
+	closing chan struct{}
+	release chan struct{}
+}
+
+func (p *slowPort) Close() error {
+	close(p.closing)
+	<-p.release
+	return p.fakePort.Close()
+}
+
+func TestCloseDoesNotWaitForTheDeviceToLetGo(t *testing.T) {
+	port := &slowPort{fakePort: newFakePort(), closing: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(port.release) }) }
+	t.Cleanup(release)
+	session := newSession(port, "/dev/tty-test", nil)
+
+	// Close is what the window thread runs when the tab goes: it must come back
+	// while the driver still holds the port, not freeze the window with it.
+	closed := make(chan struct{})
+	go func() {
+		session.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close waited for the device")
+	}
+	select {
+	case <-port.closing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reader did not release the port")
+	}
+	select {
+	case <-session.Done():
+		t.Fatal("Done closed while the device was still open")
+	default:
+	}
+	if session.Write([]byte("x")) {
+		t.Fatal("a closed session took input")
+	}
+	release()
+	select {
+	case <-session.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the session did not end once the port was released")
+	}
+	if err := session.Err(); err != nil {
+		t.Fatalf("closing is an error: %v", err)
+	}
+}
+
 func TestAnUnpluggedDeviceEndsTheSessionWithAnError(t *testing.T) {
 	port := newFakePort()
-	session := newSession(port, nil)
+	session := newSession(port, "/dev/tty-test", nil)
 	close(port.toHost)
 	select {
 	case <-session.Done():
@@ -136,6 +199,40 @@ func TestAnUnpluggedDeviceEndsTheSessionWithAnError(t *testing.T) {
 	}
 	if err := session.Err(); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("Err = %v", err)
+	}
+}
+
+// failingPort is a device whose reads stay quiet while its writes fail, as a
+// line whose driver has gone away under the session does.
+type failingPort struct {
+	*fakePort
+	err error
+}
+
+func (p *failingPort) Write([]byte) (int, error) { return 0, p.err }
+
+// A port that no longer takes writes must end the session with that reason.
+// Leaving it open would keep a tab that still looks connected, silently drop
+// everything the user types, and leave no trace in the connection log.
+func TestAFailedWriteEndsTheSessionWithItsReason(t *testing.T) {
+	reason := errors.New("input/output error")
+	port := &failingPort{fakePort: newFakePort(), err: reason}
+	session := newSession(port, "/dev/tty-test", nil)
+	if !session.Write([]byte("root\r")) {
+		t.Fatal("input refused")
+	}
+	select {
+	case <-session.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a failed write left the session open")
+	}
+	err := session.Err()
+	var pathErr *os.PathError
+	if !errors.Is(err, reason) || !errors.As(err, &pathErr) || pathErr.Op != "write" || pathErr.Path != "/dev/tty-test" {
+		t.Fatalf("Err = %v; want the write error naming the port", err)
+	}
+	if session.Write([]byte("x")) {
+		t.Fatal("a session whose writer failed took more input")
 	}
 }
 

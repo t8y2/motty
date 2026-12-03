@@ -190,7 +190,7 @@ func TestDirectoryUploadAvoidsPerFileLstatAndPerFileFsync(t *testing.T) {
 	}
 	// A brand-new destination folder needs only the single root Lstat; none of
 	// the subdirectories, files, or .part paths should pay Lstat round trips,
-	// and batch uploads must not fsync each file or send a write for a 0-byte file.
+	// no upload sends an fsync request, and a 0-byte file sends no write.
 	if counted.lstats != 1 {
 		t.Fatalf("fresh directory upload sent %d Lstat calls, want 1 (root only)", counted.lstats)
 	}

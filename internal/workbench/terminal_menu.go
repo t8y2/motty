@@ -435,7 +435,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuPasteSelection:
 		state.pasteSelectionIntoTerminal(session)
 	case hitTerminalMenuSelectAll:
-		session.term.selectAll()
+		state.selectAllTerminal(session)
 	case hitTerminalMenuClearScreen:
 		session.term.clearScreen(state.messages)
 	case hitTerminalMenuClear:

@@ -47,7 +47,7 @@ func TestSFTPPanelColumnDividerDragsAndFits(t *testing.T) {
 	if divider.Role != gfx.RoleSeparator || divider.Cursor != gfx.PointerCursorResizeHorizontal {
 		t.Fatalf("divider semantics = %+v", divider)
 	}
-	before := state.sftpColumnSizeWidth
+	before := state.sftpColumnDraggedWidths[sftpColumnSize]
 	if before <= 0 {
 		t.Fatalf("the default size width was not resolved: %v", before)
 	}
@@ -64,8 +64,8 @@ func TestSFTPPanelColumnDividerDragsAndFits(t *testing.T) {
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
-	if !state.sftpColumnWidthsChosen || state.sftpColumnSizeWidth < before+39 || state.sftpColumnSizeWidth > before+41 {
-		t.Fatalf("dragging the name divider left left size=%v chosen=%v, want about %v", state.sftpColumnSizeWidth, state.sftpColumnWidthsChosen, before+40)
+	if !state.sftpColumnWidthsChosen || state.sftpColumnDraggedWidths[sftpColumnSize] < before+39 || state.sftpColumnDraggedWidths[sftpColumnSize] > before+41 {
+		t.Fatalf("dragging the name divider left left size=%v chosen=%v, want about %v", state.sftpColumnDraggedWidths[sftpColumnSize], state.sftpColumnWidthsChosen, before+40)
 	}
 
 	// A double click fits the name column to its content; the fixture's short
@@ -84,8 +84,22 @@ func TestSFTPPanelColumnDividerDragsAndFits(t *testing.T) {
 	if session.files.columnFitPending {
 		t.Fatal("the fit did not run on the next paint")
 	}
-	if state.sftpColumnSizeWidth <= before+40 {
-		t.Fatalf("fitting the name left the size at %v, want it grown back", state.sftpColumnSizeWidth)
+	if state.sftpColumnDraggedWidths[sftpColumnSize] <= before+40 {
+		t.Fatalf("fitting the name left the size at %v, want it grown back", state.sftpColumnDraggedWidths[sftpColumnSize])
+	}
+}
+
+func TestSFTPSingleOwnershipColumnHasADragHandle(t *testing.T) {
+	for _, column := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		t.Run(sftpColumnKeyName(column), func(t *testing.T) {
+			state, _, _, _ := openTestSFTP(t)
+			state.sftpColumns = restoreSFTPColumnPreferences("name," + sftpColumnKeyName(column))
+			view := openSFTPColumnPreview(t, state)
+			handle, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPPanelColumnDivider.At(0))
+			if !ok || handle.Role != gfx.RoleSeparator {
+				t.Fatal("no divider between the filename and the only metadata column")
+			}
+		})
 	}
 }
 

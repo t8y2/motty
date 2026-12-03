@@ -40,4 +40,14 @@ func TestSerialHostTalksToARealTTY(t *testing.T) {
 	// Unplugging the adapter ends the tab with a reason.
 	master.Close()
 	waitUntil(t, state, "the end", func() bool { return session.term.shell == nil && session.term.ended })
+
+	// The log names the port, the line it was opened at, and why the tab
+	// ended: a stream reports no status of its own, so without this the story
+	// would stop at "Connected" and say nothing about the end.
+	log := string(appendConnectionLog(nil, session))
+	for _, want := range []string{"Target: " + slave.Name(), "Line: 115200 8N1", "Connection error: "} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("connection log does not contain %q:\n%s", want, log)
+		}
+	}
 }

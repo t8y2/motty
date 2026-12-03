@@ -143,6 +143,7 @@ func (state *State) answerLoginPassword(session *Session, line string) bool {
 	clear(payload)
 	t.loginPassword = loginPasswordWatch{}
 	if sent {
+		t.login.notePasswordSent()
 		state.status = fmt.Sprintf(state.messages.Autofill.StatusFiredFmt, state.messages.Tools.LoginPasswordField)
 	}
 	return true

@@ -826,6 +826,7 @@ func (state *State) declareShell(c ui.C) {
 	state.declareAIDialogs(c)
 	state.declareCredentialDialog(c)
 	state.declareImportSessions(c)
+	state.declareImportAgent(c)
 	state.declareMobaEncoding(c)
 	state.declareSessionImportPreview(c)
 	state.declareDevelopmentImport(c)
@@ -2093,6 +2094,7 @@ func (state *State) declareImportMenu(c ui.C, anchor ui.Box) {
 			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
 			{hitImportSSHConfig, m.SSHConfigImport},
+			{hitImportAgent, m.Tools.ImportAgent},
 		} {
 			if menu.Item(source.label).Clicked() {
 				c.After(func() { state.click(source.id, true) })
@@ -4101,7 +4103,8 @@ func (state *State) declareHostKeyBody(c ui.C) {
 func (state *State) declarePasswordDialog(c ui.C) {
 	m := state.messages
 	viewport := dialogViewport(c)
-	bodyHeight := state.passwordBodyHeight()
+	probe := dialogContentRect(c.Canvas(), *c.Theme(), viewport, 460, state.passwordDescription, 0)
+	bodyHeight := state.passwordBodyHeight(c.Canvas(), probe.Body.Width-passwordBodyInset)
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, state.passwordDescription, bodyHeight)
 	initialFocus := hitPasswordField
 	if state.passwordCredential != "" && passwordQuestionIndex(state.passwordQuestions) == 0 {
@@ -4111,7 +4114,7 @@ func (state *State) declarePasswordDialog(c ui.C) {
 	// credentials or cancel an active MFA/password prompt. Cancel, the close
 	// button and Escape still cancel it.
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.PasswordTitle, Description: state.passwordDescription,
+		Title: state.passwordTitle(), Description: state.passwordDescription,
 		Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitPasswordClose, InitialFocusID: initialFocus,
 	})
@@ -4138,12 +4141,20 @@ func (state *State) declarePasswordBody(c ui.C) {
 	state.chrome.passwordSave = ui.Box{}
 	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
 	hasCredentials := len(state.credentials) > 0
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	column := ui.Column(c).Fill().PadSides(2, passwordBodyInset/2, 0, passwordBodyInset/2)
 	column.Children(func() {
 		for index, question := range state.passwordQuestions {
 			label := strings.TrimSpace(question.Text)
 			if label == "" {
 				label = state.messages.PasswordLabel
+			}
+			if question.Context != "" {
+				// What the server printed before the question, a menu of second
+				// factors for one, is read before answering: in full, above the
+				// field, as a terminal shows it.
+				ui.Paragraph(c.KeyInt(-1-index), question.Context, passwordContextMaxLines).FontSize(metrics.FontSizeS).
+					Weight(gfx.WeightRegular).Color(state.pal.text).LineHeight(passwordContextLine).
+					MarginSides(0, 0, passwordContextGap, 0).FillWidth().Shrink(0)
 			}
 			isPasswordRow := index == passwordIndex && hasCredentials
 			row := ui.Column(c.KeyInt(index)).Height(62).MarginSides(0, 0, 4, 0)
@@ -4243,9 +4254,51 @@ func (state *State) declarePasswordCredentialMenu(c ui.C) {
 	})
 }
 
-// passwordBodyHeight is tall enough for every question's field, the error line
-// and the box that offers to save the password.
-func (state *State) passwordBodyHeight() float32 {
+const (
+	// passwordBodyInset is the password body's left and right padding together.
+	passwordBodyInset = float32(8)
+	// A question's context lines: their height, the most shown, and the gap
+	// to the field under them.
+	passwordContextLine     = float32(18)
+	passwordContextMaxLines = 12
+	passwordContextGap      = float32(6)
+)
+
+// passwordTitle names what the round asks for: a password when one of its
+// questions is one, otherwise a later step such as choosing or entering a
+// second factor.
+func (state *State) passwordTitle() string {
+	if len(state.passwordQuestions) > 0 && passwordQuestionIndex(state.passwordQuestions) < 0 {
+		return state.messages.VerificationTitle
+	}
+	return state.messages.PasswordTitle
+}
+
+// passwordBodyHeight is tall enough for every question's context and field,
+// the error line and the box that offers to save the password. width is where
+// the context lines wrap.
+func (state *State) passwordBodyHeight(canvas *gfx.Canvas, width float32) float32 {
+	return state.passwordFieldsHeight() + state.passwordContextHeight(canvas, width)
+}
+
+// passwordContextHeight is the room the questions' context lines take,
+// wrapped at width the way they are drawn.
+func (state *State) passwordContextHeight(canvas *gfx.Canvas, width float32) float32 {
+	height := float32(0)
+	for _, question := range state.passwordQuestions {
+		if question.Context == "" {
+			continue
+		}
+		state.passwordContextScratch = canvas.WrapLines(state.passwordContextScratch[:0], question.Context,
+			metrics.FontSizeS, gfx.WeightRegular, max(width, 1), passwordContextMaxLines)
+		height += float32(len(state.passwordContextScratch))*passwordContextLine + passwordContextGap
+	}
+	return height
+}
+
+// passwordFieldsHeight is the body without context lines: the fields, hint,
+// error and save rows.
+func (state *State) passwordFieldsHeight() float32 {
 	count := max(len(state.passwordQuestions), 1)
 	if count == 1 {
 		// One field is 62 high plus its 4px bottom margin. The hint line under

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
@@ -1229,5 +1230,70 @@ func TestCommandBarRestoresLegacyHiddenAndCollapsedSlashGroupKeys(t *testing.T) 
 	sections := state.commandSections()
 	if len(sections) != 3 || !sections[0].collapsed || !sections[1].ancestorCollapsed || !sections[2].ancestorCollapsed {
 		t.Fatalf("restored collapsed parent did not fold descendants: %+v", sections)
+	}
+}
+
+func TestCommandChipHoverPreviews(t *testing.T) {
+	for _, placement := range commandsPlacementChoices {
+		t.Run(placementName(placement), func(t *testing.T) {
+			for _, test := range []struct {
+				name, command string
+				wantLines     []string
+			}{
+				{
+					name:      "short multiline",
+					command:   "printf first\r\nprintf second\nprintf third",
+					wantLines: []string{"printf first", "printf second", "printf third"},
+				},
+				{
+					name:      "many lines",
+					command:   strings.Repeat("echo ready\n", 8) + "preview-tail-marker",
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready…"},
+				},
+				{
+					name:      "eight lines ending in a newline",
+					command:   strings.Repeat("echo ready\n", 8),
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready"},
+				},
+				{
+					name:    "long line",
+					command: "printf " + strings.Repeat("宽", 1600) + "\npreview-tail-marker",
+				},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					state := openCommandsDrawerTest(t)
+					state.commands.placement = placement
+					state.snippets.list[0].Command = test.command
+					view := openPickerView(t, state, 1)
+					hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitCommandsTag.At(0))
+					if !ok {
+						t.Fatal("command chip is missing")
+					}
+					if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Wait(time.Second); err != nil {
+						t.Fatal(err)
+					}
+					var labels []string
+					for _, run := range view.Snapshot().Texts {
+						if run.Layer == tooltipLayer {
+							labels = append(labels, run.Value)
+						}
+					}
+					if test.wantLines != nil {
+						if !slices.Equal(labels, test.wantLines) {
+							t.Fatalf("tooltip = %q, want %q", labels, test.wantLines)
+						}
+						return
+					}
+					preview := strings.Join(labels, " ")
+					if !strings.HasPrefix(preview, "printf ") || !strings.HasSuffix(preview, "…") ||
+						strings.Count(preview, "宽") > 160 || strings.Contains(preview, "preview-tail-marker") {
+						t.Fatalf("tooltip should wrap and abbreviate the long command, got %q", labels)
+					}
+				})
+			}
+		})
 	}
 }

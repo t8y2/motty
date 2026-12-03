@@ -140,8 +140,8 @@ func TestFlexibleShortcutsLeaveTextEditingAndEscCancellationAvailable(t *testing
 	if result := state.Shortcut(gfx.KeyEvent{Target: hitSearch, Text: "x"}); result.Handled || state.modal != modalNone {
 		t.Fatal("a plain shortcut stole input from the host search field")
 	}
-	if chord := (keymap.Chord{Char: 'x', Modifiers: gfx.ModifierAlt}); validForSnippet(chord) {
-		t.Fatal("application shortcuts unexpectedly changed snippet validation")
+	if chord := (keymap.Chord{Char: 'x'}); validForSnippet(chord) {
+		t.Fatal("a bare character became a snippet shortcut")
 	}
 }
 
@@ -701,10 +701,10 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 	if got := shell.typed(); got != "" {
 		t.Fatalf("Select All leaked input to shell: %q", got)
 	}
-	if copied != "" || session.term.selection.copied != "" {
-		t.Fatalf("Select All unexpectedly touched clipboard: %q / %q", copied, session.term.selection.copied)
-	}
 	selected := session.term.selection.text(session.term.screen)
+	if copied != selected || session.term.selection.copied != selected {
+		t.Fatalf("Select All did not copy the selection: clipboard=%q internal=%q want=%q", copied, session.term.selection.copied, selected)
+	}
 	if !strings.Contains(selected, "row-first") || !strings.Contains(selected, "row-last") {
 		t.Fatalf("selected text missing scrollback/live bounds: %q", selected)
 	}
@@ -768,6 +768,9 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 	}
 	if !foundMenu || !session.term.selection.selected {
 		t.Fatalf("menu Select All missing or did not select: found=%v selected=%v", foundMenu, session.term.selection.selected)
+	}
+	if copied != session.term.selection.text(session.term.screen) || session.term.selection.copied != copied {
+		t.Fatalf("menu bar Select All did not copy the selection: clipboard=%q internal=%q", copied, session.term.selection.copied)
 	}
 
 	// Custom shortcut triggers Select All; unbinding clears it.

@@ -31,6 +31,9 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"update_source":    true,
 		"ssh_browser":      true,
 		"sftp_panel_width": true, "monitor_panel_width": true,
+		// The edge each side panel docks to and its height at the bottom are
+		// this window's layout, like the panel widths.
+		"panel_docks": true,
 		// Legacy mirrors remain local; the canonical values travel in toolbars.
 		"terminal_toolbar_position": true,
 		"terminal_toolbar_size":     true,
@@ -79,6 +82,9 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		// The commands a computer's local shells type when they start name its own
 		// shells and set up its own locale, so another device keeps its own.
 		"local_startup_commands": true,
+		// Launch arguments name this computer's shell programs, like the
+		// startup commands above.
+		"local_shell_args": true,
 		// Whether the command bar shows, where it docks, which groups it filters
 		// and how it orders them are this computer's own layout, not a
 		// preference to sync.

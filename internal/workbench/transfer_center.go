@@ -552,11 +552,7 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		var queued bool
 		switch snapshot.Operation {
 		case sftpclient.OperationUpload:
-			if !snapshot.Recursive && snapshot.BytesDone > 0 && snapshot.BytesTotal > 0 {
-				id, queued = view.worker.QueueUploadResume(snapshot.Source, snapshot.Destination, snapshot.BytesDone, snapshot.BytesTotal, snapshot.SourceModTime)
-			} else {
-				id, queued = view.worker.QueueUpload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
-			}
+			id, queued = view.worker.ContinueUpload(snapshot)
 		case sftpclient.OperationDownload:
 			id, queued = view.worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
 		default:
@@ -581,7 +577,10 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 func (state *State) trimTransferHistory() {
 	center := &state.transfers
 	for len(center.entries) > maxTransferHistory {
-		index := slices.IndexFunc(center.entries, func(entry transferEntry) bool { return !transferActive(entry.snapshot) })
+		// A reconnect or a conflict decision can still continue these tasks.
+		index := slices.IndexFunc(center.entries, func(entry transferEntry) bool {
+			return !transferActive(entry.snapshot) && entry.snapshot.State != sftpclient.TransferInterrupted && !entry.conflict
+		})
 		if index < 0 {
 			break
 		}

@@ -968,7 +968,7 @@ func (state *State) completionMaybeAuto(session *Session) {
 	if state.ghostMenu.open || state.terminalMenu.open || len(state.autofillRules.pick.candidates) > 0 {
 		return
 	}
-	if _, _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
+	if _, _, predicting := session.term.prediction.overlay(state.now()); predicting {
 		return
 	}
 	t := session.term

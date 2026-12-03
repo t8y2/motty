@@ -115,6 +115,8 @@ const (
 	// ExistingSkip leaves files that are already there alone and merges
 	// folders: what is missing is copied, what exists is kept.
 	ExistingSkip
+	// ExistingKeepBoth retries a single-file upload under a numbered name.
+	ExistingKeepBoth
 )
 
 type TransferState uint8
@@ -157,6 +159,9 @@ type TransferSnapshot struct {
 	SourceModTime time.Time
 	// UploadConflict is a read-only comparison for this attempt, when available.
 	UploadConflict *UploadConflictDetails
+	// keepBothBase is the original conflicting path, even after Destination
+	// starts showing the numbered copy. A reconnect must keep that choice.
+	keepBothBase string
 	// BytesPerSecond is the recent speed of a running transfer, smoothed; zero
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
@@ -461,9 +466,9 @@ type Worker struct {
 	// cancelGrace is how long a canceled upload may take to stop on its own
 	// before the connection is dropped (uploadCancelGrace).
 	cancelGrace time.Duration
-	// finalizeTimeout bounds each request that commits an upload: flush, close,
-	// chmod, times and rename. A server that never answers one of them must not
-	// leave the transfer at "finishing" forever.
+	// finalizeTimeout bounds each request that commits an upload: close, chmod,
+	// times and rename. A server that never answers one of them must not leave
+	// the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
 	// ids are the user and group names the server's account files gave, read
 	// once, on the first listing.
@@ -570,6 +575,17 @@ func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, t
 		policy: ExistingResume, trusted: trusted, trustedTotal: trustedTotal,
 		trustedModTime: sourceModTime,
 	})
+}
+
+// ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
+func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
+	if snapshot.keepBothBase != "" {
+		return worker.QueueUpload(snapshot.Source, snapshot.keepBothBase, false, ExistingKeepBoth)
+	}
+	if !snapshot.Recursive {
+		return worker.QueueUploadResume(snapshot.Source, snapshot.Destination, snapshot.BytesDone, snapshot.BytesTotal, snapshot.SourceModTime)
+	}
+	return worker.QueueUpload(snapshot.Source, snapshot.Destination, true, ExistingResume)
 }
 
 // QueueRemoteCopy queues one batch that reads files from another server and
@@ -718,8 +734,19 @@ func (worker *Worker) SaveText(remotePath, value string, revision Revision, utf8
 }
 
 func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
+	var keepBothBase string
+	if next.policy == ExistingKeepBoth {
+		if next.operation != OperationUpload || next.recursive {
+			return 0, false
+		}
+		keepBothBase = next.remote
+	}
 	worker.mu.Lock()
-	if worker.closedLocked() || !worker.makeTransferRoomLocked() {
+	// Every transfer asked for is kept: a selection may queue any number of
+	// them, and the scheduler limits how many run. Ended transfers stay until
+	// the owner forgets them (ForgetTransfer), so the list it shows, retries and
+	// resumes from is the worker's own.
+	if worker.closedLocked() {
 		worker.mu.Unlock()
 		return 0, false
 	}
@@ -736,7 +763,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source,
-			Destination: destination, Recursive: next.recursive, State: TransferQueued,
+			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			QueuedAt: worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
 	})
@@ -1147,21 +1174,6 @@ func (worker *Worker) holdWhilePaused(generation, id uint64) bool {
 	}
 }
 
-func (worker *Worker) makeTransferRoomLocked() bool {
-	if len(worker.transfers) < maxQueuedRequests {
-		return true
-	}
-	for index := range worker.transfers {
-		record := &worker.transfers[index]
-		state := record.snapshot.State
-		if record.settled && !record.active && (state == TransferCompleted || state == TransferFailed || state == TransferCanceled || state == TransferInterrupted) {
-			worker.transfers = slices.Delete(worker.transfers, index, index+1)
-			return true
-		}
-	}
-	return false
-}
-
 func (worker *Worker) enqueue(next request) bool {
 	select {
 	case <-worker.done:
@@ -1197,7 +1209,8 @@ func (worker *Worker) ForgetTransfer(id uint64) bool {
 	return false
 }
 
-// Transfers copies the bounded transfer history into dst.
+// Transfers copies the pending transfers and the ended ones not yet forgotten
+// (ForgetTransfer) into dst.
 func (worker *Worker) Transfers(dst []TransferSnapshot) []TransferSnapshot {
 	worker.mu.Lock()
 	count := len(worker.transfers)
@@ -1225,6 +1238,19 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	if worker.closedLocked() || !record.settled || (record.snapshot.State != TransferFailed && record.snapshot.State != TransferCanceled) {
 		worker.mu.Unlock()
 		return false
+	}
+	if record.snapshot.keepBothBase != "" && policy == ExistingResume {
+		policy = ExistingKeepBoth
+	}
+	if policy == ExistingKeepBoth {
+		if record.request.operation != OperationUpload || record.request.recursive || (!record.conflict && record.snapshot.keepBothBase == "") {
+			worker.mu.Unlock()
+			return false
+		}
+		record.snapshot.keepBothBase = record.request.remote
+	} else if record.snapshot.keepBothBase != "" {
+		record.request.remote = record.snapshot.Destination
+		record.snapshot.keepBothBase = ""
 	}
 	record.request.policy = policy
 	record.request.trusted = 0
@@ -1628,7 +1654,11 @@ func (worker *Worker) execute(next request) Result {
 	case OperationDownload:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
 	case OperationUpload:
-		result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
+		if next.policy == ExistingKeepBoth {
+			worker.uploadKeepBoth(client, next, generation, &result)
+		} else {
+			result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation)
+		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
 		result.Path = next.destination
@@ -2741,8 +2771,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 			}
 		}
 		opts := uploadStreamOptions{
-			skipSync: true,
-			stop:     stop,
+			stop: stop,
 		}
 		if !retrying {
 			if gate != nil {
@@ -2994,7 +3023,6 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 }
 
 type uploadStreamOptions struct {
-	skipSync      bool
 	stop          <-chan struct{}
 	onBackoff     func()
 	finalInfo     os.FileInfo
@@ -3177,15 +3205,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			finalizeTimer.Stop()
 		}
 	}()
-	// fsync@openssh.com only asks the server to commit to disk early; close
-	// still reports a failed write and OpenSSH's sftp does not fsync a put by
-	// default. Directory batch uploads skip per-file fsync so thousands of
-	// small files do not each pay an extra round trip and journal barrier.
-	if !opts.skipSync {
-		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "flush", destination.Sync); errors.Is(err, ErrUploadFinalizeTimeout) {
-			return written, resumed, err
-		}
-	}
+	// The upload commits with close and rename; it does not ask the server to
+	// fsync. OpenSSH's sftp does not fsync a put either, and fsync@openssh.com
+	// is an optional extension a gateway can advertise without ever answering:
+	// pkg/sftp waits for that reply with no way to cancel only that request, so
+	// asking for it turns a completed upload into a finalization timeout whose
+	// only escape is discarding the whole subsystem.
 	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "close", destination.Close); err != nil {
 		return written, resumed, err
 	}

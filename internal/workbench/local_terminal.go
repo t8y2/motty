@@ -159,6 +159,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		// gave arguments starts as itself with them and reports no folder.
 		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil && len(conn.args) == 0 {
 			shell.Shell, shell.Args = "/bin/sh", args
+			shell.Integrated = true
 		}
 	}
 	return shell

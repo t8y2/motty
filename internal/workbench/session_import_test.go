@@ -820,6 +820,9 @@ func TestImportingSecureCRTSessionsAsksForItsSessionsFolder(t *testing.T) {
 	if !strings.Contains(request.Title, "SecureCRT") || !strings.Contains(request.Title, "Sessions") {
 		t.Fatalf("OpenDirectory request = %+v", request)
 	}
+	if !request.ShowHiddenFiles {
+		t.Fatalf("the sessions folder picker hides dotfolders: %+v", request)
+	}
 	if state.modal != modalHostImportResult || len(state.hosts) != 1 {
 		t.Fatalf("modal %d, hosts %d", state.modal, len(state.hosts))
 	}

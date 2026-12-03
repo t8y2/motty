@@ -236,7 +236,10 @@ type savedTransport struct {
 	// RDP host's too: ask the server for no audio. StandardSecurity is an RDP
 	// host's as well: use Standard RDP Security alone, with no TLS or NLA.
 	// LegacyTLS is an RDP host's too: offer the RSA key exchange TLS suites
-	// that an old server requires.
+	// that an old server requires. RawNTLM is an RDP host's as well: start
+	// CredSSP with unwrapped NTLM tokens for a server whose SPNEGO support is
+	// broken. NoH264 is an RDP host's as well: do not offer H.264 to the
+	// server, which then paints with RemoteFX or ClearCodec.
 	// Chromeless is a desktop host's: its page shows the picture without the
 	// bars around it.
 	// The password is never here: it is asked for, and kept in the vault only if
@@ -250,6 +253,8 @@ type savedTransport struct {
 	StandardSecurity bool `json:"standard_security,omitempty"`
 	TLSOnly          bool `json:"tls_only,omitempty"`
 	LegacyTLS        bool `json:"legacy_tls,omitempty"`
+	RawNTLM          bool `json:"raw_ntlm,omitempty"`
+	NoH264           bool `json:"no_h264,omitempty"`
 	Chromeless       bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
@@ -303,6 +308,8 @@ func (host Host) transport() savedTransport {
 		transport.StandardSecurity = host.StandardSecurity
 		transport.TLSOnly = host.TLSOnly
 		transport.LegacyTLS = host.LegacyTLS
+		transport.RawNTLM = host.RawNTLM
+		transport.NoH264 = host.NoH264
 		transport.ColorDepth = host.ColorDepth
 		transport.Effects = host.Effects
 		transport.DesktopWidth, transport.DesktopHeight = savedDesktopSize(host.DesktopWidth, host.DesktopHeight)
@@ -446,6 +453,8 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.StandardSecurity = transport.StandardSecurity
 		host.TLSOnly = transport.TLSOnly
 		host.LegacyTLS = transport.LegacyTLS
+		host.RawNTLM = transport.RawNTLM
+		host.NoH264 = transport.NoH264
 		host.ColorDepth = rdpColorDepth(transport.ColorDepth)
 		host.Effects = transport.Effects
 		host.DesktopWidth, host.DesktopHeight = savedDesktopSize(transport.DesktopWidth, transport.DesktopHeight)
@@ -518,6 +527,13 @@ func sameEndpoint(a Host, b Host) bool {
 		return false
 	}
 	return a.Protocol == protocolSerial || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
+}
+
+// sameDestination reports whether two hosts dial the same server. Unlike
+// sameEndpoint, the account, the terminal transport and the route are left out:
+// they say how the server is reached, not which server reported what it runs.
+func sameDestination(a, b Host) bool {
+	return a.Protocol == b.Protocol && a.Address == b.Address && a.Port == b.Port
 }
 
 // streamRequest is what opening a Telnet or serial stream needs.

@@ -81,6 +81,12 @@ type rowCache struct {
 	logical        map[uint64]*logicalHighlight
 	logicalFree    []*logicalHighlight
 	logicalSerial  uint64
+
+	// Scratch for painting the cursor row with unconfirmed local prediction
+	// overlaid, without mutating the emulator buffer or cached row entries.
+	predEntry rowEntry
+	predCells []term.Cell
+	predMarks []term.Mark
 }
 
 type logicalRowKey struct {
@@ -195,6 +201,65 @@ func (cache *rowCache) rowWithLogical(line term.Row, cols, cursor int, covered c
 	return entry
 }
 
+// predictedRow prepares a copy of line with predicted text overlaid starting at
+// startCol, using the same run, ligature and column layout as a confirmed row
+// so replacing the guess with the server's echo moves no glyph and changes no
+// rasterizer. Neither line nor cache.entries is mutated.
+func (cache *rowCache) predictedRow(line term.Row, cols, cursor int, covered cellSpan, pal *palette, inactive bool, startCol int, text string) *rowEntry {
+	endCol := startCol
+	for _, r := range text {
+		w := term.Width(r)
+		if w <= 0 || endCol+w > cols {
+			break
+		}
+		endCol += w
+	}
+	baseLen := min(len(line.Cells), cols)
+	cellCount := max(baseLen, endCol)
+	if cap(cache.predCells) < cellCount {
+		cache.predCells = make([]term.Cell, cellCount)
+	}
+	cells := cache.predCells[:cellCount]
+	copy(cells, line.Cells[:baseLen])
+	clear(cells[baseLen:])
+	// Clear any wide character split across an overlay boundary.
+	if startCol > 0 && startCol < cellCount && cells[startCol].Attr&term.WideTail != 0 {
+		cells[startCol-1] = term.Cell{}
+	}
+	if endCol < cellCount && cells[endCol].Attr&term.WideTail != 0 {
+		cells[endCol] = term.Cell{}
+	}
+	col := startCol
+	for _, r := range text {
+		w := term.Width(r)
+		if w <= 0 || col+w > cols {
+			break
+		}
+		if w == 2 {
+			cells[col] = term.Cell{R: r, Attr: term.WideHead}
+			cells[col+1] = term.Cell{Attr: term.WideTail}
+		} else {
+			cells[col] = term.Cell{R: r}
+		}
+		col += w
+	}
+	marks := line.Marks
+	if len(marks) > 0 {
+		cache.predMarks = cache.predMarks[:0]
+		for _, mark := range marks {
+			if int(mark.Col) < startCol || int(mark.Col) >= col {
+				cache.predMarks = append(cache.predMarks, mark)
+			}
+		}
+		marks = cache.predMarks
+	}
+	overlaid := line
+	overlaid.Cells = cells
+	overlaid.Marks = marks
+	cache.build(&cache.predEntry, overlaid, cols, cursor, covered, pal, inactive, nil)
+	return &cache.predEntry
+}
+
 // cellStyle is what a cell looks like once its colors and attributes are
 // resolved against the palette.
 type cellStyle struct {
@@ -222,13 +287,15 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 		fg = brighten(fg)
 	}
 	style := cellStyle{fg: pal.termColor(fg, pal.termFG)}
-	if cell.BG != 0 && !pal.hideApplicationBackground {
-		style.bg, style.hasBG = pal.termColor(cell.BG, pal.terminal), true
-	}
 	if cell.Attr&term.Inverse != 0 {
 		inkSource := pal.termColor(cell.BG, pal.terminal) // the background becomes the ink
 		style.bg, style.hasBG = pal.termColor(cell.FG, pal.termFG), true
 		style.fg = inkSource
+	} else if cell.BG != 0 {
+		bg := pal.termColor(cell.BG, pal.terminal)
+		if !pal.hideApplicationBackground || !shouldHideApplicationBG(bg, style.fg, pal) {
+			style.bg, style.hasBG = bg, true
+		}
 	}
 	if cell.Attr&term.Dim != 0 {
 		style.fg.Alpha *= 0.6
@@ -243,6 +310,33 @@ func resolveCell(cell term.Cell, pal *palette, inactive bool) cellStyle {
 	style.underline = cell.Attr&term.Underline != 0
 	style.strike = cell.Attr&term.Strike != 0
 	return style
+}
+
+// shouldHideApplicationBG reports whether an explicit cell background is a
+// surface/canvas fill that matches the terminal's ground polarity and can be
+// hidden to reveal the background image. Bright, chromatic, or
+// contrast-essential fills—such as TUI selection bars and headers in k9s or
+// htop—are preserved so selections remain visible and foreground text stays
+// readable.
+func shouldHideApplicationBG(bg, fg gfx.Color, pal *palette) bool {
+	bgLum := 0.2126*bg.Red + 0.7152*bg.Green + 0.0722*bg.Blue
+	bgChroma := max(bg.Red, bg.Green, bg.Blue) - min(bg.Red, bg.Green, bg.Blue)
+	if bgChroma > 0.30 {
+		return false
+	}
+	if pal.dark {
+		if bgLum > 0.26 {
+			return false
+		}
+	} else if bgLum < 0.74 {
+		return false
+	}
+	fgRGB := rgb8(fg)
+	groundContrast := contrastRatio(fgRGB, rgb8(pal.terminal))
+	if groundContrast < 3.0 && contrastRatio(fgRGB, rgb8(bg)) > groundContrast {
+		return false
+	}
+	return true
 }
 
 // termColor resolves a terminal color; fallback stands in for the default.

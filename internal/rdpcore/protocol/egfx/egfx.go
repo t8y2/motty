@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"motty/internal/rdpcore/protocol/rfx"
@@ -97,6 +98,30 @@ type ClearCodecDecoder interface {
 	ResetState() // reset sequence number on ResetGraphics (MS-RDPEGFX 3.1.8.1.1)
 }
 
+// H264Decoder decodes the H.264 stream of one AVC surface. A surface carries a
+// continuous stream with its own parameter sets and reference pictures, so the
+// handler keeps one decoder per surface. The implementation owns the platform
+// decoder: this package only parses the wire format and blits the picture.
+type H264Decoder interface {
+	// Decode feeds one Annex B access unit and returns the picture it
+	// produced, if any, as top-down RGBA 32bpp with rows stride bytes apart.
+	// The slice belongs to the decoder and stays valid until the next Decode
+	// call. A nil slice, or a zero width or height, means the unit produced no
+	// picture yet.
+	Decode(accessUnit []byte) (pix []byte, stride, width, height int, err error)
+	// Close releases the decoder's resources.
+	Close()
+}
+
+// H264DecoderFactory creates the decoder of one AVC surface.
+type H264DecoderFactory func() (H264Decoder, error)
+
+// maxH264Decoders bounds the hardware decoders one session holds. A server
+// normally paints the desktop on one AVC surface and may add one per monitor;
+// each decoder keeps reference pictures and device buffers, so a server that
+// named hundreds of AVC surfaces must not make the client open one for each.
+const maxH264Decoders = 8
+
 // H264Region describes a quality region for an H.264 frame (MS-RDPEGFX 2.2.4.4).
 type H264Region struct {
 	Left, Top, Right, Bottom uint16
@@ -180,6 +205,18 @@ type Handler struct {
 	remotefx        *rfx.RemoteFXDecoder // RemoteFX (CAVIDEO) codec decoder
 	avcEnabled      bool                 // advertise AVC support in CAPS_ADVERTISE
 
+	// H.264 decode path. h264Factory is nil when the caller wants raw frames
+	// (OnH264Frame) or no AVC at all. h264Mu serializes Decode against Close,
+	// which may arrive on the owner's goroutine while the receive goroutine
+	// still decodes a PDU.
+	h264Factory     H264DecoderFactory
+	h264Decoders    map[uint16]H264Decoder
+	h264Failed      map[uint16]struct{}
+	h264Mu          sync.Mutex
+	h264Closed      bool
+	h264LimitWarned bool
+	avc444Warned    bool
+
 	// Negotiated cap version from CAPS_CONFIRM. Used to gate v10+ features
 	// like RDPGFX_QOE_FRAME_ACKNOWLEDGE_PDU. Zero until caps are confirmed.
 	negotiatedCapVersion uint32
@@ -246,6 +283,16 @@ func NewHandler(sendFn func([]byte) error, log *slog.Logger) *Handler {
 // Close stops the background ACK goroutine and releases resources.
 // Must be called when the handler is no longer needed (e.g. on disconnect).
 func (h *Handler) Close() {
+	h.h264Mu.Lock()
+	if !h.h264Closed {
+		h.h264Closed = true
+		for _, dec := range h.h264Decoders {
+			dec.Close()
+		}
+		clear(h.h264Decoders)
+		clear(h.h264Failed)
+	}
+	h.h264Mu.Unlock()
 	select {
 	case <-h.done:
 	default:
@@ -333,6 +380,144 @@ func (h *Handler) SetAVCEnabled(v bool) {
 	h.avcEnabled = v
 }
 
+// SetH264DecoderFactory installs the platform decoder a session uses for AVC
+// surfaces. Without one, AVC frames are passed through to OnH264Frame, and a
+// session that has neither asks the server for no H.264.
+func (h *Handler) SetH264DecoderFactory(factory H264DecoderFactory) {
+	h.h264Factory = factory
+}
+
+// decodeAVC420 decodes one AVC420 access unit and blits the picture into its
+// surface, so the picture takes the same surface-to-output and dirty-rectangle
+// path as every other codec.
+func (h *Handler) decodeAVC420(surfID uint16, left, top, right, bottom int, regions []H264Region, accessUnit []byte) {
+	surf := h.surfaces[surfID]
+	if surf == nil || len(accessUnit) == 0 {
+		return
+	}
+	h.h264Mu.Lock()
+	defer h.h264Mu.Unlock()
+	if h.h264Closed {
+		return
+	}
+	dec := h.h264Decoder(surfID)
+	if dec == nil {
+		return
+	}
+	pix, stride, width, height, err := dec.Decode(accessUnit)
+	if err != nil {
+		h.log.LogAttrs(context.Background(), slog.LevelError, "H.264 decode error",
+			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
+		// A stream that went wrong is restarted with the next IDR: a new
+		// decoder has no reference pictures from the failed one.
+		h.dropH264Decoder(surfID)
+		return
+	}
+	if width <= 0 || height <= 0 || len(pix) == 0 {
+		return
+	}
+	// A picture reaching the destination rectangle's far edge is addressed in
+	// surface coordinates (MS-RDPEGFX 2.2.4.4): the encoder codes the whole
+	// surface and the PDU names the part that changed, so the rectangle is
+	// read from the picture where it lies. Anything smaller can only be the
+	// rectangle's own content and is placed at its top-left corner.
+	if stride < width*4 || len(pix) < stride*height {
+		h.log.LogAttrs(context.Background(), slog.LevelError, "H.264 picture buffer too short",
+			slog.Int("stride", stride), slog.Int("width", width), slog.Int("height", height), slog.Int("bytes", len(pix)))
+		return
+	}
+	dest := clipRect(left, top, right, bottom, int(surf.Width), int(surf.Height))
+	if width >= right && height >= bottom {
+		if len(regions) == 0 {
+			h.blitAVCRect(surfID, surf, pix, stride, width, height, 0, 0, dest)
+			return
+		}
+		for _, r := range regions {
+			// Regions that fall outside the rectangle are not part of this update.
+			rect := clipRect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), dest.right, dest.bottom)
+			rect.left, rect.top = max(rect.left, dest.left), max(rect.top, dest.top)
+			h.blitAVCRect(surfID, surf, pix, stride, width, height, 0, 0, rect)
+		}
+		return
+	}
+	h.log.LogAttrs(context.Background(), slog.LevelDebug, "H.264 picture is local to its destination rectangle",
+		slog.Int("surfaceId", int(surfID)), slog.Int("width", width), slog.Int("height", height),
+		slog.Int("destWidth", right-left), slog.Int("destHeight", bottom-top))
+	h.blitAVCRect(surfID, surf, pix, stride, width, height, left, top, dest)
+}
+
+// avcRect is a half-open rectangle in surface coordinates.
+type avcRect struct{ left, top, right, bottom int }
+
+// clipRect limits a rectangle to [0,maxX) x [0,maxY).
+func clipRect(left, top, right, bottom, maxX, maxY int) avcRect {
+	return avcRect{max(left, 0), max(top, 0), min(right, maxX), min(bottom, maxY)}
+}
+
+// blitAVCRect copies rect from the decoded picture into the surface. The
+// picture's pixel for surface point (x, y) sits at (x-originX, y-originY).
+func (h *Handler) blitAVCRect(surfID uint16, surf *Surface, pix []byte, stride, width, height, originX, originY int, rect avcRect) {
+	x1, y1 := max(rect.left, originX), max(rect.top, originY)
+	x2, y2 := min(rect.right, originX+width), min(rect.bottom, originY+height)
+	if x2 <= x1 || y2 <= y1 {
+		return
+	}
+	dstStride := int(surf.Width) * 4
+	n := (x2 - x1) * 4
+	for y := y1; y < y2; y++ {
+		dstOff := y*dstStride + x1*4
+		srcOff := (y-originY)*stride + (x1-originX)*4
+		copy(surf.Data[dstOff:dstOff+n], pix[srcOff:srcOff+n])
+	}
+	h.notifyBitmap(surfID, x1, y1, x2-x1, y2-y1)
+}
+
+// dropH264Decoder closes and forgets a surface's decoder. The caller holds
+// h264Mu.
+func (h *Handler) dropH264Decoder(surfID uint16) {
+	if dec := h.h264Decoders[surfID]; dec != nil {
+		dec.Close()
+		delete(h.h264Decoders, surfID)
+	}
+}
+
+// h264Decoder returns the surface's decoder, creating it on first use. The
+// caller holds h264Mu.
+func (h *Handler) h264Decoder(surfID uint16) H264Decoder {
+	if dec := h.h264Decoders[surfID]; dec != nil {
+		return dec
+	}
+	if _, failed := h.h264Failed[surfID]; failed {
+		return nil
+	}
+	if h.h264Factory == nil {
+		return nil
+	}
+	if len(h.h264Decoders) >= maxH264Decoders {
+		if !h.h264LimitWarned {
+			h.h264LimitWarned = true
+			h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
+				slog.Int("surfaceId", int(surfID)), slog.Int("limit", maxH264Decoders))
+		}
+		return nil
+	}
+	dec, err := h.h264Factory()
+	if err != nil {
+		if h.h264Failed == nil {
+			h.h264Failed = make(map[uint16]struct{})
+		}
+		h.h264Failed[surfID] = struct{}{}
+		h.log.LogAttrs(context.Background(), slog.LevelError, "cannot create an H.264 decoder for the surface",
+			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
+		return nil
+	}
+	if h.h264Decoders == nil {
+		h.h264Decoders = make(map[uint16]H264Decoder)
+	}
+	h.h264Decoders[surfID] = dec
+	return dec
+}
+
 // notifyBitmap records a display-dirty region. During a frame (between
 // StartFrame and EndFrame), dirty rects are accumulated individually and
 // flushed at EndFrame. Each rect is emitted independently, preventing
@@ -400,31 +585,46 @@ const (
 )
 
 // SendCapsAdvertise sends a CAPS_ADVERTISE PDU advertising supported RDPGFX versions.
-// Advertises v10.7 through v8.0 (highest first) so the server picks the best it supports.
-// When avcEnabled is true, v10.x sets omit AVC_DISABLED and v8.1 sets AVC420_ENABLED.
+// When the built-in H.264 decoder is active (avcEnabled && h264Factory != nil), only
+// v8.1 (with AVC420_ENABLED) and v8.0 are advertised: under MS-RDPEGFX 2.2.3.3–2.2.3.10,
+// any v10.x capability set without AVC_DISABLED advertises AVC444/AVC444v2 support,
+// which the built-in decoder does not decode. Otherwise v10.7 through v8.0 are
+// advertised (highest first), with AVC_DISABLED omitted on v10.x only when avcEnabled
+// is set for raw H.264 pass-through.
 func (h *Handler) SendCapsAdvertise() error {
 	type capEntry struct {
 		version uint32
 		flags   uint32
 	}
 
-	v10flags := uint32(CapsFlagAVCDisabled)
-	v81flags := uint32(0)
-	if h.avcEnabled {
-		v10flags = 0 // omit AVC_DISABLED → server may send H.264
-		v81flags = FlagAVC420Enabled
-	}
-
-	caps := []capEntry{
-		{CapVersion107, v10flags},
-		{CapVersion106, v10flags},
-		{CapVersion105, v10flags},
-		{CapVersion104, v10flags},
-		{CapVersion103, v10flags},
-		{CapVersion102, v10flags},
-		{CapVersion10, v10flags},
-		{CapVersion81, v81flags},
-		{CapVersion8, 0},
+	var caps []capEntry
+	if h.avcEnabled && h.h264Factory != nil {
+		// The built-in H.264 decoder decodes AVC420 only, not AVC444/AVC444v2.
+		// Advertising v10.x without CapsFlagAVCDisabled tells the server that
+		// AVC444/AVC444v2 is supported, whereas v8.1 with FlagAVC420Enabled
+		// (MS-RDPEGFX 2.2.3.2) negotiates AVC420 without AVC444.
+		caps = []capEntry{
+			{CapVersion81, FlagAVC420Enabled},
+			{CapVersion8, 0},
+		}
+	} else {
+		v10flags := uint32(CapsFlagAVCDisabled)
+		v81flags := uint32(0)
+		if h.avcEnabled {
+			v10flags = 0 // omit AVC_DISABLED → server may send H.264 (AVC420/AVC444)
+			v81flags = FlagAVC420Enabled
+		}
+		caps = []capEntry{
+			{CapVersion107, v10flags},
+			{CapVersion106, v10flags},
+			{CapVersion105, v10flags},
+			{CapVersion104, v10flags},
+			{CapVersion103, v10flags},
+			{CapVersion102, v10flags},
+			{CapVersion10, v10flags},
+			{CapVersion81, v81flags},
+			{CapVersion8, 0},
+		}
 	}
 
 	const capsetSize = 12 // version(4) + capsDataLength(4) + flags(4)
@@ -604,6 +804,9 @@ func (h *Handler) handleCreateSurface(data []byte) {
 		h.giveSurfaceBytes(len(old.Data))
 	}
 	h.surfaceBytes += int(need)
+	// A recreated surface starts a new H.264 stream: the decoder of the old
+	// surface, and any failure remembered for it, no longer apply.
+	h.closeH264Decoder(surfId)
 	h.surfaces[surfId] = &Surface{
 		ID:     surfId,
 		Width:  w,
@@ -624,7 +827,20 @@ func (h *Handler) handleDeleteSurface(data []byte) {
 	delete(h.surfaces, surfId)
 	delete(h.outputMap, surfId)
 	h.progressive.ClearContext(uint32(surfId))
+	h.closeH264Decoder(surfId)
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "surface deleted", slog.Int("surfaceId", int(surfId)))
+}
+
+// closeH264Decoder drops a surface's decoder. Decoding and closing are
+// serialized because the owner closes the handler from its own goroutine.
+func (h *Handler) closeH264Decoder(surfID uint16) {
+	h.h264Mu.Lock()
+	defer h.h264Mu.Unlock()
+	if dec := h.h264Decoders[surfID]; dec != nil {
+		dec.Close()
+		delete(h.h264Decoders, surfID)
+	}
+	delete(h.h264Failed, surfID)
 }
 
 func (h *Handler) handleMapSurfaceToOutput(data []byte) {
@@ -995,13 +1211,17 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 		}
 
 	case CodecAVC420:
-		if h.onH264Frame == nil {
-			h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC420 data but no H.264 callback set")
-			return
-		}
 		regions, nalData, err := parseAVC420Metablock(nil, bitmapData)
 		if err != nil {
 			h.log.LogAttrs(context.Background(), slog.LevelError, "AVC420 parse error", slog.Any("err", err))
+			return
+		}
+		if h.h264Factory != nil {
+			h.decodeAVC420(surfId, left, top, right, bottom, regions, nalData)
+			return
+		}
+		if h.onH264Frame == nil {
+			h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC420 data but no H.264 decoder or callback set")
 			return
 		}
 		// Make a copy of the NAL data since bitmapData references the decompression buffer.
@@ -1028,6 +1248,18 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 		return
 
 	case CodecAVC444, CodecAVC444v2:
+		// The capabilities this client advertises do not include AVC444, so a
+		// conforming server never sends it. Decoding it needs the luma and
+		// chroma streams combined into one picture, which the platform
+		// decoders do not do for us; a server that sends it anyway gets no
+		// picture rather than a broken one.
+		if h.h264Factory != nil {
+			if !h.avc444Warned {
+				h.avc444Warned = true
+				h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC444 frame received but only AVC420 is supported")
+			}
+			return
+		}
 		if h.onH264Frame == nil {
 			h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC444 data but no H.264 callback set")
 			return

@@ -36,7 +36,7 @@ func TestContinuousBandwidthCountsOrdinaryPDUsDuringFinalizationAndReceive(t *te
 			conn.SetDeadline(time.Now().Add(3 * time.Second))
 			serverConn.SetDeadline(time.Now().Add(3 * time.Second))
 			opts := DefaultOptions()
-			opts.Host, opts.HeartbeatTimeout = "127.0.0.1", 0
+			opts.Host = "127.0.0.1"
 			c, err := NewClient(opts)
 			if err != nil {
 				t.Fatal(err)

@@ -239,7 +239,8 @@ func (w *sftpWindow) dropFileDrag() {
 }
 
 // dropOnTerminal types the dragged rows' paths into the terminal the release
-// was over, quoted for that shell.
+// was over, quoted for that shell, and brings its window forward so typing can
+// continue without clicking the terminal first.
 func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
 	if target.state == nil {
 		return
@@ -248,7 +249,11 @@ func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
 	if !ok || !sftpPathDropAllowed(w.drag.fromLocal, session) {
 		return
 	}
-	target.state.insertSFTPPaths(session, w.drag.fromLocal, w.drag.sourceDir, w.drag.entries)
+	if target.state.insertSFTPPaths(session, w.drag.fromLocal, w.drag.sourceDir, w.drag.entries) {
+		if target.state.options.Raise != nil {
+			target.state.options.Raise()
+		}
+	}
 }
 
 func (w *sftpWindow) dropOnPeer(target sftpDragTarget) {
@@ -770,7 +775,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	for side := range 2 {
-		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < 3 {
+		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
 			w.cancelDrag()
 			w.activeLocal, w.view.local = side == 0, side == 0
 			order := &w.ui.sort[side]

@@ -45,9 +45,10 @@ func rdpAccount(account string) (user, domain string) {
 
 // desktopRequest is what opening a remote desktop needs.
 type desktopRequest struct {
-	Host    Host
-	Timeout time.Duration
-	Proxy   *sshconn.Proxy
+	Host      Host
+	Timeout   time.Duration
+	KeepAlive time.Duration
+	Proxy     *sshconn.Proxy
 	// Tunnel, when set, is the SSH connection the server is reached through: the
 	// address is then dialed from the SSH server, as its own loopback.
 	Tunnel Connection
@@ -79,12 +80,27 @@ type desktopRequest struct {
 	VerifyServerKey func(address string, publicKeyDER []byte) error
 }
 
+// desktopKeepAliveConfig translates the configured idle duration into
+// operating-system TCP keepalive parameters matching a 5s three-probe retry.
+func desktopKeepAliveConfig(interval time.Duration) sshconn.KeepAliveConfig {
+	if interval <= 0 {
+		return sshconn.KeepAliveConfig{}
+	}
+	count := 3
+	return sshconn.KeepAliveConfig{
+		Interval: interval,
+		Timeout:  min(interval, 5*time.Second),
+		CountMax: &count,
+	}
+}
+
 // openDesktopSession is the production opener.
 func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Session, error) {
 	host := request.Host
 	address := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
 	// The account a proxy command's %r names: the user alone, without an RDP domain.
 	proxyUser, _ := rdpAccount(host.User)
+	keepAlive := desktopKeepAliveConfig(request.KeepAlive)
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		if request.Tunnel != nil {
 			if request.TunnelRelay != "" {
@@ -92,11 +108,19 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			}
 			return request.Tunnel.DialContext(ctx, network, address)
 		}
-		if request.Proxy.Uses(address) {
-			return request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
+		var socket net.Conn
+		var err error
+		viaProxy := request.Proxy.Uses(address)
+		if viaProxy {
+			socket, err = request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
+		} else {
+			dialer := net.Dialer{Timeout: request.Timeout, KeepAlive: -1}
+			socket, err = dialer.DialContext(ctx, network, address)
 		}
-		dialer := net.Dialer{Timeout: request.Timeout}
-		return dialer.DialContext(ctx, network, address)
+		if err == nil && keepAlive.Interval > 0 {
+			sshconn.ConfigureTCPKeepAlive(socket, keepAlive)
+		}
+		return socket, err
 	}
 	if request.Tunnel != nil && !request.TunnelTarget {
 		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host.Port)))
@@ -113,6 +137,8 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		options.StandardSecurity = host.StandardSecurity
 		options.TLSOnly = host.TLSOnly
 		options.LegacyTLS = host.LegacyTLS
+		options.RawNTLM = host.RawNTLM
+		options.NoH264 = host.NoH264
 		effects := host.desktopEffects()
 		options.Effects = &effects
 		options.DeferClipboardFiles = true
@@ -725,6 +751,7 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		// resolution, and the picture is scaled to the pane on this side.
 		target = desktopTarget{width: size.width, height: size.height, scale: 1}
 	}
+	conn.request.KeepAlive = state.connectionKeepAlive
 	conn.request.Width, conn.request.Height, conn.request.Scale = target.width, target.height, target.scale
 	var config sshconn.Config
 	tunneled := false

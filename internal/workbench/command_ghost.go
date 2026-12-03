@@ -103,7 +103,7 @@ func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 	if state.completion.list.active {
 		return "", false
 	}
-	if _, _, _, predicting := t.prediction.overlay(state.now()); predicting {
+	if _, _, predicting := t.prediction.overlay(state.now()); predicting {
 		return "", false
 	}
 	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})

@@ -41,6 +41,7 @@ var (
 	hitDesktopBarDock    = tree.ID(desktopHits, "bar-dock")
 	hitDesktopBarDrag    = tree.ID(desktopHits, "bar-drag")
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
+	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
 	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
@@ -1011,8 +1012,8 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 	return key, true
 }
 
-// focusedDesktop is the desktop a keyboard event is for: the session whose
-// picture has the focus.
+// focusedDesktop is the live desktop a keyboard event is for: the session whose
+// picture has the focus. An ended desktop no longer holds the keyboard.
 func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 	if _, local, ok := state.decodePaneHit(target); ok {
 		target = local
@@ -1021,7 +1022,7 @@ func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 		return nil, nil
 	}
 	session := state.terminalSession(target)
-	if session == nil || session.desk == nil {
+	if session == nil || session.desk == nil || session.desk.ended {
 		return nil, nil
 	}
 	return session, session.desk
@@ -1136,15 +1137,15 @@ func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.E
 // desktopKey sends a raw key to the remote desktop.
 func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	view := session.desk
-	if isEscapeChord(event) {
-		return state.desktopShortcut(view, event)
-	}
 	if view.ended {
 		if event.Key == gfx.KeyEnter && !event.Repeat && state.canReconnect(session) {
 			state.reconnect(session)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	if isEscapeChord(event) {
+		return state.desktopShortcut(view, event)
 	}
 	if view.released {
 		return gfx.EventResult{}
@@ -1377,6 +1378,8 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		}
 	case hitDesktopCapture:
 		state.toggleCapture(view)
+	case hitDesktopClipboard:
+		state.toggleDesktopClipboard(session)
 	case hitDesktopAIStop:
 		if view.ai != nil {
 			inApp := view.ai.inApp
@@ -1398,6 +1401,36 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		}
 	}
 	return true
+}
+
+// toggleDesktopClipboard turns the clipboard exchange of a running desktop on
+// or off and saves the choice with its host, as the host editor's switch does.
+// The session keeps the exchange itself; the view is what the status line and
+// the file paths read, and both change together.
+func (state *State) toggleDesktopClipboard(session *Session) {
+	view := session.desk
+	if view == nil || view.ended {
+		return
+	}
+	shared := !view.clipboard
+	view.clipboard = shared
+	// The same local clipboard is offered again once sharing comes back.
+	view.sentClip, view.sentImage = "", imageDigest{}
+	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
+		sharer.SetClipboardSharing(shared)
+	}
+	if index := state.hostIndex(session.HostID); index >= 0 {
+		saved := state.hosts[index]
+		if saved.Clipboard != shared {
+			updated := saved
+			updated.Clipboard = shared
+			state.replaceHost(index, saved, updated)
+			state.save()
+		}
+	} else {
+		session.host.Clipboard = shared
+	}
+	session.reusePolicy = reusePolicyFor(session.host)
 }
 
 // typeLoginPassword types the password of the system account the session's
@@ -1686,7 +1719,16 @@ func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopV
 	strip.Children(func() {
 		ui.Row(c).FillWidth().Height(1).Self(ui.Start).Background(pal.line)
 		ui.Row(c).Fill().PadX(termPadX).Items(ui.Center).Children(func() {
-			ui.Text(c, state.desktopStripLeft(view, session)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Grow(1).Ellipsis()
+			// The facts take what room the chord leaves; the clipboard switch
+			// keeps its room and follows them, where a host that does not share
+			// shows the copy this opens.
+			ui.Row(c).Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+				if facts := state.desktopStripFacts(view, session); facts != "" {
+					ui.Text(c, facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
+					ui.Text(c, " · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
+				}
+				state.declareDesktopClipboardSwitch(c, session, view)
+			})
 			if s.latencyShown {
 				s.latency = ui.Slot(c).Size(s.latencyBadge.width+12, 16).MarginSides(0, 8, 0, 0).Shrink(0)
 			}
@@ -1700,6 +1742,30 @@ func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopV
 				Width(canvas.TextWidthWeight(chordText, metrics.FontSizeS, gfx.WeightMedium) + 2).Shrink(0)
 		})
 	})
+}
+
+// declareDesktopClipboardSwitch declares the status line's clipboard switch. It
+// shows the state the session is in; when the host does not share, it offers
+// to, and a click turns the exchange on or off while the desktop runs, saving
+// the choice with the host.
+func (state *State) declareDesktopClipboardSwitch(c ui.C, session *Session, view *desktopView) {
+	pal, m := state.pal, state.messages.Desktop
+	id := state.paneIdentity(session, hitDesktopClipboard)
+	label, colour := m.StripClipboardShare, pal.accent
+	if view.clipboard {
+		label, colour = m.StripClipboard, pal.faint
+	}
+	if view.ended {
+		colour = pal.faint
+	}
+	if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == id && !view.ended {
+		colour = pal.accent
+	}
+	ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(colour).LineHeight(16).Shrink(0).
+		HitWith(id, m.ShareClipboard, gfx.HitOptions{
+			Role: gfx.RoleCheckbox, Checked: view.clipboard, Disabled: view.ended,
+			Cursor: gfx.PointerCursorHand, Hint: m.ShareClipboard,
+		})
 }
 
 // paintDesktopDetails paints what a remote desktop's page leaves by hand: the
@@ -1891,9 +1957,10 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	_ = view.resizer.Resize(target.width, target.height, target.scale)
 }
 
-// desktopStripLeft is the left side of the status line: the remote picture's size
-// and the scale it is shown at, and what protects the connection.
-func (state *State) desktopStripLeft(view *desktopView, session *Session) string {
+// desktopStripFacts is the left side of the status line without the clipboard
+// switch: the remote picture's size and the scale it is shown at, and what
+// protects the connection.
+func (state *State) desktopStripFacts(view *desktopView, session *Session) string {
 	m := state.messages.Desktop
 	var parts []string
 	if view.width > 0 {
@@ -1919,10 +1986,20 @@ func (state *State) desktopStripLeft(view *desktopView, session *Session) string
 	default:
 		parts = append(parts, m.StripPlain)
 	}
-	if view.clipboard {
-		parts = append(parts, m.StripClipboard)
-	}
 	return strings.Join(parts, " · ")
+}
+
+// desktopStripLeft is the status line's text for the tab's tooltip: the facts
+// and, when the clipboard is shared, that state too.
+func (state *State) desktopStripLeft(view *desktopView, session *Session) string {
+	facts := state.desktopStripFacts(view, session)
+	if !view.clipboard {
+		return facts
+	}
+	if facts == "" {
+		return state.messages.Desktop.StripClipboard
+	}
+	return facts + " · " + state.messages.Desktop.StripClipboard
 }
 
 // hostSubtitle is the line under a host's name in the list: the account it signs
