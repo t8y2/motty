@@ -108,7 +108,7 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 			files := state.messages.SFTPWindow
 			rows := [...][3]string{
 				{"", files.Local, files.Remote},
-				{files.Size, fmt.Sprintf("%d B", details.LocalSize), fmt.Sprintf("%d B", details.RemoteSize)},
+				{files.Size, formatBytes(details.LocalSize), formatBytes(details.RemoteSize)},
 				{files.Modified,
 					cmp.Or(transferDetailTime(details.LocalModTime), files.PropertiesUnknown),
 					cmp.Or(transferDetailTime(details.RemoteModTime), files.PropertiesUnknown)},
