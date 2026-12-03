@@ -31,6 +31,65 @@ func TestHostSetEnvRoundTrip(t *testing.T) {
 	}
 }
 
+func TestInvalidHostSetEnvPreservedAndEditable(t *testing.T) {
+	for _, raw := range []string{"GOOD=one\nnot-an-assignment", "A=one\nA=two"} {
+		t.Run(raw, func(t *testing.T) {
+			entry := savedHost{ID: "h1", Label: "host", Address: "example.com", Port: 22,
+				savedTransport: savedTransport{Protocol: "ssh", SetEnv: raw}}
+			hosts, _ := decodeHosts([]savedHost{entry}, nil, 1)
+			if len(hosts) != 1 || hosts[0].SetEnv != raw {
+				t.Fatalf("restored hosts = %+v", hosts)
+			}
+			data, err := json.Marshal(hosts[0].transport())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved savedTransport
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if saved.SetEnv != raw {
+				t.Fatalf("saved assignments = %q, want %q", saved.SetEnv, raw)
+			}
+			state, _, _, _ := liveSession(t)
+			var editor hostEditor
+			editor.load(hosts[0])
+			if got := editor.setEnv.String(); got != raw {
+				t.Fatalf("editor assignments = %q, want %q", got, raw)
+			}
+			if got := editor.validate(nil, 0, state.messages); got != state.messages.Tools.ErrSetEnv {
+				t.Fatalf("validation error = %q", got)
+			}
+		})
+	}
+}
+
+func TestInvalidHostSetEnvDoesNotOpenShell(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(map[bool]string{false: "dedicated", true: "shared"}[shared], func(t *testing.T) {
+			state, _, fake, shell := liveSession(t)
+			session, ok := state.sessionByIDPointer(state.activeSessionID)
+			if !ok {
+				t.Fatal("missing session")
+			}
+			shell.Close()
+			session.term.shell = nil
+			session.host.SetEnv = "GOOD=one\ninvalid"
+			session.shared = shared
+			fake.mu.Lock()
+			before := len(fake.configs)
+			fake.mu.Unlock()
+			state.openShell(session)
+			fake.mu.Lock()
+			after := len(fake.configs)
+			fake.mu.Unlock()
+			if before != after || !session.shellFailed || session.err == nil || session.err.Error() != state.messages.Tools.ErrSetEnv {
+				t.Fatalf("shell requests %d -> %d, failed=%t, error=%v", before, after, session.shellFailed, session.err)
+			}
+		})
+	}
+}
+
 func TestHostSetEnvEditorAndShell(t *testing.T) {
 	state, session, fake, _ := openTestSFTP(t)
 	state.openEditHostID(session.host.ID)

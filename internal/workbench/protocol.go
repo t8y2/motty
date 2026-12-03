@@ -408,9 +408,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
-			if _, valid := parseHostSetEnv(transport.SetEnv); valid {
-				host.SetEnv = transport.SetEnv
-			}
+			host.SetEnv = transport.SetEnv
 		case "mosh":
 			// mosh-server needs a UTF-8 locale and a command session to start;
 			// X11, agent forwarding, an interactive-only gateway and a device
