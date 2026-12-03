@@ -1172,6 +1172,9 @@ func (state *State) openShell(session *Session) {
 	if !session.isLocal() {
 		config.StartDirectory = session.startDirectory
 	}
+	if session.hasServer() && session.containerCommand == "" {
+		config.SetEnv, _ = parseHostSetEnv(session.host.SetEnv)
+	}
 	t.integrated = config.IntegrateShell
 	if session.host.ForwardX11 && session.host.isSSH() && !session.host.bootTerminal() {
 		environ := x11fwd.CurrentEnviron()
