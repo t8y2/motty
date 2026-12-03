@@ -1048,14 +1048,22 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 	candidates := make([]completion.Candidate, 0, 16+len(pathRows))
 	seen := make(map[string]struct{}, 16+len(pathRows))
 	add := func(candidate completion.Candidate) {
-		if len(candidates) >= completion.MaxCandidates || candidate.Insert == "" {
+		if len(candidates) >= completion.MaxCandidates {
+			return
+		}
+		// A send row carries no text to insert: it opens the snippet send flow.
+		if candidate.Insert == "" && !candidate.SnippetSend {
 			return
 		}
 		// Rows are deduplicated by what accepting them would leave on the
 		// line, not by the bytes inserted: a suffix and a whole-line
-		// replacement that type the same text are different outcomes.
+		// replacement that type the same text are different outcomes, and a
+		// send row is the quick command it names.
 		key := "insert\x00" + candidate.Insert
-		if candidate.ReplaceLine {
+		switch {
+		case candidate.SnippetSend:
+			key = "snippet-send\x00" + strconv.Itoa(candidate.SnippetIndex)
+		case candidate.ReplaceLine:
 			key = "replace\x00" + candidate.Insert
 		}
 		if _, ok := seen[key]; ok {
@@ -1133,21 +1141,26 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // own configuration, so they outrank the catalog, and they need no learning to
 // be on (#1084, #1200). The inline ghost offers the same text, but it stays
 // quiet when several quick commands share a prefix; the list is where they are
-// all named. A command that cannot be typed as it stands is left to the snippet
-// picker, which can ask for its template variables.
+// all named.
 //
 // A quick command is also offered when the line types its name rather than its
-// command (#2020): the name is a label, so accepting that row replaces the typed
-// text with the command instead of continuing it. A line that is a prefix of the
-// command keeps the plain continuation, which is the smaller change to the
-// line and never rewrites what the user typed.
+// command (#2020), or a keyword from inside that name (#2156): the name is a
+// label, so accepting that row replaces the typed text with the command instead
+// of continuing it. A line that is a prefix of the command keeps the plain
+// continuation, which is the smaller change to the line and never rewrites what
+// the user typed.
+//
+// A command that cannot be entered as one line cannot be typed into the prompt:
+// several lines would run as they are typed, and a template variable has no
+// value yet. Its name row is still offered, but as a send row that opens the
+// snippet flow, where the command is confirmed and sent the way the sidebar
+// sends it.
 func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
 	}
 	for _, entry := range state.snippets.list {
-		switch {
-		case snippetHintCandidate(line, entry.Command):
+		if snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
 				Text:    entry.Command,
 				Insert:  entry.Command[len(line):],
@@ -1155,17 +1168,54 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 				Kind:    completion.KindCommand,
 				Snippet: true,
 			})
-		case snippetNameCandidate(line, entry):
+		}
+	}
+	// Name matches come after every command suffix: continuing what the user
+	// typed is the smaller change. A prefix of the name is the stronger name
+	// match, so every prefix is listed before any keyword found inside a name.
+	for _, keyword := range []bool{false, true} {
+		for index := range state.snippets.list {
+			entry := &state.snippets.list[index]
+			if snippetHintCandidate(line, entry.Command) {
+				continue
+			}
+			matched := snippetNamePrefixCandidate(line, *entry)
+			if keyword {
+				matched = snippetNameKeywordCandidate(line, *entry)
+			}
+			if !matched {
+				continue
+			}
+			if snippetTypable(entry.Command) {
+				add(completion.Candidate{
+					Text:        entry.Command,
+					Insert:      entry.Command,
+					Desc:        entry.Name,
+					Kind:        completion.KindCommand,
+					ReplaceLine: true,
+					Snippet:     true,
+				})
+				continue
+			}
 			add(completion.Candidate{
-				Text:        entry.Command,
-				Insert:      entry.Command,
-				Desc:        entry.Name,
-				Kind:        completion.KindCommand,
-				ReplaceLine: true,
-				Snippet:     true,
+				Text:         snippetPreview(entry.Command),
+				Desc:         entry.Name,
+				Kind:         completion.KindCommand,
+				Snippet:      true,
+				SnippetSend:  true,
+				SnippetIndex: index,
 			})
 		}
 	}
+}
+
+// snippetPreview is the one-line command a send row shows: the first line of a
+// multi-line command, marked as cut, so the list never paints a line break.
+func snippetPreview(command string) string {
+	if index := strings.IndexByte(command, '\n'); index >= 0 {
+		return command[:index] + " …"
+	}
+	return command
 }
 
 // completionKey handles keys while the list is open. Printable keys stay with
@@ -1338,6 +1388,14 @@ func (state *State) acceptCompletion(session *Session) {
 	switch {
 	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
+	case candidate.SnippetSend:
+		// The quick command cannot be typed into the prompt. Clear the label
+		// the row named, then hand the command to the snippet flow, which asks
+		// for variables and sends the lines the way the sidebar does. The
+		// completion list itself never runs anything.
+		if state.clearPromptLine(session) {
+			state.openSnippetPickerAt(candidate.SnippetIndex)
+		}
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:

@@ -102,6 +102,18 @@ func (state *State) sendReplacement(session *Session, line string) {
 	}
 }
 
+// clearPromptLine deletes back to the start of the prompt line, the way
+// accepting a name row does, and reports whether the key was sent. A row that
+// opens the snippet send flow needs the typed label gone before the command is
+// sent there; if the key cannot be sent the row must do nothing rather than
+// send the command after the label.
+func (state *State) clearPromptLine(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	return session.term.sendInput([]byte{0x15}, false, true)
+}
+
 // An accepted suffix must be echoed before the same screen can supply another
 // suggestion. Otherwise two quick acceptance keys can append the suffix twice.
 type suggestionEcho struct {

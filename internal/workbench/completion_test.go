@@ -897,30 +897,221 @@ func TestAQuickCommandPrefixOutranksItsName(t *testing.T) {
 	}
 }
 
-// The name of a quick command that cannot be typed as one line is not offered
-// either: the list would promise a line it could not type (#2020).
-func TestAnUntypableQuickCommandIsNotOfferedByName(t *testing.T) {
+// A name is also matched inside the label, not only from its start, so a
+// keyword the user remembers finds the quick command (#2156). A command that
+// can be typed is still typed in place of the keyword.
+func TestAQuickCommandIsFoundByANameKeyword(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode, the default
+	w.state.snippets.list = []snippet{{Name: "更新系统并删除更新后的缓存", Command: "e2e-snippet-2156 --clean"}}
+	w.type_("缓存")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	index := -1
+	for i, candidate := range list.candidates {
+		if candidate.Desc != "更新系统并删除更新后的缓存" {
+			continue
+		}
+		index = i
+		if !candidate.ReplaceLine || candidate.Insert != "e2e-snippet-2156 --clean" || !candidate.Snippet {
+			t.Fatalf("keyword candidate = %+v, want the command typed in place", candidate)
+		}
+	}
+	if index < 0 {
+		t.Fatalf("the quick command is not found by its keyword: %v", listTexts(w))
+	}
+	before := w.shell.typed()
+	list.selected = index
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	if got, want := w.shell.typed(), before+"\x15e2e-snippet-2156 --clean"; got != want {
+		t.Fatalf("typed %q, want %q", got, want)
+	}
+}
+
+// A name prefix says more than a keyword found later in the label, so it is
+// listed first when both match.
+func TestAQuickCommandNamePrefixOutranksAKeyword(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippets.list = []snippet{
+		{Name: "更新系统并删除缓存", Command: "e2e-snippet-2156 --keep"},
+		{Name: "缓存目录", Command: "e2e-snippet-2156 --prefix"},
+	}
+	w.type_("缓存")
+	waitCompletionList(t, w)
+	prefix, keyword := -1, -1
+	for i, candidate := range w.state.completion.list.candidates {
+		switch candidate.Insert {
+		case "e2e-snippet-2156 --prefix":
+			prefix = i
+		case "e2e-snippet-2156 --keep":
+			keyword = i
+		}
+	}
+	if prefix < 0 || keyword < 0 {
+		t.Fatalf("both quick commands are not listed: %v", listTexts(w))
+	}
+	if prefix > keyword {
+		t.Fatalf("the keyword row (%d) is listed before the name prefix (%d)", keyword, prefix)
+	}
+}
+
+// A Latin keyword must start a word: a fragment from inside another word is
+// real command input, not a label the user named.
+func TestALatinNameKeywordStartsAWord(t *testing.T) {
+	for _, tc := range []struct {
+		typed string
+		want  bool
+	}{
+		{"prod", true},
+		{"prod-x", true},
+		{"rod", false},
+		{"eplo", false},
+		{"p", false},
+	} {
+		t.Run(tc.typed, func(t *testing.T) {
+			w := newCompletionWorld(t)
+			w.state.history.inlineOff = true // automatic-list mode
+			w.state.snippets.list = []snippet{{Name: "Deploy prod-x", Command: "e2e-snippet-2156 --run"}}
+			w.type_(tc.typed)
+			found := false
+			for _, candidate := range w.state.completion.list.candidates {
+				if candidate.Snippet {
+					found = true
+				}
+			}
+			if found != tc.want {
+				t.Fatalf("%q matched a name keyword = %v, want %v: %v", tc.typed, found, tc.want, listTexts(w))
+			}
+		})
+	}
+}
+
+// A keyword that looks like a secret, or a command hidden from history by a
+// leading blank, is never offered by name: the label would put the text back
+// into the automatic list (#2020, #2156).
+func TestAnUnsafeQuickCommandIsNotOfferedByName(t *testing.T) {
+	for _, command := range []string{
+		"git clone https://user:token@example.com/repo",
+		" git status",
+	} {
+		for _, typed := range []string{"Deplo", "prod"} {
+			t.Run(typed, func(t *testing.T) {
+				w := newCompletionWorld(t)
+				w.state.history.inlineOff = true // automatic-list mode
+				w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: command}}
+				w.type_(typed)
+				for _, candidate := range w.state.completion.list.candidates {
+					if candidate.Snippet {
+						t.Fatalf("%q offered an unsafe quick command by name: %+v", typed, candidate)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A quick command that cannot be entered as one line is still named by its
+// label, but its row opens the snippet send flow instead of typing: several
+// lines would run as they are typed, and a template has no value yet (#2156).
+func TestAnUntypableQuickCommandIsOfferedForSending(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		command string
+		preview string
 	}{
-		{"templated", "git {{branch}}"},
-		{"multi-line", "git log\nstatus"},
-		{"secret", "git clone https://user:token@example.com/repo"},
-		{"leading blank", " git status"},
+		{"templated", "git {{branch}}", "git {{branch}}"},
+		{"multi-line", "git log\nstatus", "git log …"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newCompletionWorld(t)
 			w.state.history.inlineOff = true // automatic-list mode
+			// A chosen-target send form must not replace the snippet list the
+			// row opens: the command goes to the terminal it was typed in.
+			w.state.snippetSend.target = sendChosen
 			w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: tc.command}}
 			w.type_("Deplo")
-			w.state.openCompletions()
-			for _, candidate := range w.state.completion.list.candidates {
-				if candidate.Text == tc.command || candidate.ReplaceLine {
-					t.Fatalf("an untypable quick command is offered by name: %+v", candidate)
+			waitCompletionList(t, w)
+			list := &w.state.completion.list
+			index := -1
+			for i, candidate := range list.candidates {
+				if candidate.Desc != "Deploy prod" {
+					continue
+				}
+				index = i
+				if !candidate.SnippetSend || candidate.SnippetIndex != 0 {
+					t.Fatalf("candidate = %+v, want a send row for snippet 0", candidate)
+				}
+				if candidate.ReplaceLine || candidate.Insert != "" {
+					t.Fatalf("a send row types text: %+v", candidate)
+				}
+				if !candidate.Snippet || candidate.Text != tc.preview {
+					t.Fatalf("send row = %+v, want %q", candidate, tc.preview)
 				}
 			}
+			if index < 0 {
+				t.Fatalf("the untypable quick command is not named: %v", listTexts(w))
+			}
+			before := w.shell.typed()
+			list.selected = index
+			w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+			if got := w.shell.typed(); got != before+"\x15" {
+				t.Fatalf("typed %q, want only the line clear", got)
+			}
+			if w.state.completion.list.active {
+				t.Fatal("the completion list stayed open")
+			}
+			state := w.state
+			if state.modal != modalCommandPalette || !state.commandPalette.snippets {
+				t.Fatal("the snippet send flow did not open")
+			}
+			palette := &state.commandPalette
+			if palette.selected < 0 || palette.selected >= len(palette.visible) {
+				t.Fatalf("the picker has no selected row: %d/%d", palette.selected, len(palette.visible))
+			}
+			if target := palette.entries[palette.visible[palette.selected]].target; target != hitSnippetSendList.At(0) {
+				t.Fatalf("the picker selected %v, want the snippet row", target)
+			}
+			rows := 0
+			for _, entry := range palette.entries {
+				if entry.target == hitSnippetSendList.At(0) {
+					rows++
+				}
+			}
+			if rows != 1 {
+				t.Fatalf("the picker lists the snippet %d times, want once", rows)
+			}
 		})
+	}
+}
+
+// The picker opens the folder the snippet sits in, so the row it selects is the
+// one the user asked for even when groups start closed.
+func TestAnUntypableQuickCommandInAGroupIsSelectedInThePicker(t *testing.T) {
+	w := newCompletionWorld(t)
+	w.state.history.inlineOff = true // automatic-list mode
+	w.state.snippets.list = []snippet{{Name: "Deploy prod", Command: "git log\nstatus", Group: "维护/系统"}}
+	w.state.snippets.refreshSnippetGroups()
+	w.type_("Deplo")
+	waitCompletionList(t, w)
+	list := &w.state.completion.list
+	index := -1
+	for i, candidate := range list.candidates {
+		if candidate.SnippetSend {
+			index = i
+		}
+	}
+	if index < 0 {
+		t.Fatalf("the grouped quick command is not named: %v", listTexts(w))
+	}
+	list.selected = index
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: terminalHit(w.state, 0)})
+	palette := &w.state.commandPalette
+	if palette.selected < 0 || palette.selected >= len(palette.visible) {
+		t.Fatalf("the picker has no selected row: %d/%d", palette.selected, len(palette.visible))
+	}
+	if target := palette.entries[palette.visible[palette.selected]].target; target != hitSnippetSendList.At(0) {
+		t.Fatalf("the picker selected %v, want the grouped snippet row", target)
 	}
 }
 
