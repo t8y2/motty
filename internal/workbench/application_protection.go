@@ -56,7 +56,11 @@ type applicationProtection struct {
 	generation         uint64
 	method             systemauth.VerificationMethod
 	supportChecked     bool
-	results            chan func()
+	// systemAuto records that the current lock already started the enrolled
+	// system verification on its own, so a prompt the user dismissed does not
+	// reopen on the next paint.
+	systemAuto bool
+	results    chan func()
 }
 
 func newApplicationProtection(config string) *applicationProtection {
@@ -174,6 +178,7 @@ func (s *State) sealProfile() {
 	p.locked.Store(p.record.Version != 0 || p.openErr != nil)
 	p.generation++
 	p.supportChecked = false
+	p.systemAuto = false
 	for _, w := range s.profileWindows() {
 		if w.modal == modalAppLock {
 			w.closeModal()

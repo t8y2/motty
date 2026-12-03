@@ -3,6 +3,10 @@
 package workbench
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -250,5 +254,115 @@ func TestAppLockHeadlessEnableLockAndPasswordUnlock(t *testing.T) {
 	}
 	if change, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAppLockChange); !ok || !change.Disabled {
 		t.Fatal("change-password control did not return to disabled state")
+	}
+}
+
+// TestAppLockStartsWithSystemVerification guards the lock page's preference for
+// the enrolled system method: Touch ID or Windows Hello starts as soon as the
+// page is shown, so the user does not click the button and then touch the
+// sensor. A canceled prompt must leave the master password focused and must not
+// reopen on its own.
+func TestAppLockStartsWithSystemVerification(t *testing.T) {
+	_, options := newWorld(t)
+	options.Group = NewGroup()
+	s := newTestState(t, options)
+	prompted := make(chan error, 4)
+	var promptErr error
+	markers := map[string][]byte{}
+	s.appProtection.system = appLockSystem{
+		method: func() systemauth.VerificationMethod { return systemauth.VerificationWindowsHello },
+		verify: func(context.Context, string) error { prompted <- promptErr; return promptErr },
+		load:   func(_, id string) ([]byte, error) { return markers[id], nil },
+		store:  func(_, id string, data []byte) error { markers[id] = data; return nil },
+		remove: func(_, id string) error { delete(markers, id); return nil },
+	}
+	const password = "fixture password"
+	if err := finishAppLock(t, s, appLockEnable, "", password); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishAppLock(t, s, appLockEnroll, password, ""); err != nil {
+		t.Fatal(err)
+	}
+	<-prompted // the enrollment asked for the system prompt itself
+
+	s.options.Invalidate = s.options.Invalidator.Invalidate
+	view, err := headless.Open(s.WindowConfig(app.Config{
+		Title: "Motty", Width: 1200, Height: 840, Tree: Tree(), Invalidator: s.options.Invalidator,
+		Paint: s.Paint, OnWake: s.Wake, OnKey: s.Key, OnShortcut: s.Shortcut, OnPointer: s.Pointer, OnScroll: s.Scroll, OnResize: s.Resize,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	shot := func(name string) {
+		t.Helper()
+		dir := os.Getenv("MOTTY_APP_LOCK_SCREENSHOTS")
+		if dir == "" {
+			return
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Screenshot(filepath.Join(dir, name)); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+			t.Fatal(err)
+		}
+	}
+
+	// Hold the automatic prompt open, so the frame it leaves behind is the one a
+	// user sees before touching anything.
+	released := make(chan struct{})
+	promptErr = systemauth.ErrCanceled
+	s.appProtection.system.verify = func(context.Context, string) error {
+		prompted <- promptErr
+		<-released
+		return promptErr
+	}
+	s.lockApplication()
+	if !s.appLocked() {
+		t.Fatal("profile did not lock")
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-prompted:
+		if !errors.Is(err, systemauth.ErrCanceled) {
+			t.Fatalf("the automatic prompt failed with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lock page waited for a click before starting system verification")
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.appLockBusy() {
+		t.Fatal("the automatic prompt did not put the lock page in its verifying state")
+	}
+	shot("app-lock-system-verifying.png")
+	close(released)
+	if err := view.WaitFor(func(app.Snapshot) bool { return !s.appLockBusy() }, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := view.Snapshot()
+	if !s.appLocked() || s.lockUI.error != "" {
+		t.Fatalf("a canceled prompt changed the lock state: locked=%v error=%q", s.appLocked(), s.lockUI.error)
+	}
+	if snapshot.Focused != hitAppLockPassword {
+		t.Fatalf("focus after the prompt = %v, want the master password %v", snapshot.Focused, hitAppLockPassword)
+	}
+	if _, ok := hitByIDSnapshot(snapshot.Hits, hitAppLockSystem); !ok {
+		t.Fatal("the canceled prompt left no system button for a deliberate retry")
+	}
+	shot("app-lock-system-fallback.png")
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Wait(200 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-prompted:
+		t.Fatalf("the canceled prompt reopened on its own with %v", err)
+	default:
 	}
 }
