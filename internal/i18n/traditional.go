@@ -807,6 +807,8 @@ var TraditionalMessages = Messages{
 	ReconnectConfirm:               "重新連線",
 	DisconnectTitleFmt:             "中斷「%s」？",
 	DisconnectDescription:          "此工作階段中正在執行的程式會停止。分頁會保留，之後可以在其中重新連線。",
+	RDPDisconnectDescription:       "將中斷與遠端桌面的連線。分頁會保留，之後可以重新連線。",
+	RDPWindowSessionFmt:            "%s · 視窗 %d",
 	DisconnectConfirm:              "中斷連線",
 	RenameTerminalTitle:            "重新命名終端機",
 	RenameTerminalPlaceholder:      "終端機名稱",
