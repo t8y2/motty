@@ -6085,6 +6085,20 @@ func (c *Client) SendMouse(x, y int, buttons uint16) error {
 	return c.sendDataPDU(pdu.PDUType2Input, payload)
 }
 
+// SendMouseX sends an extended mouse event, the X1/X2 side buttons a server
+// reads as buttons 4 and 5 when the client's Input Capability Set advertises
+// INPUT_FLAG_MOUSEX. flags are PTRXFLAGS_BUTTON1 or PTRXFLAGS_BUTTON2, with
+// PTRXFLAGS_DOWN for a press (MS-RDPBCGR 2.2.8.1.1.3.1.1.4).
+func (c *Client) SendMouseX(x, y int, flags uint16) error {
+	if c.State() != StateConnected {
+		return ErrNotConnected
+	}
+	var buf [pdu.InputPDUHeaderSize + pdu.MouseXEventSize]byte
+	payload := pdu.AppendInputPDUHeader(buf[:0], 1)
+	payload = pdu.AppendMouseXEvent(payload, flags, uint16(x), uint16(y))
+	return c.sendDataPDU(pdu.PDUType2Input, payload)
+}
+
 // SendMouseWheel sends a mouse wheel event. Positive delta scrolls up/right,
 // negative scrolls down/left. Set horizontal to true for horizontal scrolling.
 // Uses TS_POINTER_EVENT (InputMouse 0x8001) with PTRFLAGS_WHEEL/HWHEEL flags.

@@ -1199,6 +1199,10 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 		button = desktop.ButtonMiddle
 	case gfx.PointerButtonSecondary:
 		button = desktop.ButtonRight
+	case gfx.PointerButtonBack:
+		button = desktop.ButtonBack
+	case gfx.PointerButtonForward:
+		button = desktop.ButtonForward
 	}
 	switch event.Kind {
 	case gfx.PointerDown:
