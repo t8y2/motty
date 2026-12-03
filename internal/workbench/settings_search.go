@@ -196,7 +196,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
 	}
 	row(settingsAppearance, m.SettingsTabOrientation, "")
-	if state.tabOrientation == tabsVertical {
+	if state.tabOrientation == tabsHorizontal {
+		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
+	} else {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}

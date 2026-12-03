@@ -326,6 +326,8 @@ var TraditionalMessages = Messages{
 	SettingsOutputAlerts:                   "背景終端機輸出提醒",
 	SettingsOutputAlertsDescription:        "透過分頁標題提示未檢視的輸出：藍色表示輸出中，綠色表示輸出結束或靜默，黃色表示指令報告失敗。",
 	SettingsTabOrientation:                 "分頁方向",
+	SettingsHorizontalTabWidth:             "水平分頁最大寬度",
+	SettingsHorizontalTabWidthDescription:  "水平分頁預設最大寬度為 170px；更改此選項會依分頁名稱調整寬度，超出最大寬度時，可將滑鼠懸停於分頁上以顯示完整名稱。",
 	SettingsTabDoubleClick:                 "雙擊分頁",
 	SettingsTabDoubleClickNone:             "不做任何操作",
 	SettingsTabsHorizontal:                 "水平",

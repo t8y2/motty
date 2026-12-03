@@ -723,6 +723,12 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
 		changed = state.setVerticalTabsGrouping(!state.verticalTabs.grouping)
+	case hitSettingsHorizontalTabWidthDown:
+		changed = state.setHorizontalTabWidth(int(state.horizontalTabMaxWidth()) - horizontalTabWidthStep)
+	case hitSettingsHorizontalTabWidthReset:
+		changed = state.setHorizontalTabWidth(horizontalTabWidthDefault)
+	case hitSettingsHorizontalTabWidthUp:
+		changed = state.setHorizontalTabWidth(int(state.horizontalTabMaxWidth()) + horizontalTabWidthStep)
 	case hitSettingsAppearanceFollowTerminal:
 		state.appearanceFollowTerminal = !state.appearanceFollowTerminal
 		state.rebuildTerminalLook()
@@ -872,6 +878,10 @@ func (state *State) settingsTabOrientationLabel(orientation tabOrientation) stri
 		return state.messages.SettingsTabsVertical
 	}
 	return state.messages.SettingsTabsHorizontal
+}
+
+func (state *State) horizontalTabWidthLabel() string {
+	return strconv.Itoa(int(state.horizontalTabMaxWidth())) + " px"
 }
 
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {

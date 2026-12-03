@@ -305,6 +305,8 @@ type Messages struct {
 	SettingsOutputAlerts                   string
 	SettingsOutputAlertsDescription        string
 	SettingsTabOrientation                 string
+	SettingsHorizontalTabWidth             string
+	SettingsHorizontalTabWidthDescription  string
 	SettingsTabDoubleClick                 string
 	SettingsTabDoubleClickNone             string
 	SettingsTabsHorizontal                 string
