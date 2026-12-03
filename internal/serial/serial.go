@@ -136,10 +136,18 @@ const (
 	maxPendingInput = 4 << 20
 )
 
+// device is the open port behind a session. Stop ends a blocked read and refuses
+// new I/O without waiting for the driver; Close releases the port, which may wait
+// as long as the driver does.
+type device interface {
+	io.ReadWriteCloser
+	Stop()
+}
+
 // Session is an open port with a reader and a writer behind it. Output is
 // drained by the window thread and input is queued without blocking it.
 type Session struct {
-	port   io.ReadWriteCloser
+	port   device
 	notify func()
 	done   chan struct{}
 
@@ -169,7 +177,7 @@ func Start(config Config) (*Session, error) {
 	return newSession(port, config.Notify), nil
 }
 
-func newSession(port io.ReadWriteCloser, notify func()) *Session {
+func newSession(port device, notify func()) *Session {
 	session := &Session{port: port, notify: notify, done: make(chan struct{}), input: make(chan []byte, 256)}
 	session.space = sync.NewCond(&session.mu)
 	go session.readLoop()
@@ -246,6 +254,8 @@ func (session *Session) readLoop() {
 	session.finished = true
 	session.mu.Unlock()
 	session.space.Broadcast()
+	// Releasing the port is the reader's, not Close's: the driver may hold the
+	// close for as long as it likes, and Close is called from the window thread.
 	session.port.Close()
 	close(session.done)
 	session.wake()
@@ -315,13 +325,20 @@ func (session *Session) Err() error {
 	return session.err
 }
 
-// Close ends the session and releases the port.
+// Close ends the session without waiting for the device. Letting go of a port
+// can take as long as the driver does — a Bluetooth serial port holds close(2)
+// for the whole time its link takes to drop — and this is called from the window
+// thread, so the reader releases the port once its read returns.
 func (session *Session) Close() {
 	session.mu.Lock()
+	if session.closed {
+		session.mu.Unlock()
+		return
+	}
 	session.closed = true
 	session.mu.Unlock()
 	session.space.Broadcast()
-	session.port.Close()
+	session.port.Stop()
 }
 
 // Kind reports that this is a raw terminal, not a known shell. A serial line may

@@ -84,12 +84,17 @@ func (p *fakePort) received() int {
 	return p.fromHost.Len()
 }
 func (p *fakePort) Close() error {
+	p.Stop()
+	return nil
+}
+
+// Stop ends a blocked read, as a real port does when the session is closed.
+func (p *fakePort) Stop() {
 	select {
 	case <-p.closed:
 	default:
 		close(p.closed)
 	}
-	return nil
 }
 
 func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
@@ -122,6 +127,63 @@ func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
 	}
 	if session.Write([]byte("x")) {
 		t.Fatal("a closed session took input")
+	}
+}
+
+// slowPort is a device whose release waits, as a Bluetooth serial port's close
+// does for as long as its link takes to drop.
+type slowPort struct {
+	*fakePort
+	closing chan struct{}
+	release chan struct{}
+}
+
+func (p *slowPort) Close() error {
+	close(p.closing)
+	<-p.release
+	return p.fakePort.Close()
+}
+
+func TestCloseDoesNotWaitForTheDeviceToLetGo(t *testing.T) {
+	port := &slowPort{fakePort: newFakePort(), closing: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(port.release) }) }
+	t.Cleanup(release)
+	session := newSession(port, nil)
+
+	// Close is what the window thread runs when the tab goes: it must come back
+	// while the driver still holds the port, not freeze the window with it.
+	closed := make(chan struct{})
+	go func() {
+		session.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close waited for the device")
+	}
+	select {
+	case <-port.closing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reader did not release the port")
+	}
+	select {
+	case <-session.Done():
+		t.Fatal("Done closed while the device was still open")
+	default:
+	}
+	if session.Write([]byte("x")) {
+		t.Fatal("a closed session took input")
+	}
+	release()
+	select {
+	case <-session.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the session did not end once the port was released")
+	}
+	if err := session.Err(); err != nil {
+		t.Fatalf("closing is an error: %v", err)
 	}
 }
 

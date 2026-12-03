@@ -62,32 +62,35 @@ type commTimeouts struct {
 }
 
 // port is an open COM port using overlapped I/O, so a blocked read can be
-// cancelled by Close.
+// cancelled by Stop. Stop never closes the handle: closing a communications
+// handle waits for the driver to let go of every request, and only the reader
+// does that.
 type port struct {
 	handle windows.Handle
 
-	mu     sync.Mutex
-	closed bool
-	users  sync.WaitGroup
+	mu       sync.Mutex
+	stopped  bool
+	released bool
+	users    sync.WaitGroup
 }
 
-func open(device string, settings Settings) (io.ReadWriteCloser, error) {
-	name := device
-	if !strings.HasPrefix(name, `\\.\`) {
-		name = `\\.\` + name // needed for COM10 and above, harmless below
+func open(name string, settings Settings) (device, error) {
+	path := name
+	if !strings.HasPrefix(path, `\\.\`) {
+		path = `\\.\` + path // needed for COM10 and above, harmless below
 	}
-	pointer, err := windows.UTF16PtrFromString(name)
+	pointer, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
 	handle, err := windows.CreateFile(pointer, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
 		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OVERLAPPED, 0)
 	if err != nil {
-		return nil, fmt.Errorf("serial: opening %s: %w", device, err)
+		return nil, fmt.Errorf("serial: opening %s: %w", name, err)
 	}
 	if err := configure(handle, settings); err != nil {
 		windows.CloseHandle(handle)
-		return nil, fmt.Errorf("serial: configuring %s: %w", device, err)
+		return nil, fmt.Errorf("serial: configuring %s: %w", name, err)
 	}
 	return &port{handle: handle}, nil
 }
@@ -146,7 +149,7 @@ func applySettings(state *dcb, settings Settings) {
 func (p *port) enter() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.stopped {
 		return false
 	}
 	p.users.Add(1)
@@ -209,16 +212,34 @@ func (p *port) Write(data []byte) (int, error) {
 	return written, nil
 }
 
-func (p *port) Close() error {
+// Stop cancels the reads and writes in flight and refuses new ones. It does not
+// wait for them to finish or close the handle: a Bluetooth serial port can hold
+// a request for as long as its link takes to drop, and this is what a caller on
+// the window thread may do. Close, which waits, belongs to the reader.
+func (p *port) Stop() {
 	p.mu.Lock()
-	if p.closed {
+	if p.stopped {
+		p.mu.Unlock()
+		return
+	}
+	p.stopped = true
+	handle := p.handle
+	p.mu.Unlock()
+	// Outside the lock: the cancellation is asynchronous, and it must not wait
+	// behind a Close that is already letting go of the handle.
+	_ = windows.CancelIoEx(handle, nil)
+}
+
+func (p *port) Close() error {
+	p.Stop()
+	p.users.Wait()
+	p.mu.Lock()
+	if p.released {
 		p.mu.Unlock()
 		return nil
 	}
-	p.closed = true
+	p.released = true
 	p.mu.Unlock()
-	_ = windows.CancelIoEx(p.handle, nil)
-	p.users.Wait()
 	return windows.CloseHandle(p.handle)
 }
 
