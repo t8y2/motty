@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func (p *fakePort) Stop() {
 
 func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
 	port := newFakePort()
-	session := newSession(port, func() {})
+	session := newSession(port, "/dev/tty-test", func() {})
 	port.toHost <- []byte("boot ok\r\n")
 	deadline := time.Now().Add(2 * time.Second)
 	var got []byte
@@ -149,7 +150,7 @@ func TestCloseDoesNotWaitForTheDeviceToLetGo(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { close(port.release) }) }
 	t.Cleanup(release)
-	session := newSession(port, nil)
+	session := newSession(port, "/dev/tty-test", nil)
 
 	// Close is what the window thread runs when the tab goes: it must come back
 	// while the driver still holds the port, not freeze the window with it.
@@ -189,7 +190,7 @@ func TestCloseDoesNotWaitForTheDeviceToLetGo(t *testing.T) {
 
 func TestAnUnpluggedDeviceEndsTheSessionWithAnError(t *testing.T) {
 	port := newFakePort()
-	session := newSession(port, nil)
+	session := newSession(port, "/dev/tty-test", nil)
 	close(port.toHost)
 	select {
 	case <-session.Done():
@@ -198,6 +199,40 @@ func TestAnUnpluggedDeviceEndsTheSessionWithAnError(t *testing.T) {
 	}
 	if err := session.Err(); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("Err = %v", err)
+	}
+}
+
+// failingPort is a device whose reads stay quiet while its writes fail, as a
+// line whose driver has gone away under the session does.
+type failingPort struct {
+	*fakePort
+	err error
+}
+
+func (p *failingPort) Write([]byte) (int, error) { return 0, p.err }
+
+// A port that no longer takes writes must end the session with that reason.
+// Leaving it open would keep a tab that still looks connected, silently drop
+// everything the user types, and leave no trace in the connection log.
+func TestAFailedWriteEndsTheSessionWithItsReason(t *testing.T) {
+	reason := errors.New("input/output error")
+	port := &failingPort{fakePort: newFakePort(), err: reason}
+	session := newSession(port, "/dev/tty-test", nil)
+	if !session.Write([]byte("root\r")) {
+		t.Fatal("input refused")
+	}
+	select {
+	case <-session.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a failed write left the session open")
+	}
+	err := session.Err()
+	var pathErr *os.PathError
+	if !errors.Is(err, reason) || !errors.As(err, &pathErr) || pathErr.Op != "write" || pathErr.Path != "/dev/tty-test" {
+		t.Fatalf("Err = %v; want the write error naming the port", err)
+	}
+	if session.Write([]byte("x")) {
+		t.Fatal("a session whose writer failed took more input")
 	}
 }
 

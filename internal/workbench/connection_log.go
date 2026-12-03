@@ -26,6 +26,11 @@ const (
 	connectionEventReconnectStarted
 	connectionEventReconnectStopped
 	connectionEventReconnectCanceled
+	// connectionEventConnectionError is the shell of a stream (a serial line, a
+	// Telnet session) ending on an I/O error. Those transports report no status
+	// of their own once they are up, so the log would otherwise end at
+	// "Connected" and name no cause.
+	connectionEventConnectionError
 )
 
 type connectionEvent struct {
@@ -108,6 +113,12 @@ func appendConnectionLog(dst []byte, session *Session) []byte {
 	dst = append(dst, session.Title...)
 	dst = append(dst, "\nTarget: "...)
 	dst = append(dst, session.Address...)
+	// A serial host's address is the device; the line it was opened at is what
+	// tells a reader whether the settings could explain a silent console.
+	if session.host.Protocol == protocolSerial {
+		dst = append(dst, "\nLine: "...)
+		dst = append(dst, lineText(session.host.Line)...)
+	}
 	dst = append(dst, "\n\nConnection story:\n"...)
 	origin := time.Duration(0)
 	if len(session.connectionStory) > 0 {
@@ -155,6 +166,8 @@ func connectionEventText(event connectionEvent) string {
 		text = fmt.Sprintf("Automatic reconnect stopped after %d attempts", event.attempt)
 	case connectionEventReconnectCanceled:
 		text = "Automatic reconnect canceled"
+	case connectionEventConnectionError:
+		text = "Connection error"
 	}
 	if event.detail != "" {
 		text += ": " + event.detail
