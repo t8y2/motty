@@ -3123,6 +3123,7 @@ var traditionalTools = ToolsMessages{
 	BgHideApplication:                 "隱藏應用底色",
 	BgHideApplicationDescription:      "讓背景圖透過應用的色塊區域顯示，可能影響部分應用的選單和醒目提示。",
 	BgVisibility:                      "圖片可見度",
+	BgBlur:                            "背景模糊",
 	BgLoading:                         "正在載入背景圖片…",
 	BgErrFmt:                          "無法使用該圖片：%s",
 	BgErrTooLarge:                     "圖片檔案超過 30 MB。",
