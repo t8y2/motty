@@ -89,6 +89,7 @@ type hostEditor struct {
 	algorithms       text.Editor
 	// loginCommand is the line typed into the host's shells after login.
 	loginCommand text.Editor
+	setEnv       text.Editor
 	// idleKeepAlive is the Advanced section's inactivity probe: the chosen
 	// interval, its custom value and unit, and what the probe sends.
 	idleKeepAlive   idleKeepAlivePreset
@@ -367,6 +368,12 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 			return messages.Tools.ErrAlgoRequired
 		}
 	}
+	if editor.protocol == protocolSSH && !editor.bootTerminal() {
+		if _, ok := parseHostSetEnv(editor.setEnv.String()); !ok {
+			editor.advancedOpen = true
+			return messages.Tools.ErrSetEnv
+		}
+	}
 	if editor.protocol == protocolSSH && !validLoginCommand(editor.value(fieldLoginCommand)) {
 		editor.advancedOpen = true
 		return messages.Tools.ErrLoginCommand
@@ -454,6 +461,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
+	editor.setEnv = text.Editor{}
+	editor.setEnv.Insert(host.SetEnv)
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
@@ -472,7 +481,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -621,6 +630,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoHistory = editor.noHistory
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy
+		if !editor.bootTerminal() {
+			host.SetEnv = strings.Trim(strings.ReplaceAll(editor.setEnv.String(), "\r\n", "\n"), "\n")
+		}
 		host.RemoteLogPaths = editor.remoteLogPaths
 		host.Transfer = editor.transfer
 		switch editor.algoMode {
@@ -672,6 +684,7 @@ func (editor *hostEditor) reset() {
 	editor.port = text.Editor{}
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
+	editor.setEnv = text.Editor{}
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil

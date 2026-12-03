@@ -48,6 +48,7 @@ var (
 	hitDialogPortsTrigger         = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
+	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
 	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
 	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
 	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
@@ -816,10 +817,10 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	if !state.editor.bootTerminal() {
-		rows++
-	}
 	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + otpFieldHeight + otpButtonsRow + state.sshSwitchRowsHeight()
+	if !state.editor.bootTerminal() {
+		height += hostFormRowHeight + loginCommandAreaHeight // Backspace and SetEnv
+	}
 	if state.editor.loginPasswordShown() {
 		height += hostFormRowHeight
 	}
@@ -1000,6 +1001,8 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 		}
 		heading(m.AdvancedSession)
 		if !editor.bootTerminal() {
+			slot := ui.Slot(c).Height(loginCommandAreaHeight)
+			state.declareHostTextAreaField(c, slot, &form.fieldSetEnv, hitDialogSetEnv, &editor.setEnv, m.SetEnvField, m.SetEnvPlaceholder, loginCommandAreaHeight)
 			b.backspace = hostFormChoice(c, m.FieldBackspace, rowHeight, &editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
 			if b.backspace.Changed() {
 				state.dialogError = ""
