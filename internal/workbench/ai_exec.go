@@ -46,6 +46,7 @@ type aiExec struct {
 	promptCheck   *time.Timer
 	sent          bool
 	countedSubmit bool
+	inputSeq      uint64
 	startErr      error
 }
 
@@ -209,34 +210,71 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 }
 
 // execPromptReady reports whether the assistant may type its command now. The
-// shell's own prompt marker is the strong proof. A shell that handed the
-// terminal to an interactive child (#2152: sudo -s, su, a nested ssh) will not
-// report that child's prompt: the child does not run the parent's hooks, and
-// sudo resets the environment that could carry them. No marker comes until the
-// child exits, so the screen has to prove it, the same screen-line proof
-// command completion uses for a nested shell (ADR 0020, ADR 0029): the cursor
-// at the end of a familiar empty shell prompt, no full-screen or key-hungry
-// program, nothing typed, and a quiet terminal so an output line that merely
-// looks like a prompt cannot pass.
+// shell's own prompt marker is the strong proof. When promptReady was revoked
+// only by partial-key debt (pressing q in less, Ctrl-D, Ctrl-L, or erasing a
+// typed line), token-bound OSC 133 A/B markers plus a quiet, acknowledged,
+// empty input line on the live screen still prove the owning shell is idle.
+// Finally, a shell that handed the terminal to an interactive child (#2152:
+// sudo -s, su, a nested ssh) will not report that child's prompt: no marker
+// comes until the child exits, so the live screen has to prove it (ADR 0020,
+// ADR 0029): the cursor at the end of a familiar empty shell prompt, no
+// full-screen or key-hungry program, no unacknowledged typeahead, and a quiet
+// terminal so an output line that merely looks like a prompt cannot pass.
 func (t *terminal) execPromptReady() bool {
 	if t.promptIdle() {
+		return true
+	}
+	if t.settledIntegratedPrompt() {
 		return true
 	}
 	if t.inputGuard.active || t.promptDirty || t.submittedLines != 0 ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
-		t.recordingNow()-t.lastShellOutput < aiPromptQuiet {
+		!t.execQuiet(false) {
 		return false
 	}
-	cursor := t.screen.Cursor()
-	if cursor.Y < 0 || cursor.X <= 0 {
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok || strings.TrimSpace(full) != strings.TrimSpace(before) {
 		return false
 	}
-	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
-	if !ok || strings.TrimSpace(t.screen.RowText(cursor.Y)) != strings.TrimSpace(string(prompt)) {
+	return familiarShellPrompt.MatchString(strings.TrimSpace(before))
+}
+
+// execQuiet reports whether the terminal has been silent since its latest
+// output and input. With requireAck it also requires reliable evidence that
+// the latest input was consumed (execInputPending cleared by a fresh prompt
+// cycle, an observed erase, or the assistant's own completion marker), so
+// unechoed keystrokes on a slow link cannot be mistaken for an empty prompt
+// and unrelated output such as a title update never counts as an echo.
+func (t *terminal) execQuiet(requireAck bool) bool {
+	now := t.recordingNow()
+	if now-t.lastShellOutput < aiPromptQuiet {
 		return false
 	}
-	return familiarShellPrompt.MatchString(strings.TrimSpace(string(prompt)))
+	if requireAck && t.execInputPending {
+		return false
+	}
+	if t.inputSent && now-t.idleLastInput < aiPromptQuiet {
+		return false
+	}
+	return true
+}
+
+// settledIntegratedPrompt reports whether the owning shell's own token-bound
+// OSC 133 A/B markers prove the live cursor is sitting quietly at an empty
+// prompt with nothing typed after InputStart. Only partial-key debt
+// (promptDirty from keys such as q, Ctrl-D, Ctrl-L or an erased line) is
+// recovered here, and only once that input was reliably acknowledged. A
+// complete line submitted while a command ran (submittedLines) may still be
+// queued typeahead such as `read answer`, so it keeps refusing until the user
+// clears it.
+func (t *terminal) settledIntegratedPrompt() bool {
+	if t.commandActive || t.submittedLines != 0 || t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
+		!t.execQuiet(true) {
+		return false
+	}
+	return t.screen.InputEmpty()
 }
 
 // cursorLine is the number of the screen line the cursor is on, in the numbering
@@ -261,7 +299,20 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	}
 	t.aiFront = t.cursorLine()
 	t.aiGeneration = t.screen.BufferGeneration()
+	// When execPromptReady authorized this command via settled screen proof
+	// rather than promptIdle, a leftover promptDirty is stale partial-key debt
+	// whose input the shell has already acknowledged; clear it before
+	// sendAssistant records this command so the next OSC 133 B marker restores
+	// promptReady cleanly. submittedLines is never cleared here: every path
+	// that reaches sendExec without promptIdle requires it to be zero.
+	staleDirty := !t.promptIdle() && t.promptDirty
+	if staleDirty {
+		t.promptDirty = false
+	}
 	if !t.sendAssistant(p) {
+		if staleDirty {
+			t.promptDirty = true
+		}
 		if line != 0 {
 			delete(t.aiRows, line)
 		}
@@ -269,6 +320,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	}
 	t.exec.sent = true
 	t.exec.countedSubmit = true
+	t.exec.inputSeq = t.execInputSeq
 	return true
 }
 
@@ -307,7 +359,11 @@ func (state *State) armPendingExecCheck(t *terminal) {
 		return
 	}
 	now := t.recordingNow()
-	wait := t.lastShellOutput + aiPromptQuiet - now
+	last := t.lastShellOutput
+	if t.inputSent && t.idleLastInput > last {
+		last = t.idleLastInput
+	}
+	wait := last + aiPromptQuiet - now
 	if wait <= 0 {
 		// The terminal is already quiet and the screen does not prove a prompt.
 		// Only output can change that, and Wake checks again when it arrives, so
@@ -601,6 +657,11 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		exec.countedSubmit = false
 		if t.submittedLines > 0 {
 			t.submittedLines--
+		}
+		if t.execInputSeq == exec.inputSeq {
+			t.execInputPending = false
+			t.execInputSawText = false
+			t.execInputClearOnly = false
 		}
 	}
 	if exec.consoleTimer != nil {
