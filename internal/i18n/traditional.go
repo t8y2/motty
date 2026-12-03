@@ -3189,7 +3189,7 @@ var traditionalTools = ToolsMessages{
 	ErrLoginCommand:                   "登入後指令最多 1000 個字元，且不能包含控制字元",
 	LoginCommandPolicyField:           "登入後指令失敗策略",
 	LoginPasswordField:                "登入後指令密碼",
-	LoginPasswordPlaceholder:          "登入後指令詢問密碼時自動填入，如 su",
+	LoginPasswordPlaceholder:          "登入後指令詢問密碼時自動填入，如 su、enable",
 	LoginCommandStopOnError:           "失敗即停止",
 	LoginCommandContinueOnError:       "忽略失敗繼續執行",
 	LoginCommandStepSuccessFmt:        "登入後指令 [%d/%d] 執行成功 (退出狀態 %d): %s",

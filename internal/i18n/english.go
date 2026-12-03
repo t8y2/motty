@@ -3189,7 +3189,7 @@ var englishTools = ToolsMessages{
 	ErrLoginCommand:                   "The login command must be at most 1000 characters without control characters",
 	LoginCommandPolicyField:           "Login command failure policy",
 	LoginPasswordField:                "Password for login command",
-	LoginPasswordPlaceholder:          "Answers a password prompt such as su's",
+	LoginPasswordPlaceholder:          "Answers a password prompt such as su's or enable's",
 	LoginCommandStopOnError:           "Stop on failure",
 	LoginCommandContinueOnError:       "Ignore failure and continue",
 	LoginCommandStepSuccessFmt:        "Login command [%d/%d] succeeded (exit status %d): %s",
