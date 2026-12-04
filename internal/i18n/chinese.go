@@ -2628,6 +2628,7 @@ var chineseTools = ToolsMessages{
 	CompressTitle:                   "压缩",
 	CompressDescriptionFmt:          "在服务器上压缩 %s，支持 .tar.gz 和 .zip，不覆盖已有压缩包。",
 	CompressName:                    "压缩包名称",
+	CompressFormat:                  "压缩格式",
 	CompressConfirm:                 "压缩",
 	CompressErrorName:               "请输入以 .tar.gz、.tgz 或 .zip 结尾且不含斜杠的文件名。",
 	CompressRunningFmt:              "正在压缩 %s…",

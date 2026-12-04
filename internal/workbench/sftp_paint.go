@@ -8,9 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -1157,7 +1160,7 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		if sftpChmodRecursiveAvailable(view) {
 			body += 8 + c.Theme().Metrics.ControlHeight
 		}
-	case view.dialog == sftpDialogExtract:
+	case view.dialog == sftpDialogExtract || view.dialog == sftpDialogCompress:
 		body = withError(6+dialogRowHeight(c.Theme())+8+c.Theme().Metrics.ControlHeight, view.dialogError)
 	case fieldDialog:
 		body = 6 + dialogRowHeight(c.Theme())
@@ -1251,7 +1254,7 @@ func (state *State) declareSFTPDialogField(c ui.C, view *sftpView, i int, label 
 	view.dialogTexts[i].Disabled = disabled
 	view.dialogTexts[i].Invalid = invalid
 	height := dialogRowHeight(c.Theme())
-	if view.dialog == sftpDialogExtract {
+	if view.dialog == sftpDialogExtract || view.dialog == sftpDialogCompress {
 		height = withError(height, row.Error)
 	}
 	ui.FormField(c, row, label).FillWidth().Height(height).Shrink(0).Children(func() {
@@ -1400,6 +1403,9 @@ func (state *State) declareSFTPDialogBody(c ui.C, view *sftpView) {
 				if view.dialog == sftpDialogSymlink {
 					state.declareSFTPDialogField(c, view, 1, state.messages.Tools.LinkTarget)
 				}
+				if view.dialog == sftpDialogCompress {
+					state.declareSFTPCompressFormat(c, view)
+				}
 				if view.dialog == sftpDialogChmod {
 					view.dialogChmod = state.declareSFTPChmodGrid(c, view)
 					if sftpChmodRecursiveAvailable(view) {
@@ -1424,6 +1430,35 @@ func (state *State) declareSFTPDialogBody(c ui.C, view *sftpView) {
 				}
 				inner.DrawOver(view.fieldWidthDraw)
 			}
+		}
+	})
+}
+
+var sftpCompressFormats = [...]string{".tar.gz", ".zip"}
+
+func sftpCompressFormatLabel(suffix string) string {
+	if suffix == ".zip" {
+		return "ZIP"
+	}
+	return "tar.gz"
+}
+
+func (state *State) declareSFTPCompressFormat(c ui.C, view *sftpView) {
+	// Submission trims the filename. Keep any trailing space the user typed
+	// when replacing the suffix immediately before it.
+	name := strings.TrimRightFunc(view.dialogEditor.String(), unicode.IsSpace)
+	suffix := compressSuffix(name)
+	view.compressFormat = suffix
+	if suffix == ".tgz" {
+		view.compressFormat = ".tar.gz"
+	}
+	label := state.messages.Tools.CompressFormat
+	ui.Row(c).FillWidth().Height(c.Theme().Metrics.ControlHeight).Items(ui.Center).Gap(8).Children(func() {
+		ui.Text(c, label).FontSize(c.Theme().Metrics.FontSizeM).Color(state.pal.text)
+		if ui.Choice(c, &view.compressFormat, sftpCompressFormats[:], sftpCompressFormatLabel).Label(label).Grow(1).Changed() {
+			end := utf8.RuneCountInString(name)
+			view.dialogEditor.ReplaceRange(text.Range{Start: end - len(suffix), End: end}, view.compressFormat)
+			view.dialogError = ""
 		}
 	})
 }
