@@ -10,10 +10,11 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-func TestLaunchTwelveHostsCreatesOneWorkspaceAndDialsEveryHost(t *testing.T) {
+func TestLaunchFillsOneWorkspaceAndDialsEveryHost(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
-	hosts := make([]Host, layoutcore.MaxPanes)
+	limit := state.workspacePanes()
+	hosts := make([]Host, limit)
 	for index := range hosts {
 		hosts[index] = testWorkspaceHost(fmt.Sprintf("server-%d", index), fmt.Sprintf("server-%d.example.com", index))
 	}
@@ -25,14 +26,14 @@ func TestLaunchTwelveHostsCreatesOneWorkspaceAndDialsEveryHost(t *testing.T) {
 	if state.activeSessionID != sessions[0].ID {
 		t.Fatalf("active session %d, want the first pane's %d", state.activeSessionID, sessions[0].ID)
 	}
-	if len(sessions) != layoutcore.MaxPanes || len(state.deck.Panes(workspaceID, nil)) != layoutcore.MaxPanes || len(world.configs) != layoutcore.MaxPanes {
+	if len(sessions) != limit || len(state.deck.Panes(workspaceID, nil)) != limit || len(world.configs) != limit {
 		t.Fatalf("sessions=%d panes=%d dials=%d", len(sessions), len(state.deck.Panes(workspaceID, nil)), len(world.configs))
 	}
 	if err := state.deck.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := layoutcore.RestoreDeck(state.deck.DTO())
-	if err != nil || len(restored.Panes(workspaceID, nil)) != layoutcore.MaxPanes {
+	restored, err := layoutcore.RestoreDeckLimit(state.deck.DTO(), limit)
+	if err != nil || len(restored.Panes(workspaceID, nil)) != limit {
 		t.Fatalf("restored panes=%d err=%v", len(restored.Panes(workspaceID, nil)), err)
 	}
 	size := gfx.Size{Width: 1600, Height: 1100}
@@ -64,7 +65,7 @@ func TestLaunchWorkspaceInstallsEveryStructureBeforeDialing(t *testing.T) {
 		testWorkspaceHost("db", "db.example.com"),
 		testWorkspaceHost("cache", "cache.example.com"),
 	}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(2))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(2), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestLaunchWorkspaceStartsConnectionsInHostOrder(t *testing.T) {
 		testWorkspaceHost("db", "db.example.com"),
 		testWorkspaceHost("cache", "cache.example.com"),
 	}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(3))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(3), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func TestLaunchWorkspaceUsesOneDeckTabAndLeavesBroadcastOff(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	catalog := []Host{testWorkspaceHost("web", "web.example.com"), testWorkspaceHost("db", "db.example.com")}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_web", "host_db"}, layoutcore.GridSpec(2))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_web", "host_db"}, layoutcore.GridSpec(2), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
