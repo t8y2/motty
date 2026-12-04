@@ -1259,6 +1259,12 @@ type ToolsMessages struct {
 	AlgoCustom                        string
 	AlgoCustomField                   string
 	AlgoCustomPlaceholder             string
+	AlgoKeyExchange                   string
+	AlgoUseDefaults                   string
+	AlgoUsingDefaults                 string
+	AlgoCiphers                       string
+	AlgoMACs                          string
+	AlgoHostKeys                      string
 	ErrAlgoRequired                   string
 	SetEnvField                       string
 	SetEnvPlaceholder                 string

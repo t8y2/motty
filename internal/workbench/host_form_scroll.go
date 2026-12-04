@@ -101,6 +101,7 @@ type hostFormScroll struct {
 	// algoLayout is the algorithm mode this frame's advanced rows were laid out
 	// for, before the page's choice writes the mode a click chose.
 	algoLayout algoMode
+	algoPicker hostAlgorithmPicker
 	// loginPasswordLayout is whether this frame's rows include the login command
 	// password, decided before this frame's typing can change the login command.
 	loginPasswordLayout bool
