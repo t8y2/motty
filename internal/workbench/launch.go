@@ -180,6 +180,21 @@ func (state *State) openLaunch(args []string) {
 		state.openMarkdownFiles(paths)
 		return
 	}
+	if dirs, ok := directoryLaunchPaths(args); ok {
+		if state.elevated {
+			return
+		}
+		if !slices.Contains(args, "--background") && state.options.Raise != nil {
+			state.options.Raise()
+		}
+		for _, dir := range dirs {
+			state.openInitialLocalTerminal(LocalTerminalLaunch{
+				Directory:   dir,
+				ReuseWindow: true,
+			})
+		}
+		return
+	}
 	text, link := launchText(args)
 	if len(args) == 0 && state.relaunchAction == relaunchNewWindow && state.options.NewWindow != nil {
 		state.openNewWindow()
