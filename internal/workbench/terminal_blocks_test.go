@@ -277,17 +277,22 @@ func TestTheTerminalMenuOffersBlockCopyActions(t *testing.T) {
 	if state.terminalMenu.blockID == 0 {
 		t.Fatal("the menu did not find the block under the press")
 	}
-	canvas, texts := paintedTexts(state)
-	for _, want := range []string{"Succeeded", "Copy command", "Copy output", "Copy block"} {
-		if !contains(texts, want) {
-			t.Fatalf("the block menu does not show %q:\n%v", want, texts)
-		}
+	_, texts := paintedTexts(state)
+	if !contains(texts, state.messages.Blocks.Menu) {
+		t.Fatalf("the terminal menu has no block submenu:\n%v", texts)
+	}
+	if contains(texts, "Copy command") {
+		t.Fatalf("block actions are still painted in the top-level menu:\n%v", texts)
 	}
 	if !contains(texts, "hi") {
 		t.Fatalf("the terminal output disappeared while block chrome was painted:\n%v", texts)
 	}
-	if _, ok := hitByID(canvas, hitTerminalMenuBlockOutput); !ok {
-		t.Fatal("the copy-output row has no hit region")
+	clickPageMenuRow(t, state, state.messages.Blocks.Menu)
+	_, texts = paintedTexts(state)
+	for _, want := range []string{"Succeeded", "Copy command", "Copy output", "Copy block"} {
+		if !contains(texts, want) {
+			t.Fatalf("the block submenu does not show %q:\n%v", want, texts)
+		}
 	}
 	chooseMenu(t, state, hitTerminalMenuBlockOutput)
 	if copied != "hi" {

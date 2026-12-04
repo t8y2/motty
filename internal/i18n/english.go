@@ -133,6 +133,7 @@ var EnglishMessages = Messages{
 	},
 	Blocks: TerminalBlockMessages{
 		CopyCommand: "Copy command", CopyOutput: "Copy output", CopyBlock: "Copy block",
+		Menu:    "Command block",
 		Running: "Running", Succeeded: "Succeeded", Failed: "Failed", Interrupted: "Interrupted", Finished: "Finished",
 		ExitCodeFmt: "exit %d", Copied: "Copied", OutputUnavailable: "Output is no longer in the scrollback",
 

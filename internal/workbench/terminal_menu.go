@@ -335,21 +335,6 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	if session.term != nil && session.term.blocksEnabled {
 		block = state.terminalMenuBlock(session)
 	}
-	if block != nil {
-		rows.add(components.ContextMenuItem{Label: state.blockStatusText(block), Icon: icon(blockStatusIcon(block.status)), Disabled: true})
-		commandOK := session.term.blockTextAvailable(block, blockCopyCommand)
-		outputOK := session.term.blockTextAvailable(block, blockCopyOutput)
-		allOK := session.term.blockTextAvailable(block, blockCopyAll)
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuBlockCommand, Label: messages.Blocks.CopyCommand, Icon: icon(iconTerminal), Disabled: !commandOK})
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuBlockOutput, Label: messages.Blocks.CopyOutput, Icon: icon(iconCopy), Disabled: !outputOK})
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuBlockAll, Label: messages.Blocks.CopyBlock, Icon: icon(iconSelectAll), Disabled: !allOK})
-		foldLabel, foldIcon := messages.Blocks.Collapse, icon(iconChevronRight)
-		if block.collapsed {
-			foldLabel, foldIcon = messages.Blocks.Expand, icon(iconChevronDown)
-		}
-		rows.add(components.ContextMenuItem{ID: hitTerminalMenuBlockFold, Label: foldLabel, Icon: foldIcon, Disabled: session.term.foldLines(block) == 0})
-		rows.separate()
-	}
 	for index := 0; index < state.terminalMenu.count; index++ {
 		found := state.terminalMenu.found[index]
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAction[index], Label: state.actionLabel(found), Icon: icon(actionIcon(found.kind))})
@@ -377,6 +362,31 @@ func (state *State) declareTerminalMenu(c ui.C) {
 			Icon:  icon(iconTerminalEncoding),
 		}, func(sub *ui.MenuItems) {
 			state.declareEncodingSubmenu(c, sub, session)
+		})
+	}
+	if block != nil {
+		rows.addSubmenu(components.ContextMenuItem{
+			Label: messages.Blocks.Menu,
+			Icon:  icon(blockStatusIcon(block.status)),
+		}, func(sub *ui.MenuItems) {
+			sub.RowHeight(contextMenuRow)
+			sub.Item(state.blockStatusText(block)).Icon(icon(blockStatusIcon(block.status))).Disabled(true)
+			if sub.Item(messages.Blocks.CopyCommand).Icon(icon(iconTerminal)).Disabled(!session.term.blockTextAvailable(block, blockCopyCommand)).Clicked() {
+				c.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockCommand) })
+			}
+			if sub.Item(messages.Blocks.CopyOutput).Icon(icon(iconCopy)).Disabled(!session.term.blockTextAvailable(block, blockCopyOutput)).Clicked() {
+				c.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockOutput) })
+			}
+			if sub.Item(messages.Blocks.CopyBlock).Icon(icon(iconSelectAll)).Disabled(!session.term.blockTextAvailable(block, blockCopyAll)).Clicked() {
+				c.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockAll) })
+			}
+			foldLabel, foldIcon := messages.Blocks.Collapse, icon(iconChevronRight)
+			if block.collapsed {
+				foldLabel, foldIcon = messages.Blocks.Expand, icon(iconChevronDown)
+			}
+			if sub.Item(foldLabel).Icon(foldIcon).Disabled(session.term.foldLines(block) == 0).Clicked() {
+				c.After(func() { state.toggleTerminalMenuBlock(session) })
+			}
 		})
 	}
 	rows.separate()

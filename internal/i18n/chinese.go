@@ -133,6 +133,7 @@ var ChineseMessages = Messages{
 	},
 	Blocks: TerminalBlockMessages{
 		CopyCommand: "复制命令", CopyOutput: "复制输出", CopyBlock: "复制区块",
+		Menu:    "命令区块",
 		Running: "运行中", Succeeded: "成功", Failed: "失败", Interrupted: "已中断", Finished: "已结束",
 		ExitCodeFmt: "退出码 %d", Copied: "已复制", OutputUnavailable: "输出已不在滚动缓冲区内",
 

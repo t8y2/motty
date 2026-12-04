@@ -133,6 +133,7 @@ var TraditionalMessages = Messages{
 	},
 	Blocks: TerminalBlockMessages{
 		CopyCommand: "複製指令", CopyOutput: "複製輸出", CopyBlock: "複製區塊",
+		Menu:    "指令區塊",
 		Running: "執行中", Succeeded: "成功", Failed: "失敗", Interrupted: "已中斷", Finished: "已結束",
 		ExitCodeFmt: "退出碼 %d", Copied: "已複製", OutputUnavailable: "輸出已不在捲動緩衝區內",
 
