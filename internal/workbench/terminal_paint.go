@@ -515,7 +515,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
 	// The strip is empty on the alternate screen, whose program owns the grid.
-	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen() && t.sync == nil
+	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen()
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
@@ -534,10 +534,13 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
 	t.prepareLogicalLines()
-	if gutterShown {
+	if gutterShown && t.sync == nil {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
-		// see paintGutter.
-		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(t.gutterNumbers, t.gutterHeads)
+		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
+		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(
+			t.gutterNumbers[:cap(t.gutterNumbers)],
+			t.gutterHeads[:cap(t.gutterHeads)],
+		)
 	}
 	if cap(t.rowIDs) < rows {
 		t.rowIDs = make([]uint64, rows)
@@ -560,12 +563,16 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
 	}
+	lastGutterRow := min(cursor.Y, rows-1)
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
 		}
 		line := t.presentedRow(row)
+		if gutterShown && row > lastGutterRow && rowHasGutterContent(line) {
+			lastGutterRow = row
+		}
 		t.rowIDs[row] = line.ID
 		var entry *rowEntry
 		if predictedRow != nil && row == cursor.Y {
@@ -613,8 +620,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
 			canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
 		}
-		if gutterShown && row <= cursor.Y {
-			// Rows below the cursor have not been written yet.
+		if gutterShown && row <= lastGutterRow {
 			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
 		if !t.presentedAltScreen() && row <= cursor.Y {

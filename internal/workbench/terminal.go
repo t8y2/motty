@@ -344,6 +344,8 @@ func (t *terminal) accessibleName(format, address string) string {
 // are copies, because the live screen changes in place while the block runs.
 type terminalSync struct {
 	lines               []term.Row
+	gutterNumbers       []uint64
+	gutterHeads         []bool
 	cursor              term.Cursor
 	cols, visible, rows int
 	scrollback          int
@@ -406,6 +408,10 @@ func (t *terminal) holdSync(on bool) {
 		last = end
 	}
 	held.visible, held.rows = t.screen.ViewLine(0)-first, rows
+	held.gutterNumbers, held.gutterHeads = t.screen.LogicalLineNumbers(
+		held.gutterNumbers[:cap(held.gutterNumbers)],
+		held.gutterHeads[:cap(held.gutterHeads)],
+	)
 	count := last - first + 1
 	if cap(held.lines) < count {
 		held.lines = make([]term.Row, count)
@@ -420,6 +426,7 @@ func (t *terminal) holdSync(on bool) {
 		line.Marks = append(marks, line.Marks...)
 		held.lines[row] = line
 	}
+	_ = t.gutterNumberChars()
 	t.sync = held
 	t.logicalReady = false
 	t.syncAt = t.recordingNow()
@@ -494,6 +501,13 @@ func (t *terminal) presentedLogicalLine(row int) []term.Row {
 	}
 	group := t.logicalView[row]
 	return t.logicalRows[group.first:group.last]
+}
+
+func (t *terminal) presentedGutter() ([]uint64, []bool) {
+	if t.sync != nil {
+		return t.sync.gutterNumbers, t.sync.gutterHeads
+	}
+	return t.gutterNumbers, t.gutterHeads
 }
 
 func (t *terminal) prepareLogicalLines() {
