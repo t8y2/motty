@@ -222,6 +222,7 @@ func (w *sftpWindow) pump() {
 	if !w.connected() {
 		if w.view.sudo {
 			w.owner.forgetSFTPDocumentAccess(w.view)
+			w.owner.abandonSFTPDelete(w.view, true)
 			w.view.worker.Interrupt()
 			w.view.worker.Close()
 			w.owner.refreshSFTPTransfers(w.view)
@@ -312,6 +313,9 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 	}
 	endpointChanged := source.Address != "" && prevAddress != "" && source.Address != prevAddress
 
+	// A deletion running on the old worker would never report back to the
+	// view; it is stopped and settled before the worker goes.
+	state.abandonSFTPDelete(w.view, true)
 	if w.view.worker != nil {
 		w.view.worker.Interrupt()
 		w.view.worker.Close()
@@ -496,6 +500,7 @@ func (w *sftpWindow) onClosed() {
 		// The window's connection is going away with it. Its unfinished uploads
 		// and downloads keep their partial files and wait for a view of the same
 		// host (ADR 0028).
+		w.owner.abandonSFTPDelete(w.view, false)
 		w.view.worker.Interrupt()
 		w.view.worker.Close()
 		w.owner.refreshSFTPTransfers(w.view)

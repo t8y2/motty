@@ -391,6 +391,12 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 	m := w.owner.messages
 	theme := w.owner.Theme()
 	status := w.view.status
+	// A remote deletion runs beside the window's other work; while nothing
+	// else holds the remote side, the status line is the deletion's.
+	deleting := w.view.deletingRemote() && !w.view.busy
+	if deleting {
+		status = w.owner.sftpDeleteStatus(w.view)
+	}
 	if w.view.errorText != "" {
 		status = w.view.errorText
 	}
@@ -410,9 +416,20 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 			status = m.SFTPWindow.DragHint
 		}
 	}
+	// The deletion's own cancel: it stops the deletion and leaves the
+	// transfers and listings on the connection alone.
+	cancelDelete := func() {
+		if !w.view.deletingRemote() {
+			return
+		}
+		if ui.Button(c, m.SFTPCancelTransfer).XSmall().Ghost().Shrink(0).Clicked() {
+			w.owner.cancelSFTPDelete(w.view)
+			w.invalidate()
+		}
+	}
 	if w.browse.enabled {
 		ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
-			if w.view.busy || w.view.localBusy {
+			if w.view.busy || w.view.localBusy || deleting {
 				ui.Spinner(c).Size(16, 16).Shrink(0)
 			}
 			ui.Icon(c, lucideIcons[iconSFTPBrowseSync]).Size(14, 14).Color(w.owner.pal.success)
@@ -423,14 +440,16 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 			if status != "" && status != w.browseDescription() {
 				ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
+			cancelDelete()
 		})
 		return
 	}
 	ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
-		if w.view.busy || w.view.localBusy {
+		if w.view.busy || w.view.localBusy || deleting {
 			ui.Spinner(c).Size(16, 16).Shrink(0)
 		}
 		ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
+		cancelDelete()
 	})
 }
 
@@ -741,10 +760,13 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				}
 				for _, action := range w.selectionActions(local) {
 					style := iconButtonQuiet
+					// One remote deletion at a time: the next waits for it.
+					deleteWaits := false
 					if sftpWindowActionIDs[action.index] == hitSFTPDelete {
 						style = iconButtonDanger
+						deleteWaits = !local && w.view.deletingRemote()
 					}
-					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || w.view.busy && !local || local && w.view.localBusy || !local && !w.connected(), style)
+					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || w.view.busy && !local || local && w.view.localBusy || !local && !w.connected() || deleteWaits, style)
 				}
 			})
 			if bounds.Height >= 320 {

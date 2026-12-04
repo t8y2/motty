@@ -1365,6 +1365,7 @@ var ChineseMessages = Messages{
 	SFTPDeleteForcePartialFmt:   "已删除 %d 个项目，%d 个未能删除。",
 	SFTPDeletingFmt:             "正在删除 %s…",
 	SFTPDeletingCountFmt:        "正在删除第 %d/%d 个项目…",
+	SFTPDeletingProgressFmt:     "%s 已删除 %d 项",
 	SFTPDeletedFmt:              "已删除 %s",
 	SFTPDeletedCountFmt:         "已删除 %d 个项目",
 	SFTPPermissionsTitle:        "修改权限",

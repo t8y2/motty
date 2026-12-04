@@ -1365,6 +1365,7 @@ var TraditionalMessages = Messages{
 	SFTPDeleteForcePartialFmt:   "已刪除 %d 個專案，%d 個未能刪除。",
 	SFTPDeletingFmt:             "正在刪除 %s…",
 	SFTPDeletingCountFmt:        "正在刪除第 %d/%d 個專案…",
+	SFTPDeletingProgressFmt:     "%s 已刪除 %d 項",
 	SFTPDeletedFmt:              "已刪除 %s",
 	SFTPDeletedCountFmt:         "已刪除 %d 個專案",
 	SFTPPermissionsTitle:        "修改權限",

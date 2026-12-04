@@ -150,6 +150,12 @@ func (state *State) declareSFTPPanel(c ui.C) {
 	}
 	status := view.status
 	statusColor := pal.muted
+	// A remote deletion runs beside the panel's other work. While nothing
+	// else holds the panel, the status line is the deletion's.
+	deleting := view.deletingRemote() && !view.busy && !(local && view.localBusy)
+	if deleting {
+		status = state.sftpDeleteStatus(view)
+	}
 	if view.errorText != "" {
 		status = view.errorText
 		statusColor = pal.danger
@@ -407,7 +413,8 @@ func (state *State) declareSFTPPanel(c ui.C) {
 					add(hitSFTPCopyFiles, iconCopy, messages.SFTPWindow.CopyFiles, false)
 					addIcon(hitSFTPPasteFiles, iconPaste, messages.SFTPWindow.PasteFiles, opBusy || !pasteReady, false)
 					add(hitSFTPProperties, iconInfo, messages.SFTPWindow.PropertiesTitle, false)
-					add(hitSFTPDelete, iconTrash, messages.SFTPDelete, true)
+					// One remote deletion at a time: the next waits for it.
+					addIcon(hitSFTPDelete, iconTrash, messages.SFTPDelete, opBusy || !local && view.deletingRemote(), true)
 				})
 				details := ""
 				if one {
@@ -431,7 +438,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 			statusRow = statusRow.Height(28)
 		}
 		statusRow.Children(func() {
-			if view.busy || local && view.localBusy {
+			if view.busy || local && view.localBusy || deleting {
 				ui.Spinner(c).Size(16, 16)
 			}
 			if view.errorText != "" {
@@ -441,7 +448,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 			} else {
 				ui.Text(c, status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(statusColor).Ellipsis().Grow(1)
 			}
-			if view.busy {
+			if view.busy || deleting {
 				cancel := ui.Button(c, messages.SFTPCancelTransfer).Small().Outline()
 				if cancel.Clicked() {
 					state.cancelSFTPOperation(view)

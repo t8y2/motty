@@ -433,7 +433,7 @@ func (state *State) suspendIdleSFTP(session *Session) {
 	if len(view.outgoingCopies) > 0 {
 		return
 	}
-	if view.busy || view.localBusy || view.extracting || len(view.prefetching) > 0 {
+	if view.busy || view.localBusy || view.extracting || len(view.prefetching) > 0 || view.deletingRemote() {
 		return
 	}
 	if view.dedicated != nil || view.sudo {
