@@ -33,12 +33,11 @@ func dialogRowHeight(theme *base.Theme) float32 {
 // row, its text bound to an editor the application owns, and, for a secret, whether
 // the text shows.
 type dialogField struct {
-	row     ui.FormFieldState
-	input   ui.Field
-	box     ui.Box
-	bound   bool
-	shown   bool
-	focused bool
+	row   ui.FormFieldState
+	input ui.Field
+	box   ui.Box
+	bound bool
+	shown bool
 }
 
 // dialogFieldSpec says what a dialogField shows: Description is the line under
@@ -52,22 +51,11 @@ type dialogFieldSpec struct {
 	Height                                 float32
 	Trailing                               func()
 	Anchor                                 *gfx.Rect
-	RestartCaretOnFocus                    bool
 }
 
 // declare declares the field over editor, the one the application reads, and
 // returns the text's box.
 func (f *dialogField) declare(c ui.C, state *State, editor *text.Editor, spec dialogFieldSpec) {
-	if spec.RestartCaretOnFocus {
-		focused := c.Canvas().Focused() == spec.ID
-		if focused && !f.focused {
-			// A reused Viva Field can keep its old, dark blink phase. Reset
-			// its presentation without changing the answer or its selection.
-			f.input = ui.Field{}
-			f.bound = false
-		}
-		f.focused = focused
-	}
 	if !f.bound {
 		f.input.Bind(editor)
 		f.bound = true
