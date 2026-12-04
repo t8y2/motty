@@ -230,6 +230,8 @@ type AISettingsMessages struct {
 	RiskHigh                string
 	MaxSteps                string
 	MaxStepsDesc            string
+	TargetLimit             string
+	TargetLimitDesc         string
 	ContextLines            string
 	ContextLinesDesc        string
 	ContextOff              string

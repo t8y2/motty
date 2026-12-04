@@ -1864,6 +1864,8 @@ var traditionalAISettings = AISettingsMessages{
 	RiskHigh:                "高",
 	MaxSteps:                "最大步數",
 	MaxStepsDesc:            "回答一個問題時，代理最多可呼叫工具的次數。",
+	TargetLimit:             "主機數量上限",
+	TargetLimitDesc:         "每個問題可使用的連線總數，包含預設連線、勾選項目和 @提及，範圍 1–64。",
 	ContextLines:            "終端機上下文",
 	ContextLinesDesc:        "在詢問模式下，隨問題傳送的可見終端機行數。",
 	AttachmentTextLimit:     "文字附件上限",

@@ -224,8 +224,9 @@ type aiSettingsUI struct {
 	modelSearchField, modelField, stepsField, mcpPortField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing   bool
-	mcpPortEditing bool
+	stepsEditing    bool
+	mcpPortEditing  bool
+	targetLimitEdit numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -475,6 +476,9 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if cfg.dialog == aiDialogNone && cfg.stepsEditing && id != hitAISetStepsValue && id != hitAISetStepsMinus && id != hitAISetStepsPlus {
 		state.aiCommitSteps()
 	}
+	if cfg.dialog == aiDialogNone && cfg.targetLimitEdit.editing && id != hitAISetTargetLimitValue && id != hitAISetTargetLimitMinus && id != hitAISetTargetLimitPlus {
+		state.aiCommitTargetLimit()
+	}
 	if cfg.dialog != aiDialogNone {
 		state.aiDialogClick(id)
 		return true // nothing behind a dialog is reachable
@@ -483,6 +487,12 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		return false
 	}
 	switch {
+	case id == hitAISetTargetLimitMinus:
+		state.aiTargetLimitBy(-1)
+	case id == hitAISetTargetLimitPlus:
+		state.aiTargetLimitBy(1)
+	case id == hitAISetTargetLimitValue:
+		state.aiBeginTargetLimitEdit()
 	case id == hitAISetStepsMinus:
 		state.aiStepBy(-1)
 	case id == hitAISetStepsPlus:
@@ -744,6 +754,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	// Pressing the step field selects the count as a whole and keeps the
 	// runtime from placing a caret inside it: typing replaces the value.
 	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetTargetLimitValue &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginTargetLimitEdit()
+		return gfx.EventResult{Focus: hitAISetTargetLimitValue, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
 		event.Kind == gfx.PointerDown && event.Target == hitAISetStepsValue &&
 		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
 		state.aiBeginStepsEdit()
@@ -783,6 +799,23 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false // the alert's focus trap owns its keys
 	}
 	if cfg.dialog == aiDialogNone {
+		if cfg.targetLimitEdit.editing && event.Target != hitAISetTargetLimitValue {
+			state.aiCommitTargetLimit()
+		}
+		if cfg.targetLimitEdit.editing && event.Target == hitAISetTargetLimitValue {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitTargetLimit()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitTargetLimit()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.targetLimitEdit.editing = false
+				cfg.targetLimitEdit.input = newNumberInput("", 2)
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
 		if cfg.mcpPortEditing && event.Target != hitAISetMCPPort {
 			state.aiCommitMCPPort()
 		}

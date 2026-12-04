@@ -1864,6 +1864,8 @@ var chineseAISettings = AISettingsMessages{
 	RiskHigh:                "高",
 	MaxSteps:                "最大步数",
 	MaxStepsDesc:            "回答一个问题时，代理最多可调用工具的次数。",
+	TargetLimit:             "主机数量上限",
+	TargetLimitDesc:         "每个问题可使用的连接总数，包含默认连接、勾选项和 @提及，范围 1–64。",
 	ContextLines:            "终端上下文",
 	ContextLinesDesc:        "在询问模式下，随问题发送的可见终端行数。",
 	AttachmentTextLimit:     "文本附件上限",
