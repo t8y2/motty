@@ -218,6 +218,7 @@ type savedTransport struct {
 	NoHistory bool `json:"no_history,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
 	LoginCommand       string `json:"login_command,omitempty"`
+	SetEnv             string `json:"set_env,omitempty"`
 	LoginCommandPolicy string `json:"login_command_policy,omitempty"`
 	// IdleKeepAliveSeconds is how often an idle terminal is sent input; zero is
 	// off. IdleInput is "cr", "nul" or "custom" (empty follows the protocol),
@@ -349,6 +350,7 @@ func (host Host) transport() savedTransport {
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
+	transport.SetEnv = host.SetEnv
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
 	transport.RemoteLogPaths = host.RemoteLogPaths
 	return transport
@@ -406,6 +408,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		switch transport.Terminal {
 		case "", "ssh":
 			host.Terminal = terminalSSH
+			host.SetEnv = transport.SetEnv
 		case "mosh":
 			// mosh-server needs a UTF-8 locale and a command session to start;
 			// X11, agent forwarding, an interactive-only gateway and a device

@@ -51,6 +51,7 @@ type savedState struct {
 	Corners                    string                  `json:"corners,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
+	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
@@ -127,6 +128,7 @@ type savedState struct {
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
+	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
 	TerminalLinkPlainClick    bool         `json:"terminal_link_plain_click,omitempty"`
 	AIPanelWidth              float32      `json:"ai_panel_width,omitempty"`
@@ -161,6 +163,7 @@ type savedState struct {
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
+	SFTPRenameOnClick         bool         `json:"sftp_rename_on_click,omitempty"`
 	SFTPHiddenOff             bool         `json:"sftp_hidden_off,omitempty"`
 	SFTPLocalShowHidden       bool         `json:"sftp_local_show_hidden,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
@@ -615,6 +618,7 @@ func (state *State) snapshot() savedState {
 		D3D11LowMemoryUploads:      state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:     state.backgroundOutputAlerts,
 		TabOrientation:             state.tabOrientation.String(),
+		HorizontalTabWidth:         state.horizontalTabWidth,
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
 		HiddenNav:                  state.hiddenNav.savedKeys(),
@@ -681,6 +685,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
+		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
 		TerminalInputClickOff:      state.terminalInputClickOff,
 		TerminalLinkPlainClick:     state.terminalLinkPlainClick,
 		AIPanelWidth:               state.ai.panelWidth,
@@ -716,6 +721,7 @@ func (state *State) snapshot() savedState {
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
+		SFTPRenameOnClick:          state.sftpRenameOnClick,
 		// Stored negated so a state written before the choice was remembered
 		// keeps the server pane's default of showing dotfiles.
 		SFTPHiddenOff:              !state.sftpShowHidden,
@@ -964,12 +970,11 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	}
 	defer func() {
 		message := state.noteSaveFailure()
-		unsaved := state.hasUnsavedNotes()
 		// Pending note text is not by itself a failure: a draft inside an IME
 		// composition is deliberately left unflushed by flushNoteBuffer, and a
 		// save made through pauseSave never reached the store. Only a write the
 		// store actually refused may claim the notes could not be saved.
-		failed := saveErr != nil && unsaved && state.config != nil && state.pauseSave == 0
+		failed := saveErr != nil && state.config != nil && state.pauseSave == 0 && state.hasUnsavedNotes()
 		for id, d := range state.noteDrafts() {
 			if state.noteIndex(id) < 0 {
 				continue
@@ -1205,6 +1210,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreDashboard(saved.MonitorPanels, saved.MonitorActive)
 	state.backgroundOutputAlerts = saved.BackgroundOutputAlerts
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
+	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	state.setTabNumbers(saved.TabNumbers)
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
@@ -1389,6 +1395,10 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
+	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
+	if state.pasteLineDelayMS < 1 || state.pasteLineDelayMS > maxPasteLineDelayMS {
+		state.pasteLineDelayMS = defaultPasteLineDelayMS
+	}
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick
 	if saved.TerminalSchemeDark == "" && saved.TerminalSchemeLight == "" && saved.TerminalScheme != "" {

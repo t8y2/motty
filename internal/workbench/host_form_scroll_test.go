@@ -70,7 +70,7 @@ func TestHostFormScrollKeepsFooterAndReachesEveryField(t *testing.T) {
 				must(view.Keys("Tab"))
 				must(view.Rest())
 			}
-			for _, id := range []gfx.ID{hitHostProxyConfigure, hitDialogAlgorithms, hitDialogOTP, hitDialogForwardX11, hitDialogCancel, hitDialogSubmit} {
+			for _, id := range []gfx.ID{hitHostProxyConfigure, hitDialogAlgorithms, hitDialogOTP, hitDialogSetEnv, hitDialogForwardX11, hitDialogCancel, hitDialogSubmit} {
 				if !seen[id] {
 					t.Fatalf("Tab skipped %v", id)
 				}

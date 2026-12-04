@@ -25,7 +25,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order",
+			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -45,7 +45,7 @@ var (
 		fields: []string{
 			"theme", "appearance_follow_terminal", "terminal_transparency", "corners", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"toast_position", "terminal_toolbar_position", "tab_orientation",
+			"toast_position", "terminal_toolbar_position", "tab_orientation", "horizontal_tab_width",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -62,7 +62,7 @@ var (
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
 		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
-		"terminal_paste_confirm_off", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
+		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
 		"terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
 		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
 		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode",

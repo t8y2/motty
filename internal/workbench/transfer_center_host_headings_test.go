@@ -60,3 +60,34 @@ func TestTransferCenterNamesTheServerOfEachRunOfTasks(t *testing.T) {
 		}
 	}
 }
+
+func TestTransferListNamesNavigationRows(t *testing.T) {
+	state := transferPreviewState(t)
+	state.describeTransferScope()
+	center := &state.transfers
+	center.handlers(state)
+	if center.listState.Name == nil {
+		t.Fatal("transfer list has no accessible row names")
+	}
+	var tasks, groups, hosts int
+	for index, row := range center.rows {
+		var want string
+		switch {
+		case row.hostHeader:
+			want = row.host
+			hosts++
+		case row.entry < 0:
+			want = center.groups[row.group].label
+			groups++
+		default:
+			want = center.entries[row.entry].title
+			tasks++
+		}
+		if got := center.listState.Name(index); got == "" || got != want {
+			t.Errorf("row %d name = %q, want %q", index, got, want)
+		}
+	}
+	if tasks == 0 || groups == 0 || hosts == 0 {
+		t.Fatalf("fixture missing row types: tasks=%d groups=%d hosts=%d", tasks, groups, hosts)
+	}
+}

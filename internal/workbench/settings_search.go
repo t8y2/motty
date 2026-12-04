@@ -157,6 +157,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsGeneral, m.SettingsTabNumbers, "")
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
+	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 
 	if state.options.StartAtLogin != nil {
 		row(settingsGeneral, tools.GeneralLogin, "")
@@ -196,7 +197,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
 	}
 	row(settingsAppearance, m.SettingsTabOrientation, "")
-	if state.tabOrientation == tabsVertical {
+	if state.tabOrientation == tabsHorizontal {
+		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
+	} else {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
@@ -222,6 +225,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
+	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)

@@ -26,6 +26,7 @@ func (state *State) declareTransferCenter(c ui.C) {
 		return
 	}
 	center.handlers(state)
+	center.countFolderFiles()
 	viewport := c.Bounds()
 	anchor := center.anchor
 	if anchor.Width <= 0 {
@@ -76,7 +77,7 @@ func (center *transferCenter) preferredHeight() float32 {
 	if center.retryCount > 0 || center.conflictCount > 0 {
 		height += 29 + 10
 	}
-	return min(540, height+max(76, float32(len(center.rows))*transferRowHeight))
+	return min(540, height+max(76, float32(len(center.rows)+center.fileRows)*transferRowHeight))
 }
 
 // compactPreferredHeight shows at most three tasks. The list keeps every record
@@ -249,7 +250,7 @@ func (state *State) declareTransferBody(c ui.C, height float32) {
 		state.declareTransferFilters(c, width)
 		state.declareTransferRecovery(c)
 
-		center.listBox = ui.List(c, &center.listState, len(center.rows), center.rowDecl).Grow(1).MinHeight(0).FillWidth().
+		center.listBox = ui.List(c, &center.listState, len(center.rows)+center.fileRows, center.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			Label(m.Title).AlwaysScrollbars().ScrollbarSize(10).HitWith(hitTransfersList, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
 		center.body.list = center.listBox
 		if scroll := center.listBox.ScrollState(); scroll != nil && center.scroll != center.scrollSynced {

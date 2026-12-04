@@ -9,9 +9,13 @@ import (
 
 func (state *State) declareTransferRow(row ui.ListRow) {
 	center, c := &state.transfers, row.C
-	item := center.rows[row.Index]
+	item, file := center.rowAt(row.Index)
 	width := max(center.listWidth-10, 0) // leave the scrollbar clear of row actions
 	row.Element.Width(width).Height(transferRowHeight).PadX(8).Gap(9).Items(ui.Center)
+	if file >= 0 {
+		state.declareTransferFile(row, &center.entries[item.entry], file)
+		return
+	}
 	if item.hostHeader {
 		state.declareTransferHostHeader(row, item.host)
 		return
@@ -75,6 +79,14 @@ func (state *State) declareTransferTaskRow(c ui.C, row ui.Box, rowID gfx.ID, ind
 		row.Background(withAlpha(state.transferBlue(), 0.14)).Radius(radius.control)
 	}
 	row.Children(func() {
+		if !queue && entry.snapshot.Files.Len() > 0 {
+			expanded := state.transfers.expandedFolder == entry.id
+			icon := uint8(iconChevronRight)
+			if expanded {
+				icon = iconChevronDown
+			}
+			state.declareIconButtonWithOptions(c, hitTransfersFolderFiles.At(entry.id), icon, state.messages.Transfers.FolderFiles, false, iconButtonQuiet, 14, gfx.HitOptions{Expandable: true, Expanded: expanded}).Size(22, 26)
+		}
 		name := ui.Row(c).Grow(1).MinWidth(32).Height(30).Gap(8).Items(ui.Center).Radius(radius.control).
 			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.55))).
 			HitWith(id, entry.title, gfx.HitOptions{Role: gfx.RoleButton, Description: state.messages.Transfers.Details})

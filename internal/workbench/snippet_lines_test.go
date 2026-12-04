@@ -18,6 +18,7 @@ func TestSnippetLinesAreSentOneAtATime(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state, _, _, shell := liveSession(t)
+			state.pasteLineDelayMS = 1000 // Only reviewed pastes use this preference.
 			now := time.Duration(0)
 			state.options.Now = func() time.Duration { return now }
 			state.snippets.list = []snippet{{Name: "script", Command: "one\ntwo\nthree", Run: test.run, Lines: true}}

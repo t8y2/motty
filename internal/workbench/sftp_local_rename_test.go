@@ -87,6 +87,37 @@ func TestLocalRenameRenamesAFolder(t *testing.T) {
 	}
 }
 
+func TestLocalRenameWithOutsideClick(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	dir := localFixture(t)
+	view := openLocalPane(t, state, session, dir)
+	state.sftpRenameOnClick = true
+	click := gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary}
+
+	beginLocalRename(t, state, view, "report.txt")
+	view.rename.field.SetText("Zeta.txt")
+	if result := state.Pointer(click); !result.Handled || result.Focus != hitSFTPInlineRename || view.rename == nil {
+		t.Fatal("an existing destination did not keep the name field focused")
+	}
+	view.rename.field.SetText("summary.txt")
+	if result := state.Pointer(click); result.Handled || view.rename != nil {
+		t.Fatal("a successful rename consumed the outside click or kept the field open")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "summary.txt")); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitSFTPRename)
+	if view.rename == nil || view.rename.original != "summary.txt" {
+		t.Fatal("could not start editing the renamed file")
+	}
+	view.rename.field.SetText("finished.txt")
+	click.Target = hitSFTPListBackground
+	state.Pointer(click)
+	if view.rename != nil || selectedSFTPCount(view) != 0 || sftpRowNameIndex(view.lfolder.rows, "finished.txt") < 0 {
+		t.Fatal("clicking the empty list did not confirm the name and clear the selection")
+	}
+}
+
 // A name that is already there is refused before the filesystem is asked:
 // os.Rename would replace a file instead of reporting the conflict.
 func TestLocalRenameRefusesATakenName(t *testing.T) {

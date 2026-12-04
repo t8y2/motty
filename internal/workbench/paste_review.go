@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
@@ -29,7 +30,8 @@ var (
 	hitPasteReviewClose   = tree.ID(pasteReviewHits, "close")
 	hitPasteReviewDismiss = tree.ID(pasteReviewHits, "dismiss")
 
-	hitSettingsPasteConfirmToggle = tree.ID(pasteReviewHits, "settings-paste-confirm")
+	hitSettingsPasteConfirmToggle  = tree.ID(pasteReviewHits, "settings-paste-confirm")
+	hitSettingsPasteLineDelayValue = tree.ID(settingsHits, "settings-paste-line-delay")
 )
 
 const (
@@ -39,6 +41,27 @@ const (
 	pasteReviewEditableBytes = 64 << 10
 	pasteReviewEditableLines = 4096
 )
+
+func (state *State) paintPasteLineDelaySetting(page *settingsPage) {
+	m := state.messages.PasteReview
+	page.lineWith(m.Interval, m.IntervalDescription, 110, func() {
+		state.pasteLineDelayEdit.declare(page.c, hitSettingsPasteLineDelayValue, m.Interval, 110, state.pasteLineDelayMS, 9)
+	})
+}
+
+func (state *State) beginPasteLineDelayEdit() {
+	state.pasteLineDelayEdit.begin(state.pasteLineDelayMS, 9)
+}
+
+func (state *State) commitPasteLineDelayEdit() {
+	if value, ok := state.pasteLineDelayEdit.commit(); ok {
+		delay := min(max(value, 1), maxPasteLineDelayMS)
+		if delay != state.pasteLineDelayMS {
+			state.pasteLineDelayMS = delay
+			state.save()
+		}
+	}
+}
 
 // pasteReviewUI is the open review. It snapshots the session so a reconnect or
 // a closed tab invalidates the actions instead of sending to a replaced shell.
@@ -180,7 +203,8 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 	viewport := dialogViewport(c)
 	width := min(float32(560), max(float32(320), viewport.Width-24))
 	previewHeight := min(float32(240), max(float32(120), viewport.Height*0.3))
-	hintLines := max(1, wrappedLines(c.Canvas(), m.Hint, metrics.FontSizeS, width-48))
+	hint := fmt.Sprintf(m.HintFmt, state.pasteLineDelayMS)
+	hintLines := max(1, wrappedLines(c.Canvas(), hint, metrics.FontSizeS, width-48))
 	bodyHeight := previewHeight + float32(hintLines)*16 + 6
 	if review.readOnly {
 		noteLines := max(1, wrappedLines(c.Canvas(), fmt.Sprintf(m.TooLargeFmt, lines), metrics.FontSizeS, width-48))
@@ -205,7 +229,7 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 				ui.Paragraph(c, fmt.Sprintf(m.TooLargeFmt, lines), 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
 			}
 			review.box = ui.Slot(c).Height(previewHeight)
-			ui.Paragraph(c, m.Hint, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
+			ui.Paragraph(c, hint, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
 		})
 		column.DrawOver(func(d *ui.DrawContext) {
 			state.drawPasteReviewPreview(d)
@@ -293,7 +317,7 @@ func (state *State) confirmPasteLines() {
 		return
 	}
 	state.closeModal()
-	state.startPasteQueue(session, splitPasteLines(value), true)
+	state.startPasteQueue(session, splitPasteLines(value), true, time.Duration(state.pasteLineDelayMS)*time.Millisecond)
 }
 
 func (state *State) finishStalePasteReview() {

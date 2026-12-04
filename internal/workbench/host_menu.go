@@ -92,7 +92,8 @@ func (state *State) declareHostMenu(c ui.C) {
 	if !state.hostMenu.open {
 		return
 	}
-	if _, ok := state.hostByID(state.hostMenu.host); !ok || state.modal != modalNone {
+	host, ok := state.hostByID(state.hostMenu.host)
+	if !ok || state.modal != modalNone {
 		state.hostMenu.open = false
 		return
 	}
@@ -100,12 +101,15 @@ func (state *State) declareHostMenu(c ui.C) {
 	several := state.hostMenu.checked && len(state.hostSelections) > 1
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
-	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several})
-	if host, ok := state.hostByID(state.hostMenu.host); ok && host.isSSH() && !host.bootTerminal() {
+	live, busy := state.rdpHostMenuSessions(host)
+	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several || busy})
+	if host.Protocol == protocolRDP {
+		state.addRDPDisconnectRow(c, &rows, live, several)
+	}
+	if host.isSSH() && !host.bootTerminal() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
 	rows.separate()
-	host, _ := state.hostByID(state.hostMenu.host)
 	address := connectionAddressAndPort(host)
 	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: several || address == ""})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
@@ -130,8 +134,14 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 	if !ok {
 		return
 	}
+	if (id == hitHostMenuConnect || id == hitHostMenuDisconnect) && state.hostMenu.checked && len(state.hostSelections) > 1 {
+		return
+	}
 	switch id {
 	case hitHostMenuConnect:
+		if _, busy := state.rdpHostMenuSessions(host); busy {
+			return
+		}
 		state.selectedHostID = host.ID
 		if state.hostMenu.newTab {
 			state.pendingWorkspace = state.deck.ActiveWorkspace()
@@ -139,6 +149,10 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 			state.newHostSession(host)
 		} else {
 			state.openHostSession(host)
+		}
+	case hitHostMenuDisconnect:
+		if live, _ := state.rdpHostMenuSessions(host); len(live) == 1 {
+			state.confirmRDPMenuTarget(live[0])
 		}
 	case hitHostMenuSFTP:
 		state.openHostSFTPWindow(host)

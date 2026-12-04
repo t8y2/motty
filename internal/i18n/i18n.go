@@ -303,8 +303,12 @@ type Messages struct {
 	SettingsInterfaceFontDefault           string
 	SettingsInterfaceFontUnsupportedFmt    string
 	SettingsOutputAlerts                   string
+	SettingsFileRenameOnClick              string
+	SettingsFileRenameOnClickDescription   string
 	SettingsOutputAlertsDescription        string
 	SettingsTabOrientation                 string
+	SettingsHorizontalTabWidth             string
+	SettingsHorizontalTabWidthDescription  string
 	SettingsTabDoubleClick                 string
 	SettingsTabDoubleClickNone             string
 	SettingsTabsHorizontal                 string
@@ -793,6 +797,8 @@ type Messages struct {
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	RDPDisconnectDescription      string
+	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
 	RenameTerminalTitle           string
 	RenameTerminalPlaceholder     string
@@ -862,6 +868,7 @@ type Messages struct {
 	ConnRejected            string
 	ConnFailedFmt           string
 	ConnAuthFailed          string
+	ConnAgentNoKey          string
 	ConnTooManyAuthAttempts string
 	ConnSkippedKeyFmt       string
 	ConnChangedTitle        string

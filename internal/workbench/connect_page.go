@@ -266,6 +266,8 @@ func (state *State) failureLine(session *Session) string {
 		return m.ConnCanceled
 	case errors.Is(err, sshconn.ErrTooManyAuthAttempts):
 		return m.ConnTooManyAuthAttempts
+	case errors.Is(err, sshconn.ErrAuthFailed) && session.agentErr != nil:
+		return m.ConnAgentNoKey
 	case errors.Is(err, sshconn.ErrAuthFailed):
 		return m.ConnAuthFailed
 	}

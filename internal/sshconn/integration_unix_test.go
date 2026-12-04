@@ -63,8 +63,13 @@ func TestIntegrationRealSSHPTYTracksCD(t *testing.T) {
 				}
 				server.command = func(command string, channel ssh.Channel) {
 					defer channel.Close()
-					if command == shellProbe {
-						io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\nmotty-shell:\n")
+					switch command {
+					case shellProbe:
+						io.WriteString(channel, "motty-shell:\n")
+						channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+						return
+					case shellIntegrationProbe:
+						io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\n")
 						channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 						return
 					}
@@ -202,8 +207,13 @@ func integrationPTYServerWithProfile(t *testing.T, name, program, profile string
 		}
 		server.command = func(command string, channel ssh.Channel) {
 			defer channel.Close()
-			if command == shellProbe {
-				io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\nmotty-shell:\n")
+			switch command {
+			case shellProbe:
+				io.WriteString(channel, "motty-shell:\n")
+				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+				return
+			case shellIntegrationProbe:
+				io.WriteString(channel, "\x1emotty-shell:"+program+"\x1f\n")
 				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 				return
 			}

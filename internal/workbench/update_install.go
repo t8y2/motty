@@ -254,7 +254,7 @@ func (state *State) clickUpdateProgress(id gfx.ID) {
 			state.showNextPrompt()
 		}
 	case hitUpdateProgressDirectRetry:
-		if install.phase == installFailed && netclient.IsProxyUnavailable(install.err) {
+		if install.phase == installFailed && netclient.IsProxyFailure(install.err) {
 			state.update.direct = true
 			state.startInstall()
 		}
@@ -292,7 +292,7 @@ func (state *State) declareUpdateProgress(c ui.C) {
 		dialog.Body(func() {
 			ui.Column(c).Fill().Children(func() {
 				body := fmt.Sprintf(m.UpdateFailedBodyFmt, install.failure)
-				if netclient.IsProxyUnavailable(install.err) {
+				if netclient.IsProxyFailure(install.err) {
 					body += "\n\n" + m.GeneralUpdateDirectRetryNote
 				}
 				ui.Paragraph(c, body, 4).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(20).MarginSides(4, 0, 0, 0)
@@ -301,7 +301,7 @@ func (state *State) declareUpdateProgress(c ui.C) {
 		actions := []components.ButtonAction{
 			{ID: hitUpdateProgressCancel, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
 		}
-		if netclient.IsProxyUnavailable(install.err) {
+		if netclient.IsProxyFailure(install.err) {
 			actions = append(actions, components.ButtonAction{ID: hitUpdateProgressDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonOutline})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitUpdateProgressPage, Label: m.UpdateOpenPage})
