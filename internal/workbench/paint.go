@@ -2183,7 +2183,9 @@ func (state *State) paintHostsRightHeader(canvas *gfx.Canvas, layout hostsLayout
 	if plan.anySelected {
 		for index, action := range plan.actions {
 			if action.id == hitDashboardAddHosts {
-				state.dashboard.addAnchor = b.buttons[index].Rect()
+				if state.modal != modalDashboardAdd {
+					state.dashboard.addAnchor = b.buttons[index].Rect()
+				}
 			}
 			if action.id == hitMoveHostGroup {
 				state.groupMenu.button = b.buttons[index].Rect()
