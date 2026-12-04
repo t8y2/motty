@@ -317,7 +317,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 		if !searching {
 			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidth(s.columnWidths, 0)+16)
 		}
-		overflowX := !searching && len(rows) > 0 && contentRowWidth > viewportRowWidth
+		overflowX := !searching && contentRowWidth > viewportRowWidth
 		if overflowX && !scrolls && folder.listHeight > catalogBarGutter && float32(len(rows))*sftpRowHeight > folder.listHeight-catalogBarGutter {
 			scrolls = true
 			viewportRowWidth = max(width-catalogBarGutter, 0)
@@ -365,7 +365,7 @@ func (state *State) declareSFTPPanel(c ui.C) {
 		}
 		s.listSlot = ui.List(c, &folder.list, len(rows), func(row ui.ListRow) {
 			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
-		}).Grow(1).Sideways().PadSides(0, rightPad, bottomPad, 0).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
+		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(0, rightPad, bottomPad, 0).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
 		folder.seedSFTPListCurrent()
 		if folder.list.Changed() {

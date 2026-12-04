@@ -590,7 +590,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 	}
 	w.ui.columnWidths[side] = columns
 	contentRowWidth := max(viewportRowWidth, w.owner.sftpColumnTotalWidth(columns, sftpColumnNameGap)+16)
-	overflowX := len(folder.rows) > 0 && contentRowWidth > viewportRowWidth
+	overflowX := contentRowWidth > viewportRowWidth
 	maxScrollX := float32(0)
 	if overflowX {
 		maxScrollX = contentRowWidth - viewportRowWidth
@@ -747,7 +747,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				}
 				s.list = ui.List(c, &folder.list, len(folder.rows), func(row ui.ListRow) {
 					w.declareListRow(row, side, bounds.Width, contentRowWidth, columns)
-				}).Grow(1).Sideways().PadSides(0, catalogBarGutter, bottomPad, 0).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
+				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(0, catalogBarGutter, bottomPad, 0).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
 				folder.seedSFTPListCurrent()
 				if folder.list.Changed() {
 					folder.takeSFTPListChoice()

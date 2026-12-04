@@ -84,6 +84,111 @@ func setSFTPContextWidth(t *testing.T, state *State, width float32) {
 	}
 }
 
+func TestSFTPSidebarEmptyFolderScrollsColumnHeaders(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	state.updateSFTPRows(session.files, nil)
+	state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,owner,group,permissions")
+	setSFTPContextWidth(t, state, 280)
+
+	view := openSFTPColumnPreview(t, state)
+	folder := session.files.active()
+	scroll := folder.listScroll
+	list := state.chrome.sftpPanel.listSlot.Rect()
+	if scroll == nil || scroll.MaxX() <= 0 {
+		t.Fatal("empty narrow sidebar did not overflow horizontally")
+	}
+	if _, ok := findHorizontalScrollbar(view.Snapshot().Hits, list); !ok {
+		t.Fatal("empty narrow sidebar has no horizontal scrollbar")
+	}
+	if err := view.Scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaX: 10000, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if scroll.OffsetX <= 0 {
+		t.Fatal("empty sidebar did not scroll")
+	}
+	if hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPColumnList.At(int(sftpColumnPermissions))); !ok || hit.Bounds.Width <= 0 {
+		t.Fatal("last column header is not reachable in the empty sidebar")
+	}
+
+	state.updateSFTPRows(session.files, []sftpclient.Entry{{Name: "file.txt"}})
+	if err := view.Driver().Resize(1400, 900); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	state.updateSFTPRows(session.files, nil)
+	if err := view.Driver().Resize(1400, 900); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if folder.listScroll.MaxX() <= 0 {
+		t.Fatal("sidebar lost horizontal scrolling when the last row disappeared")
+	}
+}
+
+func TestSFTPWindowEmptyFolderScrollsColumnHeaders(t *testing.T) {
+	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	empty := filepath.Join(dir, "empty")
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,owner,group,permissions")
+	w.ui.split.Pos = 260
+	w.ui.split.Ratio = 0
+	w.navigate(true, empty)
+	dualWait(t, state, w, view, func() bool {
+		return w.view.lfolder.path == empty && !w.view.localBusy && len(w.view.lfolder.rows) == 0
+	})
+	w.invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	scroll := w.view.lfolder.listScroll
+	list := w.ui.list[0]
+	if scroll == nil || scroll.MaxX() <= 0 {
+		t.Fatal("empty narrow window pane did not overflow horizontally")
+	}
+	if _, ok := findHorizontalScrollbar(view.Snapshot().Hits, list); !ok {
+		t.Fatal("empty narrow window pane has no horizontal scrollbar")
+	}
+	if err := view.Scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaX: 10000, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if scroll.OffsetX <= 0 {
+		t.Fatal("empty window pane did not scroll")
+	}
+	if hit, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[0].At(int(sftpColumnPermissions))); !ok || hit.Bounds.Width <= 0 {
+		t.Fatal("last column header is not reachable in the empty window pane")
+	}
+
+	w.ui.split.Pos = 680
+	w.ui.split.Ratio = 0
+	w.invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if scroll.MaxX() != 0 || scroll.OffsetX != 0 {
+		t.Fatal("widened empty window pane retained horizontal overflow")
+	}
+}
+
 func TestSFTPSidebarHorizontalScrollbarShowsDragsPagesWheelsAndHidesOnWiden(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	state.updateSFTPRows(session.files, []sftpclient.Entry{
