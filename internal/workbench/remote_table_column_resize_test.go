@@ -42,7 +42,7 @@ func dragRemoteColumn(t *testing.T, driver *app.Driver, view *remoteToolsView, c
 }
 
 func TestRemoteModalColumnResizeKeepsWidthsAcrossRefreshAndTabs(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
+	state, _, _ := openRemoteContainersDialog(t)
 	driver := nativeWindowDriver(t, state.WindowConfig(app.Config{
 		Width: 1400, Height: 900, Tree: Tree(), Paint: state.Paint,
 		OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
@@ -83,28 +83,28 @@ func TestRemoteModalColumnResizeKeepsWidthsAcrossRefreshAndTabs(t *testing.T) {
 	if view.tableColumns[0].Width != chosen {
 		t.Fatal("refresh discarded the chosen process width")
 	}
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !view.loading })
 	if err := driver.Resize(1400, 900); err != nil {
 		t.Fatal(err)
 	}
 	dragRemoteColumn(t, driver, view, 0, -25)
-	containerWidth := view.tableColumns[0].Width
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabProcesses)
-	waitFor(t, state, func() bool { return !view.loading })
-	if err := driver.Resize(1400, 900); err != nil {
-		t.Fatal(err)
-	}
-	if view.tableColumns[0].Width != chosen {
-		t.Fatal("switching tabs discarded the process width")
-	}
+	imageWidth := view.tableColumns[0].Width
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !view.loading })
 	if err := driver.Resize(1400, 900); err != nil {
 		t.Fatal(err)
 	}
-	if view.tableColumns[0].Width != containerWidth {
+	if view.tableColumns[0].Width != chosen {
 		t.Fatal("switching tabs discarded the container width")
+	}
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
+	waitFor(t, state, func() bool { return !view.loading })
+	if err := driver.Resize(1400, 900); err != nil {
+		t.Fatal(err)
+	}
+	if view.tableColumns[0].Width != imageWidth {
+		t.Fatal("switching tabs discarded the image width")
 	}
 	// A smaller modal fits the chosen columns without overwriting their sizes.
 	if err := driver.Resize(740, 900); err != nil {
@@ -118,7 +118,7 @@ func TestRemoteModalColumnResizeKeepsWidthsAcrossRefreshAndTabs(t *testing.T) {
 	if err := driver.Resize(1400, 900); err != nil {
 		t.Fatal(err)
 	}
-	if view.tableColumns[0].Width != containerWidth {
+	if view.tableColumns[0].Width != imageWidth {
 		t.Fatal("widening the modal did not restore the chosen widths")
 	}
 }
@@ -187,7 +187,7 @@ func TestRemoteNativeWindowColumnResizeEveryTab(t *testing.T) {
 		host.until(t, func() bool { return !w.ui.remote.loading })
 		driver := nativeWindowDriver(t, host.windows[0].config)
 		view, m := &w.ui.remote, w.ui.messages.Tools
-		for _, label := range []string{m.RemoteTabProcesses, m.RemoteTabContainers, m.RemoteTabImages, m.RemoteTabVolumes, m.RemoteTabNetworks, m.RemoteTabCompose} {
+		for _, label := range []string{m.RemoteTabContainers, m.RemoteTabCompose, m.RemoteTabImages, m.RemoteTabVolumes, m.RemoteTabNetworks} {
 			t.Run(label, func(t *testing.T) {
 				clickRemoteTabChoice(t, w, label)
 				host.until(t, func() bool { return !view.loading })

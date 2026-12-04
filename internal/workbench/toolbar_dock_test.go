@@ -681,7 +681,7 @@ func TestToolbarDockCancelMenuAndOverflow(t *testing.T) {
 	for _, spec := range toolbarCatalog[toolbarTerminal] {
 		state.moveToolbarDockTool(spec.id, toolbarDockTop, gfx.ID{}, true)
 	}
-	if err := view.Resize(640, 420); err != nil {
+	if err := view.Resize(640, 520); err != nil {
 		t.Fatal(err)
 	}
 	box = dualHit(t, view, hitToolbarDockMore)

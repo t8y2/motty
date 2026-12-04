@@ -36,7 +36,8 @@ func TestToolbarIconsDeclareHintsAndShowThemAsTooltips(t *testing.T) {
 		{hitTerminalRecord, state.messages.TipRecordStart},
 		{hitTerminalSaveOutput, state.messages.Tools.MenuSaveOutput},
 		{hitTerminalRecordingExport, state.messages.RecordingExport},
-		{hitProcessToolsOpen, state.messages.Tools.RemoteMenu},
+		{hitContainerToolsOpen, state.messages.Tools.RemoteContainersMenu},
+		{hitProcessToolsOpen, state.messages.Tools.RemoteProcessesMenu},
 		{hitCommandPalette, state.messages.CommandPaletteTitle},
 		{hitWindowSettings, state.messages.NavSettings},
 	} {

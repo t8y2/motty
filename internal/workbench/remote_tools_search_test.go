@@ -48,26 +48,29 @@ func TestRemoteSearchFindsIdleProcessesAndNeverSendsQueries(t *testing.T) {
 }
 
 func TestRemoteSearchQueriesStayIndependentAcrossTabsAndRefresh(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	replaceRemoteQuery(t, state, "NGINX")
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	waitFor(t, state, func() bool { return !state.remote.loading })
-	if len(state.remote.rows) != 2 {
-		t.Fatal("process query leaked into containers")
-	}
+	state, _, _ := openRemoteContainersDialog(t)
 	replaceRemoteQuery(t, state, "old-job")
 	if len(state.remote.rows) != 1 {
 		t.Fatal("container search failed")
 	}
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if len(state.remote.rows) != 2 {
+		t.Fatal("container query leaked into images")
+	}
+	replaceRemoteQuery(t, state, "debian")
+	if len(state.remote.rows) != 1 {
+		t.Fatal("image search failed")
+	}
 	clickRemoteToolsAction(t, state, hitRemoteRefresh)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if len(state.remote.rows) != 1 {
-		t.Fatal("refresh lost container query")
+		t.Fatal("refresh lost image query")
 	}
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabProcesses)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading })
-	if len(state.remote.rows) != 1 || state.remote.rows[0].cells[0] != "2211" {
-		t.Fatal("returning to process tab lost its independent query")
+	if len(state.remote.rows) != 1 || state.remote.rows[0].cells[0] != "old-job" {
+		t.Fatal("returning to container tab lost its independent query")
 	}
 }
 
@@ -128,9 +131,7 @@ func TestRemoteSearchEscapeClearsQueryAfterResultsTakeFocus(t *testing.T) {
 }
 
 func TestRemoteSearchZeroMatchesDoesNotMeanNoDockerObjects(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	waitFor(t, state, func() bool { return !state.remote.loading })
+	state, _, _ := openRemoteContainersDialog(t)
 	replaceRemoteQuery(t, state, "no-matching-container")
 	clickRemoteToolsAction(t, state, hitRemoteRefresh)
 	waitFor(t, state, func() bool { return !state.remote.loading })

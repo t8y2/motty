@@ -435,7 +435,7 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 	case hitSFTPDetach:
 		return session.hasServer()
 	case hitSFTPOpen, hitConnExport, hitTerminalRecordingExport, hitTerminalRecord,
-		hitTerminalSaveOutput, hitTerminalEncoding, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
+		hitTerminalSaveOutput, hitTerminalEncoding, hitContainerToolsOpen, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
 		hitTerminalSnippets:
 		return true
 	case hitLocalProxyOpen:
