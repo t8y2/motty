@@ -66,6 +66,33 @@ func workspaceDeck(title string, session int) *layoutcore.DeckDTO {
 	}
 }
 
+func TestDevelopmentWorkspaceRestoresAboveDefaultPaneLimit(t *testing.T) {
+	var deck layoutcore.Deck
+	deck.SetPaneLimit(layoutcore.MaxPanes)
+	id, _, err := deck.Create("kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(deck.Panes(id, nil)) <= layoutcore.DefaultMaxPanes {
+		panes := deck.Panes(id, nil)
+		if _, err := deck.Split(id, panes[0].ID, layoutcore.Vertical); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dto := deck.DTO()
+	raw, err := json.Marshal(savedWorkspace{Deck: &dto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved savedState
+	if err := applySavedWorkspace(&saved, raw); err != nil {
+		t.Fatalf("restore development workspace: %v", err)
+	}
+	if saved.Deck == nil || len(saved.Deck.Workspaces[0].Panes) != len(dto.Workspaces[0].Panes) {
+		t.Fatal("development workspace lost panes above the default limit")
+	}
+}
+
 func TestDevelopmentRestoreDoesNotFallBackToReleaseWorkspace(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "config.db")
