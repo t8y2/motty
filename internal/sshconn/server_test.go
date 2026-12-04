@@ -24,10 +24,11 @@ import (
 // testServer is a real SSH server on the loopback interface: it performs the
 // full key exchange and authentication, then refuses every channel.
 type testServer struct {
-	listener net.Listener
-	hostKey  ssh.Signer
-	password string // accepted password; empty disables password auth
-	question string // accepted keyboard-interactive question; empty disables it
+	listener      net.Listener
+	hostKey       ssh.Signer
+	extraHostKeys []ssh.Signer
+	password      string // accepted password; empty disables password auth
+	question      string // accepted keyboard-interactive question; empty disables it
 	// questions asks a whole keyboard-interactive round instead of question;
 	// answers, when set, are the replies it accepts, in order.
 	questions  []string
@@ -49,7 +50,8 @@ type testServer struct {
 	blockDirect bool // leaves direct-tcpip requests unanswered
 	// envFatal ends the connection on an env request, the way a gateway with a
 	// menu it starts itself may when the request is not one it implements.
-	envFatal bool
+	envFatal  bool
+	rejectEnv string // optional name declined by the test server
 	// execFatal ends the connection on an exec request, the way a gateway that
 	// permits only an interactive login does.
 	execFatal bool
@@ -128,6 +130,9 @@ func startServer(t *testing.T, configure func(*testServer)) *testServer {
 		config.MaxAuthTries = server.maxAuthTries
 	}
 	config.AddHostKey(server.hostKey)
+	for _, signer := range server.extraHostKeys {
+		config.AddHostKey(signer)
+	}
 	if server.banner != "" {
 		banner := server.banner
 		config.BannerCallback = func(ssh.ConnMetadata) string { return banner }
@@ -622,6 +627,10 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			}
 			var payload struct{ Name, Value string }
 			ssh.Unmarshal(request.Payload, &payload)
+			if payload.Name == server.rejectEnv {
+				request.Reply(false, nil)
+				continue
+			}
 			shell.mu.Lock()
 			shell.env[payload.Name] = payload.Value
 			shell.mu.Unlock()

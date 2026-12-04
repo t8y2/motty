@@ -34,12 +34,15 @@ var (
 	hitTabMenuSaveWorkspace = tree.ID(tabMenuHits, "tab-menu-save-workspace")
 )
 
+var hitTabMenuDuplicateTerminal = tree.ID(tabMenuHits, "tab-menu-duplicate-terminal")
+
 // The desktop rows of the menu, below the tab's own: the controls a desktop
 // page's bar holds, for a host that hid its bars — and reachable without them.
 var (
 	hitTabMenuFit        = tree.ID(tabMenuHits, "tab-menu-fit")
 	hitTabMenuActual     = tree.ID(tabMenuHits, "tab-menu-actual")
 	hitTabMenuCtrlAltDel = tree.ID(tabMenuHits, "tab-menu-ctrl-alt-del")
+	hitTabMenuLogin      = tree.ID(tabMenuHits, "tab-menu-type-login-password")
 	hitTabMenuHideBars   = tree.ID(tabMenuHits, "tab-menu-hide-bars")
 	hitTabMenuFullscreen = tree.ID(tabMenuHits, "tab-menu-fullscreen")
 	hitTabMenuLatency    = tree.ID(tabMenuHits, "tab-menu-latency")
@@ -154,6 +157,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: messages.MenuDuplicateTab, Icon: icon(iconCopy), Disabled: !hasSession})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: messages.MenuDuplicateTerminal, Icon: icon(iconCopy), Disabled: !hasSession || session.term == nil || session.host.Address == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
@@ -178,12 +182,15 @@ func (state *State) declareTabMenu(c ui.C) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFit, Label: desktop.Fit, Icon: icon(iconDesktop), Kind: components.ContextMenuRadio, Selected: session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuActual, Label: desktop.Actual, Icon: icon(iconGrid2x2), Kind: components.ContextMenuRadio, Selected: !session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCtrlAltDel, Label: desktop.CtrlAltDel, Icon: icon(iconKeyboard), Disabled: session.desk.ended})
+		if session.desk.account != nil {
+			rows.add(components.ContextMenuItem{ID: hitTabMenuLogin, Label: desktop.TypeLoginPassword, Icon: icon(iconKey), Disabled: session.desk.ended})
+		}
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCapture, Label: desktop.CaptureKeyboard, Icon: icon(iconKeyboard), Kind: components.ContextMenuCheckbox,
 			Checked: !session.desk.released && !session.desk.ended, Keys: desktopEscapeKeys, Disabled: session.desk.ended})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuHideBars, Label: messages.Desktop.HideBars, Icon: icon(iconEyeOff), Kind: components.ContextMenuCheckbox, Checked: session.desk.chromeless})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFullscreen, Label: desktop.Fullscreen, Icon: icon(iconDesktop), Keys: []string{"Ctrl", "Alt", "Enter"}, Disabled: session.desk.ended})
 		if session.host.Protocol == protocolRDP {
-			rows.add(components.ContextMenuItem{ID: hitTabMenuLatency, Label: desktop.ShowLatency, Icon: icon(iconActivity), Kind: components.ContextMenuCheckbox, Checked: state.terminalShowLatency})
+			rows.add(components.ContextMenuItem{ID: hitTabMenuLatency, Label: desktop.ShowLatency, Icon: icon(iconLatency), Kind: components.ContextMenuCheckbox, Checked: state.terminalShowLatency})
 		}
 		rows.separate()
 	}
@@ -280,13 +287,17 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		state.save()
 	case hitTabMenuDuplicate:
 		state.duplicateTab(workspace)
+	case hitTabMenuDuplicateTerminal:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			state.duplicateTerminalSession(session)
+		}
 	case hitTabMenuEditHost:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			if host, found := state.tabMenuHost(session); found {
 				state.openEditHostID(host.ID)
 			}
 		}
-	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
+	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
 		session, ok := state.tabMenuSessionFor(workspace)
 		if !ok || session.desk == nil {
 			return
@@ -301,6 +312,8 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			if !session.desk.ended {
 				session.desk.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 			}
+		case hitTabMenuLogin:
+			session.desk.typeLoginPassword()
 		case hitTabMenuCapture:
 			if !session.desk.ended {
 				state.toggleCapture(session.desk)

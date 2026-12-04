@@ -36,14 +36,14 @@ var toolbarCatalog = [3][]toolbarSpec{
 	toolbarTerminal: {
 		// Latency is a status readout, not an action: it shares the Settings >
 		// Show latency switch and only its dock position and order are saved here.
-		{"latency", hitToolbarLatency, iconActivity},
+		{"latency", hitToolbarLatency, iconLatency},
 		{"notes", hitNotesPanel, iconNotebook},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
 		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
 		{"save-output", hitTerminalSaveOutput, iconSave},
-		{"encoding", hitTerminalEncoding, iconGlobe},
+		{"encoding", hitTerminalEncoding, iconTerminalEncoding},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
 		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},

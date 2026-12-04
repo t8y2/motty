@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"github.com/vivaui/viva/text"
+	"motty/internal/ai/cli"
+	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"os"
 	"path/filepath"
@@ -9,6 +11,74 @@ import (
 	"strings"
 	"testing"
 )
+
+// TestCodexModelDiscovery covers automatic fetch, display, selection and refresh.
+func TestCodexModelDiscovery(t *testing.T) {
+	fake := newLister()
+	fake.models = []llm.ModelInfo{
+		{ID: "default"}, {ID: "codex-model-one", DisplayName: "Codex One"},
+		{ID: "codex-model-two", DisplayName: "Codex Two"},
+	}
+	world := newSettingsWorldWith(t, fake, nil)
+	s := world.state
+	s.aiOpenProviderForm("")
+	for i, preset := range aiPresets {
+		if preset.kind == store.KindCodexCLI {
+			s.aiChoosePreset(i)
+			break
+		}
+	}
+	s.aiSubmitProvider()
+	pumpSettings(t, s, "the Codex catalog", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+
+	providers := s.aiMenuProviders()
+	if len(providers) != 1 || len(providers[0].models) != 3 {
+		t.Fatalf("expected all discovered models to be immediately selectable, got %+v", providers)
+	}
+	provider := providers[0]
+	if provider.models[0].label != "Codex One" || provider.models[0].name != "codex-model-one" {
+		t.Fatalf("model label and ID = %+v", provider.models[0])
+	}
+	s.aiChooseModel(0, 0)
+	if _, model, err := s.aiModel(); err != nil || model != "codex-model-one" {
+		t.Fatalf("selected model = %q, %v", model, err)
+	}
+	if label, _ := s.aiModelText(); !strings.Contains(label, "Codex One") {
+		t.Fatalf("conversation label = %q", label)
+	}
+
+	db := world.db(t)
+	models := s.aiModelList(provider.id)
+	models = append(models, store.Model{ProviderID: provider.id, Name: "manual-model"})
+	if err := db.SaveModels(provider.id, models); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetModelEnabled(provider.id, "codex-model-one", false); err != nil {
+		t.Fatal(err)
+	}
+	s.reloadAI()
+
+	fake.models, fake.err = []llm.ModelInfo{{ID: "default"}}, cli.ErrModelDiscovery
+	s.aiFetchModels()
+	pumpSettings(t, s, "the failed refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+	if _, failed := s.aiModelsStatus(); !failed || !s.aiModelAvailable(provider.id, "codex-model-two") {
+		t.Fatal("a failed refresh should report the error and retain the catalog")
+	}
+
+	fake.models = []llm.ModelInfo{{ID: "default"}, {ID: "codex-model-one", DisplayName: "Codex One Updated"}}
+	fake.err = nil
+	s.aiFetchModels()
+	pumpSettings(t, s, "the updated catalog", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+	_, current, err := s.aiModel()
+	if err != nil || current != "default" {
+		t.Fatalf("expected the CLI default to survive the refresh, got %q, %v", current, err)
+	}
+	models = s.aiModelList(provider.id)
+	if len(models) != 3 || models[0].DisplayName != "Codex One Updated" || models[0].Enabled ||
+		models[1].Name != "default" || models[2].Name != "manual-model" {
+		t.Fatalf("unexpected models after refresh: %+v", models)
+	}
+}
 
 func TestCLIFormReflectsAutomaticPathWithoutPinningIt(t *testing.T) {
 	for _, tc := range []struct{ kind, program string }{
@@ -131,7 +201,7 @@ func TestCLIModelRefreshDoesNotClaimRemoteDiscovery(t *testing.T) {
 	w := newSettingsWorld(t, newLister("default"))
 	s := w.state
 	db, _ := s.aiStore()
-	db.SaveProvider(store.Provider{ID: "cli", Name: "CLI", Kind: "codex-cli", Enabled: true})
+	db.SaveProvider(store.Provider{ID: "cli", Name: "CLI", Kind: store.KindClaudeCLI, Enabled: true})
 	s.reloadAI()
 	s.ai.cfg.selected = "cli"
 	s.ai.cfg.fetched = true

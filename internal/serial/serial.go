@@ -5,12 +5,15 @@
 package serial
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"motty/internal/shellkind"
 	"motty/internal/termsize"
@@ -135,10 +138,19 @@ const (
 	maxPendingInput = 4 << 20
 )
 
+// device is the open port behind a session. Stop ends a blocked read and refuses
+// new I/O without waiting for the driver; Close releases the port, which may wait
+// as long as the driver does.
+type device interface {
+	io.ReadWriteCloser
+	Stop()
+}
+
 // Session is an open port with a reader and a writer behind it. Output is
 // drained by the window thread and input is queued without blocking it.
 type Session struct {
-	port   io.ReadWriteCloser
+	port   device
+	device string // where the port was opened, for errors that name it
 	notify func()
 	done   chan struct{}
 
@@ -151,31 +163,155 @@ type Session struct {
 
 	input   chan []byte
 	pending int
+
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 }
 
-// Start opens the port and starts its reader and writer.
-func Start(config Config) (*Session, error) {
+// Start opens the port and starts its reader and writer. A session on the same
+// device that is still letting go of it comes first: the driver holds the port
+// until its close returns, so a second open issued meanwhile is refused on an
+// exclusive device. If ctx ends while waiting, Start reports that and opens
+// nothing.
+func Start(ctx context.Context, config Config) (*Session, error) {
+	return start(ctx, config, open)
+}
+
+// start is Start with the platform open passed in, so a test can play a device
+// that releases slowly.
+func start(ctx context.Context, config Config, openPort func(string, Settings) (device, error)) (*Session, error) {
 	if err := config.Settings.Validate(); err != nil {
 		return nil, err
 	}
-	port, err := open(config.Device, config.Settings)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := waitForRelease(ctx, config.Device); err != nil {
+		return nil, err
+	}
+	port, err := openPort(config.Device, config.Settings)
 	if err != nil {
 		return nil, err
 	}
-	return newSession(port, config.Notify), nil
+	return newSession(port, config.Device, config.Notify), nil
 }
 
-func newSession(port io.ReadWriteCloser, notify func()) *Session {
-	session := &Session{port: port, notify: notify, done: make(chan struct{}), input: make(chan []byte, 256)}
+func newSession(port device, path string, notify func()) *Session {
+	session := &Session{port: port, device: path, notify: notify, done: make(chan struct{}), input: make(chan []byte, 256)}
 	session.space = sync.NewCond(&session.mu)
+	trackSession(session)
 	go session.readLoop()
 	go session.writeLoop()
 	return session
 }
 
+// openDevices lists the sessions of each device. A port is one device, and a
+// driver may hold its close for as long as its link takes to drop: until the
+// release is over, the driver either blocks a second open or refuses it
+// outright (an exclusive COM port returns access denied). A new session
+// therefore waits for the ones that are closing instead of racing them.
+var openDevices struct {
+	mu     sync.Mutex
+	byPath map[string][]*Session
+}
+
+func trackSession(session *Session) {
+	openDevices.mu.Lock()
+	defer openDevices.mu.Unlock()
+	if openDevices.byPath == nil {
+		openDevices.byPath = map[string][]*Session{}
+	}
+	openDevices.byPath[session.device] = append(openDevices.byPath[session.device], session)
+}
+
+// untrackSession forgets a session once its port is released.
+func untrackSession(session *Session) {
+	openDevices.mu.Lock()
+	defer openDevices.mu.Unlock()
+	list := openDevices.byPath[session.device]
+	for at, other := range list {
+		if other == session {
+			list = append(list[:at], list[at+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(openDevices.byPath, session.device)
+		return
+	}
+	openDevices.byPath[session.device] = list
+}
+
+// waitForRelease waits until every session on device has let go of it. Sessions
+// that are still live do not count: another tab may hold the same port, which
+// is what the platform's own open already allows or refuses.
+func waitForRelease(ctx context.Context, device string) error {
+	for {
+		openDevices.mu.Lock()
+		var pending []<-chan struct{}
+		for _, session := range openDevices.byPath[device] {
+			session.mu.Lock()
+			releasing := session.closed || session.finished
+			session.mu.Unlock()
+			if !releasing {
+				continue
+			}
+			select {
+			case <-session.done:
+			default:
+				pending = append(pending, session.done)
+			}
+		}
+		openDevices.mu.Unlock()
+		if len(pending) == 0 {
+			return nil
+		}
+		for _, done := range pending {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
 func (session *Session) wake() {
+	if watch := session.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if session.notify != nil {
 		session.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (session *Session) WatchOutput(fn func()) {
+	if fn == nil {
+		session.watch.Store(nil)
+		session.mu.Lock()
+		pending := len(session.data) > 0
+		session.mu.Unlock()
+		if pending && session.notify != nil {
+			session.notify()
+		}
+		return
+	}
+	session.watch.Store(&fn)
+	session.mu.Lock()
+	pending := len(session.data) > 0
+	session.mu.Unlock()
+	if pending {
+		fn()
+		return
+	}
+	select {
+	case <-session.done:
+		fn()
+	default:
 	}
 }
 
@@ -203,14 +339,20 @@ func (session *Session) readLoop() {
 		}
 	}
 	session.mu.Lock()
-	if !session.closed && !errors.Is(failure, io.EOF) {
-		session.err = failure
+	// A writer that failed first has the better reason: it says what was being
+	// done when the port stopped working.
+	if session.err == nil && !session.closed && !errors.Is(failure, io.EOF) {
+		session.err = &os.PathError{Op: "read", Path: session.device, Err: failure}
 	}
 	session.finished = true
 	session.mu.Unlock()
 	session.space.Broadcast()
+	// Releasing the port is the reader's, not Close's: the driver may hold the
+	// close for as long as it likes, and Close is called from the window thread.
 	session.port.Close()
 	close(session.done)
+	// The port is gone, so the next session may open the device.
+	untrackSession(session)
 	session.wake()
 }
 
@@ -222,12 +364,35 @@ func (session *Session) writeLoop() {
 			session.pending -= len(data)
 			session.mu.Unlock()
 			if _, err := session.port.Write(data); err != nil {
+				// A port that refuses a write cannot take the rest of them
+				// either. End the session with the reason instead of leaving a
+				// tab that still looks connected and silently drops typing.
+				session.fail(&os.PathError{Op: "write", Path: session.device, Err: err})
 				return
 			}
 		case <-session.done:
 			return
 		}
 	}
+}
+
+// fail ends the session because the port itself failed, recording why. Stopping
+// the port ends the reader's blocked read; the reader then releases the port, so
+// the descriptor is never freed under a read still using it.
+func (session *Session) fail(err error) {
+	session.mu.Lock()
+	if session.closed || session.finished {
+		session.mu.Unlock()
+		return
+	}
+	if session.err == nil {
+		session.err = err
+	}
+	// Refuse further input at once: no writer is left to take it.
+	session.finished = true
+	session.mu.Unlock()
+	session.space.Broadcast()
+	session.port.Stop()
 }
 
 // Drain appends the output received since the last call to dst. It never blocks.
@@ -278,13 +443,20 @@ func (session *Session) Err() error {
 	return session.err
 }
 
-// Close ends the session and releases the port.
+// Close ends the session without waiting for the device. Letting go of a port
+// can take as long as the driver does — a Bluetooth serial port holds close(2)
+// for the whole time its link takes to drop — and this is called from the window
+// thread, so the reader releases the port once its read returns.
 func (session *Session) Close() {
 	session.mu.Lock()
+	if session.closed {
+		session.mu.Unlock()
+		return
+	}
 	session.closed = true
 	session.mu.Unlock()
 	session.space.Broadcast()
-	session.port.Close()
+	session.port.Stop()
 }
 
 // Kind reports that this is a raw terminal, not a known shell. A serial line may

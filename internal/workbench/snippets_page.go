@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/term"
 	"motty/internal/workbench/icons"
 )
 
@@ -651,11 +652,8 @@ func (state *State) declareSnippetsTree(c ui.C, width float32) {
 		state.declareNoteToolbarButton(c, hitSnippetTreeExpandAll, expandLabel, expandIcon, len(form.groups) == 0 || searching)
 		state.declareNoteToolbarButton(c, hitSnippetGroups, m.SnippetGroupsManage, icons.FolderOpen, len(form.groups) == 0)
 	})
-	addBtn := ui.Button(c, m.SnippetAdd).Icon(lucideIcons[iconPlus]).
+	ui.Button(c, m.SnippetAdd).Icon(lucideIcons[iconPlus]).
 		FillWidth().Height(34).MarginSides(8, 8, 0, 8).Hit(hitSnippetAdd, m.SnippetAdd)
-	if len(form.list) >= maxSnippets {
-		addBtn.Disabled(true)
-	}
 	if form.treeSearchOpen {
 		if !form.treeSearchBound {
 			form.treeSearchField.Bind(&form.treeSearch)
@@ -1002,6 +1000,9 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 					ui.Text(c, inline.error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(4, 0, 0, 0)
 				})
 			}
+			if inline.shortcutWarn != "" {
+				ui.Text(c, inline.shortcutWarn).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning).LineHeight(18).MarginSides(4, 0, 0, 0)
+			}
 		})
 	})
 }
@@ -1074,11 +1075,7 @@ func (state *State) stashInlineSnippetDraft() {
 // a command uses the same single editing surface as editing an existing one.
 func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	state.flushInlineSnippetSave()
-	form, m := &state.snippets, state.messages.Tools
-	if len(form.list) >= maxSnippets {
-		form.inline.error = m.SnippetErrorTooMany
-		return
-	}
+	form := &state.snippets
 	state.setActiveSection(sectionSnippets)
 	inline := &form.inline
 	inline.draft = true
@@ -1241,23 +1238,36 @@ func (state *State) refreshInlineShortcutLabel() {
 	form := &state.snippets
 	inline := &form.inline
 	m := state.messages.Tools
+	inline.shortcutWarn = ""
 	if inline.capturing {
 		inline.shortcutLbl = m.SnippetShortcutRecording
 		return
 	}
+	shortcut := keymap.Chord{}
 	if inline.draft {
-		if inline.loadedSnap.Shortcut.Valid() {
-			inline.shortcutLbl = chordLabel(inline.loadedSnap.Shortcut)
-			return
-		}
+		shortcut = inline.loadedSnap.Shortcut
+	} else if form.selected >= 0 && form.selected < len(form.list) {
+		shortcut = form.list[form.selected].Shortcut
+	}
+	if !shortcut.Valid() {
 		inline.shortcutLbl = m.SnippetShortcutNone
 		return
 	}
-	if form.selected >= 0 && form.selected < len(form.list) && form.list[form.selected].Shortcut.Valid() {
-		inline.shortcutLbl = chordLabel(form.list[form.selected].Shortcut)
-		return
+	inline.shortcutLbl = chordLabel(shortcut)
+	if snippetShortcutReachesTerminal(shortcut) {
+		inline.shortcutWarn = m.SnippetShortcutWarn
 	}
-	inline.shortcutLbl = m.SnippetShortcutNone
+}
+
+// snippetShortcutReachesTerminal reports whether the terminal would otherwise
+// receive bytes for the chord. Binding one takes that key away from the shell,
+// which the editor says plainly instead of refusing the chord.
+func snippetShortcutReachesTerminal(chord keymap.Chord) bool {
+	if !chord.Valid() {
+		return false
+	}
+	keyText := string([]byte{chord.Char})
+	return len(term.EncodeKey(chord.Key, chord.Modifiers, keyText, false, 0)) > 0
 }
 
 func (state *State) initInlineGroupPicker(value string) {
@@ -1355,10 +1365,6 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	inline.error = ""
 	if inline.draft {
-		if len(form.list) >= maxSnippets {
-			inline.error = m.SnippetErrorTooMany
-			return
-		}
 		candidate.inlineDraft = nil
 		form.list = append(form.list, candidate)
 		form.selected = len(form.list) - 1

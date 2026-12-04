@@ -30,8 +30,16 @@ can use any combination of modifiers or none, such as `Alt+J`, `Shift+Enter` or 
 Supported keys include letters, digits, punctuation, Space, Tab, Enter, Backspace,
 Delete, arrows, Home/End, Page Up/Down, Insert and F1–F12.
 Press Esc to cancel recording and click Delete to remove a binding; Esc can itself
-be bound with modifiers. Duplicate bindings report a conflict. Bound keys take priority
-over terminal input; combinations without Control/Command leave ordinary text fields editable.
+be bound with modifiers. Duplicate bindings report a conflict. By default, bound
+keys take priority over terminal input. Combinations without Control/Command leave
+ordinary text fields editable.
+
+Turn on **Settings → Keyboard shortcuts → Send shortcuts to the focused terminal**
+to use bindings such as Ctrl+T in fzf or Neovim. While you are typing in a
+connected terminal pane, the command palette and app lock keep their configured
+shortcuts. Click a search field or another page to use the usual Motty shortcuts there.
+On macOS, native Command+V paste and system shortcuts such as Command+Q keep
+their platform behavior.
 Restore defaults in the capture dialog resets only that shortcut; the page header resets
 all shortcuts. Resetting one shortcut reports a conflict if its default is already in use.
 Command+1 to Command+9 on macOS, and Control+1 to Control+9 on Windows and Linux,

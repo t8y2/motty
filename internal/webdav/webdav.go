@@ -95,6 +95,13 @@ func (client *Client) do(ctx context.Context, method, address string, body []byt
 	for key, value := range header {
 		request.Header.Set(key, value)
 	}
+	// A request the server may answer before the body (Expect: 100-continue)
+	// closes the connection afterwards. The transport otherwise sends the body
+	// even after a final answer, into a server that has already closed without
+	// reading it, and the write error hides what the server said.
+	if request.Header.Get("Expect") == "100-continue" {
+		request.Close = true
+	}
 	response, err := client.http.Do(request)
 	if err != nil {
 		return nil, err
@@ -186,6 +193,11 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 			return nil, "", ErrChanged
 		}
 	}
+	if tag == "" {
+		// The server keeps the file but names no version for it. Saying so keeps
+		// the next upload from trying to create a file that is already there.
+		tag = cloudsync.NoVersion
+	}
 	return data, tag, nil
 }
 
@@ -205,11 +217,32 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 		return "", err
 	}
 	parts := strings.Split(client.config.Path, "/")
-	header := map[string]string{"Content-Type": "application/octet-stream"}
-	if previous != "" {
-		header["If-Match"] = previous
-	} else {
+	// The upload waits for the server's 100 Continue before sending the file. A
+	// server or firewall that refuses the upload from the request headers alone
+	// (no PUT, a body size limit, a rule) answers without reading the body, and
+	// the unread bytes turn its close into a TCP reset that hides the answer:
+	// "connection reset by peer" instead of the 405, 413 or 403 that says why.
+	// A server that ignores Expect costs one ExpectContinueTimeout, then gets
+	// the file anyway.
+	header := map[string]string{"Content-Type": "application/octet-stream", "Expect": "100-continue"}
+	switch {
+	case previous == "":
 		header["If-None-Match"] = "*"
+	case previous == cloudsync.NoVersion:
+		// The server gave no version for the file it served, so there is nothing
+		// to make the upload conditional on: replacing what is there is the only
+		// way forward, and a write another computer made in between is not
+		// something this server can report.
+	case strings.HasPrefix(previous, "W/"):
+		// If-Match compares strongly, and a weak entity tag can never satisfy a
+		// strong comparison (RFC 9110 section 13.1.1), so a server answering 412
+		// to every such upload is following the specification. WebDAV's If header
+		// leaves the comparison to the server (RFC 4918 section 10.4.4), which is
+		// what Apache's mod_dav needs: it marks the ETag of a file weak until the
+		// clock has moved past the write.
+		header["If"] = "([" + previous + "])"
+	default:
+		header["If-Match"] = previous
 	}
 	response, err := client.do(ctx, http.MethodPut, client.address(parts...), data, header)
 	if err != nil {

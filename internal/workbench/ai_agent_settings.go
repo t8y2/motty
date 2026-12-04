@@ -131,7 +131,9 @@ func (state *State) putAgentTransferRoots(roots []string) {
 }
 
 // applyAIAgentMode stores the stdio server's access level the choice already
-// wrote. Full access is asked for, not written: the confirmation stores it.
+// wrote; a running server reads it before its next call and tells its client
+// when the tools changed. Full access is asked for, not written: the
+// confirmation stores it.
 func (state *State) applyAIAgentMode(mode gate.Mode) {
 	switch mode {
 	case gate.ModeAllowAll:

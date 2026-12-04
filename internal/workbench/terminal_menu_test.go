@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -672,5 +673,118 @@ func TestALocalTerminalPathOpensInTheSystemFileManager(t *testing.T) {
 	state.offerActionsAt(remembered, term.Position{Row: 0, Column: 2})
 	if state.terminalMenu.count != 1 || state.terminalMenu.found[0].kind != actionReveal || state.terminalMenu.found[0].target != file {
 		t.Fatalf("remembered localDirectory actions = %+v, want reveal %q", state.terminalMenu.found[:state.terminalMenu.count], file)
+	}
+}
+
+// A path the terminal soft-wrapped is copied whole: the menu row names the text
+// the wrap split, not only the part that fits the row the pointer is on.
+func TestTheMenuCopiesASoftWrappedPathWhole(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	path := "/srv/" + strings.Repeat("segment/", 8) + "report-final.txt"
+	screen := term.New(20, 6, 100)
+	screen.Write([]byte(path + "\r\n"))
+	session := &Session{ID: 1, host: Host{Protocol: protocolSSH, Address: "box"}, conn: &fakeConn{}, term: &terminal{screen: screen}}
+	state.terminalMenu = terminalMenu{open: true, session: session.ID}
+	// The pointer is on the second row the path wrapped onto.
+	state.offerActionsAt(session, term.Position{Row: 1, Column: 2})
+	var item detected
+	for _, found := range state.terminalMenu.found[:state.terminalMenu.count] {
+		if found.kind == actionCopy {
+			item = found
+		}
+	}
+	if item.target != path {
+		t.Fatalf("copy row targets %q, want %q", item.target, path)
+	}
+	copied := ""
+	state.options.SetClipboardText = func(text string) error { copied = text; return nil }
+	state.runAction(session, item)
+	if copied != path {
+		t.Fatalf("copied %q, want %q", copied, path)
+	}
+}
+
+func TestTerminalMenuSelectAllCoversScrollbackAndAltScreen(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	copied := ""
+	state.options.SetClipboardText = func(text string) error {
+		copied = text
+		return nil
+	}
+	state.terminalCopyOnSelect = true
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	var b strings.Builder
+	for i := 1; i <= 120; i++ {
+		fmt.Fprintf(&b, "line-%03d\r\n", i)
+	}
+	b.WriteString("prompt-end")
+	shell.say(b.String())
+	state.Wake()
+	if session.term.screen.Scrollback() == 0 {
+		t.Fatal("expected scrollback lines")
+	}
+
+	copyViaMenu := func() string {
+		copied = ""
+		state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+		rightClick(state, session, 400, 300)
+		if !state.terminalMenu.open {
+			t.Fatal("menu did not open")
+		}
+		chooseMenu(t, state, hitTerminalMenuCopy)
+		return copied
+	}
+
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	rightClick(state, session, 400, 300)
+	_, texts := paintedTexts(state)
+	foundSelectAllChord := false
+	for i := 1; i < len(texts); i++ {
+		if texts[i] == state.messages.MenuSelectAll && texts[i-1] == "A" {
+			foundSelectAllChord = true
+			break
+		}
+	}
+	if !foundSelectAllChord {
+		t.Fatalf("terminal context menu missing Select All shortcut keycap before %q in %v", state.messages.MenuSelectAll, texts)
+	}
+	chooseMenu(t, state, hitTerminalMenuSelectAll)
+	if !session.term.selection.selected || session.term.selection.copied != copied || copied != session.term.selection.text(session.term.screen) {
+		t.Fatalf("Select All did not select and copy the retained output: selected=%v internal=%q clipboard=%q",
+			session.term.selection.selected, session.term.selection.copied, copied)
+	}
+	got := copyViaMenu()
+	if !strings.Contains(got, "line-001") || !strings.Contains(got, "line-060") || !strings.Contains(got, "prompt-end") {
+		t.Fatalf("Select All copy missing scrollback or live screen: %q", got)
+	}
+
+	// Scrolling up into history must still select from the oldest retained line
+	// through the bottom of the active screen, not the visible viewport alone.
+	session.term.selection.clear()
+	session.term.screen.Scroll(session.term.screen.Scrollback())
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	rightClick(state, session, 400, 300)
+	chooseMenu(t, state, hitTerminalMenuSelectAll)
+	if copied != session.term.selection.text(session.term.screen) || session.term.selection.copied != copied {
+		t.Fatalf("scrolled Select All did not copy the retained output: clipboard=%q internal=%q", copied, session.term.selection.copied)
+	}
+	gotScrolled := copyViaMenu()
+	if !strings.Contains(gotScrolled, "line-001") || !strings.Contains(gotScrolled, "prompt-end") {
+		t.Fatalf("scrolled Select All copy missed retained range: %q", gotScrolled)
+	}
+
+	// On the alternate screen, Select All covers the alternate buffer only.
+	session.term.selection.clear()
+	shell.say("\x1b[?1049halt-first\r\nalt-last")
+	state.Wake()
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	rightClick(state, session, 400, 300)
+	chooseMenu(t, state, hitTerminalMenuSelectAll)
+	if copied != session.term.selection.text(session.term.screen) || session.term.selection.copied != copied {
+		t.Fatalf("alternate-screen Select All did not copy the selection: clipboard=%q internal=%q", copied, session.term.selection.copied)
+	}
+	gotAlt := copyViaMenu()
+	if !strings.Contains(gotAlt, "alt-first") || !strings.Contains(gotAlt, "alt-last") || strings.Contains(gotAlt, "line-001") {
+		t.Fatalf("alt screen Select All copy = %q", gotAlt)
 	}
 }

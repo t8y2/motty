@@ -2,6 +2,7 @@ package reasoning
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"motty/internal/ai/store"
@@ -116,6 +117,46 @@ func TestInferReasoning(t *testing.T) {
 		cfg := InferReasoning(c.model)
 		if (cfg != nil) != c.expected {
 			t.Errorf("model %q infer reasoning got %v, expected %v", c.model, cfg != nil, c.expected)
+		}
+	}
+}
+
+// GLM 各代际接受的思考档位不同：5.3 起思考恒开，只接受 low/high/max，传入
+// none/minimal/medium 等会被智谱拒绝（HTTP 400，错误码 1210）；5.2 接受完整
+// 阶梯；5.1 及更早没有 reasoning_effort。界面只能列出模型真正接受的档位。
+func TestGLMReasoningLevels(t *testing.T) {
+	alwaysThink := []string{
+		"glm-5.3",
+		"glm-5.3-flash",
+		"glm-5.3-flashx",
+		"glm-5.4",
+		"glm-6.0",
+		"zai.glm-5.3",
+		"custom-channel/glm-5.3-flash-int4",
+	}
+	for _, model := range alwaysThink {
+		cfg := InferReasoning(model)
+		if cfg == nil {
+			t.Fatalf("%s: no reasoning config", model)
+		}
+		if want := []string{LevelLow, LevelHigh, LevelMax}; !slices.Equal(cfg.Levels, want) {
+			t.Errorf("%s: levels = %v, want %v", model, cfg.Levels, want)
+		}
+		if !slices.Contains(cfg.Levels, cfg.Default) {
+			t.Errorf("%s: default %q is not one of its levels", model, cfg.Default)
+		}
+	}
+
+	if cfg := InferReasoning("glm-5.2"); cfg == nil {
+		t.Fatal("glm-5.2: no reasoning config")
+	} else if want := []string{LevelNone, LevelMinimal, LevelLow, LevelMedium, LevelHigh, LevelXHigh, LevelMax}; !slices.Equal(cfg.Levels, want) {
+		t.Errorf("glm-5.2: levels = %v, want %v", cfg.Levels, want)
+	}
+
+	// 这些模型没有 reasoning_effort，界面不该给出一组会被忽略的档位。
+	for _, model := range []string{"glm-5", "glm-5.1", "glm-5-turbo"} {
+		if cfg := InferReasoning(model); cfg != nil {
+			t.Errorf("%s: got levels %v, want none", model, cfg.Levels)
 		}
 	}
 }

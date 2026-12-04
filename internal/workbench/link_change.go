@@ -2,17 +2,10 @@ package workbench
 
 import (
 	"context"
-	"time"
 
 	"motty/internal/linkwatch"
 	"motty/internal/sshconn"
 )
-
-// linkVerifyTimeout bounds how long a connection may take to answer after the
-// machine's network path changed. It is shorter than a keepalive interval: the
-// question is asked because something already happened, so a slow answer is
-// itself the answer.
-const linkVerifyTimeout = 3 * time.Second
 
 // verifier is a connection that can be asked, once, whether its transport still
 // works. Only a real SSH connection can: a local shell, a serial line and a test
@@ -145,9 +138,10 @@ func (state *State) verifyLink(session *Session) {
 	}
 	notify := state.notifyFor(session)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), linkVerifyTimeout)
-		defer cancel()
-		if err := conn.Verify(ctx); err != nil {
+		// Verify owns the bound. It measures how long the transport has been
+		// silent, not how long the check has taken, so a transfer that keeps
+		// bytes arriving is not mistaken for a lost link.
+		if err := conn.Verify(context.Background()); err != nil {
 			notify()
 			if state.options.Post != nil {
 				state.postWake()

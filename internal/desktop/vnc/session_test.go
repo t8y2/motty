@@ -436,3 +436,76 @@ func TestSessionSendPointerDeduplicates(t *testing.T) {
 		t.Fatalf("pointer event = %d,%d, btn %d; want 105,200, btn 0", x, y, buttons)
 	}
 }
+
+// The status line's switch turns the exchange off without a new connection:
+// what the server copied meanwhile is dropped, the local clipboard is not
+// offered, and turning it on again takes the server's next copy.
+func TestClipboardSharingCanBeTurnedOffAndOn(t *testing.T) {
+	woken := make(chan struct{}, 64)
+	session, server := open(t, desktop.Options{Notify: func() { woken <- struct{}{} }, Clipboard: true})
+	defer session.Close()
+	io.ReadFull(server, make([]byte, 10)) // the first update request
+
+	waitBell := func() {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for session.Bells() == 0 {
+			select {
+			case <-woken:
+			case <-deadline:
+				t.Fatal("the bell was not read")
+			}
+		}
+	}
+	cut := []byte{3, 0, 0, 0, 0, 0, 0, 2, 'o', 'k'}
+
+	// Off: a copy and the bell that follows it are read, and the copy is
+	// dropped.
+	session.SetClipboardSharing(false)
+	server.Write(cut)
+	server.Write([]byte{2})
+	waitBell()
+	if text, ok := session.RemoteClipboard(); ok {
+		t.Fatalf("clipboard = %q although sharing was turned off", text)
+	}
+
+	// Nothing is sent either: the next client message is the key, not a cut
+	// text.
+	if err := session.SetClipboard("secret"); err != nil {
+		t.Fatal(err)
+	}
+	go session.SendKey(desktop.KeyEvent{Rune: 'a', Down: true})
+	server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	message := make([]byte, 8)
+	if _, err := io.ReadFull(server, message); err != nil || message[0] != 4 {
+		t.Fatalf("expected the key message, got %v (%v)", message, err)
+	}
+
+	// On again: the server's next copy arrives.
+	session.SetClipboardSharing(true)
+	server.Write(cut)
+	deadline := time.After(5 * time.Second)
+	for {
+		if text, ok := session.RemoteClipboard(); ok {
+			if text != "ok" {
+				t.Fatalf("clipboard = %q", text)
+			}
+			break
+		}
+		select {
+		case <-woken:
+		case <-deadline:
+			t.Fatal("no clipboard after sharing was turned on again")
+		}
+	}
+	// A copy already delivered is dropped when sharing goes off, whether it was
+	// read before or after the switch.
+	server.Write(cut)
+	session.SetClipboardSharing(true)
+	session.SetClipboardSharing(false)
+	server.Write([]byte{2})
+	waitBell()
+	if text, ok := session.RemoteClipboard(); ok {
+		t.Fatalf("clipboard = %q after sharing was turned off again", text)
+	}
+}

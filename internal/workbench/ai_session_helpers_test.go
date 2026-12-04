@@ -35,7 +35,8 @@ func (model *scriptedModel) Stream(ctx context.Context, request llm.Request) (<-
 	return out, nil
 }
 
-func (model *scriptedModel) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (model *scriptedModel) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 func toolTurn(name, arguments string) []llm.Event {
 	return []llm.Event{{Kind: llm.EventToolCall, ToolCall: &llm.ToolCall{ID: "c1", Name: name, Arguments: arguments}}}
@@ -59,6 +60,13 @@ func assistantTestSession(t *testing.T, model llm.Provider) (*State, *fakeShell)
 	shell := fake.shell(t)
 	shell.say("\x1b[0m")
 	state.Wake()
+	// The capture tests start at a ready prompt; prompt ordering itself is
+	// covered by the terminal/startup tests.
+	term := state.sessions[0].term
+	term.integrated = false
+	term.folderIntegrationSeen = true
+	term.promptStarted = true
+	term.promptReady = true
 
 	db, err := state.aiStore()
 	if err != nil {

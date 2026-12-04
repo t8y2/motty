@@ -2,12 +2,9 @@
 
 package serial
 
-import (
-	"errors"
-	"io"
-)
+import "errors"
 
-func open(string, Settings) (io.ReadWriteCloser, error) {
+func open(string, Settings) (device, error) {
 	return nil, errors.New("serial: ports are not supported on this system")
 }
 

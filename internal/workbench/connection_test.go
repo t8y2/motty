@@ -238,12 +238,27 @@ type fakeShell struct {
 	// onWrite, when set, is called with each write after it was accepted: a
 	// test shell that answers what it is typed.
 	onWrite func([]byte)
+	watch   func()
 }
 
 func (shell *fakeShell) say(text string) {
 	shell.mu.Lock()
 	shell.output = append(shell.output, text...)
+	watch := shell.watch
 	shell.mu.Unlock()
+	if watch != nil {
+		watch()
+	}
+}
+
+func (shell *fakeShell) WatchOutput(fn func()) {
+	shell.mu.Lock()
+	shell.watch = fn
+	pending := fn != nil && len(shell.output) > 0
+	shell.mu.Unlock()
+	if pending {
+		fn()
+	}
 }
 
 func (shell *fakeShell) Drain(dst []byte) []byte {
@@ -641,8 +656,8 @@ func TestHostKeyDialogAnswersTrustOnceRejectAndDismiss(t *testing.T) {
 					t.Fatalf("dialog does not show %q: %v", want, texts)
 				}
 			}
-			if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyReject {
-				t.Fatalf("scope=%d initial focus=%d; the safe choice must hold the focus", canvas.TrappedFocusScope(), canvas.InitialFocus())
+			if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyTrust {
+				t.Fatalf("scope=%d initial focus=%d; first host-key prompt must focus Trust and Save", canvas.TrappedFocusScope(), canvas.InitialFocus())
 			}
 			if canvas.EscapeTarget() != hitHostKeyDismiss {
 				t.Fatalf("escape target = %d, want the dismiss action", canvas.EscapeTarget())
@@ -753,7 +768,7 @@ func TestThePasswordDialogHintAndErrorLinesDoNotOverlap(t *testing.T) {
 	if overlap {
 		t.Fatalf("the hint line %v overlaps the error line %v", hint, problem)
 	}
-	if height := state.passwordBodyHeight(); height < 66+18+18 {
+	if height := state.passwordFieldsHeight(); height < 66+18+18 {
 		t.Fatalf("body height %v does not reserve the hint and error lines", height)
 	}
 }
@@ -806,7 +821,7 @@ func TestChangedHostKeyDialogShowsBothFingerprintsAndUpdates(t *testing.T) {
 	if state.modal != modalHostKey {
 		t.Fatal("a changed host key did not open the dialog")
 	}
-	_, texts := paintedTexts(state)
+	canvas, texts := paintedTexts(state)
 	for _, want := range []string{
 		state.messages.HostKeyChangedTitle, state.messages.HostKeySavedFingerprint,
 		state.messages.HostKeyUpdateAndContinue, "SHA256:OLD", "SHA256:NEW", "prod.example.com:22",
@@ -814,6 +829,9 @@ func TestChangedHostKeyDialogShowsBothFingerprintsAndUpdates(t *testing.T) {
 		if !contains(texts, want) {
 			t.Fatalf("the changed-key dialog does not show %q: %q", want, texts)
 		}
+	}
+	if canvas.TrappedFocusScope() != dialogScope || canvas.InitialFocus() != hitHostKeyReject {
+		t.Fatalf("scope=%d initial focus=%d; changed host-key warning must keep Reject focused", canvas.TrappedFocusScope(), canvas.InitialFocus())
 	}
 	state.Click(hitHostKeyTrust)
 	if len(fake.trusted) != 1 || !fake.trusted[0] {

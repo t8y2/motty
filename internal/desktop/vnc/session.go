@@ -25,6 +25,7 @@ type Session struct {
 	// counted.
 	remote         string
 	hasText        bool
+	sharing        bool
 	bells          int
 	closed         bool
 	pointerKind    desktop.PointerKind
@@ -34,11 +35,18 @@ type Session struct {
 	lastY          int
 	lastButtons    desktop.Buttons
 	hasPointer     bool
+	// accountUsername and accountPassword are the system account the server
+	// authenticated, kept for the login window macOS shows after it (see
+	// desktop.AccountSource). Both empty when no account was authenticated.
+	accountUsername string
+	accountPassword string
 }
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
+var _ desktop.AccountSource = (*Session)(nil)
+var _ desktop.ClipboardSharer = (*Session)(nil)
 
 // SetQuality changes the colour depth and the preferred encoding of the
 // running connection.
@@ -62,6 +70,20 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		AskPassword: opts.AskPassword, AskCredentials: opts.AskCredentials,
 		PixelFormat: pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
 	}
+	// Keep the system account the server accepts: macOS Screen Sharing shows its
+	// own login window after authenticating it, and the workbench types this
+	// password there when the user asks (see desktop.AccountSource). Only the
+	// account credentials are kept; a password-only server names none.
+	var accountUsername, accountPassword string
+	if ask := config.AskCredentials; ask != nil {
+		config.AskCredentials = func() (string, string, error) {
+			username, password, err := ask()
+			if err == nil {
+				accountUsername, accountPassword = username, password
+			}
+			return username, password, err
+		}
+	}
 	if opts.VerifyServerKey != nil {
 		config.VerifyServerKey = func(publicKeyDER []byte) error {
 			return opts.VerifyServerKey(address, publicKeyDER)
@@ -80,9 +102,11 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	}
 	session := &Session{
 		client: client, opts: opts, done: make(chan struct{}),
+		sharing:     opts.Clipboard,
 		pointerKind: desktop.PointerSystem, pointerVersion: 1,
 	}
 	session.frame = desktop.NewFrame(nil)
+	session.accountUsername, session.accountPassword = accountUsername, accountPassword
 	session.info = desktop.Info{Protocol: "VNC", Name: client.Name, Encrypted: opts.Encrypted || client.Encrypted}
 	go session.run(conn)
 	return session, nil
@@ -157,10 +181,11 @@ func (s sink) Cursor(hotX, hotY, width, height int, bgra []byte) {
 }
 
 func (s sink) ServerText(text string) {
-	if !s.session.opts.Clipboard {
+	s.session.mu.Lock()
+	if !s.session.sharing {
+		s.session.mu.Unlock()
 		return
 	}
-	s.session.mu.Lock()
 	s.session.remote, s.session.hasText = text, true
 	s.session.mu.Unlock()
 	s.session.wake()
@@ -183,6 +208,7 @@ func (session *Session) run(conn net.Conn) {
 	session.pointerShape = desktop.PointerShape{}
 	session.pointerVersion++
 	session.err = err
+	session.accountUsername, session.accountPassword = "", ""
 	session.mu.Unlock()
 	close(session.done)
 	session.wake()
@@ -193,6 +219,16 @@ func (session *Session) PointerShape() (desktop.PointerKind, desktop.PointerShap
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return session.pointerKind, session.pointerShape, session.pointerVersion
+}
+
+// Account implements desktop.AccountSource: the system account the server
+// accepted and the password it was let in with, which macOS still asks for at
+// its own login window after the connection is authenticated.
+func (session *Session) Account() (username, password string, ok bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.accountUsername, session.accountPassword,
+		session.accountUsername != "" && session.accountPassword != ""
 }
 
 func (session *Session) Info() desktop.Info                 { return session.info }
@@ -235,10 +271,36 @@ func (session *Session) Bells() int {
 }
 
 func (session *Session) SetClipboard(text string) error {
-	if !session.opts.Clipboard {
+	if !session.clipboardShared() {
 		return nil
 	}
 	return session.client.SendClipboard(text)
+}
+
+// SetClipboardSharing turns the clipboard exchange on or off while the session
+// runs. Turning it off drops what the server copied here and stops offering the
+// local clipboard; turning it on takes the server's next copy.
+func (session *Session) SetClipboardSharing(shared bool) {
+	session.mu.Lock()
+	session.sharing = shared
+	if !shared {
+		session.remote, session.hasText = "", false
+	}
+	session.mu.Unlock()
+	if shared {
+		// What the remote copied while the exchange was off is still on its
+		// clipboard; ask for it now instead of waiting for the next copy.
+		_ = session.client.RequestClipboard()
+		return
+	}
+	// A server that asks for the last text afterwards must find nothing.
+	session.client.ClearClipboard()
+}
+
+func (session *Session) clipboardShared() bool {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.sharing
 }
 
 // RFB pointer button bits: the three buttons, then the wheel as button presses.

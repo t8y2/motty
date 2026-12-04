@@ -100,6 +100,12 @@ func main() {
 	if kex := os.Getenv("E2ESSHD_KEX"); kex != "" {
 		config.KeyExchanges = strings.Split(kex, ",")
 	}
+	// E2ESSHD_CIPHERS restricts the ciphers to a comma-separated list, so a test
+	// can stand in for a server that offers only one cipher the client keeps out
+	// of its default offer.
+	if ciphers := os.Getenv("E2ESSHD_CIPHERS"); ciphers != "" {
+		config.Ciphers = strings.Split(ciphers, ",")
+	}
 	keyOnly := certs.userCert != nil || len(certs.extraKeys) > 0
 	if keyOnly {
 		// The certificate and extra-key fixtures must be proven by the key
@@ -117,6 +123,34 @@ func main() {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("denied")
+		}
+	} else if os.Getenv("E2ESSHD_KBI") == "menu" {
+		// A bastion's second factor: the password is accepted as a partial
+		// success, then keyboard-interactive asks which factor to use with a
+		// menu above its "Option> " line and, after "1", for the code.
+		config.PasswordCallback = func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != "secret" {
+				return nil, fmt.Errorf("denied")
+			}
+			return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+				KeyboardInteractiveCallback: func(meta ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+					choice, err := challenge("", "", []string{"1. OTP\n2. EMAIL\nOption> "}, []bool{true})
+					if err != nil {
+						return nil, err
+					}
+					if len(choice) != 1 || strings.TrimSpace(choice[0]) != "1" {
+						return nil, fmt.Errorf("denied")
+					}
+					code, err := challenge("", "", []string{"[OTP Code]: "}, []bool{true})
+					if err != nil {
+						return nil, err
+					}
+					if len(code) == 1 && code[0] == "123456" {
+						return nil, nil
+					}
+					return nil, fmt.Errorf("denied")
+				},
+			}}
 		}
 	} else if os.Getenv("E2ESSHD_KBI") == "1" {
 		// A PAM-style round: the account password and a one-time code are two
@@ -186,6 +220,14 @@ func main() {
 			oneSession := os.Getenv("E2E_ONE_SESSION") == "1"
 			usedSession := false
 			login := &loginMessage{text: os.Getenv("E2E_LOGIN_MESSAGE")}
+			// E2E_BASTION_ASSETS=alpha[,beta] turns every shell into a bastion's
+			// asset menu: the first shell asks for an asset, and every later
+			// shell on the same transport starts in it. A tab that borrows
+			// another tab's transport therefore skips the menu.
+			var bastion *bastionState
+			if assets := os.Getenv("E2E_BASTION_ASSETS"); assets != "" {
+				bastion = newBastionState(strings.Split(assets, ","))
+			}
 			for newChannel := range channels {
 				switch newChannel.ChannelType() {
 				case "session":
@@ -197,7 +239,7 @@ func main() {
 					channel, reqs, err := newChannel.Accept()
 					if err == nil {
 						usedSession = oneSession
-						go serve(conn, fixture.sftpRoot, login, channel, reqs)
+						go serve(conn, fixture.sftpRoot, login, bastion, channel, reqs)
 					}
 				case "direct-tcpip":
 					if os.Getenv("E2E_NO_DIRECT") == "1" {
@@ -325,7 +367,7 @@ func serveEcho(connection net.Conn) {
 	}
 }
 
-func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, channel ssh.Channel, requests <-chan *ssh.Request) {
+func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bastionState, channel ssh.Channel, requests <-chan *ssh.Request) {
 	user := sshConn.User()
 	defer channel.Close()
 	x11 := newX11Relay(sshConn)
@@ -376,6 +418,10 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, channel ssh.C
 		case "shell":
 			request.Reply(true, nil)
 			login.show(channel, "shell")
+			if bastion != nil {
+				go serveBastion(channel, bastion)
+				continue
+			}
 			if os.Getenv("E2E_SFTP_ONLY") == "1" {
 				// An account restricted to SFTP: the shell request is accepted, the
 				// session says so and ends with a failure status.
@@ -560,6 +606,12 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, channel ssh.C
 				return
 			}
 			_ = server.Serve()
+			if os.Getenv("E2E_SFTP_HOLD") == "1" {
+				// The client has ended its input, and the channel's end never
+				// reaches it: what a client sees of a link that stalled.
+				log.Printf("sftp subsystem held open")
+				_ = sshConn.Wait()
+			}
 			_ = server.Close()
 			sftpSessionDone()
 			log.Printf("sftp subsystem closed")

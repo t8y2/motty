@@ -15,7 +15,10 @@ type nativeTestProvider struct {
 	run func(context.Context, llm.Request, func(context.Context, llm.ToolCall) gate.Result, func(llm.Event)) error
 }
 
-func (*nativeTestProvider) Models(context.Context) ([]string, error) { return []string{"default"}, nil }
+// Models lists the default model for the native test provider.
+func (*nativeTestProvider) Models(context.Context) ([]llm.ModelInfo, error) {
+	return []llm.ModelInfo{{ID: "default"}}, nil
+}
 func (*nativeTestProvider) Stream(context.Context, llm.Request) (<-chan llm.Event, error) {
 	return nil, errors.New("native session must not use HTTP loop")
 }

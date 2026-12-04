@@ -135,10 +135,7 @@ func (source DevelopmentSource) read(passwords bool) (backup.Document, error) {
 	path := filepath.Join(source.Directory, "vault.json")
 	keys := source.Keys
 	if keys == nil {
-		keys = vault.FallbackKeystore{
-			System: systemKeystore{release: true},
-			File:   vault.FileKeystore{Path: filepath.Join(source.Directory, "vault.key")},
-		}
+		keys = systemFallbackKeystore(systemKeystore{release: true}, source.Directory)
 	}
 	opened, err := vault.Open(path, importReadOnlyKeys{keys})
 	if err != nil {

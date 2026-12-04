@@ -121,6 +121,7 @@ type aiRun struct {
 type aiSettings struct {
 	autoUpTo     risk.Level
 	maxSteps     int
+	maxTargets   int
 	contextLines int
 	maxTextBytes int
 	redact       bool
@@ -130,6 +131,7 @@ type aiSettings struct {
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled bool
 	mcpMode    gate.Mode
+	mcpPort    int
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
 	// defaultProvider and defaultModel are the model new questions go to.
@@ -137,7 +139,7 @@ type aiSettings struct {
 }
 
 func defaultAISettings() aiSettings {
-	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, sendKey: aiSendOnEnter, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
+	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, maxTargets: defaultAITargetLimit, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, sendKey: aiSendOnEnter, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
 }
 
 // aiState is everything the assistant keeps in a window. It costs nothing until
@@ -231,6 +233,7 @@ type aiState struct {
 	// mcpAddr and mcpToken are where external agents reach the application and
 	// what they must present; empty while the server is not running.
 	mcpAddr, mcpToken string
+	mcpError          string
 	// agentAudit is the latest calls agents made without the window.
 	agentAudit []store.AuditEntry
 	// agentTransferRoots are the local directories the stdio server may
@@ -338,8 +341,8 @@ func (state *State) reloadAI() {
 }
 
 // reloadAISettings refreshes choices shared by already-open windows. It reads
-// only an opened store and never saves or changes a conversation, a running
-// request, or a settings dialog's draft.
+// only an opened store and never saves or changes a running request or a
+// settings dialog's draft. A reduced target limit trims the next selection.
 func (state *State) reloadAISettings() {
 	ai := &state.ai
 	if ai.store == nil {
@@ -370,6 +373,11 @@ func (state *State) reloadAISettings() {
 			settings.maxSteps = n
 		}
 	})
+	read("ai.max_targets", func(v string) {
+		if n, err := strconv.Atoi(v); err == nil && n >= aiTargetsMin && n <= aiTargetsMax {
+			settings.maxTargets = n
+		}
+	})
 	read("ai.context_lines", func(v string) {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 500 {
 			settings.contextLines = n
@@ -387,6 +395,11 @@ func (state *State) reloadAISettings() {
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read("ai.mcp.fixed_port", func(v string) {
+		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
+			settings.mcpPort = port
+		}
+	})
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })
 	var transferRoots []string
 	read(agentTransferRootsSetting, func(v string) { transferRoots = parseTransferRoots(v) })
@@ -402,6 +415,9 @@ func (state *State) reloadAISettings() {
 	}
 	if !failed {
 		ai.settings = settings
+		// The next question follows a reduced limit. A running request keeps
+		// the references and backend bindings captured when it started.
+		ai.extras = state.aiExtraTargets()
 		ai.agentTransferRoots = transferRoots
 		state.aiApplyScope() // a conversation following the setting follows it mid-request too
 	}
@@ -952,7 +968,16 @@ func (state *State) aiSendIn(fresh bool) bool {
 		}
 	}
 	if !retry {
-		sent += state.aiMentionContext(question, attached)
+		contextReferences := references
+		// An explicit mention of the default still attaches its text in Agent
+		// mode. It consumes no extra slot and is already bound as the target.
+		for _, id := range findMentions(question, state.mentionNames(nil)) {
+			if sessionHandle(id) == target.ID {
+				contextReferences = append(slices.Clone(references), target)
+				break
+			}
+		}
+		sent += state.aiMentionContext(contextReferences, attached)
 		sent += aiNoteReferenceContext(noteRefs)
 	}
 	if !retry && ai.settings.keepHistory && ai.store != nil && len(sent) > store.MaxTextBytes {

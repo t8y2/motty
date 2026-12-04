@@ -100,7 +100,7 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 	w.view.transferServer, w.view.transferAddress = source.Title, source.Address
 	w.view.transferHost = transferHostFor(source)
 	w.view.selected, w.view.lfolder.selected = -1, -1
-	w.session = Session{ID: source.ID, HostID: source.HostID, Title: source.Title, Address: source.Address, host: source.host, conn: source.conn, phase: source.phase, files: w.view}
+	w.session = Session{ID: source.ID, HostID: source.HostID, Title: source.Title, Address: source.Address, host: source.host, conn: source.conn, endpoint: source.endpoint, phase: source.phase, files: w.view}
 	w.ui.split = ui.SplitterState{Ratio: .5}
 	w.initialLocal = state.localSideStart()
 	if source.files != nil {
@@ -108,6 +108,13 @@ func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 		if source.files.lfolder.path != "" {
 			w.initialLocal = source.files.lfolder.path
 		}
+	}
+	// Opened from a terminal, the remote side starts where the shell is, as
+	// the docked panel does when it opens. The docked panel's folder is only
+	// a stand-in: it is stale while that panel shows its local side, was
+	// browsed away or was never opened.
+	if directory, ok := state.followedTerminalDirectory(source); ok {
+		w.initialRemote = directory
 	}
 	if state.sftpWindows == nil {
 		state.sftpWindows = make(map[uint32]*sftpWindow)

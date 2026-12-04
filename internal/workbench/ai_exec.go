@@ -26,7 +26,37 @@ type aiExec struct {
 	// has returned.
 	consolePrompt string
 	consoleRow    uint64
+	// A command that changes the view (system-view, config mode, ...) returns to
+	// a prompt with the same identity but different text, such as <Switch> and
+	// [Switch]. That prompt only ends the command once the screen has stayed
+	// still, so output that happens to start with the identity cannot end it
+	// early. consoleSeen is the screen version when that check was armed.
+	consoleTimer *time.Timer
+	consoleSeen  uint64
+	// consolePage is the line whose pager tail was answered with a space, and
+	// consolePages bounds how many pages one command may advance.
+	consolePage  uint64
+	consolePages int
+	// pending is a wrapper waiting for the shell to return to a clean prompt.
+	// pendingDue bounds that wait; an unsent command never receives Ctrl-C.
+	pending    []byte
+	pendingDue time.Duration
+	// promptCheck is the armed screen-proof check for a command waiting on a
+	// nested shell's prompt; nil when none is armed.
+	promptCheck   *time.Timer
+	sent          bool
+	countedSubmit bool
+	startErr      error
 }
+
+const (
+	// consoleQuiet is how long a console's screen must stay unchanged before a
+	// prompt with changed text ends the command.
+	consoleQuiet = 400 * time.Millisecond
+	// maxConsolePages bounds automatic paging so a device whose pager never
+	// ends cannot feed one command forever.
+	maxConsolePages = 500
+)
 
 // execEnd is why a command stopped being the one the assistant waits on.
 type execEnd uint8
@@ -42,11 +72,25 @@ const (
 // maxExecOutput bounds the output kept for the model, whatever the terminal shows.
 const maxExecOutput = 64 << 10
 
+// aiPromptWait bounds how long an assistant command waits for a clean prompt.
+// A command still unsent at the deadline fails; it is never typed into a busy
+// or partially edited line.
+const aiPromptWait = 2 * time.Second
+
+// aiPromptQuiet is how long the terminal must have been silent before the
+// screen alone may prove a nested shell's prompt. A program that prints a line
+// shaped like a prompt is not waiting for one; a shell that has just drawn its
+// prompt is.
+const aiPromptQuiet = 400 * time.Millisecond
+
 var (
 	errNoSession  = errors.New("no such session; call list_sessions")
 	errNoShell    = errors.New("the session has no open shell yet")
 	errExecBusy   = errors.New("the terminal is already running another assistant command")
 	errExecRefuse = errors.New("the terminal did not accept input")
+	// errPromptNotReady means the shell did not return to a clean prompt in time.
+	// The command was not sent, so the result cannot claim it ran or timed out.
+	errPromptNotReady = errors.New("the shell did not return to a clean prompt; the command was not sent")
 	// errNoConsolePrompt means there is no prompt to wait for. Typing a command
 	// then would have no completion signal.
 	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, then try again")
@@ -148,6 +192,67 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		t: t, tap: tap, done: make(chan gate.ExecResult, 1),
 		consolePrompt: consolePrompt, consoleRow: line,
 	}
+	if kind != shellkind.Console && t.integrated && !t.execPromptReady() {
+		t.exec.pending = append([]byte(nil), wrapped...)
+		t.exec.pendingDue = t.recordingNow() + aiPromptWait
+		state.armPendingExecCheck(t)
+		time.AfterFunc(aiPromptWait, func() {
+			state.aiPost(func(state *State) { state.failExpiredPendingExec(t) })
+		})
+		return t.exec, nil
+	}
+	if !state.sendExec(t, wrapped) {
+		t.exec = nil
+		return nil, errExecRefuse
+	}
+	return t.exec, nil
+}
+
+// execPromptReady reports whether the assistant may type its command now. The
+// shell's own prompt marker is the strong proof. A shell that handed the
+// terminal to an interactive child (#2152: sudo -s, su, a nested ssh) will not
+// report that child's prompt: the child does not run the parent's hooks, and
+// sudo resets the environment that could carry them. No marker comes until the
+// child exits, so the screen has to prove it, the same screen-line proof
+// command completion uses for a nested shell (ADR 0020, ADR 0029): the cursor
+// at the end of a familiar empty shell prompt, no full-screen or key-hungry
+// program, nothing typed, and a quiet terminal so an output line that merely
+// looks like a prompt cannot pass.
+func (t *terminal) execPromptReady() bool {
+	if t.promptIdle() {
+		return true
+	}
+	if t.inputGuard.active || t.promptDirty || t.submittedLines != 0 ||
+		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
+		t.recordingNow()-t.lastShellOutput < aiPromptQuiet {
+		return false
+	}
+	cursor := t.screen.Cursor()
+	if cursor.Y < 0 || cursor.X <= 0 {
+		return false
+	}
+	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	if !ok || strings.TrimSpace(t.screen.RowText(cursor.Y)) != strings.TrimSpace(string(prompt)) {
+		return false
+	}
+	return familiarShellPrompt.MatchString(strings.TrimSpace(string(prompt)))
+}
+
+// cursorLine is the number of the screen line the cursor is on, in the numbering
+// that survives output and scrolling.
+func (t *terminal) cursorLine() uint64 {
+	return t.screen.LineNumber(t.screen.Cursor().Y)
+}
+
+// sendExec marks the current prompt row and types the command. It runs when the
+// command is actually accepted, so a prompt redraw while waiting cannot leave
+// the AI gutter on the old row.
+func (state *State) sendExec(t *terminal, p []byte) bool {
+	if t == nil || t.exec == nil {
+		return false
+	}
+	line := t.screen.Row(t.screen.Cursor().Y).ID
 	if t.aiRows == nil {
 		t.aiRows = map[uint64]struct{}{}
 	}
@@ -156,18 +261,97 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	}
 	t.aiFront = t.cursorLine()
 	t.aiGeneration = t.screen.BufferGeneration()
-	if !t.sendAssistant(wrapped) {
-		delete(t.aiRows, line)
-		t.exec = nil
-		return nil, errExecRefuse
+	if !t.sendAssistant(p) {
+		if line != 0 {
+			delete(t.aiRows, line)
+		}
+		return false
 	}
-	return t.exec, nil
+	t.exec.sent = true
+	t.exec.countedSubmit = true
+	return true
 }
 
-// cursorLine is the number of the screen line the cursor is on, in the numbering
-// that survives output and scrolling.
-func (t *terminal) cursorLine() uint64 {
-	return t.screen.LineNumber(t.screen.Cursor().Y)
+// flushPendingExec sends a command only when the shell is looking at a prompt
+// the assistant may type into. Nothing is typed into a busy or partially edited
+// line.
+func (state *State) flushPendingExec(t *terminal) {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 || !t.execPromptReady() {
+		return
+	}
+	state.sendPendingExec(t)
+}
+
+// sendPendingExec types a queued command and stops the check that was waiting
+// for its prompt.
+func (state *State) sendPendingExec(t *terminal) {
+	exec := t.exec
+	p := exec.pending
+	exec.pending = nil
+	if exec.promptCheck != nil {
+		exec.promptCheck.Stop()
+		exec.promptCheck = nil
+	}
+	if !state.sendExec(t, p) {
+		exec.startErr = errExecRefuse
+		t.finishExec(endStop)
+	}
+}
+
+// armPendingExecCheck wakes the window at the terminal's quiet deadline, so a
+// queued command is sent as soon as the screen can prove a nested shell's
+// prompt; the wait's own deadline still bounds it.
+func (state *State) armPendingExecCheck(t *terminal) {
+	exec := t.exec
+	if exec == nil || len(exec.pending) == 0 || exec.promptCheck != nil {
+		return
+	}
+	now := t.recordingNow()
+	wait := t.lastShellOutput + aiPromptQuiet - now
+	if wait <= 0 {
+		// The terminal is already quiet and the screen does not prove a prompt.
+		// Only output can change that, and Wake checks again when it arrives, so
+		// there is nothing to do before the wait's deadline.
+		wait = exec.pendingDue - now
+	}
+	wait = max(min(wait, exec.pendingDue-now), time.Millisecond)
+	exec.promptCheck = time.AfterFunc(wait, func() {
+		state.aiPost(func(state *State) { state.checkPendingExec(t) })
+	})
+}
+
+// checkPendingExec sends a queued command once the screen proves a nested
+// shell's prompt, and otherwise waits for the next quiet deadline.
+func (state *State) checkPendingExec(t *terminal) {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 {
+		return
+	}
+	exec := t.exec
+	if exec.promptCheck != nil {
+		exec.promptCheck.Stop()
+		exec.promptCheck = nil
+	}
+	if t.recordingNow() >= exec.pendingDue {
+		state.failExpiredPendingExec(t)
+		return
+	}
+	if t.execPromptReady() {
+		state.sendPendingExec(t)
+		return
+	}
+	state.armPendingExecCheck(t)
+}
+
+// failExpiredPendingExec reports an unsent command when the prompt never became
+// ready; it never forces the command into the user's line.
+func (state *State) failExpiredPendingExec(t *terminal) {
+	if t == nil || t.exec == nil || len(t.exec.pending) == 0 || t.recordingNow() < t.exec.pendingDue {
+		return
+	}
+	exec := t.exec
+	exec.pending = nil
+	exec.startErr = errPromptNotReady
+	t.finishExec(endTimeout)
 }
 
 // markAIBlock gives the assistant's command and its output rows the AI gutter
@@ -235,33 +419,162 @@ func (t *terminal) consolePrompt() string {
 	return strings.TrimRight(string(text), " ")
 }
 
-// consoleReturnedToPrompt reports whether the running console command has come
-// back to the prompt it started from. The start row is excluded: it still shows
-// that prompt until the device echoes the command, and accepting it then would
-// finish before the command ran.
-func (t *terminal) consoleReturnedToPrompt(exec *aiExec) bool {
+// consolePromptIdentity is a device prompt with the characters the device puts
+// around it removed: the part a returned prompt is compared with.
+func consolePromptIdentity(prompt string) string {
+	return strings.Trim(prompt, " \t<>[](){}#$%")
+}
+
+// consolePromptAtCursor reads the prompt-like line under the cursor. exact says
+// the line is byte-for-byte the prompt the command started from; ok also accepts
+// a prompt whose text changed with the view but still names the same session.
+// The start row is excluded: it still shows the old prompt until the device
+// echoes the command, and accepting it then would finish before the command ran.
+func (t *terminal) consolePromptAtCursor(exec *aiExec) (prompt string, exact, ok bool) {
 	cursor := t.screen.Cursor()
 	_, rows := t.screen.Size()
 	if cursor.Y < 0 || cursor.Y >= rows || t.screen.Row(cursor.Y).ID == exec.consoleRow {
+		return "", false, false
+	}
+	prompt = t.screen.RowText(cursor.Y)
+	if prompt == exec.consolePrompt {
+		return prompt, true, true
+	}
+	return prompt, false, consolePromptMoved(exec.consolePrompt, prompt)
+}
+
+// consolePromptMoved reports whether two prompts name the same session in
+// different views. Entering a view appends a suffix (-GigabitEthernet1/0/1,
+// (config-if)) or replaces the brackets around one (<Switch> and [Switch]);
+// leaving it removes that suffix. Unrelated prompts, including a host name that
+// a command changed, share no base and are not accepted.
+func consolePromptMoved(before, after string) bool {
+	old, new := consolePromptIdentity(before), consolePromptIdentity(after)
+	if old == "" || new == "" {
 		return false
 	}
-	return t.screen.RowText(cursor.Y) == exec.consolePrompt
+	common := 0
+	for common < len(old) && common < len(new) && old[common] == new[common] {
+		common++
+	}
+	if common == 0 {
+		return false
+	}
+	if common == len(old) {
+		return new[common:] == "" || consoleViewSuffix(new[common:])
+	}
+	if common == len(new) {
+		return consoleViewSuffix(old[common:])
+	}
+	return consoleViewSuffix(old[common:]) && consoleViewSuffix(new[common:])
+}
+
+// consoleViewSuffix reports whether s starts the part of a prompt that names a
+// view rather than the session. The bracketed and parenthesised forms are what
+// switches and routers use; a plain word or a line's output text is not one.
+func consoleViewSuffix(s string) bool {
+	if s == "" {
+		return false
+	}
+	switch s[0] {
+	case '-', '(', ')', '[', ']', '{', '}', '/', ':':
+		return true
+	}
+	return false
 }
 
 // finishConsoleExec ends a device-console command once its prompt is back. It
-// has no exit status, so the result says so rather than inventing one.
-func (t *terminal) finishConsoleExec() {
+// has no exit status, so the result says so rather than inventing one. A prompt
+// whose text changed with the view is accepted after the screen has been quiet:
+// devices print no other signal, and an output line that merely resembles a
+// prompt must not end the command before the device is waiting again.
+func (t *terminal) finishConsoleExec(state *State) {
 	exec := t.exec
-	if exec == nil || exec.consolePrompt == "" || !t.consoleReturnedToPrompt(exec) {
+	if exec == nil || exec.consolePrompt == "" {
 		return
 	}
-	exec.tap.FinishConsole(exec.consolePrompt, -1)
+	t.advanceConsolePager(exec)
+	prompt, exact, ok := t.consolePromptAtCursor(exec)
+	if !ok {
+		return
+	}
+	if exact {
+		t.endConsoleExec(prompt)
+		return
+	}
+	if exec.consoleTimer != nil {
+		return
+	}
+	exec.consoleSeen = t.screen.Version()
+	exec.consoleTimer = time.AfterFunc(consoleQuiet, func() {
+		state.aiPost(func(*State) {
+			if t.exec != exec || exec.consoleTimer == nil {
+				return
+			}
+			exec.consoleTimer = nil
+			if t.screen.Version() != exec.consoleSeen {
+				// Output arrived after the quiet check was armed; wait for the
+				// screen to settle again before deciding.
+				t.finishConsoleExec(state)
+				return
+			}
+			if prompt, _, ok := t.consolePromptAtCursor(exec); ok {
+				t.endConsoleExec(prompt)
+			}
+		})
+	})
+}
+
+// endConsoleExec ends the running console command at prompt, dropping that
+// prompt from the captured output.
+func (t *terminal) endConsoleExec(prompt string) {
+	exec := t.exec
+	if exec == nil {
+		return
+	}
+	exec.tap.FinishConsole(prompt, -1)
 	t.finishExec(endMarker)
+}
+
+// advanceConsolePager answers a device pager's tail with a space so a paginated
+// command can run to its prompt. One space is sent per pager line, and a
+// command is not advanced past maxConsolePages.
+func (t *terminal) advanceConsolePager(exec *aiExec) {
+	if exec.consolePages >= maxConsolePages {
+		return
+	}
+	cursor := t.screen.Cursor()
+	_, rows := t.screen.Size()
+	if cursor.Y < 0 || cursor.Y >= rows {
+		return
+	}
+	row := t.screen.Row(cursor.Y).ID
+	if row == 0 || row == exec.consolePage {
+		return
+	}
+	if !consolePagerTail(t.screen.RowText(cursor.Y)) {
+		return
+	}
+	exec.consolePage = row
+	exec.consolePages++
+	t.sendProtocol([]byte{' '})
+}
+
+// consolePagerTail reports whether line is a device's "press a key for the next
+// page" tail. Only tails answered by a space are listed: an unrecognised prompt
+// is left alone rather than guessed at.
+func consolePagerTail(line string) bool {
+	line = strings.ToLower(strings.TrimSpace(line))
+	return strings.HasPrefix(line, "---- more ----") ||
+		strings.Contains(line, "--more--") ||
+		strings.Contains(line, "---(more") ||
+		strings.HasPrefix(line, "press any key to continue")
 }
 
 // finishExec ends the running command: normally when its marker arrived, or
 // because the wait timed out, was canceled, or the user pressed Ctrl-C. The
-// command may still be running on the remote side then, so an interrupt is sent.
+// command may still be running on the remote side then, so a shell gets an
+// interrupt to stop it; a device console does not, see finishExecShell.
 func (t *terminal) finishExec(end execEnd) {
 	t.finishExecShell(end, -1)
 }
@@ -281,11 +594,32 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		return
 	}
 	t.exec = nil
+	if !exec.sent && exec.startErr == nil && end != endShell {
+		exec.startErr = errPromptNotReady
+	}
+	if exec.countedSubmit && (end == endMarker || (interrupt && exec.sent && t.shell != nil && t.shellKind() != shellkind.Console)) {
+		exec.countedSubmit = false
+		if t.submittedLines > 0 {
+			t.submittedLines--
+		}
+	}
+	if exec.consoleTimer != nil {
+		exec.consoleTimer.Stop()
+		exec.consoleTimer = nil
+	}
+	if exec.promptCheck != nil {
+		exec.promptCheck.Stop()
+		exec.promptCheck = nil
+	}
 	if rest := exec.tap.Abort(); len(rest) > 0 {
 		t.writeRemote(rest, t.recordingNow())
 	}
 	result := exec.tap.Result()
-	if interrupt && t.shell != nil {
+	// Ctrl-C is not a cancel on a device console: some devices step back a view
+	// and on the top-level view it closes the session. A timeout there reports
+	// itself without changing what the device is doing. An unsent command also
+	// has nothing to interrupt; Ctrl-C would only discard the user's input.
+	if interrupt && exec.sent && t.shell != nil && t.shellKind() != shellkind.Console {
 		t.sendProtocol([]byte{3})
 	}
 	if exec.job != nil {
@@ -303,11 +637,17 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 func userInterrupts(p []byte) bool { return bytes.IndexByte(p, 3) >= 0 }
 
 // aiExecWait waits for the command, giving up at the deadline or when cancel
-// closes; it then interrupts the command, which stays visible in the terminal.
-func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-chan struct{}) gate.ExecResult {
+// closes; it then stops the command, which stays visible in the terminal.
+func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-chan struct{}) (gate.ExecResult, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	abort := func() gate.ExecResult {
+	finish := func(result gate.ExecResult) (gate.ExecResult, error) {
+		if exec.startErr != nil {
+			return gate.ExecResult{}, exec.startErr
+		}
+		return result, nil
+	}
+	abort := func() (gate.ExecResult, error) {
 		finished := make(chan gate.ExecResult, 1)
 		if !state.aiPost(func(*State) {
 			if exec.t.exec == exec {
@@ -320,18 +660,18 @@ func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-cha
 				finished <- gate.ExecResult{TimedOut: true}
 			}
 		}) {
-			return gate.ExecResult{TimedOut: true}
+			return finish(gate.ExecResult{TimedOut: true})
 		}
 		select {
 		case r := <-finished:
-			return r
+			return finish(r)
 		case <-time.After(5 * time.Second):
-			return gate.ExecResult{TimedOut: true}
+			return finish(gate.ExecResult{TimedOut: true})
 		}
 	}
 	select {
 	case r := <-exec.done:
-		return r
+		return finish(r)
 	case <-timer.C:
 		return abort()
 	case <-cancel:

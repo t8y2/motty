@@ -356,9 +356,21 @@ func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
 		viewport = geometry.Viewport
 	}
 	paint := state.ensureHostGridPaint()
+	if state.hostGridHandlers.Pointer == nil {
+		state.hostGridHandlers.Pointer = state.hostGridPointer
+	}
 	ui.Control(c, state.messages.NavHosts, &state.hostGridHandlers).
 		Absolute().Left(viewport.X).Top(viewport.Y).Width(viewport.Width).Height(viewport.Height).Clip().
 		Draw(paint.draw)
+}
+
+func (state *State) hostGridPointer(event gfx.PointerEvent) gfx.EventResult {
+	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary ||
+		state.activeSection != sectionHosts || state.modal != modalNone || state.hostSort.enabled {
+		return gfx.EventResult{}
+	}
+	state.openHostBlankMenu(gfx.Point{X: event.X, Y: event.Y})
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 // drawHostGrid paints the card grid's control: only the cards and group headers
@@ -392,7 +404,7 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 					canvas.Rounded(cell, radius.control, state.pal.surfaceSoft)
 				}
 				canvas.HitWithOptions(id, cell, state.hostGroupLabel(group), gfx.HitOptions{
-					Role: gfx.RoleButton, Expanded: group.Expanded, Hint: group.Name,
+					Role: gfx.RoleButton, Expanded: state.hostSearchGroups.expanded(group), Hint: group.Name,
 				})
 				d.DragSource(&drag.state, id, cell)
 				// The cell is the fallback drop, declared first so the edge strips
@@ -482,7 +494,7 @@ func (state *State) paintHostGridHeader(canvas *gfx.Canvas, cell gfx.Rect, group
 		label = state.messages.HostGroupDefault
 	}
 	chevron := iconChevronRight
-	if group.Expanded || state.visibleQuery != "" {
+	if state.hostSearchGroups.expanded(group) {
 		chevron = iconChevronDown
 	}
 	content := cell

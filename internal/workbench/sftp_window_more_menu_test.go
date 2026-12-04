@@ -125,3 +125,24 @@ func TestTheTransferWindowMoreMenuQueuesFromANarrowPane(t *testing.T) {
 		}
 	})
 }
+
+// Queueing a transfer opens the workbench's transfer center, a card of the main
+// window. The transfer window's own More menu must still open: its press lands in
+// its own page, so a card in the other window cannot be over it.
+func TestTheTransferWindowMoreMenuOpensAfterATransferIsQueued(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	if err := view.Resize(1200, 800); err != nil {
+		t.Fatal(err)
+	}
+	dualClickID(t, view, dualRow(t, w, false, "notes.txt"))
+	dualClickID(t, view, hitSFTPWindowDownload)
+	dualWait(t, state, w, view, func() bool { return !sftpTransfersActive(w.view.transfers) && !w.view.busy })
+	if !state.transfers.open {
+		t.Fatal("the queued download did not open the transfer center")
+	}
+	clickMoreMenuRow(t, w, view, 1, sftpWindowNewFolder[1])
+	if got := w.view.dialog; got != sftpDialogCreateDirectory {
+		t.Fatalf("the More menu opened no dialog after a transfer: dialog %v", got)
+	}
+}

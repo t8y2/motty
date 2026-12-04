@@ -259,3 +259,84 @@ func TestExtendedClipboardRefusesWhatItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+// A clipboard cleared after sharing stops is not handed to a server that asks
+// for it: the last text this side copied is gone, not merely no longer updated.
+func TestClearedClipboardIsNotProvided(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	offered := make(chan []int32, 1)
+	go func() { offered <- s.handshake("008", 1, "", 20, 10) }()
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-offered
+	done := run(client, sink)
+	s.readRequest()
+	s.serverCaps(allCaps)
+	s.readClipboard() // the client's capabilities
+
+	go client.SendClipboard("secret")
+	if flags, _ := s.readClipboard(); flags != clipNotify|clipUTF8 {
+		t.Fatalf("announcement = %#x", flags)
+	}
+	client.ClearClipboard()
+	s.write(serverClipboard(clipRequest|clipUTF8, nil))
+
+	s.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if message, _ := io.ReadAll(s.conn); len(message) > 0 {
+		t.Fatalf("client sent %v after its clipboard was cleared", message)
+	}
+	s.finish()
+	wait(t, done)
+}
+
+// Turning the exchange back on asks the server for what its clipboard holds
+// now, so a copy made while the client was not taking it is not lost.
+func TestRequestClipboardAsksForTheCurrentText(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	offered := make(chan []int32, 1)
+	go func() { offered <- s.handshake("008", 1, "", 20, 10) }()
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-offered
+	done := run(client, sink)
+	s.readRequest()
+	s.serverCaps(allCaps)
+	s.readClipboard() // the client's capabilities
+
+	peeked := make(chan error, 1)
+	go func() { peeked <- client.RequestClipboard() }()
+	if flags, payload := s.readClipboard(); flags != clipPeek || len(payload) != 0 {
+		t.Fatalf("peek = %#x %v", flags, payload)
+	}
+	if err := <-peeked; err != nil {
+		t.Fatal(err)
+	}
+	s.write(serverClipboard(clipNotify|clipUTF8, nil))
+	if flags, _ := s.readClipboard(); flags != clipRequest|clipUTF8 {
+		t.Fatalf("request = %#x", flags)
+	}
+	s.write(serverClipboard(clipProvide|clipUTF8, textProvide(t, "copied while off\x00")))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sink.mu.Lock()
+		text := sink.text
+		sink.mu.Unlock()
+		if text == "copied while off" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server text = %q", text)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.finish()
+	wait(t, done)
+}

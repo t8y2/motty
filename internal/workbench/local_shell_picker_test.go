@@ -94,13 +94,13 @@ func TestNewTabPageOpensALocalTerminalWithTheChosenShell(t *testing.T) {
 	}
 }
 
-func TestSidebarLocalTerminalMenuOpensAnotherShellInANewTab(t *testing.T) {
+func TestHostsToolbarLocalTerminalMenuOpensAnotherShellInANewTab(t *testing.T) {
 	skipWithoutUnixShell(t)
 	state := newTestState(t, testOptions(t))
 	closeLocalShells(t, state)
 	withShellChoices(t, state, []localshell.Choice{{Name: "Alpha", Path: "/bin/sh", Default: true}, {Name: "Beta", Path: "/bin/bash"}}, nil)
 
-	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitLocalTerminal, X: 60, Y: 700})
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitHostsLocalTerminal, X: 60, Y: 700})
 	if !state.localShellPicker.open || state.localShellPicker.inPane {
 		t.Fatalf("picker = %+v", state.localShellPicker)
 	}
@@ -114,7 +114,7 @@ func TestSidebarLocalTerminalMenuOpensAnotherShellInANewTab(t *testing.T) {
 
 	// The plain click is still the default shell, which follows the setting.
 	state.localShell = "/bin/sh"
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	plain, _ := state.sessionByIDPointer(state.activeSessionID)
 	if plain.host.localShell != "" || localShellOf(t, plain) != "/bin/sh" {
 		t.Fatalf("a plain click chose shell %q (host %q), want the default", localShellOf(t, plain), plain.host.localShell)
@@ -126,7 +126,7 @@ func TestLocalShellPickerIsAbsentWhereTheShellIsNotChosen(t *testing.T) {
 	previous := localShellsSupported
 	localShellsSupported = false
 	t.Cleanup(func() { localShellsSupported = previous })
-	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitLocalTerminal, X: 60, Y: 700})
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitHostsLocalTerminal, X: 60, Y: 700})
 	if state.localShellPicker.open {
 		t.Fatal("a computer with one login shell offered a shell menu")
 	}

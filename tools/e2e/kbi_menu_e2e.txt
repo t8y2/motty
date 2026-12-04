@@ -1,0 +1,30 @@
+# End to end: a bastion asks which second factor to use with a menu above its
+# "Option> " line. The dialog shows the whole menu and labels the field with
+# the line the answer goes after, then asks for the code. Against the loopback
+# SSH fixture started with E2ESSHD_KBI=menu:
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   cd tools/e2esshd && go build -o /tmp/e2esshd . && E2ESSHD_KBI=menu /tmp/e2esshd 2256 &
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/kbi_menu_e2e.txt
+# lang: zh-CN
+
+click "搜索"
+type tester@127.0.0.1:2256
+click "连接"
+waitfor "信任" 3000
+click "信任并保存"
+waitfor "密码" 3000
+type secret
+key enter
+waitfor "Option>" 5000
+expect text "1. OTP" within 1000
+expect text "2. EMAIL" within 1000
+expect text "需要验证" within 1000
+wait 600
+expect layout clean
+type 1
+key enter
+waitfor "[OTP Code]:" 5000
+type 123456
+key enter
+waitfor "tester@e2e" 8000

@@ -63,6 +63,7 @@ var (
 	hitSettingsCustomEditorClear    = tree.ID(sftpHits, "settings-custom-editor-clear")
 	hitSettingsConfigureColumns     = tree.ID(sftpHits, "settings-configure-columns")
 	hitSettingsDownloadDirectory    = tree.ID(sftpHits, "settings-download-directory")
+	hitSettingsDownloadByHostDate   = tree.ID(sftpHits, "settings-download-by-host-date")
 	hitSettingsDownloadAsk          = tree.ID(sftpHits, "settings-download-ask")
 	hitSettingsPreviewMinus         = tree.ID(sftpHits, "settings-preview-minus")
 	hitSettingsPreviewValue         = tree.ID(sftpHits, "settings-preview-value")
@@ -306,7 +307,7 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 		if command == "" {
 			return false
 		}
-		state.startSFTPArchive(session, view, directory, entry.Name, path.Base(directory), command, false)
+		state.startSFTPArchive(session, view, directory, []string{entry.Name}, path.Base(directory), command, false)
 		return true
 	}
 	folder := strings.TrimSpace(view.dialogEditor.String())
@@ -323,7 +324,7 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 	if command == "" {
 		return false
 	}
-	state.startSFTPArchive(session, view, directory, entry.Name, remoteFolder, command, false)
+	state.startSFTPArchive(session, view, directory, []string{entry.Name}, remoteFolder, command, false)
 	return true
 }
 
@@ -492,6 +493,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				page.actionRow(m.FilesCustomEditor, description, false, actions...)
 			}
 			page.actionRow(m.FilesDownloadDirectory, downloadDescription, false, downloadActions...)
+			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
@@ -555,6 +557,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsDownloadAsk:
 		state.sftpDownloadDirectory = ""
 		state.status = state.messages.Tools.FilesDownloadAskSaved
+		state.save()
+	case hitSettingsDownloadByHostDate:
+		state.sftpDownloadByHostDate = !state.sftpDownloadByHostDate
 		state.save()
 	case hitSettingsKeepTimesToggle:
 		state.sftpKeepTimesOff = !state.sftpKeepTimesOff
@@ -677,6 +682,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
+	state.sftpRenameOnClick = saved.SFTPRenameOnClick
 	state.sftpShowHidden = !saved.SFTPHiddenOff
 	state.sftpLocalShowHidden = saved.SFTPLocalShowHidden
 	if saved.SFTPPanelWidth >= layoutcore.MinContextWidth && saved.SFTPPanelWidth <= layoutcore.MaxContextWidth {
@@ -684,6 +690,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	}
 	state.sftpColumns = restoreSFTPColumnPreferences(saved.SFTPColumns)
 	state.sftpDownloadDirectory = restoreSFTPDownloadDirectory(saved.SFTPDownloadDirectory)
+	state.sftpDownloadByHostDate = saved.SFTPDownloadByHostDate
 	if saved.SFTPTransferFilter >= transferFilterAll && saved.SFTPTransferFilter < transferFilterCount {
 		state.transfers.filter = saved.SFTPTransferFilter
 	}

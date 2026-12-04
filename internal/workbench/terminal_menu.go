@@ -25,6 +25,7 @@ var terminalMenuHits = tree.Feature("terminal-menu")
 var (
 	hitTerminalMenuFolder  = tree.ID(terminalMenuHits, "terminal-menu-folder")
 	hitTerminalMenuSave    = tree.ID(terminalMenuHits, "terminal-menu-save")
+	hitTerminalMenuLog     = tree.ID(terminalMenuHits, "terminal-menu-log")
 	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
@@ -313,14 +314,20 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutPaste))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSelectAll, Label: messages.MenuSelectAll, Icon: icon(iconSelectAll)})
+	rows.chord(chord(shortcutSelectAll))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClearScreen, Label: messages.MenuClearScreen, Icon: icon(iconEraser), Disabled: session.term.screen.Modes().AltScreen})
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
+	logLabel := messages.MenuOutputLogFile
+	if session.term.outputLog.active {
+		logLabel = messages.MenuOutputLogStop
+	}
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
 	if state.sessionSupportsEncoding(session) {
 		rows.addSubmenu(components.ContextMenuItem{
 			Label: state.encodingToolHint(session),
-			Icon:  icon(iconGlobe),
+			Icon:  icon(iconTerminalEncoding),
 		}, func(sub *ui.MenuItems) {
 			state.declareEncodingSubmenu(c, sub, session)
 		})
@@ -330,6 +337,15 @@ func (state *State) declareTerminalMenu(c ui.C) {
 	rows.chord(chord(shortcutPaneSplitHorizontal))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
 	rows.chord(chord(shortcutPaneSplitVertical))
+	rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
+		sub.RowHeight(contextMenuRow)
+		if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
+			c.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+		}
+		if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
+			c.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+		}
+	})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -419,10 +435,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuPasteSelection:
 		state.pasteSelectionIntoTerminal(session)
 	case hitTerminalMenuSelectAll:
-		cols, rows := session.term.screen.Size()
-		session.term.selection.selectRange(
-			session.term.screen.PointAt(term.Position{}),
-			session.term.screen.PointAt(term.Position{Row: rows - 1, Column: cols - 1}))
+		state.selectAllTerminal(session)
 	case hitTerminalMenuClearScreen:
 		session.term.clearScreen(state.messages)
 	case hitTerminalMenuClear:
@@ -430,6 +443,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		session.term.selection.trim(session.term.screen)
 	case hitTerminalMenuSave:
 		state.saveTerminalOutput(session)
+	case hitTerminalMenuLog:
+		state.toggleTerminalOutputLog(session)
 	case hitTerminalMenuSearch:
 		state.searchSelection(session)
 	case hitTerminalMenuHistory:

@@ -14,20 +14,21 @@ var hostMenuHits = tree.Feature("host-menu")
 
 // The host menu's hit identities, beside the tab menu's.
 var (
-	hitHostMenuDismiss  = tree.ID(hostMenuHits, "host-menu-dismiss")
-	hitHostMenuConnect  = tree.ID(hostMenuHits, "host-menu-connect")
-	hitHostMenuSFTP     = tree.ID(hostMenuHits, "host-menu-sftp")
-	hitHostMenuAddress  = tree.ID(hostMenuHits, "host-menu-copy-address")
-	hitHostMenuName     = tree.ID(hostMenuHits, "host-menu-copy-name")
-	hitHostMenuCopyInfo = tree.ID(hostMenuHits, "host-menu-copy-info")
-	hitHostMenuEdit     = tree.ID(hostMenuHits, "host-menu-edit")
-	hitHostMenuCopy     = tree.ID(hostMenuHits, "host-menu-copy")
-	hitHostMenuCopyTo   = tree.ID(hostMenuHits, "host-menu-copy-to")
-	hitHostMenuCopyEdit = tree.ID(hostMenuHits, "host-menu-copy-edit")
-	hitHostMenuPaste    = tree.ID(hostMenuHits, "host-menu-paste")
-	hitHostMenuMove     = tree.ID(hostMenuHits, "host-menu-move")
-	hitHostMenuSetJump  = tree.ID(hostMenuHits, "host-menu-set-jump")
-	hitHostMenuDelete   = tree.ID(hostMenuHits, "host-menu-delete")
+	hitHostMenuDismiss      = tree.ID(hostMenuHits, "host-menu-dismiss")
+	hitHostMenuConnect      = tree.ID(hostMenuHits, "host-menu-connect")
+	hitHostMenuSFTP         = tree.ID(hostMenuHits, "host-menu-sftp")
+	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
+	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
+	hitHostMenuCopyInfo     = tree.ID(hostMenuHits, "host-menu-copy-info")
+	hitHostMenuEdit         = tree.ID(hostMenuHits, "host-menu-edit")
+	hitHostMenuCopy         = tree.ID(hostMenuHits, "host-menu-copy")
+	hitHostMenuCopyTo       = tree.ID(hostMenuHits, "host-menu-copy-to")
+	hitHostMenuCopyEdit     = tree.ID(hostMenuHits, "host-menu-copy-edit")
+	hitHostMenuPaste        = tree.ID(hostMenuHits, "host-menu-paste")
+	hitHostMenuMove         = tree.ID(hostMenuHits, "host-menu-move")
+	hitHostMenuSetJump      = tree.ID(hostMenuHits, "host-menu-set-jump")
+	hitHostMenuAddDashboard = tree.ID(hostMenuHits, "host-menu-add-dashboard")
+	hitHostMenuDelete       = tree.ID(hostMenuHits, "host-menu-delete")
 )
 
 // hostMenu is the right-click menu of a host, in the list or the cards: which
@@ -92,7 +93,8 @@ func (state *State) declareHostMenu(c ui.C) {
 	if !state.hostMenu.open {
 		return
 	}
-	if _, ok := state.hostByID(state.hostMenu.host); !ok || state.modal != modalNone {
+	host, ok := state.hostByID(state.hostMenu.host)
+	if !ok || state.modal != modalNone {
 		state.hostMenu.open = false
 		return
 	}
@@ -100,12 +102,15 @@ func (state *State) declareHostMenu(c ui.C) {
 	several := state.hostMenu.checked && len(state.hostSelections) > 1
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
-	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several})
-	if host, ok := state.hostByID(state.hostMenu.host); ok && host.isSSH() && !host.bootTerminal() {
+	live, busy := state.rdpHostMenuSessions(host)
+	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several || busy})
+	if host.Protocol == protocolRDP {
+		state.addRDPDisconnectRow(c, &rows, live, several)
+	}
+	if host.isSSH() && !host.bootTerminal() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
 	rows.separate()
-	host, _ := state.hostByID(state.hostMenu.host)
 	address := connectionAddressAndPort(host)
 	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: several || address == ""})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
@@ -120,6 +125,7 @@ func (state *State) declareHostMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuAddDashboard, Label: messages.Dashboard.AddHosts, Icon: icon(iconGauge), Disabled: !dashboardHostEligible(host)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: messages.DeleteHost, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
 }
@@ -130,8 +136,14 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 	if !ok {
 		return
 	}
+	if (id == hitHostMenuConnect || id == hitHostMenuDisconnect) && state.hostMenu.checked && len(state.hostSelections) > 1 {
+		return
+	}
 	switch id {
 	case hitHostMenuConnect:
+		if _, busy := state.rdpHostMenuSessions(host); busy {
+			return
+		}
 		state.selectedHostID = host.ID
 		if state.hostMenu.newTab {
 			state.pendingWorkspace = state.deck.ActiveWorkspace()
@@ -139,6 +151,10 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 			state.newHostSession(host)
 		} else {
 			state.openHostSession(host)
+		}
+	case hitHostMenuDisconnect:
+		if live, _ := state.rdpHostMenuSessions(host); len(live) == 1 {
+			state.confirmRDPMenuTarget(live[0])
 		}
 	case hitHostMenuSFTP:
 		state.openHostSFTPWindow(host)
@@ -173,6 +189,28 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		state.captureHostMenuActionIDs(host.ID)
 		targets := slices.Clone(state.hostActionIDs)
 		state.openProxyBatchAssignForSelectedHosts(targets)
+	case hitHostMenuAddDashboard:
+		ids := slices.Clone(state.hostSelections)
+		if !slices.Contains(ids, host.ID) {
+			ids = append(ids, host.ID)
+		}
+		var hosts []string
+		for _, id := range ids {
+			if h, ok := state.hostByID(id); ok && dashboardHostEligible(h) {
+				hosts = append(hosts, h.CatalogID)
+			}
+		}
+		if len(hosts) == 0 {
+			return
+		}
+		d := &state.dashboard
+		if len(d.panels) == 0 {
+			state.newDashboardFromHosts(hosts)
+		} else {
+			d.addHosts = hosts
+			d.addAnchor = gfx.Rect{X: state.hostMenu.at.X, Y: state.hostMenu.at.Y}
+			state.modal = modalDashboardAdd
+		}
 	case hitHostMenuDelete:
 		state.captureHostMenuActionIDs(host.ID)
 		state.openDeleteCapturedHosts()

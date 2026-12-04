@@ -35,7 +35,9 @@ type hostFormScroll struct {
 	fieldLabel, fieldAddress, fieldUser, fieldPassphrase, fieldPort  dialogField
 	fieldETPort                                                      dialogField
 	fieldIdleInterval, fieldIdleCustomInput                          dialogField
+	fieldSetEnv                                                      dialogField
 	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
+	fieldLoginPrompt                                                 dialogField
 	fieldResolution, fieldNotes                                      dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
@@ -99,9 +101,12 @@ type hostFormScroll struct {
 	// algoLayout is the algorithm mode this frame's advanced rows were laid out
 	// for, before the page's choice writes the mode a click chose.
 	algoLayout algoMode
+	algoPicker hostAlgorithmPicker
 	// loginPasswordLayout is whether this frame's rows include the login command
 	// password, decided before this frame's typing can change the login command.
 	loginPasswordLayout bool
+	// loginPromptLayout is the same for the login command's prompt pattern.
+	loginPromptLayout bool
 	// layoutProtocol is the protocol this frame's body was laid out for, before
 	// the page's choice writes the protocol a click chose.
 	layoutProtocol hostProtocol
@@ -149,7 +154,7 @@ type hostFormBody struct {
 	advancedHeader, advancedHeaderIcon ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
-	fields     [16]hostFormFieldRef
+	fields     [17]hostFormFieldRef
 	fieldCount int
 }
 

@@ -53,8 +53,25 @@ type muxPanel struct {
 	kind     muxsession.Kind
 	search   ui.Field
 	list     ui.ListState
-	hosts    map[uint32]*muxHostView
+	hosts    map[muxHostKey]*muxHostView
 	rows     []int
+}
+
+// muxHostKey names the host whose sessions a list holds: the saved host, or
+// for a target typed into the search, the account and server it reached, which
+// no saved host ID stands for.
+type muxHostKey struct {
+	hostID        uint32
+	user, address string
+	port          uint16
+	jumpPath      string
+}
+
+func muxKeyOf(session *Session) muxHostKey {
+	if session.HostID != 0 {
+		return muxHostKey{hostID: session.HostID}
+	}
+	return muxHostKey{user: session.host.User, address: session.host.Address, port: session.host.Port, jumpPath: session.jumpPath}
 }
 
 type muxHostView struct {
@@ -71,9 +88,9 @@ type muxKindData struct {
 	serial   uint32
 }
 
-func (panel *muxPanel) view(host uint32) *muxHostView {
+func (panel *muxPanel) view(host muxHostKey) *muxHostView {
 	if panel.hosts == nil {
-		panel.hosts = make(map[uint32]*muxHostView)
+		panel.hosts = make(map[muxHostKey]*muxHostView)
 	}
 	view := panel.hosts[host]
 	if view == nil {
@@ -84,9 +101,10 @@ func (panel *muxPanel) view(host uint32) *muxHostView {
 }
 
 // muxHost reports whether a session's host can have multiplexer sessions: an
-// SSH server that is not reached over mosh, is not a device console and is not
-// a Windows host, a WSL distribution, or a terminal on this computer unless
-// that computer runs Windows, where tmux lives only in a distribution.
+// SSH server, saved or typed into the search, that is not reached over mosh,
+// is not kept to its interactive session and is not a Windows host; a WSL
+// distribution; or a terminal on this computer unless that computer runs
+// Windows, where tmux lives only in a distribution.
 func muxHost(session *Session) bool {
 	if session == nil {
 		return false
@@ -94,7 +112,7 @@ func muxHost(session *Session) bool {
 	if session.isLocal() {
 		return runtime.GOOS != "windows" || session.wslDistro() != ""
 	}
-	return session.hasServer() && session.remoteLogHost()
+	return session.hasServer() && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows
 }
 
 // muxOffered is muxHost for a terminal that is connected now.
@@ -175,7 +193,7 @@ func muxRunner(session *Session) remotestats.DetailRunner {
 
 // muxData is the reading the panel shows for the active terminal's host.
 func (state *State) muxData(session *Session) *muxKindData {
-	return &state.mux.view(session.HostID).kinds[state.mux.kind]
+	return &state.mux.view(muxKeyOf(session)).kinds[state.mux.kind]
 }
 
 // syncMux reads the sessions of the terminal on show when the panel has none
@@ -197,7 +215,7 @@ func (state *State) refreshMux(session *Session) {
 	if !muxOffered(session) {
 		return
 	}
-	kind, host := state.mux.kind, session.HostID
+	kind, host := state.mux.kind, muxKeyOf(session)
 	data := state.muxData(session)
 	if data.loading {
 		return
@@ -278,7 +296,7 @@ func (state *State) runMuxCommand(session *Session, command string) {
 	if !muxOffered(session) || command == "" {
 		return
 	}
-	kind, host, runner := state.mux.kind, session.HostID, muxRunner(session)
+	kind, host, runner := state.mux.kind, muxKeyOf(session), muxRunner(session)
 	sessionID := session.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
@@ -292,7 +310,7 @@ func (state *State) runMuxCommand(session *Session, command string) {
 				}
 				state.showActionError(state.messages.Mux.ActionFailed, detail)
 			}
-			if current, ok := state.sessionByIDPointer(sessionID); ok && current.HostID == host && state.mux.kind == kind {
+			if current, ok := state.sessionByIDPointer(sessionID); ok && muxKeyOf(current) == host && state.mux.kind == kind {
 				state.refreshMux(current)
 			}
 		})

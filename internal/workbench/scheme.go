@@ -751,7 +751,6 @@ func (state *State) declareSchemeDrawer(c ui.C) {
 	}
 	ui.Drawer(c, &state.schemeBrowserOpen, m.SchemeAll, ui.DrawerSpec{
 		Side: ui.DrawerLeft, Size: extent,
-		Description:  fmt.Sprintf(m.SchemeCountFmt, state.schemeTotal()),
 		InitialFocus: hitSchemeSearch,
 	}, func() {
 		state.declareSchemeDrawerBody(c, columns)
@@ -765,7 +764,7 @@ func (state *State) declareSchemeDrawerBody(c ui.C, columns int) {
 	scheme := &state.scheme
 	body := ui.Column(c).Fill().DrawOver(func(d *ui.DrawContext) { scheme.body = d.Rect })
 	body.Children(func() {
-		ui.TextField(c, &scheme.field, m.SchemeSearchPlaceholder, m.SchemeSearchPlaceholder, ui.WithID(hitSchemeSearch)).
+		ui.TextField(c, &scheme.field, m.SchemeSearchPlaceholder, fmt.Sprintf(m.SchemeSearchInFmt, state.schemeTotal()), ui.WithID(hitSchemeSearch)).
 			Icon(lucideIcons[iconSearch]).Height(schemeSearchHeight).FillWidth().MarginSides(0, 0, 10, 0).Shrink(0)
 		state.declareSchemeCategoryFilter(c)
 		ui.Paragraph(c, fmt.Sprintf(m.SchemeDirHintFmt, state.schemesDir()), 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 8, 0)

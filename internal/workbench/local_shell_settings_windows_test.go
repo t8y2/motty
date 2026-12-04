@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/localshell"
+	"motty/internal/shellkind"
 )
 
 func windowsShellChoices(t *testing.T) []localshell.Choice {
@@ -158,7 +159,7 @@ func TestConfiguredShellsRunThroughTheWorkbench(t *testing.T) {
 	paintShellSettings(state)
 	state.Click(hitSettingsLocalShell)
 	clickPageMenuRow(t, state, choices[0].Name)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.term.shell == nil {
 		t.Fatalf("configured CMD did not start: %+v", session)
@@ -178,6 +179,57 @@ func TestConfiguredShellsRunThroughTheWorkbench(t *testing.T) {
 	}
 	session.term.send([]byte("Write-Output ('powershell-' + (6*7))\r"))
 	localShellOutput(t, state, session, "powershell-42")
+}
+
+func TestDefaultLocalTerminalFallsBackWhenPowerShellIsRestricted(t *testing.T) {
+	dir := t.TempDir()
+	restricted := filepath.Join(dir, "powershell.exe")
+	if err := os.WriteFile(restricted, []byte("MZ"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		t.Skip("USERNAME not set")
+	}
+	if out, err := exec.Command("icacls", restricted, "/deny", user+":(RX)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls /deny failed: %v\n%s", err, out)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("icacls", restricted, "/remove:d", user).Run()
+		_ = os.Remove(restricted)
+	})
+	cmdPath, err := exec.LookPath("cmd.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	choices := []localshell.Choice{
+		{Name: "Windows PowerShell", Path: restricted, Default: true},
+		{Name: "CMD", Path: cmdPath},
+	}
+	state := newTestState(t, testOptions(t))
+	closeShells(t, state)
+	state.localShellMenu.discover = func() []localshell.Choice { return choices }
+	state.localShellMenu.discoverWSL = func(context.Context) []localshell.Choice { return nil }
+
+	// Opening the default Local Terminal ("本机") with no explicit choice must
+	// fall back to CMD when Windows PowerShell is restricted.
+	state.Click(hitHostsLocalTerminal)
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.term == nil || session.term.shell == nil {
+		t.Fatalf("default local terminal did not fall back to CMD: err=%v", session.err)
+	}
+	if k, ok := session.term.shell.(shellKinder); !ok || k.Kind() != shellkind.Cmd {
+		t.Fatalf("fallback shell kind = %v, want %v", session.term.shell, shellkind.Cmd)
+	}
+	session.term.send([]byte("set /a 6*7\r"))
+	localShellOutput(t, state, session, "42")
+
+	// Explicitly selecting the restricted shell must not silently fall back.
+	state.localShell = restricted
+	explicit := state.openLocalTerminal()
+	if explicit.err == nil {
+		t.Fatal("explicitly selected restricted shell unexpectedly succeeded")
+	}
 }
 
 // clickPageMenuRowIfEnabled presses a row of the open page menu that may be inert: a hidden

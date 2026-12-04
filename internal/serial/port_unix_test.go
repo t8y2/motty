@@ -3,6 +3,7 @@
 package serial
 
 import (
+	"context"
 	"io"
 	"os"
 	"testing"
@@ -44,6 +45,9 @@ func TestOpenPutsTheLineInRawMode(t *testing.T) {
 	if termios.Lflag&(unix.ICANON|unix.ECHO|unix.ISIG) != 0 || termios.Oflag&unix.OPOST != 0 || termios.Iflag&(unix.ICRNL|unix.INLCR) != 0 {
 		t.Errorf("not raw: %+v", termios)
 	}
+	if termios.Cflag&unix.HUPCL != 0 {
+		t.Error("closing the port would drop DTR and hang up the device")
+	}
 	if termios.Iflag&(unix.IXON|unix.IXOFF) != unix.IXON|unix.IXOFF {
 		t.Errorf("software flow control is off: iflag %#x", termios.Iflag)
 	}
@@ -74,9 +78,33 @@ func TestTheFrameBecomesTheRightTermiosFlags(t *testing.T) {
 	}
 }
 
+// A console sends its boot log and login prompt before the window opens the
+// port. Opening must not throw that away: it is the first thing the user sees.
+func TestOpenKeepsWhatTheDeviceSentBeforeIt(t *testing.T) {
+	master, path := ptyDevice(t)
+	payload := []byte("beaglebone login: ")
+	if _, err := master.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default, Notify: func() {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	var got []byte
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(got) < len(payload) {
+		got = session.Drain(got)
+		time.Sleep(time.Millisecond)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("read %q after open, want %q", got, payload)
+	}
+}
+
 func TestBytesPassUntouchedBothWays(t *testing.T) {
 	master, path := ptyDevice(t)
-	session, err := Start(Config{Device: path, Settings: Default, Notify: func() {}})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default, Notify: func() {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +137,7 @@ func TestBytesPassUntouchedBothWays(t *testing.T) {
 
 func TestCloseEndsABlockedReadAtOnce(t *testing.T) {
 	_, path := ptyDevice(t)
-	session, err := Start(Config{Device: path, Settings: Default})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +156,7 @@ func TestCloseEndsABlockedReadAtOnce(t *testing.T) {
 
 func TestADeviceThatGoesAwayEndsTheSessionWithAnError(t *testing.T) {
 	master, path := ptyDevice(t)
-	session, err := Start(Config{Device: path, Settings: Default})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +170,7 @@ func TestADeviceThatGoesAwayEndsTheSessionWithAnError(t *testing.T) {
 }
 
 func TestOpeningAMissingDeviceFails(t *testing.T) {
-	if _, err := Start(Config{Device: "/dev/does-not-exist-serial", Settings: Default}); err == nil {
+	if _, err := Start(context.Background(), Config{Device: "/dev/does-not-exist-serial", Settings: Default}); err == nil {
 		t.Fatal("opened a device that is not there")
 	}
 }

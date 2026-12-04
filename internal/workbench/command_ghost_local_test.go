@@ -36,7 +36,7 @@ func TestControlFAcceptsInALocalShellWithoutExecuting(t *testing.T) {
 	if _, bound := state.shortcuts.bind(shortcutAcceptSuggestion, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'f'}); !bound {
 		t.Fatal("failed to bind Control+F to accept suggestion")
 	}
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	local, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
 		t.Fatal("no local session")

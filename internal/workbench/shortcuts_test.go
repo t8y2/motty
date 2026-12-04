@@ -140,8 +140,8 @@ func TestFlexibleShortcutsLeaveTextEditingAndEscCancellationAvailable(t *testing
 	if result := state.Shortcut(gfx.KeyEvent{Target: hitSearch, Text: "x"}); result.Handled || state.modal != modalNone {
 		t.Fatal("a plain shortcut stole input from the host search field")
 	}
-	if chord := (keymap.Chord{Char: 'x', Modifiers: gfx.ModifierAlt}); validForSnippet(chord) {
-		t.Fatal("application shortcuts unexpectedly changed snippet validation")
+	if chord := (keymap.Chord{Char: 'x'}); validForSnippet(chord) {
+		t.Fatal("a bare character became a snippet shortcut")
 	}
 }
 
@@ -655,5 +655,234 @@ func TestSettingsShortcutCanBeReboundAndPersisted(t *testing.T) {
 	result := restored.Shortcut(gfx.KeyEvent{Modifiers: custom.Modifiers, Text: string([]byte{custom.Char})})
 	if !result.Handled || restored.activeSection != sectionSettings {
 		t.Fatalf("custom settings shortcut result = %+v, section = %d", result, restored.activeSection)
+	}
+}
+
+func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	copied := ""
+	state.options.SetClipboardText = func(text string) error {
+		copied = text
+		return nil
+	}
+	state.terminalCopyOnSelect = true
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	var out strings.Builder
+	for i := 1; i <= 100; i++ {
+		out.WriteString("row-")
+		if i == 1 {
+			out.WriteString("first")
+		} else if i == 100 {
+			out.WriteString("last")
+		} else {
+			out.WriteString("mid")
+		}
+		out.WriteString("\r\n")
+	}
+	shell.say(out.String())
+	state.Wake()
+
+	def := state.shortcuts.chords.Chord(shortcutSelectAll)
+	if !def.Valid() || def != defaultSelectAllChord() {
+		t.Fatalf("default Select All chord = %+v, want %+v", def, defaultSelectAllChord())
+	}
+	if got := shortcutSelectAll.String(); got != "select_all" {
+		t.Fatalf("shortcutSelectAll.String() = %q", got)
+	}
+	if label := state.shortcutActionLabel(shortcutSelectAll); label != state.messages.ShortcutSelectAll {
+		t.Fatalf("label = %q, want %q", label, state.messages.ShortcutSelectAll)
+	}
+
+	press := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: def.Modifiers, Text: string([]byte{def.Char})}
+	res := state.Shortcut(press)
+	if !res.Handled || !session.term.selection.selected {
+		t.Fatalf("Select All shortcut failed: res=%+v selected=%v", res, session.term.selection.selected)
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("Select All leaked input to shell: %q", got)
+	}
+	selected := session.term.selection.text(session.term.screen)
+	if copied != selected || session.term.selection.copied != selected {
+		t.Fatalf("Select All did not copy the selection: clipboard=%q internal=%q want=%q", copied, session.term.selection.copied, selected)
+	}
+	if !strings.Contains(selected, "row-first") || !strings.Contains(selected, "row-last") {
+		t.Fatalf("selected text missing scrollback/live bounds: %q", selected)
+	}
+	rel := press
+	rel.Release = true
+	if relRes := state.Shortcut(rel); !relRes.Handled {
+		t.Fatalf("consumed Select All release should be Handled: %+v", relRes)
+	}
+
+	// Non-terminal surfaces must keep Select All / its key unbound for themselves.
+	session.term.selection.clear()
+	state.ai.open = true
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	aiPress := press
+	aiPress.Target = hitAIInput
+	if got := state.Shortcut(aiPress); got.Handled || session.term.selection.selected {
+		t.Fatalf("Select All intercepted text input %v: %+v selected=%v", hitAIInput, got, session.term.selection.selected)
+	}
+	aiRel := aiPress
+	aiRel.Release = true
+	if got := state.Shortcut(aiRel); got.Handled {
+		t.Fatalf("Select All swallowed text input release: %+v", got)
+	}
+	state.ai.open = false
+
+	sftpPress := press
+	sftpPress.Target = hitSFTPEntryList.At(0)
+	if got := state.Shortcut(sftpPress); got.Handled || session.term.selection.selected {
+		t.Fatalf("Select All intercepted SFTP list: %+v selected=%v", got, session.term.selection.selected)
+	}
+	sftpRel := sftpPress
+	sftpRel.Release = true
+	if got := state.Shortcut(sftpRel); got.Handled {
+		t.Fatalf("Select All swallowed SFTP list release: %+v", got)
+	}
+
+	state.activeSection = sectionSettings
+	if got := state.Shortcut(press); got.Handled || session.term.selection.selected {
+		t.Fatalf("Select All ran outside terminal section: %+v", got)
+	}
+	state.activeSection = sectionTerminal
+
+	// Edit -> Select All in the menu bar stays in sync with bindings and
+	// runs against the active terminal.
+	custom := keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'a'}
+	if conflict, ok := state.shortcuts.bind(shortcutSelectAll, custom); !ok {
+		t.Fatalf("rebinding Select All failed cleanly, conflict with %v", conflict)
+	}
+
+	session.term.selection.clear()
+	editMenu := state.MenuBar()[1].Items
+	var foundMenu bool
+	for _, entry := range editMenu {
+		if entry.Title == state.messages.ShortcutSelectAll {
+			foundMenu = true
+			if entry.Disabled || entry.Shortcut != custom {
+				t.Fatalf("menu item = %+v, want enabled with %+v", entry, custom)
+			}
+			entry.OnSelect()
+		}
+	}
+	if !foundMenu || !session.term.selection.selected {
+		t.Fatalf("menu Select All missing or did not select: found=%v selected=%v", foundMenu, session.term.selection.selected)
+	}
+	if copied != session.term.selection.text(session.term.screen) || session.term.selection.copied != copied {
+		t.Fatalf("menu bar Select All did not copy the selection: clipboard=%q internal=%q", copied, session.term.selection.copied)
+	}
+
+	// Custom shortcut triggers Select All; unbinding clears it.
+	session.term.selection.clear()
+	customPress := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: custom.Modifiers, Text: string([]byte{custom.Char})}
+	if got := state.Shortcut(customPress); !got.Handled || !session.term.selection.selected {
+		t.Fatalf("custom Select All failed: %+v selected=%v", got, session.term.selection.selected)
+	}
+	session.term.selection.clear()
+	state.shortcuts.unbind(shortcutSelectAll)
+	if got := state.Shortcut(customPress); got.Handled || session.term.selection.selected {
+		t.Fatalf("unbound Select All still fired: %+v", got)
+	}
+
+	// Rebound Select All persists across restart and stays disabled without a session.
+	persistOpts := freshOptions(t)
+	saving := newTestState(t, persistOpts)
+	if conflict, ok := saving.shortcuts.bind(shortcutSelectAll, custom); !ok {
+		t.Fatalf("persisting custom Select All failed, conflict with %v", conflict)
+	}
+	saving.save()
+
+	restored := newTestState(t, persistOpts)
+	if got := restored.shortcuts.chords.Chord(shortcutSelectAll); got != custom {
+		t.Fatalf("restored Select All chord = %+v, want %+v", got, custom)
+	}
+	foundRestoredMenu := false
+	for _, entry := range restored.MenuBar()[1].Items {
+		if entry.Title == restored.messages.ShortcutSelectAll {
+			foundRestoredMenu = true
+			if !entry.Disabled {
+				t.Fatalf("session-less menu Select All should be disabled: %+v", entry)
+			}
+		}
+	}
+	if !foundRestoredMenu {
+		t.Fatal("session-less MenuBar missing Select All entry")
+	}
+
+	// Tab focus still selects the active terminal cleanly.
+	session.term.selection.clear()
+	tabFocus := hitTabList.At(int(state.deck.ActiveWorkspace()))
+	state.shortcuts.bind(shortcutSelectAll, def)
+	if got := state.Shortcut(gfx.KeyEvent{Target: tabFocus, Modifiers: def.Modifiers, Text: string([]byte{def.Char})}); !got.Handled || !session.term.selection.selected {
+		t.Fatalf("Select All from tab focus failed: %+v selected=%v", got, session.term.selection.selected)
+	}
+
+	// Desktop sessions disable Edit -> Select All in the menu bar and let keys
+	// stay with the desktop even when released.
+	deskState, deskSession := fileDesktopState(t, newFileDesktop(), false, Options{})
+	foundDeskMenu := false
+	for _, entry := range deskState.MenuBar()[1].Items {
+		if entry.Title == deskState.messages.ShortcutSelectAll {
+			foundDeskMenu = true
+			if !entry.Disabled {
+				t.Fatalf("desktop session should disable menu Select All: %+v", entry)
+			}
+		}
+	}
+	if !foundDeskMenu {
+		t.Fatal("desktop session MenuBar missing Select All entry")
+	}
+	deskState.toggleCapture(deskSession.desk)
+	deskDef := deskState.shortcuts.chords.Chord(shortcutSelectAll)
+	deskPress := gfx.KeyEvent{Target: deskState.activeTerminalFocusHit(), Modifiers: deskDef.Modifiers, Text: string([]byte{deskDef.Char})}
+	if got := deskState.Shortcut(deskPress); got.Handled {
+		t.Fatalf("Select All ran on released desktop press: %+v", got)
+	}
+	deskRel := deskPress
+	deskRel.Release = true
+	if got := deskState.Shortcut(deskRel); got.Handled {
+		t.Fatalf("Select All swallowed released desktop key release: %+v", got)
+	}
+}
+
+// A table saved before the Assistant gave Control+Shift+A to Select All still
+// holds the old Assistant chord and no Select All. Migration moves the
+// Assistant to its new default and gives Select All its own, without two
+// actions ever sharing a chord; a chord the user picked stays.
+func TestMigrationGivesSelectAllTheChordTheAssistantLeaves(t *testing.T) {
+	shortcuts := defaultShortcuts()
+	shortcuts.unbind(shortcutSelectAll)
+	shortcuts.unbind(shortcutAssistant)
+	if conflict, ok := shortcuts.bind(shortcutAssistant, legacyAssistantChord()); !ok {
+		t.Fatalf("saving the old Assistant default was refused by %v", conflict)
+	}
+	shortcuts.migrateChangedDefaults(nil)
+	if got, want := shortcuts.chords.Chord(shortcutAssistant), assistantChord(); got != want {
+		t.Fatalf("Assistant = %s, want %s", chordLabel(got), chordLabel(want))
+	}
+	if got, want := shortcuts.chords.Chord(shortcutSelectAll), selectAllChord(); got != want {
+		t.Fatalf("Select All = %s, want %s", chordLabel(got), chordLabel(want))
+	}
+	for action := shortcutAction(1); action < shortcutActionCount; action++ {
+		chord := shortcuts.chords.Chord(action)
+		if !chord.Valid() {
+			continue
+		}
+		for other := action + 1; other < shortcutActionCount; other++ {
+			if shortcuts.chords.Chord(other) == chord {
+				t.Fatalf("%v and %v share %s", action, other, chordLabel(chord))
+			}
+		}
+	}
+
+	custom := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'x'}
+	shortcuts = defaultShortcuts()
+	if conflict, ok := shortcuts.bind(shortcutAssistant, custom); !ok {
+		t.Fatalf("binding a custom Assistant chord was refused by %v", conflict)
+	}
+	shortcuts.migrateChangedDefaults(nil)
+	if got := shortcuts.chords.Chord(shortcutAssistant); got != custom {
+		t.Fatalf("a custom Assistant chord was migrated away to %s", chordLabel(got))
 	}
 }

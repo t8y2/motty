@@ -13,26 +13,28 @@ import (
 )
 
 // port is an open tty. Reads wait in select(2) on the descriptor and on a pipe
-// that Close writes to, so an idle port costs no wakeups and closing it ends a
+// that Stop writes to, so an idle port costs no wakeups and stopping it ends a
 // blocked read at once. select rather than poll: poll does not work on
-// character devices on macOS.
+// character devices on macOS. Stop never closes the descriptor: close(2) can
+// wait for the driver, so only the reader does that.
 type port struct {
 	fd        int
 	wakeRead  int
 	wakeWrite int
 
-	mu     sync.Mutex
-	closed bool
-	users  sync.WaitGroup
+	mu       sync.Mutex
+	stopped  bool
+	released bool
+	users    sync.WaitGroup
 }
 
 // fdSetSize is how many descriptors select can watch.
 const fdSetSize = 1024
 
-func open(device string, settings Settings) (io.ReadWriteCloser, error) {
-	fd, err := unix.Open(device, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+func open(name string, settings Settings) (device, error) {
+	fd, err := unix.Open(name, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: device, Err: err}
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
 	var pipe [2]int
 	if err := unix.Pipe(pipe[:]); err != nil {
@@ -53,11 +55,26 @@ func open(device string, settings Settings) (io.ReadWriteCloser, error) {
 		unix.Close(fd)
 		unix.Close(pipe[0])
 		unix.Close(pipe[1])
-		return nil, fmt.Errorf("serial: configuring %s: %w", device, err)
+		return nil, fmt.Errorf("serial: configuring %s: %w", name, err)
 	}
-	// Lines can be left in whatever state the last user had them; start clean.
+	// A terminal program tells the device the host is ready and drops only what
+	// an earlier user left to send, never what the device already sent: a console
+	// may hold its boot log or login prompt in the receive queue.
+	raiseModemLines(fd)
 	flush(fd)
 	return &port{fd: fd, wakeRead: pipe[0], wakeWrite: pipe[1]}, nil
+}
+
+// raiseModemLines asserts DTR and RTS, the two lines a terminal raises to say
+// the host is ready. A driver may already have done this on open; asking again
+// keeps that guarantee for the ones that have not, and a pseudo-terminal has no
+// modem lines at all, so a failure here is not an open failure.
+func raiseModemLines(fd int) {
+	bits, err := unix.IoctlGetInt(fd, unix.TIOCMGET)
+	if err != nil {
+		return
+	}
+	_ = unix.IoctlSetPointerInt(fd, unix.TIOCMSET, bits|unix.TIOCM_DTR|unix.TIOCM_RTS)
 }
 
 func (p *port) Read(buffer []byte) (int, error) {
@@ -124,29 +141,44 @@ func (p *port) Write(data []byte) (int, error) {
 	return written, nil
 }
 
-// enter registers a reader or writer, or reports that the port is closed.
+// enter registers a reader or writer, or reports that the port is stopped.
 func (p *port) enter() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.stopped {
 		return false
 	}
 	p.users.Add(1)
 	return true
 }
 
-func (p *port) Close() error {
+// Stop ends a blocked read and refuses new I/O. It leaves the descriptor open:
+// this is what a caller on the window thread may do, while Close, which waits
+// for the driver, belongs to the reader.
+func (p *port) Stop() {
 	p.mu.Lock()
-	if p.closed {
+	defer p.mu.Unlock()
+	if p.stopped {
+		return
+	}
+	p.stopped = true
+	// Written under the lock: once stopped is set nothing writes the pipe again,
+	// so Close can free it without a write landing on a reused descriptor.
+	_, _ = unix.Write(p.wakeWrite, []byte{0})
+}
+
+func (p *port) Close() error {
+	p.Stop()
+	// Free the descriptors once nobody uses them: one closed under a reader could
+	// be reused by an unrelated open.
+	p.users.Wait()
+	p.mu.Lock()
+	if p.released {
 		p.mu.Unlock()
 		return nil
 	}
-	p.closed = true
+	p.released = true
 	p.mu.Unlock()
-	// Wake whoever waits, then free the descriptors once nobody uses them: a
-	// descriptor closed under a reader could be reused by an unrelated open.
-	_, _ = unix.Write(p.wakeWrite, []byte{0})
-	p.users.Wait()
 	unix.Close(p.wakeWrite)
 	unix.Close(p.wakeRead)
 	return unix.Close(p.fd)
@@ -159,7 +191,7 @@ func makeRaw(termios *unix.Termios, settings Settings) error {
 	termios.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON | unix.IXOFF | unix.IXANY
 	termios.Oflag &^= unix.OPOST
 	termios.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
-	termios.Cflag &^= unix.CSIZE | unix.PARENB | unix.PARODD | unix.CSTOPB
+	termios.Cflag &^= unix.CSIZE | unix.PARENB | unix.PARODD | unix.CSTOPB | unix.HUPCL
 	termios.Cflag |= unix.CREAD | unix.CLOCAL
 	switch settings.DataBits {
 	case 5:

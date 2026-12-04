@@ -552,7 +552,7 @@ func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
 			break
 		}
 	}
-	scroll := m.tabStrip.layoutIndex(gfx.Rect{Width: available}, float32(len(m.order))*pitch, len(m.order), activeIndex, pitch, tabWidth)
+	scroll := m.tabStrip.layoutIndex(gfx.Rect{Width: available}, float32(len(m.order))*pitch, len(m.order), activeIndex, pitch, tabWidth, nil)
 	m.tabs.contentWidth = contentWidth
 	sectionHeight := barTabHeight
 	if overflow {

@@ -1,0 +1,30 @@
+# End to end: import a Remote Desktop Manager JSON export through
+# Import/Export > Import from, save its passwords, and check that its RDP entry
+# becomes an RDP host with its Windows domain and folder.
+#
+#   make head
+#   XDG_CONFIG_HOME= MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/rdm_import_e2e.txt
+
+click "Import/Export"
+settle 300
+click "Import from"
+settle 400
+waitfor "Import sessions" 2000
+openfiles tools/e2e/fixtures/rdm_export.json
+click "Remote Desktop Manager"
+settle 800
+waitfor "Import saved passwords?" 3000
+expect text "2 new hosts" within 2000
+texts
+click "Save passwords"
+settle 1000
+waitfor "Imported" 3000
+expect text "Imported 2 hosts" within 2000
+expect text "2 passwords saved" within 2000
+texts
+click "Done"
+settle 500
+expect text "win-e2e" within 2000
+expect text "rdp://win.e2e.example:3390" within 2000
+expect text "ssh-e2e" within 2000
+texts

@@ -11,18 +11,21 @@ import (
 	"motty/internal/i18n"
 )
 
-// The Host tags group of Settings lists every tag the hosts use and the built-in
-// suggestions, so a tag that is no longer wanted can be renamed or taken off
-// every host at once instead of host by host. A built-in suggestion that is
-// deleted is remembered by its key, the same in every language, and stays out of
-// the host form's list until it is restored.
+// The Host tags group of Settings manages the tags: the ones added there, the
+// built-in suggestions and every tag the hosts use, so a tag is added, renamed
+// or taken off every host at once instead of host by host. A tag added here,
+// including the new name of a renamed suggestion, is suggested to every host
+// form until it is deleted, whether or not a host has it. A built-in suggestion
+// that is deleted or renamed away is remembered by its key, the same in every
+// language, and stays out of the host form's list; its name can be added back
+// as a tag of the user's own.
 
 var hostTagSettingsHits = tree.Feature("host-tag-settings")
 
 var (
-	hitHostTagRenameList  = tree.Sub(hostTagSettingsHits, tree.Name("rename")) // + tag index
-	hitHostTagDeleteList  = tree.Sub(hostTagSettingsHits, tree.Name("delete")) // + tag index
-	hitHostTagRestoreHits = tree.ID(hostTagSettingsHits, "restore")
+	hitHostTagAddHits    = tree.ID(hostTagSettingsHits, "add")
+	hitHostTagRenameList = tree.Sub(hostTagSettingsHits, tree.Name("rename")) // + tag index
+	hitHostTagDeleteList = tree.Sub(hostTagSettingsHits, tree.Name("delete")) // + tag index
 )
 
 // builtinHostTag is a tag the host form suggests before any host has one.
@@ -56,17 +59,33 @@ func normalizeHiddenHostTags(keys []string) []string {
 	return kept
 }
 
+// normalizeCustomHostTags keeps the names that are a tag, once each ignoring
+// case as the inventory does, in the order given.
+func normalizeCustomHostTags(names []string) []string {
+	var kept []string
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if !validHostTag(name) || slices.ContainsFunc(kept, func(kept string) bool { return strings.EqualFold(kept, name) }) {
+			continue
+		}
+		kept = append(kept, name)
+	}
+	return kept
+}
+
 // hostTagEntry is one tag of the inventory: its name as shown, how many hosts
-// carry it, and the key of the built-in suggestion it is, if it is one.
+// carry it, the key of the built-in suggestion it is, if it is one, and
+// whether the user added it in Settings.
 type hostTagEntry struct {
 	name    string
 	hosts   int
 	builtin string
+	custom  bool
 }
 
-// hostTagInventory lists the built-in suggestions still offered, then every
-// other tag in the order the hosts first use it. Tags differing only in case are
-// one tag, as they are in the host form.
+// hostTagInventory lists the built-in suggestions still offered, then the tags
+// added in Settings, then every other tag in the order the hosts first use it.
+// Tags differing only in case are one tag, as they are in the host form.
 func (state *State) hostTagInventory() []hostTagEntry {
 	var entries []hostTagEntry
 	find := func(name string) int {
@@ -75,6 +94,11 @@ func (state *State) hostTagInventory() []hostTagEntry {
 	for _, tag := range builtinHostTags {
 		if !slices.Contains(state.hiddenHostTags, tag.key) {
 			entries = append(entries, hostTagEntry{name: tag.name(state.language), builtin: tag.key})
+		}
+	}
+	for _, name := range state.customHostTags {
+		if find(name) < 0 {
+			entries = append(entries, hostTagEntry{name: name, custom: true})
 		}
 	}
 	for _, host := range state.hosts {
@@ -134,8 +158,27 @@ func (state *State) retagHosts(name, to string) int {
 	return count
 }
 
-// renameHostTag renames the tag on every host. It returns the text of an error
-// to show in the form, or "" when it is done.
+// addHostTag adds the tag to the host form's suggestions. It returns the text
+// of an error to show in the form, or "" when it is done.
+func (state *State) addHostTag(name string) string {
+	m := state.messages.HostTags
+	name = strings.TrimSpace(name)
+	if !validHostTag(name) {
+		return state.messages.ErrHostTagsInvalid
+	}
+	if slices.ContainsFunc(state.hostTagInventory(), func(entry hostTagEntry) bool { return strings.EqualFold(entry.name, name) }) {
+		return m.ErrExists
+	}
+	state.customHostTags = append(state.customHostTags, name)
+	state.status = fmt.Sprintf(m.StatusAddedFmt, name)
+	state.save()
+	return ""
+}
+
+// renameHostTag renames the tag on every host. A suggestion (a built-in one or
+// one added in Settings) stays a suggestion under its new name, so it is not
+// lost once no host has it. It returns the text of an error to show in the
+// form, or "" when it is done.
 func (state *State) renameHostTag(name, to string) string {
 	to = strings.TrimSpace(to)
 	if !validHostTag(to) {
@@ -147,8 +190,10 @@ func (state *State) renameHostTag(name, to string) string {
 	count := state.retagHosts(name, to)
 	// The suggestion now has another name: offering the old one beside it
 	// would bring back what was just renamed away.
-	if !strings.EqualFold(name, to) {
-		state.hideBuiltinHostTag(state.builtinHostTagKey(name))
+	key := state.builtinHostTagKey(name)
+	state.hideBuiltinHostTag(key)
+	if key != "" || slices.ContainsFunc(state.customHostTags, func(tag string) bool { return strings.EqualFold(tag, name) }) {
+		state.renameCustomHostTag(name, to)
 	}
 	if count > 0 {
 		state.hostDataChanged()
@@ -158,10 +203,30 @@ func (state *State) renameHostTag(name, to string) string {
 	return ""
 }
 
+// renameCustomHostTag gives the custom tag named from the name to, adding to
+// when from is a built-in suggestion; a name another custom tag has merges
+// the two, keeping the spelling already listed.
+func (state *State) renameCustomHostTag(from, to string) {
+	same := func(tag, name string) bool { return strings.EqualFold(tag, name) }
+	at := slices.IndexFunc(state.customHostTags, func(tag string) bool { return same(tag, from) })
+	if slices.ContainsFunc(state.customHostTags, func(tag string) bool { return same(tag, to) }) {
+		if at >= 0 {
+			state.customHostTags = slices.Delete(state.customHostTags, at, at+1)
+		}
+		return
+	}
+	if at >= 0 {
+		state.customHostTags[at] = to
+		return
+	}
+	state.customHostTags = append(state.customHostTags, to)
+}
+
 // deleteHostTag takes the tag off every host and stops suggesting it.
 func (state *State) deleteHostTag(name string) {
 	count := state.retagHosts(name, "")
 	state.hideBuiltinHostTag(state.builtinHostTagKey(name))
+	state.customHostTags = slices.DeleteFunc(state.customHostTags, func(tag string) bool { return strings.EqualFold(tag, name) })
 	if count > 0 {
 		state.hostDataChanged()
 	}
@@ -169,13 +234,14 @@ func (state *State) deleteHostTag(name string) {
 	state.save()
 }
 
-func (state *State) restoreBuiltinHostTags() {
-	if len(state.hiddenHostTags) == 0 {
-		return
-	}
-	state.hiddenHostTags = nil
-	state.status = state.messages.HostTags.StatusRestored
-	state.save()
+func (state *State) openAddHostTagForm() {
+	m := state.messages.HostTags
+	state.openForm(formDialog{
+		title: m.AddTitle, submit: m.Save,
+		run: func(state *State, form *formDialog) string {
+			return state.addHostTag(form.value(0))
+		},
+	}, formField{label: m.NameLabel})
 }
 
 func (state *State) openRenameHostTagForm(name string) {
@@ -185,7 +251,7 @@ func (state *State) openRenameHostTagForm(name string) {
 		run: func(state *State, form *formDialog) string {
 			return state.renameHostTag(name, form.value(0))
 		},
-	}, formField{label: m.RenameLabel, placeholder: name})
+	}, formField{label: m.NameLabel, placeholder: name})
 	form.set(0, name)
 }
 
@@ -198,8 +264,8 @@ func (state *State) askDeleteHostTag(entry hostTagEntry) {
 // in the inventory as it is now, so a press always acts on the row it was on.
 func (state *State) clickHostTagSettings(id gfx.ID) bool {
 	switch {
-	case id == hitHostTagRestoreHits:
-		state.restoreBuiltinHostTags()
+	case id == hitHostTagAddHits:
+		state.openAddHostTagForm()
 	case id.Scope() == hitHostTagRenameList, id.Scope() == hitHostTagDeleteList:
 		entries := state.hostTagInventory()
 		index := item(id)
@@ -207,9 +273,7 @@ func (state *State) clickHostTagSettings(id gfx.ID) bool {
 			return true
 		}
 		if id.Scope() == hitHostTagRenameList {
-			if entries[index].hosts > 0 {
-				state.openRenameHostTagForm(entries[index].name)
-			}
+			state.openRenameHostTagForm(entries[index].name)
 		} else {
 			state.askDeleteHostTag(entries[index])
 		}
@@ -224,9 +288,6 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 	m := state.messages.HostTags
 	entries := state.hostTagInventory()
 	page.group(m.Group, func() {
-		if len(entries) == 0 {
-			page.actionRow(m.Empty, m.EmptyDescription, true)
-		}
 		for index, entry := range entries {
 			uses := m.UsedByNone
 			if entry.hosts > 0 {
@@ -235,21 +296,17 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 			if entry.builtin != "" {
 				uses = m.BuiltIn + " · " + uses
 			}
-			// A suggestion no host has has nothing to rename: the new name would
-			// be on no host, and the suggestion would be gone.
 			page.actionRow(entry.name, uses, false,
-				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonOutline, Disabled: entry.hosts == 0},
+				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
 		}
-		if len(state.hiddenHostTags) > 0 {
-			names := make([]string, 0, len(state.hiddenHostTags))
-			for _, tag := range builtinHostTags {
-				if slices.Contains(state.hiddenHostTags, tag.key) {
-					names = append(names, tag.name(state.language))
-				}
-			}
-			page.actionRow(m.RestoreRow, fmt.Sprintf(m.RestoreFmt, strings.Join(names, ", ")), false,
-				components.ButtonAction{ID: hitHostTagRestoreHits, Label: m.Restore, Variant: components.ButtonOutline})
+		// The way to a tag no host has yet. With nothing listed, the row also
+		// says so; the tags the hosts have are edited on the hosts.
+		label := ""
+		if len(entries) == 0 {
+			label = m.Empty
 		}
+		page.actionRow(label, "", false,
+			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline})
 	})
 }

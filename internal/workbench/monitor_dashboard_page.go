@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -620,14 +619,19 @@ func (state *State) declareDashboardDialog(c ui.C) {
 		if e.page != page {
 			e.scroll = 0
 		}
-		groups, count, shown := state.dashboardPickerGroups()
-		countText := fmt.Sprintf(m.PickerCount, len(e.selected), shown, count)
-		if e.page == 1 {
-			countText = fmt.Sprintf(m.Selected, len(e.selected))
+		// The cards fill the body the dialog gives its content, less the list's
+		// scrollbar lane, so the last column never runs under the edge.
+		body := dialogContentRect(c.Canvas(), *c.Theme(), dialogViewport(c), 780, "", 0).Body
+		inner := max(body.Width-catalogBarGutter, 200)
+		columns := dashboardPickerColumns(inner - 12)
+		countText := fmt.Sprintf(m.Selected, len(e.selected))
+		if e.page == 0 {
+			state.ensureDashboardPicker(columns)
+			countText = fmt.Sprintf(m.PickerCount, len(e.selected), e.picker.shown, e.picker.total)
 		}
 		ui.Row(c).Height(32).Shrink(0).FillWidth().Items(ui.Center).Children(func() {
 			if e.page == 0 {
-				state.declareDashboardSelectMatches(c, groups)
+				state.declareDashboardSelectMatches(c)
 			}
 			ui.Spacer(c)
 			ui.Text(c, countText).FontSize(12).Color(state.pal.muted).Ellipsis()
@@ -635,8 +639,8 @@ func (state *State) declareDashboardDialog(c ui.C) {
 		if e.page == 0 {
 			e.nameField.declare(c, state, &e.name, dialogFieldSpec{ID: hitDashboardName, Label: m.Name, Placeholder: m.NamePlaceholder, Height: 64})
 			e.noteField.declare(c, state, &e.note, dialogFieldSpec{ID: hitDashboardNote, Label: m.Note, Placeholder: m.NotePlaceholder, Height: 64})
-			state.declareDashboardPickerFilters(c, groups)
-			state.declareDashboardPickerList(c, groups)
+			state.declareDashboardPickerFilters(c)
+			state.declareDashboardPickerList(c, (inner-float32(columns-1)*8)/float32(columns))
 		} else {
 			state.declareDashboardOrderMode(c)
 			state.declareDashboardOrderList(c)
@@ -658,17 +662,9 @@ func (state *State) declareDashboardDialog(c ui.C) {
 }
 
 // declareDashboardSelectMatches declares the scope-wide select-all checkbox.
-func (state *State) declareDashboardSelectMatches(c ui.C, groups []dashboardPickerGroup) {
-	e, m := &state.dashboard.editor, state.messages.Dashboard
-	total, selected := 0, 0
-	for _, group := range groups {
-		for _, host := range group.hosts {
-			total++
-			if slices.Contains(e.selected, host.CatalogID) {
-				selected++
-			}
-		}
-	}
+func (state *State) declareDashboardSelectMatches(c ui.C) {
+	p, m := &state.dashboard.editor.picker, state.messages.Dashboard
+	total, selected := p.matches, p.matchesChosen
 	full := total > 0 && selected == total
 	flag := state.pageFlag(full)
 	box := ui.Checkbox(c, flag, m.SelectMatches).Hit(hitDashboardSelectMatches, m.SelectMatches).
@@ -680,7 +676,7 @@ func (state *State) declareDashboardSelectMatches(c ui.C, groups []dashboardPick
 
 // declareDashboardPickerFilters declares the host search, group filter and
 // selected-only switch above the picker.
-func (state *State) declareDashboardPickerFilters(c ui.C, groups []dashboardPickerGroup) {
+func (state *State) declareDashboardPickerFilters(c ui.C) {
 	e, m := &state.dashboard.editor, state.messages.Dashboard
 	ui.Row(c).Height(36).Shrink(0).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		if !e.queryBound {
@@ -723,47 +719,79 @@ func (state *State) declareDashboardPickerFilters(c ui.C, groups []dashboardPick
 }
 
 // declareDashboardPickerList declares the grouped host cards as page
-// checkboxes in a scrolling flow.
-func (state *State) declareDashboardPickerList(c ui.C, groups []dashboardPickerGroup) {
-	e, m := &state.dashboard.editor, state.messages.Dashboard
-	inner := max(min(780, dialogViewport(c).Width-32)-2*c.Theme().Metrics.PadSurface, 200)
-	columns := dashboardPickerColumns(inner - 12)
-	cardW := (inner - float32(columns-1)*8) / float32(columns)
-	scroll := ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter)
-	if area := scroll.ScrollState(); area != nil {
-		if e.scroll != e.scrollSynced {
-			area.ScrollTo(e.scroll)
-			e.scrollSynced = e.scroll
-			c.Canvas().RequestFrame()
+// checkboxes in a virtual list: a header row per group and rows of cards, of
+// which only those on screen are declared.
+func (state *State) declareDashboardPickerList(c ui.C, cardW float32) {
+	e := &state.dashboard.editor
+	p := &e.picker
+	if !p.listInit {
+		p.listInit = true
+		p.list.Label = func(index int) string {
+			if index < 0 || index >= len(p.rows) {
+				return ""
+			}
+			row := p.rows[index]
+			switch {
+			case row.header != "":
+				return row.header
+			case len(row.hosts) > 0:
+				return row.hosts[0].Label
+			case len(row.missing) > 0:
+				return state.messages.Dashboard.Missing
+			}
+			return ""
+		}
+		p.list.Header = func(index int) bool {
+			return index >= 0 && index < len(p.rows) && p.rows[index].header != ""
 		}
 	}
-	scroll.Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			for _, group := range groups {
-				n := len(group.hosts) + len(group.missing)
-				ui.Textf(c, "%s  %d / %d", state.dashboardGroupLabel(group.name), n, group.total).
-					FontSize(12).Color(state.pal.muted).Weight(gfx.WeightMedium).Height(24).Shrink(0)
-				ui.Flow(c).Gap(8).Children(func() {
-					for _, host := range group.hosts {
-						state.declareDashboardHostChoice(c, host, hitDashboardHostList.At(int(host.ID)), slices.Contains(e.selected, host.CatalogID), false, cardW)
-					}
-					for _, at := range group.missing {
-						host, exists := state.dashboardHost(e.selected[at])
-						if !exists {
-							host = Host{Label: m.Missing, Address: e.selected[at]}
-						}
-						state.declareDashboardHostChoice(c, host, hitDashboardMissingList.At(at), true, true, cardW)
-					}
-				})
-			}
-		})
+	// The editor asks for its list's place only to take it back to the top,
+	// when a filter or the tab changes what it shows.
+	if e.scroll != e.scrollSynced {
+		p.list.ScrollTo(0, ui.ListStart)
+		e.scrollSynced = e.scroll
+	}
+	list := ui.List(c, &p.list, len(p.rows), func(row ui.ListRow) {
+		state.declareDashboardPickerRow(row, cardW)
+	}).Grow(1).Basis(0).MinHeight(0).Scrollbars().ScrollbarSize(catalogBarGutter).Label(state.messages.Dashboard.Hosts)
+	list.DrawOver(func(d *ui.DrawContext) {
+		e.bounds = d.Rect
+		area := list.ScrollState()
+		e.scroll = area.Offset
+		e.scrollSynced = area.Offset
+		e.content = area.Content
 	})
-	scroll.DrawOver(func(d *ui.DrawContext) {
-		e.bounds = scroll.Rect()
-		if area := scroll.ScrollState(); area != nil {
-			e.scroll = area.Offset
-			e.scrollSynced = area.Offset
-			e.content = area.Content
+}
+
+// declareDashboardPickerRow declares one row of the picker: a group header, or
+// the cards of a run of the group's hosts.
+func (state *State) declareDashboardPickerRow(row ui.ListRow, cardW float32) {
+	e, m := &state.dashboard.editor, state.messages.Dashboard
+	p := &e.picker
+	if row.Index < 0 || row.Index >= len(p.rows) {
+		return
+	}
+	entry := p.rows[row.Index]
+	if entry.header != "" {
+		// The header is opaque: while its group's cards scroll under it, they
+		// must not show through it.
+		row.Element.Height(28).PadY(2).Items(ui.Center).Background(row.C.Theme().Popover).Children(func() {
+			ui.Text(row.C, entry.header).FontSize(12).Color(state.pal.muted).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+		})
+		return
+	}
+	// The row holds the cards and the gap below them, so the list measures and
+	// scrolls by both.
+	row.Element.Height(44).Items(ui.Start).Gap(8).Children(func() {
+		for _, host := range entry.hosts {
+			state.declareDashboardHostChoice(row.C, host, hitDashboardHostList.At(int(host.ID)), p.chosen[host.CatalogID], false, cardW)
+		}
+		for _, at := range entry.missing {
+			host, exists := state.dashboardHost(e.selected[at])
+			if !exists {
+				host = Host{Label: m.Missing, Address: e.selected[at]}
+			}
+			state.declareDashboardHostChoice(row.C, host, hitDashboardMissingList.At(at), true, true, cardW)
 		}
 	})
 }

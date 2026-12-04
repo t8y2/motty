@@ -200,6 +200,8 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 		test.finish(hostTestFailed, m.ConnTooManyAuthAttempts)
 	case errors.Is(err, sshconn.ErrAuthFailed) && test.skipped > 0:
 		test.finish(hostTestReachable, m.HostTestKeyLocked)
+	case errors.Is(err, sshconn.ErrAuthFailed) && status.AgentErr != nil:
+		test.finish(hostTestFailed, m.ConnAgentNoKey)
 	case errors.Is(err, sshconn.ErrAuthFailed):
 		test.finish(hostTestFailed, m.ConnAuthFailed)
 	case err == nil:

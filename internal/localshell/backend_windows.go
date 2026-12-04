@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,8 +16,13 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"motty/internal/buildinfo"
 	"motty/internal/termsize"
 )
+
+// createProcessFn is windows.CreateProcess, replaceable in tests to exercise
+// Windows policy errors such as ERROR_ACCESS_DISABLED_BY_POLICY.
+var createProcessFn = windows.CreateProcess
 
 // setConsoleCtrlHandler is kernel32!SetConsoleCtrlHandler. x/sys does not wrap
 // it, and only the HandlerRoutine == NULL form is needed here.
@@ -44,12 +50,73 @@ func startBackend(config Config) (backend, error) {
 	if err := restoreCtrlC(); err != nil {
 		return backend{}, err
 	}
-	program := config.Shell
-	if program == "" {
-		program = defaultShell()
-	}
 	environment := userEnvironment()
+	candidates := launchCandidates(config)
+	var firstErr error
+	for i, program := range candidates {
+		attempt := config
+		if i > 0 {
+			attempt.Shell = program
+			attempt.Args = ArgsFor(program)
+			attempt.UserArgs = nil
+		}
+		b, err := startWindowsBackend(attempt, program, slices.Clone(environment))
+		if err == nil {
+			b.program = program
+			return b, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if !isLaunchRestricted(err) {
+			return backend{}, err
+		}
+	}
+	return backend{}, firstErr
+}
+
+// launchCandidates lists the shell executables startBackend tries in order.
+// When Config.Shell is empty, the platform's default shells are tried in order
+// (PowerShell 7, Windows PowerShell, CMD) so a policy-restricted PowerShell
+// falls back to CMD. When Config.Shell is set, only explicit FallbackShells
+// follow it.
+func launchCandidates(config Config) []string {
+	if config.Shell == "" {
+		return defaultShells()
+	}
+	candidates := appendUniqueShell(nil, config.Shell)
+	for _, fallback := range config.FallbackShells {
+		candidates = appendUniqueShell(candidates, fallback)
+	}
+	return candidates
+}
+
+// isLaunchRestricted reports whether Windows refused to start an executable
+// because of a system policy (AppLocker / Software Restriction Policies) or
+// file access restriction (issue #1992).
+func isLaunchRestricted(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DISABLED_BY_POLICY) ||
+		errors.Is(err, windows.ERROR_ACCESS_DISABLED_NO_SAFER_UI_BY_POLICY) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+func appendUniqueShell(list []string, program string) []string {
+	program = strings.TrimSpace(program)
+	if program == "" {
+		return list
+	}
+	cleaned := filepath.Clean(program)
+	for _, existing := range list {
+		if strings.EqualFold(filepath.Clean(existing), cleaned) {
+			return list
+		}
+	}
+	return append(list, program)
+}
+
+func startWindowsBackend(config Config, program string, environment []string) (backend, error) {
 	if distro, ok := WSLDistro(program); ok {
+		config.Integrated = config.DirectoryToken != "" && config.WSLScript != ""
 		var err error
 		if program, config, err = prepareWSL(config, distro, environmentValue(environment, "WSLENV")); err != nil {
 			return backend{}, err
@@ -118,7 +185,12 @@ func startBackend(config Config) (backend, error) {
 			return fail(err)
 		}
 	}
-	for _, entry := range append([]string{"TERM=xterm-256color", "COLORTERM=truecolor"}, config.Env...) {
+	for _, entry := range append([]string{
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"TERM_PROGRAM=" + buildinfo.TerminalProgram,
+		"TERM_PROGRAM_VERSION=" + buildinfo.Version,
+	}, config.Env...) {
 		key, _, _ := strings.Cut(entry, "=")
 		// Windows environment names are case-insensitive. An overridden PROMPT
 		// must replace the inherited entry, rather than create ambiguous twins.
@@ -136,7 +208,7 @@ func startBackend(config Config) (backend, error) {
 		return fail(err)
 	}
 	var process windows.ProcessInformation
-	if err := windows.CreateProcess(nil, commandLine, nil, nil, false,
+	if err := createProcessFn(nil, commandLine, nil, nil, false,
 		windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT,
 		&block[0], directory, &startup.StartupInfo, &process); err != nil {
 		return fail(fmt.Errorf("localshell: start %s: %w", program, err))
@@ -178,6 +250,7 @@ func startBackend(config Config) (backend, error) {
 	}
 	return backend{
 		io:         &consoleIO{reader: reader, closeReader: closeReader, output: output, input: input, closeConsole: closeConsole},
+		integrated: config.Integrated,
 		foreground: func() ([]string, bool) { return windowsForeground(shellPID, shellCreated) },
 		// ConPTY sizes its console in cells only: Windows' console API has no
 		// pixel size to carry, so the size's pixel fields stop here.
@@ -233,24 +306,38 @@ func (stream *consoleIO) Close() error {
 	return stream.output.Close()
 }
 
+// defaultShells lists the platform default shells in preference order:
+// PowerShell 7 (PATH or Store alias, issue #750), Windows PowerShell, then the
+// command interpreter.
+func defaultShells() []string {
+	var shells []string
+	if path, err := exec.LookPath("pwsh.exe"); err == nil {
+		shells = appendUniqueShell(shells, path)
+	}
+	if store := storePowerShell(); store != "" {
+		shells = appendUniqueShell(shells, store)
+	}
+	if path, err := exec.LookPath("powershell.exe"); err == nil {
+		shells = appendUniqueShell(shells, path)
+	}
+	if comspec := os.Getenv("COMSPEC"); comspec != "" {
+		shells = appendUniqueShell(shells, comspec)
+	}
+	if path, err := exec.LookPath("cmd.exe"); err == nil {
+		shells = appendUniqueShell(shells, path)
+	}
+	if len(shells) == 0 {
+		shells = append(shells, "cmd.exe")
+	}
+	return shells
+}
+
 // defaultShell is PowerShell when it is installed, else the command interpreter.
 // A Store package is not on PATH for a process that did not receive its alias
 // directory, so it is checked by its own location before Windows PowerShell
 // (issue #750).
 func defaultShell() string {
-	if path, err := exec.LookPath("pwsh.exe"); err == nil {
-		return path
-	}
-	if store := storePowerShell(); store != "" {
-		return store
-	}
-	if path, err := exec.LookPath("powershell.exe"); err == nil {
-		return path
-	}
-	if comspec := os.Getenv("COMSPEC"); comspec != "" {
-		return comspec
-	}
-	return "cmd.exe"
+	return defaultShells()[0]
 }
 
 // userEnvironment is the environment a program started from the desktop gets

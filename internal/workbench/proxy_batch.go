@@ -277,7 +277,9 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 			ui.Column(c).FillWidth().Gap(6).MarginSides(0, 0, 10, 0).Children(func() {
 				ui.Text(c, messages.ProxyFieldJump).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
 				before := dialog.jumpID
-				ui.Combobox(c, &dialog.jumpID, state.proxyBatchJumpChoices(), state.proxyBatchJumpName, messages.ProxyFieldJump).
+				jumpChoices := state.proxyBatchJumpChoices()
+				ui.Combobox(c, &dialog.jumpID, jumpChoices, state.hostPickerName, messages.ProxyFieldJump).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(jumpChoices[i]) }).
 					FillWidth().Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches)
 				if dialog.jumpID != before {
 					delete(dialog.selected, dialog.jumpID)
@@ -331,9 +333,13 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 							box.Disabled(true)
 						}
 
-						// 主机名与地址
+						// 主机名、分组与地址
 						ui.Text(c, cand.Host.Label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 4, 0, 4)
-						ui.Text(c, cand.Host.Address).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1)
+						detail := cand.Host.Address
+						if group := strings.TrimSpace(cand.Host.Group); group != "" {
+							detail = group + " · " + detail
+						}
+						ui.Text(c, detail).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1).Ellipsis()
 
 						// 胶囊徽章（Badge / Pill 风格）
 						if cand.Cycle {
@@ -388,16 +394,6 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 			c.After(func() { state.submitProxyBatchAssociate() })
 		}
 	})
-}
-
-// proxyBatchJumpName is how the jump host picker names a host: its label and, so a
-// search by address finds it, its address.
-func (state *State) proxyBatchJumpName(id uint32) string {
-	host, ok := state.hostByID(id)
-	if !ok {
-		return ""
-	}
-	return host.Label + " · " + host.Address
 }
 
 // clickProxyBatchDialog 处理批量弹窗点击事件

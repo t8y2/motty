@@ -14,11 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/keymap"
+	"motty/internal/highlight"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/ui"
 )
 
 func TestRemoteLogsWithCommandsBar(t *testing.T) {
@@ -590,6 +592,120 @@ func TestClosingSSHBrowserKeepsRemoteLogsRunning(t *testing.T) {
 	state.clickTabMenu(hitTabMenuBrowserClose)
 	if canceled {
 		t.Fatal("closing the SSH browser stopped the log stream")
+	}
+}
+
+func TestRemoteLogOutputAppliesConfiguredKeywordRules(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	custom := highlight.RGB(0x93, 0x46, 0xd2)
+	state.highlighting.rules = []highlightRule{
+		{Pattern: "pay[0-9]+", Regex: true, Color: custom},
+		{Pattern: "pay", Color: highlight.Green},
+		{Pattern: "应答", Color: highlight.Cyan},
+		{Pattern: "界", Color: highlight.Blue, Off: true},
+		{Pattern: "\u0301", Color: highlight.Blue},
+	}
+	state.recompileHighlights()
+	view := &remoteLogView{buffer: &remoteLogBuffer{}, scroll: &ui.ScrollState{Viewport: 200}}
+	view.buffer.append([]byte("hidden"))
+	view.query.SetText("pay")
+	line := "界PaY12应答 WARN"
+	view.buffer.append([]byte(line))
+	var canvas gfx.Canvas
+	cell, _ := canvas.MonoCellSize(metrics.FontSizeM, gfx.MonoSystem)
+	d := ui.DrawContext{Canvas: &canvas, Rect: gfx.Rect{Width: remoteLogTextInset + 5.1*cell, Height: 200}}
+	paint := func() {
+		canvas.Reset()
+		view.buffer.snapshot(&view.snapshot)
+		view.updateMatches()
+		state.drawRemoteLogOutput(&d, view)
+	}
+	check := func(value string, color gfx.Color, column, row int) {
+		t.Helper()
+		for _, label := range canvas.Texts() {
+			if label.Bounds.X < remoteLogTextLeft || label.Value != value {
+				continue
+			}
+			if label.Style.Color == color && math.Abs(float64(label.Bounds.X-remoteLogTextLeft-float32(column)*cell)) < 0.1 && label.Bounds.Y == float32(row)*remoteLogRowHeight {
+				return
+			}
+		}
+		t.Errorf("missing %q at cell %d, row %d in color %+v", value, column, row, color)
+	}
+	paint()
+	check("界", state.pal.warning, 0, 0)
+	check("PaY", state.ruleColor(custom), 2, 0)
+	check("12", state.ruleColor(custom), 0, 1)
+	check("应", state.ruleColor(highlight.Cyan), 2, 1)
+	check("答", state.ruleColor(highlight.Cyan), 0, 2)
+	from, _ := view.selectionPoint(gfx.Point{X: view.textOrigin.X + 2*cell, Y: view.textOrigin.Y})
+	to, _ := view.selectionPoint(gfx.Point{X: view.textOrigin.X + 2*cell, Y: view.textOrigin.Y + 2*remoteLogRowHeight})
+	view.selection.Select(from, to)
+	if copied, ok := view.selectedText(); !ok || copied != "PaY12应答" {
+		t.Fatalf("copied a colored, wrapped match: %q", copied)
+	}
+	view.buffer.append([]byte("pay73"))
+	view.buffer.append([]byte("PAY e\u0301"))
+	paint()
+	check("pay73", state.ruleColor(custom), 0, 4)
+	check("e\u0301", state.ruleColor(highlight.Blue), 4, 5)
+	// The shipped presets apply as they do in the terminal: WARN takes the
+	// warning preset's color, the rest of the line keeps its severity color.
+	state.highlighting.rules = defaultHighlightRules()
+	state.recompileHighlights()
+	paint()
+	var shipped highlight.Color
+	for _, rule := range state.highlighting.rules {
+		if rule.Preset == "warning" {
+			shipped = rule.Color
+		}
+	}
+	check("界PaY", state.pal.warning, 0, 0)
+	check("答 ", state.pal.warning, 0, 2)
+	check("WA", state.ruleColor(shipped), 3, 2)
+	check("RN", state.ruleColor(shipped), 0, 3)
+	for i, rule := range state.highlighting.rules {
+		if rule.Preset == "warning" {
+			state.highlighting.rules[i].Color = custom
+		}
+	}
+	state.recompileHighlights()
+	paint()
+	check("WA", state.ruleColor(custom), 3, 2)
+	check("RN", state.ruleColor(custom), 0, 3)
+	state.setHighlighting(false)
+	paint()
+	check("界PaY", state.pal.warning, 0, 0)
+	check("pay73", state.pal.termFG, 0, 4)
+}
+
+func TestUnwrappedRemoteLogOnlyDrawsVisibleKeywordText(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	prefix := "界e\u0301"
+	row := prefix + strings.Repeat("x", remoteLogLineLimit-len(prefix)-1) + "Z"
+	marks := make([]highlight.Color, len(row))
+	for i := range marks {
+		marks[i] = highlight.Blue
+	}
+	marks[len(row)-1] = highlight.Green
+	for _, tc := range []struct {
+		width float32
+		want  string
+	}{{45, prefix + "xx"}, {0, ""}} { // the second x is partially visible at 45
+		var canvas gfx.Canvas
+		state.drawLogKeywords(&canvas, gfx.Rect{Width: tc.width, Height: remoteLogRowHeight}, gfx.TextStyle{Size: metrics.FontSizeM, Mono: true}, row, marks, 10)
+		var visible strings.Builder
+		for _, label := range canvas.Texts() {
+			if label.Bounds.X >= tc.width {
+				t.Fatalf("submitted a %d-byte label at x=%g beyond width %g", len(label.Value), label.Bounds.X, tc.width)
+			}
+			visible.WriteString(label.Value)
+		}
+		if got := visible.String(); got != tc.want {
+			t.Fatalf("width %g painted %d bytes, want %q", tc.width, len(got), tc.want)
+		}
 	}
 }
 

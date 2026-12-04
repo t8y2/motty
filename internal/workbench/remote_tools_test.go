@@ -234,7 +234,7 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	// The engine probe names the container CLI: its chain prints the name
 	// instead of running a subcommand, so it is matched on that print rather
 	// than on the wrapper every container command shares.
-	case command == "motty-container-runtime", strings.Contains(command, "; then printf 'docker\\n';"):
+	case command == "motty-container-runtime", strings.HasPrefix(command, "# motty-container-runtime"):
 		return []byte("docker\n"), nil
 	case strings.HasPrefix(command, "kill -"), strings.HasPrefix(command, "renice "), strings.Contains(command, "docker "):
 		for fragment, err := range server.failures {
@@ -302,6 +302,37 @@ func openRemoteToolsDialog(t *testing.T) (*State, *remoteServer, *fakeShell) {
 	}
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	return state, server, shell
+}
+
+// openRemoteToolsOnProcesses opens the dialog on its process tab, so a test can
+// watch the first visit to a Docker tab.
+func openRemoteToolsOnProcesses(t *testing.T) (*State, *remoteServer) {
+	t.Helper()
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteToolsTab(session, remoteProcesses, true)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	return state, server
+}
+
+func TestNetworkTableListsTheSubnetBesideEachName(t *testing.T) {
+	state, _, _ := openRemoteToolsDialog(t)
+	state.remote.tab = remoteNetworks
+	state.remote.resources = []remotetools.Resource{
+		{Key: "21ac7f25775c", Cells: []string{"bridge", "172.17.0.0/16", "21ac7f25775c", "bridge", "local"}},
+		{Key: "efa8b6418c02", Cells: []string{"host", "", "efa8b6418c02", "host", "local"}},
+	}
+	state.rebuildRemoteRows()
+	canvas := remoteToolsPaint(t, state)
+	view := &state.remote
+	if view.tableCount != 5 || view.tableHeadings[1] != state.messages.Tools.RemoteColSubnet || view.rows[0].cells[1] != "172.17.0.0/16" {
+		t.Fatalf("network table: count %d, headings %q, first row %+v", view.tableCount, view.tableHeadings, view.rows[0])
+	}
+	if !remoteCanvasHasText(canvas, "172.17.0.0/16") {
+		t.Fatal("the painted network row has no subnet")
+	}
 }
 
 func TestRemoteToolsListProcessesOnceAndNeverPoll(t *testing.T) {
@@ -435,13 +466,15 @@ func TestRemoteToolsManageContainers(t *testing.T) {
 	listed := server.ranPart("docker ps")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	if state.remote.rows[0].cells[0] != "web" || server.ranPart("docker ps") != listed+1 {
+	// The tab was read when the dialog opened; switching back shows it rather
+	// than listing the containers again.
+	if state.remote.rows[0].cells[0] != "web" || server.ranPart("docker ps") != listed {
 		t.Fatalf("rows %+v", state.remote.rows)
 	}
 	selectRemoteToolsRow(state, 1) // old-job, stopped
 	clickRemoteToolsAction(t, state, hitRemoteStart)
 	waitFor(t, state, func() bool {
-		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == listed+2
+		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == listed+1
 	})
 
 	clickRemoteToolsAction(t, state, hitRemoteRemove)
@@ -589,9 +622,11 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 }
 
 func TestRemoteToolsExplainWhyThereIsNothingToShow(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	server.failures["docker ps"] = errors.New("exit status 127")
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{"docker ps": errors.New("exit status 127")}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteTools(session)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if !state.remote.failed || state.remote.status != state.messages.Tools.RemoteErrNoDocker || len(state.remote.rows) != 0 {
 		t.Fatalf("status %q, rows %d", state.remote.status, len(state.remote.rows))
@@ -889,9 +924,10 @@ func TestRemoteToolsOpensOnTheContainersTab(t *testing.T) {
 
 func TestRemoteToolsOfferSudoWhenTheDockerSocketRefusesTheUser(t *testing.T) {
 	state, server, _ := openRemoteToolsDialog(t)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	server.failures["docker ps"] = errors.New("exit status 1")
 	server.psFailureOutput = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock\n"
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state.refreshRemoteToolsExplicit()
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if !state.remote.failed || !state.remote.needsPrivilege || state.remote.noDocker {
 		t.Fatalf("failed %v, needsPrivilege %v, noDocker %v", state.remote.failed, state.remote.needsPrivilege, state.remote.noDocker)
@@ -901,5 +937,62 @@ func TestRemoteToolsOfferSudoWhenTheDockerSocketRefusesTheUser(t *testing.T) {
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	if state.remote.needsPrivilege || !state.remote.noDocker {
 		t.Fatalf("a missing docker kept the privilege offer: %v", state.remote.needsPrivilege)
+	}
+}
+
+// One containers read is one engine probe: the listing and its usage sample
+// share the engine that answered instead of running the discovery chain again.
+func TestRemoteToolsReadsContainersWithOneEngineProbe(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteTools(session)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	probes := server.countCommands(func(command string) bool {
+		return strings.HasPrefix(command, "# motty-container-runtime")
+	})
+	if probes != 1 {
+		t.Fatalf("%d engine probes for one containers read: %q", probes, server.commands)
+	}
+	if server.ranPart("docker ps") != 1 || server.ranPart("docker stats") != 1 {
+		t.Fatalf("containers read commands: %q", server.commands)
+	}
+}
+
+// Switching tabs shows what the tab listed before; it does not read the server
+// again. Refresh and auto refresh are the ways to read it again.
+func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
+	state, server, _ := openRemoteToolsDialog(t)
+	containers := server.ranPart("docker ps")
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	if state.remote.loading || len(state.remote.rows) != 2 {
+		t.Fatalf("the previous containers listing was not shown: loading=%v rows=%d", state.remote.loading, len(state.remote.rows))
+	}
+	if server.ranPart("docker ps") != containers {
+		t.Fatal("switching back listed the containers again")
+	}
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	images := server.ranPart("docker images")
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	if state.remote.loading || len(state.remote.rows) != 2 || server.ranPart("docker ps") != containers {
+		t.Fatalf("containers were read again: loading=%v rows=%d commands=%q", state.remote.loading, len(state.remote.rows), server.commands)
+	}
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
+	if state.remote.loading || server.ranPart("docker images") != images {
+		t.Fatalf("images were read again: loading=%v commands=%q", state.remote.loading, server.commands)
+	}
+}
+
+// Refresh is what reads a cached tab again.
+func TestRemoteToolsRefreshReadsTheCachedTabAgain(t *testing.T) {
+	state, server, _ := openRemoteToolsDialog(t)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	containers := server.ranPart("docker ps")
+	state.refreshRemoteToolsExplicit()
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if server.ranPart("docker ps") != containers+1 {
+		t.Fatalf("refresh did not read the tab: %q", server.commands)
 	}
 }

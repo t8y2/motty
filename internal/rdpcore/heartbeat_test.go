@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"motty/internal/rdpcore/protocol/egfx"
+	"motty/internal/rdpcore/protocol/orders"
 	"motty/internal/rdpcore/protocol/tpkt"
 )
 
-// newHeartbeatClient is a client whose connection is a pipe: nothing arrives
-// from it unless a test says so, and every PDU it writes is handed to packets.
-func newHeartbeatClient(t *testing.T, timeout time.Duration) (*Client, <-chan []byte) {
+// newConnectedPipeClient is a connected client backed by an in-memory pipe whose
+// written PDUs can be observed from packets.
+func newConnectedPipeClient(t *testing.T) (*Client, <-chan []byte) {
 	t.Helper()
 	server, conn := net.Pipe()
 	t.Cleanup(func() {
@@ -26,7 +27,7 @@ func newHeartbeatClient(t *testing.T, timeout time.Duration) (*Client, <-chan []
 	})
 	log := slog.New(slog.DiscardHandler)
 	client := &Client{
-		opts:          &Options{HeartbeatTimeout: timeout},
+		opts:          &Options{},
 		log:           log,
 		done:          make(chan struct{}),
 		tpktConn:      tpkt.NewConn(conn, log),
@@ -62,71 +63,28 @@ func expectPacket(t *testing.T, packets <-chan []byte, what string) {
 	}
 }
 
-// A hidden desktop tells the server not to send picture updates, so the server
-// may go silent indefinitely; that silence must not end the connection. Once
-// the picture is visible again the heartbeat measures silence again, and the
-// repaint the server then owes proves the link.
-func TestHeartbeatWaitsWhileOutputIsSuppressed(t *testing.T) {
-	client, _ := newHeartbeatClient(t, 500*time.Millisecond)
-	ended := make(chan error, 1)
-	client.OnDisconnect(func(err error) { ended <- err })
-
-	if err := client.SetOutputSuppressed(true); err != nil {
-		t.Fatalf("suppress output: %v", err)
-	}
-	// The server has not been heard from since long before it was suppressed.
-	client.lastReceived.Store(time.Now().Add(-time.Hour).UnixNano())
-	go client.heartbeatLoop()
-
-	select {
-	case err := <-ended:
-		t.Fatalf("silence while output was suppressed ended the connection: %v", err)
-	case <-time.After(2 * time.Second): // several heartbeat intervals
-	}
-
-	if err := client.SetOutputSuppressed(false); err != nil {
-		t.Fatalf("resume output: %v", err)
-	}
-	select {
-	case err := <-ended:
-		t.Fatalf("resuming output ended the connection before the server could repaint: %v", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	select {
-	case err := <-ended:
-		if !errors.Is(err, ErrHeartbeatTimeout) {
-			t.Fatalf("silence after output resumed ended the connection with %v, want a heartbeat timeout", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("silence after output resumed did not end the connection")
-	}
-}
-
-// The keepalive exists to measure the link, and a suppressed server must not
-// answer it: sending one would be work with nothing to prove.
-func TestKeepAlivePausesWhileOutputIsSuppressed(t *testing.T) {
-	client, packets := newHeartbeatClient(t, time.Hour)
+func TestSetOutputSuppressedToggles(t *testing.T) {
+	client, packets := newConnectedPipeClient(t)
 
 	if err := client.SetOutputSuppressed(true); err != nil {
 		t.Fatalf("suppress output: %v", err)
 	}
 	expectPacket(t, packets, "suppress output")
 
-	client.sendKeepAlive()
-	select {
-	case got := <-packets:
-		t.Fatalf("a suppressed connection still sent %d bytes of keepalive", len(got))
-	case <-time.After(100 * time.Millisecond):
-	}
-
 	if err := client.SetOutputSuppressed(false); err != nil {
 		t.Fatalf("resume output: %v", err)
 	}
 	expectPacket(t, packets, "resume output")
+}
 
-	client.sendKeepAlive()
-	expectPacket(t, packets, "keepalive after output resumed")
+func TestMemBltCacheMissRequestsRefresh(t *testing.T) {
+	client, packets := newConnectedPipeClient(t)
+	client.logPdu = slog.New(slog.DiscardHandler)
+	client.executeMemBlt(&orders.MemBltState{
+		CacheID: 0, CacheIndex: 7,
+		Left: 10, Top: 20, Width: 30, Height: 40,
+	})
+	expectPacket(t, packets, "bitmap cache miss refresh")
 }
 
 // egfxAckGoroutines counts the graphics handlers' acknowledgement goroutines
