@@ -26,6 +26,7 @@ import (
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/configstore"
+	"motty/internal/otp"
 	"motty/internal/vault"
 )
 
@@ -48,9 +49,16 @@ type agentServer struct {
 	stallSFTP      chan struct{}
 	commandHandler func(ssh.Channel, string, <-chan struct{})
 	refuseSFTP     bool
+	// challenge, when set, is the keyboard-interactive login in place of the
+	// password callback.
+	challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 }
 
 func startAgentServer(t *testing.T) *agentServer {
+	return startAgentServerWith(t, nil)
+}
+
+func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)) *agentServer {
 	t.Helper()
 	_, private, err := newTestEd25519()
 	if err != nil {
@@ -66,7 +74,7 @@ func startAgentServer(t *testing.T) *agentServer {
 	}
 	server := &agentServer{
 		listener: listener, hostKey: signer, password: "pw", root: t.TempDir(),
-		port: uint16(listener.Addr().(*net.TCPAddr).Port),
+		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge,
 	}
 	server.group.Add(1)
 	go func() {
@@ -102,6 +110,9 @@ func (server *agentServer) handle(raw net.Conn) {
 			}
 			return nil, os.ErrPermission
 		},
+	}
+	if server.challenge != nil {
+		config.KeyboardInteractiveCallback = server.challenge
 	}
 	config.AddHostKey(server.hostKey)
 	conn, channels, requests, err := ssh.NewServerConn(raw, config)
@@ -597,6 +608,61 @@ func TestAgentSignsInWithTheSavedPasswordAndKeepsOneConnection(t *testing.T) {
 	}
 	if connections, _ := world.server.counts(); connections != 1 {
 		t.Fatalf("two calls used %d connections", connections)
+	}
+}
+
+func TestAgentAnswersAOneTimeCodeFromTheSavedSecret(t *testing.T) {
+	// The RFC 6238 test key with a long period, so the code cannot roll over
+	// between the server and the agent while the test runs.
+	secret, err := otp.Parse(testOTPSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret.Period = 3600
+	code := secret.Code(time.Now())
+
+	server := startAgentServerWith(t, func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		replies, err := ask("", "", []string{"Verification code: "}, []bool{false})
+		if err != nil {
+			return nil, err
+		}
+		if len(replies) != 1 || replies[0] != code {
+			return nil, os.ErrPermission
+		}
+		return nil, nil
+	})
+
+	dir := t.TempDir()
+	world := &agentWorld{t: t, server: server, dir: dir, keys: &memKeys{}}
+	world.options = AgentOptions{
+		KnownHostsPath: filepath.Join(dir, "known_hosts"),
+		StatePath:      filepath.Join(dir, "config.db"),
+		AIDatabasePath: filepath.Join(dir, "ai.db"),
+		VaultPath:      filepath.Join(dir, "vault.json"),
+		Keystore:       world.keys,
+		Idle:           time.Minute,
+	}
+	world.trust(server.hostKey)
+	host := Host{
+		ID: 1, CatalogID: "host_otp", Label: "otp", Address: "127.0.0.1", Port: server.port, User: "ops",
+		Protocol: protocolSSH, Auth: authPassword,
+	}
+	world.catalog = hostCatalog{
+		hosts: []Host{host}, systemUser: "tester", connectionTimeout: 5 * time.Second,
+		agentHosts: map[string]bool{"host_otp": true},
+	}
+	saved, err := vault.Open(world.options.VaultPath, world.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.Set(hostSecretName(host.CatalogID, hostOTPPart), secret.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := world.backend()
+	result, err := backend.Exec(context.Background(), tools.TerminalExecArgs{Session: "host_otp", Command: "echo hello"})
+	if err != nil || result.Output != "hello\n" {
+		t.Fatalf("one-time code login: %+v, %v", result, err)
 	}
 }
 
