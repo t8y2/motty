@@ -12,15 +12,15 @@ type BufferPosition struct {
 	Column int
 }
 
-// SearchMatch is one case-insensitive literal match. End is exclusive. A match
+// SearchMatch is one literal match. End is exclusive. A match
 // may cross rows only where the terminal soft-wrapped them.
 type SearchMatch struct {
 	Start BufferPosition
 	End   BufferPosition
 }
 
-// Search finds query in retained terminal text, reusing dst. At most limit
-// matches are retained; truncated reports that more existed. Empty queries,
+// Search finds case-insensitive matches in retained terminal text, reusing dst.
+// At most limit matches are retained; truncated reports that more existed. Empty queries,
 // nonpositive limits and queries containing a line break return no matches.
 func (t *Terminal) Search(dst []SearchMatch, query string, limit int) ([]SearchMatch, bool) {
 	dst = dst[:0]
@@ -28,7 +28,7 @@ func (t *Terminal) Search(dst []SearchMatch, query string, limit int) ([]SearchM
 		return dst, false
 	}
 	truncated := false
-	t.search(query, func(match SearchMatch) {
+	t.search(query, 0, t.bufferLineCount(), false, func(match SearchMatch) {
 		if len(dst) < limit {
 			dst = append(dst, match)
 		} else {
@@ -38,8 +38,8 @@ func (t *Terminal) Search(dst []SearchMatch, query string, limit int) ([]SearchM
 	return dst, truncated
 }
 
-// SearchFrom retains up to limit matches in search order from line, wrapping
-// once. Results are returned in buffer order, with the first match's index.
+// SearchFrom retains up to limit case-insensitive matches in search order from
+// line, wrapping once. Results are returned in buffer order with the first index.
 // A match that spans the starting line is eligible in either direction.
 func (t *Terminal) SearchFrom(dst []SearchMatch, query string, limit, line int, backward bool) ([]SearchMatch, int, bool) {
 	dst = dst[:0]
@@ -50,7 +50,7 @@ func (t *Terminal) SearchFrom(dst []SearchMatch, query string, limit, line int, 
 	var before, after searchWindow
 	before.matches = dst
 	total := 0
-	t.search(query, func(match SearchMatch) {
+	t.search(query, 0, t.bufferLineCount(), false, func(match SearchMatch) {
 		total++
 		earlier := match.End.Line < line
 		if backward {
@@ -82,6 +82,15 @@ func (t *Terminal) SearchFrom(dst []SearchMatch, query string, limit, line int, 
 	return append(lo, hi...), first, total > limit
 }
 
+// SearchView finds case-sensitive matches in the visible rows, reusing dst.
+func (t *Terminal) SearchView(dst []SearchMatch, query string) []SearchMatch {
+	dst = dst[:0]
+	t.search(query, t.ViewLine(0), t.ViewLine(t.rows-1)+1, true, func(match SearchMatch) {
+		dst = append(dst, match)
+	})
+	return dst
+}
+
 type searchWindow struct {
 	matches []SearchMatch
 	next    int
@@ -106,7 +115,8 @@ func (w searchWindow) ordered() []SearchMatch {
 	return w.matches
 }
 
-func (t *Terminal) search(query string, add func(SearchMatch)) {
+// search scans a half-open buffer line range for literal matches.
+func (t *Terminal) search(query string, first, last int, matchCase bool, add func(SearchMatch)) {
 	if query == "" {
 		return
 	}
@@ -115,14 +125,18 @@ func (t *Terminal) search(query string, add func(SearchMatch)) {
 		if value == '\r' || value == '\n' {
 			return
 		}
-		needle[index] = unicode.ToLower(value)
+		if !matchCase {
+			needle[index] = unicode.ToLower(value)
+		}
 	}
 	prefix := searchPrefix(needle)
 	starts := make([]BufferPosition, len(needle))
 	matched, emitted := 0, 0
 
 	emit := func(value rune, start, end BufferPosition) {
-		value = unicode.ToLower(value)
+		if !matchCase {
+			value = unicode.ToLower(value)
+		}
 		for matched > 0 && needle[matched] != value {
 			matched = prefix[matched-1]
 		}
@@ -138,7 +152,7 @@ func (t *Terminal) search(query string, add func(SearchMatch)) {
 		matched = prefix[matched-1]
 	}
 
-	for lineIndex := 0; lineIndex < t.bufferLineCount(); lineIndex++ {
+	for lineIndex := first; lineIndex < last; lineIndex++ {
 		line := t.bufferLine(lineIndex)
 		used := retainedLineUsedCells(line)
 		mark := 0

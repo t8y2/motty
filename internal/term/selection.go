@@ -41,6 +41,17 @@ func (t *Terminal) SelectedText(anchor, focus Position) string {
 // hard line endings remain newlines, and blanks past the end of the text are
 // dropped.
 func (t *Terminal) SelectedRange(anchor, focus Point) string {
+	return t.selectedRange(anchor, focus, true)
+}
+
+// SelectedDisplayRange reads a selection as visible text, expanding tabs to
+// their occupied cells so it can be matched against the terminal grid.
+func (t *Terminal) SelectedDisplayRange(anchor, focus Point) string {
+	return t.selectedRange(anchor, focus, false)
+}
+
+// selectedRange reads a linear selection, optionally reconstructing tabs.
+func (t *Terminal) selectedRange(anchor, focus Point, preserveTabs bool) string {
 	base, count := t.lineBase(), uint64(t.bufferLineCount())
 	if count == 0 {
 		return ""
@@ -50,7 +61,7 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 		anchor, focus = focus, anchor
 	}
 
-	result := selectionText{preserveTabs: true}
+	result := selectionText{preserveTabs: preserveTabs}
 	result.Grow(int(min(focus.Line-anchor.Line+1, 1<<16)) * (t.cols + 1))
 	for line := anchor.Line; line <= focus.Line; line++ {
 		from, to := 0, t.cols-1
@@ -70,7 +81,8 @@ func (t *Terminal) SelectedRange(anchor, focus Point) string {
 			result.writeThrough(row, from, t.wrapEnd(row, next))
 			continue
 		}
-		result.writeCells(row, from, to)
+		// Keep selected tab cells at the end even when emitting them as spaces.
+		result.writeRange(row, from, selectedRowEnd(row, from, to, true))
 		if line < focus.Line {
 			result.flushPartialTab()
 			result.WriteByte('\n')
