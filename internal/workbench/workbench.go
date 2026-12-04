@@ -3918,6 +3918,21 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	// A serial device is one console, not one connection per tab: two sessions
+	// on it each read part of what the device sends, so the tab in front can sit
+	// blank while an older, hidden one takes the output. Opening the host again
+	// returns to the tab already on the device; an explicit new tab or another
+	// program is then refused by the port itself.
+	if host.Protocol == protocolSerial && state.pendingPane == 0 {
+		if existing := state.sessionOnSerialDevice(host.Address); existing != nil {
+			if state.ActivatePane(existing.ID) {
+				state.pendingFocus = state.activeTerminalFocusHit()
+				state.status = state.messages.StatusReused + existing.Title
+				state.save()
+				return existing
+			}
+		}
+	}
 	address := state.sessionAddress(host)
 	// "All hosts" on an empty pane leaves a target for the next connection.
 	if !state.startupReuse || state.pendingPane != 0 {
@@ -3991,6 +4006,28 @@ func (state *State) openHostSession(host Host) *Session {
 	state.pendingFocus = state.activeTerminalFocusHit()
 	state.save()
 	return existing
+}
+
+// sessionOnSerialDevice is the session that already holds device, whether it is
+// still dialing or connected. A line is one console: a second session on it
+// would read part of what the device sends, so the first tab would go silent
+// while an older, hidden one took the bytes. A session that ended or failed no
+// longer holds the line and does not count.
+func (state *State) sessionOnSerialDevice(device string) *Session {
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.containerCommand != "" || session.host.Protocol != protocolSerial || session.Address != device {
+			continue
+		}
+		if session.disconnected || session.term == nil || session.term.ended {
+			continue
+		}
+		if session.phase == sshconn.PhaseFailed || session.phase == sshconn.PhaseClosed {
+			continue
+		}
+		return session
+	}
+	return nil
 }
 
 // newHostSession always opens a separate session for explicit new-tab actions.
