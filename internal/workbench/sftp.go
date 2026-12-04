@@ -106,6 +106,7 @@ type sftpFolder struct {
 	visibleRows      int     // rows the last paint had room for
 	wheel            float32 // wheel travel not yet worth a whole row
 	scrollOffset     float32
+	scrollX          float32
 	// The row list is a Viva List: it keeps the scroll offset, the row the
 	// keys are on and the multi-selection. selected/anchor/row.selected stay
 	// the model the actions read; they are seeded into the List and mirrored
@@ -3472,7 +3473,7 @@ func (state *State) scrollSFTP(view *sftpView, event gfx.ScrollEvent) gfx.EventR
 	// wheel routing finds it under the pointer with the event's own coordinates.
 	// One over the panel's other chrome still scrolls the List, as it did before
 	// the List existed.
-	if scroll := folder.listScroll; scroll != nil && len(folder.shownRows()) > folder.visibleRows {
+	if scroll := folder.listScroll; scroll != nil && (len(folder.shownRows()) > folder.visibleRows || scroll.MaxX() > 0) {
 		result := scroll.Wheel(event)
 		state.syncSFTPListOffset(folder)
 		return result
@@ -3490,6 +3491,7 @@ func (state *State) syncSFTPListOffset(folder *sftpFolder) {
 		return
 	}
 	folder.scrollOffset = folder.listScroll.Offset
+	folder.scrollX = folder.listScroll.OffsetX
 	folder.first = max(0, int(folder.scrollOffset/sftpRowHeight))
 }
 

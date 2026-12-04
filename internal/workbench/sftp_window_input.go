@@ -1407,22 +1407,42 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true}
 	}
 	for side, bounds := range w.ui.list {
-		if pointInRect(event.X, event.Y, bounds) {
-			before := w.listOffset(side)
-			folder := w.folder(side == 0)
-			if event.Precise {
-				// A trackpad moves exactly what it reports, as the side panel
-				// does; the List keeps the offset and its scrollbar follows.
-				folder.wheel = 0
-				w.setListOffset(side, before+event.DeltaY)
-			} else {
-				// A notch is whole rows, accumulated as the side panel does, so
-				// both lists move alike for the same wheel.
-				scrollFolder(folder, event)
-				w.setListOffset(side, float32(folder.first)*sftpRowHeight)
-			}
-			return gfx.EventResult{Handled: true, Repaint: before != w.ui.offset[side]}
+		header := gfx.Rect{}
+		if w.ui.panes[side].header.Valid() {
+			header = w.ui.panes[side].header.Rect()
 		}
+		onList := pointInRect(event.X, event.Y, bounds)
+		onHeader := header.Width > 0 && header.Height > 0 && pointInRect(event.X, event.Y, header)
+		if !onList && !onHeader {
+			continue
+		}
+		folder := w.folder(side == 0)
+		horizontal := event.DeltaX != 0 || event.Modifiers&gfx.ModifierShift != 0
+		if scroll := folder.listScroll; scroll != nil && scroll.MaxX() > 0 && horizontal {
+			result := scroll.Wheel(event)
+			w.ui.offset[side] = scroll.Offset
+			w.ui.offsetSynced[side] = scroll.Offset
+			folder.scrollOffset = scroll.Offset
+			folder.scrollX = scroll.OffsetX
+			folder.first = max(0, int(scroll.Offset/sftpRowHeight))
+			return result
+		}
+		if !onList {
+			continue
+		}
+		before := w.listOffset(side)
+		if event.Precise {
+			// A trackpad moves exactly what it reports, as the side panel
+			// does; the List keeps the offset and its scrollbar follows.
+			folder.wheel = 0
+			w.setListOffset(side, before+event.DeltaY)
+		} else {
+			// A notch is whole rows, accumulated as the side panel does, so
+			// both lists move alike for the same wheel.
+			scrollFolder(folder, event)
+			w.setListOffset(side, float32(folder.first)*sftpRowHeight)
+		}
+		return gfx.EventResult{Handled: true, Repaint: before != w.ui.offset[side]}
 	}
 	// The transfer queue is a page ScrollArea now: a wheel over it is the page's.
 	return gfx.EventResult{}
