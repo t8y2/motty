@@ -371,7 +371,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		OnCloseRequest: m.requestClose,
 		OnClosed:       onClosed,
 	}
-	base.WindowBorderColor = func() app.Color { return windowClearColor(m.ownerTheme()) }
+	base.WindowBorderColor = func() app.Color { return windowClearColor(m.owner.pal.windowStroke) }
 	config := ui.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
 	config.Paint = base.Paint
 	return config
