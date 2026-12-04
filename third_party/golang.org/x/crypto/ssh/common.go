@@ -298,6 +298,12 @@ func hashFunc(format string) (crypto.Hash, error) {
 	}
 }
 
+// DefaultHostKeyAlgorithms returns the client host-key offer in preference
+// order when ClientConfig.HostKeyAlgorithms is left unset.
+func DefaultHostKeyAlgorithms() []string {
+	return slices.Clone(defaultHostKeyAlgos)
+}
+
 // SupportedAlgorithms returns algorithms currently implemented by this package,
 // excluding those with security issues, which are returned by
 // InsecureAlgorithms. The algorithms listed here are in preference order.

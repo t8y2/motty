@@ -3183,6 +3183,8 @@ var traditionalTools = ToolsMessages{
 	AlgoCustomField:                   "允許的演算法",
 	AlgoCustomPlaceholder:             "aes256-gcm@openssh.com, hmac-sha2-256, …",
 	AlgoKeyExchange:                   "金鑰交換",
+	AlgoUseDefaults:                   "使用預設演算法",
+	AlgoUsingDefaults:                 "使用預設",
 	AlgoCiphers:                       "加密演算法",
 	AlgoMACs:                          "訊息驗證",
 	AlgoHostKeys:                      "主機金鑰",

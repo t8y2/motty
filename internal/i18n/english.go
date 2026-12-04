@@ -3183,6 +3183,8 @@ var englishTools = ToolsMessages{
 	AlgoCustomField:                   "Allowed algorithms",
 	AlgoCustomPlaceholder:             "aes256-gcm@openssh.com, hmac-sha2-256, …",
 	AlgoKeyExchange:                   "Key exchange",
+	AlgoUseDefaults:                   "Use defaults",
+	AlgoUsingDefaults:                 "Using defaults",
 	AlgoCiphers:                       "Encryption",
 	AlgoMACs:                          "Message authentication",
 	AlgoHostKeys:                      "Host keys",

@@ -38,6 +38,19 @@ func CompatibleAlgorithms() Algorithms {
 	}
 }
 
+// DefaultAlgorithms lists the selectable algorithms offered to a new host when
+// no overrides are set. The transport also advertises protocol aliases and
+// prefers a previously trusted host key when one is on file.
+func DefaultAlgorithms() Algorithms {
+	kex := defaultKeyExchanges()
+	config := ssh.Config{KeyExchanges: kex}
+	config.SetDefaults()
+	// Keep the selectable names that this build offers. SetDefaults may add a
+	// wire alias for curve25519 that is not a separate user preference.
+	kex = slices.DeleteFunc(kex, func(name string) bool { return !slices.Contains(config.KeyExchanges, name) })
+	return Algorithms{KeyExchanges: kex, Ciphers: config.Ciphers, MACs: config.MACs, HostKeys: ssh.DefaultHostKeyAlgorithms()}
+}
+
 // defaultKeyExchanges is what a host with no algorithm choice offers: every key
 // exchange the library implements and considers secure, in its own preference
 // order, then diffie-hellman-group14-sha1, which the library keeps last in its

@@ -109,16 +109,92 @@ func TestHostAlgorithmPickerLeavesUnknownTypedNamesForValidation(t *testing.T) {
 	state.editor.address.Insert("switch.example.com")
 	state.editor.advancedOpen = true
 	state.editor.algoMode = algoCustom
-	state.editor.algorithms.Insert("aes256-ctr, unsupported-name, aes256-ctr")
+	state.editor.algorithms.Insert("aes256-ctr, unsupported-name, aes256-ctr, aes128-ctr")
 	view := hostFilterContextView(t, state, gfx.Size{Width: 1200, Height: 2400})
 	clickFormLabel(t, view, gfx.RoleButton, state.messages.Tools.AlgoCiphers)
 	clickFormLabel(t, view, gfx.RoleCheckbox, "aes256-ctr")
 	clickFormLabel(t, view, gfx.RoleCheckbox, "aes192-ctr")
-	if got := state.editor.algorithms.String(); got != "unsupported-name, aes192-ctr" {
+	if got := state.editor.algorithms.String(); got != "unsupported-name, aes128-ctr, aes192-ctr" {
 		t.Fatalf("toggling normalized away an unknown name or left a duplicate: %q", got)
 	}
 	clickFormHit(t, view, hitDialogSubmit)
 	if state.modal != modalNewHost || !strings.Contains(state.dialogError, "unsupported-name") {
 		t.Fatalf("the invalid policy was not rejected: %q", state.dialogError)
+	}
+}
+
+func TestClearingTheLastCipherShowsAndEditsTheEffectiveDefaults(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.openHostDialog()
+	state.editor.advancedOpen, state.editor.algoMode = true, algoCustom
+	const macs = "hmac-sha2-512, hmac-sha2-256"
+	state.editor.algorithms.Insert(macs + ", aes192-ctr")
+	view := hostFilterContextView(t, state, gfx.Size{Width: 1200, Height: 2400})
+	clickFormLabel(t, view, gfx.RoleButton, "Encryption")
+	clickFormLabel(t, view, gfx.RoleCheckbox, "aes192-ctr")
+
+	check := func(name string, want bool) {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.Role == gfx.RoleCheckbox && hit.Label == name {
+				if hit.Checked != want {
+					t.Fatalf("%s checked = %v, want %v", name, hit.Checked, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("missing %q", name)
+	}
+	check("Use defaults", true)
+	check("aes128-ctr", true)
+	check("aes192-ctr", true)
+	check("aes128-cbc", false)
+	if !snapshotHasLabel(view.Snapshot().Hits, "Encryption · Using defaults", gfx.RoleButton) {
+		t.Fatal("group did not explain the fallback")
+	}
+	if got := state.editor.algorithms.String(); got != macs {
+		t.Fatalf("displaying the fallback changed the saved preferences: %q", got)
+	}
+
+	clickFormLabel(t, view, gfx.RoleCheckbox, "aes128-ctr")
+	check("Use defaults", false)
+	check("aes128-ctr", false)
+	check("aes192-ctr", true)
+	if got := state.editor.algorithms.String(); !strings.HasPrefix(got, macs+", ") {
+		t.Fatalf("editing default ciphers reordered another category: %q", got)
+	}
+	clickFormLabel(t, view, gfx.RoleCheckbox, "Use defaults")
+	check("aes128-ctr", true)
+	if got := state.editor.algorithms.String(); got != macs {
+		t.Fatalf("restoring defaults did not clear just the ciphers: %q", got)
+	}
+}
+
+func TestHostAlgorithmPickerShowsDefaultsForEachUnspecifiedCategory(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.openHostDialog()
+	state.editor.advancedOpen, state.editor.algoMode = true, algoCustom
+	state.editor.algorithms.Insert("aes256-ctr")
+	view := hostFilterContextView(t, state, gfx.Size{Width: 1200, Height: 2400})
+	for _, group := range []struct{ label, offered string }{
+		{"Key exchange", "diffie-hellman-group-exchange-sha256"},
+		{"Message authentication", "hmac-sha1-96"},
+		{"Host keys", "ssh-ed25519"},
+	} {
+		clickFormLabel(t, view, gfx.RoleButton, group.label+" · Using defaults")
+		var offered bool
+		for _, hit := range view.Snapshot().Hits {
+			if hit.Role == gfx.RoleCheckbox && hit.Label == group.offered {
+				offered = hit.Checked
+			}
+		}
+		if !offered {
+			t.Errorf("%s did not show %s in its default offer", group.label, group.offered)
+		}
+	}
+	if got := state.editor.algorithms.String(); got != "aes256-ctr" {
+		t.Fatalf("viewing defaults rewrote a partial policy: %q", got)
 	}
 }

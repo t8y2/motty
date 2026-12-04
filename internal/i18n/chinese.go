@@ -3183,6 +3183,8 @@ var chineseTools = ToolsMessages{
 	AlgoCustomField:                   "允许的算法",
 	AlgoCustomPlaceholder:             "aes256-gcm@openssh.com, hmac-sha2-256, …",
 	AlgoKeyExchange:                   "密钥交换",
+	AlgoUseDefaults:                   "使用默认算法",
+	AlgoUsingDefaults:                 "使用默认",
 	AlgoCiphers:                       "加密算法",
 	AlgoMACs:                          "消息认证",
 	AlgoHostKeys:                      "主机密钥",

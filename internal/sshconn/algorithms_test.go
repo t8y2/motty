@@ -195,3 +195,73 @@ func TestACustomListLimitsWhatIsOffered(t *testing.T) {
 		t.Fatalf("negotiated %+v", connected.Negotiated)
 	}
 }
+
+func TestCustomAlgorithmCategoriesDuringHandshake(t *testing.T) {
+	server := startServer(t, func(s *testServer) {
+		s.password = "pw"
+		// CTR negotiates a separate MAC. Offer two of each so both client
+		// preferences are observable in the same handshake.
+		s.algorithms = &ssh.Config{
+			Ciphers: []string{ssh.CipherAES128CTR, ssh.CipherAES256CTR},
+			MACs:    []string{ssh.HMACSHA256, ssh.HMACSHA512},
+		}
+	})
+	host, port := server.host()
+	for _, tc := range []struct {
+		name, list, wantCipher, wantMAC string
+	}{
+		{"defaults", "", ssh.CipherAES128CTR, ssh.HMACSHA256},
+		{"custom order", "aes256-ctr,aes128-ctr,hmac-sha2-512,hmac-sha2-256", ssh.CipherAES256CTR, ssh.HMACSHA512},
+		{"ciphers cleared", "hmac-sha2-512,hmac-sha2-256", ssh.CipherAES128CTR, ssh.HMACSHA512},
+		{"MACs cleared", "aes256-ctr,aes128-ctr", ssh.CipherAES256CTR, ssh.HMACSHA256},
+		{"only an unavailable cipher selected", "aes192-ctr", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			custom, err := ParseAlgorithms(tc.list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := dial(t, server, func(c *Config) {
+				if tc.list != "" {
+					c.Algorithms = map[string]Algorithms{EndpointKey(host, port): custom}
+				}
+			})
+			first := h.until("the algorithm negotiation result", func(s Status) bool {
+				return s.Phase == PhaseFailed || s.Phase == PhaseHostKeyPrompt
+			})
+			if tc.wantCipher == "" {
+				var mismatch *ssh.AlgorithmNegotiationError
+				if !errors.As(first.Err, &mismatch) || !slices.Equal(mismatch.SupportedAlgorithms, custom.Ciphers) {
+					t.Fatalf("expected a cipher mismatch offering only %v, got %v", custom.Ciphers, first.Err)
+				}
+				return
+			}
+			if first.Phase != PhaseHostKeyPrompt {
+				t.Fatalf("handshake failed: %v", first.Err)
+			}
+			h.conn.TrustHostKey(false)
+			h.phase(PhasePasswordPrompt)
+			h.conn.SubmitPassword("pw")
+			got := h.phase(PhaseConnected).Negotiated
+			if got.Cipher != tc.wantCipher || got.MAC != tc.wantMAC {
+				t.Fatalf("negotiated %s / %s, want %s / %s", got.Cipher, got.MAC, tc.wantCipher, tc.wantMAC)
+			}
+			if tc.list == "" {
+				defaults := DefaultAlgorithms()
+				firstOffered := func(preferences, offered []string) string {
+					for _, name := range preferences {
+						if slices.Contains(offered, name) {
+							return name
+						}
+					}
+					return ""
+				}
+				cipher := firstOffered(defaults.Ciphers, server.algorithms.Ciphers)
+				mac := firstOffered(defaults.MACs, server.algorithms.MACs)
+				if cipher != got.Cipher || mac != got.MAC {
+					t.Errorf("displayed defaults prefer %s / %s, negotiated %s / %s", cipher, mac, got.Cipher, got.MAC)
+				}
+			}
+		})
+	}
+}
