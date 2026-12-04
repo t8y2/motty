@@ -1373,10 +1373,6 @@ func (state *State) Close() {
 		state.update.install.cancel()
 		state.update.install.cancel = nil
 	}
-	if state.completion.cancelUpdate != nil {
-		state.completion.cancelUpdate()
-		state.completion.cancelUpdate = nil
-	}
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
 	state.closeLocalProxySessions()
@@ -1537,6 +1533,7 @@ func New(options Options) *State {
 	if state.options.Group != nil {
 		state.options.Group.join(state)
 	}
+	state.removeLegacyInstalledCatalog()
 	return state
 }
 
@@ -2502,10 +2499,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitSettingsCompletionTab:
 		state.history.tabCycle = !state.history.tabCycle
 		state.save()
-	case id == hitCompletionUpdate:
-		state.updateCompletions()
-	case id == hitCompletionUpdateDirectRetry:
-		state.updateCompletionsDirect()
 	case id == hitSettingsHistoryClear:
 		state.askClearHistory()
 	case id == hitPanePrevious:

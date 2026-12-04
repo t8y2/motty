@@ -238,7 +238,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.FindSettings.Opacity, "")
 	row(settingsTerminal, m.FindSettings.Origin, "")
 	group(settingsTerminal, m.Completion.Group, m.Completion.Group, "")
-	row(settingsTerminal, m.Completion.CatalogRow, "")
 	row(settingsTerminal, state.messages.History.SuggestRow, state.messages.History.SuggestDescription)
 	row(settingsTerminal, m.Completion.TabCycleRow, m.Completion.TabCycleDescription)
 	row(settingsTerminal, m.Completion.AcceptHintRow, "")
