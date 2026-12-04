@@ -205,8 +205,8 @@ func TestLaunchWorkspaceUsesOneDeckTabAndLeavesBroadcastOff(t *testing.T) {
 	if len(state.deck.Workspaces(nil)) != tabs+1 || state.deck.ActiveWorkspace() != workspaceID {
 		t.Fatalf("tabs %d -> %d, active=%d", tabs, len(state.deck.Workspaces(nil)), state.deck.ActiveWorkspace())
 	}
-	if state.broadcast != 0 {
-		t.Fatalf("broadcast enabled on launch: %d", state.broadcast)
+	if state.broadcastOn() {
+		t.Fatalf("broadcast enabled on launch: %v", state.broadcastTabs)
 	}
 	for index := range state.sessions {
 		if state.sessions[index].phase == sshconn.PhaseConnected {
@@ -228,7 +228,7 @@ func TestLaunchWorkspaceSaveFailureLeavesNoTabSessionOrIdentity(t *testing.T) {
 	state.activeSection = sectionWorkspaces
 	state.nextSessionID = 41
 	state.activeSessionID = 0
-	state.broadcast = previous
+	state.setTabBroadcast(previous, true)
 	config := state.config
 	workspacesBefore := len(state.deck.Workspaces(nil))
 	sessionsBefore := len(state.sessions)
@@ -256,10 +256,10 @@ func TestLaunchWorkspaceSaveFailureLeavesNoTabSessionOrIdentity(t *testing.T) {
 			len(state.deck.Workspaces(nil)), len(state.sessions), workspacesBefore, sessionsBefore)
 	}
 	if state.deck.ActiveWorkspace() != previous || state.activeSection != sectionWorkspaces ||
-		state.nextSessionID != 41 || state.activeSessionID != 0 || state.broadcast != previous {
-		t.Fatalf("rollback active=%d section=%d next=%d session=%d broadcast=%d",
+		state.nextSessionID != 41 || state.activeSessionID != 0 || !state.tabBroadcasting(previous) {
+		t.Fatalf("rollback active=%d section=%d next=%d session=%d broadcast=%v",
 			state.deck.ActiveWorkspace(), state.activeSection, state.nextSessionID,
-			state.activeSessionID, state.broadcast)
+			state.activeSessionID, state.broadcastTabs)
 	}
 	if state.pauseSave != pauseSaveBefore {
 		t.Fatalf("rollback pauseSave = %d, want %d", state.pauseSave, pauseSaveBefore)

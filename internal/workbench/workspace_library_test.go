@@ -179,8 +179,8 @@ func TestWorkspaceLibraryApplyLaunchesOnlyTheSelectedTemplate(t *testing.T) {
 	if state.activeSection != sectionTerminal || state.workspaceTabs[len(state.workspaceTabs)-1].Title != database.Name {
 		t.Fatalf("section=%d tabs=%+v", state.activeSection, state.workspaceTabs)
 	}
-	if state.broadcast != 0 {
-		t.Fatalf("applying a template enabled broadcast: %d", state.broadcast)
+	if state.broadcastOn() {
+		t.Fatalf("applying a template enabled broadcast: %v", state.broadcastTabs)
 	}
 }
 

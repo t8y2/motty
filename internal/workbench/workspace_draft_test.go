@@ -36,8 +36,8 @@ func TestWorkspaceDraftCreatesTemporaryAndFixedWorkspaces(t *testing.T) {
 		if len(state.templates) != 0 {
 			t.Fatalf("temporary launch saved templates: %+v", state.templates)
 		}
-		if state.broadcast != 0 {
-			t.Fatalf("temporary launch enabled broadcast: %d", state.broadcast)
+		if state.broadcastOn() {
+			t.Fatalf("temporary launch enabled broadcast: %v", state.broadcastTabs)
 		}
 		if state.modal != modalNone || state.activeSection != sectionTerminal {
 			t.Fatalf("modal=%d section=%d", state.modal, state.activeSection)
@@ -124,8 +124,8 @@ func TestWorkspaceDraftSavesAndReappliesACompositionOnlyTemplate(t *testing.T) {
 	if len(world.configs) != 2 || world.configs[0].Host != "prod.example.com" || world.configs[1].Host != "staging.example.com" {
 		t.Fatalf("dials = %+v, want saved host-list order", world.configs)
 	}
-	if state.activeSection != sectionTerminal || state.broadcast != 0 {
-		t.Fatalf("section=%d broadcast=%d", state.activeSection, state.broadcast)
+	if state.activeSection != sectionTerminal || state.broadcastOn() {
+		t.Fatalf("section=%d broadcast=%v", state.activeSection, state.broadcastTabs)
 	}
 }
 

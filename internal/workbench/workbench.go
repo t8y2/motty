@@ -1196,8 +1196,9 @@ type State struct {
 	snippetVarValues map[string]map[string]string
 	history          historyUI
 	completion       completionUI
-	// broadcast is the tab whose panes type together, or zero.
-	broadcast layoutcore.WorkspaceID
+	// broadcastTabs are the tabs whose panes type together, kept per workspace
+	// so switching tabs preserves a workspace's broadcast state.
+	broadcastTabs map[layoutcore.WorkspaceID]struct{}
 	// broadcastAll sends typing to the panes the user picked, of any tab, or to
 	// every pane while broadcastPanes is nil.
 	broadcastAll bool
@@ -2670,10 +2671,14 @@ func (state *State) closeSession(id uint32) {
 	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
-		if len(state.deck.Panes(workspaceID, nil)) == 0 {
+		remaining := len(state.deck.Panes(workspaceID, nil))
+		if remaining == 0 {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			state.clearWorkspaceBroadcast(workspaceID)
+		} else if remaining < 2 {
+			state.setTabBroadcast(workspaceID, false)
 		}
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
@@ -3971,12 +3976,8 @@ func (state *State) openHostSession(host Host) *Session {
 			existing = session
 		}
 	}
-	previous := state.deck.ActiveWorkspace()
 	if existing == nil || !state.ActivatePane(existing.ID) {
 		return state.createHostSession(host, address)
-	}
-	if state.deck.ActiveWorkspace() != previous {
-		state.clearTabBroadcast()
 	}
 	if state.canReconnect(existing) {
 		state.startConnection(existing, host)
