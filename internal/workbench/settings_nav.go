@@ -216,7 +216,7 @@ func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active b
 	entry := ui.Row(c).Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	page.hitOn(entry, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active})
 	entry.Children(func() {
-		ui.Icon(c, lucideIcons[icon]).IconTransform(page.state.iconMotion(page.canvas(), id, icon)).Color(foreground)
+		ui.Icon(c, lucideIcons[icon]).Color(foreground)
 		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(22).Grow(1).Ellipsis()
 	})
 }

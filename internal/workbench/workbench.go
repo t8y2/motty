@@ -796,10 +796,6 @@ type State struct {
 
 	chrome chromeLayout
 
-	// iconMotions are the rows whose icon is playing the motion of a click, by
-	// hit id; the painter drops each one when its motion is over (icon_motion.go).
-	iconMotions map[gfx.ID]iconMotionRun
-
 	// area: AI panel
 
 	// search is the box beside Connect: typing narrows the host list, and
@@ -2061,9 +2057,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
-	}
-	if feedback {
-		state.pressIconMotion(id)
 	}
 	if state.clickDashboard(id) {
 		return
