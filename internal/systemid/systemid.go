@@ -59,6 +59,7 @@ const (
 	AlibabaCloudLinux
 	ESXi
 	AIX
+	Devuan
 )
 
 // systemNames is each system's persisted name. An /etc/os-release ID that has
@@ -77,8 +78,7 @@ var systemNames = [...]string{
 	Elementary: "elementary", Void: "void", Slackware: "slackware",
 	Anolis: "anolis", OpenEuler: "openeuler", TencentOS: "tencentos", AmazonLinux: "amazonlinux",
 	AzureLinux: "azurelinux", OracleLinux: "oraclelinux", AlibabaCloudLinux: "alibabacloudlinux",
-	ESXi: "esxi",
-	AIX:  "aix",
+	ESXi: "esxi", AIX: "aix", Devuan: "devuan",
 }
 
 func (system System) String() string {
@@ -126,6 +126,7 @@ var osReleaseIDs = map[string]System{
 	// what anyone calls them, so the ID needs an entry to reach the badge.
 	"amzn": AmazonLinux, "ol": OracleLinux, "mariner": AzureLinux,
 	"tlinux": TencentOS,
+	"devuan": Devuan,
 	// Alibaba Cloud Linux writes "alinux" (and its older "Aliyun Linux" name wrote
 	// "aliyun"), neither of which is what anyone calls the system.
 	"alinux": AlibabaCloudLinux, "aliyun": AlibabaCloudLinux,

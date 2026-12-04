@@ -9883,3 +9883,23 @@ var Zorin = gfx.Icon{
 		gfx.ClosePath(),
 	},
 }
+
+// devuan is a compiled vector icon.
+var Devuan = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Layers: []gfx.IconLayer{
+		{Fill: gfx.Color{Red: 0.0, Green: 0.0, Blue: 0.0, Alpha: 1.0}, Commands: []gfx.PathCommand{
+			gfx.MoveTo(0.0, 0.415),
+			gfx.CubicTo(42.518, 10.56, 2.297, 18.812, 2.297, 18.812),
+			gfx.CubicTo(1.505, 18.939, 0.865, 19.352, 0.481, 19.979),
+			gfx.CubicTo(0.048, 20.683, 0.011, 21.635, 0.415, 22.305),
+			gfx.CubicTo(0.907, 23.119, 1.529, 23.401, 2.065, 23.522),
+			gfx.CubicTo(2.91, 23.713, 3.592, 23.409, 3.592, 23.409),
+			gfx.CubicTo(3.592, 23.409, 24.154, 17.299, 23.999, 11.195),
+			gfx.CubicTo(23.922, 8.131, 17.694, 2.948, 0.0, 0.415),
+		}},
+	},
+}
