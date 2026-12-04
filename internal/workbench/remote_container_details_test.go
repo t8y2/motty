@@ -14,8 +14,8 @@ func openContainerDetailsForTest(t *testing.T) (*State, *remoteServer) {
 	state, server, _ := openRemoteToolsDialog(t)
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	selectRemoteToolsRow(state, 0)
-	clickRemoteToolsAction(t, state, hitRemoteContainerDetails)
+	rightClickRemoteToolsRow(t, state, 0)
+	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteContainerDetails)
 	if !state.remote.containerDetails.open || state.remote.containerDetails.container.Name != "web" {
 		t.Fatalf("container details did not open: %+v", state.remote.containerDetails)
 	}
@@ -80,7 +80,7 @@ func TestContainerDetailsLoadsSelectableEnvironment(t *testing.T) {
 	for _, value := range []string{
 		state.messages.Tools.RemoteContainerDetailsTitle,
 		state.messages.Tools.RemoteContainerOverview,
-		"web", "nginx:latest", "running",
+		"web", "nginx:latest", remoteContainerStateText("running", state.messages.Tools),
 	} {
 		if !remoteCanvasHasText(&canvas, value) {
 			t.Errorf("container overview lacks %q", value)
