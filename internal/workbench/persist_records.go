@@ -255,6 +255,7 @@ var syncedSettings = map[string]bool{
 	"highlight_off":                true,
 	"terminalOption":               true,
 	"terminal_scrollback":          true,
+	"workspace_max_panes":          true,
 	"terminal_paste_line_delay_ms": true,
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,

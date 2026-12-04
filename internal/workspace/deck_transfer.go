@@ -21,7 +21,7 @@ func (deck *Deck) Import(dto WorkspaceDTO, sessions map[SessionID]SessionID, ind
 	if len(deck.workspaces) >= MaxWorkspaces {
 		return 0, ErrWorkspaceFull
 	}
-	if err := (DeckDTO{Version: DeckDTOVersion, ActiveWorkspace: dto.ID, Workspaces: []WorkspaceDTO{dto}}).Validate(); err != nil {
+	if err := (DeckDTO{Version: DeckDTOVersion, ActiveWorkspace: dto.ID, Workspaces: []WorkspaceDTO{dto}}).ValidateLimit(deck.PaneLimit()); err != nil {
 		return 0, err
 	}
 	// New pane identifiers, and the layout's leaves renamed to them.

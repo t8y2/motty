@@ -395,6 +395,8 @@ type Messages struct {
 	SettingsTerminalFontClassic            string
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
+	SettingsWorkspaceMaxPanes              string
+	SettingsWorkspaceMaxPanesDescription   string
 	SettingsConnectionTimeout              string
 	SettingsDefaultSSHPort                 string
 	SettingsDefaultSSHPortDescription      string

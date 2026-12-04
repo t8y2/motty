@@ -242,6 +242,9 @@ var (
 	hitSettingsFontSizeReset            = tree.ID(settingsHits, "settings-font-size-reset")
 	hitSettingsFontSizeUp               = tree.ID(settingsHits, "settings-font-size-up")
 	hitSettingsScrollbackMinus          = tree.ID(settingsHits, "settings-scrollback-minus")
+	hitSettingsWorkspacePanesMinus      = tree.ID(settingsHits, "settings-workspace-panes-minus")
+	hitSettingsWorkspacePanesValue      = tree.ID(settingsHits, "settings-workspace-panes-value")
+	hitSettingsWorkspacePanesPlus       = tree.ID(settingsHits, "settings-workspace-panes-plus")
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
@@ -889,6 +892,8 @@ type State struct {
 	terminalLineHeight ui.SliderState
 	terminalScrollback int
 	scrollbackEdit     numberStepperEdit
+	workspacePanesEdit numberStepperEdit
+	workspaceMaxPanes  int
 	terminalFindPrefs  terminalFindPreferences
 	findSettingsUI     terminalFindSettingsUI
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
@@ -1462,6 +1467,7 @@ func New(options Options) *State {
 		viewport:           gfx.Size{Width: 1400, Height: 900},
 		terminalFontSize:   termFontSize,
 		terminalScrollback: scrollbackLines,
+		workspaceMaxPanes:  layoutcore.DefaultMaxPanes,
 		pasteLineDelayMS:   defaultPasteLineDelayMS,
 		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
 		terminalFindPrefs:  defaultTerminalFindPreferences,
@@ -2052,6 +2058,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
+	}
+	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
+		state.commitWorkspacePanesEdit()
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
@@ -3259,6 +3268,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
