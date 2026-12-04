@@ -994,6 +994,7 @@ type State struct {
 	// text size, refreshed on every paint.
 	sftpColumnDraggedWidths sftpColumnMetrics
 	sftpColumnWidthsChosen  bool
+	sftpColumnDrag          sftpColumnHeaderDrag
 	sftpColumnModifiedText  float32
 	sftpColumnShortText     float32
 	sftpFilesSettings       sftpFilesSettingsCache

@@ -62,9 +62,10 @@ type sftpPanelScratch struct {
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton ui.Box
-	// How the List's rows were declared this paint: the column widths and the
-	// width of a row, which the header shares.
+	// How the List's rows were declared this paint: the column widths, the
+	// visible width of a row and the horizontal scroll offset the header used.
 	rowWidth     float32
+	scrollX      float32
 	columnArea   gfx.Rect
 	columnWidths sftpColumnMetrics
 }
@@ -110,6 +111,7 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
 	state.paintSFTPList(canvas, s, session, view)
 	state.paintSFTPPanelColumnDividers(canvas)
+	state.paintSFTPPanelColumnReorder(canvas)
 	view.places.anchors[sideIndex(local)] = s.crumbs.Rect()
 	state.paintSFTPPanelDrag(canvas, s, view)
 }
@@ -313,25 +315,48 @@ func (state *State) declareSFTPPanel(c ui.C) {
 		// column. The List takes what the header leaves.
 		searching, rows := folder.searching(), folder.shownRows()
 		width := max(s.bounds.Width-2*sftpPad, 0)
-		visible := 0
-		if folder.listHeight > 0 {
-			visible = int(folder.listHeight / sftpRowHeight)
-		}
-		scrolls := len(rows) > visible && visible > 0
-		rowWidth := width
+		scrolls := folder.listHeight > 0 && float32(len(rows))*sftpRowHeight > folder.listHeight
+		viewportRowWidth := width
 		if scrolls {
-			rowWidth = max(rowWidth-10, 0)
+			viewportRowWidth = max(viewportRowWidth-catalogBarGutter, 0)
 		}
-		s.rowWidth = rowWidth
-		columnAreaWidth := max(rowWidth-16, 0)
+		columnAreaWidth := max(viewportRowWidth-16, 0)
 		s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, c.Canvas(), columnAreaWidth, 0)
+		contentRowWidth := viewportRowWidth
 		if !searching {
-			s.listHeader = ui.Row(c).Width(rowWidth).Height(sftpListHeaderHeight).Shrink(0).PadX(8).Items(ui.Center).Children(func() {
-				for _, column := range state.sftpColumns.entries {
-					if column.Enabled {
-						state.declareSFTPColumnHeader(c, folder, int(column.Key), state.sftpColumnHeaderLabel(column.Key), s.columnWidths[column.Key])
+			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidth(s.columnWidths, 0)+16)
+		}
+		overflowX := !searching && contentRowWidth > viewportRowWidth
+		if overflowX && !scrolls && folder.listHeight > catalogBarGutter && float32(len(rows))*sftpRowHeight > folder.listHeight-catalogBarGutter {
+			scrolls = true
+			viewportRowWidth = max(width-catalogBarGutter, 0)
+			columnAreaWidth = max(viewportRowWidth-16, 0)
+			s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, c.Canvas(), columnAreaWidth, 0)
+			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidth(s.columnWidths, 0)+16)
+		}
+		s.rowWidth = viewportRowWidth
+		maxScrollX := float32(0)
+		if overflowX {
+			maxScrollX = contentRowWidth - viewportRowWidth
+		}
+		s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
+		if !searching {
+			s.listHeader = ui.Row(c).Width(viewportRowWidth).Height(sftpListHeaderHeight).Shrink(0).Clip()
+			if state.sftpColumnReorderAvailable() {
+				drag := state.ensureSFTPPanelColumnDrag()
+				s.listHeader = s.listHeader.
+					HitWith(hitSFTPPanelColumnHeader, messages.Tools.FilesColumns, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
+					HitOutset(24, 16, 24, 16).
+					DropTarget(&drag.state, drag.accept, drag.drop)
+			}
+			s.listHeader.Children(func() {
+				ui.Row(c).Width(contentRowWidth).Height(sftpListHeaderHeight).PadX(8).Items(ui.Center).Absolute().Top(0).Left(-s.scrollX).Children(func() {
+					for _, column := range state.sftpColumns.entries {
+						if column.Enabled {
+							state.declareSFTPColumnHeader(c, folder, int(column.Key), state.sftpColumnHeaderLabel(column.Key), s.columnWidths[column.Key])
+						}
 					}
-				}
+				})
 			})
 		}
 		folder.prepareSFTPList()
@@ -340,9 +365,16 @@ func (state *State) declareSFTPPanel(c ui.C) {
 			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
 			folder.listPendingFirst = -1
 		}
+		rightPad, bottomPad := float32(0), float32(0)
+		if scrolls {
+			rightPad = catalogBarGutter
+		}
+		if overflowX {
+			bottomPad = catalogBarGutter
+		}
 		s.listSlot = ui.List(c, &folder.list, len(rows), func(row ui.ListRow) {
-			state.declareSFTPListRow(row, folder, view, searching, rowWidth, s.columnWidths)
-		}).Grow(1).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
+			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
+		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(0, rightPad, bottomPad, 0).HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
 		folder.seedSFTPListCurrent()
 		if folder.list.Changed() {
@@ -498,8 +530,8 @@ func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
 	if header.Width <= 16 || header.Height <= 0 {
 		return
 	}
-	s.columnArea = gfx.Rect{X: header.X + 8, Y: header.Y, Width: header.Width - 16, Height: header.Height}
-	state.paintSFTPColumnResize(canvas, s.columnArea, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
+	s.columnArea = gfx.Rect{X: header.X + 8 - s.scrollX, Y: header.Y, Width: header.Width - 16, Height: header.Height}
+	state.paintSFTPColumnResize(canvas, s.columnArea, header, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
 }
 
 func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, session *Session, view *sftpView) {
@@ -508,12 +540,20 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 	searching, rows := folder.searching(), folder.shownRows()
 	body := s.listSlot.Rect()
 	folder.listHeight = body.Height
-	folder.visibleRows = max(0, int(body.Height/sftpRowHeight))
+	viewportHeight := body.Height
 	if scroll := s.listSlot.ScrollState(); scroll != nil {
 		folder.listScroll = scroll
 		folder.scrollOffset = scroll.Offset
+		folder.scrollX = scroll.OffsetX
 		folder.first = max(0, int(scroll.Offset/sftpRowHeight))
+		if scroll.Viewport > 0 {
+			viewportHeight = scroll.Viewport
+		}
+		if snapSFTPScroll(scroll.OffsetX) != s.scrollX {
+			canvas.RequestFrame()
+		}
 	}
+	folder.visibleRows = max(0, int(viewportHeight/sftpRowHeight))
 
 	if !searching {
 		if header := s.listHeader.Rect(); header.Height > 0 {
@@ -621,6 +661,13 @@ func (state *State) declareSFTPColumnHeader(c ui.C, folder *sftpFolder, column i
 	box := ui.Row(c).Height(sftpListHeaderHeight).Shrink(0)
 	box = box.Width(width)
 	box = box.Items(ui.Center).HitWith(id, text, gfx.HitOptions{Role: gfx.RoleButton, Selected: active, Hint: label})
+	if column > int(sftpColumnName) && state.sftpColumnReorderAvailable() {
+		drag := state.ensureSFTPPanelColumnDrag()
+		box = box.DragSource(&drag.state)
+		if drag.state.Dragging() && drag.state.Source() == id {
+			box = box.Opacity(0.45)
+		}
+	}
 	box.Children(func() {
 		color := state.pal.muted
 		if active {

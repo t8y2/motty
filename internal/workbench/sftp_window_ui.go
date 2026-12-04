@@ -97,6 +97,7 @@ type sftpWindowUI struct {
 	columnFitDivider [2]int
 	columnArea       [2]gfx.Rect
 	columnWidths     [2]sftpColumnMetrics
+	columnReorder    [2]sftpColumnHeaderDrag
 	// split is the divider between the panes. It holds the position in pixels and
 	// keeps the share across a window resize; the page declares it as ui.Splitter.
 	split             ui.SplitterState
@@ -126,6 +127,7 @@ type sftpWindowScratch struct {
 	// page is not drawn in a page of its own, so it reads its size from here.
 	bounds  gfx.Rect
 	local   bool
+	scrollX float32
 	header  ui.Box
 	address ui.Box
 	// addressWidth is the width the path got in the last paint: the path folds
@@ -196,20 +198,7 @@ func (w *sftpWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if s := &w.ui.panes[sideIndex(!firstLocal)]; s.list.Valid() {
 		w.paintPaneDetails(canvas, s, !firstLocal)
 	}
-	for side := range w.ui.panes {
-		header := w.ui.panes[side].header
-		if !header.Valid() {
-			continue
-		}
-		rect := header.Rect()
-		if rect.Width <= 16 || rect.Height <= 0 {
-			continue
-		}
-		w.ui.columnArea[side] = gfx.Rect{X: rect.X + 8, Y: rect.Y, Width: rect.Width - 16, Height: rect.Height}
-		if w.owner.sftpColumnResizeAvailable() {
-			w.paintColumnDividers(canvas, side)
-		}
-	}
+	w.paintPaneHeaderOverlays(canvas, true)
 	w.paintQueue(canvas, w.ui.queue, w.ui.bounds)
 	if w.drag.active {
 		w.paintDrag(canvas)
@@ -221,6 +210,26 @@ func (w *sftpWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if !w.pendingFocus.IsZero() {
 		canvas.RequestFocus(w.pendingFocus)
 		w.pendingFocus = gfx.ID{}
+	}
+}
+
+// paintPaneHeaderOverlays refreshes each pane's column header geometry and
+// paints column resize dividers (when dividers is true) and reorder feedback.
+func (w *sftpWindow) paintPaneHeaderOverlays(canvas *gfx.Canvas, dividers bool) {
+	for side := range w.ui.panes {
+		header := w.ui.panes[side].header
+		if !header.Valid() {
+			continue
+		}
+		rect := header.Rect()
+		if rect.Width <= 16 || rect.Height <= 0 {
+			continue
+		}
+		w.ui.columnArea[side] = gfx.Rect{X: rect.X + 8 - w.ui.panes[side].scrollX, Y: rect.Y, Width: rect.Width - 16, Height: rect.Height}
+		if dividers && w.owner.sftpColumnResizeAvailable() {
+			w.paintColumnDividers(canvas, side, rect)
+		}
+		w.paintColumnReorder(canvas, side)
 	}
 }
 
@@ -497,6 +506,7 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 		}
 	}
 	area := s.list.ScrollState()
+	viewportHeight := listBounds.Height
 	if area != nil {
 		if w.ui.offset[side] != w.ui.offsetSynced[side] {
 			// The model (history restore, a filter, a sort, a test) asked for an
@@ -505,11 +515,18 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 		}
 		folder.listScroll = area
 		folder.scrollOffset = area.Offset
+		folder.scrollX = area.OffsetX
 		w.ui.offset[side] = area.Offset
 		w.ui.offsetSynced[side] = area.Offset
 		folder.first = max(0, int(area.Offset/sftpRowHeight))
+		if area.Viewport > 0 {
+			viewportHeight = area.Viewport
+		}
+		if snapSFTPScroll(area.OffsetX) != s.scrollX {
+			canvas.RequestFrame()
+		}
 	}
-	folder.visibleRows = max(1, int(listBounds.Height/sftpRowHeight))
+	folder.visibleRows = max(1, int(viewportHeight/sftpRowHeight))
 	if len(folder.rows) == 0 {
 		label := m.SFTPEmpty
 		if folder.filterInputEditor().String() != "" {
@@ -567,9 +584,9 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 	if showTree {
 		listWidth = max(listWidth-treeWidth-directoryTreeGap, 0)
 	}
-	rowWidth := max(listWidth-10, 0)
+	viewportRowWidth := max(listWidth-catalogBarGutter, 0)
 
-	columnAreaWidth := max(rowWidth-16, 0)
+	columnAreaWidth := max(viewportRowWidth-16, 0)
 	columns := w.owner.sftpColumnMetrics(columnAreaWidth, sftpColumnNameGap)
 	if !w.owner.sftpColumnResizeAvailable() {
 		size, modified := float32(62), w.dateWidth(bounds.Width)
@@ -581,6 +598,9 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 			columns[sftpColumnName] += columns[sftpColumnModified] - modified
 			columns[sftpColumnModified] = modified
 		}
+		if columnAreaWidth > 0 && columns[sftpColumnName] < sftpColumnMinName {
+			columns[sftpColumnName] = sftpColumnMinName
+		}
 	}
 	if w.ui.columnFitPending[side] {
 		fit := w.owner.sftpColumnFitWidth(folder, c.Canvas(), w.ui.columnFitDivider[side])
@@ -588,6 +608,13 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 		w.ui.columnFitPending[side] = false
 	}
 	w.ui.columnWidths[side] = columns
+	contentRowWidth := max(viewportRowWidth, w.owner.sftpColumnTotalWidth(columns, sftpColumnNameGap)+16)
+	overflowX := contentRowWidth > viewportRowWidth
+	maxScrollX := float32(0)
+	if overflowX {
+		maxScrollX = contentRowWidth - viewportRowWidth
+	}
+	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
 	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
 		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(c, id, glyph, hint, disabled, style).Size(28, 28), id: id}
 		s.buttonCount++
@@ -679,29 +706,46 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 		if local {
 			w.owner.declareLocalCoverage(c, folder, hitSFTPWindowCoverage)
 		}
-		s.header = ui.Row(c).Width(rowWidth).Height(20).Gap(8).PadX(8).Items(ui.Center)
+		s.header = ui.Row(c).Width(viewportRowWidth).Height(20).Clip()
 		if showTree {
 			s.header.MarginSides(0, 0, 0, treeWidth+directoryTreeGap)
 		}
+		var columnDrag *sftpColumnHeaderDrag
+		if w.owner.sftpColumnReorderAvailable() {
+			columnDrag = w.ensureColumnDrag(side)
+			s.header = s.header.
+				HitWith(sftpWindowColumnHeader[side], m.Tools.FilesColumns, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
+				HitOutset(24, 16, 24, 16).
+				DropTarget(&columnDrag.state, columnDrag.accept, columnDrag.drop)
+		}
 		s.header.Children(func() {
-			for _, entry := range w.owner.sftpColumns.entries {
-				if !entry.Enabled {
-					continue
-				}
-				column, label := int(entry.Key), w.owner.sftpColumnHeaderLabel(entry.Key)
-				if w.ui.sort[side].column == column {
-					if w.ui.sort[side].descending {
-						label += " ↓"
-					} else {
-						label += " ↑"
+			ui.Row(c).Width(contentRowWidth).Height(20).Gap(sftpColumnNameGap).PadX(8).Items(ui.Center).Absolute().Top(0).Left(-s.scrollX).Children(func() {
+				for _, entry := range w.owner.sftpColumns.entries {
+					if !entry.Enabled {
+						continue
+					}
+					column, label := int(entry.Key), w.owner.sftpColumnHeaderLabel(entry.Key)
+					if w.ui.sort[side].column == column {
+						if w.ui.sort[side].descending {
+							label += " ↓"
+						} else {
+							label += " ↑"
+						}
+					}
+					id := sftpWindowSortHits[side].At(column)
+					box := ui.Text(c, label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Shrink(0).HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton})
+					box.Width(columns[entry.Key])
+					if entry.Key != sftpColumnName && entry.Key != sftpColumnModified {
+						box.TextEnd()
+					}
+					if columnDrag != nil && entry.Key != sftpColumnName {
+						box = box.DragSource(&columnDrag.state)
+						if columnDrag.state.Dragging() && columnDrag.state.Source() == id {
+							box = box.Opacity(0.45)
+						}
 					}
 				}
-				box := ui.Text(c, label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().HitWith(sftpWindowSortHits[side].At(column), label, gfx.HitOptions{Role: gfx.RoleButton})
-				box.Width(columns[entry.Key])
-				if entry.Key != sftpColumnName && entry.Key != sftpColumnModified {
-					box.TextEnd()
-				}
-			}
+			})
 		})
 		ui.Row(c).Grow(1).HitWith(sftpWindowList[sideIndex(local)], m.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).Children(func() {
 			if showTree {
@@ -716,9 +760,13 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 			frame.Children(func() {
 				folder.prepareSFTPList()
 				folder.seedSFTPListChoice()
+				bottomPad := float32(0)
+				if overflowX {
+					bottomPad = catalogBarGutter
+				}
 				s.list = ui.List(c, &folder.list, len(folder.rows), func(row ui.ListRow) {
-					w.declareListRow(row, side, bounds.Width, rowWidth, columns)
-				}).Grow(1).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarLabels(m.SFTPFiles, "")
+					w.declareListRow(row, side, bounds.Width, contentRowWidth, columns)
+				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(0, catalogBarGutter, bottomPad, 0).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
 				folder.seedSFTPListCurrent()
 				if folder.list.Changed() {
 					folder.takeSFTPListChoice()
