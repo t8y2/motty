@@ -39,6 +39,19 @@ type workbenchSFTPRemote struct {
 	unreadable   map[string]bool   // folders whose listing is refused
 	missing      map[string]bool   // folders that no longer exist
 	onRead       func(dir string)  // runs before a folder is listed, outside the lock
+	// removeGate, while set, holds every removal until it is closed, so a
+	// test can look at the panel while a deletion is still on the server.
+	removeGate chan struct{}
+}
+
+// holdRemoval waits on the removal gate, outside the lock.
+func (remote *workbenchSFTPRemote) holdRemoval() {
+	remote.mu.Lock()
+	gate := remote.removeGate
+	remote.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 }
 
 func (remote *workbenchSFTPRemote) Symlink(target, link string) error {
@@ -327,6 +340,7 @@ func (remote *workbenchSFTPRemote) Rename(oldPath, newPath string) error {
 }
 
 func (remote *workbenchSFTPRemote) Remove(remotePath string) error {
+	remote.holdRemoval()
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if err := remote.removeErrAt[remotePath]; err != nil {
@@ -350,6 +364,7 @@ func (remote *workbenchSFTPRemote) Remove(remotePath string) error {
 }
 
 func (remote *workbenchSFTPRemote) RemoveDirectory(remotePath string) error {
+	remote.holdRemoval()
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if err := remote.removeErrAt[remotePath]; err != nil {
@@ -1244,7 +1259,7 @@ func TestSFTPMultiDeleteStopsAfterFailureAndRefreshes(t *testing.T) {
 	remote.mu.Unlock()
 	state.Click(hitSFTPDialogSubmit)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && view.dialog == sftpDialogNone && len(view.deleteRemaining) == 0 && sftpRowIndexOrNegative(view, "notes.txt") >= 0
+		return !view.busy && !view.deletingRemote() && view.dialog == sftpDialogNone && len(view.deleteRemaining) == 0 && sftpRowIndexOrNegative(view, "notes.txt") >= 0
 	})
 	remote.mu.Lock()
 	_, untouched := remote.files["/home/test/notes.txt"]

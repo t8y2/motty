@@ -1365,6 +1365,7 @@ var EnglishMessages = Messages{
 	SFTPDeleteForcePartialFmt:   "Deleted %d items; %d could not be deleted.",
 	SFTPDeletingFmt:             "Deleting %s…",
 	SFTPDeletingCountFmt:        "Deleting item %d of %d…",
+	SFTPDeletingProgressFmt:     "%s %d removed",
 	SFTPDeletedFmt:              "Deleted %s",
 	SFTPDeletedCountFmt:         "Deleted %d items",
 	SFTPPermissionsTitle:        "Change Permissions",

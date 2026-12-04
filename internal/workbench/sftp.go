@@ -272,6 +272,9 @@ type sftpView struct {
 	deleteFailed          int
 	deleteFailedItems     int
 	deleteFirstFailure    string
+	deleteDir             string             // the folder a remote deletion's entries were chosen in
+	deleteStatus          string             // which of them it is deleting; the panel stays free meanwhile
+	settleAfterDelete     []sftpDeleteSettle // deletions that ended while the panel was busy
 	dialogError           string
 	dialogErrorSelection  ui.TextSelectionState // what the user selected of dialogError, to copy it
 	moveAfterRename       bool
@@ -529,6 +532,9 @@ func (state *State) hideFilesPanel(session *Session) {
 // the file list and the transfer center report.
 func (state *State) cancelSFTPOperation(view *sftpView) {
 	if !view.busy {
+		// The panel itself is free; what is left to cancel is a remote
+		// deletion running beside it.
+		state.cancelSFTPDelete(view)
 		return
 	}
 	if view.operation == sftpclient.OperationList && !view.extracting {
@@ -2087,6 +2093,10 @@ func (state *State) cancelRemoteCopiesFrom(view *sftpView) {
 }
 
 func (state *State) openSFTPDialog(view *sftpView, dialog sftpDialogKind) {
+	if dialog == sftpDialogDelete && !view.local && view.deletingRemote() {
+		// A remote deletion is still running; the next one waits for it.
+		return
+	}
 	view.rename = nil
 	view.cancelPanelDrag()
 	view.dialogEditor = text.Editor{}
@@ -2173,8 +2183,9 @@ func (state *State) closeSFTPDialog(view *sftpView) {
 }
 
 // startSFTPDelete starts the removal the confirmation named. A local removal
-// walks the disk on a goroutine; a remote one goes through the worker so the
-// panel stays responsive and the queue can still be canceled.
+// walks the disk on a goroutine; a remote one runs on the worker beside the
+// panel's other requests, so the panel stays usable while a large folder goes
+// (#2293) and the deletion can still be canceled on its own.
 func (state *State) startSFTPDelete(view *sftpView, force bool) {
 	entries := slices.Clone(view.dialogEntries)
 	if len(entries) == 0 {
@@ -2182,6 +2193,12 @@ func (state *State) startSFTPDelete(view *sftpView, force bool) {
 	}
 	if view.local {
 		state.submitLocalDelete(view, force)
+		return
+	}
+	if view.deletingRemote() {
+		// One remote deletion at a time: its counters and its summary are
+		// the view's own.
+		view.dialogError = state.messages.SFTPUnavailable
 		return
 	}
 	view.deleteForce = force
@@ -2193,45 +2210,44 @@ func (state *State) startSFTPDelete(view *sftpView, force bool) {
 	view.deleteFailed = 0
 	view.deleteFailedItems = 0
 	view.deleteFirstFailure = ""
-	if len(entries) > 1 {
-		view.deleteRemaining = entries
-		if !state.queueNextSFTPDelete(view) {
-			view.deleteRemaining = nil
-			state.resetSFTPDelete(view)
-			view.dialogError = state.messages.SFTPUnavailable
-			return
-		}
-		state.closeSFTPDialog(view)
-		view.errorText = ""
-		return
-	}
-	entry := entries[0]
-	remotePath := path.Join(view.path, entry.Name)
-	var queued bool
-	if entry.IsDir() && !entry.IsLink() {
-		if force {
-			queued = view.worker.RemoveDirectoryForce(remotePath)
-		} else {
-			queued = view.worker.RemoveDirectory(remotePath)
-		}
-		view.operation = sftpclient.OperationRemoveDirectory
-	} else {
-		if force {
-			queued = view.worker.RemoveFileForce(remotePath)
-		} else {
-			queued = view.worker.RemoveFile(remotePath)
-		}
-		view.operation = sftpclient.OperationRemoveFile
-	}
-	if !queued {
+	view.deleteDir = view.path
+	view.deleteRemaining = entries
+	if !state.queueNextSFTPDelete(view) {
 		state.resetSFTPDelete(view)
 		view.dialogError = state.messages.SFTPUnavailable
 		return
 	}
 	state.closeSFTPDialog(view)
-	view.busy = true
-	view.status = fmt.Sprintf(state.messages.SFTPDeletingFmt, view.displayFilename(entry.Name))
 	view.errorText = ""
+}
+
+// deletingRemote reports whether a remote deletion is under way. It is not
+// view.busy: the deletion does not hold the panel.
+func (view *sftpView) deletingRemote() bool {
+	return view.deleteTotal > 0
+}
+
+// sftpDeleteStatus says which entry a remote deletion is on and, once it has
+// removed anything, how many entries are gone.
+func (state *State) sftpDeleteStatus(view *sftpView) string {
+	removed := view.deleteRemovedItems
+	if view.worker != nil {
+		removed += view.worker.RemovalProgress()
+	}
+	if removed == 0 {
+		return view.deleteStatus
+	}
+	return fmt.Sprintf(state.messages.SFTPDeletingProgressFmt, view.deleteStatus, removed)
+}
+
+// cancelSFTPDelete stops the remote deletion and nothing else: transfers and
+// listings that share the connection go on.
+func (state *State) cancelSFTPDelete(view *sftpView) {
+	if !view.deletingRemote() || view.worker == nil {
+		return
+	}
+	view.worker.CancelRemovals()
+	view.deleteStatus = state.messages.SFTPCanceling
 }
 
 // resetSFTPDelete forgets the bookkeeping of one removal. The confirmation's
@@ -2247,11 +2263,13 @@ func (state *State) resetSFTPDelete(view *sftpView) {
 	view.deleteFailed = 0
 	view.deleteFailedItems = 0
 	view.deleteFirstFailure = ""
+	view.deleteDir = ""
+	view.deleteStatus = ""
 }
 
 func (state *State) queueNextSFTPDelete(view *sftpView) bool {
 	entry := view.deleteRemaining[0]
-	remotePath := path.Join(view.path, entry.Name)
+	remotePath := path.Join(view.deleteDir, entry.Name)
 	var queued bool
 	if entry.IsDir() && !entry.IsLink() {
 		if view.deleteForce {
@@ -2259,28 +2277,29 @@ func (state *State) queueNextSFTPDelete(view *sftpView) bool {
 		} else {
 			queued = view.worker.RemoveDirectory(remotePath)
 		}
-		view.operation = sftpclient.OperationRemoveDirectory
 	} else {
 		if view.deleteForce {
 			queued = view.worker.RemoveFileForce(remotePath)
 		} else {
 			queued = view.worker.RemoveFile(remotePath)
 		}
-		view.operation = sftpclient.OperationRemoveFile
 	}
 	if queued {
 		view.deleteRemaining = view.deleteRemaining[1:]
-		view.busy = true
 		if view.deleteTotal > 1 {
-			view.status = fmt.Sprintf(state.messages.SFTPDeletingCountFmt, view.deleteDone+1, view.deleteTotal)
+			view.deleteStatus = fmt.Sprintf(state.messages.SFTPDeletingCountFmt, view.deleteDone+1, view.deleteTotal)
 		} else {
-			view.status = fmt.Sprintf(state.messages.SFTPDeletingFmt, view.displayFilename(entry.Name))
+			view.deleteStatus = fmt.Sprintf(state.messages.SFTPDeletingFmt, view.displayFilename(entry.Name))
 		}
 	}
 	return queued
 }
 
 func (state *State) finishSFTPDelete(view *sftpView, result sftpclient.Result) {
+	if !view.deletingRemote() {
+		// No deletion of this view is waiting for it.
+		return
+	}
 	view.deleteDone++
 	if result.Err == nil {
 		view.deleteCompleted++
@@ -2297,19 +2316,15 @@ func (state *State) finishSFTPDelete(view *sftpView, result sftpclient.Result) {
 			view.deleteFirstFailure = fmt.Sprintf("%s: %s", result.Path, fmt.Sprintf(state.messages.SFTPErrorFmt, result.Err))
 		}
 	}
+	dir := view.deleteDir
 	if errors.Is(result.Err, sftpclient.ErrCanceled) {
 		// A cancellation is the user's decision, not a failure. What the
 		// results confirmed is gone, a folder walk may have deleted part of
 		// its tree, and neither the rows nor a cached reading can be trusted:
 		// drop what left, say it was canceled, and read the folder again.
 		removed := view.deleteRemoved
-		view.busy = false
 		state.resetSFTPDelete(view)
-		view.forgetRemovedSFTPEntries()
-		state.dropSFTPDeletedRows(view, &view.sftpFolder, removed)
-		view.status = state.messages.SFTPCanceled
-		view.refreshStatus = state.messages.SFTPCanceled
-		state.listSFTP(view, view.path)
+		state.settleSFTPDelete(view, dir, removed, true, state.messages.SFTPCanceled)
 		return
 	}
 	if view.deleteForce {
@@ -2336,14 +2351,13 @@ func (state *State) finishSFTPDelete(view *sftpView, result sftpclient.Result) {
 	removed := view.deleteRemoved
 	failedPath := result.Path
 	if result.Err == nil && remaining > 0 {
-		failedPath = path.Join(view.path, view.deleteRemaining[0].Name)
+		failedPath = path.Join(dir, view.deleteRemaining[0].Name)
 	}
 	state.resetSFTPDelete(view)
 	if result.Err != nil || remaining > 0 {
 		// A removal that stopped part-way may have emptied a folder without
 		// removing it, and no result describes what it left; only reading the
 		// folder again can say what is there now.
-		view.forgetListings()
 		detail := state.messages.SFTPDeleteSelectionPartial
 		if result.Err != nil {
 			detail = fmt.Sprintf("%s: %s %s", failedPath, fmt.Sprintf(state.messages.SFTPErrorFmt, result.Err), detail)
@@ -2351,19 +2365,19 @@ func (state *State) finishSFTPDelete(view *sftpView, result sftpclient.Result) {
 			detail = fmt.Sprintf("%s: %s %s", failedPath, state.messages.SFTPUnavailable, detail)
 		}
 		state.fileOpenNotice(view.detached, state.messages.SFTPDeleteSelectionTitle, detail, components.ToastError)
-		state.listSFTP(view, view.path)
+		state.settleSFTPDelete(view, dir, removed, true, "")
 		return
 	}
 	// Every removal succeeded, so the answer already describes the folder: the
 	// rows go without reading it again.
-	view.forgetRemovedSFTPEntries()
-	view.busy = false
-	state.dropSFTPDeletedRows(view, &view.sftpFolder, removed)
+	state.settleSFTPDelete(view, dir, removed, false, sftpDeletedStatus(state, completed, result.Path))
+}
+
+func sftpDeletedStatus(state *State, completed int, last string) string {
 	if completed > 1 {
-		view.status = fmt.Sprintf(state.messages.SFTPDeletedCountFmt, completed)
-	} else {
-		view.status = fmt.Sprintf(state.messages.SFTPDeletedFmt, result.Path)
+		return fmt.Sprintf(state.messages.SFTPDeletedCountFmt, completed)
 	}
+	return fmt.Sprintf(state.messages.SFTPDeletedFmt, last)
 }
 
 // finishSFTPForceDelete ends a forced removal. It keeps what it deleted, says
@@ -2376,25 +2390,109 @@ func (state *State) finishSFTPForceDelete(view *sftpView, result sftpclient.Resu
 	failedItems := view.deleteFailedItems
 	removed := view.deleteRemoved
 	firstFailure := view.deleteFirstFailure
-	view.busy = false
+	dir := view.deleteDir
 	state.resetSFTPDelete(view)
 	if failed > 0 {
-		view.forgetListings()
 		detail := fmt.Sprintf(state.messages.SFTPDeleteForcePartialFmt, removedItems, failedItems)
 		if firstFailure != "" {
 			detail = firstFailure + " " + detail
 		}
 		state.fileOpenNotice(view.detached, state.messages.SFTPDeleteSelectionTitle, detail, components.ToastWarning)
+		state.settleSFTPDelete(view, dir, removed, true, "")
+		return
+	}
+	state.settleSFTPDelete(view, dir, removed, false, sftpDeletedStatus(state, completed, result.Path))
+}
+
+// settleSFTPDelete brings what the panel shows up to date once a remote
+// deletion has ended. removed names the entries of dir the results confirmed
+// gone; reread says the results do not describe dir, so it is read again.
+//
+// The deletion ran beside the panel's other work, so the panel may have moved
+// on: it may show another folder, or a listing may be on its way that was read
+// before the deletion ended. Only what the panel shows now is touched.
+func (state *State) settleSFTPDelete(view *sftpView, dir string, removed []string, reread bool, status string) {
+	gone := make([]string, len(removed))
+	for index, name := range removed {
+		gone[index] = path.Join(dir, name)
+	}
+	if view.busy {
+		// A request holds the panel and may answer with what the folder held
+		// before the deletion ended. Everything shown is read again once the
+		// panel is free.
+		view.settleAfterDelete = append(view.settleAfterDelete, sftpDeleteSettle{dir: dir, gone: gone})
+		return
+	}
+	if view.path != dir {
+		// Another folder is shown. A reading of dir or of a folder in it is
+		// stale, and a folder the user opened inside a removed one is gone.
+		view.forgetListings()
+		if sftpPathInside(view.path, gone) {
+			view.refreshStatus = status
+			state.listSFTP(view, dir)
+		} else if status != "" {
+			view.status = status
+		}
+		return
+	}
+	if reread {
+		view.forgetRemovedSFTPEntries()
+		state.dropSFTPDeletedRows(view, &view.sftpFolder, removed)
+		if status != "" {
+			view.status = status
+			view.refreshStatus = status
+		}
 		state.listSFTP(view, view.path)
 		return
 	}
 	view.forgetRemovedSFTPEntries()
 	state.dropSFTPDeletedRows(view, &view.sftpFolder, removed)
-	if completed > 1 {
-		view.status = fmt.Sprintf(state.messages.SFTPDeletedCountFmt, completed)
-	} else {
-		view.status = fmt.Sprintf(state.messages.SFTPDeletedFmt, result.Path)
+	if status != "" {
+		view.status = status
 	}
+}
+
+// sftpDeleteSettle is a remote deletion that ended while the panel was busy:
+// the folder its entries were in, and the paths it removed.
+type sftpDeleteSettle struct {
+	dir  string
+	gone []string
+}
+
+// settleSFTPDeleteWhenIdle reads again what the panel shows once a deletion
+// that ended while it was busy can no longer race a listing.
+func (state *State) settleSFTPDeleteWhenIdle(view *sftpView) {
+	if len(view.settleAfterDelete) == 0 || view.busy {
+		return
+	}
+	pending := view.settleAfterDelete
+	view.settleAfterDelete = nil
+	view.forgetListings()
+	target := view.path
+	for _, settle := range pending {
+		if sftpPathInside(target, settle.gone) {
+			target = settle.dir
+		}
+	}
+	affected := target != view.path
+	for _, settle := range pending {
+		affected = affected || target == settle.dir || sftpPathInside(target, []string{settle.dir})
+	}
+	if affected && target != "" {
+		state.listSFTP(view, target)
+	}
+}
+
+// sftpPathInside reports whether remotePath is one of roots or inside one.
+func sftpPathInside(remotePath string, roots []string) bool {
+	clean := path.Clean(remotePath)
+	for _, root := range roots {
+		root = path.Clean(root)
+		if clean == root || strings.HasPrefix(clean, strings.TrimSuffix(root, "/")+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // forgetRemovedSFTPEntries makes what was remembered about the server unusable
@@ -3350,6 +3448,7 @@ func (state *State) pumpSFTP(session *Session) {
 			if view.refreshAfterTransfers && !view.busy && !sftpTransfersActive(view.transfers) {
 				state.refreshSFTPViewsAfterTransfers(view)
 			}
+			state.settleSFTPDeleteWhenIdle(view)
 			return
 		}
 	}
