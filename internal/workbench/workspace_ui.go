@@ -992,7 +992,7 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 	state.refreshWorkspaceViews()
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
-	if workspaceID == 0 || activePane == 0 || len(state.panes) >= layoutcore.MaxPanes {
+	if workspaceID == 0 || activePane == 0 || len(state.panes) >= state.workspacePanes() {
 		return gfx.Rect{}, false
 	}
 	var active Pane

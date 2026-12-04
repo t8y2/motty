@@ -21,8 +21,8 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	if !ok {
 		return gfx.EventResult{}
 	}
-	if len(state.deck.Panes(workspaceID, nil)) >= layoutcore.MaxPanes {
-		state.showActionWarning(state.messages.ShortcutDuplicateTerminal, state.messages.WorkspaceDraftLimit)
+	if len(state.deck.Panes(workspaceID, nil)) >= state.workspacePanes() {
+		state.showActionWarning(state.messages.ShortcutDuplicateTerminal, state.workspaceLimitMessage())
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	// 创建会话可能重新分配 sessions，提前复制源信息。
