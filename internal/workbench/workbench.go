@@ -137,6 +137,7 @@ var (
 	hitClipboardAllow          = tree.ID(shellHits, "clipboard-allow")
 	hitClipboardAlways         = tree.ID(shellHits, "clipboard-always")
 	hitShortcutReset           = tree.ID(shellHits, "shortcut-reset")
+	hitShortcutPriority        = tree.ID(settingsHits, "terminal-shortcut-priority")
 	hitShortcutClearAll        = tree.ID(shellHits, "shortcut-clear-all")
 	hitShortcutCaptureDismiss  = tree.ID(shellHits, "shortcut-capture-dismiss")
 	hitShortcutCaptureClose    = tree.ID(shellHits, "shortcut-capture-close")
@@ -827,6 +828,8 @@ type State struct {
 	// built for, so Wake rebuilds it only when enablement or language changed.
 	setMenuBar           func([]app.Menu) error
 	menuBarSig           string
+	menuBarTerminalInput bool
+	menuBarInactive      bool
 	appearance           appearance
 	appearanceMode       appearanceMode
 	cornerStyle          cornerStyle
@@ -1022,6 +1025,7 @@ type State struct {
 	// All creates it. terminalRightClickPaste makes a right click paste instead of
 	// opening the terminal menu.
 	terminalCopyOnSelect, terminalRightClickPaste bool
+	terminalShortcutPriority                      bool
 	terminalWordSeparators                        string
 	terminalWordEditor                            text.Editor
 	// hiddenHostTags are the keys of the built-in tag suggestions deleted in
@@ -2432,7 +2436,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.confirmRestoreSettingsDefaults()
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
+		state.terminalShortcutPriority = false
 		state.dropSnippetChordsTaken()
+		state.save()
+	case id == hitShortcutPriority:
+		state.terminalShortcutPriority = !state.terminalShortcutPriority
 		state.save()
 	case id == hitConnect:
 		state.connectTyped()
