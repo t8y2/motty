@@ -4044,6 +4044,7 @@ var hostSystemChoices = [...]struct {
 	{sshconn.SystemAzureLinux, "Azure Linux"},
 	{sshconn.SystemCentOS, "CentOS"},
 	{sshconn.SystemDebian, "Debian"},
+	{sshconn.SystemDevuan, "Devuan"},
 	{sshconn.SystemDeepin, "deepin"},
 	{sshconn.SystemElementary, "elementary OS"},
 	{sshconn.SystemFedora, "Fedora"},

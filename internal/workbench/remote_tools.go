@@ -88,6 +88,22 @@ const (
 	// remoteToolsInlineToolbarWidth is how wide the tools' content must be for
 	// the tabs and the refresh controls to share one line.
 	remoteToolsInlineToolbarWidth = 800
+	// remoteTabStripWidth and remoteSearchWidth are the toolbar's two flexible
+	// controls; the strip shrinks before the field does.
+	remoteTabStripWidth = float32(420)
+	remoteSearchWidth   = float32(280)
+	// The container table's own widths: what its columns take in a table with
+	// nothing to spare, the least the status column keeps, and how much more
+	// the name and the image take from a wide table.
+	remoteContainerNameWidth    = float32(160)
+	remoteContainerImageWidth   = float32(150)
+	remoteContainerCPUWidth     = float32(72)
+	remoteContainerMemoryWidth  = float32(140)
+	remoteContainerStateWidth   = float32(88)
+	remoteContainerIDWidth      = float32(120)
+	remoteContainerStatusWidth  = float32(148)
+	remoteContainerNameStretch  = float32(190)
+	remoteContainerImageStretch = float32(300)
 )
 
 // clickRemoteToolsOpen opens the dedicated tools window for the active session.
@@ -308,6 +324,9 @@ const remoteMaxColumns = 7
 // remoteRow is one entry of either table, as the cells the table paints.
 type remoteRow struct {
 	cells [remoteMaxColumns]string
+	// raw is what the server printed for a cell the table shows in the
+	// interface's own words, so search and sort still match the server's.
+	raw [remoteMaxColumns]string
 	// key identifies the entry across refreshes: the process number or the
 	// container's ID (or compose project name / child container ID).
 	key           string
@@ -392,6 +411,7 @@ type remoteToolsView struct {
 	// tableColumns, tableHeadings, tableHeaderCells and tableCount are what the
 	// current declaration fitted, so the header paint and row cells share them.
 	tableColumns     [remoteMaxColumns]components.TableColumn
+	tableCellStyles  [remoteMaxColumns]remoteCellStyle
 	tableHeadings    [remoteMaxColumns]string
 	tableHeaderCells [remoteMaxColumns]components.TableHeader
 	tableCount       int
@@ -1160,7 +1180,8 @@ func (state *State) refreshRemoteTools() {
 			case empty != "" && view.sourceTotal == 0:
 				view.status = empty
 			default:
-				view.status = fmt.Sprintf(m.RemoteLoadedFmt, len(view.rows))
+				// The count beside the snapshot's time says what was read.
+				view.status = ""
 			}
 			if view.containerUsageError != "" && view.sourceTotal > 0 {
 				view.status += " · " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
@@ -1255,9 +1276,13 @@ func (state *State) remoteErrorText(err error) string {
 }
 
 func (state *State) openContainerShell(container remotetools.Container) {
+	preferBash := state.containerPreferBash
+	if w := state.remoteWindow; w != nil {
+		preferBash = w.owner.containerPreferBash
+	}
 	state.runContainerTerminalAction(remoteContainers, container.ID,
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			return remotetools.ShellCommand(ctx, runner, runtime, container.ID, preferBash)
 		},
 		func(state *State, session *Session, command string) error {
 			return state.openRemoteContainerTab(session.ID, container.Name, command)
@@ -1510,8 +1535,11 @@ func (state *State) rebuildRemoteRows() {
 			cpuPercent:  cpuPct,
 			isLastChild: isLast,
 			cells: [remoteMaxColumns]string{
-				container.Name, container.Image, cpu, memory, container.State, container.ID, container.Status,
+				container.Name, container.Image, cpu, memory,
+				remoteContainerStateText(container.State, state.messages.Tools), container.ID,
+				remoteContainerStatusText(container.Status, state.messages.Tools),
 			},
+			raw: [remoteMaxColumns]string{4: container.State, 6: container.Status},
 		}
 	}
 	if view.containerGroupMode {

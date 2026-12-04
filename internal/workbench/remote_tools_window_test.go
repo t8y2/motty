@@ -256,7 +256,7 @@ func TestRemoteNativeWindowDoesNotBlockTheWorkbenchAndKeepsItsServer(t *testing.
 		peerShell := peer.shell(t)
 		peerShell.say("\x1b[0m")
 		state.Wake()
-		state.broadcast = state.deck.ActiveWorkspace()
+		state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
 		clickRemoteTabChoice(t, cw, cw.owner.messages.Tools.RemoteTabContainers)
 		host.until(t, func() bool { return !cw.ui.remote.loading })
 		selectRemoteToolsWindowRow(cw, 0)
@@ -469,6 +469,7 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 		clickRemoteTabChoice(t, w, w.owner.messages.Tools.RemoteTabContainers)
 		host.until(t, func() bool { return !w.ui.remote.loading })
 		state.activeSessionID = 0
+		state.Click(hitSettingsContainerBash)
 		selectRemoteToolsWindowRow(w, 0)
 		w.ui.remote.auto.enabled = true
 		w.ui.remote.auto.restart()
@@ -478,7 +479,7 @@ func TestRemoteNativeWindowContainerShellUsesItsOriginalConnection(t *testing.T)
 			state.modal != modalNone || w.closed || !w.ui.remote.auto.enabled || w.ui.modal != modalRemoteTools {
 			t.Fatal("container shell lost its original SSH connection or closed tools", w.ui.remote.status)
 		}
-		if len(world.shared[0].configs) != 1 || !strings.HasPrefix(world.shared[0].configs[0].Command, "docker exec -it 0f1e2d3c4b5a") {
+		if len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != "docker exec -it 0f1e2d3c4b5a"+strings.Repeat("0", 52)+" bash" {
 			t.Fatal("container shell was not started in the new tab")
 		}
 		state.Close()

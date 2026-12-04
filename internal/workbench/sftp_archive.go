@@ -59,6 +59,18 @@ func archiveUTF8Locale() string {
 		"UTF-8|UTF8) export LC_ALL=\"$archive_locale\"; break;; esac; done; fi; "
 }
 
+// compressSuffix returns the recognized output suffix, including its dot.
+// Extraction also supports formats that Motty cannot create.
+func compressSuffix(name string) string {
+	lower := strings.ToLower(name)
+	for _, suffix := range [...]string{".tar.gz", ".tgz", ".zip"} {
+		if strings.HasSuffix(lower, suffix) {
+			return suffix
+		}
+	}
+	return ""
+}
+
 // compressCommand runs entirely on the server. Its private staging directory
 // lives beside the final archive; linking the finished file publishes it
 // without ever replacing an existing file, directory or dangling symlink. Every
@@ -68,18 +80,17 @@ func compressCommand(directory string, names []string, destination string) strin
 	if len(names) == 0 {
 		return ""
 	}
-	lower := strings.ToLower(destination)
 	var tools, pack, payload string
 	quoted := make([]string, 0, len(names))
 	for _, name := range names {
 		quoted = append(quoted, shellQuote(name))
 	}
 	entries := strings.Join(quoted, " ")
-	switch {
-	case strings.HasSuffix(lower, ".zip"):
+	switch compressSuffix(destination) {
+	case ".zip":
 		tools, payload = archiveToolCheck("zip")+archiveUTF8Locale(), "archive.zip"
 		pack = "zip -qr \"$stage/" + payload + "\" -- " + entries
-	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+	case ".tar.gz", ".tgz":
 		tools, payload = archiveToolCheck("tar")+archiveToolCheck("gzip"), "archive.tar.gz"
 		pack = "tar -czf \"$stage/" + payload + "\" -- " + entries
 	default:

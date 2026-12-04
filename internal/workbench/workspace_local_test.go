@@ -108,7 +108,7 @@ func TestWorkspaceLocalTerminalLaunchesWithSSHAndBroadcasts(t *testing.T) {
 		t.Fatalf("broadcast starts enabled: remote typed %q", got)
 	}
 	state.toggleBroadcast()
-	if state.broadcast != workspace {
+	if !state.tabBroadcasting(workspace) {
 		t.Fatalf("mixed workspace cannot broadcast: %+v", state.workspaceConnectionState(workspace))
 	}
 	command = "printf 'workspace-%s\\n' 'broadcast-ready'\r"

@@ -2173,7 +2173,7 @@ func (state *State) noteTerminalInputGap(session *Session) {
 // into a changed input target or a broadcast whose recipients may have changed.
 func (state *State) acceptsStartupText(session *Session) bool {
 	return session.isLocal() && state.activeSection == sectionTerminal && state.activeSessionID == session.ID &&
-		state.modal == modalNone && !state.terminalMenu.open && !state.broadcastOn() && !state.appAccessBlocked() &&
+		state.modal == modalNone && !state.terminalMenu.open && !state.broadcasting(session.ID) && !state.appAccessBlocked() &&
 		!session.term.ended && !session.term.transferHoldsInput
 }
 

@@ -68,6 +68,9 @@ func TestTheRailRowsThatWereHardToReadHaveTheirOwnGlyphs(t *testing.T) {
 	if latency.icon == iconActivity {
 		t.Errorf("the %s row still draws the activity pulse waveform", latency.key)
 	}
+	if _, ok := iconMotionFor(iconLatency); ok {
+		t.Error("the latency glyph registers an icon motion with no navigation row that draws it")
+	}
 }
 
 // The row a connected terminal actually offers is the one the user reads, so the
@@ -187,7 +190,6 @@ func TestTheNewRailGlyphsPlayTheMotionOfTheirKind(t *testing.T) {
 		{iconSnippets, icons.Zap},
 		{iconLocalProxy, icons.Waypoints},
 		{iconTerminalEncoding, icons.TerminalEncoding},
-		{iconLatency, icons.Latency},
 	} {
 		motion, ok := iconMotionFor(c.kind)
 		if !ok || !sameMotion(motion, iconMotionSquash) {

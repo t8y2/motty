@@ -7,7 +7,10 @@ import (
 	"motty/internal/sshconn"
 )
 
-const remoteToolsModalWidth = float32(940)
+const (
+	remoteToolsModalWidth = float32(940)
+	remoteSearchHeight    = float32(40)
+)
 
 // smallDialogFooterAdjust is how much shorter a dialog's footer is when its
 // buttons are Small: components.Dialog's FitBody then fits a body four pixels
@@ -34,7 +37,9 @@ func (state *State) declareRemoteToolsModal(c ui.C) {
 	state.remote.ctx = c
 	m, theme := state.messages.Tools, state.Theme()
 	tableHeight := components.TableHeaderHeight(theme) + float32(remoteDefaultVisibleRows)*components.TableRowHeight(theme)
-	bodyHeight := 52 + tableHeight + 34 + remoteSearchHeight
+	// The toolbar, the table with its margin, and the status line: the table
+	// then shows whole rows and no sliver of the next.
+	bodyHeight := remoteToolbarHeight + remoteToolsTableMargin + tableHeight + remoteToolsStatusHeight
 	viewport := dialogViewport(c)
 	height := dialogContentHeight(c.Canvas(), theme, viewport, remoteToolsModalWidth, "", bodyHeight)
 	title := m.RemoteContainersTitle
@@ -93,9 +98,8 @@ func (state *State) ensureRemoteToolsModalControls() {
 	}
 }
 
-// declareRemoteToolsBody declares the tools dialog's body: the tab switch and
-// refresh controls, the search line, the table of the tab the paint started
-// with, and the status line under it.
+// declareRemoteToolsBody declares the tools dialog's body: the toolbar, the
+// table of the tab the paint started with, and the status line under it.
 func (state *State) declareRemoteToolsBody(c ui.C) {
 	view := &state.remote
 	m := state.messages.Tools
@@ -252,7 +256,7 @@ func (state *State) declareRemoteRefreshControls(c ui.C) {
 // field keeps its own draft per tab, and the summary under it names the number
 // of rows the query keeps.
 func (state *State) declareRemoteToolsSearch(c ui.C) {
-	m, pal, view := state.messages.Tools, state.pal, &state.remote
+	m, view := state.messages.Tools, &state.remote
 	search := &view.searches[view.tab]
 	if !search.fieldBound {
 		search.field.Bind(search.queryEditor())
@@ -272,10 +276,6 @@ func (state *State) declareRemoteToolsSearch(c ui.C) {
 		if field.ActionClicked() {
 			state.clearRemoteSearch()
 		}
-		summary := view.searchSummary
-		ui.Text(c, summary).FontSize(state.Theme().Metrics.FontSizeS).Color(pal.muted).
-			Height(20).MarginTop(4).Ellipsis().
-			HitWith(hitRemoteSearchScope, summary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: summary})
 	})
 }
 
@@ -292,7 +292,8 @@ func (state *State) declareRemoteTable(c ui.C) {
 }
 
 // declareRemoteToolsStatus declares the line under the table: what the last
-// read or action did and when the snapshot was collected.
+// read or action did on the left, and on the right how many entries the
+// snapshot holds, or how many of them the query keeps, and when it was read.
 func (state *State) declareRemoteToolsStatus(c ui.C, tab remoteTab) {
 	pal, view := state.pal, &state.remote
 	status := view.status
@@ -307,12 +308,16 @@ func (state *State) declareRemoteToolsStatus(c ui.C, tab remoteTab) {
 	if view.failed {
 		color = pal.danger
 	}
-	ui.Row(c).Height(30).Shrink(0).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
+	summary := view.searchSummary
+	ui.Row(c).Height(remoteToolsStatusHeight).Shrink(0).Items(ui.Center).Gap(12).MarginSides(6, 0, 0, 0).Children(func() {
 		ui.Text(c, status).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).
 			Height(24).Ellipsis().Grow(1)
+		ui.Text(c, summary).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).
+			Height(24).Shrink(0).Ellipsis().
+			HitWith(hitRemoteSearchScope, summary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: summary})
 		if view.snapshotStatus != "" {
 			ui.Text(c, view.snapshotStatus).FontSize(state.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
-				Color(pal.muted).Width(360).Height(24).Shrink(1).Ellipsis().
+				Color(pal.muted).Height(24).Shrink(1).Ellipsis().
 				HitWith(hitRemoteSnapshotStatus, view.snapshotStatus, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
 		}
 	})
@@ -343,18 +348,22 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 	switch tab {
 	case remoteCompose:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColStatus, m.RemoteColConfig}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 270}, {Width: 230}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteImages:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true, mono: true}, {}, {muted: true}}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 380}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
 		return view.processColumns[:4], view.columns[:4]
 	case remoteVolumes:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true}}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 470}, {Width: 150}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteNetworks:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColSubnet, m.RemoteColID, m.RemoteColDriver, m.RemoteColScope}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{{}, {muted: true}, {muted: true, mono: true}, {muted: true}, {muted: true}}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 260}, {Width: 200}, {Width: 150}, {Width: 120}, {Width: 0}}
 		return view.processColumns[:5], view.columns[:5]
 	default:
@@ -378,24 +387,47 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 			{Width: 200}, {Width: 160}, {Width: 72, Alignment: components.TableAlignRight},
 			{Width: 132, Alignment: components.TableAlignRight}, {Width: 88}, {Width: 146}, {Width: 0},
 		}
+		view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{
+			{},
+			{muted: true},
+			{mono: true},
+			{kind: remoteCellMemory},
+			{kind: remoteCellState},
+			{muted: true, mono: true},
+			{muted: true},
+		}
 		const fixed = 200 + 160 + 72 + 132 + 88 + 146
-		if width < fixed+120 {
-			scale := min(max(width-120, 1)/fixed, 1)
+		if width < fixed+remoteContainerStatusWidth {
+			scale := min(max(width-remoteContainerStatusWidth, 1)/fixed, 1)
 			for index := range view.processColumns[:6] {
 				view.processColumns[index].Width *= scale
 			}
+		} else {
+			spare := width - fixed - remoteContainerStatusWidth
+			// The name comes first for enough to hold a long one, then the
+			// image takes what it can use, and the name what is left.
+			spare = stretchRemoteTableColumn(&view.processColumns[0], spare, remoteContainerNameWidth)
+			spare = stretchRemoteTableColumn(&view.processColumns[1], spare, remoteContainerImageStretch)
+			stretchRemoteTableColumn(&view.processColumns[0], spare, remoteContainerNameStretch)
 		}
 		return view.processColumns[:7], view.columns[:7]
 	}
 }
 
-// remoteToolsVariant is the look of a remote tool's action: a destructive or
-// secondary action keeps its own, and every other is an outline button, so the
-// tool's actions read as one quiet row.
+// stretchRemoteTableColumn gives a column as much of the room a wide table
+// has to spare as it can use, and returns what is left for the next one.
+func stretchRemoteTableColumn(column *components.TableColumn, spare, most float32) float32 {
+	gain := min(spare, most)
+	column.Width += gain
+	return spare - gain
+}
+
+// remoteToolsVariant is the look of a remote tool's action: a destructive one
+// is an outline in the danger ink rather than a filled button, and every other
+// keeps its own, so the tool's actions read as one quiet row.
 func remoteToolsVariant(variant components.ButtonVariant) components.ButtonVariant {
-	switch variant {
-	case components.ButtonDestructive, components.ButtonSecondary:
-		return variant
+	if variant == components.ButtonDestructive {
+		return components.ButtonDestructiveOutline
 	}
-	return components.ButtonOutline
+	return variant
 }

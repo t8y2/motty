@@ -60,6 +60,7 @@ const (
 	SystemAlibabaCloudLinux = systemid.AlibabaCloudLinux
 	SystemESXi              = systemid.ESXi
 	SystemAIX               = systemid.AIX
+	SystemDevuan            = systemid.Devuan
 )
 
 // ParseRemoteSystem restores a persisted system.

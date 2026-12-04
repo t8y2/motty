@@ -24,19 +24,22 @@ func settingsChoiceFirstIn(canvas *gfx.Canvas, label string) (gfx.Hit, bool) {
 	return settingsChoiceInHits(canvas.Hits(), label, false)
 }
 
-// settingsChoiceInHits finds a page Choice's segment by its label in a hit list,
-// the last one when last is set.
+// settingsChoiceInHits finds a page Choice's segment, or a tab of a Tabs strip,
+// by its label in a hit list, the last one when last is set.
 func settingsChoiceInHits(hits []gfx.Hit, label string, last bool) (gfx.Hit, bool) {
+	offers := func(hit gfx.Hit) bool {
+		return hit.Label == label && (hit.Role == gfx.RoleRadio || hit.Role == gfx.RoleTab)
+	}
 	if last {
 		for i := len(hits) - 1; i >= 0; i-- {
-			if hit := hits[i]; hit.Label == label && hit.Role == gfx.RoleRadio {
+			if hit := hits[i]; offers(hit) {
 				return hit, true
 			}
 		}
 		return gfx.Hit{}, false
 	}
 	for _, hit := range hits {
-		if hit.Label == label && hit.Role == gfx.RoleRadio {
+		if offers(hit) {
 			return hit, true
 		}
 	}

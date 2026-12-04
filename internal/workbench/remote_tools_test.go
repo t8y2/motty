@@ -478,7 +478,8 @@ func TestRemoteToolsManageContainers(t *testing.T) {
 		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == listed+1
 	})
 
-	clickRemoteToolsAction(t, state, hitRemoteRemove)
+	rightClickRemoteToolsRow(t, state, 1)
+	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteRemove)
 	if state.modal != modalForm || !strings.Contains(state.form.description, "old-job") {
 		t.Fatalf("no confirmation before removing: modal %d", state.modal)
 	}

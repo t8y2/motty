@@ -517,7 +517,7 @@ func LogsCommand(runtime Runtime, id string) (string, bool) {
 
 // ShellCommand probes a fixed set of shells before opening a PTY. A shell's
 // later exit status belongs to the user and never triggers another candidate.
-func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string) (string, error) {
+func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string, preferBash bool) (string, error) {
 	if !containerIDPattern.MatchString(id) {
 		return "", fmt.Errorf("remotetools: %q is not a container id", id)
 	}
@@ -535,7 +535,11 @@ func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string
 			return "", ErrMalformed
 		}
 	}
-	for _, shell := range [...]string{"sh", "bash", "ash"} {
+	shells := [...]string{"sh", "bash", "ash"}
+	if preferBash {
+		shells[0], shells[1] = shells[1], shells[0]
+	}
+	for _, shell := range shells {
 		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c : 2>&1", maxOutput)
 		if err == nil {
 			return runtime.CLI() + " exec -it " + id + " " + shell, nil
@@ -543,6 +547,10 @@ func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string
 		message := strings.ToLower(string(output))
 		if strings.Contains(message, "exec: \""+shell+"\"") &&
 			(strings.Contains(message, "executable file not found") || strings.Contains(message, "no such file or directory")) {
+			continue
+		}
+		// crun names the missing executable separately from the OS error.
+		if strings.Contains(message, "executable file `"+shell+"` not found in $path: no such file or directory") {
 			continue
 		}
 		if line, _, found := strings.Cut(strings.TrimSpace(string(output)), "\n"); found {

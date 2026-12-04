@@ -175,7 +175,7 @@ func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth
 			}
 			state.syncRemoteTableChoice(tab)
 			list := ui.List(c, &view.lists[tab], len(view.rows), view.rowDecl).
-				Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(10).Label(label)
+				Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(6).Label(label)
 			if scroll := list.ScrollState(); scroll != nil {
 				if view.resetScroll {
 					scroll.ScrollTo(0)
@@ -300,6 +300,26 @@ func (state *State) takeRemoteTableChoice(c ui.C, tab remoteTab) {
 	})
 }
 
+// remoteCellKind is how a column paints its cell: one line of text, the
+// memory figure with its limit beside it in a quieter tone, or a state with
+// the dot that tells its health at a glance.
+type remoteCellKind uint8
+
+const (
+	remoteCellText remoteCellKind = iota
+	remoteCellMemory
+	remoteCellState
+)
+
+// remoteCellStyle is a column's presentation, set with its schema: the kind
+// of cell it paints, whether its text is secondary, and whether it is set in
+// the fixed-pitch face.
+type remoteCellStyle struct {
+	kind  remoteCellKind
+	muted bool
+	mono  bool
+}
+
 // declareRemoteTableRow declares one visible row: its checkbox, optional tree
 // toggle, custom-drawn canvas cells at the fitted column widths, inline quick
 // actions (in standalone window), selection/hover surface, and context menu.
@@ -416,13 +436,14 @@ func (state *State) paintRemoteTableHeader(d *ui.DrawContext) {
 		}
 		cell := gfx.Rect{X: x, Y: bounds.Y, Width: width, Height: bounds.Height}
 		header := view.tableHeaderCells[column]
-		if canvas.Hovered() == header.ID || canvas.Pressed() == header.ID {
+		hovered := canvas.Hovered() == header.ID
+		if hovered || canvas.Pressed() == header.ID {
 			canvas.Fill(cell, theme.Hover)
 		}
 		if !header.Disabled && canvas.FocusVisible() == header.ID {
 			canvas.RoundedBorder(cell.Inset(gfx.All(1)), theme.Metrics.RadiusControl, 1, theme.Ring, gfx.Color{})
 		}
-		color := state.pal.muted
+		color := theme.MutedForeground
 		if header.Sort != components.TableSortNone {
 			color = theme.Foreground
 		}
@@ -433,27 +454,37 @@ func (state *State) paintRemoteTableHeader(d *ui.DrawContext) {
 		label := canvas.FitLine(header.Label, size, gfx.WeightMedium, max(textBounds.Width-remoteTableSortIconSize-remoteTableSortIconGap, 0))
 		labelWidth := min(canvas.TextWidthWeight(label, size, gfx.WeightMedium), max(textBounds.Width-remoteTableSortIconSize-remoteTableSortIconGap, 0))
 		groupWidth := min(labelWidth+remoteTableSortIconGap+remoteTableSortIconSize, max(textBounds.Width, 0))
+		// A right-aligned heading keeps its label against the figures it names,
+		// so its arrow leads instead of trailing.
+		labelX, iconX := textBounds.X, textBounds.X+labelWidth+remoteTableSortIconGap
 		switch spec.Alignment {
 		case components.TableAlignRight:
-			textBounds.X += max(textBounds.Width-groupWidth, 0)
+			labelX = textBounds.X + max(textBounds.Width-labelWidth, 0)
+			iconX = labelX - remoteTableSortIconGap - remoteTableSortIconSize
 		case components.TableAlignCenter:
-			textBounds.X += max(textBounds.Width-groupWidth, 0) / 2
+			labelX = textBounds.X + max(textBounds.Width-groupWidth, 0)/2
+			iconX = labelX + labelWidth + remoteTableSortIconGap
 		}
-		textBounds.Width = labelWidth
+		textBounds.X, textBounds.Width = labelX, labelWidth
 		canvas.Clip(cell)
 		canvas.Label(label, textBounds, gfx.TextStyle{Size: size, Weight: gfx.WeightMedium, Color: color})
 		icon := remoteTableUnsortedIcon
+		sorted := true
 		switch header.Sort {
 		case components.TableSortAscending:
 			icon = remoteTableAscendingIcon
 		case components.TableSortDescending:
 			icon = remoteTableDescendingIcon
+		default:
+			sorted = false
 		}
-		canvas.DrawIcon(icon, gfx.Rect{
-			X:     textBounds.X + labelWidth + remoteTableSortIconGap,
-			Y:     bounds.Y + (bounds.Height-remoteTableSortIconSize)/2,
-			Width: remoteTableSortIconSize, Height: remoteTableSortIconSize,
-		}, color)
+		if sorted || hovered || canvas.FocusVisible() == header.ID {
+			canvas.DrawIcon(icon, gfx.Rect{
+				X:     iconX,
+				Y:     bounds.Y + (bounds.Height-remoteTableSortIconSize)/2,
+				Width: remoteTableSortIconSize, Height: remoteTableSortIconSize,
+			}, color)
+		}
 		canvas.Unclip()
 		x += width
 		remaining -= width

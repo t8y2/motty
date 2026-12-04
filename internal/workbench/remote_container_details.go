@@ -186,6 +186,7 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 			continue
 		}
 		if action.Variant == components.ButtonDestructive && emitted > 0 {
+			// The removal is the one action that destroys what the row names.
 			menu.Separator()
 		}
 		item := menu.Item(action.Label).Disabled(action.Disabled)
@@ -476,8 +477,8 @@ func (state *State) remoteContainerOverviewBody(container remotetools.Container)
 		{m.RemoteColName, processText(container.Name)},
 		{m.RemoteColID, processText(container.ID)},
 		{m.RemoteColImage, processText(container.Image)},
-		{m.RemoteColState, processText(container.State)},
-		{m.RemoteColStatus, processText(container.Status)},
+		{m.RemoteColState, processText(remoteContainerStateText(container.State, m))},
+		{m.RemoteColStatus, processText(remoteContainerStatusText(container.Status, m))},
 	}
 	if details.usageKnown {
 		facts = append(facts,

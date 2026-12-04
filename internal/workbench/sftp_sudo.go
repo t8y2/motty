@@ -154,6 +154,9 @@ func (state *State) sftpPrivilegeDocumentBusy(view *sftpView) bool {
 }
 
 func (state *State) switchSudoSFTP(session *Session, view *sftpView, password string, elevated bool) {
+	// A deletion running on the old worker would never report back to the
+	// view; it is stopped and settled before the worker goes.
+	state.abandonSFTPDelete(view, true)
 	// The transfer transport changes under the view; an upload or download that
 	// was under way continues from its partial once the new worker is usable.
 	view.worker.Interrupt()

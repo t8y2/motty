@@ -87,7 +87,11 @@ func (state *State) sortRemoteRows() {
 		view.tab == remoteImages && (column == 2 || column == 3)
 	for i := range view.rows {
 		row := &view.rows[i]
-		value := strings.TrimSpace(row.cells[column])
+		value := row.cells[column]
+		if row.raw[column] != "" {
+			value = row.raw[column]
+		}
+		value = strings.TrimSpace(value)
 		row.orderText = strings.ToLower(value)
 		row.orderValid = value != "" && value != "-" && value != "--" && row.orderText != "n/a" && row.orderText != "<none>"
 		if numeric {

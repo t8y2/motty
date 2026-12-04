@@ -139,6 +139,20 @@ claude mcp add motty-hosts -- /path/to/motty mcp-serve
 **高级**里打开 **允许 MCP 代理使用此主机**。这个选择只保存在本机，从其他设备同步来的
 主机默认是关闭的。
 
+要限制某个项目可用的主机，可在该客户端的 `mcp-serve` 启动参数中加入
+`--host`，选择多台时重复传入。
+
+```json
+["mcp-serve", "--data-dir", "/path/to/motty-data", "--host", "staging", "--host", "ops@db.example.com:2222"]
+```
+
+每个值可以是已保存的主机 ID（如 `host_abc`）、主机名称、地址或完整的
+`user@地址:端口`（IPv6 用 `user@[IPv6]:端口`），且必须唯一匹配一台已对代理开放的
+SSH 主机。传入空值、找不到匹配项或匹配多台时，服务会停止启动。重名或同地址的主机可用
+ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台主机的授权后，客户端从下次
+调用起就不能再使用它。后来开放的其他主机或改成同名的主机不会自动加入。只有一台主机
+可用时，工具调用可以省略 `session`。未传 `--host` 时，客户端可使用全部已对代理开放的 SSH 主机。
+
 | | |
 | --- | --- |
 | 工具 | 根据权限提供 `list_sessions`（你开放的主机）、`host_resources`、`host_activity`、`terminal_exec`、`terminal_exec_many`、`sftp_list`、`sftp_read`、`note_query`；“全部允许”另外提供 `sftp_write`、`sftp_remove` 和 `note_edit`。没有可读的终端屏幕。 |

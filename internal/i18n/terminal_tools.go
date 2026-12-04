@@ -344,6 +344,8 @@ type ToolsMessages struct {
 	PasteImageTooLarge      string
 	PasteConfirmRow         string
 	PasteConfirmDescription string
+	ContainerPreferBash     string
+	ContainerPreferBashHint string
 	PasswordHintRow         string
 	PasswordHintDescription string
 	CloseConfirmRow         string
@@ -681,6 +683,7 @@ type ToolsMessages struct {
 	CompressTitle                   string
 	CompressDescriptionFmt          string
 	CompressName                    string
+	CompressFormat                  string
 	CompressConfirm                 string
 	CompressErrorName               string
 	CompressRunningFmt              string
@@ -1140,6 +1143,24 @@ type ToolsMessages struct {
 	RemoteSearchPlaceholder           string
 	RemoteSearchClear                 string
 	RemoteSearchCountFmt              string
+	RemoteStateRunning                string
+	RemoteStatePaused                 string
+	RemoteStateExited                 string
+	RemoteStateCreated                string
+	RemoteStateRestarting             string
+	RemoteStateRemoving               string
+	RemoteStateDead                   string
+	RemoteDurationFmt                 string
+	RemoteDurationAgoFmt              string
+	RemoteDurationJustNow             string
+	RemoteUnitMinutes                 string
+	RemoteUnitHours                   string
+	RemoteUnitDays                    string
+	RemoteUnitWeeks                   string
+	RemoteUnitMonths                  string
+	RemoteUnitYears                   string
+	RemoteStatusExitedFmt             string
+	RemoteStatusNone                  string
 	RemoteSearchLimited               string
 	RemoteEmptyContainers             string
 	RemoteErrUnsupportedFmt           string

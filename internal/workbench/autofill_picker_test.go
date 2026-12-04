@@ -307,7 +307,7 @@ func TestChosenPasswordStaysOutOfTerminalRecordingAndBroadcast(t *testing.T) {
 	addCredential(t, state, "deploy", "deploy-secret")
 	state.activeSection = sectionTerminal
 	state.activeSessionID = sessions[0].ID
-	state.broadcast = workspace
+	state.setTabBroadcast(workspace, true)
 	session, _ := state.sessionByIDPointer(sessions[0].ID)
 	peer, _ := state.sessionByIDPointer(sessions[1].ID)
 	state.toggleTerminalRecording(session)

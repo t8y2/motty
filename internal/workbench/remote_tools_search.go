@@ -16,8 +16,6 @@ var (
 	hitRemoteSearchScope = tree.ID(remoteToolsHits, "search-scope")
 )
 
-const remoteSearchHeight = float32(60)
-
 type remoteSearch struct {
 	editor text.Editor
 	input  app.TextInput
@@ -75,8 +73,9 @@ func (state *State) filterRemoteRows() {
 		kept := view.rows[:0]
 		for _, row := range view.rows {
 			matched := false
-			for _, cell := range row.cells {
-				if strings.Contains(strings.ToLower(cell), query) {
+			for column, cell := range row.cells {
+				if strings.Contains(strings.ToLower(cell), query) ||
+					row.raw[column] != "" && strings.Contains(strings.ToLower(row.raw[column]), query) {
 					matched = true
 					break
 				}
@@ -97,6 +96,7 @@ func (state *State) filterRemoteRows() {
 
 func (state *State) finalizeRemoteSearchSummary() {
 	view := &state.remote
+	query := strings.ToLower(strings.TrimSpace(view.searches[view.tab].queryEditor().String()))
 	selectedVisible := false
 	for _, row := range view.rows {
 		selectedVisible = selectedVisible || row.key == view.selected
@@ -104,7 +104,12 @@ func (state *State) finalizeRemoteSearchSummary() {
 	if !selectedVisible {
 		view.selected = ""
 	}
-	view.searchSummary = fmt.Sprintf(state.messages.Tools.RemoteSearchCountFmt, len(view.rows), view.sourceTotal)
+	// The count beside the snapshot's time: how many entries it holds, or how
+	// many of them the query keeps.
+	view.searchSummary = fmt.Sprintf(state.messages.Tools.RemoteLoadedFmt, len(view.rows))
+	if query != "" {
+		view.searchSummary = fmt.Sprintf(state.messages.Tools.RemoteSearchCountFmt, len(view.rows), view.sourceTotal)
+	}
 	if view.tab == remoteProcesses && (view.processesTruncated || view.commandsTruncated) {
 		view.searchSummary += " · " + state.messages.Tools.RemoteSearchLimited
 	}

@@ -251,7 +251,11 @@ func (b *agentBackend) Activity(ctx context.Context, args tools.HostActivityArgs
 		labels[host.CatalogID] = host.Label
 		ids = append(ids, host.CatalogID)
 	}
-	entries, err := b.auditLog.AuditForHosts(ids, args.Limit)
+	var scope map[string]bool
+	if b.hostScope != nil {
+		scope = *b.permitted.Load()
+	}
+	entries, err := b.auditLog.AuditInHostScope(ids, args.Limit, scope)
 	if err != nil {
 		return nil, err
 	}

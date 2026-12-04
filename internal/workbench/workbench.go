@@ -250,6 +250,7 @@ var (
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
+	hitSettingsContainerBash            = tree.ID(settingsHits, "container-prefer-bash")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
@@ -993,6 +994,7 @@ type State struct {
 	// text size, refreshed on every paint.
 	sftpColumnDraggedWidths sftpColumnMetrics
 	sftpColumnWidthsChosen  bool
+	sftpColumnDrag          sftpColumnHeaderDrag
 	sftpColumnModifiedText  float32
 	sftpColumnShortText     float32
 	sftpFilesSettings       sftpFilesSettingsCache
@@ -1132,9 +1134,10 @@ type State struct {
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
 	// paste_review.go.
-	pasteConfirmOff    bool
-	pasteLineDelayMS   int
-	pasteLineDelayEdit numberStepperEdit
+	pasteConfirmOff     bool
+	pasteLineDelayMS    int
+	pasteLineDelayEdit  numberStepperEdit
+	containerPreferBash bool
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.
@@ -1196,8 +1199,9 @@ type State struct {
 	snippetVarValues map[string]map[string]string
 	history          historyUI
 	completion       completionUI
-	// broadcast is the tab whose panes type together, or zero.
-	broadcast layoutcore.WorkspaceID
+	// broadcastTabs are the tabs whose panes type together, kept per workspace
+	// so switching tabs preserves a workspace's broadcast state.
+	broadcastTabs map[layoutcore.WorkspaceID]struct{}
 	// broadcastAll sends typing to the panes the user picked, of any tab, or to
 	// every pane while broadcastPanes is nil.
 	broadcastAll bool
@@ -2670,10 +2674,14 @@ func (state *State) closeSession(id uint32) {
 	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
-		if len(state.deck.Panes(workspaceID, nil)) == 0 {
+		remaining := len(state.deck.Panes(workspaceID, nil))
+		if remaining == 0 {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			state.clearWorkspaceBroadcast(workspaceID)
+		} else if remaining < 2 {
+			state.setTabBroadcast(workspaceID, false)
 		}
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
@@ -3971,12 +3979,8 @@ func (state *State) openHostSession(host Host) *Session {
 			existing = session
 		}
 	}
-	previous := state.deck.ActiveWorkspace()
 	if existing == nil || !state.ActivatePane(existing.ID) {
 		return state.createHostSession(host, address)
-	}
-	if state.deck.ActiveWorkspace() != previous {
-		state.clearTabBroadcast()
 	}
 	if state.canReconnect(existing) {
 		state.startConnection(existing, host)
