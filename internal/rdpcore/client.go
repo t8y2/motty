@@ -4504,6 +4504,7 @@ func (c *Client) executeMemBlt(s *orders.MemBltState) {
 			slog.Int("cacheID", int(s.CacheID&0xFF)), slog.Int("cacheIndex", int(s.CacheIndex)),
 			slog.Int("left", int(s.Left)), slog.Int("top", int(s.Top)),
 			slog.Int("width", int(s.Width)), slog.Int("height", int(s.Height)))
+		_ = c.RefreshRect(int(s.Left), int(s.Top), int(s.Width), int(s.Height))
 		return
 	}
 
@@ -6491,5 +6492,8 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	c.outputSuppressed.Store(false)
+	if err := c.RefreshRect(0, 0, w, h); err != nil {
+		return err
+	}
 	return nil
 }

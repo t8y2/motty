@@ -474,6 +474,7 @@ func scalePercent(scale float32) uint32 {
 }
 
 var _ desktop.Resizer = (*Session)(nil)
+var _ desktop.Refresher = (*Session)(nil)
 
 // CanResize reports whether the server has opened its display control channel.
 func (session *Session) CanResize() bool { return session.client.CanResize() }
@@ -713,6 +714,10 @@ func (session *Session) Close() error {
 // full repaint when someone does.
 func (session *Session) SetActive(active bool) {
 	_ = session.client.SetOutputSuppressed(!active)
+}
+
+func (session *Session) Refresh(rect desktop.Rect) error {
+	return session.client.RefreshRect(rect.X, rect.Y, rect.Width, rect.Height)
 }
 
 func (session *Session) RemoteClipboard() (string, bool) {

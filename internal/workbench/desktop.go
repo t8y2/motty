@@ -666,6 +666,8 @@ func (state *State) pumpDesktop(session *Session) {
 		if !visible {
 			view.haltAI(desktopOutOfSight)
 			view.releaseInput()
+		} else if refresher, ok := view.session.(desktop.Refresher); ok && view.width > 0 && view.height > 0 {
+			_ = refresher.Refresh(desktop.Rect{X: 0, Y: 0, Width: view.width, Height: view.height})
 		}
 	}
 	view.session.Bells() // a bell has no sound to make here
@@ -2010,6 +2012,8 @@ func (state *State) desktopStripLeft(view *desktopView, session *Session) string
 // in as, or for a VNC host that signs in to nothing, the protocol.
 func (state *State) hostSubtitle(host Host) string {
 	switch {
+	case host.Protocol == protocolADB:
+		return state.messages.Tools.ProtocolADB
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP

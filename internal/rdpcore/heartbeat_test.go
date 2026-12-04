@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"motty/internal/rdpcore/protocol/egfx"
+	"motty/internal/rdpcore/protocol/orders"
 	"motty/internal/rdpcore/protocol/tpkt"
 )
 
@@ -74,6 +75,16 @@ func TestSetOutputSuppressedToggles(t *testing.T) {
 		t.Fatalf("resume output: %v", err)
 	}
 	expectPacket(t, packets, "resume output")
+}
+
+func TestMemBltCacheMissRequestsRefresh(t *testing.T) {
+	client, packets := newConnectedPipeClient(t)
+	client.logPdu = slog.New(slog.DiscardHandler)
+	client.executeMemBlt(&orders.MemBltState{
+		CacheID: 0, CacheIndex: 7,
+		Left: 10, Top: 20, Width: 30, Height: 40,
+	})
+	expectPacket(t, packets, "bitmap cache miss refresh")
 }
 
 // egfxAckGoroutines counts the graphics handlers' acknowledgement goroutines

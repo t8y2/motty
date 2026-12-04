@@ -379,6 +379,13 @@ type Resizer interface {
 	Resize(width, height int, scale float32) error
 }
 
+// Refresher is a Session that can ask the server to repaint a desktop region.
+// It is used when a desktop becomes visible again after it was out of sight.
+type Refresher interface {
+	Session
+	Refresh(rect Rect) error
+}
+
 // Monitor is one display of a multi-monitor desktop, in the pixels of the
 // remote desktop. The primary monitor's top-left corner is the origin, so a
 // monitor left of or above it has a negative X or Y.
