@@ -2278,6 +2278,8 @@ var englishTools = ToolsMessages{
 	PasteConfirmRow:         "Confirm before multi-line paste",
 	PasteConfirmDescription: "Show a preview before text containing line breaks reaches the shell. Turn off to paste multi-line text at once, as before.",
 
+	ContainerPreferBash:     "Prefer Bash in container terminals",
+	ContainerPreferBashHint: "Try Bash first when opening a container shell. If it is missing, use sh.",
 	PasswordHintRow:         "Password prompt assist",
 	PasswordHintDescription: "Lists saved passwords at sudo, su and SSH/SCP password prompts. Nothing is sent until you choose one. Save identities in Settings > Security > Identities.",
 	CloseConfirmRow:         "Confirm before closing running sessions",

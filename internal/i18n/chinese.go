@@ -2275,6 +2275,8 @@ var chineseTools = ToolsMessages{
 	PasteConfirmRow:         "粘贴多行前确认",
 	PasteConfirmDescription: "粘贴包含换行的文本时先显示预览，可选择整段或逐行发送。关闭后按原样一次粘贴。",
 
+	ContainerPreferBash:     "容器终端优先使用 Bash",
+	ContainerPreferBashHint: "进入容器时先尝试 Bash，未安装时使用 sh。",
 	PasswordHintRow:         "密码提示辅助",
 	PasswordHintDescription: "在 sudo、su 和 SSH/SCP 的密码提示处列出已保存的密码，选择后才会发送。身份在「设置 > 安全 > 身份」中保存。",
 	CloseConfirmRow:         "关闭运行中的会话前确认",

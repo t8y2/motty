@@ -250,6 +250,7 @@ var (
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
+	hitSettingsContainerBash            = tree.ID(settingsHits, "container-prefer-bash")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
@@ -1132,9 +1133,10 @@ type State struct {
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
 	// paste_review.go.
-	pasteConfirmOff    bool
-	pasteLineDelayMS   int
-	pasteLineDelayEdit numberStepperEdit
+	pasteConfirmOff     bool
+	pasteLineDelayMS    int
+	pasteLineDelayEdit  numberStepperEdit
+	containerPreferBash bool
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.

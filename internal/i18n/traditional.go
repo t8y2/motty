@@ -2275,6 +2275,8 @@ var traditionalTools = ToolsMessages{
 	PasteConfirmRow:         "貼上多行前確認",
 	PasteConfirmDescription: "貼上包含換行的文字時先顯示預覽，可選擇整段或逐行傳送。關閉後按原樣一次貼上。",
 
+	ContainerPreferBash:     "容器終端機優先使用 Bash",
+	ContainerPreferBashHint: "進入容器時先嘗試 Bash，未安裝時使用 sh。",
 	PasswordHintRow:         "密碼提示輔助",
 	PasswordHintDescription: "在 sudo、su 和 SSH/SCP 的密碼提示處列出已儲存的密碼，選擇後才會傳送。身分在「設定 > 安全 > 身分」中儲存。",
 	CloseConfirmRow:         "關閉執行中的工作階段前確認",
