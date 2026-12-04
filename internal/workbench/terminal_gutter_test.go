@@ -391,3 +391,146 @@ func TestGutterSkipsRewrappedRowsAndKeepsNumbersAndTimes(t *testing.T) {
 		t.Fatalf("times after widening: %s painted %d times, %s painted %d times in %q", want, got, later, gotLater, texts)
 	}
 }
+
+func hasGutterRule(canvas *gfx.Canvas, geometry terminalGeometry) bool {
+	wantX := geometry.left - gutterRuleGap/2
+	for _, rect := range canvas.Rectangles() {
+		if rect.Bounds.X == wantX && rect.Bounds.Y == geometry.top && rect.Bounds.Width == 1 && rect.Bounds.Height > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Multi-line progress redraws (such as Homebrew's download queue) move the
+// cursor back up over already-written lines between updates. The gutter must
+// keep numbering and stamping every written row below cursor.Y, including blank
+// rows between written lines, while leaving untouched bottom rows empty.
+func TestGutterStaysVisibleBelowCursorOnProgressRedraws(t *testing.T) {
+	state, session, _ := selectionState()
+	state.viewport.Width = 600
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local).Unix()
+	state.wallClock = func() int64 { return stamp }
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	want := time.Unix(stamp, 0).Format("15:04:05")
+
+	session.term.write([]byte("header\r\n[1/3] downloading\r\n[2/3] extracting\r\n[3/3] pouring\x1b[2A\r[1/3] 50%        \x1b[K"))
+	if got := session.term.screen.Cursor().Y; got != 1 {
+		t.Fatalf("cursor Y = %d, want 1", got)
+	}
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	texts := gutterTexts(&canvas)
+	for _, number := range []string{"1", "2", "3", "4"} {
+		if got := countExact(texts, number); got != 1 {
+			t.Fatalf("number %s painted %d times with cursor at Y=1 in %q", number, got, texts)
+		}
+	}
+	if countExact(texts, "5") != 0 {
+		t.Fatalf("untouched row 5 painted in %q", texts)
+	}
+	if got := countExact(texts, want); got != 4 {
+		t.Fatalf("time %s painted %d times, want 4 in %q", want, got, texts)
+	}
+
+	// A blank line separating written output above and below the cursor must
+	// also keep its line number.
+	state2, session2, _ := selectionState()
+	state2.viewport.Width = 600
+	state2.setTerminalGutter(gutterNumbers)
+	geometry2 := state2.layoutForSession(session2.ID)
+	session2.term.write([]byte("top\r\n\r\nbottom\x1b[2A"))
+	canvas.Reset()
+	state2.paintGrid(&canvas, session2, geometry2)
+	texts2 := gutterTexts(&canvas)
+	for _, number := range []string{"1", "2", "3"} {
+		if got := countExact(texts2, number); got != 1 {
+			t.Fatalf("number %s painted %d times with blank middle row in %q", number, got, texts2)
+		}
+	}
+	if countExact(texts2, "4") != 0 {
+		t.Fatalf("untouched row 4 painted in %q", texts2)
+	}
+}
+
+// Progress renderers bracket redraws in DECSET 2026 synchronized updates. A
+// paint landing while sync is held must keep the pre-sync gutter strip, panel,
+// rule, numbers, and timestamps visible instead of flashing them away.
+func TestGutterStaysVisibleDuringSynchronizedUpdate(t *testing.T) {
+	state, session, _ := selectionState()
+	session.term.screen.SetSyncHold(session.term.holdSync)
+	state.viewport.Width = 600
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local).Unix()
+	clock := stamp
+	state.wallClock = func() int64 { return clock }
+	state.setTerminalGutter(gutterBoth)
+	geometry := state.layoutForSession(session.ID)
+	firstTime := time.Unix(stamp, 0).Format("15:04:05")
+
+	session.term.write([]byte("line one\r\nbar 1\r\nbar 2"))
+
+	var canvas gfx.Canvas
+	state.paintGrid(&canvas, session, geometry)
+	texts := gutterTexts(&canvas)
+	if !hasGutterRule(&canvas, geometry) {
+		t.Fatal("gutter divider not painted before synchronized update")
+	}
+	for _, number := range []string{"1", "2", "3"} {
+		if got := countExact(texts, number); got != 1 {
+			t.Fatalf("before sync: number %s painted %d times in %q", number, got, texts)
+		}
+	}
+	if got := countExact(texts, firstTime); got != 3 {
+		t.Fatalf("before sync: time %s painted %d times, want 3 in %q", firstTime, got, texts)
+	}
+
+	clock += 60
+	secondTime := time.Unix(clock, 0).Format("15:04:05")
+	session.term.write([]byte("\x1b[?2026h\x1b[2A\rUPDATED\r\nnext\r\nthird\r\nfourth\x1b[3A"))
+	if session.term.sync == nil {
+		t.Fatal("expected active synchronized update snapshot")
+	}
+
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	heldTexts := gutterTexts(&canvas)
+	if !hasGutterRule(&canvas, geometry) {
+		t.Fatal("gutter divider disappeared during synchronized update")
+	}
+	for _, number := range []string{"1", "2", "3"} {
+		if got := countExact(heldTexts, number); got != 1 {
+			t.Fatalf("during sync: number %s painted %d times in %q", number, got, heldTexts)
+		}
+	}
+	if countExact(heldTexts, "4") != 0 || anyContains(heldTexts, "UPDATED") || anyContains(heldTexts, secondTime) {
+		t.Fatalf("during sync: post-sync state leaked into %q", heldTexts)
+	}
+	if got := countExact(heldTexts, firstTime); got != 3 {
+		t.Fatalf("during sync: time %s painted %d times, want 3 in %q", firstTime, got, heldTexts)
+	}
+
+	session.term.write([]byte("\x1b[?2026l"))
+	if session.term.sync != nil {
+		t.Fatal("expected synchronized update snapshot to release")
+	}
+
+	canvas.Reset()
+	state.paintGrid(&canvas, session, geometry)
+	afterTexts := gutterTexts(&canvas)
+	if !hasGutterRule(&canvas, geometry) {
+		t.Fatal("gutter divider missing after synchronized update")
+	}
+	for _, number := range []string{"1", "2", "3", "4"} {
+		if got := countExact(afterTexts, number); got != 1 {
+			t.Fatalf("after sync: number %s painted %d times in %q", number, got, afterTexts)
+		}
+	}
+	if !anyContains(afterTexts, "UPDATED") {
+		t.Fatalf("after sync: updated grid text missing in %q", afterTexts)
+	}
+	if got := countExact(afterTexts, secondTime); got != 4 {
+		t.Fatalf("after sync: time %s painted %d times, want 4 in %q", secondTime, got, afterTexts)
+	}
+}
