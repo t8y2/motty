@@ -3035,3 +3035,81 @@ func TestALargeFoldAfterAMoreRecentBlockKeepsToolbarActions(t *testing.T) {
 		t.Fatal("the AI block could not expand after the resize")
 	}
 }
+
+func TestAFoldDoesNotGrowOverTheNextBlockAfterResize(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	terminal := session.term
+	terminal.screen.SetScrollbackLimit(5000)
+	state.Resize(gfx.Size{Width: 2000, Height: 700})
+
+	startBlockPrompt(state, shell, session)
+	shell.say("pwd\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say("/home/hup\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+	if !state.toggleBlock(session, &terminal.blocks[0]) {
+		t.Fatalf("pwd fold failed: %d", blockFoldLines(&terminal.blocks[0]))
+	}
+
+	startBlockPrompt(state, shell, session)
+	shell.say("cat ~/.zsh_history | tail -4883\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say(strings.Repeat(strings.Repeat("x", 100)+"\r\n", 2800))
+	for i := 0; i < 50; i++ {
+		state.Wake()
+	}
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+	if len(terminal.blocks) < 2 {
+		t.Fatalf("blocks = %d, want at least 2", len(terminal.blocks))
+	}
+	largeIndex := len(terminal.blocks) - 1
+	if !state.toggleBlock(session, &terminal.blocks[largeIndex]) {
+		t.Fatalf("large fold failed: %d", blockFoldLines(&terminal.blocks[largeIndex]))
+	}
+	startBlockPrompt(state, shell, session)
+	state.Resize(gfx.Size{Width: 700, Height: 600})
+	_, rows := terminal.screen.Size()
+	terminal.buildDisplayMap(rows)
+	// The resize can collapse the next block's anchors onto the previous block.
+	// The previous fold must not grow over that block and the commands after it.
+	for i := 1; i < len(terminal.folds); i++ {
+		if terminal.folds[i].startIndex < terminal.folds[i-1].endIndex {
+			t.Fatalf("folds overlap: %+v", terminal.folds)
+		}
+	}
+
+	startBlockPrompt(state, shell, session)
+	shell.say("echo after\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say("after\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+	afterIndex := len(terminal.blocks) - 1
+	after := &terminal.blocks[afterIndex]
+	if after.text != "echo after" {
+		t.Fatalf("last block text = %q, want echo after; blocks=%+v", after.text, terminal.blocks)
+	}
+	terminal.buildDisplayMap(rows)
+	for _, line := range []uint64{after.command.line, after.exec.line, after.endLine()} {
+		if fold, hidden := terminal.foldAt(line); fold >= 0 {
+			t.Fatalf("line %d after the fold is hidden by fold %d (%d rows); blocks=%+v folds=%+v", line, fold, hidden, terminal.blocks, terminal.folds)
+		}
+		if _, ok := terminal.displayRowOfLine(line); !ok {
+			t.Fatalf("line %d after the fold has no display row", line)
+		}
+	}
+}

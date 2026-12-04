@@ -445,6 +445,10 @@ func (t *terminal) blockPromptBoundary(index int, block *commandBlock) (uint64, 
 		if line > block.exec.line {
 			return line, true
 		}
+		// A reflow can collapse the next block's anchors onto this block's
+		// oldest retained line. Falling through to the live prompt would then
+		// make this fold grow over the next block and every later command.
+		return block.exec.line, true
 	}
 	if t.blockCommand.ok && t.blockCommand.line > block.exec.line &&
 		(!t.blockPendingCommand || func() bool {
