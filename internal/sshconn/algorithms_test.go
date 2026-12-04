@@ -60,9 +60,8 @@ func TestParseRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// The trusted key comes first, so a server with several key types is checked
-// against it; everything else stays offered, so a server that lost that key
-// type can still be reached.
+// The trusted key comes first among the allowed algorithms, so a server with
+// several key types can still be checked against it.
 func TestHostKeyAlgorithmsPreferTheKnownKeyAndKeepTheRest(t *testing.T) {
 	known := algorithmsFor(ssh.KeyAlgoRSA)
 	if got := hostKeyAlgorithms(nil, nil); got != nil {
@@ -100,11 +99,82 @@ func TestHostKeyAlgorithmsPreferTheKnownKeyAndKeepTheRest(t *testing.T) {
 		t.Fatalf("a server without the saved key type is unreachable: %v", defaults)
 	}
 	check("known and wanted", hostKeyAlgorithms(known, wanted), wanted)
-	// A list that leaves the trusted key out does not hide it.
-	check("no overlap", hostKeyAlgorithms(known, []string{ssh.KeyAlgoED25519}), known)
+	onlyEd25519 := []string{ssh.KeyAlgoED25519}
+	if got := hostKeyAlgorithms(known, onlyEd25519); !slices.Equal(got, onlyEd25519) {
+		t.Fatalf("trusted RSA key widened an explicit Ed25519 offer: %v", got)
+	}
 	// A list that leaves ssh-rsa out keeps it out when the key on file is not RSA.
 	if got := hostKeyAlgorithms([]string{ssh.KeyAlgoED25519}, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA256}); slices.Contains(got, ssh.KeyAlgoRSA) {
 		t.Fatalf("ssh-rsa offered although the list left it out: %v", got)
+	}
+}
+
+func TestTrustedRSAHostKeyRespectsTheConfiguredAlgorithms(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed25519Key := newSigner(t)
+	for _, tc := range []struct {
+		name         string
+		offerEd25519 bool
+		hostKeys     []string
+		want         string
+	}{
+		{"both keys, Ed25519 selected", true, []string{ssh.KeyAlgoED25519}, ssh.KeyAlgoED25519},
+		{"RSA only, Ed25519 selected", false, []string{ssh.KeyAlgoED25519}, ""},
+		{"both keys, host key selection cleared", true, nil, ssh.KeyAlgoRSASHA512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startServer(t, func(s *testServer) {
+				s.hostKey = rsaKey
+				s.password = "pw"
+				if tc.offerEd25519 {
+					s.extraHostKeys = []ssh.Signer{ed25519Key}
+				}
+			})
+			host, port := server.host()
+			endpoint := EndpointKey(host, port)
+			h := dial(t, server, func(c *Config) {
+				keys, err := newHostKeys(c.KnownHostsPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := keys.remember(endpoint, rsaKey.PublicKey()); err != nil {
+					t.Fatal(err)
+				}
+				c.Algorithms = map[string]Algorithms{endpoint: {HostKeys: tc.hostKeys}}
+			})
+			status := h.until("a host key or authentication result", func(s Status) bool {
+				return s.Phase == PhaseHostKeyPrompt || s.Phase == PhasePasswordPrompt || s.Phase == PhaseFailed
+			})
+			switch tc.want {
+			case "":
+				var mismatch *ssh.AlgorithmNegotiationError
+				if !errors.As(status.Err, &mismatch) || !slices.Equal(mismatch.SupportedAlgorithms, tc.hostKeys) {
+					t.Fatalf("wanted a negotiation failure offering only %v, got phase %v, error %v", tc.hostKeys, status.Phase, status.Err)
+				}
+				return
+			case ssh.KeyAlgoED25519:
+				if status.Phase != PhaseHostKeyPrompt || status.HostKey.Fingerprint != ssh.FingerprintSHA256(ed25519Key.PublicKey()) {
+					t.Fatalf("expected the new Ed25519 host key prompt, got phase %v, key %+v", status.Phase, status.HostKey)
+				}
+				h.conn.TrustHostKey(false)
+				h.phase(PhasePasswordPrompt)
+			default:
+				if status.Phase != PhasePasswordPrompt {
+					t.Fatalf("expected the saved RSA key to be trusted, got phase %v, error %v", status.Phase, status.Err)
+				}
+			}
+			h.conn.SubmitPassword("pw")
+			if got := h.phase(PhaseConnected).Negotiated.HostKey; got != tc.want {
+				t.Fatalf("negotiated host key %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

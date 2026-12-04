@@ -179,13 +179,9 @@ func negotiatedFrom(metadata ssh.ConnMetadata) (Negotiated, bool) {
 // signature algorithms of keys already on file for the host (nil for a new one),
 // wanted the caller's list (nil for the library's defaults).
 //
-// The client's order decides which key the server signs with, so the known keys
-// go first: a server with several key types is still checked against the one the
-// user trusted. The rest of the list follows rather than being dropped, as
-// OpenSSH does: a server that no longer has the saved key type (a replaced
-// firmware, a regenerated key set) would otherwise end in "no common algorithm
-// for host key". Its other key is then a type never stored for the address, which
-// verifyHostKey asks about.
+// Prefer trusted keys within the configured host-key list, then offer the
+// remaining algorithms. A server that has regenerated its keys can still offer
+// another allowed type, which verifyHostKey asks the user to confirm.
 func hostKeyAlgorithms(known, wanted []string) []string {
 	if len(known) == 0 {
 		return wanted
@@ -200,8 +196,8 @@ func hostKeyAlgorithms(known, wanted []string) []string {
 			first = append(first, name)
 		}
 	}
-	if len(first) == 0 {
-		first = known // the list leaves the trusted key out; it still wins
+	if len(first) == 0 && len(wanted) == 0 {
+		first = known // No explicit list restricts the trusted keys.
 	}
 	offer := slices.Clone(first)
 	for _, name := range rest {
@@ -212,10 +208,8 @@ func hostKeyAlgorithms(known, wanted []string) []string {
 	return offer
 }
 
-// defaultHostKeys is the set the library offers when no list is given: its
-// supported host-key algorithms and the weak ones it still keeps (ssh-rsa), the
-// same set CompatibleAlgorithms ends with. The library does not export the
-// default list itself.
+// defaultHostKeys is the fallback order for an already-known host. The secure
+// algorithms precede the legacy ones after the trusted keys have had priority.
 func defaultHostKeys() []string {
 	return slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys)
 }
