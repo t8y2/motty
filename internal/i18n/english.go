@@ -2625,7 +2625,7 @@ var englishTools = ToolsMessages{
 	ExtractFailedFmt:                "Could not extract %s: %s",
 	ExtractFailedTitle:              "Extraction failed",
 	Compress:                        "Compress…",
-	CompressTitle:                   "Compress Remote Folder",
+	CompressTitle:                   "Compress",
 	CompressDescriptionFmt:          "Compress %s on the server as .tar.gz or .zip, without replacing an existing archive.",
 	CompressName:                    "Archive name",
 	CompressConfirm:                 "Compress",

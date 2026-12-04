@@ -2625,7 +2625,7 @@ var traditionalTools = ToolsMessages{
 	ExtractFailedFmt:                "無法解壓縮 %s：%s",
 	ExtractFailedTitle:              "解壓縮失敗",
 	Compress:                        "壓縮…",
-	CompressTitle:                   "壓縮遠端資料夾",
+	CompressTitle:                   "壓縮",
 	CompressDescriptionFmt:          "在伺服器上壓縮 %s，支援 .tar.gz 和 .zip，不覆蓋已有壓縮包。",
 	CompressName:                    "壓縮包名稱",
 	CompressConfirm:                 "壓縮",

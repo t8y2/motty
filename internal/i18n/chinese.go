@@ -2625,7 +2625,7 @@ var chineseTools = ToolsMessages{
 	ExtractFailedFmt:                "无法解压 %s：%s",
 	ExtractFailedTitle:              "解压失败",
 	Compress:                        "压缩…",
-	CompressTitle:                   "压缩远程文件夹",
+	CompressTitle:                   "压缩",
 	CompressDescriptionFmt:          "在服务器上压缩 %s，支持 .tar.gz 和 .zip，不覆盖已有压缩包。",
 	CompressName:                    "压缩包名称",
 	CompressConfirm:                 "压缩",
