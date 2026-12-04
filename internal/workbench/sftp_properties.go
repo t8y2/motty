@@ -138,20 +138,27 @@ type sftpPropertyRow struct {
 	label, value string
 }
 
-func captureSFTPProperties(folder *sftpFolder, local bool) (sftpFileProperties, bool) {
+func captureSFTPProperties(view *sftpView, folder *sftpFolder, local bool) (sftpFileProperties, bool) {
 	if folder == nil {
 		return sftpFileProperties{}, false
 	}
 	var selected []sftpclient.Entry
-	for index := range folder.rows {
-		if folder.rows[index].selected {
-			selected = append(selected, folder.rows[index].entry)
+	// A context menu opened from a directory-tree row acts on that row, which
+	// the folder's (hidden) selection does not carry: the menu's entry stands
+	// alone, so the dialog always describes one entry.
+	if view != nil && view.menuEntrySet {
+		selected = append(selected, view.menuEntry.entry)
+	} else {
+		for index := range folder.rows {
+			if folder.rows[index].selected {
+				selected = append(selected, folder.rows[index].entry)
+			}
 		}
 	}
 	if len(selected) == 0 {
 		return sftpFileProperties{}, false
 	}
-	properties := sftpFileProperties{open: true, folder: folder.path, local: local, encoding: folder.filenameEncoding}
+	properties := sftpFileProperties{open: true, folder: view.menuEntryDirectory(local, folder.path), local: local, encoding: folder.filenameEncoding}
 	if len(selected) == 1 {
 		properties.entry = selected[0]
 		return properties, true
@@ -181,8 +188,8 @@ func captureSFTPProperties(folder *sftpFolder, local bool) (sftpFileProperties, 
 	return properties, true
 }
 
-func (state *State) openSFTPProperties(folder *sftpFolder, local bool) bool {
-	properties, ok := captureSFTPProperties(folder, local)
+func (state *State) openSFTPProperties(view *sftpView, folder *sftpFolder, local bool) bool {
+	properties, ok := captureSFTPProperties(view, folder, local)
 	if !ok {
 		return false
 	}
@@ -261,9 +268,14 @@ func (state *State) copySFTPText(text string) error {
 	return nil
 }
 
-func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
+func (state *State) copySFTPPaths(view *sftpView, folder *sftpFolder, local bool) error {
 	if folder == nil {
 		return nil
+	}
+	// A context menu opened from a directory-tree row acts on that row, which
+	// the folder's (hidden) selection does not carry.
+	if view != nil && view.menuEntrySet {
+		return state.copySFTPEntryPaths(view.menuEntryDirectory(local, folder.path), local, view.menuEntry.entry.Name)
 	}
 	locations := make([]string, 0, len(folder.rows))
 	for index := range folder.rows {
@@ -271,20 +283,21 @@ func (state *State) copySFTPPaths(folder *sftpFolder, local bool) error {
 		if !row.selected {
 			continue
 		}
-		location := path.Join(folder.path, row.entry.Name)
-		if local {
-			location = filepath.Join(folder.path, row.entry.Name)
-		}
-		locations = append(locations, folder.displayFilename(location))
+		locations = append(locations, folder.displayFilename(sftpRowLocation(folder.path, row.entry.Name, local)))
 	}
 	return state.copySFTPText(strings.Join(locations, "\n"))
 }
 
 // copySFTPNames puts the selected entries' names, one per line, on the
 // clipboard.
-func (state *State) copySFTPNames(folder *sftpFolder) error {
+func (state *State) copySFTPNames(view *sftpView, folder *sftpFolder) error {
 	if folder == nil {
 		return nil
+	}
+	// A context menu opened from a directory-tree row acts on that row, which
+	// the folder's (hidden) selection does not carry.
+	if view != nil && view.menuEntrySet {
+		return state.options.SetClipboardText(folder.displayFilename(view.menuEntry.entry.Name))
 	}
 	names := make([]string, 0, len(folder.rows))
 	for index := range folder.rows {
@@ -293,6 +306,22 @@ func (state *State) copySFTPNames(folder *sftpFolder) error {
 		}
 	}
 	return state.copySFTPText(strings.Join(names, "\n"))
+}
+
+// copySFTPEntryPaths copies entries' locations within directory.
+func (state *State) copySFTPEntryPaths(directory string, local bool, names ...string) error {
+	locations := make([]string, 0, len(names))
+	for _, name := range names {
+		locations = append(locations, sftpRowLocation(directory, name, local))
+	}
+	return state.options.SetClipboardText(strings.Join(locations, "\n"))
+}
+
+func sftpRowLocation(folder, name string, local bool) string {
+	if local {
+		return filepath.Join(folder, name)
+	}
+	return path.Join(folder, name)
 }
 
 func (state *State) sftpFilePropertiesRows(properties *sftpFileProperties) []sftpPropertyRow {

@@ -303,7 +303,7 @@ func TestDualPanePropertiesDialogConsumesListKeys(t *testing.T) {
 		t.Fatal("the dual-pane fixture has no local row")
 	}
 	view.lfolder.selectRow(0, 0)
-	properties, ok := captureSFTPProperties(&view.lfolder, true)
+	properties, ok := captureSFTPProperties(view, &view.lfolder, true)
 	if !ok {
 		t.Fatal("the dual-pane fixture did not capture the selected row")
 	}
@@ -329,7 +329,7 @@ func TestDualPanePropertiesDialogConsumesPointerInput(t *testing.T) {
 		t.Fatal("the dual-pane fixture has no local row")
 	}
 	view.lfolder.selectRow(0, 0)
-	properties, ok := captureSFTPProperties(&view.lfolder, true)
+	properties, ok := captureSFTPProperties(view, &view.lfolder, true)
 	if !ok {
 		t.Fatal("the dual-pane fixture did not capture the selected row")
 	}
@@ -356,7 +356,7 @@ func TestDualPanePropertiesDialogConsumesFileDrops(t *testing.T) {
 		t.Fatal("the dual-pane fixture has no local row")
 	}
 	view.lfolder.selectRow(0, 0)
-	properties, ok := captureSFTPProperties(&view.lfolder, true)
+	properties, ok := captureSFTPProperties(view, &view.lfolder, true)
 	if !ok {
 		t.Fatal("the dual-pane fixture did not capture the selected row")
 	}

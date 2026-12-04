@@ -584,9 +584,6 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				s.sudoMode = w.declareSudoToggle(c)
 			}
 			treeHint := m.SFTPWindow.ShowDirectoryTree
-			if w.directoryTree[sideIndex(local)].enabled {
-				treeHint = m.SFTPWindow.HideDirectoryTree
-			}
 			treeDisabled := directoryTreeToggleDisabled(w.directoryTree[sideIndex(local)].enabled, max(bounds.Width-16, 0))
 			if treeDisabled {
 				treeHint = m.SFTPWindow.DirectoryTreeNeedsWidth
@@ -905,6 +902,12 @@ func (w *sftpWindow) declarePlacesMenu(c ui.C) {
 // the press named.
 func (w *sftpWindow) declareWindowMenu(c ui.C) {
 	if !w.ui.menuOpen {
+		// The window's tree-entry override outlives no menu: drop it once the
+		// menu is gone. The panel's override is the panel's to clear.
+		if w.view.menuEntrySet && !w.view.menuEntryPanel {
+			w.view.menuEntrySet = false
+			w.view.menuDirectory = [2]string{}
+		}
 		return
 	}
 	rows := w.windowMenuRows()

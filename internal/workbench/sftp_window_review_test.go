@@ -407,6 +407,7 @@ func BenchmarkSFTPWindowScroll(b *testing.B) {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			state, session, _, _ := openTestSFTP(b)
 			w := &sftpWindow{owner: state, session: *session, view: session.files}
+			w.directoryTree = &w.view.directoryTree
 			w.ui.split = ui.SplitterState{Ratio: .5}
 			entries := make([]sftpclient.Entry, count)
 			for i := range entries {

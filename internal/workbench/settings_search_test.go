@@ -237,25 +237,31 @@ func TestCustomEditorSettingAppearsInSearchWhenAvailable(t *testing.T) {
 	}
 }
 
-func TestFilesSettingsPlaceDirectoryTreeAfterOpenMode(t *testing.T) {
+func TestFilesSettingsExposeDirectoryTreeToggleAfterFollowSetup(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	var labels []string
-	state.eachSettingsEntry(func(entry settingsEntry) {
-		if entry.category == settingsFiles {
-			labels = append(labels, entry.label)
-		}
-	})
-	openMode, directoryTree := -1, -1
-	for index, label := range labels {
-		switch label {
-		case state.messages.Tools.FilesOpenMode:
-			openMode = index
-		case state.messages.Tools.FilesDirectoryTree:
-			directoryTree = index
-		}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsFiles)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1600})
+	follow, ok := hitByID(&canvas, hitSettingsFollowSetup)
+	if !ok {
+		t.Fatal("the bash/zsh reporting row is missing")
 	}
-	if openMode < 0 || directoryTree != openMode+1 {
-		t.Fatalf("files settings order = %q; directory tree must immediately follow open mode", labels)
+	tree, ok := hitByID(&canvas, hitSettingsDirectoryTree)
+	if !ok || tree.Label != state.messages.Tools.FilesDirectoryTree {
+		t.Fatalf("the directory-tree setting is missing: %+v, %v", tree, ok)
+	}
+	if tree.Bounds.Y <= follow.Bounds.Y {
+		t.Fatalf("directory-tree setting is not below bash/zsh reporting: follow=%+v tree=%+v", follow.Bounds, tree.Bounds)
+	}
+	state.Click(hitSettingsDirectoryTree)
+	if !state.sftpDirectoryTree {
+		t.Fatal("the settings toggle did not enable the shared directory tree")
+	}
+	searchSettings(t, state, state.messages.Tools.FilesDirectoryTree)
+	if state.settings.count != 1 || state.settings.results[0].category != settingsFiles ||
+		state.settings.results[0].label != state.messages.Tools.FilesDirectoryTree {
+		t.Fatalf("directory-tree search = %+v", state.settings.results[:state.settings.count])
 	}
 }
 

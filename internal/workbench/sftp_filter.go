@@ -158,6 +158,7 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 		folder.showHidden = !folder.showHidden
 		state.rememberSFTPShowHidden(view.local, folder.showHidden)
 		state.applySFTPFilter(view, folder, false)
+		view.refreshDirectoryTreeVisibility(view.local)
 		return true
 	case hitSFTPSearchToggle:
 		state.toggleSFTPSearch(view)

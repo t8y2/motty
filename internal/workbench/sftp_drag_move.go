@@ -275,10 +275,8 @@ func (state *State) finishLocalMove(view *sftpView, result localMoveResult) {
 		(sameSFTPPath(true, view.lfolder.path, result.sourceDir) || sameSFTPPath(true, view.lfolder.path, result.targetDir)) {
 		state.listLocal(view, view.lfolder.path)
 	}
-	if view.detached != nil {
-		view.detached.refreshDirectoryTreeNode(true, result.sourceDir)
-		view.detached.refreshDirectoryTreeNode(true, result.targetDir)
-	}
+	view.refreshDirectoryTreeNode(true, result.sourceDir)
+	view.refreshDirectoryTreeNode(true, result.targetDir)
 	if result.err != nil {
 		detail := fmt.Sprintf(messages.SFTPErrorFmt, result.err)
 		view.status = detail
