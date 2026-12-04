@@ -74,16 +74,29 @@ func (state *State) filterRemoteRows() {
 	if query != "" {
 		kept := view.rows[:0]
 		for _, row := range view.rows {
+			matched := false
 			for _, cell := range row.cells {
 				if strings.Contains(strings.ToLower(cell), query) {
-					kept = append(kept, row)
+					matched = true
 					break
 				}
+			}
+			if !matched && (strings.Contains(strings.ToLower(row.containerName), query) ||
+				strings.Contains(strings.ToLower(row.ports), query)) {
+				matched = true
+			}
+			if matched {
+				kept = append(kept, row)
 			}
 		}
 		clear(view.rows[len(kept):])
 		view.rows = kept
 	}
+	state.finalizeRemoteSearchSummary()
+}
+
+func (state *State) finalizeRemoteSearchSummary() {
+	view := &state.remote
 	selectedVisible := false
 	for _, row := range view.rows {
 		selectedVisible = selectedVisible || row.key == view.selected

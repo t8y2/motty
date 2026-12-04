@@ -11,8 +11,7 @@ import (
 
 func openContainerDetailsForTest(t *testing.T) (*State, *remoteServer) {
 	t.Helper()
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	selectRemoteToolsRow(state, 0)
 	clickRemoteToolsAction(t, state, hitRemoteContainerDetails)
@@ -23,8 +22,7 @@ func openContainerDetailsForTest(t *testing.T) (*State, *remoteServer) {
 }
 
 func TestContainerRowDoubleClickOpensDetails(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 
 	clickRemoteToolsRow(t, state, 0)
@@ -41,8 +39,7 @@ func TestContainerRowDoubleClickOpensDetails(t *testing.T) {
 }
 
 func TestContainerContextMenuIncludesFooterActions(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	actions, count := state.remoteToolActions()
 

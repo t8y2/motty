@@ -37,10 +37,12 @@ func (state *State) declareRemoteToolsModal(c ui.C) {
 	bodyHeight := 52 + tableHeight + 34 + remoteSearchHeight
 	viewport := dialogViewport(c)
 	height := dialogContentHeight(c.Canvas(), theme, viewport, remoteToolsModalWidth, "", bodyHeight)
-	// The header's title keeps the dialog named for assistive technology; the
-	// tools window names itself in the native titlebar instead.
+	title := m.RemoteContainersTitle
+	if state.remote.mode == remoteModeProcesses {
+		title = m.RemoteProcessesTitle
+	}
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.RemoteTitle, Width: remoteToolsModalWidth, Height: height,
+		Title: title, Width: remoteToolsModalWidth, Height: height,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitRemoteDismiss, CloseID: hitRemoteClose,
 		InitialFocusID: hitRemoteSearch,
@@ -53,6 +55,9 @@ func (state *State) declareRemoteToolsModal(c ui.C) {
 	// The details are dialogs of the same page, above the tools surface.
 	state.declareRemoteProcessDetailsDialog(c, state.remote.detailsAct)
 	state.declareRemoteContainerDetailsDialog(c)
+	state.declareRemoteDiskUsageDialog(c)
+	state.declareRemoteComposeConfigDialog(c)
+	state.declareRemoteImageHistoryDialog(c)
 }
 
 // ensureRemoteToolsModalControls makes the controls' handlers once, not in each
@@ -70,6 +75,9 @@ func (state *State) ensureRemoteToolsModalControls() {
 		Role: gfx.RoleButton, Key: state.remoteAutoControlKey, Pointer: state.remoteAutoControlPointer,
 	}
 	view.tabLabel = state.remoteTabLabel
+	view.processScopeLabel = state.remoteProcessScopeLabel
+	view.containerFilterLbl = state.remoteContainerFilterLabel
+	view.imageFilterLbl = state.remoteImageFilterLabel
 	view.autoMenu = state.declareRemoteAutoMenu
 	view.autoDraw = state.drawRemoteAutoControl
 	view.body = func() { state.declareRemoteToolsBody(view.ctx) }
@@ -90,26 +98,130 @@ func (state *State) ensureRemoteToolsModalControls() {
 // with, and the status line under it.
 func (state *State) declareRemoteToolsBody(c ui.C) {
 	view := &state.remote
+	m := state.messages.Tools
 	tab := view.tab
 	ui.Container(c).Fill().Children(func() {
 		// The tabs and the refresh controls share a line once the dialog's body
 		// is wide enough for both; a narrower body puts the controls on a line
 		// of their own under the tabs.
 		ui.Column(c).Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(12) }).Children(func() {
-			ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Children(func() {
-				if ui.Choice(c, &view.tab, remoteTabChoices[:], view.tabLabel).Width(600).Shrink(1).FillHeight().Changed() {
-					state.applyRemoteTab()
+			ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+				if view.mode == remoteModeProcesses {
+					if view.hasContainerEngine {
+						if ui.Choice(c, &view.processScope, remoteProcessScopeChoices[:], view.processScopeLabel).Width(360).Shrink(1).FillHeight().Changed() {
+							view.resetScroll = true
+							state.rebuildRemoteRows()
+						}
+					} else {
+						ui.Text(c, m.RemoteProcessesTitle).FontSize(state.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
+					}
+				} else {
+					if ui.Choice(c, &view.tab, containerTabChoices[:], view.tabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+						state.applyRemoteTab()
+					}
 				}
 			})
-			ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Children(func() {
+			ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 				ui.Spacer(c)
+				if view.mode == remoteModeContainers {
+					if ui.Button(c, m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
+						Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
+						c.After(func() { state.clickRemoteTools(hitRemoteDiskUsage) })
+					}
+				}
 				state.declareRemoteRefreshControls(c)
 			})
 		})
 		state.declareRemoteToolsSearch(c)
+		state.declareRemoteFilterBar(c, tab, view.detailsAct)
 		state.declareRemoteTable(c)
 		state.declareRemoteToolsStatus(c, tab)
 	})
+}
+
+func (state *State) remoteProcessScopeLabel(scope remoteProcessScope) string {
+	m := state.messages.Tools
+	switch scope {
+	case processScopeHost:
+		return m.RemoteProcessScopeHost
+	case processScopeContainer:
+		return m.RemoteProcessScopeContainer
+	}
+	return m.RemoteProcessScopeAll
+}
+
+func (state *State) remoteContainerFilterLabel(filter remoteContainerFilter) string {
+	m := state.messages.Tools
+	switch filter {
+	case containerFilterRunning:
+		return m.RemoteFilterRunning
+	case containerFilterStopped:
+		return m.RemoteFilterStopped
+	}
+	return m.RemoteFilterAll
+}
+
+func (state *State) remoteImageFilterLabel(filter remoteImageFilter) string {
+	m := state.messages.Tools
+	if filter == imageFilterDangling {
+		return m.RemoteFilterDangling
+	}
+	return m.RemoteFilterAll
+}
+
+// declareRemoteFilterBar renders compact contextual filter pills and view
+// toggles beneath the search box for Containers, Compose, and Images tabs.
+func (state *State) declareRemoteFilterBar(c ui.C, tab remoteTab, act func(gfx.ID)) {
+	view, m := &state.remote, state.messages.Tools
+	switch tab {
+	case remoteContainers:
+		ui.Row(c).Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
+			labelFn := view.containerFilterLbl
+			if labelFn == nil {
+				labelFn = state.remoteContainerFilterLabel
+			}
+			if ui.Choice(c, &view.containerFilter, remoteContainerFilterChoices[:], labelFn).Width(240).Height(28).Shrink(1).Changed() {
+				view.resetScroll = true
+				state.rebuildRemoteRows()
+			}
+			ui.Spacer(c)
+			groupLabel := m.RemoteGroupByCompose
+			if view.containerGroupMode {
+				groupLabel = m.RemoteFlatList
+			}
+			if ui.Button(c, groupLabel).Outline().Small().Shrink(0).Clicked() {
+				c.After(func() {
+					view.containerGroupMode = !view.containerGroupMode
+					view.resetScroll = true
+					state.rebuildRemoteRows()
+				})
+			}
+		})
+	case remoteCompose:
+		ui.Row(c).Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(6).MarginSides(4, 0, 2, 0).Children(func() {
+			ui.Spacer(c)
+			if ui.Button(c, m.RemoteComposeExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(28, 28).Shrink(0).
+				Tooltip(m.RemoteComposeExpandAll).Hit(hitRemoteComposeExpandAll, m.RemoteComposeExpandAll).Clicked() {
+				c.After(func() { act(hitRemoteComposeExpandAll) })
+			}
+			if ui.Button(c, m.RemoteComposeCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(28, 28).Shrink(0).
+				Tooltip(m.RemoteComposeCollapseAll).Hit(hitRemoteComposeCollapseAll, m.RemoteComposeCollapseAll).Clicked() {
+				c.After(func() { act(hitRemoteComposeCollapseAll) })
+			}
+		})
+	case remoteImages:
+		ui.Row(c).Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
+			labelFn := view.imageFilterLbl
+			if labelFn == nil {
+				labelFn = state.remoteImageFilterLabel
+			}
+			if ui.Choice(c, &view.imageFilter, remoteImageFilterChoices[:], labelFn).Width(220).Height(28).Shrink(1).Changed() {
+				view.resetScroll = true
+				state.rebuildRemoteRows()
+			}
+			ui.Spacer(c)
+		})
+	}
 }
 
 // declareRemoteRefreshControls declares the manual refresh button, its
@@ -117,7 +229,7 @@ func (state *State) declareRemoteToolsBody(c ui.C) {
 func (state *State) declareRemoteRefreshControls(c ui.C) {
 	m, view := state.messages.Tools, &state.remote
 	refresh := ui.Button(c, m.RemoteRefresh).Icon(lucideIcons[iconRefresh]).IconOnly().Ghost().
-		Size(40, remoteToolbarHeight).Shrink(0).Disabled(view.loading)
+		Size(40, remoteToolbarHeight).Shrink(0).Disabled(view.loading).Tooltip(m.RemoteRefresh)
 	if refresh.Clicked() {
 		c.After(state.refreshRemoteToolsExplicit)
 	}
@@ -130,7 +242,7 @@ func (state *State) declareRemoteRefreshControls(c ui.C) {
 			label = state.messages.SudoCommandsDisable
 		}
 		if ui.Button(c, label).Icon(lucideIcons[iconLock]).IconOnly().Ghost().
-			Size(28, remoteToolbarHeight).Shrink(0).Clicked() {
+			Size(28, remoteToolbarHeight).Shrink(0).Tooltip(label).Clicked() {
 			c.After(func() { state.toggleSudoCommands(session, true) })
 		}
 	}
@@ -231,11 +343,11 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 	switch tab {
 	case remoteCompose:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColStatus, m.RemoteColConfig}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 220}, {Width: 200}, {Width: 0}}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 270}, {Width: 230}, {Width: 0}}
 		return view.processColumns[:3], view.columns[:3]
 	case remoteImages:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColID, m.RemoteColSize, m.RemoteColCreated}
-		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 470}, {Width: 150}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
+		view.processColumns = [remoteMaxColumns]components.TableColumn{{Width: 380}, {Width: 145}, {Width: 100, Alignment: components.TableAlignRight}, {Width: 0}}
 		return view.processColumns[:4], view.columns[:4]
 	case remoteVolumes:
 		view.columns = [remoteMaxColumns]string{m.RemoteColName, m.RemoteColDriver, m.RemoteColScope}
@@ -250,15 +362,23 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		// docker stats. The status line takes the room a wide window leaves:
 		// it is the only value whose length varies a lot, while the ID is
 		// always twelve characters.
+		portsCol := m.RemoteColID
+		if state.remoteWindow != nil {
+			if state.isRemoteChinese() {
+				portsCol = "端口 / ID"
+			} else {
+				portsCol = "Ports / ID"
+			}
+		}
 		view.columns = [remoteMaxColumns]string{
 			m.RemoteColName, m.RemoteColImage, m.RemoteColCPU, m.RemoteColContainerMemory,
-			m.RemoteColState, m.RemoteColID, m.RemoteColStatus,
+			m.RemoteColState, portsCol, m.RemoteColStatus,
 		}
 		view.processColumns = [remoteMaxColumns]components.TableColumn{
-			{Width: 160}, {Width: 150}, {Width: 80, Alignment: components.TableAlignRight},
-			{Width: 160, Alignment: components.TableAlignRight}, {Width: 80}, {Width: 120}, {Width: 0},
+			{Width: 200}, {Width: 160}, {Width: 72, Alignment: components.TableAlignRight},
+			{Width: 132, Alignment: components.TableAlignRight}, {Width: 88}, {Width: 146}, {Width: 0},
 		}
-		const fixed = 160 + 150 + 80 + 160 + 80 + 120
+		const fixed = 200 + 160 + 72 + 132 + 88 + 146
 		if width < fixed+120 {
 			scale := min(max(width-120, 1)/fixed, 1)
 			for index := range view.processColumns[:6] {

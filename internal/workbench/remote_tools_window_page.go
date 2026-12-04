@@ -65,50 +65,67 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	w.windowPage().Paint(canvas, size)
 }
 
-// declareWindow is the window's page: its titlebar, its tool body, and the
-// dialogs and menus it opens.
+// declareWindow is the window's page: its 1:1 prototype titlebar, primary tab
+// bar, secondary search/filter strip, rich table, context-aware footer/batch
+// bar, and modal overlays.
 func (w *remoteToolsWindow) declareWindow(c ui.C) {
 	m, pal := w.ui.messages.Tools, w.ui.pal
 	bounds := c.Bounds()
 	size := gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
 	ui.Column(c).Fill().Background(pal.workspace).Children(func() {
-		w.declareTitlebar(c)
-		ui.Container(c).Grow(1).Shrink(1).PadSides(0, remoteToolsContentPad, remoteToolsContentPad, remoteToolsContentPad).Children(func() {
-			tab := w.declareToolbar(c)
-			w.declareSearch(c)
-			w.declareTable(c, tab)
-			w.declareStatus(c, tab)
-			w.declareActions(c)
-		})
+		w.declarePrototypeTitlebar(c)
+		tab := w.declarePrototypePrimaryToolbar(c)
+		w.declarePrototypeSecondaryBar(c, tab)
+		w.declareTable(c, tab)
+		w.declarePrototypeFooterBar(c, tab)
 		// Dialogs are overlays of this page: they take no room in the column.
 		w.declareProcessDetails(c, m)
 		w.declareContainerDetails(c, m)
+		w.ui.declareRemoteDiskUsageDialog(c)
+		w.ui.declareRemoteComposeConfigDialog(c)
+		w.ui.declareRemoteImageHistoryDialog(c)
 		w.declareFormDialog(c)
 		w.declareSudoDialog(c)
 	})
 }
 
 func (w *remoteToolsWindow) declareTitlebar(c ui.C) {
-	declareWindowTitlebar(c, w.ui.pal, w.ui.messages.Tools.RemoteTitle, w.session.Title+" · "+w.session.Address)
+	declareWindowTitlebar(c, w.ui.pal, w.windowTitle(), w.session.Title+" · "+w.session.Address)
 }
 
-// declareToolbar declares the tab choice, the refresh controls and the sudo
-// switch, on one line once the content is wide enough for them and with the
-// controls on a line of their own under the tabs otherwise. It returns the tab
-// the paint started with: the choice writes a new tab while it is declared, and
-// the body laid out from the old one is what the rest of this paint shows.
+// declareToolbar declares the mode's primary navigation (pure container tabs in
+// Containers mode; host/container process scope switch in Processes mode),
+// alongside disk cleanup, refresh, auto-refresh, sudo, and peer-window switch.
 func (w *remoteToolsWindow) declareToolbar(c ui.C) remoteTab {
 	view := &w.ui.remote
+	m := w.ui.messages.Tools
 	tab := view.tab
 	ui.Column(c).Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(remoteToolsToolbarGap) }).Children(func() {
-		ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Children(func() {
-			if ui.Choice(c, &view.tab, remoteTabChoices[:], w.ui.remoteTabLabel).Width(600).Shrink(1).FillHeight().Changed() {
-				w.ui.applyRemoteTab()
+		ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Items(ui.Center).Gap(8).Children(func() {
+			if w.mode == remoteModeProcesses {
+				if view.hasContainerEngine {
+					if ui.Choice(c, &view.processScope, remoteProcessScopeChoices[:], w.ui.remoteProcessScopeLabel).Width(360).Shrink(1).FillHeight().Changed() {
+						view.resetScroll = true
+						w.ui.rebuildRemoteRows()
+					}
+				} else {
+					ui.Text(c, m.RemoteProcessesTitle).FontSize(w.ui.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(w.ui.pal.text)
+				}
+			} else {
+				if ui.Choice(c, &view.tab, containerTabChoices[:], w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+					w.ui.applyRemoteTab()
+				}
 			}
 		})
-		ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Children(func() {
+		ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer(c)
+			if w.mode == remoteModeContainers {
+				if ui.Button(c, m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
+					Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
+					c.After(func() { w.act(hitRemoteDiskUsage) })
+				}
+			}
 			w.declareRefreshControls(c)
 			w.declareSudo(c)
 		})
@@ -116,11 +133,19 @@ func (w *remoteToolsWindow) declareToolbar(c ui.C) remoteTab {
 	return tab
 }
 
+func (w *remoteToolsWindow) declareFilterBar(c ui.C, tab remoteTab) {
+	w.ui.declareRemoteFilterBar(c, tab, w.act)
+}
+
 func (w *remoteToolsWindow) declareRefreshControls(c ui.C) {
 	ui.Control(c, w.ui.messages.Tools.RemoteRefresh, &w.refreshHandlers).
-		Size(40, remoteToolbarHeight).Shrink(0).Draw(w.refreshDraw)
-	auto := ui.Control(c, w.ui.remoteAutoAccessibleLabel(), &w.autoHandlers).
-		Size(134, remoteToolbarHeight).Shrink(0).MarginLeft(remoteToolsActionGap).Draw(w.autoDraw)
+		Size(36, 30).Shrink(0).Tooltip(w.ui.messages.Tools.RemoteRefresh).Draw(w.refreshDraw)
+	autoLabel := w.ui.remoteAutoAccessibleLabel()
+	auto := ui.Control(c, autoLabel, &w.autoHandlers).
+		Size(130, 30).Shrink(0).MarginLeft(4).Draw(w.autoDraw)
+	if !w.ui.remote.auto.open {
+		auto.Tooltip(autoLabel)
+	}
 	ui.Menu(c, auto, &w.ui.remote.auto.open, w.ui.declareRemoteAutoMenu)
 }
 
@@ -172,8 +197,7 @@ func (w *remoteToolsWindow) declareSearch(c ui.C) {
 // screen.
 func (w *remoteToolsWindow) declareTable(c ui.C, tab remoteTab) {
 	w.menuCtx = c
-	fallback := w.ui.viewport.Width - 2*remoteToolsContentPad - remoteToolsTableMargin - 2
-	w.ui.declareRemoteToolsTable(c, tab, fallback)
+	w.ui.declareRemoteToolsTable(c, tab, max(w.ui.viewport.Width-26, 1))
 }
 
 func (w *remoteToolsWindow) declareStatus(c ui.C, tab remoteTab) {
@@ -392,40 +416,5 @@ func (w *remoteToolsWindow) declareSudoDialog(c ui.C) {
 	if w.ui.modal != modalSudoSFTP {
 		return
 	}
-	dialogState, m := &w.ui.sudoSFTP, w.ui.messages
-	title, hint := m.SFTPSudoEnable, m.SFTPSudoHint
-	if dialogState.commands {
-		title, hint = m.SudoCommandsEnable, m.SudoCommandsHint
-		if dialogState.dashboard {
-			title, hint = m.DashboardSudoEnable, m.DashboardSudoHint
-		}
-	}
-	if !dialogState.bound {
-		dialogState.field.Bind(&dialogState.password)
-		dialogState.bound = true
-	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Description: hint, Width: 540,
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitSudoSFTPDismiss, CloseID: hitSudoSFTPCancel, InitialFocusID: hitSudoSFTPPassword,
-	})
-	dialog.Body(func() {
-		ui.Column(c).Height(sudoDialogBody(c.Theme())).PadSides(2, 4, 0, 4).Children(func() {
-			ui.FormField(c, &dialogState.row, m.SFTPSudoPassword).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-				ui.TextField(c, &dialogState.field, m.SFTPSudoPassword, "", ui.WithID(hitSudoSFTPPassword)).
-					FillWidth().Secure().AutoFocus()
-			})
-		})
-	})
-	dialog.Footer(func() {
-		if ui.Button(c, m.Cancel).Secondary().Small().Shrink(0).Clicked() {
-			c.After(func() { w.ui.clickSudoSFTP(hitSudoSFTPCancel) })
-		}
-		if ui.Button(c, title).Small().Shrink(0).Clicked() {
-			c.After(func() { w.ui.submitSudoSFTP() })
-		}
-	})
-	if dialog.Dismissed() {
-		c.After(func() { w.ui.clickSudoSFTP(hitSudoSFTPCancel) })
-	}
+	w.ui.declareStyledSudoDialog(c, &w.ui.sudoSFTP)
 }

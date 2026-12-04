@@ -118,6 +118,18 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 		if entry.Group > toolbarTerminal {
 			continue
 		}
+		if entry.Group == toolbarTerminal && entry.Key == "remote-tools" {
+			zone := entry.Zone
+			if !slices.Contains(toolbarDockZones[:], zone) {
+				zone = defaultToolbarDockZone(entry.Group)
+			}
+			for _, migratedKey := range [2]string{"containers", "processes"} {
+				if !slices.ContainsFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == entry.Group && other.Key == migratedKey }) {
+					prefs.dock = append(prefs.dock, toolbarDockEntry{Group: entry.Group, Key: migratedKey, Zone: zone})
+				}
+			}
+			continue
+		}
 		if _, ok := toolbarSpecFor(entry.Group, entry.Key); !ok {
 			continue
 		}

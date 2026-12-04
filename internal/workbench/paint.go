@@ -117,6 +117,7 @@ const (
 	iconPaperclip
 	iconImage
 	iconSave
+	iconDocker
 	iconProcess
 	iconDirectoryTree
 	iconListTree
@@ -150,6 +151,9 @@ const (
 	iconTerminalEncoding
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
+	iconPodman
+	iconCodeXml
+	iconTags
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3204,7 +3208,8 @@ var lucideIcons = [...]gfx.Icon{
 	iconEyeOff:              icons.EyeOff,
 	iconEllipsis:            icons.Ellipsis,
 	iconWrench:              icons.Wrench,
-	iconProcess:             icons.LinuxDocker,
+	iconDocker:              icons.LinuxDocker,
+	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
 	iconArrowUpDown:         icons.ArrowUpDown,
@@ -3235,6 +3240,9 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
+	iconPodman:              icons.Podman,
+	iconCodeXml:             icons.CodeXml,
+	iconTags:                icons.Tags,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
