@@ -254,7 +254,7 @@ func (b *agentBackend) job(owner, id string) (*agentJob, error) {
 	b.mu.Lock()
 	job := b.jobs[id]
 	b.mu.Unlock()
-	if job == nil || owner == "" || job.owner != owner {
+	if job == nil || owner == "" || job.owner != owner || !b.readableHostHistory(job.entry.host.CatalogID) {
 		return nil, gate.ErrNoJob
 	}
 	if ended, ok := job.endedAt(); ok && time.Since(ended) >= agentJobTTL {
