@@ -440,6 +440,10 @@ func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string
 			(strings.Contains(message, "executable file not found") || strings.Contains(message, "no such file or directory")) {
 			continue
 		}
+		// crun names the missing executable separately from the OS error.
+		if strings.Contains(message, "executable file `"+shell+"` not found in $path: no such file or directory") {
+			continue
+		}
 		if line, _, found := strings.Cut(strings.TrimSpace(string(output)), "\n"); found {
 			return "", &Failure{Message: line, Err: err}
 		} else if line != "" {

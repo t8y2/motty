@@ -383,6 +383,41 @@ func TestContainerShellBashPreference(t *testing.T) {
 	}
 }
 
+func TestContainerShellFallsBackFromMissingBashWithCrun(t *testing.T) {
+	ctx := context.Background()
+	id := strings.Repeat("a", 64)
+	source := &scriptedRunner{results: []scriptedResult{
+		{output: "podman\n"},
+		{output: "Error: crun: executable file `bash` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found", err: errors.New("exit status 127")},
+		{},
+	}}
+	runner, runtime, err := ResolveEngine(ctx, ForSystem(source, "linux"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := ShellCommand(ctx, runner, runtime, id, true)
+	if err != nil || command != "podman exec -it "+id+" sh" {
+		t.Fatalf("command=%q err=%v", command, err)
+	}
+	if len(source.commands) != 3 || source.commands[1] != "podman exec "+id+" bash -c : 2>&1" ||
+		source.commands[2] != "podman exec "+id+" sh -c : 2>&1" {
+		t.Fatalf("probes after discovery: %q", source.commands[1:])
+	}
+}
+
+func TestContainerShellPreservesOtherCrunErrors(t *testing.T) {
+	for _, message := range []string{
+		"crun: executable file `catatonit` not found in $PATH: No such file or directory",
+		"crun: executable file `bash` not found in $PATH: Permission denied",
+	} {
+		runner := &scriptedRunner{results: []scriptedResult{{output: message, err: errors.New("exit status 126")}}}
+		command, err := ShellCommand(context.Background(), runner, RuntimePodman, strings.Repeat("a", 64), true)
+		if command != "" || err == nil || !strings.Contains(err.Error(), message) || len(runner.commands) != 1 {
+			t.Fatalf("for %q: command=%q probes=%q err=%v", message, command, runner.commands, err)
+		}
+	}
+}
+
 func TestContainerShellRefusesBadIDsAndDaemonErrors(t *testing.T) {
 	runner := &shellProbeRunner{}
 	for _, id := range []string{"web", "a;exit", "-f", "ABCDEF123456"} {
