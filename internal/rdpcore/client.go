@@ -4373,11 +4373,15 @@ func (c *Client) executeScrBlt(s *orders.ScrBltState) {
 			slog.Int("dx", nx), slog.Int("dy", ny), slog.Int("w", nw), slog.Int("h", nh),
 			slog.Int("sx", srcX0), slog.Int("sy", srcY0), slog.Int("rop", int(s.Rop)))
 
-		// SRCCOPY fast path — CopyRect handles overlap via scratch buffer
-		c.scrBltBuf = c.framebuf.CopyRect(
+		// SRCCOPY: CopyRect clips both rectangles as one and reports the region
+		// it wrote, which is the part of the desktop that changed.
+		c.scrBltBuf, nx, ny, nw, nh = c.framebuf.CopyRect(
 			nx, ny,
 			srcX0, srcY0,
 			nw, nh, c.scrBltBuf)
+		if nw <= 0 || nh <= 0 {
+			return
+		}
 
 		if fn := c.loadOnBitmap(); fn != nil {
 			fn(&BitmapUpdate{
