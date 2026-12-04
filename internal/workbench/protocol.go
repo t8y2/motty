@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"motty/internal/adb"
 	"motty/internal/charset"
 	"motty/internal/desktop"
 	"motty/internal/localshell"
@@ -35,7 +34,6 @@ const (
 	protocolVNC
 	protocolRDP
 	protocolWSL
-	protocolADB
 )
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -118,7 +116,7 @@ func (host Host) defaultPort() uint16 {
 		return defaultVNCPort
 	case protocolRDP:
 		return defaultRDPPort
-	case protocolWSL, protocolADB:
+	case protocolWSL:
 		return 0
 	}
 	return defaultPort
@@ -163,7 +161,7 @@ func (session *Session) canBrowseFiles() bool {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"` // "telnet", "serial", "vnc", "rdp", "wsl" or "adb"
+	Protocol     string `json:"protocol,omitempty"` // "telnet", "serial", "vnc", "rdp" or "wsl"
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
 	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
@@ -321,8 +319,6 @@ func (host Host) transport() savedTransport {
 	case protocolWSL:
 		return savedTransport{Protocol: "wsl", WSLDirectory: host.WSLDirectory, WSLNoGUI: host.WSLNoGUI,
 			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory}
-	case protocolADB:
-		return savedTransport{Protocol: "adb"}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
 		if host.Backspace == backspaceCtrlH {
@@ -471,10 +467,6 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.WSLDirectory, host.WSLNoGUI = transport.WSLDirectory, transport.WSLNoGUI
 		host.LoginCommand, host.NoHistory = transport.LoginCommand, transport.NoHistory
 		return validWSLDirectory(host.WSLDirectory) && validSingleLineCommand(host.LoginCommand)
-	case "adb":
-		host.Protocol = protocolADB
-		_, valid := adb.NormalizeSelector(host.Address)
-		return valid
 	case "serial":
 		host.Proxy, host.Credential = nil, ""
 		flow := serial.FlowNone
@@ -508,10 +500,6 @@ func restoredBackspace(saved string) backspaceKey {
 // validEndpoint reports whether address can name a destination of the protocol:
 // a host name for the network protocols, a device name for a serial port.
 func validEndpoint(protocol hostProtocol, address string) bool {
-	if protocol == protocolADB {
-		_, valid := adb.NormalizeSelector(address)
-		return valid
-	}
 	if protocol == protocolWSL {
 		_, valid := localshell.WSLDistro(localshell.WSLShell(address))
 		return address == "" || valid
@@ -541,7 +529,7 @@ func sameEndpoint(a Host, b Host) bool {
 	if a.Protocol != b.Protocol || a.Terminal != b.Terminal || a.Address != b.Address {
 		return false
 	}
-	return a.Protocol == protocolSerial || a.Protocol == protocolADB || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
+	return a.Protocol == protocolSerial || a.User == b.User && a.Port == b.Port && a.ViaSSH == b.ViaSSH
 }
 
 // sameDestination reports whether two hosts dial the same server. Unlike
@@ -761,8 +749,6 @@ func hostTarget(host Host) string {
 		return target
 	case protocolSerial:
 		return fmt.Sprintf("%s · %s", host.Address, lineText(host.Line))
-	case protocolADB:
-		return host.Address
 	case protocolTelnet:
 		target := "telnet://" + host.Address
 		if host.Port != defaultTelnetPort {
@@ -779,13 +765,6 @@ func hostTarget(host Host) string {
 // normalizeEndpoint gives a host the port its protocol defaults to when it has
 // none, and takes the account and port away from one that has no use for them.
 func (host *Host) normalizeEndpoint() {
-	if host.Protocol == protocolADB {
-		host.Address, _ = adb.NormalizeSelector(host.Address)
-		host.User, host.Port, host.System = "", 0, sshconn.SystemUnknown
-		host.Credential, host.Proxy, host.ProxyProfile, host.ProxyBypass = "", nil, "", ""
-		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""
-		return
-	}
 	if host.isWSL() {
 		host.Port, host.System = 0, wslHostSystem(host.Address)
 		host.Credential, host.Proxy, host.ProxyProfile, host.ProxyBypass = "", nil, "", ""

@@ -46,8 +46,6 @@ var (
 	hitDialogEffectCursorShadow   = tree.ID(hostProtocolUiHits, "dialog-effect-cursor-shadow")
 	hitDialogChromeless           = tree.ID(hostProtocolUiHits, "dialog-chromeless")
 	hitDialogPortsTrigger         = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
-	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
-	hitDialogADBDetect            = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
 	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
@@ -90,7 +88,6 @@ const (
 	connectionVNC
 	connectionRDP
 	connectionWSL
-	connectionADB
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
@@ -107,8 +104,6 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolRDP
 	case connectionWSL:
 		return protocolWSL
-	case connectionADB:
-		return protocolADB
 	}
 	return protocolSSH
 }
@@ -145,8 +140,6 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionRDP
 	case protocolWSL:
 		return connectionWSL
-	case protocolADB:
-		return connectionADB
 	}
 	return connectionSSH
 }
@@ -154,7 +147,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionMosh, connectionET, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
@@ -186,8 +179,6 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Desktop.ProtocolVNC
 	case protocolRDP:
 		return state.messages.Desktop.ProtocolRDP
-	case protocolADB:
-		return state.messages.Tools.ProtocolADB
 	case protocolWSL:
 		return "WSL"
 	default:
@@ -302,10 +293,6 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 	slots := &editor.form.body.endpointSlots
 	*slots = hostEndpointSlots{}
 	m, tools := state.messages, state.messages.Tools
-	detectLabel := tools.ADBDetect
-	if editor.adbScanning {
-		detectLabel = tools.ADBDetecting
-	}
 	parent.Children(func() {
 		switch editor.protocol {
 		case protocolWSL:
@@ -335,15 +322,6 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
-		case protocolADB:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
-				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
-				ui.Button(c, detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
-					Size(92, 30).Self(ui.Center).Disabled(editor.adbScanning)
-			})
-			slots.second = ui.Slot(c).Grow(1)
-			state.declareHostADBDevicesSelect(c, slots.second, rowHeight)
 		case protocolVNC:
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot(c).Grow(1)
@@ -571,39 +549,6 @@ func (state *State) declareHostPortsSelect(c ui.C, parent ui.Box, rowHeight floa
 	})
 }
 
-// declareHostADBDevicesSelect declares the devices found by the last explicit
-// detection. Choosing one writes its exact serial into the editable field.
-func (state *State) declareHostADBDevicesSelect(c ui.C, parent ui.Box, rowHeight float32) {
-	editor, form := &state.editor, &state.editor.form
-	form.adbChoices = form.adbChoices[:0]
-	form.adbChoice = ""
-	for _, device := range editor.adbDevices {
-		label := device.Label()
-		form.adbChoices = append(form.adbChoices, label)
-		if device.Serial == editor.value(fieldAddress) {
-			form.adbChoice = label
-		}
-	}
-	label := state.messages.Tools.ADBDevices
-	placeholder := "…"
-	if editor.adbScanning {
-		placeholder = state.messages.Tools.ADBDetecting
-	}
-	parent.Children(func() {
-		ui.FormField(c, &form.adbField, label).FillWidth().Height(rowHeight).Children(func() {
-			form.adbBox = ui.Select(c, &form.adbChoice, form.adbChoices, func(choice string) string { return choice }).
-				Label(label).Placeholder(placeholder).Small().Disabled(len(form.adbChoices) == 0)
-			if form.adbBox.Changed() {
-				if index := slices.Index(form.adbChoices, form.adbChoice); index >= 0 && index < len(editor.adbDevices) {
-					editor.address = text.Editor{}
-					editor.address.Insert(editor.adbDevices[index].Serial)
-					state.dialogError = ""
-				}
-			}
-		})
-	})
-}
-
 // declareHostPasswordField declares the password row's title as a page form
 // field and keeps the slot its hand-painted addons and text go in.
 func (state *State) declareHostPasswordField(c ui.C, parent ui.Box, title string) {
@@ -658,9 +603,6 @@ func (state *State) hostPasswordHint() string {
 func (state *State) clickHostProtocol(id gfx.ID) bool {
 	editor := &state.editor
 	switch {
-	case id == hitDialogADBDetect:
-		state.scanADBDevices()
-		return true
 	case id == hitDialogViaSSH:
 		// A route owns the connection of a host that has one; the same-machine
 		// tunnel cannot also apply.
@@ -758,7 +700,7 @@ func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
 		return 3
-	case protocolTelnet, protocolADB:
+	case protocolTelnet:
 		return 2
 	case protocolSSH:
 		rows := 2
@@ -802,7 +744,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
 	height := float32(2+44+(3+state.hostEndpointRows())*hostFormRowHeight) + hostNotesAreaHeight + state.hostDialogExtra()
-	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB {
+	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL {
 		height += hostFormRowHeight
 	}
 	if state.editor.protocol == protocolSSH {
