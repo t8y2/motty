@@ -562,6 +562,9 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		page.group("", func() {
 			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
 				func() { state.save() }, nil)
+			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
+				state.sshPortEdit.declare(page.c, hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
+			})
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,

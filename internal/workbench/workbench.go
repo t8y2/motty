@@ -243,6 +243,7 @@ var (
 	hitSettingsFontSizeUp               = tree.ID(settingsHits, "settings-font-size-up")
 	hitSettingsScrollbackMinus          = tree.ID(settingsHits, "settings-scrollback-minus")
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
+	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -902,6 +903,8 @@ type State struct {
 	// asks for through ConPTY does not cover spaces and backspaced cells.
 	terminalCursorProgram bool
 	connectionReconnect   reconnectPolicy
+	defaultSSHPort        int
+	sshPortEdit           numberStepperEdit
 	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -1465,6 +1468,7 @@ func New(options Options) *State {
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
 		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
+		defaultSSHPort:        defaultPort,
 		sftpParallel:          DefaultSFTPParallel,
 		sftpShowHidden:        true,
 		filePreviewMB:         defaultFilePreviewMB,
@@ -2044,6 +2048,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
+	}
+	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
+		state.commitSSHPortEdit()
 	}
 	if feedback {
 		state.pressIconMotion(id)
@@ -2838,6 +2845,7 @@ func (state *State) clickHostDialog(id gfx.ID) {
 // openHostDialog resets the form and shows the modal.
 func (state *State) openHostDialog() {
 	state.cancelHostTest()
+	state.editor.newSSHPort = state.defaultSSHPort
 	state.editor.reset()
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
@@ -3243,6 +3251,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
 		return result
 	}
 	if state.modal == modalNone {

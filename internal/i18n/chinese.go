@@ -420,6 +420,8 @@ var ChineseMessages = Messages{
 	SettingsTerminalScrollback:             "回滚行数",
 	SettingsTerminalScrollbackDescription:  "新终端标签页保留的历史行数，1,000 至 100,000。",
 	SettingsConnectionTimeout:              "连接超时",
+	SettingsDefaultSSHPort:                 "默认 SSH 端口",
+	SettingsDefaultSSHPortDescription:      "新建 SSH 主机时预填的端口（1–65535）。",
 	SettingsConnectionTimeoutDescription:   "认证前每次 TCP 连接的等待上限。",
 	SettingsConnectionKeepAlive:            "SSH 存活探测",
 	SettingsConnectionKeepAliveOff:         "关闭",

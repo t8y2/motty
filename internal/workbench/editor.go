@@ -20,6 +20,10 @@ import (
 // hostEditor holds the New Host dialog state: one text editor per field.
 // Keyboard focus belongs to the runtime; the dialog never tracks it.
 type hostEditor struct {
+	// A new SSH host starts with the port from Connection settings.
+	// Loading an existing or copied host clears this override.
+	newSSHPort int
+
 	label   text.Editor
 	address text.Editor
 	user    text.Editor
@@ -294,7 +298,7 @@ func (editor *hostEditor) etPortNumber() (uint16, bool) {
 func (editor *hostEditor) portNumber() (uint16, bool) {
 	value := editor.value(fieldPort)
 	if value == "" {
-		return Host{Protocol: editor.protocol}.defaultPort(), true
+		return editor.protocolPort(editor.protocol), true
 	}
 	port, err := strconv.Atoi(value)
 	if err != nil || port < 1 || port > 65535 {
@@ -445,6 +449,7 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 var serialPorts = serial.Ports
 
 func (editor *hostEditor) load(host Host) {
+	editor.newSSHPort = 0
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -716,7 +721,7 @@ func (editor *hostEditor) reset() {
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
 	editor.advancedOpen = false
-	editor.port.Insert(strconv.Itoa(defaultPort))
+	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
@@ -728,11 +733,18 @@ func (editor *hostEditor) reset() {
 
 // defaultPortText is what the port field holds for a protocol until the user
 // types something: the standard port, or the line most serial devices start with.
-func defaultPortText(protocol hostProtocol) string {
+func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	return strconv.Itoa(int(Host{Protocol: protocol}.defaultPort()))
+	return strconv.Itoa(int(editor.protocolPort(protocol)))
+}
+
+func (editor *hostEditor) protocolPort(protocol hostProtocol) uint16 {
+	if protocol == protocolSSH && editor.newSSHPort != 0 {
+		return uint16(editor.newSSHPort)
+	}
+	return Host{Protocol: protocol}.defaultPort()
 }
 
 // chooseBaud writes a rate the common-rate select chose into the line field,
@@ -799,9 +811,9 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
-	if value := editor.value(fieldPort); value == "" || value == defaultPortText(previous) {
+	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}
-		editor.port.Insert(defaultPortText(protocol))
+		editor.port.Insert(editor.defaultPortText(protocol))
 	}
 	if previous == protocolSerial {
 		// The device the form offered means nothing to another protocol.

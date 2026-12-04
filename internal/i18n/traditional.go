@@ -420,6 +420,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalScrollback:             "回捲行數",
 	SettingsTerminalScrollbackDescription:  "新終端機分頁保留的歷史行數，1,000 至 100,000。",
 	SettingsConnectionTimeout:              "連線逾時",
+	SettingsDefaultSSHPort:                 "預設 SSH 連接埠",
+	SettingsDefaultSSHPortDescription:      "新增 SSH 主機時預填的連接埠（1–65535）。",
 	SettingsConnectionTimeoutDescription:   "認證前每次 TCP 連線的等待上限。",
 	SettingsConnectionKeepAlive:            "SSH 存活探測",
 	SettingsConnectionKeepAliveOff:         "關閉",
