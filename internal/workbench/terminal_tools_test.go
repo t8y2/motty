@@ -503,8 +503,8 @@ func TestBroadcastTypesIntoEveryPaneOfTheTabUntilItIsTurnedOff(t *testing.T) {
 	}
 
 	state.Click(hitBroadcastTab)
-	if state.broadcast == 0 || !state.broadcasting(firstID) || !state.broadcasting(secondID) {
-		t.Fatalf("broadcast = %d", state.broadcast)
+	if !state.broadcastOn() || !state.broadcasting(firstID) || !state.broadcasting(secondID) {
+		t.Fatalf("broadcast = %v", state.broadcastTabs)
 	}
 	insertText(state, secondID, "ls")
 	if first.typed() != "ls" || second.typed() != "als" {
@@ -526,7 +526,7 @@ func TestBroadcastTypesIntoEveryPaneOfTheTabUntilItIsTurnedOff(t *testing.T) {
 	}
 
 	state.Click(hitBroadcastTab)
-	if state.broadcast != 0 {
+	if state.broadcastOn() {
 		t.Fatal("broadcast stayed on")
 	}
 	before := first.typed()
@@ -541,8 +541,8 @@ func TestBroadcastNeedsAtLeastTwoPanes(t *testing.T) {
 	state := newTestState(t, options)
 	world.connectFirst(t, state)
 	state.Click(hitBroadcastTab)
-	if state.broadcast != 0 || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
-		t.Fatalf("broadcast %d, status %q", state.broadcast, state.status)
+	if state.broadcastOn() || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
+		t.Fatalf("broadcast %v, status %q", state.broadcastTabs, state.status)
 	}
 	canvas, _ := paintedTexts(state)
 	if hit, ok := hitByID(canvas, hitBroadcast); !ok || !hit.Disabled {

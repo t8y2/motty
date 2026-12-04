@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	layoutcore "motty/internal/workspace"
@@ -58,7 +59,7 @@ const broadcastPaneLimit = 16
 // broadcasting, to the shells of the other panes of the tab.
 func (state *State) typed(session *Session, input []byte) bool {
 	accepted := session.term.send(input)
-	if accepted && state.broadcastOn() {
+	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false)
 	}
 	return accepted
@@ -69,7 +70,7 @@ func (state *State) typed(session *Session, input []byte) bool {
 // state, but their selection and view stay where the user put them.
 func (state *State) typedKeyState(session *Session, input []byte) bool {
 	accepted := session.term.sendKeyState(input)
-	if accepted && state.broadcastOn() {
+	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, false, false)
 	}
 	return accepted
@@ -81,16 +82,40 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 	}
 	unknown := typing && len(logical) == 0
 	accepted := session.term.sendLogicalInput(input, logical, true, typing, unknown)
-	if accepted && state.broadcastOn() {
+	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, logical, typing, unknown)
 	}
 	return accepted
 }
 
-// broadcastOn reports whether typing is being copied to other panes, in one tab
-// or in the panes the user picked.
+// tabBroadcasting reports whether workspaceID has its own tab broadcast on.
+func (state *State) tabBroadcasting(workspaceID layoutcore.WorkspaceID) bool {
+	if workspaceID == 0 {
+		return false
+	}
+	_, ok := state.broadcastTabs[workspaceID]
+	return ok
+}
+
+// setTabBroadcast turns workspaceID's own tab broadcast on or off.
+func (state *State) setTabBroadcast(workspaceID layoutcore.WorkspaceID, on bool) {
+	if workspaceID == 0 {
+		return
+	}
+	if !on {
+		delete(state.broadcastTabs, workspaceID)
+		return
+	}
+	if state.broadcastTabs == nil {
+		state.broadcastTabs = make(map[layoutcore.WorkspaceID]struct{})
+	}
+	state.broadcastTabs[workspaceID] = struct{}{}
+}
+
+// broadcastOn reports whether typing in the active tab is being copied to other
+// panes, either through the active tab's broadcast or the panes the user picked.
 func (state *State) broadcastOn() bool {
-	return state.broadcast != 0 || state.broadcastAll
+	return state.broadcastAll || state.tabBroadcasting(state.deck.ActiveWorkspace())
 }
 
 func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown bool) {
@@ -113,7 +138,7 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 		}
 		return
 	}
-	if workspaceID != state.broadcast {
+	if !state.tabBroadcasting(workspaceID) {
 		return
 	}
 	var scratch [broadcastPaneLimit]layoutcore.Pane
@@ -132,40 +157,38 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 // broadcastScope is what a broadcast reaches, kept to put it back when an
 // operation that cleared it is rolled back.
 type broadcastScope struct {
-	tab   layoutcore.WorkspaceID
+	tabs  map[layoutcore.WorkspaceID]struct{}
 	all   bool
 	panes []uint32
 }
 
 func (state *State) broadcastScope() broadcastScope {
-	return broadcastScope{tab: state.broadcast, all: state.broadcastAll, panes: state.broadcastPanes}
+	return broadcastScope{
+		tabs:  maps.Clone(state.broadcastTabs),
+		all:   state.broadcastAll,
+		panes: slices.Clone(state.broadcastPanes),
+	}
 }
 
 func (state *State) restoreBroadcast(scope broadcastScope) {
-	state.broadcast, state.broadcastAll, state.broadcastPanes = scope.tab, scope.all, scope.panes
+	state.broadcastTabs = maps.Clone(scope.tabs)
+	state.broadcastAll = scope.all
+	state.broadcastPanes = slices.Clone(scope.panes)
 }
 
-// clearBroadcast stops input from reaching other panes, in one tab or in the
+// clearBroadcast stops input from reaching other panes, in every tab or in the
 // panes picked for the window. Callers use it before a connection can change
 // who is typing to whom.
 func (state *State) clearBroadcast() {
-	state.broadcast = 0
+	clear(state.broadcastTabs)
 	state.broadcastAll = false
 	state.broadcastPanes = nil
-}
-
-// clearTabBroadcast stops the broadcast of one tab when the tab in view changes.
-// A broadcast over picked panes is made to be typed from any of them and stays.
-func (state *State) clearTabBroadcast() {
-	state.broadcast = 0
 }
 
 // clearWorkspaceBroadcast closes broadcast when workspaceID is its target, or
 // when the broadcast reaches panes of the window and so reaches this tab.
 func (state *State) clearWorkspaceBroadcast(workspaceID layoutcore.WorkspaceID) {
-	if state.broadcast == workspaceID {
-		state.broadcast = 0
-	}
+	delete(state.broadcastTabs, workspaceID)
 	state.broadcastAll = false
 	state.broadcastPanes = nil
 }
@@ -176,11 +199,11 @@ func (state *State) broadcasting(sessionID uint32) bool {
 	if state.broadcastAll {
 		return state.broadcastReaches(sessionID)
 	}
-	if state.broadcast == 0 {
+	if len(state.broadcastTabs) == 0 {
 		return false
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
-	return ok && workspaceID == state.broadcast
+	return ok && state.tabBroadcasting(workspaceID)
 }
 
 // broadcastReaches reports whether a broadcast over picked panes reaches the
@@ -199,14 +222,16 @@ func (state *State) broadcastAllStatus() (connected, pending int) {
 }
 
 // activeBroadcastLabel is shared by the window bar and the managed workspace
-// header. A window-wide broadcast remains on as the user moves between tabs.
+// header. A window-wide broadcast remains on as the user moves between tabs;
+// a tab broadcast stays attached to its own tab and shows when that tab is in view.
 func (state *State) activeBroadcastLabel() string {
 	var connected int
+	active := state.deck.ActiveWorkspace()
 	switch {
 	case state.broadcastAll:
 		connected, _ = state.broadcastAllStatus()
-	case state.broadcast != 0 && state.broadcast == state.deck.ActiveWorkspace():
-		connected = state.workspaceConnectionState(state.broadcast).Connected
+	case state.tabBroadcasting(active):
+		connected = state.workspaceConnectionState(active).Connected
 	default:
 		return ""
 	}
@@ -284,8 +309,13 @@ func (state *State) broadcastPaneLabel(session *Session) string {
 func (state *State) toggleBroadcast() {
 	m := state.messages.Tools
 	workspaceID := state.deck.ActiveWorkspace()
-	if state.broadcastAll || (workspaceID != 0 && state.broadcast == workspaceID) {
+	if state.broadcastAll {
 		state.clearBroadcast()
+		state.status = m.StatusBroadcastOff
+		return
+	}
+	if state.tabBroadcasting(workspaceID) {
+		state.setTabBroadcast(workspaceID, false)
 		state.status = m.StatusBroadcastOff
 		return
 	}
@@ -302,15 +332,20 @@ func (state *State) toggleBroadcast() {
 		state.showActionWarning(m.BroadcastStart, m.StatusBroadcastNeedsTwo)
 		return
 	}
-	state.broadcast = workspaceID
+	state.setTabBroadcast(workspaceID, true)
 	state.status = fmt.Sprintf(m.StatusBroadcastOnFmt, status.Connected)
 }
 
 // toggleBroadcastAll starts or stops broadcasting to every tab of the window.
 func (state *State) toggleBroadcastAll() {
 	m := state.messages.Tools
-	if state.broadcastAll || state.broadcast != 0 {
+	if state.broadcastAll {
 		state.clearBroadcast()
+		state.status = m.StatusBroadcastOff
+		return
+	}
+	if active := state.deck.ActiveWorkspace(); state.tabBroadcasting(active) {
+		state.setTabBroadcast(active, false)
 		state.status = m.StatusBroadcastOff
 		return
 	}
@@ -321,6 +356,7 @@ func (state *State) toggleBroadcastAll() {
 	case connected < 2:
 		state.showActionWarning(m.BroadcastAllStart, m.StatusBroadcastNeedsTwo)
 	default:
+		clear(state.broadcastTabs)
 		state.broadcastAll = true
 		state.status = fmt.Sprintf(m.StatusBroadcastAllOnFmt, connected)
 	}
@@ -341,13 +377,14 @@ func (state *State) openBroadcastMenu() {
 	menu := &state.broadcastMenu
 	menu.open, menu.anchor = true, state.toolbarDockBounds(hitBroadcast)
 	menu.picked = menu.picked[:0]
+	active := state.deck.ActiveWorkspace()
 	switch {
 	case state.broadcastAll && state.broadcastPanes != nil:
 		menu.picked = append(menu.picked, state.broadcastPanes...)
-	case state.broadcast != 0 && !state.broadcastAll:
-		menu.picked = state.tabSessionIDs(menu.picked, state.broadcast)
+	case !state.broadcastAll && state.tabBroadcasting(active):
+		menu.picked = state.tabSessionIDs(menu.picked, active)
 	default:
-		// Every pane: nothing is broadcasting yet, or all of them are.
+		// Every pane: nothing is broadcasting in this tab yet, or all of them are.
 		menu.picked = append(menu.picked, state.broadcastRowSessions()...)
 	}
 }
@@ -453,7 +490,11 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 	menu.open = false
 	state.pendingFocus = state.activeTerminalFocusHit()
 	if state.broadcastOn() {
-		state.clearBroadcast()
+		if state.broadcastAll {
+			state.clearBroadcast()
+		} else {
+			state.setTabBroadcast(state.deck.ActiveWorkspace(), false)
+		}
 		state.status = m.StatusBroadcastOff
 		return true
 	}
@@ -461,6 +502,7 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 	// Every pane ticked is the broadcast to the whole window, which keeps
 	// reaching panes opened after it started; a smaller set is the panes as they
 	// are now.
+	clear(state.broadcastTabs)
 	state.broadcastPanes = nil
 	if len(menu.picked) < len(state.broadcastRowSessions()) {
 		state.broadcastPanes = slices.Clone(menu.picked)

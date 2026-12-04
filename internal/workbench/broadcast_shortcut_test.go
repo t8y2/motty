@@ -73,15 +73,15 @@ func TestBroadcastShortcutTogglesTheTabsBroadcast(t *testing.T) {
 	}
 
 	if result := pressChord(state, chord); !result.Handled || !state.broadcasting(firstID) || !state.broadcasting(secondID) {
-		t.Fatalf("shortcut did not start the broadcast: result=%+v broadcast=%d", result, state.broadcast)
+		t.Fatalf("shortcut did not start the broadcast: result=%+v broadcast=%v", result, state.broadcastTabs)
 	}
 	insertText(state, secondID, "ls")
 	if first.typed() != "ls" || second.typed() != "ls" {
 		t.Fatalf("while broadcasting: first %q, second %q", first.typed(), second.typed())
 	}
 
-	if result := pressChord(state, chord); !result.Handled || state.broadcast != 0 || state.status != state.messages.Tools.StatusBroadcastOff {
-		t.Fatalf("shortcut did not stop the broadcast: result=%+v broadcast=%d status=%q", result, state.broadcast, state.status)
+	if result := pressChord(state, chord); !result.Handled || state.broadcastOn() || state.status != state.messages.Tools.StatusBroadcastOff {
+		t.Fatalf("shortcut did not stop the broadcast: result=%+v broadcast=%v status=%q", result, state.broadcastTabs, state.status)
 	}
 }
 
@@ -92,8 +92,8 @@ func TestBroadcastShortcutInATabWithOnePaneSaysWhyItCannotStart(t *testing.T) {
 	state.activeSection = sectionTerminal
 
 	pressChord(state, state.shortcuts.chords.Chord(shortcutBroadcast))
-	if state.broadcast != 0 || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
-		t.Fatalf("broadcast=%d status=%q", state.broadcast, state.status)
+	if state.broadcastOn() || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
+		t.Fatalf("broadcast=%v status=%q", state.broadcastTabs, state.status)
 	}
 }
 
@@ -102,8 +102,8 @@ func TestBroadcastShortcutInATabWithOnePaneSaysWhyItCannotStart(t *testing.T) {
 func TestBroadcastShortcutLeavesOtherPagesAlone(t *testing.T) {
 	state, _, _, _, _ := twoPanes(t)
 	showShortcutSettings(state)
-	if result := pressChord(state, state.shortcuts.chords.Chord(shortcutBroadcast)); result.Handled || state.broadcast != 0 {
-		t.Fatalf("shortcut acted outside the terminal: result=%+v broadcast=%d", result, state.broadcast)
+	if result := pressChord(state, state.shortcuts.chords.Chord(shortcutBroadcast)); result.Handled || state.broadcastOn() {
+		t.Fatalf("shortcut acted outside the terminal: result=%+v broadcast=%v", result, state.broadcastTabs)
 	}
 }
 
@@ -449,7 +449,7 @@ func TestBroadcastMenuReflectsSingleTabBroadcast(t *testing.T) {
 	}
 	state.activateWorkspace(ids[0])
 	state.activeSection = sectionTerminal
-	state.broadcast = ids[0]
+	state.setTabBroadcast(ids[0], true)
 
 	state.Click(hitBroadcast)
 	pane := uint32(state.deck.Panes(ids[0], nil)[0].SessionID)

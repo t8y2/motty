@@ -251,7 +251,7 @@ func TestRemoteNativeWindowDoesNotBlockTheWorkbenchAndKeepsItsServer(t *testing.
 		peerShell := peer.shell(t)
 		peerShell.say("\x1b[0m")
 		state.Wake()
-		state.broadcast = state.deck.ActiveWorkspace()
+		state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
 		clickRemoteTabChoice(t, w, w.owner.messages.Tools.RemoteTabContainers)
 		host.until(t, func() bool { return !w.ui.remote.loading })
 		selectRemoteToolsWindowRow(w, 0)

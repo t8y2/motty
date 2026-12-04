@@ -35,7 +35,7 @@ func (state *State) captureSuggestion(session *Session, line string) suggestionS
 
 func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	session := state.inputOwnerAfterDrain(snapshot.sessionID, snapshot.owner)
-	if session == nil || state.broadcastOn() || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
+	if session == nil || state.broadcasting(session.ID) || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
 		return nil
 	}
 	t := session.term
