@@ -101,6 +101,8 @@ type sftpNavigation struct {
 	reveal sftpReveal
 	// parentEntry is the directory just left on manual navigation to its parent.
 	parentEntry string
+	// deleteFallback is the deletion's parent if a refreshed descendant vanished.
+	deleteFallback string
 }
 
 func (state *State) beginSFTPNavigation(view *sftpView, local bool, directory string, kind sftpNavigationKind, index int) sftpNavigation {

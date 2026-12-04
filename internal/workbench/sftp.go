@@ -2459,7 +2459,7 @@ func (state *State) settleSFTPDelete(view *sftpView, dir string, removed []strin
 		// A request holds the panel and may answer with what the folder held
 		// before the deletion ended. Everything shown is read again once the
 		// panel is free.
-		view.settleAfterDelete = append(view.settleAfterDelete, sftpDeleteSettle{dir: dir, gone: gone})
+		view.settleAfterDelete = append(view.settleAfterDelete, sftpDeleteSettle{dir: dir, gone: gone, status: status})
 		return
 	}
 	if view.path != dir {
@@ -2469,6 +2469,9 @@ func (state *State) settleSFTPDelete(view *sftpView, dir string, removed []strin
 		if sftpPathInside(view.path, gone) {
 			view.refreshStatus = status
 			state.listSFTP(view, dir)
+		} else if reread && sftpPathInside(view.path, []string{dir}) {
+			view.forgetRemovedSFTPEntries()
+			state.refreshSFTPDeleteDescendant(view, dir, status)
 		} else if status != "" {
 			view.status = status
 		}
@@ -2494,8 +2497,21 @@ func (state *State) settleSFTPDelete(view *sftpView, dir string, removed []strin
 // sftpDeleteSettle is a remote deletion that ended while the panel was busy:
 // the folder its entries were in, and the paths it removed.
 type sftpDeleteSettle struct {
-	dir  string
-	gone []string
+	dir    string
+	gone   []string
+	status string
+}
+
+// A partially removed tree may still contain the current directory. Refresh it
+// in place, falling back only if that directory itself no longer exists.
+func (state *State) refreshSFTPDeleteDescendant(view *sftpView, fallback, status string) {
+	if status != "" {
+		view.refreshStatus = status
+	}
+	nav := state.beginSFTPNavigation(view, false, view.path, sftpNavigationPassive, 0)
+	nav.deleteFallback = fallback
+	view.navigation = nav
+	state.queueSFTPListing(view, view.path, nav)
 }
 
 // settleSFTPDeleteWhenIdle reads again what the panel shows once a deletion
@@ -2508,17 +2524,32 @@ func (state *State) settleSFTPDeleteWhenIdle(view *sftpView) {
 	view.settleAfterDelete = nil
 	view.forgetListings()
 	target := view.path
+	status := ""
 	for _, settle := range pending {
+		if settle.status != "" {
+			status = settle.status
+		}
 		if sftpPathInside(target, settle.gone) {
 			target = settle.dir
 		}
 	}
 	affected := target != view.path
+	fallback := ""
 	for _, settle := range pending {
 		affected = affected || target == settle.dir || sftpPathInside(target, []string{settle.dir})
+		if target != settle.dir && sftpPathInside(target, []string{settle.dir}) {
+			fallback = settle.dir
+		}
 	}
 	if affected && target != "" {
-		state.listSFTP(view, target)
+		if target == view.path && fallback != "" {
+			state.refreshSFTPDeleteDescendant(view, fallback, status)
+		} else {
+			view.refreshStatus = status
+			state.listSFTP(view, target)
+		}
+	} else if status != "" {
+		view.status = status
 	}
 }
 
@@ -3324,6 +3355,11 @@ func (state *State) pumpSFTP(session *Session) {
 			if result.Operation == sftpclient.OperationList && result.Err != nil && result.Path == view.terminalPath {
 				locateMissing = view.terminalLocate && sftpclient.IsPathNotFound(result.Err)
 				view.terminalPath, view.terminalLocate = "", false
+			}
+			if result.Operation == sftpclient.OperationList && result.ListID == view.navigation.id &&
+				view.navigation.deleteFallback != "" && sftpclient.IsPathNotFound(result.Err) {
+				state.listSFTP(view, view.navigation.deleteFallback)
+				continue
 			}
 			if result.Operation == sftpclient.OperationList && result.Err != nil && view.detached != nil && view.detached.browseListingFailed(false, result.Path, result.Err) {
 				continue

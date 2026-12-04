@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sftpclient"
 )
 
 // Deleting a large remote folder takes as many round trips as the folder
@@ -172,6 +173,67 @@ func TestSFTPRemoteDeleteLeavesAFolderItRemoved(t *testing.T) {
 	})
 	if sftpRowIndexOrNegative(view, "docs") >= 0 {
 		t.Fatalf("the removed folder is still listed: %v", rowNames(view.rows))
+	}
+}
+
+func TestSFTPPartialDeleteRefreshesCurrentDescendant(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		force   bool
+		busy    bool
+		missing bool
+	}{
+		{name: "failure", err: os.ErrPermission},
+		{name: "forced failure", err: os.ErrPermission, force: true},
+		{name: "canceled", err: sftpclient.ErrCanceled},
+		{name: "busy when canceled", err: sftpclient.ErrCanceled, busy: true},
+		{name: "descendant removed", err: os.ErrPermission, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, _, remote := openTestSFTP(t)
+			view := session.files
+			state.navigateSFTPDirectory(view, "/home/test/docs")
+			waitSFTP(t, state, session, func(view *sftpView) bool {
+				return !view.busy && view.path == "/home/test/docs" && sftpRowIndexOrNegative(view, "guide.md") >= 0
+			})
+
+			remote.mu.Lock()
+			delete(remote.files, "/home/test/docs/guide.md")
+			remote.entries["/home/test/docs"] = nil
+			if tc.missing {
+				remote.missing = map[string]bool{"/home/test/docs": true}
+				delete(remote.entries, "/home/test/docs")
+				remote.removeEntryLocked("/home/test", "docs")
+			}
+			remote.mu.Unlock()
+			if tc.busy {
+				state.listSFTP(view, view.path)
+			}
+			view.deleteTotal = 1
+			view.deleteDir = "/home/test"
+			view.deleteForce = tc.force
+			state.finishSFTPDelete(view, sftpclient.Result{
+				Operation: sftpclient.OperationRemoveDirectory,
+				Path:      "/home/test/docs",
+				Err:       tc.err,
+				Removed:   1,
+			})
+			wantPath := "/home/test/docs"
+			if tc.missing {
+				wantPath = "/home/test"
+			}
+			waitSFTP(t, state, session, func(view *sftpView) bool {
+				return !view.busy && len(view.settleAfterDelete) == 0 &&
+					view.path == wantPath && sftpRowIndexOrNegative(view, "guide.md") < 0
+			})
+			if tc.missing && sftpRowIndexOrNegative(view, "docs") >= 0 {
+				t.Fatal("the vanished directory is still listed")
+			}
+			if tc.err == sftpclient.ErrCanceled && view.status != state.messages.SFTPCanceled {
+				t.Fatalf("cancel status lost: %q", view.status)
+			}
+		})
 	}
 }
 
