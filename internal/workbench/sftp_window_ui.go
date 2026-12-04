@@ -416,6 +416,17 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 			status = m.SFTPWindow.DragHint
 		}
 	}
+	// The deletion's own cancel: it stops the deletion and leaves the
+	// transfers and listings on the connection alone.
+	cancelDelete := func() {
+		if !w.view.deletingRemote() {
+			return
+		}
+		if ui.Button(c, m.SFTPCancelTransfer).XSmall().Ghost().Shrink(0).Clicked() {
+			w.owner.cancelSFTPDelete(w.view)
+			w.invalidate()
+		}
+	}
 	if w.browse.enabled {
 		ui.Row(c).Height(sftpWindowStatusHeight).Gap(6).Items(ui.Center).Children(func() {
 			if w.view.busy || w.view.localBusy || deleting {
@@ -429,6 +440,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 			if status != "" && status != w.browseDescription() {
 				ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
+			cancelDelete()
 		})
 		return
 	}
@@ -437,6 +449,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 			ui.Spinner(c).Size(16, 16).Shrink(0)
 		}
 		ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
+		cancelDelete()
 	})
 }
 

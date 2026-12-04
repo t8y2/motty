@@ -274,6 +274,7 @@ type sftpView struct {
 	deleteFirstFailure    string
 	deleteDir             string             // the folder a remote deletion's entries were chosen in
 	deleteStatus          string             // which of them it is deleting; the panel stays free meanwhile
+	deleteCanceled        bool               // the user canceled the deletion: no further entry is queued
 	settleAfterDelete     []sftpDeleteSettle // deletions that ended while the panel was busy
 	dialogError           string
 	dialogErrorSelection  ui.TextSelectionState // what the user selected of dialogError, to copy it
@@ -455,6 +456,7 @@ func (state *State) closeSFTP(session *Session) {
 		// under way keeps its partial file and its row, and a worker opened for
 		// this host again continues it (ADR 0028); only a transfer the user
 		// ended stays canceled.
+		state.abandonSFTPDelete(session.files, false)
 		session.files.worker.Interrupt()
 		session.files.worker.Close()
 		state.refreshSFTPTransfers(session.files)
@@ -546,6 +548,12 @@ func (state *State) cancelSFTPOperation(view *sftpView) {
 		view.cancelExtract()
 	} else {
 		clear(view.prefetching)
+		// Cancel drops the subsystem and every request on it, a running
+		// deletion's included; its remaining entries must not be queued
+		// on the next one.
+		if view.deletingRemote() {
+			view.deleteCanceled = true
+		}
 		view.worker.Cancel()
 	}
 	view.status = state.messages.SFTPCanceling
@@ -2241,13 +2249,41 @@ func (state *State) sftpDeleteStatus(view *sftpView) string {
 }
 
 // cancelSFTPDelete stops the remote deletion and nothing else: transfers and
-// listings that share the connection go on.
+// listings that share the connection go on. The cancel holds for the whole
+// selection: an entry already on the wire may still finish, but no further
+// entry is queued after it.
 func (state *State) cancelSFTPDelete(view *sftpView) {
 	if !view.deletingRemote() || view.worker == nil {
 		return
 	}
+	view.deleteCanceled = true
 	view.worker.CancelRemovals()
 	view.deleteStatus = state.messages.SFTPCanceling
+}
+
+// abandonSFTPDelete ends a remote deletion whose worker is being closed or
+// replaced, as a sudo switch or a reconnect does. The old worker's result will
+// never be read, so the deletion is settled here: what it removed may be
+// partial, the cached readings are stale, and the panel must accept a new
+// deletion. notify says whether the view stays on screen to tell the user.
+func (state *State) abandonSFTPDelete(view *sftpView, notify bool) {
+	view.settleAfterDelete = nil
+	if !view.deletingRemote() {
+		return
+	}
+	if view.worker != nil {
+		view.worker.CancelRemovals()
+	}
+	dir, removed := view.deleteDir, view.deleteRemoved
+	state.resetSFTPDelete(view)
+	view.forgetListings()
+	if !notify {
+		return
+	}
+	if view.path == dir && !view.busy {
+		state.dropSFTPDeletedRows(view, &view.sftpFolder, removed)
+	}
+	state.fileOpenNotice(view.detached, state.messages.SFTPDeleteSelectionTitle, state.messages.SFTPDeleteSelectionPartial, components.ToastWarning)
 }
 
 // resetSFTPDelete forgets the bookkeeping of one removal. The confirmation's
@@ -2265,6 +2301,7 @@ func (state *State) resetSFTPDelete(view *sftpView) {
 	view.deleteFirstFailure = ""
 	view.deleteDir = ""
 	view.deleteStatus = ""
+	view.deleteCanceled = false
 }
 
 func (state *State) queueNextSFTPDelete(view *sftpView) bool {
@@ -2317,11 +2354,13 @@ func (state *State) finishSFTPDelete(view *sftpView, result sftpclient.Result) {
 		}
 	}
 	dir := view.deleteDir
-	if errors.Is(result.Err, sftpclient.ErrCanceled) {
-		// A cancellation is the user's decision, not a failure. What the
-		// results confirmed is gone, a folder walk may have deleted part of
-		// its tree, and neither the rows nor a cached reading can be trusted:
-		// drop what left, say it was canceled, and read the folder again.
+	if view.deleteCanceled || errors.Is(result.Err, sftpclient.ErrCanceled) {
+		// A cancellation is the user's decision, not a failure, and it holds
+		// for the whole selection even when the entry that was on the wire
+		// still finished. What the results confirmed is gone, a folder walk
+		// may have deleted part of its tree, and neither the rows nor a cached
+		// reading can be trusted: drop what left, say it was canceled, and
+		// read the folder again.
 		removed := view.deleteRemoved
 		state.resetSFTPDelete(view)
 		state.settleSFTPDelete(view, dir, removed, true, state.messages.SFTPCanceled)

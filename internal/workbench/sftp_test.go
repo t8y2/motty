@@ -42,12 +42,16 @@ type workbenchSFTPRemote struct {
 	// removeGate, while set, holds every removal until it is closed, so a
 	// test can look at the panel while a deletion is still on the server.
 	removeGate chan struct{}
+	removeHeld int // removals that reached the gate
 }
 
 // holdRemoval waits on the removal gate, outside the lock.
 func (remote *workbenchSFTPRemote) holdRemoval() {
 	remote.mu.Lock()
 	gate := remote.removeGate
+	if gate != nil {
+		remote.removeHeld++
+	}
 	remote.mu.Unlock()
 	if gate != nil {
 		<-gate
