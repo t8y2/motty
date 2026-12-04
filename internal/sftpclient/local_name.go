@@ -29,11 +29,12 @@ const localNameLimit = 255
 // map to one local name and the second transfer would fail as an existing
 // file.
 func SafeLocalName(remote string) string {
-	return safeLocalName(path.Base(remote))
+	return SafeLocalComponent(path.Base(remote))
 }
 
-// safeLocalName keeps a single path component, without a path separator.
-func safeLocalName(name string) string {
+// SafeLocalComponent makes the entire name a single local path component,
+// including when it contains separators.
+func SafeLocalComponent(name string) string {
 	var out strings.Builder
 	for _, r := range name {
 		switch {
@@ -123,7 +124,7 @@ func localRelativePath(relative string, windows bool) string {
 		if part == "" || part == "." || part == ".." {
 			continue
 		}
-		parts[index] = safeLocalName(part)
+		parts[index] = SafeLocalComponent(part)
 	}
 	return strings.Join(parts, string(filepath.Separator))
 }
