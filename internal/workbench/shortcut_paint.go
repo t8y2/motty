@@ -151,6 +151,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	page.rowHeight = shortcutRowHeight
 	page.groups(func() {
 		page.group("", func() {
+			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
 			for action := shortcutAction(1); action < shortcutActionCount; action++ {
 				page.actionRow(state.shortcutActionLabel(action), "", false,
 					components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonOutline})

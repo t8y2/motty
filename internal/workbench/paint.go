@@ -174,6 +174,9 @@ func (state *State) paintsHostsPage() bool {
 
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
+	if state.setMenuBar != nil && canvas.WindowActive() {
+		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
+	}
 	state.discardBlurredStartupText(canvas.Focused())
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
@@ -668,6 +671,11 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	// event reaches goes on to the page as before.
 	config.OnScroll = state.scrollWindow
 	config.OnActivate = func() {
+		// The native menu bar is shared by all windows. Even an unchanged
+		// menu must install this window's actions when it regains focus.
+		state.menuBarInactive = false
+		state.menuBarSig = ""
+		state.syncMenuBar()
 		if base.OnActivate != nil {
 			base.OnActivate()
 		}
@@ -677,6 +685,8 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.setMenuBarTerminalInput(false)
+		state.menuBarInactive = true
 		state.discardBlurredStartupText(gfx.ID{})
 		if deactivate != nil {
 			return deactivate()

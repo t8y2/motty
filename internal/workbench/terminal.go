@@ -2385,7 +2385,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			return handled
 		}
 	}
-	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
+	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" && !state.terminalTakesShortcuts(event.Target) {
 		if event.Release || event.Repeat {
 			return handled
 		}
@@ -2544,11 +2544,14 @@ func (state *State) terminalToolbarKey(session *Session, event gfx.KeyEvent) (gf
 	return gfx.EventResult{Handled: true, Repaint: next != index, Focus: t.railIDs[next], FocusVisible: true}, true
 }
 
-// shortcutBound reports whether the shortcut table binds the chord of event,
-// whether or not its action applies to the focused target.
+// shortcutBound reports whether the shortcut table reserves the chord here.
 func (state *State) shortcutBound(event gfx.KeyEvent) bool {
 	chord, ok := keymap.FromEvent(event)
-	return ok && state.workspaceShortcut(chord) != shortcutNone
+	if !ok {
+		return false
+	}
+	action := state.workspaceShortcut(chord)
+	return action != shortcutNone && (action.globalInTerminal() || !state.terminalTakesShortcuts(event.Target))
 }
 
 func (state *State) copySelection(session *Session) gfx.EventResult {
