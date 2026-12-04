@@ -99,6 +99,10 @@ const (
 	// server. The source is read through its own subsystem opener; the data
 	// never goes through this computer's disk.
 	OperationRemoteCopy
+	// OperationDirectCopy is a server-to-server copy the servers run between
+	// themselves, so not even the bytes travel over this computer. The work of
+	// one runs in the workbench-provided DirectJob.Run of the request.
+	OperationDirectCopy
 	// OperationChmodSelection changes permissions on selected paths, and can
 	// also walk every folder below a selected directory.
 	OperationChmodSelection
@@ -329,6 +333,8 @@ type request struct {
 	copySource  RemoteSource
 	copySources []string
 	copyRoot    string
+	// direct is the server-run job of an OperationDirectCopy request.
+	direct DirectJob
 }
 
 type transferRecord struct {
@@ -757,7 +763,7 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	switch next.operation {
 	case OperationUpload:
 		source, destination = next.local, next.remote
-	case OperationRemoteCopy:
+	case OperationRemoteCopy, OperationDirectCopy:
 		source, destination = next.copyRoot, next.destination
 	}
 	worker.transfers = append(worker.transfers, transferRecord{
@@ -1045,11 +1051,14 @@ func (worker *Worker) resetTransferProgress(id uint64) {
 }
 
 // Pause holds a transfer back: one that has not started stays where it is, one
-// that is running stops moving data and keeps its files open.
+// that is running stops moving data and keeps its files open. A server-run
+// direct copy cannot be paused: the transfer lives on another machine once it
+// starts, so the job offers no pause rather than one that only changes the
+// label while the copy goes on.
 func (worker *Worker) Pause(id uint64) bool {
 	worker.mu.Lock()
 	record := worker.transferLocked(id)
-	if record == nil || record.settled || record.paused ||
+	if record == nil || record.settled || record.paused || record.snapshot.Operation == OperationDirectCopy ||
 		(record.snapshot.State != TransferQueued && record.snapshot.State != TransferRunning) {
 		worker.mu.Unlock()
 		return false
@@ -1677,6 +1686,11 @@ func (worker *Worker) execute(next request) Result {
 		}
 	case OperationRemoteCopy:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.remoteCopy(client, next, generation)
+		result.Path = next.destination
+	case OperationDirectCopy:
+		// The job runs between the two servers; this worker's subsystem is
+		// not opened for it, only kept for the listings that show the result.
+		result.Files, result.Bytes, result.Err = worker.directCopy(next, generation)
 		result.Path = next.destination
 	case OperationCreateDirectory:
 		if next.recursive {
