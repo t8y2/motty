@@ -675,7 +675,6 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
-	ErrLabelRequired                     string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string

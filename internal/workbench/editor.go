@@ -309,9 +309,6 @@ func (editor *hostEditor) portNumber() (uint16, bool) {
 // machine under another account, or reached through a bastion under another name,
 // is a different host, and so is the same server filed in a second group.
 func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.Messages) string {
-	if editor.value(fieldLabel) == "" {
-		return messages.ErrLabelRequired
-	}
 	if editor.protocol != protocolWSL && editor.value(fieldAddress) == "" {
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
@@ -674,6 +671,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Credential = editor.credential
 	}
 	host.normalizeEndpoint()
+	if host.Label == "" {
+		host.Label = autoHostLabel(host)
+	}
 	setHostTags(&host, tags)
 	host.finish()
 	return host
