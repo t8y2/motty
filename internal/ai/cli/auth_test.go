@@ -53,6 +53,26 @@ func TestAuthStatusClassificationDoesNotExposeDetails(t *testing.T) {
 	}
 }
 
+func TestOpenCodeAuthStatusClassification(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want AuthState
+	}{
+		{"configured", `[{"id":"opencode","name":"OpenCode","connections":[{"type":"credential","label":"Account"}]}]`, AuthConfigured},
+		{"environment", `[{"id":"openai","name":"OpenAI","connections":[{"type":"env","name":"OPENAI_API_KEY"}]}]`, AuthConfigured},
+		{"signed out", `[]`, AuthSignedOut},
+		{"invalid", `not json`, AuthUnknown},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyOpenCodeAuth([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("classifyOpenCodeAuth = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoginReservationSerializesAcrossWindows(t *testing.T) {
 	path, _ := os.Executable()
 	release, err := ReserveLogin("codex-cli", path)
