@@ -1,8 +1,9 @@
 ---
-title: Serial, Telnet and local shell
-description: Other kinds of tab that behave like an SSH session.
+title: Serial, Telnet, ADB and local shell
+description: Other connection types, including Android screens through scrcpy.
 ---
-A terminal tab does not have to be SSH. These sessions use the same terminal.
+A terminal tab does not have to be SSH. Serial, Telnet and local shells use the
+same terminal; ADB opens an independent scrcpy window.
 
 ## Serial
 
@@ -19,6 +20,19 @@ needs: remote echo, suppress go-ahead, terminal type, window size and binary.
   Telnet is not encrypted and has no authentication of its own. Everything you
   type travels in the clear.
 </Callout>
+
+## ADB
+
+An ADB host controls an Android screen through the `adb` and `scrcpy` programs
+installed on this computer. Connect must find both programs on `PATH`; Motty also
+checks `ANDROID_HOME`/`ANDROID_SDK_ROOT` and the standard macOS Homebrew locations.
+The device needs USB debugging enabled and must authorize this computer.
+
+Enter a USB serial number or a wireless `host:port` address, or choose **Detect**
+to fill the field from `adb devices`. Connect starts `scrcpy --serial <selector>`
+in its own window. For a wireless address Motty first runs `adb connect`. The
+mirror is not a Motty tab, so it has no terminal, file panel, port forwarding or
+automatic reconnect, and it cannot be added to a workspace.
 
 ## Local shell
 
