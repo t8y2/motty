@@ -49,6 +49,9 @@ type broadcastMenu struct {
 	anchor gfx.Rect
 	// picked are the panes the broadcast would reach, chosen before it starts.
 	picked []uint32
+	// scopeTab remembers when the user explicitly chose "This tab" even if it is
+	// currently the only tab in the window.
+	scopeTab bool
 }
 
 // broadcastPaneLimit bounds how many panes one broadcast reaches without
@@ -378,11 +381,13 @@ func (state *State) openBroadcastMenu() {
 	menu.open, menu.anchor = true, state.toolbarDockBounds(hitBroadcast)
 	menu.picked = menu.picked[:0]
 	active := state.deck.ActiveWorkspace()
+	menu.scopeTab = false
 	switch {
 	case state.broadcastAll && state.broadcastPanes != nil:
 		menu.picked = append(menu.picked, state.broadcastPanes...)
 	case !state.broadcastAll && state.tabBroadcasting(active):
 		menu.picked = state.tabSessionIDs(menu.picked, active)
+		menu.scopeTab = true
 	default:
 		// Every pane: nothing is broadcasting in this tab yet, or all of them are.
 		menu.picked = append(menu.picked, state.broadcastRowSessions()...)
@@ -413,7 +418,10 @@ func (state *State) declareBroadcastMenu(c ui.C) {
 		}
 		allPicked = slices.Contains(menu.picked, sessionID)
 	}
-	tabPicked := !allPicked && state.pickedIsTab(menu.picked, active)
+	tabPicked := state.pickedIsTab(menu.picked, active) && (menu.scopeTab || !allPicked)
+	if tabPicked {
+		allPicked = false
+	}
 	rows.addStay(components.ContextMenuItem{ID: hitBroadcastMenuAll, Label: m.BroadcastScopeAll, Kind: components.ContextMenuRadio,
 		Selected: allPicked, Disabled: on})
 	rows.addStay(components.ContextMenuItem{ID: hitBroadcastMenuCurrent, Label: m.BroadcastScopeTab, Kind: components.ContextMenuRadio,
@@ -469,6 +477,7 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 		} else {
 			menu.picked = append(menu.picked, sessionID)
 		}
+		menu.scopeTab = false
 		return true
 	}
 	if id == hitBroadcastMenuAll || id == hitBroadcastMenuCurrent {
@@ -478,8 +487,10 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 		menu.picked = menu.picked[:0]
 		if id == hitBroadcastMenuCurrent {
 			menu.picked = state.tabSessionIDs(menu.picked, state.deck.ActiveWorkspace())
+			menu.scopeTab = true
 			return true
 		}
+		menu.scopeTab = false
 		menu.picked = append(menu.picked, state.broadcastRowSessions()...)
 		return true
 	}
@@ -499,12 +510,22 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 		return true
 	}
 	connected, _ := state.broadcastCount(menu.picked)
+	active := state.deck.ActiveWorkspace()
+	allSessions := state.broadcastRowSessions()
+	// Picking exactly the active tab's panes (via "This tab" or by narrowing the
+	// list down to this tab when other tabs exist) starts a tab-scoped broadcast
+	// so it stays attached to this tab without overwriting other tabs' broadcasts.
+	if state.pickedIsTab(menu.picked, active) && (menu.scopeTab || len(menu.picked) < len(allSessions)) {
+		state.setTabBroadcast(active, true)
+		state.status = fmt.Sprintf(m.StatusBroadcastOnFmt, connected)
+		return true
+	}
 	// Every pane ticked is the broadcast to the whole window, which keeps
 	// reaching panes opened after it started; a smaller set is the panes as they
 	// are now.
 	clear(state.broadcastTabs)
 	state.broadcastPanes = nil
-	if len(menu.picked) < len(state.broadcastRowSessions()) {
+	if len(menu.picked) < len(allSessions) {
 		state.broadcastPanes = slices.Clone(menu.picked)
 	}
 	state.broadcastAll = true
