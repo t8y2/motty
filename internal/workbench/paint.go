@@ -3556,6 +3556,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 	form.layoutProtocol = editor.protocol
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
+	form.loginPromptLayout = editor.loginPromptShown()
 	*b = hostFormBody{}
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.

@@ -89,7 +89,9 @@ type hostEditor struct {
 	algorithms       text.Editor
 	// loginCommand is the line typed into the host's shells after login.
 	loginCommand text.Editor
-	setEnv       text.Editor
+	// loginPrompt is the prompt pattern the login command waits for.
+	loginPrompt text.Editor
+	setEnv      text.Editor
 	// idleKeepAlive is the Advanced section's inactivity probe: the chosen
 	// interval, its custom value and unit, and what the probe sends.
 	idleKeepAlive   idleKeepAlivePreset
@@ -191,6 +193,7 @@ const (
 	fieldLoginPassword
 	fieldPassphrase
 	fieldLoginCommand
+	fieldLoginPrompt
 	fieldIdleInterval
 	fieldIdleInputCustom
 	fieldResolution
@@ -225,6 +228,8 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.passphrase
 	case fieldLoginCommand:
 		return &editor.loginCommand
+	case fieldLoginPrompt:
+		return &editor.loginPrompt
 	case fieldIdleInterval:
 		return &editor.idleInterval
 	case fieldResolution:
@@ -378,6 +383,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		editor.advancedOpen = true
 		return messages.Tools.ErrLoginCommand
 	}
+	if editor.loginPromptShown() && !validLoginPrompt(editor.value(fieldLoginPrompt)) {
+		editor.advancedOpen = true
+		return messages.Tools.ErrLoginPrompt
+	}
 	if editor.moshTerminal() && editor.encoding != "" && editor.encoding != charset.UTF8 {
 		return messages.Tools.ErrMoshEncoding
 	}
@@ -461,6 +470,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
+	editor.loginPrompt = text.Editor{}
+	editor.loginPrompt.Insert(host.LoginPrompt)
 	editor.setEnv = text.Editor{}
 	editor.setEnv.Insert(host.SetEnv)
 	editor.loginFailurePolicy = host.LoginCommandPolicy
@@ -481,7 +492,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -630,6 +641,10 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoHistory = editor.noHistory
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy
+		host.LoginPrompt = ""
+		if editor.loginPromptShown() {
+			host.LoginPrompt = editor.value(fieldLoginPrompt)
+		}
 		if !editor.bootTerminal() {
 			host.SetEnv = strings.Trim(strings.ReplaceAll(editor.setEnv.String(), "\r\n", "\n"), "\n")
 		}
@@ -684,6 +699,7 @@ func (editor *hostEditor) reset() {
 	editor.port = text.Editor{}
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
+	editor.loginPrompt = text.Editor{}
 	editor.setEnv = text.Editor{}
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()

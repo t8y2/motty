@@ -97,7 +97,11 @@ type Host struct {
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
 	LoginCommandPolicy loginFailurePolicy
-	RemoteLogPaths     []remoteLogPath
+	// LoginPrompt is the pattern of the shell prompt the login command waits
+	// for before typing each line, where the shell does not report its prompt
+	// itself. Empty keeps the quiet-output rule.
+	LoginPrompt    string
+	RemoteLogPaths []remoteLogPath
 	// Encoding is the character set of the remote shell's byte stream. Empty
 	// means UTF-8. A legacy server whose LANG names GB18030, Big5 or Shift_JIS
 	// needs its output decoded and its input encoded with that charset.
