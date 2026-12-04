@@ -164,17 +164,68 @@ func (state *State) rebuildHostsPanelRows() {
 }
 
 // hostsPanelExpansionActions says which of expand-all and collapse-all would
-// change the panel. The bulk controls act on the saved layout, so they stay
-// disabled during a search and when there are no named groups.
+// change the panel. A text search keeps its matches visible, so the controls
+// stay disabled there. A protocol filter uses the panel's temporary folded paths
+// and leaves the catalog's saved expansion alone.
 func (state *State) hostsPanelExpansionActions() (expand, collapse bool) {
-	if state.hostsPanel.groups.active() || state.namedHostGroups() == 0 {
+	panel := &state.hostsPanel
+	if panel.groups.query != "" || state.namedHostGroups() == 0 {
 		return false, false
 	}
-	for _, group := range state.hostGroups {
-		expand = expand || !group.Expanded
-		collapse = collapse || group.Expanded
+	if panel.groups.kind == connectionAll {
+		for _, group := range state.hostGroups {
+			expand = expand || !group.Expanded
+			collapse = collapse || group.Expanded
+		}
+		return expand, collapse
+	}
+	for _, row := range panel.rows {
+		if row.Kind != hostTreeGroup {
+			continue
+		}
+		if panel.groups.expanded(state.hostGroups[row.GroupIndex]) {
+			collapse = true
+		} else {
+			expand = true
+		}
 	}
 	return expand, collapse
+}
+
+// setHostsPanelGroupsExpanded expands or collapses the groups in the session
+// manager. Without a protocol filter this is the saved catalog layout; with one
+// it is a temporary view of the filtered rows, just like a single disclosure.
+func (state *State) setHostsPanelGroupsExpanded(expanded bool) {
+	panel := &state.hostsPanel
+	if panel.groups.query != "" {
+		return
+	}
+	if panel.groups.kind == connectionAll {
+		state.setHostGroupsExpanded(expanded)
+		return
+	}
+	changed := false
+	if expanded {
+		changed = len(panel.groups.folded) != 0
+		panel.groups.folded = nil
+	} else {
+		if panel.groups.folded == nil {
+			panel.groups.folded = make(map[string]bool)
+		}
+		for _, row := range panel.rows {
+			if row.Kind != hostTreeGroup {
+				continue
+			}
+			name := state.hostGroups[row.GroupIndex].Name
+			if !panel.groups.folded[name] {
+				panel.groups.folded[name] = true
+				changed = true
+			}
+		}
+	}
+	if changed {
+		state.rebuildHostsPanelRows()
+	}
 }
 
 // hostsPanelEntry is row i of the panel, or false for a row the catalog no
@@ -361,11 +412,11 @@ func (state *State) declareHostsPanel(c ui.C) {
 			expand, collapse := state.hostsPanelExpansionActions()
 			if ui.Button(c, m.HostGroupActions.ExpandAll).Hit(hitHostsPanelExpand, m.HostGroupActions.ExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Ghost().Size(28, 28).Shrink(0).
 				Tooltip(m.HostGroupActions.ExpandAll).Disabled(!expand).Clicked() {
-				c.After(func() { state.setHostGroupsExpanded(true) })
+				c.After(func() { state.setHostsPanelGroupsExpanded(true) })
 			}
 			if ui.Button(c, m.HostGroupActions.CollapseAll).Hit(hitHostsPanelCollapse, m.HostGroupActions.CollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Ghost().Size(28, 28).Shrink(0).
 				Tooltip(m.HostGroupActions.CollapseAll).Disabled(!collapse).Clicked() {
-				c.After(func() { state.setHostGroupsExpanded(false) })
+				c.After(func() { state.setHostsPanelGroupsExpanded(false) })
 			}
 		})
 		panel.bounds = placement.Panel
