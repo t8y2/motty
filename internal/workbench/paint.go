@@ -682,6 +682,10 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		state.menuBarInactive = false
 		state.menuBarSig = ""
 		state.syncMenuBar()
+		// Another application may have toggled a lock key while this window had
+		// no keyboard; the remote desktop that has it again is told what this
+		// keyboard types now.
+		state.syncDesktopLockKeys()
 		if base.OnActivate != nil {
 			base.OnActivate()
 		}

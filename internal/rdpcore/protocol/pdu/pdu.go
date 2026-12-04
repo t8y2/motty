@@ -205,6 +205,14 @@ const (
 	KbdFlagsRelease uint16 = 0x8000
 )
 
+// Toggle flags of a synchronize event (TS_INPUT_SYNCHRONIZE_EVENT, MS-RDPBCGR
+// 2.2.8.1.1.3.1.1.2): the lock keys the client has on.
+const (
+	SyncCapsLock   uint32 = 0x00000001 // TS_SYNC_CAPSLOCK
+	SyncNumLock    uint32 = 0x00000002 // TS_SYNC_NUMLOCK
+	SyncScrollLock uint32 = 0x00000004 // TS_SYNC_SCROLLLOCK
+)
+
 // Mouse pointer flags (TS_POINTER_EVENT, InputMouse 0x8001)
 const (
 	PtrFlagsWheel         uint16 = 0x0200 // Vertical wheel rotation
@@ -542,6 +550,9 @@ const (
 	UnicodeEventSize   = 12 // eventTime(u32) + messageType(u16) + flags(u16) + unicodeCode(u16) + pad(u16)
 	MouseEventSize     = 12 // eventTime(u32) + messageType(u16) + flags(u16) + xPos(u16) + yPos(u16)
 	MouseXEventSize    = 12 // eventTime(u32) + messageType(u16) + flags(u16) + xPos(u16) + yPos(u16)
+	// SynchronizeEventSize is the same 12 bytes: eventTime(u32) +
+	// messageType(u16) + pad(u16) + toggleFlags(u32).
+	SynchronizeEventSize = 12
 )
 
 // AppendInputPDUHeader appends a 4-byte Input PDU header to dst.
@@ -557,6 +568,16 @@ func AppendScancodeEvent(dst []byte, scancode, flags uint16) []byte {
 	binary.LittleEndian.PutUint16(buf[4:6], InputScancode)
 	binary.LittleEndian.PutUint16(buf[6:8], flags)
 	binary.LittleEndian.PutUint16(buf[8:10], scancode)
+	return append(dst, buf[:]...)
+}
+
+// AppendSynchronizeEvent appends a 12-byte synchronize input event to dst:
+// it tells the server which of the client's lock keys are on
+// (MS-RDPBCGR 2.2.8.1.1.3.1.1.2 - TS_INPUT_SYNCHRONIZE_EVENT).
+func AppendSynchronizeEvent(dst []byte, toggleFlags uint32) []byte {
+	var buf [SynchronizeEventSize]byte
+	binary.LittleEndian.PutUint16(buf[4:6], InputSynchronize)
+	binary.LittleEndian.PutUint32(buf[8:12], toggleFlags)
 	return append(dst, buf[:]...)
 }
 
