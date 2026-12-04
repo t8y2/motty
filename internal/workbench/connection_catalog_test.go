@@ -74,6 +74,8 @@ func TestWindowAndHeadlessCatalogResolveEveryHostToTheSameConnection(t *testing.
 			savedTransport: savedTransport{Authentication: "key", Identity: fingerprint}},
 		{ID: "deep", Label: "Deep", Address: "10.0.1.9", Port: 22,
 			savedTransport: savedTransport{Authentication: "agent", Proxy: &savedOutboundProxy{Kind: "http", Address: "proxy.example.com:3128"}}},
+		{ID: "profiled", Label: "Profiled", Address: "10.0.2.2", Port: 22,
+			savedTransport: savedTransport{Authentication: "agent", ProxyProfile: "office"}},
 		{ID: "plain", Label: "Plain", Address: "plain.example.com", User: "root", Port: 22},
 		{ID: "vnc", Label: "Desktop", Address: "desk.example.com", Port: 5900, savedTransport: savedTransport{Protocol: "vnc"}},
 	}
@@ -81,6 +83,7 @@ func TestWindowAndHeadlessCatalogResolveEveryHostToTheSameConnection(t *testing.
 		Hosts:         hosts,
 		IdentityFiles: []string{keyPath, keyPath, "", filepath.Join(t.TempDir(), "missing")},
 		OutboundProxy: &savedOutboundProxy{Kind: "socks5", Address: "global.example.com:1080", Bypass: "*.local"},
+		ProxyProfiles: []savedProxyProfile{{ID: "office", Name: "Office", Kind: "http", Address: "office-proxy.example.com:8080"}},
 		Proxies: []savedProxy{
 			{TargetAddress: "10.0.1.9", TargetPort: 22, JumpAddress: "10.0.0.5", JumpUser: "deploy", JumpPort: 22},
 			{TargetAddress: "10.0.0.5", TargetUser: "deploy", TargetPort: 22, JumpAddress: "edge.example.com", JumpUser: "ops", JumpPort: 2200},
@@ -150,6 +153,12 @@ func TestWindowAndHeadlessCatalogResolveEveryHostToTheSameConnection(t *testing.
 	}
 	if config.Proxy == nil || config.Proxy.Address != "proxy.example.com:3128" || config.DialTimeout.Seconds() != 30 || config.KeepAlive.Interval.Seconds() != 60 {
 		t.Fatalf("Deep leaves by %+v with timeout %v and keep-alive %+v", config.Proxy, config.DialTimeout, config.KeepAlive)
+	}
+	// A host that names a proxy profile leaves by it, not directly and not by
+	// the global proxy.
+	profiled, _ := catalog.hostByConnection("10.0.2.2", "", 22)
+	if config, _, _ := catalog.sshConfigFor(profiled, profiled, env); config.Proxy == nil || config.Proxy.Address != "office-proxy.example.com:8080" {
+		t.Fatalf("Profiled leaves by %+v, want its profile's proxy", config.Proxy)
 	}
 	inner, _ := catalog.hostByConnection("10.0.0.5", "deploy", 22)
 	if auth := catalog.authenticationFor(inner); auth.Methods != sshconn.AuthPublicKey|sshconn.AuthKeyboardInteractive || !auth.RequirePublicKey || len(auth.IdentityFiles) != 1 || auth.IdentityFiles[0] != keyPath {
