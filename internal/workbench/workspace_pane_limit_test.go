@@ -54,6 +54,44 @@ func TestLoweringTheLimitKeepsOpenPanes(t *testing.T) {
 	}
 }
 
+func TestMovingWorkspaceAboveLoweredLimit(t *testing.T) {
+	for _, docking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "move", true: "rejected-dock-rolls-back"}[docking], func(t *testing.T) {
+			pair := newTwoWindows(t)
+			live := liveTab(t, pair.first, pair.firstW, 0)
+			liveTab(t, pair.second, pair.secondW, 1)
+			id := pair.first.deck.ActiveWorkspace()
+			for len(pair.first.deck.Panes(id, nil)) < 4 {
+				panes := pair.first.deck.Panes(id, nil)
+				if _, err := pair.first.deck.Split(id, panes[0].ID, layoutcore.Vertical); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pair.first.setWorkspaceMaxPanes(2)
+			pair.second.setWorkspaceMaxPanes(2)
+			drop := tabDrop{kind: dropReorder}
+			if docking {
+				drop.kind = dropDock
+			}
+			pair.first.moveTabOut(tabDrag{workspace: id, peer: pair.second, drop: drop})
+			owner := pair.second
+			if docking {
+				owner = pair.first
+			}
+			found := false
+			for i := range owner.sessions {
+				found = found || owner.sessions[i].conn == Connection(live)
+			}
+			if !found || live.canceled != 0 {
+				t.Fatal("moving the workspace lost its live session")
+			}
+			if got := len(owner.deck.Panes(owner.deck.ActiveWorkspace(), nil)); got != 4 {
+				t.Fatalf("moving the workspace retained %d panes, want 4", got)
+			}
+		})
+	}
+}
+
 func TestWorkspacePanesSettingRowStepsAndSaves(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)

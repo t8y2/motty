@@ -134,7 +134,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 		return fmt.Errorf("development workspace: %w", err)
 	}
 	if workspace.Deck != nil {
-		if err := workspace.Deck.Validate(); err != nil {
+		if err := workspace.Deck.ValidateLimit(layoutcore.MaxPanes); err != nil {
 			return fmt.Errorf("development workspace: %w", err)
 		}
 		for _, entry := range workspace.Deck.Workspaces {

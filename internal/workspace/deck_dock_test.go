@@ -220,7 +220,7 @@ func TestExportThenImportMovesATabBetweenDecksWithFreshIdentifiers(t *testing.T)
 	}
 }
 
-func TestImportUsesTheDestinationPaneLimit(t *testing.T) {
+func TestImportPreservesWorkspaceAboveDestinationPaneLimit(t *testing.T) {
 	source, ids, _ := deckWithLimit(t, 20, 13)
 	dto, ok := source.ExportWorkspace(ids[0])
 	if !ok {
@@ -228,17 +228,16 @@ func TestImportUsesTheDestinationPaneLimit(t *testing.T) {
 	}
 
 	target, _, _ := deckWithLimit(t, 12)
-	if _, err := target.Import(dto, nil, 0); !errors.Is(err, ErrInvalidLayout) {
-		t.Fatalf("target limit 12 imported %d-pane workspace: %v", len(dto.Panes), err)
-	}
-
-	target.SetPaneLimit(20)
 	imported, err := target.Import(dto, nil, 0)
 	if err != nil {
-		t.Fatalf("target limit 20 refused 13-pane workspace: %v", err)
+		t.Fatalf("moving a workspace above the destination limit: %v", err)
 	}
 	if got := len(target.Panes(imported, nil)); got != 13 {
 		t.Fatalf("imported panes = %d, want 13", got)
+	}
+	panes := target.Panes(imported, nil)
+	if _, err := target.Split(imported, panes[0].ID, Vertical); err == nil {
+		t.Fatal("an imported workspace above the limit accepted another pane")
 	}
 }
 
