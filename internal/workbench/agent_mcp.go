@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,6 +69,9 @@ type AgentOptions struct {
 	AIDatabasePath string
 	VaultPath      string
 	TransferRoots  []string
+	// HostSelectors optionally limits this process to specific authorized SSH
+	// hosts. Names and addresses resolve to stable catalog IDs at startup.
+	HostSelectors []string
 	// Keystore holds the vault's data key; nil is the system's, with a key file
 	// beside the vault where there is none.
 	Keystore vault.Keystore
@@ -127,6 +131,9 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 
 	backend := newAgentBackend(catalog, options)
 	defer backend.Close()
+	if err := backend.limitToHosts(options.HostSelectors); err != nil {
+		return err
+	}
 	if backend.transferRootError != nil {
 		return backend.transferRootError
 	}
@@ -271,6 +278,9 @@ type agentBackend struct {
 	// that says its format is newer than this build, or that is gone, closes
 	// everything, because that is a definite answer rather than a passing one.
 	permitted atomic.Pointer[map[string]bool]
+	// hostScope is the fixed set selected by --host, or nil for all hosts the
+	// user opens to agents. Refreshes can only grant IDs in this set.
+	hostScope map[string]bool
 	// stateKnown records that the saved state existed when this server started.
 	// A state that exists and then disappears is a definite "closed", while a
 	// state this backend was built without (tests, an embedded catalog) is not.
@@ -308,6 +318,54 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 
 // snapshot is the catalog as of the last refresh.
 func (b *agentBackend) snapshot() hostCatalog { return *b.view.Load() }
+
+// limitToHosts runs before the server accepts requests. Resolve selectors
+// once: reusing a label or an address must not grant access to another host.
+func (b *agentBackend) limitToHosts(selectors []string) error {
+	if len(selectors) == 0 {
+		return nil
+	}
+	catalog := b.snapshot()
+	authorized := b.currentHosts()
+	scope := make(map[string]bool, len(selectors))
+	for _, selector := range selectors {
+		selector = strings.TrimSpace(selector)
+		if selector == "" {
+			return errors.New("--host cannot be empty; choose an SSH host open to agents in Motty")
+		}
+		var matches []string
+		if host, ok := catalog.hostByCatalogID(selector); ok {
+			if (*b.permitted.Load())[host.CatalogID] {
+				matches = append(matches, host.CatalogID)
+			}
+		} else {
+			for _, host := range authorized {
+				endpoint, hasUser := strings.CutPrefix(selector, catalog.login(host)+"@")
+				if selector == host.Label || strings.EqualFold(selector, host.Address) ||
+					(hasUser && strings.EqualFold(endpoint, connectionAddressAndPort(host))) {
+					matches = append(matches, host.CatalogID)
+				}
+			}
+		}
+		switch len(matches) {
+		case 0:
+			return fmt.Errorf("--host %q does not match an authorized SSH host; choose one of the hosts open to agents in Motty", selector)
+		case 1:
+			scope[matches[0]] = true
+		default:
+			return fmt.Errorf("--host %q is ambiguous; use one of the matching host IDs: %s", selector, strings.Join(matches, ", "))
+		}
+	}
+	b.hostScope = scope
+	b.permitted.Store(&scope)
+	return nil
+}
+
+// readableHostHistory keeps a scoped client from reading cached paths or
+// output from hosts whose permission has since been revoked.
+func (b *agentBackend) readableHostHistory(id string) bool {
+	return b.hostScope == nil || (*b.permitted.Load())[id]
+}
 
 // currentHosts returns the hosts of the catalog that are open to agents right
 // now. A host keeps its run-local number for as long as this server runs, so a
@@ -368,6 +426,9 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 			return err
 		}
 		permitted = map[string]bool{}
+	}
+	if b.hostScope != nil {
+		maps.DeleteFunc(permitted, func(id string, _ bool) bool { return !b.hostScope[id] })
 	}
 	b.permitted.Store(&permitted)
 	b.refreshCatalog()
@@ -545,6 +606,13 @@ func (b *agentBackend) resolve(handle string) (Host, error) {
 	for _, host := range hosts {
 		if host.CatalogID == handle {
 			return host, nil
+		}
+	}
+	if b.hostScope != nil {
+		// An out-of-scope ID cannot be reused as a label for a different host.
+		catalog := b.snapshot()
+		if _, knownID := catalog.hostByCatalogID(handle); knownID {
+			return Host{}, errAgentNoHost
 		}
 	}
 	var found []Host
