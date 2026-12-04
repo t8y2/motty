@@ -66,6 +66,16 @@ func TestSavedWSLHostOpensAndFollowsTheLiveDefaultDistribution(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	state.clickSFTPLocal(session, session.files, hitSFTPUp)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		directory, ok := localshell.WSLPath(view.lfolder.path, distro)
+		return ok && directory == "/usr"
+	})
+	folder := &session.files.lfolder
+	lib := sftpRowNameIndex(folder.rows, "lib")
+	if lib < 0 || folder.selected != lib || !folder.rows[lib].selected {
+		t.Fatalf("Up selected row %d, want lib at %d", folder.selected, lib)
+	}
 	state.startupReuse = true
 	if reused := state.openHostSession(host); reused == nil || reused.ID != session.ID || len(state.sessions) != 1 {
 		t.Fatal("opening the saved WSL host again did not reuse its tab")

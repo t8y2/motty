@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path"
+	"path/filepath"
 	"slices"
 
 	"github.com/vivaui/viva/components"
@@ -110,10 +111,15 @@ func (state *State) beginSFTPNavigation(view *sftpView, local bool, directory st
 		folder = &view.lfolder
 	}
 	nav.reveal, folder.reveal = folder.reveal, sftpReveal{}
-	if !local && kind == sftpNavigationManual && nav.reveal.dir == "" && folder.path != "" {
-		current := path.Clean(folder.path)
-		if parent := path.Dir(current); parent != current && parent == directory {
-			nav.parentEntry = path.Base(current)
+	if kind == sftpNavigationManual && nav.reveal.dir == "" && folder.path != "" {
+		clean, dir, base := path.Clean, path.Dir, path.Base
+		if local {
+			// WSL's local pane uses Windows paths, including UNC paths.
+			clean, dir, base = filepath.Clean, filepath.Dir, filepath.Base
+		}
+		current := clean(folder.path)
+		if parent := dir(current); parent != current && parent == directory {
+			nav.parentEntry = base(current)
 		}
 	}
 	folder.navigation = nav
