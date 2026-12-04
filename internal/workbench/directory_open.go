@@ -26,7 +26,7 @@ func directoryLaunchPaths(args []string) ([]string, bool) {
 	var dirs []string
 	for _, raw := range args {
 		switch raw {
-		case "", "--background", "-ssh":
+		case "", "--background":
 			continue
 		}
 		// 跳过以 "-" 开头的命令行选项，避免将未知 flag 误判为目录

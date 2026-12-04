@@ -49,6 +49,7 @@ func TestDirectoryLaunchPaths(t *testing.T) {
 		{"alice@example.com"},
 		{"ssh://example.com"},
 		{"--dir", first},
+		{"-ssh", first},
 		{first, note},
 	} {
 		if dirs, ok := directoryLaunchPaths(invalid); ok {
