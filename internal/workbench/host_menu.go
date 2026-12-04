@@ -125,7 +125,7 @@ func (state *State) declareHostMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuAddDashboard, Label: messages.Dashboard.AddHosts, Icon: icon(iconGauge)})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuAddDashboard, Label: messages.Dashboard.AddHosts, Icon: icon(iconGauge), Disabled: !dashboardHostEligible(host)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: messages.DeleteHost, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
 }
@@ -190,8 +190,20 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		targets := slices.Clone(state.hostActionIDs)
 		state.openProxyBatchAssignForSelectedHosts(targets)
 	case hitHostMenuAddDashboard:
+		ids := slices.Clone(state.hostSelections)
+		if !slices.Contains(ids, host.ID) {
+			ids = append(ids, host.ID)
+		}
+		var hosts []string
+		for _, id := range ids {
+			if h, ok := state.hostByID(id); ok && dashboardHostEligible(h) {
+				hosts = append(hosts, h.CatalogID)
+			}
+		}
+		if len(hosts) == 0 {
+			return
+		}
 		d := &state.dashboard
-		hosts := []string{host.CatalogID}
 		if len(d.panels) == 0 {
 			state.newDashboardFromHosts(hosts)
 		} else {
