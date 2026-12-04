@@ -102,9 +102,8 @@ func TestHostDialogChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		t.Fatalf("transfer = %v after the arrow", state.editor.transfer)
 	}
 
-	// The connection-type choice roves too. Mosh is the last entry, after the
-	// existing protocols; it is the same SSH host with a different terminal
-	// transport.
+	// The connection-type choice roves too. ADB follows RDP, and Mosh follows
+	// ADB; Mosh is the same SSH host with a different terminal transport.
 	ssh := hostChoiceHit(t, state, m.ProtocolSSH)
 	telnet := hostChoiceHit(t, state, m.ProtocolTelnet)
 	result = windowKeyRoutes(state, gfx.KeyEvent{Target: ssh.ID, Key: gfx.KeyRight})
@@ -117,8 +116,18 @@ func TestHostDialogChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	}
 
 	rdp := hostChoiceHit(t, state, state.messages.Desktop.ProtocolRDP)
-	mosh := hostChoiceHit(t, state, m.ProtocolMosh)
+	adb := hostChoiceHit(t, state, m.ProtocolADB)
 	result = windowKeyRoutes(state, gfx.KeyEvent{Target: rdp.ID, Key: gfx.KeyRight})
+	if !result.Handled || result.Focus != adb.ID || result.Activate != adb.ID {
+		t.Fatalf("connection result = %+v", result)
+	}
+	activateHostChoice(t, state, result.Activate)
+	if state.editor.protocol != protocolADB {
+		t.Fatalf("protocol = %v after the arrow picked ADB", state.editor.protocol)
+	}
+
+	mosh := hostChoiceHit(t, state, m.ProtocolMosh)
+	result = windowKeyRoutes(state, gfx.KeyEvent{Target: adb.ID, Key: gfx.KeyRight})
 	if !result.Handled || result.Focus != mosh.ID || result.Activate != mosh.ID {
 		t.Fatalf("connection result = %+v", result)
 	}

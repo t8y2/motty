@@ -122,7 +122,9 @@ func (state *State) declareHostMenu(c ui.C) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
+	if host.Protocol != protocolADB {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: messages.DeleteHost, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
@@ -143,7 +145,7 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 			return
 		}
 		state.selectedHostID = host.ID
-		if state.hostMenu.newTab {
+		if state.hostMenu.newTab && host.Protocol != protocolADB {
 			state.pendingWorkspace = state.deck.ActiveWorkspace()
 			state.pendingPane = state.deck.ActivePane(state.pendingWorkspace)
 			state.newHostSession(host)

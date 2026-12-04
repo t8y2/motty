@@ -11,6 +11,7 @@ import (
 var (
 	ErrWorkspaceLaunchEmpty = errors.New("workbench: workspace launch needs at least one host")
 	ErrWorkspaceLaunchFull  = errors.New("workbench: workspace launch supports at most twelve hosts")
+	ErrWorkspaceLaunchADB   = errors.New("workbench: ADB hosts open outside a workspace")
 )
 
 // WorkspaceLaunchPlan is the resolved, ordered input to one workspace launch.

@@ -662,6 +662,7 @@ type State struct {
 	hostSide           hostCatalogSide
 	systemUserHint     systemUserHintCache
 	hostsPanel         hostsPanel
+	adbLaunching       map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
 	panelDocks    [sidePanelCount]panelDock
@@ -3887,6 +3888,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol == protocolADB {
+		state.launchADBHost(host)
+		return nil
+	}
 	address := state.sessionAddress(host)
 	// "All hosts" on an empty pane leaves a target for the next connection.
 	if !state.startupReuse || state.pendingPane != 0 {
@@ -3977,6 +3982,10 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+	if host.Protocol == protocolADB {
+		state.launchADBHost(host)
+		return nil
+	}
 	title := cleanSessionTitle(host.Label)
 	workspaceID := state.pendingWorkspace
 	paneID := state.pendingPane
@@ -4047,6 +4056,9 @@ func (state *State) startWorkspaceSession(session *Session, host Host) {
 }
 
 func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID layoutcore.PaneID, host Host, address, title string, conn Connection, command string, relay *notifyRelay) *Session {
+	if host.Protocol == protocolADB {
+		return nil
+	}
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok || pane.SessionID != 0 {
 		return nil
