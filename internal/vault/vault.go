@@ -56,11 +56,13 @@ var (
 	// later Open would refuse to read. Nothing was written.
 	ErrTooLarge = errors.New("vault: the file would exceed its size limit")
 
-	// ErrKeystoreNotFound, ErrKeystoreUnavailable and ErrKeystoreDenied are what a
-	// Keystore reports for a missing key, a system without a store, and a refusal.
+	// ErrKeystoreNotFound, ErrKeystoreUnavailable, ErrKeystoreDenied and
+	// ErrKeystoreFull are what a Keystore reports for a missing key, a system
+	// without a store, a refusal, and a store that has no room for another key.
 	ErrKeystoreNotFound    = errors.New("vault: the key is not in the secret store")
 	ErrKeystoreUnavailable = errors.New("vault: the system has no secret store")
 	ErrKeystoreDenied      = errors.New("vault: the secret store refused access")
+	ErrKeystoreFull        = errors.New("vault: the system's secret store is full")
 	ErrRollbackFailed      = errors.New("vault: could not restore the previous records")
 )
 

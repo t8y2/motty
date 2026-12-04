@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"path"
 	"slices"
 
 	"github.com/vivaui/viva/components"
@@ -82,6 +83,7 @@ const (
 	sftpNavigationPassive sftpNavigationKind = iota
 	sftpNavigationManual
 	sftpNavigationHistory
+	sftpNavigationRefresh
 )
 
 // A listing owns this value from request to accepted rows, including cache,
@@ -96,6 +98,8 @@ type sftpNavigation struct {
 	// of another folder arriving first, or this one failing, neither spends
 	// nor keeps it.
 	reveal sftpReveal
+	// parentEntry is the directory just left on manual navigation to its parent.
+	parentEntry string
 }
 
 func (state *State) beginSFTPNavigation(view *sftpView, local bool, directory string, kind sftpNavigationKind, index int) sftpNavigation {
@@ -106,6 +110,12 @@ func (state *State) beginSFTPNavigation(view *sftpView, local bool, directory st
 		folder = &view.lfolder
 	}
 	nav.reveal, folder.reveal = folder.reveal, sftpReveal{}
+	if !local && kind == sftpNavigationManual && nav.reveal.dir == "" && folder.path != "" {
+		current := path.Clean(folder.path)
+		if parent := path.Dir(current); parent != current && parent == directory {
+			nav.parentEntry = path.Base(current)
+		}
+	}
 	folder.navigation = nav
 	if !local {
 		view.rename = nil
@@ -157,6 +167,9 @@ func (folder *sftpFolder) acceptNavigation(directory string, nav sftpNavigation)
 		h.entries[h.cursor].place = folder.place()
 	}
 	folder.navigation = sftpNavigation{}
+	if nav.kind == sftpNavigationRefresh && folder.path == directory {
+		return folder.place(), true
+	}
 	if len(h.entries) == 0 {
 		h.entries = append(h.entries, sftpVisit{path: directory})
 		h.touch(directory)
@@ -211,6 +224,9 @@ func (state *State) finishSFTPNavigation(view *sftpView, local bool, place sftpP
 	}
 	if landed, found := folder.applyReveal(nav.reveal); landed {
 		view.revealed = sftpRevealed{sftpReveal: nav.reveal, found: found, local: local}
+	} else if nav.parentEntry != "" {
+		// A removed or hidden directory is normal here; leave it unselected.
+		folder.applyReveal(sftpReveal{dir: nav.path, name: nav.parentEntry})
 	}
 	if w := view.detached; w != nil {
 		side := sideIndex(local)

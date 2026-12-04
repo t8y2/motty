@@ -49,7 +49,8 @@ type testServer struct {
 	blockDirect bool // leaves direct-tcpip requests unanswered
 	// envFatal ends the connection on an env request, the way a gateway with a
 	// menu it starts itself may when the request is not one it implements.
-	envFatal bool
+	envFatal  bool
+	rejectEnv string // optional name declined by the test server
 	// execFatal ends the connection on an exec request, the way a gateway that
 	// permits only an interactive login does.
 	execFatal bool
@@ -622,6 +623,10 @@ func serveSession(server *testServer, conn ssh.Conn, channel ssh.Channel, reques
 			}
 			var payload struct{ Name, Value string }
 			ssh.Unmarshal(request.Payload, &payload)
+			if payload.Name == server.rejectEnv {
+				request.Reply(false, nil)
+				continue
+			}
 			shell.mu.Lock()
 			shell.env[payload.Name] = payload.Value
 			shell.mu.Unlock()

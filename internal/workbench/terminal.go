@@ -1172,6 +1172,14 @@ func (state *State) openShell(session *Session) {
 	if !session.isLocal() {
 		config.StartDirectory = session.startDirectory
 	}
+	if session.hasServer() && session.containerCommand == "" {
+		var valid bool
+		config.SetEnv, valid = parseHostSetEnv(session.host.SetEnv)
+		if !valid {
+			state.shellOpened(session, nil, invalidHostSetEnvError(state.messages.Tools.ErrSetEnv))
+			return
+		}
+	}
 	t.integrated = config.IntegrateShell
 	if session.host.ForwardX11 && session.host.isSSH() && !session.host.bootTerminal() {
 		environ := x11fwd.CurrentEnviron()
@@ -1299,7 +1307,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	if state.startupTextSession == session.ID {
 		state.startupTextSession = 0
 	}
-	if err != nil && session.shared && session.containerCommand == "" {
+	var invalidEnv invalidHostSetEnvError
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.containerCommand == "" {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))

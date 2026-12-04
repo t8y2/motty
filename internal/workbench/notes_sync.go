@@ -113,7 +113,33 @@ func (s *State) hasUnsavedNotes() bool {
 	if !s.hasSaved {
 		return len(s.notes.list) > 0
 	}
-	return string(mustNoteJSON(s.notes.list)) != string(mustNoteJSON(s.lastSaved.Notes)) || string(mustNoteJSON(s.notes.folders)) != string(mustNoteJSON(s.lastSaved.NoteFolders))
+	return !slices.EqualFunc(s.notes.list, s.lastSaved.Notes, savedNoteEqual) ||
+		!slices.EqualFunc(s.notes.folders, s.lastSaved.NoteFolders, savedNoteFolderEqual)
+}
+
+func savedNoteEqual(a, b savedNote) bool {
+	if a.ID != b.ID || a.Title != b.Title || a.Body != b.Body || a.Folder != b.Folder ||
+		a.Pinned != b.Pinned || a.Order != b.Order || a.Created != b.Created || a.Updated != b.Updated ||
+		a.Revision != b.Revision || !slices.Equal(a.Tags, b.Tags) || !slices.Equal(a.Ancestors, b.Ancestors) {
+		return false
+	}
+	if (a.Link == nil) != (b.Link == nil) {
+		return false
+	}
+	return a.Link == nil || *a.Link == *b.Link
+}
+
+func savedNoteFolderEqual(a, b savedNoteFolder) bool {
+	if a.ID != b.ID || a.Name != b.Name || a.Parent != b.Parent || a.Order != b.Order {
+		return false
+	}
+	if (a.Link == nil) != (b.Link == nil) {
+		return false
+	}
+	if a.Link == nil {
+		return true
+	}
+	return a.Link.Path == b.Link.Path && a.Link.Root == b.Link.Root && slices.Equal(a.Link.Hidden, b.Link.Hidden)
 }
 
 func noteRevision(n savedNote) string {

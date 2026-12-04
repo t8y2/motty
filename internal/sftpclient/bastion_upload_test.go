@@ -230,14 +230,21 @@ func TestBastionFolderUploadFallsBackToSerialAfterConcurrentFailure(t *testing.T
 	}
 
 	id, queued := worker.QueueUpload(local, "assets", true, ExistingFail)
-	result := queueResult(t, id, queued, worker)
+	if !queued {
+		t.Fatal("folder upload was not queued")
+	}
+	result := waitTransferResult(t, worker)
 	if result.Err != nil || result.Files != fileCount || result.Bytes != totalBytes {
 		t.Fatalf("folder upload result = %+v (want Files=%d Bytes=%d, rejected=%d)", result, fileCount, totalBytes, proxy.rejectedWrites.Load())
 	}
 	if proxy.rejectedWrites.Load() == 0 {
 		t.Fatal("expected the concurrent pass to hit at least one bastion rejection before falling back")
 	}
+	details := transferFilesByPath(t, snapshotOf(worker, id).Files)
 	for rel, want := range expected {
+		if detail := details[rel]; detail.State != TransferCompleted || detail.Error != "" {
+			t.Errorf("retried file %q detail = %+v", rel, detail)
+		}
 		got, err := os.ReadFile(filepath.Join(root, "assets", filepath.FromSlash(rel)))
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("remote %s: err=%v len=%d want=%d", rel, err, len(got), len(want))
@@ -544,6 +551,10 @@ func TestDirectoryUploadGenuineFailureAfterCommittedFileDoesNotRetryBatchOrLatch
 	}
 	if result.Files < 1 {
 		t.Fatalf("result.Files = %d, want >= 1 committed file", result.Files)
+	}
+	details := transferFilesByPath(t, snapshotOf(worker, id).Files)
+	if details["00-ok.bin"].State != TransferCompleted || details["01-fail.bin"].State != TransferFailed || details["01-fail.bin"].Error == "" {
+		t.Errorf("quota failure details = %+v", details)
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "batch", "00-ok.bin")); err != nil || string(got) != "payload-00-ok.bin" {
 		t.Fatalf("committed file = %q, %v", got, err)

@@ -19,7 +19,7 @@ func TestHostAlgorithmPickerEditsTheOrderedCustomList(t *testing.T) {
 	state.editor.address.Insert("switch.example.com")
 	view := hostFilterContextView(t, state, gfx.Size{Width: 1200, Height: 2400})
 	clickFormHit(t, view, hitDialogAdvanced)
-	if snapshotHasLabel(view.Snapshot().Hits, "Encryption", gfx.RoleButton) {
+	if _, present := hitByIDSnapshot(view.Snapshot().Hits, hitAlgorithmGroup.At(1)); present {
 		t.Fatal("the default SSH policy exposed custom choices")
 	}
 	clickFormLabel(t, view, gfx.RoleRadio, state.messages.Tools.AlgoCustom)

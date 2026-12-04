@@ -1266,6 +1266,9 @@ type ToolsMessages struct {
 	AlgoMACs                          string
 	AlgoHostKeys                      string
 	ErrAlgoRequired                   string
+	SetEnvField                       string
+	SetEnvPlaceholder                 string
+	ErrSetEnv                         string
 	LoginCommandField                 string
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string

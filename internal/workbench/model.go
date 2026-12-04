@@ -91,6 +91,8 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// SetEnv holds one literal NAME=value per line for the SSH shell.
+	SetEnv string
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
@@ -192,6 +194,7 @@ type Host struct {
 type reuseHostPolicy struct {
 	line             serial.Settings
 	backspace        backspaceKey
+	setEnv           string
 	encoding         string
 	user             string
 	localShell       string
@@ -220,7 +223,7 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
@@ -475,6 +478,7 @@ type Session struct {
 	serverVersion string
 	method        string
 	err           error  // why the connection or its shell failed
+	agentErr      error  // why the ssh-agent supplied no key, when the login depended on it
 	shellFailed   bool   // err came from asking for the shell
 	restored      bool   // tab metadata was restored without opening a connection
 	autoRestore   bool   // the connection in progress was started by restoring the session

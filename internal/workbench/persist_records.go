@@ -255,6 +255,7 @@ var syncedSettings = map[string]bool{
 	"highlight_off":                true,
 	"terminalOption":               true,
 	"terminal_scrollback":          true,
+	"terminal_paste_line_delay_ms": true,
 	"connection_timeout_seconds":   true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
@@ -302,6 +303,7 @@ var syncedSettings = map[string]bool{
 	"sftp_window_order":            true,
 	"sftp_open_mode":               true,
 	"sftp_directory_tree":          true,
+	"sftp_rename_on_click":         true,
 	"sftp_hidden_off":              true,
 	"sftp_local_show_hidden":       true,
 	"sftp_columns":                 true,
@@ -534,6 +536,8 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 		groups[index] = group
 	}
 	saved.HostGroups = groups
+	notes, noteFolders := saved.Notes, saved.NoteFolders
+	saved.Notes, saved.NoteFolders = nil, nil
 
 	whole, err := json.Marshal(saved)
 	if err != nil {
@@ -575,6 +579,20 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	for _, entity := range entityFields {
 		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
 			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == "note" {
+			entries, base.maxOrd, err = appendNoteEntries(entries, own, base, defaults, notes, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == "note-folder" {
+			entries, base.maxOrd, err = appendNoteFolderEntries(entries, own, base, defaults, noteFolders, base.maxOrd)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -656,6 +674,111 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 func isLinkedNote(fields map[string]json.RawMessage) bool {
 	raw := fields["link"]
 	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+}
+
+// appendNoteEntries splits notes into shared records and the device-local
+// linked_notes list directly from the typed slice, avoiding per-item map
+// decoding on large linked vaults.
+func appendNoteEntries(entries []configstore.Entry, own map[string]json.RawMessage, base *configBase, defaults configDefaults, notes []savedNote, maxOrd int64) ([]configstore.Entry, int64, error) {
+	if len(notes) == 0 {
+		return entries, maxOrd, nil
+	}
+	used := map[string]bool{}
+	var linked []savedNote
+	for _, note := range notes {
+		if note.Link != nil {
+			linked = append(linked, note)
+			continue
+		}
+		id := boundKey(note.ID)
+		if id == "" {
+			continue
+		}
+		unique := id
+		for number := 2; used[unique]; number++ {
+			unique = fmt.Sprintf("%s#%d", id, number)
+		}
+		id = unique
+		used[id] = true
+		item, err := json.Marshal(note)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		key := configstore.Key{Kind: "note", ID: id}
+		if _, held := base.payloads[key]; !held && defaults[key] == string(item) {
+			continue
+		}
+		ord, known := base.ords[key]
+		if !known {
+			maxOrd++
+			ord = maxOrd
+		}
+		payload, err := json.Marshal(recordPayload{Ord: ord, Data: item})
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		entries = append(entries, configstore.Entry{Kind: "note", ID: id, Payload: payload})
+	}
+	if len(linked) > 0 && own != nil {
+		raw, err := json.Marshal(linked)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		own[linkedNotesKey] = raw
+	}
+	return entries, maxOrd, nil
+}
+
+// appendNoteFolderEntries splits note folders into shared records and the
+// device-local linked_note_folders list directly from the typed slice.
+func appendNoteFolderEntries(entries []configstore.Entry, own map[string]json.RawMessage, base *configBase, defaults configDefaults, folders []savedNoteFolder, maxOrd int64) ([]configstore.Entry, int64, error) {
+	if len(folders) == 0 {
+		return entries, maxOrd, nil
+	}
+	used := map[string]bool{}
+	var linked []savedNoteFolder
+	for _, folder := range folders {
+		if folder.Link != nil {
+			linked = append(linked, folder)
+			continue
+		}
+		id := boundKey(folder.ID)
+		if id == "" {
+			continue
+		}
+		unique := id
+		for number := 2; used[unique]; number++ {
+			unique = fmt.Sprintf("%s#%d", id, number)
+		}
+		id = unique
+		used[id] = true
+		item, err := json.Marshal(folder)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		key := configstore.Key{Kind: "note-folder", ID: id}
+		if _, held := base.payloads[key]; !held && defaults[key] == string(item) {
+			continue
+		}
+		ord, known := base.ords[key]
+		if !known {
+			maxOrd++
+			ord = maxOrd
+		}
+		payload, err := json.Marshal(recordPayload{Ord: ord, Data: item})
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		entries = append(entries, configstore.Entry{Kind: "note-folder", ID: id, Payload: payload})
+	}
+	if len(linked) > 0 && own != nil {
+		raw, err := json.Marshal(linked)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		own[linkedNoteFoldersKey] = raw
+	}
+	return entries, maxOrd, nil
 }
 
 // linkedSavedFolders is the folders of a list that mirror a directory.
@@ -786,12 +909,12 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 		}
 		fields[entity.field], _ = json.Marshal(list)
 	}
-	if raw, ok := fields[linkedNotesKey]; ok {
-		fields["notes"] = mergeLinkedNotes(fields["notes"], raw)
+	linkedNotesRaw, hasLinkedNotes := fields[linkedNotesKey]
+	if hasLinkedNotes {
 		delete(fields, linkedNotesKey)
 	}
-	if raw, ok := fields[linkedNoteFoldersKey]; ok {
-		fields["note_folders"] = mergeLinkedNotes(fields["note_folders"], raw)
+	linkedFoldersRaw, hasLinkedFolders := fields[linkedNoteFoldersKey]
+	if hasLinkedFolders {
 		delete(fields, linkedNoteFoldersKey)
 	}
 	var collapsed []string
@@ -806,6 +929,42 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	var saved savedState
 	if err := json.Unmarshal(whole, &saved); err != nil {
 		return savedState{}, nil, err
+	}
+	if hasLinkedNotes {
+		var linked []savedNote
+		if json.Unmarshal(linkedNotesRaw, &linked) == nil && len(linked) > 0 {
+			if len(saved.Notes) == 0 {
+				saved.Notes = linked
+			} else {
+				ids := make(map[string]bool, len(saved.Notes))
+				for _, n := range saved.Notes {
+					ids[n.ID] = true
+				}
+				for _, n := range linked {
+					if !ids[n.ID] {
+						saved.Notes = append(saved.Notes, n)
+					}
+				}
+			}
+		}
+	}
+	if hasLinkedFolders {
+		var linked []savedNoteFolder
+		if json.Unmarshal(linkedFoldersRaw, &linked) == nil && len(linked) > 0 {
+			if len(saved.NoteFolders) == 0 {
+				saved.NoteFolders = linked
+			} else {
+				ids := make(map[string]bool, len(saved.NoteFolders))
+				for _, f := range saved.NoteFolders {
+					ids[f.ID] = true
+				}
+				for _, f := range linked {
+					if !ids[f.ID] {
+						saved.NoteFolders = append(saved.NoteFolders, f)
+					}
+				}
+			}
+		}
 	}
 	saved.Version, saved.HostCatalogVersion, saved.ShortcutVersion = stateFileVersion, hostCatalogSchemaVersion, shortcutSchemaVersion
 	for index := range saved.HostGroups {

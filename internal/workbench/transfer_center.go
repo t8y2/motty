@@ -52,6 +52,7 @@ var (
 var (
 	hitTransfersCompactList = tree.ID(transferCenterHits, "compact-list")
 	hitTransfersCompactRow  = tree.Sub(transferCenterHits, tree.Name("compact-row"))
+	hitTransfersFolderFiles = tree.Sub(transferCenterHits, tree.Name("folder-files"))
 )
 
 const maxTransferHistory = 500
@@ -145,7 +146,10 @@ type transferCenter struct {
 	overview    transferOverview
 	// Rows/sections are rebuilt when the transfer snapshots or filters change.
 	// The List declares only rows near the viewport and gives them stable IDs.
-	rows          []transferRow
+	rows []transferRow
+	// Child rows are virtual. firstFileRow is the list index after the expanded parent.
+	expandedFolder, firstFileRow, fileRows int
+
 	groups        [transferFilterCount]transferGroup
 	direction     transferDirection
 	search        ui.Field
@@ -228,6 +232,7 @@ func (center *transferCenter) handlers(state *State) {
 		return
 	}
 	center.listState.Key = center.keyOf
+	center.listState.Name = state.transferRowName
 	center.compactListState.Key = center.compactKeyOf
 	center.rowDecl = state.declareTransferRow
 	center.bodyDraw = state.paintTransferCenterBody
@@ -235,7 +240,10 @@ func (center *transferCenter) handlers(state *State) {
 
 // The low keys name section headers; all other keys follow the transfer.
 func (center *transferCenter) keyOf(index int) int {
-	row := center.rows[index]
+	row, file := center.rowAt(index)
+	if file >= 0 {
+		return (1 << 29) + file // below the server heading keys
+	}
 	if row.hostHeader {
 		return row.hostKey
 	}
@@ -646,23 +654,9 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.fileIcon, entry.monoIcon = sftpFileIcon(sftpclient.Entry{Name: entry.title, Mode: mode})
 	entry.typeIcon = state.attachTypeIcon(entry.title, mode.IsDir())
 	entry.searchTitle = strings.ToLower(entry.title)
-	entry.status = m.Queued
-	switch snapshot.State {
-	case sftpclient.TransferRunning:
-		entry.status = m.Running
-		if snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
-			entry.status = m.Finalizing
-		}
-	case sftpclient.TransferPaused:
-		entry.status = m.Paused
-	case sftpclient.TransferCompleted:
-		entry.status = m.Completed
-	case sftpclient.TransferFailed:
-		entry.status = m.Failed
-	case sftpclient.TransferCanceled:
-		entry.status = m.Canceled
-	case sftpclient.TransferInterrupted:
-		entry.status = m.Interrupted
+	entry.status = state.transferStateLabel(snapshot.State)
+	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
+		entry.status = m.Finalizing
 	}
 	total := "—"
 	if snapshot.BytesTotal > 0 || snapshot.State == sftpclient.TransferCompleted {
@@ -940,6 +934,16 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 			center.details.dismiss()
 			center.rebuildRows()
 		}
+		return true
+	}
+	if entry, ok := id.In(hitTransfersFolderFiles); ok {
+		if center.expandedFolder == entry {
+			center.expandedFolder = 0
+		} else {
+			center.expandedFolder = entry
+		}
+		center.locateFolder()
+		center.details.dismiss()
 		return true
 	}
 	if entry, ok := id.In(hitTransfersDetails); ok {

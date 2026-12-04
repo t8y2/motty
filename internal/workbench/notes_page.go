@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -291,6 +293,10 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 	sc := &v.treeScratch
 	sc.reset()
 	matches, parents := sc.matches, sc.parents
+	folderByID := sc.folderByID
+	for _, f := range s.notes.folders {
+		folderByID[f.ID] = f
+	}
 	host := ""
 	if side {
 		if session, ok := s.sessionByIDPointer(s.activeSessionID); ok {
@@ -309,29 +315,47 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 			continue
 		}
 		matches[note.ID] = true
-		seen := sc.seen
-		for parent := note.Folder; parent != "" && !seen[parent]; {
-			seen[parent] = true
-			parents[parent] = true
-			f, ok := s.noteFolder(parent)
-			if !ok {
-				break
+		if query != "" {
+			seen := sc.seen
+			for parent := note.Folder; parent != "" && !seen[parent]; {
+				seen[parent] = true
+				parents[parent] = true
+				f, ok := folderByID[parent]
+				if !ok {
+					break
+				}
+				parent = f.Parent
 			}
-			parent = f.Parent
+			clear(seen)
 		}
-		clear(seen)
 	}
 	folders := append(sc.folders, s.notes.folders...)
 	stableSortNoteFolders(folders)
 	sc.folders = folders
 	stableSortNotes(notes)
 	sc.notes = notes
+	folderChildren := sc.folderChildren
+	for i, f := range folders {
+		folderChildren[f.Parent] = append(folderChildren[f.Parent], i)
+	}
+	folderNotes := sc.folderNotes
+	for i, note := range notes {
+		if !matches[note.ID] {
+			continue
+		}
+		actual := note.Folder
+		if _, ok := folderByID[actual]; !ok {
+			actual = ""
+		}
+		folderNotes[actual] = append(folderNotes[actual], i)
+	}
 	seen := sc.walked
 	rows := sc.rows
 	var walk func(string, int)
 	walk = func(parent string, depth int) {
-		for _, f := range folders {
-			if f.Parent != parent || seen[f.ID] {
+		for _, idx := range folderChildren[parent] {
+			f := folders[idx]
+			if seen[f.ID] {
 				continue
 			}
 			if query != "" && !parents[f.ID] {
@@ -346,17 +370,8 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 		if !side && v.inlineNew && v.inlineParent == parent {
 			rows = append(rows, noteTreeEntry{folder: true, depth: depth})
 		}
-		for _, note := range notes {
-			if !matches[note.ID] {
-				continue
-			}
-			actual := note.Folder
-			if _, ok := s.noteFolder(actual); !ok {
-				actual = ""
-			}
-			if actual != parent {
-				continue
-			}
+		for _, idx := range folderNotes[parent] {
+			note := notes[idx]
 			label := note.Title
 			if strings.TrimSpace(label) == "" {
 				label = s.noteText("Untitled", "无标题")
@@ -369,29 +384,21 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 }
 
 func stableSortNoteFolders(folders []savedNoteFolder) {
-	for i := 1; i < len(folders); i++ {
-		for j := i; j > 0 && folders[j].Order < folders[j-1].Order; j-- {
-			folders[j], folders[j-1] = folders[j-1], folders[j]
-		}
-	}
+	slices.SortStableFunc(folders, func(a, b savedNoteFolder) int {
+		return cmp.Compare(a.Order, b.Order)
+	})
 }
 
 func stableSortNotes(notes []savedNote) {
-	for i := 1; i < len(notes); i++ {
-		for j := i; j > 0; j-- {
-			a, b := notes[j], notes[j-1]
-			less := false
-			if a.Pinned != b.Pinned {
-				less = a.Pinned
-			} else {
-				less = a.Order < b.Order
+	slices.SortStableFunc(notes, func(a, b savedNote) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
 			}
-			if !less {
-				break
-			}
-			notes[j], notes[j-1] = notes[j-1], notes[j]
+			return 1
 		}
-	}
+		return cmp.Compare(a.Order, b.Order)
+	})
 }
 
 // noteTreeChanges applies what the user did to the declared tree: a chosen row,

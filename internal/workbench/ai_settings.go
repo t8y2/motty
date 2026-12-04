@@ -82,6 +82,7 @@ var (
 	hitAISetHistory         = tree.ID(aiSettingsHits, "ai-set-history")
 	hitAISetClearHistory    = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled      = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
+	hitAISetMCPPort         = tree.ID(aiSettingsHits, "ai-set-mcp-port")
 	hitAISetMCPCopy         = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
 	hitAISetMCPCopyURL      = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
 	hitAISetMCPCopyToken    = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
@@ -218,12 +219,13 @@ type aiSettingsUI struct {
 	modelSearchLast string
 	modelInput      text.Editor
 	stepsInput      text.Editor
-	// modelSearchField, modelField and stepsField are the page's handles on those
-	// editors, bound once before the page declares them.
-	modelSearchField, modelField, stepsField ui.Field
+	mcpPortInput    text.Editor
+	// Field handles are bound once before the page declares them.
+	modelSearchField, modelField, stepsField, mcpPortField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing bool
+	stepsEditing   bool
+	mcpPortEditing bool
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -319,8 +321,8 @@ func aiClampSteps(steps int) int {
 	return min(max(steps, aiStepsMin), aiStepsMax)
 }
 
-// stepDigit accepts the characters a step count may hold.
-func stepDigit(r rune) bool { return r >= '0' && r <= '9' }
+// decimalDigit accepts the digits used by numeric settings fields.
+func decimalDigit(r rune) bool { return r >= '0' && r <= '9' }
 
 // newStepsInput is the step count's editor, holding value, with the digits and
 // length the field accepts. An editor is restricted when it is made: clearing one
@@ -328,7 +330,14 @@ func stepDigit(r rune) bool { return r >= '0' && r <= '9' }
 // life.
 func newStepsInput(value string) text.Editor {
 	var editor text.Editor
-	editor.Restrict(stepDigit, 3)
+	editor.Restrict(decimalDigit, 3)
+	editor.Insert(value)
+	return editor
+}
+
+func newMCPPortInput(value string) text.Editor {
+	var editor text.Editor
+	editor.Restrict(decimalDigit, 5)
 	editor.Insert(value)
 	return editor
 }
@@ -415,11 +424,54 @@ func (state *State) aiCommitSteps() {
 	state.aiSetSteps(steps)
 }
 
+func (state *State) aiBeginMCPPortEdit() {
+	cfg := &state.ai.cfg
+	if cfg.mcpPortEditing {
+		return
+	}
+	value := ""
+	if port := state.ai.settings.mcpPort; port != 0 {
+		value = strconv.Itoa(port)
+	}
+	cfg.mcpPortInput = newMCPPortInput(value)
+	cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: cfg.mcpPortInput.RuneCount()})
+	cfg.mcpPortEditing = true
+}
+
+func (state *State) aiCommitMCPPort() {
+	cfg := &state.ai.cfg
+	if !cfg.mcpPortEditing {
+		return
+	}
+	cfg.mcpPortEditing = false
+	value := strings.TrimSpace(cfg.mcpPortInput.String())
+	cfg.mcpPortInput = newMCPPortInput("")
+	port, err := parseMCPFixedPort(value)
+	if err != nil {
+		cfg.notice = state.messages.AISettings.MCPPortInvalid
+		return
+	}
+	if port == state.ai.settings.mcpPort && state.ai.mcpError == "" {
+		return
+	}
+	value = ""
+	if port != 0 {
+		value = strconv.Itoa(port)
+	}
+	state.aiPut("ai.mcp.fixed_port", value)
+}
+
 func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if !state.aiSettingsVisible() {
 		return false
 	}
 	cfg := &state.ai.cfg
+	if tree.Within(id.Scope(), aiSettingsHits) {
+		cfg.clearedDone, cfg.copied, cfg.tokenReset, cfg.notice = false, aiCopyIdle, false, ""
+	}
+	if cfg.dialog == aiDialogNone && cfg.mcpPortEditing && id != hitAISetMCPPort {
+		state.aiCommitMCPPort()
+	}
 	if cfg.dialog == aiDialogNone && cfg.stepsEditing && id != hitAISetStepsValue && id != hitAISetStepsMinus && id != hitAISetStepsPlus {
 		state.aiCommitSteps()
 	}
@@ -430,7 +482,6 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if !tree.Within(id.Scope(), aiSettingsHits) {
 		return false
 	}
-	cfg.clearedDone, cfg.copied, cfg.tokenReset, cfg.notice = false, aiCopyIdle, false, ""
 	switch {
 	case id == hitAISetStepsMinus:
 		state.aiStepBy(-1)
@@ -529,6 +580,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		}
 	case id == hitAISetMCPEnabled:
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
+	case id == hitAISetMCPPort:
+		state.aiBeginMCPPortEdit()
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy:
 		state.aiCopyClientConfig()
@@ -696,6 +749,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		state.aiBeginStepsEdit()
 		return gfx.EventResult{Focus: hitAISetStepsValue, FocusVisible: true, Handled: true, Repaint: true}, true
 	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetMCPPort &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginMCPPortEdit()
+		return gfx.EventResult{Focus: hitAISetMCPPort, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
 	return gfx.EventResult{}, false
 }
 
@@ -724,6 +783,22 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false // the alert's focus trap owns its keys
 	}
 	if cfg.dialog == aiDialogNone {
+		if cfg.mcpPortEditing && event.Target != hitAISetMCPPort {
+			state.aiCommitMCPPort()
+		}
+		if cfg.mcpPortEditing && event.Target == hitAISetMCPPort {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitMCPPort()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitMCPPort()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.mcpPortEditing, cfg.mcpPortInput = false, newMCPPortInput("")
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
 		if cfg.stepsEditing && event.Target != hitAISetStepsValue {
 			state.aiCommitSteps()
 		}
@@ -784,6 +859,8 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.proxyURL
 	case cfg.dialog == aiDialogProvider && hit == hitAISetFormKey && !store.IsCLIKind(cfg.kind):
 		return &cfg.apiKey
+	case hit == hitAISetMCPPort:
+		return &cfg.mcpPortInput
 	}
 	return nil
 }

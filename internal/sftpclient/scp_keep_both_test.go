@@ -47,24 +47,7 @@ func TestSCPKeepBothUploadsToTheNextNumberedFile(t *testing.T) {
 				inProgress = history[0]
 			}
 		}
-		cmd := exec.CommandContext(t.Context(), sh, "-c", command)
-		cmd.Dir = root
-		ch := &localSCPCommand{cmd: cmd}
-		cmd.Stderr = &ch.stderr
-		var err error
-		if ch.stdin, err = cmd.StdinPipe(); err != nil {
-			return nil, err
-		}
-		if ch.stdout, err = cmd.StdoutPipe(); err != nil {
-			_ = ch.stdin.Close()
-			return nil, err
-		}
-		if err := cmd.Start(); err != nil {
-			_ = ch.stdout.Close()
-			_ = ch.stdin.Close()
-			return nil, err
-		}
-		return ch, nil
+		return startLocalSCPCommand(t, sh, root, command)
 	})
 	worker = NewWorker(func() (Remote, error) { return remote, nil }, nil)
 	defer worker.Close()
@@ -96,6 +79,27 @@ func TestSCPKeepBothUploadsToTheNextNumberedFile(t *testing.T) {
 			t.Errorf("%s = %q, %v; want %q", name, data, err, want)
 		}
 	}
+}
+
+func startLocalSCPCommand(t *testing.T, sh, root, command string) (scpclient.Channel, error) {
+	cmd := exec.CommandContext(t.Context(), sh, "-c", command)
+	cmd.Dir = root
+	ch := &localSCPCommand{cmd: cmd}
+	cmd.Stderr = &ch.stderr
+	var err error
+	if ch.stdin, err = cmd.StdinPipe(); err != nil {
+		return nil, err
+	}
+	if ch.stdout, err = cmd.StdoutPipe(); err != nil {
+		_ = ch.stdin.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = ch.stdout.Close()
+		_ = ch.stdin.Close()
+		return nil, err
+	}
+	return ch, nil
 }
 
 // localSCPCommand exposes the same stdio and exit status as a command channel.

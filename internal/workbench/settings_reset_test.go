@@ -41,6 +41,7 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.connectionReconnect = reconnectThree
 	state.sftpParallel = 1
 	state.tabNumbers = true
+	state.sftpRenameOnClick = true
 	state.cornerStyle = cornersSquare
 	state.save()
 	hosts := len(state.hosts)
@@ -78,8 +79,14 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
 	state.selectSettingsCategory(settingsGeneral)
+	if !state.sftpRenameOnClick || !newTestState(t, options).sftpRenameOnClick {
+		t.Fatal("the file rename preference was not preserved on restart and other pages' resets")
+	}
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
+	if state.sftpRenameOnClick {
+		t.Fatal("restoring General did not reset the file rename preference")
+	}
 	if state.sftpParallel != pristine.sftpParallel || state.tabNumbers || state.cornerStyle != pristine.cornerStyle {
 		t.Errorf("options kept: parallel %d, tab numbers %v, corners %v", state.sftpParallel, state.tabNumbers, state.cornerStyle)
 	}

@@ -434,7 +434,7 @@ func (state *State) adoptCompletionUpdate() {
 			c.cancelUpdate = nil
 		}
 		c.updateErr = result.err
-		c.proxyFailed = netclient.IsProxyUnavailable(result.err)
+		c.proxyFailed = netclient.IsProxyFailure(result.err)
 		state.adoptCompletionCatalog()
 		installed := result.err == nil && result.installed && c.catalog != nil
 		if installed {
