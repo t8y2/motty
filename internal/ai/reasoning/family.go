@@ -2,6 +2,7 @@ package reasoning
 
 import (
 	"regexp"
+	"strconv"
 
 	"motty/internal/ai/store"
 )
@@ -19,8 +20,9 @@ var (
 	// 2. DeepSeek 系列代际泛化：-r1, -r2, -r3... 或 deepseek-v4, deepseek-v5... 或 deepseek-flash
 	deepSeekGenRegex = regexp.MustCompile(`(?i)(?:-(?:r\d+|reasoner)\b|^deepseek-(?:v[4-9]|flash))`)
 
-	// 3. GLM 智谱代际泛化：glm-5, glm-6, glm-7... 及其 flash/fast 变体
-	glmGenRegex = regexp.MustCompile(`(?i)^glm-(?:[5-9]|\d{2,})`)
+	// 3. GLM 智谱代际：glm-<主版本>[.<次版本>]，及其 flash/flashx/turbo 变体。
+	// 档位随代际变化，见 glmReasoning。
+	glmGenRegex = regexp.MustCompile(`(?i)^glm-(\d+)(?:\.(\d+))?`)
 
 	// 4. Google Gemini 代际泛化：gemini-3, gemini-4... 及其 flash, pro 变体
 	geminiGenRegex = regexp.MustCompile(`(?i)^gemini-(?:[3-9]|\d{2,})`)
@@ -40,9 +42,15 @@ var (
 		Levels:  []string{LevelNone, LevelDefault, LevelHigh},
 		Default: LevelDefault,
 	}
-	cfgGLM = &store.ReasoningConfig{
-		Levels:  []string{LevelNone, LevelLow, LevelMedium, LevelHigh},
+	cfgGLM52 = &store.ReasoningConfig{
+		Levels:  []string{LevelNone, LevelMinimal, LevelLow, LevelMedium, LevelHigh, LevelXHigh, LevelMax},
 		Default: LevelMedium,
+	}
+	// GLM-5.3 起思考恒开：API 只收 low/high/max，none/minimal/medium 等一律 400
+	//（错误码 1210）。默认取 high——官方把 medium 映射到 high，与旧的默认深度一致。
+	cfgGLMAlwaysThink = &store.ReasoningConfig{
+		Levels:  []string{LevelLow, LevelHigh, LevelMax},
+		Default: LevelHigh,
 	}
 	cfgGemini = &store.ReasoningConfig{
 		Levels:  []string{LevelNone, LevelMinimal, LevelLow, LevelMedium, LevelHigh},
@@ -87,7 +95,7 @@ func InferReasoning(rawName string) *store.ReasoningConfig {
 	}
 
 	if glmGenRegex.MatchString(base) {
-		return cfgGLM
+		return glmReasoning(base)
 	}
 
 	if geminiGenRegex.MatchString(base) {
@@ -108,4 +116,37 @@ func InferReasoning(rawName string) *store.ReasoningConfig {
 	}
 
 	return nil
+}
+
+// glmReasoning 返回一个 GLM 模型实际接受的思考档位。
+//
+// reasoning_effort 在 GLM-5.2 及以后才存在，而且各代际接受的取值不同：
+//   - 5.3 起（含 5.4、6 及 flash/flashx 变体）思考恒开，只接受 low/high/max；
+//   - 5.2 接受完整阶梯，none/minimal 表示放弃思考；
+//   - 5.1 及更早没有档位，只有 thinking.type 开关，本应用不发送该参数。
+//
+// 返回 nil 表示这个代际没有档位可调，界面也就不显示思考水平。
+func glmReasoning(base string) *store.ReasoningConfig {
+	match := glmGenRegex.FindStringSubmatch(base)
+	if match == nil {
+		return nil
+	}
+	major, err := strconv.Atoi(match[1])
+	if err != nil {
+		return nil
+	}
+	minor := 0
+	if match[2] != "" {
+		if minor, err = strconv.Atoi(match[2]); err != nil {
+			return nil
+		}
+	}
+	switch {
+	case major > 5 || (major == 5 && minor >= 3):
+		return cfgGLMAlwaysThink
+	case major == 5 && minor == 2:
+		return cfgGLM52
+	default:
+		return nil
+	}
 }

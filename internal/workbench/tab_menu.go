@@ -34,6 +34,8 @@ var (
 	hitTabMenuSaveWorkspace = tree.ID(tabMenuHits, "tab-menu-save-workspace")
 )
 
+var hitTabMenuDuplicateTerminal = tree.ID(tabMenuHits, "tab-menu-duplicate-terminal")
+
 // The desktop rows of the menu, below the tab's own: the controls a desktop
 // page's bar holds, for a host that hid its bars — and reachable without them.
 var (
@@ -155,6 +157,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: messages.MenuDuplicateTab, Icon: icon(iconCopy), Disabled: !hasSession})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: messages.MenuDuplicateTerminal, Icon: icon(iconCopy), Disabled: !hasSession || session.term == nil || session.host.Address == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
@@ -284,6 +287,10 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		state.save()
 	case hitTabMenuDuplicate:
 		state.duplicateTab(workspace)
+	case hitTabMenuDuplicateTerminal:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			state.duplicateTerminalSession(session)
+		}
 	case hitTabMenuEditHost:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			if host, found := state.tabMenuHost(session); found {

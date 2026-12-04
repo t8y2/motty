@@ -155,11 +155,17 @@ func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 		return nil, err
 	}
 	models := []llm.ModelInfo{{ID: "default"}}
-	if p.kind != store.KindCodexCLI {
-		return models, nil
+	switch p.kind {
+	case store.KindCodexCLI:
+		catalog, err := codexModels(ctx, c)
+		return append(models, catalog...), err
+	case store.KindOpenCodeCLI:
+		if c.flavor == openCodeV2 {
+			catalog, err := openCodeModels(ctx, c)
+			return append(models, catalog...), err
+		}
 	}
-	catalog, err := codexModels(ctx, c)
-	return append(models, catalog...), err
+	return models, nil
 }
 
 // RunSession executes a request with Motty-scoped tools.

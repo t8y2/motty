@@ -373,6 +373,26 @@ func (state *State) clearForeign(peer *State) {
 	}
 }
 
+func (state *State) horizontalTabSlot(position float32, limit int) int {
+	strip := &state.tabStrip
+	geometry := state.chrome.geometry
+	if len(geometry.tabWidths) == 0 {
+		return min(max(int((position-strip.origin+strip.offset)/strip.pitch+0.5), 0), limit)
+	}
+	position += strip.offset - strip.origin
+	for slot := 0; slot < limit; slot++ {
+		if position < geometry.startAt(slot)+geometry.widthAt(slot)/2 {
+			return slot
+		}
+	}
+	return limit
+}
+
+func (state *State) horizontalTabBoundary(slot int) float32 {
+	strip := &state.tabStrip
+	return strip.origin - strip.offset + state.chrome.geometry.startAt(slot) - barGap/2
+}
+
 // foreignDropAt is where a tab of panes panes would land here if dropped at the
 // screen point: docked beside a pane, among the tabs, or at the end of them.
 func (state *State) foreignDropAt(screen gfx.Point, panes int) tabDrop {
@@ -390,6 +410,9 @@ func (state *State) foreignDropAt(screen gfx.Point, panes int) tabDrop {
 		rows = len(state.verticalTabs.grouped.rows)
 	}
 	x := state.tabStrip.origin - state.tabStrip.offset + float32(rows)*state.tabStrip.pitch - barGap/2
+	if !state.tabStrip.vertical {
+		x = state.horizontalTabBoundary(rows)
+	}
 	return tabDrop{kind: dropReorder, boundary: count, zone: state.tabInsertion(x)}
 }
 
@@ -440,7 +463,7 @@ func (state *State) tabDropAt(at gfx.Point, source layoutcore.WorkspaceID, panes
 			if place := state.settingsTabPlace(); place >= 0 && place <= maxSlot {
 				maxSlot++
 			}
-			slot := min(max(int((positionOnAxis-strip.origin+strip.offset)/strip.pitch+0.5), 0), maxSlot)
+			slot := state.horizontalTabSlot(positionOnAxis, maxSlot)
 			if source != 0 {
 				sourceSlot := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(source)})
 				if sourceSlot < 0 || slot == sourceSlot || slot == sourceSlot+1 {
@@ -448,7 +471,7 @@ func (state *State) tabDropAt(at gfx.Point, source layoutcore.WorkspaceID, panes
 				}
 			}
 			boundary := state.workspaceInsertIndex(slot, 0)
-			x := strip.origin - strip.offset + float32(slot)*strip.pitch - barGap/2
+			x := state.horizontalTabBoundary(slot)
 			return tabDrop{kind: dropReorder, boundary: boundary, slot: slot, hasSlot: true, zone: state.tabInsertion(x)}
 		}
 		count := len(state.workspaceTabs)
@@ -1076,11 +1099,11 @@ func (state *State) settingsTabDropAt(at gfx.Point) tabDrop {
 		return tabDrop{}
 	}
 	count := state.windowTabCount()
-	slot := min(max(int((at.X-strip.origin+strip.offset)/strip.pitch+0.5), 0), count)
+	slot := state.horizontalTabSlot(at.X, count)
 	place := state.settingsTabPlace()
 	if place < 0 || slot == place || slot == place+1 {
 		return tabDrop{}
 	}
-	x := strip.origin - strip.offset + float32(slot)*strip.pitch - barGap/2
+	x := state.horizontalTabBoundary(slot)
 	return tabDrop{kind: dropReorder, slot: slot, zone: state.tabInsertion(x)}
 }

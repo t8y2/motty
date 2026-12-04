@@ -509,8 +509,7 @@ func (state *State) inHostFilter(host Host) bool {
 }
 
 func (state *State) rebuildHostTreeRows() {
-	words := state.hostSearchGroups.setQuery(state.visibleQuery)
-	state.hostTreeRows = state.appendHostTreeRows(state.hostTreeRows[:0], state.visible, words, state.hostsFlat(), state.hostFilterOn, state.hostFilter, state.hostSearchGroups.expanded)
+	state.hostTreeRows = state.appendHostTreeRows(state.hostTreeRows[:0], state.visible, &state.hostSearchGroups, state.hostsFlat(), state.hostFilterOn, state.hostFilter, state.hostSearchGroups.expanded)
 	state.rebuildHostSideRows()
 	state.hostsPanel.stale = true
 }
@@ -525,8 +524,11 @@ func (state *State) rebuildHostTreeRows() {
 // not listed; flat leaves the group headers out altogether. open says whether a
 // group shows what is inside it: the hosts page lists the groups it has open,
 // a dialog keeps its own.
-func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, words []string, flat, filterOn bool, filter string, open func(hostGroup) bool) []hostTreeRow {
-	filtering := len(words) != 0
+func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool) []hostTreeRow {
+	var words []string
+	if search != nil {
+		words = search.words
+	}
 	filterDepth := 0
 	if filterOn {
 		if index := state.hostGroupIndex(filter); index >= 0 {
@@ -545,10 +547,13 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, words 
 				matched++
 			}
 		}
-		explicit := group.Explicit && (!filtering || matchesSearchWords(strings.ToLower(group.Name), words))
+		if matched == 0 && search != nil && search.kind != connectionAll {
+			return
+		}
+		explicit := group.Explicit && (len(words) == 0 || matchesSearchWords(strings.ToLower(group.Name), words))
 		if !explicit {
 			for _, child := range state.hostGroups {
-				if child.Explicit && hostGroupWithin(child.Name, group.Name) && (!filtering || matchesSearchWords(strings.ToLower(child.Name), words)) {
+				if child.Explicit && hostGroupWithin(child.Name, group.Name) && (len(words) == 0 || matchesSearchWords(strings.ToLower(child.Name), words)) {
 					explicit = true
 					break
 				}
@@ -602,22 +607,32 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, words 
 // its matches, including those inside groups normally folded in the catalog.
 type hostSearchGroups struct {
 	query  string
+	words  []string
+	kind   hostConnectionType
 	folded map[string]bool
 }
 
-func (search *hostSearchGroups) setQuery(query string) []string {
+func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType) {
 	query = strings.TrimSpace(strings.ToLower(query))
-	if search.query != query {
-		search.query, search.folded = query, nil
+	if search.query != query || search.kind != kind {
+		search.query, search.kind, search.folded = query, kind, nil
+		search.words = strings.Fields(query)
 	}
-	return strings.Fields(query)
+}
+
+func (search *hostSearchGroups) matches(host Host) bool {
+	return search.kind.matches(host) && (len(search.words) == 0 || matchesHost(host, search.words))
 }
 
 func (search *hostSearchGroups) expanded(group hostGroup) bool {
-	if search.query == "" {
+	if !search.active() {
 		return group.Expanded
 	}
 	return !search.folded[group.Name]
+}
+
+func (search *hostSearchGroups) active() bool {
+	return search.query != "" || search.kind != connectionAll
 }
 
 func (state *State) toggleHostGroup(index int) {
@@ -629,7 +644,7 @@ func (state *State) toggleHostGroupForSearch(index int, search *hostSearchGroups
 		return
 	}
 	group := &state.hostGroups[index]
-	if search.query != "" {
+	if search.active() {
 		if search.folded == nil {
 			search.folded = make(map[string]bool)
 		}

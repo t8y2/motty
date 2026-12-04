@@ -666,6 +666,8 @@ func (state *State) pumpDesktop(session *Session) {
 		if !visible {
 			view.haltAI(desktopOutOfSight)
 			view.releaseInput()
+		} else if refresher, ok := view.session.(desktop.Refresher); ok && view.width > 0 && view.height > 0 {
+			_ = refresher.Refresh(desktop.Rect{X: 0, Y: 0, Width: view.width, Height: view.height})
 		}
 	}
 	view.session.Bells() // a bell has no sound to make here
@@ -1434,7 +1436,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	} else {
 		session.host.Clipboard = shared
 	}
-	session.reusePolicy = reusePolicyFor(session.host)
+	session.reusePolicy.clipboard = shared
 }
 
 // typeLoginPassword types the password of the system account the session's

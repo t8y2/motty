@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -28,6 +29,39 @@ func savePasteScreenshot(t *testing.T, preview *headless.Session, name string) {
 	}
 	if err := preview.Screenshot(filepath.Join(dir, name+".png")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPasteLineDelayQueueStaysWithTheOriginalTab(t *testing.T) {
+	state, first, second, view := openTwoLiveTabSession(t)
+	state.pasteLineDelayMS = 1000
+	now := time.Duration(0)
+	state.options.Now = func() time.Duration { return now }
+	session := &state.sessions[1] // The second tab is active.
+	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "one\ntwo\nthree"})
+	state.Click(hitPasteReviewLines)
+	firstTab := state.deck.Workspaces(nil)[0].ID
+	x, y := tabHitCenter(t, view, hitTabList.At(int(firstTab)))
+	if err := view.Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if state.activeSessionID != state.sessions[0].ID {
+		t.Fatal("the first tab did not become active")
+	}
+	state.pasteLineDelayMS = 25 // Subsequent pastes get the new preference.
+	for _, sample := range []struct {
+		at   time.Duration
+		want string
+	}{
+		{time.Second, "one\rtwo\r"},
+		{time.Second + 25*time.Millisecond, "one\rtwo\r"},
+		{2 * time.Second, "one\rtwo\rthree\r"},
+	} {
+		now = sample.at
+		state.Wake()
+		if first.typed() != "" || second.typed() != sample.want {
+			t.Fatalf("at %s first tab received %q, second received %q, want only %q on second", now, first.typed(), second.typed(), sample.want)
+		}
 	}
 }
 

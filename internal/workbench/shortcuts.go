@@ -594,6 +594,11 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
+	if !action.globalInTerminal() && state.terminalTakesShortcuts(event.Target) {
+		// Decline both the press and the release. The focused terminal encodes
+		// them according to the shell's keyboard protocol.
+		return gfx.EventResult{}
+	}
 	// The accept-suggestion key is terminal input, not an application action:
 	// the terminal's own key path matches it against a live suggestion, and
 	// every other context keeps the key. Returning unhandled here leaves text
@@ -605,18 +610,8 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// close-tab binding. Decline both the press and the release before shortcut
 	// routing consumes them; terminalKey encodes the program's keyboard mode.
 	if chord.Modifiers == gfx.ModifierControl && chord.Char == 'w' &&
-		action == shortcutCloseTab && state.modal == modalNone && state.terminalPage() {
-		_, target, embedded := state.decodePaneHit(event.Target)
-		if !embedded {
-			target = event.Target
-		}
-		session := state.terminalSession(target)
-		if session == nil {
-			session = state.terminalPageSession(target)
-		}
-		if session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended {
-			return gfx.EventResult{}
-		}
+		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
+		return gfx.EventResult{}
 	}
 	if state.notesOverlayOpen() {
 		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
@@ -760,6 +755,29 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return state.duplicateTerminal(event.Target)
 	}
 	return state.executeShortcut(action)
+}
+
+func (action shortcutAction) globalInTerminal() bool {
+	return action == shortcutCommandPalette || action == shortcutAppLock
+}
+
+func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
+	return state.terminalShortcutPriority && !state.terminalMenu.open && state.openMenuScroll() == nil &&
+		!state.notesOverlayOpen() && state.runningTerminalInput(target)
+}
+
+func (state *State) runningTerminalInput(target gfx.ID) bool {
+	if state.modal != modalNone || !state.terminalPage() || target.IsZero() {
+		return false
+	}
+	if _, local, embedded := state.decodePaneHit(target); embedded {
+		target = local
+	}
+	session := state.terminalSession(target)
+	if session == nil {
+		session = state.terminalPageSession(target)
+	}
+	return session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended
 }
 
 // shortcutTextInput includes native inputs owned by embedded presenters, whose

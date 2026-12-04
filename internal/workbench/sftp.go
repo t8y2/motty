@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"motty/internal/sftpclient"
@@ -274,6 +275,7 @@ type sftpView struct {
 	dialogError           string
 	dialogErrorSelection  ui.TextSelectionState // what the user selected of dialogError, to copy it
 	moveAfterRename       bool
+	keepRenameSelection   bool
 	moveTargetDir         string
 	panelDrag             sftpPanelDrag
 	deferredPanelListings [2]func()
@@ -592,6 +594,10 @@ func (state *State) clickSFTP(id gfx.ID) {
 		if err := state.copySFTPPaths(view.active(), view.local); err != nil {
 			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
 		}
+		return
+	}
+	if id == hitSFTPCopyCurrentPath {
+		state.copySFTPCurrentPath(view)
 		return
 	}
 	if id == hitSFTPCopyFiles {
@@ -1575,18 +1581,8 @@ func (state *State) downloadSFTP(view *sftpView) {
 		return
 	}
 	configuredDirectory := state.sftpDownloadDirectory
-	if directory, ok := state.ensureSFTPDownloadDirectory(view); ok {
-		requests := make([]sftpDownloadRequest, 0, len(selected))
-		for index := range selected {
-			requests = append(requests, sftpDownloadRequest{
-				view: view, remoteDir: view.path, entry: selected[index].entry,
-				localPath: filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
-			})
-		}
-		state.queueSFTPDownloads(view, requests)
-		return
-	}
-	if len(selected) == 1 && !selected[0].entry.IsDir() {
+	directory, configured := state.ensureSFTPDownloadDirectory(view)
+	if !configured && len(selected) == 1 && !selected[0].entry.IsDir() {
 		entry := selected[0].entry
 		name := selected[0].filenameLabel()
 		extension := strings.TrimPrefix(path.Ext(name), ".")
@@ -1602,21 +1598,52 @@ func (state *State) downloadSFTP(view *sftpView) {
 		state.queueSFTPDownload(view, entry, localPath)
 		return
 	}
-	localDirectory, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.SFTPDownloadDirectoryTitle})
-	if state.handleSFTPPickerError(view, err, state.messages.SFTPSaveCanceled) {
-		return
+	if !configured {
+		var err error
+		directory, err = state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.SFTPDownloadDirectoryTitle})
+		if state.handleSFTPPickerError(view, err, state.messages.SFTPSaveCanceled) {
+			return
+		}
+		if configuredDirectory != "" {
+			state.rememberSFTPDownloadDirectory(directory)
+		}
 	}
-	if configuredDirectory != "" {
-		state.rememberSFTPDownloadDirectory(localDirectory)
+	if state.sftpDownloadByHostDate {
+		var err error
+		directory, err = state.datedSFTPDownloadDirectory(view, directory)
+		if err != nil {
+			view.errorText = fmt.Sprintf(state.messages.Tools.FilesDownloadOrganizeFailedFmt, directory, err)
+			return
+		}
 	}
 	requests := make([]sftpDownloadRequest, 0, len(selected))
 	for index := range selected {
 		requests = append(requests, sftpDownloadRequest{
 			view: view, remoteDir: view.path, entry: selected[index].entry,
-			localPath: filepath.Join(localDirectory, safeLocalName(selected[index].filenameLabel())),
+			localPath: filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
 		})
 	}
 	state.queueSFTPDownloads(view, requests)
+}
+
+// datedSFTPDownloadDirectory uses the server this browser is connected to. A
+// saved host may already have been edited for its next connection.
+func (state *State) datedSFTPDownloadDirectory(view *sftpView, directory string) (string, error) {
+	session, _ := state.sftpSession(view)
+	if view.dedicated != nil && view.dedicated.ready {
+		session = &view.dedicated.session
+	}
+	if session == nil || session.endpoint.Host == "" {
+		return directory, errors.New(state.messages.SFTPUnavailable)
+	}
+	relative := filepath.Join(sftpclient.SafeLocalComponent(session.endpoint.Host), state.wallNow().Local().Format(time.DateOnly))
+	target := filepath.Join(directory, relative)
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return target, err
+	}
+	defer root.Close()
+	return target, root.MkdirAll(relative, 0o755)
 }
 
 func (state *State) ensureSFTPDownloadDirectory(view *sftpView) (string, bool) {
@@ -3163,6 +3190,7 @@ func (state *State) pumpSFTP(session *Session) {
 					state.fileOpenNotice(view.detached, state.messages.SFTPRename, state.formatSFTPError(result.Err), components.ToastError)
 				}
 				view.moveAfterRename = false
+				view.keepRenameSelection = false
 			}
 			if result.Operation == sftpclient.OperationList && result.ListID == 0 && view.abandonedPath != "" && result.Path == view.abandonedPath {
 				// The user canceled this navigation: keep the listing they are
@@ -3278,7 +3306,7 @@ func (state *State) pumpSFTP(session *Session) {
 				if wasMove {
 					view.refreshStatus = fmt.Sprintf(state.messages.SFTPMovedFmt, result.Path, result.Destination)
 				} else {
-					if path.Dir(result.Destination) == view.path {
+					if !view.keepRenameSelection && path.Dir(result.Destination) == view.path {
 						view.reveal = sftpReveal{dir: view.path, name: path.Base(result.Destination)}
 					}
 					state.fileOpenNotice(view.detached, state.messages.SFTPRename,
@@ -3286,7 +3314,13 @@ func (state *State) pumpSFTP(session *Session) {
 				}
 				view.moveAfterRename = false
 				view.moveTargetDir = ""
-				state.listSFTP(view, view.path)
+				if view.keepRenameSelection {
+					nav := state.beginSFTPNavigation(view, false, view.path, sftpNavigationRefresh, 0)
+					state.queueSFTPListing(view, view.path, nav)
+				} else {
+					state.listSFTP(view, view.path)
+				}
+				view.keepRenameSelection = false
 				if wasMove && view.detached != nil {
 					view.detached.refreshDirectoryTreeNode(false, view.path)
 					view.detached.refreshDirectoryTreeNode(false, targetDir)

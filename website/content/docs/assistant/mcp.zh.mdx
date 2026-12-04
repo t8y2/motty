@@ -12,9 +12,10 @@ HTTP MCP 服务器会把 Motty 中已打开的会话提供给 Claude Code 等外
 在 **设置 > MCP** 里打开 **允许外部代理（MCP）**。页面随后会显示地址和访问令牌，并
 提供复制客户端配置的按钮。重置令牌会断开所有客户端。
 
-地址默认是 `http://127.0.0.1:17890/mcp`。启用后 Motty 会记住实际使用的端口，重启、
-更新和新的配置目录都得到同一地址；只有这个端口被其他程序占用时才改用空闲端口，
-页面显示的始终是当前地址。
+HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的端口。需要固定端口时，在
+同一页填写端口，客户端配置会使用该端口。固定端口被占用时服务不会改用其他端口，
+页面会显示启动错误。自动模式优先使用 `17890`，被占用时会改用空闲端口。地址示例是
+`http://127.0.0.1:17890/mcp`。
 
 两种方式各自提供客户端选择、配置预览和复制按钮，选择会分别保存。HTTP 配置
 包含地址和令牌；独立服务配置则包含可执行文件与 `mcp-serve` 参数。
@@ -181,7 +182,7 @@ claude mcp add motty-hosts -- /path/to/motty mcp-serve
 | `sftp_read` | 按字节 `offset` 或 `tail: true` 读取，单次最多 256 KiB；返回实际字节数、下一偏移、EOF 和截断标记。 |
 | `sftp_stat` | 查询大小、类型、权限及修改时间，不跟随最后一级符号链接。 |
 | `sftp_checksum` | 流式计算普通文件的 `sha256` 或 `sha512`，不把文件内容放进模型上下文。 |
-| `sftp_upload`、`sftp_download` | 二进制安全的文件/目录传输；立即返回任务 ID，通过状态工具确认完成。需“全部允许”并配置 `--transfer-root` 后才会出现（见下文）。 |
+| `sftp_upload`、`sftp_download` | 传输文件或目录。可在同一服务中通过 `transfer_status` 查询进度，也可用 `wait: true` 在本次调用中取得最终结果。需要“全部允许”并授权本机目录。 |
 | `transfer_status` | 指定 `transfer_id` 查询，省略则列出本进程保留的任务。 |
 | `transfer_cancel` | 请求取消任务；继续查询，直到任务结束。同样需要 `--transfer-root`。 |
 
@@ -229,11 +230,15 @@ Windows 的参数数组示例（保留客户端原有的 `command` 和配置结�
 只允许根目录内的路径，拒绝路径中的本机符号链接。请使用自己控制的专用目录，不要让不可信进程
 在传输过程中替换目录或链接；该限制不是操作系统文件沙箱。
 
-上传调用示例：
+每次调用都启动新 `motty mcp-serve` 的客户端可以使用以下上传参数。
 
 ```json
-{"session":"<list_sessions 返回的主机 ID>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","existing":"fail"}
+{"session":"<list_sessions 返回的主机 ID>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","wait":true}
 ```
+
+上传和下载都支持 `"wait": true`，本次调用会返回最终状态和传输字节数。
+传输失败时，工具会返回错误和任务详情。取消等待中的调用或达到调用超时，都会取消这次传输。
+省略 `wait` 会立即返回已排队的任务 ID，可在同一服务中查询进度。
 
 目录需要 `recursive: true`；`remote_path`/`local_path` 指定完整目标，不是仅指定目标父目录。
 `existing` 默认为 `fail`，显式选择 `replace` 才覆盖；SFTP 可选 `resume`。

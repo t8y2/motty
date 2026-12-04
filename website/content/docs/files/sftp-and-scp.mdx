@@ -10,6 +10,11 @@ Open the file panel with **Command+Shift+S** (**Control+Shift+S** elsewhere).
 - A bounded transfer queue with resume, cancel and retry.
 - Rename, delete (a folder goes with everything in it), permissions and bookmarks. Permissions can be changed for a whole multi-selection; when a folder is selected, **Apply to all enclosed items** also changes its contents without following symbolic links. Before deleting, choose normal or force delete: normal stops at the first item it cannot delete (a folder may already be partly deleted), while force continues with the remaining items and treats items that no longer exist as deleted.
 
+Turn on **Settings → Files → Organize downloads by server and date** to save downloads under
+`server-address/YYYY-MM-DD` in the default or chosen download folder. For example, a file from
+`build.example` can land in `build.example/2026-12-04`. **Save As** uses the exact filename you
+choose. In the dual-pane browser, **F5** transfers directly to the other pane.
+
 Right-click a remote folder and choose **Compress…**. Enter an archive name ending in `.tar.gz`
 (the default), `.tgz` or `.zip`. Compression runs on the server and does not replace an existing destination.
 Archives can be extracted into a new folder. The server needs the corresponding `tar`, `gzip`, `zip` or

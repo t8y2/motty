@@ -667,9 +667,11 @@ func (state *State) bindAIInputFields() {
 	cfg.inputBound = true
 	cfg.modelSearch.Restrict(printableLine, 200)
 	cfg.modelInput.Restrict(modelNameRune, 200)
-	cfg.stepsInput.Restrict(stepDigit, 3)
+	cfg.stepsInput.Restrict(decimalDigit, 3)
+	cfg.mcpPortInput.Restrict(decimalDigit, 5)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
+	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
 	// before the first paint) keeps what it selected.
@@ -733,6 +735,24 @@ func (state *State) declareAIStepsField(c ui.C) ui.Box {
 	}
 	return ui.TextField(c, &cfg.stepsField, state.messages.AISettings.MaxSteps, "", ui.WithID(hitAISetStepsValue)).
 		Size(aiStepsValueWidth, 32)
+}
+
+func (state *State) declareAIMCPPortField(c ui.C) ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.mcpPortEditing {
+		stored := ""
+		if port := state.ai.settings.mcpPort; port != 0 {
+			stored = strconv.Itoa(port)
+		}
+		if cfg.mcpPortInput.String() != stored {
+			cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: cfg.mcpPortInput.RuneCount()})
+			cfg.mcpPortInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(c, &cfg.mcpPortField, m.MCPPortAutomatic, m.MCPPort, ui.WithID(hitAISetMCPPort)).
+		Size(96, 32)
 }
 
 func (state *State) paintAIBehaviour(page *settingsPage) {
@@ -801,13 +821,21 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		page.aiFrameFor(hitAISetMCPEnabled, settingsRowHeight, m.MCPEnable, m.MCPEnableDesc, pal.muted, func() {
 			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
 		})
+		page.mcpFrame(m.MCPPort, m.MCPPortDesc, pal.muted, func() {
+			state.declareAIMCPPortField(c)
+		})
 		mode := settings.mcpMode
 		settingsChoiceRow(page, m.MCPMode, m.MCPModeDesc, &mode, aiMCPModeChoices[:], state.aiMCPModeLabel,
 			func() { state.applyAIMCPMode(mode) }, nil)
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
-		page.mcpFrame(m.MCPEndpoint, endpoint, pal.muted, func() {
+		endpointColor := pal.muted
+		if settings.mcpEnabled && state.ai.mcpError != "" {
+			endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)
+			endpointColor = pal.danger
+		}
+		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
 		})
 		page.mcpFrame(m.MCPToken, description, color, func() {

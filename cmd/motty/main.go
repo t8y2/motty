@@ -106,6 +106,8 @@ func main() {
 	var firstLocal *workbench.LocalTerminalLaunch
 	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
 		firstLocal = &request
+	} else if request, ok := workbench.ParseDirectoryLaunch(args); ok {
+		firstLocal = &request
 	} else if len(args) > 0 {
 		windows.launch(args)
 	}
