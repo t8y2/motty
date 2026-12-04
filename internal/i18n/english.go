@@ -2134,8 +2134,6 @@ var englishTools = ToolsMessages{
 	SnippetErrorName:          "Give the snippet a name.",
 	SnippetErrorCommand:       "Enter the command to send.",
 	SnippetErrorTooLong:       "This command is too long to save. Shorten it and try again.",
-	SnippetErrorTooMany:       "There are already as many snippets as can be kept. Delete one first.",
-	SnippetDroppedFmt:         "%d snippets were not loaded: a workspace keeps %d, and the saved list held more.",
 	SnippetSave:               "Save",
 	SnippetPaletteFmt:         "Snippet: %s",
 	StatusSnippetSentFmt:      "Sent “%s” to “%s”.",
