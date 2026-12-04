@@ -4296,7 +4296,7 @@ func (state *State) declarePasswordBody(c ui.C) {
 				row.Children(func() {
 					state.passwordInputs[index].declare(c, state, &state.passwordFields[index], dialogFieldSpec{
 						ID: hitPasswordFields.At(index + 1), Label: label, Secret: question.Secret,
-						Invalid: state.passwordError != "", Height: 62, RestartCaretOnFocus: true,
+						Invalid: state.passwordError != "", Height: 62,
 					})
 				})
 				continue
@@ -4329,7 +4329,7 @@ func (state *State) declarePasswordBody(c ui.C) {
 				ctrlH := c.Theme().Metrics.ControlHeight
 				state.passwordInputs[index].declare(c, state, &state.passwordFields[index], dialogFieldSpec{
 					ID: hitPasswordFields.At(index + 1), Label: label, Secret: question.Secret,
-					Invalid: state.passwordError != "", Height: 62, RestartCaretOnFocus: true,
+					Invalid: state.passwordError != "", Height: 62,
 					Anchor: &state.passwordCredentialAnchor,
 					Trailing: func() {
 						ui.Button(c, state.messages.Credentials.FieldSource).Outline().Icon(lucideIcons[iconChevronDown]).IconOnly().Size(ctrlH, ctrlH).Hit(hitPasswordCredential, state.messages.Credentials.FieldSource)
