@@ -117,10 +117,8 @@ Windows のビルドは、証明書が設定されている場合に署名され
 パッケージマネージャーを使う場合：
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-Homebrew から先に tap を信頼するよう求められた場合は、一度だけ `brew trust t8y2/tap` を実行してください。
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
