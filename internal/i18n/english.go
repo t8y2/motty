@@ -2628,6 +2628,7 @@ var englishTools = ToolsMessages{
 	CompressTitle:                   "Compress",
 	CompressDescriptionFmt:          "Compress %s on the server as .tar.gz or .zip, without replacing an existing archive.",
 	CompressName:                    "Archive name",
+	CompressFormat:                  "Archive format",
 	CompressConfirm:                 "Compress",
 	CompressErrorName:               "Enter a filename ending in .tar.gz, .tgz or .zip, without slashes.",
 	CompressRunningFmt:              "Compressing %s…",

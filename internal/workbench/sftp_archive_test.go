@@ -107,6 +107,45 @@ func TestRemoteSelectionCompressesTogetherOnTheServer(t *testing.T) {
 	}
 }
 
+func TestSFTPCompressFormatKeepsTheEditedName(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	view := session.files
+	view.selectRow(sftpRowIndex(t, view, "notes.txt"), 0)
+	view.selectRow(sftpRowIndex(t, view, "docs"), gfx.ModifierMeta)
+	state.Click(hitSFTPCompress)
+	clickHostChoice(t, state, "ZIP")
+	if got := view.dialogEditor.String(); got != "test.zip" {
+		t.Fatalf("switching the suggested archive to ZIP named it %q", got)
+	}
+	for _, tc := range []struct{ name, format, want string }{
+		{"日志.周报.TGZ", "tar.gz", "日志.周报.TGZ"},
+		{"日志.周报.TGZ", "ZIP", "日志.周报.zip"},
+		{"日志.周报.ZIP", "tar.gz", "日志.周报.tar.gz"},
+		{"report.v2", "ZIP", "report.v2.zip"},
+		{"報告.TAR.GZ ", "ZIP", "報告.zip "},
+	} {
+		view.dialogEditor.SetSelection(text.Range{End: view.dialogEditor.RuneCount()})
+		view.dialogEditor.Insert(tc.name)
+		clickHostChoice(t, state, tc.format)
+		if got := view.dialogEditor.String(); got != tc.want {
+			t.Fatalf("choosing %s for %q produced %q, want %q", tc.format, tc.name, got, tc.want)
+		}
+	}
+	var command string
+	fake.mu.Lock()
+	fake.runCommand = func(_ context.Context, cmd string, _ int) ([]byte, error) {
+		command = cmd
+		return nil, nil
+	}
+	fake.mu.Unlock()
+	state.Click(hitSFTPDialogSubmit)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && !view.extracting })
+	if !strings.Contains(command, "zip -qr") || !strings.Contains(command, "'/home/test/報告.zip'") ||
+		!strings.Contains(command, "'docs'") || !strings.Contains(command, "'notes.txt'") {
+		t.Fatalf("compressed selection using %s", command)
+	}
+}
+
 func TestRemoteFileContextMenuCompresses(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files

@@ -261,6 +261,7 @@ type sftpView struct {
 	dialogEntries         []sftpclient.Entry
 	chmodRecursive        bool
 	extractIntoCurrent    bool
+	compressFormat        string // the choice control mirrors the archive name
 	deleteMethod          sftpDeleteMethod
 	deleteRemaining       []sftpclient.Entry
 	deleteCompleted       int

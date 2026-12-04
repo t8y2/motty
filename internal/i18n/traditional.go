@@ -2628,6 +2628,7 @@ var traditionalTools = ToolsMessages{
 	CompressTitle:                   "壓縮",
 	CompressDescriptionFmt:          "在伺服器上壓縮 %s，支援 .tar.gz 和 .zip，不覆蓋已有壓縮包。",
 	CompressName:                    "壓縮包名稱",
+	CompressFormat:                  "壓縮格式",
 	CompressConfirm:                 "壓縮",
 	CompressErrorName:               "請輸入以 .tar.gz、.tgz 或 .zip 結尾且不含斜槓的檔名。",
 	CompressRunningFmt:              "正在壓縮 %s…",
