@@ -776,6 +776,7 @@ var EnglishMessages = Messages{
 	MenuCloseTabsToRight:           "Close Tabs to the Right",
 	MenuCloseTabsBelow:             "Close Tabs Below",
 	MenuDuplicateTab:               "Duplicate Tab",
+	MenuDuplicateTerminal:          "Duplicate Current Terminal",
 	MenuOpenSSHBrowser:             "Open Browser via SSH",
 	MenuCloseSSHBrowser:            "Close SSH Browser",
 	SSHBrowserNotFound:             "Install Chrome, Edge, or Chromium to browse through this SSH connection.",

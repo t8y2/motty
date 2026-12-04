@@ -776,6 +776,7 @@ var ChineseMessages = Messages{
 	MenuCloseTabsToRight:           "关闭右侧标签页",
 	MenuCloseTabsBelow:             "关闭下方标签页",
 	MenuDuplicateTab:               "复制标签页",
+	MenuDuplicateTerminal:          "复制当前终端",
 	MenuOpenSSHBrowser:             "通过 SSH 打开浏览器",
 	MenuCloseSSHBrowser:            "关闭 SSH 浏览器",
 	SSHBrowserNotFound:             "请安装 Chrome、Edge 或 Chromium，以通过此 SSH 连接浏览网页。",

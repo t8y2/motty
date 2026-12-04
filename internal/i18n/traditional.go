@@ -776,6 +776,7 @@ var TraditionalMessages = Messages{
 	MenuCloseTabsToRight:           "關閉右側分頁",
 	MenuCloseTabsBelow:             "關閉下方分頁",
 	MenuDuplicateTab:               "複製分頁",
+	MenuDuplicateTerminal:          "複製目前終端機",
 	MenuOpenSSHBrowser:             "透過 SSH 開啟瀏覽器",
 	MenuCloseSSHBrowser:            "關閉 SSH 瀏覽器",
 	SSHBrowserNotFound:             "請安裝 Chrome、Edge 或 Chromium，以透過此 SSH 連線瀏覽網頁。",

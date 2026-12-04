@@ -158,15 +158,16 @@ func TestTabMenuPlacesConnectionCopiesBelowDuplicate(t *testing.T) {
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	duplicate, duplicateOK := menuHit(&canvas, state, hitTabMenuDuplicate)
+	terminal, terminalOK := menuHit(&canvas, state, hitTabMenuDuplicateTerminal)
 	host, hostOK := menuHit(&canvas, state, hitTabMenuCopyHost)
 	address, addressOK := menuHit(&canvas, state, hitTabMenuCopyAddress)
 	name, nameOK := menuHit(&canvas, state, hitTabMenuCopyName)
 	copyInfo, copyInfoOK := menuHit(&canvas, state, hitTabMenuCopyInfo)
-	if !duplicateOK || !hostOK || !addressOK || !nameOK || !copyInfoOK {
-		t.Fatalf("menu items: duplicate=%v host=%v address=%v name=%v copyInfo=%v", duplicateOK, hostOK, addressOK, nameOK, copyInfoOK)
+	if !duplicateOK || !terminalOK || !hostOK || !addressOK || !nameOK || !copyInfoOK {
+		t.Fatalf("menu items: duplicate=%v terminal=%v host=%v address=%v name=%v copyInfo=%v", duplicateOK, terminalOK, hostOK, addressOK, nameOK, copyInfoOK)
 	}
-	if !(duplicate.Bounds.Y < host.Bounds.Y && host.Bounds.Y < address.Bounds.Y && address.Bounds.Y < name.Bounds.Y && name.Bounds.Y < copyInfo.Bounds.Y) {
-		t.Fatalf("row order duplicate=%+v host=%+v address=%+v name=%+v copyInfo=%+v", duplicate.Bounds, host.Bounds, address.Bounds, name.Bounds, copyInfo.Bounds)
+	if !(duplicate.Bounds.Y < terminal.Bounds.Y && terminal.Bounds.Y < host.Bounds.Y && host.Bounds.Y < address.Bounds.Y && address.Bounds.Y < name.Bounds.Y && name.Bounds.Y < copyInfo.Bounds.Y) {
+		t.Fatalf("row order duplicate=%+v terminal=%+v host=%+v address=%+v name=%+v copyInfo=%+v", duplicate.Bounds, terminal.Bounds, host.Bounds, address.Bounds, name.Bounds, copyInfo.Bounds)
 	}
 }
 
@@ -175,7 +176,7 @@ func TestTabMenuDisablesConnectionCopyOnAnEmptyTab(t *testing.T) {
 	rightClickTab(state, hitTabList.At(int(tabs[0])))
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	for _, id := range []gfx.ID{hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuEditHost} {
+	for _, id := range []gfx.ID{hitTabMenuDuplicateTerminal, hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuEditHost} {
 		if hit, ok := hitByID(&canvas, id); !ok || !hit.Disabled {
 			t.Fatalf("item %d: found=%v disabled=%v, want disabled", id, ok, hit.Disabled)
 		}
@@ -237,6 +238,53 @@ func TestTabMenuDuplicateOpensAnIndependentSessionForTheSameHost(t *testing.T) {
 	}
 	if state.deck.ActiveWorkspace() == originalWorkspace || state.activeSessionID != duplicate.ID {
 		t.Fatalf("active workspace/session = %d/%d, want the duplicate %d", state.deck.ActiveWorkspace(), state.activeSessionID, duplicate.ID)
+	}
+}
+
+func TestTabMenuDuplicateTerminalSharesTheCurrentConnection(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	workspace := state.deck.ActiveWorkspace()
+	state.newHostSession(state.hosts[1])
+	dialsBefore := len(world.conns)
+	rightClickTab(state, hitTabList.At(int(workspace)))
+
+	chooseMenu(t, state, hitTabMenuDuplicateTerminal)
+
+	if state.deck.ActiveWorkspace() != workspace || len(state.deck.Panes(workspace, nil)) != 2 || len(state.sessions) != 3 {
+		t.Fatalf("duplicate terminal: workspace=%d panes=%d sessions=%d", state.deck.ActiveWorkspace(), len(state.deck.Panes(workspace, nil)), len(state.sessions))
+	}
+	copied, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !copied.shared || copied.splitFrom != state.sessions[0].ID || copied.term == state.sessions[0].term {
+		t.Fatalf("copied session = %+v, source = %+v", copied, state.sessions[0])
+	}
+	if len(world.conns) != dialsBefore || len(world.shared) != 1 {
+		t.Fatalf("dials=%d shares=%d, want the existing transport reused", len(world.conns), len(world.shared))
+	}
+
+	// Duplicate Tab remains a new independent transport, so a bastion presents
+	// its asset menu again instead of inheriting the source terminal's asset.
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	chooseMenu(t, state, hitTabMenuDuplicate)
+	if state.deck.ActiveWorkspace() == workspace || len(world.conns) != dialsBefore+1 || len(world.shared) != 1 {
+		t.Fatalf("duplicate tab: workspace=%d dials=%d shares=%d", state.deck.ActiveWorkspace(), len(world.conns), len(world.shared))
+	}
+}
+
+func TestTabMenuDuplicateTerminalHonorsDisabledConnectionSharing(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	state.setShareConnections(shareConnectionsOff)
+	world.connectFirst(t, state)
+	workspace := state.deck.ActiveWorkspace()
+	rightClickTab(state, hitTabList.At(int(workspace)))
+
+	chooseMenu(t, state, hitTabMenuDuplicateTerminal)
+
+	copied, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || copied.shared || len(world.conns) != 2 || len(world.shared) != 0 {
+		t.Fatalf("copied shared=%v dials=%d shares=%d, want an independent dial", copied.shared, len(world.conns), len(world.shared))
 	}
 }
 
