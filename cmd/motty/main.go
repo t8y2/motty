@@ -234,6 +234,16 @@ func newTray(application *app.Application) *tray {
 	return &tray{list: workbench.NewTray(func() { windows.quitWithDocuments(application.Quit) }), icon: workbench.AppIcon()}
 }
 
+// statusTooltip returns the text to use for the status item. AppKit can leave
+// its tooltip window on screen after the pointer leaves the item, so macOS uses
+// no tooltip at all. Other platforms still show the product and version.
+func statusTooltip(goos, tooltip string) string {
+	if goos == "darwin" {
+		return ""
+	}
+	return tooltip
+}
+
 // show puts the icon in the status area. Without one, a desktop with no
 // StatusNotifier host, the application simply has no tray. It is safe to call
 // more than once.
@@ -241,12 +251,12 @@ func (status *tray) show(application *app.Application) {
 	if status == nil || status.item != nil {
 		return
 	}
-	// The icon is named from the start: the shell shows this text as soon as the
-	// pointer rests on it, which can be before the first window wake updates it.
+	// The icon is named from the start on platforms that show the text: the shell
+	// can display it before the first window wake updates it.
 	tooltip, _ := status.list.Tooltip()
 	item, err := application.AddStatusItem(app.StatusItemConfig{
 		Icon:    status.icon.StatusIcon(64),
-		Tooltip: tooltip,
+		Tooltip: statusTooltip(runtime.GOOS, tooltip),
 		// The system's menu, built when it opens. Where a desktop reports a
 		// primary press as an activation instead (a Linux tray), it brings the
 		// window back.
@@ -374,7 +384,7 @@ func (status *tray) refresh() {
 	if !status.hasStatusArea() {
 		return
 	}
-	if text, changed := status.list.Tooltip(); changed {
+	if text, changed := status.list.Tooltip(); changed && runtime.GOOS != "darwin" {
 		status.item.SetTooltip(text)
 	}
 }
