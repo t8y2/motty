@@ -56,7 +56,7 @@ const (
 	iconFolderOpen
 	iconActivity
 	// iconGauge is the resource monitor's own glyph: the speedometer that says
-	// performance, where iconActivity is the pulse of latency and live traffic.
+	// performance, where iconActivity is the pulse of live traffic.
 	iconGauge
 	iconRecord
 	iconRecordStop
@@ -148,6 +148,8 @@ const (
 	iconPanelsTopLeft
 	// iconTerminalEncoding is the terminal character encoding switch glyph (文 ⇄ A).
 	iconTerminalEncoding
+	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
+	iconLatency
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3230,6 +3232,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPNewFile:         icons.SftpNewFile,
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
 	iconTerminalEncoding:    icons.TerminalEncoding,
+	iconLatency:             icons.Latency,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
