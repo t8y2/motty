@@ -254,6 +254,22 @@ type connection struct {
 	explicitProtocol bool
 }
 
+// targetNamesHost reports whether a typed target names this saved host: the same
+// protocol at the same endpoint under the same login. Text that named no
+// protocol may also name a saved host of another protocol at the endpoint, which
+// is what targetNamesEndpoint answers.
+func targetNamesHost(host Host, parsed connection) bool {
+	return host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
+		(parsed.user == "" || parsed.user == host.User)
+}
+
+// targetNamesEndpoint is targetNamesHost without the protocol: what text that
+// named none may name.
+func targetNamesEndpoint(host Host, parsed connection) bool {
+	return strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
+		(parsed.user == "" || parsed.user == host.User)
+}
+
 // parseConnection is parseTarget that also understands Telnet, remote desktops
 // and the links a bastion's "open with Xshell / Xftp" buttons emit:
 //
