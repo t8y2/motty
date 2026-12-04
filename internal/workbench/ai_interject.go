@@ -84,6 +84,13 @@ func (state *State) aiCanSteer(run *aiRun, question string) bool {
 			return false
 		}
 	}
+	// Even a mention beyond the next question's limit adds context a steer
+	// cannot carry. Do not let clipping hide a connection outside this run.
+	for _, id := range findMentions(question, state.mentionNames(nil)) {
+		if !runHasSession(run, sessionHandle(id)) {
+			return false
+		}
+	}
 	return len(state.aiNoteReferences(question)) == 0
 }
 

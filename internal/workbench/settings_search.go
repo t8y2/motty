@@ -346,6 +346,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAssistant, ai.ModelsTitle, "")
 	group(settingsAssistant, ai.BehaviourTitle, ai.AutoRun, ai.AutoRunDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.MaxSteps, ai.MaxStepsDesc)
+	group(settingsAssistant, ai.BehaviourTitle, ai.TargetLimit, ai.TargetLimitDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.ContextLines, ai.ContextLinesDesc)
 	group(settingsAssistant, ai.BehaviourTitle, ai.SendKey, "")
 	group(settingsAssistant, ai.BehaviourTitle, ai.Redact, ai.RedactDesc)

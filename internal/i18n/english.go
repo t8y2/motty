@@ -1864,6 +1864,8 @@ var englishAISettings = AISettingsMessages{
 	RiskHigh:                "High",
 	MaxSteps:                "Maximum steps",
 	MaxStepsDesc:            "How many tool calls the agent may make for one question.",
+	TargetLimit:             "Connection limit",
+	TargetLimitDesc:         "Maximum connections per question, including the default connection, selected connections and @mentions (1–64).",
 	ContextLines:            "Terminal context",
 	ContextLinesDesc:        "Lines of the visible terminal sent with a question in Ask mode.",
 	AttachmentTextLimit:     "Text attachment limit",
