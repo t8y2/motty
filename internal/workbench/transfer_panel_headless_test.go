@@ -133,7 +133,7 @@ func TestTransferConflictQuickDialogUploadsAcrossSurfaces(t *testing.T) {
 				}
 				for _, row := range [][2]string{
 					{m.Local, m.Remote},
-					{fmt.Sprintf("%d B", len(replacement)), fmt.Sprintf("%d B", existing.Size())},
+					{formatBytes(int64(len(replacement))), formatBytes(existing.Size())},
 					{localModified.Format(time.DateTime), existing.ModTime().Local().Format(time.DateTime)},
 				} {
 					local, hasLocal := dialogText[row[0]]

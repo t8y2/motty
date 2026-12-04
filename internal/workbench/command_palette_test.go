@@ -585,8 +585,8 @@ func paletteLists(state *State, label string) bool {
 
 func commandPaletteRow(t testing.TB, state *State, target gfx.ID) int {
 	t.Helper()
-	for row, entry := range state.commandPalette.entries {
-		if entry.target == target {
+	for row, index := range state.commandPalette.visible {
+		if state.commandPalette.entries[index].target == target {
 			return row
 		}
 	}
@@ -758,12 +758,25 @@ func TestCommandPaletteNewHostFallbackCarriesTheTypedLogin(t *testing.T) {
 // that already names a saved endpoint: that text means the host, not a new one.
 func TestCommandPaletteNewHostFallbackYieldsToASavedHost(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.hosts = append(state.hosts, Host{ID: 1, Label: "prod", Address: "10.2.3.4", Port: 2202, Protocol: protocolSSH})
+	state.hosts = append(state.hosts, Host{ID: 99, Label: "prod", Address: "10.2.3.4", Port: 2202, Protocol: protocolSSH})
 	state.Click(hitCommandPalette)
 	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
 	state.refreshCommandPalette()
-	if got := len(state.commandPalette.visible); got != 0 {
-		t.Fatalf("visible rows = %d, want none: the endpoint is already saved", got)
+	if state.commandPalette.fallbackShown {
+		t.Fatal("new host fallback was shown for a saved endpoint")
+	}
+	if got := len(state.commandPalette.visible); got != 1 {
+		t.Fatalf("visible rows = %d, want 1 saved host row", got)
+	}
+	entry := state.commandPalette.entries[state.commandPalette.visible[0]]
+	if entry.newHost || entry.target != hitConnectPickList.At(99) {
+		t.Fatalf("visible entry = %+v, want saved host connect entry", entry)
+	}
+	// A scheme-qualified query that matches no saved host row still yields to the
+	// saved endpoint rather than offering a New Host fallback.
+	setCommandPaletteQuery(state, "ssh://10.2.3.4:2202")
+	if state.commandPalette.fallbackShown || len(state.commandPalette.visible) != 0 {
+		t.Fatalf("scheme query fallbackShown=%v visible=%d, want false/0", state.commandPalette.fallbackShown, len(state.commandPalette.visible))
 	}
 }
 

@@ -3454,12 +3454,6 @@ func (state *State) declareHostDialog(c ui.C) {
 	}
 	form := &state.editor.form
 	form.count = 0
-	if form.lastError != state.dialogError {
-		form.lastError = state.dialogError
-		if state.hostErrorInBody() {
-			form.offset = state.hostFormHeight()
-		}
-	}
 	// Not a menu: a press on the dimmed area beside the form does nothing, so a
 	// half-filled form is not lost by a click beside it. Escape, the close button
 	// and Cancel still cancel it.
@@ -3600,6 +3594,12 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 			ScrollbarLabels(state.chrome.hostDialogTitle, "")
 		form.pageScroll = scroller.ScrollState()
 		form.scroller = scroller
+		if form.lastError != state.dialogError {
+			form.lastError = state.dialogError
+			if state.hostErrorInBody() {
+				form.pageScroll.ScrollToEnd()
+			}
+		}
 		scroller.Draw(chrome.hostFormViewportDraw)
 		scroller.Children(func() {
 			content := ui.Column(c).FillWidth().MinHeight(state.hostFormHeight()).PadSides(2, 4, 0, 4)
@@ -4151,8 +4151,14 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 	return icons.Server
 }
 
+var cachedHostIconChoices = buildHostIconChoices()
+
 // hostIconChoices are the icons the list offers, in order.
 func hostIconChoices() []hostIcon {
+	return cachedHostIconChoices
+}
+
+func buildHostIconChoices() []hostIcon {
 	choices := make([]hostIcon, 0, 1+len(hostSystemChoices)+6)
 	choices = append(choices, hostIconAuto)
 	for _, choice := range hostSystemChoices {

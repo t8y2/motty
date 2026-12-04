@@ -51,7 +51,7 @@ func TestDuplicateTerminalFourColumnManagedLayoutRestores(t *testing.T) {
 	workspace := state.deck.ActiveWorkspace()
 	state.managedWorkspaceLayouts[workspace] = layoutcore.GridSpec(1)
 	state.temporaryWorkspaceLayouts[workspace] = layoutcore.GridSpec(1)
-	for count := 2; count <= layoutcore.MaxPanes; count++ {
+	for count := 2; count <= state.workspacePanes(); count++ {
 		state.duplicateTerminal(terminalTestHitByID(state, state.activeSessionID))
 		if len(state.deck.Panes(workspace, nil)) != count {
 			t.Fatalf("duplicate did not reach %d panes", count)
