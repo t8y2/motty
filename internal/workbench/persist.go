@@ -162,6 +162,7 @@ type savedState struct {
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
 	SFTPPanelAutoOpen         bool         `json:"sftp_panel_auto_open,omitempty"`
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
+	SFTPDownloadByHostDate    bool         `json:"sftp_download_by_host_date,omitempty"`
 	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
 	SFTPRenameOnClick         bool         `json:"sftp_rename_on_click,omitempty"`
@@ -734,6 +735,7 @@ func (state *State) snapshot() savedState {
 		FilePreviewMB:              state.filePreviewMB,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
+		SFTPDownloadByHostDate:     state.sftpDownloadByHostDate,
 		SFTPTransferFilter:         state.transfers.filter,
 		DefaultEditor:              string(state.defaultEditor),
 		CustomEditorPath:           state.customEditorPath,

@@ -14,6 +14,7 @@ func TestFilePanelDisplayChoicesSyncToAnotherComputer(t *testing.T) {
 	source.sftpWindowOrder = sftpRemoteLeft
 	source.sftpOpenMode = sftpOpenTab
 	source.sftpDirectoryTree = true
+	source.sftpDownloadByHostDate = true
 	source.sftpRenameOnClick = true
 	source.sftpShowHidden = false
 	source.sftpLocalShowHidden = true
@@ -47,5 +48,8 @@ func TestFilePanelDisplayChoicesSyncToAnotherComputer(t *testing.T) {
 	}
 	if target.sftpDownloadDirectory != targetDownloads {
 		t.Fatalf("a download folder named by another computer replaced this one: %q", target.sftpDownloadDirectory)
+	}
+	if !target.sftpDownloadByHostDate {
+		t.Fatal("the download organization preference did not reach the other computer")
 	}
 }
