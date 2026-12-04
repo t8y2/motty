@@ -24,6 +24,7 @@ import (
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
 	"motty/internal/i18n"
+	"motty/internal/otp"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
@@ -806,9 +807,9 @@ func (b *agentBackend) Remove(ctx context.Context, args tools.SFTPRemoveArgs) er
 }
 
 // dial connects to a host and answers every question the connection asks from
-// the vault. It never asks a person: an unknown host key, a password that is not
-// saved, a one-time code or a locked vault ends the attempt with a message that
-// says what to do in Motty.
+// the vault. It never asks a person: an unknown host key, a password or
+// one-time code that is not saved, or a locked vault ends the attempt with a
+// message that says what to do in Motty.
 func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, error) {
 	secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore)
 	if err != nil {
@@ -851,6 +852,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	limit := time.NewTimer(agentDialLimit)
 	defer limit.Stop()
 	var answered uint64
+	var otpSent bool
 	for {
 		status := conn.Status()
 		switch status.Phase {
@@ -862,7 +864,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 		}
 		if status.Version != answered {
 			answered = status.Version
-			if err := b.answerAgentPrompt(conn, host, status, secrets); err != nil {
+			if err := b.answerAgentPrompt(conn, host, status, secrets, &otpSent); err != nil {
 				conn.Cancel()
 				return nil, fmt.Errorf("%s: %w", host.Label, err)
 			}
@@ -881,8 +883,9 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 }
 
 // answerAgentPrompt answers what the connection waits on, from the vault, or
-// returns why it cannot.
-func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *vault.Vault) error {
+// returns why it cannot. otpSent marks whether a one-time code has already been
+// submitted for this connection, so a refused code is never tried again.
+func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *vault.Vault, otpSent *bool) error {
 	lookup := func(name string) (string, error) {
 		if secrets == nil || secrets.Len() == 0 {
 			return "", nil // nothing saved: do not ask the system's store for a key
@@ -907,13 +910,36 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 			status.HostKey.Fingerprint, status.HostKey.Type, status.HostKey.Address)
 	case sshconn.PhasePasswordPrompt:
 		who := formatEndpoint(status.Endpoint)
+		catalog := b.snapshot()
+		if isOTPQuestion(status.Questions) {
+			if *otpSent {
+				return fmt.Errorf("the one-time code for %s was refused; check its saved secret in Motty", who)
+			}
+			name := hostSecretName(catalog.secretOwner(host, status.Endpoint, status.EndpointRole), hostOTPPart)
+			secret, err := lookup(name)
+			if err != nil {
+				return err
+			}
+			if secret == "" {
+				return fmt.Errorf("no one-time code secret is saved for %s; save one in Motty, or sign in another way", who)
+			}
+			parsed, err := otp.Parse(secret)
+			if err != nil {
+				return fmt.Errorf("the saved one-time code secret for %s is unusable; replace it in Motty", who)
+			}
+			conn.SubmitPassword(parsed.Code(time.Now()))
+			*otpSent = true
+			if parsed.Kind == otp.HOTP && secrets != nil {
+				_ = secrets.Set(name, parsed.Next().String())
+			}
+			return nil
+		}
 		if status.Attempt > 1 {
 			return fmt.Errorf("the saved password for %s was refused; update it in Motty", who)
 		}
 		if !isPasswordQuestion(status.Questions) {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
-		catalog := b.snapshot()
 		password, err := lookup(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
 		if err != nil {
 			return err
