@@ -796,10 +796,12 @@ func (worker *Worker) SaveText(remotePath, value string, revision Revision, utf8
 func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	var keepBothBase string
 	if next.policy == ExistingKeepBoth {
-		if next.operation != OperationUpload || next.recursive {
+		if (next.operation != OperationUpload && next.operation != OperationRemoteCopy) || next.recursive {
 			return 0, false
 		}
-		keepBothBase = next.remote
+		if next.operation == OperationUpload {
+			keepBothBase = next.remote
+		}
 	}
 	worker.mu.Lock()
 	// Every transfer asked for is kept: a selection may queue any number of
@@ -1304,11 +1306,14 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 		policy = ExistingKeepBoth
 	}
 	if policy == ExistingKeepBoth {
-		if record.request.operation != OperationUpload || record.request.recursive || (!record.conflict && record.snapshot.keepBothBase == "") {
+		if (record.request.operation != OperationUpload && record.request.operation != OperationRemoteCopy) ||
+			record.request.recursive || (!record.conflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
 			worker.mu.Unlock()
 			return false
 		}
-		record.snapshot.keepBothBase = record.request.remote
+		if record.request.operation == OperationUpload {
+			record.snapshot.keepBothBase = record.request.remote
+		}
 	} else if record.snapshot.keepBothBase != "" {
 		record.request.remote = record.snapshot.Destination
 		record.snapshot.keepBothBase = ""
@@ -3474,7 +3479,16 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 				continue
 			}
 			if item.link != "" {
-				if err := putRemoteLink(client, targetPath, item.link, next.policy); err != nil {
+				linkPolicy := next.policy
+				if linkPolicy == ExistingKeepBoth {
+					candidate, candidateErr := nextRemoteFreeName(client, targetPath)
+					if candidateErr != nil {
+						return files, bytes, resumed, candidateErr
+					}
+					targetPath = candidate
+					linkPolicy = ExistingFail
+				}
+				if err := putRemoteLink(client, targetPath, item.link, linkPolicy); err != nil {
 					return files, bytes, resumed, err
 				}
 				continue
@@ -3490,12 +3504,22 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 				details.start(files)
 				worker.changed()
 			}
-			written, continued, copyErr := worker.uploadStream(client, open, info, sourcePath, targetPath, next.policy, generation, next.id, 0, sink)
+			uploadPath := targetPath
+			uploadPolicy := next.policy
+			if uploadPolicy == ExistingKeepBoth {
+				candidate, candidateErr := nextRemoteFreeName(client, uploadPath)
+				if candidateErr != nil {
+					return files, bytes, resumed, candidateErr
+				}
+				uploadPath = candidate
+				uploadPolicy = ExistingFail
+			}
+			written, continued, copyErr := worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink)
 			copyErr = worker.retryOverlapped(generation, next.id, copyErr, func() {
 				worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 			}, func() error {
 				retrySink := newFileSink(worker, next.id, files, bytesBefore)
-				written, continued, copyErr = worker.uploadStream(client, open, info, sourcePath, targetPath, next.policy, generation, next.id, 0, retrySink)
+				written, continued, copyErr = worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink)
 				return copyErr
 			})
 			bytes += written

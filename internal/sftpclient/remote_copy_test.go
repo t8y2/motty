@@ -161,6 +161,50 @@ func TestRemoteCopyDirectoryBatch(t *testing.T) {
 	}
 }
 
+func TestRemoteCopyKeepBothNumbersTheDestination(t *testing.T) {
+	sourceRoot := t.TempDir()
+	content := []byte("new content")
+	if err := os.WriteFile(filepath.Join(sourceRoot, "report.txt"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	worker, destinationRoot := newProtocolWorker(t)
+	destination := filepath.Join(destinationRoot, "report.txt")
+	if err := os.WriteFile(destination, []byte("old content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destinationRoot, "report (1).txt"), []byte("occupied"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	id, queued := worker.QueueRemoteCopy(RemoteCopyRequest{
+		Source:      remoteSourceFor(sourceRoot),
+		SourceRoot:  "report.txt",
+		Sources:     []string{"report.txt"},
+		Destination: ".",
+		Policy:      ExistingFail,
+	})
+	if !queued {
+		t.Fatal("remote copy was not queued")
+	}
+	if result := waitTransferResult(t, worker); result.TransferID != id || !errors.Is(result.Err, ErrDestinationExists) {
+		t.Fatalf("initial conflict = %+v", result)
+	}
+	if !worker.Retry(id, ExistingKeepBoth) {
+		t.Fatal("keep both retry was not queued")
+	}
+	result := waitTransferResult(t, worker)
+	if result.Err != nil || result.TransferID != id || result.Files != 1 {
+		t.Fatalf("keep both result = %+v", result)
+	}
+	if got, err := os.ReadFile(destination); err != nil || string(got) != "old content" {
+		t.Fatalf("original destination = %q, %v", got, err)
+	}
+	numbered := filepath.Join(destinationRoot, "report (2).txt")
+	if got, err := os.ReadFile(numbered); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("numbered destination = %q, %v", got, err)
+	}
+}
+
 func TestRemoteCopyPolicies(t *testing.T) {
 	sourceRoot := t.TempDir()
 	content := []byte("new content")
