@@ -37,7 +37,7 @@ func TestWorkspaceBroadcastClickKeepsTypingInTerminal(t *testing.T) {
 	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("after broadcast click: focus=%v terminal=%v broadcast=%v", view.Snapshot().Focused, terminal, state.broadcast)
+	t.Logf("after broadcast click: focus=%v terminal=%v broadcast=%v", view.Snapshot().Focused, terminal, state.broadcastTabs)
 	if err := view.Type("probe"); err != nil {
 		t.Logf("typing returned: %v", err)
 	}

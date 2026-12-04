@@ -172,6 +172,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsGeneral, tools.GeneralClose, "")
 	}
 	row(settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindowsDescription)
+	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, "")
 	}
@@ -228,6 +229,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
+	row(settingsTerminal, tools.ContainerPreferBash, tools.ContainerPreferBashHint)
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")

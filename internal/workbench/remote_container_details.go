@@ -94,7 +94,7 @@ func (state *State) closeRemoteContainerDetails() {
 }
 
 func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after func(func()), act func(gfx.ID)) {
-	actions, count := state.remoteToolActions()
+	actions, _, count := state.remoteContainerActions()
 	run := func(fn func()) {
 		if after != nil {
 			after(fn)
@@ -104,8 +104,9 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 	}
 	for index := 0; index < count; index++ {
 		action := actions[index]
-		if action.ID == hitRemoteClose {
-			continue
+		if action.Variant == components.ButtonDestructive && index > 0 {
+			// The removal is the one action that destroys what the row names.
+			menu.Separator()
 		}
 		item := menu.Item(action.Label).Disabled(action.Disabled)
 		if action.Variant == components.ButtonDestructive {
@@ -315,8 +316,8 @@ func (state *State) remoteContainerOverviewBody(container remotetools.Container)
 		{m.RemoteColName, processText(container.Name)},
 		{m.RemoteColID, processText(container.ID)},
 		{m.RemoteColImage, processText(container.Image)},
-		{m.RemoteColState, processText(container.State)},
-		{m.RemoteColStatus, processText(container.Status)},
+		{m.RemoteColState, processText(remoteContainerStateText(container.State, m))},
+		{m.RemoteColStatus, processText(remoteContainerStatusText(container.Status, m))},
 	}
 	if details.usageKnown {
 		facts = append(facts,

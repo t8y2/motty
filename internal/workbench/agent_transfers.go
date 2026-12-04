@@ -367,7 +367,7 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	values := []gate.Transfer{}
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if id == "" || id == task.value.ID {
+		if (id == "" || id == task.value.ID) && b.readableHostHistory(task.value.Session) {
 			task.updateLocked()
 			value := task.value
 			if value.CancelRequested && task.workingLocked() {
@@ -394,7 +394,7 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.value.ID != id {
+		if task.value.ID != id || !b.readableHostHistory(task.value.Session) {
 			task.mu.Unlock()
 			continue
 		}

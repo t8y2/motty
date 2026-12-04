@@ -69,6 +69,22 @@ const (
 	// remoteToolsInlineToolbarWidth is how wide the tools' content must be for
 	// the tabs and the refresh controls to share one line.
 	remoteToolsInlineToolbarWidth = 800
+	// remoteTabStripWidth and remoteSearchWidth are the toolbar's two flexible
+	// controls; the strip shrinks before the field does.
+	remoteTabStripWidth = float32(420)
+	remoteSearchWidth   = float32(280)
+	// The container table's own widths: what its columns take in a table with
+	// nothing to spare, the least the status column keeps, and how much more
+	// the name and the image take from a wide table.
+	remoteContainerNameWidth    = float32(160)
+	remoteContainerImageWidth   = float32(150)
+	remoteContainerCPUWidth     = float32(72)
+	remoteContainerMemoryWidth  = float32(140)
+	remoteContainerStateWidth   = float32(88)
+	remoteContainerIDWidth      = float32(120)
+	remoteContainerStatusWidth  = float32(148)
+	remoteContainerNameStretch  = float32(190)
+	remoteContainerImageStretch = float32(300)
 )
 
 // clickRemoteToolsOpen opens the dialog for the active session.
@@ -227,6 +243,9 @@ const remoteMaxColumns = 7
 // remoteRow is one entry of either table, as the cells the table paints.
 type remoteRow struct {
 	cells [remoteMaxColumns]string
+	// raw is what the server printed for a cell the table shows in the
+	// interface's own words, so search and sort still match the server's.
+	raw [remoteMaxColumns]string
 	// key identifies the entry across refreshes: the process number or the
 	// container's ID.
 	key         string
@@ -278,6 +297,7 @@ type remoteToolsView struct {
 	// tableColumns, tableHeadings, tableHeaderCells and tableCount are what the
 	// current declaration fitted, so the header paint and row cells share them.
 	tableColumns     [remoteMaxColumns]components.TableColumn
+	tableCellStyles  [remoteMaxColumns]remoteCellStyle
 	tableHeadings    [remoteMaxColumns]string
 	tableHeaderCells [remoteMaxColumns]components.TableHeader
 	tableCount       int
@@ -861,7 +881,8 @@ func (state *State) refreshRemoteTools() {
 			case empty != "" && view.sourceTotal == 0:
 				view.status = empty
 			default:
-				view.status = fmt.Sprintf(m.RemoteLoadedFmt, len(view.rows))
+				// The count beside the snapshot's time says what was read.
+				view.status = ""
 			}
 			if view.containerUsageError != "" && view.sourceTotal > 0 {
 				view.status += " · " + fmt.Sprintf(m.RemoteContainerUsageFailedFmt, view.containerUsageError)
@@ -953,9 +974,13 @@ func (state *State) remoteErrorText(err error) string {
 }
 
 func (state *State) openContainerShell(container remotetools.Container) {
+	preferBash := state.containerPreferBash
+	if w := state.remoteWindow; w != nil {
+		preferBash = w.owner.containerPreferBash
+	}
 	state.runContainerTerminalAction(remoteContainers, container.ID,
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			return remotetools.ShellCommand(ctx, runner, runtime, container.ID, preferBash)
 		},
 		func(state *State, session *Session, command string) error {
 			return state.openRemoteContainerTab(session.ID, container.Name, command)
@@ -1064,22 +1089,57 @@ func (state *State) rebuildRemoteRows() {
 				memory = usage.MemoryUsed + " / " + usage.MemoryLimit
 			}
 			view.rows = append(view.rows, remoteRow{key: container.ID, cells: [remoteMaxColumns]string{
-				container.Name, container.Image, cpu, memory, container.State, container.ID, container.Status,
-			}})
+				container.Name, container.Image, cpu, memory,
+				remoteContainerStateText(container.State, state.messages.Tools), container.ID,
+				remoteContainerStatusText(container.Status, state.messages.Tools),
+			}, raw: [remoteMaxColumns]string{4: container.State, 6: container.Status}})
 		}
 	}
 	state.filterRemoteRows()
 	state.sortRemoteRows()
 }
 
-func (state *State) remoteToolActions() (actions [8]components.ButtonAction, count int) {
+// remoteContainerActions are the actions a container offers, in the order the
+// row's menu lists them: everything the engine can do to it, each enabled only
+// where it means something for the container's state.
+// An action the selected container's state has no use for is not offered: the
+// menu lists it disabled, and the footer leaves it out.
+func (state *State) remoteContainerActions() (actions [8]components.ButtonAction, offered [8]bool, count int) {
 	m, view := state.messages.Tools, &state.remote
 	source, connected := state.remoteSession()
+	container, selected := state.selectedContainer()
+	blocked := view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker
+	add := func(id gfx.ID, label string, applicable bool, variant components.ButtonVariant) {
+		actions[count] = components.ButtonAction{ID: id, Label: label, Variant: variant, Disabled: !applicable || blocked}
+		offered[count] = applicable
+		count++
+	}
+	// An engine accepts start on anything that is not running, stop on anything
+	// that is up, and restart on anything that has run.
+	up := selected && (container.State == "running" || container.State == "paused" || container.State == "restarting")
+	down := selected && (container.State == "exited" || container.State == "created" || container.State == "dead" || container.State == "paused")
+	settled := selected && container.State != "created" && container.State != "dead" && container.State != "removing" && container.State != "restarting"
+	add(hitRemoteContainerDetails, m.RemoteContainerDetails, selected, components.ButtonOutline)
+	add(hitRemoteStart, m.RemoteStart, down, components.ButtonOutline)
+	add(hitRemoteStop, m.RemoteStop, up, components.ButtonOutline)
+	add(hitRemoteRestart, m.RemoteRestart, settled, components.ButtonOutline)
+	add(hitRemoteLogs, m.RemoteLogs, selected, components.ButtonOutline)
+	add(hitRemoteShell, m.RemoteEnterShell,
+		selected && container.Running() && commandSystem(source) != sshconn.SystemWindows, components.ButtonOutline)
+	add(hitRemoteRemove, m.RemoteRemove, selected, components.ButtonDestructive)
+	return actions, offered, count
+}
+
+// remoteToolActions are the footer's actions for the current tab. The container
+// footer keeps what the selected container's state calls for; the details and
+// the removal belong to the row's menu, which lists every action.
+func (state *State) remoteToolActions() (actions [8]components.ButtonAction, count int) {
+	m, view := state.messages.Tools, &state.remote
+	_, connected := state.remoteSession()
 	add := func(action components.ButtonAction) {
 		actions[count] = action
 		count++
 	}
-	add(components.ButtonAction{ID: hitRemoteClose, Label: m.RemoteClose, Variant: components.ButtonSecondary})
 	processBlocked := false
 	if view.tab == remoteProcesses {
 		process, selected := state.selectedProcess()
@@ -1104,22 +1164,20 @@ func (state *State) remoteToolActions() (actions [8]components.ButtonAction, cou
 		}
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
 	} else if view.tab == remoteContainers {
-		container, selected := state.selectedContainer()
-		add(components.ButtonAction{ID: hitRemoteContainerDetails, Label: m.RemoteContainerDetails, Variant: components.ButtonOutline, Disabled: !selected})
-		add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonOutline})
-		add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonOutline})
-		add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
-		add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonOutline})
-		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonOutline, Disabled: !selected || !container.Running() || view.loading || !connected || commandSystem(source) == sshconn.SystemWindows})
-		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
-	}
-	for i := 1; i < count; i++ {
-		if actions[i].ID == hitRemoteContainerDetails {
-			continue
+		container, offered, total := state.remoteContainerActions()
+		for index := 0; index < total; index++ {
+			if !offered[index] || container[index].ID == hitRemoteContainerDetails || container[index].ID == hitRemoteRemove {
+				continue
+			}
+			add(container[index])
 		}
+	}
+	for i := 0; i < count; i++ {
 		actions[i].Disabled = actions[i].Disabled || view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker && view.tab != remoteProcesses
 		actions[i].Disabled = actions[i].Disabled || processBlocked
 	}
+	// Closing comes last, as a dialog's dismissal does.
+	add(components.ButtonAction{ID: hitRemoteClose, Label: m.RemoteClose, Variant: components.ButtonGhost})
 	return actions, count
 }
 

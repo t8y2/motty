@@ -395,6 +395,8 @@ type Messages struct {
 	SettingsTerminalFontClassic            string
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
+	SettingsWorkspaceMaxPanes              string
+	SettingsWorkspaceMaxPanesDescription   string
 	SettingsConnectionTimeout              string
 	SettingsDefaultSSHPort                 string
 	SettingsDefaultSSHPortDescription      string
@@ -1381,6 +1383,7 @@ type Messages struct {
 	SFTPDeleteForcePartialFmt   string
 	SFTPDeletingFmt             string
 	SFTPDeletingCountFmt        string
+	SFTPDeletingProgressFmt     string
 	SFTPDeletedFmt              string
 	SFTPDeletedCountFmt         string
 	SFTPPermissionsTitle        string

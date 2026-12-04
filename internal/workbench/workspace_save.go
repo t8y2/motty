@@ -166,7 +166,7 @@ func (state *State) workspaceSaveHostCatalogIDs(workspace layoutcore.WorkspaceID
 	if len(hostIDs) == 0 {
 		return nil, ErrWorkspaceTemplateHosts
 	}
-	if len(hostIDs) > maxWorkspaceTemplateHosts {
+	if len(hostIDs) > state.workspacePanes() {
 		return nil, ErrWorkspaceTemplateHosts
 	}
 	return hostIDs, nil

@@ -46,6 +46,9 @@ func (state *State) processTableSchema(width float32) ([]components.TableColumn,
 		{Width: 0},
 	}
 	view.columns = [remoteMaxColumns]string{m.RemoteColPID, m.RemoteColUser, m.RemoteColCPU, m.RemoteColMemory, m.RemoteColTime, m.RemoteColCommand}
+	view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{
+		{mono: true}, {muted: true}, {}, {}, {muted: true}, {},
+	}
 	const fixed = 72 + 110 + 78 + 88 + 108
 	if width < fixed+140 {
 		available := max(width-120, 1)

@@ -91,7 +91,7 @@ func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 	}
 	// Accepting is checked against one terminal's prompt and never typed into
 	// several at once, so a suggestion that could not be accepted is not shown.
-	if state.broadcastOn() {
+	if state.broadcasting(session.ID) {
 		return "", false
 	}
 	t := session.term

@@ -864,6 +864,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		identities:    decodeIdentities(saved.IdentityFiles, messages, nil),
 		credentials:   decodeCredentials(saved.Credentials),
 		proxy:         decodeOutboundProxy(saved.OutboundProxy),
+		proxyProfiles: decodeProxyProfiles(saved.ProxyProfiles),
 		systemUser:    systemUser,
 		agentHosts:    agentHostSet(saved.AgentHosts),
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
