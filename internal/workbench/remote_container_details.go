@@ -171,7 +171,7 @@ func remoteContainerActionIcon(id gfx.ID) (gfx.Icon, bool) {
 }
 
 func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after func(func()), act func(gfx.ID)) {
-	actions, count := state.remoteToolActions()
+	actions, count := state.remoteRowToolActions()
 	run := func(fn func()) {
 		if after != nil {
 			after(fn)

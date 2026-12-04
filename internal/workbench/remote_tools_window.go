@@ -317,6 +317,17 @@ func (state *State) finishRemoteTerminalAction() {
 // act runs one stable application action: the window's page controls call it
 // from their click handlers, and the tests call it directly.
 func (w *remoteToolsWindow) act(id gfx.ID) {
+	w.actMode(id, true)
+}
+
+// actRow runs an action triggered directly on one row (inline row quick-action
+// buttons or row context menu), scoped strictly to that row even when other
+// rows are checked for batch actions.
+func (w *remoteToolsWindow) actRow(id gfx.ID) {
+	w.actMode(id, false)
+}
+
+func (w *remoteToolsWindow) actMode(id gfx.ID, allowBatch bool) {
 	if w.closed {
 		return
 	}
@@ -339,7 +350,11 @@ func (w *remoteToolsWindow) act(id gfx.ID) {
 				w.ui.remote.auto.restart()
 			}
 		default:
-			w.ui.clickRemoteTools(id)
+			if allowBatch {
+				w.ui.clickRemoteTools(id)
+			} else {
+				w.ui.clickRemoteRowAction(id)
+			}
 		}
 	}
 }

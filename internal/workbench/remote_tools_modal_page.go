@@ -85,11 +85,11 @@ func (state *State) ensureRemoteToolsModalControls() {
 	view.detailsAct = state.clickRemoteTools
 	view.processMenu = func(menu *ui.MenuItems) {
 		after := func(fn func()) { view.ctx.After(fn) }
-		state.declareRemoteProcessMenuItems(menu, after, state.clickRemoteTools)
+		state.declareRemoteProcessMenuItems(menu, after, state.clickRemoteRowAction)
 	}
 	view.containerMenu = func(menu *ui.MenuItems) {
 		after := func(fn func()) { view.ctx.After(fn) }
-		state.declareRemoteContainerMenuItems(menu, after, state.clickRemoteTools)
+		state.declareRemoteContainerMenuItems(menu, after, state.clickRemoteRowAction)
 	}
 }
 

@@ -313,3 +313,204 @@ func TestRemoteDualIndependentWindowsHaveNoPeerTitlebarJumpAndSyncLightControls(
 		}
 	})
 }
+
+func TestRemoteFilteredGroupSelectAllAndBatchRemoveExcludesHiddenContainers(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	var removed []string
+	fake.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		switch {
+		case strings.Contains(command, "motty-container-runtime"):
+			return []byte("docker\n"), nil
+		case strings.Contains(command, "docker ps -a"):
+			return []byte(
+				"111111111111|shop-api|shop/api:v2|running|Up 2 hours||com.docker.compose.project=shop,com.docker.compose.service=api\n" +
+					"222222222222|shop-worker|shop/worker:v2|exited|Exited (0) 1 hour ago||com.docker.compose.project=shop,com.docker.compose.service=worker\n" +
+					"333333333333|standalone-old|alpine:3|exited|Exited (0) 3 hours ago||\n",
+			), nil
+		case strings.Contains(command, "docker stats"):
+			return nil, errors.New("no stats")
+		case strings.Contains(command, "docker rm "):
+			removed = append(removed, command)
+			return nil, nil
+		default:
+			return nil, nil
+		}
+	}
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteToolsTab(session, remoteContainers, true)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+
+	// Enable Compose grouping and filter to Stopped containers only.
+	state.remote.containerGroupMode = true
+	state.remote.containerFilter = containerFilterStopped
+	state.rebuildRemoteRows()
+
+	// Select all must only check stopped containers, never the hidden running container in group "shop".
+	state.clickRemoteTools(hitRemoteSelectAll)
+	if state.checkedCount() != 2 || state.remote.checkedKeys["111111111111"] ||
+		!state.remote.checkedKeys["222222222222"] || !state.remote.checkedKeys["333333333333"] {
+		t.Fatalf("filtered select-all checked hidden running container: %+v", state.remote.checkedKeys)
+	}
+
+	// Destructive batch remove must only remove the 2 matching stopped containers.
+	state.clickRemoteTools(hitRemoteRemove)
+	if state.modal != modalForm {
+		t.Fatalf("batch remove did not open confirmation dialog: modal=%v", state.modal)
+	}
+	if strings.Contains(state.form.description, "shop-api") {
+		t.Fatalf("batch remove confirmation included hidden running container: %q", state.form.description)
+	}
+	state.Click(hitFormSubmit)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if len(removed) != 2 {
+		t.Fatalf("removed %d containers (%v), want 2", len(removed), removed)
+	}
+	for _, cmd := range removed {
+		if strings.Contains(cmd, "111111111111") {
+			t.Fatalf("destructive batch remove touched hidden running container: %q", cmd)
+		}
+	}
+
+	// Switching search query in Compose tab must also restrict group/select-all selection to matching members.
+	state.clearRemoteSelection()
+	state.remote.tab = remoteCompose
+	state.remote.compose = []remotetools.ComposeProject{{Name: "shop", Status: "running(1), exited(1)", ConfigFiles: "/srv/shop/compose.yml"}}
+	state.remote.composeGroups = remotetools.BuildComposeGroups(state.remote.compose, state.remote.containers)
+	state.remote.searches[remoteCompose].queryEditor().Insert("worker")
+	state.rebuildRemoteRows()
+	state.clickRemoteTools(hitRemoteSelectAll)
+	if state.checkedCount() != 1 || !state.remote.checkedKeys["222222222222"] || state.remote.checkedKeys["111111111111"] {
+		t.Fatalf("compose search select-all included non-matching container: %+v", state.remote.checkedKeys)
+	}
+}
+
+func TestRemoteRowQuickActionAndContextMenuTargetClickedRowIgnoringCheckedRows(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, fake, _ := liveSession(t)
+		var dockerCalls []string
+		fake.mu.Lock()
+		fake.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+			dockerCalls = append(dockerCalls, command)
+			switch {
+			case strings.Contains(command, "motty-container-runtime"):
+				return []byte("docker\n"), nil
+			case strings.Contains(command, "docker ps -a"):
+				return []byte(
+					"aaaaaaaaaaaa|container-a|nginx:latest|exited|Exited (0) 1 hour ago||\n" +
+						"bbbbbbbbbbbb|container-b|redis:7|exited|Exited (0) 2 hours ago||\n",
+				), nil
+			case strings.Contains(command, "docker stats"):
+				return nil, errors.New("no stats")
+			default:
+				return nil, nil
+			}
+		}
+		fake.mu.Unlock()
+		state.options.OpenContentWindow = application.OpenContentWindow
+		state.Click(hitContainerToolsOpen)
+		cw := state.remoteWindows[0]
+		host.until(t, func() bool { return !cw.ui.remote.loading })
+
+		// Check container A via checkbox.
+		cw.ui.toggleRemoteRowCheck("aaaaaaaaaaaa", remoteRowNormal)
+		if !cw.ui.remote.checkedKeys["aaaaaaaaaaaa"] {
+			t.Fatal("container A was not checked")
+		}
+
+		// Row context menu for container B must list single-row actions rather than the batch bar.
+		cw.ui.remote.selected = "bbbbbbbbbbbb"
+		rowActions, rowCount := cw.ui.remoteRowToolActions()
+		for i := 0; i < rowCount; i++ {
+			if rowActions[i].ID == hitRemoteClearSelection {
+				t.Fatal("row context menu actions returned the batch bar instead of single-row actions")
+			}
+		}
+
+		// Clicking Start on container B must start B, never checked container A.
+		cw.actRow(hitRemoteStart)
+		host.until(t, func() bool { return !cw.ui.remote.loading })
+		startedA, startedB := false, false
+		for _, cmd := range dockerCalls {
+			if strings.Contains(cmd, "docker start aaaaaaaaaaaa") {
+				startedA = true
+			}
+			if strings.Contains(cmd, "docker start bbbbbbbbbbbb") {
+				startedB = true
+			}
+		}
+		if startedA || !startedB {
+			t.Fatalf("row action targeted wrong container: startedA=%v startedB=%v calls=%v", startedA, startedB, dockerCalls)
+		}
+		if !cw.ui.remote.checkedKeys["aaaaaaaaaaaa"] {
+			t.Fatal("row action on B unexpectedly cleared A's checkbox")
+		}
+	})
+}
+
+func TestRemoteDiskUsagePruneStoppedContainersRequiresWritableLayerConfirmation(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	pruned := false
+	fake.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		switch {
+		case strings.Contains(command, "motty-container-runtime"):
+			return []byte("docker\n"), nil
+		case strings.Contains(command, "docker ps -a"):
+			return []byte("9a4f1b2c8e01|shop-api|shop/api:v2|exited|Exited (0) 2 hours ago\n"), nil
+		case strings.Contains(command, "docker stats"):
+			return nil, errors.New("no stats")
+		case strings.Contains(command, "docker system df"):
+			return []byte("{\"Type\":\"Containers\",\"TotalCount\":\"1\",\"Active\":\"0\",\"Size\":\"120MB\",\"Reclaimable\":\"120MB\"}\n"), nil
+		case strings.Contains(command, "docker container prune -f"):
+			pruned = true
+			return []byte("Total reclaimed space: 120MB\n"), nil
+		default:
+			return nil, nil
+		}
+	}
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteToolsTab(session, remoteContainers, true)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+
+	// Verify stopped-container prune card is flagged for confirmation and warns about writable layers.
+	var stoppedCard pruneOptionCard
+	for _, opt := range state.pruneOptionCards() {
+		if opt.target == remotetools.PruneStoppedContainers {
+			stoppedCard = opt
+		}
+	}
+	if !stoppedCard.confirm || !strings.Contains(strings.ToLower(stoppedCard.desc), "writable") {
+		t.Fatalf("stopped container prune card missing confirm or writable-layer warning: %+v", stoppedCard)
+	}
+
+	state.clickRemoteTools(hitRemoteDiskUsage)
+	waitFor(t, state, func() bool { return !state.remote.diskUsage.loading })
+	state.remote.diskUsage.selected = remotetools.PruneStoppedContainers
+
+	// Clicking the prune button in the Disk Usage dialog must open an explicit confirmation dialog first.
+	canvas := remoteToolsPaint(t, state)
+	runHit, ok := hitByLabelRoleLast(canvas, state.messages.Tools.RemotePruneStoppedContainers, gfx.RoleButton)
+	if !ok {
+		t.Fatal("disk usage dialog missing stopped-container prune button")
+	}
+	clickRemoteToolsPageHit(t, state, runHit)
+	if pruned {
+		t.Fatal("stopped-container prune executed without confirmation")
+	}
+	if state.modal != modalForm || !state.form.danger || !strings.Contains(strings.ToLower(state.form.description), "writable") {
+		t.Fatalf("stopped-container prune confirmation missing writable-layer warning: modal=%v danger=%v desc=%q", state.modal, state.form.danger, state.form.description)
+	}
+
+	// Canceling must not execute prune.
+	state.Click(hitFormCancel)
+	if pruned {
+		t.Fatal("canceled stopped-container prune still executed")
+	}
+
+	// Confirming executes docker container prune -f.
+	state.askPruneFromDiskUsage(remotetools.PruneStoppedContainers, state.messages.Tools.RemotePruneStoppedContainers, false)
+	state.Click(hitFormSubmit)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	if !pruned {
+		t.Fatal("confirmed stopped-container prune did not execute")
+	}
+}

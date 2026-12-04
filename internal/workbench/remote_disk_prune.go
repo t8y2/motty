@@ -88,9 +88,10 @@ func (state *State) closeRemoteDiskUsage() {
 
 func (state *State) askPruneFromDiskUsage(target remotetools.PruneTarget, label string, risky bool) {
 	m := state.messages.Tools
+	desc := state.pruneConfirmDescription(target)
 	state.closeRemoteDiskUsage()
 	if !risky {
-		state.confirmRemote(label+"?", m.RemoteDiskUsageHint, label, func(state *State) {
+		state.confirmRemote(label+"?", desc, label, func(state *State) {
 			state.runPruneAction(target)
 		})
 		return
@@ -99,7 +100,7 @@ func (state *State) askPruneFromDiskUsage(target remotetools.PruneTarget, label 
 	phrase := m.RemotePrunePhrase
 	state.openForm(formDialog{
 		title:       label + "?",
-		description: m.RemoteDiskUsageHint,
+		description: desc,
 		submit:      label,
 		danger:      true,
 		run: func(state *State, form *formDialog) string {
@@ -114,32 +115,42 @@ func (state *State) askPruneFromDiskUsage(target remotetools.PruneTarget, label 
 	}, formField{label: fmt.Sprintf(m.RemotePrunePhraseFieldFmt, phrase), placeholder: phrase})
 }
 
+func (state *State) pruneConfirmDescription(target remotetools.PruneTarget) string {
+	for _, opt := range state.pruneOptionCards() {
+		if opt.target == target {
+			return opt.desc
+		}
+	}
+	return state.messages.Tools.RemoteDiskUsageHint
+}
+
 type pruneOptionCard struct {
-	target remotetools.PruneTarget
-	label  string
-	desc   string
-	risky  bool
+	target  remotetools.PruneTarget
+	label   string
+	desc    string
+	confirm bool
+	risky   bool
 }
 
 func (state *State) pruneOptionCards() []pruneOptionCard {
 	m := state.messages.Tools
 	if state.isRemoteChinese() {
 		return []pruneOptionCard{
-			{remotetools.PruneDanglingImages, m.RemotePruneDangling, "仅清理未标记 (<none>:<none>) 且未被引用的悬空层，安全无损。", false},
-			{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, "移除所有已停止的历史容器，不影响运行中或暂停服务。", false},
-			{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, "移除无容器接入的自定义网络（保留内置网络）。", false},
-			{remotetools.PruneBuildCache, m.RemotePruneBuildCache, "清理 Docker BuildKit / 构建缓存，下次构建会重新拉层。", false},
-			{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, "高危：移除所有无容器引用的镜像（含带标签备用镜像）。", true},
-			{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, "高危：清理未挂载的数据卷，删除后数据不可恢复。", true},
+			{remotetools.PruneDanglingImages, m.RemotePruneDangling, "仅清理未标记 (<none>:<none>) 且未被引用的悬空层，安全无损。", false, false},
+			{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, "将永久移除所有已停止容器及其可写层中的数据（未挂载到数据卷的改动将永久丢失，无法恢复）。", true, false},
+			{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, "移除无容器接入的自定义网络（保留内置网络）。", false, false},
+			{remotetools.PruneBuildCache, m.RemotePruneBuildCache, "清理 Docker BuildKit / 构建缓存，下次构建会重新拉层。", false, false},
+			{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, "高危：移除所有无容器引用的镜像（含带标签备用镜像）。", true, true},
+			{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, "高危：清理未挂载的数据卷，删除后数据不可恢复。", true, true},
 		}
 	}
 	return []pruneOptionCard{
-		{remotetools.PruneDanglingImages, m.RemotePruneDangling, "Remove only untagged (<none>:<none>) layers with no references.", false},
-		{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, "Remove all stopped containers; running containers stay untouched.", false},
-		{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, "Remove custom networks with no connected containers.", false},
-		{remotetools.PruneBuildCache, m.RemotePruneBuildCache, "Clear Docker build cache; future builds will rebuild layers.", false},
-		{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, "High risk: removes all unreferenced images including tagged ones.", true},
-		{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, "High risk: deletes unmounted volumes permanently.", true},
+		{remotetools.PruneDanglingImages, m.RemotePruneDangling, "Remove only untagged (<none>:<none>) layers with no references.", false, false},
+		{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, "Permanently removes all stopped containers and any data in their writable layers (unmounted changes cannot be recovered).", true, false},
+		{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, "Remove custom networks with no connected containers.", false, false},
+		{remotetools.PruneBuildCache, m.RemotePruneBuildCache, "Clear Docker build cache; future builds will rebuild layers.", false, false},
+		{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, "High risk: removes all unreferenced images including tagged ones.", true, true},
+		{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, "High risk: deletes unmounted volumes permanently.", true, true},
 	}
 }
 
@@ -239,6 +250,12 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 										if state.isRemoteChinese() {
 											badgeText = "高危清理"
 										}
+									} else if opt.confirm {
+										badgeBg, badgeFg = rp.amberSoft, rp.amber
+										badgeText = "Confirm"
+										if state.isRemoteChinese() {
+											badgeText = "需确认"
+										}
 									}
 									ui.Row(c).Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
 										ui.Text(c, badgeText).FontSize(10.5).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
@@ -265,6 +282,8 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 					borderCol := rp.border
 					if active.risky {
 						borderCol = remoteAlpha(rp.red, 0.45)
+					} else if active.confirm {
+						borderCol = rp.amberBorder
 					}
 					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, borderCol, rp.recessed)
 				}).Children(func() {
@@ -277,6 +296,14 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 						}
 						ui.Row(c).Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.redSoft).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(c, warnTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
+						})
+					} else if active.confirm {
+						confirmTag := "Deletes Writable Layer · Confirmation Required"
+						if state.isRemoteChinese() {
+							confirmTag = "清除可写层数据 · 需二次确认"
+						}
+						ui.Row(c).Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
+							ui.Text(c, confirmTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 						})
 					} else {
 						safeTag := "Safe Scope"
@@ -308,8 +335,12 @@ func (state *State) declareRemoteDiskUsageDialog(c ui.C) {
 		}
 		runBtn := ui.Button(c, active.label).Destructive().Small().Shrink(0).Disabled(!canRun)
 		if runBtn.Clicked() {
-			target := active.target
+			target, label, needsConfirm, risky := active.target, active.label, active.confirm, active.risky
 			c.After(func() {
+				if needsConfirm && !risky {
+					state.askPruneFromDiskUsage(target, label, false)
+					return
+				}
 				state.closeRemoteDiskUsage()
 				state.runPruneAction(target)
 			})

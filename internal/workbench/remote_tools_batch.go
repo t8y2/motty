@@ -29,8 +29,23 @@ func (state *State) ensureRemoteMaps() {
 	}
 }
 
+func (state *State) containerMatchesActiveFilter(c remotetools.Container) bool {
+	view := &state.remote
+	if view.tab != remoteContainers {
+		return true
+	}
+	if view.containerFilter == containerFilterRunning && !c.Running() {
+		return false
+	}
+	if view.containerFilter == containerFilterStopped && c.Running() {
+		return false
+	}
+	return true
+}
+
 func (state *State) composeGroupMemberIDs(projectName string) []string {
 	view := &state.remote
+	query := strings.ToLower(strings.TrimSpace(view.searches[view.tab].queryEditor().String()))
 	var ids []string
 	if view.tab == remoteCompose {
 		groups := view.composeGroups
@@ -38,16 +53,45 @@ func (state *State) composeGroupMemberIDs(projectName string) []string {
 			groups = remotetools.BuildComposeGroups(view.compose, view.containers)
 		}
 		for _, g := range groups {
-			if g.Project.Name == projectName {
-				for _, c := range g.Containers {
+			if g.Project.Name != projectName {
+				continue
+			}
+			running := 0
+			for _, member := range g.Containers {
+				if member.Running() {
+					running++
+				}
+			}
+			status := g.Project.Status
+			if len(g.Containers) > 0 {
+				badge := fmt.Sprintf(state.messages.Tools.RemoteComposeMembersFmt, running, len(g.Containers))
+				if status == "" {
+					status = badge
+				} else {
+					status = badge + " · " + status
+				}
+			}
+			projectMatches := query == "" ||
+				strings.Contains(strings.ToLower(g.Project.Name), query) ||
+				strings.Contains(strings.ToLower(status), query) ||
+				strings.Contains(strings.ToLower(g.Project.ConfigFiles), query)
+			for _, c := range g.Containers {
+				if projectMatches || containerMatchesQuery(c, query) {
 					ids = append(ids, c.ID)
 				}
-				return ids
 			}
+			return ids
 		}
 	}
+	projectMatches := query == "" || strings.Contains(strings.ToLower(projectName), query)
 	for _, c := range view.containers {
-		if c.ComposeProject == projectName {
+		if c.ComposeProject != projectName {
+			continue
+		}
+		if !state.containerMatchesActiveFilter(c) {
+			continue
+		}
+		if projectMatches || containerMatchesQuery(c, query) {
 			ids = append(ids, c.ID)
 		}
 	}
@@ -303,10 +347,30 @@ func (state *State) danglingImageCount() int {
 	return count
 }
 
+func (state *State) pruneHiddenCheckedKeys() {
+	view := &state.remote
+	if len(view.checkedKeys) == 0 {
+		return
+	}
+	visible := make(map[string]bool)
+	for _, k := range state.visibleSelectableKeys() {
+		visible[k] = true
+	}
+	for k := range view.checkedKeys {
+		if !visible[k] {
+			delete(view.checkedKeys, k)
+		}
+	}
+}
+
 func (state *State) checkedContainers() []remotetools.Container {
+	visible := make(map[string]bool)
+	for _, k := range state.visibleSelectableKeys() {
+		visible[k] = true
+	}
 	var list []remotetools.Container
 	for _, c := range state.remote.containers {
-		if state.remote.checkedKeys[c.ID] {
+		if state.remote.checkedKeys[c.ID] && visible[c.ID] {
 			list = append(list, c)
 		}
 	}
@@ -314,9 +378,13 @@ func (state *State) checkedContainers() []remotetools.Container {
 }
 
 func (state *State) checkedResources() []remotetools.Resource {
+	visible := make(map[string]bool)
+	for _, k := range state.visibleSelectableKeys() {
+		visible[k] = true
+	}
 	var list []remotetools.Resource
 	for _, r := range state.remote.resources {
-		if state.remote.checkedKeys[r.Key] {
+		if state.remote.checkedKeys[r.Key] && visible[r.Key] {
 			list = append(list, r)
 		}
 	}
@@ -324,9 +392,14 @@ func (state *State) checkedResources() []remotetools.Resource {
 }
 
 func (state *State) checkedProcesses() []remotetools.Process {
+	visible := make(map[string]bool)
+	for _, k := range state.visibleSelectableKeys() {
+		visible[k] = true
+	}
 	var list []remotetools.Process
 	for _, p := range state.remote.procs {
-		if p.PID > 1 && p.StartIdentity != "" && state.remote.checkedKeys[remotetools.ProcessKey(p)] {
+		k := remotetools.ProcessKey(p)
+		if p.PID > 1 && p.StartIdentity != "" && state.remote.checkedKeys[k] && visible[k] {
 			list = append(list, p)
 		}
 	}

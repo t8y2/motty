@@ -360,7 +360,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		view.rowDrawRows = append(view.rowDrawRows, row.Index)
 		ui.Slot(row.C).Height(height).Grow(1).Shrink(1).Draw(view.rowCellsDraw)
 		if state.remoteWindow != nil {
-			state.declareRemoteRowQuickActions(row.C, record, height, view.paintTab, state.remoteWindow.act)
+			state.declareRemoteRowQuickActions(row.C, record, height, view.paintTab, state.remoteWindow.actRow)
 		}
 		if row.Index+1 < len(view.rows) {
 			ui.Slot(row.C).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(rp.border)

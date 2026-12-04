@@ -518,6 +518,17 @@ func (state *State) remoteSession() (*Session, bool) {
 }
 
 func (state *State) clickRemoteTools(id gfx.ID) {
+	state.clickRemoteToolsMode(id, true)
+}
+
+// clickRemoteRowAction dispatches an action triggered directly on a single row
+// (inline quick-action buttons or row context menu), always targeting the
+// selected row rather than any checked batch selection.
+func (state *State) clickRemoteRowAction(id gfx.ID) {
+	state.clickRemoteToolsMode(id, false)
+}
+
+func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 	view := &state.remote
 	m := state.messages.Tools
 	if id == hitRemoteSudo {
@@ -584,7 +595,7 @@ func (state *State) clickRemoteTools(id gfx.ID) {
 		if id == hitRemoteKill {
 			signal = remotetools.Kill
 		}
-		if state.checkedCount() > 0 {
+		if allowBatch && state.checkedCount() > 0 {
 			state.confirmBatchProcessSignal(signal)
 			return
 		}
@@ -635,8 +646,9 @@ func (state *State) clickRemoteTools(id gfx.ID) {
 			return remotetools.ReniceProcess(ctx, runner, process, nice)
 		})
 	case (id == hitRemoteStart || id == hitRemoteStop || id == hitRemoteRestart || id == hitRemoteDown) && view.tab == remoteCompose:
-		// If checkboxes are checked in Compose tree, batch-act on those child containers.
-		if id != hitRemoteDown && state.checkedCount() > 0 {
+		// If checkboxes are checked in Compose tree, batch-act on those child containers
+		// only when triggered from the batch bar (never from a single row's controls).
+		if allowBatch && id != hitRemoteDown && state.checkedCount() > 0 {
 			action := remotetools.Start
 			if id == hitRemoteStop {
 				action = remotetools.Stop
@@ -697,7 +709,7 @@ func (state *State) clickRemoteTools(id gfx.ID) {
 		case hitRemoteUnpause:
 			action, label = remotetools.Unpause, m.RemoteUnpause
 		}
-		if state.checkedCount() > 0 {
+		if allowBatch && state.checkedCount() > 0 {
 			state.runOrConfirmBatchContainers(action)
 			return
 		}
@@ -722,13 +734,13 @@ func (state *State) clickRemoteTools(id gfx.ID) {
 	case id == hitRemoteCreate:
 		state.askCreateResource()
 	case id == hitRemoteRemove && view.tab != remoteContainers && view.tab != remoteCompose:
-		if state.checkedCount() > 0 {
+		if allowBatch && state.checkedCount() > 0 {
 			state.confirmBatchRemoveResources()
 			return
 		}
 		state.removeSelectedResource()
 	case id == hitRemoteRemove:
-		if state.checkedCount() > 0 {
+		if allowBatch && state.checkedCount() > 0 {
 			state.runOrConfirmBatchContainers(remotetools.Remove)
 			return
 		}
@@ -1354,6 +1366,7 @@ func (state *State) rebuildRemoteRows() {
 		}
 		state.filterRemoteRows()
 		state.sortRemoteRows()
+		state.pruneHiddenCheckedKeys()
 		return
 	}
 	if view.tab == remoteCompose {
@@ -1444,6 +1457,7 @@ func (state *State) rebuildRemoteRows() {
 			}
 		}
 		state.finalizeRemoteSearchSummary()
+		state.pruneHiddenCheckedKeys()
 		return
 	}
 	if _, isResource := view.tab.kind(); isResource {
@@ -1457,6 +1471,7 @@ func (state *State) rebuildRemoteRows() {
 		}
 		state.filterRemoteRows()
 		state.sortRemoteRows()
+		state.pruneHiddenCheckedKeys()
 		return
 	}
 	// Containers tab: filter by state, optionally group by Compose project.
@@ -1564,6 +1579,7 @@ func (state *State) rebuildRemoteRows() {
 			}
 		}
 		state.finalizeRemoteSearchSummary()
+		state.pruneHiddenCheckedKeys()
 		return
 	}
 	for _, container := range filtered {
@@ -1571,6 +1587,7 @@ func (state *State) rebuildRemoteRows() {
 	}
 	state.filterRemoteRows()
 	state.sortRemoteRows()
+	state.pruneHiddenCheckedKeys()
 }
 
 func containerMatchesQuery(c remotetools.Container, query string) bool {
@@ -1585,6 +1602,16 @@ func containerMatchesQuery(c remotetools.Container, query string) bool {
 }
 
 func (state *State) remoteToolActions() (actions [10]components.ButtonAction, count int) {
+	return state.remoteToolActionsMode(true)
+}
+
+// remoteRowToolActions returns the actions for the single selected/right-clicked
+// row, never substituting the footer's batch bar when other rows are checked.
+func (state *State) remoteRowToolActions() (actions [10]components.ButtonAction, count int) {
+	return state.remoteToolActionsMode(false)
+}
+
+func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]components.ButtonAction, count int) {
 	m, view := state.messages.Tools, &state.remote
 	source, connected := state.remoteSession()
 	add := func(action components.ButtonAction) {
@@ -1594,24 +1621,26 @@ func (state *State) remoteToolActions() (actions [10]components.ButtonAction, co
 		}
 	}
 	// When rows are checked via checkboxes, switch footer to the batch context bar.
-	if n := state.checkedCount(); n > 0 {
-		add(components.ButtonAction{ID: hitRemoteClearSelection, Label: fmt.Sprintf(m.RemoteSelectedCountFmt, n) + " · " + m.RemoteClearSelection, Variant: components.ButtonSecondary})
-		switch view.tab {
-		case remoteProcesses:
-			add(components.ButtonAction{ID: hitRemoteTerminate, Label: m.RemoteTerminate, Variant: components.ButtonOutline})
-			add(components.ButtonAction{ID: hitRemoteKill, Label: m.RemoteForceKill, Variant: components.ButtonDestructive})
-		case remoteContainers, remoteCompose:
-			add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonOutline})
-			add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonOutline})
-			add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
-			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
-		default:
-			add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+	if allowBatch {
+		if n := state.checkedCount(); n > 0 {
+			add(components.ButtonAction{ID: hitRemoteClearSelection, Label: fmt.Sprintf(m.RemoteSelectedCountFmt, n) + " · " + m.RemoteClearSelection, Variant: components.ButtonSecondary})
+			switch view.tab {
+			case remoteProcesses:
+				add(components.ButtonAction{ID: hitRemoteTerminate, Label: m.RemoteTerminate, Variant: components.ButtonOutline})
+				add(components.ButtonAction{ID: hitRemoteKill, Label: m.RemoteForceKill, Variant: components.ButtonDestructive})
+			case remoteContainers, remoteCompose:
+				add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonOutline})
+				add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonOutline})
+				add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonOutline})
+				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+			default:
+				add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDestructive})
+			}
+			for i := 1; i < count; i++ {
+				actions[i].Disabled = actions[i].Disabled || view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker && view.tab != remoteProcesses
+			}
+			return actions, count
 		}
-		for i := 1; i < count; i++ {
-			actions[i].Disabled = actions[i].Disabled || view.loading || view.stale || view.collectedAt.IsZero() || !connected || view.noDocker && view.tab != remoteProcesses
-		}
-		return actions, count
 	}
 
 	add(components.ButtonAction{ID: hitRemoteClose, Label: m.RemoteClose, Variant: components.ButtonSecondary})

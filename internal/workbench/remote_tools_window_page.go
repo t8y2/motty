@@ -324,7 +324,7 @@ func (w *remoteToolsWindow) declareProcessMenu(menu *ui.MenuItems) {
 		}
 		fn()
 	}
-	w.ui.declareRemoteProcessMenuItems(menu, after, w.act)
+	w.ui.declareRemoteProcessMenuItems(menu, after, w.actRow)
 }
 
 func (w *remoteToolsWindow) declareContainerMenu(menu *ui.MenuItems) {
@@ -335,7 +335,7 @@ func (w *remoteToolsWindow) declareContainerMenu(menu *ui.MenuItems) {
 		}
 		fn()
 	}
-	w.ui.declareRemoteContainerMenuItems(menu, after, w.act)
+	w.ui.declareRemoteContainerMenuItems(menu, after, w.actRow)
 }
 
 // declareProcessDetails declares the open process details as a dialog of the
