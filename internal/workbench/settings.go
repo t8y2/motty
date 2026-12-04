@@ -765,7 +765,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginScrollbackEdit()
 	case hitSettingsCommandBlocks:
 		changed = state.setCommandBlocks(!state.terminalCommandBlocks)
-
+	case hitSettingsSSHDefaultPort:
+		state.beginSSHPortEdit()
 	case hitSettingsShareToggle:
 		if state.shareConnections == shareConnectionsOff {
 			changed = state.setShareConnections(shareConnectionsOn)
@@ -1101,6 +1102,11 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 	}
+	if state.settingsCategory == settingsConnection {
+		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
+			return result, true
+		}
+	}
 	if event.Target == hitSettingsLocalShell && localShellSettingVisible() && !state.localShellMenu.open && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		state.refreshLocalShells()
 		if len(state.localShellMenu.choices) == 0 {
@@ -1110,4 +1116,22 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return state.settingsScrollKey(event)
+}
+
+func validSSHPort(port int) bool { return port >= 1 && port <= 65535 }
+
+func (state *State) beginSSHPortEdit() {
+	state.sshPortEdit.begin(state.defaultSSHPort, 0)
+}
+
+func (state *State) commitSSHPortEdit() {
+	port, ok := state.sshPortEdit.commit()
+	if !ok || !validSSHPort(port) {
+		state.showActionWarning(state.messages.SettingsDefaultSSHPort, state.messages.ErrPortInvalid)
+		return
+	}
+	if port != state.defaultSSHPort {
+		state.defaultSSHPort = port
+		state.save()
+	}
 }

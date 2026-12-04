@@ -37,6 +37,7 @@ type hostFormScroll struct {
 	fieldIdleInterval, fieldIdleCustomInput                          dialogField
 	fieldSetEnv                                                      dialogField
 	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
+	fieldLoginPrompt                                                 dialogField
 	fieldResolution, fieldNotes                                      dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
@@ -47,10 +48,6 @@ type hostFormScroll struct {
 	// for the form's tab ring.
 	authField, portsField ui.FormFieldState
 	authBox, portsBox     ui.Box
-	adbField              ui.FormFieldState
-	adbBox                ui.Box
-	adbChoice             string
-	adbChoices            []string
 	// baudField and baudBox are the serial line's common-rate select, baudChoice
 	// the rate it shows, and baudChoices the options, rebuilt each paint.
 	baudField   ui.FormFieldState
@@ -104,9 +101,12 @@ type hostFormScroll struct {
 	// algoLayout is the algorithm mode this frame's advanced rows were laid out
 	// for, before the page's choice writes the mode a click chose.
 	algoLayout algoMode
+	algoPicker hostAlgorithmPicker
 	// loginPasswordLayout is whether this frame's rows include the login command
 	// password, decided before this frame's typing can change the login command.
 	loginPasswordLayout bool
+	// loginPromptLayout is the same for the login command's prompt pattern.
+	loginPromptLayout bool
 	// layoutProtocol is the protocol this frame's body was laid out for, before
 	// the page's choice writes the protocol a click chose.
 	layoutProtocol hostProtocol
@@ -265,7 +265,7 @@ func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
 // its list open: the open list owns the wheel wherever the pointer is.
 func (state *State) hostFormPageListOpen() bool {
 	f := &state.editor.form
-	for _, box := range [...]ui.Box{f.iconBox, f.authBox, f.portsBox, f.adbBox, f.idleIntervalBox, f.idleUnitBox, f.idleInputBox, f.qualityBody.depthBox, f.qualityBody.encodingBox, f.resolutionBody.box, f.scaleBody.box} {
+	for _, box := range [...]ui.Box{f.iconBox, f.authBox, f.portsBox, f.idleIntervalBox, f.idleUnitBox, f.idleInputBox, f.qualityBody.depthBox, f.qualityBody.encodingBox, f.resolutionBody.box, f.scaleBody.box} {
 		if !box.Valid() {
 			continue
 		}

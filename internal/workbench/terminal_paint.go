@@ -173,7 +173,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	// The value is formatted by the badge's own paint, not here: this list is
 	// rebuilt several times per frame.
 	if state.latencyAvailable(session) {
-		ordered = append(ordered, barTool{id: hitToolbarLatency, icon: iconActivity})
+		ordered = append(ordered, barTool{id: hitToolbarLatency, icon: iconLatency})
 	}
 	return ordered
 }

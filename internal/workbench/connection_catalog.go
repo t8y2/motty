@@ -492,7 +492,7 @@ var errProxyCommandUnconfirmed = errors.New("the proxy command imported from an 
 // proxyForHost resolves a host's policy at connection time so inherited hosts
 // observe later changes to the global proxy.
 func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Proxy {
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB {
+	if host.Protocol == protocolSerial {
 		return nil
 	}
 	if host.ProxyProfile != "" {

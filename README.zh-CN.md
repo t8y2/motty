@@ -109,10 +109,8 @@ AUR 和 `.AppImage` 暂不提供。
 也可以用包管理器安装：
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-如果 Homebrew 提示要先信任这个 tap，执行一次 `brew trust t8y2/tap`。
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket

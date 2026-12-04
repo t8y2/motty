@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 7b4de413e58cddb6944b61110a97d8ef4e089618
+  VIVA_REF: 0e48832c0f541e955550178018015127b57b24e4
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go build -o "$RUNNER_TEMP/transparency-sshd" ./tools/e2esshd
+          go -C tools/e2esshd build -o "$RUNNER_TEMP/transparency-sshd" .
           "$RUNNER_TEMP/transparency-sshd" 2222 > "$RUNNER_TEMP/transparency-sshd.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT

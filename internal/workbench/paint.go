@@ -56,7 +56,7 @@ const (
 	iconFolderOpen
 	iconActivity
 	// iconGauge is the resource monitor's own glyph: the speedometer that says
-	// performance, where iconActivity is the pulse of latency and live traffic.
+	// performance, where iconActivity is the pulse of live traffic.
 	iconGauge
 	iconRecord
 	iconRecordStop
@@ -148,6 +148,8 @@ const (
 	iconPanelsTopLeft
 	// iconTerminalEncoding is the terminal character encoding switch glyph (文 ⇄ A).
 	iconTerminalEncoding
+	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
+	iconLatency
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -2193,7 +2195,9 @@ func (state *State) paintHostsRightHeader(canvas *gfx.Canvas, layout hostsLayout
 	if plan.anySelected {
 		for index, action := range plan.actions {
 			if action.id == hitDashboardAddHosts {
-				state.dashboard.addAnchor = b.buttons[index].Rect()
+				if state.modal != modalDashboardAdd {
+					state.dashboard.addAnchor = b.buttons[index].Rect()
+				}
 			}
 			if action.id == hitMoveHostGroup {
 				state.groupMenu.button = b.buttons[index].Rect()
@@ -3230,6 +3234,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPNewFile:         icons.SftpNewFile,
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
 	iconTerminalEncoding:    icons.TerminalEncoding,
+	iconLatency:             icons.Latency,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
@@ -3547,7 +3552,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
 	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && !wsl
+	networkHost := editor.protocol != protocolSerial && !wsl
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -3556,11 +3561,12 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 	form.layoutProtocol = editor.protocol
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
+	form.loginPromptLayout = editor.loginPromptShown()
 	*b = hostFormBody{}
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
-	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	form.authBox, form.portsBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
 	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
@@ -3788,9 +3794,6 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.portsBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.portsBox, hitDialogPortsTrigger)
 	}
-	if form.adbBox.Valid() {
-		state.rememberHostPageSelect(canvas, form.adbBox, hitDialogADBDevices)
-	}
 	if form.baudBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.baudBox, hitDialogBaud)
 	}
@@ -3810,7 +3813,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// as the hand-painted endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolWSL
 	vncHost := protocol == protocolVNC || protocol == protocolRDP
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)

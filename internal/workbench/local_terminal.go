@@ -336,7 +336,7 @@ func (state *State) sessionAddress(host Host) string {
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
 	case host.ID == localHostID:
 		return host.Address
-	case host.Protocol == protocolSerial, host.Protocol == protocolADB:
+	case host.Protocol == protocolSerial:
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)

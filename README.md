@@ -121,10 +121,8 @@ not signed. AUR and `.AppImage` are not available yet.
 Through a package manager:
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-If Homebrew asks you to trust the tap first, run `brew trust t8y2/tap` once.
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket

@@ -102,6 +102,13 @@ In Ask mode the assistant can request a switch to Agent when a request needs a
 tool. If you approve, the request is retried in Agent mode and the choice is
 remembered. If you decline, the assistant answers without the tool.
 
+Set **Connection limit** in **Settings > AI assistant** to allow 1–64 connections
+per question (default 7). The total includes the default connection, the other
+connections you select and explicit `@mentions`. Selected connections take
+precedence; mentions fill the remaining slots in their order in the message.
+Lowering the limit trims the selection for the next question. A request already
+running keeps the connections it started with.
+
 ### Attachments and SSH uploads
 
 The paperclip sends text, extracted Office text or images to the model for reading; it is not a binary transfer. Assistant settings offer 1, 4 (default), or 8 MiB per text file. Conversation history and provider context limits still apply.

@@ -398,6 +398,8 @@ type Messages struct {
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
 	SettingsConnectionTimeout              string
+	SettingsDefaultSSHPort                 string
+	SettingsDefaultSSHPortDescription      string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
 	SettingsConnectionKeepAliveOff         string
@@ -677,7 +679,6 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
-	ErrLabelRequired                     string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string

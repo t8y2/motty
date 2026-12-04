@@ -15,7 +15,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"motty/internal/adb"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"motty/internal/aiproviderimport"
@@ -234,10 +233,6 @@ type Options struct {
 	Keystore vault.Keystore
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
-	// ADBDevices discovers local ADB devices and LaunchADB opens one in scrcpy.
-	// Nil uses the installed adb and scrcpy executables.
-	ADBDevices func(context.Context) ([]adb.Device, error)
-	LaunchADB  func(string) error
 	// Log holds the program's recent log lines, for the diagnostics report. Nil
 	// leaves the report without any.
 	Log *diag.Log
@@ -477,14 +472,6 @@ func (options Options) withDefaults() Options {
 	if options.Dial == nil {
 		options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
 	}
-	if options.ADBDevices == nil {
-		client := adb.Client{}
-		options.ADBDevices = client.Devices
-	}
-	if options.LaunchADB == nil {
-		client := adb.Client{}
-		options.LaunchADB = client.Launch
-	}
 	if options.SaveFile == nil {
 		options.SaveFile = app.SaveFile
 	}
@@ -697,10 +684,6 @@ const maxBannerLines = 8
 // page. A tab that is dialed again keeps its terminal history. Dialing returns
 // at once; everything after happens on the connection's goroutine.
 func (state *State) startConnection(session *Session, host Host) {
-	if host.Protocol == protocolADB {
-		state.launchADBHost(host)
-		return
-	}
 	session.recordRecent = !session.autoRestore
 	state.cancelReconnect(session)
 	// A user dial is a new logical session; automatic retries and the
@@ -711,10 +694,6 @@ func (state *State) startConnection(session *Session, host Host) {
 
 func (state *State) startConnectionMode(session *Session, host Host, automatic bool) {
 	if state.appAccessBlocked() {
-		return
-	}
-	if host.Protocol == protocolADB {
-		state.launchADBHost(host)
 		return
 	}
 	if workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
@@ -879,7 +858,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 }
 
 func (state *State) reuseRouteFor(host Host) (connectionRoute, bool) {
-	if host.isLocal() || host.Protocol == protocolSerial || host.Protocol == protocolADB {
+	if host.isLocal() || host.Protocol == protocolSerial {
 		return connectionRoute{}, true
 	}
 	config, route, valid := state.hostCatalog.sshConfigFor(host, host, state.connectionEnv(nil))

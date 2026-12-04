@@ -779,6 +779,7 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 			})
 		})
 		lines := settings.contextLines
+		state.paintAITargetLimit(page)
 		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
 			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
 		text := settings.maxTextBytes >> 20

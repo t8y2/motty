@@ -495,7 +495,6 @@ type ToolsMessages struct {
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
-	ProtocolADB            string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
@@ -535,22 +534,6 @@ type ToolsMessages struct {
 	ErrSerialDevice        string
 	TelnetPlaintext        string
 	SerialOpenedFmt        string
-
-	// ADB hosts open an independent scrcpy window rather than a terminal tab.
-	ADBDevice            string
-	ADBDevicePlaceholder string
-	ADBDevices           string
-	ADBDetect            string
-	ADBDetecting         string
-	ADBNoDevices         string
-	ADBDiscoveryFailed   string
-	ADBInvalid           string
-	ADBNotFound          string
-	ADBScrcpyNotFound    string
-	ADBLaunchFailed      string
-	ADBLaunchingFmt      string
-	ADBLaunchedFmt       string
-	ErrWorkspaceADB      string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string
@@ -1276,6 +1259,12 @@ type ToolsMessages struct {
 	AlgoCustom                        string
 	AlgoCustomField                   string
 	AlgoCustomPlaceholder             string
+	AlgoKeyExchange                   string
+	AlgoUseDefaults                   string
+	AlgoUsingDefaults                 string
+	AlgoCiphers                       string
+	AlgoMACs                          string
+	AlgoHostKeys                      string
 	ErrAlgoRequired                   string
 	SetEnvField                       string
 	SetEnvPlaceholder                 string
@@ -1284,6 +1273,9 @@ type ToolsMessages struct {
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string
 	LoginCommandPolicyField           string
+	LoginPromptField                  string
+	LoginPromptPlaceholder            string
+	ErrLoginPrompt                    string
 	LoginPasswordField                string
 	LoginPasswordPlaceholder          string
 	LoginCommandStopOnError           string
