@@ -385,6 +385,8 @@ func (t *terminal) accessibleName(format, address string) string {
 // are copies, because the live screen changes in place while the block runs.
 type terminalSync struct {
 	lines               []term.Row
+	gutterNumbers       []uint64
+	gutterHeads         []bool
 	cursor              term.Cursor
 	cols, visible, rows int
 	scrollback          int
@@ -447,6 +449,10 @@ func (t *terminal) holdSync(on bool) {
 		last = end
 	}
 	held.visible, held.rows = t.screen.ViewLine(0)-first, rows
+	held.gutterNumbers, held.gutterHeads = t.screen.LogicalLineNumbers(
+		held.gutterNumbers[:cap(held.gutterNumbers)],
+		held.gutterHeads[:cap(held.gutterHeads)],
+	)
 	count := last - first + 1
 	if cap(held.lines) < count {
 		held.lines = make([]term.Row, count)
@@ -461,6 +467,7 @@ func (t *terminal) holdSync(on bool) {
 		line.Marks = append(marks, line.Marks...)
 		held.lines[row] = line
 	}
+	_ = t.gutterNumberChars()
 	t.sync = held
 	t.logicalReady = false
 	t.syncAt = t.recordingNow()
@@ -535,6 +542,13 @@ func (t *terminal) presentedLogicalLine(row int) []term.Row {
 	}
 	group := t.logicalView[row]
 	return t.logicalRows[group.first:group.last]
+}
+
+func (t *terminal) presentedGutter() ([]uint64, []bool) {
+	if t.sync != nil {
+		return t.sync.gutterNumbers, t.sync.gutterHeads
+	}
+	return t.gutterNumbers, t.gutterHeads
 }
 
 func (t *terminal) prepareLogicalLines() {
@@ -2442,7 +2456,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			return handled
 		}
 	}
-	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
+	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" && !state.terminalTakesShortcuts(event.Target) {
 		if event.Release || event.Repeat {
 			return handled
 		}
@@ -2601,11 +2615,14 @@ func (state *State) terminalToolbarKey(session *Session, event gfx.KeyEvent) (gf
 	return gfx.EventResult{Handled: true, Repaint: next != index, Focus: t.railIDs[next], FocusVisible: true}, true
 }
 
-// shortcutBound reports whether the shortcut table binds the chord of event,
-// whether or not its action applies to the focused target.
+// shortcutBound reports whether the shortcut table reserves the chord here.
 func (state *State) shortcutBound(event gfx.KeyEvent) bool {
 	chord, ok := keymap.FromEvent(event)
-	return ok && state.workspaceShortcut(chord) != shortcutNone
+	if !ok {
+		return false
+	}
+	action := state.workspaceShortcut(chord)
+	return action != shortcutNone && (action.globalInTerminal() || !state.terminalTakesShortcuts(event.Target))
 }
 
 func (state *State) copySelection(session *Session) gfx.EventResult {

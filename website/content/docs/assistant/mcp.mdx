@@ -220,7 +220,7 @@ in-app assistant. Replies retain text `content` and add machine-readable
 | `sftp_read` | Byte `offset` or `tail: true`, up to 256 KiB per call; returns byte counts, next offset, EOF and truncation. Use `encoding: "base64"` for arbitrary bytes. |
 | `sftp_stat` | Size, type, permissions and modification time, without following the final symlink. |
 | `sftp_checksum` | Stream a regular file through `sha256` or `sha512` without returning its content. |
-| `sftp_upload`, `sftp_download` | Binary-safe file/directory transfers returning task IDs; poll for completion. Offered only with full access and `--transfer-root` (see below). |
+| `sftp_upload`, `sftp_download` | Transfer binary files or directories. Poll `transfer_status` on the same server, or set `wait: true` to receive the final result in this call. Requires full access and an allowed local directory. |
 | `transfer_status` | Query `transfer_id`, or omit it to list this process's retained history. |
 | `transfer_cancel` | Request cancellation; poll until the task settles. |
 
@@ -277,11 +277,16 @@ Paths outside these roots and local symlink components are refused. Use dedicate
 directories you control: do not let untrusted processes replace their directories
 or links during a transfer. This restriction is not an OS filesystem sandbox.
 
-Example upload arguments:
+A client that starts a new `motty mcp-serve` for each call can upload with these arguments.
 
 ```json
-{"session":"<host ID from list_sessions>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","existing":"fail"}
+{"session":"<host ID from list_sessions>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","wait":true}
 ```
+
+With `"wait": true`, the upload or download reply includes the final state and
+byte counts. If the transfer fails, the tool error includes the task details.
+Canceling the waiting call or reaching its timeout cancels that transfer.
+Leave `wait` out to receive a queued task ID and poll on the same server.
 
 Directories require `recursive: true`; paths name the complete destination, not
 just its parent. `existing` defaults to `fail`; replacement requires `replace`.

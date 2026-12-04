@@ -55,6 +55,36 @@ func TestAReboundCloseShortcutStillClosesTheRunningTerminal(t *testing.T) {
 	}
 }
 
+func TestTerminalShortcutPriorityInSplitPanes(t *testing.T) {
+	state, first, second, firstID, secondID := twoPanes(t)
+	state.terminalShortcutPriority = true
+	state.shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierMeta, Char: 'j'})
+	first.say("\x1b[=3u")
+	state.Wake()
+	event := gfx.KeyEvent{Target: terminalTestHitByID(state, firstID), Modifiers: gfx.ModifierMeta, Text: "j"}
+	for _, release := range []bool{false, true} {
+		event.Release = release
+		if state.Shortcut(event).Handled {
+			t.Fatal("Motty intercepted the focused pane's chord")
+		}
+		state.Key(event)
+	}
+	if got := first.typed(); got != "\x1b[106;9:1u\x1b[106;9:3u" || second.typed() != "" {
+		t.Fatalf("keyboard protocol input went to %q / %q", got, second.typed())
+	}
+	if !state.terminalTakesShortcuts(terminalTestHitByID(state, secondID)) {
+		t.Fatal("the other live pane cannot take shortcuts")
+	}
+	if err := finishAppLock(t, state, appLockEnable, "", "shortcut fixture password"); err != nil {
+		t.Fatal(err)
+	}
+	state.shortcuts.chords.Set(shortcutAppLock, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'u'})
+	result := state.Shortcut(gfx.KeyEvent{Target: event.Target, Modifiers: gfx.ModifierControl, Text: "u"})
+	if !result.Handled || !state.appLocked() {
+		t.Fatal("the rebound app lock shortcut did not lock the window")
+	}
+}
+
 func TestControlWStillClosesTheConnectionPageAfterTheShellOpens(t *testing.T) {
 	for _, staleTarget := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no focus", true: "stale terminal focus"}[staleTarget], func(t *testing.T) {

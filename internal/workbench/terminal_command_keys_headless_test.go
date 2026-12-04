@@ -14,6 +14,73 @@ import (
 	"github.com/vivaui/viva/keymap"
 )
 
+func TestHeadlessFocusedTerminalCanTakeApplicationShortcuts(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.shortcuts.bind(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 't'})
+	state.shortcuts.bind(shortcutCommandPalette, keymap.Chord{Key: gfx.KeyF9})
+	id := state.sessions[0].ID
+	terminalLabel := fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Terminal shortcuts", Width: 1100, Height: 740,
+		Paint: state.Paint, TextInput: state.TerminalInput,
+		OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
+	}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.ClickLabel(terminalLabel); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Keys("ctrl+t"); err != nil || state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatalf("default Ctrl+T did not open the new tab picker: modal=%d, err=%v", state.modal, err)
+	}
+	if err := view.Keys("esc"); err != nil {
+		t.Fatal(err)
+	}
+	showShortcutSettings(state)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(state.messages.ShortcutsTerminalPriority); err != nil {
+		t.Fatal(err)
+	}
+	if !newTestState(t, state.options).terminalShortcutPriority {
+		t.Fatal("the switch was not saved")
+	}
+	state.ActivatePane(id)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(terminalLabel); err != nil {
+		t.Fatal(err)
+	}
+	tabs := state.topTabCount()
+	shell.input = nil
+	if err := view.Keys("ctrl+t"); err != nil {
+		t.Fatal(err)
+	}
+	if string(shell.input) != "\x14" || state.topTabCount() != tabs || state.modal != modalNone {
+		t.Fatalf("Ctrl+T sent %q, tabs=%d modal=%d", shell.input, state.topTabCount(), state.modal)
+	}
+	if err := view.Keys("f9"); err != nil || state.modal != modalCommandPalette || state.commandPalette.connect {
+		t.Fatalf("rebound command palette: modal=%d, err=%v", state.modal, err)
+	}
+	if err := view.Keys("esc"); err != nil {
+		t.Fatal(err)
+	}
+	state.openTerminalFind(&state.sessions[0])
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(state.messages.TerminalFindLabel); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Keys("ctrl+t"); err != nil || state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatalf("Ctrl+T in the search field did not open the new tab picker: modal=%d, err=%v", state.modal, err)
+	}
+}
+
 func TestTerminalCommandKeysNegotiation(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	// Bind explicitly so the same shortcut contract is checked on every OS.

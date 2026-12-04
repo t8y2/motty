@@ -88,6 +88,11 @@ func TestLocalPaneBrowsesIntoFoldersAndUp(t *testing.T) {
 	if view.lfolder.path != dir {
 		t.Fatalf("up went to %q", view.lfolder.path)
 	}
+	folder := &view.lfolder
+	photos := sftpRowNameIndex(folder.rows, "photos")
+	if photos < 0 || folder.selected != photos || !folder.rows[photos].selected {
+		t.Fatalf("Up selected row %d, want photos at %d", folder.selected, photos)
+	}
 	state.Click(hitSFTPBreadcrumbList.At(0)) // the root crumb
 	if view.lfolder.path != filepath.VolumeName(dir)+string(filepath.Separator) {
 		t.Fatalf("root crumb went to %q", view.lfolder.path)

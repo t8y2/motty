@@ -266,6 +266,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_command_blocks":      true,
+	"terminal_shortcut_priority":   true,
 	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
@@ -299,6 +300,7 @@ var syncedSettings = map[string]bool{
 	"sftp_path_input":              true,
 	"sftp_panel_auto_open":         true,
 	"sftp_clear_uploads":           true,
+	"sftp_download_by_host_date":   true,
 	"sftp_transfer_auto_open_off":  true,
 	"sftp_panel_side":              true,
 	"sftp_window_order":            true,

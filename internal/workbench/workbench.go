@@ -137,6 +137,7 @@ var (
 	hitClipboardAllow          = tree.ID(shellHits, "clipboard-allow")
 	hitClipboardAlways         = tree.ID(shellHits, "clipboard-always")
 	hitShortcutReset           = tree.ID(shellHits, "shortcut-reset")
+	hitShortcutPriority        = tree.ID(settingsHits, "terminal-shortcut-priority")
 	hitShortcutClearAll        = tree.ID(shellHits, "shortcut-clear-all")
 	hitShortcutCaptureDismiss  = tree.ID(shellHits, "shortcut-capture-dismiss")
 	hitShortcutCaptureClose    = tree.ID(shellHits, "shortcut-capture-close")
@@ -832,6 +833,8 @@ type State struct {
 	// built for, so Wake rebuilds it only when enablement or language changed.
 	setMenuBar           func([]app.Menu) error
 	menuBarSig           string
+	menuBarTerminalInput bool
+	menuBarInactive      bool
 	appearance           appearance
 	appearanceMode       appearanceMode
 	cornerStyle          cornerStyle
@@ -997,6 +1000,7 @@ type State struct {
 	sftpColumnShortText     float32
 	sftpFilesSettings       sftpFilesSettingsCache
 	sftpDownloadDirectory   string
+	sftpDownloadByHostDate  bool
 	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
 	customEditorPath        string
 	monitorRect             gfx.Rect
@@ -1030,9 +1034,10 @@ type State struct {
 	// terminalCommandBlocks enables the OSC 133 command-block view. It is off by
 	// default; turning it off clears the blocks already built. The menu switch
 	// is subordinate to it and is forced off with it.
-	terminalCommandBlocks  bool
-	terminalWordSeparators string
-	terminalWordEditor     text.Editor
+	terminalCommandBlocks    bool
+	terminalShortcutPriority bool
+	terminalWordSeparators   string
+	terminalWordEditor       text.Editor
 	// hiddenHostTags are the keys of the built-in tag suggestions deleted in
 	// Settings, and customHostTags the tags added there, which are suggested
 	// whether or not a host has them; see host_tag_settings.go.
@@ -2441,7 +2446,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.confirmRestoreSettingsDefaults()
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
+		state.terminalShortcutPriority = false
 		state.dropSnippetChordsTaken()
+		state.save()
+	case id == hitShortcutPriority:
+		state.terminalShortcutPriority = !state.terminalShortcutPriority
 		state.save()
 	case id == hitConnect:
 		state.connectTyped()
