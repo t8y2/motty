@@ -436,9 +436,12 @@ again only when the pointer reaches pixels with another picture under them or
 that picture changes, and the picture hit asks for it at each pointer place
 through `gfx.HitOptions.CursorImageAt`. Over the bars the ordinary arrow is
 shown, since the picture is not there to be inverted. The image has the
-picture's own scale in Fit mode on a following server (one image pixel is one
-picture pixel), and one device pixel otherwise, as for every shape the remote
-names.
+picture's own scale, as for every shape the remote names: one image pixel is
+one picture pixel, so the pointer covers the same picture pixels at every size
+the picture is shown at — the pane's own picture at the scale the server was
+asked for, a picture shown pixel for pixel at the display's scale, and a
+picture scaled to the pane (a chosen resolution, or a server that cannot
+follow the pane) at the scale it is scaled by.
 
 ### Quality and bandwidth
 
