@@ -819,7 +819,7 @@ var (
 	settingsLanguageChoices        = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
 	settingsAppearanceChoices      = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight}
 	settingsCornerChoices          = [...]cornerStyle{cornersRounded, cornersSquare}
-	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
+	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight, terminalToolbarBottom}
 	settingsTabOrientationChoices  = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsInterfaceChoices       = [...]bool{false, true}
 	settingsTabDoubleClickChoices  = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
@@ -865,10 +865,14 @@ func (state *State) settingsCornerLabel(style cornerStyle) string {
 }
 
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {
-	if position == terminalToolbarLeft {
+	switch position {
+	case terminalToolbarLeft:
 		return state.messages.SettingsToolbarPositionLeft
+	case terminalToolbarBottom:
+		return state.messages.SettingsToolbarPositionBottom
+	default:
+		return state.messages.SettingsToolbarPositionRight
 	}
-	return state.messages.SettingsToolbarPositionRight
 }
 
 func (state *State) settingsInterfaceLabel(terminalOnly bool) string {

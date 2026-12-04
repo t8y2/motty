@@ -60,10 +60,12 @@ type sftpPanelScratch struct {
 
 	header, crumbs, listHeader, listSlot, moreButton ui.Box
 	// How the List's rows were declared this paint: the column widths and the
-	// width of a row, which the header shares.
+	// width of a row, which the header shares. paintColumns is the effective
+	// set for this panel (bottom+wide may include ownership columns).
 	rowWidth     float32
 	columnArea   gfx.Rect
 	columnWidths sftpColumnMetrics
+	paintColumns sftpColumnPreferences
 }
 
 // sftpEditorScratch is the room the editor page leaves for its text area and
@@ -315,10 +317,11 @@ func (state *State) declareSFTPPanel(c ui.C) {
 		}
 		s.rowWidth = rowWidth
 		columnAreaWidth := max(rowWidth-16, 0)
-		s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, c.Canvas(), columnAreaWidth, 0)
+		s.paintColumns = state.sftpColumnsForDockedPanel(columnAreaWidth)
+		s.columnWidths = state.pendingSFTPColumnMetricsFor(s.paintColumns, view, folder, c.Canvas(), columnAreaWidth, 0)
 		if !searching {
 			s.listHeader = ui.Row(c).Width(rowWidth).Height(sftpListHeaderHeight).Shrink(0).PadX(8).Items(ui.Center).Children(func() {
-				for _, column := range state.sftpColumns.entries {
+				for _, column := range s.paintColumns.entries {
 					if column.Enabled {
 						state.declareSFTPColumnHeader(c, folder, int(column.Key), state.sftpColumnHeaderLabel(column.Key), s.columnWidths[column.Key])
 					}
@@ -477,11 +480,8 @@ func (state *State) declareSFTPPanel(c ui.C) {
 // paintSFTPPanelColumnDividers draws the drag handles over the docked list's
 // header and keeps the geometry the pointer reads.
 func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
-	if !state.sftpColumnResizeAvailable() {
-		return
-	}
 	s := &state.chrome.sftpPanel
-	if s.view == nil || !s.listHeader.Valid() {
+	if s.view == nil || !s.listHeader.Valid() || !s.paintColumns.resizeAvailable() {
 		return
 	}
 	header := s.listHeader.Rect()
@@ -489,7 +489,7 @@ func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
 		return
 	}
 	s.columnArea = gfx.Rect{X: header.X + 8, Y: header.Y, Width: header.Width - 16, Height: header.Height}
-	state.paintSFTPColumnResize(canvas, s.columnArea, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
+	state.paintSFTPColumnResizeFor(s.paintColumns, canvas, s.columnArea, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
 }
 
 func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, session *Session, view *sftpView) {
@@ -697,7 +697,7 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 				nameText.HitWith(row.ID, name, gfx.HitOptions{Hint: name, SkipFocus: true})
 			}
 		})
-		for _, column := range state.sftpColumns.entries[1:] {
+		for _, column := range state.chrome.sftpPanel.paintColumns.entries[1:] {
 			if !column.Enabled || result {
 				continue
 			}

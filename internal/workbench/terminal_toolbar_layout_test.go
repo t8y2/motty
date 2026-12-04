@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -781,6 +782,83 @@ func TestTerminalToolbarPositionPersistsAndInvalidValuesFallBackToRight(t *testi
 	}
 	if got := terminalToolbarPositionFromString("top"); got != terminalToolbarRight {
 		t.Fatalf("unknown saved position became %v, want right", got)
+	}
+	if got := terminalToolbarPositionFromString("bottom"); got != terminalToolbarBottom {
+		t.Fatalf("bottom saved position became %v, want bottom", got)
+	}
+
+	if !state.setTerminalToolbarPosition(terminalToolbarBottom) {
+		t.Fatal("changing the toolbar position to bottom was not reported")
+	}
+	state.save()
+	saved, _, err = loadState(options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.TerminalToolbarPosition != terminalToolbarBottom.String() {
+		t.Fatalf("saved toolbar position = %q, want %q", saved.TerminalToolbarPosition, terminalToolbarBottom.String())
+	}
+}
+
+func TestTerminalToolbarBottomStacksFilesPanelAndClearsSideRails(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session := &state.sessions[0]
+	session.term.live = true
+	// Put session tools on the right rail and files tools opposite, as Left/Right would.
+	state.terminalToolbarPosition = terminalToolbarRight
+	state.applyTerminalToolbarPosition()
+	state.moveToolbarDockTool(hitSFTPOpen, state.railToolbarDockZoneFor(toolbarTerminal, "files"), gfx.ID{}, false)
+	state.moveToolbarDockTool(hitSFTPDetach, state.railToolbarDockZoneFor(toolbarTerminal, "file-transfer"), gfx.ID{}, false)
+
+	if !state.setTerminalToolbarPosition(terminalToolbarBottom) {
+		t.Fatal("bottom position was not applied")
+	}
+	if state.panelEdge(sidePanelFiles) != components.DockBottom {
+		t.Fatalf("files panel edge = %v, want bottom", state.panelEdge(sidePanelFiles))
+	}
+	if zone := state.toolbarDockZoneFor(toolbarTerminal, "files"); zone != toolbarDockBottom {
+		t.Fatalf("files tool zone = %s, want %s", zone, toolbarDockBottom)
+	}
+	if zone := state.toolbarDockZoneFor(toolbarTerminal, "file-transfer"); zone != toolbarDockBottom {
+		t.Fatalf("file-transfer tool zone = %s, want %s", zone, toolbarDockBottom)
+	}
+	for _, key := range []string{"split-vertical", "split-horizontal", "resources"} {
+		if zone := state.toolbarDockZoneFor(toolbarTerminal, key); toolbarDockVertical(zone) {
+			t.Fatalf("terminal tool %q stayed on a side rail: %s", key, zone)
+		}
+	}
+
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.Resize(size)
+	for _, left := range []bool{false, true} {
+		if reserve := state.toolbarDockSideReserveFor(left, true); reserve != 0 {
+			t.Fatalf("bottom mode reserved %.1f on left=%t side rail", reserve, left)
+		}
+	}
+	if reserve := state.toolbarDockBottomReserve(true); reserve != state.terminalToolbarMetrics().railExtent {
+		t.Fatalf("bottom strip reserve = %.1f, want rail extent", reserve)
+	}
+
+	// Splits still share one workspace files panel (context only — no SFTP worker).
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	if len(state.sessions) < 2 {
+		t.Fatalf("split created only %d sessions", len(state.sessions))
+	}
+	second := &state.sessions[1]
+	second.term.live = true
+	workspace := state.deck.ActiveWorkspace()
+	if err := state.deck.SetContext(workspace, layoutcore.ContextState{Kind: layoutcore.ContextSFTP, Open: true, Width: layoutcore.DefaultContextWidth}); err != nil {
+		t.Fatal(err)
+	}
+	if !state.ActivatePane(second.ID) {
+		t.Fatal("could not activate the second split")
+	}
+	context, ok := state.deck.Context(workspace)
+	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
+		t.Fatalf("activating another split lost the shared files context: ok=%v context=%+v", ok, context)
+	}
+	if state.panelEdge(sidePanelFiles) != components.DockBottom {
+		t.Fatal("activating another split moved the files panel off the bottom")
 	}
 }
 

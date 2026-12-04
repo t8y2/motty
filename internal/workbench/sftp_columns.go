@@ -8,6 +8,11 @@ import (
 	"github.com/vivaui/viva/components"
 )
 
+// sftpBottomOwnershipMinWidth is the list column area at which a bottom-docked
+// files panel also shows owner, group and permissions, so the wide band is not
+// left nearly empty. Side panels and dual-pane windows keep the saved prefs.
+const sftpBottomOwnershipMinWidth = float32(520)
+
 type sftpColumnKey uint8
 
 const (
@@ -101,6 +106,27 @@ func (prefs sftpColumnPreferences) visibleOptional() int {
 		}
 	}
 	return count
+}
+
+// withOwnershipColumns returns a copy with owner, group and permissions on.
+// Saved preferences are unchanged.
+func (prefs sftpColumnPreferences) withOwnershipColumns() sftpColumnPreferences {
+	for index := range prefs.entries {
+		switch prefs.entries[index].Key {
+		case sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions:
+			prefs.entries[index].Enabled = true
+		}
+	}
+	return prefs
+}
+
+// sftpColumnsForDockedPanel is the column set the docked files panel paints.
+// A wide bottom dock shows ownership columns even when prefs leave them off.
+func (state *State) sftpColumnsForDockedPanel(area float32) sftpColumnPreferences {
+	if state.panelEdge(sidePanelFiles) == components.DockBottom && area >= sftpBottomOwnershipMinWidth {
+		return state.sftpColumns.withOwnershipColumns()
+	}
+	return state.sftpColumns
 }
 
 // String is the persisted form: name:1,size:0,modified:1.

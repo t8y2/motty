@@ -254,8 +254,11 @@ func (state *State) paintTerminalRailTools(canvas *gfx.Canvas, session *Session,
 			continue
 		}
 		zone := toolbarDockSideTop
-		if state.terminalToolbarPosition == terminalToolbarLeft {
+		switch state.terminalToolbarPosition {
+		case terminalToolbarLeft:
 			zone = toolbarDockLeftTop
+		case terminalToolbarBottom:
+			zone = toolbarDockTop
 		}
 		if tool.id == hitToolbarLatency {
 			if !state.paintToolbarLatency(canvas, tool.rect, session) {

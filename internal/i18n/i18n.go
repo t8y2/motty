@@ -353,6 +353,7 @@ type Messages struct {
 	SettingsToolbarPositionDescription     string
 	SettingsToolbarPositionLeft            string
 	SettingsToolbarPositionRight           string
+	SettingsToolbarPositionBottom          string
 	SettingsToastPosition                  string
 	SettingsToastTopCenter                 string
 	SettingsToastTopLeft                   string

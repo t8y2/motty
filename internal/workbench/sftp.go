@@ -498,7 +498,8 @@ func (state *State) filesPanelShown() bool {
 
 // showFilesPanel opens the file panel and its view. It does nothing when the
 // view is already there, so callers that merely need the panel open can call it
-// without toggling the panel shut.
+// without toggling the panel shut. The panel is workspace-scoped: one
+// ContextSFTP shared by splits, following the active pane.
 func (state *State) showFilesPanel(session *Session) {
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
@@ -630,9 +631,13 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.clickSFTPPanelHeaderAction(session, view, id)
 		return
 	}
-	if column, ok := id.In(hitSFTPColumnList); ok && column < int(sftpColumnCount) && state.sftpColumns.enabled(sftpColumnKey(column)) {
-		state.toggleSFTPSidebarSort(folder, column)
-		return
+	if column, ok := id.In(hitSFTPColumnList); ok && column < int(sftpColumnCount) {
+		key := sftpColumnKey(column)
+		// paintColumns covers bottom-dock extras; prefs cover an unpainted click.
+		if state.sftpColumns.enabled(key) || state.chrome.sftpPanel.paintColumns.enabled(key) {
+			state.toggleSFTPSidebarSort(folder, column)
+			return
+		}
 	}
 	if id == hitSFTPHeaderMore {
 		folder.headerMenuOpen = true
