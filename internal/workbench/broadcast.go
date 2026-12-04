@@ -546,6 +546,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsCloseWindowConfirmToggle:
 		state.closeWindowConfirmOff = !state.closeWindowConfirmOff
 		state.save()
+	case id == hitSettingsContainerBash:
+		state.containerPreferBash = !state.containerPreferBash
+		state.save()
 	case id == hitSettingsPasswordHintToggle:
 		if state.setPasswordHint(state.passwordHintOff) {
 			state.save()

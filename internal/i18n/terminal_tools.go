@@ -344,6 +344,8 @@ type ToolsMessages struct {
 	PasteImageTooLarge      string
 	PasteConfirmRow         string
 	PasteConfirmDescription string
+	ContainerPreferBash     string
+	ContainerPreferBashHint string
 	PasswordHintRow         string
 	PasswordHintDescription string
 	CloseConfirmRow         string

@@ -953,9 +953,13 @@ func (state *State) remoteErrorText(err error) string {
 }
 
 func (state *State) openContainerShell(container remotetools.Container) {
+	preferBash := state.containerPreferBash
+	if w := state.remoteWindow; w != nil {
+		preferBash = w.owner.containerPreferBash
+	}
 	state.runContainerTerminalAction(remoteContainers, container.ID,
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			return remotetools.ShellCommand(ctx, runner, runtime, container.ID, preferBash)
 		},
 		func(state *State, session *Session, command string) error {
 			return state.openRemoteContainerTab(session.ID, container.Name, command)

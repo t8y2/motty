@@ -289,6 +289,7 @@ var syncedSettings = map[string]bool{
 	"terminal_scrollbar_size":      true,
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
+	"container_prefer_bash":        true,
 	"terminal_password_hint":       true,
 	"terminal_close_confirm":       true,
 	"close_window_confirm":         true,
