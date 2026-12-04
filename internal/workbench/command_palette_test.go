@@ -132,6 +132,46 @@ func TestCommandPaletteFiltersAndExecutesCommands(t *testing.T) {
 	}
 }
 
+func TestCommandPaletteSearchesSavedHostsAndConnectsInNewTab(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	host := state.hosts[0]
+	before := len(state.deck.Workspaces(nil))
+	state.openCommandPalette()
+	palette := &state.commandPalette
+	target := hitConnectPickList.At(int(host.ID))
+	for _, index := range palette.visible {
+		if palette.entries[index].target == target {
+			t.Fatal("saved host appeared without a search")
+		}
+	}
+	for _, query := range []string{host.Label, host.Address} {
+		palette.search = text.Editor{}
+		palette.search.Insert(query)
+		state.refreshCommandPalette()
+		found := false
+		for _, index := range palette.visible {
+			if palette.entries[index].target == target {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("search %q did not find saved host", query)
+		}
+	}
+	for row, index := range palette.visible {
+		if palette.entries[index].target == target {
+			palette.selected = row
+			break
+		}
+	}
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.HostID != host.ID || len(state.deck.Workspaces(nil)) != before+1 || state.modal != modalNone {
+		t.Fatalf("connection: session=%+v ok=%v tabs=%d modal=%d", session, ok, len(state.deck.Workspaces(nil)), state.modal)
+	}
+}
+
 // TestCommandPaletteListsEverySidebarPage guards the promise the sidebar's
 // settings row makes: hiding a page takes away only its row, never its way in
 // from the command palette. The monitor page once had no entry here, so typing
