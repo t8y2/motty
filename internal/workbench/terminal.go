@@ -269,6 +269,8 @@ type terminal struct {
 
 	selectionSnapshotKey terminalSelectionKey
 	selectionSnapshot    *gfx.TextSelection
+	selectionMatchKey    terminalSelectionMatchKey
+	selectionMatches     []term.SearchMatch
 	// outputLog streams this terminal's output, stripped of control sequences,
 	// to a file the user picked; see terminal_output_log.go.
 	outputLog terminalOutputLog
@@ -703,6 +705,9 @@ func (state *State) configureTerminal(session *Session) {
 					}
 				} else if current.term.submittedLines > 0 {
 					current.term.submittedLines--
+					if current.term.exec != nil && current.term.exec.countedSubmit {
+						current.term.exec.countedSubmit = false
+					}
 				}
 				current.term.login.noteCommandFinished(current.term, code)
 			}
@@ -727,6 +732,9 @@ func (state *State) configureTerminal(session *Session) {
 			t.promptVersion++
 			if t.submittedLines > 0 {
 				t.submittedLines--
+				if t.exec != nil && t.exec.countedSubmit {
+					t.exec.countedSubmit = false
+				}
 			}
 			state.blockCommandStart(current)
 		}
@@ -1219,6 +1227,14 @@ func (state *State) openShell(session *Session) {
 	if !session.isLocal() {
 		config.StartDirectory = session.startDirectory
 	}
+	if session.hasServer() && session.containerCommand == "" {
+		var valid bool
+		config.SetEnv, valid = parseHostSetEnv(session.host.SetEnv)
+		if !valid {
+			state.shellOpened(session, nil, invalidHostSetEnvError(state.messages.Tools.ErrSetEnv))
+			return
+		}
+	}
 	t.integrated = config.IntegrateShell
 	if session.host.ForwardX11 && session.host.isSSH() && !session.host.bootTerminal() {
 		environ := x11fwd.CurrentEnviron()
@@ -1346,7 +1362,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	if state.startupTextSession == session.ID {
 		state.startupTextSession = 0
 	}
-	if err != nil && session.shared && session.containerCommand == "" {
+	var invalidEnv invalidHostSetEnvError
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.containerCommand == "" {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
@@ -1682,6 +1699,12 @@ func (state *State) shellEnded(session *Session) {
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
 	err := t.shell.Err()
 	t.endedClean = err == nil
+	if _, stream := session.conn.(*streamConn); stream && err != nil {
+		// A stream reports no status once it is up, so this end would otherwise
+		// reach the connection log without a cause: the story would stop at
+		// "Connected" while the terminal sat on a closed line.
+		state.recordConnectionEvent(session, connectionEventConnectionError, safeConnectionLogError(err))
+	}
 	shellExit := -1
 	var exit interface{ ExitStatus() int }
 	switch {

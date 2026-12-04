@@ -14,10 +14,12 @@ import (
 // password the host signs in with. It is kept in the saved-passwords vault under
 // the host, like the host's own password, and never becomes part of Host.
 //
-// The answer is given only to the prompt of an su command the login command
-// itself typed, once per command line, and only when the prompt is the bare "Password:"
-// of su (or enable). sudo and nested ssh prompts name an account whose password
-// is not this one, so they keep going through the password list.
+// The answer is given only to the prompt of a command the login command itself
+// typed that asks for a privilege password rather than an account's: su, Cisco's
+// enable and Huawei/H3C's super. It is given once per command line, and only when
+// the prompt is the bare "Password:" of those commands. sudo and nested ssh
+// prompts name an account whose password is not this one, so they keep going
+// through the password list.
 
 // hostLoginPasswordName is where the login command password of a host is kept.
 func hostLoginPasswordName(host Host) string {
@@ -49,16 +51,21 @@ func (state *State) hostLoginPasswordChanges(host Host, source *Host) (changes [
 	return changes, ""
 }
 
-// suCommand is a command line that runs su, possibly behind the shell
-// builtins that only forward to it. `sum`, `suspend` and `sudo` are not su.
-var suCommand = regexp.MustCompile(`^\s*(?:(?:builtin|command)\s+)?su(?:\s|$)`)
+// loginPasswordCommand matches a command line that asks for a bare "Password:"
+// which is the login command password: su, possibly behind the shell builtins
+// that only forward to it, and the network operating systems' commands that
+// enter a privileged level, Cisco's enable and Huawei/H3C's super. `sum`,
+// `suspend` and `sudo` are not among them: sudo names an account.
+var loginPasswordCommand = regexp.MustCompile(`^\s*(?:(?:builtin|command)\s+)?(?:su|enable|super)(?:\s|$)`)
 
-func isSuCommand(line string) bool { return suCommand.MatchString(line) }
+// asksLoginPassword reports whether a login command line raises the prompt the
+// login command password answers.
+func asksLoginPassword(line string) bool { return loginPasswordCommand.MatchString(line) }
 
 // loginPasswordShown says whether the host form offers the login command
-// password: when a line of the login command runs su, which is the only prompt
-// the password answers, or when the host already has one saved, so that it can
-// still be seen and taken away after the command was edited.
+// password: when a line of the login command asks for it, which is the only
+// prompt the password answers, or when the host already has one saved, so that
+// it can still be seen and taken away after the command was edited.
 func (editor *hostEditor) loginPasswordShown() bool {
 	if editor.protocol != protocolSSH {
 		return false
@@ -67,7 +74,7 @@ func (editor *hostEditor) loginPasswordShown() bool {
 		return true
 	}
 	for _, line := range parseLoginCommands(editor.loginCommand.String()) {
-		if isSuCommand(line) {
+		if asksLoginPassword(line) {
 			return true
 		}
 	}

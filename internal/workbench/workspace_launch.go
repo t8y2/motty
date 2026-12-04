@@ -127,6 +127,11 @@ func (state *State) launchWorkspaceWithIdentity(
 }
 
 func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan) error {
+	for _, host := range plan.Hosts {
+		if host.Protocol == protocolADB {
+			return ErrWorkspaceLaunchADB
+		}
+	}
 	if len(plan.Hosts) == 0 {
 		return ErrWorkspaceLaunchEmpty
 	}

@@ -652,6 +652,103 @@ func TestSendCapsAdvertiseAVCEnabled(t *testing.T) {
 	}
 }
 
+// The built-in H.264 decoder only decodes AVC420 and drops AVC444/AVC444v2.
+// Advertising any v10.x capability set without CapsFlagAVCDisabled tells a
+// conforming MS-RDPEGFX server that AVC444/AVC444v2 is supported, causing
+// servers that prioritize AVC444 to stream frames the client drops (black
+// screen). When H264DecoderFactory is installed, SendCapsAdvertise must offer
+// only v8.1 (with FlagAVC420Enabled) and v8.0.
+func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC420Only(t *testing.T) {
+	var sent []byte
+	h := NewHandler(func(data []byte) error {
+		sent = make([]byte, len(data))
+		copy(sent, data)
+		return nil
+	}, slog.New(slog.DiscardHandler))
+
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		return &fakeH264Decoder{}, nil
+	})
+	h.SetAVCEnabled(true)
+	if err := h.SendCapsAdvertise(); err != nil {
+		t.Fatalf("SendCapsAdvertise error: %v", err)
+	}
+
+	wantCaps := []struct {
+		ver   uint32
+		flags uint32
+	}{
+		{CapVersion81, FlagAVC420Enabled},
+		{CapVersion8, 0},
+	}
+	wantLen := 8 + 2 + len(wantCaps)*12
+	if len(sent) != wantLen {
+		t.Fatalf("sent %d bytes, want %d", len(sent), wantLen)
+	}
+	if got := binary.LittleEndian.Uint16(sent[0:2]); got != CmdCapsAdvertise {
+		t.Fatalf("cmdId = 0x%04X, want 0x%04X", got, CmdCapsAdvertise)
+	}
+	if got := binary.LittleEndian.Uint32(sent[4:8]); got != uint32(wantLen) {
+		t.Fatalf("pduLength = %d, want %d", got, wantLen)
+	}
+	if got := binary.LittleEndian.Uint16(sent[8:10]); got != uint16(len(wantCaps)) {
+		t.Fatalf("capsSetCount = %d, want %d", got, len(wantCaps))
+	}
+
+	off := 10
+	for i, want := range wantCaps {
+		ver := binary.LittleEndian.Uint32(sent[off:])
+		dataLen := binary.LittleEndian.Uint32(sent[off+4:])
+		flags := binary.LittleEndian.Uint32(sent[off+8:])
+		if ver != want.ver {
+			t.Fatalf("cap[%d] version = 0x%08X, want 0x%08X", i, ver, want.ver)
+		}
+		if dataLen != 4 {
+			t.Fatalf("cap[%d] capsDataLength = %d, want 4", i, dataLen)
+		}
+		if flags != want.flags {
+			t.Fatalf("cap[%d] flags = 0x%08X, want 0x%08X", i, flags, want.flags)
+		}
+		off += 12
+	}
+}
+
+// When AVC is disabled (e.g. NoH264), even if a factory was installed, the
+// client advertises v10.7..v10.0 with CapsFlagAVCDisabled and v8.1/v8.0 with
+// flags=0 so the server uses non-AVC codecs.
+func TestSendCapsAdvertiseBuiltInH264DisabledStillOffersV10WithAVCDisabled(t *testing.T) {
+	var sent []byte
+	h := NewHandler(func(data []byte) error {
+		sent = make([]byte, len(data))
+		copy(sent, data)
+		return nil
+	}, slog.New(slog.DiscardHandler))
+
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		return &fakeH264Decoder{}, nil
+	})
+	h.SetAVCEnabled(false)
+	if err := h.SendCapsAdvertise(); err != nil {
+		t.Fatalf("SendCapsAdvertise error: %v", err)
+	}
+
+	const numCaps = 9
+	const wantLen = 8 + 2 + numCaps*12
+	if len(sent) != wantLen {
+		t.Fatalf("sent %d bytes, want %d", len(sent), wantLen)
+	}
+	off := 10
+	for i := 0; i < 7; i++ {
+		if flags := binary.LittleEndian.Uint32(sent[off+8:]); flags != CapsFlagAVCDisabled {
+			t.Fatalf("cap[%d] flags = 0x%08X, want 0x%08X", i, flags, CapsFlagAVCDisabled)
+		}
+		off += 12
+	}
+	if flags81 := binary.LittleEndian.Uint32(sent[off+8:]); flags81 != 0 {
+		t.Fatalf("v8.1 flags = 0x%08X, want 0", flags81)
+	}
+}
+
 func TestWireToSurface1AVC420(t *testing.T) {
 	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
 

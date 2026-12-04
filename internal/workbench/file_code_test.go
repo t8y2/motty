@@ -490,6 +490,56 @@ func TestDocumentCodeBarsStayInsideTheWindowAtEveryScale(t *testing.T) {
 	}
 }
 
+func TestDocumentFindBarUsesCompactReplacement(t *testing.T) {
+	d := newCodeDocument(t, "main.go", strings.Repeat("func f() { return }\n", 20))
+	d.local = false
+	view := openCodeDocumentWindow(t, d, 1000, 700, 1)
+	d.openFind(true)
+	d.edit.find.Query = *text.NewEditor("func")
+	view.refresh(t)
+
+	editor := documentHitBounds(t, view, hitDocumentInput)
+	seen := map[gfx.ID]gfx.Rect{}
+	for _, hit := range view.Snapshot().Hits {
+		seen[hit.ID] = hit.Bounds
+	}
+	replacement, ok := seen[hitDocumentReplace]
+	if !ok {
+		t.Fatal("remote document find bar has no replacement field")
+	}
+	find, ok := seen[hitDocumentFind]
+	if !ok {
+		t.Fatal("remote document find bar has no Find field")
+	}
+	if replacement.Width != find.Width {
+		t.Fatalf("remote document replacement field width = %v, want Find field width %v", replacement.Width, find.Width)
+	}
+	if replacement.X != find.X {
+		t.Fatalf("remote document replacement field starts at %v, want Find field left edge %v", replacement.X, find.X)
+	}
+	one, ok := seen[hitDocumentReplaceOne]
+	if !ok {
+		t.Fatal("remote document find bar has no Replace action")
+	}
+	all, ok := seen[hitDocumentReplaceAll]
+	if !ok {
+		t.Fatal("remote document find bar has no Replace All action")
+	}
+	if one.X < replacement.X+replacement.Width {
+		t.Fatalf("Replace action %+v overlaps the replacement field %+v", one, replacement)
+	}
+	if all.X < one.X+one.Width {
+		t.Fatalf("Replace All action %+v overlaps the Replace action %+v", all, one)
+	}
+	for id, bounds := range map[gfx.ID]gfx.Rect{
+		hitDocumentReplace: replacement, hitDocumentReplaceOne: one, hitDocumentReplaceAll: all,
+	} {
+		if bounds.X < editor.X-0.01 || bounds.Y < editor.Y-0.01 || bounds.X+bounds.Width > editor.X+editor.Width+0.01 || bounds.Y+bounds.Height > editor.Y+editor.Height+0.01 {
+			t.Errorf("%v at %+v leaves the remote document editor %+v", id, bounds, editor)
+		}
+	}
+}
+
 func TestDocumentWrapToggleChangesTheLayoutNotTheText(t *testing.T) {
 	long := strings.Repeat("word ", 60) + "\n"
 	d := newCodeDocument(t, "notes.txt", long)

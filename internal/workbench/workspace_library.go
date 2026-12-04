@@ -143,6 +143,8 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		detail := state.messages.WorkspaceTemplateApplyFailed
 		if err == ErrWorkspaceLaunchEmpty && len(plan.Missing) > 0 {
 			detail = state.messages.WorkspaceTemplateNoHosts
+		} else if err == ErrWorkspaceLaunchADB {
+			detail = state.messages.Tools.ErrWorkspaceADB
 		}
 		state.showActionWarning(template.Name, detail)
 		return
@@ -153,7 +155,11 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		managedLayout: template.Layout,
 	})
 	if err != nil {
-		state.showActionWarning(template.Name, state.messages.WorkspaceTemplateApplyFailed)
+		detail := state.messages.WorkspaceTemplateApplyFailed
+		if err == ErrWorkspaceLaunchADB {
+			detail = state.messages.Tools.ErrWorkspaceADB
+		}
+		state.showActionWarning(template.Name, detail)
 		return
 	}
 	state.fitWorkspaceTerminals(workspaceID)

@@ -42,3 +42,5 @@ replace github.com/vivaui/viva => ../viva
 replace golang.org/x/crypto => ./third_party/golang.org/x/crypto
 
 replace github.com/refraction-networking/utls => ./third_party/github.com/refraction-networking/utls
+
+replace github.com/shibukawa/hwmediacodec => ./third_party/github.com/shibukawa/hwmediacodec

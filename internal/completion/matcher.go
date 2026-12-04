@@ -54,6 +54,13 @@ type Candidate struct {
 	// for them; the matcher never sets it, and it says nothing about how the
 	// row is accepted.
 	Snippet bool
+	// SnippetSend marks a row that sends the quick command it names instead of
+	// typing it: the command cannot be entered as one line (it is several
+	// lines, or asks for template variables), so accepting the row opens the
+	// snippet send flow where the user confirms. SnippetIndex names the quick
+	// command in the workbench's own list. The matcher never sets either field.
+	SnippetSend  bool
+	SnippetIndex int
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package

@@ -877,7 +877,7 @@ func (state *State) sendInitializationCommand(t *terminal) {
 		}
 		return
 	}
-	if !login.local && !login.isWorkspaceStep && isSuCommand(login.line) {
+	if !login.local && !login.isWorkspaceStep && asksLoginPassword(login.line) {
 		t.loginPassword.arm(state.now())
 	}
 	if !login.local && !login.isWorkspaceStep && switchesInteractiveShell(login.line) {

@@ -554,6 +554,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 // the scroll bars, the row drags and drops, and the popups. The panes' Lists are
 // part of the window page now, so their clicks complete there first.
 func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
+	if result := w.owner.sftpRenameClick(w, event); result.Handled {
+		return result
+	}
 	if w.view.worker == nil {
 		return gfx.EventResult{}
 	}
@@ -1461,6 +1464,10 @@ func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 // clickFileMenuAction runs a choice of the file list's context menu. The page menu
 // has already closed it, so the choice is taken by identity alone.
 func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
+	if id == hitSFTPCopyCurrentPath {
+		w.owner.copySFTPCurrentPath(w.view)
+		return
+	}
 	if id == hitSFTPMenuSudo {
 		w.owner.toggleSudoSFTP(&w.session, w.view)
 		return

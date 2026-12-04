@@ -278,6 +278,9 @@ func claimLaunchAs(dataDir string, elevated bool, args []string, onLaunch func([
 		id += elevatedClaimSuffix
 	}
 	_, localLaunch := workbench.ParseLocalTerminalLaunch(args)
+	if !localLaunch {
+		_, localLaunch = workbench.ParseDirectoryLaunch(args)
+	}
 	claim, primary, err = singleinstance.SingleInstanceWithOptions(id, args, onLaunch, singleinstance.Options{AllowForeground: localLaunch && !elevated})
 	if err != nil {
 		return false, nil, fmt.Errorf("single instance: %w", err)
@@ -363,6 +366,9 @@ func handoffArguments(args []string, background bool) []string {
 		if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
 			return request.Arguments()
 		}
+		if request, ok := workbench.ParseDirectoryLaunch(args); ok {
+			return request.Arguments()
+		}
 		return args
 	}
 	return append(slices.Clone(args), "--background")
@@ -384,6 +390,9 @@ func launchArguments(args []string) (rest []string, background bool) {
 	// this process owns the first window or forwards to an existing one.
 	if background {
 		if _, local := workbench.ParseLocalTerminalLaunch(rest); local {
+			return nil, true
+		}
+		if _, local := workbench.ParseDirectoryLaunch(rest); local {
 			return nil, true
 		}
 	}

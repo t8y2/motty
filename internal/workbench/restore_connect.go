@@ -123,6 +123,7 @@ func (state *State) abandonRestoredConnect(session *Session) {
 	session.tone = toneBusy // the zero tone, as a freshly restored tab has
 	session.stage, session.since, session.finished = stageConnect, 0, 0
 	session.err = nil
+	session.agentErr = nil
 	session.restoreNote = state.messages.SessionRestoreNeedsYou
 	state.status = state.messages.StatusReadyIdle
 }
@@ -155,9 +156,10 @@ func (state *State) restoredPageKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-// shareConnectionsPolicy is whether a new tab on a host that another tab of the
-// window is already connected to borrows that connection. It is the zero value,
-// on: a second shell then needs no handshake, no host-key check and no password.
+// shareConnectionsPolicy is whether a split borrows the connection of the pane
+// it repeats. It is the zero value, on: the second shell then needs no
+// handshake, no host-key check and no password. A new tab always dials its own,
+// because a bastion binds a transport to the asset picked on it (see shareFrom).
 type shareConnectionsPolicy uint8
 
 const (

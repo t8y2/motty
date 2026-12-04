@@ -532,10 +532,6 @@ func guardNoteGraphChange(store *configstore.Store, change *configstore.Change) 
 	if err != nil {
 		return err
 	}
-	original, err := decodeNoteStore(entries, locals[localKey])
-	if err != nil {
-		return err
-	}
 	rows := map[configstore.Key][]byte{}
 	for _, e := range entries {
 		rows[configstore.Key{Kind: e.Kind, ID: e.ID}] = e.Payload
@@ -580,6 +576,10 @@ func guardNoteGraphChange(store *configstore.Store, change *configstore.Change) 
 	}
 	if err = validateNoteGraph(next.notes, next.folders); err != nil {
 		// Do not silently normalize imported dangling relationships during a save.
+		original, decErr := decodeNoteStore(entries, locals[localKey])
+		if decErr != nil {
+			return decErr
+		}
 		if validateNoteGraph(original.notes, original.folders) == nil {
 			return err
 		}

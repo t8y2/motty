@@ -235,6 +235,12 @@ type Status struct {
 	// Skipped names identity files not offered to the server: those the user
 	// chose not to unlock, and unusable ones, which carry the reason.
 	Skipped []string
+	// AgentErr is why the ssh-agent supplied no key to an endpoint whose login
+	// depends on it: no agent, an unreachable one, or one holding no keys. It
+	// lets a refused login say the agent was never used instead of blaming the
+	// server. Nil when the agent listed keys, or when the endpoint's other
+	// credentials made the agent unnecessary.
+	AgentErr error
 	// Err describes a failed connection attempt or an unexpected end to an
 	// established connection. It is nil when Close or Cancel ended the session.
 	Err error
@@ -928,7 +934,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	// Restricted gateways can end the transport on a global keepalive request;
 	// TCP probes detect a lost network path without sending SSH protocol traffic.
 	useTCP := keepAlive.UseTCP || conn.config.interactiveOnly() && endpoint.normalized() == target
-	tcpKeepAlive := useTCP && configureTCPKeepAlive(socket, keepAlive)
+	tcpKeepAlive := useTCP && ConfigureTCPKeepAlive(socket, keepAlive)
 	if endpoint.normalized() == target {
 		conn.mu.Lock()
 		conn.tcpKeepAlive = tcpKeepAlive

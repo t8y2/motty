@@ -94,12 +94,14 @@ func (s *scpServer) start(command string) (scpclient.Channel, error) {
 				}
 				switch line[0] {
 				case 'C', 'D':
+					// The third field is the full name and can contain spaces.
+					fields := strings.SplitN(strings.TrimSuffix(line[1:], "\n"), " ", 3)
 					var mode, size int
-					var name string
-					if _, err := fmt.Sscanf(line[1:], "%o %d %s", &mode, &size, &name); err != nil {
+					if _, err := fmt.Sscanf(line[1:], "%o %d", &mode, &size); err != nil || len(fields) != 3 {
 						io.WriteString(toClientW, "\x01bad SCP file header\n")
 						return
 					}
+					name := fields[2]
 					if line[0] == 'D' {
 						directory = path.Join(directory, name)
 						break

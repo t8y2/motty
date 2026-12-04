@@ -624,16 +624,3 @@ func combineLogBarriers(previous, current <-chan struct{}) <-chan struct{} {
 	}()
 	return done
 }
-
-// hostByCatalogID finds a saved host by its stable identifier.
-func (state *State) hostByCatalogID(catalogID string) (Host, bool) {
-	if catalogID == "" {
-		return Host{}, false
-	}
-	for _, host := range state.hosts {
-		if host.CatalogID == catalogID {
-			return host, true
-		}
-	}
-	return Host{}, false
-}

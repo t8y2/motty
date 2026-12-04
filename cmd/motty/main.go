@@ -106,6 +106,8 @@ func main() {
 	var firstLocal *workbench.LocalTerminalLaunch
 	if request, ok := workbench.ParseLocalTerminalLaunch(args); ok {
 		firstLocal = &request
+	} else if request, ok := workbench.ParseDirectoryLaunch(args); ok {
+		firstLocal = &request
 	} else if len(args) > 0 {
 		windows.launch(args)
 	}
@@ -505,6 +507,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
 		DevelopmentSource:    importSource,
 		TerminalTransparency: app.Supports(app.CapabilityTransparentWindow),
+		D3D11Renderer:        runtime.GOOS == "windows",
 		Invalidate:           invalidate, Invalidator: &invalidator, NewWindow: newWindow,
 		Post:              application.Post,
 		PostAfter:         application.PostAfter,

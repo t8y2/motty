@@ -315,11 +315,8 @@ type Client struct {
 	onClipboardFilesProgress func(cliprdr.RemoteFilesProgress)
 	onClipboardFileList      func(files []cliprdr.RemoteFile, version uint64, err error)
 
-	// Heartbeat: last time we received any data from server (unix nanos)
-	lastReceived atomic.Int64
 	// outputSuppressed says the server was told to stop sending picture
-	// updates because nobody is looking at the desktop. Silence then proves
-	// nothing: the server is doing what it was asked.
+	// updates because nobody is looking at the desktop.
 	outputSuppressed atomic.Bool
 
 	// Control
@@ -781,11 +778,6 @@ func (c *Client) connect() error {
 	c.closeMu.Unlock()
 	c.receiveLoopDone = make(chan struct{})
 	go c.receiveLoop()
-	if c.opts.HeartbeatTimeout > 0 {
-		c.lastReceived.Store(time.Now().UnixNano())
-		go c.keepAliveLoop()
-		go c.heartbeatLoop()
-	}
 
 	return nil
 }
@@ -1391,9 +1383,107 @@ func (c *Client) mcsConnect() error {
 	}
 
 	// Initialize DRDYNVC handler on the "drdynvc" static channel
-	c.dvc = dvc.NewHandler(func(data []byte) error {
+	c.initDVC(vcChunkSize, func(data []byte) error {
 		return c.sendChannelData("drdynvc", data)
-	}, c.opts.Logger.With("component", "DVC"), vcChunkSize)
+	})
+	c.registerChannelHandler("drdynvc", func(_ uint16, data []byte) {
+		if len(data) < 1 {
+			c.log.LogAttrs(context.Background(), slog.LevelWarn, "drdynvc empty PDU")
+			return
+		}
+		c.log.LogAttrs(context.Background(), slog.LevelDebug, "drdynvc static channel data", slog.Int("len", len(data)), util.Hex2("hdr", data[0]), util.Hex2("cmd", (data[0]>>4)&0x0F))
+		c.dvc.ProcessPDU(data)
+	})
+
+	// Initialize cliprdr handler on the "cliprdr" static channel
+	if c.opts.Clipboard {
+		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
+			return c.sendChannelData("cliprdr", data)
+		}, c.log.With("component", "CLIPRDR"))
+		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
+			if fn := c.loadOnClipboardUpdate(); fn != nil {
+				fn(hasText, hasImage, hasFiles)
+			}
+		})
+		c.clipHandler.OnTextData(func(text string) {
+			if fn := c.loadOnClipboardText(); fn != nil {
+				fn(text)
+			}
+		})
+		c.clipHandler.OnImageData(func(pngData []byte) {
+			if fn := c.loadOnClipboardImage(); fn != nil {
+				fn(pngData)
+			}
+		})
+		c.clipHandler.OnRemoteFiles(func(files cliprdr.RemoteFiles, err error) {
+			if fn := c.loadOnClipboardFiles(); fn != nil {
+				fn(files, err)
+			}
+		})
+		c.clipHandler.OnRemoteFilesProgress(func(progress cliprdr.RemoteFilesProgress) {
+			c.cbMu.RLock()
+			fn := c.onClipboardFilesProgress
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn(progress)
+			}
+		})
+		c.clipHandler.OnRemoteFileList(func(files []cliprdr.RemoteFile, version uint64, err error) {
+			c.cbMu.RLock()
+			fn := c.onClipboardFileList
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn(files, version, err)
+			}
+		})
+		c.registerChannelHandler("cliprdr", func(_ uint16, data []byte) {
+			if c.clipHandler == nil {
+				return
+			}
+			c.clipHandler.ProcessPDU(data)
+		})
+	}
+
+	// The rdpdr channel is present for the audio endpoints, not for device
+	// redirection: its PDUs are read and ignored.
+	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
+			c.log.LogAttrs(context.Background(), slog.LevelDebug, "rdpdr data ignored", slog.Int("bytes", len(data)))
+		})
+	}
+
+	if c.opts.AudioInput != nil {
+		c.audinHandler.Store(audin.NewHandler(nil, c.opts.AudioInput, c.log.With("component", "AUDIN")))
+	} else {
+		c.audinHandler.Store(nil)
+	}
+
+	// Initialize the rdpsnd handler on the "rdpsnd" static channel.
+	if c.opts.Sound != nil {
+		c.soundHandler = rdpsnd.NewHandler(func(data []byte) error {
+			return c.sendChannelData("rdpsnd", data)
+		}, c.opts.Sound, c.log.With("component", "RDPSND"))
+		c.registerChannelHandler("rdpsnd", func(_ uint16, data []byte) {
+			if c.soundHandler == nil {
+				return
+			}
+			c.soundHandler.SetSendFn(func(pdu []byte) error { return c.sendChannelData("rdpsnd", pdu) })
+			c.soundHandler.ProcessPDU(data)
+		})
+	}
+
+	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Response", slog.Int("ioChannel", int(c.ioChannelID)), slog.Int("virtualChannels", len(c.channelIDs)))
+
+	return nil
+}
+
+// initDVC sets up the DRDYNVC handler and dispatches server-initiated dynamic
+// virtual channels. Any channel without a built-in handler (or an OnDynChannel
+// callback) is rejected per MS-RDPEDYC 3.2.5.1.2: accepting unimplemented
+// channels such as MS-RDPEI ("Microsoft::Windows::RDS::Input") makes Windows
+// Server briefly pop up the touch/virtual keyboard before tearing it down.
+func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
+	c.dvc = dvc.NewHandler(sendFn, c.opts.Logger.With("component", "DVC"), maxPDUPayload)
 	c.dvc.OnChannel(func(name string, ch *dvc.DynChannel) {
 		// Reject MS-RDPEVOR (Video Optimized Remoting) channels.
 		// The server uses these to attempt H.264 video offloading; if the
@@ -1405,8 +1495,10 @@ func (c *Client) mcsConnect() error {
 			ch.Reject()
 			return
 		}
+		handled := false
 		// ECHO channel: echo received data back to server (round-trip keepalive)
 		if name == "ECHO" {
+			handled = true
 			echoID := ch.ID
 			ch.SetHandler(func(data []byte) {
 				_ = c.dvc.SendData(echoID, data)
@@ -1414,6 +1506,7 @@ func (c *Client) mcsConnect() error {
 		}
 		// Auto-register RDPEDISP handler
 		if name == disp.ChannelName {
+			handled = true
 			c.dispHandler = disp.NewHandler(func(data []byte) error {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "DISP"))
@@ -1461,6 +1554,7 @@ func (c *Client) mcsConnect() error {
 		}
 		// RDPGFX graphics pipeline (MS-RDPEGFX)
 		if name == egfx.ChannelName {
+			handled = true
 			c.egfxHandler = egfx.NewHandler(func(data []byte) error {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
@@ -1602,97 +1696,12 @@ func (c *Client) mcsConnect() error {
 		}
 		if fn := c.loadOnDynChannel(); fn != nil {
 			fn(name, ch)
-		}
-	})
-	c.registerChannelHandler("drdynvc", func(_ uint16, data []byte) {
-		if len(data) < 1 {
-			c.log.LogAttrs(context.Background(), slog.LevelWarn, "drdynvc empty PDU")
 			return
 		}
-		c.log.LogAttrs(context.Background(), slog.LevelDebug, "drdynvc static channel data", slog.Int("len", len(data)), util.Hex2("hdr", data[0]), util.Hex2("cmd", (data[0]>>4)&0x0F))
-		c.dvc.ProcessPDU(data)
+		if !handled {
+			ch.Reject()
+		}
 	})
-
-	// Initialize cliprdr handler on the "cliprdr" static channel
-	if c.opts.Clipboard {
-		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
-			return c.sendChannelData("cliprdr", data)
-		}, c.log.With("component", "CLIPRDR"))
-		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
-			if fn := c.loadOnClipboardUpdate(); fn != nil {
-				fn(hasText, hasImage, hasFiles)
-			}
-		})
-		c.clipHandler.OnTextData(func(text string) {
-			if fn := c.loadOnClipboardText(); fn != nil {
-				fn(text)
-			}
-		})
-		c.clipHandler.OnImageData(func(pngData []byte) {
-			if fn := c.loadOnClipboardImage(); fn != nil {
-				fn(pngData)
-			}
-		})
-		c.clipHandler.OnRemoteFiles(func(files cliprdr.RemoteFiles, err error) {
-			if fn := c.loadOnClipboardFiles(); fn != nil {
-				fn(files, err)
-			}
-		})
-		c.clipHandler.OnRemoteFilesProgress(func(progress cliprdr.RemoteFilesProgress) {
-			c.cbMu.RLock()
-			fn := c.onClipboardFilesProgress
-			c.cbMu.RUnlock()
-			if fn != nil {
-				fn(progress)
-			}
-		})
-		c.clipHandler.OnRemoteFileList(func(files []cliprdr.RemoteFile, version uint64, err error) {
-			c.cbMu.RLock()
-			fn := c.onClipboardFileList
-			c.cbMu.RUnlock()
-			if fn != nil {
-				fn(files, version, err)
-			}
-		})
-		c.registerChannelHandler("cliprdr", func(_ uint16, data []byte) {
-			if c.clipHandler == nil {
-				return
-			}
-			c.clipHandler.ProcessPDU(data)
-		})
-	}
-
-	// The rdpdr channel is present for the audio endpoints, not for device
-	// redirection: its PDUs are read and ignored.
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
-		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
-			c.log.LogAttrs(context.Background(), slog.LevelDebug, "rdpdr data ignored", slog.Int("bytes", len(data)))
-		})
-	}
-
-	if c.opts.AudioInput != nil {
-		c.audinHandler.Store(audin.NewHandler(nil, c.opts.AudioInput, c.log.With("component", "AUDIN")))
-	} else {
-		c.audinHandler.Store(nil)
-	}
-
-	// Initialize the rdpsnd handler on the "rdpsnd" static channel.
-	if c.opts.Sound != nil {
-		c.soundHandler = rdpsnd.NewHandler(func(data []byte) error {
-			return c.sendChannelData("rdpsnd", data)
-		}, c.opts.Sound, c.log.With("component", "RDPSND"))
-		c.registerChannelHandler("rdpsnd", func(_ uint16, data []byte) {
-			if c.soundHandler == nil {
-				return
-			}
-			c.soundHandler.SetSendFn(func(pdu []byte) error { return c.sendChannelData("rdpsnd", pdu) })
-			c.soundHandler.ProcessPDU(data)
-		})
-	}
-
-	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Response", slog.Int("ioChannel", int(c.ioChannelID)), slog.Int("virtualChannels", len(c.channelIDs)))
-
-	return nil
 }
 
 // mcsErectDomain sends the MCS Erect Domain Request
@@ -1973,56 +1982,95 @@ func (c *Client) readDecryptedPDU() (channelID uint16, payload []byte, err error
 // readLicensingPDU reads an MCS Send Data Indication, validates the channel
 // and SEC_LICENSE_PKT flag, and returns the licensing preamble and body data.
 func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
-	channelID, userData, err := c.readLicensingDataPDU()
-	if err != nil {
-		return lic.Preamble{}, nil, fmt.Errorf("%w: %v", ErrLicensingFailed, err)
-	}
-
-	if channelID != c.ioChannelID {
-		return lic.Preamble{}, nil, fmt.Errorf("%w: licensing PDU on unexpected channel %d (expected %d)",
-			ErrLicensingFailed, channelID, c.ioChannelID)
-	}
-
-	// A redirection may end any phase of the connection sequence
-	// (MS-RDPBCGR 1.3.2): Connect follows it. The Standard Security variant
-	// arrives behind its security header, as it does everywhere else.
-	var ri *pdu.RedirectInfo
-	var redirectErr error
-	if len(userData) >= 4 && binary.LittleEndian.Uint16(userData[0:2])&sec.RedirectionPkt != 0 {
-		ri, redirectErr = pdu.DecodeRedirectPDU(userData[4:], false)
-	} else if len(userData) >= 6 {
-		ri, redirectErr = parseShareRedirection(binary.LittleEndian.Uint16(userData[2:4]), userData[6:])
-	}
-	if redirectErr != nil {
-		return lic.Preamble{}, nil, fmt.Errorf("%w: parsing server redirection: %v", ErrLicensingFailed, redirectErr)
-	}
-	if ri != nil {
-		return lic.Preamble{}, nil, c.redirectionToFollow(ri)
-	}
-
-	hdr, licData, err := sec.DecodeBasicSecurityHeader(userData)
-	if err != nil {
-		return lic.Preamble{}, nil, fmt.Errorf("%w: %v", ErrLicensingFailed, err)
-	}
-
-	if hdr.Flags&sec.LicensePkt == 0 {
-		return lic.Preamble{}, nil, fmt.Errorf("%w: expected SEC_LICENSE_PKT flag, got 0x%04X",
-			ErrLicensingFailed, hdr.Flags)
-	}
-
-	if hdr.Flags&sec.Encrypt != 0 && c.crypto != nil {
-		licData, err = c.crypto.Decrypt(licData)
+	for {
+		channelID, userData, err := c.readLicensingDataPDU()
 		if err != nil {
-			return lic.Preamble{}, nil, fmt.Errorf("%w: decrypting licensing PDU: %v", ErrLicensingFailed, err)
+			return lic.Preamble{}, nil, fmt.Errorf("%w: %v", ErrLicensingFailed, err)
 		}
-	}
 
-	preamble, body, err := lic.DecodePreamble(c.logLic, licData)
-	if err != nil {
-		return lic.Preamble{}, nil, fmt.Errorf("%w: %v", ErrLicensingFailed, err)
-	}
+		if channelID != c.ioChannelID {
+			return lic.Preamble{}, nil, fmt.Errorf("%w: licensing PDU on unexpected channel %d (expected %d)",
+				ErrLicensingFailed, channelID, c.ioChannelID)
+		}
 
-	return preamble, body, nil
+		// A redirection may end any phase of the connection sequence
+		// (MS-RDPBCGR 1.3.2): Connect follows it.
+		var ri *pdu.RedirectInfo
+		var redirectErr error
+		if c.crypto != nil {
+			// Under Standard RDP Security, every slow-path PDU starts with a
+			// Basic Security Header; a Server Redirection PDU is marked by
+			// SEC_REDIRECTION_PKT and is encrypted (MS-RDPBCGR 2.2.13.2.1).
+			if hasRedirectionSecurityHeader(userData) {
+				plain, decErr := c.crypto.Decrypt(userData[4:])
+				if decErr != nil {
+					return lic.Preamble{}, nil, fmt.Errorf("%w: decrypting server redirection: %v", ErrLicensingFailed, decErr)
+				}
+				ri, redirectErr = pdu.DecodeRedirectPDU(plain, false)
+			}
+		} else if isShareRedirectionPDU(userData) {
+			// Under Enhanced Security (TLS/CredSSP/RDSTLS), an Enhanced
+			// Security Server Redirection PDU starts with a Share Control
+			// Header (MS-RDPBCGR 2.2.13.3.1), not a Basic Security Header.
+			// Check this before SEC_REDIRECTION_PKT so a redirection PDU whose
+			// TotalLength has bit 0x0400 set is not misclassified, and validate
+			// the Share Control Header so a SEC_LICENSE_PKT with non-zero
+			// FlagsHi (e.g. Windows Server 2019) is not mistaken for a redirect.
+			ri, redirectErr = parseShareRedirection(binary.LittleEndian.Uint16(userData[2:4]), userData[6:])
+		} else if hasRedirectionSecurityHeader(userData) {
+			ri, redirectErr = pdu.DecodeRedirectPDU(userData[4:], false)
+		}
+		if redirectErr != nil {
+			return lic.Preamble{}, nil, fmt.Errorf("%w: parsing server redirection: %v", ErrLicensingFailed, redirectErr)
+		}
+		if ri != nil {
+			if err := c.redirectionToFollow(ri); err != nil {
+				return lic.Preamble{}, nil, err
+			}
+			continue
+		}
+
+		hdr, licData, err := sec.DecodeBasicSecurityHeader(userData)
+		if err != nil {
+			return lic.Preamble{}, nil, fmt.Errorf("%w: %v", ErrLicensingFailed, err)
+		}
+
+		if hdr.Flags&sec.LicensePkt == 0 {
+			return lic.Preamble{}, nil, fmt.Errorf("%w: expected SEC_LICENSE_PKT flag, got 0x%04X",
+				ErrLicensingFailed, hdr.Flags)
+		}
+
+		if hdr.Flags&sec.Encrypt != 0 && c.crypto != nil {
+			licData, err = c.crypto.Decrypt(licData)
+			if err != nil {
+				return lic.Preamble{}, nil, fmt.Errorf("%w: decrypting licensing PDU: %v", ErrLicensingFailed, err)
+			}
+		}
+
+		preamble, body, err := lic.DecodePreamble(c.logLic, licData)
+		if err != nil {
+			return lic.Preamble{}, nil, fmt.Errorf("%w: %v", ErrLicensingFailed, err)
+		}
+
+		return preamble, body, nil
+	}
+}
+
+// isShareRedirectionPDU reports whether userData begins with a Share Control
+// Header for a Server Redirection PDU (MS-RDPBCGR 2.2.13.3.1). Checking both
+// TotalLength and the exact versioned PDUType (0x0015 / 0x001A) avoids
+// misclassifying a SEC_LICENSE_PKT whose reserved FlagsHi field contains
+// non-zero bytes (as observed on Windows Server 2019).
+func isShareRedirectionPDU(userData []byte) bool {
+	if len(userData) < 6 {
+		return false
+	}
+	totalLen := int(binary.LittleEndian.Uint16(userData[0:2]))
+	pduType := binary.LittleEndian.Uint16(userData[2:4])
+	if pduType != pdu.TypeRedirect && pduType != pdu.TypeEnhancedRedirect {
+		return false
+	}
+	return totalLen == len(userData)
 }
 
 // sendLicensingPDU wraps licensing data with a SEC_LICENSE_PKT header and
@@ -2695,7 +2743,6 @@ func (c *Client) receiveLoop() {
 			c.handleDisconnect(err)
 			return
 		}
-		c.lastReceived.Store(time.Now().UnixNano())
 		if c.dispatchPacket(pktType, actionByte, data) {
 			return
 		}
@@ -2757,68 +2804,6 @@ func (c *Client) dispatchPacket(pktType tpkt.PacketType, actionByte byte, data [
 		c.handleFastPathPDU(actionByte, data)
 	}
 	return false
-}
-
-// keepAliveLoop periodically sends a RefreshRect PDU to provoke server
-// responses for heartbeat detection. Runs at HeartbeatTimeout/2.
-// Uses a 0×0 refresh request — a pure protocol-level keepalive that
-// does not inject any input events (avoids triggering Sticky Keys, etc.).
-func (c *Client) keepAliveLoop() {
-	c.closeMu.Lock()
-	done := c.done
-	c.closeMu.Unlock()
-	ticker := time.NewTicker(c.opts.HeartbeatTimeout / 2) //appaudit:allow RDP keepalive while the session is connected
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-			if c.State() != StateConnected {
-				return
-			}
-			c.sendKeepAlive()
-		}
-	}
-}
-
-// sendKeepAlive asks the server to repaint a single pixel, which proves it is
-// still reading. While output is suppressed the server was told not to send
-// picture data, so the request would have nothing to prove and nothing to show.
-func (c *Client) sendKeepAlive() {
-	if c.outputSuppressed.Load() {
-		return
-	}
-	_ = c.RefreshRect(0, 0, 0, 0)
-}
-
-// heartbeatLoop monitors lastReceived and triggers disconnect if the server
-// goes silent for longer than HeartbeatTimeout.
-func (c *Client) heartbeatLoop() {
-	c.closeMu.Lock()
-	done := c.done
-	c.closeMu.Unlock()
-	ticker := time.NewTicker(c.opts.HeartbeatTimeout / 2) //appaudit:allow RDP heartbeat check while the session is connected
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-			if c.outputSuppressed.Load() {
-				// The server was told to stop sending picture updates, so its
-				// silence is expected and says nothing about the link. The
-				// window starts again when output resumes.
-				continue
-			}
-			last := time.Unix(0, c.lastReceived.Load())
-			if time.Since(last) > c.opts.HeartbeatTimeout {
-				c.log.LogAttrs(context.Background(), slog.LevelWarn, "heartbeat timeout", slog.Duration("silence", time.Since(last)))
-				c.handleDisconnect(ErrHeartbeatTimeout)
-				return
-			}
-		}
-	}
 }
 
 // resetForReconnect closes network connections and resets negotiated state,
@@ -3008,9 +2993,8 @@ func (c *Client) resizeViaReconnect() {
 
 // handleDisconnect is called when the connection is lost.
 // Server-initiated disconnects (logoff, admin kick) are not retried.
-// If auto-reconnect is enabled and the disconnect was unexpected (I/O error,
-// heartbeat timeout), it starts a reconnect loop; otherwise it calls the
-// onDisconnect callback.
+// If auto-reconnect is enabled and the disconnect was unexpected (I/O error),
+// it starts a reconnect loop; otherwise it calls the onDisconnect callback.
 func (c *Client) handleDisconnect(err error) {
 	c.closeMu.Lock()
 	if c.closed || c.reconnecting {
@@ -3018,7 +3002,7 @@ func (c *Client) handleDisconnect(err error) {
 		return
 	}
 
-	// Close done to stop receiveLoop, keepAliveLoop, heartbeatLoop.
+	// Close done to stop receiveLoop.
 	close(c.done)
 
 	// A Server Redirection PDU is the server moving the session to another
@@ -4520,6 +4504,7 @@ func (c *Client) executeMemBlt(s *orders.MemBltState) {
 			slog.Int("cacheID", int(s.CacheID&0xFF)), slog.Int("cacheIndex", int(s.CacheIndex)),
 			slog.Int("left", int(s.Left)), slog.Int("top", int(s.Top)),
 			slog.Int("width", int(s.Width)), slog.Int("height", int(s.Height)))
+		_ = c.RefreshRect(int(s.Left), int(s.Top), int(s.Width), int(s.Height))
 		return
 	}
 
@@ -6101,6 +6086,20 @@ func (c *Client) SendMouse(x, y int, buttons uint16) error {
 	return c.sendDataPDU(pdu.PDUType2Input, payload)
 }
 
+// SendMouseX sends an extended mouse event, the X1/X2 side buttons a server
+// reads as buttons 4 and 5 when the client's Input Capability Set advertises
+// INPUT_FLAG_MOUSEX. flags are PTRXFLAGS_BUTTON1 or PTRXFLAGS_BUTTON2, with
+// PTRXFLAGS_DOWN for a press (MS-RDPBCGR 2.2.8.1.1.3.1.1.4).
+func (c *Client) SendMouseX(x, y int, flags uint16) error {
+	if c.State() != StateConnected {
+		return ErrNotConnected
+	}
+	var buf [pdu.InputPDUHeaderSize + pdu.MouseXEventSize]byte
+	payload := pdu.AppendInputPDUHeader(buf[:0], 1)
+	payload = pdu.AppendMouseXEvent(payload, flags, uint16(x), uint16(y))
+	return c.sendDataPDU(pdu.PDUType2Input, payload)
+}
+
 // SendMouseWheel sends a mouse wheel event. Positive delta scrolls up/right,
 // negative scrolls down/left. Set horizontal to true for horizontal scrolling.
 // Uses TS_POINTER_EVENT (InputMouse 0x8001) with PTRFLAGS_WHEEL/HWHEEL flags.
@@ -6473,8 +6472,7 @@ func (c *Client) ReadRectBGRA(buffer []byte, x, y, w, h, bandRows int, emit func
 
 // SetOutputSuppressed asks the server to stop (or resume) sending screen
 // updates, as a minimized window does (MS-RDPBCGR 2.2.11.3). Resuming makes the
-// server repaint the whole desktop. While updates are suppressed the heartbeat
-// waits instead of reading the expected silence as a dead link. Motty addition.
+// server repaint the whole desktop. Motty addition.
 func (c *Client) SetOutputSuppressed(suppressed bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
@@ -6493,10 +6491,9 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 	if err := c.sendDataPDU(pdu.PDUType2SuppressOutput, pdu.EncodeSuppressOutput(true, 0, 0, uint16(w-1), uint16(h-1))); err != nil {
 		return err
 	}
-	// The server owes no updates until it is allowed to paint again: the
-	// silence the heartbeat measures starts now, and the repaint that follows
-	// is what proves the link is still there.
-	c.lastReceived.Store(time.Now().UnixNano())
 	c.outputSuppressed.Store(false)
+	if err := c.RefreshRect(0, 0, w, h); err != nil {
+		return err
+	}
 	return nil
 }

@@ -124,12 +124,13 @@ type completionKeyHelp struct {
 // its search index so each result leads to the explanation the user can see.
 // The whole-line key is the configurable binding, so its row is asked for each
 // time rather than written out here.
-func (state *State) completionKeys() [6]completionKeyHelp {
+func (state *State) completionKeys() [7]completionKeyHelp {
 	m := state.messages.Completion
-	return [6]completionKeyHelp{
+	return [7]completionKeyHelp{
 		{m.KeysAccept, "", state.acceptSuggestionKeyLabel()},
 		{m.KeysAcceptWord, "", "Alt+→ / Ctrl+→"},
 		{m.KeysSelect, "", "↑/↓ · PgUp/PgDn · Home/End"},
+		{m.KeysCycle, m.KeysCycleDescription, "Tab / Shift+Tab"},
 		{m.KeysInsert, m.KeysInsertDescription, "Enter"},
 		{m.KeysClose, "", "Esc"},
 		{m.KeysShell, m.KeysShellDescription, "Tab"},

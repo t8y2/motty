@@ -44,6 +44,11 @@ const (
 	ButtonLeft Buttons = 1 << iota
 	ButtonMiddle
 	ButtonRight
+	// ButtonBack and ButtonForward are the side buttons of a mouse, which
+	// browsers and file managers use to move through history. A protocol with
+	// no such buttons ignores them.
+	ButtonBack
+	ButtonForward
 )
 
 // Wheel is a scroll of whole notches: positive Y is down (toward newer
@@ -372,6 +377,13 @@ type Resizer interface {
 	// interface is drawn at scale (see Options.Scale). The new size arrives
 	// through Present, when the server has made it.
 	Resize(width, height int, scale float32) error
+}
+
+// Refresher is a Session that can ask the server to repaint a desktop region.
+// It is used when a desktop becomes visible again after it was out of sight.
+type Refresher interface {
+	Session
+	Refresh(rect Rect) error
 }
 
 // Monitor is one display of a multi-monitor desktop, in the pixels of the

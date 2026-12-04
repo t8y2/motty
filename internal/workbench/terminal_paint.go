@@ -121,7 +121,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSaveOutput, icon: iconSave, hint: state.messages.Tools.MenuSaveOutput, style: iconButtonQuiet})
 	tools = append(tools, barTool{
 		id:       hitTerminalEncoding,
-		icon:     iconGlobe,
+		icon:     iconTerminalEncoding,
 		hint:     state.encodingToolHint(session),
 		disabled: !state.sessionSupportsEncoding(session),
 		style:    iconButtonQuiet,
@@ -564,12 +564,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	} else {
 		t.rowIDs = t.rowIDs[:rows]
 	}
-	firstFindMatch := 0
+	firstMatch := 0
 	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
 	}
+	selectionMatches := terminalSelectionMatches(t)
+	selectionBackground := withAlpha(pal.termFG, 0.25)
 	var predictedRow *rowEntry
 	if predicting && cursor.Y < rows {
 		cursorCol := -1
@@ -584,6 +586,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			column = caretX
 		}
 		line := t.displayRow(row)
+		lineNumber := t.displayLine(row)
 		t.rowIDs[row] = line.ID
 		_, _, folded := t.displayFold(row)
 		var entry *rowEntry
@@ -603,7 +606,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 		}
 		if finding && !folded {
-			firstFindMatch = state.paintTerminalFindMatches(canvas, &t.find, geometry, row, t.displayIndex(row), firstFindMatch, findInk, findBackground)
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.displayIndex(row), firstMatch, findInk, findBackground, cellSpan{})
+		} else if !folded && len(selectionMatches) > 0 {
+			from, to, _ := t.selection.span(lineNumber, line, cols)
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.displayIndex(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
@@ -614,7 +620,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		edge := geometry.left - gutterRuleGap/2
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
-	firstFindMatch = 0
+	firstMatch = 0
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
@@ -635,7 +641,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		if !folded {
 			if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-				canvas.Fill(selected, withAlpha(pal.termFG, 0.25))
+				canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
 			}
 		}
 		if gutterShown && row <= cursor.Y {
@@ -659,7 +665,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstFindMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.displayIndex(row), cols, firstFindMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.displayIndex(row), cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -783,6 +789,9 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			X:     geometry.left + float32(placement.Column)*state.cellWidth,
 			Y:     geometry.top + float32(row)*state.cellHeight,
 			Width: width, Height: height,
+		}
+		if bounds.Y+bounds.Height <= geometry.top || bounds.Y >= geometry.area.Y+geometry.area.Height {
+			continue
 		}
 		canvas.DrawBitmapRegion(gfx.Bitmap{
 			Pix: placement.Image.Pix, Width: placement.Image.Width, Height: placement.Image.Height,

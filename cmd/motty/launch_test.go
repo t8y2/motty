@@ -38,6 +38,21 @@ func TestHandoffKeepsLocalDirectoryRelativeToCaller(t *testing.T) {
 	}
 }
 
+func TestHandoffResolvesBareDirectoryRelativeToCaller(t *testing.T) {
+	caller := t.TempDir()
+	sub := filepath.Join(caller, "项目 B")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	args := handoffArguments([]string{"项目 B"}, false)
+	t.Chdir(t.TempDir()) // 模拟已运行副本的工作目录不同
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Directory != sub || !request.ReuseWindow {
+		t.Fatalf("forwarded bare directory = %+v, %v; want dir=%q reuse=true", request, ok, sub)
+	}
+}
+
 func TestBackgroundLocalLaunchIsIgnoredOnStartupAndHandoff(t *testing.T) {
 	for _, args := range [][]string{
 		{"--background", "--dir", "project"},

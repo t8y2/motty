@@ -1,8 +1,8 @@
 ---
-title: 串口、Telnet 与本地 Shell
-description: 行为和 SSH 会话一样的其他标签页类型。
+title: 串口、Telnet、ADB 与本地 Shell
+description: 其他连接类型，包括通过 scrcpy 控制安卓屏幕。
 ---
-终端标签页不一定是 SSH。这些会话使用同一个终端。
+终端标签页不一定是 SSH。串口、Telnet 和本地 Shell 使用同一个终端；ADB 则打开独立的 scrcpy 窗口。
 
 ## 串口
 
@@ -17,6 +17,17 @@ YMODEM 传文件，见 [ZMODEM、XMODEM 与 YMODEM](/zh/docs/files/zmodem-xmodem
 <Callout type="warn">
   Telnet 不加密，自身也没有认证。你输入的所有内容都以明文传输。
 </Callout>
+
+## ADB
+
+ADB 主机通过本机安装的 `adb` 和 `scrcpy` 控制安卓屏幕。连接时程序必须能在 `PATH`
+中找到；Motty 也会检查 `ANDROID_HOME`/`ANDROID_SDK_ROOT` 和 macOS 上 Homebrew
+的常用安装位置。设备需要开启 USB 调试，并授权这台电脑访问。
+
+可以填写 USB 序列号或无线 `host:port` 地址，也可以点“检测”从 `adb devices`
+的结果中填写。连接时 Motty 会以 `scrcpy --serial <selector>` 打开独立窗口；无线
+地址会先执行 `adb connect`。镜像不是 Motty 标签页，因此没有终端、文件面板、
+端口转发或自动重连，也不能加入工作区。
 
 ## 本地 Shell
 

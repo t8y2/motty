@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
@@ -689,6 +690,41 @@ func TestRDPPasswordSavedAtThePromptAnswersTheNextConnection(t *testing.T) {
 	})
 	if state.modal == modalPassword {
 		t.Fatal("the saved RDP password was asked for again")
+	}
+}
+
+func TestDesktopKeepAliveConfig(t *testing.T) {
+	if got := desktopKeepAliveConfig(0); got.Interval != 0 || got.CountMax != nil {
+		t.Fatalf("desktopKeepAliveConfig(0) = %+v, want disabled", got)
+	}
+	got30 := desktopKeepAliveConfig(30 * time.Second)
+	if got30.Interval != 30*time.Second || got30.Timeout != 5*time.Second || got30.CountMax == nil || *got30.CountMax != 3 {
+		t.Fatalf("desktopKeepAliveConfig(30s) = %+v", got30)
+	}
+	got3 := desktopKeepAliveConfig(3 * time.Second)
+	if got3.Interval != 3*time.Second || got3.Timeout != 3*time.Second || got3.CountMax == nil || *got3.CountMax != 3 {
+		t.Fatalf("desktopKeepAliveConfig(3s) = %+v", got3)
+	}
+}
+
+func TestNewDesktopConnPropagatesKeepAlive(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.connectionKeepAlive = 30 * time.Second
+	captured := make(chan time.Duration, 1)
+	state.dialDesktop = func(_ context.Context, request desktopRequest) (desktop.Session, error) {
+		captured <- request.KeepAlive
+		return newPictureOnly(), nil
+	}
+	addStreamHost(state, Host{Label: "Win", Address: "win.example.com", User: "administrator", Protocol: protocolRDP})
+	openHost(state)
+	select {
+	case got := <-captured:
+		if got != 30*time.Second {
+			t.Fatalf("request.KeepAlive = %v, want 30s", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dialDesktop was not called")
 	}
 }
 

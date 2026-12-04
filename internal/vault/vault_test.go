@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ type memoryKeystore struct {
 	items       map[[2]string][]byte
 	unavailable bool
 	denied      bool
+	full        bool
 	loads       int
 }
 
@@ -31,6 +33,9 @@ func (store *memoryKeystore) Store(service, account string, secret []byte) error
 	}
 	if store.denied {
 		return ErrKeystoreDenied
+	}
+	if store.full {
+		return ErrKeystoreFull
 	}
 	if store.items == nil {
 		store.items = make(map[[2]string][]byte)
@@ -781,6 +786,68 @@ func TestTheSystemStoreComesFirstAndARefusalIsNeverAnsweredWithAFile(t *testing.
 	}
 	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a refusal was answered by a key file")
+	}
+}
+
+// xorSealer stands in for the system's user-bound sealing: what it writes is not
+// the key, and only it opens it again.
+type xorSealer struct{}
+
+func (xorSealer) Seal(data []byte) ([]byte, error) { return xorSealed(data), nil }
+func (xorSealer) Open(sealed []byte) ([]byte, error) {
+	return xorSealed(sealed), nil
+}
+
+func xorSealed(data []byte) []byte {
+	out := make([]byte, len(data))
+	for i, b := range data {
+		out[i] = b ^ 0x5a
+	}
+	return out
+}
+
+// Issue #2258: a Credential Manager filled by other programs refuses even a
+// 32-byte key. The key then goes to the sealed overflow file, never to the plain
+// one, and opens again after a restart; without an overflow the full store is
+// reported.
+func TestAFullSystemStoreSendsTheKeyToTheSealedFile(t *testing.T) {
+	dir := t.TempDir()
+	plainPath, sealedPath := filepath.Join(dir, "vault.key"), filepath.Join(dir, "vault.key.protected")
+	vaultPath := filepath.Join(dir, "vault.json")
+	keys := FallbackKeystore{
+		System:   &memoryKeystore{full: true},
+		Overflow: SealedFileKeystore{Path: sealedPath, Sealer: xorSealer{}},
+		File:     FileKeystore{Path: plainPath},
+	}
+	vault, err := Open(vaultPath, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set("a", "alpha"); err != nil {
+		t.Fatalf("Set with the system store full = %v", err)
+	}
+	if _, err := os.Stat(plainPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a full store was answered with the plain key file")
+	}
+	key, err := keys.Load(KeyService, KeyAccount)
+	if err != nil || len(key) != keySize {
+		t.Fatalf("the sealed file holds %d bytes, %v", len(key), err)
+	}
+	if data, _ := os.ReadFile(sealedPath); bytes.Contains(data, []byte(hex.EncodeToString(key))) {
+		t.Fatal("the overflow file holds the key unsealed")
+	}
+	again, err := Open(vaultPath, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := again.Get("a"); err != nil || !found || got != "alpha" {
+		t.Fatalf("after a restart = %q, %v, %v", got, found, err)
+	}
+
+	without := FallbackKeystore{System: &memoryKeystore{full: true}, File: FileKeystore{Path: filepath.Join(dir, "other.key")}}
+	other, _ := Open(filepath.Join(dir, "other.json"), without)
+	if err := other.Set("a", "alpha"); !errors.Is(err, ErrKeystoreFull) {
+		t.Fatalf("Set with a full store and no overflow = %v", err)
 	}
 }
 

@@ -20,7 +20,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 	ownDevice := map[string]bool{
 		"notes_view": true, "note_sidebars": true, "recent_connect_sort": true, "recent_connections": true,
 		"monitor_panels": true, "monitor_active": true,
-		"language": true, "theme": true, "corners": true, "terminal_transparency": true, "icon_color": true, "network_proxy": true, "terminal_font_size": true, "text_scale": true, "interface_text_size": true, "interface_font": true, "interface_font_main_weight": true, "interface_font_bold_weight": true, "terminal_font_face": true, "terminal_font_family": true, "terminal_font_main_weight": true, "terminal_font_bold_weight": true, "terminal_font_fallbacks": true,
+		"language": true, "theme": true, "corners": true, "terminal_transparency": true, "d3d11_low_memory_uploads": true, "icon_color": true, "network_proxy": true, "terminal_font_size": true, "text_scale": true, "interface_text_size": true, "interface_font": true, "interface_font_main_weight": true, "interface_font_bold_weight": true, "terminal_font_face": true, "terminal_font_family": true, "terminal_font_main_weight": true, "terminal_font_bold_weight": true, "terminal_font_fallbacks": true,
 		"restore_connect": true, "share_connections": true, "update_check": true, "close_action": true, "keep_windows_on_exit": true, "relaunch_action": true, "tray_hint_shown": true, "update_skipped": true, "ai_panel_width": true, "ai_composer_height": true,
 		// Whether the icon shows in this computer's notification area is its
 		// own choice, like the close action above.
@@ -53,7 +53,7 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"mux_panel_open": true, "mux_panel_width": true, "mux_kind": true,
 		"background": true, "snippet_shortcuts": true,
 		"background_output_alerts": true,
-		"tab_orientation":          true, "vertical_tabs_auto_hide": true,
+		"tab_orientation":          true, "horizontal_tab_width": true, "vertical_tabs_auto_hide": true,
 
 		// Whether the fullscreen desktop's bar stays pinned, and the edge it is
 		// docked to, are this computer's own presentation choices, like the

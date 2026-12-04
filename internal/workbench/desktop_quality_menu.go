@@ -31,11 +31,13 @@ func (state *State) setDesktopQuality(session *Session, change func(*Host)) {
 	} else {
 		session.host = host
 	}
-	session.reusePolicy = reusePolicyFor(session.host)
 	if session.desk != nil {
 		if adjuster, ok := session.desk.session.(desktop.QualityAdjuster); ok {
 			if err := adjuster.SetQuality(session.host.ColorDepth, session.host.PreferredEncoding); err != nil {
 				state.showActionFailure(state.messages.Desktop.Quality, err, err.Error())
+			} else {
+				session.reusePolicy.colorDepth = session.host.ColorDepth
+				session.reusePolicy.desktopEncoding = session.host.PreferredEncoding
 			}
 			return
 		}

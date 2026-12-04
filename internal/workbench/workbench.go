@@ -232,6 +232,7 @@ var (
 // Settings: its explicit choices.
 var (
 	hitTerminalTransparency             = tree.ID(settingsHits, "terminal-transparency")
+	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
 	hitSettingsTextSizeDown             = tree.ID(settingsHits, "settings-text-size-down")
 	hitSettingsTextSizeReset            = tree.ID(settingsHits, "settings-text-size-reset")
@@ -559,6 +560,7 @@ type State struct {
 	tabStrip               tabStrip
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
+	horizontalTabWidth     int
 	tabDoubleClick         tabDoubleClickAction
 	tabNumbers             bool // each tab shows its place number next to the name
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
@@ -665,6 +667,7 @@ type State struct {
 	hostSide           hostCatalogSide
 	systemUserHint     systemUserHintCache
 	hostsPanel         hostsPanel
+	adbLaunching       map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
 	panelDocks    [sidePanelCount]panelDock
@@ -805,6 +808,7 @@ type State struct {
 	search               text.Editor
 	visible              []int
 	visibleQuery         string
+	hostSearchType       hostConnectionType
 	hostSearchGroups     hostSearchGroups
 	visibleHosts         int
 	status               string
@@ -832,6 +836,8 @@ type State struct {
 	appearanceMode       appearanceMode
 	cornerStyle          cornerStyle
 	terminalTransparency ui.SliderState
+	// Viva reads the upload preference when it creates each window's renderer.
+	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.
 	playback *recordingPlayback
 	// windowComposited is whether the desktop really shows through the window,
@@ -959,6 +965,7 @@ type State struct {
 	sftpFollowOff      bool
 	sftpTerminalFollow bool
 	sftpPathInput      bool
+	sftpRenameOnClick  bool
 	sftpPanelAutoOpen  bool
 	sftpDirectoryTree  bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
@@ -1127,7 +1134,9 @@ type State struct {
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
 	// paste_review.go.
-	pasteConfirmOff bool
+	pasteConfirmOff    bool
+	pasteLineDelayMS   int
+	pasteLineDelayEdit numberStepperEdit
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.
@@ -1269,6 +1278,9 @@ type State struct {
 	// the session that opens. A tab clears it once its shell starts or fails.
 	pendingContainerSudo         bool
 	pendingContainerSudoPassword string
+	// pendingSplitFrom is the session the next session repeats: set by a split
+	// or a duplicated terminal, taken by the pane that opens beside it.
+	pendingSplitFrom uint32
 
 	// Prompt state, filled when a connection asks a question.
 	hostKeyDescription          string
@@ -1448,6 +1460,7 @@ func New(options Options) *State {
 		viewport:           gfx.Size{Width: 1400, Height: 900},
 		terminalFontSize:   termFontSize,
 		terminalScrollback: scrollbackLines,
+		pasteLineDelayMS:   defaultPasteLineDelayMS,
 		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
 		terminalFindPrefs:  defaultTerminalFindPreferences,
 		tabTitleMode:       tabTitleConnection,
@@ -1534,6 +1547,8 @@ func (state *State) loadApplicationProfile() {
 	state.initForwardList()
 	state.initProxyList()
 	state.pristine = state.snapshot()
+	// A locked startup may already have loaded the saved D3D11 preference.
+	state.pristine.D3D11LowMemoryUploads = false
 	state.configDefaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
 	state.config, state.configBase = config, configBase
@@ -1781,6 +1796,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
+		if hit == hitDialogSetEnv && state.editor.protocol == protocolSSH && !state.editor.bootTerminal() {
+			return &state.editor.setEnv
+		}
 		if hit == hitDialogLoginCommand && state.editor.protocol == protocolSSH {
 			return &state.editor.loginCommand
 		}
@@ -2023,6 +2041,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.filePreviewEdit.editing && id != hitSettingsPreviewValue && id != hitSettingsPreviewMinus && id != hitSettingsPreviewPlus {
 		state.commitFilePreviewEdit()
 	}
+	if state.pasteLineDelayEdit.editing && id != hitSettingsPasteLineDelayValue {
+		state.commitPasteLineDelayEdit()
+	}
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
 	}
@@ -2199,6 +2220,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalImportSessions:
 		state.clickImportSessions(id)
+		return
+	case modalImportAgent:
+		state.clickImportAgent(id)
 		return
 	case modalFontPicker:
 		state.clickFontPicker(id)
@@ -2452,6 +2476,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		if state.history.acceptHintOff {
 			state.ghostMenu.open = false
 		}
+		state.save()
+	case id == hitSettingsCompletionTab:
+		state.history.tabCycle = !state.history.tabCycle
 		state.save()
 	case id == hitCompletionUpdate:
 		state.updateCompletions()
@@ -2828,17 +2855,25 @@ func (state *State) clearSearch() {
 // otherwise, so painting an unchanged window stays free of work.
 func (state *State) syncVisible() {
 	query := state.search.String()
-	if query == state.visibleQuery && len(state.hosts) == state.visibleHosts && state.visible != nil {
+	if query == state.visibleQuery && state.hostSearchType == state.hostSearchGroups.kind && len(state.hosts) == state.visibleHosts && state.visible != nil {
 		return
 	}
 	state.visibleQuery, state.visibleHosts = query, len(state.hosts)
-	words := strings.Fields(strings.ToLower(query))
+	if state.hostSearchType != state.hostSearchGroups.kind {
+		// As with a group filter, a batch action must not keep old targets.
+		state.hostSelections = state.hostSelections[:0]
+		if host, ok := state.selectedHost(); ok && !state.matchesSearchScope(host) {
+			state.selectedHostID = 0
+		}
+		state.hostsScroll = 0
+	}
+	state.hostSearchGroups.setQuery(query, state.hostSearchType)
 	state.visible = state.visible[:0]
 	if state.visible == nil {
 		state.visible = make([]int, 0, len(state.hosts))
 	}
 	for index, host := range state.hosts {
-		if len(words) == 0 || matchesHost(host, words) {
+		if state.hostSearchGroups.matches(host) {
 			state.visible = append(state.visible, index)
 		}
 	}
@@ -2872,8 +2907,13 @@ func (state *State) connectTyped() {
 		return
 	}
 	var named []Host
+	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			if state.hostSearchType != connectionAll && !state.matchesSearchScope(host) {
+				hiddenMatch = true
+				continue
+			}
 			named = append(named, host)
 		}
 	}
@@ -2888,29 +2928,50 @@ func (state *State) connectTyped() {
 		state.openHostSession(chosen)
 		return
 	}
+	if hiddenMatch {
+		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
+		return
+	}
 	parsed, err := parseConnection(query)
 	if err != nil {
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
+	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
+		state.connectParsedInScope(parsed, state.matchesSearchScope)
+		return
+	}
 	state.connectParsed(parsed)
+}
+
+func (state *State) matchesSearchScope(host Host) bool {
+	return state.hostSearchType.matches(host) && state.inHostFilter(host)
 }
 
 // connectParsed opens a target that was typed or came from outside: the saved
 // host it spells out, or else a temporary one. A link's password rides on the
 // copy for this connection only.
 func (state *State) connectParsed(parsed connection) {
-	open := func(host Host) {
+	state.connectParsedInScope(parsed, nil)
+}
+
+func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool) {
+	hiddenMatch := false
+	open := func(host Host) bool {
+		if allowed != nil && !allowed(host) {
+			hiddenMatch = true
+			return false
+		}
 		chosen := host
 		chosen.linkPassword = parsed.password
 		state.selectedHostID = chosen.ID
 		state.openParsedHost(chosen, parsed.files)
+		return true
 	}
 	// Typing out a saved host in full is opening that host.
 	for _, host := range state.hosts {
 		if host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-			(parsed.user == "" || parsed.user == host.User) {
-			open(host)
+			(parsed.user == "" || parsed.user == host.User) && open(host) {
 			return
 		}
 	}
@@ -2920,11 +2981,14 @@ func (state *State) connectParsed(parsed connection) {
 	if !parsed.explicitProtocol {
 		for _, host := range state.hosts {
 			if strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
-				(parsed.user == "" || parsed.user == host.User) {
-				open(host)
+				(parsed.user == "" || parsed.user == host.User) && open(host) {
 				return
 			}
 		}
+	}
+	if hiddenMatch {
+		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
+		return
 	}
 	if parsed.protocol == protocolRDP && parsed.user == "" {
 		// A saved RDP host carries its own account, but a typed target has to
@@ -3004,6 +3068,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
+	if result := state.sftpRenameClick(nil, event); result.Handled {
+		return result
+	}
 	if event.Kind == gfx.PointerDown && event.Target.IsZero() {
 		// A press on bare ground blurs the window; with a desktop holding the keyboard the
 		// keyboard stays the desktop's, as after a click on one of Motty's controls.
@@ -3168,6 +3235,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsFiles, hitSettingsPreviewValue, state.beginFilePreviewEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsPasteLineDelayValue, state.beginPasteLineDelayEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
@@ -3667,7 +3737,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result := state.hostKeyDeployKey(event); result.Handled {
 		return result
 	}
-	if state.modal == modalNewHost && event.Key == gfx.KeyEnter && event.Modifiers == 0 && event.Target != hitDialogLoginCommand && event.Target != hitDialogNotes && state.EditorFor(event.Target) != nil {
+	if state.modal == modalNewHost && event.Key == gfx.KeyEnter && event.Modifiers == 0 && event.Target != hitDialogLoginCommand && event.Target != hitDialogSetEnv && event.Target != hitDialogNotes && state.EditorFor(event.Target) != nil {
 		_, composing := state.EditorFor(event.Target).Composition()
 		if !event.Repeat && !composing {
 			state.submitHostDialog()
@@ -3827,6 +3897,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	if host.Protocol == protocolADB {
+		state.launchADBHost(host)
+		return nil
+	}
 	address := state.sessionAddress(host)
 	// "All hosts" on an empty pane leaves a target for the next connection.
 	if !state.startupReuse || state.pendingPane != 0 {
@@ -3917,6 +3991,10 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+	if host.Protocol == protocolADB {
+		state.launchADBHost(host)
+		return nil
+	}
 	title := cleanSessionTitle(host.Label)
 	workspaceID := state.pendingWorkspace
 	paneID := state.pendingPane
@@ -3925,6 +4003,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingDirectory = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
+	splitFrom := state.pendingSplitFrom
+	state.pendingSplitFrom = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
@@ -3937,6 +4017,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		return nil
 	}
 	session.setStartDirectory(directory)
+	session.splitFrom = splitFrom
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}
@@ -3984,6 +4065,9 @@ func (state *State) startWorkspaceSession(session *Session, host Host) {
 }
 
 func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID layoutcore.PaneID, host Host, address, title string, conn Connection, command string, relay *notifyRelay) *Session {
+	if host.Protocol == protocolADB {
+		return nil
+	}
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok || pane.SessionID != 0 {
 		return nil

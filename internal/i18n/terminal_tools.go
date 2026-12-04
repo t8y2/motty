@@ -414,7 +414,17 @@ type ToolsMessages struct {
 	SearchEmptyFmt    string
 
 	// Importing sessions from other clients.
-	ImportSessions               string
+	ImportSessions string
+	// Importing hosts through an AI agent: the menu row and dialog title, the
+	// one explanation, the three actions and the two ways the clipboard can fail.
+	ImportAgent                  string
+	ImportAgentBody              string
+	ImportAgentCopy              string
+	ImportAgentCopied            string
+	ImportAgentPaste             string
+	ImportAgentFile              string
+	ImportAgentInvalid           string
+	ImportAgentNoValid           string
 	ImportChooserTitle           string
 	ImportChooserBody            string
 	ImportEncodingTitle          string
@@ -485,6 +495,7 @@ type ToolsMessages struct {
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
+	ProtocolADB            string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
@@ -524,6 +535,22 @@ type ToolsMessages struct {
 	ErrSerialDevice        string
 	TelnetPlaintext        string
 	SerialOpenedFmt        string
+
+	// ADB hosts open an independent scrcpy window rather than a terminal tab.
+	ADBDevice            string
+	ADBDevicePlaceholder string
+	ADBDevices           string
+	ADBDetect            string
+	ADBDetecting         string
+	ADBNoDevices         string
+	ADBDiscoveryFailed   string
+	ADBInvalid           string
+	ADBNotFound          string
+	ADBScrcpyNotFound    string
+	ADBLaunchFailed      string
+	ADBLaunchingFmt      string
+	ADBLaunchedFmt       string
+	ErrWorkspaceADB      string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string
@@ -1189,6 +1216,7 @@ type ToolsMessages struct {
 	BgHideApplication                 string
 	BgHideApplicationDescription      string
 	BgVisibility                      string
+	BgBlur                            string
 	BgLoading                         string
 	BgErrFmt                          string
 	BgErrTooLarge                     string
@@ -1249,6 +1277,9 @@ type ToolsMessages struct {
 	AlgoCustomField                   string
 	AlgoCustomPlaceholder             string
 	ErrAlgoRequired                   string
+	SetEnvField                       string
+	SetEnvPlaceholder                 string
+	ErrSetEnv                         string
 	LoginCommandField                 string
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string

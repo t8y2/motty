@@ -238,7 +238,7 @@ func (s *Sender) header(h header) {
 		// The receiver repeats one ZRPOS for every header past the byte it has,
 		// and gives up at 20. One resend answers that burst. Feed clears
 		// resumeHeld, so a later read that asks for the same offset is sent.
-		if s.state == sData && s.resumeHeld && h.position == s.resumeAt {
+		if (s.state == sData || s.state == sWaitEOF) && s.resumeHeld && h.position == s.resumeAt {
 			s.detailf("ignore ZRPOS %d, resend already queued", h.position)
 			return
 		}

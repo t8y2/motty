@@ -530,14 +530,12 @@ func (w *sftpWindow) declareSudoToggle(c ui.C) ui.Box {
 // side even when the panes swap places.
 func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 	local := s.local
-	// The draft belongs to one pane, so each pane says what would keep it from
-	// being painted there: the page's own blocks, and for the server's files
-	// the connection behind them.
-	blocked := w.localListBlocked()
-	if !local {
-		blocked = blocked || !w.connected()
+	// Only the owning pane checks focus. The other pane may be declared
+	// after the editor requested focus but before the frame applies it.
+	if edit := w.view.rename; edit != nil && edit.local == local {
+		blocked := w.localListBlocked() || !local && !w.connected()
+		w.view.reconcileSFTPRename(c.Canvas(), blocked)
 	}
-	w.view.reconcileSFTPRename(c.Canvas(), blocked)
 	side := sideIndex(local)
 	folder := w.folder(local)
 	theme, m := w.owner.Theme(), w.owner.messages

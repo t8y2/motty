@@ -43,7 +43,8 @@ type fakeProvider struct {
 	reqs  []llm.Request
 }
 
-func (p *fakeProvider) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (p *fakeProvider) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 func (p *fakeProvider) Stream(ctx context.Context, req llm.Request) (<-chan llm.Event, error) {
 	p.mu.Lock()
 	req.Messages = append([]llm.Message(nil), req.Messages...)

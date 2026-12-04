@@ -51,6 +51,14 @@ func TestTheRailRowsThatWereHardToReadHaveTheirOwnGlyphs(t *testing.T) {
 	if actionIcon(actionBrowser) != iconGlobe {
 		t.Error("the SSH browser lost the globe its menu rows name it with")
 	}
+
+	encoding := terminalRailSpec(t, hitTerminalEncoding)
+	if !reflect.DeepEqual(lucideIcons[encoding.icon], icons.TerminalEncoding) {
+		t.Errorf("the %s row does not draw the terminal encoding glyph", encoding.key)
+	}
+	if encoding.icon == iconGlobe {
+		t.Errorf("the %s row still draws the globe the SSH browser draws", encoding.key)
+	}
 }
 
 // The row a connected terminal actually offers is the one the user reads, so the
@@ -75,6 +83,13 @@ func TestTheOfferedTerminalRowsWearThoseGlyphs(t *testing.T) {
 	}
 	if proxy.icon != iconLocalProxy {
 		t.Errorf("the offered local-proxy row wears %v, want %v", proxy.icon, iconLocalProxy)
+	}
+	encoding, ok := offeredTerminalTool(state, hitTerminalEncoding)
+	if !ok {
+		t.Fatal("a connected SSH terminal offers no encoding row")
+	}
+	if encoding.icon != iconTerminalEncoding {
+		t.Errorf("the offered encoding row wears %v, want %v", encoding.icon, iconTerminalEncoding)
 	}
 }
 
@@ -149,6 +164,7 @@ func TestTheNewRailGlyphsPlayTheMotionOfTheirKind(t *testing.T) {
 	}{
 		{iconSnippets, icons.Zap},
 		{iconLocalProxy, icons.Waypoints},
+		{iconTerminalEncoding, icons.TerminalEncoding},
 	} {
 		motion, ok := iconMotionFor(c.kind)
 		if !ok || !sameMotion(motion, iconMotionSquash) {

@@ -35,6 +35,7 @@ type hostFormScroll struct {
 	fieldLabel, fieldAddress, fieldUser, fieldPassphrase, fieldPort  dialogField
 	fieldETPort                                                      dialogField
 	fieldIdleInterval, fieldIdleCustomInput                          dialogField
+	fieldSetEnv                                                      dialogField
 	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
 	fieldResolution, fieldNotes                                      dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
@@ -46,6 +47,10 @@ type hostFormScroll struct {
 	// for the form's tab ring.
 	authField, portsField ui.FormFieldState
 	authBox, portsBox     ui.Box
+	adbField              ui.FormFieldState
+	adbBox                ui.Box
+	adbChoice             string
+	adbChoices            []string
 	// baudField and baudBox are the serial line's common-rate select, baudChoice
 	// the rate it shows, and baudChoices the options, rebuilt each paint.
 	baudField   ui.FormFieldState
@@ -149,7 +154,7 @@ type hostFormBody struct {
 	advancedHeader, advancedHeaderIcon ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
-	fields     [16]hostFormFieldRef
+	fields     [17]hostFormFieldRef
 	fieldCount int
 }
 
@@ -260,7 +265,7 @@ func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
 // its list open: the open list owns the wheel wherever the pointer is.
 func (state *State) hostFormPageListOpen() bool {
 	f := &state.editor.form
-	for _, box := range [...]ui.Box{f.iconBox, f.authBox, f.portsBox, f.idleIntervalBox, f.idleUnitBox, f.idleInputBox, f.qualityBody.depthBox, f.qualityBody.encodingBox, f.resolutionBody.box, f.scaleBody.box} {
+	for _, box := range [...]ui.Box{f.iconBox, f.authBox, f.portsBox, f.adbBox, f.idleIntervalBox, f.idleUnitBox, f.idleInputBox, f.qualityBody.depthBox, f.qualityBody.encodingBox, f.resolutionBody.box, f.scaleBody.box} {
 		if !box.Valid() {
 			continue
 		}

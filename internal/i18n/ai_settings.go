@@ -75,6 +75,8 @@ type AISettingsMessages struct {
 	CLIDefaultModel          string
 	CLIModelsNote            string
 	CLIModelsCheck           string
+	CodexModelsRefresh       string
+	CodexModelsUnavailable   string
 
 	CLIAuthTitle      string
 	CLIAuthLogin      string
@@ -251,6 +253,11 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
+	MCPPort            string
+	MCPPortDesc        string
+	MCPPortAutomatic   string
+	MCPPortInvalid     string
+	MCPListenFailedFmt string
 	MCPMode            string
 	MCPModeDesc        string
 	MCPModeObserve     string
@@ -301,7 +308,6 @@ type AISettingsMessages struct {
 	AgentAllowAllWarning     string
 	AgentMode                string
 	AgentModeDesc            string
-	AgentModeRestart         string
 	AgentModeObserve         string
 	AgentModeRun             string
 	AgentTransfer            string

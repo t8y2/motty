@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"motty/internal/adb"
 	"motty/internal/desktop"
 	"strconv"
 	"strings"
@@ -89,6 +91,7 @@ type hostEditor struct {
 	algorithms       text.Editor
 	// loginCommand is the line typed into the host's shells after login.
 	loginCommand text.Editor
+	setEnv       text.Editor
 	// idleKeepAlive is the Advanced section's inactivity probe: the chosen
 	// interval, its custom value and unit, and what the probe sends.
 	idleKeepAlive   idleKeepAlivePreset
@@ -171,6 +174,12 @@ type hostEditor struct {
 	desktopScale desktopScale
 	// ports are the serial ports found when the picker was last opened.
 	ports []serial.Port
+	// adbDevices is the last explicit adb discovery result. Discovery is
+	// cancelled when this dialog is reset or loaded for another host.
+	adbDevices        []adb.Device
+	adbScanning       bool
+	adbScanCancel     context.CancelFunc
+	adbScanGeneration uint64
 }
 
 type hostField uint8
@@ -310,6 +319,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
+		if editor.protocol == protocolADB {
+			return messages.Tools.ADBInvalid
+		}
 		return messages.ErrAddressRequired
 	}
 	if editor.protocol == protocolWSL {
@@ -327,6 +339,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if !validSingleLineCommand(editor.wslCommand.String()) {
 			editor.advancedOpen = true
 			return messages.SettingsLocalStartupInvalid
+		}
+	} else if editor.protocol == protocolADB {
+		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
+			return messages.Tools.ADBInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -365,6 +381,12 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 				return fmt.Sprintf(messages.Tools.ErrAlgoUnknownFmt, unknown.Name)
 			}
 			return messages.Tools.ErrAlgoRequired
+		}
+	}
+	if editor.protocol == protocolSSH && !editor.bootTerminal() {
+		if _, ok := parseHostSetEnv(editor.setEnv.String()); !ok {
+			editor.advancedOpen = true
+			return messages.Tools.ErrSetEnv
 		}
 	}
 	if editor.protocol == protocolSSH && !validLoginCommand(editor.value(fieldLoginCommand)) {
@@ -431,7 +453,18 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 // picker that reloads them when it opens. A test replaces it.
 var serialPorts = serial.Ports
 
+func (editor *hostEditor) cancelADBScan() {
+	editor.adbScanGeneration++
+	if editor.adbScanCancel != nil {
+		editor.adbScanCancel()
+	}
+	editor.adbScanCancel = nil
+	editor.adbScanning = false
+	editor.adbDevices = nil
+}
+
 func (editor *hostEditor) load(host Host) {
+	editor.cancelADBScan()
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -454,6 +487,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
+	editor.setEnv = text.Editor{}
+	editor.setEnv.Insert(host.SetEnv)
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
@@ -472,7 +507,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -621,6 +656,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoHistory = editor.noHistory
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy
+		if !editor.bootTerminal() {
+			host.SetEnv = strings.Trim(strings.ReplaceAll(editor.setEnv.String(), "\r\n", "\n"), "\n")
+		}
 		host.RemoteLogPaths = editor.remoteLogPaths
 		host.Transfer = editor.transfer
 		switch editor.algoMode {
@@ -630,7 +668,7 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.Algo = &hostAlgo{mode: algoCustom, list: editor.value(fieldAlgorithms)}
 		}
 	}
-	if editor.protocol != protocolSerial && !host.isWSL() {
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -654,6 +692,7 @@ func (editor *hostEditor) host(id uint32) Host {
 
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
+	editor.cancelADBScan()
 	editor.loadWSL(Host{})
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -672,6 +711,7 @@ func (editor *hostEditor) reset() {
 	editor.port = text.Editor{}
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
+	editor.setEnv = text.Editor{}
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
@@ -702,6 +742,9 @@ func (editor *hostEditor) reset() {
 func defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
+	}
+	if protocol == protocolADB {
+		return ""
 	}
 	return strconv.Itoa(int(Host{Protocol: protocol}.defaultPort()))
 }

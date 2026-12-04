@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -231,4 +232,47 @@ func TestSplitToOtherHostLeavesAnEmptyPane(t *testing.T) {
 	if empty != 1 {
 		t.Fatalf("%d empty panes, want 1", empty)
 	}
+}
+
+// The empty pane's bar is chrome, not glass: the picture behind the terminals
+// must not show through the "New Tab" header of a pane split to another host.
+func TestEmptyPaneBarStaysOpaqueOverTheBackgroundPicture(t *testing.T) {
+	picked := filepath.Join(t.TempDir(), "wall.png")
+	writePNG(t, picked, 400, 200)
+	state, _ := backgroundTestState(t, picked)
+	state.Click(hitBgChoose)
+	waitFor(t, state, state.backgroundOn)
+	inTerminal(t, state)
+	state.splitToOtherHost(layoutcore.Horizontal)
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if _, ok := backdropOf(&canvas); !ok {
+		t.Fatal("the picture is not on screen behind the terminals")
+	}
+	frame := state.workspacePixelBounds(size)
+	var bar gfx.Rect
+	found := false
+	for _, pane := range state.Panes(nil) {
+		if pane.SessionID != 0 {
+			continue
+		}
+		bounds := pixelBounds(frame, pane.Bounds)
+		bar = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: infoBarHeight}
+		found = true
+	}
+	if !found {
+		t.Fatal("no empty pane after splitting to another host")
+	}
+	for _, rectangle := range canvas.Rectangles() {
+		if rectangle.Color.Alpha < 1 {
+			continue
+		}
+		b := rectangle.Bounds
+		if b.X <= bar.X+0.5 && b.Y <= bar.Y+0.5 &&
+			b.X+b.Width >= bar.X+bar.Width-0.5 && b.Y+b.Height >= bar.Y+bar.Height-0.5 {
+			return
+		}
+	}
+	t.Fatalf("no opaque ground under the empty pane's bar %+v", bar)
 }
