@@ -155,7 +155,10 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 			if d.problem != "" {
 				ui.Paragraph(c, d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
-			d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64)
+			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
+				d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				if d.image == nil {
 					d.declareEncoding(c, bounds)
@@ -434,7 +437,10 @@ func (d *fileDocument) declareComparisonWindow(c ui.C) {
 			if d.comparison.result.Stats.Coarse {
 				ui.Text(c, m.CompareCoarse).FontSize(theme.Metrics.FontSizeS).Color(d.owner.pal.warning).Ellipsis()
 			}
-			uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64)
+			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
+				uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				d.declareFooterProgress(c)
 				status := d.comparisonStatus()
