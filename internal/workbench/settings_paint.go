@@ -410,7 +410,6 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if !state.terminalOnly {
 				state.paintToolbarSettingsRows(page)
 				state.paintSidebarSettingsRow(page)
-				page.toggleRow(messages.HostsPanel.FloatRDP, messages.HostsPanel.FloatRDPDescription, state.rdpFloatingHosts, hitSettingsRDPFloatingHosts)
 			}
 		})
 		state.paintDiagnosticsSetting(page)

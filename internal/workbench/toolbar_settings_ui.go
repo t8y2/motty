@@ -147,6 +147,13 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 		if editor.group == toolbarTerminal {
 			state.terminalToolbarSize = terminalToolbarSmall
 		}
+		if editor.group == toolbarWindow {
+			state.rdpFloatingHosts = false
+		}
+	case id == hitSettingsRDPFloatingHosts && editor.group == toolbarWindow:
+		state.rdpFloatingHosts = !state.rdpFloatingHosts
+		state.panelDockChanged()
+		return
 	case id == hitToolbarEnableAll || id == hitToolbarDisableAll:
 		entries := state.toolbars.customize(editor.group)
 		for i := range entries {
@@ -270,6 +277,8 @@ func (state *State) declareToolbarSettings(c ui.C) {
 	editor.controlsHeight = 0
 	if editor.group == toolbarTerminal {
 		editor.controlsHeight = 48
+	} else if editor.group == toolbarWindow {
+		editor.controlsHeight = 68
 	}
 	viewport := dialogViewport(c)
 	bodyHeight := min(listHeight+editor.controlsHeight, max(viewport.Height-250, 96))
@@ -294,11 +303,24 @@ func (state *State) declareToolbarSettingsBody(c ui.C) {
 			ui.Row(c).Height(editor.controlsHeight).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
 				state.declareToolbarSize(c, editor.bodyWidth)
 			})
+		} else if editor.group == toolbarWindow {
+			state.declareFloatingHostsSetting(c, editor.controlsHeight)
 		}
 		entries := state.toolbars.entries(editor.group)
 		editor.list = ui.List(c, &editor.rows, len(entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.toolbarGroupName(editor.group))
+	})
+}
+
+func (state *State) declareFloatingHostsSetting(c ui.C, height float32) {
+	m, theme := state.messages.HostsPanel, c.Theme()
+	ui.Row(c).FillWidth().Height(height).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
+			ui.Paragraph(c, m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
+		})
+		ui.Switch(c, state.pageFlag(state.rdpFloatingHosts), "").Hit(hitSettingsRDPFloatingHosts, m.FloatRDP).Shrink(0)
 	})
 }
 

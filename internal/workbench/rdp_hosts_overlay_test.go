@@ -6,7 +6,40 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 )
+
+func TestRDPFloatingHostsSettingIsAboveTheWindowToolbarTools(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		state := newTestState(t, freshOptions(t))
+		state.setLanguage(language)
+		openGeneralSettings(state)
+		size := gfx.Size{Width: 640, Height: 480}
+		for _, group := range []toolbarGroup{toolbarTerminal, toolbarSFTP} {
+			state.openToolbarSettings(group)
+			canvas, _ := paintAt(state, size)
+			if _, ok := hitByID(canvas, hitSettingsRDPFloatingHosts); ok {
+				t.Fatal("the RDP switch appeared outside the Window toolbar editor")
+			}
+		}
+		state.openToolbarSettings(toolbarWindow)
+		driver := paneDriver(t, state, size)
+		toggle := hitOf(t, driver, hitSettingsRDPFloatingHosts).Bounds
+		if toggle.Bottom() > state.toolbarEditor.list.Rect().Y {
+			t.Fatal("the RDP switch overlaps the toolbar list")
+		}
+		if err := driver.Click(toggle.X+toggle.Width/2, toggle.Y+toggle.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if !state.snapshot().RDPFloatingHosts || state.modal != modalToolbarSettings {
+			t.Fatal("the switch did not save the RDP preference")
+		}
+		state.Click(hitToolbarReset)
+		if state.snapshot().RDPFloatingHosts {
+			t.Fatal("reset did not restore docked behavior")
+		}
+	}
+}
 
 func TestRDPHostsOverlayIsOptInAndScopedToRDP(t *testing.T) {
 	size := gfx.Size{Width: 1400, Height: 900}

@@ -155,9 +155,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
-	if !state.terminalOnly {
-		row(settingsGeneral, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
-	}
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
@@ -183,6 +180,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
 			row(settingsGeneral, label, m.Toolbars.Description)
 		}
+		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
