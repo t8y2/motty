@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -216,7 +217,8 @@ func TestHostsPanelBatchCopyAndMoveUseTheCapturedHosts(t *testing.T) {
 	state := hostsPanelFixture(t)
 	state.hostsPanel.batch.ids = []uint32{1, 2}
 	state.chooseHostsPanelAction(hitHostMenuCopyTo)
-	if !state.hostGroupMenu || !state.applyHostGroup("Copies") {
+	applied, err := state.applyHostGroup("Copies")
+	if !state.hostGroupMenu || !applied || err != nil {
 		t.Fatalf("copy failed: %v", state.status)
 	}
 	var copied int
@@ -233,6 +235,25 @@ func TestHostsPanelBatchCopyAndMoveUseTheCapturedHosts(t *testing.T) {
 		if host, ok := state.hostByID(id); !ok || host.Group != want {
 			t.Fatalf("host %d group=%q, want %q", id, host.Group, want)
 		}
+	}
+}
+
+func TestHostsPanelBatchMoveReportsSaveFailureAndKeepsHostsInPlace(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.saveBlocked = true
+
+	state.moveHostsPanelBatch([]uint32{1, 2}, "Moved")
+
+	for _, id := range []uint32{1, 2} {
+		host, ok := state.hostByID(id)
+		if !ok || host.Group != "prod" {
+			t.Fatalf("host %d group=%q, want prod after failed save", id, host.Group)
+		}
+	}
+	wantResult := fmt.Sprintf(state.messages.HostsPanel.BatchResultFmt, 0, 2)
+	if !strings.Contains(state.status, wantResult) ||
+		!strings.Contains(state.status, "configuration was written by a newer build") {
+		t.Fatalf("failed move was not reported: %q", state.status)
 	}
 }
 

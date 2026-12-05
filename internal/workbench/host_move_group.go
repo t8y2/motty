@@ -66,7 +66,7 @@ func (state *State) hostMoveGroupKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		result := menu.Key(event, true)
 		if result.Picked {
 			state.hostGroupMenu = false
-			state.applyHostGroup(result.Chosen)
+			state.applyHostGroupFromMenu(result.Chosen)
 		} else if !result.ActionID.IsZero() {
 			state.clickHostManagement(result.ActionID)
 		}
