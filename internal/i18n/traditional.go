@@ -2514,6 +2514,7 @@ var traditionalTools = ToolsMessages{
 	FlowHardware:           "RTS/CTS",
 	FlowSoftware:           "XON/XOFF",
 	FieldBackspace:         "退格鍵",
+	FieldEnterKey:          "Enter鍵傳送",
 	BackspaceDEL:           "DEL (127)",
 	BackspaceCtrlH:         "Ctrl+H (8)",
 	PortsPicker:            "已發現的串列連接埠",

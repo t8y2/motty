@@ -524,6 +524,7 @@ type ToolsMessages struct {
 	FlowHardware           string
 	FlowSoftware           string
 	FieldBackspace         string
+	FieldEnterKey          string
 	BackspaceDEL           string
 	BackspaceCtrlH         string
 	PortsPicker            string

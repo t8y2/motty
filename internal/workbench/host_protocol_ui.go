@@ -151,6 +151,7 @@ var (
 	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionMosh, connectionET, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
+	hostEnterChoices       = [...]bool{false, true}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
 	hostLoginPolicyChoices = [...]loginFailurePolicy{loginFailureStop, loginFailureContinue}
 )
@@ -824,7 +825,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 		height += state.editor.form.algoPicker.height()
 	}
 	if !state.editor.bootTerminal() {
-		height += hostFormRowHeight + loginCommandAreaHeight // Backspace and SetEnv
+		height += loginCommandAreaHeight // SetEnv above the keyboard choices
 	}
 	if state.editor.loginPasswordShown() {
 		height += hostFormRowHeight
@@ -864,7 +865,7 @@ func (state *State) advancedSectionHeight() float32 {
 	if state.editor.protocol == protocolWSL {
 		return advancedHeaderHeight + 2*hostFormRowHeight + 64
 	}
-	return advancedHeaderHeight + state.sshAdvancedRowsHeight() + state.idleAdvancedRowsHeight()
+	return advancedHeaderHeight + hostFormRowHeight + state.sshAdvancedRowsHeight() + state.idleAdvancedRowsHeight()
 }
 
 // hostDialogExtra is the height the protocol-specific rows add to the host dialog.
@@ -1021,10 +1022,16 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 		if !editor.bootTerminal() {
 			slot := ui.Slot(c).Height(loginCommandAreaHeight)
 			state.declareHostTextAreaField(c, slot, &form.fieldSetEnv, hitDialogSetEnv, &editor.setEnv, m.SetEnvField, m.SetEnvPlaceholder, loginCommandAreaHeight)
-			b.backspace = hostFormChoice(c, m.FieldBackspace, rowHeight, &editor.backspace, hostBackspaceChoices[:], state.hostBackspaceChoiceLabel)
-			if b.backspace.Changed() {
-				state.dialogError = ""
-			}
+			ui.Row(c).FillWidth().Height(rowHeight).Gap(metrics.GapItem).Children(func() {
+				ui.Column(c).Basis(0).Grow(1).Children(func() {
+					b.backspace = state.declareHostBackspaceChoice(c)
+				})
+				ui.Column(c).Basis(0).Grow(1).Children(func() {
+					state.declareHostEnterKey(c)
+				})
+			})
+		} else {
+			state.declareHostEnterKey(c)
 		}
 		state.declareDialogCheck(c, hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(c, hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
@@ -1044,6 +1051,18 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 		_, b.agentHelp = state.declareDialogCheckHelp(c, hitDialogAgentAccess, m.AgentAccess, editor.agentAccess, 4, 0)
 		state.declareHostIdleKeepAliveRows(c)
 	})
+}
+
+func enterKeyLabel(crlf bool) string {
+	if crlf {
+		return "CRLF"
+	}
+	return "CR"
+}
+
+func (state *State) declareHostEnterKey(c ui.C) {
+	editor := &state.editor
+	editor.form.body.enterKey = hostFormChoice(c, state.messages.Tools.FieldEnterKey, hostFormRowHeight, &editor.enterCRLF, hostEnterChoices[:], enterKeyLabel)
 }
 
 // paintOTPRow draws the one-time code secret: a field for a new one, a button to

@@ -156,6 +156,7 @@ type hostEditor struct {
 	flow             serial.Flow
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
+	enterCRLF bool
 	// viaSSH, clipboard and chromeless are the switches of a VNC or RDP host;
 	// console, noAudio, microphone, allMonitors and the security switches
 	// are RDP's own: the server's console (administrative) session, muting
@@ -515,6 +516,7 @@ func (editor *hostEditor) load(host Host) {
 	if hostAsksBackspace(host.Protocol, host.Terminal) {
 		editor.backspace = host.Backspace
 	}
+	editor.enterCRLF = host.EnterCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
 	editor.console = host.Protocol == protocolRDP && host.Console
@@ -600,6 +602,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if hostAsksBackspace(editor.protocol, editor.terminal) {
 		host.Backspace = editor.backspace
 	}
+	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
 	if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
@@ -726,6 +729,7 @@ func (editor *hostEditor) reset() {
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
+	editor.enterCRLF = false
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()

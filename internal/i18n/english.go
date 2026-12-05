@@ -2514,6 +2514,7 @@ var englishTools = ToolsMessages{
 	FlowHardware:           "RTS/CTS",
 	FlowSoftware:           "XON/XOFF",
 	FieldBackspace:         "Backspace key",
+	FieldEnterKey:          "Enter key sends",
 	BackspaceDEL:           "DEL (127)",
 	BackspaceCtrlH:         "Ctrl+H (8)",
 	PortsPicker:            "Detected ports",
