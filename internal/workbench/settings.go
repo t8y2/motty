@@ -715,6 +715,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsHideAppNavigation:
+		state.appNavigation = appNavigationState{hide: !state.appNavigation.hide}
+		changed = true
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
 		changed = true
