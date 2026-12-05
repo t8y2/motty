@@ -1,6 +1,6 @@
 # Patched golang.org/x/crypto
 
-This is `golang.org/x/crypto` v0.59.0, reduced to the packages Motty builds
+This is `golang.org/x/crypto` v0.60.0, reduced to the packages Motty builds
 (`ssh`, `ssh/agent`, `ssh/knownhosts`, `nacl/secretbox` and `blake2b` for the
 Eternal Terminal client, the `chacha20poly1305`, `hkdf` and
 `sha3` that `github.com/refraction-networking/utls` imports, and what they
@@ -9,6 +9,18 @@ with this directory. The upstream BSD license and patent grant are in
 `LICENSE` and `PATENTS`.
 
 ## Change
+
+`ssh/mldsa.go`: OpenSSH's hybrid post-quantum `ssh-mldsa44-ed25519` keys and
+certificates, and the pure IETF `ssh-mldsa-*` keys, are built in. Upstream
+guards them behind Go 1.27, where `crypto/mldsa` exists; Motty still builds with
+Go 1.26 so that the Windows executable keeps loading on Windows 8.1 and Server
+2012 (commit 362e5180). The file therefore imports the Go authors'
+[filippo.io/mldsa](https://pkg.go.dev/filippo.io/mldsa) backport of the same
+package, which uses the standard library on Go 1.27 and later, and
+`ssh/mldsa_unsupported.go` is gone: there is no build without ML-DSA. This adds
+`filippo.io/mldsa` to this module's `go.mod` and `go.sum`.
+`internal/keyidentity/mldsa_test.go` covers an OpenSSH-generated hybrid key,
+its passphrase-protected copy and its signatures.
 
 `ssh/client_auth.go`: a public key query (the unsigned request that precedes
 the signed one) may be answered with `SSH_MSG_USERAUTH_FAILURE` carrying the
@@ -47,5 +59,6 @@ Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
 both upstreamable changes (handling the partial success flag on the key query,
 and decrypting the full set of OpenSSH private-key ciphers). The AES-CBC cipher
 additions are Motty's own, not an upstream patch: keep them until `x/crypto`
-implements `aes192-cbc` and `aes256-cbc` itself. Nothing else in this tree
-differs from v0.59.0.
+implements `aes192-cbc` and `aes256-cbc` itself. The ML-DSA build can return to
+upstream once Motty builds with Go 1.27. Nothing else in this tree differs from
+v0.60.0.
