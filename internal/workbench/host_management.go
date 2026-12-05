@@ -108,7 +108,7 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	case hitEditHost:
 		state.openEditHost()
 	case hitConnectSelectedHosts:
-		state.openSelectedHostsWorkspace()
+		state.openSelectedHostsWorkspace(state.hostSelections)
 	case hitCopyHost:
 		state.openCopyHost()
 	case hitDeleteHost:
@@ -131,12 +131,12 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	return true
 }
 
-func (state *State) openSelectedHostsWorkspace() {
-	if !state.selectedHostsWorkspaceEligible() {
+func (state *State) openSelectedHostsWorkspace(ids []uint32) {
+	if !state.selectedHostsWorkspaceEligible(ids) {
 		return
 	}
 	state.openWorkspaceDraft(workspaceDraftTemporary)
-	for _, id := range state.hostSelections {
+	for _, id := range ids {
 		if host, ok := state.hostByID(id); ok {
 			state.workspaceDraft.selected[host.CatalogID] = true
 		}
@@ -144,11 +144,11 @@ func (state *State) openSelectedHostsWorkspace() {
 	state.workspaceDraft.layout = DefaultWorkspaceLayout(state.workspaceDraftSelectionCount())
 }
 
-func (state *State) selectedHostsWorkspaceEligible() bool {
-	if len(state.hostSelections) == 0 || len(state.hostSelections) > state.workspacePanes() {
+func (state *State) selectedHostsWorkspaceEligible(ids []uint32) bool {
+	if len(ids) == 0 || len(ids) > state.workspacePanes() {
 		return false
 	}
-	for _, id := range state.hostSelections {
+	for _, id := range ids {
 		host, ok := state.hostByID(id)
 		if !ok || !workspaceHostEligible(host) {
 			return false
@@ -595,7 +595,7 @@ func (state *State) hostDialogCandidateIndex(candidate Host) int {
 // that the dialog can stay open rather than claim an edit the next start would
 // not have.
 func (state *State) saveEditedHost(updated, previous Host, refreshConflict bool) error {
-	index := state.hostIndex(state.hostDialogID)
+	index := state.hostIndex(previous.ID)
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
@@ -607,7 +607,7 @@ func (state *State) saveEditedHost(updated, previous Host, refreshConflict bool)
 	if err := save(); err != nil {
 		// A conflict recovery may already have replaced this window with what
 		// reached the store first; only the staged host is put back.
-		if at := state.hostIndex(state.hostDialogID); at >= 0 && state.hosts[at].CatalogID == updated.CatalogID && sameHost(state.hosts[at], updated) {
+		if at := state.hostIndex(previous.ID); at >= 0 && state.hosts[at].CatalogID == updated.CatalogID && sameHost(state.hosts[at], updated) {
 			state.replaceHost(at, updated, previous)
 		}
 		return &hostConfigCommitError{err: err}
@@ -824,6 +824,7 @@ func (state *State) openDeleteHosts() {
 }
 
 func (state *State) openDeleteCapturedHosts() {
+	state.hostsPanel.batchDelete = false
 	if len(state.hostActionIDs) == 0 {
 		return
 	}
@@ -867,7 +868,12 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 		state.modal = modalNone
 		state.dialogError = ""
 	case hitHostDeleteConfirm:
+		batch, count := state.hostsPanel.batchDelete, len(state.hostActionIDs)
 		state.confirmDeleteHosts()
+		if batch && state.modal != modalDeleteHost {
+			state.hostsPanel.batchDelete = false
+			state.showHostsPanelBatchResult(state.messages.DeleteHost, count, nil)
+		}
 	}
 }
 
@@ -1064,8 +1070,12 @@ func (state *State) applyHostGroup(group string) bool {
 	// Store the group the way a reload will read it back, so a name typed with
 	// spaces around the separators does not move to a second group on restart.
 	group = normalizeHostGroupPath(group)
+	batch := state.hostsPanel.batchGroupAction
 	if state.hostGroupCopy {
 		state.hostGroupCopy = false
+		if batch {
+			return state.copyHostsPanelBatch(group)
+		}
 		return state.copyHostsToGroup(state.hostActionIDs, group)
 	}
 	// The hosts move together, so the move is checked before any of it is made:
@@ -1084,6 +1094,9 @@ func (state *State) applyHostGroup(group string) bool {
 	}
 	if _, repeat := groupMoveRepeat(state.hosts, incoming, group); repeat {
 		state.status = state.messages.ErrAddressTaken
+		if batch {
+			state.showHostsPanelBatchResult(state.messages.MoveHostGroup, 0, state.hostsPanelBatchFailures(state.hostActionIDs, state.status))
+		}
 		return false
 	}
 	if len(moving) == 0 {
@@ -1099,6 +1112,10 @@ func (state *State) applyHostGroup(group string) bool {
 	}
 	state.status = fmt.Sprintf(state.messages.HostMovedFmt, len(moving), label)
 	state.save()
+	if batch {
+		state.hostsPanel.batchGroupAction = false
+		state.showHostsPanelBatchResult(state.messages.MoveHostGroup, len(moving), nil)
+	}
 	return true
 }
 

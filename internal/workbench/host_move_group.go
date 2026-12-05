@@ -15,6 +15,7 @@ type hostMoveGroupMenu struct {
 }
 
 func (state *State) openMoveHostGroupMenu() {
+	state.hostsPanel.batchGroupAction = false
 	state.hostGroupCopy = false
 	state.hostBlankMenu.open = false
 	state.hostFieldsMenu = false
