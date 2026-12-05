@@ -1273,6 +1273,12 @@ type ToolsMessages struct {
 	HostPrivacyAddress                string
 	HostPrivacyUser                   string
 	HostPrivacyHiddenHost             string
+	HostFields                        string
+	HostFieldAddress                  string
+	HostFieldProtocol                 string
+	HostFieldTags                     string
+	HostFieldNotes                    string
+	HostFieldStatus                   string
 	BgGroup                           string
 	BgRow                             string
 	BgRowNone                         string

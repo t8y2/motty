@@ -96,6 +96,7 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.setHostFilter(false, "")
 	case hitHostFilterMore:
 		state.hostFilterMenu = true
+		state.hostFieldsMenu = false
 	case hitHostGroupsExpandAll:
 		if state.hostGroupControlsOffered() {
 			state.setHostGroupsExpanded(true)
@@ -119,6 +120,7 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	case hitImportMenu:
 		state.importMenu = true
 		state.hostPrivacy.menu = false
+		state.hostFieldsMenu = false
 	case hitExportHosts:
 		state.exportHostCatalog()
 	case hitImportHostCatalog:

@@ -17,6 +17,7 @@ type hostMoveGroupMenu struct {
 func (state *State) openMoveHostGroupMenu() {
 	state.hostGroupCopy = false
 	state.hostBlankMenu.open = false
+	state.hostFieldsMenu = false
 	state.hostGroupMenu = len(state.hostActionIDs) > 0
 	if !state.hostGroupMenu {
 		return
