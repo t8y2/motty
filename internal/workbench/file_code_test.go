@@ -540,6 +540,110 @@ func TestDocumentFindBarUsesCompactReplacement(t *testing.T) {
 	}
 }
 
+func TestDocumentFindAndReplaceFieldsScrollLongText(t *testing.T) {
+	source := "SPRING_PROFILES_ACTIVE: dev\nPORT: 8080\n"
+	d := newCodeDocument(t, "application.yaml", source)
+	view := openCodeDocumentWindow(t, d, 900, 600, 1)
+	driver := view.Driver()
+
+	d.openFind(true)
+	view.refresh(t)
+
+	findHit := func(id gfx.ID) gfx.Hit {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == id {
+				return hit
+			}
+		}
+		t.Fatalf("missing hit %v", id)
+		return gfx.Hit{}
+	}
+
+	findLabelX := func(value string) (float32, bool) {
+		for _, label := range view.Snapshot().Labels {
+			if label.Value == value {
+				return label.Bounds.X, true
+			}
+		}
+		return 0, false
+	}
+
+	// Typing a long query scrolls the Find field to keep the caret in view.
+	longQuery := "SPRING_PROFILES_ACTIVE: dev"
+	if err := view.Type(longQuery); err != nil {
+		t.Fatal(err)
+	}
+	view.refresh(t)
+	queryHit := findHit(hitDocumentFind)
+	if !queryHit.HideNativeOverlays {
+		t.Fatal("Find field did not self-paint text for horizontal scrolling")
+	}
+	if x, ok := findLabelX(longQuery); !ok || x >= queryHit.Bounds.X {
+		t.Fatalf("Find field painted label at x=%v (found=%v) inside %+v, want scrolled left (< %v)", x, ok, queryHit.Bounds, queryHit.Bounds.X)
+	}
+
+	// Clicking the Replace field focuses it, and typing a long replacement scrolls horizontally.
+	replaceBounds := findHit(hitDocumentReplace).Bounds
+	if err := driver.Click(replaceBounds.X+replaceBounds.Width/2, replaceBounds.Y+replaceBounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	view.refresh(t)
+	if view.Snapshot().Focused != hitDocumentReplace {
+		t.Fatalf("clicking Replace focused %v, want %v", view.Snapshot().Focused, hitDocumentReplace)
+	}
+
+	longReplacement := "SPRING_PROFILES_ACTIVE: production-cluster"
+	if err := view.Type(longReplacement); err != nil {
+		t.Fatal(err)
+	}
+	view.refresh(t)
+	if got := d.edit.find.Replacement.String(); got != longReplacement {
+		t.Fatalf("replacement text = %q, want %q", got, longReplacement)
+	}
+	replaceHit := findHit(hitDocumentReplace)
+	if !replaceHit.HideNativeOverlays {
+		t.Fatal("Replace field did not self-paint text for horizontal scrolling")
+	}
+	scrolledX, ok := findLabelX(longReplacement)
+	if !ok || scrolledX >= replaceHit.Bounds.X {
+		t.Fatalf("Replace field painted label at x=%v (found=%v) inside %+v, want scrolled left (< %v)", scrolledX, ok, replaceHit.Bounds, replaceHit.Bounds.X)
+	}
+
+	// Home scrolls back to the start; End scrolls back to the tail.
+	if err := driver.Key(gfx.KeyHome, 0); err != nil {
+		t.Fatal(err)
+	}
+	view.refresh(t)
+	if x, ok := findLabelX(longReplacement); !ok || x < replaceHit.Bounds.X {
+		t.Fatalf("Replace field label after Home at x=%v (found=%v), want un-scrolled (>= %v)", x, ok, replaceHit.Bounds.X)
+	}
+	if err := driver.Key(gfx.KeyEnd, 0); err != nil {
+		t.Fatal(err)
+	}
+	view.refresh(t)
+	if x, ok := findLabelX(longReplacement); !ok || x >= replaceHit.Bounds.X {
+		t.Fatalf("Replace field label after End at x=%v (found=%v), want scrolled left (< %v)", x, ok, replaceHit.Bounds.X)
+	}
+
+	// Clicking near the right edge of the scrolled Replace field places the caret in the scrolled suffix.
+	replaceHit = findHit(hitDocumentReplace)
+	rightX := replaceHit.Bounds.X + replaceHit.Bounds.Width - 14
+	midY := replaceHit.Bounds.Y + replaceHit.Bounds.Height/2
+	if err := driver.Click(rightX, midY); err != nil {
+		t.Fatal(err)
+	}
+	if caret := d.edit.find.Replacement.Caret(); caret <= len("SPRING_PROFILES_ACTIVE:") {
+		t.Fatalf("clicking right edge of scrolled Replace field placed caret at %d, want past prefix", caret)
+	}
+
+	// Executing Replace applies the full long replacement to the document.
+	d.click(hitDocumentReplaceOne)
+	if got := d.editor.String(); got != longReplacement+"\nPORT: 8080\n" {
+		t.Fatalf("document after replace = %q, want %q", got, longReplacement+"\nPORT: 8080\n")
+	}
+}
+
 func TestDocumentWrapToggleChangesTheLayoutNotTheText(t *testing.T) {
 	long := strings.Repeat("word ", 60) + "\n"
 	d := newCodeDocument(t, "notes.txt", long)
