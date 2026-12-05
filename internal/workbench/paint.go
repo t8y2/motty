@@ -750,7 +750,11 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		if (state.appAccessBlocked() || state.modal == modalAppLock) && state.appLockEditor(context.ID) == nil {
 			return nil
 		}
-		return input(context)
+		resolved := input(context)
+		if context.ID == hitSettingsSSHDefaultUsername && resolved != nil && resolved.Editor != nil {
+			return state.sshDefaultUsernameInput(resolved)
+		}
+		return resolved
 	}
 	return config
 }
