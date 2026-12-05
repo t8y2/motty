@@ -421,13 +421,18 @@ func (state *State) hostTakesCredential() bool {
 // field is empty, so the user sees the login the host will sign in as. Otherwise
 // it is the hint the field would show anyway.
 func (state *State) hostUserHint(hint string) string {
-	if !state.hostTakesCredential() {
-		return hint
-	}
-	if entry, _ := state.credentialByID(state.editor.credential); entry.User != "" {
-		return entry.User
+	if username := state.hostCredentialUsername(); username != "" {
+		return username
 	}
 	return hint
+}
+
+func (state *State) hostCredentialUsername() string {
+	if !state.hostOffersCredential() {
+		return ""
+	}
+	entry, _ := state.credentialByID(state.editor.credential)
+	return entry.User
 }
 
 // paintHostPasswordWithCredential is the password field of a form that has
@@ -528,20 +533,44 @@ func (state *State) clickHostCredential(id gfx.ID) bool {
 	return true
 }
 
-// hostSystemUserHint is the hint of a login field whose empty value signs in as
-// the system account: it names that account instead of leaving the user to guess
-// what an empty field means. It is built again only when the language changes,
-// because it is asked for on every painted frame.
-func (state *State) hostSystemUserHint() string {
-	m := state.messages
-	if state.hostCatalog.systemUser == "" {
-		return m.FieldUserPlaceholder
+// newSSHHostDefaultUser supplies the fallback for a new SSH host's empty
+// username field. A username from its password credential takes precedence.
+func (state *State) newSSHHostDefaultUser() string {
+	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH || state.defaultSSHUsername == "" {
+		return ""
 	}
-	if cache := &state.systemUserHint; cache.format != m.FieldUserDefaultFmt || cache.user != state.hostCatalog.systemUser {
-		*cache = systemUserHintCache{format: m.FieldUserDefaultFmt, user: state.hostCatalog.systemUser}
-		cache.text = fmt.Sprintf(cache.format, cache.user)
+	if state.hostCredentialUsername() != "" {
+		return ""
 	}
-	return state.systemUserHint.text
+	return state.defaultSSHUsername
 }
 
-type systemUserHintCache struct{ format, user, text string }
+func (state *State) hostSSHUserHint() string {
+	if username := state.hostCredentialUsername(); username != "" {
+		return username
+	}
+	if state.hostDialogMode == hostDialogAdd && state.defaultSSHUsername != "" {
+		return state.hostDefaultUserHint(state.defaultSSHUsername)
+	}
+	return state.hostSystemUserHint()
+}
+
+func (state *State) hostSystemUserHint() string {
+	return state.hostDefaultUserHint(state.hostCatalog.systemUser)
+}
+
+// hostDefaultUserHint names the account an empty login field will use. Reuse
+// the formatted hint until the account or language changes.
+func (state *State) hostDefaultUserHint(username string) string {
+	m := state.messages
+	if username == "" {
+		return m.FieldUserPlaceholder
+	}
+	if cache := &state.hostLoginHint; cache.format != m.FieldUserDefaultFmt || cache.user != username {
+		*cache = hostDefaultUserHintCache{format: m.FieldUserDefaultFmt, user: username}
+		cache.text = fmt.Sprintf(cache.format, cache.user)
+	}
+	return state.hostLoginHint.text
+}
+
+type hostDefaultUserHintCache struct{ format, user, text string }

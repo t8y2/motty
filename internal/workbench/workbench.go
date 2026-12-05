@@ -666,7 +666,7 @@ type State struct {
 	hostActionIDs      []uint32
 	hostGroups         []hostGroup
 	hostSide           hostCatalogSide
-	systemUserHint     systemUserHintCache
+	hostLoginHint      hostDefaultUserHintCache
 	hostsPanel         hostsPanel
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
@@ -909,6 +909,8 @@ type State struct {
 	connectionReconnect   reconnectPolicy
 	defaultSSHPort        int
 	sshPortEdit           numberStepperEdit
+	defaultSSHUsername    string
+	sshUsernameField      ui.Field
 	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):

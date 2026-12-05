@@ -75,8 +75,15 @@ func (state *State) hostTestSignature() [sha256.Size]byte {
 	if editor.proxy != nil {
 		proxy = fmt.Sprint(editor.proxy.kind, editor.proxy.address, editor.proxy.user)
 	}
+	username := editor.value(fieldUser)
+	if username == "" {
+		username = state.hostCredentialUsername()
+		if username == "" {
+			username = state.newSSHHostDefaultUser()
+		}
+	}
 	return sha256.Sum256([]byte(fmt.Sprint(
-		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", editor.value(fieldUser), "\x00",
+		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", username, "\x00",
 		editor.auth, editor.identity, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
 		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword)))
 }
@@ -132,6 +139,7 @@ func (state *State) startHostTest() {
 			draftID, catalogID = state.hosts[index].ID, state.hosts[index].CatalogID
 		}
 	}
+	state.editor.defaultSSHUsername = state.newSSHHostDefaultUser()
 	draft := state.editor.host(draftID)
 	draft.CatalogID = catalogID
 
