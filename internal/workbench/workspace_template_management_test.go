@@ -394,7 +394,7 @@ func TestWorkspaceTemplateEditUnchangedRuntimeAndPersistsStableID(t *testing.T) 
 	panes := state.deck.Panes(workspace, nil)
 	title := state.workspaceTabs[len(state.workspaceTabs)-1].Title
 	columnCount := state.managedWorkspaceLayouts[workspace]
-	broadcast := state.broadcast
+	broadcast := state.tabBroadcasting(workspace)
 
 	state.activeSection = sectionWorkspaces
 	state.Click(hitWorkspaceTemplateMore.At(0))
@@ -410,14 +410,14 @@ func TestWorkspaceTemplateEditUnchangedRuntimeAndPersistsStableID(t *testing.T) 
 		[]string{state.hosts[2].CatalogID, state.hosts[0].CatalogID, state.hosts[1].CatalogID}) {
 		t.Fatalf("edit did not update the stable template: %+v", state.templates)
 	}
-	if broadcast == 0 || state.activeSessionID != active || state.deck.ActivePane(workspace) != activePane ||
+	if !broadcast || state.activeSessionID != active || state.deck.ActivePane(workspace) != activePane ||
 		!reflect.DeepEqual(state.deck.Panes(workspace, nil), panes) ||
 		state.workspaceTabs[len(state.workspaceTabs)-1].Title != title ||
-		!state.managedWorkspaceLayouts[workspace].Equal(columnCount) || state.broadcast != broadcast {
+		!state.managedWorkspaceLayouts[workspace].Equal(columnCount) || state.tabBroadcasting(workspace) != broadcast {
 		t.Fatalf("edit changed runtime state: active=%+v panes=%v title=%q columns=%+v broadcast=%+v",
 			state.activeSessionID, state.deck.Panes(workspace, nil),
 			state.workspaceTabs[len(state.workspaceTabs)-1].Title,
-			state.managedWorkspaceLayouts[workspace], state.broadcast)
+			state.managedWorkspaceLayouts[workspace], state.broadcastTabs)
 	}
 	if len(world.configs) != 2 {
 		t.Fatalf("edit dialed %d connections", len(world.configs))
@@ -443,7 +443,7 @@ func TestWorkspaceTemplateDeletePersistsTombstoneWithoutChangingRuntime(t *testi
 	}
 	workspace := state.deck.ActiveWorkspace()
 	state.toggleBroadcast()
-	broadcast := state.broadcast
+	broadcast := state.tabBroadcasting(workspace)
 	active := state.activeSessionID
 	activePane := state.deck.ActivePane(workspace)
 	panes := state.deck.Panes(workspace, nil)
@@ -458,7 +458,7 @@ func TestWorkspaceTemplateDeletePersistsTombstoneWithoutChangingRuntime(t *testi
 	if !reflect.DeepEqual(state.templates, []WorkspaceTemplate{other}) {
 		t.Fatalf("templates after delete = %+v", state.templates)
 	}
-	if broadcast == 0 || state.broadcast != broadcast || state.activeSessionID != active ||
+	if !broadcast || state.tabBroadcasting(workspace) != broadcast || state.activeSessionID != active ||
 		state.deck.ActivePane(workspace) != activePane || !reflect.DeepEqual(state.deck.Panes(workspace, nil), panes) ||
 		state.workspaceTabs[len(state.workspaceTabs)-1].Title != title || !state.managedWorkspaceLayouts[workspace].Equal(columns) ||
 		len(world.configs) != 2 {

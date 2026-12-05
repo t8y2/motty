@@ -12,6 +12,52 @@ import (
 	"motty/internal/serial"
 )
 
+// A serial device carries one console: opening the host again must return to
+// the tab already on it, not dial a second reader that would split the device's
+// output with the first and leave the tab in front blank.
+func TestOpeningASerialHostAgainReturnsToItsTab(t *testing.T) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pseudo-terminal: %v", err)
+	}
+	defer master.Close()
+	defer slave.Close()
+
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.options.Invalidate = func() {}
+	host := addStreamHost(state, Host{Label: "Console", Address: slave.Name(), Protocol: protocolSerial, Line: serial.Default})
+	first := state.openHostSession(host)
+	if first == nil {
+		t.Fatal("the first open made no session")
+	}
+	// A second press while the line is still opening returns to that tab too,
+	// rather than racing it with a second reader.
+	if whileDialing := state.openHostSession(host); whileDialing == nil || whileDialing.ID != first.ID {
+		t.Fatalf("opening the host while it dials made session %v, want %d", whileDialing, first.ID)
+	}
+	waitUntil(t, state, "the shell", func() bool { return first.term != nil && first.term.shell != nil })
+
+	// The same saved host and another entry for the same device both come back
+	// to the tab that holds the line.
+	other := addStreamHost(state, Host{Label: "Console again", Address: slave.Name(), Protocol: protocolSerial, Line: serial.Default})
+	for _, again := range []Host{host, other} {
+		opened := state.openHostSession(again)
+		if opened == nil || opened.ID != first.ID {
+			t.Fatalf("opening %q made session %v, want the tab on the device", again.Label, opened)
+		}
+	}
+	if len(state.sessions) != 1 {
+		t.Fatalf("sessions = %d, want the tab on the device alone", len(state.sessions))
+	}
+	if state.activeSessionID != first.ID {
+		t.Fatalf("active session = %d, want %d", state.activeSessionID, first.ID)
+	}
+
+	master.Close()
+	waitUntil(t, state, "the end", func() bool { return first.term.shell == nil && first.term.ended })
+}
+
 func TestSerialHostTalksToARealTTY(t *testing.T) {
 	master, slave, err := pty.Open()
 	if err != nil {

@@ -134,7 +134,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 		return fmt.Errorf("development workspace: %w", err)
 	}
 	if workspace.Deck != nil {
-		if err := workspace.Deck.Validate(); err != nil {
+		if err := workspace.Deck.ValidateLimit(layoutcore.MaxPanes); err != nil {
 			return fmt.Errorf("development workspace: %w", err)
 		}
 		for _, entry := range workspace.Deck.Workspaces {
@@ -255,6 +255,7 @@ var syncedSettings = map[string]bool{
 	"highlight_off":                true,
 	"terminalOption":               true,
 	"terminal_scrollback":          true,
+	"workspace_max_panes":          true,
 	"terminal_paste_line_delay_ms": true,
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
@@ -290,6 +291,7 @@ var syncedSettings = map[string]bool{
 	"terminal_scrollbar_size":      true,
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
+	"container_prefer_bash":        true,
 	"terminal_password_hint":       true,
 	"terminal_close_confirm":       true,
 	"close_window_confirm":         true,

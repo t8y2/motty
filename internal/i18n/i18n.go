@@ -397,6 +397,8 @@ type Messages struct {
 	SettingsTerminalFontClassic            string
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
+	SettingsWorkspaceMaxPanes              string
+	SettingsWorkspaceMaxPanesDescription   string
 	SettingsConnectionTimeout              string
 	SettingsDefaultSSHPort                 string
 	SettingsDefaultSSHPortDescription      string
@@ -1264,40 +1266,46 @@ type Messages struct {
 	HostPickerNoMatches string
 
 	// SFTP remote-file page.
-	SFTPFiles            string
-	SFTPUp               string
-	SFTPRefresh          string
-	SFTPDownload         string
-	SFTPUpload           string
-	SFTPUploadDirectory  string
-	SFTPNewFile          string
-	SFTPNewDirectory     string
-	SFTPSudoEnable       string
-	SFTPSudoDisable      string
-	SFTPModeToggle       string
-	SFTPSudoHint         string
-	SFTPSudoPassword     string
-	SFTPSudoBusy         string
-	SudoCommandsEnable   string
-	SudoCommandsDisable  string
-	SudoCommandsHint     string
-	DashboardSudoEnable  string
-	DashboardSudoDisable string
-	DashboardSudoHint    string
-	SFTPOpen             string
-	SFTPRename           string
-	SFTPMove             string
-	SFTPDelete           string
-	SFTPPermissions      string
-	SFTPCancelTransfer   string
-	SFTPLoading          string
-	SFTPUnavailable      string
-	SFTPCanceling        string
-	SFTPCanceled         string
-	SFTPSaveTitle        string
-	SFTPSaveCanceled     string
-	SFTPEmpty            string
-	SFTPErrorFmt         string
+	SFTPFiles               string
+	SFTPUp                  string
+	SFTPRefresh             string
+	SFTPDownload            string
+	SFTPUpload              string
+	SFTPUploadDirectory     string
+	SFTPNewFile             string
+	SFTPNewDirectory        string
+	SFTPSudoEnable          string
+	SFTPSudoTitle           string
+	SFTPSudoDisable         string
+	SFTPModeToggle          string
+	SFTPSudoHint            string
+	SFTPSudoPassword        string
+	SudoPasswordPlaceholder string
+	SudoSessionOnlyNote     string
+	SudoConfirmEnable       string
+	SFTPSudoBusy            string
+	SudoCommandsEnable      string
+	SudoCommandsTitle       string
+	SudoCommandsDisable     string
+	SudoCommandsHint        string
+	DashboardSudoEnable     string
+	DashboardSudoTitle      string
+	DashboardSudoDisable    string
+	DashboardSudoHint       string
+	SFTPOpen                string
+	SFTPRename              string
+	SFTPMove                string
+	SFTPDelete              string
+	SFTPPermissions         string
+	SFTPCancelTransfer      string
+	SFTPLoading             string
+	SFTPUnavailable         string
+	SFTPCanceling           string
+	SFTPCanceled            string
+	SFTPSaveTitle           string
+	SFTPSaveCanceled        string
+	SFTPEmpty               string
+	SFTPErrorFmt            string
 	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
 	// SFTPErrorCopyHint is what the line's tooltip says a click does.
 	SFTPErrorCopied   string
@@ -1383,6 +1391,7 @@ type Messages struct {
 	SFTPDeleteForcePartialFmt   string
 	SFTPDeletingFmt             string
 	SFTPDeletingCountFmt        string
+	SFTPDeletingProgressFmt     string
 	SFTPDeletedFmt              string
 	SFTPDeletedCountFmt         string
 	SFTPPermissionsTitle        string

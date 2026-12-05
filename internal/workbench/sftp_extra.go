@@ -307,7 +307,7 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 		if command == "" {
 			return false
 		}
-		state.startSFTPArchive(session, view, directory, entry.Name, path.Base(directory), command, false)
+		state.startSFTPArchive(session, view, directory, []string{entry.Name}, path.Base(directory), command, false)
 		return true
 	}
 	folder := strings.TrimSpace(view.dialogEditor.String())
@@ -324,7 +324,7 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 	if command == "" {
 		return false
 	}
-	state.startSFTPArchive(session, view, directory, entry.Name, remoteFolder, command, false)
+	state.startSFTPArchive(session, view, directory, []string{entry.Name}, remoteFolder, command, false)
 	return true
 }
 

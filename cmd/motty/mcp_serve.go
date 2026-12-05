@@ -22,6 +22,11 @@ import (
 func runMCPServe(args []string) int {
 	flags := flag.NewFlagSet("mcp-serve", flag.ContinueOnError)
 	dir := flags.String("data-dir", datadir.Current().Dir, "Motty configuration directory")
+	var hosts []string
+	flags.Func("host", "Limit this server to an authorized SSH host by ID, name, user@address:port, or address (repeatable)", func(value string) error {
+		hosts = append(hosts, value)
+		return nil
+	})
 	var transferRoots []string
 	flags.Func("transfer-root", "Allow MCP file transfers within this local directory (repeatable; requires full access)", func(value string) error {
 		transferRoots = append(transferRoots, value)
@@ -31,7 +36,7 @@ func runMCPServe(args []string) int {
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: motty mcp-serve [--data-dir directory] [--transfer-root directory ...]")
+		fmt.Fprintln(os.Stderr, "usage: motty mcp-serve [--data-dir directory] [--host host ...] [--transfer-root directory ...]")
 		return 2
 	}
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -49,6 +54,7 @@ func runMCPServe(args []string) int {
 		Keystore:       keystoreFor(*dir),
 		Log:            os.Stderr,
 		TransferRoots:  transferRoots,
+		HostSelectors:  hosts,
 	})
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "motty mcp-serve:", err)

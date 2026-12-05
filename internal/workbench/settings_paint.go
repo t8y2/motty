@@ -400,6 +400,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			}
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
+			state.paintWorkspacePanesSetting(page)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
@@ -480,12 +481,6 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
 		page.group(messages.Completion.Group, func() {
-			status, _ := state.completionCatalogStatus()
-			actions := []components.ButtonAction{{ID: hitCompletionUpdate, Label: messages.Completion.Check, Variant: components.ButtonOutline}}
-			if state.completion.proxyFailed && !state.completion.updating {
-				actions = append(actions, components.ButtonAction{ID: hitCompletionUpdateDirectRetry, Label: messages.Completion.CheckDirect, Variant: components.ButtonOutline})
-			}
-			page.actionRow(messages.Completion.CatalogRow, status, false, actions...)
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 				func() { state.setCompletionMode(completion); state.save() }, nil)
@@ -545,6 +540,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
+			page.toggleRow(messages.Tools.ContainerPreferBash, messages.Tools.ContainerPreferBashHint, state.containerPreferBash, hitSettingsContainerBash)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
 			page.toggleRow(state.messages.Blocks.SettingsRow, state.messages.Blocks.SettingsDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)

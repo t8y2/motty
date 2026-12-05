@@ -3,7 +3,6 @@ package workbench
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,7 +15,6 @@ import (
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
 	"motty/internal/i18n"
-	"motty/internal/netclient"
 	"motty/internal/pathcomp"
 )
 
@@ -35,11 +33,9 @@ import (
 var completionHits = tree.Feature("command-completion")
 
 var (
-	hitCompletionOpen              = tree.ID(completionHits, "completion-open")
-	hitCompletionDismiss           = tree.ID(completionHits, "completion-dismiss")
-	hitCompletionList              = tree.Sub(completionHits, tree.Name("completion-list"))
-	hitCompletionUpdate            = tree.ID(completionHits, "completion-update")
-	hitCompletionUpdateDirectRetry = tree.ID(completionHits, "completion-update-direct-retry")
+	hitCompletionOpen    = tree.ID(completionHits, "completion-open")
+	hitCompletionDismiss = tree.ID(completionHits, "completion-dismiss")
+	hitCompletionList    = tree.Sub(completionHits, tree.Name("completion-list"))
 
 	hitSettingsCompletionOff  = tree.ID(settingsHits, "settings-completion-off")
 	hitSettingsCompletionList = tree.ID(settingsHits, "settings-completion-list")
@@ -142,36 +138,15 @@ const (
 	completionTextStart = completionIconInset + completionIconSize + completionIconGap
 )
 
-// completionUI is the catalog, its loads, and the open list.
+// completionUI is the catalog, its load, and the open list.
 type completionUI struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	workers        sync.WaitGroup
 	catalog        *completion.Catalog
 	catalogErr     error
-	catalogNote    error
-	store          *completion.CatalogStore
 	catalogLoading bool
 	catalogReady   chan completionCatalogLoad
-	// catalogGeneration belongs to the per-directory store; another window
-	// can notice an install without reading files.
-	catalogGeneration uint64
-
-	// updating is a user-requested download. Its result arrives through
-	// updateReady; checked is when the feed was last asked.
-	updating bool
-	// updatePending is a check asked for before the catalog it is compared
-	// against had loaded; it starts when the load finishes.
-	updatePending bool
-	updateErr     error
-	proxyFailed   bool
-	// updateStats belongs to the catalog this window holds; it is adopted
-	// together with the catalog from the shared store, so every window shows
-	// the counters of the same generation.
-	updateStats  completion.ImportStats
-	checked      time.Time
-	updateReady  chan completionUpdateResult
-	cancelUpdate context.CancelFunc
 
 	// History reads fill history.ghost, the single cache used by both modes.
 	// The catalog never waits for these background requests.
@@ -229,16 +204,8 @@ type completionDismiss struct {
 }
 
 type completionCatalogLoad struct {
-	err  error
-	note error
-}
-
-type completionUpdateResult struct {
-	err error
-	// installed is the store's own answer to "was a new snapshot written".
-	// The catalog generation cannot answer it here: a Wake may have adopted
-	// the published catalog before the result was handled.
-	installed bool
+	catalog *completion.Catalog
+	err     error
 }
 
 type completionHistoryLoad struct {
@@ -334,55 +301,32 @@ func (state *State) loadCompletionCatalog() {
 	if c.catalog != nil || c.catalogErr != nil || c.catalogLoading {
 		return
 	}
-	if c.store == nil {
-		c.store = state.completionStore()
-	}
 	c.catalogLoading = true
-	ready, store, invalidate := make(chan completionCatalogLoad, 1), c.store, state.options.Invalidate
-	ctx := state.completionContext()
+	ready, invalidate := make(chan completionCatalogLoad, 1), state.options.Invalidate
 	c.workers.Add(1)
 	c.catalogReady = ready
 	go func() {
 		defer c.workers.Done()
-		_, _, note, err := store.LoadContext(ctx)
-		ready <- completionCatalogLoad{note: note, err: err}
+		catalog, err := completion.Builtin()
+		ready <- completionCatalogLoad{catalog: catalog, err: err}
 		if invalidate != nil {
 			invalidate()
 		}
 	}()
 }
 
-func (state *State) completionStore() *completion.CatalogStore {
-	path := completion.CatalogPath(state.options.StatePath)
-	group := state.options.Group
-	if group == nil {
-		return completion.NewCatalogStore(path)
-	}
-	group.mu.Lock()
-	defer group.mu.Unlock()
-	if group.completionStores == nil {
-		group.completionStores = make(map[string]*completion.CatalogStore)
-	}
-	if group.completionStores[path] == nil {
-		group.completionStores[path] = completion.NewCatalogStore(path)
-	}
-	return group.completionStores[path]
-}
-
-// adoptCompletion runs only on the UI thread. Every window reads the same
-// per-directory store; a late load result cannot publish over a newer install.
+// adoptCompletion runs only on the UI thread. The catalog is the snapshot
+// built into this Motty version; it is decoded once and never replaced.
 func (state *State) adoptCompletion() {
 	// With completion off and no manual list nothing needs the catalog, so it
 	// is not decoded. A decoded catalog keeps only its root commands until one
 	// is used.
-	if state.history.suggestOff && !state.completion.manual && !state.completion.updatePending {
-		state.adoptCompletionUpdate()
+	if state.history.suggestOff && !state.completion.manual {
 		state.adoptCompletionHistory()
 		return
 	}
 	state.loadCompletionCatalog()
 	state.adoptCompletionCatalog()
-	state.adoptCompletionUpdate()
 	state.adoptCompletionHistory()
 	// The merged history of every host feeds the inline suggestion's fallback
 	// and the list's tail, so it is requested here beside the host's own: a
@@ -399,62 +343,12 @@ func (state *State) adoptCompletionCatalog() {
 		case load := <-c.catalogReady:
 			c.catalogReady = nil
 			c.catalogLoading = false
-			c.catalogErr, c.catalogNote = load.err, load.note
-			if load.err != nil {
-				c.updatePending = false
+			c.catalog, c.catalogErr = load.catalog, load.err
+			if load.err == nil {
+				state.refreshOpenCompletion()
 			}
 		default:
 		}
-	}
-	if c.store == nil {
-		return
-	}
-	catalog, generation, stats := c.store.Snapshot()
-	if catalog != nil && generation != c.catalogGeneration {
-		c.catalog, c.catalogGeneration, c.updateStats = catalog, generation, stats
-		state.refreshOpenCompletion()
-	}
-	if c.catalog != nil && c.updatePending && !c.updating {
-		c.updatePending = false
-		state.updateCompletions()
-	}
-}
-
-func (state *State) adoptCompletionUpdate() {
-	c := &state.completion
-	if c.updateReady == nil {
-		return
-	}
-	select {
-	case result := <-c.updateReady:
-		c.updateReady = nil
-		c.updating, c.checked = false, time.Now()
-		if c.cancelUpdate != nil {
-			c.cancelUpdate()
-			c.cancelUpdate = nil
-		}
-		c.updateErr = result.err
-		c.proxyFailed = netclient.IsProxyFailure(result.err)
-		state.adoptCompletionCatalog()
-		installed := result.err == nil && result.installed && c.catalog != nil
-		if installed {
-			// The store keeps the counters beside the catalog, so
-			// adoptCompletionCatalog already adopted them for every window.
-			// Compose the one-shot message from that adopted snapshot, not
-			// from the result: another window may have installed a newer
-			// release while this result waited, and the status must not claim
-			// that newer release needed repairs it does not have.
-			c.catalogNote = nil
-			message := state.messages.Completion
-			if c.updateStats.RepairedFiles > 0 || c.updateStats.SkippedSources > 0 {
-				state.status = completionStatusText(fmt.Sprintf(message.UpdatedRepairedFmt, c.catalog.Release, c.updateStats.RepairedFiles, c.updateStats.SkippedSources))
-			} else {
-				state.status = completionStatusText(fmt.Sprintf(message.UpdatedFmt, c.catalog.Release))
-			}
-		} else if result.err == nil && c.catalog != nil {
-			state.status = state.messages.Completion.UpToDate
-		}
-	default:
 	}
 }
 
@@ -559,133 +453,28 @@ func (state *State) forgetCompletionHistory() {
 	state.history.ghost = nil
 }
 
-// updateCompletions only starts once the baseline is available. The shared
-// store serializes download, validation and installation across all windows.
-func (state *State) updateCompletions() {
-	state.updateCompletionsWithClient(nil)
-}
-
-// updateCompletionsDirect retries the catalog update bypassing the desktop
-// proxy settings when the previous attempt failed due to proxy unavailability.
-func (state *State) updateCompletionsDirect() {
-	state.updateCompletionsWithClient(completion.DirectUpdateClient())
-}
-
-func (state *State) updateCompletionsWithClient(client *http.Client) {
-	c := &state.completion
-	if c.updating {
-		return
-	}
-	if completion.CatalogPath(state.options.StatePath) == "" {
-		c.updateErr = fmt.Errorf("%s", state.messages.Completion.NoDataDir)
-		c.proxyFailed = false
-		return
-	}
-	if c.catalog == nil || c.store == nil {
-		c.updatePending = true
-		state.loadCompletionCatalog()
-		return
-	}
-	if client == nil {
-		client = completion.UpdateClient()
-	}
-	ctx, cancel := context.WithCancel(state.completionContext())
-	c.updating, c.updateErr, c.cancelUpdate = true, nil, cancel
-	ready, store := make(chan completionUpdateResult, 1), c.store
-	c.workers.Add(1)
-	c.updateReady = ready
-	peers := []*State{state}
-	if group := state.options.Group; group != nil {
-		group.mu.Lock()
-		peers = append([]*State(nil), group.members...)
-		group.mu.Unlock()
-	}
-	wake := make([]func(), 0, len(peers))
-	for _, peer := range peers {
-		if completion.CatalogPath(peer.options.StatePath) == completion.CatalogPath(state.options.StatePath) && peer.options.Invalidate != nil {
-			wake = append(wake, peer.options.Invalidate)
-		}
-	}
-	go func() {
-		defer c.workers.Done()
-		_, _, _, installed, err := store.Update(ctx, client)
-		ready <- completionUpdateResult{err: err, installed: installed}
-		for _, invalidate := range wake {
-			invalidate()
-		}
-	}()
-}
-
-// completionCatalogStatus is the settings description of the installed catalog:
-// its release, that the last check found it current and when that was, or what
-// the last attempt said. The repository, commit, counts and origin it was built
-// from are the diagnostics report's (diagnosticReport).
-func (state *State) completionCatalogStatus() (string, error) {
-	c := &state.completion
-	m := state.messages.Completion
-	if c.updating {
-		return m.Updating, nil
-	}
-	if c.updateErr != nil {
-		return completionStatusText(fmt.Sprintf(m.CheckFailedFmt, completionStatusText(c.updateErr.Error()))), c.updateErr
-	}
-	if c.catalog == nil {
-		if c.catalogErr != nil {
-			return completionStatusText(fmt.Sprintf(m.CheckFailedFmt, completionStatusText(c.catalogErr.Error()))), c.catalogErr
-		}
-		if state.history.suggestOff && !c.updatePending {
-			return m.CatalogOff, nil
-		}
-		return m.CatalogLoading, nil
-	}
-	status := c.catalog.Release
-	// A check that ended without an error leaves the newest release in place,
-	// whether it installed one or found nothing newer.
-	if !c.checked.IsZero() {
-		status = fmt.Sprintf(m.CheckedFmt, status+" · "+m.CatalogLatest, c.checked.Format("2006-01-02 15:04"))
-	}
-	if warnings := c.catalog.AuditWarnings(); warnings > 0 {
-		status += " · " + fmt.Sprintf(m.AuditWarningsFmt, warnings)
-	}
-	if c.catalogNote != nil {
-		status = fmt.Sprintf(m.CacheFailedFmt, status, completionStatusText(c.catalogNote.Error()))
-	}
-	if c.updateStats.RepairedFiles > 0 || c.updateStats.SkippedSources > 0 {
-		status += " · " + fmt.Sprintf(m.RepairSummaryFmt, c.updateStats.RepairedFiles, c.updateStats.SkippedSources)
-	}
-	if _, known := c.catalog.ImportStats(); !known {
-		status += " · " + m.RecoveryStatsUnknown
-	}
-	return completionStatusText(status), nil
-}
-
 // catalogProvenance is the command catalog as the diagnostics report names it:
-// release, repository at a full commit when the catalog records one, its counts,
-// where it came from and the content audit's findings.
+// release, repository at a full commit when the catalog records one, its counts
+// and the content audit's findings. The catalog ships with this build, so the
+// origin is always the built-in snapshot.
 func (state *State) catalogProvenance() string {
-	c := &state.completion
-	catalog := c.catalog
+	catalog := state.completion.catalog
 	if catalog == nil {
+		if err := state.completion.catalogErr; err != nil {
+			return fmt.Sprintf("unavailable: %v", err)
+		}
 		return "not loaded"
 	}
 	provenance := catalog.Release
-	// A full commit hash is the only provenance worth naming: a cache or a test
-	// catalog with a placeholder commit falls back to the plain version. The
-	// repository is a constant, never catalog data, so a tampered cache cannot
-	// label itself as another project.
 	if validCommit(catalog.Commit) {
 		provenance += " " + completion.RepositoryOwner + "/" + completion.RepositoryName + "@" + catalog.Commit
 	}
 	provenance += fmt.Sprintf(" commands=%d options=%d", catalog.RootCount(), catalog.FlagCount())
-	origin := "downloaded"
-	if builtin, err := completion.Builtin(); err == nil && catalog == builtin {
-		origin = "built-in"
-	}
-	return fmt.Sprintf("%s origin=%s audit=%d", provenance, origin, catalog.AuditWarnings())
+	return fmt.Sprintf("%s origin=built-in audit=%d", provenance, catalog.AuditWarnings())
 }
 
-// refreshOpenCompletion rebuilds a list that was assembled before a newly
-// adopted catalog arrived, so its rows show the data that is now loaded.
+// refreshOpenCompletion rebuilds a list that was assembled before the catalog
+// finished decoding, so its rows show the data that is now loaded.
 func (state *State) refreshOpenCompletion() {
 	if !state.completion.list.active {
 		return
@@ -693,18 +482,6 @@ func (state *State) refreshOpenCompletion() {
 	if session, ok := state.sessionByIDPointer(state.completion.list.sessionID); ok {
 		state.completionRebuild(session)
 	}
-}
-
-// completionStatusRunes bounds every catalog status string that reaches the
-// settings page. A malformed archive can make the YAML parser aggregate
-// megabytes of error text; the row must stay a row.
-const completionStatusRunes = 240
-
-// completionStatusText sanitizes untrusted status and error text before it is
-// stored or painted: invisible characters and line breaks are removed and the
-// result is bounded.
-func completionStatusText(text string) string {
-	return completion.NormalizeText(text, completionStatusRunes)
 }
 
 // validCommit reports whether commit is a full lowercase hexadecimal hash, the

@@ -31,11 +31,9 @@ type sudoSFTPDialog struct {
 	returnTools bool
 }
 
-// sudoDialogBody is the body of the dialog that asks for one secret without the
-// vault's save box: the labeled field and the padding around it. The field is a
-// form field like the other secret dialogs, so the control inside it keeps the
-// ordinary single-line height.
-func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 4 }
+// sudoDialogBody is the body height of the refined sudo dialog: the labeled
+// password field plus the session-only memory security callout strip.
+func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 48 }
 
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
 	return !view.localOnly && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
@@ -156,6 +154,9 @@ func (state *State) sftpPrivilegeDocumentBusy(view *sftpView) bool {
 }
 
 func (state *State) switchSudoSFTP(session *Session, view *sftpView, password string, elevated bool) {
+	// A deletion running on the old worker would never report back to the
+	// view; it is stopped and settled before the worker goes.
+	state.abandonSFTPDelete(view, true)
 	// The transfer transport changes under the view; an upload or download that
 	// was under way continues from its partial once the new worker is usable.
 	view.worker.Interrupt()
@@ -237,12 +238,17 @@ func (state *State) declareSudoSFTPDialog(c ui.C) {
 	if state.modal != modalSudoSFTP {
 		return
 	}
-	dialogState, m := &state.sudoSFTP, state.messages
-	title, hint := m.SFTPSudoEnable, m.SFTPSudoHint
+	state.declareStyledSudoDialog(c, &state.sudoSFTP)
+}
+
+func (state *State) declareStyledSudoDialog(c ui.C, dialogState *sudoSFTPDialog) {
+	m := state.messages
+	rp := state.remoteColors()
+	title, hint := m.SFTPSudoTitle, m.SFTPSudoHint
 	if dialogState.commands {
-		title, hint = m.SudoCommandsEnable, m.SudoCommandsHint
+		title, hint = m.SudoCommandsTitle, m.SudoCommandsHint
 		if dialogState.dashboard {
-			title, hint = m.DashboardSudoEnable, m.DashboardSudoHint
+			title, hint = m.DashboardSudoTitle, m.DashboardSudoHint
 		}
 	}
 	if !dialogState.bound {
@@ -250,23 +256,31 @@ func (state *State) declareSudoSFTPDialog(c ui.C) {
 		dialogState.bound = true
 	}
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Description: hint, Width: 540,
+		Title: title, Description: hint, Width: 460,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSudoSFTPDismiss, CloseID: hitSudoSFTPCancel, InitialFocusID: hitSudoSFTPPassword,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Height(sudoDialogBody(c.Theme())).PadSides(2, 4, 0, 4).Children(func() {
+		ui.Column(c).Height(sudoDialogBody(c.Theme())).Gap(10).PadSides(4, 4, 2, 4).Children(func() {
 			ui.FormField(c, &dialogState.row, m.SFTPSudoPassword).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-				ui.TextField(c, &dialogState.field, m.SFTPSudoPassword, "", ui.WithID(hitSudoSFTPPassword)).
-					FillWidth().Secure().AutoFocus()
+				ui.TextField(c, &dialogState.field, m.SFTPSudoPassword, m.SudoPasswordPlaceholder, ui.WithID(hitSudoSFTPPassword)).
+					FillWidth().Icon(lucideIcons[iconLock]).Secure().AutoFocus()
+			})
+			ui.Row(c).Height(32).FillWidth().PadSides(0, 10, 0, 10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
+				Draw(func(d *ui.DrawContext) {
+					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
+				}).Children(func() {
+				ui.Icon(c, lucideIcons[iconShield]).Size(13, 13).Color(rp.amber).Shrink(0)
+				ui.Text(c, m.SudoSessionOnlyNote).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1).Shrink(1)
 			})
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, m.Cancel).Secondary().Small().Shrink(0).Clicked() {
+		if ui.Button(c, m.Cancel).Outline().Small().Shrink(0).Clicked() {
 			c.After(func() { state.clickSudoSFTP(hitSudoSFTPCancel) })
 		}
-		if ui.Button(c, title).Small().Shrink(0).Clicked() {
+		if ui.Button(c, m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
+			Hit(hitSudoSFTPEnable, m.SudoConfirmEnable).Clicked() {
 			c.After(func() { state.submitSudoSFTP() })
 		}
 	})

@@ -63,6 +63,11 @@ func newTestState(t testing.TB, options Options) *State {
 		// window's main thread, which a test does not have.
 		options.ClipboardText = func() (string, error) { return "", nil }
 	}
+	if options.LockKeys == nil {
+		// So is the keyboard: the lock keys of the machine running the test are
+		// whatever the developer last left them.
+		options.LockKeys = func() gfx.LockKeys { return gfx.LockKeys{} }
+	}
 	if options.ClipboardFiles == nil {
 		// Nor does a test read the files the developer last copied.
 		options.ClipboardFiles = func() ([]string, error) { return nil, app.ErrNoFiles }

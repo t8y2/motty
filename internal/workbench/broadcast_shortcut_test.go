@@ -73,15 +73,15 @@ func TestBroadcastShortcutTogglesTheTabsBroadcast(t *testing.T) {
 	}
 
 	if result := pressChord(state, chord); !result.Handled || !state.broadcasting(firstID) || !state.broadcasting(secondID) {
-		t.Fatalf("shortcut did not start the broadcast: result=%+v broadcast=%d", result, state.broadcast)
+		t.Fatalf("shortcut did not start the broadcast: result=%+v broadcast=%v", result, state.broadcastTabs)
 	}
 	insertText(state, secondID, "ls")
 	if first.typed() != "ls" || second.typed() != "ls" {
 		t.Fatalf("while broadcasting: first %q, second %q", first.typed(), second.typed())
 	}
 
-	if result := pressChord(state, chord); !result.Handled || state.broadcast != 0 || state.status != state.messages.Tools.StatusBroadcastOff {
-		t.Fatalf("shortcut did not stop the broadcast: result=%+v broadcast=%d status=%q", result, state.broadcast, state.status)
+	if result := pressChord(state, chord); !result.Handled || state.broadcastOn() || state.status != state.messages.Tools.StatusBroadcastOff {
+		t.Fatalf("shortcut did not stop the broadcast: result=%+v broadcast=%v status=%q", result, state.broadcastTabs, state.status)
 	}
 }
 
@@ -92,8 +92,8 @@ func TestBroadcastShortcutInATabWithOnePaneSaysWhyItCannotStart(t *testing.T) {
 	state.activeSection = sectionTerminal
 
 	pressChord(state, state.shortcuts.chords.Chord(shortcutBroadcast))
-	if state.broadcast != 0 || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
-		t.Fatalf("broadcast=%d status=%q", state.broadcast, state.status)
+	if state.broadcastOn() || state.status != state.messages.Tools.StatusBroadcastNeedsSplit {
+		t.Fatalf("broadcast=%v status=%q", state.broadcastTabs, state.status)
 	}
 }
 
@@ -102,8 +102,8 @@ func TestBroadcastShortcutInATabWithOnePaneSaysWhyItCannotStart(t *testing.T) {
 func TestBroadcastShortcutLeavesOtherPagesAlone(t *testing.T) {
 	state, _, _, _, _ := twoPanes(t)
 	showShortcutSettings(state)
-	if result := pressChord(state, state.shortcuts.chords.Chord(shortcutBroadcast)); result.Handled || state.broadcast != 0 {
-		t.Fatalf("shortcut acted outside the terminal: result=%+v broadcast=%d", result, state.broadcast)
+	if result := pressChord(state, state.shortcuts.chords.Chord(shortcutBroadcast)); result.Handled || state.broadcastOn() {
+		t.Fatalf("shortcut acted outside the terminal: result=%+v broadcast=%v", result, state.broadcastTabs)
 	}
 }
 
@@ -449,7 +449,7 @@ func TestBroadcastMenuReflectsSingleTabBroadcast(t *testing.T) {
 	}
 	state.activateWorkspace(ids[0])
 	state.activeSection = sectionTerminal
-	state.broadcast = ids[0]
+	state.setTabBroadcast(ids[0], true)
 
 	state.Click(hitBroadcast)
 	pane := uint32(state.deck.Panes(ids[0], nil)[0].SessionID)
@@ -503,5 +503,80 @@ func TestBroadcastPicksPanesOfASplitTab(t *testing.T) {
 		if got := session.term.shell.(*fakeShell).typed(); got != want {
 			t.Fatalf("pane %d received %q, want %q", index, got, want)
 		}
+	}
+}
+
+// Choosing "This tab" in the toolbar broadcast popover must create a tab-scoped
+// broadcast so two split tabs can keep independent broadcasts across tab switches
+// without leaking indicators or overwriting each other.
+func TestBroadcastMenuThisTabStaysScopedAndSurvivesTabSwitches(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+
+	ws1, s1, err := state.launchWorkspace(WorkspaceLaunchPlan{
+		Hosts:  []Host{testWorkspaceHost("test-a", "10.0.0.1"), testWorkspaceHost("test-b", "10.0.0.2")},
+		Layout: layoutcore.GridSpec(2),
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, s2, err := state.launchWorkspace(WorkspaceLaunchPlan{
+		Hosts:  []Host{testWorkspaceHost("ali-a", "10.0.0.3"), testWorkspaceHost("ali-b", "10.0.0.4")},
+		Layout: layoutcore.GridSpec(2),
+	}, "aliyun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range world.conns {
+		world.conns[index].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	}
+	state.Wake()
+	for index := range state.sessions {
+		state.sessions[index].term.live = true
+	}
+
+	// Start "This tab" broadcast on ws1 via the toolbar popover.
+	if !state.activateWorkspace(ws1) {
+		t.Fatal("activate ws1")
+	}
+	state.activeSection = sectionTerminal
+	state.Click(hitBroadcast)
+	state.Click(hitBroadcastMenuCurrent)
+	state.Click(hitBroadcastMenuSwitch)
+	if state.broadcastAll || !state.tabBroadcasting(ws1) || !state.broadcasting(s1[0].ID) || !state.broadcasting(s1[1].ID) {
+		t.Fatalf("ws1 this-tab menu did not start tab broadcast: all=%v tabs=%v", state.broadcastAll, state.broadcastTabs)
+	}
+
+	// Switch to ws2: ws2 must not show ws1's broadcast, and starting "This tab" on ws2 keeps ws1's broadcast.
+	if !state.activateWorkspace(ws2) {
+		t.Fatal("activate ws2")
+	}
+	if state.broadcastOn() || state.activeBroadcastLabel() != "" {
+		t.Fatalf("ws2 showed ws1 broadcast: on=%v label=%q", state.broadcastOn(), state.activeBroadcastLabel())
+	}
+	state.Click(hitBroadcast)
+	state.Click(hitBroadcastMenuCurrent)
+	state.Click(hitBroadcastMenuSwitch)
+	if state.broadcastAll || !state.tabBroadcasting(ws1) || !state.tabBroadcasting(ws2) {
+		t.Fatalf("starting ws2 this-tab broadcast broke ws1: all=%v tabs=%v", state.broadcastAll, state.broadcastTabs)
+	}
+
+	// Switch back to ws1: ws1 must still be broadcasting to both of its panes.
+	if !state.activateWorkspace(ws1) {
+		t.Fatal("return to ws1")
+	}
+	if !state.broadcastOn() || !state.broadcasting(s1[0].ID) || !state.broadcasting(s1[1].ID) {
+		t.Fatalf("ws1 lost broadcast after returning from ws2: all=%v tabs=%v", state.broadcastAll, state.broadcastTabs)
+	}
+	insertText(state, s1[0].ID, "cd ..")
+	p1a, _ := state.sessionByIDPointer(s1[0].ID)
+	p1b, _ := state.sessionByIDPointer(s1[1].ID)
+	p2a, _ := state.sessionByIDPointer(s2[0].ID)
+	p2b, _ := state.sessionByIDPointer(s2[1].ID)
+	if p1a.term.shell.(*fakeShell).typed() != "cd .." || p1b.term.shell.(*fakeShell).typed() != "cd .." {
+		t.Fatalf("ws1 broadcast after return: a=%q b=%q", p1a.term.shell.(*fakeShell).typed(), p1b.term.shell.(*fakeShell).typed())
+	}
+	if p2a.term.shell.(*fakeShell).typed() != "" || p2b.term.shell.(*fakeShell).typed() != "" {
+		t.Fatalf("ws1 broadcast leaked into ws2: a=%q b=%q", p2a.term.shell.(*fakeShell).typed(), p2b.term.shell.(*fakeShell).typed())
 	}
 }

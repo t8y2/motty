@@ -8,6 +8,32 @@ import (
 	"strings"
 )
 
+func nextRemoteFreeName(client transferRemote, target string) (string, error) {
+	dir, name := path.Split(path.Clean(target))
+	if name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("sftp: cannot number destination %q", target)
+	}
+	_, err := client.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return target, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for number := 1; number <= 1000; number++ {
+		candidate := dir + NumberedCopyName(name, number)
+		_, err := client.Lstat(candidate)
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		}
+		return "", err
+	}
+	return "", fmt.Errorf("sftp: no free numbered name for %s", name)
+}
+
 // NumberedCopyName adds the copy number before the file's last extension.
 // A lone leading dot is part of the name, as in ".env (1)".
 func NumberedCopyName(name string, number int) string {

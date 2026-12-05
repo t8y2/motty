@@ -765,6 +765,12 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginScrollbackEdit()
 	case hitSettingsCommandBlocks:
 		changed = state.setCommandBlocks(!state.terminalCommandBlocks)
+	case hitSettingsWorkspacePanesMinus:
+		changed = state.stepWorkspacePanes(-1)
+	case hitSettingsWorkspacePanesPlus:
+		changed = state.stepWorkspacePanes(1)
+	case hitSettingsWorkspacePanesValue:
+		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
 	case hitSettingsShareToggle:
@@ -1099,6 +1105,11 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 		if result, handled := state.stepperKey(event, &state.scrollbackEdit, hitSettingsScrollbackValue, state.commitScrollbackEdit); handled {
+			return result, true
+		}
+	}
+	if state.settingsCategory == settingsGeneral {
+		if result, handled := state.stepperKey(event, &state.workspacePanesEdit, hitSettingsWorkspacePanesValue, state.commitWorkspacePanesEdit); handled {
 			return result, true
 		}
 	}

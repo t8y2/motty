@@ -249,7 +249,6 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	if !state.deck.ActivateWorkspace(id) {
 		return false
 	}
-	state.clearTabBroadcast()
 	state.workspaceHeaderMenu = workspaceHeaderMenuNone
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
@@ -582,7 +581,7 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 				pane.SessionID = layoutcore.SessionID(sourceSessions[index])
 			}
 		}
-		if deck, err := layoutcore.RestoreDeck(dto); err == nil {
+		if deck, err := layoutcore.RestoreDeckLimit(dto, state.workspacePanes()); err == nil {
 			state.deck = deck
 			for _, workspace := range state.deck.Workspaces(nil) {
 				panes := state.deck.Panes(workspace.ID, nil)
@@ -599,5 +598,6 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 		}
 	}
 	state.deck = layoutcore.Deck{}
+	state.deck.SetPaneLimit(state.workspacePanes())
 	state.ensureWorkspaceDeck()
 }

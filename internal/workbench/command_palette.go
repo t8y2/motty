@@ -215,6 +215,12 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.NewGroup, hitNewHostGroup)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
 		palette.add(messages.Tools.ImportSessions, hitImportSessions)
+		for _, host := range state.hosts {
+			palette.addDetailed(messages.Connect+" · "+host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
+			entry := &palette.entries[len(palette.entries)-1]
+			entry.primary = host.Label
+			entry.searchOnly = true
+		}
 	}
 	if state.deck.ActiveWorkspace() != 0 {
 		if full {
@@ -251,7 +257,8 @@ func (state *State) rebuildCommandPalette() {
 			}
 		}
 		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full && state.remoteToolsOffered(session) {
-			palette.add(messages.Tools.RemoteMenu, hitRemoteToolsOpen)
+			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpen)
+			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpen)
 		}
 		palette.add(messages.History.Title, hitHistoryOpen)
 		palette.add(messages.Completion.Title, hitCompletionOpen)

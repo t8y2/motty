@@ -34,7 +34,7 @@ func (deck *Deck) Insert(workspaceID WorkspaceID, target PaneID, axis Axis, rati
 	if !ok {
 		return 0, ErrWorkspaceNotFound
 	}
-	if len(workspace.panes) >= MaxPanes {
+	if len(workspace.panes) >= deck.PaneLimit() {
 		return 0, ErrPaneLimit
 	}
 	if _, ok := workspace.pane(target); !ok {
@@ -59,7 +59,7 @@ func (deck *Deck) CanDock(dst, src WorkspaceID) bool {
 	}
 	to, toOK := deck.workspace(dst)
 	from, fromOK := deck.workspace(src)
-	return toOK && fromOK && len(from.panes) > 0 && len(to.panes)+len(from.panes) <= MaxPanes
+	return toOK && fromOK && len(from.panes) > 0 && len(to.panes)+len(from.panes) <= deck.PaneLimit()
 }
 
 // Dock moves every pane of src into dst beside target and removes the emptied

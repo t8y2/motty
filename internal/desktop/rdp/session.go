@@ -265,6 +265,10 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	if err != nil {
 		return nil, err
 	}
+	// The server applies the lock keys the client reports at the end of the
+	// handshake, so it is told this keyboard's before it connects: a session
+	// opened with Caps Lock on types capitals on both sides from the first key.
+	client.SetToggleFlags(toggleFlags(opts.LockKeys))
 	session.client = client
 	session.closeTransport = transport.close
 	client.OnBitmap(session.onBitmap)
@@ -982,6 +986,31 @@ var buttonFlags = [...]struct {
 
 // SendPointer sends a move, and a press or release for each button whose state
 // changed since the last event.
+// toggleFlags is the RDP toggle flags of the lock keys that are on.
+func toggleFlags(keys desktop.LockKeys) uint32 {
+	var flags uint32
+	if keys.CapsLock {
+		flags |= pdu.SyncCapsLock
+	}
+	if keys.NumLock {
+		flags |= pdu.SyncNumLock
+	}
+	if keys.ScrollLock {
+		flags |= pdu.SyncScrollLock
+	}
+	return flags
+}
+
+var _ desktop.LockKeySynchronizer = (*Session)(nil)
+
+// SyncLockKeys tells the server which of this computer's lock keys are on now,
+// for a keyboard that changed while the server could not see it: the window
+// regained focus after another application toggled a key.
+func (session *Session) SyncLockKeys(keys desktop.LockKeys) error {
+	session.client.SetToggleFlags(toggleFlags(keys))
+	return session.client.SynchronizeInput()
+}
+
 func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
 	x, y = clampCoordinate(x), clampCoordinate(y)
 	session.mu.Lock()

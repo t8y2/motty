@@ -866,3 +866,360 @@ func TestLocalShellConfigMarksIntegratedOnlyWhenWrapped(t *testing.T) {
 		t.Fatal("darwin fish must not be marked Integrated")
 	}
 }
+
+// integratedExecWorld is an integrated shell with real OSC 133 A/B/C/D
+// markers, a controllable monotonic clock, and an arbitrary prompt shape.
+type integratedExecWorld struct {
+	state  *State
+	shell  *fakeShell
+	term   *terminal
+	prompt string
+	now    time.Duration
+}
+
+func newIntegratedExecWorld(t *testing.T, prompt string) *integratedExecWorld {
+	t.Helper()
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	w := &integratedExecWorld{state: state, shell: shell, term: state.sessions[0].term, prompt: prompt, now: time.Second}
+	state.options.Now = func() time.Duration { return w.now }
+	session := &state.sessions[0]
+	w.term.integrated = true
+	w.term.commandReporting = true
+	w.term.folderIntegrationSeen = true
+	w.term.promptStarted = false
+	w.term.promptReady = false
+	w.term.promptDirty = false
+	w.term.submittedLines = 0
+	shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + prompt + folderSyncMarker(session, "B"))
+	state.Wake()
+	if !w.term.promptIdle() {
+		t.Fatalf("fixture did not reach promptIdle: ready=%v started=%v dirty=%v sub=%d", w.term.promptReady, w.term.promptStarted, w.term.promptDirty, w.term.submittedLines)
+	}
+	return w
+}
+
+func (w *integratedExecWorld) tick(d time.Duration) { w.now += d }
+
+func (w *integratedExecWorld) finishToPrompt() {
+	session := &w.state.sessions[0]
+	w.shell.say("\x1b]133;D;0;motty=" + w.term.folderToken + "\x07" +
+		folderSyncMarker(session, "A") + w.prompt + folderSyncMarker(session, "B"))
+	w.state.Wake()
+}
+
+// Partial-key interactions (quitting less with q, Ctrl-D out of a REPL,
+// Ctrl-L at an empty prompt, erasing a typed line) leave conservative
+// promptDirty debt on the terminal. Once that input is reliably acknowledged
+// (a fresh OSC 133 A/B prompt after the command ended, the Ctrl-L redraw, or an
+// observed erase) and the owning shell sits quietly with an empty input line,
+// terminal_exec must recover instead of failing permanently (#2196).
+func TestAssistantExecRecoversFromPartialKeyDebt(t *testing.T) {
+	tests := []struct {
+		name string
+		act  func(w *integratedExecWorld)
+	}{
+		{
+			name: "less-q",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("less README.txt\r"))
+				w.shell.say("less README.txt\r\n" + folderSyncMarker(session, "C") + "README body\r\n")
+				w.state.Wake()
+				w.state.typed(session, []byte("q"))
+				w.finishToPrompt()
+			},
+		},
+		{
+			name: "ctrl-d-repl",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("python3\r"))
+				w.shell.say("python3\r\n" + folderSyncMarker(session, "C") + ">>> ")
+				w.state.Wake()
+				w.state.typed(session, []byte{4})
+				w.shell.say("\r\n")
+				w.finishToPrompt()
+			},
+		},
+		{
+			name: "ctrl-l-clear",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte{12})
+				w.shell.say("\x1b[H\x1b[2J" + w.prompt + folderSyncMarker(session, "B"))
+				w.state.Wake()
+			},
+		},
+		{
+			name: "erased-line",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("rm -rf"))
+				w.shell.say("rm -rf")
+				w.state.Wake()
+				w.state.typed(session, []byte{21}) // Ctrl-U
+				w.shell.say("\x1b[6D\x1b[K")
+				w.state.Wake()
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// A custom theme prompt that familiarShellPrompt cannot match proves
+			// recovery comes from token-bound OSC 133 A/B + InputEmpty.
+			w := newIntegratedExecWorld(t, "❯ ")
+			tc.act(w)
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo ok"})
+			if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+				t.Fatalf("exec after %s not sent: exec=%v err=%v dirty=%v sub=%d pending=%v",
+					tc.name, exec, err, w.term.promptDirty, w.term.submittedLines, w.term.execInputPending)
+			}
+			// Completing the command must leave promptReady healed for follow-ups.
+			session := &w.state.sessions[0]
+			w.shell.say(folderSyncMarker(session, "C") + "ok\r\n")
+			w.state.Wake()
+			w.term.finishExec(endMarker)
+			w.finishToPrompt()
+			if !w.term.promptReady {
+				t.Fatalf("promptReady did not heal after recovery command: dirty=%v sub=%d", w.term.promptDirty, w.term.submittedLines)
+			}
+		})
+	}
+}
+
+// Even with token-bound OSC 133 A/B markers on screen, terminal_exec must still
+// refuse: a partially typed line (cursor at the end or moved home), typing that
+// has not been echoed (on a slow link, behind an unrelated window-title update
+// or a bare prompt redraw, even while the view is scrolled back), a running
+// command, and any complete line submitted while a command ran, which may be
+// queued typeahead such as `read answer` that would consume the assistant's
+// command as its input (#2196).
+func TestAssistantExecStillRefusesUnsafeIntegratedPrompt(t *testing.T) {
+	tests := []struct {
+		name string
+		act  func(t *testing.T, w *integratedExecWorld)
+	}{
+		{
+			name: "typed-text",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				w.state.typed(&w.state.sessions[0], []byte("rm -rf"))
+				w.shell.say("rm -rf")
+				w.state.Wake()
+			},
+		},
+		{
+			name: "cursor-moved-home",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				w.state.typed(&w.state.sessions[0], []byte("rm -rf"))
+				w.shell.say("rm -rf\x1b[6D")
+				w.state.Wake()
+			},
+		},
+		{
+			name: "unechoed-slow-link",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				_, rows := w.term.screen.Size()
+				w.shell.say(strings.Repeat("line\r\n", rows+10))
+				w.finishToPrompt()
+				w.state.typed(&w.state.sessions[0], []byte("rm -rf"))
+				w.term.screen.Scroll(5)
+				if w.term.screen.ViewOffset() == 0 {
+					t.Fatal("failed to scroll into scrollback")
+				}
+			},
+		},
+		{
+			name: "unechoed-behind-title-update",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				w.state.typed(&w.state.sessions[0], []byte("rm -rf"))
+				// Unrelated output arrives before the delayed echo.
+				w.shell.say("\x1b]0;user@host: ~\x07")
+				w.state.Wake()
+				if !w.term.execInputPending {
+					t.Fatal("a title update acknowledged unechoed typing")
+				}
+			},
+		},
+		{
+			name: "unechoed-behind-prompt-redraw",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				w.state.typed(&w.state.sessions[0], []byte("rm -rf"))
+				// A resize redraw repeats the prompt end without a new prompt.
+				w.shell.say(folderSyncMarker(&w.state.sessions[0], "B"))
+				w.state.Wake()
+				if !w.term.execInputPending {
+					t.Fatal("a bare prompt redraw acknowledged unechoed typing")
+				}
+			},
+		},
+		{
+			name: "running-program",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("sleep 10\r"))
+				w.shell.say("sleep 10\r\n" + folderSyncMarker(session, "C"))
+				w.state.Wake()
+			},
+		},
+		{
+			name: "queued-read-typeahead",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("sleep 1\r"))
+				w.shell.say("sleep 1\r\n" + folderSyncMarker(session, "C"))
+				w.state.Wake()
+				// Typed ahead while sleep runs; the shell has not read it yet
+				// when its next prompt is drawn.
+				w.state.typed(session, []byte("read answer\r"))
+				w.finishToPrompt()
+			},
+		},
+		{
+			name: "program-consumed-password",
+			act: func(t *testing.T, w *integratedExecWorld) {
+				// Indistinguishable from typeahead by the markers alone, so the
+				// conservative refusal is kept until the user clears it.
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("sudo id\r"))
+				w.shell.say("sudo id\r\n" + folderSyncMarker(session, "C") + "[sudo] password: ")
+				w.state.Wake()
+				w.state.typed(session, []byte("secret\r"))
+				w.shell.say("\r\nuid=0(root)\r\n")
+				w.finishToPrompt()
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newIntegratedExecWorld(t, "❯ ")
+			tc.act(t, w)
+			typedBefore := w.shell.typed()
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+			if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("beginExec = %v, %v; want queued", exec, err)
+			}
+			w.tick(aiPromptWait)
+			w.state.checkPendingExec(w.term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("startErr = %v; want errPromptNotReady", exec.startErr)
+			}
+			if got := w.shell.typed(); got != typedBefore {
+				t.Fatalf("command was sent despite %s: %q", tc.name, got)
+			}
+		})
+	}
+}
+
+// Delayed echo: typing that the server echoes only later must hold the
+// assistant until the echo arrives and the line is then erased, and the
+// assistant's command must never be typed in between (#2196).
+func TestAssistantExecWaitsForDelayedEchoBeforeTyping(t *testing.T) {
+	w := newIntegratedExecWorld(t, "❯ ")
+	session := &w.state.sessions[0]
+	w.state.typed(session, []byte("rm"))
+	w.shell.say("\x1b]0;title\x07") // unrelated output first
+	w.state.Wake()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo later"})
+	if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+		t.Fatalf("beginExec before the echo = %v, %v; want queued", exec, err)
+	}
+	typedBefore := w.shell.typed()
+
+	w.shell.say("rm") // the delayed echo
+	w.state.Wake()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+	w.state.checkPendingExec(w.term)
+	if exec.sent || w.shell.typed() != typedBefore {
+		t.Fatal("the assistant typed into a line holding the echoed text")
+	}
+
+	w.state.typed(session, []byte{0x7f, 0x7f})
+	w.shell.say("\b\b\x1b[K") // the line editor erases it
+	w.state.Wake()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+	w.state.checkPendingExec(w.term)
+	if !exec.sent || len(exec.pending) != 0 {
+		t.Fatalf("the command was not sent once the erase was observed: sent=%v pending=%v dirty=%v sub=%d", exec.sent, w.term.execInputPending, w.term.promptDirty, w.term.submittedLines)
+	}
+}
+
+// Bracketed paste delivers embedded newlines to the line editor without
+// executing them, and key-state events (key release / bare modifier) are not
+// typed text; neither may leave submittedLines inflated or promptDirty set (#2196).
+func TestBracketedPasteAndKeyStateDoNotCorruptPromptReadiness(t *testing.T) {
+	w := newIntegratedExecWorld(t, "$ ")
+	session := &w.state.sessions[0]
+
+	// Kitty key release must not dirty the prompt or revoke promptReady.
+	w.state.typedKeyState(session, []byte("\x1b[97;1:3u"))
+	if !w.term.promptReady || w.term.promptDirty {
+		t.Fatalf("typedKeyState dirtied prompt: ready=%v dirty=%v", w.term.promptReady, w.term.promptDirty)
+	}
+
+	// Standalone bracketed paste with embedded newline must not count as submitted.
+	w.state.typed(session, []byte("\x1b[200~echo one\recho two\x1b[201~"))
+	if w.term.submittedLines != 0 || !w.term.promptDirty {
+		t.Fatalf("bracketed paste: submitted=%d dirty=%v; want 0, true", w.term.submittedLines, w.term.promptDirty)
+	}
+	w.state.typed(session, []byte("\r"))
+	if w.term.submittedLines != 1 || w.term.promptDirty {
+		t.Fatalf("enter after paste: submitted=%d dirty=%v; want 1, false", w.term.submittedLines, w.term.promptDirty)
+	}
+	w.shell.say(folderSyncMarker(session, "C") + "one\r\ntwo\r\n")
+	w.finishToPrompt()
+	if !w.term.promptReady || w.term.submittedLines != 0 {
+		t.Fatalf("after pasted command finished: ready=%v submitted=%d; want true, 0", w.term.promptReady, w.term.submittedLines)
+	}
+
+	// Snippet-style bracketed paste with trailing Enter counts as one submission.
+	w.state.typed(session, []byte("\x1b[200~echo a\recho b\x1b[201~\r"))
+	if w.term.submittedLines != 1 || w.term.promptDirty {
+		t.Fatalf("snippet paste+enter: submitted=%d dirty=%v; want 1, false", w.term.submittedLines, w.term.promptDirty)
+	}
+	w.shell.say(folderSyncMarker(session, "C") + "a\r\nb\r\n")
+	w.finishToPrompt()
+	if !w.term.promptReady || w.term.submittedLines != 0 {
+		t.Fatalf("after snippet finished: ready=%v submitted=%d; want true, 0", w.term.promptReady, w.term.submittedLines)
+	}
+}
+
+// Scrolling up into scrollback moves Cursor().Y past rows; execPromptReady must
+// inspect the live cursor row so reading scrollback never breaks terminal_exec (#2196).
+func TestAssistantExecWorksWhileViewingScrollback(t *testing.T) {
+	w := newNestedExecWorld(t)
+	_, rows := w.term.screen.Size()
+	w.shell.say("\r\n" + strings.Repeat("scrollback line\r\n", rows+25) + "root@AT:/home/fsec# ")
+	w.state.Wake()
+	w.term.screen.Scroll(20)
+	if w.term.screen.ViewOffset() == 0 {
+		t.Fatal("failed to enter scrollback view")
+	}
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo scrolled"})
+	if err != nil || exec == nil || !exec.sent {
+		t.Fatalf("beginExec while viewing scrollback = %v, %v; want sent", exec, err)
+	}
+}
+
+// Nested shells with conda/virtualenv prefixes or macOS zsh prompts must be
+// recognized by execPromptReady (#2196).
+func TestAssistantExecNestedShellCommonCustomPrompts(t *testing.T) {
+	for _, prompt := range []string{"(base) root@AT:/home/fsec# ", "(venv) [root@AT ~]# ", "user@macbook ~ % ", "root@macbook /etc # "} {
+		t.Run(strings.TrimSpace(prompt), func(t *testing.T) {
+			w := newNestedExecWorld(t)
+			w.shell.say("\r\n" + prompt)
+			w.state.Wake()
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo ok"})
+			if err != nil || exec == nil || !exec.sent {
+				t.Fatalf("prompt %q: beginExec = %v, %v; want sent", prompt, exec, err)
+			}
+		})
+	}
+}

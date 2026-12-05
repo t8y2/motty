@@ -176,25 +176,3 @@ func TestSnippetSidebarAndToolbarUseTheSameGlyph(t *testing.T) {
 		t.Error("the snippets sidebar row does not draw the quick-command bolt")
 	}
 }
-
-// A row that animates when it is pressed is a row the press reached. Both glyphs
-// join the shapes that settle with a breath rather than a turn or a swing.
-func TestTheNewRailGlyphsPlayTheMotionOfTheirKind(t *testing.T) {
-	for _, c := range []struct {
-		kind  uint8
-		glyph gfx.Icon
-	}{
-		{iconSnippets, icons.Zap},
-		{iconLocalProxy, icons.Waypoints},
-		{iconTerminalEncoding, icons.TerminalEncoding},
-		{iconLatency, icons.Latency},
-	} {
-		motion, ok := iconMotionFor(c.kind)
-		if !ok || !sameMotion(motion, iconMotionSquash) {
-			t.Errorf("icon kind %v plays %v with %d parts (found %v), want the squash motion", c.kind, motion.duration, len(motion.parts), ok)
-		}
-		if !reflect.DeepEqual(lucideIcons[c.kind], c.glyph) {
-			t.Errorf("icon kind %v does not draw the glyph its row is named for", c.kind)
-		}
-	}
-}

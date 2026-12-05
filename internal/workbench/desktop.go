@@ -135,15 +135,16 @@ type desktopView struct {
 	// body (see desktop.PointerShape.Invert). A system cursor image cannot
 	// express that, so the workbench makes one from the shape and the picture
 	// under it for the pointer's place, and the system draws and moves it like
-	// any pointer. cursorInverted is that picture and cursorPixels its two
-	// alternating buffers, so the picture the system holds stays immutable while
-	// the next is built; the hit asks for the one at each pointer place through
-	// cursorAt.
-	inverted        bool
-	cursorInverted  *gfx.CursorImage
-	cursorPixels    [2][]byte
-	cursorPixelSlot int
-	cursorAt        gfx.CursorImageFunc
+	// any pointer. cursorInverted is that picture at cursorInvertedScale and
+	// cursorPixels its two alternating buffers, so the picture the system holds
+	// stays immutable while the next is built; the hit asks for the one at each
+	// pointer place through cursorAt.
+	inverted            bool
+	cursorInverted      *gfx.CursorImage
+	cursorInvertedScale float32
+	cursorPixels        [2][]byte
+	cursorPixelSlot     int
+	cursorAt            gfx.CursorImageFunc
 	// pixelScale is the device pixels per logical pixel as last painted, and area
 	// where the picture was shown, in the page's coordinates.
 	pixelScale float32
@@ -292,13 +293,17 @@ func (view *desktopView) oneToOne() bool {
 }
 
 // pointerScale is the image pixels per logical pixel of the remote's pointer
-// shapes: the pane's own picture's scale, as the server draws its pointer for
-// the interface scale it was asked for, and a device pixel otherwise.
+// shapes: the picture's own scale, as the server draws its pointer in picture
+// pixels. The pointer therefore covers the same picture pixels at every size
+// the picture is shown at: the pane's own picture at the scale the server was
+// asked for, a picture shown pixel for pixel at the display's scale, and a
+// picture scaled to the pane at the scale it is scaled by.
 func (view *desktopView) pointerScale() float32 {
-	if view.following() {
-		return view.remoteScale()
+	_, scale := view.place(view.area)
+	if scale <= 0 {
+		return 1
 	}
-	return view.displayScale()
+	return 1 / scale
 }
 
 func (view *desktopView) close() {
@@ -440,14 +445,14 @@ func (view *desktopView) cursorImageAt(at gfx.Point) *gfx.CursorImage {
 			pixels[at4], pixels[at4+1], pixels[at4+2], pixels[at4+3] = 255-blue, 255-green, 255-red, 255
 		}
 	}
-	if view.cursorInverted != nil && bytes.Equal(pixels, view.cursorInverted.Pixels()) {
+	if view.cursorInverted != nil && view.cursorInvertedScale == pixelScale && bytes.Equal(pixels, view.cursorInverted.Pixels()) {
 		return view.cursorInverted
 	}
 	image, err := gfx.NewCursorImage(shape.Width, shape.Height, hotX, hotY, pixelScale, pixels)
 	if err != nil {
 		return nil
 	}
-	view.cursorInverted = image
+	view.cursorInverted, view.cursorInvertedScale = image, pixelScale
 	view.cursorPixelSlot = 1 - slot
 	return image
 }
@@ -666,8 +671,13 @@ func (state *State) pumpDesktop(session *Session) {
 		if !visible {
 			view.haltAI(desktopOutOfSight)
 			view.releaseInput()
-		} else if refresher, ok := view.session.(desktop.Refresher); ok && view.width > 0 && view.height > 0 {
-			_ = refresher.Refresh(desktop.Rect{X: 0, Y: 0, Width: view.width, Height: view.height})
+		} else {
+			// Back in sight: the keys pressed meanwhile went nowhere near the
+			// remote, so it is told what this keyboard does now.
+			view.syncLockKeys(state.lockKeys())
+			if refresher, ok := view.session.(desktop.Refresher); ok && view.width > 0 && view.height > 0 {
+				_ = refresher.Refresh(desktop.Rect{X: 0, Y: 0, Width: view.width, Height: view.height})
+			}
 		}
 	}
 	view.session.Bells() // a bell has no sound to make here
@@ -905,6 +915,28 @@ func (view *desktopView) isRDP() bool {
 	return view != nil && view.session != nil && view.session.Info().Protocol == "RDP"
 }
 
+// lockKeys is which of this computer's lock keys are on, as a remote desktop is
+// told them.
+func (state *State) lockKeys() desktop.LockKeys {
+	keys := state.options.LockKeys()
+	return desktop.LockKeys{CapsLock: keys.CapsLock, NumLock: keys.NumLock, ScrollLock: keys.ScrollLock}
+}
+
+// syncLockKeys tells the remote system which of this computer's lock keys are
+// on. The remote applies what it is told, and a key it never saw pressed changes
+// nothing there: the state is sent whenever this keyboard may have changed
+// without the remote seeing it — the window regaining focus, the picture coming
+// back into sight, the keyboard being handed to the remote again. A protocol
+// with no such message (VNC) has nothing to tell.
+func (view *desktopView) syncLockKeys(keys desktop.LockKeys) {
+	if view == nil || view.ended {
+		return
+	}
+	if sync, ok := view.session.(desktop.LockKeySynchronizer); ok {
+		_ = sync.SyncLockKeys(keys)
+	}
+}
+
 // releaseRemoteModifier drops every held local key mapped to key and sends its
 // release to the remote once if any was held.
 func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
@@ -1042,7 +1074,25 @@ func (state *State) toggleCapture(view *desktopView) {
 		state.status = state.messages.Desktop.StatusReleased
 	} else {
 		state.status = state.messages.Desktop.StatusCaptured
+		// The keys Motty kept while the remote had none may have changed a lock
+		// key this side alone.
+		view.syncLockKeys(state.lockKeys())
 	}
+}
+
+// syncDesktopLockKeys tells the remote desktop that holds the keyboard which of
+// this computer's lock keys are on, for a keyboard that changed while the
+// window was in the background: another application toggled Caps Lock, and the
+// remote, which never saw the key, still types the other case.
+func (state *State) syncDesktopLockKeys() {
+	if !state.desktopHoldsTheKeyboard() {
+		return
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		return
+	}
+	session.desk.syncLockKeys(state.lockKeys())
 }
 
 // desktopHoldsTheKeyboard reports whether a remote desktop is what the user is typing into: the

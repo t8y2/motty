@@ -20,7 +20,6 @@ type suggestionSnapshot struct {
 	// row: closing the list clears that grant, so the proof carries it.
 	manual            bool
 	historyGeneration uint64
-	catalogGeneration uint64
 }
 
 func (state *State) captureSuggestion(session *Session, line string) suggestionSnapshot {
@@ -29,20 +28,19 @@ func (state *State) captureSuggestion(session *Session, line string) suggestionS
 		line:                      line,
 		manual:                    state.completion.manual,
 		historyGeneration:         state.completion.generation,
-		catalogGeneration:         state.completion.catalogGeneration,
 	}
 }
 
 func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	session := state.inputOwnerAfterDrain(snapshot.sessionID, snapshot.owner)
-	if session == nil || state.broadcastOn() || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
+	if session == nil || state.broadcasting(session.ID) || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
 		return nil
 	}
 	t := session.term
 	if t.folderToken != snapshot.token || t.inputGuard.epoch != snapshot.epoch || t.promptVersion != snapshot.version {
 		return nil
 	}
-	if state.completion.generation != snapshot.historyGeneration || state.completion.catalogGeneration != snapshot.catalogGeneration {
+	if state.completion.generation != snapshot.historyGeneration {
 		return nil
 	}
 	if len(t.rx) > 0 {
@@ -57,11 +55,8 @@ func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 
 // sendSuggestion types one suffix into the session. Catalog-sourced text is
 // checked once more here, immediately before it becomes input: the importer
-// already refuses unsafe tokens and values, but a tampered or damaged cache
-// decoded later must not be able to type characters that neither a command
-// token nor a literal value can contain. Text learned from the user's own
-// history is their own input and is not constrained further than the
-// control-character guard below.
+// already refuses unsafe tokens and values, and this keeps the last step before
+// typing independent of the catalog's build.
 func (state *State) sendSuggestion(session *Session, suffix string, fromCatalog bool) {
 	if suffix == "" || len(suffix) > cmdhistory.MaxCommand || !utf8.ValidString(suffix) {
 		return

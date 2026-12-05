@@ -10,7 +10,7 @@ import (
 
 var (
 	ErrWorkspaceLaunchEmpty = errors.New("workbench: workspace launch needs at least one host")
-	ErrWorkspaceLaunchFull  = errors.New("workbench: workspace launch supports at most twelve hosts")
+	ErrWorkspaceLaunchFull  = errors.New("workbench: workspace launch supports at most twenty-eight hosts")
 )
 
 // WorkspaceLaunchPlan is the resolved, ordered input to one workspace launch.
@@ -24,9 +24,10 @@ type WorkspaceLaunchPlan struct {
 }
 
 // PlanWorkspaceLaunch resolves host catalog ids in the catalog's display order.
-// Both temporary selections and saved templates go through this function.
-func PlanWorkspaceLaunch(catalog []Host, hostIDs []string, layout layoutcore.LayoutSpec) (WorkspaceLaunchPlan, error) {
-	if layout.Validate(len(hostIDs)) != nil && len(hostIDs) > 0 && len(hostIDs) <= layoutcore.MaxPanes {
+// Both temporary selections and saved templates go through this function; limit
+// is the configured pane ceiling of one workspace.
+func PlanWorkspaceLaunch(catalog []Host, hostIDs []string, layout layoutcore.LayoutSpec, limit int) (WorkspaceLaunchPlan, error) {
+	if layout.Validate(len(hostIDs)) != nil && len(hostIDs) > 0 && len(hostIDs) <= limit {
 		return WorkspaceLaunchPlan{}, ErrWorkspaceTemplateLayout
 	}
 	selected := make(map[string]struct{}, len(hostIDs))
@@ -39,7 +40,7 @@ func PlanWorkspaceLaunch(catalog []Host, hostIDs []string, layout layoutcore.Lay
 	if len(selected) == 0 {
 		return WorkspaceLaunchPlan{}, ErrWorkspaceLaunchEmpty
 	}
-	if len(selected) > layoutcore.MaxPanes {
+	if len(selected) > limit {
 		return WorkspaceLaunchPlan{}, ErrWorkspaceLaunchFull
 	}
 	found := make(map[string]struct{}, len(selected))

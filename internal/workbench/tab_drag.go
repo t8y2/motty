@@ -496,7 +496,7 @@ func (state *State) tabDropAt(at gfx.Point, source layoutcore.WorkspaceID, panes
 		return tabDrop{}
 	}
 	if source != 0 && !state.deck.CanDock(workspaceID, source) ||
-		source == 0 && len(state.deck.Panes(workspaceID, nil))+panes > layoutcore.MaxPanes {
+		source == 0 && len(state.deck.Panes(workspaceID, nil))+panes > state.workspacePanes() {
 		return tabDrop{}
 	}
 	state.refreshWorkspaceViews()

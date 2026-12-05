@@ -97,22 +97,24 @@ func TestRemoteSortSurvivesRefreshAndIsRememberedForEachTab(t *testing.T) {
 	if state.remote.tableSort() != selectedOrder || state.remote.rows[0].cells[0] != "2211" {
 		t.Fatal("auto refresh reset the selected column or direction")
 	}
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	waitFor(t, state, func() bool { return !state.remote.loading })
+	cState, _, _ := openRemoteContainersDialog(t)
 	for column := 0; column < remoteColumnCounts[remoteContainers]; column++ {
-		clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteContainers, column))
-		if order := state.remote.tableSort(); order.Column != column || order.Direction != components.TableSortAscending {
+		clickRemoteToolsHeader(t, cState, remoteTableHeaderID(remoteContainers, column))
+		if order := cState.remote.tableSort(); order.Column != column || order.Direction != components.TableSortAscending {
 			t.Fatal("Docker header did not start in ascending order")
 		}
-		clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteContainers, column))
-		if state.remote.tableSort().Direction != components.TableSortDescending {
+		clickRemoteToolsHeader(t, cState, remoteTableHeaderID(remoteContainers, column))
+		if cState.remote.tableSort().Direction != components.TableSortDescending {
 			t.Fatal("Docker header did not switch to descending")
 		}
 	}
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabProcesses)
-	waitFor(t, state, func() bool { return !state.remote.loading })
-	if state.remote.tableSort() != selectedOrder {
-		t.Fatal("switching tabs discarded the process table's ordering")
+	containerOrder := cState.remote.tableSort()
+	clickSettingsChoice(t, cState, cState.messages.Tools.RemoteTabImages)
+	waitFor(t, cState, func() bool { return !cState.remote.loading })
+	clickSettingsChoice(t, cState, cState.messages.Tools.RemoteTabContainers)
+	waitFor(t, cState, func() bool { return !cState.remote.loading })
+	if cState.remote.tableSort() != containerOrder {
+		t.Fatal("switching tabs discarded the container table's ordering")
 	}
 }
 

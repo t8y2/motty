@@ -242,6 +242,9 @@ var (
 	hitSettingsFontSizeReset            = tree.ID(settingsHits, "settings-font-size-reset")
 	hitSettingsFontSizeUp               = tree.ID(settingsHits, "settings-font-size-up")
 	hitSettingsScrollbackMinus          = tree.ID(settingsHits, "settings-scrollback-minus")
+	hitSettingsWorkspacePanesMinus      = tree.ID(settingsHits, "settings-workspace-panes-minus")
+	hitSettingsWorkspacePanesValue      = tree.ID(settingsHits, "settings-workspace-panes-value")
+	hitSettingsWorkspacePanesPlus       = tree.ID(settingsHits, "settings-workspace-panes-plus")
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
@@ -251,6 +254,7 @@ var (
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
+	hitSettingsContainerBash            = tree.ID(settingsHits, "container-prefer-bash")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
@@ -797,10 +801,6 @@ type State struct {
 
 	chrome chromeLayout
 
-	// iconMotions are the rows whose icon is playing the motion of a click, by
-	// hit id; the painter drops each one when its motion is over (icon_motion.go).
-	iconMotions map[gfx.ID]iconMotionRun
-
 	// area: AI panel
 
 	// search is the box beside Connect: typing narrows the host list, and
@@ -893,6 +893,8 @@ type State struct {
 	terminalLineHeight ui.SliderState
 	terminalScrollback int
 	scrollbackEdit     numberStepperEdit
+	workspacePanesEdit numberStepperEdit
+	workspaceMaxPanes  int
 	terminalFindPrefs  terminalFindPreferences
 	findSettingsUI     terminalFindSettingsUI
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
@@ -998,6 +1000,7 @@ type State struct {
 	// text size, refreshed on every paint.
 	sftpColumnDraggedWidths sftpColumnMetrics
 	sftpColumnWidthsChosen  bool
+	sftpColumnDrag          sftpColumnHeaderDrag
 	sftpColumnModifiedText  float32
 	sftpColumnShortText     float32
 	sftpFilesSettings       sftpFilesSettingsCache
@@ -1141,9 +1144,10 @@ type State struct {
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
 	// paste_review.go.
-	pasteConfirmOff    bool
-	pasteLineDelayMS   int
-	pasteLineDelayEdit numberStepperEdit
+	pasteConfirmOff     bool
+	pasteLineDelayMS    int
+	pasteLineDelayEdit  numberStepperEdit
+	containerPreferBash bool
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.
@@ -1205,8 +1209,9 @@ type State struct {
 	snippetVarValues map[string]map[string]string
 	history          historyUI
 	completion       completionUI
-	// broadcast is the tab whose panes type together, or zero.
-	broadcast layoutcore.WorkspaceID
+	// broadcastTabs are the tabs whose panes type together, kept per workspace
+	// so switching tabs preserves a workspace's broadcast state.
+	broadcastTabs map[layoutcore.WorkspaceID]struct{}
 	// broadcastAll sends typing to the panes the user picked, of any tab, or to
 	// every pane while broadcastPanes is nil.
 	broadcastAll bool
@@ -1373,10 +1378,6 @@ func (state *State) Close() {
 		state.update.install.cancel()
 		state.update.install.cancel = nil
 	}
-	if state.completion.cancelUpdate != nil {
-		state.completion.cancelUpdate()
-		state.completion.cancelUpdate = nil
-	}
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
 	state.closeLocalProxySessions()
@@ -1467,6 +1468,7 @@ func New(options Options) *State {
 		viewport:           gfx.Size{Width: 1400, Height: 900},
 		terminalFontSize:   termFontSize,
 		terminalScrollback: scrollbackLines,
+		workspaceMaxPanes:  layoutcore.DefaultMaxPanes,
 		pasteLineDelayMS:   defaultPasteLineDelayMS,
 		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
 		terminalFindPrefs:  defaultTerminalFindPreferences,
@@ -1536,6 +1538,7 @@ func New(options Options) *State {
 	if state.options.Group != nil {
 		state.options.Group.join(state)
 	}
+	state.removeLegacyInstalledCatalog()
 	return state
 }
 
@@ -2058,11 +2061,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
 	}
+	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
+		state.commitWorkspacePanesEdit()
+	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
-	}
-	if feedback {
-		state.pressIconMotion(id)
 	}
 	if state.clickDashboard(id) {
 		return
@@ -2498,10 +2501,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitSettingsCompletionTab:
 		state.history.tabCycle = !state.history.tabCycle
 		state.save()
-	case id == hitCompletionUpdate:
-		state.updateCompletions()
-	case id == hitCompletionUpdateDirectRetry:
-		state.updateCompletionsDirect()
 	case id == hitSettingsHistoryClear:
 		state.askClearHistory()
 	case id == hitPanePrevious:
@@ -2679,10 +2678,14 @@ func (state *State) closeSession(id uint32) {
 	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
-		if len(state.deck.Panes(workspaceID, nil)) == 0 {
+		remaining := len(state.deck.Panes(workspaceID, nil))
+		if remaining == 0 {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			state.clearWorkspaceBroadcast(workspaceID)
+		} else if remaining < 2 {
+			state.setTabBroadcast(workspaceID, false)
 		}
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
@@ -3260,6 +3263,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
@@ -3919,6 +3925,21 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) openHostSession(host Host) *Session {
+	// A serial device is one console, not one connection per tab: two sessions
+	// on it each read part of what the device sends, so the tab in front can sit
+	// blank while an older, hidden one takes the output. Opening the host again
+	// returns to the tab already on the device; an explicit new tab or another
+	// program is then refused by the port itself.
+	if host.Protocol == protocolSerial && state.pendingPane == 0 {
+		if existing := state.sessionOnSerialDevice(host.Address); existing != nil {
+			if state.ActivatePane(existing.ID) {
+				state.pendingFocus = state.activeTerminalFocusHit()
+				state.status = state.messages.StatusReused + existing.Title
+				state.save()
+				return existing
+			}
+		}
+	}
 	address := state.sessionAddress(host)
 	// "All hosts" on an empty pane leaves a target for the next connection.
 	if !state.startupReuse || state.pendingPane != 0 {
@@ -3980,12 +4001,8 @@ func (state *State) openHostSession(host Host) *Session {
 			existing = session
 		}
 	}
-	previous := state.deck.ActiveWorkspace()
 	if existing == nil || !state.ActivatePane(existing.ID) {
 		return state.createHostSession(host, address)
-	}
-	if state.deck.ActiveWorkspace() != previous {
-		state.clearTabBroadcast()
 	}
 	if state.canReconnect(existing) {
 		state.startConnection(existing, host)
@@ -3996,6 +4013,28 @@ func (state *State) openHostSession(host Host) *Session {
 	state.pendingFocus = state.activeTerminalFocusHit()
 	state.save()
 	return existing
+}
+
+// sessionOnSerialDevice is the session that already holds device, whether it is
+// still dialing or connected. A line is one console: a second session on it
+// would read part of what the device sends, so the first tab would go silent
+// while an older, hidden one took the bytes. A session that ended or failed no
+// longer holds the line and does not count.
+func (state *State) sessionOnSerialDevice(device string) *Session {
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.containerCommand != "" || session.host.Protocol != protocolSerial || session.Address != device {
+			continue
+		}
+		if session.disconnected || session.term == nil || session.term.ended {
+			continue
+		}
+		if session.phase == sshconn.PhaseFailed || session.phase == sshconn.PhaseClosed {
+			continue
+		}
+		return session
+	}
+	return nil
 }
 
 // newHostSession always opens a separate session for explicit new-tab actions.

@@ -117,6 +117,7 @@ const (
 	iconPaperclip
 	iconImage
 	iconSave
+	iconDocker
 	iconProcess
 	iconDirectoryTree
 	iconListTree
@@ -150,6 +151,9 @@ const (
 	iconTerminalEncoding
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
+	iconPodman
+	iconCodeXml
+	iconTags
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -678,6 +682,10 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		state.menuBarInactive = false
 		state.menuBarSig = ""
 		state.syncMenuBar()
+		// Another application may have toggled a lock key while this window had
+		// no keyboard; the remote desktop that has it again is told what this
+		// keyboard types now.
+		state.syncDesktopLockKeys()
 		if base.OnActivate != nil {
 			base.OnActivate()
 		}
@@ -1778,7 +1786,7 @@ func (state *State) navigationItem(c ui.C, id gfx.ID, icon uint8, label string, 
 	}
 	ui.Row(c).Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
-		ui.Icon(c, lucideIcons[icon]).IconTransform(state.iconMotion(c.Canvas(), id, icon)).Color(pal.text)
+		ui.Icon(c, lucideIcons[icon]).Color(pal.text)
 		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 	})
 }
@@ -3204,7 +3212,8 @@ var lucideIcons = [...]gfx.Icon{
 	iconEyeOff:              icons.EyeOff,
 	iconEllipsis:            icons.Ellipsis,
 	iconWrench:              icons.Wrench,
-	iconProcess:             icons.LinuxDocker,
+	iconDocker:              icons.LinuxDocker,
+	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
 	iconArrowUpDown:         icons.ArrowUpDown,
@@ -3235,6 +3244,9 @@ var lucideIcons = [...]gfx.Icon{
 	iconSFTPNewDirectory:    icons.SftpNewFolder,
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
+	iconPodman:              icons.Podman,
+	iconCodeXml:             icons.CodeXml,
+	iconTags:                icons.Tags,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
@@ -4036,6 +4048,7 @@ var hostSystemChoices = [...]struct {
 	{sshconn.SystemAzureLinux, "Azure Linux"},
 	{sshconn.SystemCentOS, "CentOS"},
 	{sshconn.SystemDebian, "Debian"},
+	{sshconn.SystemDevuan, "Devuan"},
 	{sshconn.SystemDeepin, "deepin"},
 	{sshconn.SystemElementary, "elementary OS"},
 	{sshconn.SystemFedora, "Fedora"},

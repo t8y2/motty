@@ -284,21 +284,31 @@ func openRemoteToolsDialog(t *testing.T) (*State, *remoteServer, *fakeShell) {
 	server := &remoteServer{failures: map[string]error{}}
 	fake.runCommand = server.run
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
-	// This helper covers the legacy in-window tools dialog when the platform
-	// does not expose independent content windows.
+	// Open via the dedicated Processes entry so the process dialog runs in
+	// remoteModeProcesses without mixing container tabs into process views.
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	rightClick(state, session, 400, 300)
+	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
+	chooseMenu(t, state, hitTerminalMenuProcesses)
+	if state.modal != modalRemoteTools {
+		t.Fatalf("the dialog did not open: modal %d", state.modal)
+	}
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	return state, server, shell
+}
+
+func openRemoteContainersDialog(t *testing.T) (*State, *remoteServer, *fakeShell) {
+	t.Helper()
+	state, _, fake, shell := liveSession(t)
+	server := &remoteServer{failures: map[string]error{}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	rightClick(state, session, 400, 300)
 	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	chooseMenu(t, state, hitTerminalMenuTools)
 	if state.modal != modalRemoteTools {
-		t.Fatalf("the dialog did not open: modal %d", state.modal)
-	}
-	// The window opens on containers, as it is named for; this helper is the
-	// process table's, so it turns to that tab once that first listing is in.
-	waitFor(t, state, func() bool { return !state.remote.loading })
-	if state.remote.tab != remoteProcesses {
-		state.remote.tab = remoteProcesses
-		state.applyRemoteTab()
+		t.Fatalf("the containers dialog did not open: modal %d", state.modal)
 	}
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	return state, server, shell
@@ -358,9 +368,6 @@ func TestRemoteToolsListProcessesOnceAndNeverPoll(t *testing.T) {
 	}
 	if _, ok := hitByLabelRole(&canvas, m.RemoteTabProcesses, gfx.RoleListBox); !ok {
 		t.Error("the process table is not a page control")
-	}
-	if _, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabProcesses); !ok {
-		t.Error("the process tab is not painted")
 	}
 	if _, ok := hitByLabelRole(&canvas, state.messages.Tools.RemoteStop, gfx.RoleButton); ok {
 		t.Error("a container action shows on the process tab")
@@ -460,14 +467,8 @@ func TestAServerThatRefusesASignalIsReportedInTheDialog(t *testing.T) {
 }
 
 func TestRemoteToolsManageContainers(t *testing.T) {
-	state, server, shell := openRemoteToolsDialog(t)
-	// The dialog opened on containers before the helper turned to processes,
-	// so the listings are counted from here.
+	state, server, shell := openRemoteContainersDialog(t)
 	listed := server.ranPart("docker ps")
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
-	// The tab was read when the dialog opened; switching back shows it rather
-	// than listing the containers again.
 	if state.remote.rows[0].cells[0] != "web" || server.ranPart("docker ps") != listed {
 		t.Fatalf("rows %+v", state.remote.rows)
 	}
@@ -477,7 +478,8 @@ func TestRemoteToolsManageContainers(t *testing.T) {
 		return server.ranPart("docker start a1b2c3d4e5f6") == 1 && !state.remote.loading && server.ranPart("docker ps") == listed+1
 	})
 
-	clickRemoteToolsAction(t, state, hitRemoteRemove)
+	rightClickRemoteToolsRow(t, state, 1)
+	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteRemove)
 	if state.modal != modalForm || !strings.Contains(state.form.description, "old-job") {
 		t.Fatalf("no confirmation before removing: modal %d", state.modal)
 	}
@@ -523,9 +525,7 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 }
 
 func TestRemoteToolsContainerShellRejectsStoppedSelection(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	waitFor(t, state, func() bool { return !state.remote.loading })
+	state, server, _ := openRemoteContainersDialog(t)
 	selectRemoteToolsRow(state, 1) // exited job
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
@@ -540,11 +540,9 @@ func TestRemoteToolsContainerShellRejectsStoppedSelection(t *testing.T) {
 }
 
 func TestRemoteToolsWindowsHostNeverProbesPOSIXContainerShell(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
+	state, server, _ := openRemoteContainersDialog(t)
 	source, _ := state.remoteSession()
 	source.host.System = sshconn.SystemWindows
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	waitFor(t, state, func() bool { return !state.remote.loading })
 	selectRemoteToolsRow(state, 0)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
@@ -731,7 +729,7 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 }
 
 func TestRemoteToolsListAndRemoveImagesVolumesAndNetworks(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
+	state, server, _ := openRemoteContainersDialog(t)
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	if state.remote.rows[0].cells[0] != "debian:bookworm-slim" || state.remote.rows[0].cells[1] != "d4c45f66efc5" {
@@ -808,7 +806,7 @@ func TestReniceUsesTheSelectedProcessAndShowsTheServersRefusal(t *testing.T) {
 }
 
 func TestRemoteToolsManageComposeProjects(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
+	state, server, _ := openRemoteContainersDialog(t)
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabCompose)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	if state.remote.rows[0].cells[0] != "batch" || state.remote.rows[1].cells[2] != "/srv/web/compose.yml" {
@@ -841,7 +839,7 @@ func TestAServerWithoutComposeSaysSo(t *testing.T) {
 }
 
 func TestPullingAnImageTypesTheCommandIntoTheTerminal(t *testing.T) {
-	state, server, shell := openRemoteToolsDialog(t)
+	state, server, shell := openRemoteContainersDialog(t)
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	var canvas gfx.Canvas
@@ -876,7 +874,7 @@ func TestPullingAnImageTypesTheCommandIntoTheTerminal(t *testing.T) {
 }
 
 func TestCreatingAVolumeAndANetworkFromTheirTabs(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
+	state, server, _ := openRemoteContainersDialog(t)
 	for _, entry := range []struct {
 		tab     string
 		title   string
@@ -912,19 +910,22 @@ func TestCreatingAVolumeAndANetworkFromTheirTabs(t *testing.T) {
 
 func TestRemoteToolsOpensOnTheContainersTab(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.remote.tab = remoteContainers
-	state.Click(hitProcessToolsOpen)
-	if state.remote.tab != remoteContainers {
-		t.Fatalf("the tools entry opened tab %d, want the containers it is named for", state.remote.tab)
+	state.Click(hitContainerToolsOpen)
+	if state.remote.tab != remoteContainers || state.remote.mode != remoteModeContainers {
+		t.Fatalf("containers entry opened tab=%d mode=%d, want containers", state.remote.tab, state.remote.mode)
 	}
-	if remoteTabChoices[0] != remoteContainers || remoteTabChoices[len(remoteTabChoices)-1] != remoteProcesses {
-		t.Fatalf("tab strip order is %v", remoteTabChoices)
+	if containerTabChoices[0] != remoteContainers {
+		t.Fatalf("container tab strip order is %v", containerTabChoices)
+	}
+	state.closeRemoteToolsSurface()
+	state.Click(hitProcessToolsOpen)
+	if state.remote.tab != remoteProcesses || state.remote.mode != remoteModeProcesses {
+		t.Fatalf("processes entry opened tab=%d mode=%d, want processes", state.remote.tab, state.remote.mode)
 	}
 }
 
 func TestRemoteToolsOfferSudoWhenTheDockerSocketRefusesTheUser(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	server.failures["docker ps"] = errors.New("exit status 1")
 	server.psFailureOutput = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock\n"
 	state.refreshRemoteToolsExplicit()
@@ -963,15 +964,8 @@ func TestRemoteToolsReadsContainersWithOneEngineProbe(t *testing.T) {
 // Switching tabs shows what the tab listed before; it does not read the server
 // again. Refresh and auto refresh are the ways to read it again.
 func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
+	state, server, _ := openRemoteContainersDialog(t)
 	containers := server.ranPart("docker ps")
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
-	if state.remote.loading || len(state.remote.rows) != 2 {
-		t.Fatalf("the previous containers listing was not shown: loading=%v rows=%d", state.remote.loading, len(state.remote.rows))
-	}
-	if server.ranPart("docker ps") != containers {
-		t.Fatal("switching back listed the containers again")
-	}
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	images := server.ranPart("docker images")
@@ -987,8 +981,7 @@ func TestRemoteToolsKeepsEachTabsListingWhenSwitchingBack(t *testing.T) {
 
 // Refresh is what reads a cached tab again.
 func TestRemoteToolsRefreshReadsTheCachedTabAgain(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	containers := server.ranPart("docker ps")
 	state.refreshRemoteToolsExplicit()
 	waitFor(t, state, func() bool { return !state.remote.loading })

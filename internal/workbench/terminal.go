@@ -144,6 +144,12 @@ type terminal struct {
 	promptVersion         uint64        // invalidates a reverse navigation while its directory is being listed
 	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
 	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
+	execInputSeq          uint64        // increments on every noteShellInput; see finishExecShell
+	execInputPending      bool          // shell input has not yet been reliably acknowledged
+	execInputSawText      bool          // prompt input became non-empty while execInputPending
+	execInputClearOnly    bool          // only Ctrl-L was sent at an already-empty clean prompt
+	execCommandEnded      bool          // an active command finished via OSC 133;D before the next 133;A
+	execNewPrompt         bool          // OSC 133;A started a fresh prompt after a command ended
 	folderToken           string
 	folderIntegrationSeen bool
 	commandReporting      bool
@@ -670,6 +676,14 @@ func (state *State) configureTerminal(session *Session) {
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
+			if t.commandActive || t.execCommandEnded {
+				t.execNewPrompt = true
+				t.execCommandEnded = false
+			} else {
+				t.execNewPrompt = false
+			}
+			t.execInputClearOnly = false
+			t.execInputSawText = false
 			if t.commandActive || (!t.commandReporting && t.folderIntegrationSeen && t.keyedSincePrompt) {
 				t.commandActive = false
 				if t.syncCommandPending {
@@ -693,6 +707,12 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.promptReady = t.promptStarted && !t.promptDirty && t.commandReporting && t.submittedLines == 0
+			if t.promptReady || t.execNewPrompt || (t.execInputClearOnly && t.screen.InputEmpty()) {
+				t.execInputPending = false
+				t.execInputSawText = false
+				t.execInputClearOnly = false
+				t.execNewPrompt = false
+			}
 			// Readline redraws PS1 (including B) on resize without starting a
 			// new prompt. A dirty line is not idle for directory sync, but it
 			// keeps its existing shell ownership for typing and completion.
@@ -710,6 +730,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetCommandFinished(func(code int) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok {
 			if current.term != nil {
+				current.term.execCommandEnded = true
 				if current.term.commandActive {
 					current.term.commandActive = false
 					if current.term.syncCommandPending {
@@ -740,6 +761,10 @@ func (state *State) configureTerminal(session *Session) {
 			if t.folderIntegrationSeen {
 				t.commandActive = true
 			}
+			t.execCommandEnded = false
+			t.execNewPrompt = false
+			t.execInputClearOnly = false
+			t.execInputSawText = false
 			t.inputGuard.start()
 			t.promptReady, t.promptStarted = false, false
 			t.inputLine = false
@@ -767,6 +792,8 @@ func (t *terminal) resetFolderSync() {
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
+	t.execInputPending, t.execInputSawText, t.execInputClearOnly = false, false, false
+	t.execCommandEnded, t.execNewPrompt = false, false
 	t.inputLine = false
 	t.keyedSincePrompt = false
 	t.folderIntegrationSeen, t.commandReporting = false, false
@@ -974,7 +1001,7 @@ func (t *terminal) sendKeyState(p []byte) bool {
 	if t.transferHoldsInput {
 		return false
 	}
-	return t.sendInput(p, true, false)
+	return t.sendLogicalInput(p, nil, true, false, false)
 }
 
 // A confirmed input snapshot has already drained and validated its owner.
@@ -1141,6 +1168,12 @@ func (t *terminal) adoptIdleClock() {
 
 func (t *terminal) noteShellInput(p []byte) {
 	t.inputScreenVersion = t.screen.Version()
+	t.execInputSeq++
+	t.execInputClearOnly = len(p) == 1 && p[0] == 12 && !t.execInputPending && t.screen.InputEmpty()
+	t.execInputPending = true
+	t.execInputSawText = t.screen.AtPrompt() && !t.screen.InputEmpty()
+	t.execNewPrompt = false
+	t.execCommandEnded = false
 	t.noteInput()
 	t.passwordHint = ""
 	if len(p) > 0 {
@@ -1156,8 +1189,25 @@ func (t *terminal) noteShellInput(p []byte) {
 	// A subsequent prompt must not discard text queued after the last Enter.
 	// Cursor movement/deletion is conservative too: only submit/interrupt clears
 	// the dirty line; a mere PS1 redraw never authorizes an automatic command.
-	for i, b := range p {
-		switch b {
+	// Bracketed paste delivers embedded newlines to the line editor without
+	// executing them, so only newlines outside a paste block count as submits.
+	const pasteStart, pasteEnd = "\x1b[200~", "\x1b[201~"
+	inPaste := false
+	for i := 0; i < len(p); i++ {
+		if !inPaste && len(p)-i >= len(pasteStart) && string(p[i:i+len(pasteStart)]) == pasteStart {
+			inPaste = true
+			t.promptDirty = true
+			i += len(pasteStart) - 1
+			continue
+		}
+		if inPaste {
+			if len(p)-i >= len(pasteEnd) && string(p[i:i+len(pasteEnd)]) == pasteEnd {
+				inPaste = false
+				i += len(pasteEnd) - 1
+			}
+			continue
+		}
+		switch b := p[i]; b {
 		case '\r', '\n':
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
@@ -1674,6 +1724,18 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.recording.append(state.now(), terminalRecordingOutput, data)
 	state.appendTerminalOutputLog(t, data)
 	t.writeRemote(data, state.now())
+	// Unrelated output (such as a window-title OSC) must never clear
+	// execInputPending while user typing may still be unechoed. Only an
+	// observed non-empty -> empty transition on the active prompt line proves
+	// an erase/clear was actually consumed by the line editor.
+	if t.execInputPending && t.screen.AtPrompt() {
+		if !t.screen.InputEmpty() {
+			t.execInputSawText = true
+		} else if t.execInputSawText {
+			t.execInputPending = false
+			t.execInputSawText = false
+		}
+	}
 	if wasExec {
 		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)
@@ -2229,7 +2291,7 @@ func (state *State) noteTerminalInputGap(session *Session) {
 // into a changed input target or a broadcast whose recipients may have changed.
 func (state *State) acceptsStartupText(session *Session) bool {
 	return session.isLocal() && state.activeSection == sectionTerminal && state.activeSessionID == session.ID &&
-		state.modal == modalNone && !state.terminalMenu.open && !state.broadcastOn() && !state.appAccessBlocked() &&
+		state.modal == modalNone && !state.terminalMenu.open && !state.broadcasting(session.ID) && !state.appAccessBlocked() &&
 		!session.term.ended && !session.term.transferHoldsInput
 }
 
