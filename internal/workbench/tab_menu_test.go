@@ -241,6 +241,39 @@ func TestTabMenuDuplicateOpensAnIndependentSessionForTheSameHost(t *testing.T) {
 	}
 }
 
+func TestDuplicateCurrentTerminalFollowsTheRDPConnection(t *testing.T) {
+	picture := newPictureOnly()
+	state, session := openedDesktopSession(t, Host{Label: "Windows", Address: "win.example.com", Protocol: protocolRDP}, picture)
+	workspace := state.deck.ActiveWorkspace()
+	rightClickTab(state, hitTabList.At(int(workspace)))
+	checkDisabled := func(want bool) {
+		t.Helper()
+		canvas, _ := paintedTexts(state)
+		if hit, ok := menuHit(canvas, state, hitTabMenuDuplicateTerminal); !ok || hit.Disabled != want {
+			t.Errorf("Duplicate Current Terminal: found=%v disabled=%v, want disabled=%v", ok, hit.Disabled, want)
+		}
+	}
+	checkDisabled(true)
+	// A lost connection still owns the next attempt until the retry is canceled.
+	state.connectionReconnect = reconnectThree
+	if err := picture.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, state, "RDP retry", func() bool { return session.reconnectPending })
+	checkDisabled(true)
+	state.cancelReconnect(session)
+	checkDisabled(false)
+}
+
+func TestDuplicateCurrentTerminalShortcutDoesNotSplitAnRDPDesktop(t *testing.T) {
+	state, _ := openedDesktopSession(t, Host{Label: "Windows", Address: "win.example.com", Protocol: protocolRDP}, newPictureOnly())
+	workspace := state.deck.ActiveWorkspace()
+	pressChord(state, state.shortcuts.chords.Chord(shortcutDuplicateTerminal))
+	if len(state.sessions) != 1 || len(state.deck.Panes(workspace, nil)) != 1 {
+		t.Fatal("duplicating the connected RDP desktop opened another pane or session")
+	}
+}
+
 func TestTabMenuDuplicateTerminalSharesTheCurrentConnection(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)

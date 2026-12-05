@@ -10,11 +10,23 @@ func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 	return state.duplicateTerminalSession(state.focusedShortcutTerminal(target))
 }
 
+func (state *State) canDuplicateTerminal(session *Session) bool {
+	if session == nil || session.term == nil || session.host.Address == "" {
+		return false
+	}
+	// A retry uses the saved host. For a live desktop, check the protocol
+	// actually dialed: the host may have been edited since it connected.
+	if session.reconnectPending {
+		return session.host.Protocol != protocolRDP
+	}
+	return session.dialedProtocol != protocolRDP || state.canReconnect(session)
+}
+
 // duplicateTerminalSession repeats the given terminal in a new pane of its tab.
 // The new pane borrows the source transport when connection sharing is enabled,
 // so a bastion keeps the asset already chosen for that terminal.
 func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
-	if session == nil || session.term == nil || session.host.Address == "" {
+	if !state.canDuplicateTerminal(session) {
 		return gfx.EventResult{}
 	}
 	workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
