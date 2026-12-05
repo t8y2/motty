@@ -69,12 +69,17 @@ func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
 		state.showActionError(state.messages.SFTPSudoEnable, state.messages.SFTPUnavailable)
 		return
 	}
+	if view.detached != nil && view.detached.window != nil {
+		w := view.detached
+		w.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, window: w}
+		w.sudoSFTPOpen = true
+		w.cancelDrag()
+		w.invalidate()
+		return
+	}
 	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID}
 	if view.detached != nil {
 		state.sudoSFTP.window = view.detached
-		if state.options.Raise != nil {
-			state.options.Raise()
-		}
 	}
 	state.modal = modalSudoSFTP
 }
@@ -241,7 +246,47 @@ func (state *State) declareSudoSFTPDialog(c ui.C) {
 	state.declareStyledSudoDialog(c, &state.sudoSFTP)
 }
 
+func (w *sftpWindow) closeSudoSFTP() {
+	w.sudoSFTP = sudoSFTPDialog{}
+	w.sudoSFTPOpen = false
+}
+
+func (w *sftpWindow) cancelSudoSFTP() {
+	if !w.sudoSFTPOpen {
+		return
+	}
+	w.closeSudoSFTP()
+	w.invalidate()
+}
+
+func (w *sftpWindow) submitSudoSFTP() {
+	if !w.sudoSFTPOpen {
+		return
+	}
+	password := w.sudoSFTP.password.String()
+	w.closeSudoSFTP()
+	if !w.closed {
+		w.owner.toggleSudoSFTPWithPassword(&w.session, password)
+	}
+	w.invalidate()
+}
+
+func (w *sftpWindow) clickSudoSFTP(id gfx.ID) {
+	switch id {
+	case hitSudoSFTPEnable:
+		w.submitSudoSFTP()
+	case hitSudoSFTPCancel, hitSudoSFTPDismiss:
+		w.cancelSudoSFTP()
+	}
+}
+
 func (state *State) declareStyledSudoDialog(c ui.C, dialogState *sudoSFTPDialog) {
+	state.declareStyledSudoDialogActions(c, dialogState, state.submitSudoSFTP, func() {
+		state.clickSudoSFTP(hitSudoSFTPCancel)
+	})
+}
+
+func (state *State) declareStyledSudoDialogActions(c ui.C, dialogState *sudoSFTPDialog, onSubmit, onCancel func()) {
 	m := state.messages
 	rp := state.remoteColors()
 	title, hint := m.SFTPSudoTitle, m.SFTPSudoHint
@@ -277,14 +322,14 @@ func (state *State) declareStyledSudoDialog(c ui.C, dialogState *sudoSFTPDialog)
 	})
 	dialog.Footer(func() {
 		if ui.Button(c, m.Cancel).Outline().Small().Shrink(0).Clicked() {
-			c.After(func() { state.clickSudoSFTP(hitSudoSFTPCancel) })
+			c.After(onCancel)
 		}
 		if ui.Button(c, m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
 			Hit(hitSudoSFTPEnable, m.SudoConfirmEnable).Clicked() {
-			c.After(func() { state.submitSudoSFTP() })
+			c.After(onSubmit)
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(func() { state.clickSudoSFTP(hitSudoSFTPCancel) })
+		c.After(onCancel)
 	}
 }
