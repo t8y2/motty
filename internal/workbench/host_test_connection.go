@@ -46,6 +46,9 @@ type hostTest struct {
 	skipped int
 	// The form's own secrets, held only while the test runs.
 	password, passphrase string
+	draft                Host
+	otpSeed              string
+	otpRemoved           bool
 	// signature digests what the test was run against, so a result is shown only
 	// while the form still says the same thing.
 	signature [sha256.Size]byte
@@ -78,7 +81,8 @@ func (state *State) hostTestSignature() [sha256.Size]byte {
 	return sha256.Sum256([]byte(fmt.Sprint(
 		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", editor.value(fieldUser), "\x00",
 		editor.auth, editor.identity, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
-		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword)))
+		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword, "\x00",
+		editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
 }
 
 // draftSecrets answers the secrets typed into the form ahead of the vault's own,
@@ -147,6 +151,11 @@ func (state *State) startHostTest() {
 		return
 	}
 	test.password, test.passphrase = state.editor.password.String(), state.editor.passphrase.String()
+	test.draft = draft
+	if draft.AppendTOTP {
+		test.otpSeed = state.editor.value(fieldOTP)
+		test.otpRemoved = state.editor.otpRemove && test.otpSeed == ""
+	}
 	test.conn = state.options.Dial(config)
 	test.outcome = hostTestRunning
 	test.message = m.HostTestRunning
@@ -213,7 +222,8 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 
 func (state *State) answerHostTestPassword(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
-	if !isPasswordQuestion(status.Questions) {
+	name := state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
+	if !isPasswordQuestion(status.Questions, name != "") {
 		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
 	}
@@ -233,6 +243,24 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 	if password == "" {
 		test.finish(hostTestReachable, m.HostTestNoPassword)
 		return
+	}
+	if name != "" {
+		var ok bool
+		switch {
+		case status.EndpointRole == sshconn.EndpointTarget && test.otpRemoved:
+			ok = false
+		case status.EndpointRole == sshconn.EndpointTarget && test.otpSeed != "":
+			if secret, parsed := parsePasswordTOTP(test.otpSeed); parsed {
+				password += secret.Code(state.options.WallNow())
+				ok = true
+			}
+		default:
+			password, ok = state.passwordWithTOTP(password, name)
+		}
+		if !ok {
+			test.finish(hostTestReachable, m.Tools.ErrPasswordTOTPRequired)
+			return
+		}
 	}
 	test.conn.SubmitPassword(password)
 }

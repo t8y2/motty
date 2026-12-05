@@ -1330,6 +1330,9 @@ type ToolsMessages struct {
 	AgentForwardUnavailableFmt        string
 	OTPKeep                           string
 	ErrOTPInvalid                     string
+	AppendTOTP                        string
+	PasswordTOTPInputHint             string
+	ErrPasswordTOTPRequired           string
 	ErrOTPNoVault                     string
 	ErrOTPLocked                      string
 	ErrOTPCheckFmt                    string

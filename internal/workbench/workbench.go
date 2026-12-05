@@ -1295,6 +1295,8 @@ type State struct {
 	sudoSFTP                    sudoSFTPDialog
 	passwordInputs              []dialogField
 	passwordQuestions           []sshconn.Question
+	passwordBaseIndex           int // base password field for this round; -1 when none
+	passwordVerificationOnly    bool
 	passwordContextScratch      []string
 	passwordError               string
 	passwordDescription         string
@@ -1825,7 +1827,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogLoginPrompt && state.editor.loginPromptShown() {
 			return &state.editor.loginPrompt
 		}
-		if hit == hitDialogOTP && state.editor.protocol == protocolSSH {
+		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
 			return &state.editor.otp
 		}
 		if state.editor.protocol == protocolWSL {

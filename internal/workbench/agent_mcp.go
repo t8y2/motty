@@ -1005,7 +1005,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if status.Attempt > 1 {
 			return fmt.Errorf("the saved password for %s was refused; update it in Motty", who)
 		}
-		if !isPasswordQuestion(status.Questions) {
+		if !isPasswordQuestion(status.Questions, false) || catalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole) != "" {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
 		password, err := lookup(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))

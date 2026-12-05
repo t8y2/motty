@@ -3632,7 +3632,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 					b.colorField = ui.Slot(c).Grow(1)
 					state.declareHostColorChoice(c, b.colorField, rowHeight)
 				})
-				b.endpoint = ui.Slot(c).Height(float32(state.hostEndpointRows()) * rowHeight)
+				b.endpoint = ui.Slot(c).Height(state.hostEndpointHeight())
 				state.declareHostEndpointSlots(c, b.endpoint, rowHeight)
 				ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 					b.group = ui.Slot(c).Grow(1)
@@ -4265,7 +4265,7 @@ func (state *State) declarePasswordDialog(c ui.C) {
 	bodyHeight := state.passwordBodyHeight(c.Canvas(), probe.Body.Width-passwordBodyInset)
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, state.passwordDescription, bodyHeight)
 	initialFocus := hitPasswordField
-	if state.passwordCredential != "" && passwordQuestionIndex(state.passwordQuestions) == 0 {
+	if state.passwordCredential != "" && state.passwordBaseIndex == 0 {
 		initialFocus = hitPasswordCredentialValue
 	}
 	// No scrim dismiss: a press beside the dialog must not discard typed
@@ -4297,7 +4297,7 @@ func (state *State) declarePasswordBody(c ui.C) {
 		state.passwordInputs = make([]dialogField, len(state.passwordQuestions))
 	}
 	state.chrome.passwordSave = ui.Box{}
-	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	passwordIndex := state.passwordBaseIndex
 	hasCredentials := len(state.credentials) > 0
 	column := ui.Column(c).Fill().PadSides(2, passwordBodyInset/2, 0, passwordBodyInset/2)
 	column.Children(func() {
@@ -4426,7 +4426,7 @@ const (
 // questions is one, otherwise a later step such as choosing or entering a
 // second factor.
 func (state *State) passwordTitle() string {
-	if len(state.passwordQuestions) > 0 && passwordQuestionIndex(state.passwordQuestions) < 0 {
+	if len(state.passwordQuestions) > 0 && state.passwordVerificationOnly {
 		return state.messages.VerificationTitle
 	}
 	return state.messages.PasswordTitle
