@@ -53,6 +53,37 @@ func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	return session
 }
 
+// cycleInFlightOwner revalidates a session whose Tab cycle still has an edit in
+// flight: the caller has already drained queued output, so the screen has not
+// reached pendingLine yet and the proof is the snapshot recorded when
+// pendingLine was written plus suggestionPending itself.
+func (state *State) cycleInFlightOwner(snapshot suggestionSnapshot, pendingLine string) *Session {
+	session, ok := state.sessionByIDPointer(snapshot.sessionID)
+	if !ok || snapshot.owner == nil || session.term != snapshot.owner {
+		return nil
+	}
+	if state.broadcasting(session.ID) || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
+		return nil
+	}
+	t := session.term
+	if t.folderToken != snapshot.token || t.inputGuard.epoch != snapshot.epoch || t.promptVersion != snapshot.version {
+		return nil
+	}
+	if state.completion.generation != snapshot.historyGeneration || state.completion.catalogGeneration != snapshot.catalogGeneration {
+		return nil
+	}
+	if len(t.rx) > 0 || cmdhistory.Secret(pendingLine) {
+		return nil
+	}
+	if t.suggestionPending == nil || t.suggestionPending.line != pendingLine {
+		return nil
+	}
+	if !state.completionEligible(session) {
+		return nil
+	}
+	return session
+}
+
 // sendSuggestion types one suffix into the session. Catalog-sourced text is
 // checked once more here, immediately before it becomes input: the importer
 // already refuses unsafe tokens and values, and this keeps the last step before

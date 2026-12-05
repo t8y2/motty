@@ -544,6 +544,9 @@ func (state *State) completionScreenPrompt(session *Session) bool {
 	if t.inputGuard.active || !state.terminalOwnedByShell(session) {
 		return false
 	}
+	if state.completionCycleEchoing(session) {
+		return !cmdhistory.PasswordPrompt(t.screen.RowText(t.screen.Cursor().Y))
+	}
 	line, prompt, ok := t.recorder.LinePromptAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
 	if !ok || strings.TrimSpace(line) == "" {
 		return false
@@ -596,7 +599,12 @@ func (state *State) attachCompletion(session *Session) {
 		}
 		// Typing over a row ends the Tab cycle: the echo rebuilds the list for
 		// what the user is typing now.
-		list.cycle = completionCycle{}
+		if list.cycle.active {
+			list.cycle = completionCycle{}
+			if owner, ok := state.sessionByIDPointer(sessionID); ok && owner.term != nil {
+				owner.term.suggestionPending = nil
+			}
+		}
 		// An automatic list follows the line: a typed character filters it and
 		// the echo rebuilds it. Everything an explicit list does, it still does.
 		if list.auto {
@@ -784,19 +792,25 @@ func (state *State) completionRefresh(session *Session) {
 		state.closeCompletionList()
 		return
 	}
+	if state.completionCycleEchoing(session) {
+		// Readline and zle echo an in-place edit across multiple chunks:
+		// backspaces (\b\x1b[K or \b before erasing) arrive ahead of the
+		// replacement suffix, leaving prefixes of the previous row or trailing
+		// characters after the cursor until the target line lands.
+		return
+	}
 	line, ok := t.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
 	if !ok {
 		state.closeCompletionList()
 		return
 	}
 	if list.cycle.active {
-		// The row the cycle typed is on the line, or still being echoed: the
-		// cycle's rows stay valid. Anything else is the line moving under the
-		// cycle, and the ordinary rebuild below takes the list back.
+		// The row the cycle typed is on the line: if rapid presses moved the
+		// highlight ahead while it echoed, send the one coalesced edit now.
 		if line == list.cycle.line {
-			return
-		}
-		if strings.HasPrefix(list.cycle.line, line) && session.term.suggestionPending != nil {
+			if !state.completion.accepting && !state.completionSyncCycle(session, line) {
+				state.closeCompletionList()
+			}
 			return
 		}
 		list.cycle = completionCycle{}
@@ -1118,6 +1132,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	switch event.Key {
 	case gfx.KeyEscape:
 		session.term.noteAcceptedKey(event)
+		state.completionFlushPendingCycle(session)
 		state.dismissCompletion(session)
 		return handled, true
 	case gfx.KeyEnter:
@@ -1129,9 +1144,10 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{}, false
 		}
 		if list.cycle.active {
-			// Tab has already put a completion on the line: Enter runs it,
-			// like the shell's own completion menu, instead of typing the row
-			// a second time.
+			// Tab has already put a completion on the line (or queued a
+			// coalesced row while an earlier step echoes): flush the highlighted
+			// row and let Enter run it instead of typing it a second time.
+			state.completionFlushCycle(session)
 			state.closeCompletionList()
 			return gfx.EventResult{}, false
 		}
@@ -1172,9 +1188,6 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{}, false
 		}
 		session.term.noteAcceptedKey(event)
-		if state.completionCycleEchoing(session) {
-			return handled, true
-		}
 		state.completionMove(-1)
 		if !state.completionFollowSelection(session, -1) {
 			state.closeCompletionList()
@@ -1186,9 +1199,6 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{}, false
 		}
 		session.term.noteAcceptedKey(event)
-		if state.completionCycleEchoing(session) {
-			return handled, true
-		}
 		state.completionMove(1)
 		if !state.completionFollowSelection(session, 1) {
 			state.closeCompletionList()
@@ -1197,9 +1207,6 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	case gfx.KeyPageUp:
 		session.term.noteAcceptedKey(event)
-		if state.completionCycleEchoing(session) {
-			return handled, true
-		}
 		state.completionMove(-completionRows)
 		if !state.completionFollowSelection(session, -1) {
 			state.closeCompletionList()
@@ -1208,9 +1215,6 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	case gfx.KeyPageDown:
 		session.term.noteAcceptedKey(event)
-		if state.completionCycleEchoing(session) {
-			return handled, true
-		}
 		state.completionMove(completionRows)
 		if !state.completionFollowSelection(session, 1) {
 			state.closeCompletionList()
@@ -1219,9 +1223,6 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	case gfx.KeyHome:
 		session.term.noteAcceptedKey(event)
-		if state.completionCycleEchoing(session) {
-			return handled, true
-		}
 		list.selected, list.top = 0, 0
 		if !state.completionFollowSelection(session, 1) {
 			state.closeCompletionList()
@@ -1230,9 +1231,6 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	case gfx.KeyEnd:
 		session.term.noteAcceptedKey(event)
-		if state.completionCycleEchoing(session) {
-			return handled, true
-		}
 		list.selected = len(list.candidates) - 1
 		list.clamp()
 		if !state.completionFollowSelection(session, -1) {
@@ -1291,11 +1289,16 @@ func (state *State) completionMove(delta int) {
 	list.clamp()
 }
 
-// completionCycleEchoing reports whether the row a Tab step typed is still
-// echoing. A key must not move past a row the prompt has not shown yet.
+// completionCycleEchoing reports whether session owns an active Tab cycle whose
+// last edit is still echoing from the shell.
 func (state *State) completionCycleEchoing(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
 	list := &state.completion.list
-	return list.cycle.active && session.term.suggestionPending != nil
+	t := session.term
+	return list.active && list.cycle.active && list.sessionID == session.ID && list.owner == t &&
+		t.suggestionPending != nil && t.folderToken == list.token && t.inputGuard.epoch == list.epoch
 }
 
 // completionStep types the next row of the open list on the prompt line, one
@@ -1303,20 +1306,40 @@ func (state *State) completionCycleEchoing(session *Session) bool {
 // list keeps the rows it was built with, because the prompt line no longer
 // matches the word those rows answer.
 //
+// When an earlier cycle step is still echoing over a remote link, rapid Tab
+// presses advance the highlighted candidate immediately and coalesce the wire
+// edit until the echo lands (or Enter/typing flushes it).
+//
 // It reports whether the key stayed with the list. false means the session can
 // no longer prove this line; the caller closes the list and lets Tab reach the
 // shell, which is what Tab meant before the list opened.
 func (state *State) completionStep(session *Session, delta int) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	if session.term.takeOutput != nil {
+		session.term.takeOutput()
+	}
 	list := &state.completion.list
-	if !list.active || len(list.candidates) == 0 {
+	if !list.active || list.sessionID != session.ID || list.owner != session.term || len(list.candidates) == 0 {
 		return false
 	}
 	if state.completionCycleEchoing(session) {
-		// The row just typed has not been shown yet; keep this press for a
-		// moment instead of stepping from a line the user cannot see.
+		index, ok := completionTypableRowNear(list.candidates, list.cycle.index+delta, delta)
+		if !ok {
+			return false
+		}
+		list.cycle.index = index
+		list.selected = index
+		list.clamp()
 		return true
 	}
 	t := session.term
+	if list.auto && !list.cycle.active && t.promptVersion != list.version {
+		// Typed characters after the list opened are still echoing; keep the
+		// key until the rebuilt candidates arrive instead of editing stale text.
+		return true
+	}
 	line, ok := t.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: t.screen})
 	if !ok || cmdhistory.Secret(line) {
 		return false
@@ -1347,15 +1370,102 @@ func (state *State) completionStep(session *Session, delta int) bool {
 // the list may keep the key.
 func (state *State) completionFollowSelection(session *Session, step int) bool {
 	list := &state.completion.list
-	if !list.cycle.active || state.completionCycleEchoing(session) {
+	if !list.cycle.active {
 		return true
+	}
+	if session != nil && session.term != nil && session.term.takeOutput != nil {
+		session.term.takeOutput()
+	}
+	if !list.active || !list.cycle.active {
+		return false
 	}
 	index, ok := completionTypableRowNear(list.candidates, list.selected, step)
 	if !ok {
 		return false
 	}
 	list.selected = index
+	list.clamp()
+	if state.completionCycleEchoing(session) {
+		list.cycle.index = index
+		return true
+	}
 	return state.completionTypeRow(session, list, index, list.cycle.base, list.cycle.line)
+}
+
+// completionSyncCycle sends a coalesced cycle row once the previous in-flight
+// row has finished echoing onto the screen.
+func (state *State) completionSyncCycle(session *Session, current string) bool {
+	list := &state.completion.list
+	index := list.cycle.index
+	if index < 0 || index >= len(list.candidates) {
+		return false
+	}
+	if completionCycleLine(list.cycle.base, list.candidates[index]) == current {
+		return true
+	}
+	return state.completionTypeRow(session, list, index, list.cycle.base, current)
+}
+
+// completionFlushPendingCycle flushes any coalesced Tab-cycle row before new
+// user input reaches the shell.
+func (state *State) completionFlushPendingCycle(session *Session) {
+	list := &state.completion.list
+	if session == nil || !list.active || !list.cycle.active || list.sessionID != session.ID {
+		return
+	}
+	state.completionFlushCycle(session)
+}
+
+// completionFlushCycle sends any coalesced Tab-cycle row that moved ahead of
+// the shell while an earlier row echoed. It reports whether the cycle's chosen
+// row is on (or queued for) the prompt line.
+func (state *State) completionFlushCycle(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	if session.term.takeOutput != nil {
+		session.term.takeOutput()
+	}
+	list := &state.completion.list
+	if !list.active || !list.cycle.active || list.sessionID != session.ID || list.owner != session.term {
+		return false
+	}
+	index := list.cycle.index
+	if index < 0 || index >= len(list.candidates) {
+		return false
+	}
+	candidate := list.candidates[index]
+	if !completionRowSafe(candidate) {
+		return false
+	}
+	target := completionCycleLine(list.cycle.base, candidate)
+	if len(target) > cmdhistory.MaxCommand || strings.IndexFunc(target, unicode.IsControl) >= 0 || cmdhistory.Secret(target) {
+		return false
+	}
+	if target == list.cycle.line {
+		return true
+	}
+	if !state.completionCycleEchoing(session) {
+		return state.completionTypeRow(session, list, index, list.cycle.base, list.cycle.line)
+	}
+	owner := state.cycleInFlightOwner(list.suggestionSnapshot, list.cycle.line)
+	if owner == nil {
+		return false
+	}
+	if edit := completionLineEdit(list.cycle.line, target, owner.term.backspace.byte()); edit != nil {
+		state.completion.typingCycle = true
+		accepted := owner.term.sendInput(edit, false, true)
+		state.completion.typingCycle = false
+		if !accepted {
+			return false
+		}
+		owner.term.suggestionPending = &suggestionEcho{line: target, token: owner.term.folderToken, epoch: owner.term.inputGuard.epoch}
+	}
+	list.cycle.line = target
+	list.selected = index
+	list.suggestionSnapshot = state.captureSuggestion(owner, target)
+	list.clamp()
+	return true
 }
 
 // completionTypeRow writes the row at index onto the prompt line, replacing
@@ -1378,7 +1488,10 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 	if len(target) > cmdhistory.MaxCommand || strings.IndexFunc(target, unicode.IsControl) >= 0 {
 		return false
 	}
+	wasAccepting := state.completion.accepting
+	state.completion.accepting = true
 	owner := state.suggestionOwner(state.captureSuggestion(session, current))
+	state.completion.accepting = wasAccepting
 	if owner == nil || !state.completionEligible(owner) {
 		return false
 	}
@@ -1404,34 +1517,74 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
 	list := state.completion.list
+	if !list.active {
+		return
+	}
+	drained := false
 	if list.cycle.active {
+		if session != nil && session.term != nil && session.term.takeOutput != nil {
+			session.term.takeOutput()
+		}
+		drained = true
+		list = state.completion.list
+		if !list.active {
+			return
+		}
 		send := list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend
 		if !send {
 			// Tab has already put a row on the line: a click replaces that row
 			// with the chosen one instead of appending a second suffix to it.
-			ok := state.completionTypeRow(session, &list, list.selected, list.cycle.base, list.cycle.line)
+			state.completion.list.cycle.index = list.selected
+			ok := state.completionFlushCycle(session)
 			state.closeCompletionList()
 			if ok {
 				state.completionHold(session, list.auto)
 			}
 			return
 		}
+		if state.completionCycleEchoing(session) {
+			owner := state.cycleInFlightOwner(list.suggestionSnapshot, list.cycle.line)
+			state.closeCompletionList()
+			if owner == nil || !state.clearPromptLine(owner) {
+				return
+			}
+			owner.term.suggestionPending = nil
+			candidate := list.candidates[list.selected]
+			if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
+				snippetHasVariables(state.snippets.list[index].Command) {
+				state.openSnippetVariablesDialog(index, owner.ID, false)
+			} else {
+				state.openSnippetPickerAt(candidate.SnippetIndex)
+			}
+			state.completionHold(owner, list.auto)
+			return
+		}
 		// A send row has no text of its own: the ordinary acceptance below
 		// clears the line and opens the quick command flow.
+	}
+	selected := list.selected
+	hasCandidate := selected >= 0 && selected < len(list.candidates)
+	var candidate completion.Candidate
+	if hasCandidate {
+		candidate = list.candidates[selected]
+	}
+	snapshot := list.suggestionSnapshot
+	auto := list.auto
+	if !drained && session != nil && session.term != nil && session.term.takeOutput != nil {
+		session.term.takeOutput()
 	}
 	state.closeCompletionList()
 	// Revalidating drains output, and that pump may try to open the automatic
 	// menu again for a line that has not changed yet.
 	state.completion.accepting = true
 	defer func() { state.completion.accepting = false }()
-	if !list.active || list.selected < 0 || list.selected >= len(list.candidates) {
+	if !hasCandidate {
 		return
 	}
-	session = state.suggestionOwner(list.suggestionSnapshot)
+	session = state.suggestionOwner(snapshot)
 	if session == nil || !state.completionEligible(session) {
 		return
 	}
-	candidate := list.candidates[list.selected]
 	switch {
 	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
@@ -1456,7 +1609,7 @@ func (state *State) acceptCompletion(session *Session) {
 	default:
 		state.sendSuggestion(session, candidate.Insert, candidate.FromCatalog)
 	}
-	state.completionHold(session, list.auto)
+	state.completionHold(session, auto)
 }
 
 // completionHold keeps an automatic list from reopening on the echo of an

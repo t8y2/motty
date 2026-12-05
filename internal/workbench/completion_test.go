@@ -1537,3 +1537,255 @@ func TestCompletionTabGoesToShellByDefault(t *testing.T) {
 		t.Fatal("Tab was taken by the list instead of the shell")
 	}
 }
+
+// Over SSH, readline echoes an in-place edit across multiple packets: backspaces
+// (\b\x1b[K or \b before erasing) arrive ahead of the replacement suffix, so
+// intermediate frames show prefixes of the previous candidate or characters to
+// the right of the cursor. The Tab cycle must keep its candidate list open
+// across every intermediate echo (#2228).
+func TestCompletionTabCycleSurvivesChunkedShellEcho(t *testing.T) {
+	for _, integrated := range []bool{true, false} {
+		name := "integrated"
+		if !integrated {
+			name = "plain"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newCompletionWorldWith(t, integrated)
+			w.state.history.inlineOff = true // automatic-list mode
+			w.type_("ca")
+			waitCompletionList(t, w)
+			list := &w.state.completion.list
+			if len(list.candidates) < 3 {
+				t.Fatalf("ca offered %d candidates", len(list.candidates))
+			}
+			rows := append([]completion.Candidate(nil), list.candidates...)
+			base := w.line(t)
+
+			var pendingChunks []string
+			w.shell.onWrite = func(p []byte) {
+				for _, r := range string(p) {
+					switch r {
+					case '\x7f', '\b':
+						// Split cursor-left and erase-to-EOL across separate wakes,
+						// as PTY/SSH reads from readline can.
+						pendingChunks = append(pendingChunks, "\b", "\x1b[K")
+					case '\r':
+						pendingChunks = append(pendingChunks, "\r\n")
+					default:
+						pendingChunks = append(pendingChunks, string(r))
+					}
+				}
+			}
+			flushEcho := func() {
+				for len(pendingChunks) > 0 {
+					chunk := pendingChunks[0]
+					pendingChunks = pendingChunks[1:]
+					w.shell.say(chunk)
+					w.state.Wake()
+				}
+			}
+
+			for step := 0; step < 3; step++ {
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+				flushEcho()
+				if !list.active || !list.cycle.active {
+					t.Fatalf("step %d (%q): list closed (active=%v cycle=%v)", step, rows[step].Text, list.active, list.cycle.active)
+				}
+				if list.selected != step {
+					t.Fatalf("step %d: selected=%d, want %d", step, list.selected, step)
+				}
+				if got, want := w.line(t), base+rows[step].Insert; got != want {
+					t.Fatalf("step %d: line=%q, want %q", step, got, want)
+				}
+			}
+			if strings.Contains(w.shell.typed(), "\t") {
+				t.Fatalf("Tab leaked to the shell: %q", w.shell.typed())
+			}
+		})
+	}
+}
+
+// Pressing Tab faster than a remote SSH link echoes must advance through the
+// candidates on every press instead of dropping presses or closing the list, and
+// Enter or typing before the echo settles must act on the highlighted candidate.
+func TestCompletionRapidTabPressesBeforeEcho(t *testing.T) {
+	t.Run("coalesces in-flight steps", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 3 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+		deliverNext := func() {
+			for len(wire) > 0 {
+				batch := append([]string(nil), wire...)
+				wire = nil
+				for _, chunk := range batch {
+					for i := 0; i < len(chunk); i++ {
+						w.shell.say(chunk[i : i+1])
+						w.state.Wake()
+					}
+				}
+			}
+		}
+
+		// Three rapid Tab presses before any remote echo arrives.
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		if !list.active || list.selected != 2 {
+			t.Fatalf("after 3 rapid Tabs before echo: active=%v selected=%d, want selected=2", list.active, list.selected)
+		}
+
+		deliverNext()
+		if !list.active || !list.cycle.active || list.selected != 2 {
+			t.Fatalf("after echo settled: active=%v cycle=%v selected=%d", list.active, list.cycle.active, list.selected)
+		}
+		if got, want := w.line(t), base+rows[2].Insert; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("enter runs the highlighted row before echo arrives", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 2 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		if list.active {
+			t.Fatal("Enter left the list open")
+		}
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+		}
+		w.state.Wake()
+		if !strings.HasSuffix(w.shell.typed(), "\r") {
+			t.Fatalf("Enter did not submit the line: %q", w.shell.typed())
+		}
+		// Screen row 0 after prompt holds the submitted command before newline.
+		rowText := w.session.term.screen.RowText(0)
+		want := base + rows[1].Insert
+		if !strings.HasSuffix(strings.TrimSpace(rowText), want) {
+			t.Fatalf("submitted row=%q, want suffix %q", rowText, want)
+		}
+	})
+
+	t.Run("typing continues the highlighted row before echo arrives", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 2 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.tick()
+		w.state.typed(w.session, []byte(" --version"))
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
+		if got, want := w.line(t), base+rows[1].Insert+" --version"; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("click and arrows replace an in-flight row", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 3 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		if list.selected != 1 {
+			t.Fatalf("Down while echoing: selected=%d, want 1", list.selected)
+		}
+		w.state.Click(hitCompletionList.At(2))
+		if list.active {
+			t.Fatal("click left the list open")
+		}
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
+		if got, want := w.line(t), base+rows[2].Insert; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("tab during un-echoed typing waits for the rebuilt list", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("c")
+		waitCompletionList(t, w)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+		// User types 'a' and immediately presses Tab before 'a' echoes back.
+		w.tick()
+		w.state.typed(w.session, []byte("a"))
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+		if strings.Contains(w.shell.typed(), "\t") {
+			t.Fatalf("Tab leaked to the shell while 'a' was echoing: %q", w.shell.typed())
+		}
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
+		wire = nil
+		if got := w.line(t); got != "ca" {
+			t.Fatalf("stale candidate was typed over un-echoed input: line=%q, want %q", got, "ca")
+		}
+	})
+}
