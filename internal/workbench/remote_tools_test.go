@@ -723,15 +723,26 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 	b.term.live = true
 	startA, releaseA := make(chan struct{}), make(chan struct{})
 	world.conns[0].runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
-		if strings.HasPrefix(command, "# motty-process-identities\n") {
+		switch {
+		case strings.HasPrefix(command, "# motty-process-ports\n"):
+			return []byte("9090 8080\n"), nil
+		case strings.Contains(command, "ps -e "):
+			close(startA)
+			<-releaseA
+			return []byte(processFixture), nil
+		default:
 			return nil, errors.New("identity unavailable")
 		}
-		close(startA)
-		<-releaseA
-		return []byte(processFixture), nil
 	}
-	world.conns[1].runCommand = func(_ context.Context, _ string, _ int) ([]byte, error) {
-		return []byte(" 9090 bob 9.0 3.0 00:01:00 b-service\n"), nil
+	world.conns[1].runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		switch {
+		case strings.HasPrefix(command, "# motty-process-ports\n"):
+			return []byte("9090 443\n"), nil
+		case strings.Contains(command, "ps -e "):
+			return []byte(" 9090 bob 9.0 3.0 00:01:00 b-service\n"), nil
+		default:
+			return nil, errors.New("identity unavailable")
+		}
 	}
 	state.activeSessionID = a.ID
 	state.remote.tab = remoteProcesses
@@ -753,7 +764,7 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("old host result never returned")
 	}
-	if state.remote.session != b.ID || len(state.remote.procs) != 1 || state.remote.procs[0].PID != 9090 {
+	if state.remote.session != b.ID || len(state.remote.procs) != 1 || state.remote.procs[0].PID != 9090 || state.remote.procs[0].ListeningPorts != "443" {
 		t.Fatalf("old host replaced B: source=%d rows=%+v", state.remote.session, state.remote.procs)
 	}
 }

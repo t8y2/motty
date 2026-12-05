@@ -413,6 +413,38 @@ func TestRemoteNativeWindowCloseCancelsWorkAndRejectsLateResults(t *testing.T) {
 	})
 }
 
+func TestClosingTheProcessWindowCancelsItsPortProbe(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, fake, _ := liveSession(t)
+		server := &remoteServer{}
+		started, stopped := make(chan struct{}), make(chan struct{})
+		fake.mu.Lock()
+		fake.runCommand = func(ctx context.Context, command string, limit int) ([]byte, error) {
+			if strings.HasPrefix(command, "# motty-process-ports\n") {
+				close(started)
+				<-ctx.Done()
+				close(stopped)
+				return nil, ctx.Err()
+			}
+			return server.run(ctx, command, limit)
+		}
+		fake.mu.Unlock()
+		state.options.OpenContentWindow = application.OpenContentWindow
+		state.Click(hitProcessToolsOpen)
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("port query did not start")
+		}
+		host.windows[0].Close()
+		select {
+		case <-stopped:
+		case <-time.After(3 * time.Second):
+			t.Fatal("closing the process window left its port query running")
+		}
+	})
+}
+
 func TestRemoteProcessButtonOpensTheContainersTabAndReusesItsWindow(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
 		state, _, fake, _ := liveSession(t)
