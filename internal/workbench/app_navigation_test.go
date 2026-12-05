@@ -4,7 +4,34 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/i18n"
 )
+
+func TestHideAppNavigationSettingIsAboveTheSidebarPages(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		state := newTestState(t, freshOptions(t))
+		state.setLanguage(language)
+		openGeneralSettings(state)
+		size := gfx.Size{Width: 640, Height: 480}
+		canvas, _ := paintAt(state, size)
+		if _, ok := hitByID(canvas, hitSettingsHideAppNavigation); ok {
+			t.Fatal("the old general-page control is still visible")
+		}
+		state.Click(hitSidebarSettingsOpen)
+		driver := paneDriver(t, state, size)
+		toggle := hitOf(t, driver, hitSettingsHideAppNavigation).Bounds
+		if toggle.Bottom() > state.sidebarEditor.list.Rect().Y {
+			t.Fatal("the visibility switch overlaps the list")
+		}
+		before := state.hiddenNav
+		if err := driver.Click(toggle.X+toggle.Width/2, toggle.Y+toggle.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if !state.snapshot().HideAppNavigation || state.hiddenNav != before || state.modal != modalSidebarSettings {
+			t.Fatal("the switch changed something other than the saved rail visibility")
+		}
+	}
+}
 
 func TestAppNavigationIsOptInAndReachableOnTheHostsPage(t *testing.T) {
 	state := newTestState(t, freshOptions(t))

@@ -410,7 +410,6 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if !state.terminalOnly {
 				state.paintToolbarSettingsRows(page)
 				state.paintSidebarSettingsRow(page)
-				page.toggleRow(messages.HideAppNavigation, messages.HideAppNavigationDescription, state.appNavigation.hide, hitSettingsHideAppNavigation)
 			}
 		})
 		state.paintDiagnosticsSetting(page)
