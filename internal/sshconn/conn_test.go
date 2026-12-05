@@ -919,6 +919,85 @@ func TestKeyboardInteractiveZeroQuestionFailureFallsBackToPassword(t *testing.T)
 	}
 }
 
+func TestKeyboardInteractiveBoundsNotificationOnlyRounds(t *testing.T) {
+	t.Run("too many consecutive notices", func(t *testing.T) {
+		server := startServer(t, func(s *testServer) {
+			s.interactive = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				for range maxInteractiveNotices + 2 {
+					if _, err := ask("", "still waiting...", nil, nil); err != nil {
+						return nil, err
+					}
+				}
+				return nil, nil
+			}
+		})
+		h := dial(t, server, nil)
+		h.phase(PhaseHostKeyPrompt)
+		h.conn.TrustHostKey(false)
+		failed := h.phase(PhaseFailed)
+		if !errors.Is(failed.Err, ErrAuthFailed) || !strings.Contains(failed.Err.Error(), "too many interactive authentication notices") {
+			t.Fatalf("error = %v, want ErrAuthFailed for too many notices", failed.Err)
+		}
+	})
+
+	t.Run("oversized notice", func(t *testing.T) {
+		server := startServer(t, func(s *testServer) {
+			s.interactive = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				chunk := strings.Repeat("x", maxInteractiveNoticeBytes/2+64)
+				for range 3 {
+					if _, err := ask("", chunk, nil, nil); err != nil {
+						return nil, err
+					}
+				}
+				return nil, nil
+			}
+		})
+		h := dial(t, server, nil)
+		h.phase(PhaseHostKeyPrompt)
+		h.conn.TrustHostKey(false)
+		failed := h.phase(PhaseFailed)
+		if !errors.Is(failed.Err, ErrAuthFailed) || !strings.Contains(failed.Err.Error(), "notice is too large") {
+			t.Fatalf("error = %v, want ErrAuthFailed for oversized notice", failed.Err)
+		}
+	})
+
+	t.Run("notices count toward exchange round limit", func(t *testing.T) {
+		server := startServer(t, func(s *testServer) {
+			s.interactive = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				for range maxInteractiveRounds {
+					if _, err := ask("", "notice", nil, nil); err != nil {
+						return nil, err
+					}
+					if _, err := ask("", "", []string{"Password: "}, []bool{false}); err != nil {
+						return nil, err
+					}
+				}
+				return nil, nil
+			}
+		})
+		h := dial(t, server, nil)
+		h.phase(PhaseHostKeyPrompt)
+		h.conn.TrustHostKey(false)
+		for round := 1; ; round++ {
+			status := h.until("prompt or failure", func(s Status) bool {
+				return (s.Phase == PhasePasswordPrompt && s.Round == round) || s.Phase == PhaseFailed
+			})
+			if status.Phase == PhaseFailed {
+				if !errors.Is(status.Err, ErrAuthFailed) || !strings.Contains(status.Err.Error(), "too many interactive authentication rounds") {
+					t.Fatalf("error = %v, want ErrAuthFailed for too many rounds", status.Err)
+				}
+				// Each iteration consumes 2 exchange rounds (1 notice + 1 question),
+				// so at most maxInteractiveRounds/2 question rounds may be asked.
+				if round-1 > maxInteractiveRounds/2 {
+					t.Fatalf("answered %d question rounds, expected cap at %d", round-1, maxInteractiveRounds/2)
+				}
+				break
+			}
+			h.conn.SubmitPassword("pw")
+		}
+	})
+}
+
 func TestClosingDuringAPromptCancelsAndReleasesTheGoroutine(t *testing.T) {
 	for name, phase := range map[string]Phase{"host key": PhaseHostKeyPrompt, "password": PhasePasswordPrompt} {
 		t.Run(name, func(t *testing.T) {

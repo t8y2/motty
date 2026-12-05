@@ -357,32 +357,46 @@ func (conn *Conn) passwordPrompt() (string, error) {
 // present, and a dialog with that many fields could not be used.
 const maxQuestions = 8
 
-// maxInteractiveRounds bounds the number of question rounds inside a single
+// maxInteractiveRounds bounds the total number of challenge rounds (both
+// question rounds and notification-only rounds) inside a single
 // keyboard-interactive exchange. A forced password change with policy retries
 // needs several rounds within one authentication attempt, while a cap keeps a
-// misbehaving server from prompting forever.
+// misbehaving server from prompting or sending notices forever.
 const maxInteractiveRounds = 16
+
+// maxInteractiveNotices and maxInteractiveNoticeBytes bound consecutive
+// zero-question notification rounds buffered before the next question round.
+const (
+	maxInteractiveNotices     = 8
+	maxInteractiveNoticeBytes = 4 << 10
+)
 
 // interactiveAuth tracks one handshake's keyboard-interactive exchanges so that
 // multiple rounds inside a single exchange (such as a PAM forced password
 // change) share one Attempt and advance Round, while retries after
 // SSH_MSG_USERAUTH_FAILURE advance Attempt up to maxPasswordAttempts.
 type interactiveAuth struct {
-	conn        *Conn
-	asked       bool
-	rounds      int
-	attempt     int
-	notice      string
-	abortErr    error
-	prevTried   int
-	prevPartial int
+	conn           *Conn
+	asked          bool
+	exchangeRounds int
+	questionRounds int
+	attempt        int
+	notices        []string
+	noticeCount    int
+	noticeBytes    int
+	abortErr       error
+	prevTried      int
+	prevPartial    int
 }
 
 func (a *interactiveAuth) reset() {
 	a.asked = false
-	a.rounds = 0
+	a.exchangeRounds = 0
+	a.questionRounds = 0
 	a.attempt = 0
-	a.notice = ""
+	a.notices = nil
+	a.noticeCount = 0
+	a.noticeBytes = 0
 }
 
 func (a *interactiveAuth) nextMethod() ssh.AuthMethod {
@@ -425,9 +439,36 @@ func (a *interactiveAuth) next(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, erro
 // account password and a one-time code together, show a visible question beside
 // a hidden one, or walk through a multi-round forced password change.
 func (a *interactiveAuth) challenge(name, instruction string, questions []string, echo []bool) ([]string, error) {
+	if a.exchangeRounds >= maxInteractiveRounds {
+		err := fmt.Errorf("%w: too many interactive authentication rounds", ErrAuthFailed)
+		a.abortErr = err
+		return nil, err
+	}
+	a.exchangeRounds++
 	if len(questions) == 0 {
+		if a.noticeCount >= maxInteractiveNotices {
+			err := fmt.Errorf("%w: too many interactive authentication notices", ErrAuthFailed)
+			a.abortErr = err
+			return nil, err
+		}
+		a.noticeCount++
+		if len(name) > maxInteractiveNoticeBytes || len(instruction) > maxInteractiveNoticeBytes {
+			err := fmt.Errorf("%w: interactive authentication notice is too large", ErrAuthFailed)
+			a.abortErr = err
+			return nil, err
+		}
 		if note := joinLines(cleanServerText(name), cleanServerText(instruction)); note != "" {
-			a.notice = joinLines(a.notice, note)
+			extra := len(note)
+			if len(a.notices) > 0 {
+				extra++ // joining newline
+			}
+			if a.noticeBytes+extra > maxInteractiveNoticeBytes {
+				err := fmt.Errorf("%w: interactive authentication notice is too large", ErrAuthFailed)
+				a.abortErr = err
+				return nil, err
+			}
+			a.notices = append(a.notices, note)
+			a.noticeBytes += extra
 		}
 		return nil, nil
 	}
@@ -441,11 +482,6 @@ func (a *interactiveAuth) challenge(name, instruction string, questions []string
 		a.abortErr = err
 		return nil, err
 	}
-	if a.rounds >= maxInteractiveRounds {
-		err := fmt.Errorf("%w: too many interactive authentication rounds", ErrAuthFailed)
-		a.abortErr = err
-		return nil, err
-	}
 	a.conn.method("keyboard-interactive")
 	if a.attempt == 0 {
 		attempt, err := a.conn.nextAttempt()
@@ -455,14 +491,16 @@ func (a *interactiveAuth) challenge(name, instruction string, questions []string
 		}
 		a.attempt = attempt
 	}
-	a.rounds++
+	a.questionRounds++
 	a.asked = true
 	prompts := interactiveQuestions(name, instruction, questions, echo)
-	if a.notice != "" {
-		prompts[0].Context = joinLines(a.notice, prompts[0].Context)
-		a.notice = ""
+	if len(a.notices) > 0 {
+		prompts[0].Context = joinLines(joinLines(a.notices...), prompts[0].Context)
 	}
-	answers, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.rounds, prompts)
+	a.notices = nil
+	a.noticeCount = 0
+	a.noticeBytes = 0
+	answers, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.questionRounds, prompts)
 	if err != nil {
 		a.abortErr = err
 		return nil, err
