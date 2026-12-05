@@ -335,6 +335,15 @@ func (w *sftpWindow) rowTarget(id gfx.ID) (bool, int, bool) {
 	return false, 0, false
 }
 
+func (w *sftpWindow) listTarget(id gfx.ID) (bool, bool) {
+	for side, listID := range sftpWindowList {
+		if id == listID {
+			return side == 0, true
+		}
+	}
+	return false, false
+}
+
 // rowID is the identity of row index on a side: the List's, once it has
 // declared its rows, else the scope the rows had before it did.
 func (w *sftpWindow) rowID(side, index int) gfx.ID {
@@ -1201,7 +1210,14 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	local, index, row := w.rowTarget(event.Target)
-	if row && event.Key != gfx.KeyTab {
+	inList := row
+	if !inList {
+		local, inList = w.listTarget(event.Target)
+	}
+	if !inList {
+		return gfx.EventResult{}
+	}
+	if event.Key != gfx.KeyTab {
 		// Tabbing through rows to reach another control does not move the
 		// side the toolbar actions apply to.
 		w.activeLocal, w.view.local = local, local
