@@ -413,10 +413,16 @@ var (
 
 const ()
 
-// TitlebarHeight is the height of the window bar the workbench paints under the
-// traffic lights. The window gives it to the platform as the custom titlebar
-// strip, so the lights are centered in it and dragging it moves the window.
+// TitlebarHeight is the height of the main window's bar: the strip the
+// workbench paints under the traffic lights, with room for its tabs. The window
+// gives it to the platform as the custom titlebar strip, so the lights are
+// centered in it and dragging it moves the window.
 const TitlebarHeight = float32(36)
+
+// standaloneTitlebarHeight is the strip of a detached content window (a file
+// transfer, editor, tools or note window). It follows the platform's own title
+// strip instead of the main window's taller tab bar.
+const standaloneTitlebarHeight = float32(28)
 
 const (
 	windowBarHeight = TitlebarHeight

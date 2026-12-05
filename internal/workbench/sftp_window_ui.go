@@ -244,10 +244,10 @@ const (
 )
 
 // windowBodyBounds is the room below the window's titlebar strip: the bar takes
-// TitlebarHeight, and everything the window shows is laid out inside it.
+// standaloneTitlebarHeight, and everything the window shows is laid out inside it.
 func (w *sftpWindow) windowBodyBounds() gfx.Rect {
 	size := w.ui.size
-	return gfx.Rect{Y: TitlebarHeight, Width: size.Width, Height: max(size.Height-TitlebarHeight, 0)}
+	return gfx.Rect{Y: standaloneTitlebarHeight, Width: size.Width, Height: max(size.Height-standaloneTitlebarHeight, 0)}
 }
 
 // declareWindow declares the window's own chrome: its titlebar and, under it,
