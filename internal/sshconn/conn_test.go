@@ -803,6 +803,122 @@ func TestKeyboardInteractiveAsksEveryQuestionOfOneRoundAtOnce(t *testing.T) {
 	}
 }
 
+func TestKeyboardInteractiveMultiRoundPasswordChange(t *testing.T) {
+	server := startServer(t, func(s *testServer) {
+		s.interactive = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			ans, err := ask("", "", []string{"Password: "}, []bool{false})
+			if err != nil || len(ans) != 1 || ans[0] != "oldpass" {
+				return nil, os.ErrPermission
+			}
+			// PAM sends a 0-question notice before asking to change the expired password.
+			if _, err := ask("", "You are required to change your password immediately.", nil, nil); err != nil {
+				return nil, err
+			}
+			ans, err = ask("", "Changing password for tester.", []string{"Current password: "}, []bool{false})
+			if err != nil || len(ans) != 1 || ans[0] != "oldpass" {
+				return nil, os.ErrPermission
+			}
+			// Simulate one rejected weak password followed by a valid new password and confirmation (6 rounds total).
+			ans, err = ask("", "", []string{"New password: "}, []bool{false})
+			if err != nil || len(ans) != 1 {
+				return nil, os.ErrPermission
+			}
+			if ans[0] == "short" {
+				if _, err := ask("", "BAD PASSWORD: The password is too short.", nil, nil); err != nil {
+					return nil, err
+				}
+				ans, err = ask("", "", []string{"New password: "}, []bool{false})
+				if err != nil || len(ans) != 1 {
+					return nil, os.ErrPermission
+				}
+			}
+			newPass := ans[0]
+			confirm, err := ask("", "", []string{"Retype new password: "}, []bool{false})
+			if err != nil || len(confirm) != 1 || confirm[0] != newPass {
+				return nil, os.ErrPermission
+			}
+			return nil, nil
+		}
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+
+	steps := []struct {
+		round       int
+		wantText    string
+		wantContext string
+		answer      string
+	}{
+		{round: 1, wantText: "Password: ", answer: "oldpass"},
+		{round: 2, wantText: "Current password: ", wantContext: "You are required to change your password immediately.\nChanging password for tester.", answer: "oldpass"},
+		{round: 3, wantText: "New password: ", answer: "short"},
+		{round: 4, wantText: "New password: ", wantContext: "BAD PASSWORD: The password is too short.", answer: "NewStrongPass!9"},
+		{round: 5, wantText: "Retype new password: ", answer: "NewStrongPass!9"},
+	}
+	for _, step := range steps {
+		status := h.until("password change round", func(s Status) bool {
+			return s.Phase == PhasePasswordPrompt && s.Round == step.round
+		})
+		if status.Attempt != 1 {
+			t.Fatalf("round %d: attempt = %d, want 1", step.round, status.Attempt)
+		}
+		if len(status.Questions) != 1 || status.Questions[0].Text != step.wantText || status.Questions[0].Context != step.wantContext {
+			t.Fatalf("round %d: questions = %+v, want text=%q context=%q", step.round, status.Questions, step.wantText, step.wantContext)
+		}
+		h.conn.SubmitPassword(step.answer)
+	}
+	if connected := h.phase(PhaseConnected); connected.Method != "keyboard-interactive" {
+		t.Fatalf("method = %q, want keyboard-interactive", connected.Method)
+	}
+}
+
+func TestKeyboardInteractiveRetryStillCapsAtThreeAttempts(t *testing.T) {
+	server := startServer(t, func(s *testServer) {
+		s.question = "Password: "
+		s.password = "right"
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	for attempt := 1; attempt <= 3; attempt++ {
+		status := h.until("keyboard-interactive attempt", func(s Status) bool {
+			return s.Phase == PhasePasswordPrompt && s.Attempt == attempt
+		})
+		if status.Round != 1 {
+			t.Fatalf("attempt %d: round = %d, want 1", attempt, status.Round)
+		}
+		h.conn.SubmitPassword("wrong")
+	}
+	failed := h.phase(PhaseFailed)
+	if !errors.Is(failed.Err, ErrAuthFailed) {
+		t.Fatalf("error = %v, want ErrAuthFailed", failed.Err)
+	}
+	if got := server.offered(); len(got) != 3 {
+		t.Fatalf("server saw %d passwords %v, want 3", len(got), got)
+	}
+}
+
+func TestKeyboardInteractiveZeroQuestionFailureFallsBackToPassword(t *testing.T) {
+	server := startServer(t, func(s *testServer) {
+		s.password = "secret"
+		s.interactive = func(_ ssh.ConnMetadata, _ ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			return nil, os.ErrPermission
+		}
+	})
+	h := dial(t, server, nil)
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	status := h.phase(PhasePasswordPrompt)
+	if status.Attempt != 1 || status.Round != 1 {
+		t.Fatalf("status = attempt %d round %d, want 1/1", status.Attempt, status.Round)
+	}
+	h.conn.SubmitPassword("secret")
+	if connected := h.phase(PhaseConnected); connected.Method != "password" {
+		t.Fatalf("method = %q, want password", connected.Method)
+	}
+}
+
 func TestClosingDuringAPromptCancelsAndReleasesTheGoroutine(t *testing.T) {
 	for name, phase := range map[string]Phase{"host key": PhaseHostKeyPrompt, "password": PhasePasswordPrompt} {
 		t.Run(name, func(t *testing.T) {

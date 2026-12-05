@@ -432,6 +432,7 @@ type Session struct {
 	version uint64
 	phase   sshconn.Phase
 	attempt int
+	round   int
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64

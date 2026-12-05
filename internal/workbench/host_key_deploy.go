@@ -408,7 +408,7 @@ func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config
 				if verify && status.EndpointRole == sshconn.EndpointTarget {
 					return fail(hostKeyDeployErrorNotVerified, "The server asked for more than the selected public key.")
 				}
-				if status.Attempt > 1 || !isPasswordQuestion(status.Questions) {
+				if status.Attempt > 1 || status.Round > 1 || !isPasswordQuestion(status.Questions) {
 					return fail(hostKeyDeployErrorNoPassword, "Login requires manual verification or the saved password was refused.")
 				}
 				secret := task.passwords[status.Endpoint]
