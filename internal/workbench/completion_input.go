@@ -69,7 +69,7 @@ func (state *State) cycleInFlightOwner(snapshot suggestionSnapshot, pendingLine 
 	if t.folderToken != snapshot.token || t.inputGuard.epoch != snapshot.epoch || t.promptVersion != snapshot.version {
 		return nil
 	}
-	if state.completion.generation != snapshot.historyGeneration || state.completion.catalogGeneration != snapshot.catalogGeneration {
+	if state.completion.generation != snapshot.historyGeneration {
 		return nil
 	}
 	if len(t.rx) > 0 || cmdhistory.Secret(pendingLine) {

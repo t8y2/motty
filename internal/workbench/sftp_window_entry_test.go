@@ -237,8 +237,8 @@ func TestSFTPWindowFailedHandshakeRetriesInsideSameWindow(t *testing.T) {
 		}
 	}
 	window := w.window
-	native, ok := host.windows[1].(*sftpNativeWindow)
-	if !ok {
+	native := host.windows[1]
+	if native == nil {
 		t.Fatal("standalone handshake did not retain its native window")
 	}
 	initialShows := native.shows
