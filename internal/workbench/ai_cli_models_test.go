@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 )
@@ -200,6 +201,63 @@ func TestCLIRefreshRemovesStaleDiscoveredModelsAndKeepsUserChoices(t *testing.T)
 			if len(got) != 3 || got[0].Name != "chosen" || got[1].Name != "default" ||
 				got[2].Name != "manual/disabled" || got[2].Enabled || !s.aiIsDefault("cli", "chosen") {
 				t.Fatalf("stale discovery survived or user choice was lost: %+v", got)
+			}
+		})
+	}
+}
+
+func TestCLIAutomaticRefreshKeepsConversationModel(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		err          error
+		wantObsolete bool
+	}{
+		{name: "complete catalog omits the pinned model"},
+		{name: "unsupported discovery keeps the cached catalog", err: cli.ErrModelsUnsupported, wantObsolete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newLister("default")
+			fake.err = tc.err
+			w := newSettingsWorld(t, fake)
+			s, db := w.state, w.db(t)
+			if err := db.SaveProvider(store.Provider{ID: "cli", Name: "CLI", Kind: store.KindClaudeCLI, Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SaveModels("cli", []store.Model{
+				{ProviderID: "cli", Name: "default", Enabled: true},
+				{ProviderID: "cli", Name: "vendor/chosen", Enabled: true, Discovered: true},
+				{ProviderID: "cli", Name: "vendor/stale", Enabled: true, Discovered: true},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetDefaultModel("cli", "default"); err != nil {
+				t.Fatal(err)
+			}
+			s.reloadAI()
+			conv, err := db.CreateConversation("Existing conversation", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.aiOpenConversation(conv.ID)
+			providerIndex, modelIndex := aiScopeModelIndex(t, s, "vendor/chosen")
+			s.aiChooseModel(providerIndex, modelIndex)
+			s.ai.cfg.selected = "cli"
+			s.aiSettingsOpened()
+			pumpSettings(t, s, "the automatic CLI refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+
+			provider, model, err := s.aiModel()
+			if err != nil || provider.ID != "cli" || model != "vendor/chosen" || !s.ai.modelPinned {
+				t.Errorf("conversation changed to %q/%q (pinned=%v): %v", provider.ID, model, s.ai.modelPinned, err)
+			}
+			if !s.aiIsDefault("cli", "default") {
+				t.Error("refresh changed the global default")
+			}
+			if got := s.aiModelAvailable("cli", "vendor/stale"); got != tc.wantObsolete {
+				t.Errorf("unreferenced model retained = %v, want %v", got, tc.wantObsolete)
+			}
+			status, failed := s.aiModelsStatus()
+			if failed || (status == s.messages.AISettings.CLIModelsUnsupported) != tc.wantObsolete {
+				t.Errorf("status = %q, failed = %v; unsupported = %v", status, failed, tc.wantObsolete)
 			}
 		})
 	}

@@ -243,6 +243,7 @@ type aiSettingsUI struct {
 	fetched            bool // a fetch ended: with fetchCount models, or fetchErr
 	fetchCount         int
 	fetchErr           string
+	fetchUnsupported   bool
 	modelErr           string
 	notice             string // why the last change could not be stored
 	clearedDone        bool
@@ -1658,6 +1659,7 @@ func (state *State) aiFetchModels() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	fetch := &aiFetch{providerID: provider.ID, cancel: cancel}
 	cfg.fetch, cfg.fetched, cfg.fetchErr, cfg.modelErr = fetch, false, "", ""
+	cfg.fetchUnsupported = false
 	key := provider.APIKey
 	go func() {
 		models, err := client.Models(ctx)
@@ -1688,7 +1690,8 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	}
 	codex := provider.Kind == store.KindCodexCLI
 	cliProvider := store.IsCLIKind(provider.Kind)
-	if err != nil {
+	cfg.fetchUnsupported = cliProvider && errors.Is(err, cli.ErrModelsUnsupported)
+	if err != nil && !cfg.fetchUnsupported {
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(err.Error(), key)
 		if codex && errors.Is(err, cli.ErrModelDiscovery) {
 			cfg.fetchErr = state.messages.AISettings.CodexModelsUnavailable
@@ -1727,10 +1730,13 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	if len(merged) > 0 {
 		first = merged[0].Name
 	}
-	// Keep the user's choices. CLI discovered models are removed when
-	// they leave the catalog unless a refresh failed or the model is the default.
+	// Only a complete CLI catalog can remove stale discoveries. Even then,
+	// keep manual entries, the default, and this conversation's explicit pick.
 	for _, old := range existing {
-		keep := state.aiIsDefault(old.ProviderID, old.Name) || (cliProvider && (err != nil || !old.Discovered)) || (!cliProvider && old.Enabled)
+		pinned := state.ai.modelPinned && state.ai.modelProvider == old.ProviderID && state.ai.modelName == old.Name
+		keep := state.aiIsDefault(old.ProviderID, old.Name) ||
+			(cliProvider && (err != nil || !old.Discovered || pinned)) ||
+			(!cliProvider && old.Enabled)
 		if !seen[old.Name] && keep {
 			merged = append(merged, old)
 		}

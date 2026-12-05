@@ -206,7 +206,7 @@ func TestEveryCLIHasAModelDiscoveryAdapter(t *testing.T) {
 
 func TestModelHelpExecutionFailureIsNotUnsupported(t *testing.T) {
 	c := modelHelper(t, store.KindCodexCLI, "help-fail")
-	if _, err := modelHelp(t.Context(), c, "app-server", "--help"); err == nil || errors.Is(err, errModelsUnsupported) {
+	if _, err := modelHelp(t.Context(), c, "app-server", "--help"); err == nil || errors.Is(err, ErrModelsUnsupported) {
 		t.Fatal("execution failure swallowed as unsupported", err)
 	}
 }
@@ -215,7 +215,7 @@ func TestDiscoverModelsUnsupportedKeepsDefault(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI} {
 		got, err := discoverModels(t.Context(), kind, modelHelper(t, kind, "unsupported"))
-		if err != nil || !slices.Equal(modelInfoIDs(got), []string{"default"}) {
+		if !errors.Is(err, ErrModelsUnsupported) || !slices.Equal(modelInfoIDs(got), []string{"default"}) {
 			t.Fatal(kind, got, err)
 		}
 	}
@@ -223,7 +223,7 @@ func TestDiscoverModelsUnsupportedKeepsDefault(t *testing.T) {
 
 func TestCodexUnsupportedModelListKeepsDefault(t *testing.T) {
 	got, err := discoverModels(t.Context(), store.KindCodexCLI, modelHelper(t, store.KindCodexCLI, "unsupported-rpc"))
-	if err != nil || !slices.Equal(modelInfoIDs(got), []string{"default"}) {
+	if !errors.Is(err, ErrModelsUnsupported) || !slices.Equal(modelInfoIDs(got), []string{"default"}) {
 		t.Fatalf("unsupported model/list lost the default: %v, %v", got, err)
 	}
 }

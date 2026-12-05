@@ -31,7 +31,9 @@ Claude Code, OpenCode, Pi and Qoder also read their model catalogs dynamically f
 the installed CLI. Opening settings, selecting an enabled CLI provider or saving
 its configuration refreshes the catalog in the background; **Refresh models** is
 also available. Discovery sends no prompt and starts no inference or login.
-Unsupported older CLIs retain default/manual entry; failures preserve saved models.
+When discovery is unsupported or fails, saved models are kept and default/manual
+entry remains available. A complete refresh also keeps the model explicitly chosen
+for the current conversation, even if it is no longer listed.
 Custom CLI selectors are kept verbatim rather than classified by HTTP name heuristics.
 Codex keeps its model probes; other CLI listings do not verify inference access.
 
