@@ -1103,12 +1103,23 @@ func (state *State) refreshRemoteTools() {
 					err = containersErr
 				}
 			} else if tab == remoteProcesses {
+				// Fetch socket owners independently of ps and container discovery.
+				ports := make(chan map[int]string, 1)
+				go func() {
+					portCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+					defer cancel()
+					ports <- remotetools.ReadProcessPorts(portCtx, runner)
+				}()
 				snapshot, err = remotetools.ReadSafeProcessSnapshot(ctx, runner, key)
 				procs = snapshot.Processes
 				if err == nil && len(procs) > 0 {
 					annotateCtx, annotateCancel := context.WithTimeout(ctx, 3*time.Second)
 					procs, hasEngine = remotetools.AnnotateProcessContainers(annotateCtx, runner, procs)
 					annotateCancel()
+					byPID := <-ports
+					for i := range procs {
+						procs[i].ListeningPorts = byPID[procs[i].PID]
+					}
 				}
 			} else {
 				// The list and its usage sample are independent commands; one
@@ -1385,7 +1396,7 @@ func (state *State) rebuildRemoteRows() {
 				selectable:    process.PID > 1 && process.StartIdentity != "",
 				cells: [remoteMaxColumns]string{
 					strconv.Itoa(process.PID), process.User, strconv.FormatFloat(process.CPU, 'f', 1, 64),
-					strconv.FormatFloat(process.Memory, 'f', 1, 64), process.Elapsed, cmdCell,
+					strconv.FormatFloat(process.Memory, 'f', 1, 64), process.Elapsed, process.ListeningPorts, cmdCell,
 				},
 			})
 		}
