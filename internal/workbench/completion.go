@@ -1739,14 +1739,20 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 // the session, terminal, prompt version and line the list was built from; a
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
-	if session != nil && session.term != nil && session.term.takeOutput != nil {
-		session.term.takeOutput()
-	}
 	list := state.completion.list
 	if !list.active {
 		return
 	}
+	drained := false
 	if list.cycle.active {
+		if session != nil && session.term != nil && session.term.takeOutput != nil {
+			session.term.takeOutput()
+		}
+		drained = true
+		list = state.completion.list
+		if !list.active {
+			return
+		}
 		send := list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend
 		if !send {
 			// Tab has already put a row on the line: a click replaces that row
@@ -1779,19 +1785,29 @@ func (state *State) acceptCompletion(session *Session) {
 		// A send row has no text of its own: the ordinary acceptance below
 		// clears the line and opens the quick command flow.
 	}
+	selected := list.selected
+	hasCandidate := selected >= 0 && selected < len(list.candidates)
+	var candidate completion.Candidate
+	if hasCandidate {
+		candidate = list.candidates[selected]
+	}
+	snapshot := list.suggestionSnapshot
+	auto := list.auto
+	if !drained && session != nil && session.term != nil && session.term.takeOutput != nil {
+		session.term.takeOutput()
+	}
 	state.closeCompletionList()
 	// Revalidating drains output, and that pump may try to open the automatic
 	// menu again for a line that has not changed yet.
 	state.completion.accepting = true
 	defer func() { state.completion.accepting = false }()
-	if !list.active || list.selected < 0 || list.selected >= len(list.candidates) {
+	if !hasCandidate {
 		return
 	}
-	session = state.suggestionOwner(list.suggestionSnapshot)
+	session = state.suggestionOwner(snapshot)
 	if session == nil || !state.completionEligible(session) {
 		return
 	}
-	candidate := list.candidates[list.selected]
 	switch {
 	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
@@ -1816,7 +1832,7 @@ func (state *State) acceptCompletion(session *Session) {
 	default:
 		state.sendSuggestion(session, candidate.Insert, candidate.FromCatalog)
 	}
-	state.completionHold(session, list.auto)
+	state.completionHold(session, auto)
 }
 
 // completionHold keeps an automatic list from reopening on the echo of an
