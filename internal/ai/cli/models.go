@@ -55,7 +55,10 @@ func discoverModels(parent context.Context, kind string, c command) (result []ll
 		return nil, ctx.Err()
 	}
 	result = []llm.ModelInfo{{ID: "default"}}
-	if err != nil && !errors.Is(err, errModelsUnsupported) {
+	if errors.Is(err, ErrModelsUnsupported) {
+		return result, err // fallback, not an authoritative catalog
+	}
+	if err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{"default": true}
@@ -94,7 +97,7 @@ func codexCatalogModels(ctx context.Context, c command) ([]llm.ModelInfo, error)
 		return nil, err
 	}
 	if !helpHasCommand(help, "app-server") {
-		return nil, errModelsUnsupported
+		return nil, ErrModelsUnsupported
 	}
 	return codexModels(ctx, c)
 }
@@ -146,7 +149,7 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 		return nil, err
 	}
 	if !helpFlags(help)["--input-format"] {
-		return nil, errModelsUnsupported
+		return nil, ErrModelsUnsupported
 	}
 	c, err = modelSessionSettings(ctx, store.KindClaudeCLI, c)
 	if err != nil {
@@ -179,7 +182,7 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 			return false, errModelDiscovery
 		}
 		if response.Response.Response.Models == nil {
-			return false, errModelsUnsupported
+			return false, ErrModelsUnsupported
 		}
 		for _, model := range response.Response.Response.Models {
 			names = append(names, model.Value)
@@ -228,12 +231,12 @@ func piModels(ctx context.Context, c command) ([]string, error) {
 		}
 		if !response.Success {
 			if strings.HasPrefix(strings.ToLower(response.Error), "unknown command:") {
-				return false, errModelsUnsupported
+				return false, ErrModelsUnsupported
 			}
 			return false, errModelDiscovery
 		}
 		if response.Data.Models == nil {
-			return false, errModelsUnsupported
+			return false, ErrModelsUnsupported
 		}
 		for _, model := range response.Data.Models {
 			if validModelID(model.Provider) && validModelID(model.ID) {
@@ -251,7 +254,7 @@ func qoderModels(ctx context.Context, c command) ([]string, error) {
 		return nil, err
 	}
 	if !helpFlags(help)["--list-models"] {
-		return nil, errModelsUnsupported
+		return nil, ErrModelsUnsupported
 	}
 	c, err = modelSessionSettings(ctx, store.KindQoderCLI, c)
 	if err != nil {

@@ -10,7 +10,9 @@ import (
 )
 
 var errModelDiscovery = ErrModelDiscovery
-var errModelsUnsupported = errors.New("cli: model_discovery_unsupported")
+
+// ErrModelsUnsupported means the installed CLI cannot provide a complete catalog.
+var ErrModelsUnsupported = errors.New("cli: model_discovery_unsupported")
 
 // queryModelProtocol exchanges metadata only. It never sends a prompt, starts a
 // thread or exposes tools. On success as well as failure, the private process

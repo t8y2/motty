@@ -28,7 +28,7 @@ func openCodeCatalogModels(parent context.Context, c command) ([]llm.ModelInfo, 
 		return nil, err
 	}
 	if !helpHasCommand(help, "models") {
-		return nil, errModelsUnsupported
+		return nil, ErrModelsUnsupported
 	}
 	if _, err := modelHelp(ctx, c, "models", "--help"); err != nil {
 		return nil, err

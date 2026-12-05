@@ -67,7 +67,7 @@ func codexModels(parent context.Context, c command) ([]llm.ModelInfo, error) {
 	if parent.Err() != nil {
 		return nil, parent.Err()
 	}
-	if errors.Is(err, errModelsUnsupported) {
+	if errors.Is(err, ErrModelsUnsupported) {
 		return nil, err
 	}
 	if err != nil {
@@ -106,7 +106,7 @@ func readCodexModels(stdin io.Writer, stdout io.Reader) ([]llm.ModelInfo, error)
 				Code int `json:"code"`
 			}
 			if json.Unmarshal(reply.Error, &rpcError) == nil && rpcError.Code == -32601 {
-				return nil, errModelsUnsupported
+				return nil, ErrModelsUnsupported
 			}
 		}
 		if len(reply.Result) == 0 || len(reply.Error) > 0 {

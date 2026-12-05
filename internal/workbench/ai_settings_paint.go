@@ -383,6 +383,8 @@ func (state *State) aiModelsStatus() (string, bool) {
 		return cfg.modelErr, true
 	case cfg.fetched && cfg.fetchErr != "":
 		return fmt.Sprintf(m.ModelsFailedFmt, cfg.fetchErr), true
+	case cfg.fetched && cfg.fetchUnsupported:
+		return m.CLIModelsUnsupported, false
 	case cfg.fetched:
 		if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) && provider.Kind != store.KindCodexCLI {
 			if cfg.fetchCount > 0 {

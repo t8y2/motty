@@ -1781,6 +1781,7 @@ var chineseAISettings = AISettingsMessages{
 	CLIFormDescription:       "使用本机已安装的 CLI，沿用其平台与凭据配置；官方登录可选，Motty 不复制凭据。",
 	CLIDefaultModel:          "CLI 默认模型",
 	CLIModelsNote:            "CLI 未返回具体模型。可沿用默认设置或手动添加；尚未验证调用权限。",
+	CLIModelsUnsupported:     "当前 CLI 不支持发现模型。已保留原有模型，仍可沿用默认设置或手动添加。",
 	CLIModelsFetchedFmt:      "从 CLI 读取到 %d 个模型；尚未验证调用权限。",
 	CLIErrModels:             "无法读取 CLI 模型列表。已保留原有模型，可重试、沿用默认设置或手动添加。",
 	CLIModelsCheck:           "刷新模型",
