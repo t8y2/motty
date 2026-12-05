@@ -11,6 +11,7 @@ import (
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/cmdhistory"
 	"motty/internal/shellkind"
 )
 
@@ -227,6 +228,9 @@ func (t *terminal) execPromptReady() bool {
 	if t.settledIntegratedPrompt() {
 		return true
 	}
+	if t.settledClearPrompt() {
+		return true
+	}
 	// Lines the user submitted to a child shell (a sudo password, the commands
 	// typed in it) are never reported by the outer one, so while the child runs
 	// the count only grows. A line still queued for the child would be read and
@@ -293,17 +297,114 @@ func (t *terminal) settledIntegratedPrompt() bool {
 	return t.screen.InputEmpty()
 }
 
-// releaseSettledInput drops the input debt settledIntegratedPrompt proved
-// stale, so the input about to be sent is counted from a clean prompt and the
-// next prompt end restores promptReady. It returns what it released, so a
-// write the shell refuses can put it back.
-func (t *terminal) releaseSettledInput() (dirty bool, lines int) {
-	if t.promptIdle() || (!t.promptDirty && t.submittedLines == 0) || !t.settledIntegratedPrompt() {
-		return false, 0
+// cleanPromptBeforeClear records whether p is a standalone Ctrl-L (0x0c) sent
+// from an already-clean empty prompt, together with the trimmed prompt text up
+// to the cursor when non-empty. Shells whose Ctrl-L redraw does not emit
+// OSC 133 A/B (PowerShell's PSReadLine, Zsh themes that emit 133;B only in
+// zle-line-init, or an unintegrated child shell) can then recover prompt
+// readiness via settledClearPrompt once the redraw settles at the same prompt.
+func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, prevClearOnly bool, prevClearPrompt string) (string, bool) {
+	if len(p) != 1 || p[0] != 12 {
+		return "", false
 	}
-	dirty, lines = t.promptDirty, t.submittedLines
-	t.promptDirty, t.submittedLines = false, 0
-	return dirty, lines
+	if prevClearOnly && prevClearPrompt != "" {
+		return prevClearPrompt, true
+	}
+	if t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return "", false
+	}
+	tokenEmpty := !t.execInputPending && !t.commandActive && t.screen.InputEmpty() &&
+		(t.submittedLines == 0 || (t.commandReporting && t.promptStarted && t.inputLine))
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return "", tokenEmpty
+	}
+	prompt := strings.TrimSpace(before)
+	if prompt == "" || strings.TrimSpace(full) != prompt || cmdhistory.PasswordPrompt(full) {
+		return "", tokenEmpty
+	}
+	if tokenEmpty || (!t.promptDirty && t.promptIdle()) || wasSettledClear {
+		return prompt, true
+	}
+	if !t.inputGuard.active && !t.promptDirty &&
+		(t.submittedLines == 0 || t.commandActive) &&
+		t.execQuiet(false) && familiarShellPrompt.MatchString(prompt) {
+		return prompt, true
+	}
+	return "", false
+}
+
+// settledClearPrompt reports whether the terminal is sitting quietly at the
+// same clean, empty prompt after a standalone Ctrl-L screen clear whose line
+// editor redrew the prompt without emitting OSC 133 A/B markers.
+func (t *terminal) settledClearPrompt() bool {
+	if !t.execInputClearOnly || t.execClearPrompt == "" {
+		return false
+	}
+	if t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
+		!t.execQuiet(false) {
+		return false
+	}
+	if (!t.folderIntegrationSeen || t.commandReporting) &&
+		t.submittedLines != 0 && !t.commandActive && !(t.commandReporting && t.promptStarted && t.inputLine) {
+		return false
+	}
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	return prompt == t.execClearPrompt && strings.TrimSpace(full) == prompt && !cmdhistory.PasswordPrompt(full)
+}
+
+type settledInputDebt struct {
+	dirty       bool
+	lines       int
+	clearOnly   bool
+	clearPrompt string
+}
+
+// releaseSettledInput drops the input debt settledIntegratedPrompt or
+// settledClearPrompt proved stale, so the input about to be sent is counted
+// from a clean prompt and the next prompt end restores promptReady. It returns
+// what it released, so a write the shell refuses can put it back.
+func (t *terminal) releaseSettledInput() settledInputDebt {
+	if t.promptIdle() {
+		return settledInputDebt{}
+	}
+	if (t.promptDirty || t.submittedLines != 0) && t.settledIntegratedPrompt() {
+		debt := settledInputDebt{
+			dirty:       t.promptDirty,
+			lines:       t.submittedLines,
+			clearOnly:   t.execInputClearOnly,
+			clearPrompt: t.execClearPrompt,
+		}
+		t.promptDirty, t.submittedLines = false, 0
+		t.execInputClearOnly, t.execClearPrompt = false, ""
+		return debt
+	}
+	if t.settledClearPrompt() {
+		debt := settledInputDebt{
+			dirty:       t.promptDirty,
+			clearOnly:   t.execInputClearOnly,
+			clearPrompt: t.execClearPrompt,
+		}
+		t.promptDirty = false
+		t.execInputClearOnly, t.execClearPrompt = false, ""
+		return debt
+	}
+	return settledInputDebt{}
+}
+
+func (t *terminal) restoreSettledInput(debt settledInputDebt) {
+	t.promptDirty = t.promptDirty || debt.dirty
+	t.submittedLines += debt.lines
+	if debt.clearOnly && !t.execInputClearOnly {
+		t.execInputClearOnly = true
+		t.execClearPrompt = debt.clearPrompt
+	}
 }
 
 // cursorLine is the number of the screen line the cursor is on, in the numbering
@@ -333,10 +434,9 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	// sendAssistant records this command so the next OSC 133 B marker restores
 	// promptReady cleanly. A child shell's screen proof releases nothing: the
 	// outer shell settles that count once the child has exited.
-	staleDirty, staleLines := t.releaseSettledInput()
+	staleDebt := t.releaseSettledInput()
 	if !t.sendAssistant(p) {
-		t.promptDirty = t.promptDirty || staleDirty
-		t.submittedLines += staleLines
+		t.restoreSettledInput(staleDebt)
 		if line != 0 {
 			delete(t.aiRows, line)
 		}
