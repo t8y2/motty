@@ -126,12 +126,15 @@ func (state *State) pumpSFTPConnections() {
 		}
 		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
+			w.reveal()
 			state.rememberSecret(s)
 			if w.view.worker == nil && w.view.lfolder.path == "" {
 				w.startBrowser()
 			} else if w.boundConn != s.conn || w.view.worker == nil {
 				w.reconnectBrowser(s)
 			}
+		} else if s.phase == sshconn.PhaseFailed {
+			w.reveal()
 		}
 		w.view.invalidateDetached()
 	}
