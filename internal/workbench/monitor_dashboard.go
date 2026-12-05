@@ -246,7 +246,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.phase = sshconn.PhaseConnecting
 	v.version = 0
 	v.answered = 0
-	v.otpSent = false
+	v.otpSent = nil
 	v.attempt = 0
 	v.questions = nil
 	v.err = nil

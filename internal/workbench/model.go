@@ -437,9 +437,8 @@ type Session struct {
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64
-	// otpSent is set once a one-time code was typed for this connection, so a
-	// refused one is never sent again by itself.
-	otpSent   bool
+	// Track each hop separately so a refused code is never sent again by itself.
+	otpSent   map[otpEndpoint]bool
 	busy      bool
 	tone      tone
 	hostKey   sshconn.HostKeyInfo

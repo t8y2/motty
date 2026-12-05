@@ -185,7 +185,7 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 			state.passwordFields[index].Insert(value)
 		}
 	}
-	if index := otpQuestionIndex(state.passwordQuestions); index >= 0 && !session.otpSent {
+	if index := otpQuestionIndex(state.passwordQuestions); index >= 0 && !session.hasSentOTP(session.endpoint, session.role) {
 		value, found, err := vaultFile.Get(state.otpSecretName(session))
 		if err != nil || !found {
 			return
@@ -274,7 +274,7 @@ func (state *State) submitPassword() {
 	}
 	if otpQuestionIndex(state.passwordQuestions) >= 0 || isCombinedOTPQuestion(state.passwordQuestions) {
 		// A refused code is the user's to retype, not one to refill.
-		session.otpSent = true
+		session.recordOTPSent()
 	}
 	state.answered(session)
 }

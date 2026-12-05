@@ -194,6 +194,25 @@ const (
 	autofillSent
 )
 
+type otpEndpoint struct {
+	endpoint sshconn.Endpoint
+	role     sshconn.EndpointRole
+}
+
+func (session *Session) hasSentOTP(endpoint sshconn.Endpoint, role sshconn.EndpointRole) bool {
+	if endpoint.Host == "" {
+		endpoint, role = session.endpoint, session.role
+	}
+	return session.otpSent[otpEndpoint{endpoint, role}]
+}
+
+func (session *Session) recordOTPSent() {
+	if session.otpSent == nil {
+		session.otpSent = make(map[otpEndpoint]bool)
+	}
+	session.otpSent[otpEndpoint{session.endpoint, session.role}] = true
+}
+
 // autofill answers a question from the vault when it has the answer. A
 // password a link carried answers the first password question of its own
 // connection and is dropped at once, so it is neither saved nor tried again
@@ -236,7 +255,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		session.conn.SubmitPassword(password)
 		session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
 		if isCombinedOTPQuestion(session.questions) {
-			session.otpSent = true
+			session.recordOTPSent()
 		}
 		// Refusal of a combined answer does not tell us which factor failed.
 		if totpName != "" {
@@ -258,7 +277,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	vaultFile := state.secrets.vault
 	if vaultFile != nil && vaultFile.Len() > 0 && status.Phase == sshconn.PhasePasswordPrompt &&
 		isOTPQuestion(status.Questions) {
-		if session.otpSent {
+		if session.hasSentOTP(status.Endpoint, status.EndpointRole) {
 			return false
 		}
 		_, found, err := vaultFile.Get(hostSecretName(owner, hostOTPPart))
@@ -700,11 +719,11 @@ func (state *State) problemLineC(c ui.C, problem string) {
 }
 
 // autofillOTP answers a question for a one-time code from the account's secret.
-// It does so once per connection: a code the server refused is the user's to
+// It does so once per endpoint: a code the server refused is the user's to
 // retype, not something to send again until the account locks.
 func (state *State) autofillOTP(session *Session) autofillResult {
 	vaultFile := state.secrets.vault
-	if session.otpSent || vaultFile == nil || vaultFile.Len() == 0 {
+	if session.hasSentOTP(session.endpoint, session.role) || vaultFile == nil || vaultFile.Len() == 0 {
 		return autofillNone
 	}
 	name := state.otpSecretName(session)
@@ -718,7 +737,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 		return autofillNone
 	}
 	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
-	session.otpSent = true
+	session.recordOTPSent()
 	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
 	if secret.Kind == otp.HOTP {
 		// The counter moves with every code used, or the next one would repeat.

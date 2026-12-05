@@ -212,6 +212,57 @@ func TestExplicitPasswordPlusOTPUsesBothFactors(t *testing.T) {
 	}
 }
 
+func TestTargetOTPAutofillsAfterCombinedJumpPassword(t *testing.T) {
+	state, world := otpState(t)
+	addTestProxyRoute(t, state)
+	state.Click(hitHosts)
+	state.hosts[1].AppendTOTP = true
+	jump, target := state.hosts[1], state.hosts[0]
+	jumpEndpoint := sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: jump.User}
+	targetEndpoint := sshconn.Endpoint{Host: target.Address, Port: target.Port, User: target.User}
+	jumpPassword := state.passwordSecret(target, jumpEndpoint, sshconn.EndpointProxyJump)
+	const targetSeed, targetCode = "JBSWY3DPEHPK3PXP", "996554"
+	for name, value := range map[string]string{
+		jumpPassword:    "jump-password",
+		otpName(jump):   testOTPSeed,
+		otpName(target): targetSeed,
+	} {
+		if err := state.secrets.vault.Set(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn := connect(t, state, world)
+	conn.set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Endpoint, status.EndpointRole = jumpEndpoint, sshconn.EndpointProxyJump
+		status.Questions = []sshconn.Question{{Text: "Password + OTP:", Secret: true}}
+	})
+	state.Wake()
+	if state.modal != modalNone || len(conn.passwords) != 1 || conn.passwords[0] != "jump-password"+testOTPCode {
+		t.Fatal("the jump host did not receive its combined password and code")
+	}
+
+	conn.set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Endpoint, status.EndpointRole = targetEndpoint, sshconn.EndpointTarget
+		status.Questions = []sshconn.Question{{Text: "Verification code:", Secret: true}}
+	})
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	if !state.canAutofill(session, conn.Status()) {
+		t.Error("restore should recognize the target host's independent OTP challenge")
+	}
+	state.Wake()
+	if state.modal != modalNone || len(conn.passwords) != 2 || conn.passwords[1] != targetCode {
+		t.Fatal("the target host did not receive its own code")
+	}
+
+	conn.set(func(status *sshconn.Status) { status.Attempt++ })
+	state.Wake()
+	if state.canAutofill(session, conn.Status()) || state.modal != modalPassword || len(conn.passwords) != 2 {
+		t.Fatal("a rejected target code was automatically sent again")
+	}
+}
+
 func TestSharedCredentialAndSplitUseFreshCodesForCombinedPrompts(t *testing.T) {
 	state, world := otpState(t)
 	addCredentialWithUser(t, state, "Shared login", "deploy", "shared-base")
@@ -315,7 +366,7 @@ func TestLinkPasswordAnswersExplicitPasswordPlusOTPOnce(t *testing.T) {
 	if state.autofill(session) != autofillSent || len(conn.passwords) != 1 || conn.passwords[0] != "from-link"+testOTPCode {
 		t.Fatal("the password carried by the link was not combined with the code")
 	}
-	if session.host.linkPassword != "" || session.filledSecret != "" || !session.otpSent {
+	if session.host.linkPassword != "" || session.filledSecret != "" || !session.hasSentOTP(session.endpoint, session.role) {
 		t.Fatal("the link password or one-time code remained available for reuse")
 	}
 }
