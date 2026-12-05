@@ -465,6 +465,17 @@ func (state *State) paintGridWithID(canvas *gfx.Canvas, session *Session, geomet
 	state.paintGridBody(canvas, session, geometry, id, sensitive, terminalGridFocused(canvas, session, canvas.Focused() == id), true)
 }
 
+// cacheLogicalLine returns the screen rows that form one logical line for the
+// row cache's wrapped-link highlight. A folded display row is not a screen view
+// row, so its logical group cannot be taken from logicalView; folding also
+// replaces the whole row with a summary, where link highlighting is moot.
+func (t *terminal) cacheLogicalLine(row int) []term.Row {
+	if len(t.display) != 0 {
+		return nil
+	}
+	return t.presentedLogicalLine(row)
+}
+
 func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry terminalGeometry, id gfx.ID, sensitive, focused, declareHit bool) {
 	t := session.term
 	look := state.termPal
@@ -474,8 +485,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	inactive := state.paneIsInactive(session.ID)
 	t.expireSync()
 	cols, rows := t.presentedSize()
+	t.buildDisplayMap(rows)
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
+	cursor.Y = t.displayCursorRow(cursor)
 	composing := t.preedit.Composing
 	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
@@ -519,6 +532,13 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
 	// The strip is empty on the alternate screen, whose program owns the grid.
 	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen()
+	if alt := t.screen.Modes().AltScreen; alt != t.blockAlt {
+		t.blockAlt = alt
+		if !alt {
+			state.remapBlocks(session)
+		}
+	}
+	blocksShown := t.blocksEnabled && !sensitive && !t.presentedAltScreen() && t.sync == nil && len(t.blocks) > 0
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
@@ -564,7 +584,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block {
 			cursorCol = caretX
 		}
-		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+		predictedRow = t.cache.predictedRow(t.displayRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
 	}
 	lastGutterRow := min(cursor.Y, rows-1)
 	for row := 0; row < rows; row++ {
@@ -572,31 +592,34 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block && row == cursor.Y {
 			column = caretX
 		}
-		line := t.presentedRow(row)
+		line := t.displayRow(row)
+		lineNumber := t.displayLine(row)
 		if gutterShown && row > lastGutterRow && rowHasGutterContent(line) {
 			lastGutterRow = row
 		}
 		t.rowIDs[row] = line.ID
+		_, _, folded := t.displayFold(row)
 		var entry *rowEntry
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.cacheLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
-		for _, span := range entry.spans {
-			// Viva snaps each rectangle to the device pixel grid (Fill), the
-			// same edge the cell glyphs and runs are placed on. Rounding to a
-			// half point here first makes the two disagree at fractional scales.
-			from := geometry.left + float32(span.from)*cellWidth
-			to := geometry.left + float32(span.to)*cellWidth
-			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
+		if !folded {
+			// A folded row is the summary, not its old first output line: its
+			// ANSI background spans must not show through the summary.
+			for _, span := range entry.spans {
+				from := geometry.left + float32(span.from)*cellWidth
+				to := geometry.left + float32(span.to)*cellWidth
+				canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
+			}
 		}
-		if finding {
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.screen.ViewLine(row), firstMatch, findInk, findBackground, cellSpan{})
-		} else if len(selectionMatches) > 0 {
-			from, to, _ := t.selection.span(t.screen.LineNumber(row), line, cols)
-			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.screen.ViewLine(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
+		if finding && !folded {
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.displayIndex(row), firstMatch, findInk, findBackground, cellSpan{})
+		} else if !folded && len(selectionMatches) > 0 {
+			from, to, _ := t.selection.span(lineNumber, line, cols)
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.displayIndex(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
@@ -613,25 +636,35 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if block && row == cursor.Y {
 			column = caretX
 		}
+		line := t.displayRow(row)
+		lineNumber := t.displayLine(row)
 		var entry *rowEntry
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.cacheLogicalLine(row))
 		}
+		fold, hidden, folded := t.displayFold(row)
 		y := geometry.top + float32(row)*cellHeight
-		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
+		if blocksShown {
+			state.paintBlockRow(canvas, session, geometry, lineNumber, row, cellHeight, cellWidth)
+		}
+		if !folded {
+			if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
+				canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
+			}
 		}
 		if gutterShown && row <= lastGutterRow {
 			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
-		if !t.presentedAltScreen() && row <= cursor.Y {
+		if !folded && !t.presentedAltScreen() && row <= cursor.Y {
 			if _, ok := t.aiRows[t.rowIDs[row]]; ok {
 				state.paintAIMarking(canvas, geometry, y, cellHeight)
 			}
 		}
-		if len(entry.runs) > 0 {
+		if folded {
+			state.paintFoldSummary(canvas, session, geometry, fold, &t.blocks[fold], hidden, y)
+		} else if len(entry.runs) > 0 {
 			last := entry.runs[len(entry.runs)-1]
 			rowCols := min(int(last.Column+last.Cells)+1, cols)
 			rowWidth := min(float32(math.Ceil(float64(float32(rowCols)*cellWidth)))+1, labelWidth)
@@ -641,15 +674,15 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.displayIndex(row), cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
 			}
 			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
 		}
-		if t.sync == nil {
-			state.paintTerminalLink(canvas, t, geometry, row)
+		if t.sync == nil && !folded {
+			state.paintTerminalLink(canvas, t, geometry, row, t.displayIndex(row))
 		}
 	}
 	if gutterShown {
@@ -689,6 +722,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		x := geometry.left + float32(covered.from)*cellWidth
 		y := geometry.top + float32(cursor.Y)*cellHeight
 		canvas.Fill(gfx.Rect{X: x, Y: y, Width: float32(covered.to-covered.from) * cellWidth, Height: cellHeight}, pal.terminal)
+	}
+	if blocksShown {
+		state.paintBlockToolbar(canvas, session, geometry, rows, cellHeight)
 	}
 	var hintRect gfx.Rect
 	hintShown := false

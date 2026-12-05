@@ -543,6 +543,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(messages.Tools.ContainerPreferBash, messages.Tools.ContainerPreferBashHint, state.containerPreferBash, hitSettingsContainerBash)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
+			page.toggleRow(state.messages.Blocks.SettingsRow, state.messages.Blocks.SettingsDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
 		})
 		state.paintSchemeSettings(page)
 		state.paintHighlightSettings(page)
