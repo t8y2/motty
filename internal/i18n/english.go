@@ -1854,8 +1854,11 @@ var englishAISettings = AISettingsMessages{
 	CLIPathNotFound:          "Executable not found. Install it or enter its path.",
 	CLIFormDescription:       "Use an installed local CLI and its existing provider credentials. Official sign-in is optional; Motty never copies credentials.",
 	CLIDefaultModel:          "CLI default model",
-	CLIModelsNote:            "Default/manual CLI models are configured locally, not remotely verified.",
-	CLIModelsCheck:           "Check CLI",
+	CLIModelsNote:            "The CLI returned no model IDs. Use its default or add an ID manually; inference access is unverified.",
+	CLIModelsUnsupported:     "This CLI does not support model discovery. Saved models are kept; you can still use its default or enter an ID manually.",
+	CLIModelsFetchedFmt:      "%d models read from the CLI; inference access is unverified.",
+	CLIErrModels:             "Could not read the CLI model list. Your saved models are kept; retry or use the default/manual model.",
+	CLIModelsCheck:           "Refresh models",
 	CodexModelsRefresh:       "Refresh models",
 	CodexModelsUnavailable:   "Codex could not list models. Check the CLI version and configuration, then retry.",
 

@@ -1854,8 +1854,11 @@ var traditionalAISettings = AISettingsMessages{
 	CLIPathNotFound:          "未找到可執行檔案，請安裝或手動填寫路徑。",
 	CLIFormDescription:       "使用本機已安裝的 CLI，沿用其平台與認證資訊設定；官方登入可選，Motty 不複製認證資訊。",
 	CLIDefaultModel:          "CLI 預設模型",
-	CLIModelsNote:            "預設和手動 CLI 模型為本機設定，尚未做遠端驗證。",
-	CLIModelsCheck:           "檢查 CLI",
+	CLIModelsNote:            "CLI 未回傳具體模型。可沿用預設設定或手動新增；尚未驗證呼叫權限。",
+	CLIModelsUnsupported:     "目前的 CLI 不支援探索模型。已保留原有模型，仍可沿用預設設定或手動新增。",
+	CLIModelsFetchedFmt:      "從 CLI 讀取到 %d 個模型；尚未驗證呼叫權限。",
+	CLIErrModels:             "無法讀取 CLI 模型清單。已保留原有模型，可重試、沿用預設設定或手動新增。",
+	CLIModelsCheck:           "重新整理模型",
 	CodexModelsRefresh:       "重新整理模型",
 	CodexModelsUnavailable:   "Codex 無法傳回模型清單。請檢查 CLI 版本和設定後再試。",
 
