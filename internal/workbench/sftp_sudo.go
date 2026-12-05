@@ -21,6 +21,7 @@ var (
 type sudoSFTPDialog struct {
 	sessionID   uint32
 	window      *sftpWindow
+	conn        Connection
 	password    text.Editor
 	field       ui.Field
 	row         ui.FormFieldState
@@ -69,12 +70,17 @@ func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
 		state.showActionError(state.messages.SFTPSudoEnable, state.messages.SFTPUnavailable)
 		return
 	}
-	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID}
+	if view.detached != nil && view.detached.window != nil {
+		w := view.detached
+		w.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, window: w, conn: session.conn}
+		w.sudoSFTPOpen = true
+		w.cancelDrag()
+		w.invalidate()
+		return
+	}
+	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, conn: session.conn}
 	if view.detached != nil {
 		state.sudoSFTP.window = view.detached
-		if state.options.Raise != nil {
-			state.options.Raise()
-		}
 	}
 	state.modal = modalSudoSFTP
 }
@@ -86,6 +92,7 @@ func (state *State) submitSudoSFTP() {
 	commands, returnTools := state.sudoSFTP.commands, state.sudoSFTP.returnTools
 	dashboard, logs := state.sudoSFTP.dashboard, state.sudoSFTP.logs
 	window := state.sudoSFTP.window
+	conn := state.sudoSFTP.conn
 	state.closeModal()
 	if commands {
 		if dashboard {
@@ -118,12 +125,12 @@ func (state *State) submitSudoSFTP() {
 		return
 	}
 	if window != nil {
-		if !window.closed {
+		if !window.closed && (conn == nil || window.session.conn == conn) {
 			state.toggleSudoSFTPWithPassword(&window.session, password)
 		}
 		return
 	}
-	if ok && session.files != nil {
+	if ok && session.files != nil && (conn == nil || session.conn == conn) {
 		state.toggleSudoSFTPWithPassword(session, password)
 	}
 }
@@ -241,7 +248,55 @@ func (state *State) declareSudoSFTPDialog(c ui.C) {
 	state.declareStyledSudoDialog(c, &state.sudoSFTP)
 }
 
+func (w *sftpWindow) closeSudoSFTP() {
+	w.sudoSFTP = sudoSFTPDialog{}
+	w.sudoSFTPOpen = false
+}
+
+func (w *sftpWindow) clearPendingSudoSFTP() {
+	w.closeSudoSFTP()
+	if w.owner != nil && w.owner.modal == modalSudoSFTP && w.owner.sudoSFTP.window == w {
+		w.owner.closeModal()
+	}
+}
+
+func (w *sftpWindow) cancelSudoSFTP() {
+	if !w.sudoSFTPOpen {
+		return
+	}
+	w.closeSudoSFTP()
+	w.invalidate()
+}
+
+func (w *sftpWindow) submitSudoSFTP() {
+	if !w.sudoSFTPOpen {
+		return
+	}
+	password := w.sudoSFTP.password.String()
+	conn := w.sudoSFTP.conn
+	w.closeSudoSFTP()
+	if !w.closed && (conn == nil || w.session.conn == conn) {
+		w.owner.toggleSudoSFTPWithPassword(&w.session, password)
+	}
+	w.invalidate()
+}
+
+func (w *sftpWindow) clickSudoSFTP(id gfx.ID) {
+	switch id {
+	case hitSudoSFTPEnable:
+		w.submitSudoSFTP()
+	case hitSudoSFTPCancel, hitSudoSFTPDismiss:
+		w.cancelSudoSFTP()
+	}
+}
+
 func (state *State) declareStyledSudoDialog(c ui.C, dialogState *sudoSFTPDialog) {
+	state.declareStyledSudoDialogActions(c, dialogState, state.submitSudoSFTP, func() {
+		state.clickSudoSFTP(hitSudoSFTPCancel)
+	})
+}
+
+func (state *State) declareStyledSudoDialogActions(c ui.C, dialogState *sudoSFTPDialog, onSubmit, onCancel func()) {
 	m := state.messages
 	rp := state.remoteColors()
 	title, hint := m.SFTPSudoTitle, m.SFTPSudoHint
@@ -277,14 +332,14 @@ func (state *State) declareStyledSudoDialog(c ui.C, dialogState *sudoSFTPDialog)
 	})
 	dialog.Footer(func() {
 		if ui.Button(c, m.Cancel).Outline().Small().Shrink(0).Clicked() {
-			c.After(func() { state.clickSudoSFTP(hitSudoSFTPCancel) })
+			c.After(onCancel)
 		}
 		if ui.Button(c, m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
 			Hit(hitSudoSFTPEnable, m.SudoConfirmEnable).Clicked() {
-			c.After(func() { state.submitSudoSFTP() })
+			c.After(onSubmit)
 		}
 	})
 	if dialog.Dismissed() {
-		c.After(func() { state.clickSudoSFTP(hitSudoSFTPCancel) })
+		c.After(onCancel)
 	}
 }
