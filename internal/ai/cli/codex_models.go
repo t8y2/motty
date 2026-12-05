@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/store"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,7 +28,17 @@ func codexModels(parent context.Context, c command) ([]llm.ModelInfo, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	args := withOverrides(append(c.args, "app-server", "--listen", "stdio://"), codexControls)
+	foreign, err := foreignMCP(ctx, store.KindCodexCLI, c, dir)
+	if err != nil {
+		return nil, err
+	}
+	overrides := append([]string{}, codexControls...)
+	entries := make([]string, 0, len(foreign))
+	for _, name := range foreign {
+		entries = append(entries, strconv.Quote(name)+"={enabled=false}")
+	}
+	overrides = append(overrides, "mcp_servers={"+strings.Join(entries, ",")+"}")
+	args := withOverrides(append(append([]string{}, c.args...), "app-server", "--listen", "stdio://"), overrides)
 	cmd := exec.CommandContext(ctx, c.program, args...)
 	cmd.Dir = dir
 	cmd.Env = processEnv(c.env)
@@ -54,6 +66,9 @@ func codexModels(parent context.Context, c command) ([]llm.ModelInfo, error) {
 	models, err := readCodexModels(stdin, io.LimitReader(stdout, maxOutput))
 	if parent.Err() != nil {
 		return nil, parent.Err()
+	}
+	if errors.Is(err, ErrModelsUnsupported) {
+		return nil, err
 	}
 	if err != nil {
 		return nil, ErrModelDiscovery
@@ -85,6 +100,14 @@ func readCodexModels(stdin io.Writer, stdout io.Reader) ([]llm.ModelInfo, error)
 		}
 		if reply.ID == nil || *reply.ID != id {
 			continue
+		}
+		if id > 1 && len(reply.Error) > 0 {
+			var rpcError struct {
+				Code int `json:"code"`
+			}
+			if json.Unmarshal(reply.Error, &rpcError) == nil && rpcError.Code == -32601 {
+				return nil, ErrModelsUnsupported
+			}
 		}
 		if len(reply.Result) == 0 || len(reply.Error) > 0 {
 			return nil, errors.New("Codex model catalog request failed")

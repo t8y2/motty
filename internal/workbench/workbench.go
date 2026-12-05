@@ -413,10 +413,16 @@ var (
 
 const ()
 
-// TitlebarHeight is the height of the window bar the workbench paints under the
-// traffic lights. The window gives it to the platform as the custom titlebar
-// strip, so the lights are centered in it and dragging it moves the window.
+// TitlebarHeight is the height of the main window's bar: the strip the
+// workbench paints under the traffic lights, with room for its tabs. The window
+// gives it to the platform as the custom titlebar strip, so the lights are
+// centered in it and dragging it moves the window.
 const TitlebarHeight = float32(36)
+
+// standaloneTitlebarHeight is the strip of a detached content window (a file
+// transfer, editor, tools or note window). It follows the platform's own title
+// strip instead of the main window's taller tab bar.
+const standaloneTitlebarHeight = float32(28)
 
 const (
 	windowBarHeight = TitlebarHeight
@@ -574,7 +580,9 @@ type State struct {
 	// terminals and leaves out every page, panel and tool of host management
 	// (see terminal_only.go). It covers the other preferences without changing
 	// them, so turning it off brings the window back as it was.
-	terminalOnly bool
+	terminalOnly     bool
+	appNavigation    appNavigationState
+	rdpFloatingHosts bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
@@ -666,7 +674,7 @@ type State struct {
 	hostActionIDs      []uint32
 	hostGroups         []hostGroup
 	hostSide           hostCatalogSide
-	systemUserHint     systemUserHintCache
+	hostLoginHint      hostDefaultUserHintCache
 	hostsPanel         hostsPanel
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
@@ -712,6 +720,8 @@ type State struct {
 	hostView        hostViewMode
 	hostOrder       hostOrderMode
 	hostOrderMenu   bool
+	hostFields      hostListFields
+	hostFieldsMenu  bool
 	hostOrderButton gfx.Rect
 	hostSort        hostSortState
 	bg              backgroundState
@@ -909,6 +919,8 @@ type State struct {
 	connectionReconnect   reconnectPolicy
 	defaultSSHPort        int
 	sshPortEdit           numberStepperEdit
+	defaultSSHUsername    string
+	sshUsernameField      ui.Field
 	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -2334,7 +2346,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickCopyCredentialConfirmDialog(id)
 		return
 	}
-	if state.clickHostOrder(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
+	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
@@ -2460,6 +2472,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case state.devClick(id):
 		// The development-only component gallery handled it; a release build has
 		// no such page, so this is never its click.
+	case id == hitAppNavigation:
+		state.toggleAppNavigation()
 	case id == hitSettings || id == hitWindowSettings:
 		state.openSettings()
 	case id == hitShortcutClearAll:

@@ -112,7 +112,7 @@ func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
 		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
 		Icon:  AppIcon(), Width: 1100, Height: 780, Tree: &tree,
-		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: TitlebarHeight,
+		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
 		ClearColor: app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1},

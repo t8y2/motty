@@ -729,7 +729,7 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar(c ui.C) {
 		}
 	}
 
-	ui.Row(c).Height(TitlebarHeight).Shrink(0).Background(rp.shell).
+	ui.Row(c).Height(standaloneTitlebarHeight).Shrink(0).Background(rp.shell).
 		PadSides(0, trailing+12, 0, leading+14).
 		Items(ui.Center).Gap(8).MovesWindow().Children(func() {
 		ui.Icon(c, iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)

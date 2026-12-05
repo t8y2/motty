@@ -1985,6 +1985,7 @@ func (c *Client) readDecryptedPDU() (channelID uint16, payload []byte, err error
 // readLicensingPDU reads an MCS Send Data Indication, validates the channel
 // and SEC_LICENSE_PKT flag, and returns the licensing preamble and body data.
 func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
+	earlySessionInfo := 0
 	for {
 		channelID, userData, err := c.readLicensingDataPDU()
 		if err != nil {
@@ -2039,6 +2040,18 @@ func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
 		}
 
 		if hdr.Flags&sec.LicensePkt == 0 {
+			// Some Standard RDP peers send Save Session Info before licensing.
+			// Consume only that notification and still require the license PDU.
+			if hdr.Flags == sec.Encrypt && c.crypto != nil {
+				if earlySessionInfo >= 8 {
+					return lic.Preamble{}, nil, fmt.Errorf("%w: too many early session notifications", ErrLicensingFailed)
+				}
+				if err := c.processEarlyLicensingSessionInfo(licData); err != nil {
+					return lic.Preamble{}, nil, fmt.Errorf("%w: expected SEC_LICENSE_PKT flag, got 0x%04X (%v)", ErrLicensingFailed, hdr.Flags, err)
+				}
+				earlySessionInfo++
+				continue
+			}
 			return lic.Preamble{}, nil, fmt.Errorf("%w: expected SEC_LICENSE_PKT flag, got 0x%04X",
 				ErrLicensingFailed, hdr.Flags)
 		}
@@ -2057,6 +2070,32 @@ func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
 
 		return preamble, body, nil
 	}
+}
+
+func (c *Client) processEarlyLicensingSessionInfo(encrypted []byte) error {
+	data, err := c.crypto.Decrypt(encrypted)
+	if err != nil {
+		return errors.New("invalid encrypted message")
+	}
+	share, body, err := pdu.DecodeShareControlHeader(c.logPdu, data)
+	if err != nil || int(share.TotalLength) != len(data) {
+		return errors.New("invalid share header")
+	}
+	if share.PDUType != pdu.TypeData {
+		return fmt.Errorf("share type 0x%02X", share.PDUType)
+	}
+	header, payload, err := pdu.DecodeShareDataHeader(c.logPdu, body)
+	if err != nil {
+		return errors.New("invalid data header")
+	}
+	if header.PDUType2 != pdu.PDUType2SaveSessionInfo {
+		return fmt.Errorf("data type 0x%02X", header.PDUType2)
+	}
+	if header.CompressedType&mppc.FlagCompressed != 0 || len(payload) < 4 || binary.LittleEndian.Uint32(payload) > 3 {
+		return errors.New("unsupported or truncated session info")
+	}
+	c.handleSaveSessionInfo(payload)
+	return nil
 }
 
 // isShareRedirectionPDU reports whether userData begins with a Share Control

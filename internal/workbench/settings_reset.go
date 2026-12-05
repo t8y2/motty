@@ -27,7 +27,7 @@ var (
 		fields: []string{
 			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes",
+			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit
@@ -69,7 +69,7 @@ var (
 		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
-		"connection_timeout_seconds", "default_ssh_port", "connection_keepalive_seconds", "connection_keepalive_off",
+		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser",

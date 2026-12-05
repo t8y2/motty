@@ -359,7 +359,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		MinWidth:       fileWindowMinWidth,
 		MinHeight:      fileWindowMinHeight,
 		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: TitlebarHeight,
+		TitlebarHeight: standaloneTitlebarHeight,
 		ClearColor:     windowClearColor(m.ownerTheme()),
 		Tree:           Tree(),
 		Paint:          m.paint,

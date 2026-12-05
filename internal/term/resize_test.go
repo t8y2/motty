@@ -73,7 +73,9 @@ func TestResizeRejoinsRowsEditedWhileNarrow(t *testing.T) {
 	for _, test := range []struct {
 		name, edit, want string
 	}{
-		{"overwrite", "\rXY", "abcdXYGH"},
+		// Writing a character at the row's first cell starts a new line instead
+		// (see TestResizeDoesNotJoinAProgressLineRewrittenBelowAWrappedRow);
+		// erasing, inserting and deleting inside the continuation keep it.
 		{"erase", "\r\x1b[2K", "abcd"},
 		{"insert", "\r\x1b[@", "abcd EFG"},
 		{"delete", "\r\x1b[P", "abcdFGH"},
@@ -87,6 +89,27 @@ func TestResizeRejoinsRowsEditedWhileNarrow(t *testing.T) {
 			expectText(t, terminal, test.want)
 		})
 	}
+}
+
+// A progress meter such as scp or wget redraws its line in place with a
+// carriage return. A resize that splits that line under it leaves the cursor on
+// the row the split made the continuation, and the program's next update then
+// starts there. The row above must stop continuing into it: keeping the link
+// would splice the old line and the new one together at the next reflow,
+// repeating and shifting text the program had replaced (#2393).
+func TestResizeDoesNotJoinAProgressLineRewrittenBelowAWrappedRow(t *testing.T) {
+	terminal := New(12, 4, 100)
+	feed(terminal, "0123456789AB") // exactly one row, cursor pending at its edge
+	terminal.Resize(8, 4)
+	expectText(t, terminal, "01234567\n89AB")
+	// The update that was in flight for the old width lands on the row the
+	// split left as the continuation, starting at its first cell.
+	feed(terminal, "\rNEW")
+	if terminal.Row(0).Wrapped {
+		t.Fatal("the rewritten continuation row still continues the row above")
+	}
+	terminal.Resize(20, 4)
+	expectText(t, terminal, "01234567\nNEWB")
 }
 
 func TestResizeReflowsHistory(t *testing.T) {

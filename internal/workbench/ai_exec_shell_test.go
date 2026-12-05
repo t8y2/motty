@@ -13,6 +13,7 @@ import (
 	"motty/internal/ai/tools"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
+	"motty/internal/term"
 )
 
 // kindShell is a shell that says which family it is, as real shells do.
@@ -447,25 +448,169 @@ func TestConsoleExecAdvancesDevicePagination(t *testing.T) {
 	}
 }
 
-func TestConsolePromptMovedBetweenViews(t *testing.T) {
-	tests := []struct {
-		before, after string
-		want          bool
-	}{
-		{"<Switch>", "[Switch]", true},
-		{"<Switch>", "[Switch-GigabitEthernet1/0/1]", true},
-		{"[Switch-GigabitEthernet1/0/1]", "[Switch]", true},
-		{"R1#", "R1(config)#", true},
-		{"R1(config-if)#", "R1(config)#", true},
-		{"R1(config)#", "R1(config-router)#", true},
-		{"[admin@MikroTik] >", "[admin@MikroTik] /interface>", true},
-		{"<Switch>", "Switch uptime is 5 weeks", false},
-		{"<Old>", "<New>", false},
-		{"Router#", "Router uptime is 5 weeks", false},
+// A board that prints an asynchronous kernel record after its prompt is still
+// idle at that prompt; the record must not hide it from terminal_exec.
+func TestConsoleExecFindsThePromptAboveKernelLogs(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.shell = kindShell{shell, shellkind.Console}
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+	// printk starts its first record on the prompt's line and continues below.
+	shell.say("[   48.035383] usb 1-1: new high-speed USB device\r\n[   48.035383] usb 1-1: New USB device found\r\n")
+	pumpUntil(t, state, "the kernel records", func() bool { return strings.Contains(screenText(state, 0), "New USB device found") })
+	shell.onWrite = func(p []byte) {
+		shell.say("Switch#" + strings.TrimRight(string(p), "\r\n") + "\r\nVersion 1.0\r\nSwitch#")
 	}
-	for _, tc := range tests {
-		if got := consolePromptMoved(tc.before, tc.after); got != tc.want {
-			t.Errorf("consolePromptMoved(%q, %q) = %v; want %v", tc.before, tc.after, got, tc.want)
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "hostname"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v; want the prompt above the kernel records", exec, err)
+	}
+	result, err := awaitAIExec(t, state, exec, 5*time.Second, nil)
+	if err != nil {
+		t.Fatalf("aiExecWait: %v", err)
+	}
+	if result.TimedOut || !strings.Contains(result.Output, "Version 1.0") {
+		t.Fatalf("result = %+v; want the command's output", result)
+	}
+	if typed := shell.typed(); typed != "hostname\r" {
+		t.Fatalf("typed %q; want the console command and Enter exactly", typed)
+	}
+}
+
+// printk can also land after the prompt that ended a command. The command is
+// done at the prompt above those records, not at the last line on screen.
+func TestConsoleExecEndsAtThePromptAboveKernelLogs(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.shell = kindShell{shell, shellkind.Console}
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "display clock"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	shell.say("display clock\r\n10:04:05\r\nSwitch#\r\n[   52.5] usb 1-1: new device\r\n[   52.6] usb 1-1: found\r\n")
+	result, err := awaitAIExec(t, state, exec, 5*time.Second, nil)
+	if err != nil {
+		t.Fatalf("aiExecWait: %v", err)
+	}
+	if result.TimedOut || !strings.Contains(result.Output, "10:04:05") {
+		t.Fatalf("result = %+v; want the command to return at the prompt above the logs", result)
+	}
+}
+
+// A command can replace the whole environment: reboot the board, then leave it
+// in an initramfs whose prompt shares no text with the old one. The command
+// ends when that new prompt is drawn.
+func TestConsoleExecEndsAtAPromptThatChangedCompletely(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.shell = kindShell{shell, shellkind.Console}
+	shell.say("root@kylin-v10sp1:/#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "kylin-v10sp1") })
+
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "reboot", TimeoutSeconds: 5})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	shell.say("reboot\r\n[    0.000000] Booting Linux on physical CPU 0x0\r\n[    1.234567] initramfs: mounted rootfs\r\nlocalhost:/#")
+	result, err := awaitAIExec(t, state, exec, 5*time.Second, nil)
+	if err != nil {
+		t.Fatalf("aiExecWait: %v", err)
+	}
+	if result.TimedOut || !strings.Contains(result.Output, "Booting Linux") {
+		t.Fatalf("result = %+v; want the command to return at the new prompt", result)
+	}
+}
+
+// A console job has no prompt markers to report; after a stop or a timeout its
+// readiness must come from the screen, or every such job says "unconfirmed".
+func TestConsoleJobReportsReadyFromTheScreen(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	term.shell = kindShell{shell, shellkind.Console}
+	shell.say("Switch#")
+	pumpUntil(t, state, "the console prompt", func() bool { return strings.Contains(screenText(state, 0), "Switch#") })
+
+	job := &aiJob{t: term, state: gate.JobCancelled}
+	if got := job.terminalState(); got != gate.TerminalReady {
+		t.Fatalf("terminal_ready = %q; want ready at the device's prompt", got)
+	}
+	shell.say("\r\nWaiting for a neighbour...\r\n")
+	pumpUntil(t, state, "the device output", func() bool { return strings.Contains(screenText(state, 0), "Waiting for a neighbour") })
+	if got := job.terminalState(); got != gate.TerminalUnconfirmed {
+		t.Fatalf("terminal_ready = %q; want unconfirmed while the screen shows no prompt", got)
+	}
+}
+
+// A device console prompt is recognized by its shape, because a command that
+// reboots the board, enters initramfs or changes the host name leaves a prompt
+// that shares no text with the one before it. Ordinary output, a pager tail and
+// a password question are not prompts.
+func TestConsolePromptShape(t *testing.T) {
+	for _, prompt := range []string{
+		"<switch>", "[switch]", "[switch-GigabitEthernet1/0/1]", "R1#", "R1(config)#",
+		"localhost:/#", "root@kylin-v10sp1:/#", "[admin@MikroTik] >", "asa#", "=>",
+		"#", "$", "%", "user@host:~%", "C:\\Users\\board>",
+	} {
+		if !consolePromptLine(prompt) {
+			t.Errorf("consolePromptLine(%q) = false; want a prompt", prompt)
+		}
+	}
+	for _, line := range []string{
+		"", "GigabitEthernet1/0/1 up up 1000", "[  OK  ]", "[ INFO ]", "Password:",
+		"login:", "Username:", "  ---- More ----", "[   48.035383] usb 1-1: new device",
+		"Switch# show version", " Time Zone(Default Zone Name) : UTC+00:00",
+	} {
+		if consolePromptLine(line) {
+			t.Errorf("consolePromptLine(%q) = true; want an ordinary line", line)
+		}
+	}
+}
+
+// Kernel records carry their time in brackets. Only those lines are skipped
+// when looking for a prompt the device printed asynchronous output after.
+func TestConsoleKernelLogRecords(t *testing.T) {
+	for _, line := range []string{
+		"[   48.035383] usb 1-1: new high-speed USB device",
+		"[0.000000] Booting Linux on physical CPU 0x0",
+		"[ 12.3] x",
+		"  [  1.2] indented",
+	} {
+		if !consoleLogLine(line) {
+			t.Errorf("consoleLogLine(%q) = false; want a kernel record", line)
+		}
+	}
+	for _, line := range []string{
+		"[switch]", "[  OK  ]", "[INFO]", "[]", "[abc]", "[ 12.3", "line [2.3] more",
+	} {
+		if consoleLogLine(line) {
+			t.Errorf("consoleLogLine(%q) = true; want an ordinary line", line)
+		}
+	}
+}
+
+// printk can start a record on the prompt's own line when the prompt was the
+// last thing the device drew.
+func TestConsolePromptFollowedByAKernelRecord(t *testing.T) {
+	for line, want := range map[string]string{
+		"localhost:/# [   48.035383] usb 1-1: new device": "localhost:/#",
+		"[switch][  1.2] log":                             "[switch]",
+	} {
+		if got, ok := consolePromptWithLog(line); !ok || got != want {
+			t.Errorf("consolePromptWithLog(%q) = %q, %v; want %q", line, got, ok, want)
+		}
+	}
+	for _, line := range []string{
+		"GigabitEthernet1/0/1 up up 1000 [  1.2] x",
+		"[  1.2] x",
+		"R1# show version",
+	} {
+		if _, ok := consolePromptWithLog(line); ok {
+			t.Errorf("consolePromptWithLog(%q) found a prompt", line)
 		}
 	}
 }
@@ -1535,5 +1680,23 @@ func TestAssistantExecRefusesUnsafeCtrlL(t *testing.T) {
 				t.Fatalf("%s: command was sent despite unsafe state: %q", tc.name, got)
 			}
 		})
+	}
+}
+
+// The console prompt is read after every output chunk while a command runs, so
+// the scan over records printed after the prompt must stay cheap.
+func BenchmarkConsoleWaitingPrompt(b *testing.B) {
+	screen := term.New(120, 24, 0)
+	screen.Write([]byte("Switch#"))
+	screen.Write([]byte("[   48.035383] usb 1-1: new high-speed USB device number 2 using xhci_hcd\r\n"))
+	for range 3 {
+		screen.Write([]byte("[   48.041767] usb 1-1: New USB device found, idVendor=1d6b, idProduct=0002\r\n"))
+	}
+	t := &terminal{screen: screen}
+	b.ReportAllocs()
+	for b.Loop() {
+		if prompt, _, ok := t.consoleWaitingPrompt(); !ok || prompt != "Switch#" {
+			b.Fatalf("prompt = %q, %v", prompt, ok)
+		}
 	}
 }

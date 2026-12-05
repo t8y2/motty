@@ -59,6 +59,8 @@ type savedState struct {
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
+	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
+	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -94,6 +96,7 @@ type savedState struct {
 	TerminalCursorProgram      bool                    `json:"terminal_cursor_program,omitempty"`
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
+	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	ConnectionKeepAliveSeconds int                     `json:"connection_keepalive_seconds,omitempty"`
 	// ConnectionKeepAliveOff records the user's "off" choice. The interval
 	// above cannot: zero is dropped from the file, so it would be
@@ -269,6 +272,7 @@ type savedState struct {
 	SyncExcluded           []syncCategory   `json:"sync_excluded,omitempty"`
 	HostView               string           `json:"host_view,omitempty"`
 	HostOrder              string           `json:"host_order,omitempty"`
+	HiddenHostFields       []string         `json:"hidden_host_fields,omitempty"`
 	HostSideWidth          float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
@@ -633,6 +637,8 @@ func (state *State) snapshot() savedState {
 		HiddenNav:                  state.hiddenNav.savedKeys(),
 		NavOrder:                   state.navOrderKeys(),
 		TerminalOnly:               state.terminalOnly,
+		HideAppNavigation:          state.appNavigation.hide,
+		RDPFloatingHosts:           state.rdpFloatingHosts,
 		VerticalTabsAutoHide:       state.verticalTabs.autoHide,
 		VerticalTabsGrouping:       state.verticalTabs.grouping,
 		VerticalTabsWidth:          state.verticalTabs.width,
@@ -671,6 +677,7 @@ func (state *State) snapshot() savedState {
 		TerminalCursorProgram:      state.terminalCursorProgram,
 		ConnectionTimeoutSeconds:   int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:             state.defaultSSHPort,
+		DefaultSSHUsername:         state.defaultSSHUsername,
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
@@ -922,6 +929,7 @@ func (state *State) snapshot() savedState {
 	saved.SyncExcluded = state.syncScope.excludedCopy()
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
+	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1230,6 +1238,10 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
 	state.setNavOrder(saved.NavOrder)
 	state.setTerminalOnly(saved.TerminalOnly)
+	if state.appNavigation.hide != saved.HideAppNavigation {
+		state.appNavigation = appNavigationState{hide: saved.HideAppNavigation}
+	}
+	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
@@ -1363,6 +1375,7 @@ func (state *State) restoreShared(saved savedState) {
 		}
 	}
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
+	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
 	if state.hostOrder != hostOrderManual {
@@ -1382,6 +1395,10 @@ func (state *State) restoreShared(saved savedState) {
 	state.defaultSSHPort = saved.DefaultSSHPort
 	if !validSSHPort(state.defaultSSHPort) {
 		state.defaultSSHPort = defaultPort
+	}
+	if username := strings.TrimSpace(saved.DefaultSSHUsername); username != state.defaultSSHUsername {
+		state.defaultSSHUsername = username
+		state.sshUsernameField.SetText(username)
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)

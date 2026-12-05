@@ -167,7 +167,7 @@ func TestRemoteNativeWindowDoesNotBlockTheWorkbenchAndKeepsItsServer(t *testing.
 		if config := host.windows[0].config; config.MinWidth != remoteToolsMinWidth || config.MinHeight != remoteToolsMinHeight {
 			t.Fatalf("remote tools window lost its native size limits: %+v", config)
 		}
-		if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+		if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 			t.Fatalf("remote tools window lost its custom titlebar: %+v", config)
 		}
 		host.until(t, func() bool { return !w.ui.remote.loading })
@@ -175,7 +175,7 @@ func TestRemoteNativeWindowDoesNotBlockTheWorkbenchAndKeepsItsServer(t *testing.
 		w.paint(&canvas, gfx.Size{Width: 1100, Height: 780})
 		movable := false
 		for _, hit := range canvas.Hits() {
-			movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == TitlebarHeight
+			movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == standaloneTitlebarHeight
 		}
 		if !movable {
 			t.Fatal("remote tools titlebar cannot drag the window")
@@ -637,7 +637,7 @@ func TestRemoteNativeWindowResizesWithReachableActionsAndVirtualScroll(t *testin
 				}
 				// In Processes mode the refresh controls remain reachable at every viewport size.
 				refresh, refreshOK := hitByLabelRole(&canvas, state.messages.Tools.RemoteRefresh, gfx.RoleButton)
-				if !refreshOK || refresh.Bounds.Y < TitlebarHeight {
+				if !refreshOK || refresh.Bounds.Y < standaloneTitlebarHeight {
 					t.Fatalf("language %v viewport %+v: refresh missing or overlapped titlebar: %+v", language, size, refresh.Bounds)
 				}
 				if _, ok := hitByLabelRoleLast(&canvas, state.messages.KnownHostsNext, gfx.RoleButton); ok {
@@ -756,7 +756,7 @@ func TestRemoteNativeWindowWheelEndsOutsideTheTable(t *testing.T) {
 		// The titlebar and the footer hold no scroll area: the event reaches the
 		// window's handler from the page's fallback and has to come back.
 		for _, point := range []gfx.Point{
-			{X: size.Width / 2, Y: TitlebarHeight / 2},
+			{X: size.Width / 2, Y: standaloneTitlebarHeight / 2},
 			{X: size.Width / 2, Y: size.Height - 4},
 		} {
 			_ = wheel(gfx.ScrollEvent{X: point.X, Y: point.Y, DeltaY: 120, Viewport: size})

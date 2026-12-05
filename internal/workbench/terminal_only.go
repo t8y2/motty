@@ -205,7 +205,7 @@ func terminalOnlyWindowTool(id gfx.ID) bool {
 // that does not fill the window. The terminal-only window has no pages to list,
 // so it keeps the rail only where the tabs are listed down it.
 func (state *State) navigationRailShown() bool {
-	return !state.terminalOnly || state.verticalTabsInRail()
+	return !state.terminalOnly && !state.appNavigationPagesHidden() || state.verticalTabsInRail()
 }
 
 // navigationRailWidth is the width the sidebar takes from such a page.
@@ -218,5 +218,5 @@ func (state *State) navigationRailWidth() float32 {
 
 // navPageShown reports whether the sidebar has a row for the page.
 func (state *State) navPageShown(page navPage) bool {
-	return !state.terminalOnly && !state.hiddenNav.has(page)
+	return !state.terminalOnly && !state.appNavigationPagesHidden() && !state.hiddenNav.has(page)
 }

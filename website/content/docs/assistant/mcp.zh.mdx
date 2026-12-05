@@ -48,6 +48,7 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 | `list_sessions` | 列出已打开的会话。 |
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
+| `terminal_send` | 不等待提示符，直接向终端发送原始输入：单独的回车、Ctrl-C 或某个按键（仅桌面 HTTP MCP）。 |
 | `terminal_start`、`terminal_poll`、`terminal_stop` | 启动不等待的终端长任务、按偏移读取新增输出、停止任务（仅桌面 HTTP MCP）。 |
 | `tool_output_read` | 分页读取桌面 HTTP MCP 中 `terminal_exec` 被截短的结果，不会重跑命令。 |
 | `sftp_list`、`sftp_read` | 列出并读取远程文件。 |
@@ -112,6 +113,17 @@ ssh 到内网，或者这台机器没有 SFTP 时，文件才能跟着这个 she
 MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job not found”；
 已结束的任务保留 10 分钟。MCP 客户端断开不会终止命令，但新会话无法再取得原
 任务句柄，需要在终端里查看或用 Ctrl-C 结束。Motty 不会自动重放命令。
+
+### 串口与 Telnet 设备控制台
+
+串口和 Telnet 控制台没有可等待的 shell 标记：`terminal_exec` 按原样输入一整行，
+设备的提示符返回时结束。设备在提示符之后异步打印的内核日志不会遮住这个提示符；
+重启进入 initramfs、主机名改变后完全不同的新提示符，也会在屏幕静止片刻后结束
+命令。
+
+U-Boot、登录提示或其他交互提问没有可以等待的提示符，这时用 `terminal_send`
+直接发送原始输入：单独一个回车（`enter`）、Ctrl-C（`data: "\u0003"`）或提示符
+需要的其他按键。它按原样写入字节并立刻返回，审批方式与命令相同。
 
 ## 只支持 stdio 的客户端
 

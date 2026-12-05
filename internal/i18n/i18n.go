@@ -268,6 +268,9 @@ type Messages struct {
 	TrayHintTitle string
 	TrayHintBody  string
 
+	// Optional app navigation and its window-bar button.
+	HideAppNavigation, HideAppNavigationDescription, ShowAppNavigation string
+
 	// Settings workspace.
 	SettingsTitle                          string
 	SettingsDescription                    string
@@ -401,6 +404,8 @@ type Messages struct {
 	SettingsConnectionTimeout              string
 	SettingsDefaultSSHPort                 string
 	SettingsDefaultSSHPortDescription      string
+	SettingsDefaultSSHUsername             string
+	SettingsDefaultSSHUsernameDescription  string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
 	SettingsConnectionKeepAliveOff         string

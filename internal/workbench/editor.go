@@ -23,6 +23,8 @@ type hostEditor struct {
 	// A new SSH host starts with the port from Connection settings.
 	// Loading an existing or copied host clears this override.
 	newSSHPort int
+	// The fallback for the current draft when saving or testing a new SSH host.
+	defaultSSHUsername string
 
 	label   text.Editor
 	address text.Editor
@@ -452,6 +454,7 @@ var serialPorts = serial.Ports
 
 func (editor *hostEditor) load(host Host) {
 	editor.newSSHPort = 0
+	editor.defaultSSHUsername = ""
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -572,6 +575,10 @@ func (editor *hostEditor) loadWSL(host Host) {
 
 // host builds the host the form currently describes.
 func (editor *hostEditor) host(id uint32) Host {
+	username := editor.value(fieldUser)
+	if username == "" && editor.protocol == protocolSSH {
+		username = editor.defaultSSHUsername
+	}
 	tags, _ := parseHostTags(editor.value(fieldTags))
 	color, _ := normalizeHostColor(editor.value(fieldColor))
 	host := Host{
@@ -582,7 +589,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		Notes:      editor.value(fieldNotes),
 		Icon:       editor.icon,
 		Address:    editor.value(fieldAddress),
-		User:       editor.value(fieldUser),
+		User:       username,
 		Protocol:   editor.protocol,
 		Encoding:   editor.encoding,
 		AppendTOTP: editor.protocol.supportsPasswordTOTP() && editor.appendTOTP,
@@ -693,6 +700,7 @@ func (editor *hostEditor) host(id uint32) Host {
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
 	editor.loadWSL(Host{})
+	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.color = text.Editor{}

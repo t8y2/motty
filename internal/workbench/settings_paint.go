@@ -587,7 +587,21 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 	})
 }
 
+var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+
 func (state *State) paintConnectionSettings(page *settingsPage) {
+	// The page's edit menu can change the field during a click pass without
+	// delivering a native text event.
+	if canvas := page.canvas(); !canvas.NativeTextMenu() {
+		if _, clicked := canvas.ClickTarget(); clicked {
+			before := state.sshUsernameField.Text()
+			page.c.After(func() {
+				if value := state.sshUsernameField.Text(); value != before {
+					state.saveDefaultSSHUsername(value)
+				}
+			})
+		}
+	}
 	messages := state.messages
 	page.groups(func() {
 		page.group("", func() {
@@ -611,6 +625,10 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			state.paintOutboundProxyRow(page)
 			state.paintSSHBrowserSetting(page)
+			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
+				ui.TextField(page.c, &state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
+					FillWidth().Height(32)
+			})
 		})
 		state.paintProxyProfileSettings(page)
 		state.paintSSHSyncSettings(page)

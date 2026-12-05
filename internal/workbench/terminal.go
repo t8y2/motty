@@ -1063,6 +1063,25 @@ func (t *terminal) sendAssistant(p []byte) bool {
 	return accepted
 }
 
+// sendRawInput writes keys the assistant sent as raw input. They go through the
+// terminal's own input bookkeeping so a later terminal_exec does not type into
+// a half-edited line; they are not the user's command, so the command history
+// and completion never see them.
+func (t *terminal) sendRawInput(p []byte) bool {
+	if t.shell == nil || len(p) == 0 || t.transferHoldsInput || t.injection.holding() {
+		return false
+	}
+	t.pauseInitialization()
+	t.selection.clear()
+	t.screen.ScrollToBottom()
+	accepted := t.writeShellInput(p)
+	t.inputSent = t.inputSent || accepted
+	if accepted {
+		t.noteShellInput(p)
+	}
+	return accepted
+}
+
 // sendSecret writes an autofill answer to the shell. It is not typed input, so
 // it is neither recorded nor mistaken for the user's own keys.
 func (t *terminal) sendSecret(p []byte) bool {

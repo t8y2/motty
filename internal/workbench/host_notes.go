@@ -54,6 +54,32 @@ func (state *State) hostNotesTooltip(host Host) string {
 	return truncateHostNotesTooltip(normalizeHostNotes(host.Notes))
 }
 
+// hostNotesColumnVisible reports whether the hosts list has a note to show as a
+// column: some host in the catalog carries notes and privacy mode is not hiding
+// them. The list keeps its old columns while no host has notes, so a catalog
+// that never used them loses no room.
+func (state *State) hostNotesColumnVisible() bool {
+	if state.hostPrivacy.enabled {
+		return false
+	}
+	for i := range state.hosts {
+		if strings.TrimSpace(state.hosts[i].Notes) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// hostNotesPreview is the one line a host row shows of its notes: the first
+// line, without surrounding blanks, so a multiline note stays one row high. The
+// row's tooltip keeps the full text.
+func hostNotesPreview(notes string) string {
+	if index := strings.IndexByte(notes, '\n'); index >= 0 {
+		notes = notes[:index]
+	}
+	return strings.TrimSpace(notes)
+}
+
 func truncateHostNotesTooltip(notes string) string {
 	lines := 1
 	runes := 0

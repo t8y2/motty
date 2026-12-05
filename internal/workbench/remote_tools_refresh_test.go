@@ -522,7 +522,7 @@ func remotePaintedTriangles(canvas *gfx.Canvas, color gfx.Color, bounds gfx.Rect
 // content says the redundant header is back.
 func remoteContentHasText(canvas *gfx.Canvas, text string) bool {
 	for _, painted := range canvas.Texts() {
-		if painted.Bounds.Y < TitlebarHeight {
+		if painted.Bounds.Y < standaloneTitlebarHeight {
 			continue
 		}
 		if strings.Contains(painted.Value, text) {
