@@ -213,7 +213,7 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 
 func (state *State) answerHostTestPassword(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
-	if !isPasswordQuestion(status.Questions) {
+	if status.Round > 1 || !isPasswordQuestion(status.Questions) {
 		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
 	}

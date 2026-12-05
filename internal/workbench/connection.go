@@ -948,7 +948,7 @@ func (state *State) shareFrom(session *Session, host Host) (Connection, *Session
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
-	session.answered, session.otpSent = 0, false
+	session.answered, session.otpSent, session.round = 0, false, 0
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -1130,6 +1130,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	session.version = status.Version
 	session.phase = status.Phase
 	session.attempt = status.Attempt
+	session.round = status.Round
 	session.securityKey = status.SecurityKey
 	session.busy = false
 	session.hostKey = status.HostKey
@@ -1535,7 +1536,7 @@ func bannerLines(banner string) []string {
 
 // promptKey identifies one question a connection asked, so an answered one is
 // not shown again and a repeated password prompt is.
-func promptKey(phase sshconn.Phase, attempt int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
+func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
 	var kind uint64
 	switch phase {
 	case sshconn.PhaseHostKeyPrompt:
@@ -1557,7 +1558,7 @@ func promptKey(phase sshconn.Phase, attempt int, identity string, endpoint sshco
 	mix(identity)
 	mix(endpoint.Host)
 	mix(endpoint.User)
-	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32
+	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32 | uint64(round&0xff)<<40
 	hash *= 1099511628211
 	return hash
 }
@@ -1575,7 +1576,7 @@ func (state *State) showNextPrompt() {
 		return
 	}
 	for session := range state.connectionSessions() {
-		key := promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+		key := promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
@@ -1783,7 +1784,7 @@ func (state *State) promptSession() *Session {
 
 // answered records that the open prompt was handled and moves on.
 func (state *State) answered(session *Session) {
-	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 	state.closeModal()
 	state.showNextPrompt()
 }

@@ -60,14 +60,14 @@ func (state *State) preparePassword(session *Session) {
 	state.offerToSave()
 	state.updatePasswordCanSave(session)
 	switch {
-	case session.attempt > 1 && passwordQuestionIndex(questions) >= 0 && otpQuestionIndex(questions) < 0:
+	case session.attempt > 1 && session.round <= 1 && passwordQuestionIndex(questions) >= 0 && otpQuestionIndex(questions) < 0:
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry
 		if state.forgetRefusedSecret(session, state.passwordName(session)) {
 			state.passwordError = state.messages.PasswordSavedRefused
 		}
-	case session.attempt > 1 && passwordQuestionIndex(questions) >= 0:
+	case session.attempt > 1 && session.round <= 1 && passwordQuestionIndex(questions) >= 0:
 		// A round that only asks for a later factor keeps the dialog quiet: the
 		// server moved on, and the password was not what it refused.
 		state.passwordError = state.messages.PasswordRetryFactor
@@ -153,7 +153,7 @@ func otpQuestionIndex(questions []sshconn.Question) int {
 // would be spent if the dialog was dismissed. A single question keeps the
 // existing autofill path, which may answer and submit on its own.
 func (state *State) prefillPasswordAnswers(session *Session, passwordName string) {
-	if len(state.passwordQuestions) < 2 || session.attempt > 1 {
+	if len(state.passwordQuestions) < 2 || session.attempt > 1 || session.round > 1 {
 		return
 	}
 	vaultFile := state.secrets.vault

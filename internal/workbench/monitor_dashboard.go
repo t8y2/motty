@@ -248,6 +248,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.answered = 0
 	v.otpSent = false
 	v.attempt = 0
+	v.round = 0
 	v.questions = nil
 	v.err = nil
 	v.pendingSecretName = ""
@@ -334,7 +335,7 @@ func (s *State) pumpDashboard() {
 		}
 		status := v.conn.Status()
 		if status.Version != v.version || status.Phase != v.phase {
-			v.version, v.phase, v.attempt = status.Version, status.Phase, status.Attempt
+			v.version, v.phase, v.attempt, v.round = status.Version, status.Phase, status.Attempt, status.Round
 			v.hostKey, v.questions, v.identity = status.HostKey, status.Questions, status.IdentityPath
 			v.role, v.err = status.EndpointRole, status.Err
 			if status.Endpoint.Host != "" {

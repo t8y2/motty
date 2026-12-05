@@ -175,7 +175,7 @@ func isOTPQuestion(questions []sshconn.Question) bool {
 // is asked again because the first answer was refused, has none.
 func (state *State) promptSecret(session *Session) (string, secretKind) {
 	switch {
-	case session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && isPasswordQuestion(session.questions):
+	case session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.round <= 1 && isPasswordQuestion(session.questions):
 		return state.passwordName(session), secretPassword
 	case session.phase == sshconn.PhaseKeyPassphrasePrompt && session.attempt == 1 && session.identity != "":
 		return passphraseSecretName(session.identity), secretPassphrase
@@ -198,16 +198,16 @@ func (state *State) autofill(session *Session) autofillResult {
 	if session.phase == sshconn.PhasePasswordPrompt && isOTPQuestion(session.questions) {
 		return state.autofillOTP(session)
 	}
-	if session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.role == sshconn.EndpointTarget &&
+	if session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.round <= 1 && session.role == sshconn.EndpointTarget &&
 		session.host.linkPassword != "" && isPasswordQuestion(session.questions) {
 		password := session.host.linkPassword
 		session.host.linkPassword = ""
 		session.conn.SubmitPassword(password)
 		session.typedPendingName, session.typedPendingValue = state.passwordName(session), password
-		session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+		session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 		return autofillSent
 	}
-	if session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.inheritedPassword != "" && isPasswordQuestion(session.questions) {
+	if session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.round <= 1 && session.inheritedPassword != "" && isPasswordQuestion(session.questions) {
 		// The tab this one shared a connection with was let in with this
 		// password: it answers the same account once, and a refusal asks the user.
 		name, password := session.inheritedPasswordName, session.inheritedPassword
@@ -215,7 +215,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		if name == state.passwordName(session) {
 			session.conn.SubmitPassword(password)
 			session.typedPendingName, session.typedPendingValue = name, password
-			session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+			session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 			return autofillSent
 		}
 	}
@@ -236,7 +236,7 @@ func (state *State) autofill(session *Session) autofillResult {
 	case sshconn.PhaseKeyPassphrasePrompt:
 		session.conn.SubmitKeyPassphrase(value)
 	}
-	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 	session.filledSecret = name
 	return autofillSent
 }
@@ -252,7 +252,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		_, found, err := vaultFile.Get(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
-	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 {
+	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {
 		return false
 	}
 	var name string
@@ -701,7 +701,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 	}
 	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
 	session.otpSent = true
-	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 	if secret.Kind == otp.HOTP {
 		// The counter moves with every code used, or the next one would repeat.
 		if err := vaultFile.Set(name, secret.Next().String()); err != nil {
