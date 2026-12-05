@@ -352,7 +352,7 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 			})
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 				slots.second = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostUserHint(state.hostSystemUserHint()), false, rowHeight)
+				state.declareHostTextField(c, slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostSSHUserHint(), false, rowHeight)
 				slots.authentication = ui.Slot(c).Grow(1)
 				state.declareHostAuthenticationChoice(c, slots.authentication, rowHeight)
 				if editor.auth == authPrivateKey {

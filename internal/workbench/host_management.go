@@ -300,6 +300,7 @@ func (state *State) submitHostDialog() {
 	if state.hostDialogMode == hostDialogEdit {
 		ignoreID = state.hostDialogID
 	}
+	state.editor.defaultSSHUsername = state.newSSHHostDefaultUser()
 	if message := state.editor.validate(state.hosts, ignoreID, state.messages); message != "" {
 		state.dialogError = message
 		return

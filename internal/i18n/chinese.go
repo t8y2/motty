@@ -489,6 +489,8 @@ var ChineseMessages = Messages{
 	SettingsConnectionTimeout:              "连接超时",
 	SettingsDefaultSSHPort:                 "默认 SSH 端口",
 	SettingsDefaultSSHPortDescription:      "新建 SSH 主机时预填的端口（1–65535）。",
+	SettingsDefaultSSHUsername:             "默认 SSH 用户名",
+	SettingsDefaultSSHUsernameDescription:  "新建 SSH 主机时使用。留空时使用本机用户名。",
 	SettingsConnectionTimeoutDescription:   "认证前每次 TCP 连接的等待上限。",
 	SettingsConnectionKeepAlive:            "SSH 存活探测",
 	SettingsConnectionKeepAliveOff:         "关闭",

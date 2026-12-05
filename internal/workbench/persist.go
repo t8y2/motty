@@ -96,6 +96,7 @@ type savedState struct {
 	TerminalCursorProgram      bool                    `json:"terminal_cursor_program,omitempty"`
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
+	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	ConnectionKeepAliveSeconds int                     `json:"connection_keepalive_seconds,omitempty"`
 	// ConnectionKeepAliveOff records the user's "off" choice. The interval
 	// above cannot: zero is dropped from the file, so it would be
@@ -676,6 +677,7 @@ func (state *State) snapshot() savedState {
 		TerminalCursorProgram:      state.terminalCursorProgram,
 		ConnectionTimeoutSeconds:   int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:             state.defaultSSHPort,
+		DefaultSSHUsername:         state.defaultSSHUsername,
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
@@ -1393,6 +1395,10 @@ func (state *State) restoreShared(saved savedState) {
 	state.defaultSSHPort = saved.DefaultSSHPort
 	if !validSSHPort(state.defaultSSHPort) {
 		state.defaultSSHPort = defaultPort
+	}
+	if username := strings.TrimSpace(saved.DefaultSSHUsername); username != state.defaultSSHUsername {
+		state.defaultSSHUsername = username
+		state.sshUsernameField.SetText(username)
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)

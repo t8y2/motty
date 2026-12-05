@@ -489,6 +489,8 @@ var TraditionalMessages = Messages{
 	SettingsConnectionTimeout:              "連線逾時",
 	SettingsDefaultSSHPort:                 "預設 SSH 連接埠",
 	SettingsDefaultSSHPortDescription:      "新增 SSH 主機時預填的連接埠（1–65535）。",
+	SettingsDefaultSSHUsername:             "預設 SSH 使用者名稱",
+	SettingsDefaultSSHUsernameDescription:  "新增 SSH 主機時使用。留空時使用本機的使用者名稱。",
 	SettingsConnectionTimeoutDescription:   "認證前每次 TCP 連線的等待上限。",
 	SettingsConnectionKeepAlive:            "SSH 存活探測",
 	SettingsConnectionKeepAliveOff:         "關閉",

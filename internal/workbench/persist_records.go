@@ -259,6 +259,7 @@ var syncedSettings = map[string]bool{
 	"terminal_paste_line_delay_ms": true,
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
+	"default_ssh_username":         true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,

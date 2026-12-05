@@ -69,7 +69,7 @@ var (
 		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
-		"connection_timeout_seconds", "default_ssh_port", "connection_keepalive_seconds", "connection_keepalive_off",
+		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser",
