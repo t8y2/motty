@@ -2519,12 +2519,12 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		t.noteAcceptedKey(event)
 		return handled
 	}
+	if event.Key == gfx.KeyEnter && event.Modifiers == 0 {
+		return state.terminalEnter(session, event)
+	}
 	var bytes []byte
 	win32Key := false
-	if modes.Win32Input {
-		bytes = term.EncodeWin32Key(event)
-		win32Key = len(bytes) > 0
-	} else if runtime.GOOS == "darwin" && t.screen.KeyboardFlags() == 0 && !modes.AltScreen &&
+	if !modes.Win32Input && runtime.GOOS == "darwin" && t.screen.KeyboardFlags() == 0 && !modes.AltScreen &&
 		event.Modifiers == gfx.ModifierAlt && !event.Release {
 		// Match macOS Terminal's word movement when the shell owns the key.
 		// Alternate-screen programs and negotiated keyboard modes keep their keys.
@@ -2546,7 +2546,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		}
 	}
 	if len(bytes) == 0 {
-		bytes = term.EncodeKeyEvent(event, t.screen.KeyboardFlags(), modes.AppCursorKeys, t.backspace.byte())
+		bytes, win32Key = t.encodeTerminalKey(event)
 	}
 	if len(bytes) > 0 {
 		if event.Release || event.Key.IsModifier() {
@@ -2559,25 +2559,73 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			}
 			return handled
 		}
-		scrolled := t.screen.ViewOffset() > 0
 		logical := bytes
 		if win32Key {
 			logical = term.Win32LogicalKey(event)
 		}
-		var predictionChanged bool
-		if len(logical) == 1 && (logical[0] == '\t' || logical[0] == '\r' || logical[0] == '\n') {
-			predictionChanged = t.prediction.seal()
-		} else {
-			predictionChanged = t.prediction.reset()
-		}
+		handled.Repaint = t.prepareTypedKey(logical)
 		if win32Key {
 			state.typedWin32Key(session, bytes, logical, true)
 		} else {
 			state.typed(session, bytes)
 		}
-		handled.Repaint = scrolled || predictionChanged
 	}
 	return handled
+}
+
+// prepareTypedKey reports whether typing will change the view or its prediction.
+func (t *terminal) prepareTypedKey(logical []byte) bool {
+	scrolled := t.screen.ViewOffset() > 0
+	if len(logical) == 1 && (logical[0] == '\t' || logical[0] == '\r' || logical[0] == '\n') {
+		return t.prediction.seal() || scrolled
+	}
+	return t.prediction.reset() || scrolled
+}
+
+func (t *terminal) encodeTerminalKey(event gfx.KeyEvent) ([]byte, bool) {
+	modes := t.screen.Modes()
+	if modes.Win32Input {
+		if packet := term.EncodeWin32Key(event); len(packet) > 0 {
+			return packet, true
+		}
+	}
+	return term.EncodeKeyEvent(event, t.screen.KeyboardFlags(), modes.AppCursorKeys, t.backspace.byte()), false
+}
+
+// Each pane encodes a physical Enter for its own host and keyboard protocol.
+// The editor, history and completion still see a single logical return.
+func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.EventResult {
+	result := gfx.EventResult{Handled: true}
+	if source.term.transferHoldsInput {
+		return result
+	}
+	send := func(target *Session) bool {
+		t := target.term
+		wire, win32 := t.encodeTerminalKey(event)
+		if len(wire) == 0 {
+			return true // this pane ignores releases; another pane may have requested them
+		}
+		if event.Release {
+			return t.sendKeyState(wire)
+		}
+		logical := wire
+		if win32 {
+			logical = term.Win32LogicalKey(event)
+		} else if target.host.EnterCRLF && len(wire) == 1 && wire[0] == '\r' {
+			wire = []byte("\r\n")
+		}
+		if target == source {
+			result.Repaint = t.prepareTypedKey(logical)
+			if len(logical) > 0 {
+				state.completionFlushPendingCycle(source)
+			}
+		}
+		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0)
+	}
+	if send(source) && state.broadcasting(source.ID) {
+		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
+	}
+	return result
 }
 
 // terminalToolbarKey keeps arrow navigation inside the visible tool rail.

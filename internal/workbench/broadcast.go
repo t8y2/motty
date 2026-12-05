@@ -128,6 +128,12 @@ func (state *State) broadcastOn() bool {
 }
 
 func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown bool) {
+	state.forEachBroadcastPeer(source, func(peer *Session) {
+		peer.term.sendLogicalInput(input, logical, true, typing, unknown)
+	})
+}
+
+func (state *State) forEachBroadcastPeer(source uint32, send func(*Session)) {
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(source))
 	if !ok {
 		return
@@ -142,7 +148,7 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 				continue
 			}
 			if !peer.term.transferHoldsInput {
-				peer.term.sendLogicalInput(input, logical, true, typing, unknown)
+				send(peer)
 			}
 		}
 		return
@@ -157,7 +163,7 @@ func (state *State) broadcastInput(source uint32, input, logical []byte, typing,
 		}
 		if peer, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && workspaceSessionState(peer) == workspacePaneConnected {
 			if !peer.term.transferHoldsInput {
-				peer.term.sendLogicalInput(input, logical, true, typing, unknown)
+				send(peer)
 			}
 		}
 	}

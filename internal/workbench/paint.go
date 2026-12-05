@@ -3680,6 +3680,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 										state.declareWSLAdvanced(c, rowHeight)
 										return
 									}
+									state.declareHostEnterKey(c)
 									state.declareHostIdleKeepAliveRows(c)
 								})
 							}
@@ -3854,6 +3855,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if b.backspace.Valid() {
 		state.rememberHostChoice(canvas, b.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
+	}
+	if b.enterKey.Valid() {
+		state.rememberHostChoice(canvas, b.enterKey.Rect(), &editor.form.choiceIDs.enterKey, enterKeyLabel(editor.enterCRLF))
 	}
 	if b.transfer.Valid() {
 		state.rememberHostChoice(canvas, b.transfer.Rect(), &editor.form.choiceIDs.transfer, state.hostTransferChoiceLabel(editor.transfer))

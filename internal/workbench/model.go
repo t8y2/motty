@@ -43,6 +43,8 @@ type Host struct {
 	// expects BS. It is also the pty's erase character for an SSH host.
 	// Meaningful only where hostAsksBackspace says the host has the choice.
 	Backspace backspaceKey
+	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.
+	EnterCRLF bool
 	// A WSL host uses Address for its distribution and User for the Linux
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
@@ -198,6 +200,7 @@ type Host struct {
 type reuseHostPolicy struct {
 	line             serial.Settings
 	backspace        backspaceKey
+	enterCRLF        bool
 	setEnv           string
 	encoding         string
 	user             string
@@ -227,7 +230,7 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,

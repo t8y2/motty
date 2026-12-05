@@ -2514,6 +2514,7 @@ var chineseTools = ToolsMessages{
 	FlowHardware:           "RTS/CTS",
 	FlowSoftware:           "XON/XOFF",
 	FieldBackspace:         "退格键",
+	FieldEnterKey:          "回车键发送",
 	BackspaceDEL:           "DEL (127)",
 	BackspaceCtrlH:         "Ctrl+H (8)",
 	PortsPicker:            "已发现的串口",
