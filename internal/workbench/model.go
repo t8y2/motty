@@ -67,6 +67,8 @@ type Host struct {
 	// takes its password from; empty keeps the host's own. An id that no saved
 	// password has is treated as empty.
 	Credential string
+	// AppendTOTP sends the account password followed by the current TOTP code.
+	AppendTOTP bool
 	// ForwardX11 asks the server to forward the X11 connections of this host's
 	// shells to the local display. Off unless the user turned it on.
 	ForwardX11 bool

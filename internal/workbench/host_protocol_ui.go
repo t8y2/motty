@@ -65,6 +65,7 @@ var (
 	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
 	hitDialogLoginPrompt          = tree.ID(hostProtocolUiHits, "dialog-login-prompt")
 	hitDialogOTP                  = tree.ID(hostProtocolUiHits, "dialog-otp")
+	hitDialogAppendTOTP           = tree.ID(hostProtocolUiHits, "dialog-append-totp")
 	hitDialogOTPRemove            = tree.ID(hostProtocolUiHits, "dialog-otp-remove")
 	hitDialogOTPScan              = tree.ID(hostProtocolUiHits, "dialog-otp-scan")
 	hitDialogOTPPaste             = tree.ID(hostProtocolUiHits, "dialog-otp-paste")
@@ -362,6 +363,9 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 					state.declareHostPasswordField(c, slots.password, m.FieldPassword)
 				}
 			})
+			if editor.auth.usesPassword() {
+				state.declarePasswordTOTP(c)
+			}
 			if state.hostAsksKeyPassphrase() {
 				slots.passphrase = ui.Slot(c).Height(rowHeight)
 				state.declareHostTextField(c, slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
@@ -383,6 +387,7 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 				slots.password = ui.Slot(c).Grow(1)
 				state.declareHostPasswordField(c, slots.password, m.FieldPassword)
 			})
+			state.declarePasswordTOTP(c)
 		default:
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot(c).Grow(1)
@@ -570,6 +575,9 @@ func (state *State) declareHostPasswordField(c ui.C, parent ui.Box, title string
 // addons. Everything else in the endpoint block is the page's.
 func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 	m, editor := state.messages, &state.editor
+	if state.hasPasswordTOTPControl() && editor.appendTOTP {
+		state.paintOTPRows()
+	}
 	slots := &editor.form.body.endpointSlots
 	password := slots.password.Rect()
 	if editor.form.passwordControl.Valid() {
@@ -672,6 +680,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case state.clickHostAuthentication(id):
 	case state.clickHostCredential(id):
 	case state.clickHostColor(id):
+	case id == hitDialogAppendTOTP:
+		editor.appendTOTP = !editor.appendTOTP
 	case id == hitDialogOTPRemove:
 		editor.otpRemove = !editor.otpRemove
 	case id == hitDialogOTPScan:
@@ -746,7 +756,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // file transfer mode and, on a protocol with a shell, the encoding), and the
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+(3+state.hostEndpointRows())*hostFormRowHeight) + hostNotesAreaHeight + state.hostDialogExtra()
+	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + hostNotesAreaHeight + state.hostDialogExtra()
 	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL {
 		height += hostFormRowHeight
 	}
@@ -820,7 +830,10 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + otpFieldHeight + otpButtonsRow + state.sshSwitchRowsHeight()
+	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + state.sshSwitchRowsHeight()
+	if !state.hasPasswordTOTPControl() || !state.editor.appendTOTP {
+		height += otpFieldHeight + otpButtonsRow
+	}
 	if state.editor.algoMode == algoCustom {
 		height += state.editor.form.algoPicker.height()
 	}
@@ -884,6 +897,36 @@ func (state *State) hostDialogExtra() float32 {
 // left with too little width for its own placeholder.
 const otpButtonsRow = 38
 
+func (state *State) hasPasswordTOTPControl() bool {
+	editor := &state.editor
+	return editor.protocol == protocolRDP || editor.protocol == protocolSSH && editor.auth.usesPassword()
+}
+
+// The password row already leaves 16 units below its input. Share that
+// space and the checkbox's 12-unit margin evenly without growing the form.
+const (
+	passwordTOTPAbove = -2
+	passwordTOTPBelow = 14
+)
+
+func (state *State) hostEndpointHeight() float32 {
+	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.hasPasswordTOTPControl() {
+		height += passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
+		if state.editor.appendTOTP {
+			height += otpFieldHeight + otpButtonsRow
+		}
+	}
+	return height
+}
+
+func (state *State) declarePasswordTOTP(c ui.C) {
+	state.declareDialogCheck(c, hitDialogAppendTOTP, state.messages.Tools.AppendTOTP, state.editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
+	if state.editor.appendTOTP {
+		state.declareHostOTPRows(c)
+	}
+}
+
 // declareHostAdvancedHeader declares the row that opens or closes an SSH host's
 // less-used settings, and the chevron it paints, in the form's page.
 func (state *State) declareHostAdvancedHeader(c ui.C) (header, icon ui.Box) {
@@ -914,6 +957,9 @@ func (state *State) paintAdvancedSection(canvas *gfx.Canvas) {
 	if open {
 		if state.editor.form.layoutProtocol == protocolSSH {
 			state.paintAlgorithmRows(canvas)
+			if !state.hasPasswordTOTPControl() || !state.editor.appendTOTP {
+				state.paintOTPRows()
+			}
 		}
 	}
 }
@@ -932,13 +978,14 @@ type hostVNCRowsBody struct {
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
-	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace, otp, scan, paste, remove ui.Box
-	identitiesOnlyHelp, agentHelp                                                                     ui.Box
+	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
+	identitiesOnlyHelp, agentHelp                                           ui.Box
 }
 
-// paintAlgorithmRows draws the SSH algorithm choice and, for a custom one, the
-// list that is allowed, then the one-time code secret. The rows were declared
-// with the host form's page; this paints into the slots it left.
+type hostOTPRowsBody struct {
+	scan, paste, remove ui.Box
+}
+
 func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	m, editor := state.messages.Tools, &state.editor
 	b := &editor.form.algoBody
@@ -946,11 +993,6 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 		for i, header := range editor.form.algoPicker.headers {
 			state.rememberHostControl(hitAlgorithmGroup.At(i), header.Rect())
 		}
-	}
-	state.rememberHostControl(hitDialogOTPScan, b.scan.Rect())
-	state.rememberHostControl(hitDialogOTPPaste, b.paste.Rect())
-	if editor.otpSaved {
-		state.rememberHostControl(hitDialogOTPRemove, b.remove.Rect())
 	}
 	if editor.auth == authAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
@@ -990,28 +1032,9 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 			b.loginPassword = ui.Slot(c).Height(rowHeight)
 			state.declareHostTextField(c, b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
 		}
-		ui.Row(c).Height(otpFieldHeight).Gap(8).Children(func() {
-			b.otp = ui.Slot(c).Grow(1)
-			placeholder := m.OTPPlaceholder
-			if editor.otpSaved {
-				placeholder = m.OTPSavedPlaceholder
-				if editor.otpRemove {
-					placeholder = m.OTPRemovingPlaceholder
-				}
-			}
-			state.declareHostTextField(c, b.otp, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
-		})
-		ui.Row(c).Height(otpButtonsRow).Gap(8).Children(func() {
-			b.scan = ui.Button(c, m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).Size(algoScanWidth, 30).Self(ui.Start)
-			b.paste = ui.Button(c, m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).Size(algoPasteWidth, 30).Self(ui.Start)
-			if editor.otpSaved {
-				label := m.OTPRemove
-				if editor.otpRemove {
-					label = m.OTPKeep
-				}
-				b.remove = ui.Button(c, label).Small().Outline().Hit(hitDialogOTPRemove, label).Size(algoRemoveWidth, 30).Self(ui.Start)
-			}
-		})
+		if !state.hasPasswordTOTPControl() || !editor.appendTOTP {
+			state.declareHostOTPRows(c)
+		}
 		heading := func(title string) {
 			ui.Column(c).Height(groupHeadingHeight).Children(func() {
 				ui.Column(c).Height(1).MarginSides(12, 0, 0, 0).Background(withAlpha(pal.line, 0.7))
@@ -1053,6 +1076,44 @@ func (state *State) declareHostAlgoRows(c ui.C) {
 	})
 }
 
+func (state *State) declareHostOTPRows(c ui.C) {
+	m, editor := state.messages.Tools, &state.editor
+	form := &editor.form
+	b := &form.otpBody
+	*b = hostOTPRowsBody{}
+	ui.Row(c).Height(otpFieldHeight).Gap(8).Children(func() {
+		field := ui.Slot(c).Grow(1)
+		placeholder := m.OTPPlaceholder
+		if editor.otpSaved {
+			placeholder = m.OTPSavedPlaceholder
+			if editor.otpRemove {
+				placeholder = m.OTPRemovingPlaceholder
+			}
+		}
+		state.declareHostTextField(c, field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
+	})
+	ui.Row(c).Height(otpButtonsRow).Gap(8).Children(func() {
+		b.scan = ui.Button(c, m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).Size(algoScanWidth, 30).Self(ui.Start)
+		b.paste = ui.Button(c, m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).Size(algoPasteWidth, 30).Self(ui.Start)
+		if editor.otpSaved {
+			label := m.OTPRemove
+			if editor.otpRemove {
+				label = m.OTPKeep
+			}
+			b.remove = ui.Button(c, label).Small().Outline().Hit(hitDialogOTPRemove, label).Size(algoRemoveWidth, 30).Self(ui.Start)
+		}
+	})
+}
+
+func (state *State) paintOTPRows() {
+	b := &state.editor.form.otpBody
+	state.rememberHostControl(hitDialogOTPScan, b.scan.Rect())
+	state.rememberHostControl(hitDialogOTPPaste, b.paste.Rect())
+	if state.editor.otpSaved {
+		state.rememberHostControl(hitDialogOTPRemove, b.remove.Rect())
+	}
+}
+
 func enterKeyLabel(crlf bool) string {
 	if crlf {
 		return "CRLF"
@@ -1065,10 +1126,6 @@ func (state *State) declareHostEnterKey(c ui.C) {
 	editor.form.body.enterKey = hostFormChoice(c, state.messages.Tools.FieldEnterKey, hostFormRowHeight, &editor.enterCRLF, hostEnterChoices[:], enterKeyLabel)
 }
 
-// paintOTPRow draws the one-time code secret: a field for a new one, a button to
-// read it from a QR code image, and for a
-// saved one a button, in its own rectangle, to take it away. The secret itself
-// is never drawn.
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 

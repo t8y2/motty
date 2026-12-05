@@ -117,6 +117,7 @@ type hostFormScroll struct {
 	// the form laid out.
 	vncBody  hostVNCRowsBody
 	algoBody hostAlgoRowsBody
+	otpBody  hostOTPRowsBody
 	idleBody hostIdleKeepAliveRowsBody
 	// qualityBody is the quality section of a desktop host.
 	qualityBody hostQualityBody
