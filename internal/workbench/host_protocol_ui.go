@@ -296,6 +296,10 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 	slots := &editor.form.body.endpointSlots
 	*slots = hostEndpointSlots{}
 	m, tools := state.messages, state.messages.Tools
+	addressRowHeight := rowHeight
+	if state.hasPasswordTOTPControl() {
+		addressRowHeight -= passwordTOTPRowHeight
+	}
 	parent.Children(func() {
 		switch editor.protocol {
 		case protocolWSL:
@@ -345,11 +349,11 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 				state.declareHostPasswordField(c, slots.password, m.FieldVNCPassword)
 			})
 		case protocolSSH:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
+			ui.Row(c).Height(addressRowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
 				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
 			})
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 				slots.second = ui.Slot(c).Grow(1)
@@ -375,11 +379,11 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 				state.declareHostTextField(c, slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
 			}
 		case protocolRDP:
-			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
+			ui.Row(c).Height(addressRowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot(c).Grow(1)
-				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
+				state.declareHostTextField(c, slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, addressRowHeight)
 				slots.third = ui.Slot(c).Width(hostPortWidth).Shrink(0)
-				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
+				state.declareHostTextField(c, slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, addressRowHeight)
 			})
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 				slots.second = ui.Slot(c).Grow(1)
@@ -902,26 +906,29 @@ func (state *State) hasPasswordTOTPControl() bool {
 	return editor.protocol == protocolRDP || editor.protocol == protocolSSH && editor.auth.usesPassword()
 }
 
-// The password row already leaves 16 units below its input. Share that
-// space and the checkbox's 12-unit margin evenly without growing the form.
+// Use the space below the password input and take the rest from the gap after
+// the address row. The checkbox fits without shifting the rest of the form.
 const (
-	passwordTOTPAbove = -2
-	passwordTOTPBelow = 14
+	passwordTOTPAbove     = -12
+	passwordTOTPBelow     = 4
+	passwordTOTPRowHeight = passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
 )
 
 func (state *State) hostEndpointHeight() float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
-	if state.hasPasswordTOTPControl() {
-		height += passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
-		if state.editor.appendTOTP {
-			height += otpFieldHeight + otpButtonsRow
-		}
+	if state.hasPasswordTOTPControl() && state.editor.appendTOTP {
+		height += otpFieldHeight + otpButtonsRow
 	}
 	return height
 }
 
 func (state *State) declarePasswordTOTP(c ui.C) {
-	state.declareDialogCheck(c, hitDialogAppendTOTP, state.messages.Tools.AppendTOTP, state.editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
+	label := state.messages.Tools.AppendTOTP
+	row := ui.Row(c).Height(dialogCheckHeight).Items(ui.Center).MarginSides(passwordTOTPAbove, 0, passwordTOTPBelow, 2).Children(func() {
+		ui.Checkbox(c, state.pageFlag(state.editor.appendTOTP), label).
+			Height(dialogCheckHeight).Hit(hitDialogAppendTOTP, label).HitExact().Grow(1)
+	})
+	state.noteCheck(hitDialogAppendTOTP, row)
 	if state.editor.appendTOTP {
 		state.declareHostOTPRows(c)
 	}

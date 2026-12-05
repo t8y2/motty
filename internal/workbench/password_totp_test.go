@@ -53,14 +53,20 @@ func TestPasswordTOTPCheckboxSitsBetweenPasswordAndNextRow(t *testing.T) {
 		for _, enabled := range []bool{false, true} {
 			state.editor.appendTOTP = enabled
 			canvas, _ := paintAt(state, gfx.Size{Width: 1200, Height: 1100})
+			address, hasAddress := hitByID(canvas, hitDialogAddress)
+			user, hasUser := hitByID(canvas, hitDialogUser)
 			password, hasPassword := hitByID(canvas, hitDialogPassword)
 			check, hasCheck := hitByID(canvas, hitDialogAppendTOTP)
-			if !hasPassword || !hasCheck {
-				t.Fatalf("missing password or TOTP checkbox for protocol %v", protocol)
+			if !hasAddress || !hasUser || !hasPassword || !hasCheck {
+				t.Fatalf("missing an address or login control for protocol %v", protocol)
+			}
+			// Each form field puts its title and a gap above its input.
+			const fieldTitleAndGap = 22
+			if address.Bounds.Y+address.Bounds.Height >= user.Bounds.Y-fieldTitleAndGap {
+				t.Fatalf("protocol %v: the address input crowds the username title", protocol)
 			}
 			bottom := password.Bounds.Y + password.Bounds.Height
 			center := check.Bounds.Y + check.Bounds.Height/2
-			// Each form field puts its title and a gap above its input.
 			nextID := hitDialogGroup
 			if enabled {
 				nextID = hitDialogOTP
@@ -69,7 +75,10 @@ func TestPasswordTOTPCheckboxSitsBetweenPasswordAndNextRow(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing next field for protocol %v", protocol)
 			}
-			titleY := next.Bounds.Y - 22
+			titleY := next.Bounds.Y - fieldTitleAndGap
+			if check.Bounds.Y <= bottom || check.Bounds.Y+check.Bounds.Height >= titleY {
+				t.Fatalf("protocol %v enabled=%v: checkbox spans %.1f to %.1f between password bottom %.1f and next title %.1f", protocol, enabled, check.Bounds.Y, check.Bounds.Y+check.Bounds.Height, bottom, titleY)
+			}
 			if delta := (center - bottom) - (titleY - center); delta < -2 || delta > 2 {
 				t.Fatalf("protocol %v enabled=%v: checkbox center %v between %v and %v", protocol, enabled, center, bottom, titleY)
 			}
