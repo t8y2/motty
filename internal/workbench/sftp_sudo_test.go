@@ -230,6 +230,60 @@ func TestSFTPModeControlInDetachedWindow(t *testing.T) {
 	}
 }
 
+func TestDetachedSFTPSudoClearsPendingSecretOnConnectionSwitch(t *testing.T) {
+	state, window, remote, host, _ := dualSFTPFixture(t, 1)
+	source, ok := state.sessionByIDPointer(window.session.ID)
+	if !ok {
+		t.Fatal("missing source session for detached SFTP window")
+	}
+	firstConn := &sudoSFTPTestConn{fakeConn: source.conn.(*fakeConn), remote: remote}
+	source.conn = firstConn
+	window.sourceConn = firstConn
+	window.boundConn = firstConn
+	window.session.conn = firstConn
+
+	preview := host.windows[0].view
+	if err := preview.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	bounds := dualHit(t, preview, hitSFTPWindowSudoMode)
+	if err := preview.Click(bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if !window.sudoSFTPOpen {
+		t.Fatal("detached sudo dialog did not open")
+	}
+	window.sudoSFTP.password.Insert("old-host-secret")
+
+	nextFake := &fakeConn{sftp: remote}
+	nextFake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	secondConn := &sudoSFTPTestConn{fakeConn: nextFake, remote: remote}
+	source.Address = "10.0.0.2:22"
+	source.Title = "Other Host"
+	source.conn = secondConn
+	source.phase = sshconn.PhaseConnected
+
+	state.syncSFTPWindows()
+	dualWait(t, state, window, preview, func() bool {
+		return window.boundConn == secondConn && !window.view.busy
+	})
+
+	if window.sudoSFTPOpen || window.sudoSFTP.password.String() != "" {
+		t.Fatalf("connection switch retained pending sudo state: open=%t passwordLen=%d", window.sudoSFTPOpen, len(window.sudoSFTP.password.String()))
+	}
+	window.submitSudoSFTP()
+	window.click(hitSudoSFTPEnable)
+	if window.view.sudo {
+		t.Fatal("new connection elevated after pending dialog was cleared")
+	}
+	if password, opens := firstConn.snapshot(); password != "" || opens != 0 {
+		t.Fatalf("old connection unexpectedly received sudo attempt: password=%q opens=%d", password, opens)
+	}
+	if password, opens := secondConn.snapshot(); password != "" || opens != 0 {
+		t.Fatalf("new connection received old host sudo secret: password=%q opens=%d", password, opens)
+	}
+}
+
 type sudoSFTPTestConn struct {
 	*fakeConn
 	mu       sync.Mutex

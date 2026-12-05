@@ -21,6 +21,7 @@ var (
 type sudoSFTPDialog struct {
 	sessionID   uint32
 	window      *sftpWindow
+	conn        Connection
 	password    text.Editor
 	field       ui.Field
 	row         ui.FormFieldState
@@ -71,13 +72,13 @@ func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
 	}
 	if view.detached != nil && view.detached.window != nil {
 		w := view.detached
-		w.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, window: w}
+		w.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, window: w, conn: session.conn}
 		w.sudoSFTPOpen = true
 		w.cancelDrag()
 		w.invalidate()
 		return
 	}
-	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID}
+	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, conn: session.conn}
 	if view.detached != nil {
 		state.sudoSFTP.window = view.detached
 	}
@@ -91,6 +92,7 @@ func (state *State) submitSudoSFTP() {
 	commands, returnTools := state.sudoSFTP.commands, state.sudoSFTP.returnTools
 	dashboard, logs := state.sudoSFTP.dashboard, state.sudoSFTP.logs
 	window := state.sudoSFTP.window
+	conn := state.sudoSFTP.conn
 	state.closeModal()
 	if commands {
 		if dashboard {
@@ -123,12 +125,12 @@ func (state *State) submitSudoSFTP() {
 		return
 	}
 	if window != nil {
-		if !window.closed {
+		if !window.closed && (conn == nil || window.session.conn == conn) {
 			state.toggleSudoSFTPWithPassword(&window.session, password)
 		}
 		return
 	}
-	if ok && session.files != nil {
+	if ok && session.files != nil && (conn == nil || session.conn == conn) {
 		state.toggleSudoSFTPWithPassword(session, password)
 	}
 }
@@ -251,6 +253,13 @@ func (w *sftpWindow) closeSudoSFTP() {
 	w.sudoSFTPOpen = false
 }
 
+func (w *sftpWindow) clearPendingSudoSFTP() {
+	w.closeSudoSFTP()
+	if w.owner != nil && w.owner.modal == modalSudoSFTP && w.owner.sudoSFTP.window == w {
+		w.owner.closeModal()
+	}
+}
+
 func (w *sftpWindow) cancelSudoSFTP() {
 	if !w.sudoSFTPOpen {
 		return
@@ -264,8 +273,9 @@ func (w *sftpWindow) submitSudoSFTP() {
 		return
 	}
 	password := w.sudoSFTP.password.String()
+	conn := w.sudoSFTP.conn
 	w.closeSudoSFTP()
-	if !w.closed {
+	if !w.closed && (conn == nil || w.session.conn == conn) {
 		w.owner.toggleSudoSFTPWithPassword(&w.session, password)
 	}
 	w.invalidate()
