@@ -155,6 +155,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
 	row(settingsGeneral, m.SettingsTabDoubleClick, "")
 	row(settingsGeneral, m.SettingsTabNumbers, "")
+	if !state.terminalOnly {
+		row(settingsGeneral, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
+	}
 	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)

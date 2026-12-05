@@ -354,13 +354,30 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 // then the divider the user drags to size it. The terminals are declared before
 // it, so the divider's strip takes the presses that fall on it.
 func (state *State) declareHostsPanel(c ui.C) {
+	if state.hostsPanel.open && state.rdpWorkspaceHostsOverlay() {
+		ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: c.Bounds()}).Children(func() {
+			state.declareHostsPanelBodyAtDock(c, true)
+		})
+		return
+	}
+	state.declareHostsPanelBodyAtDock(c, false)
+}
+
+var hitFloatingHostsSurface = tree.ID(hostsPanelHits, "floating-surface")
+
+func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 	panel := state.hostsPanelFns()
 	placement := state.windowDockPlan(state.viewport).at[sidePanelHosts]
 	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
+		panel.bounds, panel.body = gfx.Rect{}, gfx.Rect{}
 		return
 	}
 	m, pal := state.messages, state.pal
 	x, y, width, height := placement.Panel.X, placement.Panel.Y, placement.Panel.Width, placement.Panel.Height
+	if floating {
+		ui.Slot(c).Absolute().Left(x).Top(y).Size(width, height).HitWith(hitFloatingHostsSurface, m.NavHosts,
+			gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+	}
 	state.declareDockHandle(c, sidePanelHosts, placement.Panel, hostsPanelHeader)
 	c.Part("hosts-panel")
 	ui.Column(c).Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
@@ -674,7 +691,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	// top level. A press with any other target belongs to a control, a row, or
 	// an open menu's backdrop: the backdrop's own handler must dismiss that menu
 	// first, and the runtime delivers the press again to the row underneath.
-	if event.Button == gfx.PointerButtonSecondary && event.Target.IsZero() && pointInRect(event.X, event.Y, panel.bounds) {
+	if event.Button == gfx.PointerButtonSecondary && (event.Target.IsZero() || event.Target == hitFloatingHostsSurface) && pointInRect(event.X, event.Y, panel.bounds) {
 		state.openHostBlankMenu(at)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
