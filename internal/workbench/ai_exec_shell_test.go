@@ -1316,3 +1316,224 @@ func TestAssistantExecNestedShellCommonCustomPrompts(t *testing.T) {
 		})
 	}
 }
+
+// Clearing the screen via the UI shortcut/menu or via Ctrl-L — including on
+// multi-line prompts, Zsh themes that emit OSC 133;B only in zle-line-init,
+// Windows ConPTY PowerShell (where 133;B lands at column 0 and PSReadLine's
+// Ctrl-L redraw emits no 133 markers), and nested child shells — must keep
+// terminal_exec usable (#2371).
+func TestAssistantExecAfterClearScreenAndMarkerlessCtrlL(t *testing.T) {
+	t.Run("ui-clear-multiline-prompt-after-debt", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "┌──(user@host)-[~/proj]\r\n└─❯ ")
+		session := &w.state.sessions[0]
+		w.state.typed(session, []byte("less README.txt\r"))
+		w.shell.say("less README.txt\r\n" + folderSyncMarker(session, "C") + "body\r\n")
+		w.state.Wake()
+		w.state.typed(session, []byte("q"))
+		w.finishToPrompt()
+
+		w.state.clearScreenShortcut(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo after-ui-clear"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after multi-line ClearScreen = %v, %v; want sent", exec, err)
+		}
+		w.shell.say(folderSyncMarker(session, "C") + "after-ui-clear\r\n")
+		w.state.Wake()
+		w.term.finishExec(endMarker)
+		w.finishToPrompt()
+		if !w.term.promptReady {
+			t.Fatalf("promptReady did not heal: dirty=%v sub=%d", w.term.promptDirty, w.term.submittedLines)
+		}
+	})
+
+	t.Run("ui-clear-after-ctrl-l", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "❯ ")
+		session := &w.state.sessions[0]
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J" + w.prompt + folderSyncMarker(session, "B"))
+		w.state.Wake()
+		w.state.clearScreenShortcut(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo both-clears"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after Ctrl-L + ClearScreen = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("zsh-theme-ctrl-l-without-133B", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "~/proj main\r\n❯ ")
+		session := &w.state.sessions[0]
+		w.state.typed(session, []byte{12})
+		// ZLE clear-screen redraws the prompt without precmd (133;A) or zle-line-init (133;B).
+		w.shell.say("\x1b[H\x1b[2J~/proj main\r\n❯ ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo zsh-ctrl-l"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after markerless Zsh Ctrl-L = %v, %v; want sent", exec, err)
+		}
+		w.shell.say(folderSyncMarker(session, "C") + "zsh-ctrl-l\r\n")
+		w.state.Wake()
+		w.term.finishExec(endMarker)
+		w.finishToPrompt()
+		if !w.term.promptReady {
+			t.Fatalf("promptReady did not heal after Zsh Ctrl-L recovery: dirty=%v sub=%d", w.term.promptDirty, w.term.submittedLines)
+		}
+	})
+
+	t.Run("consecutive-ctrl-l-without-133B", func(t *testing.T) {
+		w := newIntegratedExecWorld(t, "❯ ")
+		session := &w.state.sessions[0]
+		w.state.typed(session, []byte{12})
+		w.tick(50 * time.Millisecond)
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J❯ \x1b[H\x1b[2J❯ ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+		// Another Ctrl-L after already settled, plus a UI ClearScreen.
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2J❯ ")
+		w.state.Wake()
+		w.state.clearScreenShortcut(t)
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo double-ctrl-l"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after consecutive Ctrl-L = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("powershell-conpty-ctrl-l-and-ui-clear", func(t *testing.T) {
+		state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		session := &state.sessions[0]
+		term := session.term
+		term.shell = kindShell{fakeShell: shell, kind: shellkind.PowerShell}
+		term.integrated = true
+		term.commandReporting = false
+		term.folderIntegrationSeen = false
+
+		// Windows ConPTY flushes 133;A and 133;B at column 0 before painting the prompt text.
+		conptyPrompt := folderSyncMarker(session, "A") + folderSyncMarker(session, "B") + "PS C:\\Users\\admin> "
+		shell.say(conptyPrompt)
+		state.Wake()
+		if term.screen.InputEmpty() {
+			t.Fatal("expected ConPTY column-0 133;B fixture to have InputEmpty=false")
+		}
+
+		// Run a prior user command so submittedLines > 0 (never decremented without 133;C).
+		state.typed(session, []byte("dir\r"))
+		shell.say("dir\r\nMode  Name\r\n" + conptyPrompt)
+		state.Wake()
+
+		// User presses Ctrl-L; PSReadLine redraws without calling prompt (no 133;A/B).
+		now += time.Second
+		state.typed(session, []byte{12})
+		shell.say("\x1b[?25l\x1b[HPS C:\\Users\\admin> \x1b[K\r\n\x1b[K\x1b[H\x1b[20C\x1b[?25h")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		// Also invoke UI ClearScreen twice (the second is a no-op redraw at row 0).
+		state.clearScreenShortcut(t)
+		state.clearScreenShortcut(t)
+		now += aiPromptQuiet + 100*time.Millisecond
+
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: "Get-Location"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("PowerShell beginExec after Ctrl-L + ClearScreen = %v, %v; want sent", exec, err)
+		}
+	})
+
+	t.Run("nested-shell-ctrl-l", func(t *testing.T) {
+		w := newNestedExecWorld(t)
+		session := &w.state.sessions[0]
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		w.state.typed(session, []byte{12})
+		w.shell.say("\x1b[H\x1b[2Jroot@AT:/home/fsec# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "id"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("nested shell beginExec after Ctrl-L = %v, %v; want sent", exec, err)
+		}
+		w.term.finishExec(endMarker)
+		w.shell.say("\r\nuid=0(root)\r\nroot@AT:/home/fsec# ")
+		w.state.Wake()
+		w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+		second, err := w.state.beginExec(tools.TerminalExecArgs{Command: "whoami"})
+		if err != nil || second == nil || !second.sent {
+			t.Fatalf("second nested beginExec after Ctrl-L = %v, %v; want sent", second, err)
+		}
+	})
+}
+
+// Ctrl-L must NOT authorize terminal_exec when typed text was already on or
+// pending for the line, when the shell echoed literal ^L instead of redrawing
+// a clean prompt, or when a foreground program owns the terminal (#2371).
+func TestAssistantExecRefusesUnsafeCtrlL(t *testing.T) {
+	tests := []struct {
+		name string
+		act  func(w *integratedExecWorld)
+	}{
+		{
+			name: "ctrl-l-after-typed-text",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("rm -rf"))
+				w.state.typed(session, []byte{12})
+				w.shell.say("\x1b[H\x1b[2J❯ ")
+				w.state.Wake()
+			},
+		},
+		{
+			name: "ctrl-l-echoed-literally",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte{12})
+				w.shell.say("^L")
+				w.state.Wake()
+			},
+		},
+		{
+			name: "ctrl-l-during-running-program",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("sleep 10\r"))
+				w.shell.say("sleep 10\r\n" + folderSyncMarker(session, "C") + "❯ ")
+				w.state.Wake()
+				w.state.typed(session, []byte{12})
+				w.shell.say("\x1b[H\x1b[2J❯ ")
+				w.state.Wake()
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newIntegratedExecWorld(t, "❯ ")
+			tc.act(w)
+			typedBefore := w.shell.typed()
+			w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+			exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo unsafe"})
+			if err != nil || exec == nil || exec.sent || len(exec.pending) == 0 {
+				t.Fatalf("%s: beginExec = %v, %v; want queued", tc.name, exec, err)
+			}
+			w.tick(aiPromptWait)
+			w.state.checkPendingExec(w.term)
+			if !errors.Is(exec.startErr, errPromptNotReady) {
+				t.Fatalf("%s: startErr = %v; want errPromptNotReady", tc.name, exec.startErr)
+			}
+			if got := w.shell.typed(); got != typedBefore {
+				t.Fatalf("%s: command was sent despite unsafe state: %q", tc.name, got)
+			}
+		})
+	}
+}

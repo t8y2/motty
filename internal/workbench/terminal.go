@@ -148,6 +148,7 @@ type terminal struct {
 	execInputPending      bool          // shell input has not yet been reliably acknowledged
 	execInputSawText      bool          // prompt input became non-empty while execInputPending
 	execInputClearOnly    bool          // only Ctrl-L was sent at an already-empty clean prompt
+	execClearPrompt       string        // trimmed prompt before cursor when Ctrl-L was sent
 	execCommandEnded      bool          // an active command finished via OSC 133;D before the next 133;A
 	execNewPrompt         bool          // OSC 133;A started a fresh prompt after a command ended
 	folderToken           string
@@ -638,6 +639,7 @@ func (state *State) configureTerminal(session *Session) {
 				t.execNewPrompt = false
 			}
 			t.execInputClearOnly = false
+			t.execClearPrompt = ""
 			t.execInputSawText = false
 			if t.commandActive || (!t.commandReporting && t.folderIntegrationSeen && t.keyedSincePrompt) {
 				t.commandActive = false
@@ -661,10 +663,12 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.promptReady = t.promptStarted && !t.promptDirty && t.commandReporting && t.submittedLines == 0
-			if t.promptReady || t.execNewPrompt || (t.execInputClearOnly && t.screen.InputEmpty()) {
+			promptOnlyIdle := !t.promptDirty && t.folderIntegrationSeen && !t.commandReporting && t.promptStarted
+			if t.promptReady || promptOnlyIdle || t.execNewPrompt || (t.execInputClearOnly && t.screen.InputEmpty()) {
 				t.execInputPending = false
 				t.execInputSawText = false
 				t.execInputClearOnly = false
+				t.execClearPrompt = ""
 				t.execNewPrompt = false
 			}
 			// Readline redraws PS1 (including B) on resize without starting a
@@ -714,6 +718,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.execCommandEnded = false
 			t.execNewPrompt = false
 			t.execInputClearOnly = false
+			t.execClearPrompt = ""
 			t.execInputSawText = false
 			t.inputGuard.start()
 			t.promptReady, t.promptStarted = false, false
@@ -742,6 +747,7 @@ func (t *terminal) resetFolderSync() {
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
 	t.execInputPending, t.execInputSawText, t.execInputClearOnly = false, false, false
+	t.execClearPrompt = ""
 	t.execCommandEnded, t.execNewPrompt = false, false
 	t.inputLine = false
 	t.keyedSincePrompt = false
@@ -826,7 +832,7 @@ func (t *terminal) powerShellLineEditorOwnsInput() bool {
 	if t.shellKind() != shellkind.PowerShell {
 		return false
 	}
-	return !t.folderIntegrationSeen || t.inputLine
+	return !t.folderIntegrationSeen || t.inputLine || t.settledClearPrompt()
 }
 
 // setEncoding chooses the charset of the shell's byte stream. It is called when
@@ -1117,10 +1123,14 @@ func (t *terminal) noteShellInput(p []byte) {
 	// Debt the shell has proved stale must not outlive the prompt it was
 	// proved at: the user's next line would otherwise be counted as typeahead
 	// too, and promptReady would never come back for this shell.
+	wasSettledClear := t.settledClearPrompt()
+	prevClearOnly, prevClearPrompt := t.execInputClearOnly, t.execClearPrompt
 	t.releaseSettledInput()
+	clearPrompt, clearOnly := t.cleanPromptBeforeClear(p, wasSettledClear, prevClearOnly, prevClearPrompt)
 	t.inputScreenVersion = t.screen.Version()
 	t.execInputSeq++
-	t.execInputClearOnly = len(p) == 1 && p[0] == 12 && !t.execInputPending && t.screen.InputEmpty()
+	t.execInputClearOnly = clearOnly
+	t.execClearPrompt = clearPrompt
 	t.execInputPending = true
 	t.execInputSawText = t.screen.AtPrompt() && !t.screen.InputEmpty()
 	t.execNewPrompt = false

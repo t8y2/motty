@@ -68,6 +68,12 @@ func (t *Terminal) markInputStart(own bool) {
 	if !own || t.onAlt || t.pend {
 		return
 	}
+	if !t.promptActive {
+		t.promptLine = t.scrolled + uint64(t.cy) + 1
+		t.promptStart = 0
+		t.promptWrote = true
+		t.promptActive = true
+	}
 	t.inputStart = Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
 	t.inputStartSet = true
 }
