@@ -83,7 +83,7 @@ func (editor *hostEditor) loginPromptShown() bool {
 	if editor.protocol != protocolSSH {
 		return false
 	}
-	return strings.TrimSpace(editor.loginPrompt.String()) != "" || len(parseLoginCommands(editor.loginCommand.String())) > 0
+	return strings.TrimSpace(editor.loginPrompt.String()) != "" || hasLoginCommand(editor.loginCommand.String())
 }
 
 // validSingleLineCommand reports whether value can be typed into a shell as one line.
@@ -132,20 +132,53 @@ func restoredLoginCommand(value string) string {
 	return value
 }
 
+// forEachLoginCommand visits each executable line of value in order without
+// allocating, normalizing CRLF/CR line endings and skipping blank or '#'
+// comment lines. Returning false from yield stops iteration.
+func forEachLoginCommand(value string, yield func(string) bool) {
+	for len(value) > 0 {
+		end := strings.IndexAny(value, "\r\n")
+		var raw string
+		if end < 0 {
+			raw = value
+			value = ""
+		} else {
+			raw = value[:end]
+			if value[end] == '\r' && end+1 < len(value) && value[end+1] == '\n' {
+				value = value[end+2:]
+			} else {
+				value = value[end+1:]
+			}
+		}
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !yield(line) {
+			return
+		}
+	}
+}
+
+func hasLoginCommand(value string) bool {
+	found := false
+	forEachLoginCommand(value, func(string) bool {
+		found = true
+		return false
+	})
+	return found
+}
+
 // parseLoginCommands splits a single-line or multi-line login command
 // configuration into executable lines in order, ignoring blank lines and
 // comment lines (whose trimmed text begins with '#') while keeping quotes,
 // arguments, pipes and redirections intact.
 func parseLoginCommands(value string) []string {
-	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
 	var commands []string
-	for _, raw := range strings.Split(value, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
+	forEachLoginCommand(value, func(line string) bool {
 		commands = append(commands, line)
-	}
+		return true
+	})
 	return commands
 }
 

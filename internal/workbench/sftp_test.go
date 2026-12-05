@@ -642,7 +642,11 @@ func TestSFTPBrowseAndDownload(t *testing.T) {
 		requested = options
 		return target, nil
 	}
-	state.Click(hitSFTPEntryList.At(1))
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) {
+		t.Fatal("unexpected OpenDirectory for single-file download")
+		return "", app.ErrCanceled
+	}
+	pressSFTPRow(state, view, 1, 0)
 	state.Click(hitSFTPDownload)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
@@ -1476,12 +1480,11 @@ func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("SFTP worker did not stop")
 	}
-	remote.mu.Lock()
-	closed := remote.closed
-	remote.mu.Unlock()
-	if !closed {
-		t.Fatal("SFTP subsystem stayed open")
-	}
+	waitFor(t, state, func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return remote.closed
+	})
 }
 
 func TestSFTPSteadyStatePaintDoesNotAllocate(t *testing.T) {

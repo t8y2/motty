@@ -317,6 +317,7 @@ var syncedSettings = map[string]bool{
 	"command_suggest_off":          true,
 	"command_inline_suggest_off":   true,
 	"command_accept_hint_off":      true,
+	"command_tab_cycle":            true,
 }
 
 // stateVersionFields are written back as this build's own on every load.

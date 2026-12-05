@@ -57,6 +57,7 @@ func newCompletionWorldWith(t *testing.T, integrated bool) *completionWorld {
 		shell.say("\r\ntester@openwrt:~$ ")
 		state.Wake()
 	}
+	waitFor(t, state, func() bool { return !state.completion.catalogLoading })
 	catalog, err := completion.Builtin()
 	if err != nil {
 		t.Fatal(err)
