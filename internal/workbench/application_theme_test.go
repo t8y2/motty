@@ -34,6 +34,13 @@ func TestApplicationThemeFollowsPersistedTerminalChoice(t *testing.T) {
 	}
 }
 
+func TestApplicationThemeSnapshotKeepsLegacyFollowBase(t *testing.T) {
+	snapshot := (applicationTheme{FollowBase: "light"}).snapshot()
+	if snapshot == nil || snapshot.FollowBase != "light" {
+		t.Fatalf("snapshot = %#v, want the legacy follow base preserved", snapshot)
+	}
+}
+
 func TestApplicationThemeColorPickerAndPersistence(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.Click(hitSettings)

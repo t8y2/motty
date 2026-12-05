@@ -18,7 +18,8 @@ type applicationTheme struct {
 }
 
 func (theme applicationTheme) snapshot() *applicationTheme {
-	if theme.Base == "" && theme.FollowScheme == "" && len(theme.Colors) == 0 && len(theme.BaseColors) == 0 && theme.Opacity == nil {
+	if theme.Base == "" && theme.FollowBase == "" && theme.FollowScheme == "" &&
+		len(theme.Colors) == 0 && len(theme.BaseColors) == 0 && theme.Opacity == nil {
 		return nil
 	}
 	theme.Colors = maps.Clone(theme.Colors)
