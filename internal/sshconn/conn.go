@@ -195,9 +195,14 @@ type Status struct {
 	Endpoint Endpoint
 	// EndpointRole distinguishes the final target from its jump hosts.
 	EndpointRole EndpointRole
-	// Attempt counts password prompts, starting at 1. Above 1 the previous
-	// password was refused.
+	// Attempt counts authentication attempts, starting at 1. Above 1 the
+	// previous attempt was refused.
 	Attempt int
+	// Round counts prompt rounds within the current authentication attempt,
+	// starting at 1. Plain password authentication has one round; a single
+	// keyboard-interactive exchange may ask several (for example, a forced
+	// password change).
+	Round int
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -957,6 +962,7 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.status.Endpoint = endpoint
 	conn.status.EndpointRole = role
 	conn.status.Attempt = 0
+	conn.status.Round = 0
 	conn.status.Questions = nil
 	conn.status.IdentityPath = ""
 	conn.status.HostKey = HostKeyInfo{}
@@ -1007,10 +1013,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		socket.Close()
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
+	auth, interactive := conn.authMethods(endpoint.Host, authentication)
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
-		Auth:   conn.authMethods(endpoint.Host, authentication),
+		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			return conn.verifyHostKey(known, hostname, remote, key)
 		},
@@ -1022,8 +1029,15 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey {
-		clientConfig.AuthCallback = requirePublicKey
+	if authentication.RequirePublicKey || interactive != nil {
+		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if authentication.RequirePublicKey {
+				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+					return method, err
+				}
+			}
+			return interactive.next(authCtx)
+		}
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is

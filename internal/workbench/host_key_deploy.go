@@ -388,7 +388,7 @@ func stopped(ctx context.Context) (*sshconn.Conn, error) {
 
 func (task hostKeyDeployTask) loginPassword(status sshconn.Status, now time.Time) (string, error) {
 	login := task.logins[deploymentEndpoint(status.Endpoint)]
-	if status.Attempt > 1 || !isPasswordQuestion(status.Questions, login.totp != "") {
+	if status.Attempt > 1 || status.Round > 1 || !isPasswordQuestion(status.Questions, login.totp != "") {
 		return "", errors.New("Login requires manual verification or the saved password was refused.")
 	}
 	if login.password == "" || task.secrets == nil {
