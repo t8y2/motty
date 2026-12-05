@@ -34,11 +34,12 @@ var (
 // hostMenu is the right-click menu of a host, in the list or the cards: which
 // host, and where it was asked for. Closed, it costs nothing.
 type hostMenu struct {
-	open    bool
-	host    uint32
-	checked bool
-	newTab  bool
-	at      gfx.Point
+	open       bool
+	host       uint32
+	checked    bool
+	newTab     bool
+	at         gfx.Point
+	panelBatch bool
 }
 
 // groupMenuAnchor is where the Move group picker opens: under the button of the
@@ -91,6 +92,14 @@ func (state *State) hostRowEvents(canvas *gfx.Canvas, id gfx.ID, host Host) {
 // declareHostMenu declares the host's menu while it is open.
 func (state *State) declareHostMenu(c ui.C) {
 	if !state.hostMenu.open {
+		return
+	}
+	if state.hostMenu.panelBatch {
+		if state.modal != modalNone || !state.hostsPanelVisible() || len(state.hostsPanel.batch.ids) == 0 {
+			state.hostMenu.open = false
+			return
+		}
+		state.declareHostsPanelActions(c)
 		return
 	}
 	host, ok := state.hostByID(state.hostMenu.host)

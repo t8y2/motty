@@ -1904,7 +1904,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		for i := range plan.actions {
 			switch plan.actions[i].id {
 			case hitConnectSelectedHosts:
-				plan.actions[i].enabled = state.selectedHostsWorkspaceEligible()
+				plan.actions[i].enabled = state.selectedHostsWorkspaceEligible(state.hostSelections)
 			case hitEditHost, hitCopyHost:
 				plan.actions[i].enabled = single
 			case hitMoveHostGroup, hitDeleteHost:
@@ -4152,6 +4152,9 @@ func (state *State) declareDeleteHostDialog(c ui.C) {
 	if state.dialogError != "" {
 		body = 20
 	}
+	if state.hostsPanel.batchDelete {
+		body += float32(min(len(state.hostActionIDs), 7)*23 + 10)
+	}
 	viewport := dialogViewport(c)
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, state.hostDialogText, body)
 	dialog := ui.Dialog(c, ui.DialogSpec{
@@ -4171,13 +4174,25 @@ func (state *State) declareDeleteHostDialog(c ui.C) {
 // declareDeleteHostBody lays out the confirmation's error line, when the host
 // could not be deleted.
 func (state *State) declareDeleteHostBody(c ui.C) {
-	if state.dialogError == "" {
+	if !state.hostsPanel.batchDelete && state.dialogError == "" {
 		return
 	}
 	ui.Column(c).Fill().Children(func() {
-		ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
-			ui.Text(c, state.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(20)
-		})
+		if state.hostsPanel.batchDelete {
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
+				for _, id := range state.hostActionIDs {
+					if host, ok := state.hostByID(id); ok {
+						name := state.hostPrivacySemanticLabel(host)
+						ui.Text(c, name).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(23).Ellipsis()
+					}
+				}
+			})
+		}
+		if state.dialogError != "" {
+			ui.TextSelectionArea(c, &state.dialogErrorSelection).Children(func() {
+				ui.Text(c, state.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(20)
+			})
+		}
 	})
 }
 

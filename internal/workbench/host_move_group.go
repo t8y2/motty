@@ -15,6 +15,7 @@ type hostMoveGroupMenu struct {
 }
 
 func (state *State) openMoveHostGroupMenu() {
+	state.hostsPanel.batchGroupAction = false
 	state.hostGroupCopy = false
 	state.hostBlankMenu.open = false
 	state.hostFieldsMenu = false
@@ -65,7 +66,7 @@ func (state *State) hostMoveGroupKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		result := menu.Key(event, true)
 		if result.Picked {
 			state.hostGroupMenu = false
-			state.applyHostGroup(result.Chosen)
+			state.applyHostGroupFromMenu(result.Chosen)
 		} else if !result.ActionID.IsZero() {
 			state.clickHostManagement(result.ActionID)
 		}
