@@ -621,7 +621,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		y := geometry.top + float32(row)*cellHeight
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
+			selectionColor := withAlpha(pal.termFG, 0.50)
+			if pal.customSelection {
+				selectionColor = pal.selection
+			}
+			canvas.Fill(selected, selectionColor)
 		}
 		if gutterShown && row <= lastGutterRow {
 			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
@@ -647,6 +651,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				}
 			}
 			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
+			if pal.customSelection {
+				if from, to, selected := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols); selected {
+					paintThemeSelectionText(canvas, entry, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, from, to, pal.selectionText)
+				}
+			}
 		}
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)

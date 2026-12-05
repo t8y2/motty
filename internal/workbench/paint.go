@@ -829,9 +829,9 @@ func (state *State) aiBackgroundScrollBlocked() bool {
 // the shell around a workspace card stays a step away from the card.
 func (state *State) windowFrameColor() gfx.Color {
 	if state.chrome.shellFullPage {
-		return state.pal.workspace
+		return state.applicationGround(state.pal.workspace)
 	}
-	return state.pal.shell
+	return state.applicationGround(state.pal.shell)
 }
 
 // windowBarLeftPad keeps the bar's first control centred over the left side
@@ -897,7 +897,7 @@ func (state *State) declareShell(c ui.C) {
 				cardLeft = chrome.shellCardRight
 			}
 			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
-				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(pal.workspace)
+				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
 			// rows here rather than in a page of its own.
@@ -3393,6 +3393,8 @@ func (state *State) declareDialogs(c ui.C) {
 		state.declareFormDialog(c)
 	case modalFontPicker:
 		state.declareFontPicker(c)
+	case modalThemeEditor:
+		state.declareThemeEditor(c)
 	case modalIconColorPicker:
 		state.declareIconColorPicker(c)
 	case modalOutboundProxy:
