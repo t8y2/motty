@@ -67,6 +67,8 @@ func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byt
 	defer server.mu.Unlock()
 	server.commands = append(server.commands, command)
 	switch {
+	case strings.HasPrefix(command, "# motty-process-ports\n"):
+		return []byte("2211 443\n2211 80\n2211 443\n0 22\n1 0\n3000 443\n"), nil
 	case strings.HasPrefix(command, "# motty-process-identities\n"):
 		if server.identities != "" {
 			return []byte(server.identities), nil
@@ -342,6 +344,34 @@ func TestNetworkTableListsTheSubnetBesideEachName(t *testing.T) {
 	}
 	if !remoteCanvasHasText(canvas, "172.17.0.0/16") {
 		t.Fatal("the painted network row has no subnet")
+	}
+}
+
+func TestProcessTableShowsOnlyPortsReportedForEachPID(t *testing.T) {
+	state, server := openRemoteToolsOnProcesses(t)
+	canvas := remoteToolsPaint(t, state)
+	view := &state.remote
+	if view.tableCount != 7 || view.tableHeadings[5] != state.messages.Tools.RemoteColPorts {
+		t.Fatalf("process table headings: %v", view.tableHeadings[:view.tableCount])
+	}
+	want := map[string]string{"2211": "80, 443", "3000": "443", "1": ""}
+	if len(view.rows) != len(want) {
+		t.Fatalf("got %d process rows, want %d", len(view.rows), len(want))
+	}
+	for _, row := range view.rows {
+		if got := row.cells[5]; got != want[row.cells[0]] {
+			t.Errorf("ports for PID %s = %q, want %q", row.cells[0], got, want[row.cells[0]])
+		}
+	}
+	if !remoteCanvasHasText(canvas, "80, 443") {
+		t.Error("the listener ports were not drawn")
+	}
+	clickRemoteToolsHeader(t, state, remoteTableHeaderID(remoteProcesses, 5))
+	if view.rows[0].cells[0] != "2211" || view.rows[2].cells[0] != "1" {
+		t.Errorf("sorting by port did not order by the lowest known port: %v", view.rows)
+	}
+	if probes := server.ran("# motty-process-ports"); probes != 1 {
+		t.Errorf("port probes for one snapshot = %d, want 1", probes)
 	}
 }
 

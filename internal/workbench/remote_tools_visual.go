@@ -625,10 +625,10 @@ func (state *State) paintRemoteSingleCell(
 			}
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Weight: weight, Color: fg, Mono: true}, align, pad)
 			return
-		case 3, 4: // Mem %, Elapsed (mono muted)
+		case 3, 4, 5: // Mem %, Elapsed, Ports (mono muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
 			return
-		case 5: // Container/Host scope pill + monospace command
+		case 6: // Container/Host scope pill + monospace command
 			cursorX := cell.X + pad
 			right := cell.X + cell.Width - pad
 			if state.remote.hasContainerEngine && right-cursorX > 110 {
