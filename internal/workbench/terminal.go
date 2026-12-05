@@ -1114,6 +1114,10 @@ func (t *terminal) adoptIdleClock() {
 }
 
 func (t *terminal) noteShellInput(p []byte) {
+	// Debt the shell has proved stale must not outlive the prompt it was
+	// proved at: the user's next line would otherwise be counted as typeahead
+	// too, and promptReady would never come back for this shell.
+	t.releaseSettledInput()
 	t.inputScreenVersion = t.screen.Version()
 	t.execInputSeq++
 	t.execInputClearOnly = len(p) == 1 && p[0] == 12 && !t.execInputPending && t.screen.InputEmpty()

@@ -227,7 +227,13 @@ func (t *terminal) execPromptReady() bool {
 	if t.settledIntegratedPrompt() {
 		return true
 	}
-	if t.inputGuard.active || t.promptDirty || t.submittedLines != 0 ||
+	// Lines the user submitted to a child shell (a sudo password, the commands
+	// typed in it) are never reported by the outer one, so while the child runs
+	// the count only grows. A line still queued for the child would be read and
+	// echoed at once, which the quiet window and the empty prompt at the cursor
+	// rule out. At the outer shell's own prompt the count still holds: that
+	// shell settles it with its markers (settledIntegratedPrompt).
+	if t.inputGuard.active || t.promptDirty || (t.submittedLines != 0 && !t.commandActive) ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(false) {
@@ -262,19 +268,42 @@ func (t *terminal) execQuiet(requireAck bool) bool {
 
 // settledIntegratedPrompt reports whether the owning shell's own token-bound
 // OSC 133 A/B markers prove the live cursor is sitting quietly at an empty
-// prompt with nothing typed after InputStart. Only partial-key debt
-// (promptDirty from keys such as q, Ctrl-D, Ctrl-L or an erased line) is
-// recovered here, and only once that input was reliably acknowledged. A
-// complete line submitted while a command ran (submittedLines) may still be
-// queued typeahead such as `read answer`, so it keeps refusing until the user
-// clears it.
+// prompt with nothing typed after InputStart. It recovers the debt the input
+// bookkeeping cannot settle from markers alone, once that input was reliably
+// acknowledged:
+//
+//   - partial keys (promptDirty from q, Ctrl-D, Ctrl-L or an erased line);
+//   - lines submitted while a command ran (submittedLines). Such a line was
+//     either read by the program (a sudo password, a [Y/n] answer, a REPL
+//     line), which the shell never reports, or it is still queued for the
+//     shell, which reads it as soon as it draws its next prompt and reports a
+//     command start (or, for an empty line, a command end). So once a prompt
+//     has started after the last input (promptStarted is revoked by every
+//     input) and stayed quiet with no command reported, no line is left queued
+//     for the shell.
 func (t *terminal) settledIntegratedPrompt() bool {
-	if t.commandActive || t.submittedLines != 0 || t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(true) {
 		return false
 	}
+	if t.submittedLines != 0 && !(t.commandReporting && t.promptStarted && t.inputLine) {
+		return false
+	}
 	return t.screen.InputEmpty()
+}
+
+// releaseSettledInput drops the input debt settledIntegratedPrompt proved
+// stale, so the input about to be sent is counted from a clean prompt and the
+// next prompt end restores promptReady. It returns what it released, so a
+// write the shell refuses can put it back.
+func (t *terminal) releaseSettledInput() (dirty bool, lines int) {
+	if t.promptIdle() || (!t.promptDirty && t.submittedLines == 0) || !t.settledIntegratedPrompt() {
+		return false, 0
+	}
+	dirty, lines = t.promptDirty, t.submittedLines
+	t.promptDirty, t.submittedLines = false, 0
+	return dirty, lines
 }
 
 // cursorLine is the number of the screen line the cursor is on, in the numbering
@@ -300,19 +329,14 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	t.aiFront = t.cursorLine()
 	t.aiGeneration = t.screen.BufferGeneration()
 	// When execPromptReady authorized this command via settled screen proof
-	// rather than promptIdle, a leftover promptDirty is stale partial-key debt
-	// whose input the shell has already acknowledged; clear it before
+	// rather than promptIdle, leftover input debt is stale; clear it before
 	// sendAssistant records this command so the next OSC 133 B marker restores
-	// promptReady cleanly. submittedLines is never cleared here: every path
-	// that reaches sendExec without promptIdle requires it to be zero.
-	staleDirty := !t.promptIdle() && t.promptDirty
-	if staleDirty {
-		t.promptDirty = false
-	}
+	// promptReady cleanly. A child shell's screen proof releases nothing: the
+	// outer shell settles that count once the child has exited.
+	staleDirty, staleLines := t.releaseSettledInput()
 	if !t.sendAssistant(p) {
-		if staleDirty {
-			t.promptDirty = true
-		}
+		t.promptDirty = t.promptDirty || staleDirty
+		t.submittedLines += staleLines
 		if line != 0 {
 			delete(t.aiRows, line)
 		}

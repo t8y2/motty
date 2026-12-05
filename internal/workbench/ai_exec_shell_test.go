@@ -642,6 +642,36 @@ func TestAssistantExecRunsMultipleCommandsInANestedShell(t *testing.T) {
 	}
 }
 
+// The lines the user types in a child shell, starting with the password sudo
+// read, are never reported by the outer shell. They must not keep the
+// assistant out of the child's prompt (#2270).
+func TestAssistantExecRunsInANestedShellTheUserTypedIn(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	w := &nestedExecWorld{state: state, shell: shell, term: state.sessions[0].term, now: time.Second}
+	state.options.Now = func() time.Duration { return w.now }
+	session := &state.sessions[0]
+	w.term.integrated = true
+	w.term.folderIntegrationSeen = true
+	w.term.commandReporting = true
+	w.term.promptStarted = true
+	w.term.promptReady = true
+	w.state.typed(session, []byte("sudo su\r"))
+	shell.say("sudo su\r\n" + folderSyncMarker(session, "C") + "[sudo] password for zzl: ")
+	state.Wake()
+	w.state.typed(session, []byte("secret\r"))
+	shell.say("\r\nroot@ubuntu24:/home/zzl# ")
+	state.Wake()
+	w.state.typed(session, []byte("cd /root\r"))
+	shell.say("cd /root\r\nroot@ubuntu24:~# ")
+	state.Wake()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "free -h"})
+	if err != nil || exec == nil || !exec.sent || len(exec.pending) != 0 {
+		t.Fatalf("beginExec = %v, %v; want it typed at the child's prompt (submitted=%d)", exec, err, w.term.submittedLines)
+	}
+}
+
 // Even when an integrated shell has commandReporting enabled, a command that
 // completes via its marker without a preceding OSC 133;C/D must not leave
 // submittedLines stuck above zero and block promptReady on the next prompt.
@@ -677,7 +707,8 @@ func TestAssistantExecReleasesSubmittedLineWhenCommandStartIsMissing(t *testing.
 
 // Releasing the assistant's own submitted line on completion must only remove
 // the one line sendAssistant added, preserving any typeahead submitted by the
-// user while the command was running.
+// user while the command was running; and the next command must not be typed
+// before the child shell has taken that line.
 func TestAssistantExecPreservesUserTypeaheadOnFinish(t *testing.T) {
 	w := newNestedExecWorld(t)
 	w.tick(aiPromptQuiet + 100*time.Millisecond)
@@ -693,11 +724,24 @@ func TestAssistantExecPreservesUserTypeaheadOnFinish(t *testing.T) {
 	}
 	w.shell.say("\r\nroot@AT:/home/fsec# ")
 	w.state.Wake()
-	w.tick(aiPromptQuiet + 100*time.Millisecond)
+	w.tick(100 * time.Millisecond)
 
 	second, err := w.state.beginExec(tools.TerminalExecArgs{Command: "echo second"})
 	if err != nil || second == nil || second.sent || len(second.pending) == 0 {
-		t.Fatalf("second beginExec = %v, %v; want queued while user typeahead is pending", second, err)
+		t.Fatalf("second beginExec = %v, %v; want queued while the child has not taken the user's line", second, err)
+	}
+	// The child reads the queued line as soon as its prompt is drawn.
+	w.shell.say("ls\r\nnotes.txt\r\nroot@AT:/home/fsec# ")
+	w.state.Wake()
+	w.tick(100 * time.Millisecond)
+	w.state.checkPendingExec(w.term)
+	if second.sent {
+		t.Fatal("the command was typed right behind the user's line, before the prompt settled")
+	}
+	w.tick(aiPromptQuiet)
+	w.state.checkPendingExec(w.term)
+	if !second.sent {
+		t.Fatalf("the command was not typed once the child's prompt settled: startErr=%v", second.startErr)
 	}
 }
 
@@ -962,6 +1006,31 @@ func TestAssistantExecRecoversFromPartialKeyDebt(t *testing.T) {
 				w.state.Wake()
 			},
 		},
+		{
+			// The password line is read by sudo, so the shell never reports it.
+			name: "program-consumed-password",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("sudo id\r"))
+				w.shell.say("sudo id\r\n" + folderSyncMarker(session, "C") + "[sudo] password: ")
+				w.state.Wake()
+				w.state.typed(session, []byte("secret\r"))
+				w.shell.say("\r\nuid=0(root)\r\n")
+				w.finishToPrompt()
+			},
+		},
+		{
+			name: "program-consumed-answer",
+			act: func(w *integratedExecWorld) {
+				session := &w.state.sessions[0]
+				w.state.typed(session, []byte("apt upgrade\r"))
+				w.shell.say("apt upgrade\r\n" + folderSyncMarker(session, "C") + "Continue? [Y/n] ")
+				w.state.Wake()
+				w.state.typed(session, []byte("y\r"))
+				w.shell.say("y\r\nDone\r\n")
+				w.finishToPrompt()
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -989,13 +1058,35 @@ func TestAssistantExecRecoversFromPartialKeyDebt(t *testing.T) {
 	}
 }
 
+// A line a program read (here a sudo password) leaves a count the shell never
+// answers. The user's next command at the settled prompt must not inherit it,
+// or promptReady never returns for this shell.
+func TestUserCommandReleasesALineAProgramRead(t *testing.T) {
+	w := newIntegratedExecWorld(t, "❯ ")
+	session := &w.state.sessions[0]
+	w.state.typed(session, []byte("sudo id\r"))
+	w.shell.say("sudo id\r\n" + folderSyncMarker(session, "C") + "[sudo] password: ")
+	w.state.Wake()
+	w.state.typed(session, []byte("secret\r"))
+	w.shell.say("\r\nuid=0(root)\r\n")
+	w.finishToPrompt()
+	w.tick(aiPromptQuiet + 100*time.Millisecond)
+
+	w.state.typed(session, []byte("ls\r"))
+	w.shell.say("ls\r\n" + folderSyncMarker(session, "C"))
+	w.state.Wake()
+	w.finishToPrompt()
+	if !w.term.promptReady {
+		t.Fatalf("promptReady after the next command: dirty=%v sub=%d", w.term.promptDirty, w.term.submittedLines)
+	}
+}
+
 // Even with token-bound OSC 133 A/B markers on screen, terminal_exec must still
 // refuse: a partially typed line (cursor at the end or moved home), typing that
 // has not been echoed (on a slow link, behind an unrelated window-title update
 // or a bare prompt redraw, even while the view is scrolled back), a running
-// command, and any complete line submitted while a command ran, which may be
-// queued typeahead such as `read answer` that would consume the assistant's
-// command as its input (#2196).
+// command, and a line still queued for the shell, such as `read answer`, that
+// would consume the assistant's command as its input (#2196).
 func TestAssistantExecStillRefusesUnsafeIntegratedPrompt(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1070,24 +1161,26 @@ func TestAssistantExecStillRefusesUnsafeIntegratedPrompt(t *testing.T) {
 				w.state.typed(session, []byte("sleep 1\r"))
 				w.shell.say("sleep 1\r\n" + folderSyncMarker(session, "C"))
 				w.state.Wake()
-				// Typed ahead while sleep runs; the shell has not read it yet
-				// when its next prompt is drawn.
+				// Typed ahead while sleep runs: the shell reads it as soon as
+				// its next prompt is drawn and starts it.
 				w.state.typed(session, []byte("read answer\r"))
 				w.finishToPrompt()
+				w.shell.say("read answer\r\n" + folderSyncMarker(session, "C"))
+				w.state.Wake()
 			},
 		},
 		{
-			name: "program-consumed-password",
+			name: "typeahead-after-prompt",
 			act: func(t *testing.T, w *integratedExecWorld) {
-				// Indistinguishable from typeahead by the markers alone, so the
-				// conservative refusal is kept until the user clears it.
 				session := &w.state.sessions[0]
 				w.state.typed(session, []byte("sudo id\r"))
 				w.shell.say("sudo id\r\n" + folderSyncMarker(session, "C") + "[sudo] password: ")
 				w.state.Wake()
 				w.state.typed(session, []byte("secret\r"))
-				w.shell.say("\r\nuid=0(root)\r\n")
 				w.finishToPrompt()
+				// A line submitted at the prompt the earlier one left counted
+				// has not been answered by the shell yet.
+				w.state.typed(session, []byte("read answer\r"))
 			},
 		},
 	}
