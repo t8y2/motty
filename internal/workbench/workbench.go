@@ -3362,6 +3362,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 }
 
 func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
+	if result, handled := state.dashboardSimpleColumnPointer(event); handled {
+		return result
+	}
 	if state.modal == modalNone && state.activeSection == sectionSnippets && event.Kind == gfx.PointerDown {
 		state.snippets.inline.abandonOther(event.Target)
 	}

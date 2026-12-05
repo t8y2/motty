@@ -55,6 +55,8 @@ var (
 var hitDashboardViewList = tree.Sub(dashboardHits, tree.Name("host-view"))
 var hitDashboardSimpleViewList = tree.Sub(dashboardHits, tree.Name("simple-view"))
 var hitDashboardSudoList = tree.Sub(dashboardHits, tree.Name("sudo"))
+var hitDashboardSimpleDivider = tree.ID(dashboardHits, "simple-divider")
+var hitDashboardHostLabel = tree.Sub(dashboardHits, tree.Name("host-label"))
 var dashboardIntervals = [...]int{2, 5, 10, 30, 60}
 
 // dashboardIntervalIcons is the refresh globe every interval choice shows.
@@ -117,6 +119,15 @@ type dashboardState struct {
 	modeChoice      int
 	intervalChoice  int
 	retentionChoice int
+	// The simple view's host column: its width once the user drags the
+	// divider, the drag's pointer offset, the header's painted origin and a
+	// double click waiting for the next paint to measure the names.
+	simpleHost       float32
+	simpleChosen     bool
+	simpleFitPending bool
+	simpleDragging   bool
+	simpleGrab       float32
+	simpleHead       gfx.Rect
 	// visible reports whether the dashboard is the page the window last
 	// painted, so a background panel does not repaint the window from another
 	// section. Paint writes it; collector goroutines read it.
