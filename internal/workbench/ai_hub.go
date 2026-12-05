@@ -661,6 +661,15 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	return backend.Exec(ctx, args)
 }
 
+func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return 0, err
+	}
+	args.Session = local
+	return backend.Send(ctx, args)
+}
+
 func (b hubBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
 	window, local, err := b.hub.resolve(ctx, args.Session)
 	if err != nil {

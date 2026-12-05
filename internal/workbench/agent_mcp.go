@@ -777,6 +777,13 @@ func (b *agentBackend) ReadTerminal(context.Context, tools.TerminalReadArgs) (st
 	return "", errAgentNoTerminal
 }
 
+// Send is unreachable here: a headless server has no terminal to type into and
+// does not offer terminal_send. The interface keeps one contract for every
+// door.
+func (b *agentBackend) Send(context.Context, tools.TerminalSendArgs) (int, error) {
+	return 0, errAgentNoTerminal
+}
+
 func (b *agentBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
 	entry, err := b.acquire(ctx, args.Session)
 	if err != nil {

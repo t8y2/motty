@@ -95,7 +95,7 @@ var (
 	errPromptNotReady = errors.New("the shell did not return to a clean prompt; the command was not sent")
 	// errNoConsolePrompt means there is no prompt to wait for. Typing a command
 	// then would have no completion signal.
-	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, then try again")
+	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, or send the keys it asks for with terminal_send")
 )
 
 // aiSession finds the session a tool call names: "" is the active one.
@@ -584,97 +584,157 @@ func (t *terminal) feedExec(output []byte) []byte {
 	return display
 }
 
-// consolePrompt returns the text from the start of the cursor's line to the
-// cursor, which is the prompt a device console is waiting at.
+// consolePrompt returns the prompt a device console is waiting at, or "" when
+// the screen does not show one. The device draws its prompt at the cursor;
+// asynchronous kernel records printed after it leave the prompt above them.
 func (t *terminal) consolePrompt() string {
-	cursor := t.screen.Cursor()
-	_, rows := t.screen.Size()
-	if cursor.Y < 0 || cursor.Y >= rows || cursor.X <= 0 {
-		return ""
-	}
-	text, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	prompt, _, ok := t.consoleWaitingPrompt()
 	if !ok {
 		return ""
 	}
-	return strings.TrimRight(string(text), " ")
+	return prompt
 }
 
-// consolePromptIdentity is a device prompt with the characters the device puts
-// around it removed: the part a returned prompt is compared with.
-func consolePromptIdentity(prompt string) string {
-	return strings.Trim(prompt, " \t<>[](){}#$%")
-}
-
-// consolePromptAtCursor reads the prompt-like line under the cursor. exact says
-// the line is byte-for-byte the prompt the command started from; ok also accepts
-// a prompt whose text changed with the view but still names the same session.
-// The start row is excluded: it still shows the old prompt until the device
-// echoes the command, and accepting it then would finish before the command ran.
-func (t *terminal) consolePromptAtCursor(exec *aiExec) (prompt string, exact, ok bool) {
+// consoleWaitingPrompt finds the prompt a device console is waiting at and the
+// view row it is on. The cursor stands at the end of the prompt, unless the
+// device printed asynchronous output after it. Only kernel records — the lines
+// that carry their time in brackets — are skipped: any other line could be a
+// program still writing, and a prompt above it would be stale.
+func (t *terminal) consoleWaitingPrompt() (string, int, bool) {
+	if t.screen.ViewOffset() != 0 || t.screen.Modes().AltScreen {
+		// The view shows history, or a full-screen program owns the screen: the
+		// cursor's row and the rows read here are not the same screen, so
+		// neither a prompt nor its return can be read.
+		return "", 0, false
+	}
 	cursor := t.screen.Cursor()
 	_, rows := t.screen.Size()
-	if cursor.Y < 0 || cursor.Y >= rows || t.screen.Row(cursor.Y).ID == exec.consoleRow {
-		return "", false, false
+	if cursor.Y < 0 || cursor.Y >= rows {
+		return "", 0, false
 	}
-	prompt = t.screen.RowText(cursor.Y)
-	if prompt == exec.consolePrompt {
-		return prompt, true, true
+	if prompt, ok := t.consolePromptAt(cursor.Y, cursor.X); ok {
+		return prompt, cursor.Y, true
 	}
-	return prompt, false, consolePromptMoved(exec.consolePrompt, prompt)
+	for y := cursor.Y - 1; y >= 0; y-- {
+		line := t.screen.RowText(y)
+		if strings.TrimSpace(line) == "" || consoleLogLine(line) {
+			continue
+		}
+		// printk can start a record on the prompt's own line, after the prompt
+		// text the device already drew.
+		if prompt, ok := consolePromptWithLog(line); ok {
+			return prompt, y, true
+		}
+		if !consolePromptLine(line) || t.screen.RowIsWrapped(y) {
+			return "", 0, false
+		}
+		return strings.TrimRight(line, " \t"), y, true
+	}
+	return "", 0, false
 }
 
-// consolePromptMoved reports whether two prompts name the same session in
-// different views. Entering a view appends a suffix (-GigabitEthernet1/0/1,
-// (config-if)) or replaces the brackets around one (<Switch> and [Switch]);
-// leaving it removes that suffix. Unrelated prompts, including a host name that
-// a command changed, share no base and are not accepted.
-func consolePromptMoved(before, after string) bool {
-	old, new := consolePromptIdentity(before), consolePromptIdentity(after)
-	if old == "" || new == "" {
-		return false
+// consolePromptAt reads the prompt on view row y when the cursor stands at the
+// end of it, with no text after the cursor: the device has drawn nothing since.
+func (t *terminal) consolePromptAt(y, cursorX int) (string, bool) {
+	if cursorX <= 0 {
+		return "", false
 	}
-	common := 0
-	for common < len(old) && common < len(new) && old[common] == new[common] {
-		common++
+	text, ok := t.screen.AppendCellText(nil, y, 0, cursorX)
+	if !ok {
+		return "", false
 	}
-	if common == 0 {
-		return false
+	prompt := strings.TrimRight(string(text), " \t")
+	if !consolePromptLine(prompt) || t.screen.RowIsWrapped(y) {
+		return "", false
 	}
-	if common == len(old) {
-		return new[common:] == "" || consoleViewSuffix(new[common:])
+	if strings.TrimRight(t.screen.RowText(y), " \t") != prompt {
+		return "", false // the cursor is inside the line, not at its end
 	}
-	if common == len(new) {
-		return consoleViewSuffix(old[common:])
-	}
-	return consoleViewSuffix(old[common:]) && consoleViewSuffix(new[common:])
+	return prompt, true
 }
 
-// consoleViewSuffix reports whether s starts the part of a prompt that names a
-// view rather than the session. The bracketed and parenthesised forms are what
-// switches and routers use; a plain word or a line's output text is not one.
-func consoleViewSuffix(s string) bool {
-	if s == "" {
+// consolePromptLine reports whether line is the shape a device console leaves
+// when it waits for input: a line the device drew from its own first column
+// that ends in the character marking its prompt. A table row or a log line is
+// not one, and neither is a pager tail or the question a password prompt asks.
+func consolePromptLine(line string) bool {
+	line = strings.TrimRight(line, " \t")
+	if line == "" || line[0] == ' ' || line[0] == '\t' {
 		return false
 	}
-	switch s[0] {
-	case '-', '(', ')', '[', ']', '{', '}', '/', ':':
+	if cmdhistory.PasswordPrompt(line) || consolePagerTail(line) || consoleLogLine(line) {
+		return false
+	}
+	switch line[len(line)-1] {
+	case '#', '$', '%', '>':
 		return true
+	case ']':
+		// [switch] and [Switch-GigabitEthernet1/0/1] are views; a bracketed
+		// status line such as "[  OK  ]" or "[ INFO ]" has spaces in it.
+		return strings.HasPrefix(line, "[") && !strings.ContainsAny(line, " \t")
 	}
 	return false
 }
 
-// finishConsoleExec ends a device-console command once its prompt is back. It
-// has no exit status, so the result says so rather than inventing one. A prompt
-// whose text changed with the view is accepted after the screen has been quiet:
-// devices print no other signal, and an output line that merely resembles a
-// prompt must not end the command before the device is waiting again.
+// consoleLogLine reports whether line is an asynchronous kernel record, which
+// starts with its timestamp in brackets: "[   48.035383] usb 1-1: new device".
+func consoleLogLine(line string) bool {
+	line = strings.TrimLeft(line, " \t")
+	if len(line) < 4 || line[0] != '[' {
+		return false
+	}
+	end := strings.IndexByte(line, ']')
+	if end < 3 || end > 24 {
+		return false
+	}
+	stamp := strings.TrimSpace(line[1:end])
+	digits, dots := 0, 0
+	for i := 0; i < len(stamp); i++ {
+		switch c := stamp[i]; {
+		case c >= '0' && c <= '9':
+			digits++
+		case c == '.':
+			dots++
+			if dots > 1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return digits > 0
+}
+
+// consolePromptWithLog returns the prompt when a kernel record was printed on
+// the same line after it, as printk does when it starts without a newline.
+func consolePromptWithLog(line string) (string, bool) {
+	for i := 1; i < len(line); i++ {
+		if line[i] != '[' || !consoleLogLine(line[i:]) {
+			continue
+		}
+		prompt := strings.TrimRight(line[:i], " \t")
+		if consolePromptLine(prompt) {
+			return prompt, true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// finishConsoleExec ends a device-console command once the device is waiting
+// again. A console prints no completion marker, so its prompt is the only
+// signal, and it has no exit status. A command can reboot the board or change
+// the host name, after which the prompt shares no text with the one the command
+// started at; the line's shape ends the command then, but only once the screen
+// has stayed quiet, so an output line that merely looks like a prompt cannot
+// end it early.
 func (t *terminal) finishConsoleExec(state *State) {
 	exec := t.exec
 	if exec == nil || exec.consolePrompt == "" {
 		return
 	}
 	t.advanceConsolePager(exec)
-	prompt, exact, ok := t.consolePromptAtCursor(exec)
+	prompt, exact, ok := t.consoleReturnedPrompt(exec)
 	if !ok {
 		return
 	}
@@ -698,11 +758,26 @@ func (t *terminal) finishConsoleExec(state *State) {
 				t.finishConsoleExec(state)
 				return
 			}
-			if prompt, _, ok := t.consolePromptAtCursor(exec); ok {
+			if prompt, _, ok := t.consoleReturnedPrompt(exec); ok {
 				t.endConsoleExec(prompt)
 			}
 		})
 	})
+}
+
+// consoleReturnedPrompt reads the prompt the device drew after the command.
+// exact says it is byte for byte the prompt the command started from, which
+// needs no wait. The row must have been created after the command started: an
+// older prompt is the one it started from, not a return.
+func (t *terminal) consoleReturnedPrompt(exec *aiExec) (prompt string, exact, ok bool) {
+	prompt, y, ok := t.consoleWaitingPrompt()
+	if !ok {
+		return "", false, false
+	}
+	if id := t.screen.Row(y).ID; id == 0 || id <= exec.consoleRow {
+		return "", false, false
+	}
+	return prompt, prompt == exec.consolePrompt, true
 }
 
 // endConsoleExec ends the running console command at prompt, dropping that
