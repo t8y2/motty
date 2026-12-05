@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -12,6 +13,11 @@ func TestHostEnterKeyChangesOnlyPlainEnter(t *testing.T) {
 	session.host.EnterCRLF = true
 	var recorded string
 	session.term.completionInput = func(input []byte) { recorded += string(input) }
+	// DECSET 9001 is ignored on systems without Windows console records.
+	win32Press, win32Release := "\r\n", ""
+	if runtime.GOOS == "windows" {
+		win32Press, win32Release = "\x1b[13;28;13;1;0;1_", "\x1b[13;28;13;0;0;1_"
+	}
 	for _, tt := range []struct {
 		name          string
 		mode          string
@@ -25,14 +31,12 @@ func TestHostEnterKeyChangesOnlyPlainEnter(t *testing.T) {
 		{"kitty legacy Enter", "\x1b[>1u", gfx.KeyEvent{Key: gfx.KeyEnter}, "\r\n", "\r"},
 		{"kitty encoded Enter", "\x1b[>8u", gfx.KeyEvent{Key: gfx.KeyEnter}, "\x1b[13u", "\x1b[13u"},
 		{"kitty release report", "\x1b[>10u", gfx.KeyEvent{Key: gfx.KeyEnter, Release: true}, "\x1b[13;1:3u", ""},
-		{"Win32 Enter", "\x1b[?9001h", gfx.KeyEvent{Key: gfx.KeyEnter, Win32: gfx.Win32Key{VirtualKey: 13, ScanCode: 28, Unicode: 13}}, "\x1b[13;28;13;1;0;1_", "\r"},
-		{"Win32 release report", "", gfx.KeyEvent{Key: gfx.KeyEnter, Release: true, Win32: gfx.Win32Key{VirtualKey: 13, ScanCode: 28, Unicode: 13}}, "\x1b[13;28;13;0;0;1_", ""},
+		{"Win32 Enter", "\x1b[?9001h", gfx.KeyEvent{Key: gfx.KeyEnter, Win32: gfx.Win32Key{VirtualKey: 13, ScanCode: 28, Unicode: 13}}, win32Press, "\r"},
+		{"Win32 release report", "\x1b[?9001h", gfx.KeyEvent{Key: gfx.KeyEnter, Release: true, Win32: gfx.Win32Key{VirtualKey: 13, ScanCode: 28, Unicode: 13}}, win32Release, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.mode != "" {
-				shell.say(tt.mode)
-				state.Wake()
-			}
+			shell.say("\x1b[=0u\x1b[?9001l" + tt.mode)
+			state.Wake()
 			before := len(shell.typed())
 			recorded = ""
 			key(state, 0, tt.key)
