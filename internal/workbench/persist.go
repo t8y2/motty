@@ -59,6 +59,7 @@ type savedState struct {
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
+	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -633,6 +634,7 @@ func (state *State) snapshot() savedState {
 		HiddenNav:                  state.hiddenNav.savedKeys(),
 		NavOrder:                   state.navOrderKeys(),
 		TerminalOnly:               state.terminalOnly,
+		RDPFloatingHosts:           state.rdpFloatingHosts,
 		VerticalTabsAutoHide:       state.verticalTabs.autoHide,
 		VerticalTabsGrouping:       state.verticalTabs.grouping,
 		VerticalTabsWidth:          state.verticalTabs.width,
@@ -1230,6 +1232,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
 	state.setNavOrder(saved.NavOrder)
 	state.setTerminalOnly(saved.TerminalOnly)
+	state.rdpFloatingHosts = saved.RDPFloatingHosts
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)

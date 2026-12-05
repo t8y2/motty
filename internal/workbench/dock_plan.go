@@ -140,17 +140,25 @@ func (state *State) windowDockPlan(size gfx.Size) dockPlan {
 	frame := state.toolbarDockFrame(size, true)
 	var level dockLevel
 	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
-	if hosts {
+	floating := hosts && state.rdpWorkspaceHostsOverlay()
+	if hosts && !floating {
 		level.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(frame.Width), frame))
 	}
 	muxFrame := frame.Width
-	if hosts {
+	if hosts && !floating {
 		muxFrame -= state.hostsPanelWidth(frame.Width) + dockGap
 	}
 	if state.mux.open && !state.terminalOnly && muxFrame >= muxPanelMinFrame {
 		level.add(sidePanelMux, state.dockSpec(sidePanelMux, state.muxPanelWidth(muxFrame), frame))
 	}
-	return level.solve(frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	plan := level.solve(frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	if floating {
+		var overlay dockLevel
+		room := plan.content
+		overlay.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(room.Width), room))
+		plan.at[sidePanelHosts] = overlay.solve(room, gfx.Size{}).at[sidePanelHosts]
+	}
+	return plan
 }
 
 // savedPanelDock is one panel's place in the saved state: its edge ("left",
@@ -315,7 +323,7 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 		state.hostsPanel.width = width
 	case sidePanelMux:
 		inner := room.Width
-		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame {
+		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame && !state.rdpWorkspaceHostsOverlay() {
 			inner -= state.hostsPanelWidth(room.Width) + dockGap
 		}
 		width = fit(muxPanelMinWidth, min(muxPanelMaxWidth, inner*muxPanelMaxShare))

@@ -180,6 +180,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
 			row(settingsGeneral, label, m.Toolbars.Description)
 		}
+		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
