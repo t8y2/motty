@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -193,6 +195,36 @@ func TestDocumentAndComparisonWindowsUseTheContentTitlebar(t *testing.T) {
 	}
 	if config := d.comparisonConfig(); config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
 		t.Fatalf("comparison window lost its custom titlebar: %+v", config)
+	}
+}
+
+func TestSharedFileWindowBorderUsesPageOwner(t *testing.T) {
+	d := documentFixture(t)
+	manager := &d.owner.fileWindows
+	manager.documents = map[string]*fileDocument{d.cacheKey: d}
+	manager.order = []string{d.cacheKey}
+	manager.active = d.cacheKey
+
+	config := manager.config()
+	if got, want := config.WindowBorderColor(), windowClearColor(d.owner.pal.windowStroke); got != want {
+		t.Fatalf("shared file window border = %v, want the page owner's border %v", got, want)
+	}
+
+	view, err := headless.Open(d.config(), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("MOTTY_DOCUMENT_SCREENSHOT_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Screenshot(filepath.Join(dir, "editor-window.png")); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+			t.Fatal(err)
+		}
 	}
 }
 
