@@ -1252,6 +1252,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 			bar.broadcast = ui.Slot(c).Size(broadcastControlWidth(c.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
 		}
 		state.declareToolbarDockTop(c, probe)
+		state.declareAppNavigationButton(c, probe)
 	})
 }
 
@@ -1699,7 +1700,9 @@ func (state *State) declareNavigation(c ui.C) {
 	m := state.messages
 	ui.Column(c).Width(navigationWidth).Shrink(0).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
-		state.chrome.lockup = ui.Slot(c).Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
+		if !state.appNavigationPagesHidden() {
+			state.chrome.lockup = ui.Slot(c).Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
+		}
 		if !state.verticalTabsInRail() {
 			state.declareNavigationPages(c)
 		}
@@ -1711,6 +1714,9 @@ func (state *State) declareNavigation(c ui.C) {
 		// Above the Settings, at the bottom of the sidebar, the lock when the
 		// application has one. A dev build also puts the component gallery there
 		// (see devDeclareNavigation).
+		if state.appNavigationPagesHidden() {
+			return
+		}
 		if state.appLockEnabled() {
 			state.navigationItem(c, hitAppLock, iconLock, m.AppLock.Lock, false, 4)
 		}
