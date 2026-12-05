@@ -146,7 +146,11 @@ func (state *State) syncLatencyToolbarEntry() {
 // The tab strip gives back space as tools move to another dock.
 func (state *State) windowBarButtons() int {
 	var tools [maxBarTools]barTool
-	return min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	count := min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	if state.appNavigationButtonShown() {
+		count++
+	}
+	return count
 }
 
 func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry {

@@ -59,6 +59,7 @@ type savedState struct {
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
+	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -633,6 +634,7 @@ func (state *State) snapshot() savedState {
 		HiddenNav:                  state.hiddenNav.savedKeys(),
 		NavOrder:                   state.navOrderKeys(),
 		TerminalOnly:               state.terminalOnly,
+		HideAppNavigation:          state.appNavigation.hide,
 		VerticalTabsAutoHide:       state.verticalTabs.autoHide,
 		VerticalTabsGrouping:       state.verticalTabs.grouping,
 		VerticalTabsWidth:          state.verticalTabs.width,
@@ -1230,6 +1232,9 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
 	state.setNavOrder(saved.NavOrder)
 	state.setTerminalOnly(saved.TerminalOnly)
+	if state.appNavigation.hide != saved.HideAppNavigation {
+		state.appNavigation = appNavigationState{hide: saved.HideAppNavigation}
+	}
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)

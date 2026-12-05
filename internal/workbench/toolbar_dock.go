@@ -451,7 +451,13 @@ func (state *State) refitToolbarDock() {
 // Keep a useful tab area; excess top actions remain available in the menu.
 func (state *State) toolbarTopLimit() int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	limit := max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	if state.appNavigationButtonShown() {
+		// Reserve the way back to navigation. At the narrowest width all the
+		// regular tools can still fit in their overflow menu.
+		limit--
+	}
+	return limit
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {

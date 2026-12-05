@@ -181,6 +181,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 			row(settingsGeneral, label, m.Toolbars.Description)
 		}
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
+		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
 	row(settingsAppearance, m.SettingsAppearance, "")
