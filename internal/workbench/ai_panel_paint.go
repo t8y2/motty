@@ -1021,6 +1021,7 @@ type aiPaintedHistoryRow struct {
 func (state *State) declareAIMessages(c ui.C) {
 	ai, panel := &state.ai, &state.ai.panel
 	m := state.messages.AIPanel
+	prevRowWidth := panel.rowWidth
 	panel.rowWidth = panel.rect.Width - 2*aiPad
 	panel.statusLabel = ""
 	if canvas := c.Canvas(); canvas != nil {
@@ -1050,6 +1051,32 @@ func (state *State) declareAIMessages(c ui.C) {
 	count := len(ai.items)
 	if panel.statusLabel != "" {
 		count++
+	}
+	if widthDelta := panel.rowWidth - prevRowWidth; prevRowWidth > 0 && panel.rowWidth > 0 && (widthDelta > 0.5 || widthDelta < -0.5) && count > 0 {
+		// Stale row heights measured at the previous width skew the list's total
+		// height and anchor calculations; clear them while preserving the reader's
+		// place (the live end when following, or the top visible row when scrolled up).
+		if panel.scrollToEnd || (panel.messageList.AtEnd() && !panel.followSuppressed) {
+			panel.messageList = ui.ListState{}
+			panel.messageList.ScrollToEnd()
+			panel.scrollToEnd = true
+		} else if !panel.restoreMessage {
+			first, last := panel.messageList.Visible()
+			anchor := -1
+			if first <= last && first >= 0 {
+				anchor = first
+				for i := first; i <= last && i < count; i++ {
+					if panel.messageList.RowOffset(i)+panel.messageList.RowHeightAt(i) > panel.messageOffset+0.5 {
+						anchor = i
+						break
+					}
+				}
+			}
+			panel.messageList = ui.ListState{}
+			if anchor >= 0 && anchor < count {
+				panel.messageList.ScrollTo(anchor, ui.ListStart)
+			}
+		}
 	}
 	list := ui.List(c, &panel.messageList, count, panel.messageRow).Fill().Label(m.ListLabel)
 	scroll := list.ScrollState()
@@ -1173,6 +1200,7 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 	scroll := panel.messageScroll
 	if scroll != nil {
 		panel.maxScroll = scroll.Max()
+		panel.messageOffset = scroll.Offset
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
 		}

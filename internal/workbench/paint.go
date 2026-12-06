@@ -638,10 +638,21 @@ func (state *State) windowPage() *ui.Page {
 	if chrome.windowPage == nil {
 		chrome.windowPage = ui.NewPage(ui.PageConfig{
 			Tree: &tree, Root: shellPageRoot, Theme: &state.theme, EditMenu: &state.editMenu, View: state.declareWorkbenchPage,
+			OnRetry:       state.retryWindowPage,
 			ScrollbarSize: catalogBarGutter, Styles: &ui.Styles{Switch: state.switchLook},
 		})
 	}
 	return chrome.windowPage
+}
+
+// retryWindowPage resets per-paint scratch that the shell mutates during a
+// declaration pass before Viva rewinds and declares the page again (for
+// example when a virtualized List measures off-screen rows at new heights).
+func (state *State) retryWindowPage() {
+	state.chrome.workspaceSlot, state.chrome.lockup = ui.Box{}, ui.Box{}
+	state.ai.panel.targetBounds = gfx.Rect{}
+	state.aiPanelBeginPaint()
+	state.beginMenus()
 }
 
 // windowRendererConfig applies the device's choice when Viva creates a renderer.

@@ -339,6 +339,7 @@ type aiPanel struct {
 	paintedHistory             []aiPaintedHistoryRow
 	copySlots                  []aiCopySlot
 	statusLabel                string
+	messageOffset              float32
 	historyTop                 float32
 	// drawerOpen is the page Drawer's visibility in drawer mode, kept between
 	// paints so its scope and presence stay stable.
