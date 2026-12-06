@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +124,195 @@ func TestLaunchRejectsAnInvalidSelectorBeforeStarting(t *testing.T) {
 	if err := (Client{Scrcpy: helperExecutable(t)}).Launch("bad selector"); !errors.Is(err, ErrInvalidSelector) {
 		t.Fatalf("Launch error = %v", err)
 	}
+}
+
+func TestExecutableFindsADBInDefaultSDKLocation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	localAppData := filepath.Join(home, "AppData", "Local")
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	var sdkDir string
+	switch runtime.GOOS {
+	case "darwin":
+		sdkDir = filepath.Join(home, "Library", "Android", "sdk", "platform-tools")
+	case "windows":
+		sdkDir = filepath.Join(localAppData, "Android", "Sdk", "platform-tools")
+	default:
+		sdkDir = filepath.Join(home, "Android", "Sdk", "platform-tools")
+	}
+	adbPath := filepath.Join(sdkDir, executableName("adb", runtime.GOOS))
+	if err := os.MkdirAll(sdkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubLoginShellEnv(t, shellEnv{})
+	got, err := (Client{}).Executable()
+	if err != nil {
+		t.Fatalf("Executable() error = %v, want %q", err, adbPath)
+	}
+	if got != adbPath {
+		t.Fatalf("Executable() = %q, want %q", got, adbPath)
+	}
+}
+
+func TestExecutableFindsADBFromLoginShellPATH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+
+	customDir := filepath.Join(t.TempDir(), "custom-tools")
+	adbPath := filepath.Join(customDir, executableName("adb", runtime.GOOS))
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubLoginShellEnv(t, shellEnv{path: customDir})
+	got, err := (Client{}).Executable()
+	if err != nil {
+		t.Fatalf("Executable() error = %v, want %q", err, adbPath)
+	}
+	if got != adbPath {
+		t.Fatalf("Executable() = %q, want %q", got, adbPath)
+	}
+}
+
+func TestExecutableFindsADBFromLoginShellAndroidHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+
+	sdkRoot := filepath.Join(t.TempDir(), "android-sdk")
+	platformTools := filepath.Join(sdkRoot, "platform-tools")
+	adbPath := filepath.Join(platformTools, executableName("adb", runtime.GOOS))
+	if err := os.MkdirAll(platformTools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubLoginShellEnv(t, shellEnv{androidHome: sdkRoot})
+	got, err := (Client{}).Executable()
+	if err != nil {
+		t.Fatalf("Executable() error = %v, want %q", err, adbPath)
+	}
+	if got != adbPath {
+		t.Fatalf("Executable() = %q, want %q", got, adbPath)
+	}
+}
+
+func TestScrcpyExecutableFindsScrcpyFromLoginShellPATH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	customDir := filepath.Join(t.TempDir(), "custom-scrcpy")
+	scrcpyPath := filepath.Join(customDir, executableName("scrcpy", runtime.GOOS))
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scrcpyPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubLoginShellEnv(t, shellEnv{path: customDir})
+	got, err := (Client{}).ScrcpyExecutable()
+	if err != nil {
+		t.Fatalf("ScrcpyExecutable() error = %v, want %q", err, scrcpyPath)
+	}
+	if got != scrcpyPath {
+		t.Fatalf("ScrcpyExecutable() = %q, want %q", got, scrcpyPath)
+	}
+}
+
+func TestADBCandidateDirsCoverPlatformSDKAndPackageManagers(t *testing.T) {
+	darwinDirs := adbCandidateDirs("darwin", "/Users/zjf", "")
+	for _, want := range []string{
+		filepath.Join("/Users/zjf", "Library", "Android", "sdk", "platform-tools"),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+	} {
+		if !slices.Contains(darwinDirs, want) {
+			t.Errorf("darwin dirs %v missing %q", darwinDirs, want)
+		}
+	}
+
+	linuxDirs := adbCandidateDirs("linux", "/home/alice", "")
+	for _, want := range []string{
+		filepath.Join("/home/alice", "Android", "Sdk", "platform-tools"),
+		"/usr/local/bin",
+	} {
+		if !slices.Contains(linuxDirs, want) {
+			t.Errorf("linux dirs %v missing %q", linuxDirs, want)
+		}
+	}
+
+	winDirs := adbCandidateDirs("windows", `C:\Users\alice`, `C:\Users\alice\AppData\Local`)
+	for _, want := range []string{
+		filepath.Join(`C:\Users\alice\AppData\Local`, "Android", "Sdk", "platform-tools"),
+		filepath.Join(`C:\Users\alice`, "scoop", "shims"),
+	} {
+		if !slices.Contains(winDirs, want) {
+			t.Errorf("windows dirs %v missing %q", winDirs, want)
+		}
+	}
+}
+
+func TestScrcpyCandidatePathsCoverPlatformLocations(t *testing.T) {
+	darwinPaths := scrcpyCandidatePaths("darwin", "/Users/zjf")
+	for _, want := range []string{
+		"/Applications/scrcpy.app/Contents/MacOS/scrcpy",
+		"/opt/homebrew/bin/scrcpy",
+		"/usr/local/bin/scrcpy",
+	} {
+		if !slices.Contains(darwinPaths, want) {
+			t.Errorf("darwin scrcpy paths %v missing %q", darwinPaths, want)
+		}
+	}
+}
+
+func TestParseShellEnvExtractsPATHAndAndroidRoots(t *testing.T) {
+	output := "welcome to zsh\n" +
+		"PATH=/usr/bin:/bin\n" +
+		"PATH=/Users/zjf/Library/Android/sdk/platform-tools:/opt/homebrew/bin:/usr/bin\n" +
+		"ANDROID_HOME=/Users/zjf/Library/Android/sdk\n" +
+		"ANDROID_SDK_ROOT=/opt/android-sdk\n"
+	got := parseShellEnv(output)
+	want := shellEnv{
+		path:           "/Users/zjf/Library/Android/sdk/platform-tools:/opt/homebrew/bin:/usr/bin",
+		androidHome:    "/Users/zjf/Library/Android/sdk",
+		androidSDKRoot: "/opt/android-sdk",
+	}
+	if got != want {
+		t.Fatalf("parseShellEnv() = %#v, want %#v", got, want)
+	}
+}
+
+func stubLoginShellEnv(t *testing.T, env shellEnv) {
+	t.Helper()
+	previous := readLoginShellEnv
+	readLoginShellEnv = func() shellEnv { return env }
+	t.Cleanup(func() { readLoginShellEnv = previous })
 }
 
 func helperExecutable(t *testing.T) string {

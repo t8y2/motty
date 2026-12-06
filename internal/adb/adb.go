@@ -54,7 +54,8 @@ func (device Device) Label() string {
 }
 
 // Client runs the user's adb and scrcpy executables. Empty paths are resolved
-// from PATH, the Android SDK environment and the standard macOS location.
+// from PATH, the Android SDK environment, standard platform install locations,
+// and (on Unix) the user's login shell environment.
 type Client struct {
 	ADB    string
 	Scrcpy string
@@ -114,11 +115,15 @@ func (client Client) ScrcpyExecutable() (string, error) {
 	if executable, err := exec.LookPath("scrcpy"); err == nil {
 		return executable, nil
 	}
-	if runtime.GOOS == "darwin" {
-		for _, path := range []string{"/Applications/scrcpy.app/Contents/MacOS/scrcpy"} {
-			if info, err := os.Stat(path); err == nil && !info.IsDir() {
-				return path, nil
-			}
+	home, _ := os.UserHomeDir()
+	for _, path := range scrcpyCandidatePaths(runtime.GOOS, home) {
+		if isExecutableFile(path, runtime.GOOS) {
+			return path, nil
+		}
+	}
+	if env := readLoginShellEnv(); env.path != "" {
+		if path := findInPathList(env.path, executableName("scrcpy", runtime.GOOS), runtime.GOOS); path != "" {
+			return path, nil
 		}
 	}
 	return "", ErrScrcpyNotFound
@@ -195,19 +200,172 @@ func (client Client) Executable() (string, error) {
 	if executable, err := exec.LookPath("adb"); err == nil {
 		return executable, nil
 	}
+	name := executableName("adb", runtime.GOOS)
 	for _, root := range []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT")} {
-		if root == "" {
-			continue
-		}
-		path := filepath.Join(root, "platform-tools", "adb")
-		if runtime.GOOS == "windows" {
-			path += ".exe"
-		}
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		if path := adbSDKPath(root, runtime.GOOS); path != "" && isExecutableFile(path, runtime.GOOS) {
 			return path, nil
 		}
 	}
+	home, _ := os.UserHomeDir()
+	for _, dir := range adbCandidateDirs(runtime.GOOS, home, os.Getenv("LOCALAPPDATA")) {
+		path := filepath.Join(dir, name)
+		if isExecutableFile(path, runtime.GOOS) {
+			return path, nil
+		}
+	}
+	if env := readLoginShellEnv(); env.path != "" || env.androidHome != "" || env.androidSDKRoot != "" {
+		if path := findInPathList(env.path, name, runtime.GOOS); path != "" {
+			return path, nil
+		}
+		for _, root := range []string{env.androidHome, env.androidSDKRoot} {
+			if path := adbSDKPath(root, runtime.GOOS); path != "" && isExecutableFile(path, runtime.GOOS) {
+				return path, nil
+			}
+		}
+	}
 	return "", ErrADBNotFound
+}
+
+type shellEnv struct {
+	path           string
+	androidHome    string
+	androidSDKRoot string
+}
+
+var readLoginShellEnv = func() shellEnv { return loginShellEnv() }
+
+func parseShellEnv(output string) shellEnv {
+	var env shellEnv
+	for _, line := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+		if value, ok := strings.CutPrefix(line, "PATH="); ok {
+			env.path = value
+		} else if value, ok := strings.CutPrefix(line, "ANDROID_HOME="); ok {
+			env.androidHome = value
+		} else if value, ok := strings.CutPrefix(line, "ANDROID_SDK_ROOT="); ok {
+			env.androidSDKRoot = value
+		}
+	}
+	return env
+}
+
+func executableName(base, goos string) string {
+	if goos == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
+
+func adbSDKPath(root, goos string) string {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "platform-tools", executableName("adb", goos))
+}
+
+func adbCandidateDirs(goos, home, localAppData string) []string {
+	var dirs []string
+	switch goos {
+	case "darwin":
+		if home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, "Library", "Android", "sdk", "platform-tools"),
+				filepath.Join(home, "Library", "Android", "Sdk", "platform-tools"),
+			)
+		}
+		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
+		if home != "" {
+			dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, "bin"))
+		}
+	case "windows":
+		if localAppData != "" {
+			dirs = append(dirs, filepath.Join(localAppData, "Android", "Sdk", "platform-tools"))
+		}
+		if home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, "AppData", "Local", "Android", "Sdk", "platform-tools"),
+				filepath.Join(home, "scoop", "shims"),
+			)
+		}
+		dirs = append(dirs, filepath.Join(`C:\`, "Android", "platform-tools"))
+	default:
+		if home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, "Android", "Sdk", "platform-tools"),
+				filepath.Join(home, "Android", "sdk", "platform-tools"),
+			)
+		}
+		dirs = append(dirs, "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin")
+		if home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, ".local", "bin"),
+				filepath.Join(home, "bin"),
+				filepath.Join(home, ".nix-profile", "bin"),
+			)
+		}
+	}
+	return dirs
+}
+
+func scrcpyCandidatePaths(goos, home string) []string {
+	var paths []string
+	switch goos {
+	case "darwin":
+		paths = append(paths,
+			"/Applications/scrcpy.app/Contents/MacOS/scrcpy",
+			"/opt/homebrew/bin/scrcpy",
+			"/usr/local/bin/scrcpy",
+			"/opt/local/bin/scrcpy",
+		)
+		if home != "" {
+			paths = append(paths,
+				filepath.Join(home, ".local", "bin", "scrcpy"),
+				filepath.Join(home, "bin", "scrcpy"),
+			)
+		}
+	case "windows":
+		if home != "" {
+			paths = append(paths, filepath.Join(home, "scoop", "shims", "scrcpy.exe"))
+		}
+	default:
+		paths = append(paths,
+			"/usr/local/bin/scrcpy",
+			"/home/linuxbrew/.linuxbrew/bin/scrcpy",
+			"/snap/bin/scrcpy",
+		)
+		if home != "" {
+			paths = append(paths,
+				filepath.Join(home, ".local", "bin", "scrcpy"),
+				filepath.Join(home, "bin", "scrcpy"),
+				filepath.Join(home, ".nix-profile", "bin", "scrcpy"),
+			)
+		}
+	}
+	return paths
+}
+
+func findInPathList(pathList, name, goos string) string {
+	for _, dir := range filepath.SplitList(pathList) {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if isExecutableFile(candidate, goos) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func isExecutableFile(path, goos string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if goos != "windows" && info.Mode()&0o111 == 0 {
+		return false
+	}
+	return true
 }
 
 // Runner runs non-interactive commands and file streams on one device. Its
