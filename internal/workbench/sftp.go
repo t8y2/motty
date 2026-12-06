@@ -154,6 +154,7 @@ type sftpFolder struct {
 
 type sftpView struct {
 	conflictPrompt transferBatch
+	conflictAuto   map[uint64]transferAutoDecision
 
 	detached  *sftpWindow // optional native dual-pane owner; transport/navigation stay per view
 	worker    *sftpclient.Worker
@@ -3276,7 +3277,9 @@ func (state *State) pumpSFTP(session *Session) {
 						view.status = state.messages.SFTPCanceled
 					} else if errors.Is(result.Err, sftpclient.ErrDestinationExists) {
 						state.refreshSFTPTransfers(view)
-						state.showTransferConflict(view)
+						if !state.applyPendingTransferConflicts(view, result.TransferID) {
+							state.showTransferConflict(view)
+						}
 					} else {
 						view.errorText = state.formatSFTPError(result.Err)
 					}
@@ -3302,6 +3305,7 @@ func (state *State) pumpSFTP(session *Session) {
 					view.status = fmt.Sprintf(state.messages.SFTPDownloadedFmt, formatBytes(result.Bytes), result.LocalPath)
 				}
 				state.refreshSFTPTransfers(view)
+				state.applyPendingTransferConflicts(view, 0)
 				continue
 			}
 			if result.Operation == sftpclient.OperationRemoveFile || result.Operation == sftpclient.OperationRemoveDirectory {

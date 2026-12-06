@@ -66,6 +66,7 @@ type transferTarget struct {
 
 type transferBatch struct {
 	targets                    []transferTarget
+	pending                    []transferTarget
 	policy                     sftpclient.ExistingPolicy
 	host                       *transferHost
 	filter                     int
@@ -122,9 +123,32 @@ func (state *State) openTransferCenterForQueued() {
 func (state *State) showTransferConflict(view *sftpView) {
 	center := &state.transfers
 	center.details.dismiss()
-	if !state.pruneTransferConflict(view) {
-		view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
+	state.applyPendingTransferConflicts(view, 0)
+	if state.pruneTransferConflict(view) {
+		view.invalidateDetached()
+		return
 	}
+	view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
+	if len(view.conflictPrompt.targets) > 0 {
+		view.conflictPrompt.pending = state.captureViewActiveTransfers(view)
+		view.invalidateDetached()
+	}
+}
+
+func (state *State) captureViewActiveTransfers(view *sftpView) []transferTarget {
+	center := &state.transfers
+	var pending []transferTarget
+	for index := range center.entries {
+		entry := &center.entries[index]
+		if entry.owner != view || entry.removed || entry.owner.worker == nil || !transferActive(entry.snapshot) {
+			continue
+		}
+		pending = append(pending, transferTarget{
+			entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
+			entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
+		})
+	}
+	return pending
 }
 
 func transferRetryEligible(entry *transferEntry, conflict bool) bool {

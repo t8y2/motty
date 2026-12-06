@@ -3,7 +3,10 @@ package workbench
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
@@ -157,5 +160,166 @@ func TestNonRetryableConflictSettlesTerminalUploadAndCountsAsFailed(t *testing.T
 			state.transfers.pending, state.transfers.failed,
 			len(state.transfers.groups[transferFilterPending].members),
 			len(state.transfers.groups[transferFilterFailed].members))
+	}
+}
+
+type gatedStatRemote struct {
+	*workbenchSFTPRemote
+	gateMu   sync.Mutex
+	gatePath string
+	gate     chan struct{}
+}
+
+func (r *gatedStatRemote) waitGate(target string) {
+	r.gateMu.Lock()
+	ch := r.gate
+	match := ch != nil && target == r.gatePath
+	r.gateMu.Unlock()
+	if match {
+		<-ch
+	}
+}
+
+func (r *gatedStatRemote) Stat(target string) (os.FileInfo, error) {
+	r.waitGate(target)
+	return r.workbenchSFTPRemote.Stat(target)
+}
+
+func (r *gatedStatRemote) Lstat(target string) (os.FileInfo, error) {
+	r.waitGate(target)
+	return r.workbenchSFTPRemote.Lstat(target)
+}
+
+func openGatedUploadConflictFixture(t *testing.T, names ...string) (*State, *Session, *workbenchSFTPRemote, *gatedStatRemote, map[string]string) {
+	t.Helper()
+	state, _, fake, _ := liveSession(t)
+	base := &workbenchSFTPRemote{
+		cwd:     "/home/test",
+		entries: map[string][]os.FileInfo{"/home/test": {}},
+		files:   map[string][]byte{},
+	}
+	dir := t.TempDir()
+	locals := make(map[string]string, len(names))
+	for _, name := range names {
+		remotePath := "/home/test/" + name
+		bulkSource(base, remotePath, "old")
+		localPath := filepath.Join(dir, name)
+		if err := os.WriteFile(localPath, []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		locals[name] = localPath
+	}
+	gated := &gatedStatRemote{workbenchSFTPRemote: base}
+	fake.mu.Lock()
+	fake.sftp = gated
+	fake.mu.Unlock()
+	state.Click(hitSFTPOpen)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == len(names) })
+	t.Cleanup(func() { state.closeSFTP(session) })
+	return state, session, base, gated, locals
+}
+
+func TestTransferConflictReplaceAllCoversAlreadyQueuedConflictsArrivingBeforeClick(t *testing.T) {
+	state, session, base, gated, locals := openGatedUploadConflictFixture(t, "first.txt", "second.txt")
+	gate := make(chan struct{})
+	gated.gatePath = "/home/test/second.txt"
+	gated.gate = gate
+
+	view := session.files
+	firstID := state.queueSFTPUploadTo(view, locals["first.txt"], false, "/home/test")
+	secondID := state.queueSFTPUploadTo(view, locals["second.txt"], false, "/home/test")
+	if firstID == 0 || secondID == 0 {
+		t.Fatalf("uploads were not queued: first=%d second=%d", firstID, secondID)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return len(v.conflictPrompt.targets) == 1 })
+
+	close(gate)
+	bulkAwait(t, state, view, secondID, sftpclient.TransferFailed)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return len(v.conflictPrompt.targets) == 2 })
+
+	state.Click(hitTransferConflictReplaceAll)
+	bulkAwait(t, state, view, firstID, sftpclient.TransferCompleted)
+	bulkAwait(t, state, view, secondID, sftpclient.TransferCompleted)
+	state.Wake()
+
+	if len(view.conflictPrompt.targets) != 0 {
+		t.Fatalf("unexpected second conflict prompt after ReplaceAll: %d targets", len(view.conflictPrompt.targets))
+	}
+	base.mu.Lock()
+	defer base.mu.Unlock()
+	for _, name := range []string{"first.txt", "second.txt"} {
+		if got := string(base.files["/home/test/"+name]); got != "new" {
+			t.Fatalf("%s=%q, want %q", name, got, "new")
+		}
+	}
+}
+
+func TestTransferConflictBulkChoiceCoversAlreadyQueuedConflictsArrivingAfterClick(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action gfx.ID
+		want   string
+	}{
+		{name: "replace-all", action: hitTransferConflictReplaceAll, want: "new"},
+		{name: "skip-all", action: hitTransferConflictSkipAll, want: "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, base, gated, locals := openGatedUploadConflictFixture(t, "first.txt", "second.txt", "late.txt")
+			gate := make(chan struct{})
+			gated.gatePath = "/home/test/second.txt"
+			gated.gate = gate
+
+			view := session.files
+			firstID := state.queueSFTPUploadTo(view, locals["first.txt"], false, "/home/test")
+			secondID := state.queueSFTPUploadTo(view, locals["second.txt"], false, "/home/test")
+			if firstID == 0 || secondID == 0 {
+				t.Fatalf("uploads were not queued: first=%d second=%d", firstID, secondID)
+			}
+			waitSFTP(t, state, session, func(v *sftpView) bool { return len(v.conflictPrompt.targets) == 1 })
+
+			// Click ReplaceAll/SkipAll while second.txt is still in-flight (gated).
+			state.Click(tc.action)
+			// Enqueue a brand-new task after the prompt was answered; it must NOT inherit the choice.
+			lateID := state.queueSFTPUploadTo(view, locals["late.txt"], false, "/home/test")
+			if lateID == 0 {
+				t.Fatal("late upload was not queued")
+			}
+			close(gate)
+
+			deadline := time.Now().Add(waitBudget())
+			for time.Now().Before(deadline) {
+				state.Wake()
+				var firstDone, secondDone, lateFailed bool
+				for _, s := range view.transfers {
+					switch s.ID {
+					case firstID:
+						firstDone = s.State == sftpclient.TransferCompleted
+					case secondID:
+						secondDone = s.State == sftpclient.TransferCompleted
+					case lateID:
+						lateFailed = s.State == sftpclient.TransferFailed && s.Retryable
+					}
+				}
+				if firstDone && secondDone && lateFailed && len(view.conflictPrompt.targets) == 1 {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+
+			if len(view.conflictPrompt.targets) != 1 || view.conflictPrompt.targets[0].id != lateID {
+				t.Fatalf("conflictPrompt targets = %+v, want only lateID=%d", view.conflictPrompt.targets, lateID)
+			}
+			base.mu.Lock()
+			defer base.mu.Unlock()
+			for _, name := range []string{"first.txt", "second.txt"} {
+				if got := string(base.files["/home/test/"+name]); got != tc.want {
+					t.Fatalf("%s=%q, want %q", name, got, tc.want)
+				}
+			}
+			if got := string(base.files["/home/test/late.txt"]); got != "old" {
+				t.Fatalf("late.txt=%q, want %q (must not inherit earlier prompt)", got, "old")
+			}
+		})
 	}
 }
