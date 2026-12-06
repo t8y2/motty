@@ -361,7 +361,14 @@ func (state *State) canRefreshDockedSFTPView(session *Session, view *sftpView) b
 }
 
 func (state *State) canRefreshLocalSFTPView(session *Session, view *sftpView) bool {
-	if view == nil || !view.localOnly || view.detached != nil || view.lfolder.path == "" || view.busy || view.localBusy || view.dropping {
+	return view != nil && view.localOnly && state.canRefreshShownLocalFiles(session, view)
+}
+
+// canRefreshShownLocalFiles reports whether the local side of any files panel
+// can be read again without moving the place the user left or stepping on a
+// navigation.
+func (state *State) canRefreshShownLocalFiles(session *Session, view *sftpView) bool {
+	if view == nil || view.detached != nil || view.lfolder.path == "" || view.busy || view.localBusy || view.dropping {
 		return false
 	}
 	if state.followSFTPUserBusy(session, view) {
