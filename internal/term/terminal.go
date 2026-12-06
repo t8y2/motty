@@ -403,12 +403,17 @@ func (t *Terminal) ClearScreen() bool {
 	if t.onAlt {
 		return false
 	}
-	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && row == t.cy {
+	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
+	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
+		if row != t.cy {
+			t.promptStart = 0
+			t.promptDrawing = false
+		}
 	} else {
 		t.promptActive, t.promptDrawing, t.promptWrote = false, false, false
 	}
-	if t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy {
+	if inputOnRow {
 		t.inputStart.Line = t.scrolled + 1
 	} else {
 		t.inputStartSet = false
@@ -806,10 +811,28 @@ func (t *Terminal) pushScreenToHistory() {
 			last = y
 		}
 	}
-	for y := 0; y <= last; y++ {
+	if t.images != nil {
+		for _, placement := range t.images.placements {
+			row, ok := t.mainLineRow(placement.LineID)
+			if !ok {
+				continue
+			}
+			if bottom := row + t.imageSpanRows(placement) - 1; bottom >= 0 {
+				last = max(last, bottom)
+			}
+		}
+	}
+	screenPush := min(last, len(lines)-1)
+	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
 		lines[y] = t.recycle(l)
+	}
+	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
+		extra = min(extra, t.histMax)
+		for range extra {
+			t.pushHistory(t.allocLine())
+		}
 	}
 }
 

@@ -717,11 +717,12 @@ func TestAnIdleConnectedTerminalAsksForNoFrames(t *testing.T) {
 	state := newTestState(t, options)
 	fake := connect(t, state, world)
 
-	// While the connection is being made its page and the tab's light animate,
-	// at their own pace rather than the display's.
+	// While the connection is being made the page asks for the next frame at
+	// display cadence. A fixed delay here is waited out after the present, so
+	// the rail skips refreshes until the pointer asks for frames of its own.
 	canvas, _ := paintedTexts(state)
-	if delay, ok := canvas.NextFrame(); !ok || delay < min(pulseStep, connectionSignalStep) {
-		t.Fatalf("a connecting session asks for its next frame after %v, %v; want a paced request", delay, ok)
+	if delay, ok := canvas.NextFrame(); !ok || delay != 0 {
+		t.Fatalf("a connecting session asks for its next frame after %v, %v; want the next display frame", delay, ok)
 	}
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
 	state.Wake()

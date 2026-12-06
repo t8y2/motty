@@ -15,7 +15,7 @@ const (
 	// maxCatalogNodes bounds the whole catalog.
 	maxCatalogNodes = 200_000
 
-	// maxArchiveBytes bounds the compressed archive read during an update.
+	// maxArchiveBytes bounds the compressed archive read during generation.
 	maxArchiveBytes = 64 << 20
 	// maxExpandedBytes bounds the total uncompressed bytes read from an archive
 	// stream. Carapace v1.8.2 expands to about 108 MB and grows slowly, so this

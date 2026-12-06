@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"motty/internal/systemid"
 )
 
 // TestProbeReadsEveryMarker keeps the shell probe and the marker table in step in
@@ -22,10 +24,7 @@ func TestProbeReadsEveryMarker(t *testing.T) {
 		t.Fatalf("remoteSystemCommand's marker loop has no %q", suffix)
 	}
 	probed := strings.Fields(remoteSystemCommand[start : start+end])
-	listed := make([]string, 0, len(systemMarkers))
-	for _, marker := range systemMarkers {
-		listed = append(listed, marker.path)
-	}
+	listed := systemid.MarkerPaths()
 	if !slices.Equal(probed, listed) {
 		t.Fatalf("the probe reads %v, the table lists %v", probed, listed)
 	}
@@ -109,6 +108,7 @@ func TestStandardImplementation(t *testing.T) {
 		"SSH-2.0-dropbear-ssh2022.83":            true,
 		"SSH-2.0-libssh_0.11.0":                  true,
 		"SSH-2.0-Tailscale":                      true,
+		"SSH-2.0-OrbStack":                       true,
 		"SSH-2.0-BHostSSH_7.0":                   false,
 		"SSH-2.0-SSHD_0.7.6":                     false,
 		"SSH-2.0-Erlang":                         false,
@@ -142,24 +142,38 @@ func TestDeviceBanner(t *testing.T) {
 	}
 }
 
-func TestRemoteSystemPersistenceNamesRoundTrip(t *testing.T) {
-	// Bounded by the table rather than by a name coming back empty, and each name is
-	// checked before it is parsed: an empty name is what SystemUnknown's is, so it
-	// would parse back to the missing system and a name lost in the middle would
-	// otherwise end the loop and skip every system after it.
-	for system := SystemLinux; system < RemoteSystem(len(systemNames)); system++ {
-		if system.String() == "" {
-			t.Errorf("system %d has no persistence name", int(system))
-			continue
-		}
-		if got := ParseRemoteSystem(system.String()); got != system {
-			t.Errorf("ParseRemoteSystem(%q) = %v, want %v", system.String(), got, system)
+func TestInteractiveOnlyAndGatewayBanners(t *testing.T) {
+	for banner, want := range map[string]bool{
+		"SSH-2.0-BHostSSH_7.0":                   true,
+		"SSH-2.0-TERM-SSHD":                      true,
+		"SSH-2.0-CLOUDBILITY-4.14":               true,
+		"SSH-2.0-CloudLinker_1.0":                true,
+		"SSH-2.0-Cisco-1.25":                     true,
+		"SSH-2.0-Go":                             false,
+		"SSH-2.0-JumpServer":                     false,
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
+		"SSH-2.0-Test":                           false,
+		"":                                       false,
+	} {
+		if got := InteractiveOnlyBanner(banner); got != want {
+			t.Errorf("InteractiveOnlyBanner(%q) = %v, want %v", banner, got, want)
 		}
 	}
-	// Hosts saved before distributions had badges keep their family.
-	for _, saved := range []string{"linux", "ubuntu", "windows", "darwin", "macos"} {
-		if ParseRemoteSystem(saved) == SystemUnknown {
-			t.Errorf("a saved %q host lost its system", saved)
+
+	for banner, want := range map[string]bool{
+		"SSH-2.0-Go":                             true,
+		"SSH-2.0-JumpServer":                     true,
+		"SSH-2.0-KoKo_3.10.2":                    true,
+		"SSH-2.0-Teleport":                       true,
+		"SSH-2.0-Warpgate_0.10":                  true,
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
+		"SSH-2.0-dropbear_2022.83":               false,
+		"SSH-2.0-GopTest":                        false,
+		"SSH-2.0-Test":                           false,
+		"":                                       false,
+	} {
+		if got := GatewayBanner(banner); got != want {
+			t.Errorf("GatewayBanner(%q) = %v, want %v", banner, got, want)
 		}
 	}
 }

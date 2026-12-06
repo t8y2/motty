@@ -195,7 +195,7 @@ func TestTheSelectorStopsAtTheConnectionLimitAndSaysWhy(t *testing.T) {
 			ready++
 		}
 	}
-	for ready < maxAITargets+1 {
+	for ready < defaultAITargetLimit+1 {
 		// Copies of a ready session stand in for more open connections.
 		state.sessions = append(state.sessions, state.sessions[0])
 		state.sessions[len(state.sessions)-1].ID = uint32(100 + ready)
@@ -205,10 +205,10 @@ func TestTheSelectorStopsAtTheConnectionLimitAndSaysWhy(t *testing.T) {
 	for _, session := range state.sessions {
 		state.aiChooseTarget(hitAITargets.At(int(session.ID)))
 	}
-	if got := len(state.aiSelectedIDs()); got != maxAITargets {
-		t.Fatalf("selected %d connections, want it to stop at %d", got, maxAITargets)
+	if got := len(state.aiSelectedIDs()); got != defaultAITargetLimit {
+		t.Fatalf("selected %d connections, want it to stop at %d", got, defaultAITargetLimit)
 	}
-	if want := fmt.Sprintf(state.messages.AIPanel.TargetLimitFmt, maxAITargets); state.ai.notice != want {
+	if want := fmt.Sprintf(state.messages.AIPanel.TargetLimitFmt, defaultAITargetLimit); state.ai.notice != want {
 		t.Fatalf("notice = %q, want %q", state.ai.notice, want)
 	}
 }

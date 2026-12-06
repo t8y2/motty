@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -51,6 +52,22 @@ func TestTheRailRowsThatWereHardToReadHaveTheirOwnGlyphs(t *testing.T) {
 	if actionIcon(actionBrowser) != iconGlobe {
 		t.Error("the SSH browser lost the globe its menu rows name it with")
 	}
+
+	encoding := terminalRailSpec(t, hitTerminalEncoding)
+	if !reflect.DeepEqual(lucideIcons[encoding.icon], icons.TerminalEncoding) {
+		t.Errorf("the %s row does not draw the terminal encoding glyph", encoding.key)
+	}
+	if encoding.icon == iconGlobe {
+		t.Errorf("the %s row still draws the globe the SSH browser draws", encoding.key)
+	}
+
+	latency := terminalRailSpec(t, hitToolbarLatency)
+	if !reflect.DeepEqual(lucideIcons[latency.icon], icons.Latency) {
+		t.Errorf("the %s row does not draw the dedicated latency glyph", latency.key)
+	}
+	if latency.icon == iconActivity {
+		t.Errorf("the %s row still draws the activity pulse waveform", latency.key)
+	}
 }
 
 // The row a connected terminal actually offers is the one the user reads, so the
@@ -75,6 +92,26 @@ func TestTheOfferedTerminalRowsWearThoseGlyphs(t *testing.T) {
 	}
 	if proxy.icon != iconLocalProxy {
 		t.Errorf("the offered local-proxy row wears %v, want %v", proxy.icon, iconLocalProxy)
+	}
+	encoding, ok := offeredTerminalTool(state, hitTerminalEncoding)
+	if !ok {
+		t.Fatal("a connected SSH terminal offers no encoding row")
+	}
+	if encoding.icon != iconTerminalEncoding {
+		t.Errorf("the offered encoding row wears %v, want %v", encoding.icon, iconTerminalEncoding)
+	}
+
+	state.terminalShowLatency = true
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+		atomic.StoreInt64(&session.rttMs, 18)
+		atomic.StoreInt32(&session.rttAvailable, 1)
+	}
+	latency, ok := offeredTerminalTool(state, hitToolbarLatency)
+	if !ok {
+		t.Fatal("a connected SSH terminal with sampled RTT offers no latency row")
+	}
+	if latency.icon != iconLatency {
+		t.Errorf("the offered latency row wears %v, want %v", latency.icon, iconLatency)
 	}
 }
 
@@ -137,25 +174,5 @@ func TestSnippetSidebarAndToolbarUseTheSameGlyph(t *testing.T) {
 	}
 	if got := sidebarPageIcon(t, navPageSnippets); !reflect.DeepEqual(lucideIcons[got], icons.Zap) {
 		t.Error("the snippets sidebar row does not draw the quick-command bolt")
-	}
-}
-
-// A row that animates when it is pressed is a row the press reached. Both glyphs
-// join the shapes that settle with a breath rather than a turn or a swing.
-func TestTheNewRailGlyphsPlayTheMotionOfTheirKind(t *testing.T) {
-	for _, c := range []struct {
-		kind  uint8
-		glyph gfx.Icon
-	}{
-		{iconSnippets, icons.Zap},
-		{iconLocalProxy, icons.Waypoints},
-	} {
-		motion, ok := iconMotionFor(c.kind)
-		if !ok || !sameMotion(motion, iconMotionSquash) {
-			t.Errorf("icon kind %v plays %v with %d parts (found %v), want the squash motion", c.kind, motion.duration, len(motion.parts), ok)
-		}
-		if !reflect.DeepEqual(lucideIcons[c.kind], c.glyph) {
-			t.Errorf("icon kind %v does not draw the glyph its row is named for", c.kind)
-		}
 	}
 }

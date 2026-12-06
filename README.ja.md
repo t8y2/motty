@@ -108,7 +108,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 | Windows (amd64, arm64) | `.exe` インストーラー、ポータブル版 `.zip`（データは `motty.exe` の隣の `motty-data` に保存） |
 | Linux (amd64, arm64) | `.deb`、`.tar.gz` |
 
-Windows 版は Windows 10 または Windows Server 2016 以降が必要です。
+Windows 版は Windows 8 または Windows Server 2012 以降が必要です。ローカルターミナルには Windows 10 バージョン 1809 以降が必要です。
 
 macOS のビルドは、リリースに認証情報がある場合に署名と公証が行われます。
 Windows のビルドは、証明書が設定されている場合に署名されます。Linux のパッケージは
@@ -117,10 +117,8 @@ Windows のビルドは、証明書が設定されている場合に署名され
 パッケージマネージャーを使う場合：
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-Homebrew から先に tap を信頼するよう求められた場合は、一度だけ `brew trust t8y2/tap` を実行してください。
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket

@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 )
 
@@ -36,5 +38,29 @@ func TestSFTPWindowDownloadConflictKeepsBoth(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(localDir, "notes (1).txt")); err != nil || string(content) != "hello world" {
 		t.Fatalf("numbered copy = %q, %v", content, err)
+	}
+}
+
+func TestSFTPWindowDownloadByHostDateKeepsF5InTheOtherPane(t *testing.T) {
+	state, w, _, host, localDir := dualSFTPFixture(t, 1)
+	state.sftpDownloadDirectory = t.TempDir()
+	state.clickFilesSettings(hitSettingsDownloadByHostDate)
+	remote := sftpRowIndex(t, w.view, "notes.txt")
+	w.view.selectRow(remote, 0)
+	w.key(gfx.KeyEvent{Key: gfx.KeyF5, Target: w.rowID(1, remote)})
+	dualWait(t, state, w, host.windows[0].view, func() bool {
+		return len(w.view.transfers) == 1 && w.view.transfers[0].State == sftpclient.TransferCompleted
+	})
+	if content, err := os.ReadFile(filepath.Join(localDir, "notes.txt")); err != nil || string(content) != "hello world" {
+		t.Fatalf("F5 download = %q, %v", content, err)
+	}
+	w.fileAction(false, hitSFTPDownload)
+	dualWait(t, state, w, host.windows[0].view, func() bool {
+		return len(w.view.transfers) == 2 && w.view.transfers[1].State == sftpclient.TransferCompleted
+	})
+	source, _ := state.sessionByIDPointer(w.session.ID)
+	dest := filepath.Join(state.sftpDownloadDirectory, source.endpoint.Host, state.wallNow().Local().Format(time.DateOnly), "notes.txt")
+	if content, err := os.ReadFile(dest); err != nil || string(content) != "hello world" {
+		t.Fatalf("ordinary download = %q, %v", content, err)
 	}
 }

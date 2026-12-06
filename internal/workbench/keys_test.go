@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -164,7 +166,7 @@ func TestKeysAddedByPathBeforeAreKeptInTheVaultWhenImportedAgain(t *testing.T) {
 	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{locked}, nil }
 	state := newTestState(t, options)
 	// What an earlier version saved: the key named by its path, with its passphrase.
-	state.identities = []identityRecord{inspectIdentity(1, locked, state.keyMessages())}
+	state.identities = []identityRecord{inspectIdentity(1, locked, state.keyMessages(), state.secrets.vault)}
 	state.nextIdentityID = 2
 	state.selectedIdentityID = 1
 	if err := state.secrets.vault.Set(passphraseSecretName(locked), "secret"); err != nil {
@@ -403,6 +405,130 @@ func TestKeychainSavesAndForgetsAKeyPassphrase(t *testing.T) {
 	state.Click(hitFormSubmit)
 	if _, found, _ := state.secrets.vault.Get(passphraseSecretName(locked)); found {
 		t.Fatal("an empty save did not forget the passphrase")
+	}
+}
+
+// pkcs8Passphrase is what OpenSSL protected the encrypted PKCS#8 fixture with,
+// and pkcs8PublicFingerprint is the fingerprint of the .pub written beside it:
+// the key's public half is not readable from the private file until it opens.
+const pkcs8Passphrase = "correct horse"
+
+func pkcs8PublicFingerprint(t *testing.T) string {
+	t.Helper()
+	line, err := os.ReadFile(filepath.Join("..", "keyidentity", "testdata", "pkcs8_ed25519_aes256_sha256.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, _, _, _, err := ssh.ParseAuthorizedKey(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ssh.FingerprintSHA256(public)
+}
+
+// A key pasted or imported into Motty whose public half is locked by an old PEM
+// or PKCS#8 encryption is named once its passphrase is saved: the vault can open
+// it, so the list shows its fingerprint and a host can choose it. The passphrase
+// is what names it after a restart too.
+func TestSavedPassphraseNamesAnImportedEncryptedKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "apis.js.37")
+	if err := os.WriteFile(file, []byte(lockedPKCS8(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := freshOptions(t)
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{file}, nil }
+	state := newTestState(t, options)
+	state.Click(hitKeychain)
+	state.Click(hitKeysImport)
+	if len(state.identities) != 1 {
+		t.Fatalf("identities = %+v", state.identities)
+	}
+	key := state.identities[0]
+	if !key.Stored || !key.Encrypted || key.Fingerprint != "" {
+		t.Fatalf("the key was not imported locked: %+v", key)
+	}
+	state.selectedIdentityID = key.ID
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
+	if state.modal != modalForm {
+		t.Fatalf("the passphrase form did not open: modal %d", state.modal)
+	}
+	state.form.set(0, pkcs8Passphrase)
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the form stayed open: %q", state.form.dialogError)
+	}
+
+	want := pkcs8PublicFingerprint(t)
+	named := state.identities[0]
+	if named.Fingerprint != want || named.Algorithm != ssh.KeyAlgoED25519 || !strings.HasPrefix(named.PublicKey, ssh.KeyAlgoED25519+" ") {
+		t.Fatalf("the saved passphrase left the key unnamed: %+v", named)
+	}
+	// The named key is now a key a host can pin: its fingerprint resolves to it.
+	if authentication := state.hostCatalog.authenticationFor(Host{Auth: authPrivateKey, Identity: named.Fingerprint}); len(authentication.IdentityFiles) != 1 || authentication.IdentityFiles[0] != named.Path {
+		t.Fatalf("a host cannot use the named key: %+v", authentication)
+	}
+
+	// The passphrase is in the vault, so the key is named again at the next start.
+	restarted := newTestState(t, options)
+	if len(restarted.identities) != 1 || restarted.identities[0].Fingerprint != want {
+		t.Fatalf("after restart: %+v", restarted.identities)
+	}
+}
+
+// A key that stays a file is named the same way: the passphrase the vault keeps
+// under its path opens it, at the save and at every later start.
+func TestSavedPassphraseNamesAnEncryptedKeyFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "id_pkcs8")
+	if err := os.WriteFile(file, []byte(lockedPKCS8(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.identities = []identityRecord{inspectIdentity(1, file, state.keyMessages(), nil)}
+	state.nextIdentityID = 2
+	state.selectedIdentityID = 1
+	state.save()
+	state.Click(hitKeychain)
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
+	state.form.set(0, pkcs8Passphrase)
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("the form stayed open: %q", state.form.dialogError)
+	}
+	want := pkcs8PublicFingerprint(t)
+	if got := state.identities[0]; got.Fingerprint != want {
+		t.Fatalf("the saved passphrase left the key unnamed: %+v", got)
+	}
+	restarted := newTestState(t, options)
+	if len(restarted.identities) != 1 || restarted.identities[0].Fingerprint != want {
+		t.Fatalf("after restart: %+v", restarted.identities)
+	}
+}
+
+// Forgetting the passphrase that names a key would leave the hosts pinned to it
+// with a fingerprint nothing resolves, so it is refused the way removing a key
+// a host uses is.
+func TestAKeyNamedByItsSavedPassphraseStaysWhileAHostUsesIt(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	addKeyByHand(t, state, lockedPKCS8(t), "box key")
+	state.selectedIdentityID = state.identities[0].ID
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
+	state.form.set(0, pkcs8Passphrase)
+	state.Click(hitFormSubmit)
+	named := state.identities[0]
+	state.hosts = append(state.hosts, Host{ID: 1, Label: "box", Auth: authPrivateKey, Identity: named.Fingerprint})
+
+	chooseKeyAction(t, state, state.messages.KeySavePassphrase)
+	state.form.set(0, "")
+	state.Click(hitFormSubmit)
+	if state.modal != modalForm || state.form.dialogError != fmt.Sprintf(state.messages.KeyInUseFmt, "box") {
+		t.Fatalf("forgetting the passphrase that names the key: modal %d, error %q", state.modal, state.form.dialogError)
+	}
+	if _, found, _ := state.secrets.vault.Get(passphraseSecretName(named.Path)); !found {
+		t.Fatal("the refused forget removed the passphrase")
+	}
+	if got := state.identities[0]; got.Fingerprint != named.Fingerprint || !got.UnlockedByPassphrase {
+		t.Fatalf("the refused forget changed the key: %+v", got)
 	}
 }
 

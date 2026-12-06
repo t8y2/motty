@@ -34,7 +34,7 @@ type terminalSelection struct {
 	block bool
 	// copied is the text copy-on-select last put on the clipboard for this
 	// selection, so a right-click does not copy it again over whatever the user
-	// copied since. A selection made another way (Select All) was never copied.
+	// copied since. Empty means this selection has not been copied automatically.
 	copied string
 }
 
@@ -283,12 +283,64 @@ func (t *terminal) selectAll() bool {
 	return true
 }
 
+// selectAllTerminal applies the copy-on-select preference to every Select All
+// entry point. A failed copy keeps the selection so the user can try again.
+func (state *State) selectAllTerminal(session *Session) bool {
+	if session == nil || !session.term.selectAll() {
+		return false
+	}
+	if state.terminalCopyOnSelect {
+		selection := &session.term.selection
+		text := selection.text(session.term.screen)
+		if err := state.options.SetClipboardText(text); err != nil {
+			state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
+		} else {
+			selection.copied = text
+		}
+	}
+	return true
+}
+
 // text is the selected text, wherever in the retained buffer it lies.
 func (selection terminalSelection) text(screen *term.Terminal) string {
 	if selection.block {
 		return screen.BlockRange(selection.anchor, selection.focus)
 	}
 	return screen.SelectedRange(selection.anchor, selection.focus)
+}
+
+// terminalSelectionMatches finds the completed selection in the visible pane.
+func terminalSelectionMatches(t *terminal) []term.SearchMatch {
+	selection := t.selection
+	if !selection.selected || selection.dragging || t.sync != nil || t.find.open {
+		return nil
+	}
+	if selection.anchor.Line != selection.focus.Line {
+		// A hard newline cannot match. Soft wraps depend on the starting column,
+		// so the same text may fit in fewer rows elsewhere in the pane.
+		anchor, anchorOK := t.screen.LogicalAt(selection.anchor.Line)
+		focus, focusOK := t.screen.LogicalAt(selection.focus.Line)
+		if selection.block || !anchorOK || !focusOK || anchor != focus {
+			return nil
+		}
+	}
+	key := terminalSelectionMatchKey{
+		text: terminalSelectionTextKey{
+			anchor: selection.anchor, focus: selection.focus, block: selection.block, bufferVersion: t.screen.BufferVersion(),
+		},
+		viewOffset: t.screen.ViewOffset(),
+	}
+	if key != t.selectionMatchKey {
+		var query string
+		if selection.block {
+			query = selection.text(t.screen)
+		} else {
+			query = t.screen.SelectedDisplayRange(selection.anchor, selection.focus)
+		}
+		t.selectionMatches = t.screen.SearchView(t.selectionMatches, query)
+		t.selectionMatchKey = key
+	}
+	return t.selectionMatches
 }
 
 func (t *terminal) selectedRowBounds(geometry terminalGeometry, row, cols int, cellWidth, cellHeight float32) gfx.Rect {
@@ -307,6 +359,11 @@ type terminalSelectionTextKey struct {
 	anchor, focus term.Point
 	block         bool
 	bufferVersion uint64
+}
+
+type terminalSelectionMatchKey struct {
+	text       terminalSelectionTextKey
+	viewOffset int
 }
 
 type terminalSelectionKey struct {
@@ -550,7 +607,8 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		if open && terminal.openLink != nil {
 			terminal.openLink(target)
 		}
-		result := gfx.EventResult{Handled: true, Repaint: changed}
+		// Finishing a selection can show matches even when its bounds did not move.
+		result := gfx.EventResult{Handled: true, Repaint: changed || selection.selected}
 		if state.terminalCopyOnSelect && selection.selected {
 			result.ClipboardText = selection.text(terminal.screen)
 			selection.copied = result.ClipboardText

@@ -600,13 +600,40 @@ func TestSFTPWindowDownloadKeepsLocalNamesUsable(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowCompressFormatPicker(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1)
+	w.view.selectRow(sftpRowIndex(t, w.view, "notes.txt"), 0)
+	w.fileAction(false, hitSFTPCompress)
+	window := host.windows[0].view
+	if err := window.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := window.ClickLabel("ZIP"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.view.dialogEditor.String(); got != "notes.txt.zip" {
+		t.Fatalf("window archive name = %q", got)
+	}
+	if err := window.Keys("left"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.view.dialogEditor.String(); got != "notes.txt.tar.gz" {
+		t.Fatalf("keyboard format choice named the archive %q", got)
+	}
+	w.click(hitSFTPDialogCancel)
+	w.fileAction(false, hitSFTPCompress)
+	if got := w.view.dialogEditor.String(); got != "notes.txt.tar.gz" {
+		t.Fatalf("reopened archive name = %q", got)
+	}
+}
+
 func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 	for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
 		t.Run(fmt.Sprintf("%.2f", scale), func(t *testing.T) {
 			state, w, _, host, _ := dualSFTPFixture(t, scale)
 			state.setLanguage(i18n.Chinese)
 			view := host.windows[0].view
-			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 				t.Fatalf("transfer window lost its custom titlebar: %+v", config)
 			}
 			for _, light := range []bool{false, true} {
@@ -620,7 +647,7 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					view.Rest()
 					for _, bounds := range w.ui.list {
 						// The panes sit under the window's own titlebar, never over it.
-						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < TitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
+						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < standaloneTitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
 							t.Fatal("pane escaped viewport", scale, size, bounds)
 						}
 					}
@@ -1126,5 +1153,55 @@ func TestSFTPWindowTripleClickEntersOneFolderAndSelectsTheNext(t *testing.T) {
 	}
 	if !w.view.lfolder.rows[0].selected {
 		t.Fatal("the press after the opening double click did not select the row under the pointer")
+	}
+}
+
+// A transfer window opened from a terminal starts its remote side where the
+// shell is, every time it is opened, not only when a follow report happens to
+// be waiting for it (#2177). With following off it keeps its own start.
+func TestTransferWindowOpensInTheTerminalsFolderEveryTime(t *testing.T) {
+	state, _, fake, shell := liveSession(t)
+	fake.mu.Lock()
+	fake.sftp = &workbenchSFTPRemote{cwd: "/home/test", entries: map[string][]os.FileInfo{"/home/test": nil, "/srv/app": nil}}
+	fake.mu.Unlock()
+	session := &state.sessions[0]
+	reportDirectory(state, session, shell, "/srv/app")
+
+	host := &sftpNativeHost{scale: 1}
+	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
+	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
+	open := func() *sftpWindow {
+		t.Helper()
+		var w *sftpWindow
+		if err := app.RunApplication(func(application *app.Application) error {
+			state.options.OpenContentWindow = application.OpenContentWindow
+			state.openSFTPWindow(session)
+			w = state.sftpWindows[session.ID]
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view := host.windows[len(host.windows)-1].view
+		dualWait(t, state, w, view, func() bool { return !w.view.busy && w.view.path != "" })
+		// Let a follow report that was waiting for a panel land before looking.
+		for range 20 {
+			state.Wake()
+			if err := view.Driver().Pump(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		w := open()
+		if w.view.path != "/srv/app" {
+			t.Fatalf("opening %d showed %q, want the terminal's /srv/app", attempt, w.view.path)
+		}
+		host.windows[len(host.windows)-1].Close()
+	}
+
+	state.sftpFollowOff = true
+	if w := open(); w.view.path != "/home/test" {
+		t.Fatalf("with following off the window opened in %q, want the server's start /home/test", w.view.path)
 	}
 }

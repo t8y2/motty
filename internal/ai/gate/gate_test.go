@@ -15,6 +15,7 @@ import (
 type fakeBackend struct {
 	execs, writes, removes, reads atomic.Int32
 	lastCommand                   string
+	sent                          []byte
 }
 
 type hostListBackend struct{ *fakeBackend }
@@ -91,6 +92,10 @@ func (b *fakeBackend) Exec(_ context.Context, a tools.TerminalExecArgs) (ExecRes
 	b.execs.Add(1)
 	b.lastCommand = a.Command
 	return ExecResult{Output: "out", ExitCode: 3}, nil
+}
+func (b *fakeBackend) Send(_ context.Context, a tools.TerminalSendArgs) (int, error) {
+	b.sent = a.SendBytes()
+	return len(b.sent), nil
 }
 func (b *fakeBackend) JobStart(_ context.Context, a tools.TerminalStartArgs) (JobStatus, error) {
 	b.execs.Add(1)
@@ -452,5 +457,27 @@ func TestJobToolsNeedAClientSessionAndAskLikeExec(t *testing.T) {
 	poll := g.Run(ctx, tools.NameTerminalPoll, []byte(`{"job_id":"w1:job","offset":0}`))
 	if poll.IsError || !strings.Contains(poll.Text, "exit status 4") || !strings.Contains(string(poll.Structured), `"skipped_bytes":2`) || !strings.Contains(string(poll.Structured), `"next_offset":5`) {
 		t.Fatalf("poll: %+v", poll)
+	}
+}
+
+// Raw input skips the prompt check terminal_exec relies on, so the gate never
+// runs it below medium risk and shows the bytes with control characters
+// escaped, where an invisible Enter or Ctrl-C would otherwise be approved.
+func TestTerminalSendAsksWithTheRawInputEscaped(t *testing.T) {
+	backend := &fakeBackend{}
+	var seen Request
+	g := Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, Approver: func(_ context.Context, r Request) (bool, string, error) {
+		seen = r
+		return true, "", nil
+	}}
+	res := g.Run(context.Background(), tools.NameTerminalSend, []byte(`{"data":"\u0003"}`))
+	if res.IsError || string(backend.sent) != "\x03" || !strings.Contains(res.Text, "sent 1 bytes") {
+		t.Fatalf("send = %+v, sent %q", res, backend.sent)
+	}
+	if seen.Summary != `"\x03"` || seen.Kind != tools.Exec || !strings.Contains(joinReasons(seen.Assessment), "raw input") {
+		t.Fatalf("approval = %+v", seen)
+	}
+	if res := (Gate{Backend: backend, Mode: ModeObserve}).Run(context.Background(), tools.NameTerminalSend, []byte(`{"enter":true}`)); !res.Denied {
+		t.Fatalf("read-only mode sent raw input: %+v", res)
 	}
 }

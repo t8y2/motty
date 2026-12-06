@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 )
 
@@ -292,7 +293,7 @@ func TestInstalledPiLauncherModels(t *testing.T) {
 	t.Setenv("PI_OFFLINE", "1")
 	for _, selected := range []string{"", path, strings.TrimSuffix(path, filepath.Ext(path)) + ".ps1"} {
 		models, err := New(store.KindPiCLI, selected).Models(t.Context())
-		if err != nil || !reflect.DeepEqual(models, []string{"default"}) {
+		if err != nil || !reflect.DeepEqual(models, []llm.ModelInfo{{ID: "default"}}) {
 			t.Fatalf("selected %q: models = %v, error = %v", selected, models, err)
 		}
 	}

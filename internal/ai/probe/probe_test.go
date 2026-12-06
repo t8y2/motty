@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 )
@@ -141,7 +143,8 @@ func (m *mockLLMClient) Stream(ctx context.Context, req llm.Request) (<-chan llm
 	return ch, nil
 }
 
-func (m *mockLLMClient) Models(ctx context.Context) ([]string, error) {
+// Models returns an empty model list for this test provider.
+func (m *mockLLMClient) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	return nil, nil
 }
 
@@ -160,6 +163,61 @@ func TestProbeModelChatStreamFirstToken(t *testing.T) {
 	}
 	if res.Latency <= 0 {
 		t.Errorf("expected Latency > 0, got %v", res.Latency)
+	}
+}
+
+type mockCodexSession struct {
+	mockLLMClient
+	run func(context.Context, llm.Request, func(llm.Event)) error
+}
+
+// RunSession captures the native request and replays the test's outcome.
+func (s mockCodexSession) RunSession(ctx context.Context, req llm.Request, _ func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+	return s.run(ctx, req, emit)
+}
+
+// TestProbeCodexModel checks that a native request needs a reply.
+func TestProbeCodexModel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+		err   error
+		want  Status
+	}{
+		{name: "reply", reply: "OK", want: StatusSuccess},
+		{name: "no reply", want: StatusFailed},
+		{name: "failed after reply", reply: "OK", err: errors.New("CLI failed"), want: StatusSuccess},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &mockCodexSession{run: func(_ context.Context, req llm.Request, emit func(llm.Event)) error {
+				if req.Model != "selected-model" || len(req.Tools) != 0 || len(req.Messages) != 1 {
+					t.Fatalf("unexpected Codex probe request: %+v", req)
+				}
+				emit(llm.Event{Kind: llm.EventReasoning, Text: "thinking"})
+				emit(llm.Event{Kind: llm.EventText, Text: tc.reply})
+				return tc.err
+			}}
+			res := ProbeModel(context.Background(), store.Provider{Kind: store.KindCodexCLI}, "selected-model", client, 0)
+			if res.Status != tc.want {
+				t.Fatalf("got %+v, want status %v", res, tc.want)
+			}
+		})
+	}
+}
+
+// TestProbeCodexModelCancelsAfterReply checks that a reply ends the session promptly.
+func TestProbeCodexModelCancelsAfterReply(t *testing.T) {
+	client := &mockCodexSession{run: func(ctx context.Context, _ llm.Request, emit func(llm.Event)) error {
+		emit(llm.Event{Kind: llm.EventText, Text: "OK"})
+		if ctx.Err() != context.Canceled {
+			t.Error("session was not canceled after the reply")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	res := ProbeModel(context.Background(), store.Provider{Kind: store.KindCodexCLI}, "model", client, time.Second)
+	if res.Status != StatusSuccess {
+		t.Fatalf("probe = %+v, want success before timeout", res)
 	}
 }
 

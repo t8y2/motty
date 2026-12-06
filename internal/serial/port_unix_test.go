@@ -3,6 +3,7 @@
 package serial
 
 import (
+	"context"
 	"io"
 	"os"
 	"testing"
@@ -85,7 +86,7 @@ func TestOpenKeepsWhatTheDeviceSentBeforeIt(t *testing.T) {
 	if _, err := master.Write(payload); err != nil {
 		t.Fatal(err)
 	}
-	session, err := Start(Config{Device: path, Settings: Default, Notify: func() {}})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default, Notify: func() {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestOpenKeepsWhatTheDeviceSentBeforeIt(t *testing.T) {
 
 func TestBytesPassUntouchedBothWays(t *testing.T) {
 	master, path := ptyDevice(t)
-	session, err := Start(Config{Device: path, Settings: Default, Notify: func() {}})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default, Notify: func() {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestBytesPassUntouchedBothWays(t *testing.T) {
 
 func TestCloseEndsABlockedReadAtOnce(t *testing.T) {
 	_, path := ptyDevice(t)
-	session, err := Start(Config{Device: path, Settings: Default})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +156,7 @@ func TestCloseEndsABlockedReadAtOnce(t *testing.T) {
 
 func TestADeviceThatGoesAwayEndsTheSessionWithAnError(t *testing.T) {
 	master, path := ptyDevice(t)
-	session, err := Start(Config{Device: path, Settings: Default})
+	session, err := Start(context.Background(), Config{Device: path, Settings: Default})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestADeviceThatGoesAwayEndsTheSessionWithAnError(t *testing.T) {
 }
 
 func TestOpeningAMissingDeviceFails(t *testing.T) {
-	if _, err := Start(Config{Device: "/dev/does-not-exist-serial", Settings: Default}); err == nil {
+	if _, err := Start(context.Background(), Config{Device: "/dev/does-not-exist-serial", Settings: Default}); err == nil {
 		t.Fatal("opened a device that is not there")
 	}
 }

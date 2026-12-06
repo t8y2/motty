@@ -26,6 +26,12 @@ type parser struct {
 	checked int // check bytes read after the ending
 	check   [4]byte
 
+	// hexTrailer is set when finishHexHeader just emitted a header whose
+	// trailing CR LF has not been read yet. wantData consumes that trailer
+	// before reading the subpacket payload.
+	hexTrailer bool
+	trailCR    bool
+
 	// results of the last event.
 	hdr header
 }
@@ -38,6 +44,7 @@ const (
 	stFormat
 	stBinaryHeader
 	stHexHeader
+	stHexTrailer
 	stData
 	stDataCheck
 )
@@ -58,13 +65,28 @@ const (
 )
 
 // wantData switches to reading data subpackets with the check width of the
-// header that announced them.
+// header that announced them. If that header was a hex header, its trailing
+// CR LF is consumed before payload bytes begin.
 func (p *parser) wantData(wide bool) {
-	p.state, p.wide, p.data, p.esc = stData, wide, p.data[:0], false
+	p.wide, p.data, p.esc = wide, p.data[:0], false
+	if p.hexTrailer {
+		p.hexTrailer, p.trailCR, p.state = false, false, stHexTrailer
+		return
+	}
+	p.state = stData
+}
+
+// resyncData is wantData for a caller that is not answering a header it just
+// read, such as a timeout. A hex header's trailer, if still pending, belongs to
+// that header and not to the data that follows the resync.
+func (p *parser) resyncData(wide bool) {
+	p.hexTrailer = false
+	p.wantData(wide)
 }
 
 // step takes one byte and reports what it completed, if anything.
 func (p *parser) step(b byte) event {
+	p.hexTrailer = false
 	if b == zdle {
 		p.cans++
 		if p.cans >= 5 {
@@ -131,22 +153,23 @@ func (p *parser) step(b byte) event {
 			p.state = stSeek
 			return p.finishHexHeader()
 		}
-	case stData:
-		value, status := p.unescape(b)
-		switch status {
-		case escMore:
-		case escByte:
-			if len(p.data) >= maxSubpacket {
-				p.state = stSeek
-				return evBadData
+	case stHexTrailer:
+		switch b {
+		case xon, xoff, 0x91, 0x93:
+			return evNone
+		case '\r', 0x8d:
+			if !p.trailCR {
+				p.trailCR = true
+				return evNone
 			}
-			p.data = append(p.data, value)
-		case escEnd:
-			p.end, p.state, p.checked = value, stDataCheck, 0
-		default:
-			p.state = stSeek
-			return evBadData
+		case '\n', 0x8a:
+			p.state = stData
+			return evNone
 		}
+		p.state = stData
+		return p.stepData(b)
+	case stData:
+		return p.stepData(b)
 	case stDataCheck:
 		value, status := p.unescape(b)
 		switch status {
@@ -161,6 +184,25 @@ func (p *parser) step(b byte) event {
 			p.state = stSeek
 			return evBadData
 		}
+	}
+	return evNone
+}
+
+func (p *parser) stepData(b byte) event {
+	value, status := p.unescape(b)
+	switch status {
+	case escMore:
+	case escByte:
+		if len(p.data) >= maxSubpacket {
+			p.state = stSeek
+			return evBadData
+		}
+		p.data = append(p.data, value)
+	case escEnd:
+		p.end, p.state, p.checked = value, stDataCheck, 0
+	default:
+		p.state = stSeek
+		return evBadData
 	}
 	return evNone
 }
@@ -245,6 +287,7 @@ func (p *parser) finishHexHeader() event {
 		return evBadHeader
 	}
 	p.setHeader(raw[:5], false, true)
+	p.hexTrailer = true
 	return evHeader
 }
 

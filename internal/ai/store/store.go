@@ -78,7 +78,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 9
+const schemaVersion = 10
 
 var migrations = [...]string{
 	// version 1
@@ -153,6 +153,9 @@ var migrations = [...]string{
 	// never carries a password; has_proxy_password says the vault holds one.
 	`ALTER TABLE providers ADD COLUMN proxy_url TEXT NOT NULL DEFAULT '';
 	ALTER TABLE providers ADD COLUMN has_proxy_password INTEGER NOT NULL DEFAULT 0;`,
+	// version 10: metadata for models discovered from the Codex catalog.
+	`ALTER TABLE models ADD COLUMN display_name TEXT NOT NULL DEFAULT '';
+	ALTER TABLE models ADD COLUMN discovered INTEGER NOT NULL DEFAULT 0;`,
 }
 
 const sqliteMagic = "SQLite format 3\x00"
@@ -572,7 +575,9 @@ func decodeReasoningConfig(levels, def string) (*ReasoningConfig, error) {
 type Model struct {
 	ProviderID        string
 	Name              string
+	DisplayName       string
 	Enabled           bool
+	Discovered        bool
 	Reasoning         *ReasoningConfig
 	ReasoningDisabled bool
 }
@@ -639,8 +644,8 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 				}
 				reasoningEnabled, levels, def = 1, strings.Join(m.Reasoning.Levels, ","), m.Reasoning.Default
 			}
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO models(provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default) VALUES(?,?,?,?,?,?)`,
-				providerID, m.Name, b2i(m.Enabled), reasoningEnabled, levels, def); err != nil {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO models(provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered) VALUES(?,?,?,?,?,?,?,?)`,
+				providerID, m.Name, b2i(m.Enabled), reasoningEnabled, levels, def, m.DisplayName, b2i(m.Discovered)); err != nil {
 				return wrapDB(err)
 			}
 		}
@@ -650,7 +655,7 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 
 // Models lists all models ordered by provider then name.
 func (s *Store) Models() ([]Model, error) {
-	rows, err := s.db.Query(`SELECT provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default FROM models ORDER BY provider_id, name`)
+	rows, err := s.db.Query(`SELECT provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered FROM models ORDER BY provider_id, name`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -658,12 +663,13 @@ func (s *Store) Models() ([]Model, error) {
 	var out []Model
 	for rows.Next() {
 		var m Model
-		var en, rEn int
+		var en, rEn, discovered int
 		var levels, def string
-		if err := rows.Scan(&m.ProviderID, &m.Name, &en, &rEn, &levels, &def); err != nil {
+		if err := rows.Scan(&m.ProviderID, &m.Name, &en, &rEn, &levels, &def, &m.DisplayName, &discovered); err != nil {
 			return nil, wrapDB(err)
 		}
 		m.Enabled = en != 0
+		m.Discovered = discovered != 0
 		if rEn == 1 {
 			m.Reasoning, _ = decodeReasoningConfig(levels, def)
 		} else if rEn == -1 {

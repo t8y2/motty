@@ -366,11 +366,12 @@ func TestADeletedHostDoesNotComeBackOpenToAgents(t *testing.T) {
 	}
 }
 
-// TestTheAgentPermissionLevelFitsAndSaysWhenItApplies covers #2093: the words of
-// the access-level row are painted in full rather than ending at the row's
-// two-line limit with an ellipsis, and changing the level says that the client
-// owns the standalone service, so it applies when the client starts it next.
-func TestTheAgentPermissionLevelFitsAndSaysWhenItApplies(t *testing.T) {
+// TestTheAgentPermissionLevelFitsAndIsSaved covers #2093: the words of the
+// access-level row are painted in full rather than ending at the row's two-line
+// limit with an ellipsis. Changing the level saves it, which a running
+// mcp-serve reads before its next call (#2200), so the page no longer tells the
+// user to restart the client.
+func TestTheAgentPermissionLevelFitsAndIsSaved(t *testing.T) {
 	compact := func(value string) string {
 		return strings.Map(func(r rune) rune {
 			if unicode.IsSpace(r) {
@@ -401,23 +402,34 @@ func TestTheAgentPermissionLevelFitsAndSaysWhenItApplies(t *testing.T) {
 				t.Errorf("%s at %v: the explanation is clipped: %q", language, size, m.AgentModeDesc)
 			}
 		}
-		noticed := func() bool {
-			for _, notice := range state.fileNotices.items {
-				if notice.title == m.AgentMode && notice.detail == m.AgentModeRestart {
-					return true
-				}
+		saved := func() string {
+			t.Helper()
+			db, err := state.aiStore()
+			if err != nil {
+				t.Fatal(err)
 			}
-			return false
+			value, _, err := db.Setting(agentModeSetting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
 		}
 		clickSettingsChoice(t, state, m.AgentModeRun)
-		if !noticed() {
-			t.Fatalf("%s: running commands did not explain when the level applies", language)
+		if got := saved(); got != AgentModeCommands {
+			t.Fatalf("%s: running commands saved %q", language, got)
 		}
-		state.fileNotices.items = state.fileNotices.items[:0]
 		clickSettingsChoiceInRow(t, state, m.AgentMode, m.MCPModeAllowAll)
+		if got := saved(); got != AgentModeCommands {
+			t.Fatalf("%s: full access was saved before it was confirmed: %q", language, got)
+		}
 		state.Click(hitAISetConfirmAction)
-		if !noticed() {
-			t.Fatalf("%s: confirming full access did not explain when the level applies", language)
+		if got := saved(); got != AgentModeAllowAll {
+			t.Fatalf("%s: confirming full access saved %q", language, got)
+		}
+		for _, notice := range state.fileNotices.items {
+			if notice.title == m.AgentMode {
+				t.Fatalf("%s: changing the level still shows a notice: %q", language, notice.detail)
+			}
 		}
 	}
 }

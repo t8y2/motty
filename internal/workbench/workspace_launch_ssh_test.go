@@ -19,7 +19,8 @@ func TestSelectedHostsDialTwelveLoopbackSSHConnections(t *testing.T) {
 	options.Dial = nil
 	state := newTestState(t, options)
 	state.hosts = nil
-	for index := 0; index < layoutcore.MaxPanes; index++ {
+	limit := layoutcore.DefaultMaxPanes
+	for index := 0; index < limit; index++ {
 		host := testWorkspaceHost(fmt.Sprintf("server-%d", index), "127.0.0.1")
 		host.ID = uint32(index + 1)
 		host.Port = server.port
@@ -32,16 +33,16 @@ func TestSelectedHostsDialTwelveLoopbackSSHConnections(t *testing.T) {
 		state.Click(hitHostCheckList.At(int(host.ID)))
 	}
 	state.Click(hitConnectSelectedHosts)
-	if state.modal != modalWorkspaceDraft || state.workspaceDraftSelectionCount() != layoutcore.MaxPanes {
+	if state.modal != modalWorkspaceDraft || state.workspaceDraftSelectionCount() != limit {
 		t.Fatalf("batch launch modal=%d selected=%d", state.modal, state.workspaceDraftSelectionCount())
 	}
 	state.Click(hitWorkspaceDraftSubmit)
 	workspaceID := state.deck.ActiveWorkspace()
-	if state.modal != modalNone || len(state.deck.Panes(workspaceID, nil)) != layoutcore.MaxPanes {
+	if state.modal != modalNone || len(state.deck.Panes(workspaceID, nil)) != limit {
 		t.Fatalf("modal=%d panes=%d", state.modal, len(state.deck.Panes(workspaceID, nil)))
 	}
 	waitUntil(t, state, "twelve authenticated SSH connections", func() bool {
 		connections, _ := server.counts()
-		return connections == layoutcore.MaxPanes
+		return connections == limit
 	})
 }

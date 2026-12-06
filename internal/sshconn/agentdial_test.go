@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,7 +61,7 @@ func TestAgentAuthenticatesThroughTheConfiguredAddress(t *testing.T) {
 	h := dial(t, server, func(c *Config) { c.Agent = true; c.AgentAddress = path })
 	h.phase(PhaseHostKeyPrompt)
 	h.conn.TrustHostKey(false)
-	if connected := h.phase(PhaseConnected); connected.Method != "publickey" || len(connected.Skipped) != 0 {
+	if connected := h.phase(PhaseConnected); connected.Method != "publickey" || connected.AgentErr != nil {
 		t.Fatalf("connected = %+v", connected)
 	}
 }
@@ -73,8 +74,31 @@ func TestUnreachableConfiguredAgentIsReported(t *testing.T) {
 	h.phase(PhaseHostKeyPrompt)
 	h.conn.TrustHostKey(false)
 	status := h.phase(PhasePasswordPrompt)
-	if len(status.Skipped) != 1 || !strings.HasPrefix(status.Skipped[0], "ssh-agent (") || !strings.Contains(status.Skipped[0], missing) {
-		t.Fatalf("skipped = %q, want the agent and the address it could not reach", status.Skipped)
+	if status.AgentErr == nil || !strings.Contains(status.AgentErr.Error(), missing) {
+		t.Fatalf("agent error = %v, want the address it could not reach", status.AgentErr)
+	}
+	// The warning keeps the address the user pointed at.
+	if len(status.Skipped) != 1 || !strings.Contains(status.Skipped[0], missing) {
+		t.Fatalf("skipped = %q, want the address it could not reach", status.Skipped)
+	}
+}
+
+func TestAgentWithoutKeysIsReportedWhenTheLoginDependsOnIt(t *testing.T) {
+	empty := startEmptyAgent(t)
+	t.Setenv("SSH_AUTH_SOCK", empty.path)
+	other := newSigner(t)
+	server := startServer(t, func(s *testServer) { s.authorized = []ssh.PublicKey{other.PublicKey()}; s.password = "pw" })
+	h := dial(t, server, func(c *Config) {
+		host, port := server.host()
+		c.Authentication = map[Endpoint]Authentication{{Host: host, Port: port, User: c.User}: {
+			Methods: AuthPublicKey, IdentityFiles: []string{}, Agent: true,
+		}}
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	status := h.phase(PhaseFailed)
+	if !errors.Is(status.Err, ErrAuthFailed) || !errors.Is(status.AgentErr, errAgentWithoutKeys) {
+		t.Fatalf("status = %+v", status)
 	}
 }
 
@@ -88,7 +112,8 @@ func TestMissingDefaultAgentIsNotReported(t *testing.T) {
 	h := dial(t, server, func(c *Config) { c.Agent = true })
 	h.phase(PhaseHostKeyPrompt)
 	h.conn.TrustHostKey(false)
-	if status := h.phase(PhasePasswordPrompt); len(status.Skipped) != 0 {
-		t.Fatalf("a machine without an agent reported %q", status.Skipped)
+	status := h.phase(PhasePasswordPrompt)
+	if len(status.Skipped) != 0 || status.AgentErr != nil {
+		t.Fatalf("a machine without an agent reported %q / %v", status.Skipped, status.AgentErr)
 	}
 }

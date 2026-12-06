@@ -201,7 +201,7 @@ func (state *State) startSFTPSearch(view *sftpView, folder *sftpFolder) *sftpSea
 			reader = remote
 			options.Join = func(dir, name string) string { return path.Join(dir, name) }
 			options.Parallel = 4
-			if sftpclient.IsSCP(remote) {
+			if sftpclient.IsApproximate(remote) {
 				options.Parallel = 1 // every folder is a command of its own
 			}
 			options.Skip = nil

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -97,6 +98,41 @@ func TestHostTestReportsARefusedPasswordAndNeverRetriesIt(t *testing.T) {
 	}
 	if len(conn.passwords) != 1 {
 		t.Fatalf("the refused password was sent again: %q", conn.passwords)
+	}
+}
+
+func TestHostTestBlamesTheAgentWhenItSuppliedNoKey(t *testing.T) {
+	state, known := openTestableHostForm(t, "")
+	state.Click(hitDialogTest)
+	known.conns[0].set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = sshconn.ErrAuthFailed
+		status.AgentErr = errors.New("no ssh-agent is running")
+	})
+	state.Wake()
+
+	if state.hostTest.outcome != hostTestFailed || state.hostTest.message != state.messages.ConnAgentNoKey {
+		t.Fatalf("outcome = %v %q", state.hostTest.outcome, state.hostTest.message)
+	}
+	// The hint wraps, so only its first sentence is painted whole.
+	headline, _, _ := strings.Cut(state.messages.ConnAgentNoKey, ". ")
+	if _, texts := paintedTexts(state); !contains(texts, headline) {
+		t.Fatalf("the agent, not the server, was not blamed: %q", texts)
+	}
+}
+
+// The connection page names the agent too, so the card and the terminal do not
+// disagree about why the login failed.
+func TestConnectionPageBlamesTheAgentWhenItSuppliedNoKey(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	session := &Session{err: sshconn.ErrAuthFailed, agentErr: errors.New("the ssh-agent holds no keys")}
+	if got := state.failureLine(session); got != state.messages.ConnAgentNoKey {
+		t.Fatalf("failure line = %q, want the agent", got)
+	}
+	session.agentErr = nil
+	if got := state.failureLine(session); got != state.messages.ConnAuthFailed {
+		t.Fatalf("failure line = %q, want the server's refusal", got)
 	}
 }
 

@@ -16,7 +16,7 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 
 // hostProtocolTagColor is one protocol's tag colour. The palette's ANSI colours
 // stay legible on both appearances, and red is left to danger states: SSH takes
-// blue, Telnet cyan, serial green, VNC purple and RDP amber.
+// blue, Telnet cyan, serial green, VNC purple, RDP amber and ADB white.
 func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	index := 4 // SSH
 	switch protocol {
@@ -28,6 +28,8 @@ func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 		index = 5
 	case protocolRDP:
 		index = 3
+	case protocolADB:
+		index = 7
 	}
 	c := pal.ansi[index]
 	return gfx.RGB(c[0], c[1], c[2])

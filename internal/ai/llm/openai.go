@@ -324,7 +324,8 @@ func (p *openAI) Stream(ctx context.Context, req Request) (<-chan Event, error) 
 	}), nil
 }
 
-func (p *openAI) Models(ctx context.Context) ([]string, error) {
+// Models lists the model IDs reported by the OpenAI-compatible endpoint.
+func (p *openAI) Models(ctx context.Context) ([]ModelInfo, error) {
 	if p.modelsErr != nil {
 		return nil, p.modelsErr
 	}
@@ -356,7 +357,7 @@ func (p *openAI) Models(ctx context.Context) ([]string, error) {
 	for _, d := range list.Data {
 		ids = append(ids, d.ID)
 	}
-	return sortedUnique(ids), nil
+	return sortedModels(ids), nil
 }
 
 type oaToolDelta struct {
@@ -551,6 +552,7 @@ func (h *oaHandler) reasoningText(delta string, em *emitter) error {
 	}
 	h.reasoningCalls = append(h.reasoningCalls, calls...)
 	if text != "" {
+		h.thought.WriteString(text)
 		return em.send(Event{Kind: EventReasoning, Text: text})
 	}
 	return nil
@@ -583,6 +585,7 @@ func (h *oaHandler) flushReasoning(em *emitter) error {
 	}
 	h.reasoningCalls = append(h.reasoningCalls, calls...)
 	if text != "" {
+		h.thought.WriteString(text)
 		return em.send(Event{Kind: EventReasoning, Text: text})
 	}
 	return nil
@@ -660,7 +663,6 @@ func (h *oaHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		r = ch.Delta.Reasoning
 	}
 	if r != "" {
-		h.thought.WriteString(r)
 		if err := h.reasoningText(r, em); err != nil {
 			return false, err
 		}

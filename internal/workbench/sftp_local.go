@@ -666,8 +666,12 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 	if err := os.Rename(source, target); err != nil {
 		return fail(state.localFileError(err))
 	}
-	view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
-	state.listLocal(view, edit.directory)
+	if edit.keepSelection {
+		state.refreshLocalDirectory(view)
+	} else {
+		view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
+		state.listLocal(view, edit.directory)
+	}
 	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
 	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
 	return true

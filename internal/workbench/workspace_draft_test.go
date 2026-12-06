@@ -36,8 +36,8 @@ func TestWorkspaceDraftCreatesTemporaryAndFixedWorkspaces(t *testing.T) {
 		if len(state.templates) != 0 {
 			t.Fatalf("temporary launch saved templates: %+v", state.templates)
 		}
-		if state.broadcast != 0 {
-			t.Fatalf("temporary launch enabled broadcast: %d", state.broadcast)
+		if state.broadcastOn() {
+			t.Fatalf("temporary launch enabled broadcast: %v", state.broadcastTabs)
 		}
 		if state.modal != modalNone || state.activeSection != sectionTerminal {
 			t.Fatalf("modal=%d section=%d", state.modal, state.activeSection)
@@ -124,8 +124,8 @@ func TestWorkspaceDraftSavesAndReappliesACompositionOnlyTemplate(t *testing.T) {
 	if len(world.configs) != 2 || world.configs[0].Host != "prod.example.com" || world.configs[1].Host != "staging.example.com" {
 		t.Fatalf("dials = %+v, want saved host-list order", world.configs)
 	}
-	if state.activeSection != sectionTerminal || state.broadcast != 0 {
-		t.Fatalf("section=%d broadcast=%d", state.activeSection, state.broadcast)
+	if state.activeSection != sectionTerminal || state.broadcastOn() {
+		t.Fatalf("section=%d broadcast=%v", state.activeSection, state.broadcastTabs)
 	}
 }
 
@@ -219,30 +219,35 @@ func TestWorkspaceDraftOffersThisComputerAndOnlyEligibleSSHHosts(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDraftEnforcesTheTwelveHostLimitAndCatalogOrder(t *testing.T) {
+func TestWorkspaceDraftEnforcesTheHostLimitAndCatalogOrder(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.activeSection = sectionWorkspaces
 	state.hosts = nil
-	for index := 0; index <= maxWorkspaceTemplateHosts; index++ {
+	limit := state.workspacePanes()
+	for index := 0; index <= limit; index++ {
 		host := Host{
-			ID: uint32(index + 1), CatalogID: "host_" + string(rune('a'+index)),
-			Label: "Host " + string(rune('A'+index)), Address: "host-" + string(rune('a'+index)) + ".example.com", Port: 22,
+			ID: uint32(index + 1), CatalogID: fmt.Sprintf("host_%d", index),
+			Label: fmt.Sprintf("Host %d", index), Address: fmt.Sprintf("host-%d.example.com", index), Port: 22,
 		}
 		host.finish()
 		state.hosts = append(state.hosts, host)
 	}
 	state.Click(hitWorkspaceNew)
-	for index := 0; index < maxWorkspaceTemplateHosts; index++ {
+	for index := 0; index < limit; index++ {
 		state.Click(workspaceDraftHostID(index))
 	}
 	paintAt(state, gfx.Size{Width: 1400, Height: 900})
-	state.workspaceDraftScroll(gfx.ScrollEvent{X: state.workspaceDraft.bounds.X + 20, Y: state.workspaceDraft.bounds.Y + 20, DeltaY: 1000})
+	// The list scrolls, so the first card past the limit is only on screen
+	// once the bottom is reached.
+	for range 16 {
+		state.workspaceDraftScroll(gfx.ScrollEvent{X: state.workspaceDraft.bounds.X + 20, Y: state.workspaceDraft.bounds.Y + 20, DeltaY: 1000})
+	}
 	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
-	if !panelHit(t, canvas, workspaceDraftHostID(maxWorkspaceTemplateHosts)).Disabled {
+	if !panelHit(t, canvas, workspaceDraftHostID(limit)).Disabled {
 		t.Fatal("the first host past the limit is not disabled")
 	}
-	state.Click(workspaceDraftHostID(maxWorkspaceTemplateHosts))
-	if !reflect.DeepEqual(state.workspaceDraftSelectedCatalogIDs(), hostCatalogIDs(state.hosts[:maxWorkspaceTemplateHosts])) {
+	state.Click(workspaceDraftHostID(limit))
+	if !reflect.DeepEqual(state.workspaceDraftSelectedCatalogIDs(), hostCatalogIDs(state.hosts[:limit])) {
 		t.Fatalf("selection = %v", state.workspaceDraftSelectedCatalogIDs())
 	}
 }
@@ -308,9 +313,11 @@ func TestWorkspaceDraftEditRejectsInvalidBoundariesWithoutChangingTheTemplate(t 
 		{name: "empty members", setup: func() { state.workspaceDraftRemoveItem(1); state.workspaceDraftRemoveItem(0) }},
 		{name: "duplicate members", setup: func() { state.workspaceDraft.order = append(state.workspaceDraft.order, state.workspaceDraft.order[0]) }},
 		{name: "too many members", setup: func() {
-			state.workspaceDraft.order = []string{
-				"host_1", "host_2", "host_3", "host_4", "host_5", "host_6", "host_7", "host_8", "host_9", "host_10", "host_11", "host_12", "host_13",
+			order := make([]string, 0, maxWorkspaceTemplateHosts+1)
+			for index := 0; index <= maxWorkspaceTemplateHosts; index++ {
+				order = append(order, fmt.Sprintf("host_%d", index+1))
 			}
+			state.workspaceDraft.order = order
 		}},
 		{name: "zero columns", setup: func() {}, column: &zero},
 		{name: "four columns", setup: func() {}, column: &four},
@@ -597,18 +604,18 @@ func TestWorkspaceDraftGroupCheckboxSelectsTheGroup(t *testing.T) {
 		t.Fatal("the folded group's checkbox did not clear its members")
 	}
 
-	// A group wider than the twelve-pane limit fills the limit and says so.
+	// A group wider than the pane limit fills the limit and says so.
 	state.hosts = nil
-	for index := 0; index < maxWorkspaceTemplateHosts+2; index++ {
+	for index := 0; index < state.workspacePanes()+2; index++ {
 		host := Host{
-			ID: uint32(index + 1), CatalogID: "host_big" + string(rune('a'+index)), Label: "Big",
+			ID: uint32(index + 1), CatalogID: fmt.Sprintf("host_big%d", index), Label: "Big",
 			Address: "big.example.com", Port: 22, Group: "Big",
 		}
 		host.finish()
 		state.hosts = append(state.hosts, host)
 	}
 	state.Click(hitWorkspaceDraftGroupCheckList.At(1)) // Local, then Big
-	if state.workspaceDraftSelectionCount() != maxWorkspaceTemplateHosts || state.workspaceDraft.error != state.messages.WorkspaceDraftLimit {
+	if state.workspaceDraftSelectionCount() != state.workspacePanes() || state.workspaceDraft.error != state.workspaceLimitMessage() {
 		t.Fatalf("selection = %d, error = %q", state.workspaceDraftSelectionCount(), state.workspaceDraft.error)
 	}
 }

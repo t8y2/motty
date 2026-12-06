@@ -33,15 +33,14 @@ type workspaceSave struct {
 }
 
 func (state *State) openWorkspaceSave(workspace layoutcore.WorkspaceID) {
-	layout, temporary := state.temporaryWorkspaceLayouts[workspace]
-	if !temporary {
+	if _, temporary := state.temporaryWorkspaceLayouts[workspace]; !temporary {
 		return
 	}
 	index, ok := state.workspaceTab(workspace)
 	if !ok {
 		return
 	}
-	state.workspaceSave = workspaceSave{workspace: workspace, layout: layout}
+	state.workspaceSave = workspaceSave{workspace: workspace, layout: state.workspaceLayoutSpec(workspace)}
 	state.workspaceSave.nameField.Bind(&state.workspaceSave.name)
 	state.workspaceSave.name.Insert(state.tabBaseLabel(state.workspaceTabs[index]))
 	state.workspaceSave.name.SetSelection(text.Range{End: state.workspaceSave.name.RuneCount()})
@@ -58,7 +57,7 @@ func (state *State) clickWorkspaceSave(id gfx.ID) {
 }
 
 // submitWorkspaceSave records only terminal references, their current visual
-// order, and the temporary workspace's launch columns.
+// order, and the temporary workspace's live layout.
 func (state *State) submitWorkspaceSave() {
 	save := &state.workspaceSave
 	hostIDs, err := state.workspaceSaveHostCatalogIDs(save.workspace)
@@ -66,6 +65,7 @@ func (state *State) submitWorkspaceSave() {
 		save.error = state.workspaceSaveCompositionError(err)
 		return
 	}
+	save.layout = state.workspaceLayoutSpec(save.workspace)
 	template, err := NewWorkspaceTemplate(strings.TrimSpace(save.name.String()), hostIDs, save.layout)
 	if err != nil {
 		save.error = state.workspaceSaveTemplateError(err)
@@ -83,6 +83,7 @@ func (state *State) submitWorkspaceSave() {
 	previousTemplates := state.templates
 	previousSelected := state.selectedWorkspaceTemplateID
 	previousExpanded := state.workspaceLibraryExpanded
+	previousTemporaryLayout, hadTemporary := state.temporaryWorkspaceLayouts[save.workspace]
 	state.templates = append(state.templates, template)
 	state.selectedWorkspaceTemplateID = template.ID
 	state.workspaceLibraryExpanded = true
@@ -97,7 +98,9 @@ func (state *State) submitWorkspaceSave() {
 		state.templates = previousTemplates
 		state.selectedWorkspaceTemplateID = previousSelected
 		state.workspaceLibraryExpanded = previousExpanded
-		state.temporaryWorkspaceLayouts[save.workspace] = save.layout
+		if hadTemporary {
+			state.temporaryWorkspaceLayouts[save.workspace] = previousTemporaryLayout
+		}
 		state.restoreBroadcast(previousBroadcast)
 		state.status = previousStatus
 		state.setActiveSection(previousSection)
@@ -166,7 +169,7 @@ func (state *State) workspaceSaveHostCatalogIDs(workspace layoutcore.WorkspaceID
 	if len(hostIDs) == 0 {
 		return nil, ErrWorkspaceTemplateHosts
 	}
-	if len(hostIDs) > maxWorkspaceTemplateHosts {
+	if len(hostIDs) > state.workspacePanes() {
 		return nil, ErrWorkspaceTemplateHosts
 	}
 	return hostIDs, nil

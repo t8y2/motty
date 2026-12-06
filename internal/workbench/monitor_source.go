@@ -30,6 +30,22 @@ func (state *State) monitorOffered(session *Session) bool {
 	return session.isLocal() || session.hasServer()
 }
 
+// interactiveOnlySession reports whether auxiliary exec channels must be
+// withheld for this session: by host setting, device CLI, or a single-channel
+// bastion banner.
+func (session *Session) interactiveOnlySession() bool {
+	return session != nil && !session.isLocal() && (session.host.interactiveOnly() || sshconn.InteractiveOnlyBanner(session.serverVersion))
+}
+
+// unprobedGateway reports whether the session is connected to an SSH bastion or
+// proxy banner (such as JumpServer KoKo or Teleport) that has never answered a
+// command probe. When such a gateway accepts an exec channel only to print its
+// menu or wait for input, initial probe failures reflect interactive-only
+// access rather than a broken daemon on a target host.
+func (session *Session) unprobedGateway() bool {
+	return session != nil && !session.isLocal() && !session.host.ProbesAnswered && sshconn.GatewayBanner(session.serverVersion)
+}
+
 // commandSystem is the system a session's fixed commands assume. A WSL shell is
 // a distribution running on this computer, not the computer itself: its
 // commands run inside the distribution, so it is Linux whatever Windows

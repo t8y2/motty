@@ -52,16 +52,16 @@ func TestWorkspaceHeaderBackKeepsSessionsAndLeavesBroadcastOff(t *testing.T) {
 	for _, connection := range world.conns {
 		finishWorkspaceConnection(t, state, connection)
 	}
-	state.broadcast = workspaceID
+	state.setTabBroadcast(workspaceID, true)
 	paintAt(state, gfx.Size{Width: 1400, Height: 900})
 	sessions := len(state.sessions)
 	panes := len(state.deck.Panes(workspaceID, nil))
 
 	state.Click(hitWorkspaceHeaderBack)
 
-	if state.activeSection != sectionWorkspaces || state.broadcast != 0 ||
+	if state.activeSection != sectionWorkspaces || len(state.broadcastTabs) != 0 ||
 		state.status != state.messages.Tools.StatusBroadcastOff {
-		t.Fatalf("back left section=%d broadcast=%d status=%q", state.activeSection, state.broadcast, state.status)
+		t.Fatalf("back left section=%d broadcast=%v status=%q", state.activeSection, state.broadcastTabs, state.status)
 	}
 	if len(state.sessions) != sessions || len(state.deck.Panes(workspaceID, nil)) != panes {
 		t.Fatalf("back changed sessions=%d/%d panes=%d/%d", len(state.sessions), sessions,

@@ -14,6 +14,7 @@ import (
 var (
 	hitTransferConflictCancel     = tree.ID(transferCenterHits, "conflict-cancel")
 	hitTransferConflictSkipAll    = tree.ID(transferCenterHits, "conflict-skip-all")
+	hitTransferConflictKeepBoth   = tree.ID(transferCenterHits, "conflict-keep-both")
 	hitTransferConflictReplaceAll = tree.ID(transferCenterHits, "conflict-replace-all")
 	hitTransferConflictReplace    = tree.ID(transferCenterHits, "conflict-replace")
 )
@@ -69,7 +70,7 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if (w == nil || w == state.activeSFTPWindow()) && state.transfers.open && len(state.transfers.batch.targets) > 0 {
 		return false
 	}
-	return w == nil || !w.closeConfirm && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
+	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {
@@ -107,7 +108,7 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 			files := state.messages.SFTPWindow
 			rows := [...][3]string{
 				{"", files.Local, files.Remote},
-				{files.Size, fmt.Sprintf("%d B", details.LocalSize), fmt.Sprintf("%d B", details.RemoteSize)},
+				{files.Size, formatBytes(details.LocalSize), formatBytes(details.RemoteSize)},
 				{files.Modified,
 					cmp.Or(transferDetailTime(details.LocalModTime), files.PropertiesUnknown),
 					cmp.Or(transferDetailTime(details.RemoteModTime), files.PropertiesUnknown)},
@@ -125,13 +126,27 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 		})
 	}
 	dialog.Footer(func() {
-		state.dialogActionFooterSmall(c,
-			components.ButtonAction{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
+		actions := []components.ButtonAction{
+			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
+			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
+		}
+		if canKeepBoth(entry) {
+			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonOutline})
+		}
+		actions = append(actions,
 			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonOutline},
 			components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonDefault},
 		)
+		state.dialogActionFooterSmall(c, actions...)
 	})
+}
+
+func canKeepBoth(entry *transferEntry) bool {
+	if entry == nil || entry.snapshot.Recursive {
+		return false
+	}
+	return entry.snapshot.Operation == sftpclient.OperationUpload ||
+		entry.snapshot.Operation == sftpclient.OperationRemoteCopy
 }
 
 func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
@@ -142,16 +157,22 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 	case hitTransferConflictCancel:
 		view.conflictPrompt = transferBatch{}
 		view.invalidateDetached()
-	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace:
+	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
 		batch := view.conflictPrompt
-		view.conflictPrompt = transferBatch{}
-		if id == hitTransferConflictSkipAll {
-			batch.policy = sftpclient.ExistingSkip
+		if id == hitTransferConflictKeepBoth && !canKeepBoth(state.transfers.capturedEntry(batch.targets[0])) {
+			return false
 		}
-		if id == hitTransferConflictReplace {
+		view.conflictPrompt = transferBatch{}
+		if id == hitTransferConflictReplace || id == hitTransferConflictKeepBoth {
 			view.conflictPrompt = batch
 			view.conflictPrompt.targets = slices.Clone(batch.targets[1:])
 			batch.targets = batch.targets[:1]
+		}
+		switch id {
+		case hitTransferConflictSkipAll:
+			batch.policy = sftpclient.ExistingSkip
+		case hitTransferConflictKeepBoth:
+			batch.policy = sftpclient.ExistingKeepBoth
 		}
 		state.dispatchTransferBatch(batch)
 		// Conflicts that arrived after this prompt need their own choice.

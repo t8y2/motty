@@ -159,6 +159,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		// gave arguments starts as itself with them and reports no folder.
 		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil && len(conn.args) == 0 {
 			shell.Shell, shell.Args = "/bin/sh", args
+			shell.Integrated = true
 		}
 	}
 	return shell
@@ -320,17 +321,11 @@ func (state *State) defaultLocalShellFallbacks(primary string) []string {
 }
 
 // localSystem is the operating system this program runs on, so the tab wears
-// the same badge a remote machine of that kind would.
+// the same badge a remote machine of that kind would. localshell reads this
+// machine's own files through the same systemid classification a remote probe
+// uses, so a local Deepin terminal wears Deepin's badge.
 func localSystem() sshconn.RemoteSystem {
-	switch runtime.GOOS {
-	case "darwin":
-		return sshconn.SystemDarwin
-	case "windows":
-		return sshconn.SystemWindows
-	case "linux":
-		return sshconn.SystemLinux
-	}
-	return sshconn.SystemUnknown
+	return localshell.LocalSystem()
 }
 
 // sessionAddress is what a session shows as its address: user, host and port for
@@ -341,7 +336,7 @@ func (state *State) sessionAddress(host Host) string {
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
 	case host.ID == localHostID:
 		return host.Address
-	case host.Protocol == protocolSerial:
+	case host.Protocol == protocolSerial, host.Protocol == protocolADB:
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)

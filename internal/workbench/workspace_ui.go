@@ -214,10 +214,27 @@ func (state *State) declareWorkspacePanes(c ui.C) {
 // is the ground a press switches panes with.
 func (state *State) declareEmptyPane(c ui.C, frame, bounds gfx.Rect, index int, active bool) {
 	if len(state.panes) > 1 {
-		ui.Row(c).Absolute().Left(bounds.X - frame.X).Top(bounds.Y - frame.Y).Width(bounds.Width).Height(infoBarHeight).
-			Items(ui.Center).Children(func() {
-			ui.Text(c, state.messages.LabelNewTab).Grow(1).Ellipsis().MarginSides(0, 0, 0, termPadX)
-			state.declarePaneMaximizeButton(c, state.panes[index].ID)
+		// The bar is pane chrome like a terminal's: an opaque surface with its
+		// own line, so a background picture stays behind the terminals instead
+		// of showing through the empty pane's header.
+		pal := state.pal
+		barBackground, barBorder := pal.workspace, pal.line
+		if state.workspaceManaged(state.deck.ActiveWorkspace()) && active {
+			barBackground = barBackground.Mix(pal.accent, .045)
+			barBorder = state.activePaneRimColor()
+		}
+		titleColor := pal.muted
+		if active {
+			titleColor = pal.text
+		}
+		ui.Stack(c).Absolute().Left(bounds.X - frame.X).Top(bounds.Y - frame.Y).Width(bounds.Width).Height(infoBarHeight).
+			Background(barBackground).Children(func() {
+			ui.Row(c).Fill().PadX(termPadX).Items(ui.Center).Children(func() {
+				ui.Text(c, state.messages.LabelNewTab).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
+					Grow(1).Ellipsis().MarginSides(0, 0, 0, termPadX)
+				state.declarePaneMaximizeButton(c, state.panes[index].ID)
+			})
+			ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(barBorder)
 		})
 		bounds.Y += infoBarHeight
 		bounds.Height = max(0, bounds.Height-infoBarHeight)
@@ -975,7 +992,7 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 	state.refreshWorkspaceViews()
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
-	if workspaceID == 0 || activePane == 0 || len(state.panes) >= layoutcore.MaxPanes {
+	if workspaceID == 0 || activePane == 0 || len(state.panes) >= state.workspacePanes() {
 		return gfx.Rect{}, false
 	}
 	var active Pane
@@ -1013,18 +1030,19 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 func (state *State) splitWithCurrentHost(axis layoutcore.Axis) {
 	var host Host
 	var directory string
-	repeat := false
+	var repeatFrom uint32
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.activeSection == sectionTerminal && session.host.Address != "" {
-		host, repeat = session.host, true
+		host, repeatFrom = session.host, session.ID
 		directory = session.splitDirectory()
 	}
 	if !state.splitActivePane(axis) {
 		return
 	}
-	if repeat {
+	if repeatFrom != 0 {
 		workspaceID := state.deck.ActiveWorkspace()
 		state.pendingWorkspace, state.pendingPane = workspaceID, state.deck.ActivePane(workspaceID)
 		state.pendingDirectory = directory
+		state.pendingSplitFrom = repeatFrom
 		state.newHostSession(host)
 	}
 	state.save()

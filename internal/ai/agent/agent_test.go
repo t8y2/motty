@@ -43,7 +43,8 @@ type fakeProvider struct {
 	reqs  []llm.Request
 }
 
-func (p *fakeProvider) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (p *fakeProvider) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 func (p *fakeProvider) Stream(ctx context.Context, req llm.Request) (<-chan llm.Event, error) {
 	p.mu.Lock()
 	req.Messages = append([]llm.Message(nil), req.Messages...)
@@ -101,6 +102,9 @@ func (b *fakeBackend) Exec(ctx context.Context, a tools.TerminalExecArgs) (gate.
 		out = "out:" + a.Command
 	}
 	return gate.ExecResult{Output: out}, nil
+}
+func (b *fakeBackend) Send(context.Context, tools.TerminalSendArgs) (int, error) {
+	return 0, errors.New("not used")
 }
 func (b *fakeBackend) JobStart(context.Context, tools.TerminalStartArgs) (gate.JobStatus, error) {
 	return gate.JobStatus{}, errors.New("not used")

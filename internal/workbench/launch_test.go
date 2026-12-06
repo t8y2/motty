@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -937,6 +939,46 @@ func TestUpdateCheckOffersDirectRetryWhenProxyUnavailable(t *testing.T) {
 	_, texts = paintedTexts(state)
 	if contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
 		t.Fatal("direct retry button must disappear after successful check")
+	}
+}
+
+func TestUpdateCheckOffersDirectRetryWhenProxyCannotBeReached(t *testing.T) {
+	// TUN mode can leave an HTTP proxy address that no longer resolves. The
+	// settings are readable, but connecting to that proxy fails. A refused
+	// loopback connection produces the same proxyconnect failure without DNS.
+	proxyURL, err := url.Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = http.ProxyURL(proxyURL)
+
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	options.CheckUpdate = func(client *http.Client) (update.Release, error) {
+		if client == nil {
+			client = &http.Client{Transport: transport, Timeout: time.Second}
+		}
+		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://dl.motty.page/latest.json", nil)
+		if err != nil {
+			return update.Release{}, err
+		}
+		response, err := client.Do(request)
+		if response != nil {
+			response.Body.Close()
+		}
+		return update.Release{}, err
+	}
+	state := newTestState(t, options)
+	openAboutSettings(state)
+	state.Click(hitSettingsUpdateCheck)
+	waitUpdate(t, state, func() bool { return !state.update.checking })
+	if !state.update.proxyFailed {
+		t.Fatalf("an unreachable proxy must offer a direct retry: %v", state.update.text)
+	}
+	_, texts := paintedTexts(state)
+	if !contains(texts, state.messages.Tools.GeneralUpdateDirectRetry) {
+		t.Fatalf("direct retry not painted: %q", texts)
 	}
 }
 

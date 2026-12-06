@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -39,14 +38,6 @@ func (client sudoRemote) Close() error {
 	}
 	err := client.remote.Close()
 	return errors.Join(err, client.session.Close())
-}
-
-func (client sudoRemote) preserveEditOwner(path string, original os.FileInfo) error {
-	stat, ok := original.Sys().(*sftp.FileStat)
-	if !ok || stat == nil {
-		return errors.New("sftp: privileged edit cannot determine the original owner")
-	}
-	return client.Chown(path, stat.UID, stat.GID)
 }
 
 func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote, error) {

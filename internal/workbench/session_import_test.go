@@ -138,7 +138,7 @@ func TestImportingMobaXtermSessionsAddsGroupedHostsOnceAndSaysWhatItLeftOut(t *t
 		t.Fatalf("summary = %q", result.summary)
 	}
 	warnings := strings.Join(result.warnings[:result.visible], "\n")
-	if !strings.Contains(warnings, "not imported") || !strings.Contains(warnings, "No readable SSH passwords") {
+	if !strings.Contains(warnings, "not imported") || !strings.Contains(warnings, "No readable login passwords") {
 		t.Fatalf("warnings = %q", warnings)
 	}
 	if !strings.Contains(warnings, "Production (prod.example.com) was not imported") {
@@ -820,6 +820,9 @@ func TestImportingSecureCRTSessionsAsksForItsSessionsFolder(t *testing.T) {
 	if !strings.Contains(request.Title, "SecureCRT") || !strings.Contains(request.Title, "Sessions") {
 		t.Fatalf("OpenDirectory request = %+v", request)
 	}
+	if !request.ShowHiddenFiles {
+		t.Fatalf("the sessions folder picker hides dotfolders: %+v", request)
+	}
 	if state.modal != modalHostImportResult || len(state.hosts) != 1 {
 		t.Fatalf("modal %d, hosts %d", state.modal, len(state.hosts))
 	}
@@ -833,7 +836,7 @@ func TestImportingSecureCRTSessionsAsksForItsSessionsFolder(t *testing.T) {
 		t.Fatalf("summary = %q", result.summary)
 	}
 	warnings := strings.Join(result.warnings[:result.visible], "\n")
-	if !strings.Contains(warnings, "No readable SSH passwords") {
+	if !strings.Contains(warnings, "No readable login passwords") {
 		t.Fatalf("warnings = %q", warnings)
 	}
 }
@@ -920,7 +923,7 @@ func TestImportingFinalShellSessionsAsksForItsDataFolder(t *testing.T) {
 		t.Fatalf("summary = %q", result.summary)
 	}
 	warnings := strings.Join(result.warnings[:result.visible], "\n")
-	if !strings.Contains(warnings, "No readable SSH passwords") {
+	if !strings.Contains(warnings, "No readable login passwords") {
 		t.Fatalf("warnings = %q", warnings)
 	}
 }

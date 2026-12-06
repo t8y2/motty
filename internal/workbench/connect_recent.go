@@ -113,6 +113,7 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 		})
 	})
 	slices.SortStableFunc(candidates, func(a, b candidate) int { return -a.at.Compare(b.at) })
+	palette.dropFallback()
 	palette.entries, palette.visible = palette.entries[:0], palette.visible[:0]
 	previousGroup := ""
 	now := state.wallNow()

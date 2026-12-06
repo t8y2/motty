@@ -119,8 +119,10 @@ func (state *State) storeCertificate(ref, certificate string) error {
 	return vaultFile.Set(ref, marshalStoredKey(key))
 }
 
-// inspectStoredIdentity describes one stored key like inspectIdentity does a file.
-func inspectStoredIdentity(id uint32, ref string, key storedKey, messages keyMessages) identityRecord {
+// inspectStoredIdentity describes one stored key like inspectIdentity does a
+// file: from its text, and with the passphrase the vault keeps for it when the
+// text cannot name its own public half.
+func inspectStoredIdentity(id uint32, ref string, key storedKey, messages keyMessages, secrets passwordReader) identityRecord {
 	record := identityRecord{ID: id, Path: ref, Name: key.Name, Stored: true, Certificate: key.Certificate != ""}
 	info, err := keyidentity.InspectData(ref, []byte(key.Key))
 	if err != nil {
@@ -128,6 +130,7 @@ func inspectStoredIdentity(id uint32, ref string, key storedKey, messages keyMes
 	} else {
 		record.Algorithm, record.Fingerprint, record.PublicKey, record.Encrypted = info.Algorithm, info.Fingerprint, info.PublicKey, info.Encrypted
 		record.SecurityKey = info.SecurityKey
+		nameIdentity(&record, secrets)
 	}
 	record.refreshCells(messages)
 	return record
@@ -153,7 +156,7 @@ func storedIdentities(source storedKeySource, first uint32, messages keyMessages
 		if err != nil {
 			continue
 		}
-		identities = append(identities, inspectStoredIdentity(0, ref, key, messages))
+		identities = append(identities, inspectStoredIdentity(0, ref, key, messages, source))
 	}
 	slices.SortStableFunc(identities, func(a, b identityRecord) int {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
@@ -269,7 +272,7 @@ func (state *State) sealStoredKey(key storedKey, replaces *identityRecord) (iden
 	if replaces == nil {
 		state.nextIdentityID++
 	}
-	return inspectStoredIdentity(id, ref, key, state.keyMessages()), nil
+	return inspectStoredIdentity(id, ref, key, state.keyMessages(), state.secrets.vault), nil
 }
 
 // defaultKeyName names a key whose adder gave it no name: its type and the start

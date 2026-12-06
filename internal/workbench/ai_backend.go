@@ -130,6 +130,34 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	return result, nil
 }
 
+// Send writes raw input to the session's terminal. It checks what a terminal
+// must be to take keys at all — a live shell that is not owned by another
+// assistant action, a file transfer or a shell setup — and nothing about a
+// prompt, which is the whole point of the tool.
+func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
+	return aiCall(b.state, ctx, func() (int, error) {
+		session, err := b.session(args.Session)
+		if err != nil {
+			return 0, err
+		}
+		if protocol := desktopProtocol(session); protocol != "" {
+			return 0, gate.DesktopSessionError(sessionHandle(session.ID), protocol)
+		}
+		t := session.term
+		if t == nil || t.shell == nil || !t.live {
+			return 0, errNoShell
+		}
+		if t.exec != nil {
+			return 0, errExecBusy
+		}
+		p := args.SendBytes()
+		if !t.sendRawInput(p) {
+			return 0, errExecRefuse
+		}
+		return len(p), nil
+	})
+}
+
 func (b *aiBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
 	owner := gate.OutputOwner(ctx)
 	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {

@@ -237,8 +237,17 @@ func TestSFTPWindowFailedHandshakeRetriesInsideSameWindow(t *testing.T) {
 		}
 	}
 	window := w.window
+	native := host.windows[1]
+	if native == nil {
+		t.Fatal("standalone handshake did not retain its native window")
+	}
+	initialShows := native.shows
 	first.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = errors.New("connection refused") })
 	state.Wake()
+	if native.shows <= initialShows {
+		t.Fatal("failed handshake did not bring the standalone file window back to the front")
+	}
+	failedShows := native.shows
 	var canvas gfx.Canvas
 	w.paint(&canvas, gfx.Size{Width: 640, Height: 400})
 	if _, ok := sftpPageButtonHit(&canvas, state.messages.ConnRetry); !ok || w.closed || len(state.fileNotices.items) != 0 {
@@ -246,6 +255,9 @@ func TestSFTPWindowFailedHandshakeRetriesInsideSameWindow(t *testing.T) {
 	}
 	clickSFTPWindowButton(t, w, state.messages.ConnRetry)
 	dualWait(t, state, w, host.windows[1].view, func() bool { return w.view.worker != nil && !w.view.busy && len(w.view.rows) == 2 })
+	if native.shows <= failedShows {
+		t.Fatal("successful retry did not bring the standalone file window back to the front")
+	}
 	if w.window != window || dials != 2 || len(host.windows) != 2 || w.session.term != nil {
 		t.Fatal("retry replaced the native window or created a terminal")
 	}

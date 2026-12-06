@@ -11,11 +11,11 @@ import (
 
 const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
 
-// shellProbe asks the login shell what it is: its path for the integration
-// script, and the family for callers that type commands into it. It runs on a
-// command session opened after the interactive shell, never before it.
-const shellProbe = shellIntegrationProbe + `
-echo "motty-shell:$PSVersionTable$FISH_VERSION"`
+// shellProbe asks the login shell which family it belongs to. It is one portable
+// command on purpose: Windows OpenSSH runs exec requests through cmd.exe, which
+// executes only the first line of a multiline command. The integration path is
+// asked for separately, only after the shell is known to be POSIX.
+const shellProbe = shellkind.Probe
 
 // ProbeShell learns the server's login shell over a command session. It must be
 // called only after the interactive shell session is open: on the first session
@@ -34,6 +34,15 @@ func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.K
 		return "", shellkind.Unknown
 	}
 	kind = shellkind.ParseProbe(string(data))
+	if kind != shellkind.POSIX {
+		return "", kind
+	}
+	probes.begin()
+	data, err = conn.RunCommand(ctx, shellIntegrationProbe, 4096)
+	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
+	if err != nil {
+		return "", kind
+	}
 	_, value, ok := strings.Cut(string(data), "\x1emotty-shell:")
 	if !ok {
 		return "", kind

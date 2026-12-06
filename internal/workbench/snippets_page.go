@@ -652,19 +652,8 @@ func (state *State) declareSnippetsTree(c ui.C, width float32) {
 		state.declareNoteToolbarButton(c, hitSnippetTreeExpandAll, expandLabel, expandIcon, len(form.groups) == 0 || searching)
 		state.declareNoteToolbarButton(c, hitSnippetGroups, m.SnippetGroupsManage, icons.FolderOpen, len(form.groups) == 0)
 	})
-	addBtn := ui.Button(c, m.SnippetAdd).Icon(lucideIcons[iconPlus]).
+	ui.Button(c, m.SnippetAdd).Icon(lucideIcons[iconPlus]).
 		FillWidth().Height(34).MarginSides(8, 8, 0, 8).Hit(hitSnippetAdd, m.SnippetAdd)
-	if len(form.list) >= maxSnippets {
-		addBtn.Disabled(true)
-	}
-	if form.dropped > 0 {
-		// The list came back short: the saved state held more snippets than a
-		// workspace keeps. This line is the only sign of it, and it stays true
-		// whether or not a write has since dropped those records.
-		ui.Paragraph(c, fmt.Sprintf(m.SnippetDroppedFmt, form.dropped, maxSnippets), 4).
-			FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).
-			FillWidth().MarginSides(8, 8, 4, 8)
-	}
 	if form.treeSearchOpen {
 		if !form.treeSearchBound {
 			form.treeSearchField.Bind(&form.treeSearch)
@@ -1086,11 +1075,7 @@ func (state *State) stashInlineSnippetDraft() {
 // a command uses the same single editing surface as editing an existing one.
 func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	state.flushInlineSnippetSave()
-	form, m := &state.snippets, state.messages.Tools
-	if len(form.list) >= maxSnippets {
-		form.inline.error = m.SnippetErrorTooMany
-		return
-	}
+	form := &state.snippets
 	state.setActiveSection(sectionSnippets)
 	inline := &form.inline
 	inline.draft = true
@@ -1380,10 +1365,6 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	inline.error = ""
 	if inline.draft {
-		if len(form.list) >= maxSnippets {
-			inline.error = m.SnippetErrorTooMany
-			return
-		}
 		candidate.inlineDraft = nil
 		form.list = append(form.list, candidate)
 		form.selected = len(form.list) - 1

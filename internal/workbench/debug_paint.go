@@ -27,6 +27,8 @@ func (state *State) devDeclareWorkspace(c ui.C) {
 			ui.Paragraph(c, messages.DebugDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22)
 		})
 		ui.Divider(c).Background(pal.line)
+		state.devDeclareControls(c)
+		ui.Divider(c).Background(pal.line)
 		ui.Column(c).Grow(1).MarginSides(4, 0, 3, 0).Children(func() {
 			state.dev.area = ui.Slot(c).Grow(1)
 		})

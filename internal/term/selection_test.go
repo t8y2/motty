@@ -39,6 +39,32 @@ func TestSelectedTextUsesCellsAndPreservesHardLineEndings(t *testing.T) {
 	}
 }
 
+// A space written on the last column only soft-wraps once the next character
+// arrives, so it stays in the row. The line goes on below it, which makes the
+// space the middle of one line rather than the blank padding past the end of
+// one, and copying the line has to keep it.
+func TestSelectedTextKeepsASpaceAtASoftWrap(t *testing.T) {
+	const cols = 8
+	spaced := New(cols, 2, 0)
+	spaced.Write([]byte(strings.Repeat("x", cols-1) + " y"))
+	top, _ := spaced.RetainedFrom()
+	from, to := Point{Line: top}, Point{Line: top + 1, Column: 0}
+	want := strings.Repeat("x", cols-1) + " y"
+	if got := spaced.SelectedRange(from, to); got != want {
+		t.Errorf("selected %q, want %q", got, want)
+	}
+
+	// The one cell a wide character leaves unwritten when it moves to the next
+	// row is still not text: the wrap adds no space of its own.
+	wide := New(5, 2, 0)
+	wide.Write([]byte("abcd世"))
+	top, _ = wide.RetainedFrom()
+	from, to = Point{Line: top}, Point{Line: top + 1, Column: 1}
+	if got := wide.SelectedRange(from, to); got != "abcd世" {
+		t.Errorf("selected %q, want %q", got, "abcd世")
+	}
+}
+
 func TestWordBoundsRespectWideCharactersAndWordClasses(t *testing.T) {
 	screen := New(24, 2, 0)
 	screen.Write([]byte("go_name 世界 !!"))

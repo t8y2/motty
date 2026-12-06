@@ -22,7 +22,7 @@ type ArchiveLimits struct {
 	MaxSourceBytes int64
 }
 
-// DefaultArchiveLimits returns the limits used for catalog updates.
+// DefaultArchiveLimits returns the limits used to read a generation source.
 func DefaultArchiveLimits() ArchiveLimits {
 	return ArchiveLimits{
 		MaxCompressed:  maxArchiveBytes,

@@ -51,6 +51,7 @@ func startBackend(config Config) (backend, error) {
 	}
 	return backend{
 		io:         master,
+		integrated: config.Integrated,
 		foreground: func() ([]string, bool) { return foregroundArgs(master) },
 		resize: func(size termsize.Size) {
 			control, err := master.SyscallConn()

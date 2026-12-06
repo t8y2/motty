@@ -8,10 +8,75 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
+
+// 滑块拖到非零后归零：飞行中的模糊结果不得写回，背景必须回到清晰图。
+func TestBackgroundBlurZeroDropsTheInFlightResult(t *testing.T) {
+	picked := filepath.Join(t.TempDir(), "wall.png")
+	writePNG(t, picked, 400, 200)
+	state, _ := backgroundTestState(t, picked)
+
+	state.Click(hitBgChoose)
+	waitFor(t, state, state.backgroundOn)
+
+	// 触发一次模糊，然后立刻归零——归零必须先递增序号使飞行中的请求失效。
+	state.bg.blur.Value = 30
+	state.reblurBackground(state.bg.serial)
+	blurringAfterFirst := state.bg.blurring
+
+	state.bg.blur.Value = 0
+	state.reblurBackground(state.bg.serial)
+
+	// 归零后 blurredBitmap 必须立即清空。
+	if state.bg.blurredBitmap.Pix != nil {
+		t.Fatal("zero blur left a blurred bitmap behind")
+	}
+	// 归零递增了 blurring，所以飞行中的请求序号已过期。
+	if state.bg.blurring <= blurringAfterFirst {
+		t.Fatalf("blurring not bumped on zero: before=%d after=%d", blurringAfterFirst, state.bg.blurring)
+	}
+
+	// 给 goroutine 足够时间完成并尝试写回，然后确认结果被丢弃。
+	deadline := time.Now().Add(waitBudget())
+	for time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(2 * time.Millisecond)
+		if state.bg.blurredBitmap.Pix != nil {
+			t.Fatal("an in-flight blur result was written back after the slider returned to zero")
+		}
+		// 若飞行中的 goroutine 已被主线程处理完，可以提前退出。
+		// 我们无法直接知道，所以等 100ms 确保回调已落地。
+		if time.Since(deadline.Add(-waitBudget())).Milliseconds() > 100 {
+			break
+		}
+	}
+}
+
+// 拖动结束后模糊图必须更新：每次结果都要有新的 bitmap 身份。
+func TestBackgroundBlurReblursAfterDragEnd(t *testing.T) {
+	picked := filepath.Join(t.TempDir(), "wall.png")
+	writePNG(t, picked, 400, 200)
+	state, _ := backgroundTestState(t, picked)
+
+	state.Click(hitBgChoose)
+	waitFor(t, state, state.backgroundOn)
+
+	state.bg.blur.Value = 20
+	state.reblurBackground(state.bg.serial)
+	waitFor(t, state, func() bool { return state.bg.blurredBitmap.Pix != nil })
+	first := state.bg.blurredBitmap.ID
+
+	state.bg.blur.Value = 36
+	state.reblurBackground(state.bg.serial)
+	waitFor(t, state, func() bool { return state.bg.blurredBitmap.ID != first })
+	if state.bg.blurredBitmap.Width <= 0 {
+		t.Fatalf("blurred bitmap not usable: %+v", state.bg.blurredBitmap)
+	}
+}
 
 func writePNG(t testing.TB, path string, width, height int) {
 	t.Helper()

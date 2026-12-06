@@ -138,8 +138,11 @@ type Session interface {
   and the keys go to the remote. `Ctrl+Alt+G` releases the keyboard (the status
   line says so) and takes it again. The shortcut handler returns before any
   configured shortcut sees the chord.
-* The status line: remote size, scale, "Through SSH" or "Not encrypted", clipboard
-  sharing, and the escape chord. A host that chose "the picture alone" (its
+* The status line: remote size, scale, "Through SSH" or "Not encrypted", the
+  clipboard switch, and the escape chord. The switch shows whether the
+  clipboard crosses; when it is off it offers to turn it on, and a click turns
+  the exchange on or off in the running session and saves the choice with the
+  host, as its editor's switch does. A host that chose "the picture alone" (its
   editor switch, or the tab menu's checkbox) drops the bar above the picture and
   this line: their room goes to the picture, and nothing is laid over it, so
   the remote's own taskbar and panels along its edges stay visible and
@@ -316,8 +319,10 @@ carries 20,000 lines for audio input, drive, printer, camera and USB redirection
 that Motty does not expose; the audio output channel was reimplemented
 (`internal/rdpcore/protocol/rdpsnd`). 37,000 lines remain in the tree (24,000 of code, the rest tests). It is
 a fork that does not track upstream; `NOTICE.md` lists every change. The cost of
-the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB), with no new
-module in `go.mod`.
+the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB). H.264
+pictures are decoded by the operating system's decoder through
+`github.com/shibukawa/hwmediacodec` (see "What it speaks"); that is the one
+module this path added.
 
 ### What it speaks
 
@@ -338,8 +343,12 @@ down to TLS 1.0 when needed. It is off by default because RSA key exchange has
 no forward secrecy and CBC/3DES have known weaknesses. NLA starts with
 SPNEGO; if token negotiation fails before credentials are sent, it reconnects
 once using raw NTLM tokens for older WinPR servers such as GNOME Remote Desktop
-on Ubuntu 22.04. Both paths keep certificate checks, NTLMv2 MIC/channel binding
-and CredSSP public-key verification. The client always signs the SPNEGO
+on Ubuntu 22.04. A server that breaks on the SPNEGO wrapping itself, after the
+challenge or the Authenticate message, cannot be retried automatically without
+a second logon attempt, so the host's **CredSSP compatibility mode (raw NTLM
+tokens)** switch starts the handshake with raw tokens instead. Both paths keep
+certificate checks, NTLMv2 MIC/channel binding and CredSSP public-key
+verification. The client always signs the SPNEGO
 mechanism list it offered; Windows 11 24H2 and Server 2025 reject the
 public-key binding when that MIC is absent, even though their challenge does
 not request it. The MIC exchange counts as a signed message, so both directions
@@ -353,17 +362,18 @@ that same TSRequest; Windows tears the TLS session down with an internal_error
 when the two are split. After sending an Authenticate
 message, failures stop automatic retries and TLS-only fallback.
 Bitmap updates (RLE, Planar, NSCodec, drawing orders) and the RDPGFX
-pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264 is
-not offered),
-fast-path updates, 32-bit colour. Input: keys as scancodes of a US keyboard (the
+pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
+through the operating system's decoder, see below), fast-path updates, 32-bit
+colour. Input: keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
 `internal/desktop/rdp/scancode.go`), the committed text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode
 events, such as a terminal in xrdp, shows only some of them; while the desktop is
 focused the host's input method is disabled — `TextInput.DisableIME` — so the keys
 that switch and feed a method reach the remote, which composes with its own),
-pointer with three
-buttons and horizontal/vertical wheel. Clipboard text and pictures from
+pointer with three buttons
+and the mouse's back and forward side buttons (sent as RDP extended mouse
+events), and horizontal/vertical wheel. Clipboard text and pictures from
 this computer, and files in both directions (CLIPRDR, see "Copying a picture to
 the server", "Copying files to the server" and "Copying files from the server"), per host, off
 by default. Audio output over rdpsnd — the static channel, or the
@@ -426,9 +436,12 @@ again only when the pointer reaches pixels with another picture under them or
 that picture changes, and the picture hit asks for it at each pointer place
 through `gfx.HitOptions.CursorImageAt`. Over the bars the ordinary arrow is
 shown, since the picture is not there to be inverted. The image has the
-picture's own scale in Fit mode on a following server (one image pixel is one
-picture pixel), and one device pixel otherwise, as for every shape the remote
-names.
+picture's own scale, as for every shape the remote names: one image pixel is
+one picture pixel, so the pointer covers the same picture pixels at every size
+the picture is shown at — the pane's own picture at the scale the server was
+asked for, a picture shown pixel for pixel at the display's scale, and a
+picture scaled to the pane (a chosen resolution, or a server that cannot
+follow the pane) at the scale it is scaled by.
 
 ### Quality and bandwidth
 
@@ -526,7 +539,8 @@ system, or drop them on the picture and paste. The paste shortcut of this comput
 Ctrl+V; a file manager also leaves the files' names on the clipboard as text, and
 those are not typed instead. The files dropped stay the remote clipboard until
 something new is copied here. The host's clipboard
-sharing must be on and the server must negotiate file transfer; a drop on a
+sharing must be on (the status line's clipboard switch turns it on) and the
+server must negotiate file transfer; a drop on a
 connection that cannot take files says why in a notice.
 
 Nothing is sent when the files are copied. Motty announces `FileGroupDescriptorW`
@@ -561,7 +575,8 @@ text, so an application that takes pictures gets the image and one that takes on
 text finds nothing. The PNG is turned into a DIB when the server's application asks
 for it, and the same picture is not announced again by every click. Text or files
 copied afterwards replace the picture on the remote clipboard, and copying the
-same picture again offers it again. The host's clipboard sharing must be on.
+same picture again offers it again. The host's clipboard sharing must be on, or
+turned on from the status line's clipboard switch.
 
 The picture is read as a PNG of at most 32 MiB (`app.MaxClipboardImageBytes`); a
 larger one is not offered. A picture copied on the server does not come back to
@@ -611,13 +626,34 @@ way as in the other direction; paths are limited to 32 levels and the list to
 20000 entries. An entry that cannot be written is counted in the notice rather
 than leaving a paste that looks complete.
 
+### H.264 pictures
+
+The server sends AVC420 only after the client advertises it in the RDPGFX
+capabilities, and this client does so only when the operating system has a
+decoder: VideoToolbox on macOS, Media Foundation on Windows, and VA-API, Intel
+VPL or NVDEC on Linux. A machine without one keeps the old path, where the
+server paints with RemoteFX or ClearCodec. The library
+`github.com/shibukawa/hwmediacodec` loads the system decoder at run time, so the
+decoder itself needs no cgo and the Windows and Linux builds still cross-compile
+with `CGO_ENABLED=0`. Each AVC surface has its own decoder
+and its own stream; the picture is copied into the surface at its destination
+rectangle and then takes the same surface-to-output and dirty-rectangle path as
+every other codec. A stream that errors is dropped, and the next IDR restarts it
+with a fresh decoder. The decoded picture is requested in RGBA display order:
+RDP's low-latency streams have no B-frames, and a remote desktop wants the
+newest picture rather than an intermediate one. AVC444 needs its luma and chroma
+streams combined after decoding, which the platform decoders do not do, so its
+capability flag is not advertised and a server that sends it anyway paints
+nothing rather than a broken picture.
+
 ### Limits
 
 Drive, printer, smartcard and USB redirection,
 multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,
-H.264, clipboard formats other than text, images and files, the auto-reconnect
+AVC444, H.264 on a machine whose operating system has no hardware decoder,
+clipboard formats other than text, images and files, the auto-reconnect
 cookie variant of MS-RDSTLS. A fresh Windows logon
 that finds the user signed in elsewhere asks the usual "sign out the other user?"
 question inside the picture, and a console session is disconnected when the same
@@ -681,7 +717,16 @@ text, an inverting I-beam reached the system at the pointer's place as a 64x64
 picture whose body was the inverse of the white page under it (`cursor` ->
 `image=64x64 hot=19,20 scale=2`), and moving the pointer did not repaint the
 picture.
-The workbench's certificate question (new, trusted, changed, rejected) is
+The H.264 path was exercised on this Mac (Apple Silicon): an IDR generated with
+x264 decodes through VideoToolbox into a 64x64 RGBA picture
+(`TestH264DecoderDecodesAPicture` in `internal/desktop/rdp`), and the graphics
+handler decodes an AVC420 PDU with a stub decoder, blits it into the surface at
+the PDU's destination rectangle and reports that rectangle
+(`TestAVC420DecodedPictureIsBlittedIntoItsSurface`,
+`TestAVC420DecoderFailureLeavesTheSurfaceAlone`). Not exercised: a live server
+that sends AVC420 (a Windows host with hardware video, or macrdp), the Media
+Foundation and VA-API/VPL/NVDEC decoders, and a picture that changes size
+between IDRs. The workbench's certificate question (new, trusted, changed, rejected) is
 covered by a unit test with a fake server. Not exercised: a domain-joined server,
 Windows Server editions, Windows 10, an RD Gateway, Kerberos, a real window,
 physical keyboards and input-method composition, the macOS and Linux builds of the

@@ -82,9 +82,12 @@ func TestCopyRect_NonOverlapping(t *testing.T) {
 	fb.WriteRect(0, 0, 2, 2, src)
 
 	// Copy from (0,0) to (4,4)
-	scratch := fb.CopyRect(4, 4, 0, 0, 2, 2, nil)
+	scratch, dstX, dstY, width, height := fb.CopyRect(4, 4, 0, 0, 2, 2, nil)
 	if scratch == nil {
 		t.Fatal("expected non-nil scratch")
+	}
+	if dstX != 4 || dstY != 4 || width != 2 || height != 2 {
+		t.Fatalf("copied %dx%d at %d,%d, want 2x2 at 4,4", width, height, dstX, dstY)
 	}
 
 	// Read dest
@@ -203,5 +206,47 @@ func TestWriteRectBpp_32bpp_Strided(t *testing.T) {
 	want := []byte{0xAA, 0xBB, 0xCC, 0xFF, 0x11, 0x22, 0x33, 0xFF}
 	if !bytes.Equal(dst, want) {
 		t.Fatalf("strided 32bpp:\ngot  %x\nwant %x", dst, want)
+	}
+}
+
+// A ScrBlt whose source rectangle reaches past the framebuffer edge must still
+// land the pixels that are inside, row for row. The console scroll of an old RDP
+// server sends exactly this: a copy whose source starts just off-screen.
+func TestCopyRect_SourcePartlyOutside(t *testing.T) {
+	const size = 8
+	fb := NewFramebuffer(size, size)
+
+	// A pattern that tells rows and columns apart: B follows the column, G the row.
+	pattern := make([]byte, size*size*4)
+	for i := 0; i < size*size; i++ {
+		pattern[i*4], pattern[i*4+1], pattern[i*4+2], pattern[i*4+3] = byte((i%size)*16), byte((i/size)*16), 0, 0xFF
+	}
+	fb.WriteRect(0, 0, size, size, pattern)
+
+	// The copy writes into (0,0) and reads two columns to the left of it, so the
+	// first two destination columns have no source and the other two take the
+	// source's first two columns.
+	const w, h = 4, 4
+	orig := make([]byte, w*h*4)
+	fb.ReadRect(orig, 0, 0, w, h)
+
+	fb.CopyRect(0, 0, -2, 0, w, h, nil)
+
+	got := make([]byte, w*h*4)
+	fb.ReadRect(got, 0, 0, w, h)
+	for row := 0; row < h; row++ {
+		for column := 0; column < w; column++ {
+			at := (row*w + column) * 4
+			// Columns 0,1 were left alone; 2,3 took source columns 0,1.
+			source := column
+			if column >= 2 {
+				source = column - 2
+			}
+			from := (row*w + source) * 4
+			if got[at] != orig[from] || got[at+1] != orig[from+1] {
+				t.Fatalf("(%d,%d) = B %d G %d, want B %d G %d from source column %d",
+					column, row, got[at], got[at+1], orig[from], orig[from+1], source)
+			}
+		}
 	}
 }

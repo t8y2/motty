@@ -42,8 +42,24 @@ func TestHostFileArgumentBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded, err := DecodeTransfer(raw)
-	if err != nil || decoded.Existing != "fail" {
+	if err != nil || decoded.Existing != "fail" || decoded.Wait {
 		t.Fatalf("default transfer: %+v %v", decoded, err)
+	}
+	var options map[string]any
+	if err := json.Unmarshal(raw, &options); err != nil {
+		t.Fatal(err)
+	}
+	for _, wait := range []any{true, false, "true"} {
+		options["wait"] = wait
+		raw, err := json.Marshal(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := DecodeTransfer(raw)
+		want, boolean := wait.(bool)
+		if boolean != (err == nil) || decoded.Wait != want {
+			t.Fatalf("wait=%#v decoded as %v: %v", wait, decoded.Wait, err)
+		}
 	}
 }
 

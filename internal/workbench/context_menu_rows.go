@@ -18,6 +18,9 @@ const contextMenuRow = float32(24)
 // clipboard. Portless connections, including serial hosts, have nothing useful
 // to copy under that label.
 func connectionAddressAndPort(host Host) string {
+	if host.Protocol == protocolADB {
+		return host.Address
+	}
 	if host.Address == "" || host.Port == 0 {
 		return ""
 	}
