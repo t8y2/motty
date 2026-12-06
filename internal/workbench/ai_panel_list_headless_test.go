@@ -612,6 +612,122 @@ func TestHeadlessQuestionsSitAtTheEndOfTheirRows(t *testing.T) {
 	}
 }
 
+// TestHeadlessConversationScrollsUpSmoothlyAfterWidthResize verifies that
+// resizing the assistant panel width during or after a multi-turn agent run
+// does not reset the conversation's scroll state when scrolling upward causes
+// Viva's List to re-measure off-screen rows and retry the page paint.
+func TestHeadlessConversationScrollsUpSmoothlyAfterWidthResize(t *testing.T) {
+	cases := []struct {
+		name      string
+		startW    float32
+		endW      float32
+		streaming bool
+	}{
+		{name: "widen", startW: 360, endW: 700, streaming: false},
+		{name: "narrow", startW: 700, endW: 360, streaming: false},
+		{name: "widen_streaming", startW: 360, endW: 700, streaming: true},
+		{name: "narrow_streaming", startW: 700, endW: 360, streaming: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := agentPanel(t)
+			state.ai.panelWidth = tc.startW
+			state.ai.open = true
+			view := openAIPanelView(t, state)
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Build up a multi-turn agent conversation so every row is measured at startW.
+			for i := 0; i < 18; i++ {
+				switch i % 3 {
+				case 0:
+					state.ai.items = append(state.ai.items, aiItem{
+						kind: aiUser,
+						text: fmt.Sprintf("Question %d: %s", i, strings.Repeat("please inspect the remote server logs and check disk usage ", 4)),
+					})
+				case 1:
+					state.ai.items = append(state.ai.items, aiItem{
+						kind: aiReasoning,
+						text: fmt.Sprintf("Thinking %d: %s", i, strings.Repeat("analyzing command output and planning next step ", 10)),
+					})
+				default:
+					state.ai.items = append(state.ai.items, aiItem{
+						kind: aiAssistant,
+						text: fmt.Sprintf("## Step %d\n\n%s\n\n```sh\ndf -h && ls -la /var/log\n```\n\n%s",
+							i,
+							strings.Repeat("Here is a detailed explanation of the current system state and findings. ", 6),
+							strings.Repeat("Additional notes about configuration and next actions to take. ", 5)),
+					})
+				}
+				if err := view.Resize(1400, 900); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.streaming {
+				state.ai.run = &aiRun{cancel: func() {}}
+			}
+
+			state.ai.panelWidth = tc.endW
+			if err := view.Resize(1400, 900); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			list := state.ai.panel.list
+			at := gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+			prevDistFromEnd := float32(0)
+			reachedTop := false
+
+			for step := 1; step <= 80; step++ {
+				if tc.streaming && step%2 == 0 {
+					lastIdx := len(state.ai.items) - 1
+					state.ai.items[lastIdx].text += " more streamed output tokens"
+				}
+				if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -72, Precise: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				scroll := aiListScroll(t, state)
+				if scroll.Content <= 0 || scroll.Max() <= 0 {
+					t.Fatalf("step %d: scroll state was lost on retry: offset=%.1f max=%.1f content=%.1f",
+						step, scroll.Offset, scroll.Max(), scroll.Content)
+				}
+				if aiListFollows(state) {
+					t.Fatalf("step %d: scrolling up snapped back to following the end: offset=%.1f max=%.1f",
+						step, scroll.Offset, scroll.Max())
+				}
+				distFromEnd := scroll.Max() - scroll.Offset
+				if !tc.streaming && distFromEnd < prevDistFromEnd-1 {
+					t.Fatalf("step %d: distance from end moved backward while scrolling up: %.1f -> %.1f (offset=%.1f max=%.1f)",
+						step, prevDistFromEnd, distFromEnd, scroll.Offset, scroll.Max())
+				}
+				prevDistFromEnd = distFromEnd
+				first, _ := state.ai.panel.messageList.Visible()
+				if scroll.Offset <= 0.5 && first == 0 {
+					reachedTop = true
+					break
+				}
+			}
+			if !reachedTop {
+				first, last := state.ai.panel.messageList.Visible()
+				scroll := aiListScroll(t, state)
+				t.Fatalf("failed to reach top of conversation after resizing width: offset=%.1f max=%.1f visible=[%d,%d]",
+					scroll.Offset, scroll.Max(), first, last)
+			}
+		})
+	}
+}
+
 func abs32(v float32) float32 {
 	if v < 0 {
 		return -v
