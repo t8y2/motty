@@ -1028,6 +1028,9 @@ func (state *State) paintSnippetsWorkspace(canvas *gfx.Canvas) {
 // pending inline snippet edits when leaving the Snippets page.
 func (state *State) setActiveSection(section uint8) {
 	section = state.terminalOnlySection(section)
+	if state.activeSection != section && !state.ai.targetSet && (state.activeSection == sectionTerminal || section == sectionTerminal) {
+		state.aiInvalidateSuggestions()
+	}
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}

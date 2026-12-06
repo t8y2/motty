@@ -183,6 +183,7 @@ type aiState struct {
 	panelWidth     float32
 	composerHeight float32
 	items          []aiItem
+	suggestions    aiSuggestionsState
 	history        []llm.Message
 	conv           int64
 	// session names the conversation to providers that route on it; it is
@@ -265,6 +266,7 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
+	state.aiInvalidateSuggestions()
 	if state.ai.inbox == nil {
 		return
 	}
@@ -315,6 +317,12 @@ func (state *State) aiStore() (*store.Store, error) {
 
 // reloadAI reads providers, models and settings from the database.
 func (state *State) reloadAI() {
+	suggestionKey := state.aiSuggestionContextKey()
+	defer func() {
+		if suggestionKey != state.aiSuggestionContextKey() {
+			state.aiInvalidateSuggestions()
+		}
+	}()
 	ai := &state.ai
 	if ai.store == nil {
 		return
@@ -392,6 +400,15 @@ func (state *State) reloadAISettings() {
 		}
 	})
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
+	read(aiSuggestionStoreKey, func(value string) {
+		var library aiSuggestionLibrary
+		if json.Unmarshal([]byte(value), &library) == nil {
+			if !ai.suggestions.library.equal(library) {
+				state.aiInvalidateSuggestions()
+			}
+			ai.suggestions.library = library
+		}
+	})
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
@@ -865,6 +882,7 @@ func (state *State) setAIMode(mode agent.Mode) {
 	if state.ai.mode == mode {
 		return
 	}
+	state.aiInvalidateSuggestions()
 	state.ai.mode = mode
 	name := "ask"
 	if mode == agent.ModeAgent {
@@ -900,6 +918,10 @@ func (state *State) aiSend() bool { return state.aiSendIn(false) }
 // its own: the one on screen is left once the question is known to go out, and
 // the message box's files, target and model go with the question.
 func (state *State) aiSendIn(fresh bool) bool {
+	return state.aiSendWithSuggestion(fresh, nil)
+}
+
+func (state *State) aiSendWithSuggestion(fresh bool, selection *aiArmedSuggestion) bool {
 	ai := &state.ai
 	if ai.run != nil {
 		return state.aiInterject()
@@ -936,7 +958,7 @@ func (state *State) aiSendIn(fresh bool) bool {
 		return false
 	}
 	ai.target, ai.extras, ai.targetSet = target, extras, true
-	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSendIn(fresh) })
+	provider, ready := state.aiKeyedProvider(provider, func() { state.aiSendWithSuggestion(fresh, selection) })
 	if !ready {
 		return true // keep both the question and target while the vault is unlocked
 	}
@@ -984,6 +1006,11 @@ func (state *State) aiSendIn(fresh bool) bool {
 		ai.notice = fmt.Sprintf(state.messages.AIPanel.MessageTooLargeFmt, formatBytes(store.MaxTextBytes))
 		return false
 	}
+	boundCommand := ""
+	if selection != nil && selection == state.aiBoundSuggestion() {
+		boundCommand = selection.entry.Command
+	}
+	state.aiInvalidateSuggestions()
 	if fresh {
 		state.aiResetConversation()
 		ai.panel.history = false
@@ -1078,9 +1105,22 @@ func (state *State) aiSendIn(fresh bool) bool {
 	}
 	go func() {
 		defer backend.closeAll()
-		messages, err := agent.Run(ctx, config, history, sent, func(event agent.Event) {
+		emit := func(event agent.Event) {
 			state.aiPost(func(s *State) { s.aiEvent(run, event) })
-		})
+		}
+		var prelude []llm.Message
+		if boundCommand != "" {
+			var err error
+			prelude, err = aiRunBoundSuggestion(ctx, config, target.ID, boundCommand, sent, emit)
+			if err != nil {
+				state.aiPost(func(s *State) { s.aiFinished(run, prelude, err) })
+				return
+			}
+			config.UserInHistory = true
+			history = append(history, prelude...)
+		}
+		messages, err := agent.Run(ctx, config, history, sent, emit)
+		messages = append(prelude, messages...)
 		state.aiPost(func(s *State) { s.aiFinished(run, messages, err) })
 	}()
 	return true
@@ -1474,6 +1514,8 @@ func (state *State) aiNewConversation() {
 	if ai.run != nil {
 		return
 	}
+	state.aiInvalidateSuggestions()
+	ai.suggestions.page++
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
 	ai.panel.autoMenu = false
@@ -1509,6 +1551,7 @@ func (state *State) aiOpenConversation(id int64) {
 	if ai.run != nil || ai.store == nil {
 		return
 	}
+	state.aiInvalidateSuggestions()
 	stored, err := ai.store.Messages(id)
 	if err != nil {
 		ai.notice = err.Error()
