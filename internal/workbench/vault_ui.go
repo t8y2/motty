@@ -179,7 +179,7 @@ func isOTPQuestion(questions []sshconn.Question) bool {
 // challenge. A repeated question leaves the answer to the user.
 func (state *State) promptSecret(session *Session, totpName string) (string, secretKind) {
 	switch {
-	case session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && isPasswordQuestion(session.questions, totpName != ""):
+	case session.phase == sshconn.PhasePasswordPrompt && session.attempt == 1 && session.round <= 1 && isPasswordQuestion(session.questions, totpName != ""):
 		return state.passwordName(session), secretPassword
 	case session.phase == sshconn.PhaseKeyPassphrasePrompt && session.attempt == 1 && session.identity != "":
 		return passphraseSecretName(session.identity), secretPassphrase
@@ -264,7 +264,7 @@ func (state *State) autofill(session *Session) autofillResult {
 	case secretPassphrase:
 		session.conn.SubmitKeyPassphrase(value)
 	}
-	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 	session.filledSecret = name
 	return autofillSent
 }
@@ -283,7 +283,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		_, found, err := vaultFile.Get(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
-	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 {
+	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {
 		return false
 	}
 	var name string
@@ -738,7 +738,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 	}
 	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
 	session.recordOTPSent()
-	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 	if secret.Kind == otp.HOTP {
 		// The counter moves with every code used, or the next one would repeat.
 		if err := vaultFile.Set(name, secret.Next().String()); err != nil {

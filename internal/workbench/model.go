@@ -426,6 +426,13 @@ type Session struct {
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
+	// passwordSaveChoice keeps the user's "save password" tick across follow-up
+	// rounds of the same keyboard-interactive exchange (e.g. a forced password
+	// change), scoped to the endpoint, role, and attempt.
+	passwordSaveChoice   bool
+	passwordSaveEndpoint sshconn.Endpoint
+	passwordSaveRole     sshconn.EndpointRole
+	passwordSaveAttempt  int
 	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
@@ -438,6 +445,7 @@ type Session struct {
 	version uint64
 	phase   sshconn.Phase
 	attempt int
+	round   int
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64

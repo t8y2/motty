@@ -231,7 +231,7 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 func (state *State) answerHostTestPassword(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
 	name := state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
-	if !isPasswordQuestion(status.Questions, name != "") {
+	if status.Round > 1 || !isPasswordQuestion(status.Questions, name != "") {
 		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
 	}

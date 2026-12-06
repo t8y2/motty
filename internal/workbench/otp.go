@@ -146,7 +146,7 @@ func isCombinedOTPQuestion(questions []sshconn.Question) bool {
 }
 
 func (state *State) promptPasswordTOTP(session *Session, questions []sshconn.Question) string {
-	if !isPasswordQuestion(questions, true) {
+	if session.round > 1 || !isPasswordQuestion(questions, true) {
 		return ""
 	}
 	return state.hostCatalog.passwordTOTPSecret(session.host, session.endpoint, session.role)
