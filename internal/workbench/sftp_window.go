@@ -701,6 +701,7 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 		return
 	}
 	queued := 0
+	var batch []uint64
 	for _, entry := range entries {
 		if entry.LinkBroken {
 			continue
@@ -710,10 +711,12 @@ func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, so
 			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(w.view, entry.Name), components.ToastError)
 			continue
 		}
-		if _, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+		if id, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
 			queued++
+			batch = append(batch, id)
 		}
 	}
+	w.view.recordUploadBatch(batch)
 	if queued > 0 {
 		w.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, w.view.displayFilename(targetDir)))
 		w.view.errorText = ""

@@ -155,6 +155,8 @@ type sftpFolder struct {
 type sftpView struct {
 	conflictPrompt transferBatch
 	conflictAuto   map[uint64]transferAutoDecision
+	uploadBatchSeq uint64
+	uploadBatches  map[uint64]uploadBatchRef
 
 	detached  *sftpWindow // optional native dual-pane owner; transport/navigation stay per view
 	worker    *sftpclient.Worker
@@ -1879,11 +1881,15 @@ func (state *State) queuePickedSFTPUploads(view *sftpView, localPaths []string, 
 		return
 	}
 	var firstError string
+	var batch []uint64
 	for _, localPath := range localPaths {
 		if id := state.queueSFTPUpload(view, localPath, recursive); id == 0 && firstError == "" {
 			firstError = view.errorText
+		} else if id != 0 {
+			batch = append(batch, id)
 		}
 	}
+	view.recordUploadBatch(batch)
 	view.errorText = firstError
 }
 

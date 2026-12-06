@@ -130,17 +130,37 @@ func (state *State) showTransferConflict(view *sftpView) {
 	}
 	view.conflictPrompt = state.captureViewTransferBatch(view, sftpclient.ExistingReplace)
 	if len(view.conflictPrompt.targets) > 0 {
-		view.conflictPrompt.pending = state.captureViewActiveTransfers(view)
+		view.conflictPrompt.pending = state.captureViewBatchPending(view, view.conflictPrompt.targets)
 		view.invalidateDetached()
 	}
 }
 
-func (state *State) captureViewActiveTransfers(view *sftpView) []transferTarget {
+func (state *State) captureViewBatchPending(view *sftpView, targets []transferTarget) []transferTarget {
+	if len(view.uploadBatches) == 0 {
+		return nil
+	}
+	batches := make(map[uint64]struct{})
+	for _, target := range targets {
+		if ref, ok := view.uploadBatches[target.id]; ok && ref.worker == target.worker {
+			batches[ref.batch] = struct{}{}
+		}
+	}
+	if len(batches) == 0 {
+		return nil
+	}
 	center := &state.transfers
 	var pending []transferTarget
 	for index := range center.entries {
 		entry := &center.entries[index]
-		if entry.owner != view || entry.removed || entry.owner.worker == nil || !transferActive(entry.snapshot) {
+		if entry.owner != view || entry.removed || entry.owner.worker == nil ||
+			entry.snapshot.Operation != sftpclient.OperationUpload || !transferActive(entry.snapshot) {
+			continue
+		}
+		ref, ok := view.uploadBatches[entry.snapshot.ID]
+		if !ok || ref.worker != entry.owner.worker {
+			continue
+		}
+		if _, inBatch := batches[ref.batch]; !inBatch {
 			continue
 		}
 		pending = append(pending, transferTarget{

@@ -573,9 +573,13 @@ func (state *State) sendLocalSelection(view *sftpView) {
 	if remoteDir == "" {
 		return
 	}
+	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir)
+		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+			batch = append(batch, id)
+		}
 	}
+	view.recordUploadBatch(batch)
 }
 
 // downloadHere fetches the selected server items into the local folder on show

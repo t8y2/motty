@@ -25,10 +25,55 @@ type transferAutoDecision struct {
 	policy  sftpclient.ExistingPolicy
 }
 
+type uploadBatchRef struct {
+	worker *sftpclient.Worker
+	batch  uint64
+}
+
+func (view *sftpView) recordUploadBatch(ids []uint64) {
+	if view == nil || view.worker == nil || len(ids) < 2 {
+		return
+	}
+	view.uploadBatchSeq++
+	if view.uploadBatches == nil {
+		view.uploadBatches = make(map[uint64]uploadBatchRef, len(ids))
+	}
+	ref := uploadBatchRef{worker: view.worker, batch: view.uploadBatchSeq}
+	for _, id := range ids {
+		if id != 0 {
+			view.uploadBatches[id] = ref
+		}
+	}
+}
+
+func (state *State) pruneUploadBatches(view *sftpView) {
+	if view == nil || len(view.uploadBatches) == 0 {
+		return
+	}
+	for id, ref := range view.uploadBatches {
+		if view.worker == nil || view.worker != ref.worker {
+			delete(view.uploadBatches, id)
+			continue
+		}
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == id && !e.removed
+		})
+		if at < 0 {
+			delete(view.uploadBatches, id)
+			continue
+		}
+		entry := &state.transfers.entries[at]
+		if !transferActive(entry.snapshot) && !transferRetryEligible(entry, true) {
+			delete(view.uploadBatches, id)
+		}
+	}
+}
+
 // A prompt captures a finite set of conflicts from one connection, plus any
-// transfers already queued or running on that connection when the prompt opened
-// so a multi-file upload is answered in one click. New tasks queued afterward,
-// other connections and newer retry attempts cannot inherit its overwrite choice.
+// still-active uploads from the same originating upload batch(es) so a
+// multi-file upload is answered in one click. Unrelated downloads, other
+// batches, new tasks queued afterward, other connections and newer retry
+// attempts cannot inherit its overwrite choice.
 func (state *State) pruneTransferConflict(view *sftpView) bool {
 	prompt := &view.conflictPrompt
 	if len(prompt.pending) > 0 {
@@ -124,6 +169,7 @@ func (state *State) applyPendingTransferConflicts(view *sftpView, transferID uin
 	if retried {
 		state.refreshSFTPTransfers(view)
 	}
+	state.pruneUploadBatches(view)
 	if transferID != 0 && !handled {
 		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
 			return e.owner == view && e.snapshot.ID == transferID && !e.removed
