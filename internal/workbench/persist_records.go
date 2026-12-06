@@ -307,6 +307,7 @@ var syncedSettings = map[string]bool{
 	"sftp_download_by_host_date":   true,
 	"sftp_transfer_auto_open_off":  true,
 	"sftp_panel_side":              true,
+	"sftp_default_sort":            true,
 	"sftp_window_order":            true,
 	"sftp_open_mode":               true,
 	"sftp_directory_tree":          true,

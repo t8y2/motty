@@ -992,6 +992,7 @@ type State struct {
 	// default, while this computer's own pane hides them.
 	sftpShowHidden      bool
 	sftpLocalShowHidden bool
+	sftpDefaultSort     int
 	sftpWindowOrder     sftpWindowOrder
 	sftpOpenMode        sftpOpenMode
 
