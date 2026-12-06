@@ -475,8 +475,8 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.completionMode() == completionList })
 	rove(settingsTerminal, m.Tools.TabTitleRow, state.settingsTabTitleLabel(tabTitleTerminal), state.settingsTabTitleLabel(tabTitleDirectory),
 		func() bool { return state.tabTitleMode == tabTitleDirectory })
-	rove(settingsTerminal, m.SettingsLocalStart, state.settingsLocalStartLabel(localStartRemember), state.settingsLocalStartLabel(localStartHome),
-		func() bool { return state.localStart == localStartHome })
+	rove(settingsTerminal, m.SettingsLocalStart, state.settingsLocalStartLabel(localStartHome), state.settingsLocalStartLabel(localStartRemember),
+		func() bool { return state.localStart == localStartRemember })
 	rove(settingsConnection, m.SettingsNetworkProxy, state.settingsNetworkProxyLabel(networkProxyDirect), state.settingsNetworkProxyLabel(networkProxySystem),
 		func() bool { return state.networkProxy == networkProxySystem })
 	rove(settingsConnection, m.SettingsConnectionTimeout, state.settingsTimeoutLabel(10*time.Second), state.settingsTimeoutLabel(30*time.Second),

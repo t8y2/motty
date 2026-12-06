@@ -81,10 +81,12 @@ func TestSplittingALocalShellStartsItInTheSameFolder(t *testing.T) {
 	}
 }
 
-// A duplicate of a local tab starts in the folder that tab was left in, the way
-// a split does, rather than in the default directory.
+// With the remembered folder policy, a duplicate of a local tab starts in the
+// folder that tab was left in, the way a split does, rather than in the home
+// directory.
 func TestDuplicatingALocalTabStartsItInTheSameFolder(t *testing.T) {
 	state, first := openLocal(t)
+	state.setLocalStartPolicy(localStartRemember)
 	directory, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
