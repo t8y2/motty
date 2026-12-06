@@ -154,13 +154,13 @@ func TestNotesSidebarSplitterKeysMoveBothSplits(t *testing.T) {
 	clickNoteTreeRow(t, state, content, selected)
 	canvas, _ = paintAt(state, size)
 	page := &content.page
-	panel := noteSplitterHit(t, canvas, state.noteText("Resize notes panel", "调整笔记侧栏宽度"))
 	side := noteSplitterHit(t, canvas, state.noteText("Resize note browser sections", "调整笔记上下区域"))
 
-	beforeWidth, panelStep := state.noteSidebarState().width, (page.panel.Span-1)*.05
-	result := state.noteSidebarKey(gfx.KeyEvent{Target: panel.ID, Key: gfx.KeyLeft})
-	if !result.Handled || math.Abs(float64(state.noteSidebarState().width-(beforeWidth+panelStep))) > .5 {
-		t.Fatalf("panel left arrow: handled=%t width=%v, want %v", result.Handled, state.noteSidebarState().width, beforeWidth+panelStep)
+	// The panel is at the right, so the arrow away from the window's edge widens it.
+	beforeWidth := state.noteSidebarState().width
+	result, handled := state.dockDividerKey(gfx.KeyEvent{Target: hitNoteSidebarDivider, Key: gfx.KeyLeft})
+	if !handled || !result.Handled || state.noteSidebarState().width <= beforeWidth {
+		t.Fatalf("panel left arrow: handled=%t width=%v, was %v", handled, state.noteSidebarState().width, beforeWidth)
 	}
 	beforeSide, sideStep := page.side.Pos, (page.side.Span-1)*.05
 	result = state.noteSidebarKey(gfx.KeyEvent{Target: side.ID, Key: gfx.KeyDown})

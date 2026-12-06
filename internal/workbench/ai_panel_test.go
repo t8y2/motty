@@ -37,7 +37,8 @@ func (model quietModel) Stream(context.Context, llm.Request) (<-chan llm.Event, 
 	return out, nil
 }
 
-func (quietModel) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (quietModel) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 // panelState is a window with one live session and the assistant pointed at a
 // temporary database, painted once at the wide size. It has no model yet.
@@ -251,9 +252,10 @@ func TestShortcutAndPaletteToggleThePanel(t *testing.T) {
 	state.openCommandPalette()
 	found := -1
 	palette := &state.commandPalette
-	for index := 0; index < len(palette.entries); index++ {
+	for row, index := range palette.visible {
 		if palette.entries[index].label == state.messages.AIPanel.Toggle {
-			found = index
+			found = row
+			break
 		}
 	}
 	if found < 0 {
@@ -658,6 +660,23 @@ func approvalFixture(state *State, level risk.Level, needsText bool) *aiApproval
 	return approval
 }
 
+// A long command is laid out in full (the details area scrolls), never cut to a few lines.
+func TestApprovalCardLaysOutEveryLineOfALongCommand(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	approval := approvalFixture(state, risk.Medium, false)
+	lines := make([]string, 0, 20)
+	for i := range 20 {
+		lines = append(lines, fmt.Sprintf("echo step-%02d", i))
+	}
+	lines = append(lines, "final-line-of-the-command")
+	approval.request.Summary = strings.Join(lines, "\n")
+	paintAt(state, panelWide)
+	if got := len(state.ai.panel.approvalLay.summary); got < len(lines) {
+		t.Fatalf("approval command laid out in %d lines, want at least %d", got, len(lines))
+	}
+}
+
 func TestApprovalCardShowsRiskReasonsAndGatesTheCriticalWord(t *testing.T) {
 	state, _ := panelState(t, nil)
 	withModel(t, state)
@@ -740,12 +759,30 @@ func TestRunningShowsStopAndStopCancels(t *testing.T) {
 	if send.Label != state.messages.AIPanel.Stop || send.Disabled {
 		t.Fatalf("send while running = %+v", send)
 	}
-	if !panelHit(t, canvas, hitAINew).Disabled {
-		t.Error("New conversation is enabled during a run")
+	if panelHit(t, canvas, hitAINew).Disabled {
+		t.Error("New conversation is disabled during a run")
 	}
 	state.Click(hitAISend)
 	if !cancelled {
 		t.Fatal("Stop did not cancel the run")
+	}
+}
+
+func TestNewConversationDuringRunStopsItThenStartsOver(t *testing.T) {
+	state, _ := panelState(t, nil)
+	withModel(t, state)
+	state.ai.open = true
+	cancelled := false
+	run := &aiRun{cancel: func() { cancelled = true }, open: -1}
+	state.ai.run = run
+	state.ai.items = []aiItem{{kind: aiUser, text: "hi"}}
+	state.newAIConversationFromPanel()
+	if !cancelled || state.ai.run != run || len(state.ai.items) == 0 {
+		t.Fatalf("New must only stop the run first: cancelled=%v items=%d", cancelled, len(state.ai.items))
+	}
+	state.aiFinished(run, nil, context.Canceled)
+	if state.ai.run != nil || len(state.ai.items) != 0 || state.ai.newAfterRun {
+		t.Fatalf("conversation not restarted after the run ended: items=%d", len(state.ai.items))
 	}
 }
 
@@ -1073,7 +1110,7 @@ func TestDraggingTheEdgesResizesThePanelAndTheMessageBox(t *testing.T) {
 	state.ai.open = true
 	canvas, _ := paintAt(state, panelWide)
 	divider := panelHit(t, canvas, hitAIDivider)
-	before := state.aiPanelExtent(panelWide)
+	before := state.panelExtent(sidePanelAssistant, panelWide)
 	x, y := divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+100
 	pointer := func(kind gfx.PointerEventKind, at float32) {
 		state.Pointer(gfx.PointerEvent{Kind: kind, Target: hitAIDivider, X: at, Y: y, Viewport: panelWide, Captured: true, Button: gfx.PointerButtonPrimary})
@@ -1081,14 +1118,14 @@ func TestDraggingTheEdgesResizesThePanelAndTheMessageBox(t *testing.T) {
 	pointer(gfx.PointerDown, x)
 	pointer(gfx.PointerMove, x-120)
 	pointer(gfx.PointerUp, x-120)
-	if got := state.aiPanelExtent(panelWide); got < before+110 || got > before+130 {
+	if got := state.panelExtent(sidePanelAssistant, panelWide); got < before+110 || got > before+130 {
 		t.Fatalf("panel is %v wide after dragging its edge 120 left, was %v", got, before)
 	}
 	// It cannot be dragged past what leaves the panes their room.
 	pointer(gfx.PointerDown, x)
 	pointer(gfx.PointerMove, -500)
 	pointer(gfx.PointerUp, -500)
-	if reserve := state.aiReserve(state.deck.ActiveWorkspace(), panelWide); reserve == 0 {
+	if state.panelExtent(sidePanelAssistant, panelWide) == 0 {
 		t.Fatal("dragging the panel wide turned it into a drawer")
 	}
 
@@ -1125,7 +1162,7 @@ func TestThePanelWidensToWhatThePanesDoNotNeed(t *testing.T) {
 	pointer(gfx.PointerMove, x-2000)
 	pointer(gfx.PointerUp, x-2000)
 	want := state.baseWorkspacePixelBounds(wide).Width - aiMinTerminal - 1
-	if got := state.aiPanelExtent(wide); got != want {
+	if got := state.panelExtent(sidePanelAssistant, wide); got != want {
 		t.Fatalf("panel is %v wide in a %v window, want %v", got, wide.Width, want)
 	}
 	canvas, _ = paintAt(state, wide)
@@ -1139,10 +1176,10 @@ func TestThePanelWidensToWhatThePanesDoNotNeed(t *testing.T) {
 	// A narrow window still docks the panel, and the drag stops at the same room.
 	narrow := gfx.Size{Width: 1000, Height: 700}
 	paintAt(state, narrow)
-	if state.aiReserve(state.deck.ActiveWorkspace(), narrow) == 0 {
+	if state.panelExtent(sidePanelAssistant, narrow) == 0 {
 		t.Fatal("the panel became a drawer in a window that has room for it")
 	}
-	if got, most := state.aiPanelExtent(narrow), state.baseWorkspacePixelBounds(narrow).Width-aiMinTerminal-1; got != most {
+	if got, most := state.panelExtent(sidePanelAssistant, narrow), state.baseWorkspacePixelBounds(narrow).Width-aiMinTerminal-1; got != most {
 		t.Fatalf("panel is %v wide in a %v window, want %v", got, narrow.Width, most)
 	}
 }
@@ -1167,7 +1204,7 @@ func TestAWidePanelLeavesTheSectionItsRoom(t *testing.T) {
 	pointer(gfx.PointerDown, x)
 	pointer(gfx.PointerMove, 0)
 	pointer(gfx.PointerUp, 0)
-	if got, want := state.aiPanelExtent(wide), wide.Width-navigationWidth-aiMinTerminal-1; got != want {
+	if got, want := state.panelExtent(sidePanelAssistant, wide), wide.Width-navigationWidth-aiMinTerminal-1; got != want {
 		t.Fatalf("panel is %v wide beside a section in a %v window, want %v", got, wide.Width, want)
 	}
 	canvas, _ = paintAt(state, wide)
@@ -1491,22 +1528,17 @@ func TestNarrowAIDrawerTakesTheComposerAndHandsFocusBack(t *testing.T) {
 	}
 }
 
-// The panel divider's hit strip starts half a pixel left of its line, as the
-// old Resizable's did: the line sits at the first whole pixel the strip covers.
-func TestThePanelDividerKeepsTheResizableHitEdge(t *testing.T) {
+// The divider's hit strip covers the line between the panel and what is beside
+// it, so a press on the line grabs it.
+func TestThePanelDividerCoversTheLineBetweenThePanelAndTheContent(t *testing.T) {
 	state, _ := panelState(t, nil)
 	withModel(t, state)
 	state.ai.open = true
 	canvas, _ := paintAt(state, panelWide)
 	divider := panelHit(t, canvas, hitAIDivider)
-	panel := state.ai.panel
-	window := panel.resize.window
-	line := window.X + (window.Width-1)*panel.resize.ratio
-	want := line - (panel.resize.handle-1)/2
-	if math.Abs(float64(divider.Bounds.X-want)) > 0.01 {
-		t.Fatalf("divider hit starts at %v, want %v (%v shifted by (handle-1)/2)", divider.Bounds.X, want, line)
-	}
-	if divider.Bounds.Width != panel.resize.handle {
-		t.Fatalf("divider hit is %v wide, want %v", divider.Bounds.Width, panel.resize.handle)
+	plan, _ := state.panelPlan(sidePanelAssistant, panelWide)
+	line := plan.at[sidePanelAssistant].Divider
+	if line.Width <= 0 || divider.Bounds.X > line.X || divider.Bounds.X+divider.Bounds.Width < line.X+line.Width {
+		t.Fatalf("divider hit %+v does not cover the line %+v", divider.Bounds, line)
 	}
 }

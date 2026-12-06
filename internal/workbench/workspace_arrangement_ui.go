@@ -129,8 +129,12 @@ func (state *State) paintWorkspaceLayoutPresets(canvas *gfx.Canvas, bounds gfx.R
 			background = pal.accentSoft
 		}
 		canvas.Rounded(box, radius.control, background)
-		if index == chosen || canvas.FocusVisible() == id {
+		switch {
+		case index == chosen:
+			// The chosen preset is a selection, so it keeps the accent.
 			canvas.RoundedBorder(box, radius.control, 1, pal.accent, background)
+		case canvas.FocusVisible() == id:
+			canvas.RoundedBorder(box, radius.control, 1, pal.focus, background)
 		}
 		preview := gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(0, box.Width-16), Height: 22}
 		ink := state.workspaceStatusInk(pal.muted)

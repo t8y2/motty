@@ -62,8 +62,11 @@ type editorResult struct {
 	err       error
 }
 
-// openSFTPInEditor hands the folder the panel shows to the chosen editor, in the
-// background, so a slow opener does not hold a paint.
+// openSFTPInEditor hands the folder the panel shows to the chosen editor. The
+// editor the settings name is started detached, so this returns at once; every
+// other editor is asked in the background, because a link handler or the system's
+// own opener can spend as long as it likes, and a slow opener must not hold a
+// paint.
 func (state *State) openSFTPInEditor(view *sftpView) {
 	folder := view.active()
 	label, disabled := state.sftpEditorItem(view, folder)
@@ -73,21 +76,18 @@ func (state *State) openSFTPInEditor(view *sftpView) {
 	}
 	request := state.editorRequestFor(view, folder, session)
 	open := state.options.OpenSchemeURL
-	customExecutable := state.customEditorPath
-	launchCustom := state.options.LaunchCustomEditor
-	if request.editor == editorCustom && !validCustomEditorPath(customExecutable) {
-		state.status = state.messages.Tools.FilesCustomEditorInvalid
+	if request.editor == editorCustom {
+		if !validCustomEditorPath(state.customEditorPath) {
+			state.status = state.messages.Tools.FilesCustomEditorInvalid
+			return
+		}
+		state.startCustomEditor(state.customEditorPath, request.directory, view.detached)
 		return
 	}
 	results, notify := make(chan editorResult, 1), state.notifyForView(session, view)
 	view.editorResults = results
 	go func() {
-		var err error
-		if request.editor == editorCustom {
-			err = launchCustom(customExecutable, request.directory)
-		} else {
-			err = request.open(open)
-		}
+		err := request.open(open)
 		results <- editorResult{editor: request.editor, directory: request.directory, err: err}
 		notify()
 	}()

@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -389,5 +390,122 @@ func TestLiveWrongPasswordIsRefusedOnce(t *testing.T) {
 	}
 	if !errors.Is(err, ErrAuthFailed) {
 		t.Fatalf("err = %v, want ErrAuthFailed", err)
+	}
+}
+
+// A connection the server drops must not keep the session it carried alive
+// (issue #1840): the owner reconnects with a new session each time, so a session
+// left pinned after it ended grew the process by its framebuffer and decoder
+// caches on every round, and closing it did not give them back. Each round here
+// opens a session, waits for its picture, cuts the TCP connection under it as a
+// server that went away does, and closes the ended session. The heap after the
+// last round must stay near the heap after the first, rather than grow by a
+// session per round.
+func TestLiveDroppedConnectionsDoNotAccumulate(t *testing.T) {
+	config := liveEnv(t)
+	const rounds = 5
+	opts := desktop.Options{
+		Username: config.user, Domain: config.domain, Password: config.password, LegacyTLS: config.legacy,
+		VerifyCertificate: func(string, []byte) error { return nil },
+	}
+	heap := func() uint64 {
+		var stats runtime.MemStats
+		for range 3 {
+			runtime.GC()
+		}
+		runtime.ReadMemStats(&stats)
+		return stats.HeapInuse
+	}
+	baseline := heap()
+	var afterFirst, connected uint64
+	for round := 1; round <= rounds; round++ {
+		var socket net.Conn
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := direct(ctx, network, address)
+			socket = conn
+			return conn, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		session, err := Open(ctx, dial, config.address, opts)
+		cancel()
+		if err != nil {
+			t.Fatalf("round %d: open: %v", round, err)
+		}
+		view := &screen{}
+		if !pump(t, session, view, 30*time.Second, func() bool { return view.colors(64) >= 16 }) {
+			t.Fatalf("round %d: no picture (session ended: %v)", round, session.Err())
+		}
+		pump(t, session, view, 2*time.Second, func() bool { return false })
+		if round == 1 {
+			connected = heap()
+		}
+		socket.Close()
+		select {
+		case <-session.Done():
+		case <-time.After(20 * time.Second):
+			t.Fatalf("round %d: the dropped connection did not end the session", round)
+		}
+		session.Close()
+		view = nil
+		if round == 1 {
+			afterFirst = heap()
+		}
+		t.Logf("round %d: heap in use %d MiB (connected %d MiB, baseline %d MiB)", round, heap()>>20, connected>>20, baseline>>20)
+	}
+	session := connected - min(connected, baseline)
+	growth := heap() - min(heap(), afterFirst)
+	t.Logf("one connected session holds %d MiB; %d more rounds grew the heap by %d MiB", session>>20, rounds-1, growth>>20)
+	if growth > session/2 {
+		t.Fatalf("%d dropped sessions grew the heap by %d MiB; one session holds %d MiB", rounds-1, growth>>20, session>>20)
+	}
+}
+
+// TestLiveMultiMonitor asks a running session for two monitors, the second left
+// of the primary one, and then for one desktop again, and checks the picture the
+// server makes each time is the box around what was asked for.
+func TestLiveMultiMonitor(t *testing.T) {
+	config := liveEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	session, err := Open(ctx, direct, config.address, desktop.Options{
+		Username: config.user, Domain: config.domain, Password: config.password,
+		VerifyCertificate: func(string, []byte) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer session.Close()
+	view := &screen{}
+	if !pump(t, session, view, 40*time.Second, func() bool { return view.colors(64) >= 16 && session.CanResize() }) {
+		t.Fatalf("no picture or no display channel (session ended: %v)", session.Err())
+	}
+	t.Logf("the server accepts %d monitors", session.MaxMonitors())
+	if session.MaxMonitors() < 2 {
+		t.Skip("the server accepts one monitor")
+	}
+	layout := []desktop.Monitor{
+		{Width: 1280, Height: 720, Scale: 1, Primary: true},
+		{X: -1024, Y: 100, Width: 1024, Height: 768, Scale: 1},
+	}
+	if err := session.ResizeMonitors(layout); err != nil {
+		t.Fatal(err)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { w, h := session.Size(); return w == 2304 && h == 868 }) {
+		w, h := session.Size()
+		t.Fatalf("two monitors made a %dx%d desktop, want the box around them, 2304x868", w, h)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { return view.colors(64) >= 16 }) {
+		t.Fatal("the desktop of two monitors was never drawn")
+	}
+	pump(t, session, view, 6*time.Second, func() bool { return false })
+	if config.png != "" {
+		view.savePNG(t, config.png+"-monitors.png")
+	}
+	if err := session.Resize(1280, 720, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !pump(t, session, view, 20*time.Second, func() bool { w, h := session.Size(); return w == 1280 && h == 720 }) {
+		w, h := session.Size()
+		t.Fatalf("one desktop again made %dx%d, want 1280x720", w, h)
 	}
 }

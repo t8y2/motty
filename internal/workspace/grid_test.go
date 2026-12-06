@@ -119,7 +119,7 @@ func TestNewGridRejectsInvalidInput(t *testing.T) {
 		want     error
 	}{
 		{"empty", nil, 1, ErrInvalidPaneCount},
-		{"too many", []SessionID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, 1, ErrInvalidPaneCount},
+		{"too many", tooManySessions(), 1, ErrInvalidPaneCount},
 		{"zero columns", []SessionID{1}, 0, ErrInvalidColumns},
 		{"too many columns", []SessionID{1}, MaxGridColumns + 1, ErrInvalidColumns},
 		{"zero session", []SessionID{1, 0}, 2, ErrInvalidSession},
@@ -182,4 +182,14 @@ func appendGridRects(dst []gridRect, layout *Layout, id NodeID, bounds gridRect)
 	}
 	dst = appendGridRects(dst, layout, node.First, first)
 	return appendGridRects(dst, layout, node.Second, second)
+}
+
+// tooManySessions returns one more session than a grid accepts, so the limit
+// itself decides the case rather than a literal count.
+func tooManySessions() []SessionID {
+	sessions := make([]SessionID, MaxPanes+1)
+	for index := range sessions {
+		sessions[index] = SessionID(index + 1)
+	}
+	return sessions
 }

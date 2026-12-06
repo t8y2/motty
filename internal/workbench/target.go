@@ -242,6 +242,9 @@ type connection struct {
 	// files opens the file window instead of a terminal: an Xftp or sftp://
 	// link.
 	files bool
+	// label names the session when the link carries a name of its own, as a
+	// JumpServer link names the asset; empty uses the address.
+	label string
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
 	viaSSH bool
@@ -249,6 +252,26 @@ type connection struct {
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
 	explicitProtocol bool
+	// interactiveOnly confines a one-time bastion token session (such as a
+	// JumpServer jms:// terminal link) to its interactive shell without sending
+	// background exec channels.
+	interactiveOnly bool
+}
+
+// targetNamesHost reports whether a typed target names this saved host: the same
+// protocol at the same endpoint under the same login. Text that named no
+// protocol may also name a saved host of another protocol at the endpoint, which
+// is what targetNamesEndpoint answers.
+func targetNamesHost(host Host, parsed connection) bool {
+	return host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
+		(parsed.user == "" || parsed.user == host.User)
+}
+
+// targetNamesEndpoint is targetNamesHost without the protocol: what text that
+// named none may name.
+func targetNamesEndpoint(host Host, parsed connection) bool {
+	return strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
+		(parsed.user == "" || parsed.user == host.User)
 }
 
 // parseConnection is parseTarget that also understands Telnet, remote desktops
@@ -261,8 +284,12 @@ type connection struct {
 //	rdp+ssh://user@host/       vnc+ssh://host/
 //	xshell://ssh://user:password@host:22
 //	xftp://sftp://user:password@host:22
+//	jms://<base64 JSON>                    (see parseJMSLink)
 func parseConnection(input string) (connection, error) {
 	fields := strings.Fields(input)
+	if len(fields) == 1 && hasScheme(fields[0], "jms://") {
+		return parseJMSLink(fields[0])
+	}
 	files := false
 	if len(fields) == 1 {
 		link, handled, err := normalizeLaunchLink(fields[0])

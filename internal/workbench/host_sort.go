@@ -64,7 +64,7 @@ func (state *State) hostPressPointer(event gfx.PointerEvent) (gfx.EventResult, b
 	case gfx.PointerDown:
 		press.active = false
 		if state.activeSection != sectionHosts || state.modal != modalNone ||
-			state.typedQuery() != "" || len(state.hosts) < 2 {
+			state.hostSearchType != connectionAll || state.typedQuery() != "" || len(state.hosts) < 2 {
 			return gfx.EventResult{}, false
 		}
 		if event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone {
@@ -336,7 +336,7 @@ func (state *State) paintHostSortDrag(canvas *gfx.Canvas, viewport gfx.Rect) {
 // Alt+Up/Down: the keyboard path to the manual order a long press writes.
 func (state *State) hostRowReorderKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.activeSection != sectionHosts || state.modal != modalNone || state.hostSort.enabled ||
-		event.Release || event.Repeat || event.Modifiers != gfx.ModifierAlt {
+		state.hostSearchType != connectionAll || event.Release || event.Repeat || event.Modifiers != gfx.ModifierAlt {
 		return gfx.EventResult{}, false
 	}
 	if event.Key != gfx.KeyUp && event.Key != gfx.KeyDown {

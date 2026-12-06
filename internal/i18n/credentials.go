@@ -1,13 +1,18 @@
 package i18n
 
 // CredentialMessages are the texts of the identities (a shared login name and
-// password): the Settings group, the dialog that edits one, the confirmation
-// before one is deleted, and the choice in the host form that makes a host use
-// one.
+// password): the Keychain page's identities tab, the dialog that edits one, the
+// confirmation before one is deleted, and the choice in the host form that makes
+// a host use one.
 type CredentialMessages struct {
-	Group           string
-	Row             string
-	RowDescription  string
+	// Title names the tab and heads its page; Description is its line under it
+	// and the empty state's explanation.
+	Title       string
+	Description string
+	Empty       string
+	// ColumnUsage heads the column that says how many hosts use an identity.
+	ColumnUsage     string
+	CountFmt        string
 	Add             string
 	Edit            string
 	Delete          string
@@ -42,9 +47,11 @@ type CredentialMessages struct {
 }
 
 var englishCredentials = CredentialMessages{
-	Group:           "Identities",
-	Row:             "Identities",
-	RowDescription:  "Keep a login name and password once and let several hosts use them. Change them here and every host that uses them follows. Choose one in the host's Password source.",
+	Title:           "Identities",
+	Description:     "Keep a login name and password once and let several hosts use them. Change them here and every host that uses them follows. Choose one in the host's Password source.",
+	Empty:           "No identities yet",
+	ColumnUsage:     "Used by",
+	CountFmt:        "%d identities",
 	Add:             "Add identity",
 	Edit:            "Edit",
 	Delete:          "Delete",
@@ -70,13 +77,15 @@ var englishCredentials = CredentialMessages{
 	FieldSource:     "Password source",
 	SourceOwn:       "This host only",
 	SourceMissing:   "Missing identity",
-	StatusRefused:   "The identity's password was refused. It was kept because other hosts use it; change it in Settings.",
+	StatusRefused:   "The identity's password was refused. It was kept because other hosts use it; change it in Keychain.",
 }
 
 var chineseCredentials = CredentialMessages{
-	Group:           "身份",
-	Row:             "身份",
-	RowDescription:  "保存一套登录信息：用户名和密码，供多台主机使用。在这里修改后，所有使用它的主机自动生效。在主机的“密码来源”中选用。",
+	Title:           "身份",
+	Description:     "保存一套登录信息：用户名和密码，供多台主机使用。在这里修改后，所有使用它的主机自动生效。在主机的“密码来源”中选用。",
+	Empty:           "尚未添加身份",
+	ColumnUsage:     "使用情况",
+	CountFmt:        "%d 个身份",
 	Add:             "添加身份",
 	Edit:            "编辑",
 	Delete:          "删除",
@@ -102,13 +111,15 @@ var chineseCredentials = CredentialMessages{
 	FieldSource:     "密码来源",
 	SourceOwn:       "仅此主机",
 	SourceMissing:   "身份已不存在",
-	StatusRefused:   "身份的密码被拒绝。因为其他主机也在使用，所以没有删除；请在设置中修改。",
+	StatusRefused:   "身份的密码被拒绝。因为其他主机也在使用，所以没有删除；请在密钥链中修改。",
 }
 
 var traditionalCredentials = CredentialMessages{
-	Group:           "身份",
-	Row:             "身份",
-	RowDescription:  "把登入帳號與密碼統一儲存一份，供多台主機使用。在這裡修改後，所有使用它的主機自動生效。在主機的「密碼來源」中選用。",
+	Title:           "身份",
+	Description:     "把登入帳號與密碼統一儲存一份，供多台主機使用。在這裡修改後，所有使用它的主機自動生效。在主機的「密碼來源」中選用。",
+	Empty:           "尚未新增身份",
+	ColumnUsage:     "使用情況",
+	CountFmt:        "%d 個身份",
 	Add:             "新增身份",
 	Edit:            "編輯",
 	Delete:          "刪除",
@@ -134,5 +145,5 @@ var traditionalCredentials = CredentialMessages{
 	FieldSource:     "密碼來源",
 	SourceOwn:       "僅此主機",
 	SourceMissing:   "身份已不存在",
-	StatusRefused:   "身份的密碼被拒絕。因為其他主機也在使用，所以沒有刪除；請在設定中修改。",
+	StatusRefused:   "身份的密碼被拒絕。因為其他主機也在使用，所以沒有刪除；請在金鑰中修改。",
 }

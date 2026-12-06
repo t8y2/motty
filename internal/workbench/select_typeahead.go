@@ -62,7 +62,7 @@ func (state *State) selectTypeaheadOptions(target gfx.ID) ([]components.MenuType
 // target that is not already the target of another route.
 func (state *State) proxyTargetSelectable(id uint32) bool {
 	host, ok := state.hostByID(id)
-	return ok && host.isRouteTarget() && !state.proxyTargetConfiguredExcluding(id, state.proxyEditor.routeID)
+	return ok && host.isRouteTarget() && !state.takenProxyTargets()[id]
 }
 
 // chooseProxyTarget and chooseProxyJump apply the same choices as the open

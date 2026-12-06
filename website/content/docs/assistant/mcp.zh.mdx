@@ -12,9 +12,10 @@ HTTP MCP 服务器会把 Motty 中已打开的会话提供给 Claude Code 等外
 在 **设置 > MCP** 里打开 **允许外部代理（MCP）**。页面随后会显示地址和访问令牌，并
 提供复制客户端配置的按钮。重置令牌会断开所有客户端。
 
-地址默认是 `http://127.0.0.1:17890/mcp`。启用后 Motty 会记住实际使用的端口，重启、
-更新和新的配置目录都得到同一地址；只有这个端口被其他程序占用时才改用空闲端口，
-页面显示的始终是当前地址。
+HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的端口。需要固定端口时，在
+同一页填写端口，客户端配置会使用该端口。固定端口被占用时服务不会改用其他端口，
+页面会显示启动错误。自动模式优先使用 `17890`，被占用时会改用空闲端口。地址示例是
+`http://127.0.0.1:17890/mcp`。
 
 两种方式各自提供客户端选择、配置预览和复制按钮，选择会分别保存。HTTP 配置
 包含地址和令牌；独立服务配置则包含可执行文件与 `mcp-serve` 参数。
@@ -47,6 +48,7 @@ HTTP MCP 服务器会把 Motty 中已打开的会话提供给 Claude Code 等外
 | `list_sessions` | 列出已打开的会话。 |
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
+| `terminal_send` | 不等待提示符，直接向终端发送原始输入：单独的回车、Ctrl-C 或某个按键（仅桌面 HTTP MCP）。 |
 | `terminal_start`、`terminal_poll`、`terminal_stop` | 启动不等待的终端长任务、按偏移读取新增输出、停止任务（仅桌面 HTTP MCP）。 |
 | `tool_output_read` | 分页读取桌面 HTTP MCP 中 `terminal_exec` 被截短的结果，不会重跑命令。 |
 | `sftp_list`、`sftp_read` | 列出并读取远程文件。 |
@@ -112,6 +114,17 @@ MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job no
 已结束的任务保留 10 分钟。MCP 客户端断开不会终止命令，但新会话无法再取得原
 任务句柄，需要在终端里查看或用 Ctrl-C 结束。Motty 不会自动重放命令。
 
+### 串口与 Telnet 设备控制台
+
+串口和 Telnet 控制台没有可等待的 shell 标记：`terminal_exec` 按原样输入一整行，
+设备的提示符返回时结束。设备在提示符之后异步打印的内核日志不会遮住这个提示符；
+重启进入 initramfs、主机名改变后完全不同的新提示符，也会在屏幕静止片刻后结束
+命令。
+
+U-Boot、登录提示或其他交互提问没有可以等待的提示符，这时用 `terminal_send`
+直接发送原始输入：单独一个回车（`enter`）、Ctrl-C（`data: "\u0003"`）或提示符
+需要的其他按键。它按原样写入字节并立刻返回，审批方式与命令相同。
+
 ## 只支持 stdio 的客户端
 
 `motty mcp-bridge` 把 MCP 通过 stdio 转发给正在运行的应用：
@@ -137,6 +150,20 @@ claude mcp add motty-hosts -- /path/to/motty mcp-serve
 它使用你对代理开放的已保存主机，并用自己的连接。主机默认对代理关闭：在主机设置的
 **高级**里打开 **允许 MCP 代理使用此主机**。这个选择只保存在本机，从其他设备同步来的
 主机默认是关闭的。
+
+要限制某个项目可用的主机，可在该客户端的 `mcp-serve` 启动参数中加入
+`--host`，选择多台时重复传入。
+
+```json
+["mcp-serve", "--data-dir", "/path/to/motty-data", "--host", "staging", "--host", "ops@db.example.com:2222"]
+```
+
+每个值可以是已保存的主机 ID（如 `host_abc`）、主机名称、地址或完整的
+`user@地址:端口`（IPv6 用 `user@[IPv6]:端口`），且必须唯一匹配一台已对代理开放的
+SSH 主机。传入空值、找不到匹配项或匹配多台时，服务会停止启动。重名或同地址的主机可用
+ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台主机的授权后，客户端从下次
+调用起就不能再使用它。后来开放的其他主机或改成同名的主机不会自动加入。只有一台主机
+可用时，工具调用可以省略 `session`。未传 `--host` 时，客户端可使用全部已对代理开放的 SSH 主机。
 
 | | |
 | --- | --- |
@@ -181,7 +208,7 @@ claude mcp add motty-hosts -- /path/to/motty mcp-serve
 | `sftp_read` | 按字节 `offset` 或 `tail: true` 读取，单次最多 256 KiB；返回实际字节数、下一偏移、EOF 和截断标记。 |
 | `sftp_stat` | 查询大小、类型、权限及修改时间，不跟随最后一级符号链接。 |
 | `sftp_checksum` | 流式计算普通文件的 `sha256` 或 `sha512`，不把文件内容放进模型上下文。 |
-| `sftp_upload`、`sftp_download` | 二进制安全的文件/目录传输；立即返回任务 ID，通过状态工具确认完成。需“全部允许”并配置 `--transfer-root` 后才会出现（见下文）。 |
+| `sftp_upload`、`sftp_download` | 传输文件或目录。可在同一服务中通过 `transfer_status` 查询进度，也可用 `wait: true` 在本次调用中取得最终结果。需要“全部允许”并授权本机目录。 |
 | `transfer_status` | 指定 `transfer_id` 查询，省略则列出本进程保留的任务。 |
 | `transfer_cancel` | 请求取消任务；继续查询，直到任务结束。同样需要 `--transfer-root`。 |
 
@@ -229,11 +256,15 @@ Windows 的参数数组示例（保留客户端原有的 `command` 和配置结�
 只允许根目录内的路径，拒绝路径中的本机符号链接。请使用自己控制的专用目录，不要让不可信进程
 在传输过程中替换目录或链接；该限制不是操作系统文件沙箱。
 
-上传调用示例：
+每次调用都启动新 `motty mcp-serve` 的客户端可以使用以下上传参数。
 
 ```json
-{"session":"<list_sessions 返回的主机 ID>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","existing":"fail"}
+{"session":"<list_sessions 返回的主机 ID>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","wait":true}
 ```
+
+上传和下载都支持 `"wait": true`，本次调用会返回最终状态和传输字节数。
+传输失败时，工具会返回错误和任务详情。取消等待中的调用或达到调用超时，都会取消这次传输。
+省略 `wait` 会立即返回已排队的任务 ID，可在同一服务中查询进度。
 
 目录需要 `recursive: true`；`remote_path`/`local_path` 指定完整目标，不是仅指定目标父目录。
 `existing` 默认为 `fail`，显式选择 `replace` 才覆盖；SFTP 可选 `resume`。

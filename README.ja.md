@@ -2,10 +2,6 @@
   <p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 日本語</p>
 
   <p>
-    <a href="assets/readme-hero.svg"><img src="assets/readme-hero.svg" width="100%" alt="Motty —— デスクトップ SSH クライアント：シェル、ファイル、トンネル、画面、アシスタントをひとつのウィンドウに" /></a>
-  </p>
-
-  <p>
     <a href="https://qm.qq.com/cgi-bin/qm/qr?k=&group_code=1131573299"><img src="assets/badge-qq.svg" alt="QQ 群 1131573299" /></a>
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
@@ -13,7 +9,9 @@
   </p>
 
   <p>
-    <a href="https://hellogithub.com/repository/t8y2/motty" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=fbc1633f6fa949a5bd4e360f16e2bb68&claim_uid=p0UjnC1TLtyvWSx&theme=neutral" alt="Featured｜HelloGitHub" width="250" height="54" /></a>
+    <a href="https://hellogithub.com/repository/t8y2/motty" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=fbc1633f6fa949a5bd4e360f16e2bb68&amp;claim_uid=p0UjnC1TLtyvWSx&amp;theme=neutral" alt="Featured｜HelloGitHub" width="250" height="54" /></a>
+    <a href="https://trendshift.io/repositories/324140?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-324140" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/324140/daily?language=Go" alt="t8y2%2Fmotty | Trendshift" width="250" height="55" /></a>
+    <a href="https://atomgit.com/t8y2/motty" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/motty/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
   </p>
 
   <p>
@@ -110,7 +108,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 | Windows (amd64, arm64) | `.exe` インストーラー、ポータブル版 `.zip`（データは `motty.exe` の隣の `motty-data` に保存） |
 | Linux (amd64, arm64) | `.deb`、`.tar.gz` |
 
-Windows 版は Windows 10 または Windows Server 2016 以降が必要です。
+Windows 版は Windows 8 または Windows Server 2012 以降が必要です。ローカルターミナルには Windows 10 バージョン 1809 以降が必要です。
 
 macOS のビルドは、リリースに認証情報がある場合に署名と公証が行われます。
 Windows のビルドは、証明書が設定されている場合に署名されます。Linux のパッケージは
@@ -119,10 +117,8 @@ Windows のビルドは、証明書が設定されている場合に署名され
 パッケージマネージャーを使う場合：
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-Homebrew から先に tap を信頼するよう求められた場合は、一度だけ `brew trust t8y2/tap` を実行してください。
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
@@ -159,6 +155,15 @@ PowerShell、CMD、Git Bash などのインストール済みのシェルを検�
 PowerShell に `wsl` と入力するのではなく、ここでディストリビューションを選んでください：
 フォルダーを報告できるのは、Motty 自身が起動したシェルだけです。この選択はこの
 コンピューターに保存され、新しいローカルターミナルや再接続したローカルターミナルに適用されます。
+
+シェルやファイルマネージャーから `motty --dir "プロジェクト A"` を実行すると、
+指定したフォルダーでローカルターミナルが開きます。相対パスの起点は呼び出し元の作業フォルダーです。
+`motty --local-shell=powershell --dir "プロジェクト A"` のようにシェルも指定できます。
+フォルダーを省略した場合やフォルダーが存在しない場合は、通常の開始フォルダーを使います。
+通常の権限で Motty がすでに起動している場合は、新しいウィンドウで開きます。
+`motty --reuse-window --dir "プロジェクト A"` のように `--reuse-window` を付けると、
+最後に開いた Motty ウィンドウに新しいタブを追加し、そのウィンドウを前面に表示します。
+Motty が起動していない場合は通常どおりウィンドウを開きます。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -209,7 +214,7 @@ Settings > General > Terminal toolbar > Customize では、左右のレールと
 
 保持された履歴の検索、HTTP/HTTPS と OSC 8 のリンクを開く、
 Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ全体への入力のブロードキャスト、
-明示的なセッションの記録ができます。ターミナルには 11 種類の配色、キーワードの
+明示的なセッションの記録や、その時点以降の出力をテキストファイルに記録できます。ターミナルには 11 種類の配色、キーワードの
 ハイライト、オプションのインラインのコマンド候補があります。
 
 ### ホストと認証

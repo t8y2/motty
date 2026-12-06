@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"motty/internal/localshell"
+	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 )
 
@@ -14,7 +16,18 @@ type sudoCommandRunner struct {
 	password   string
 }
 
-func commandRunnerFor(session *Session) monitorRunner {
+// commandRunnerFor is where a session's fixed commands run: this computer for a
+// local terminal, the distribution for a WSL terminal (the processes and
+// containers the tools list live there), and the authenticated connection for a
+// server, with the sudo switch applied when it is on.
+func commandRunnerFor(session *Session) sessionRunner {
+	if session.isLocal() {
+		if distro := session.wslDistro(); distro != "" {
+			conn := session.conn.(*localConn) // wslDistro only reports a local connection
+			return remotestats.WSL{Exe: localshell.WSLExecutable(), Distro: distro, User: conn.wslUser}
+		}
+		return remotestats.Local{}
+	}
 	if !session.sudoCommands {
 		return session.conn
 	}

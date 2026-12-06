@@ -51,6 +51,8 @@ func (shell *moshShell) noticeIfSilent() {
 	}
 }
 
+func (shell *moshShell) WatchOutput(fn func()) { shell.client.WatchOutput(fn) }
+
 func (shell *moshShell) Drain(dst []byte) []byte {
 	shell.mu.Lock()
 	if len(shell.local) > 0 {

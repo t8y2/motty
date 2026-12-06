@@ -147,7 +147,7 @@ func TestSFTPWindowToolbarAndNativeFileActions(t *testing.T) {
 	for _, text := range canvas.Texts() {
 		if text.Value == w.session.Title+" · "+w.session.Address {
 			named++
-			if text.Bounds.Y < 0 || text.Bounds.Y+text.Bounds.Height > TitlebarHeight {
+			if text.Bounds.Y < 0 || text.Bounds.Y+text.Bounds.Height > standaloneTitlebarHeight {
 				t.Fatalf("connection title painted outside the titlebar: %+v", text.Bounds)
 			}
 		}
@@ -290,11 +290,75 @@ func TestSFTPWindowArchivesUseBoundConnectionViewAndNotices(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowExtractIntoCurrentDirectory(t *testing.T) {
+	state, w, remote, host, _ := dualSFTPFixture(t, 1.25)
+	view := host.windows[0].view
+	remote.mu.Lock()
+	remote.entries[w.view.path] = append(remote.entries[w.view.path], workbenchFileInfo{name: "pack.zip", size: 10, mode: 0o644})
+	remote.files["/home/test/pack.zip"] = []byte("archive")
+	remote.mu.Unlock()
+	w.refresh(false)
+	dualWait(t, state, w, view, func() bool { return !w.view.busy && len(w.view.rows) == 3 })
+
+	var command string
+	conn := w.session.conn.(*fakeConn)
+	conn.mu.Lock()
+	conn.runCommand = func(_ context.Context, value string, _ int) ([]byte, error) {
+		command = value
+		return nil, nil
+	}
+	conn.mu.Unlock()
+
+	for i := range w.view.rows {
+		if w.view.rows[i].entry.Name == "pack.zip" {
+			w.view.sftpFolder.selectRow(i, 0)
+		}
+	}
+	w.fileAction(false, hitSFTPExtract)
+	if w.view.dialog != sftpDialogExtract || w.view.extractIntoCurrent {
+		t.Fatalf("dialog=%d direct=%t", w.view.dialog, w.view.extractIntoCurrent)
+	}
+	w.window.Invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	dualClickID(t, view, hitSFTPExtractDirect)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.view.extractIntoCurrent {
+		t.Fatal("direct extract checkbox did not toggle in detached SFTP window")
+	}
+	if w.textInput(app.TextInputContext{ID: hitSFTPDialogField}) != nil {
+		t.Fatal("disabled folder field still exposed a TextInput in detached SFTP window")
+	}
+	field, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPDialogField)
+	if !ok || !field.Disabled {
+		t.Fatalf("folder field not disabled in detached SFTP window: %+v ok=%t", field, ok)
+	}
+	direct, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPExtractDirect)
+	if !ok || !direct.Checked {
+		t.Fatalf("direct extract checkbox not checked in detached SFTP window: %+v ok=%t", direct, ok)
+	}
+
+	if res := w.key(gfx.KeyEvent{Target: hitSFTPExtractDirect, Key: gfx.KeyEnter}); !res.Handled {
+		t.Fatal("Enter on direct extract checkbox did not submit in detached SFTP window")
+	}
+	dualWait(t, state, w, view, func() bool { return !w.view.extracting && !w.view.busy })
+	if !strings.Contains(command, "cd -- '/home/test'") || !strings.Contains(command, "unzip -q -n -- '/home/test/pack.zip'") || strings.Contains(command, "mkdir --") {
+		t.Fatalf("detached direct extract command = %q", command)
+	}
+}
+
 func TestSFTPWindowExternalEditorConflictAndCloseStayInOrigin(t *testing.T) {
 	state, w, remote, host, _ := dualSFTPFixture(t, 1.25)
 	view := host.windows[0].view
 	state.options.OpenPath = func(string) error { return nil }
-	state.options.EditPollInterval = 5 * time.Millisecond
+	state.options.EditQuietPeriod = 5 * time.Millisecond
 	state.activeSessionID = 0
 	for i := range w.view.rows {
 		if w.view.rows[i].entry.Name == "notes.txt" {
@@ -501,7 +565,7 @@ func TestSFTPWindowMovesSelectionThroughContextMenu(t *testing.T) {
 
 func TestSFTPWindowExternalEditorSendsEverySaveBack(t *testing.T) {
 	state, w, remote, host, _ := dualSFTPFixture(t, 1.0)
-	state.options.EditPollInterval = 10 * time.Millisecond
+	state.options.EditQuietPeriod = 10 * time.Millisecond
 	state.options.OpenPath = func(string) error { return nil }
 
 	remoteRows := w.folder(false).rows
@@ -532,4 +596,36 @@ func TestSFTPWindowExternalEditorSendsEverySaveBack(t *testing.T) {
 	dualWait(t, state, w, host.windows[0].view, func() bool {
 		return remoteText(remote, "/home/test/notes.txt") == "window save content\n" && !state.edits.list[0].saving
 	})
+}
+
+// The system's "one screen at a time" wheel setting moves the file list by a
+// page of the rows it shows, keeping the last of them in view. The window is
+// taller than the list, so a notch that moved the window's screen would skip
+// files without ever showing them.
+func TestSFTPWindowWheelPageMovesOneScreenOfRows(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1.5)
+	entries := make([]sftpclient.Entry, 1000)
+	for i := range entries {
+		entries[i].Name = fmt.Sprintf("file-%04d.yml", i)
+	}
+	w.view.lfolder.rows = prepareSFTPRows(nil, entries)
+	w.window.Invalidate()
+	host.windows[0].view.Driver().Pump()
+	list := w.ui.list[0]
+	visible := w.folder(true).visibleRows
+	if visible < 3 || len(entries) < visible*3 {
+		t.Fatalf("visible rows %d of %d files cannot show a page and more", visible, len(entries))
+	}
+	window := gfx.Size{Width: 1400, Height: 900}
+	w.scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaY: float32(window.Height), Pages: 1, Viewport: window})
+	if got := w.folder(true).first; got >= visible || got < visible/2 {
+		t.Fatalf("one page notch moved the list to row %d, want most of a screen of %d with an overlap", got, visible)
+	}
+	if int(window.Height)/int(sftpRowHeight) <= visible {
+		t.Fatalf("the window's screen (%d rows) is not taller than the list's (%d), so the page cannot tell them apart", int(window.Height)/int(sftpRowHeight), visible)
+	}
+	w.scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaY: -float32(window.Height), Pages: -1, Viewport: window})
+	if got := w.folder(true).first; got != 0 {
+		t.Fatalf("a page notch up left the list at row %d, want the top", got)
+	}
 }

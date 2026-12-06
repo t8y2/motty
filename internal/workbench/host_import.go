@@ -57,7 +57,9 @@ type hostImportBuilder struct {
 }
 
 func (state *State) importSSHConfig() {
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SSHConfigPickerTitle})
+	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+		Title: state.messages.SSHConfigPickerTitle, ShowHiddenFiles: true,
+	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		state.status = state.messages.SSHConfigImportCanceled
 		return
@@ -202,7 +204,7 @@ func (builder *hostImportBuilder) addIdentity(path string) {
 	if _, exists := builder.identitySet[absolute]; exists {
 		return
 	}
-	record := inspectIdentity(builder.plan.nextIdentityID, absolute, builder.state.keyMessages())
+	record := inspectIdentity(builder.plan.nextIdentityID, absolute, builder.state.keyMessages(), builder.state.secrets.vault)
 	if record.Error != "" {
 		if _, err := keyidentity.PublicKey(absolute); err == nil {
 			return

@@ -127,6 +127,9 @@ func (state *State) scanAutofill(session *Session) {
 		return
 	}
 	line := screen.RowText(cursor.Y)
+	if state.answerLoginPassword(session, line) {
+		return
+	}
 	host := session.host
 	rule := t.autofill.Scan(line, state.autofillRules.rules, func(rule *autofill.Rule) bool {
 		return rule.AppliesTo(host.Label, host.Group)
@@ -181,10 +184,10 @@ func (state *State) scanPasswordAssist(session *Session, ruleLine string) {
 // requestAutofillFrames asks for the one frame that looks at a prompt once the
 // output has paused. A terminal that is quiet asks for nothing.
 func (state *State) requestAutofillFrames(canvas *gfx.Canvas) {
-	if !state.autofillRules.armed && !state.passwordAssistOn() {
+	now := state.now()
+	if !state.autofillRules.armed && !state.passwordAssistOn() && !state.loginPasswordOpen() {
 		return
 	}
-	now := state.now()
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		t := session.term
@@ -192,7 +195,7 @@ func (state *State) requestAutofillFrames(canvas *gfx.Canvas) {
 			continue
 		}
 		// Only request a frame when a saved password could be offered.
-		if !state.autofillRules.armed && !state.passwordAssistWantsFrame(session) {
+		if !state.autofillRules.armed && !t.loginPassword.open && !state.passwordAssistWantsFrame(session) {
 			continue
 		}
 		if wait, pending := t.autofill.Pending(now); pending && (wait > 0 ||

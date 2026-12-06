@@ -9,6 +9,7 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/des"
 	"crypto/dsa"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -17,6 +18,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -30,6 +32,9 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/crypto/blowfish"
+	"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/internal/poly1305"
 	"golang.org/x/crypto/ssh/internal/bcrypt_pbkdf"
 )
 
@@ -54,6 +59,10 @@ const (
 	KeyAlgoMLDSA44 = "ssh-mldsa-44"
 	KeyAlgoMLDSA65 = "ssh-mldsa-65"
 	KeyAlgoMLDSA87 = "ssh-mldsa-87"
+
+	// KeyAlgoMLDSA44Ed25519 is the ML-DSA-44 and Ed25519 composite algorithm
+	// of [SSH-COMPOSITE-SIGS].
+	KeyAlgoMLDSA44Ed25519 = "ssh-mldsa44-ed25519"
 
 	// KeyAlgoRSASHA256 and KeyAlgoRSASHA512 are only public key algorithms, not
 	// public key formats, so they can't appear as a PublicKey.Type. The
@@ -87,8 +96,10 @@ func parsePubKey(in []byte, algo string) (pubKey PublicKey, rest []byte, err err
 		return parseSKEd25519(in)
 	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87:
 		return parseMLDSA(in, algo)
+	case KeyAlgoMLDSA44Ed25519:
+		return parseComposite(in, algo)
 	case CertAlgoRSAv01, CertAlgoECDSA256v01, CertAlgoECDSA384v01, CertAlgoECDSA521v01, CertAlgoSKECDSA256v01, CertAlgoED25519v01, CertAlgoSKED25519v01,
-		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go:
+		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519:
 		cert, err := parseCert(in, certKeyAlgoNames[algo])
 		if err != nil {
 			return nil, nil, err
@@ -265,6 +276,11 @@ func ParseAuthorizedKey(in []byte) (out PublicKey, comment string, options []str
 			err = fmt.Errorf("ssh: authorized keys key type mismatch: human-readable type %q, encoded type %q", in[:i], out.Type())
 		}
 		lastErr = err
+		if errors.Is(err, errors.ErrUnsupported) {
+			// The key type was recognised, but this build can't use it.
+			in = rest
+			continue
+		}
 
 		// No key type recognised. Maybe there's an options field at
 		// the beginning.
@@ -355,8 +371,9 @@ func MarshalAuthorizedKey(key PublicKey) []byte {
 }
 
 // MarshalPrivateKey returns a PEM block with the private key serialized in the
-// OpenSSH format. ML-DSA keys are not supported, since no OpenSSH format is
-// defined for them: use [x509.MarshalPKCS8PrivateKey] instead.
+// OpenSSH format. [*CompositePrivateKey] keys are supported,
+// [*crypto/mldsa.PrivateKey] keys are not, since no OpenSSH format is defined
+// for them: use [x509.MarshalPKCS8PrivateKey] instead.
 func MarshalPrivateKey(key crypto.PrivateKey, comment string) (*pem.Block, error) {
 	return marshalOpenSSHPrivateKey(key, comment, unencryptedOpenSSHMarshaler)
 }
@@ -1030,9 +1047,10 @@ func (k *skEd25519PublicKey) CryptoPublicKey() crypto.PublicKey {
 	return k.PublicKey
 }
 
-// NewSignerFromKey takes an *rsa.PrivateKey, *ecdsa.PrivateKey,
-// *mldsa.PrivateKey, or any other crypto.Signer and returns a corresponding
-// Signer instance. ECDSA keys must use P-256, P-384 or P-521.
+// NewSignerFromKey takes an [*rsa.PrivateKey], [*ecdsa.PrivateKey],
+// [*crypto/mldsa.PrivateKey], [*CompositePrivateKey], or any other
+// [crypto.Signer] and returns a corresponding [Signer] instance. ECDSA keys
+// must use P-256, P-384 or P-521.
 func NewSignerFromKey(key interface{}) (Signer, error) {
 	switch key := key.(type) {
 	case crypto.Signer:
@@ -1118,9 +1136,10 @@ func (s *wrappedSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm
 	}, nil
 }
 
-// NewPublicKey takes an *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey,
-// or an *mldsa.PublicKey, and returns a corresponding PublicKey instance. ECDSA
-// keys must use P-256, P-384 or P-521.
+// NewPublicKey takes an [*rsa.PublicKey], [*ecdsa.PublicKey],
+// [ed25519.PublicKey], [*crypto/mldsa.PublicKey], or a [*CompositePublicKey],
+// and returns a corresponding [PublicKey] instance. ECDSA keys must use P-256,
+// P-384 or P-521.
 func NewPublicKey(key interface{}) (PublicKey, error) {
 	switch key := key.(type) {
 	case *rsa.PublicKey:
@@ -1135,6 +1154,8 @@ func NewPublicKey(key interface{}) (PublicKey, error) {
 			return nil, fmt.Errorf("ssh: invalid size %d for Ed25519 public key", l)
 		}
 		return ed25519PublicKey(key), nil
+	case *CompositePublicKey:
+		return newSSHCompositePublicKey(key)
 	default:
 		pub, err := newMLDSAPublicKey(key)
 		if errors.Is(err, errNotMLDSAKey) {
@@ -1192,7 +1213,9 @@ func (*PassphraseMissingError) Error() string {
 
 // ParseRawPrivateKey returns a private key from a PEM encoded private key. It supports
 // RSA, ECDSA, and Ed25519 private keys in PKCS#1, PKCS#8, OpenSSL, and OpenSSH
-// formats. If the private key is encrypted, it will return a PassphraseMissingError.
+// formats, and composite private keys in OpenSSH format, returned as
+// [*CompositePrivateKey]. If the private key is encrypted, it will return a
+// [PassphraseMissingError].
 func ParseRawPrivateKey(pemBytes []byte) (interface{}, error) {
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {
@@ -1271,18 +1294,37 @@ func ParseDSAPrivateKey(der []byte) (*dsa.PrivateKey, error) {
 	return nil, errors.New("ssh: DSA keys are not supported")
 }
 
-func unencryptedOpenSSHKey(cipherName, kdfName, kdfOpts string, privKeyBlock []byte) ([]byte, error) {
+type openSSHBlockCipherSpec struct {
+	keySize   int
+	ivSize    int
+	ctr       bool
+	newCipher func(key []byte) (cipher.Block, error)
+}
+
+var openSSHBlockCiphers = map[string]openSSHBlockCipherSpec{
+	"3des-cbc":                    {keySize: 24, ivSize: 8, newCipher: des.NewTripleDESCipher},
+	"blowfish-cbc":                {keySize: 16, ivSize: 8, newCipher: func(key []byte) (cipher.Block, error) { return blowfish.NewCipher(key) }},
+	"aes128-cbc":                  {keySize: 16, ivSize: 16, newCipher: aes.NewCipher},
+	"aes192-cbc":                  {keySize: 24, ivSize: 16, newCipher: aes.NewCipher},
+	"aes256-cbc":                  {keySize: 32, ivSize: 16, newCipher: aes.NewCipher},
+	"rijndael-cbc@lysator.liu.se": {keySize: 32, ivSize: 16, newCipher: aes.NewCipher},
+	"aes128-ctr":                  {keySize: 16, ivSize: 16, ctr: true, newCipher: aes.NewCipher},
+	"aes192-ctr":                  {keySize: 24, ivSize: 16, ctr: true, newCipher: aes.NewCipher},
+	"aes256-ctr":                  {keySize: 32, ivSize: 16, ctr: true, newCipher: aes.NewCipher},
+}
+
+func unencryptedOpenSSHKey(cipherName, kdfName, kdfOpts string, privKeyBlock, rest []byte) ([]byte, error) {
 	if kdfName != "none" || cipherName != "none" {
 		return nil, &PassphraseMissingError{}
 	}
-	if kdfOpts != "" {
+	if kdfOpts != "" || len(rest) != 0 {
 		return nil, errors.New("ssh: invalid openssh private key")
 	}
 	return privKeyBlock, nil
 }
 
 func passphraseProtectedOpenSSHKey(passphrase []byte) openSSHDecryptFunc {
-	return func(cipherName, kdfName, kdfOpts string, privKeyBlock []byte) ([]byte, error) {
+	return func(cipherName, kdfName, kdfOpts string, privKeyBlock, rest []byte) ([]byte, error) {
 		if kdfName == "none" || cipherName == "none" {
 			return nil, errors.New("ssh: key is not password protected")
 		}
@@ -1309,31 +1351,90 @@ func passphraseProtectedOpenSSHKey(passphrase []byte) openSSHDecryptFunc {
 			return nil, fmt.Errorf("ssh: bcrypt KDF rounds %d exceed maximum %d", opts.Rounds, maxRounds)
 		}
 
-		k, err := bcrypt_pbkdf.Key(passphrase, []byte(opts.Salt), int(opts.Rounds), 32+16)
-		if err != nil {
-			return nil, err
-		}
-		key, iv := k[:32], k[32:]
-
-		c, err := aes.NewCipher(key)
-		if err != nil {
-			return nil, err
-		}
-		switch cipherName {
-		case "aes256-ctr":
-			ctr := cipher.NewCTR(c, iv)
-			ctr.XORKeyStream(privKeyBlock, privKeyBlock)
-		case "aes256-cbc":
+		if spec, ok := openSSHBlockCiphers[cipherName]; ok {
+			if len(rest) != 0 {
+				return nil, errors.New("ssh: invalid openssh private key")
+			}
+			k, err := bcrypt_pbkdf.Key(passphrase, []byte(opts.Salt), int(opts.Rounds), spec.keySize+spec.ivSize)
+			if err != nil {
+				return nil, err
+			}
+			c, err := spec.newCipher(k[:spec.keySize])
+			if err != nil {
+				return nil, err
+			}
+			out := slices.Clone(privKeyBlock)
+			iv := k[spec.keySize:]
+			if spec.ctr {
+				cipher.NewCTR(c, iv).XORKeyStream(out, privKeyBlock)
+				return out, nil
+			}
 			if len(privKeyBlock)%c.BlockSize() != 0 {
 				return nil, fmt.Errorf("ssh: invalid encrypted private key length, not a multiple of the block size")
 			}
-			cbc := cipher.NewCBCDecrypter(c, iv)
-			cbc.CryptBlocks(privKeyBlock, privKeyBlock)
-		default:
-			return nil, fmt.Errorf("ssh: unknown cipher %q, only supports %q or %q", cipherName, "aes256-ctr", "aes256-cbc")
+			cipher.NewCBCDecrypter(c, iv).CryptBlocks(out, privKeyBlock)
+			return out, nil
 		}
 
-		return privKeyBlock, nil
+		switch cipherName {
+		case "aes128-gcm@openssh.com", "aes256-gcm@openssh.com":
+			keySize := 16
+			if cipherName == "aes256-gcm@openssh.com" {
+				keySize = 32
+			}
+			const gcmNonceSize, gcmTagSize = 12, 16
+			if len(rest) != gcmTagSize {
+				return nil, errors.New("ssh: invalid encrypted private key authentication tag length")
+			}
+			k, err := bcrypt_pbkdf.Key(passphrase, []byte(opts.Salt), int(opts.Rounds), keySize+gcmNonceSize)
+			if err != nil {
+				return nil, err
+			}
+			c, err := aes.NewCipher(k[:keySize])
+			if err != nil {
+				return nil, err
+			}
+			gcm, err := cipher.NewGCM(c)
+			if err != nil {
+				return nil, err
+			}
+			ctTag := make([]byte, len(privKeyBlock)+len(rest))
+			copy(ctTag, privKeyBlock)
+			copy(ctTag[len(privKeyBlock):], rest)
+			pt, err := gcm.Open(nil, k[keySize:], ctTag, nil)
+			if err != nil {
+				return nil, x509.IncorrectPasswordError
+			}
+			return pt, nil
+
+		case "chacha20-poly1305@openssh.com":
+			if len(rest) != poly1305.TagSize {
+				return nil, errors.New("ssh: invalid encrypted private key authentication tag length")
+			}
+			k, err := bcrypt_pbkdf.Key(passphrase, []byte(opts.Salt), int(opts.Rounds), 64)
+			if err != nil {
+				return nil, err
+			}
+			var nonce [12]byte
+			s, err := chacha20.NewUnauthenticatedCipher(k[:32], nonce[:])
+			if err != nil {
+				return nil, err
+			}
+			var polyKey [32]byte
+			s.XORKeyStream(polyKey[:], polyKey[:])
+			s.SetCounter(1)
+			var mac [poly1305.TagSize]byte
+			poly1305.Sum(&mac, privKeyBlock, &polyKey)
+			if subtle.ConstantTimeCompare(mac[:], rest) != 1 {
+				return nil, x509.IncorrectPasswordError
+			}
+			pt := make([]byte, len(privKeyBlock))
+			s.XORKeyStream(pt, privKeyBlock)
+			return pt, nil
+
+		default:
+			return nil, fmt.Errorf("ssh: unknown cipher %q", cipherName)
+		}
 	}
 }
 
@@ -1381,7 +1482,7 @@ func passphraseProtectedOpenSSHMarshaler(passphrase []byte) openSSHEncryptFunc {
 
 const privateKeyAuthMagic = "openssh-key-v1\x00"
 
-type openSSHDecryptFunc func(CipherName, KdfName, KdfOpts string, PrivKeyBlock []byte) ([]byte, error)
+type openSSHDecryptFunc func(CipherName, KdfName, KdfOpts string, PrivKeyBlock, Rest []byte) ([]byte, error)
 type openSSHEncryptFunc func(PrivKeyBlock []byte) (ProtectedKeyBlock []byte, cipherName, kdfName, kdfOptions string, err error)
 
 type openSSHEncryptedPrivateKey struct {
@@ -1447,12 +1548,12 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		return nil, errors.New("ssh: multi-key files are not supported")
 	}
 
-	privKeyBlock, err := decrypt(w.CipherName, w.KdfName, w.KdfOpts, w.PrivKeyBlock)
+	privKeyBlock, err := decrypt(w.CipherName, w.KdfName, w.KdfOpts, w.PrivKeyBlock, w.Rest)
 	if err != nil {
 		if err, ok := err.(*PassphraseMissingError); ok {
 			pub, errPub := ParsePublicKey(w.PubKey)
 			if errPub != nil {
-				return nil, fmt.Errorf("ssh: failed to parse embedded public key: %v", errPub)
+				return nil, fmt.Errorf("ssh: failed to parse embedded public key: %w", errPub)
 			}
 			err.PublicKey = pub
 		}
@@ -1573,6 +1674,8 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 			},
 			D: key.D,
 		}, nil
+	case KeyAlgoMLDSA44Ed25519:
+		return parseOpenSSHCompositePrivateKey(pk1.Keytype, pk1.Rest)
 	default:
 		return nil, errors.New("ssh: unhandled key type")
 	}
@@ -1684,6 +1787,14 @@ func marshalOpenSSHPrivateKey(key crypto.PrivateKey, comment string, encrypt ope
 		}
 		pk1.Keytype = keyType
 		pk1.Rest = Marshal(key)
+	case *CompositePrivateKey:
+		keyType, pubKey, rest, err := marshalOpenSSHCompositePrivateKey(k, comment)
+		if err != nil {
+			return nil, err
+		}
+		w.PubKey = pubKey
+		pk1.Keytype = keyType
+		pk1.Rest = rest
 	default:
 		return nil, fmt.Errorf("ssh: unsupported key type %T", k)
 	}

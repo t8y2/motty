@@ -74,7 +74,12 @@ type AISettingsMessages struct {
 	CLIFormDescription       string
 	CLIDefaultModel          string
 	CLIModelsNote            string
+	CLIModelsUnsupported     string
+	CLIModelsFetchedFmt      string
+	CLIErrModels             string
 	CLIModelsCheck           string
+	CodexModelsRefresh       string
+	CodexModelsUnavailable   string
 
 	CLIAuthTitle      string
 	CLIAuthLogin      string
@@ -228,11 +233,14 @@ type AISettingsMessages struct {
 	RiskHigh                string
 	MaxSteps                string
 	MaxStepsDesc            string
+	TargetLimit             string
+	TargetLimitDesc         string
 	ContextLines            string
 	ContextLinesDesc        string
 	ContextOff              string
 	AttachmentTextLimit     string
 	AttachmentTextLimitDesc string
+	SendKey                 string
 	Redact                  string
 	RedactDesc              string
 	History                 string
@@ -250,6 +258,11 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
+	MCPPort            string
+	MCPPortDesc        string
+	MCPPortAutomatic   string
+	MCPPortInvalid     string
+	MCPListenFailedFmt string
 	MCPMode            string
 	MCPModeDesc        string
 	MCPModeObserve     string
@@ -269,6 +282,7 @@ type AISettingsMessages struct {
 	MCPConfigDesc      string
 	MCPCopyURL         string
 	MCPCopyToken       string
+	MCPAntigravityHint string
 	MCPClaudeHint      string
 	MCPCursorHint      string
 	MCPCodexHint       string

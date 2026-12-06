@@ -5,11 +5,11 @@
 click id:shell/window-settings
 wait 300
 click id:settings-search/settings-search
-type 启动后命令
+type Shell 启动
 wait 200
 click id:settings-search/settings-result/#0
 wait 300
-# 设置页一行“启动后命令”打开对话框，编辑默认 Shell 的命令。
+# 设置页一行“Shell 启动”打开对话框，编辑默认 Shell 的命令。
 click id:settings/settings-local-startup-open
 wait 300
 click id:settings/local-startup-field

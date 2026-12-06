@@ -84,7 +84,7 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 		return "", errors.New("local_path must be absolute")
 	}
 	local = filepath.Clean(local)
-	for _, allowed := range b.transferRoots {
+	for _, allowed := range b.currentAccess().roots {
 		relative, err := filepath.Rel(allowed.configured, local)
 		if err != nil || relative != "." && !filepath.IsLocal(relative) {
 			relative, err = filepath.Rel(allowed.resolved, local)
@@ -121,15 +121,26 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 		}
 		return local, nil
 	}
-	return "", errors.New("local_path is outside the configured --transfer-root directories")
+	return "", errors.New("local_path is outside the directories allowed for transfers")
 }
 
 func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArgs, upload bool) (gate.Transfer, error) {
+	if !args.Wait {
+		return b.queueTransfer(ctx, args, upload, nil)
+	}
+	settled := make(chan gate.Transfer, 1)
+	if _, err := b.queueTransfer(ctx, args, upload, settled); err != nil {
+		return gate.Transfer{}, err
+	}
+	return <-settled, nil
+}
+
+func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArgs, upload bool, settled chan<- gate.Transfer) (gate.Transfer, error) {
 	if err := ctx.Err(); err != nil {
 		return gate.Transfer{}, err
 	}
-	if !b.allowWrites || len(b.transferRoots) == 0 {
-		return gate.Transfer{}, errors.New("transfers require full access and at least one --transfer-root")
+	if access := b.currentAccess(); !access.writes() || len(access.roots) == 0 {
+		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
 	}
 	host, err := b.resolve(args.Session)
 	if err != nil {
@@ -147,6 +158,11 @@ func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArg
 	// resolve read a snapshot; a close since then must refuse the transfer.
 	if !(*b.permitted.Load())[host.CatalogID] {
 		return gate.Transfer{}, errAgentNoHost
+	}
+	// So must a level lowered or a folder removed since the check above: the
+	// sweep that cancels transfers has already run.
+	if access := b.currentAccess(); !access.writes() || !withinTransferRoots(args.LocalPath, access.roots) {
+		return gate.Transfer{}, errAgentLowered
 	}
 	active, oldestDone := 0, -1
 	for index, task := range b.transfers {
@@ -194,6 +210,12 @@ func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArg
 	go func() {
 		defer b.transferGroup.Done()
 		defer cancel()
+		if settled != nil {
+			// A queued transfer outlives its reply. A waiting call owns its
+			// transfer until it settles, including cancellation and timeout.
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+		}
 		err := b.runTransfer(taskCtx, task, host, args, upload)
 		task.mu.Lock()
 		if task.value.State != "completed" {
@@ -221,6 +243,9 @@ func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArg
 		}
 		task.mu.Lock()
 		task.done = true
+		if settled != nil {
+			settled <- task.value
+		}
 		task.mu.Unlock()
 	}()
 	return value, nil
@@ -259,9 +284,12 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	protocol := "sftp"
 	if sftpclient.IsSCP(remote) {
 		protocol = "scp"
-		if args.Existing == "resume" {
-			return errors.New("SCP does not support resume; choose fail or replace explicitly")
-		}
+	}
+	if sftpclient.IsDevice(remote) {
+		protocol = "adb"
+	}
+	if sftpclient.IsSCP(remote) && args.Existing == "resume" {
+		return errors.New("SCP does not support resume; choose fail or replace explicitly")
 	}
 	// Re-check the path once the connection is up: the local tree may have
 	// changed while dialing. The result is what the worker is given, so the
@@ -342,7 +370,7 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	values := []gate.Transfer{}
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if id == "" || id == task.value.ID {
+		if (id == "" || id == task.value.ID) && b.readableHostHistory(task.value.Session) {
 			task.updateLocked()
 			value := task.value
 			if value.CancelRequested && task.workingLocked() {
@@ -362,14 +390,14 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 	if err := ctx.Err(); err != nil {
 		return gate.Transfer{}, err
 	}
-	if !b.allowWrites {
+	if !b.currentAccess().writes() {
 		return gate.Transfer{}, errAgentNotOffered
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.value.ID != id {
+		if task.value.ID != id || !b.readableHostHistory(task.value.Session) {
 			task.mu.Unlock()
 			continue
 		}

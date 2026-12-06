@@ -301,6 +301,9 @@ func TestSFTPSearchReadsTheTreeOnceWhateverTheQueryBecomes(t *testing.T) {
 	if view.sftpFolder.search == other {
 		t.Fatal("a search of another folder was kept")
 	}
+	// The query stayed with the folder it was typed in (#1827); typing one here
+	// reads this folder's tree.
+	replaceSFTPFilter(t, state, session, false, "guide")
 	search = view.sftpFolder.search
 	state.closeSFTP(session)
 	if search == nil || view.sftpFolder.search != nil {

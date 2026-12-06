@@ -121,6 +121,13 @@ func InspectData(name string, data []byte) (Info, error) {
 		info.Encrypted = true
 		return info, nil
 	}
+	if block := encryptedPEM(data); block != nil {
+		if _, err := parsePEMCipher(block); err != nil {
+			return Info{}, fmt.Errorf("inspect SSH private key: %w", err)
+		}
+		info.Encrypted = true
+		return info, nil
+	}
 	if public, encrypted, err := openSSHPublicKey(data); err == nil && public != nil && IsSecurityKey(public) {
 		// A security key's public half is in the clear even when the private
 		// half is passphrase-protected, so the key can be named before the
@@ -147,9 +154,14 @@ func InspectData(name string, data []byte) (Info, error) {
 }
 
 func (info *Info) describe(public ssh.PublicKey) {
-	info.Algorithm = public.Type()
-	info.Fingerprint = ssh.FingerprintSHA256(public)
-	info.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
+	info.Algorithm, info.Fingerprint, info.PublicKey = DescribePublic(public)
+}
+
+// DescribePublic is the display metadata of a public key: its algorithm, its
+// SHA256 fingerprint and its authorized_keys line. It is for a key that was
+// opened elsewhere, such as one a saved passphrase unlocked.
+func DescribePublic(public ssh.PublicKey) (algorithm, fingerprint, authorizedKey string) {
+	return public.Type(), ssh.FingerprintSHA256(public), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
 }
 
 // openSSHPublicKey reads the public half of an OpenSSH private-key container
@@ -217,6 +229,9 @@ func Parse(data, passphrase []byte) (ssh.Signer, error) {
 	}
 	if block := encryptedPKCS8(data); block != nil {
 		return loadEncryptedPKCS8(block, passphrase)
+	}
+	if block := encryptedPEM(data); block != nil {
+		return loadEncryptedPEM(block, passphrase)
 	}
 	if public, _, err := openSSHPublicKey(data); err == nil && public != nil && IsSecurityKey(public) {
 		return nil, &SecurityKeyError{PublicKey: public}

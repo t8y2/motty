@@ -227,7 +227,7 @@ func TestEscapeCancelsADragAndNothingChanges(t *testing.T) {
 
 func TestACrowdedTabCannotBeDockedPastTheLimit(t *testing.T) {
 	state, ids := threeTabs(t)
-	for state.deck.CanDock(ids[2], ids[0]) && len(state.deck.Panes(ids[2], nil)) < layoutcore.MaxPanes-1 {
+	for state.deck.CanDock(ids[2], ids[0]) && len(state.deck.Panes(ids[2], nil)) < state.deck.PaneLimit()-1 {
 		if _, err := state.deck.Split(ids[2], state.deck.Panes(ids[2], nil)[0].ID, layoutcore.Horizontal); err != nil {
 			t.Fatal(err)
 		}

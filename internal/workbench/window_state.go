@@ -3,6 +3,7 @@ package workbench
 import (
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -27,6 +28,13 @@ type windowChrome struct {
 	fullscreen        bool
 	fullscreenSession uint32
 	setFullscreen     func(bool) error
+	// monitors lists this computer's displays and setFullscreenAll makes the
+	// window cover all of them, nil where the window cannot. spanMonitors are
+	// the displays the fullscreen window was asked to cover, empty when it
+	// covers one.
+	monitors         func() ([]app.Monitor, error)
+	setFullscreenAll func(bool) error
+	spanMonitors     []app.Monitor
 }
 
 // WindowVisible reports whether the desktop shows this window. A window that

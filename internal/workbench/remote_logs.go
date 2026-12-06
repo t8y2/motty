@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"motty/internal/configstore"
+	"motty/internal/highlight"
 	"motty/internal/sshconn"
 
 	"github.com/vivaui/viva/gfx"
@@ -185,10 +186,19 @@ type remoteLogView struct {
 	wrapCols     int
 	wrap         []remoteLogLineWrap
 	selection    ui.TextSelection
+	keywordRules *highlight.Set
+	keywordLines []remoteLogKeywords
 	// textOrigin and cellWidth are the text's last painted origin and cell
 	// width; a pointer press is mapped to a byte offset through them.
 	textOrigin gfx.Point
 	cellWidth  float32
+}
+
+// remoteLogKeywords caches a visible logical line's byte colors across paints.
+type remoteLogKeywords struct {
+	line    string
+	marks   []highlight.Color
+	matched bool
 }
 
 // remoteLogRow is one painted row of a line: the line's index in snapshot.lines

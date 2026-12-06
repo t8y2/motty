@@ -17,7 +17,6 @@ var (
 	hitToolbarDisableAll      = tree.ID(toolbarSettingsHits, "disable-all")
 	hitToolbarReset           = tree.ID(toolbarSettingsHits, "reset")
 	hitToolbarToggles         = tree.Sub(toolbarSettingsHits, tree.Name("toggle"))
-	hitToolbarPositions       = tree.Sub(toolbarSettingsHits, tree.Name("position"))
 	hitToolbarHandles         = tree.Sub(toolbarSettingsHits, tree.Name("handle"))
 )
 
@@ -35,9 +34,15 @@ type toolbarSettingsUI struct {
 	// body and footer declare the dialog's parts, and current is the C they
 	// declare with. They are made once, when the editor opens, so a paint does
 	// not allocate them again; current is only read while the page declares.
-	body, footer   func()
-	current        ui.C
-	rowDecl        func(ui.ListRow)
+	body, footer func()
+	current      ui.C
+	rowDecl      func(ui.ListRow)
+	// zones holds each entry's dock zone for its Select to write, and zoneLabel
+	// names a zone. A Select keeps its open list by the address of its value, so
+	// every entry has a value of its own that outlives a paint, and the label
+	// func is made once so a row's paint does not allocate one.
+	zones          []toolbarDockZone
+	zoneLabel      func(toolbarDockZone) string
 	bodyWidth      float32
 	controlsHeight float32
 	bodyHeight     float32
@@ -117,6 +122,8 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor.body = func() { state.declareToolbarSettingsBody(editor.current) }
 	editor.footer = func() { state.declareToolbarSettingsFooter(editor.current) }
 	editor.rowDecl = state.declareToolbarEntry
+	editor.zoneLabel = state.toolbarDockZoneLabel
+	editor.zones = make([]toolbarDockZone, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
 	editor.rows.Key = func(i int) int { return toolbarEntryIndex(group, state.toolbars.entries(group)[i].Key) }
 	editor.rows.Label = func(i int) string {
 		spec, _ := toolbarSpecFor(group, state.toolbars.entries(group)[i].Key)
@@ -140,30 +147,13 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 		if editor.group == toolbarTerminal {
 			state.terminalToolbarSize = terminalToolbarSmall
 		}
-	case id.Scope() == hitToolbarPositions && editor.group <= toolbarTerminal:
-		index := item(id)
-		for _, spec := range toolbarCatalog[editor.group] {
-			if toolbarEntryIndex(editor.group, spec.key) != index {
-				continue
-			}
-			zone := state.toolbarDockZoneFor(editor.group, spec.key)
-			next := toolbarDockSideTop
-			if zone == toolbarDockSideTop {
-				next = toolbarDockSideBottom
-			} else if zone == toolbarDockSideBottom {
-				next = toolbarDockBottom
-			} else if zone == toolbarDockBottom {
-				next = toolbarDockBottomRight
-			} else if zone == toolbarDockBottomRight {
-				next = toolbarDockLeftTop
-			} else if zone == toolbarDockLeftTop {
-				next = toolbarDockLeftBottom
-			} else if zone == toolbarDockLeftBottom {
-				next = toolbarDockTop
-			}
-			state.moveToolbarDockTool(spec.id, next, gfx.ID{})
-			return
+		if editor.group == toolbarWindow {
+			state.rdpFloatingHosts = false
 		}
+	case id == hitSettingsRDPFloatingHosts && editor.group == toolbarWindow:
+		state.rdpFloatingHosts = !state.rdpFloatingHosts
+		state.panelDockChanged()
+		return
 	case id == hitToolbarEnableAll || id == hitToolbarDisableAll:
 		entries := state.toolbars.customize(editor.group)
 		for i := range entries {
@@ -287,6 +277,8 @@ func (state *State) declareToolbarSettings(c ui.C) {
 	editor.controlsHeight = 0
 	if editor.group == toolbarTerminal {
 		editor.controlsHeight = 48
+	} else if editor.group == toolbarWindow {
+		editor.controlsHeight = 68
 	}
 	viewport := dialogViewport(c)
 	bodyHeight := min(listHeight+editor.controlsHeight, max(viewport.Height-250, 96))
@@ -311,11 +303,24 @@ func (state *State) declareToolbarSettingsBody(c ui.C) {
 			ui.Row(c).Height(editor.controlsHeight).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
 				state.declareToolbarSize(c, editor.bodyWidth)
 			})
+		} else if editor.group == toolbarWindow {
+			state.declareFloatingHostsSetting(c, editor.controlsHeight)
 		}
 		entries := state.toolbars.entries(editor.group)
 		editor.list = ui.List(c, &editor.rows, len(entries), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.toolbarGroupName(editor.group))
+	})
+}
+
+func (state *State) declareFloatingHostsSetting(c ui.C, height float32) {
+	m, theme := state.messages.HostsPanel, c.Theme()
+	ui.Row(c).FillWidth().Height(height).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
+			ui.Paragraph(c, m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
+		})
+		ui.Switch(c, state.pageFlag(state.rdpFloatingHosts), "").Hit(hitSettingsRDPFloatingHosts, m.FloatRDP).Shrink(0)
 	})
 }
 
@@ -354,8 +359,7 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 				ui.Icon(c, lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
 				ui.Text(c, label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
 				if editor.group <= toolbarTerminal {
-					zone := state.toolbarDockZoneLabel(state.toolbarDockZoneFor(editor.group, entry.Key))
-					ui.Button(c, zone).Hit(hitToolbarPositions.At(index), zone).Outline().Shrink(0)
+					state.declareToolbarEntryZone(c, spec, label, index)
 				}
 				checked := entry.Enabled
 				if editor.group == toolbarTerminal && entry.Key == "latency" {
@@ -366,4 +370,27 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 			})
 		})
 	})
+}
+
+// toolbarZoneChoices are the zones an entry's dropdown offers, grouped by the
+// edge they lie along.
+var toolbarZoneChoices = [...]toolbarDockZone{
+	toolbarDockTop,
+	toolbarDockLeftTop, toolbarDockLeftBottom,
+	toolbarDockSideTop, toolbarDockSideBottom,
+	toolbarDockBottom, toolbarDockBottomRight,
+}
+
+// declareToolbarEntryZone declares the dropdown that places one entry. The
+// entry keeps its row in the list, so what the reader just moved stays where
+// they are looking (#1854).
+func (state *State) declareToolbarEntryZone(c ui.C, spec toolbarSpec, label string, index int) {
+	editor := &state.toolbarEditor
+	// index counts the entries of the groups before this one, so it is unique.
+	zone := &editor.zones[index]
+	*zone = state.toolbarDockZoneFor(editor.group, spec.key)
+	if ui.Select(c, zone, toolbarZoneChoices[:], editor.zoneLabel).Small().Width(150).Shrink(0).Label(label).Changed() {
+		target := *zone
+		c.After(func() { state.moveToolbarDockTool(spec.id, target, gfx.ID{}, false) })
+	}
 }

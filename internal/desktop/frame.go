@@ -35,6 +35,14 @@ func (frame *Frame) Size() (width, height int) {
 	return frame.width, frame.height
 }
 
+// Snapshot implements Session.Snapshot.
+func (frame *Frame) Snapshot(dst []byte) ([]byte, int, int) {
+	frame.mu.Lock()
+	defer frame.mu.Unlock()
+	dst = append(dst[:0], frame.pix...)
+	return dst, frame.width, frame.height
+}
+
 // Resize makes the picture width x height, black, and marks all of it changed.
 func (frame *Frame) Resize(width, height int) {
 	frame.mu.Lock()

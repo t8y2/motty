@@ -119,7 +119,7 @@ func TestTerminalInputProtectionLeavesLiteralAndUnknownInputUntouched(t *testing
 			case "control-text":
 				value = "\x1b[0m\u3000"
 			case "broadcast":
-				state.broadcast = state.deck.ActiveWorkspace()
+				state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
 			case "raw-keyboard":
 				shell.say("\x1b[>1u")
 				state.Wake()
@@ -158,7 +158,7 @@ func TestTerminalInputConfirmationCannotOutliveOwnerOrPrompt(t *testing.T) {
 			case "section":
 				state.activeSection = sectionHosts
 			case "broadcast":
-				state.broadcast = state.deck.ActiveWorkspace()
+				state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
 			case "overlay":
 				state.transfers.open = true
 			}
@@ -183,7 +183,7 @@ func TestTerminalLocaleRepairRequiresConfirmedCurrentIdlePrompt(t *testing.T) {
 			if mode == "already-typing" {
 				state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "tail "})
 			} else if mode == "broadcast" {
-				state.broadcast = state.deck.ActiveWorkspace()
+				state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
 			}
 			state.Click(hitInputLocaleFix)
 			if mode == "typed-after-dialog" {

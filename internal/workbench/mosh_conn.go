@@ -8,20 +8,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"motty/internal/buildinfo"
 	"motty/internal/i18n"
 	"motty/internal/mosh"
-	"motty/internal/sftpclient"
-	"motty/internal/sshconn"
+	"motty/internal/termsize"
 )
 
-// A mosh host is an SSH host whose terminal runs over mosh. The SSH
-// connection authenticates the user and starts mosh-server; once the client has
-// the key, that connection is closed and the terminal is carried over UDP. The
-// session therefore has no SSH server: file, forwarding, monitoring, command
-// and shell-integration features are unavailable (see Session.hasServer).
+// A mosh host is an SSH host whose terminal runs over mosh: the SSH connection
+// authenticates the user and starts mosh-server, and the terminal is then carried
+// over UDP (see bootConn).
 
 // moshConnectLine is what mosh-server prints once it has a key and a UDP port.
 // A login banner may surround it, so only the line itself is accepted.
@@ -36,177 +33,31 @@ var moshLocaleName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]*$`)
 // keeps retrying; this is information, not a failure.
 const moshPendingNotice = 5 * time.Second
 
-// moshConn is a Connection whose terminal transport is mosh. It forwards the
-// SSH bootstrap's prompts and progress until the user is authenticated, starts
-// mosh-server, then reports its own connected state and never exposes the SSH
-// link again.
+// moshConn is what starting mosh-server needs from the bootstrap: the commands
+// it runs over the authenticated connection, and where the client starts.
 type moshConn struct {
 	host     Host
 	messages i18n.ToolsMessages
 	notify   func()
-	timeout  time.Duration
-	// cols and rows are the terminal size the session starts from: the size of
-	// the screen it is about to get. Mosh governs the remote terminal's size
-	// from the client, so both ends must start from the same one.
+	inner    Connection
+	// cols and rows are the terminal size the session starts from. Mosh governs
+	// the remote terminal's size from the client, so both ends must start from
+	// the same one.
 	cols, rows int
-
-	ctx    context.Context
-	cancel context.CancelFunc
-
-	mu            sync.Mutex
-	status        sshconn.Status
-	inner         Connection
-	client        *mosh.Client
-	bootstrapping bool
-	shell         *moshShell
 }
 
-func (state *State) newMoshConn(session *Session, host Host, config sshconn.Config) *moshConn {
-	ctx, cancel := context.WithCancel(context.Background())
-	timeout := state.connectionTimeout
-	if timeout <= 0 {
-		timeout = 20 * time.Second
-	}
-	cols, rows := 80, 24
-	if session.term != nil {
-		cols, rows = session.term.screen.Size()
-	} else if geometry := state.layoutForSession(session.ID); geometry.cols > 0 && geometry.rows > 0 {
-		cols, rows = geometry.cols, geometry.rows
-	}
-	conn := &moshConn{
-		host:     host,
-		messages: state.messages.Tools,
-		notify:   state.notifyFor(session),
-		timeout:  timeout,
-		cols:     cols,
-		rows:     rows,
-		ctx:      ctx,
-		cancel:   cancel,
-		status:   sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting},
-	}
-	if state.options.Dial != nil {
-		conn.inner = state.options.Dial(config)
-	}
-	if conn.inner == nil {
-		conn.status.Phase = sshconn.PhaseFailed
-		conn.status.Err = fmt.Errorf(state.messages.Tools.MoshBootstrapFailedFmt, "no SSH connection")
-	}
-	return conn
-}
-
-// Status returns the SSH bootstrap's status until the user is authenticated.
-// The bootstrap's Connected state is deliberately not reported: mosh is not
-// ready yet, and a Connected status would start the SSH-only features this
-// session cannot have. Once mosh is ready, its own status is the session's.
-func (conn *moshConn) Status() sshconn.Status {
-	conn.mu.Lock()
-	if conn.inner == nil || conn.status.Phase == sshconn.PhaseConnected ||
-		conn.status.Phase == sshconn.PhaseFailed || conn.status.Phase == sshconn.PhaseClosed {
-		status := conn.status
-		conn.mu.Unlock()
-		return status
-	}
-	if conn.bootstrapping {
-		inner := conn.inner
-		conn.mu.Unlock()
-		// The SSH connection may still be refining what it knows, such as the
-		// host's system after its probe. Adopt that while mosh starts; the
-		// bootstrap copies the final value again when it takes over.
-		latest := inner.Status()
-		conn.mu.Lock()
-		if conn.status.Phase == sshconn.PhaseConnecting &&
-			(latest.System != conn.status.System || latest.SystemProvisional != conn.status.SystemProvisional) {
-			conn.status.System, conn.status.SystemProvisional = latest.System, latest.SystemProvisional
-			conn.status.Version++
-		}
-		status := conn.status
-		conn.mu.Unlock()
-		return status
-	}
-	inner := conn.inner
-	conn.mu.Unlock()
-
-	status := inner.Status()
-	switch status.Phase {
-	case sshconn.PhaseConnected:
-		start := false
-		conn.mu.Lock()
-		if !conn.bootstrapping {
-			start = true
-			conn.bootstrapping = true
-			conn.status = status
-			conn.status.Version++
-			conn.status.Phase = sshconn.PhaseConnecting
-			conn.status.Err = nil
-			conn.status.Method = "mosh"
-			// The SSH identification string stops describing what the tab is
-			// doing once mosh takes over. The system it named was already
-			// adopted from the same status.
-			conn.status.ServerVersion = ""
-		}
-		result := conn.status
-		conn.mu.Unlock()
-		if start {
-			go conn.bootstrap()
-		}
-		return result
-	case sshconn.PhaseFailed, sshconn.PhaseClosed:
-		conn.mu.Lock()
-		conn.status = status
-		conn.mu.Unlock()
-		return status
-	default:
-		return status
-	}
-}
-
-// bootstrap runs once, off the window's thread: find a UTF-8 locale, start
-// mosh-server over the authenticated SSH connection, then open the datagram
-// socket the client speaks over.
-func (conn *moshConn) bootstrap() {
-	ctx, cancel := context.WithTimeout(conn.ctx, conn.timeout)
-	defer cancel()
-
+// launchMosh starts mosh-server over the authenticated connection and opens the
+// datagram socket the client speaks over.
+func launchMosh(ctx context.Context, boot *bootConn) (bootSession, error) {
+	conn := &moshConn{host: boot.host, messages: boot.messages, notify: boot.notify, inner: boot.muLockedInner(), cols: boot.cols, rows: boot.rows}
 	client, err := conn.startClient(ctx)
 	if err != nil {
-		conn.fail(err)
-		return
+		return nil, err
 	}
-	if conn.ctx.Err() != nil {
-		// The tab was closed while the bootstrap was running; nobody is
-		// waiting for this client.
-		client.Close()
-		return
-	}
-
-	conn.mu.Lock()
-	conn.client = client
-	// The SSH probe may have learned the host's system after the Connected
-	// status this connection copied; take its latest answer before the SSH
-	// connection goes away.
-	if conn.inner != nil {
-		latest := conn.inner.Status()
-		conn.status.System, conn.status.SystemProvisional = latest.System, latest.SystemProvisional
-	}
-	conn.status.Version++
-	conn.status.Phase = sshconn.PhaseConnected
-	conn.status.Method = "mosh"
-	conn.status.Err = nil
-	// The SSH connection is gone; its identification string must not make the
-	// tab's page say the SSH session is what is connected.
-	conn.status.ServerVersion = ""
-	conn.mu.Unlock()
-	if conn.notify != nil {
-		conn.notify()
-	}
-
-	// The bootstrap SSH connection has done its work. Closing it must not end
-	// the session; Status no longer reads it once mosh is ready.
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.Cancel()
-	}
-	go conn.watch(client)
+	return moshSession{client}, nil
 }
+
+func (conn *moshConn) muLockedInner() Connection { return conn.inner }
 
 func (conn *moshConn) startClient(ctx context.Context) (*mosh.Client, error) {
 	locale, localeKnown := conn.utf8Locale(ctx)
@@ -265,8 +116,11 @@ func (conn *moshConn) startServer(ctx context.Context, locale string) (int, stri
 		return 0, "", errMoshLocale
 	}
 	// mosh-server carries the client's terminal environment beside the locale:
-	// the remote shell is this terminal, so it draws the same 24-bit color.
-	command := "mosh-server new -c 256 -l LANG=" + locale + " -l LC_ALL=" + locale + " -l COLORTERM=truecolor"
+	// the remote shell is this terminal, so it draws the same 24-bit color and
+	// answers to the same TERM_PROGRAM.
+	command := "mosh-server new -c 256 -l LANG=" + locale + " -l LC_ALL=" + locale +
+		" -l COLORTERM=truecolor -l TERM_PROGRAM=" + buildinfo.TerminalProgram +
+		" -l TERM_PROGRAM_VERSION=" + buildinfo.Version
 	result, err := conn.inner.Exec(ctx, command, 256<<10)
 	if err != nil {
 		return 0, "", fmt.Errorf(conn.messages.MoshBootstrapFailedFmt, err)
@@ -393,157 +247,11 @@ func (conn *moshConn) serverAddress(ctx context.Context, port int) (*net.UDPAddr
 	return &net.UDPAddr{IP: chosen, Port: port}, nil
 }
 
-// watch reports the end of the mosh session as the connection's end, so the
-// session status and any SSH-face features agree that it is over.
-func (conn *moshConn) watch(client *mosh.Client) {
-	select {
-	case <-client.Done():
-	case <-conn.ctx.Done():
-		return
-	}
-	conn.mu.Lock()
-	if conn.status.Phase != sshconn.PhaseClosed {
-		conn.status.Version++
-		conn.status.Phase = sshconn.PhaseClosed
-		conn.status.Err = client.Err()
-	}
-	conn.mu.Unlock()
-	if conn.notify != nil {
-		conn.notify()
-	}
-}
+// moshSession is the mosh client as the terminal transport of a bootConn.
+type moshSession struct{ *mosh.Client }
 
-func (conn *moshConn) fail(err error) {
-	if conn.ctx.Err() != nil {
-		return // cancelled; the session is not waiting for a result
-	}
-	conn.mu.Lock()
-	conn.status.Version++
-	conn.status.Phase = sshconn.PhaseFailed
-	conn.status.Err = err
-	conn.status.ServerVersion = ""
-	conn.mu.Unlock()
-	if conn.inner != nil {
-		conn.inner.Cancel()
-	}
-	if conn.notify != nil {
-		conn.notify()
-	}
-}
-
-func (conn *moshConn) muLockedInner() Connection {
-	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	return conn.inner
-}
-
-// The prompt methods belong to the SSH bootstrap. After mosh is ready there is
-// nothing to answer.
-func (conn *moshConn) TrustHostKey(save bool) {
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.TrustHostKey(save)
-	}
-}
-func (conn *moshConn) RejectHostKey() {
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.RejectHostKey()
-	}
-}
-func (conn *moshConn) SubmitPassword(password string) {
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.SubmitPassword(password)
-	}
-}
-func (conn *moshConn) SubmitAnswers(answers []string) {
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.SubmitAnswers(answers)
-	}
-}
-func (conn *moshConn) SubmitKeyPassphrase(passphrase string) {
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.SubmitKeyPassphrase(passphrase)
-	}
-}
-func (conn *moshConn) SkipIdentity() {
-	if inner := conn.muLockedInner(); inner != nil {
-		inner.SkipIdentity()
-	}
-}
-
-// Cancel ends the session: the shutdown handshake goes to mosh-server, and the
-// bootstrap connection, if it is still up, is cancelled too.
-func (conn *moshConn) Cancel() {
-	conn.cancel()
-	conn.mu.Lock()
-	client, inner, shell := conn.client, conn.inner, conn.shell
-	conn.client = nil
-	conn.shell = nil
-	if conn.status.Phase != sshconn.PhaseClosed {
-		conn.status.Version++
-		conn.status.Phase = sshconn.PhaseClosed
-	}
-	conn.mu.Unlock()
-	if shell != nil {
-		shell.Close()
-	}
-	if client != nil {
-		client.Close()
-	}
-	if inner != nil {
-		inner.Cancel()
-	}
-}
-
-// OpenShell hands the mosh terminal to the workbench at its size.
-func (conn *moshConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
-	conn.mu.Lock()
-	client := conn.client
-	conn.mu.Unlock()
-	if client == nil {
-		return nil, fmt.Errorf(conn.messages.MoshBootstrapFailedFmt, "mosh client is not ready")
-	}
-	shell := newMoshShell(client, conn.notify, conn.messages)
-	shell.Resize(config.Size())
-	conn.mu.Lock()
-	conn.shell = shell
-	conn.mu.Unlock()
-	return shell, nil
-}
-
-func (conn *moshConn) OpenSFTP() (sftpclient.Remote, error) { return nil, errNoServer }
-
-func (conn *moshConn) DialContext(context.Context, string, string) (net.Conn, error) {
-	return nil, errNoServer
-}
-
-func (conn *moshConn) DialShellContext(context.Context, string, string) (net.Conn, error) {
-	return nil, errNoServer
-}
-
-func (conn *moshConn) Listen(string, string) (net.Listener, error) { return nil, errNoServer }
-
-func (conn *moshConn) ListenContext(context.Context, string, string, func(net.Listener) error) (net.Listener, error) {
-	return nil, errNoServer
-}
-
-func (conn *moshConn) RunCommand(context.Context, string, int) ([]byte, error) {
-	return nil, errNoServer
-}
-
-func (conn *moshConn) Exec(context.Context, string, int) (sshconn.ExecResult, error) {
-	return sshconn.ExecResult{}, errNoServer
-}
-
-func (conn *moshConn) StreamCommand(context.Context, string, int, func([]byte) bool) error {
-	return errNoServer
-}
-
-// firstLine is the useful part of a failed bootstrap's output for a message.
-func firstLine(output string) string {
-	for _, line := range strings.Split(output, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			return line
-		}
-	}
-	return "no output"
+func (session moshSession) shell(size termsize.Size, notify func(), messages i18n.ToolsMessages) Shell {
+	shell := newMoshShell(session.Client, notify, messages)
+	shell.Resize(size)
+	return shell
 }

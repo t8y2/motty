@@ -406,6 +406,8 @@ func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	if err != nil {
 		return offer, err
 	}
+	h.offerMu.Lock()
+	defer h.offerMu.Unlock()
 	h.mu.Lock()
 	if !h.enabled {
 		h.mu.Unlock()

@@ -142,6 +142,8 @@ func TestSFTPModeControlInFileTab(t *testing.T) {
 
 func TestSFTPModeControlInDetachedWindow(t *testing.T) {
 	state, window, remote, host, _ := dualSFTPFixture(t, 1)
+	raiseCalls := 0
+	state.options.Raise = func() { raiseCalls++ }
 	privileged := &sudoSFTPTestConn{fakeConn: window.session.conn.(*fakeConn), remote: remote}
 	window.session.conn = privileged
 	preview := host.windows[0].view
@@ -156,14 +158,130 @@ func TestSFTPModeControlInDetachedWindow(t *testing.T) {
 		}
 	}
 	clickMode()
-	if state.modal != modalSudoSFTP || state.sudoSFTP.window != window {
-		t.Fatal("detached mode control did not open confirmation in parent window")
+	if !window.sudoSFTPOpen || state.modal != modalNone || raiseCalls != 0 {
+		t.Fatalf("detached mode control did not host confirmation in its own window: open=%t stateModal=%v raiseCalls=%d", window.sudoSFTPOpen, state.modal, raiseCalls)
 	}
-	state.sudoSFTP.password.Insert("secret")
-	state.Click(hitSudoSFTPEnable)
+	if err := preview.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := hitByIDFromSnapshot(preview.Snapshot(), hitSudoSFTPPassword); !ok {
+		t.Fatal("detached window did not paint the sudo password field")
+	}
+	if input := host.windows[0].config.TextInput(app.TextInputContext{ID: hitSudoSFTPPassword}); input == nil || input.Editor != &window.sudoSFTP.password {
+		t.Fatal("detached sudo password field cannot receive text input")
+	}
+	if err := preview.Driver().Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if window.sudoSFTPOpen || window.view.sudo || raiseCalls != 0 {
+		t.Fatalf("escaping detached sudo prompt left it open or raised main window: open=%t sudo=%t raiseCalls=%d", window.sudoSFTPOpen, window.view.sudo, raiseCalls)
+	}
+	if _, opens := privileged.snapshot(); opens != 0 {
+		t.Fatal("canceling detached sudo prompt opened privileged SFTP")
+	}
+
+	clickMode()
+	if !window.sudoSFTPOpen || state.modal != modalNone || raiseCalls != 0 {
+		t.Fatalf("reopening detached sudo prompt: open=%t stateModal=%v raiseCalls=%d", window.sudoSFTPOpen, state.modal, raiseCalls)
+	}
+	if err := preview.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	window.sudoSFTP.password.Insert("secret")
+	enableBounds := dualHit(t, preview, hitSudoSFTPEnable)
+	if err := preview.Click(enableBounds.X+enableBounds.Width/2, enableBounds.Y+enableBounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
 	dualWait(t, state, window, preview, func() bool { return window.view.sudo && !window.view.busy })
+	if window.sudoSFTPOpen || window.sudoSFTP.password.String() != "" || raiseCalls != 0 {
+		t.Fatalf("after detached sudo submit: open=%t passwordLen=%d raiseCalls=%d", window.sudoSFTPOpen, len(window.sudoSFTP.password.String()), raiseCalls)
+	}
+	if password, opens := privileged.snapshot(); password != "secret" || opens != 1 {
+		t.Fatalf("detached privileged SFTP: password=%q opens=%d", password, opens)
+	}
+
 	clickMode()
 	dualWait(t, state, window, preview, func() bool { return !window.view.sudo && !window.view.busy })
+
+	// Also verify Enter in the password field submits and closing discards a pending secret.
+	clickMode()
+	if err := preview.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	window.sudoSFTP.password.Insert("enter-secret")
+	if res := window.key(gfx.KeyEvent{Target: hitSudoSFTPPassword, Key: gfx.KeyEnter}); !res.Handled {
+		t.Fatal("Enter in detached sudo password field was not handled")
+	}
+	dualWait(t, state, window, preview, func() bool { return window.view.sudo && !window.view.busy })
+	if password, opens := privileged.snapshot(); password != "enter-secret" || opens != 2 {
+		t.Fatalf("detached privileged SFTP after Enter: password=%q opens=%d", password, opens)
+	}
+	clickMode()
+	dualWait(t, state, window, preview, func() bool { return !window.view.sudo && !window.view.busy })
+
+	clickMode()
+	window.sudoSFTP.password.Insert("pending-secret")
+	window.onClosed()
+	if window.sudoSFTPOpen || window.sudoSFTP.password.String() != "" {
+		t.Fatal("closing detached window retained the pending sudo dialog or secret")
+	}
+	if raiseCalls != 0 {
+		t.Fatalf("detached sudo flow raised parent window %d times", raiseCalls)
+	}
+}
+
+func TestDetachedSFTPSudoClearsPendingSecretOnConnectionSwitch(t *testing.T) {
+	state, window, remote, host, _ := dualSFTPFixture(t, 1)
+	source, ok := state.sessionByIDPointer(window.session.ID)
+	if !ok {
+		t.Fatal("missing source session for detached SFTP window")
+	}
+	firstConn := &sudoSFTPTestConn{fakeConn: source.conn.(*fakeConn), remote: remote}
+	source.conn = firstConn
+	window.sourceConn = firstConn
+	window.boundConn = firstConn
+	window.session.conn = firstConn
+
+	preview := host.windows[0].view
+	if err := preview.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	bounds := dualHit(t, preview, hitSFTPWindowSudoMode)
+	if err := preview.Click(bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if !window.sudoSFTPOpen {
+		t.Fatal("detached sudo dialog did not open")
+	}
+	window.sudoSFTP.password.Insert("old-host-secret")
+
+	nextFake := &fakeConn{sftp: remote}
+	nextFake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	secondConn := &sudoSFTPTestConn{fakeConn: nextFake, remote: remote}
+	source.Address = "10.0.0.2:22"
+	source.Title = "Other Host"
+	source.conn = secondConn
+	source.phase = sshconn.PhaseConnected
+
+	state.syncSFTPWindows()
+	dualWait(t, state, window, preview, func() bool {
+		return window.boundConn == secondConn && !window.view.busy
+	})
+
+	if window.sudoSFTPOpen || window.sudoSFTP.password.String() != "" {
+		t.Fatalf("connection switch retained pending sudo state: open=%t passwordLen=%d", window.sudoSFTPOpen, len(window.sudoSFTP.password.String()))
+	}
+	window.submitSudoSFTP()
+	window.click(hitSudoSFTPEnable)
+	if window.view.sudo {
+		t.Fatal("new connection elevated after pending dialog was cleared")
+	}
+	if password, opens := firstConn.snapshot(); password != "" || opens != 0 {
+		t.Fatalf("old connection unexpectedly received sudo attempt: password=%q opens=%d", password, opens)
+	}
+	if password, opens := secondConn.snapshot(); password != "" || opens != 0 {
+		t.Fatalf("new connection received old host sudo secret: password=%q opens=%d", password, opens)
+	}
 }
 
 type sudoSFTPTestConn struct {

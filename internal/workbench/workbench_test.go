@@ -116,22 +116,16 @@ func TestLanguageSwitchRetargetsCatalog(t *testing.T) {
 	// The dialog reads the active catalog too.
 	state.Click(hitAddHost)
 	state.Click(hitDialogSubmit)
-	if state.dialogError != state.messages.ErrLabelRequired {
+	if state.dialogError != state.messages.ErrAddressRequired {
 		t.Fatalf("dialog error not localized: %q", state.dialogError)
 	}
 }
 
-func TestHostDialogValidationRequiresLabelAndAddress(t *testing.T) {
+func TestHostDialogValidationRequiresAnAddress(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	useChinese(t, state)
 
 	state.Click(hitAddHost)
-	state.Click(hitDialogSubmit)
-	if state.dialogError != state.messages.ErrLabelRequired {
-		t.Fatalf("empty label error = %q, want %q", state.dialogError, state.messages.ErrLabelRequired)
-	}
-
-	typeInto(state, hitDialogLabel, "qa-test")
 	state.Click(hitDialogSubmit)
 	if state.dialogError != state.messages.ErrAddressRequired {
 		t.Fatalf("empty address error = %q, want %q", state.dialogError, state.messages.ErrAddressRequired)
@@ -140,7 +134,7 @@ func TestHostDialogValidationRequiresLabelAndAddress(t *testing.T) {
 	typeInto(state, hitDialogAddress, "192.168.1.100")
 	state.Click(hitDialogSubmit)
 	if state.dialogError != "" {
-		t.Fatalf("valid form error = %q, want empty", state.dialogError)
+		t.Fatalf("an unnamed host was refused: %q", state.dialogError)
 	}
 }
 

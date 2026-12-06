@@ -97,7 +97,9 @@ func TestDocumentWindowNativeTextInputAndLayoutAtDisplayScales(t *testing.T) {
 func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
 		for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
-			for _, size := range []gfx.Size{{Width: 520, Height: 320}, {Width: 1000, Height: 760}} {
+			// The smallest size the window can have: below it the native window is
+			// never shown, and a control's fit there says nothing about the app.
+			for _, size := range []gfx.Size{{Width: fileWindowMinWidth, Height: fileWindowMinHeight}, {Width: 1000, Height: 760}} {
 				d := documentFixture(t)
 				d.owner.setLanguage(language)
 				d.cacheKey = "long-path"
@@ -129,6 +131,7 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 					}
 				}
 				foundTabHint := false
+				foundPath := false
 				foundReload, foundSave := false, false
 				var encoding gfx.Rect
 				for _, hit := range view.Snapshot().Hits {
@@ -141,6 +144,16 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 					}
 					if hit.ID == hitDocumentLocation {
 						t.Fatal("the document name was painted twice")
+					}
+					if hit.ID == hitDocumentPath {
+						foundPath = true
+						if hit.Label != d.locationFolder() || !strings.HasPrefix(d.location, hit.Label) {
+							t.Fatalf("document path label = %q, want the folder of %q", hit.Label, d.location)
+						}
+						if hit.Hint != d.location {
+							t.Fatalf("document path hint = %q, want the whole path %q", hit.Hint, d.location)
+						}
+						checkBounds(hit.Bounds)
 					}
 					if hit.ID == hitDocumentInput {
 						checkBounds(hit.Bounds)
@@ -160,6 +173,9 @@ func TestDocumentLongPathsAndFooterEncodingMenu(t *testing.T) {
 				}
 				if !foundTabHint {
 					t.Fatal("missing document tab hint")
+				}
+				if !foundPath {
+					t.Fatal("missing document path row")
 				}
 				if !foundReload || !foundSave {
 					t.Fatal("missing footer reload or save button")

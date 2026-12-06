@@ -70,13 +70,13 @@ func TestSFTPPanelAutomaticCardIgnoresHistoryFilters(t *testing.T) {
 func TestTransferPreferencesPersistAndControlAutomaticOpening(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	if state.sftpClearUploads || state.sftpTransferAutoOpenOff {
+	if state.sftpClearCompleted || state.sftpTransferAutoOpenOff {
 		t.Fatal("new settings changed the existing defaults")
 	}
 	state.clickFilesSettings(hitSettingsTransferAutoOpen)
-	state.clickFilesSettings(hitSettingsClearUploads)
+	state.clickFilesSettings(hitSettingsClearCompleted)
 	restored := newTestState(t, options)
-	if !restored.sftpTransferAutoOpenOff || !restored.sftpClearUploads {
+	if !restored.sftpTransferAutoOpenOff || !restored.sftpClearCompleted {
 		t.Fatal("file transfer preferences did not survive a restart")
 	}
 	restored.openTransferCenterForQueued()
@@ -95,12 +95,12 @@ func TestTransferPreferencesPersistAndControlAutomaticOpening(t *testing.T) {
 	}
 }
 
-func TestTransferAutomaticCleanupOnlyRemovesSuccessfulUploads(t *testing.T) {
+func TestTransferAutomaticCleanupOnlyRemovesSuccessfulUploadsAndDownloads(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "keep", true: "clear"}[enabled], func(t *testing.T) {
 			_, options := newWorld(t)
 			state := newTestState(t, options)
-			state.sftpClearUploads = enabled
+			state.sftpClearCompleted = enabled
 			view, remote := bulkTestView(t, state)
 			conflict, conflictPath := bulkConflict(t, state, view, remote, "existing", "keep")
 			bulkSource(remote, "/download", "downloaded")
@@ -124,10 +124,12 @@ func TestTransferAutomaticCleanupOnlyRemovesSuccessfulUploads(t *testing.T) {
 			if hasUpload == enabled {
 				t.Fatalf("upload history exists=%v, cleanup=%v", hasUpload, enabled)
 			}
-			for _, id := range []uint64{conflict, download} {
-				if _, ok := state.transfers.byTask[transferKey{view, id}]; !ok {
-					t.Fatalf("cleanup removed task %d", id)
-				}
+			_, hasDownload := state.transfers.byTask[transferKey{view, download}]
+			if hasDownload == enabled {
+				t.Fatalf("download history exists=%v, cleanup=%v", hasDownload, enabled)
+			}
+			if _, ok := state.transfers.byTask[transferKey{view, conflict}]; !ok {
+				t.Fatal("cleanup removed a task that is still pending")
 			}
 			if contents, err := os.ReadFile(source); err != nil || string(contents) != "uploaded" {
 				t.Fatal("cleanup removed the source file")

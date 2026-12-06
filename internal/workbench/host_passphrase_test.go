@@ -31,10 +31,10 @@ func TestHostPassphraseOverrideIsBoundToOneHostAndKey(t *testing.T) {
 	}
 	selectedSession := &Session{host: selected, identity: key, phase: sshconn.PhaseKeyPassphrasePrompt, attempt: 1}
 	otherSession := &Session{host: other, identity: key, phase: sshconn.PhaseKeyPassphrasePrompt, attempt: 1}
-	if got, _ := state.promptSecret(selectedSession); got != local {
+	if got, _ := state.promptSecret(selectedSession, ""); got != local {
 		t.Fatalf("selected session read %q", got)
 	}
-	if got, _ := state.promptSecret(otherSession); got != global {
+	if got, _ := state.promptSecret(otherSession, ""); got != global {
 		t.Fatalf("other session read %q", got)
 	}
 }

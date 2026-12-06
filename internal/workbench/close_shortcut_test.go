@@ -55,6 +55,36 @@ func TestAReboundCloseShortcutStillClosesTheRunningTerminal(t *testing.T) {
 	}
 }
 
+func TestTerminalShortcutPriorityInSplitPanes(t *testing.T) {
+	state, first, second, firstID, secondID := twoPanes(t)
+	state.terminalShortcutPriority = true
+	state.shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: gfx.ModifierMeta, Char: 'j'})
+	first.say("\x1b[=3u")
+	state.Wake()
+	event := gfx.KeyEvent{Target: terminalTestHitByID(state, firstID), Modifiers: gfx.ModifierMeta, Text: "j"}
+	for _, release := range []bool{false, true} {
+		event.Release = release
+		if state.Shortcut(event).Handled {
+			t.Fatal("Motty intercepted the focused pane's chord")
+		}
+		state.Key(event)
+	}
+	if got := first.typed(); got != "\x1b[106;9:1u\x1b[106;9:3u" || second.typed() != "" {
+		t.Fatalf("keyboard protocol input went to %q / %q", got, second.typed())
+	}
+	if !state.terminalTakesShortcuts(terminalTestHitByID(state, secondID)) {
+		t.Fatal("the other live pane cannot take shortcuts")
+	}
+	if err := finishAppLock(t, state, appLockEnable, "", "shortcut fixture password"); err != nil {
+		t.Fatal(err)
+	}
+	state.shortcuts.chords.Set(shortcutAppLock, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'u'})
+	result := state.Shortcut(gfx.KeyEvent{Target: event.Target, Modifiers: gfx.ModifierControl, Text: "u"})
+	if !result.Handled || !state.appLocked() {
+		t.Fatal("the rebound app lock shortcut did not lock the window")
+	}
+}
+
 func TestControlWStillClosesTheConnectionPageAfterTheShellOpens(t *testing.T) {
 	for _, staleTarget := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no focus", true: "stale terminal focus"}[staleTarget], func(t *testing.T) {
@@ -231,4 +261,97 @@ func TestCommandWOnTheHostListLeavesTabsOpenBehindIt(t *testing.T) {
 	if got := len(state.deck.Workspaces(nil)); got != tabs {
 		t.Fatalf("tabs = %d, want %d: Command+W closed a tab that was not on show", got, tabs)
 	}
+}
+
+func TestCloseTabShortcutClosesEndedAndReleasedRDPTabs(t *testing.T) {
+	t.Run("ended RDP tab", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			chord  keymap.Chord
+			event  func(gfx.ID) gfx.KeyEvent
+			viaKey bool
+		}{
+			{
+				name:  "Ctrl+W",
+				chord: keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'w'},
+				event: func(target gfx.ID) gfx.KeyEvent {
+					return gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl, Key: gfx.Key('w'), Text: "w"}
+				},
+			},
+			{
+				name:  "Cmd+W",
+				chord: keymap.Chord{Modifiers: gfx.ModifierMeta, Char: 'w'},
+				event: func(target gfx.ID) gfx.KeyEvent {
+					return gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierMeta, Key: gfx.Key('w'), Text: "w"}
+				},
+			},
+			{
+				name:  "Ctrl+F4 via Key",
+				chord: keymap.Chord{Modifiers: gfx.ModifierControl, Key: gfx.KeyF4},
+				event: func(target gfx.ID) gfx.KeyEvent {
+					return gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl, Key: gfx.KeyF4}
+				},
+				viaKey: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				remote := newFileDesktop()
+				state, session := fileDesktopState(t, remote, true, Options{})
+				state.shortcuts.chords.Set(shortcutCloseTab, tc.chord)
+				target := hitTerminalList.At(int(session.ID))
+
+				state.endDesktop(session)
+				if !session.desk.ended || session.desk.released {
+					t.Fatalf("setup: ended=%v released=%v", session.desk.ended, session.desk.released)
+				}
+
+				ev := tc.event(target)
+				var result gfx.EventResult
+				if tc.viaKey {
+					result = state.Key(ev)
+				} else {
+					result = state.Shortcut(ev)
+				}
+				if !result.Handled {
+					t.Fatalf("close shortcut %s on ended RDP tab was not handled: %+v", tc.name, result)
+				}
+				if len(state.sessions) != 0 || len(state.deck.Workspaces(nil)) != 0 {
+					t.Fatalf("ended RDP tab survived close shortcut %s: sessions=%d tabs=%d", tc.name, len(state.sessions), len(state.deck.Workspaces(nil)))
+				}
+			})
+		}
+	})
+
+	t.Run("live RDP tab waits for release then closes", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, session := fileDesktopState(t, remote, true, Options{})
+		state.shortcuts.chords.Set(shortcutCloseTab, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'w'})
+		target := hitTerminalList.At(int(session.ID))
+		ev := gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl, Key: gfx.Key('w'), Text: "w"}
+
+		// While captured, Ctrl+W belongs to the remote desktop.
+		if result := state.Shortcut(ev); result.Handled || len(state.sessions) != 1 {
+			t.Fatalf("captured RDP tab did not leave Ctrl+W to the remote: result=%+v sessions=%d", result, len(state.sessions))
+		}
+		// After releasing keyboard capture, Ctrl+W closes the RDP tab.
+		state.toggleCapture(session.desk)
+		if result := state.Shortcut(ev); !result.Handled {
+			t.Fatalf("released RDP tab did not handle Ctrl+W: %+v", result)
+		}
+		if len(state.sessions) != 0 || len(state.deck.Workspaces(nil)) != 0 {
+			t.Fatalf("released RDP tab survived Ctrl+W: sessions=%d tabs=%d", len(state.sessions), len(state.deck.Workspaces(nil)))
+		}
+	})
+
+	t.Run("ended RDP tab does not toggle capture on escape chord", func(t *testing.T) {
+		remote := newFileDesktop()
+		state, session := fileDesktopState(t, remote, true, Options{})
+		target := hitTerminalList.At(int(session.ID))
+		state.endDesktop(session)
+		escape := gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Text: "g"}
+		state.Key(escape)
+		if session.desk.released {
+			t.Fatal("escape chord toggled capture on an ended RDP tab")
+		}
+	})
 }

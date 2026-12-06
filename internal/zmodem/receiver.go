@@ -90,6 +90,19 @@ type base struct {
 	leftover []byte
 	// badRun counts damaged frames in a row.
 	badRun int
+	// detail, when set, receives one line per protocol event. Nil stays quiet.
+	detail func(string)
+}
+
+// SetDetail turns per-event lines on. Nil turns them off. The owner writes the
+// line, so this package does not need to know which session it belongs to.
+func (b *base) SetDetail(fn func(string)) { b.detail = fn }
+
+func (b *base) detailf(format string, args ...any) {
+	if b.detail == nil {
+		return
+	}
+	b.detail(fmt.Sprintf(format, args...))
 }
 
 const maxBadRun = 30
@@ -116,6 +129,7 @@ func (b *base) Leftover() []byte { return b.leftover }
 
 func (b *base) fail(err error) {
 	if !b.finished {
+		b.detailf("stopped: %v", err)
 		b.err = err
 		b.finished, b.settled = true, true
 	}
@@ -156,9 +170,11 @@ func cleanName(name string) string {
 }
 
 // parseFileInfo reads the subpacket that follows a ZFILE header: the name, then
-// "size mtime mode ..." with the time and the mode in octal.
+// "size mtime mode ..." with the time and the mode in octal. Each ends at a
+// null; a sender that names only the file sends two.
 func parseFileInfo(data []byte) FileInfo {
 	name, rest, _ := strings.Cut(string(data), "\x00")
+	rest, _, _ = strings.Cut(rest, "\x00")
 	info := FileInfo{Name: cleanName(name), Size: -1}
 	fields := strings.Fields(rest)
 	if len(fields) > 0 {
@@ -215,6 +231,7 @@ type Receiver struct {
 	skipBS   bool // after the other end cancelled, its backspaces
 	last     []byte
 	timeouts int
+	trace    trace
 }
 
 // NewReceiver starts a receiver. It sends nothing until the other end's first
@@ -232,6 +249,9 @@ func (r *Receiver) Progress() Progress {
 }
 
 func (r *Receiver) reply(kind byte, args [4]byte) {
+	position := uint32(args[0]) | uint32(args[1])<<8 | uint32(args[2])<<16 | uint32(args[3])<<24
+	r.detailf("tx %s %d", frameName(kind), position)
+	r.trace.tx(kind, position)
 	start := len(r.out)
 	r.out = appendHexHeader(r.out, kind, args)
 	r.last = append(r.last[:0], r.out[start:]...)
@@ -239,6 +259,12 @@ func (r *Receiver) reply(kind byte, args [4]byte) {
 
 func (r *Receiver) sendRINIT() {
 	r.reply(zRINIT, [4]byte{0, 0, 0, canFDX | canOVIO | canFC32})
+}
+
+// Trace is the frames exchanged most recently, and the state the receiver is in.
+func (r *Receiver) Trace() []string {
+	return append(r.trace.lines(), "state: "+r.state.String()+", position "+strconv.FormatUint(uint64(r.position), 10)+
+		", files received "+strconv.Itoa(r.files))
 }
 
 // Close releases the file being written.
@@ -280,8 +306,10 @@ func (r *Receiver) Feed(data []byte) {
 		switch r.p.step(b) {
 		case evHeader:
 			r.badRun, r.timeouts = 0, 0
+			r.trace.rx(r.p.hdr.kind, r.p.hdr.position)
 			r.header(r.p.hdr)
 		case evBadHeader:
+			r.trace.add(traceEntry{kind: traceBad, note: "header"})
 			if r.bad() {
 				r.out = appendHexHeader(r.out, zNAK, [4]byte{})
 			}
@@ -289,10 +317,13 @@ func (r *Receiver) Feed(data []byte) {
 			r.badRun, r.timeouts = 0, 0
 			r.subpacket()
 		case evBadData:
+			r.trace.add(traceEntry{kind: traceBad, note: "data"})
 			if r.bad() {
 				r.badData()
 			}
 		case evCancel:
+			r.detailf("rx cancel")
+			r.trace.note("rx cancel", 0)
 			r.Close()
 			r.skipBS = true
 			r.fail(ErrPeerCancelled)
@@ -306,6 +337,8 @@ func (r *Receiver) Timeout() {
 		return
 	}
 	r.timeouts++
+	r.detailf("timeout %d state=%s position=%d", r.timeouts, r.state, r.position)
+	r.trace.add(traceEntry{kind: traceTimeout, note: "in state: " + r.state.String()})
 	if r.timeouts > maxTimeouts {
 		r.Close()
 		r.out = append(r.out, cancelSequence...)
@@ -316,7 +349,7 @@ func (r *Receiver) Timeout() {
 	case r.file != nil:
 		r.reply(zRPOS, positionBytes(r.position))
 		r.state = rResync
-		r.p.wantData(r.wide)
+		r.p.resyncData(r.wide)
 	case len(r.last) > 0:
 		r.out = append(r.out, r.last...)
 	default:
@@ -325,6 +358,7 @@ func (r *Receiver) Timeout() {
 }
 
 func (r *Receiver) header(h header) {
+	r.detailf("rx %s state=%s arg=%d", frameName(h.kind), r.state, h.position)
 	switch h.kind {
 	case zRQINIT:
 		r.Close()
@@ -446,6 +480,7 @@ func (r *Receiver) subpacket() {
 }
 
 func (r *Receiver) badData() {
+	r.detailf("bad data state=%s position=%d", r.state, r.position)
 	switch r.state {
 	case rData:
 		// Ask for everything from the last good byte on, and ignore what the

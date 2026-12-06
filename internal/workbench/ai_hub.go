@@ -42,26 +42,32 @@ const mcpDefaultPort = 17890
 type AIHub struct {
 	path    string // the AI database
 	outputs gate.OutputStore
+	// consent is the remote desktops whose screen the user agreed to send to
+	// an external client, for as long as the hub runs.
+	consent gate.Consent
 	// lifetime ends when the hub closes. A watch callback that asks a window
 	// for data must stop waiting then: Close waits for the watch to stop, and
 	// the window thread may be the goroutine doing the closing.
 	lifetime context.Context
 	cancel   context.CancelFunc
 
-	mu      sync.Mutex
-	windows []*hubWindow
-	nextID  int
-	server  *mcp.Server
-	done    chan struct{}
-	addr    string
-	token   string
-	mode    gate.Mode
+	mu       sync.Mutex
+	windows  []*hubWindow
+	nextID   int
+	server   *mcp.Server
+	done     chan struct{}
+	addr     string
+	token    string
+	port     int
+	startErr string
+	mode     gate.Mode
 
 	// The standalone server can edit the note library only with full access.
 	// Once that has been enabled the process watches the configuration
 	// directory so a running window reloads what another process wrote. The
-	// watch is latched: a client started under full access keeps that mode, so
-	// following the setting off could miss its writes.
+	// watch is latched: a server lowered from full access may still be
+	// finishing an edit it started, so following the setting off could miss
+	// that write.
 	notesExternal    bool
 	notesWatch       *app.DirectoryWatch
 	notesVersion     int64
@@ -95,9 +101,9 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.mu.Lock()
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
-	addr, token := hub.addr, hub.token
+	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	hub.mu.Unlock()
-	state.setMCPEndpoint(addr, token)
+	state.setMCPEndpoint(addr, token, startErr)
 	hub.maybeStartNotesWatch()
 }
 
@@ -123,7 +129,7 @@ func (hub *AIHub) Address() string {
 // Reconfigure reads the settings and starts, restarts or stops the server to
 // match. Call it at startup and whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
-	enabled, mode, token, port, stdio, err := hub.readSettings()
+	enabled, mode, token, rememberedPort, fixedPort, stdio, err := hub.readSettings()
 	if err != nil {
 		return err
 	}
@@ -131,7 +137,11 @@ func (hub *AIHub) Reconfigure() error {
 	hub.setExternalNotes(stdio == gate.ModeAllowAll)
 	hub.mu.Lock()
 	running := hub.server != nil
-	same := running && hub.token == token && hub.mode == mode
+	requestedPort := fixedPort
+	if requestedPort == 0 {
+		requestedPort = rememberedPort
+	}
+	same := running && hub.token == token && hub.mode == mode && hub.port == requestedPort
 	hub.mu.Unlock()
 	if !enabled {
 		hub.stop()
@@ -141,18 +151,24 @@ func (hub *AIHub) Reconfigure() error {
 		return nil
 	}
 	hub.stop()
-	return hub.start(token, mode, port)
+	if err := hub.start(token, mode, rememberedPort, fixedPort); err != nil {
+		hub.mu.Lock()
+		hub.startErr = err.Error()
+		hub.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // readSettings opens the database only if it already exists, so a user who
 // never used the assistant pays nothing.
-func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, port int, stdio gate.Mode, err error) {
+func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, err error) {
 	if _, statErr := os.Stat(hub.path); statErr != nil {
-		return false, gate.ModeObserve, "", 0, gate.ModeObserve, nil
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, nil
 	}
 	db, err := store.Open(hub.path)
 	if err != nil {
-		return false, gate.ModeObserve, "", 0, gate.ModeObserve, err
+		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, err
 	}
 	defer db.Close()
 	read := func(key string) string {
@@ -162,15 +178,30 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, po
 	enabled = read("ai.mcp.enabled") == "on"
 	mode = mcpModeFromSetting(read("ai.mcp.mode"))
 	stdio = mcpModeFromSetting(read(agentModeSetting))
-	port, _ = strconv.Atoi(read("ai.mcp.port"))
+	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
+	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
+	if err != nil {
+		return false, mode, "", 0, 0, stdio, err
+	}
 	token = read("ai.mcp.token")
 	if enabled && len(token) < mcp.MinTokenLen {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
-			return false, mode, "", 0, stdio, err
+			return false, mode, "", 0, 0, stdio, err
 		}
 	}
-	return enabled, mode, token, port, stdio, nil
+	return enabled, mode, token, rememberedPort, fixedPort, stdio, nil
+}
+
+func parseMCPFixedPort(value string) (int, error) {
+	if value == "" {
+		return 0, nil
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("MCP port must be empty or between 1 and 65535")
+	}
+	return port, nil
 }
 
 func mcpModeFromSetting(value string) gate.Mode {
@@ -184,7 +215,7 @@ func mcpModeFromSetting(value string) gate.Mode {
 	}
 }
 
-func (hub *AIHub) start(token string, mode gate.Mode, port int) error {
+func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
 	catalog := tools.All()
 	catalog = append(catalog, tools.ExternalNotes(mode == gate.ModeAllowAll)...)
 	server, err := mcp.New(mcp.Config{
@@ -194,14 +225,15 @@ func (hub *AIHub) start(token string, mode gate.Mode, port int) error {
 	if err != nil {
 		return err
 	}
-	listener, err := listenMCP(port)
+	listener, err := listenMCP(rememberedPort, fixedPort)
 	if err != nil {
 		return err
 	}
 	address := "http://" + listener.Addr().String() + mcp.Path
 	done := make(chan struct{})
 	hub.mu.Lock()
-	hub.server, hub.done, hub.addr, hub.token, hub.mode = server, done, address, token, mode
+	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr, hub.mode =
+		server, done, address, token, listener.Addr().(*net.TCPAddr).Port, "", mode
 	hub.mu.Unlock()
 	if db, openErr := store.Open(hub.path); openErr == nil {
 		_ = db.SetSetting("ai.mcp.port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
@@ -214,10 +246,12 @@ func (hub *AIHub) start(token string, mode gate.Mode, port int) error {
 	return nil
 }
 
-// listenMCP opens the loopback listener on the first of mcpHTTPPorts that the
-// system gives up. A port another program holds is the reason to try the next
-// one, so only the last error is worth reporting.
-func listenMCP(remembered int) (net.Listener, error) {
+// listenMCP binds the configured port exactly, or tries the automatic
+// preferences in order when no fixed port was selected.
+func listenMCP(remembered, fixed int) (net.Listener, error) {
+	if fixed != 0 {
+		return mcp.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(fixed)))
+	}
 	var err error
 	for _, port := range mcpHTTPPorts(remembered) {
 		var listener net.Listener
@@ -247,7 +281,7 @@ func mcpHTTPPorts(remembered int) []int {
 func (hub *AIHub) stop() {
 	hub.mu.Lock()
 	server, done := hub.server, hub.done
-	hub.server, hub.done, hub.addr, hub.token = nil, nil, "", ""
+	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr = nil, nil, "", "", 0, ""
 	hub.mu.Unlock()
 	if server == nil {
 		hub.outputs.Clear()
@@ -275,8 +309,8 @@ func (hub *AIHub) Close() {
 }
 
 // setExternalNotes turns on the configuration-directory watch once full access
-// to the standalone server has been enabled. It never turns it off: a child
-// started under full access keeps that mode after the setting changes.
+// to the standalone server has been enabled. It never turns it off: an edit the
+// server started under full access can still land after the setting changes.
 func (hub *AIHub) setExternalNotes(on bool) {
 	if !on {
 		return
@@ -371,11 +405,11 @@ func (hub *AIHub) reloadWindows() {
 
 func (hub *AIHub) publishEndpoint() {
 	hub.mu.Lock()
-	addr, token := hub.addr, hub.token
+	addr, token, startErr := hub.addr, hub.token, hub.startErr
 	windows := append([]*hubWindow(nil), hub.windows...)
 	hub.mu.Unlock()
 	for _, window := range windows {
-		window.state.setMCPEndpoint(addr, token)
+		window.state.setMCPEndpoint(addr, token, startErr)
 	}
 }
 
@@ -399,6 +433,7 @@ func (hub *AIHub) gate() gate.Gate {
 	return gate.Gate{
 		Backend:              hubBackend{hub},
 		Outputs:              &hub.outputs,
+		Consent:              &hub.consent,
 		Policy:               risk.Policy{Enabled: true, AutoUpTo: risk.Low},
 		Mode:                 mode,
 		Approver:             hub.approve,
@@ -590,6 +625,24 @@ func (b hubBackend) target(ctx context.Context, handle string) (*aiBackend, stri
 	return window.state.ai.backend, local, nil
 }
 
+func (b hubBackend) DesktopScreenshot(ctx context.Context, args tools.DesktopScreenshotArgs) (gate.DesktopCapture, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return gate.DesktopCapture{}, err
+	}
+	args.Session = local
+	return backend.DesktopScreenshot(ctx, args)
+}
+
+func (b hubBackend) DesktopAct(ctx context.Context, args tools.DesktopActArgs) (gate.DesktopActResult, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return gate.DesktopActResult{}, err
+	}
+	args.Session = local
+	return backend.DesktopAct(ctx, args)
+}
+
 func (b hubBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArgs) (string, error) {
 	backend, local, err := b.target(ctx, args.Session)
 	if err != nil {
@@ -606,6 +659,15 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	}
 	args.Session = local
 	return backend.Exec(ctx, args)
+}
+
+func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
+	backend, local, err := b.target(ctx, args.Session)
+	if err != nil {
+		return 0, err
+	}
+	args.Session = local
+	return backend.Send(ctx, args)
 }
 
 func (b hubBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {

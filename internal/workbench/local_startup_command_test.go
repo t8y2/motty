@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/localshell"
+	"motty/internal/sshconn"
 )
 
 // localStartupSession is the login-command fixture made into a local shell: the
@@ -267,5 +269,80 @@ func TestLocalStartupCommandEditsReachOtherWindowsWithoutChangingLiveInitializat
 	}
 	if first := pair.first.snapshot(); first.LocalStartupCommands[localStartupKey(program)] != "" {
 		t.Fatal("the live snapshot still carries a cleared command")
+	}
+}
+
+// Save stores the arguments for the shell the dialog shows, and a terminal that
+// runs that shell is launched with them: the default one and a tab's own pick
+// alike, since the arguments belong to the program.
+func TestLocalShellArgsDialogSavesForTheShellAndLaunchesIt(t *testing.T) {
+	options := freshOptions(t)
+	state, choices := startupSettingsState(t, options)
+	state.localShell = choices[1].Path
+	paintStartupSettings(state)
+	state.Click(hitSettingsLocalStartupOpen)
+	paintStartupSettings(state)
+	input := state.WindowConfig(app.Config{}).TextInput(app.TextInputContext{ID: hitLocalStartupArgsField})
+	if input == nil || input.Editor == nil {
+		t.Fatal("the dialog has no arguments field")
+	}
+	input.Editor.Insert(`-NoProfile -WorkingDirectory "C:\Some Folder"`)
+	state.Click(hitLocalStartupSubmit)
+	if state.modal != modalNone || state.dialogError != "" {
+		t.Fatalf("save left modal %v, error %q", state.modal, state.dialogError)
+	}
+	want := []string{"-NoProfile", "-WorkingDirectory", `C:\Some Folder`}
+	if got := state.localShellArguments(choices[1].Path); !slices.Equal(got, want) {
+		t.Fatalf("stored arguments %q, want %q", got, want)
+	}
+	if got := state.localShellArguments(choices[0].Path); got != nil {
+		t.Fatalf("arguments typed for one shell reached another: %q", got)
+	}
+	picked := localHost("Beta")
+	picked.localShell = choices[1].Path
+	conn := state.localConnection(&Session{}, picked)
+	if got := conn.shellConfig(sshconn.ShellConfig{}, runtime.GOOS).UserArgs; !slices.Equal(got, want) {
+		t.Fatalf("the terminal launched with %q, want %q", got, want)
+	}
+	other := localHost("Alpha")
+	other.localShell = choices[0].Path
+	if got := state.localConnection(&Session{}, other).args; len(got) != 0 {
+		t.Fatalf("a terminal running another shell got %q", got)
+	}
+	if got := newTestState(t, options).localShellArguments(choices[1].Path); !slices.Equal(got, want) {
+		t.Fatalf("the arguments came back as %q", got)
+	}
+}
+
+// An argument line that cannot be split keeps the dialog open on the arguments
+// field, with the stored line intact.
+func TestLocalShellArgsDialogRefusesAnOpenQuote(t *testing.T) {
+	state, choices := startupSettingsState(t, freshOptions(t))
+	state.setLocalShellArgs(choices[0].Path, "-NoProfile")
+	paintStartupSettings(state)
+	state.Click(hitSettingsLocalStartupOpen)
+	paintStartupSettings(state)
+	state.localStartupDialog.argsEditor.Insert(` "oops`)
+	state.Click(hitLocalStartupSubmit)
+	if state.modal != modalLocalStartupCommand || state.dialogError != state.messages.SettingsLocalStartupArgsInvalid || !state.localStartupDialog.argsWrong {
+		t.Fatalf("an open quote was accepted: modal %v, error %q", state.modal, state.dialogError)
+	}
+	if got := state.localShellArgsLine(choices[0].Path); got != "-NoProfile" {
+		t.Fatalf("an invalid line replaced the stored one: %q", got)
+	}
+}
+
+// A distribution is started by wsl.exe, which owns its login shell: it has no
+// arguments, and a saved line for one is not applied.
+func TestLocalShellArgsDoNotApplyToWSLDistributions(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	program := localshell.WSLShell("Ubuntu")
+	state.setLocalShellArgs(program, "-x")
+	state.localShellArgs = map[string]string{localStartupKey(program): "-x"}
+	if got := state.localShellArguments(program); got != nil {
+		t.Fatalf("a distribution got arguments %q", got)
+	}
+	if kept := cleanLocalShellArgs(state.localShellArgs); len(kept) != 0 {
+		t.Fatalf("a distribution's saved arguments were kept: %q", kept)
 	}
 }

@@ -18,18 +18,45 @@ func projectState(raw []byte) ([]byte, error) {
 	if len(raw) == 0 {
 		return []byte("{}"), nil
 	}
+	projected, err := projectStateFields(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(projected)
+}
+
+func projectStateFields(raw []byte) (map[string]json.RawMessage, error) {
+	if len(raw) == 0 {
+		return map[string]json.RawMessage{}, nil
+	}
+	var original map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &original); err != nil {
+		return nil, err
+	}
+	preserved := map[string]json.RawMessage{}
+	for _, key := range []string{collapsedGroupsKey, linkedNotesKey, linkedNoteFoldersKey} {
+		if value, present := original[key]; present {
+			preserved[key] = value
+			delete(original, key)
+		}
+	}
+	rest := raw
+	if len(preserved) > 0 {
+		var err error
+		rest, err = json.Marshal(original)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var saved savedState
-	if err := json.Unmarshal(raw, &saved); err != nil {
+	if err := json.Unmarshal(rest, &saved); err != nil {
 		return nil, err
 	}
 	encoded, err := json.Marshal(saved)
 	if err != nil {
 		return nil, err
 	}
-	var original, projected map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &original); err != nil {
-		return nil, err
-	}
+	var projected map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &projected); err != nil {
 		return nil, err
 	}
@@ -38,15 +65,10 @@ func projectState(raw []byte) ([]byte, error) {
 			delete(projected, key)
 		}
 	}
-	if value, present := original[collapsedGroupsKey]; present {
-		projected[collapsedGroupsKey] = value
+	for key, value := range preserved {
+		projected[key] = value
 	}
-	for _, key := range []string{linkedNotesKey, linkedNoteFoldersKey} {
-		if value, present := original[key]; present {
-			projected[key] = value
-		}
-	}
-	return json.Marshal(projected)
+	return projected, nil
 }
 
 func projectRecord(key configstore.Key, raw []byte) ([]byte, error) {
@@ -113,12 +135,8 @@ func localPatch(before, after []byte) (configstore.JSONChange, error) {
 
 // Recent connection times use a monotonic merge after the ordinary field patch.
 func projectLocalPatch(raw []byte) ([]byte, error) {
-	projected, err := projectState(raw)
+	fields, err := projectStateFields(raw)
 	if err != nil {
-		return nil, err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(projected, &fields); err != nil {
 		return nil, err
 	}
 	delete(fields, "recent_connections")

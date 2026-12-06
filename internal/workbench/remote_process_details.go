@@ -30,7 +30,11 @@ var (
 )
 
 type remoteProcessDetails struct {
-	open               bool
+	open bool
+	// fromMonitor marks details the resource monitor opened: no tools surface
+	// is behind them, so the page that declared them owns their keys and the
+	// actions they offer run against the monitor's session.
+	fromMonitor        bool
 	process            remotetools.Process
 	tab                gfx.ID
 	collectedAt        time.Time
@@ -236,8 +240,8 @@ func (state *State) declareRemoteProcessDetailsDialog(c ui.C, act func(gfx.ID)) 
 		description = fmt.Sprintf("PID %d", process.PID)
 	}
 	viewport := c.Bounds()
-	contentWidth := min(float32(980), max(viewport.Width-32, 360))
-	bodyHeight := min(float32(620), max(viewport.Height-132, 320))
+	contentWidth := min(float32(740), max(viewport.Width-48, 380))
+	bodyHeight := min(float32(430), max(viewport.Height-170, 260))
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), dialogViewport(c), contentWidth, description, bodyHeight) - smallDialogFooterAdjust(*c.Theme())
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: m.RemoteProcessDetailsTitle, Description: description, Width: contentWidth,
@@ -245,7 +249,7 @@ func (state *State) declareRemoteProcessDetailsDialog(c ui.C, act func(gfx.ID)) 
 		DismissID: hitRemoteProcessDetailsDismiss, CloseID: hitRemoteProcessDetailsClose,
 	})
 	dialog.Body(func() {
-		state.declareRemoteProcessDetailsBody(c, contentWidth-16, process, details.collectedAt)
+		state.declareRemoteProcessDetailsBody(c, contentWidth-24, process, details.collectedAt)
 	})
 	blocked := state.remoteProcessActionsBlocked(process)
 	dialog.Footer(func() {
@@ -263,6 +267,7 @@ func (state *State) declareRemoteProcessDetailsDialog(c ui.C, act func(gfx.ID)) 
 		action(hitRemoteNiceLower, m.RemoteReniceLower, components.ButtonOutline)
 		action(hitRemoteNiceNormal, m.RemoteReniceNormal, components.ButtonOutline)
 		action(hitRemoteNiceHigher, m.RemoteReniceHigher, components.ButtonOutline)
+		ui.Spacer(c)
 		if dialogButton(c, m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
 			c.After(func() { state.closeRemoteProcessDetails() })
 		}
@@ -396,7 +401,7 @@ func processStateText(state *State, value string) string {
 }
 
 func (state *State) remoteProcessDetailsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if !state.remoteToolsVisible() {
+	if !state.remoteToolsVisible() && !state.remote.processDetails.fromMonitor {
 		return gfx.EventResult{}, false
 	}
 	if state.remote.processDetails.open {

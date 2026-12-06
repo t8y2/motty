@@ -15,14 +15,32 @@ import (
 // one.
 func (state *State) MenuBar() []app.Menu {
 	hasSession := state.menuBarHasSession()
+	hasTerminal := state.menuBarHasTerminal()
 	item := func(action shortcutAction, disabled bool) app.MenuBarItem {
-		return app.MenuBarItem{
+		entry := app.MenuBarItem{
 			Title:    state.shortcutActionLabel(action),
-			Shortcut: state.shortcuts.chords.Chord(action),
 			Disabled: disabled || state.appAccessBlocked(),
 			OnSelect: func() gfx.EventResult { return state.runMenuAction(action) },
 		}
+		// AppKit runs a key equivalent when the window lets the chord through.
+		// Keep the menu action clickable while the terminal owns its keys.
+		if !state.menuBarTerminalInput || action.globalInTerminal() {
+			entry.Shortcut = state.shortcuts.chords.Chord(action)
+		}
+		return entry
 	}
+	view := []app.MenuBarItem{item(shortcutCommandPalette, false), item(shortcutAssistant, false)}
+	// The terminal-only window has neither the hosts nor the files panel; their
+	// entries go with their shortcuts.
+	if !state.terminalOnly {
+		view = append(view, item(shortcutHostsPanel, false), item(shortcutSFTP, !hasSession))
+	}
+	view = append(view,
+		app.MenuBarItem{Separator: true},
+		item(shortcutZoomIn, false),
+		item(shortcutZoomOut, false),
+		item(shortcutZoomReset, false),
+	)
 	return []app.Menu{
 		{Title: state.messages.MenuFile, Items: []app.MenuBarItem{
 			item(shortcutNewWindow, false),
@@ -38,17 +56,10 @@ func (state *State) MenuBar() []app.Menu {
 			item(shortcutPaste, !hasSession),
 			{Separator: true},
 			item(shortcutFind, !hasSession),
-		}},
-		{Title: state.messages.MenuView, Items: []app.MenuBarItem{
-			item(shortcutCommandPalette, false),
-			item(shortcutAssistant, false),
-			item(shortcutHostsPanel, false),
-			item(shortcutSFTP, !hasSession),
 			{Separator: true},
-			item(shortcutZoomIn, false),
-			item(shortcutZoomOut, false),
-			item(shortcutZoomReset, false),
+			item(shortcutSelectAll, !hasTerminal),
 		}},
+		{Title: state.messages.MenuView, Items: view},
 	}
 }
 
@@ -56,11 +67,18 @@ func (state *State) MenuBar() []app.Menu {
 // shows changed. The application calls it once at startup; Wake calls it after.
 func (state *State) SyncMenuBar() { state.syncMenuBar() }
 
+func (state *State) setMenuBarTerminalInput(terminal bool) {
+	if state.menuBarTerminalInput != terminal {
+		state.menuBarTerminalInput = terminal
+		state.syncMenuBar()
+	}
+}
+
 func (state *State) syncMenuBar() {
-	if state.setMenuBar == nil {
+	if state.setMenuBar == nil || state.menuBarInactive {
 		return
 	}
-	signature := fmt.Sprintf("%t|%t|%d|%s|%d", state.appAccessBlocked(), state.menuBarHasSession(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision)
+	signature := fmt.Sprintf("%t|%t|%t|%t|%d|%s|%d|%t", state.appAccessBlocked(), state.terminalOnly, state.menuBarHasSession(), state.menuBarHasTerminal(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision, state.menuBarTerminalInput)
 	if signature == state.menuBarSig {
 		return
 	}
@@ -70,9 +88,22 @@ func (state *State) syncMenuBar() {
 	}
 }
 
-func (state *State) menuBarHasSession() bool {
+func (state *State) menuBarSession() (*Session, bool) {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	return ok && session.term != nil
+	if !ok || session.term == nil {
+		return nil, false
+	}
+	return session, true
+}
+
+func (state *State) menuBarHasSession() bool {
+	_, ok := state.menuBarSession()
+	return ok
+}
+
+func (state *State) menuBarHasTerminal() bool {
+	session, ok := state.menuBarSession()
+	return ok && session.desk == nil
 }
 
 // runMenuAction runs one of the window's own shortcut actions from a menu

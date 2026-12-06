@@ -19,16 +19,17 @@ import (
 var formDialogHits = tree.Feature("form-dialog")
 
 var (
-	hitFormFieldList = tree.Sub(formDialogHits, tree.Name("form-field"))
-	hitFormSubmit    = tree.ID(formDialogHits, "form-submit")
-	hitFormTest      = tree.ID(formDialogHits, "form-test")
-	hitFormBack      = tree.ID(formDialogHits, "form-back")
-	hitFormCancel    = tree.ID(formDialogHits, "form-cancel")
-	hitFormClose     = tree.ID(formDialogHits, "form-close")
-	hitFormCheckbox  = tree.ID(formDialogHits, "form-checkbox")
+	hitFormFieldList  = tree.Sub(formDialogHits, tree.Name("form-field"))
+	hitFormSubmit     = tree.ID(formDialogHits, "form-submit")
+	hitFormTest       = tree.ID(formDialogHits, "form-test")
+	hitFormBack       = tree.ID(formDialogHits, "form-back")
+	hitFormCancel     = tree.ID(formDialogHits, "form-cancel")
+	hitFormClose      = tree.ID(formDialogHits, "form-close")
+	hitFormCheckbox   = tree.ID(formDialogHits, "form-checkbox")
+	hitFormFieldCheck = tree.Sub(formDialogHits, tree.Name("form-field-check"))
 )
 
-const maxFormFields = 5
+const maxFormFields = 8
 
 // formTextareaHeight is the height of a multiline field's slot, its title
 // included: about seven rows of text under the title.
@@ -76,6 +77,8 @@ type formDialog struct {
 	// the label, explanation and saved value; other forms have no checkbox.
 	checkLabel, checkDescription string
 	checked                      bool
+	batchEdit                    bool
+	selectedFields               [maxFormFields]bool
 	fields                       [maxFormFields]formField
 	count                        int
 	dialogError                  string
@@ -143,6 +146,13 @@ func (state *State) formEditor(hit gfx.ID) *text.Editor {
 }
 
 func (state *State) clickForm(id gfx.ID) {
+	if id.Scope() == hitFormFieldCheck && state.form.batchEdit {
+		index := item(id)
+		if index >= 0 && index < state.form.count {
+			state.form.selectedFields[index] = !state.form.selectedFields[index]
+		}
+		return
+	}
 	switch id {
 	case hitFormCheckbox:
 		if state.form.checkLabel != "" {
@@ -233,6 +243,9 @@ func (state *State) submitForm() {
 // bodyHeight is the dialog body's height: its fields and consent box. The error
 // under them, if any, adds its wrapped lines (formProblemHeight).
 func (form *formDialog) bodyHeight(theme *base.Theme) float32 {
+	if form.batchEdit {
+		return float32((form.count+1)/2) * batchEditFieldHeight(theme)
+	}
 	height := float32(0)
 	for index := 0; index < form.count; index++ {
 		height += form.slotHeight(theme, index)
@@ -295,6 +308,9 @@ func (state *State) declareFormDialog(c ui.C) {
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
 	}
+	if form.batchEdit {
+		initial = hitFormFieldCheck.At(0)
+	}
 	viewport := dialogViewport(c)
 	bodyHeight := form.bodyHeight(c.Theme()) + state.formProblemHeight(c.Canvas(), form.formProblem())
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, formWidth, form.description, bodyHeight)
@@ -333,16 +349,12 @@ func (state *State) declareFormDialogBody(c ui.C) {
 	form := &state.form
 	column := ui.Column(c).Fill().PadSides(4, 4, 0, 4)
 	column.Children(func() {
-		for index := 0; index < form.count; index++ {
-			field := &form.fields[index]
-			if field.multiline {
-				height := form.slotHeight(c.Theme(), index) - 4
-				ui.Column(c).Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
-					field.area.declare(c, state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
-				})
-			} else {
-				state.declareFormField(c, index)
-			}
+		if form.batchEdit {
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
+				state.declareHostBatchEditFields(c)
+			})
+		} else {
+			state.declareFormFields(c)
 		}
 		if form.checkLabel != "" {
 			ui.Column(c).Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
@@ -357,6 +369,24 @@ func (state *State) declareFormDialogBody(c ui.C) {
 			ui.Paragraph(c, form.testNote, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.success).LineHeight(formProblemLine)
 		}
 	})
+}
+
+// declareFormFields declares the form's fields, each in the slot slotHeight
+// reserves for it. Every surface that shows a form declares them here, so a field
+// is the same labelled row wherever the form opens.
+func (state *State) declareFormFields(c ui.C) {
+	form := &state.form
+	for index := 0; index < form.count; index++ {
+		field := &form.fields[index]
+		if field.multiline {
+			height := form.slotHeight(c.Theme(), index) - 4
+			ui.Column(c).Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
+				field.area.declare(c, state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
+			})
+		} else {
+			state.declareFormField(c, index)
+		}
+	}
 }
 
 // declareFormField declares a single-line field i of the form: a labelled row around a page

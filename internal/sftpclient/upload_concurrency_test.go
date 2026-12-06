@@ -190,7 +190,7 @@ func TestDirectoryUploadAvoidsPerFileLstatAndPerFileFsync(t *testing.T) {
 	}
 	// A brand-new destination folder needs only the single root Lstat; none of
 	// the subdirectories, files, or .part paths should pay Lstat round trips,
-	// and batch uploads must not fsync each file or send a write for a 0-byte file.
+	// no upload sends an fsync request, and a 0-byte file sends no write.
 	if counted.lstats != 1 {
 		t.Fatalf("fresh directory upload sent %d Lstat calls, want 1 (root only)", counted.lstats)
 	}
@@ -461,7 +461,8 @@ func TestDirectoryUploadCancelReleasesHandlesAndGoroutines(t *testing.T) {
 	if err := os.MkdirAll(localDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 24 {
+	const fileCount = uploadFilesInFlight + 8
+	for i := range fileCount {
 		if err := os.WriteFile(filepath.Join(localDir, fmt.Sprintf("f-%02d.txt", i)), []byte("payload"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -473,6 +474,19 @@ func TestDirectoryUploadCancelReleasesHandlesAndGoroutines(t *testing.T) {
 		t.Fatal("upload not queued")
 	}
 	waitSignal(t, "directory upload writes to start", leakRemote.reached)
+	details := snapshotOf(worker, id).Files
+	running, queuedFiles := 0, 0
+	for _, file := range transferFilesByPath(t, details) {
+		switch file.State {
+		case TransferRunning:
+			running++
+		case TransferQueued:
+			queuedFiles++
+		}
+	}
+	if running < 2 || queuedFiles == 0 || running+queuedFiles != fileCount {
+		t.Fatalf("blocked directory has %d running and %d queued files", running, queuedFiles)
+	}
 	if !worker.CancelTransfer(id) {
 		t.Fatal("CancelTransfer returned false")
 	}
@@ -481,6 +495,19 @@ func TestDirectoryUploadCancelReleasesHandlesAndGoroutines(t *testing.T) {
 	result := resultWithin(t, worker, 10*time.Second)
 	if !errors.Is(result.Err, ErrCanceled) {
 		t.Fatalf("cancel result = %+v, want ErrCanceled", result)
+	}
+	var canceled int
+	for _, file := range transferFilesByPath(t, details) {
+		switch file.State {
+		case TransferCanceled:
+			canceled++
+		case TransferQueued, TransferCompleted:
+		default:
+			t.Errorf("file after cancel = %+v", file)
+		}
+	}
+	if canceled == 0 {
+		t.Fatal("no active file recorded the cancellation")
 	}
 	if got := leakRemote.openCount.Load(); got != 0 {
 		t.Fatalf("remote open handles after cancel = %d, want 0", got)

@@ -14,7 +14,9 @@ import (
 
 // Inline command suggestions: the rest of a command that the line being typed
 // most likely continues into, drawn dim after the cursor, taken with Right or
-// End (a word at a time with Alt or Ctrl+Right).
+// End (a word at a time with Alt or Ctrl+Right). It comes from what the user
+// typed and configured, never from the public catalog: a hint accepted with one
+// key must not guess, and the completion list is where the catalog is offered.
 //
 // Ownership: the line comes from the emulator's screen and the candidates from
 // the command history, both application state, and what is accepted is typed
@@ -79,68 +81,56 @@ func (state *State) noteGhostEntry(key, command string, used time.Time) {
 // commandGhost is the rest of the command the line being typed in the session
 // continues into, when one is to be offered. The host's history comes first;
 // when it has no match, what the user typed on their other hosts is tried
-// (#219), and a single catalog candidate is offered last, so a host with
-// learning off still gets public completions.
-func (state *State) commandGhost(session *Session) (string, bool) {
-	rest, _, ok := state.commandGhostSource(session)
-	return rest, ok
-}
-
-// commandGhostSource also reports whether the suggestion came from the
-// catalog. Only that text is revalidated before it is typed; history is the
-// user's own input.
-func (state *State) commandGhostSource(session *Session) (rest string, fromCatalog, ok bool) {
+// (#219), and a configured quick command is offered last (#320). The public
+// catalog is left to the completion list: a hint taken with one key must not
+// guess, and everything here is the user's own text.
+func (state *State) commandGhost(session *Session) (rest string, ok bool) {
 	h := &state.history
 	if h.suggestOff || h.inlineOff || session == nil || session.term == nil || session.term.shell == nil {
-		return "", false, false
+		return "", false
 	}
 	// Accepting is checked against one terminal's prompt and never typed into
 	// several at once, so a suggestion that could not be accepted is not shown.
-	if state.broadcastOn() {
-		return "", false, false
+	if state.broadcasting(session.ID) {
+		return "", false
 	}
 	t := session.term
 	if t.suggestionPending != nil || t.preedit.Composing || !t.screen.Cursor().Visible {
-		return "", false, false
+		return "", false
 	}
 	// The completion list already names the candidates; a ghost beside it would
 	// repeat them and make Tab ambiguous when it is the accept key.
 	if state.completion.list.active {
-		return "", false, false
+		return "", false
 	}
-	if _, _, _, predicting := t.prediction.overlay(state.now()); predicting {
-		return "", false, false
+	if _, _, predicting := t.prediction.overlay(state.now()); predicting {
+		return "", false
 	}
 	line, ok := t.recorder.Line(cmdhistory.TermScreen{Term: t.screen})
 	if !ok {
-		return "", false, false
+		return "", false
 	}
 	// Without the shell's own marker the line may be a program's, not a shell
 	// prompt; the ghost stays out of programs just as the list does (#783). The
 	// prompt text is read only when there is no marker to trust: the integrated
 	// path paints on every frame and must not allocate for it.
-	screenProof := false
 	if !t.inputGuard.active {
 		if _, prompt, ok := t.recorder.LinePrompt(cmdhistory.TermScreen{Term: t.screen}); !ok || cmdhistory.ProgramPrompt(prompt) {
-			return "", false, false
+			return "", false
 		}
-		screenProof = state.terminalOwnedByShell(session)
 	}
 	if h.on && state.historyAvailable(session) && !session.host.NoHistory {
 		if rest, ok := cmdhistory.Suggest(state.commandGhostEntries(session), line); ok {
-			return rest, false, true
+			return rest, true
 		}
 		if rest, ok := cmdhistory.Suggest(state.everyGhostEntries(), line); ok {
-			return rest, false, true
+			return rest, true
 		}
 	}
 	if !session.host.NoHistory {
-		if rest, ok := state.snippetGhost(line); ok {
-			return rest, false, true
-		}
+		return state.snippetGhost(line)
 	}
-	rest, ok = state.staticGhost(session, line, screenProof)
-	return rest, ok, ok
+	return "", false
 }
 
 // snippetGhost is the rest of a configured quick command the line continues
@@ -186,7 +176,94 @@ func snippetHintLine(line string) bool {
 // prefix that can be typed as it stands: template variables are the snippet
 // picker's job, and a secret-looking command is never suggested.
 func snippetHintCandidate(line, command string) bool {
-	if len(command) > cmdhistory.MaxCommand || len(command) <= len(line) || !strings.HasPrefix(command, line) {
+	if len(command) <= len(line) || !strings.HasPrefix(command, line) {
+		return false
+	}
+	return snippetTypable(command)
+}
+
+// snippetNamePrefixCandidate reports whether the line names a configured quick
+// command by the start of the name the user gave it (#2020). A name is a label,
+// not part of the command it stands for, so the workbench replaces the typed
+// text with the command instead of continuing it. The match is case-sensitive
+// on purpose: the same text is real terminal input, so a label that differs
+// only in case must not take over a command the user is typing.
+func snippetNamePrefixCandidate(line string, entry snippet) bool {
+	if entry.Name == "" || !strings.HasPrefix(entry.Name, line) {
+		return false
+	}
+	return snippetNameUsable(entry)
+}
+
+// snippetNameKeywordCandidate reports whether the line names a keyword inside
+// the quick command's name (#2156). The label is searched like text, not only
+// from its start, so "缓存" finds "更新系统并删除更新后的缓存". Every other
+// rule is the name match's own: a prefix wins because it says more, and a
+// secret-looking command is never named.
+func snippetNameKeywordCandidate(line string, entry snippet) bool {
+	if entry.Name == "" || strings.HasPrefix(entry.Name, line) {
+		return false
+	}
+	return snippetNameUsable(entry) && snippetKeyword(line, entry.Name)
+}
+
+// snippetNameUsable reports whether a name match may be offered at all: the
+// snippet has a label and a command, the command is not hidden from history by
+// a leading blank, and it does not look like it carries a secret. Whether the
+// command can be typed as one line decides only how accepting the row behaves.
+func snippetNameUsable(entry snippet) bool {
+	if entry.Name == "" || entry.Command == "" {
+		return false
+	}
+	// A leading blank keeps a command out of history, and the recorder refuses
+	// such a line: a replacement could never be read back as typed text.
+	if strings.HasPrefix(entry.Command, " ") || strings.HasPrefix(entry.Command, "\t") {
+		return false
+	}
+	return !cmdhistory.Secret(entry.Command)
+}
+
+// snippetKeyword reports whether line names a word inside name. Chinese text
+// has no word boundaries and matches anywhere; a Latin word must start a word,
+// so a fragment inside another one ("rod" in "prod") cannot take over the line.
+// A keyword is at least two runes and holds no spaces: one letter or a whole
+// command line would match too much to be offered automatically.
+func snippetKeyword(line, name string) bool {
+	if utf8.RuneCountInString(line) < 2 || strings.Contains(line, " ") {
+		return false
+	}
+	anyPosition := false
+	for _, r := range line {
+		if r >= 0x80 {
+			anyPosition = true
+			break
+		}
+	}
+	for start := 0; start <= len(name)-len(line); {
+		index := strings.Index(name[start:], line)
+		if index < 0 {
+			return false
+		}
+		at := start + index
+		if anyPosition || wordBoundaryBefore(name, at) {
+			return true
+		}
+		start = at + 1
+	}
+	return false
+}
+
+// wordBoundaryBefore reports whether at starts a word of name.
+func wordBoundaryBefore(name string, at int) bool {
+	r, _ := utf8.DecodeLastRuneInString(name[:at])
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+// snippetTypable reports whether command can become the completed line as the
+// user's own keys: one line, no unresolved template, nothing secret-looking, and
+// within the terminal's command limit.
+func snippetTypable(command string) bool {
+	if len(command) > cmdhistory.MaxCommand {
 		return false
 	}
 	if strings.ContainsAny(command, "\r\n") || cmdhistory.Secret(command) {
@@ -200,7 +277,7 @@ func snippetHintCandidate(line, command string) bool {
 // acceptGhost types the offered text, or its first word, into the shell. It
 // reports false when there is nothing on offer, leaving the key to the shell.
 func (state *State) acceptGhost(session *Session, word bool) bool {
-	rest, fromCatalog, ok := state.commandGhostSource(session)
+	rest, ok := state.commandGhost(session)
 	if !ok {
 		return false
 	}
@@ -215,15 +292,14 @@ func (state *State) acceptGhost(session *Session, word bool) bool {
 	}
 	// Unlike the initial paint, this lookup sees all output already queued.
 	// A rejected acceptance is consumed; it must not become a program key.
-	now, nowFromCatalog, ok := state.commandGhostSource(current)
+	now, ok := state.commandGhost(current)
 	if !ok || now != rest {
 		return true
 	}
-	fromCatalog = nowFromCatalog
 	if word {
 		rest = firstWord(rest)
 	}
-	state.sendSuggestion(current, rest, fromCatalog)
+	state.sendSuggestion(current, rest, false)
 	return true
 }
 

@@ -33,7 +33,7 @@ func (state *State) launchWorkspaceWithIdentity(
 	title string,
 	identity workspaceLaunchIdentity,
 ) (layoutcore.WorkspaceID, []Session, error) {
-	if err := validateWorkspaceLaunchPlan(plan); err != nil {
+	if err := validateWorkspaceLaunchPlan(plan, state.workspacePanes()); err != nil {
 		return 0, nil, err
 	}
 	title = strings.TrimSpace(title)
@@ -126,11 +126,11 @@ func (state *State) launchWorkspaceWithIdentity(
 	return workspaceID, sessions, nil
 }
 
-func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan) error {
+func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan, limit int) error {
 	if len(plan.Hosts) == 0 {
 		return ErrWorkspaceLaunchEmpty
 	}
-	if len(plan.Hosts) > layoutcore.MaxPanes {
+	if len(plan.Hosts) > limit {
 		return ErrWorkspaceLaunchFull
 	}
 	if plan.Layout.Validate(len(plan.Hosts)) != nil {

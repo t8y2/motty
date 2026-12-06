@@ -1,0 +1,100 @@
+# End to end: the Deploy-to-hosts dialog lists hosts under their groups (issue #1913).
+# Groups fold and open inside the dialog without touching the hosts page.
+#
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/deploy_key_groups_e2e.txt
+
+# lang: en
+click "New Host"
+settle 400
+type web-1
+click textfield:Address
+type 10.0.1.1
+click combobox:Group
+type Prod/Web
+key enter
+settle 300
+click "Add Host"
+settle 400
+click "New Host"
+settle 400
+type web-2
+click textfield:Address
+type 10.0.1.2
+click combobox:Group
+type Prod/Web
+key enter
+settle 300
+click "Add Host"
+settle 400
+click "New Host"
+settle 400
+type db-1
+click textfield:Address
+type 10.0.2.1
+click combobox:Group
+type Prod/DB
+key enter
+settle 300
+click "Add Host"
+settle 400
+click "New Host"
+settle 400
+type stg-1
+click textfield:Address
+type 10.0.3.1
+click combobox:Group
+type Staging
+key enter
+settle 300
+click "Add Host"
+settle 400
+click "New Host"
+settle 400
+type jump
+click textfield:Address
+type 10.0.9.9
+click "Add Host"
+settle 400
+click "Keychain"
+settle 300
+click "Add Key"
+click "Paste Private Key"
+settle 300
+type -----BEGIN OPENSSH PRIVATE KEY-----
+key enter
+type b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+key enter
+type QyNTUxOQAAACAwkhSpAVaoBwyStIj8e+A5IMlqD6RdMjQ/9n5au2mlqAAAAJDBQ+USwUPl
+key enter
+type EgAAAAtzc2gtZWQyNTUxOQAAACAwkhSpAVaoBwyStIj8e+A5IMlqD6RdMjQ/9n5au2mlqA
+key enter
+type AAAECalp/u8g6u0e09J/z7aZ+8gmdO0HW++911+VNxIsFwQDCSFKkBVqgHDJK0iPx74Dkg
+key enter
+type yWoPpF0yND/2flq7aaWoAAAACnBhc3RlZEBlMmUBAgM=
+key enter
+type -----END OPENSSH PRIVATE KEY-----
+key enter
+key tab
+type deploy key
+click "Add"
+settle 400
+click "More"
+settle 300
+click "Deploy to Hosts…"
+settle 500
+shot /tmp/deploy-groups-1.png
+layout
+# Folding Prod hides its subgroups and hosts; Staging and the rest stay.
+click "Prod"
+settle 300
+shot /tmp/deploy-groups-2.png
+expect text "jump"
+# The checkbox and the row both choose a host, once each.
+click checkbox:jump
+settle 200
+click "stg-1"
+settle 200
+shot /tmp/deploy-groups-3.png
+expect state checkbox:jump checked
+expect state checkbox:stg-1 checked

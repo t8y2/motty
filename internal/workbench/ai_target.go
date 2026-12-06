@@ -38,13 +38,47 @@ var (
 	hitAITargetTabs = tree.Sub(aiPanelHits, tree.Name("ai-target-tabs"))
 )
 
-// maxAITargets is the connections one question can be about: the default plus
-// as many more as a message may @mention.
-const maxAITargets = 1 + maxMentions
+// The target limit includes the default connection, selections and @mentions.
+// Keep the old seven-connection default; cap an explicit choice at 64 so one
+// question's context and tool bindings stay bounded.
+const (
+	defaultAITargetLimit = 7
+	aiTargetsMin         = 1
+	aiTargetsMax         = 64
+)
+
+func (state *State) aiTargetLimit() int {
+	limit := state.ai.settings.maxTargets
+	if limit < aiTargetsMin || limit > aiTargetsMax {
+		return defaultAITargetLimit
+	}
+	return limit
+}
 
 func aiSessionInfo(session *Session) gate.SessionInfo {
-	return gate.SessionInfo{ID: sessionHandle(session.ID), Title: session.Title, Address: session.Address,
-		Ready: session.term != nil && session.term.shell != nil && session.term.live && !session.term.ended}
+	info := gate.SessionInfo{ID: sessionHandle(session.ID), Title: session.Title, Address: session.Address}
+	if protocol := desktopProtocol(session); protocol != "" {
+		// A remote desktop is ready while its picture is live; the desktop
+		// tools work it, and it has no shell for the others.
+		info.Desktop, info.Ready = protocol, session.desk != nil && !session.desk.ended
+		return info
+	}
+	info.Ready = session.term != nil && session.term.shell != nil && session.term.live && !session.term.ended
+	return info
+}
+
+// desktopProtocol names the protocol of a remote desktop session, "" for any
+// other.
+func desktopProtocol(session *Session) string {
+	switch {
+	case session.desk != nil && session.desk.session != nil:
+		return session.desk.session.Info().Protocol
+	case session.host.Protocol == protocolVNC:
+		return "VNC"
+	case session.host.Protocol == protocolRDP:
+		return "RDP"
+	}
+	return ""
 }
 
 // Resolve identity through the current catalog, never a session alias or address.
@@ -180,8 +214,15 @@ func (state *State) aiExtraTargets() []gate.SessionInfo {
 		return nil
 	}
 	primary := state.aiTarget().ID
+	limit := state.aiTargetLimit()
+	if primary != "" {
+		limit--
+	}
 	var live []gate.SessionInfo
 	for _, extra := range state.ai.extras {
+		if len(live) >= limit {
+			break
+		}
 		if extra.ID == primary {
 			continue
 		}
@@ -196,7 +237,14 @@ func (state *State) aiExtraTargets() []gate.SessionInfo {
 func (state *State) aiExtraCount() int {
 	count := 0
 	primary := state.aiTarget().ID
+	limit := state.aiTargetLimit()
+	if primary != "" {
+		limit--
+	}
 	for _, extra := range state.ai.extras {
+		if count >= limit {
+			break
+		}
 		if extra.ID == primary {
 			continue
 		}
@@ -238,6 +286,9 @@ func (state *State) aiSetSelected(ids []uint32) {
 		if state.ai.target.ID == "" {
 			state.ai.target = state.aiSessionInfo(session)
 		} else {
+			if len(state.ai.extras)+1 >= state.aiTargetLimit() {
+				break
+			}
 			state.ai.extras = append(state.ai.extras, state.aiSessionInfo(session))
 		}
 	}
@@ -269,13 +320,21 @@ func (state *State) aiAppendQuestion(question, key, label string) {
 func (state *State) aiRequestReferences(question string) []gate.SessionInfo {
 	var scratch [8]mentionName
 	references := state.aiExtraTargets()
+	primary := state.aiTarget().ID
+	limit := state.aiTargetLimit()
+	if primary != "" {
+		limit--
+	}
 	for _, id := range findMentions(question, state.mentionNames(scratch[:0])) {
+		if len(references) >= limit {
+			break
+		}
 		session, ok := state.sessionByIDPointer(id)
 		if !ok || session.term == nil {
 			continue
 		}
 		info := state.aiSessionInfo(session)
-		if !slices.ContainsFunc(references, func(have gate.SessionInfo) bool { return have.ID == info.ID }) {
+		if info.ID != primary && !slices.ContainsFunc(references, func(have gate.SessionInfo) bool { return have.ID == info.ID }) {
 			references = append(references, info)
 		}
 	}
@@ -292,7 +351,12 @@ func (state *State) aiTargetBackend(target gate.SessionInfo, references ...gate.
 		if !aiSessionInfo(session).Ready {
 			return errNoShell
 		}
-		binding := aiSessionBinding{info: info, terminal: session.term, done: session.term.shell.Done()}
+		binding := aiSessionBinding{info: info, terminal: session.term}
+		if session.desk != nil {
+			binding.terminal, binding.desk, binding.done = nil, session.desk, session.desk.session.Done()
+		} else {
+			binding.done = session.term.shell.Done()
+		}
 		select {
 		case <-binding.done:
 			return errNoShell
@@ -339,7 +403,13 @@ func (backend *aiBackend) session(handle string) (*Session, error) {
 		if err != nil {
 			return nil, err
 		}
-		if session.term != binding.terminal || !aiSessionInfo(session).Ready || session.term.shell.Done() != binding.done {
+		changed := !aiSessionInfo(session).Ready
+		if binding.desk != nil {
+			changed = changed || session.desk != binding.desk
+		} else {
+			changed = changed || session.term != binding.terminal || session.term.shell.Done() != binding.done
+		}
+		if changed {
 			return nil, errors.New("target connection changed or disconnected; send a new request after reconnecting")
 		}
 		select {
@@ -357,7 +427,7 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 	var panes [8]layoutcore.Pane
 	var ids []uint32
 	for _, pane := range state.deck.Panes(workspace, panes[:0]) {
-		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session.term != nil && aiSessionInfo(session).Ready {
+		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session.term != nil && desktopProtocol(session) == "" && aiSessionInfo(session).Ready {
 			ids = append(ids, session.ID)
 		}
 	}
@@ -367,7 +437,7 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 func (state *State) aiTargetOptions() []components.SelectItem {
 	m := state.messages.AIPanel
 	selected := state.aiSelectedIDs()
-	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0}}
+	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0, Icon: lucideIcons[iconTerminal]}}
 	for _, tab := range state.workspaceTabs {
 		ids := state.aiTabTerminals(tab.ID)
 		if len(ids) < 2 {
@@ -431,9 +501,9 @@ func (state *State) aiChooseTarget(id gfx.ID) bool {
 		if slices.Contains(selected, id) {
 			continue
 		}
-		if len(selected) >= maxAITargets {
+		if len(selected) >= state.aiTargetLimit() {
 			state.aiSetSelected(selected)
-			state.ai.notice = fmt.Sprintf(state.messages.AIPanel.TargetLimitFmt, maxAITargets)
+			state.ai.notice = fmt.Sprintf(state.messages.AIPanel.TargetLimitFmt, state.aiTargetLimit())
 			return true
 		}
 		selected = append(selected, id)
@@ -455,7 +525,7 @@ func (state *State) aiChooseOnlyTarget(id gfx.ID) bool {
 	if !ok {
 		return false
 	}
-	state.aiSetSelected(ids[:min(len(ids), maxAITargets)])
+	state.aiSetSelected(ids[:min(len(ids), state.aiTargetLimit())])
 	state.ai.panel.targetOpen = false
 	return true
 }
@@ -541,7 +611,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 			suffix = more
 			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + " · " + status
 		}
-		hint += ". " + m.TargetHint
+		hint += "\n" + m.TargetHint
 	}
 	const targetChromeWidth = float32(66) // select text insets, leading icon and chevron
 	// The selector sits in the composer among pills that are one type step below
@@ -571,7 +641,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
 	// to the list instead of solving it.
 	layer := popupLayer
-	if state.aiReserve(state.deck.ActiveWorkspace(), state.viewport) == 0 {
+	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()

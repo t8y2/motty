@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -18,6 +19,11 @@ func windowRecordPrefix() string {
 		return "dev-window-"
 	}
 	return "window-"
+}
+
+// discardedWindowPlacementKey cannot be mistaken for a numbered window.
+func discardedWindowPlacementKey() string {
+	return windowRecordPrefix() + "placement"
 }
 
 // RestoreWindowCount compacts the records a previous run left open into 1..n and
@@ -76,9 +82,9 @@ func RestoreWindowCount(path string) (int, error) {
 	return count, nil
 }
 
-// DropWindowRecord removes this window's own saved state, so a window the user
-// closed does not come back at the next launch. It runs after the window wrote
-// what it had and closed its store, so it opens the store again for one delete.
+// DropWindowRecord discards the tabs and workspace. The primary window keeps
+// its placement in a separate device-local value for the next fresh launch.
+// Both changes are committed together after the window closes its store.
 func (state *State) DropWindowRecord() {
 	if state.configBase == nil {
 		return
@@ -93,7 +99,18 @@ func (state *State) DropWindowRecord() {
 		return
 	}
 	defer store.Close()
-	if _, err := store.Commit(configstore.Change{Writer: configWriter(), Local: map[string][]byte{name: nil}}); err != nil {
+	change := configstore.Change{Writer: configWriter(), Local: map[string][]byte{name: nil}}
+	if state.winChrome.remember {
+		var placement savedState
+		state.saveWindowPlacement(&placement)
+		raw, err := json.Marshal(placement)
+		if err != nil {
+			state.logWindowRecord(name, err)
+			return
+		}
+		change.Local[discardedWindowPlacementKey()] = raw
+	}
+	if _, err := store.Commit(change); err != nil {
 		state.logWindowRecord(name, err)
 	}
 }

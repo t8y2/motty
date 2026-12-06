@@ -40,6 +40,7 @@ func TestHostGroupToolbarNativeOverflowAndKeyboard(t *testing.T) {
 			t.Fatalf("unavailable %s", tree.Text(id))
 		}
 		must(view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2))
+		must(view.Rest())
 	}
 	focus := func(id gfx.ID) {
 		t.Helper()
@@ -53,6 +54,7 @@ func TestHostGroupToolbarNativeOverflowAndKeyboard(t *testing.T) {
 	click(hitHostFilterAll)
 	focus(hitHostGroupsCollapseAll)
 	must(view.Keys("Enter"))
+	must(view.Rest())
 	for _, group := range state.hostGroups {
 		if group.Expanded {
 			t.Fatal("keyboard collapse left an expanded group")
@@ -60,31 +62,40 @@ func TestHostGroupToolbarNativeOverflowAndKeyboard(t *testing.T) {
 	}
 	focus(hitHostGroupsExpandAll)
 	must(view.Keys("Enter"))
+	must(view.Rest())
 	for _, group := range state.hostGroups {
 		if !group.Expanded {
 			t.Fatal("keyboard expand left a collapsed group")
 		}
 	}
-	click(hitHostCheckList.At(int(state.hosts[0].ID)))
-	click(hitHostCheckList.At(int(state.hosts[1].ID)))
 	if state.hostFilterHidden >= len(state.hostGroups) {
 		t.Fatal("fixture did not force filter overflow")
 	}
+	click(hitHostCheckList.At(int(state.hosts[0].ID)))
+	click(hitHostCheckList.At(int(state.hosts[1].ID)))
 	if len(state.hostSelections) != 2 {
 		t.Fatal("fixture did not check two hosts")
+	}
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitDeleteHost); !ok {
+		t.Fatal("batch toolbar did not replace filters while hosts are checked")
+	}
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostFilterMore); ok {
+		t.Fatal("filter overflow remained visible while hosts are checked")
 	}
 	if dir := os.Getenv("MOTTY_GROUP_TOOLBAR_SCREENSHOTS"); dir != "" {
 		must(view.Rest())
 		must(os.MkdirAll(dir, 0700))
 		must(view.Screenshot(filepath.Join(dir, "433-compact-overflow-selected.png")))
 	}
+	click(hitHostCheckList.At(int(state.hosts[0].ID)))
+	click(hitHostCheckList.At(int(state.hosts[1].ID)))
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitDeleteHost); ok {
+		t.Fatal("batch toolbar remained after clearing checks")
+	}
 	click(hitHostFilterMore)
 	must(view.Keys("End"))
 	must(view.Keys("Enter"))
 	if !state.hostFilterOn || state.hostFilter != state.hostGroups[len(state.hostGroups)-1].Name || len(state.hostSelections) != 0 {
-		t.Fatal("More keyboard selection did not switch groups and clear checks")
-	}
-	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitDeleteHost); ok {
-		t.Fatal("batch toolbar remained after filter selection cleared checks")
+		t.Fatal("More keyboard selection did not switch groups")
 	}
 }

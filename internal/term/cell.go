@@ -66,6 +66,10 @@ type Cell struct {
 	FG   Color
 	BG   Color
 	Attr Attr
+	// The first blank crossed by HT records its width; each following blank
+	// records its negative offset from the first. Copy can verify the whole
+	// tab still exists after cells are edited, scrolled or reflowed.
+	tab int16
 }
 
 // Mark is a combining character attached to the cell at Col.
@@ -80,7 +84,8 @@ type line struct {
 	marks      []Mark
 	hyperlinks *[]uint32 // nil until this line receives OSC 8 text
 	id         uint64
-	at         int64 // unix seconds of the first write; 0 when unrecorded
+	logical    uint64 // the logical line this row belongs to; see line_identity.go
+	at         int64  // unix seconds of the first write; 0 when unrecorded
 	version    uint32
 	used       int // one past the last column written since the line was recycled
 	wrapped    bool

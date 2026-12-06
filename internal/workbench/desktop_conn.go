@@ -45,9 +45,10 @@ func rdpAccount(account string) (user, domain string) {
 
 // desktopRequest is what opening a remote desktop needs.
 type desktopRequest struct {
-	Host    Host
-	Timeout time.Duration
-	Proxy   *sshconn.Proxy
+	Host      Host
+	Timeout   time.Duration
+	KeepAlive time.Duration
+	Proxy     *sshconn.Proxy
 	// Tunnel, when set, is the SSH connection the server is reached through: the
 	// address is then dialed from the SSH server, as its own loopback.
 	Tunnel Connection
@@ -73,14 +74,27 @@ type desktopRequest struct {
 	// pixels and display scale; see desktop.Options.
 	Width, Height int
 	Scale         float32
+	// LockKeys is which of this computer's lock keys are on when the connection
+	// opens; see desktop.Options.LockKeys.
+	LockKeys desktop.LockKeys
 	// Verify decides on the certificate an RDP server presents; see
 	// desktop.Options.VerifyCertificate.
 	Verify          func(address string, der []byte) error
 	VerifyServerKey func(address string, publicKeyDER []byte) error
-	// FilePromises lets an RDP session leave the remote clipboard's files on
-	// the server until this computer pastes the promise; see
-	// desktop.Options.DeferClipboardFiles.
-	FilePromises bool
+}
+
+// desktopKeepAliveConfig translates the configured idle duration into
+// operating-system TCP keepalive parameters matching a 5s three-probe retry.
+func desktopKeepAliveConfig(interval time.Duration) sshconn.KeepAliveConfig {
+	if interval <= 0 {
+		return sshconn.KeepAliveConfig{}
+	}
+	count := 3
+	return sshconn.KeepAliveConfig{
+		Interval: interval,
+		Timeout:  min(interval, 5*time.Second),
+		CountMax: &count,
+	}
 }
 
 // openDesktopSession is the production opener.
@@ -89,6 +103,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	address := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
 	// The account a proxy command's %r names: the user alone, without an RDP domain.
 	proxyUser, _ := rdpAccount(host.User)
+	keepAlive := desktopKeepAliveConfig(request.KeepAlive)
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		if request.Tunnel != nil {
 			if request.TunnelRelay != "" {
@@ -96,28 +111,40 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			}
 			return request.Tunnel.DialContext(ctx, network, address)
 		}
-		if request.Proxy.Uses(address) {
-			return request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
+		var socket net.Conn
+		var err error
+		viaProxy := request.Proxy.Uses(address)
+		if viaProxy {
+			socket, err = request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
+		} else {
+			dialer := net.Dialer{Timeout: request.Timeout, KeepAlive: -1}
+			socket, err = dialer.DialContext(ctx, network, address)
 		}
-		dialer := net.Dialer{Timeout: request.Timeout}
-		return dialer.DialContext(ctx, network, address)
+		if err == nil && keepAlive.Interval > 0 {
+			sshconn.ConfigureTCPKeepAlive(socket, keepAlive)
+		}
+		return socket, err
 	}
 	if request.Tunnel != nil && !request.TunnelTarget {
 		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host.Port)))
 	}
 	options := desktop.Options{
 		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
-		ColorDepth: host.ColorDepth,
+		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}
 	if host.Protocol == protocolRDP {
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio // silent only when the host asked for it
+		options.Microphone = host.Microphone
 		options.Console = host.Console
 		options.StandardSecurity = host.StandardSecurity
+		options.TLSOnly = host.TLSOnly
 		options.LegacyTLS = host.LegacyTLS
+		options.RawNTLM = host.RawNTLM
+		options.NoH264 = host.NoH264
 		effects := host.desktopEffects()
 		options.Effects = &effects
-		options.DeferClipboardFiles = request.FilePromises
+		options.DeferClipboardFiles = true
 		options.Width, options.Height, options.Scale = request.Width, request.Height, request.Scale
 		if request.Verify != nil {
 			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
@@ -690,7 +717,6 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		certs = pins.New(filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile))
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
-	conn.request.FilePromises = state.clipboardFilePromises()
 	if state.options.KnownHostsPath != "" {
 		conn.identityFile = filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)
 	}
@@ -728,7 +754,9 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		// resolution, and the picture is scaled to the pane on this side.
 		target = desktopTarget{width: size.width, height: size.height, scale: 1}
 	}
+	conn.request.KeepAlive = state.connectionKeepAlive
 	conn.request.Width, conn.request.Height, conn.request.Scale = target.width, target.height, target.scale
+	conn.request.LockKeys = state.lockKeys()
 	var config sshconn.Config
 	tunneled := false
 	switch {

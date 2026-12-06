@@ -134,7 +134,7 @@ func TestTerminalInputPublicPastePreservesTransparentCases(t *testing.T) {
 				shell.say("\x1b[?1049h")
 				state.Wake()
 			case "broadcast":
-				state.broadcast = state.deck.ActiveWorkspace()
+				state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
 			case "unknown":
 				session.term.resetFolderSync()
 			case "quoted":

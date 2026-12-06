@@ -18,7 +18,8 @@ func matchesSearchWords(search string, words []string) bool {
 func matchesHost(host Host, words []string) bool {
 	values := [...]string{
 		strings.ToLower(host.Label), strings.ToLower(host.Address), strings.ToLower(host.User),
-		strings.ToLower(host.Group), strings.ToLower(host.Tags), strings.ToLower(host.Icon.String()),
+		strings.ToLower(host.Group), strings.ToLower(host.Tags), strings.ToLower(host.Notes),
+		strings.ToLower(host.Icon.String()),
 	}
 	for _, word := range words {
 		found := false

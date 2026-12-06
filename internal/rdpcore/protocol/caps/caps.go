@@ -167,7 +167,9 @@ func putPointer(buf []byte, off int) {
 
 func putInput(buf []byte, off int) {
 	putCapHeader(buf, off, TypeInput, inputSize)
-	binary.LittleEndian.PutUint16(buf[off+4:], 0x0001)     // inputFlags = INPUT_FLAG_SCANCODES
+	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX: the client sends keys and the
+	// X1/X2 side buttons (MS-RDPBCGR 2.2.7.1.6).
+	binary.LittleEndian.PutUint16(buf[off+4:], 0x0001|0x0004)
 	binary.LittleEndian.PutUint32(buf[off+8:], 0x00000409) // keyboardLayout
 	binary.LittleEndian.PutUint32(buf[off+12:], 4)         // keyboardType
 	binary.LittleEndian.PutUint32(buf[off+20:], 12)        // keyboardFunctionKey

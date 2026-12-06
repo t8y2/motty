@@ -12,13 +12,18 @@ import (
 	"motty/internal/sshconn"
 )
 
-// addCredential makes a shared password through Settings, the way the user does.
+// showIdentities opens the Keychain page on its identities tab.
+func showIdentities(state *State) {
+	state.activeSection = sectionKeys
+	state.keychainTab = keychainIdentities
+	state.modal = modalNone
+}
+
+// addCredential makes a shared password on the Keychain page, the way the user does.
 func addCredential(t *testing.T, state *State, name, password string) credential {
 	t.Helper()
-	state.activeSection = sectionSettings
-	state.settingsCategory = settingsSecurity
-	state.modal = modalNone
-	state.Click(hitSettingsCredentialAdd)
+	showIdentities(state)
+	state.Click(hitCredentialAdd)
 	typeInto(state, hitCredentialName, name)
 	typeInto(state, hitCredentialPassword, password)
 	state.Click(hitCredentialSubmit)
@@ -121,9 +126,9 @@ func TestHostsShareASavedPasswordAndChangingItReachesBoth(t *testing.T) {
 	}
 
 	// One change, both follow.
-	state.activeSection = sectionSettings
-	state.settingsCategory = settingsSecurity
-	state.Click(hitCredentialEditList.At(0))
+	showIdentities(state)
+	state.selectedCredentialID = state.credentials[0].ID
+	state.Click(hitCredentialEdit)
 	if got := state.credentialForm.password.String(); got != "first-password" {
 		t.Fatalf("the edit dialog shows %q, want what is saved", got)
 	}
@@ -177,10 +182,9 @@ func TestDeletingASavedPasswordReleasesItsHostsAndRemovesTheSecret(t *testing.T)
 	entry := addCredential(t, state, "Internal", "pw")
 	useCredential(t, state, hostLabeled(t, state, "Production"), entry)
 
-	state.Click(hitSettings)
-	state.activeSection = sectionSettings
-	state.settingsCategory = settingsSecurity
-	state.Click(hitCredentialDeleteList.At(0))
+	showIdentities(state)
+	state.selectedCredentialID = state.credentials[0].ID
+	state.Click(hitCredentialDelete)
 	if state.modal != modalDeleteRule || state.ruleDelete.uses != 1 {
 		t.Fatalf("modal %d, uses %d", state.modal, state.ruleDelete.uses)
 	}
@@ -215,7 +219,7 @@ func TestASavedPasswordNeedsANameAndAPassword(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	addCredential(t, state, "Internal", "pw")
-	state.Click(hitSettingsCredentialAdd)
+	state.Click(hitCredentialAdd)
 	state.Click(hitCredentialSubmit)
 	if state.modal != modalCredential || state.credentialForm.dialogError != state.messages.Credentials.ErrorName {
 		t.Fatalf("an empty name: modal %d, %q", state.modal, state.credentialForm.dialogError)
@@ -378,13 +382,11 @@ func TestCredentialDialogPageServesItsFieldsAndSaves(t *testing.T) {
 	}
 }
 
-// addIdentity makes an identity with a login name through Settings.
+// addIdentity makes an identity with a login name on the Keychain page.
 func addIdentity(t *testing.T, state *State, name, user, password string) credential {
 	t.Helper()
-	state.activeSection = sectionSettings
-	state.settingsCategory = settingsSecurity
-	state.modal = modalNone
-	state.Click(hitSettingsCredentialAdd)
+	showIdentities(state)
+	state.Click(hitCredentialAdd)
 	typeInto(state, hitCredentialName, name)
 	typeInto(state, hitCredentialUser, user)
 	typeInto(state, hitCredentialPassword, password)
@@ -494,5 +496,22 @@ func TestAChosenIdentityOpensFromTheFieldAndClearsBack(t *testing.T) {
 	state.Click(hitDialogCredentialOwn)
 	if state.editor.credential != "" {
 		t.Fatalf("clear left the identity %q chosen", state.editor.credential)
+	}
+}
+
+func TestIdentitiesTabSteadyStatePaintDoesNotAllocate(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	addCredential(t, state, "Internal", "pw")
+	showIdentities(state)
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Paint(&canvas, size)
+	allocations := testing.AllocsPerRun(100, func() {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	})
+	if allocations != 0 {
+		t.Fatalf("identities steady-state paint allocations = %v", allocations)
 	}
 }

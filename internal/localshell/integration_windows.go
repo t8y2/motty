@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf16"
 )
@@ -23,10 +24,17 @@ func integrateWindowsShell(config Config, program, inheritedPrompt string) Confi
 	}
 	switch strings.ToLower(filepath.Base(program)) {
 	case "pwsh.exe", "powershell.exe":
+		if !powerShellStaysInteractive(config.UserArgs) {
+			return config // the user's arguments run something else; the report would replace it
+		}
 		script := strings.ReplaceAll(powerShellDirectoryIntegration, "__MOTTY_TOKEN__", token)
 		// No -NoLogo: the shell's own version banner is part of starting it, as
 		// in Windows Terminal, and the integration runs after it.
-		config.Args = []string{"-NoExit", "-EncodedCommand", encodePowerShellCommand(script)}
+		// The user's switches come first, so the integration is the command
+		// PowerShell is left with.
+		config.Args = append(slices.Clone(config.UserArgs), "-NoExit", "-EncodedCommand", encodePowerShellCommand(script))
+		config.UserArgs = nil
+		config.Integrated = true
 	case "cmd.exe":
 		prompt := inheritedPrompt
 		for _, entry := range config.Env {
@@ -41,6 +49,7 @@ func integrateWindowsShell(config Config, program, inheritedPrompt string) Confi
 		// characters must not become executable CMD syntax.
 		prefix := "$e]133;A;motty=" + token + "$e\\$e]9;9;$P$e\\"
 		config.Env = append(append([]string(nil), config.Env...), "PROMPT="+prefix+prompt+"$e]133;B;motty="+token+"$e\\")
+		config.Integrated = true
 	}
 	return config
 }

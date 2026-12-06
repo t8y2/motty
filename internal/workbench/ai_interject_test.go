@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
@@ -153,5 +154,111 @@ func TestAIInterjectStopReturnsTheTextToTheBox(t *testing.T) {
 	}
 	if n := requestCount(model); n != 1 {
 		t.Fatalf("a stop sent %d requests, want 1", n)
+	}
+}
+
+// An interjection that @mentions a session not bound to the running request
+// must queue for a fresh request, even when the reference count matches.
+func TestAIInterjectQueuesUnboundMentionWithMatchingReferenceCount(t *testing.T) {
+	var once sync.Once
+	release := make(chan struct{})
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	model := &scriptedModel{turn: func(index int, _ llm.Request) []llm.Event {
+		if index == 0 {
+			<-release
+			return textTurn("checked second")
+		}
+		return textTurn("checked third")
+	}}
+	state := multiTargetWorld(t, model)
+	first, second, third := &state.sessions[0], &state.sessions[1], &state.sessions[2]
+	third.term.write([]byte("MARK_THIRD_TERMINAL"))
+	state.aiChooseOnlyTarget(hitAITargets.At(int(first.ID)))
+
+	ask(state, "check @"+sessionMentionName(second), agent.ModeAgent)
+	pumpUntil(t, state, "the first request", func() bool { return requestCount(model) == 1 })
+
+	followup := "also check @" + sessionMentionName(third)
+	state.ai.input.Insert(followup)
+	if !state.aiSend() {
+		t.Fatal("a message during a run was refused")
+	}
+	queued := itemIndex(state, aiUser, followup)
+	if queued < 0 || state.ai.items[queued].pending != aiQueuePending {
+		t.Fatalf("an unbound @mention was not queued: %+v", state.ai.items)
+	}
+	if requestCount(model) != 1 {
+		t.Fatal("a queued @mention started a request while the run was still going")
+	}
+
+	once.Do(func() { close(release) })
+	pumpUntil(t, state, "the queued request to finish", func() bool {
+		return requestCount(model) == 2 && state.ai.run == nil
+	})
+	model.mu.Lock()
+	secondReq := model.requests[1]
+	model.mu.Unlock()
+	if !strings.Contains(secondReq.System, "session "+sessionHandle(third.ID)) {
+		t.Fatalf("the queued request did not bind the newly mentioned session %s: %q", sessionHandle(third.ID), secondReq.System)
+	}
+	last := secondReq.Messages[len(secondReq.Messages)-1]
+	if last.Role != llm.RoleUser || !strings.Contains(last.Text, "MARK_THIRD_TERMINAL") {
+		t.Fatalf("the queued request did not carry the newly mentioned terminal context: %+v", last)
+	}
+}
+
+// A plain follow-up (or one naming sessions already bound to the run) must
+// still steer mid-run even when the initial prompt carried @mentions.
+func TestAIInterjectSteersPlainAndBoundMentionFollowUpsAfterMentionPrompt(t *testing.T) {
+	var once sync.Once
+	release := make(chan struct{})
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	model := &scriptedModel{turn: func(index int, _ llm.Request) []llm.Event {
+		if index == 0 {
+			<-release
+			return toolTurn(tools.NameListSessions, `{}`)
+		}
+		return textTurn("steered reply")
+	}}
+	state := multiTargetWorld(t, model)
+	first, second := &state.sessions[0], &state.sessions[1]
+	state.aiChooseOnlyTarget(hitAITargets.At(int(first.ID)))
+
+	ask(state, "check @"+sessionMentionName(second), agent.ModeAgent)
+	pumpUntil(t, state, "the first request", func() bool { return requestCount(model) == 1 })
+
+	steers := []string{
+		"skip logs, just summarize",
+		"focus on @" + sessionMentionName(second),
+		"compare with @" + sessionMentionName(first),
+	}
+	for _, msg := range steers {
+		state.ai.input.Insert(msg)
+		if !state.aiSend() {
+			t.Fatalf("interjection %q was refused", msg)
+		}
+		idx := itemIndex(state, aiUser, msg)
+		if idx < 0 || state.ai.items[idx].pending != aiSteerPending {
+			t.Fatalf("interjection %q was not steered: %+v", msg, state.ai.items)
+		}
+	}
+
+	once.Do(func() { close(release) })
+	pumpUntil(t, state, "the steered run to finish", func() bool { return state.ai.run == nil })
+	if n := requestCount(model); n != 2 {
+		t.Fatalf("the run made %d requests, want 2 (all interjections steered into the same run)", n)
+	}
+	messages := requestAt(model, 1)
+	if len(messages) < len(steers) {
+		t.Fatalf("missing steered messages in second turn: %+v", messages)
+	}
+	for i, msg := range steers {
+		got := messages[len(messages)-len(steers)+i]
+		if got.Role != llm.RoleUser || got.Text != msg {
+			t.Fatalf("steered message %d = %+v, want %q", i, got, msg)
+		}
+		if idx := itemIndex(state, aiUser, msg); idx < 0 || state.ai.items[idx].pending != aiSent {
+			t.Fatalf("steered item %q still pending: %+v", msg, state.ai.items)
+		}
 	}
 }

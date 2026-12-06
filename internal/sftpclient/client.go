@@ -46,6 +46,25 @@ type transferRemote interface {
 
 type remote struct {
 	*sftp.Client
+	// shared is the pool this value is a lease on, nil when the value owns the
+	// subsystem it opened. See Shared.
+	shared *Shared
+}
+
+// Share returns a copy of this remote that releases pool instead of closing the
+// subsystem when it is closed.
+func (client remote) Share(pool *Shared) Remote {
+	client.shared = pool
+	return client
+}
+
+// Close ends this value's lease on a shared subsystem, or closes the subsystem
+// it opened for itself.
+func (client remote) Close() error {
+	if client.shared != nil {
+		return client.shared.Release()
+	}
+	return client.Client.Close()
 }
 
 // ErrChannelNoise marks a file channel that opened but carried text before the

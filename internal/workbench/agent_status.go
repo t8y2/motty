@@ -94,7 +94,7 @@ type monitorSnapshot struct {
 // details until each has answered once, then stops both. It is the same
 // commands and parsers as the monitor panel, so the figures agree; nothing keeps
 // running afterwards.
-func takeMonitorSnapshot(ctx context.Context, runner monitorRunner, system sshconn.RemoteSystem) monitorSnapshot {
+func takeMonitorSnapshot(ctx context.Context, runner sessionRunner, system sshconn.RemoteSystem) monitorSnapshot {
 	var snapshot monitorSnapshot
 	if !monitorSupported(system) {
 		snapshot.sampleErr = remotestats.ErrUnsupported
@@ -251,7 +251,11 @@ func (b *agentBackend) Activity(ctx context.Context, args tools.HostActivityArgs
 		labels[host.CatalogID] = host.Label
 		ids = append(ids, host.CatalogID)
 	}
-	entries, err := b.auditLog.AuditForHosts(ids, args.Limit)
+	var scope map[string]bool
+	if b.hostScope != nil {
+		scope = *b.permitted.Load()
+	}
+	entries, err := b.auditLog.AuditInHostScope(ids, args.Limit, scope)
 	if err != nil {
 		return nil, err
 	}

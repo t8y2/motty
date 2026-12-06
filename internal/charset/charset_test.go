@@ -258,3 +258,45 @@ func FuzzDecodeSplitMatchesWhole(f *testing.F) {
 		}
 	})
 }
+
+// A GBK host often holds UTF-8 names too, written by newer tools. Those stay as
+// they are; a GBK name is shown decoded; bytes that are neither are kept rather
+// than shown as a guess. Each name of a path is judged on its own.
+func TestDecodeFilenameJudgesEachName(t *testing.T) {
+	gbk := "\xb1\xa8\xb8\xe6.txt" // 报告.txt
+	for _, test := range []struct{ raw, want string }{
+		{"新建文件夹", "新建文件夹"},
+		{gbk, "报告.txt"},
+		{"a\xffb", "a\xffb"},
+		{"/srv/新建文件夹/" + gbk, "/srv/新建文件夹/报告.txt"},
+		{"/srv/\xd6\xd0\xce\xc4/a\xff", "/srv/中文/a\xff"},
+	} {
+		if got := DecodeFilename(test.raw, "GBK"); got != test.want {
+			t.Errorf("DecodeFilename(%q) = %q, want %q", test.raw, got, test.want)
+		}
+	}
+	if got := DecodeFilename(gbk, UTF8); got != gbk {
+		t.Errorf("a UTF-8 host decoded %q to %q", gbk, got)
+	}
+}
+
+// A name goes back to the bytes it was shown from, and a name the encoding
+// cannot hold is refused rather than written under a substitute.
+func TestEncodeFilenameRoundTripsOrRefuses(t *testing.T) {
+	for _, name := range []string{"GBK", "GB18030", "Big5", "Shift_JIS"} {
+		raw := "\xb1\xa8\xb8\xe6"
+		if name != "GBK" && name != "GB18030" {
+			raw = "ascii"
+		}
+		shown := DecodeFilename(raw, name)
+		if back, err := EncodeFilename(shown, name); err != nil || back != raw {
+			t.Errorf("%s: %q -> %q -> %q, %v", name, raw, shown, back, err)
+		}
+	}
+	if _, err := EncodeFilename("报告😀.txt", "GBK"); err == nil {
+		t.Error("GBK took a name with a character it cannot hold")
+	}
+	if got, err := EncodeFilename("报告😀.txt", UTF8); err != nil || got != "报告😀.txt" {
+		t.Errorf("UTF-8 changed a name: %q, %v", got, err)
+	}
+}

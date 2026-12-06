@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -8,12 +9,84 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/localshell"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
 )
+
+func TestLocalShellOpeningDoesNotBlockTheWindow(t *testing.T) {
+	conn := newLocalConn("shell", networkProxyDirect)
+	conn.backgroundShell = true
+	opener, ok := interface{}(conn).(slowShellOpener)
+	if !ok || !opener.opensShellSlowly() {
+		t.Fatal("local shell opening must use the background shell path")
+	}
+}
+
+func TestInitialLocalRestorePublishesTextInputBeforeTheFirstWindowWake(t *testing.T) {
+	options := testOptions(t)
+	previous := newTestState(t, options)
+	ids := previous.restoreSessions([]savedSession{{Local: true}}, 1)
+	previous.restoreWorkspaceDeck(nil, ids)
+	previous.activeSection = sectionTerminal
+	previous.save()
+	state := newTestState(t, options)
+	closeShells(t, state)
+	state.PrepareInitialLocalSessions()
+	session := &state.sessions[0]
+	if session.restored || session.term == nil {
+		t.Fatalf("initial local session = restored %v, term %v", session.restored, session.term != nil)
+	}
+	// openWorkbenchWindow prepaints the canvas before passing it to Viva.
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Paint(&canvas, size)
+	driver, err := app.NewDriver(state.WindowConfig(app.Config{
+		Width: 1400, Height: 900, Paint: state.Paint, Tree: Tree(), TextInput: state.TerminalInput,
+	}), &canvas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Close)
+	if focus := driver.Snapshot().Focused; focus.IsZero() || focus != state.activeTerminalFocusHit() {
+		t.Fatalf("first frame focused %v, want the restored terminal %v", focus, state.activeTerminalFocusHit())
+	}
+	if session.term.shell != nil {
+		t.Fatal("the first frame waited for the shell")
+	}
+	session.term.recording.start(state.now())
+	if err := driver.Compose("ni"); err != nil {
+		t.Fatalf("first frame cannot start composition: %v", err)
+	}
+	if preedit := session.term.preedit; !preedit.Composing || preedit.Value != "ni" {
+		t.Fatalf("first frame composition = %+v", preedit)
+	}
+	waitUntil(t, state, "local shell attachment", func() bool { return session.term.shell != nil || session.err != nil })
+	if session.err != nil {
+		t.Fatal(session.err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if preedit := session.term.preedit; !preedit.Composing || preedit.Value != "ni" {
+		t.Fatalf("shell attachment changed composition: %+v", preedit)
+	}
+	if err := driver.Type("你"); err != nil {
+		t.Fatal(err)
+	}
+	var input strings.Builder
+	for _, e := range session.term.recording.events {
+		if e.direction == terminalRecordingInput {
+			input.Write(e.data)
+		}
+	}
+	if got := input.String(); got != "你" {
+		t.Fatalf("input accepted by the shell = %q, want one committed character", got)
+	}
+}
 
 func localShellOutput(t *testing.T, state *State, session *Session, want string) {
 	t.Helper()
@@ -33,7 +106,7 @@ func openLocal(t testing.TB) (*State, *Session) {
 	skipWithoutUnixShell(t)
 	state := newTestState(t, testOptions(t))
 	state.options.Invalidate = func() {}
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
 		t.Fatal("no local session opened")
@@ -50,7 +123,7 @@ func TestLocalTerminalRunsAShellOnThisComputerWithoutDialing(t *testing.T) {
 	skipWithoutUnixShell(t)
 	world, options := newWorld(t)
 	state := newTestState(t, options)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	if session == nil || !session.isLocal() {
 		t.Fatalf("session = %+v", session)
@@ -127,8 +200,8 @@ func TestLocalTerminalOffersTheMonitorButNoRemoteOnlyTools(t *testing.T) {
 	}
 	// The local connection refuses every command, so a local monitor must run
 	// its own and never ask the connection to.
-	if _, ok := monitorRunnerFor(session).(remotestats.Local); !ok {
-		t.Fatalf("a local terminal is monitored through %T", monitorRunnerFor(session))
+	if _, ok := commandRunnerFor(session).(remotestats.Local); !ok {
+		t.Fatalf("a local terminal is monitored through %T", commandRunnerFor(session))
 	}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
@@ -188,11 +261,54 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 	}
 }
 
+func TestLocalFilePanelRefreshesAfterPageSwitch(t *testing.T) {
+	dir := localFixture(t)
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	state, session := openLocal(t)
+	state.Wake()
+	state.Click(hitSFTPOpen)
+	view := session.files
+	state.Click(hitHosts)
+	if err := os.WriteFile(filepath.Join(dir, "arrived.txt"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	workspaceID := state.deck.ActiveWorkspace()
+	paneID := state.deck.ActivePane(workspaceID)
+	if !state.activatePane(workspaceID, paneID) {
+		t.Fatal("the local tab did not come back")
+	}
+	if session.files != view || !slices.ContainsFunc(view.lfolder.rows, func(row sftpRow) bool { return row.entry.Name == "arrived.txt" }) {
+		t.Fatalf("the retained local panel did not refresh its listing: same view=%t rows=%v", session.files == view, view.lfolder.rows)
+	}
+}
+
+// Painting must never read the folder again: the deck is checked on every
+// paint, and a listing from there read the disk on every frame and threw away
+// what the panel was showing.
+func TestPaintingDoesNotListTheLocalFolderAgain(t *testing.T) {
+	dir := localFixture(t)
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	state, session := openLocal(t)
+	state.Wake()
+	state.Click(hitSFTPOpen)
+	view := session.files
+	listed := view.localSeq
+	for range 3 {
+		state.Paint(new(gfx.Canvas), gfx.Size{Width: 1400, Height: 900})
+	}
+	if view.localSeq != listed {
+		t.Fatalf("painting listed the local folder %d more times", view.localSeq-listed)
+	}
+}
+
 func TestLocalTerminalIsSavedAndRestoredAsLocalNotAsAHost(t *testing.T) {
 	skipWithoutUnixShell(t)
 	_, options := newWorld(t)
 	first := newTestState(t, options)
-	first.Click(hitLocalTerminal)
+	first.Click(hitHostsLocalTerminal)
 	local, _ := first.sessionByIDPointer(first.activeSessionID)
 	t.Cleanup(func() {
 		if local.term != nil && local.term.shell != nil {
@@ -249,21 +365,27 @@ func TestLocalTerminalReconnectsWithANewShellAfterItEnds(t *testing.T) {
 	localShellOutput(t, state, session, "again-2")
 }
 
-func TestLocalTerminalHasAFixedEntryInTheSidebarAndTheCommandPalette(t *testing.T) {
+func TestLocalTerminalHasOneEntryOnTheHostsToolbarAndTheCommandPalette(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	for _, size := range []gfx.Size{{Width: 1000, Height: 700}, {Width: 1400, Height: 900}, {Width: 1800, Height: 1000}} {
 		var canvas gfx.Canvas
 		state.Paint(&canvas, size)
-		hit, ok := hitByID(&canvas, hitLocalTerminal)
-		if !ok || hit.Bounds.Y+hit.Bounds.Height > size.Height {
-			t.Fatalf("at %v the sidebar's Local Terminal entry is missing or off screen: %+v, %v", size, hit, ok)
+		hit, ok := hitByID(&canvas, hitHostsLocalTerminal)
+		if !ok || hit.Bounds.X < navigationWidth || hit.Bounds.Y+hit.Bounds.Height > size.Height {
+			t.Fatalf("at %v the hosts toolbar's Local Terminal button is missing, in the sidebar or off screen: %+v, %v", size, hit, ok)
+		}
+		// The sidebar once repeated the entry above Settings; one thing keeps one way in.
+		for _, other := range canvas.Hits() {
+			if other.Label == state.messages.LocalTerminal && other.Bounds.X < navigationWidth {
+				t.Fatalf("the sidebar still names %q: %+v", state.messages.LocalTerminal, other)
+			}
 		}
 	}
 	state.openCommandPalette()
 	found := false
 	palette := &state.commandPalette
 	for index := 0; index < len(palette.entries); index++ {
-		if palette.entries[index].target == hitLocalTerminal {
+		if palette.entries[index].target == hitHostsLocalTerminal {
 			found = true
 		}
 	}
@@ -333,18 +455,35 @@ func TestWindowBarHasALocalTerminalButtonThatOpensAShell(t *testing.T) {
 	})
 }
 
-// Following the system proxy runs the platform's settings tool, so only that
-// mode opens its shell off the window's thread, and a shell that cannot start
-// comes back as no shell at all, not as a nil pointer the caller would close.
-func TestLocalTerminalOpensOffTheWindowOnlyWhenItAsksTheSystem(t *testing.T) {
+// Following the system proxy runs the platform's settings tool, so that mode
+// opens its shell off the window's thread. Startup restores opt in separately;
+// ordinary direct local terminals retain their synchronous path. A shell that
+// cannot start still comes back as no shell at all, not as a nil pointer the
+// caller would close.
+func TestLocalTerminalOpensOffTheWindowWhenNeeded(t *testing.T) {
 	if newLocalConn("", networkProxyDirect).opensShellSlowly() {
-		t.Fatal("a terminal that sets no proxy opens slowly")
+		t.Fatal("a direct terminal opens synchronously")
 	}
 	if !newLocalConn("", networkProxySystem).opensShellSlowly() {
-		t.Fatal("a terminal that follows the system proxy opens on the window's thread")
+		t.Fatal("a terminal that follows the system proxy must open slowly")
 	}
 	missing := newLocalConn(filepath.Join(t.TempDir(), "no-such-shell"), networkProxyDirect)
 	if shell, err := missing.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24}); err == nil || shell != nil {
 		t.Fatalf("a missing shell opened as %v, %v", shell, err)
+	}
+}
+
+// A shell the user gave arguments starts as itself with them: the startup
+// script that reports a Bash or Zsh folder owns the shell's arguments, so it
+// stays out of the way instead of dropping them.
+func TestLocalShellWithUserArgsStartsWithoutTheIntegrationScript(t *testing.T) {
+	report := sshconn.ShellConfig{IntegrateShell: true, IntegrationToken: "token"}
+	plain := (&localConn{shell: "/bin/bash"}).shellConfig(report, "linux")
+	if plain.Shell != "/bin/sh" {
+		t.Fatalf("without arguments Bash starts through %q, want the integration script", plain.Shell)
+	}
+	custom := (&localConn{shell: "/bin/bash", args: []string{"--norc"}}).shellConfig(report, "linux")
+	if custom.Shell != "/bin/bash" || !slices.Equal(custom.UserArgs, []string{"--norc"}) {
+		t.Fatalf("with arguments Bash starts as %q %q, want itself with the user's arguments", custom.Shell, custom.UserArgs)
 	}
 }

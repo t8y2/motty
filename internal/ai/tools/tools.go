@@ -25,6 +25,8 @@ const (
 	Write
 	// NoteWrite changes the local note library, not a remote file.
 	NoteWrite
+	// Input works a remote desktop with the pointer and the keyboard.
+	Input
 )
 
 func (k Kind) String() string {
@@ -37,6 +39,8 @@ func (k Kind) String() string {
 		return "write"
 	case NoteWrite:
 		return "note_write"
+	case Input:
+		return "input"
 	}
 	return "unknown"
 }
@@ -89,12 +93,22 @@ func DecodeRequestAgentMode(raw []byte) (RequestAgentModeArgs, error) {
 }
 
 // Tool names.
+// terminalCommandHint describes the command argument of the tools that type
+// into the user's terminal. The command runs in that interactive shell, not in
+// a child, so its state stays for later calls and anything that ends the shell
+// ends the user's session.
+const terminalCommandHint = "The shell command line, typed into the user's interactive shell: cd and variables carry over to later calls, and exit, exec or set -e end the user's session, so run a script that needs them in bash -c '...'."
+
 const (
 	NameListSessions   = "list_sessions"
 	NameListHosts      = "list_hosts"
 	NameTerminalRead   = "terminal_read"
 	NameTerminalExec   = "terminal_exec"
 	NameToolOutputRead = "tool_output_read"
+	// NameTerminalSend writes input to the terminal without waiting for a
+	// prompt. A device console or an interactive program may have no prompt to
+	// wait for, and terminal_exec refuses to type into one.
+	NameTerminalSend = "terminal_send"
 	// The terminal job tools run a command without waiting for it: start returns
 	// a job id, poll reads what it printed since an offset, stop interrupts it.
 	NameTerminalStart = "terminal_start"
@@ -137,7 +151,8 @@ const (
 	ScopeScrollback       = "scrollback"
 )
 
-var specs = []Spec{
+// terminalSpecs are the tools of terminal and SFTP sessions.
+var terminalSpecs = []Spec{
 	{
 		Name:        NameListSessions,
 		Description: "List the open terminal sessions with their ids, titles, hosts and connection state, and say which one is active. Call this first when you need a session id. Each session includes host_id (persistent saved-host ID), host_name and host_group (catalog group path). Empty host_id means no saved host; empty group for a saved host means root. Session aliases are not host identities.",
@@ -165,9 +180,19 @@ var specs = []Spec{
 		Description: "Run one command in the user's visible terminal session and return its output and, in a shell, its exit status. The user sees it run and may refuse it. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. Use it for a single non-interactive command; it must finish within the timeout. Do not start interactive programs.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
-			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"The shell command line to run."},` +
+			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"},` +
 			`"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":60,"description":"Give up waiting after this many seconds."}` +
 			`},"required":["command"],"additionalProperties":false}`),
+		Kind: Exec,
+	},
+	{
+		Name:        NameTerminalSend,
+		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. The user sees the input and may refuse it.",
+		Schema: json.RawMessage(`{"type":"object","properties":{` +
+			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
+			`"data":{"type":"string","maxLength":8192,"description":"Bytes to write exactly as given. A control character is a JSON escape, so Ctrl-C is \"\\u0003\"; a bare Enter is enter true with no data."},` +
+			`"enter":{"type":"boolean","default":false,"description":"Append Enter (CR) after data."}` +
+			`},"additionalProperties":false}`),
 		Kind: Exec,
 	},
 	{
@@ -175,7 +200,7 @@ var specs = []Spec{
 		Description: "Start one non-interactive shell command in the user's visible terminal without waiting, and return a job_id at once. For builds, installs and log watching that outlive a tool call. The user may refuse it. Read progress with terminal_poll, interrupt with terminal_stop. One job per terminal; it is never re-run automatically.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
-			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"The shell command line to run."}` +
+			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"}` +
 			`},"required":["command"],"additionalProperties":false}`),
 		Kind: Exec,
 	},
@@ -212,7 +237,7 @@ var specs = []Spec{
 		Description: "Run the same command on several terminal sessions at once and return each session's output and, in a shell, exit status, labelled by session. Device consoles have none. The user approves the command once, seeing every target. Use it to check or change the same thing across hosts; use terminal_exec for one host. It must finish within the timeout on every host. Do not start interactive programs.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"sessions":{"type":"array","minItems":2,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256},"description":"Session ids from list_sessions, two to eight, each a host that is ready."},` +
-			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"The shell command line to run on every listed session."},` +
+			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"},` +
 			`"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":60,"description":"Give up waiting after this many seconds."}` +
 			`},"required":["sessions","command"],"additionalProperties":false}`),
 		Kind: Exec,
@@ -258,6 +283,10 @@ var specs = []Spec{
 	},
 }
 
+// specs are the tools of a window's sessions: its terminals, then its remote
+// desktops.
+var specs = append(terminalSpecs[:len(terminalSpecs):len(terminalSpecs)], desktopSpecs...)
+
 // All returns every tool in a stable order. The slice is a copy.
 func All() []Spec { return append([]Spec(nil), specs...) }
 
@@ -280,6 +309,8 @@ func Targeted() []Spec {
 			spec.Description = "List this request's locked primary connection and explicitly @referenced sessions with ids, titles, addresses and readiness. Active marks the locked primary, not the currently visible tab. Call this first when you need a session id. Each session includes host_id (persistent saved-host ID), host_name and host_group (catalog group path). Empty host_id means no saved host; empty group for a saved host means root. Session aliases are not host identities."
 		case NameTerminalExec:
 			spec.Description = "Run one command in the addressed terminal session and return its output and, in a shell, its exit status. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session; a cross-connection command follows the same approval scope and names the connection it runs on. The command remains visible in that session's tab and must finish within the timeout."
+		case NameTerminalSend:
+			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
 		}
 		out = append(out, spec)
 	}
@@ -311,7 +342,8 @@ type HeadlessOptions struct {
 // in: it works on saved hosts over their own connections. The tools and their
 // arguments are the same, so the same decoders and the same gate serve them;
 // what changes is what the descriptions promise and which tools are offered.
-// There is no screen to read, so terminal_read is absent. A command runs through
+// There is no screen to read and no terminal to type into, so terminal_read,
+// terminal_send and the desktop tools are absent. A command runs through
 // an SSH exec channel, with no terminal and no shell state kept between calls,
 // and the user does not watch it run. The job tools put a command on a channel of
 // its own, so several can run at once and a long one does not hold up the caller.
@@ -325,10 +357,13 @@ func Headless(options HeadlessOptions) []Spec {
 	out := make([]Spec, 0, len(specs))
 	for _, spec := range specs {
 		switch {
-		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
+		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, spec.Name == NameTerminalSend, IsDesktopTool(spec.Name), isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
 			continue
 		}
-		schema := strings.ReplaceAll(string(spec.Schema), sessionHint, hostHint)
+		// A headless command runs on an exec channel of its own: nothing
+		// carries over and nothing it does can end a terminal.
+		schema := strings.ReplaceAll(string(spec.Schema), terminalCommandHint, "The shell command line to run.")
+		schema = strings.ReplaceAll(schema, sessionHint, hostHint)
 		spec.Schema = json.RawMessage(strings.ReplaceAll(schema, manyHint, "Host ids from list_sessions, two to eight."))
 		switch spec.Name {
 		case NameListSessions:
@@ -428,6 +463,14 @@ type TerminalExecArgs struct {
 	// Background types the command and returns without waiting; the output is
 	// kept as a window for paging instead.
 	Background bool `json:"-"`
+}
+
+// TerminalSendArgs is raw input for a terminal: Data is written exactly as
+// given, and Enter appends the Enter key (CR) that submits a line.
+type TerminalSendArgs struct {
+	Session string `json:"session,omitempty"`
+	Data    string `json:"data,omitempty"`
+	Enter   bool   `json:"enter,omitempty"`
 }
 
 type TerminalStartArgs struct {
@@ -607,6 +650,84 @@ func DecodeTerminalExec(raw []byte) (TerminalExecArgs, error) {
 	}
 	a.Command, a.TimeoutSeconds, err = commandAndTimeout(w.Command, w.TimeoutSeconds)
 	return a, err
+}
+
+func DecodeTerminalSend(raw []byte) (TerminalSendArgs, error) {
+	var w struct {
+		Session *string `json:"session"`
+		Data    *string `json:"data"`
+		Enter   *bool   `json:"enter"`
+	}
+	if err := decode(raw, &w); err != nil {
+		return TerminalSendArgs{}, err
+	}
+	var a TerminalSendArgs
+	var err error
+	if a.Session, err = session(w.Session); err != nil {
+		return a, err
+	}
+	if w.Data != nil {
+		if len(*w.Data) > MaxCommandBytes {
+			return a, fmt.Errorf("data is longer than %d bytes", MaxCommandBytes)
+		}
+		if err := text("data", *w.Data, true); err != nil {
+			return a, err
+		}
+		a.Data = *w.Data
+	}
+	a.Enter = w.Enter != nil && *w.Enter
+	if a.Data == "" && !a.Enter {
+		return a, errors.New("nothing to send: set data, enter, or both")
+	}
+	return a, nil
+}
+
+// SendBytes is what a terminal_send call writes: Data exactly as given, then a
+// carriage return when Enter is set. Control characters in Data are the keys
+// themselves, so "\u0003" is Ctrl-C.
+func (a TerminalSendArgs) SendBytes() []byte {
+	n := len(a.Data)
+	if a.Enter {
+		n++
+	}
+	p := make([]byte, 0, n)
+	p = append(p, a.Data...)
+	if a.Enter {
+		p = append(p, '\r')
+	}
+	return p
+}
+
+// TerminalSendSummary writes raw input the way the approval UI shows it:
+// control characters escaped, so a bare Enter or Ctrl-C is visible instead of
+// invisible.
+func TerminalSendSummary(a TerminalSendArgs) string {
+	p := a.SendBytes()
+	var b strings.Builder
+	b.Grow(len(p) + 2)
+	b.WriteByte('"')
+	for _, r := range string(p) {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			b.WriteString(`\x`)
+			b.WriteByte("0123456789abcdef"[r>>4])
+			b.WriteByte("0123456789abcdef"[r&0xf])
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func DecodeTerminalExecMany(raw []byte) (TerminalExecManyArgs, error) {

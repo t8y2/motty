@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
@@ -414,6 +415,90 @@ func TestCommandSidebarResizeDragsAndPersists(t *testing.T) {
 	}
 }
 
+// Dragging the bottom bar's top edge adds whole chip rows, the terminals give
+// up exactly that room, the chips wrap into the new rows, a double-click returns
+// to one row, and the choice survives a restart.
+func TestCommandBottomBarResizesByRowsAndPersists(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.deck = layoutcore.Deck{}
+	if _, _, err := state.deck.Create("test"); err != nil {
+		t.Fatal(err)
+	}
+	state.activeSection = sectionTerminal
+	for i := 0; i < 60; i++ {
+		state.snippets.list = append(state.snippets.list, snippet{Name: "command " + strings.Repeat("x", i%7), Command: "true"})
+	}
+	state.commands.shown = true
+	size := gfx.Size{Width: 900, Height: 900}
+	paintAt(state, size)
+	if got := state.commands.bar.Height; got != commandsBarHeight || state.commands.wrapped {
+		t.Fatalf("default bar = %v wrapped=%v, want one row of %v", got, state.commands.wrapped, commandsBarHeight)
+	}
+	terminals := state.baseWorkspacePixelBounds(size).Height
+	bar := state.commands.bar
+	startY := bar.Y + 2
+	down := gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitCommandsResize, X: bar.X + 200, Y: startY, Viewport: size}
+	if !state.Pointer(down).Handled {
+		t.Fatal("pressing the bar's top edge was not taken by the resize")
+	}
+	moveY := startY - commandsRowPitch*2 - 3
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hitCommandsResize, X: bar.X + 200, Y: moveY, Viewport: size, Captured: true})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hitCommandsResize, X: bar.X + 200, Y: moveY, Viewport: size})
+	paintAt(state, size)
+	if state.commands.rows != 3 || state.commands.bar.Height != commandsBottomHeight(3) {
+		t.Fatalf("rows = %d, height = %v after dragging up two rows", state.commands.rows, state.commands.bar.Height)
+	}
+	if got := state.baseWorkspacePixelBounds(size).Height; got != terminals-2*commandsRowPitch {
+		t.Fatalf("terminals kept %v, want %v", got, terminals-2*commandsRowPitch)
+	}
+	if !state.commands.wrapped || state.commands.maxOffset <= 0 {
+		t.Fatalf("60 chips did not wrap into rows that scroll: wrapped=%v max=%v", state.commands.wrapped, state.commands.maxOffset)
+	}
+	again := newTestState(t, options)
+	if again.commands.rows != 3 {
+		t.Fatalf("a restart restored %d rows, want 3", again.commands.rows)
+	}
+	double := down
+	double.ClickCount = 2
+	if !state.Pointer(double).Handled {
+		t.Fatal("double-clicking the edge was not taken")
+	}
+	paintAt(state, size)
+	if state.commands.rows > 1 || state.commands.bar.Height != commandsBarHeight {
+		t.Fatalf("double-click left %d rows, height %v", state.commands.rows, state.commands.bar.Height)
+	}
+}
+
+// A bar dragged taller than its chips need shows only the rows they fill, and
+// grows again when more chips arrive, so it never leaves blank rows.
+func TestCommandBottomBarShowsNoBlankRows(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.deck = layoutcore.Deck{}
+	if _, _, err := state.deck.Create("test"); err != nil {
+		t.Fatal(err)
+	}
+	state.activeSection = sectionTerminal
+	state.snippets.list = []snippet{{Name: "pwd", Command: "pwd"}, {Name: "ls", Command: "ls"}}
+	state.commands.shown = true
+	state.commands.rows = 4
+	size := gfx.Size{Width: 900, Height: 900}
+	paintAt(state, size)
+	if got := state.commands.bar.Height; got != commandsBarHeight {
+		t.Fatalf("two chips under a 4-row setting made a %v bar, want one row of %v", got, commandsBarHeight)
+	}
+	for i := 0; i < 40; i++ {
+		state.snippets.list = append(state.snippets.list, snippet{Name: "command " + strings.Repeat("x", i%7), Command: "true"})
+	}
+	paintAt(state, size)
+	if rows := int((state.commands.bar.Height-commandsBarHeight)/commandsRowPitch) + 1; rows < 2 || rows > 4 {
+		t.Fatalf("40 more chips gave %d rows, want 2 to 4", rows)
+	}
+	if want := state.baseWorkspacePixelBounds(size).Height + state.commands.bar.Height + windowBarHeight; want != size.Height {
+		t.Fatalf("terminals and bar leave %v of a %v window", want, size.Height)
+	}
+}
+
 func TestCommandSidebarMovesBesideHostsAndRemembersItsSide(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	state.hostsPanel.open = true
@@ -433,7 +518,7 @@ func TestCommandSidebarMovesBesideHostsAndRemembersItsSide(t *testing.T) {
 	}
 	size := state.viewport
 	frame := state.toolbarDockFrame(size, true)
-	hostEdge := frame.X + state.hostsPanelExtent(frame.Width)
+	hostEdge := state.windowDockPlan(size).at[sidePanelHosts].Divider.Right()
 	right := state.commands.bar
 	if right.X+right.Width != frame.X+frame.Width {
 		t.Fatalf("existing preferences should open on the right: %+v", right)
@@ -883,7 +968,7 @@ func TestCommandSidebarSpansTheContentHeightBesideAFilePanel(t *testing.T) {
 	size := gfx.Size{Width: 1444, Height: 808}
 	canvas, _ := paintAt(state, size)
 	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || context.Side != layoutcore.ContextLeft {
+	if !ok || !context.Open || !state.panelOnLeft(sidePanelFiles) {
 		t.Fatalf("the files panel is not docked left: %+v", context)
 	}
 	assertCommandSidebarSitsInsideTheDockFrame(t, state, canvas, size)
@@ -1145,5 +1230,70 @@ func TestCommandBarRestoresLegacyHiddenAndCollapsedSlashGroupKeys(t *testing.T) 
 	sections := state.commandSections()
 	if len(sections) != 3 || !sections[0].collapsed || !sections[1].ancestorCollapsed || !sections[2].ancestorCollapsed {
 		t.Fatalf("restored collapsed parent did not fold descendants: %+v", sections)
+	}
+}
+
+func TestCommandChipHoverPreviews(t *testing.T) {
+	for _, placement := range commandsPlacementChoices {
+		t.Run(placementName(placement), func(t *testing.T) {
+			for _, test := range []struct {
+				name, command string
+				wantLines     []string
+			}{
+				{
+					name:      "short multiline",
+					command:   "printf first\r\nprintf second\nprintf third",
+					wantLines: []string{"printf first", "printf second", "printf third"},
+				},
+				{
+					name:      "many lines",
+					command:   strings.Repeat("echo ready\n", 8) + "preview-tail-marker",
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready…"},
+				},
+				{
+					name:      "eight lines ending in a newline",
+					command:   strings.Repeat("echo ready\n", 8),
+					wantLines: []string{"echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready", "echo ready"},
+				},
+				{
+					name:    "long line",
+					command: "printf " + strings.Repeat("宽", 1600) + "\npreview-tail-marker",
+				},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					state := openCommandsDrawerTest(t)
+					state.commands.placement = placement
+					state.snippets.list[0].Command = test.command
+					view := openPickerView(t, state, 1)
+					hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitCommandsTag.At(0))
+					if !ok {
+						t.Fatal("command chip is missing")
+					}
+					if err := view.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Wait(time.Second); err != nil {
+						t.Fatal(err)
+					}
+					var labels []string
+					for _, run := range view.Snapshot().Texts {
+						if run.Layer == tooltipLayer {
+							labels = append(labels, run.Value)
+						}
+					}
+					if test.wantLines != nil {
+						if !slices.Equal(labels, test.wantLines) {
+							t.Fatalf("tooltip = %q, want %q", labels, test.wantLines)
+						}
+						return
+					}
+					preview := strings.Join(labels, " ")
+					if !strings.HasPrefix(preview, "printf ") || !strings.HasSuffix(preview, "…") ||
+						strings.Count(preview, "宽") > 160 || strings.Contains(preview, "preview-tail-marker") {
+						t.Fatalf("tooltip should wrap and abbreviate the long command, got %q", labels)
+					}
+				})
+			}
+		})
 	}
 }

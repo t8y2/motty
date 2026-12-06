@@ -1,0 +1,77 @@
+# End to end: Settings > Connection > Host tags. An unused built-in suggestion is
+# renamed, a tag is added there and suggested by the host form, a duplicate
+# name is refused, and the added tag is deleted.
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/host_tags_e2e.txt
+#
+#   python3 tools/headless_drive.py "$(mktemp -d)" /tmp/host-tags-2000.txt
+
+click "设置"
+waitfor "连接" 3000
+click "连接"
+settle 500
+scroll 900 500 0 1400
+settle 500
+waitfor "添加标签" 3000
+expect layout clean
+shot /tmp/host-tags-list.png
+
+# 重命名未使用的内置建议
+click id:host-tag-settings/rename/#0
+waitfor "重命名标签" 3000
+settle 300
+expect layout clean
+shot /tmp/host-tags-rename.png
+click id:form-dialog/form-field/#0
+key cmd+a
+type 预发
+click id:form-dialog/form-submit
+settle 400
+waitfor "预发" 1500
+
+# 添加自定义标签
+click id:host-tag-settings/add
+waitfor "名称" 3000
+type 预发
+click id:form-dialog/form-submit
+settle 300
+expect text "已有同名标签。" within 2000
+shot /tmp/host-tags-exists.png
+click id:form-dialog/form-field/#0
+key cmd+a
+type 金丝雀
+click id:form-dialog/form-submit
+settle 400
+expect layout clean
+waitfor "金丝雀" 2000
+shot /tmp/host-tags-added.png
+
+# 主机表单建议新标签
+click "主机"
+click "新建主机"
+waitfor "测试连接" 3000
+click "标签"
+settle 400
+expect layout clean
+shot /tmp/host-tags-picker.png
+key Escape
+settle 200
+click "取消"
+
+# 删除自定义标签
+click "设置"
+click "连接"
+settle 500
+scroll 900 500 0 1400
+settle 500
+waitfor "金丝雀" 2000
+click id:host-tag-settings/delete/#3
+waitfor "删除标签" 3000
+settle 300
+expect layout clean
+shot /tmp/host-tags-delete.png
+click id:rule-delete/confirm
+settle 400
+expect layout clean
+shot /tmp/host-tags-deleted.png

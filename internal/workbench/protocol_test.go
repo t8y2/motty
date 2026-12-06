@@ -124,7 +124,7 @@ func TestOpeningStreamHostAfterTransportEditStartsANewSession(t *testing.T) {
 		change func(*State, *Host)
 	}{
 		{name: "serial line", host: Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default},
-			change: func(_ *State, host *Host) { host.Line.Baud = 9600 }},
+			change: func(_ *State, host *Host) { host.Address = "/dev/ttyUSB1"; host.Line.Baud = 9600 }},
 		{name: "telnet proxy", host: Host{Label: "Switch", Address: "10.0.0.2", Protocol: protocolTelnet},
 			change: func(state *State, _ *Host) {
 				state.proxy = outboundProxy{kind: sshconn.ProxySOCKS5, address: "localhost:1080"}
@@ -481,10 +481,13 @@ func TestForwardAndJumpPickersSkipHostsThatAreNotSSH(t *testing.T) {
 		t.Fatalf("forward host = %d, want %d", state.forwardEditor.hostID, ssh.ID)
 	}
 	state.closeModal()
+	// A jump route is its own record, not a pair of saved hosts (decision 0031),
+	// so it opens with one SSH host and asks for the bastion in the dialog.
 	state.openProxyDialog()
-	if state.modal == modalNewProxy {
-		t.Fatal("a jump route was offered with one SSH host")
+	if state.modal != modalNewProxy {
+		t.Fatal("a jump route was not offered with one SSH host")
 	}
+	state.closeModal()
 }
 
 func TestImportedTelnetAndSerialSessionsKeepDistinctNamesAndSkipRepeats(t *testing.T) {

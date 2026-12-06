@@ -344,9 +344,15 @@ func (t *Terminal) eraseDisplay(mode int) {
 		for _, l := range lines {
 			t.eraseLine2(l)
 		}
+		if !t.onAlt && t.screenClearedFn != nil {
+			t.screenClearedFn()
+		}
 	case 3:
 		t.clearHistory()
 		t.version++
+		if t.scrollbackClearedFn != nil {
+			t.scrollbackClearedFn()
+		}
 	}
 }
 
@@ -415,6 +421,11 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 		t.images.deleteCells(l.id, x, n)
 	}
 	copy(l.cells[x:], l.cells[x+n:])
+	// A deletion can join the prefix of one tab to the matching suffix of
+	// another. The first surviving cell no longer continues its original tab.
+	if x+n < t.cols && l.cells[x].tab < 0 {
+		l.cells[x].tab = 0
+	}
 	if l.hyperlinks != nil {
 		links := *l.hyperlinks
 		copy(links[x:], links[x+n:])

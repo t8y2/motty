@@ -1,0 +1,71 @@
+# Issue 2410：设置默认下载文件夹并打开「接收文件时不再询问」后，sz 直接把
+# 文件存进该文件夹，不再弹出接收窗口。运行：
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .) && /tmp/e2esshd 2222 &
+#   rm -rf /tmp/motty-2410-home /tmp/motty-2410-inbox
+#   mkdir -p /tmp/motty-2410-inbox
+#   MOTTY_HEAD=/tmp/motty-2410-head python3 tools/headless_drive.py --build \
+#       /tmp/motty-2410-home tools/e2e/issue2410_receive_without_asking.txt
+#
+# sz 来自 lrzsz（brew install lrzsz）。e2esshd 的 shell 就跑在这台机器上，
+# 远端的 sz 读写的也是同一批 /tmp 路径。
+# lang: zh-CN
+resize 1400 900
+appearance dark
+settle 500
+click "搜索"
+type tester@127.0.0.1:2222
+settle 300
+click "连接"
+waitfor "信任此主机" 5000
+click "信任并保存"
+waitfor "需要密码" 5000
+type secret
+key enter
+waitfor "tester@e2e" 10000
+settle 800
+
+# 默认下载文件夹和不再询问的开关都在「文件」设置里。
+click id:shell/window-settings
+settle 800
+click "文件"
+settle 600
+scroll 900 700 0 2500
+settle 400
+opendirectory /tmp/motty-2410-inbox
+click id:sftp/settings-download-directory
+settle 600
+click id:sftp/settings-receive-quiet
+settle 600
+expect state id:sftp/settings-receive-quiet checked within 2000
+expect layout clean
+shot /tmp/motty-2410-settings.png
+
+# 回到终端，造一个文件交给 sz 发送。
+key escape
+settle 500
+click "127.0.0.1:2222"
+settle 500
+type printf 'from the remote\n' > /tmp/motty-2410-src.txt
+key enter
+settle 500
+type sz -b /tmp/motty-2410-src.txt
+key enter
+
+# 没有接收窗口：文件直接落到默认下载文件夹。文本快照会丢掉宽字后面的空格，
+# 所以只匹配不受空格影响的部分。
+expect text "个文件" within 20000
+expect text "/tmp/motty-2410-inbox" within 2000
+settle 800
+shot /tmp/motty-2410-received.png
+
+# 终端能继续用，文件确实在，内容完整。
+type ls -l /tmp/motty-2410-inbox
+key enter
+waitfor "motty-2410-src.txt" 5000
+type cat /tmp/motty-2410-inbox/motty-2410-src.txt
+key enter
+waitfor "from the remote" 5000
+settle 500
+expect layout clean
+shot /tmp/motty-2410-after.png

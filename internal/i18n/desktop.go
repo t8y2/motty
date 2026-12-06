@@ -26,12 +26,21 @@ type DesktopMessages struct {
 	ViaSSHRouted              string
 	ShareClipboard            string
 	HideBars                  string
+	CaptureKeyboard           string
 	ConsoleSession            string
 	RemoteAudio               string
+	Microphone                string
+	AllMonitors               string
 	StandardSecurity          string
 	StandardSecurityNote      string
+	TLSOnly                   string
+	TLSOnlyNote               string
 	LegacyTLS                 string
 	LegacyTLSNote             string
+	RawNTLM                   string
+	RawNTLMNote               string
+	H264                      string
+	H264Note                  string
 	QualityHeading            string
 	Quality                   string
 	QualityReconnectNote      string
@@ -45,6 +54,10 @@ type DesktopMessages struct {
 	ResolutionApply           string
 	ResolutionCustomField     string
 	ErrResolution             string
+	RemoteScaleField          string
+	RemoteScaleStandard       string
+	RemoteScaleDefaultFmt     string
+	RemoteScaleDisplay        string
 	EncodingPreferenceField   string
 	EncodingAuto              string
 	EncodingZRLE              string
@@ -60,6 +73,8 @@ type DesktopMessages struct {
 	VNCPlaintext              string
 	TipCapture                string
 	TipRelease                string
+	AIControlling             string
+	AIStop                    string
 	Fit                       string
 	Actual                    string
 	Fullscreen                string
@@ -77,12 +92,14 @@ type DesktopMessages struct {
 	LatencyUnavailable        string
 	LatencyHintFmt            string
 	CtrlAltDel                string
+	TypeLoginPassword         string
 	StripCaptured             string
 	StripReleased             string
 	StripSizeFmt              string
 	StripEncrypted            string
 	StripPlain                string
 	StripClipboard            string
+	StripClipboardShare       string
 	Disconnected              string
 	DisconnectedFmt           string
 	Reconnect                 string

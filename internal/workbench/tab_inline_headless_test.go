@@ -50,6 +50,21 @@ func tabHitCenter(t *testing.T, session *headless.Session, id gfx.ID) (float32, 
 	return hit.Bounds.X + hit.Bounds.Width/2, hit.Bounds.Y + hit.Bounds.Height/2
 }
 
+func TestF2StillReachesTheFocusedTerminal(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := openTabInlineSession(t, state)
+	x, y := tabHitCenter(t, session, state.activeTerminalFocusHit())
+	if err := session.Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Driver().Key(gfx.KeyF2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := shell.typed(); got != "\x1bOQ" {
+		t.Fatalf("F2 sent %q to the terminal, want ESC O Q", got)
+	}
+}
+
 func TestDoubleClickRenamesATabInPlace(t *testing.T) {
 	state, tabs := fourTabs(t)
 	session := openTabInlineSession(t, state)

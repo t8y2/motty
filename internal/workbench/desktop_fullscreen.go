@@ -1,11 +1,15 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/desktop"
 )
 
 const desktopFullscreenChord = "Ctrl+Alt+Enter"
@@ -137,6 +141,13 @@ func (state *State) SetFullscreenControl(set func(bool) error) {
 	state.winChrome.setFullscreen = set
 }
 
+// SetMonitorControl connects the desktop action to the window's monitor list
+// and its fullscreen over all of them, which a host that uses all monitors asks
+// for.
+func (state *State) SetMonitorControl(list func() ([]app.Monitor, error), span func(bool) error) {
+	state.winChrome.monitors, state.winChrome.setFullscreenAll = list, span
+}
+
 // SetWindowFullscreen follows native changes, including the system's exit action.
 func (state *State) SetWindowFullscreen(fullscreen bool) {
 	state.winChrome.fullscreen = fullscreen
@@ -152,11 +163,14 @@ func (state *State) SetWindowFullscreen(fullscreen bool) {
 			if view := state.sessions[i].desk; view != nil {
 				view.fullscreen = false
 				view.dockMenu = false
+				view.span = nil
 			}
 		}
 		state.winChrome.fullscreenSession = 0
+		state.winChrome.spanMonitors = nil
 	} else if session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession); ok && session.desk != nil {
 		session.desk.fullscreen = true
+		session.desk.span = state.winChrome.spanMonitors
 	}
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
@@ -198,12 +212,78 @@ func (state *State) toggleDesktopFullscreen(session *Session) {
 		}
 		selected.desk.releaseInput()
 	}
-	if err := chrome.setFullscreen(enter); err != nil {
+	err := state.requestDesktopFullscreen(session, enter)
+	if err != nil {
 		if enter {
 			chrome.fullscreenSession = 0
 		}
 		state.showActionFailure(state.messages.Desktop.Fullscreen, err, fmt.Sprintf(state.messages.Desktop.FullscreenFailedFmt, err))
 	}
+}
+
+// requestDesktopFullscreen asks the window to enter or leave fullscreen. A host
+// that uses all monitors enters it over every one of them when the server takes
+// that many monitors and the window can cover them; otherwise over the one it is
+// on, which is what a server of one monitor, or a window manager that cannot
+// span, leaves.
+func (state *State) requestDesktopFullscreen(session *Session, enter bool) error {
+	chrome := &state.winChrome
+	if !enter {
+		return chrome.setFullscreen(false)
+	}
+	chrome.spanMonitors = nil
+	if monitors := state.desktopSpan(session); len(monitors) > 1 {
+		// The window reports its fullscreen state while the request runs, so
+		// the displays are in place before it is made.
+		chrome.spanMonitors = monitors
+		err := chrome.setFullscreenAll(true)
+		if err == nil {
+			return nil
+		}
+		chrome.spanMonitors = nil
+		if !errors.Is(err, app.ErrUnsupported) {
+			return err
+		}
+	}
+	return chrome.setFullscreen(true)
+}
+
+// desktopSpan is the displays a session's fullscreen window covers: all of this
+// computer's, for a host that asks for that and a server that takes as many
+// monitors as there are. Nil is one monitor.
+func (state *State) desktopSpan(session *Session) []app.Monitor {
+	chrome := &state.winChrome
+	if !session.host.AllMonitors || chrome.monitors == nil || chrome.setFullscreenAll == nil || session.desk == nil {
+		return nil
+	}
+	// Only a picture that follows the window can be the monitors' desktop.
+	resizer, ok := session.desk.resizer.(desktop.MonitorResizer)
+	if !ok || !session.desk.following() {
+		return nil
+	}
+	monitors, err := chrome.monitors()
+	if err != nil || len(monitors) < 2 || resizer.MaxMonitors() < len(monitors) {
+		return nil
+	}
+	return monitors
+}
+
+// desktopMonitorLayout is the monitors of the remote desktop for a window that
+// covers displays: each one's place and size in this computer's device pixels,
+// turned into the remote's by the one factor that makes the window's pixels the
+// remote's. Every edge is rounded, so neighbouring monitors keep touching.
+func desktopMonitorLayout(displays []app.Monitor, factor, scale float32) []desktop.Monitor {
+	round := func(value int) int { return int(math.Round(float64(value) * float64(factor))) }
+	monitors := make([]desktop.Monitor, len(displays))
+	for index, display := range displays {
+		left, top := round(display.X), round(display.Y)
+		monitors[index] = desktop.Monitor{
+			X: left, Y: top,
+			Width: round(display.X+display.Width) - left, Height: round(display.Y+display.Height) - top,
+			Scale: scale, Primary: display.Primary,
+		}
+	}
+	return monitors
 }
 
 func (state *State) desktopFullscreenKey(event gfx.KeyEvent) (gfx.EventResult, bool) {

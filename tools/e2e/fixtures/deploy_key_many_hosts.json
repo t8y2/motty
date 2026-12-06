@@ -1,0 +1,348 @@
+{
+ "format": "motty-host-catalog",
+ "version": 4,
+ "hosts": [
+  {
+   "id": "web-01",
+   "label": "web-01",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.1",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-02",
+   "label": "web-02",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.2",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-03",
+   "label": "web-03",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.3",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-04",
+   "label": "web-04",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.4",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-05",
+   "label": "web-05",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.5",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-06",
+   "label": "web-06",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.6",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-07",
+   "label": "web-07",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.7",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-08",
+   "label": "web-08",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.8",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-09",
+   "label": "web-09",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.9",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-10",
+   "label": "web-10",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.10",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-11",
+   "label": "web-11",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.11",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-12",
+   "label": "web-12",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.12",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-13",
+   "label": "web-13",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.13",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-14",
+   "label": "web-14",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.14",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-15",
+   "label": "web-15",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.15",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-16",
+   "label": "web-16",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.16",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-17",
+   "label": "web-17",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.17",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-18",
+   "label": "web-18",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.18",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-19",
+   "label": "web-19",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.19",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-20",
+   "label": "web-20",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.20",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-21",
+   "label": "web-21",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.21",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-22",
+   "label": "web-22",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.22",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-23",
+   "label": "web-23",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.23",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-24",
+   "label": "web-24",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.24",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-25",
+   "label": "web-25",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.25",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-26",
+   "label": "web-26",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.26",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-27",
+   "label": "web-27",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.27",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-28",
+   "label": "web-28",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.28",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-29",
+   "label": "web-29",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.29",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  },
+  {
+   "id": "web-30",
+   "label": "web-30",
+   "group": "Prod/Web",
+   "tags": [],
+   "icon": "ubuntu",
+   "address": "10.0.1.30",
+   "user": "deploy",
+   "port": 22,
+   "color": "#3fb950"
+  }
+ ],
+ "groups": [
+  {
+   "name": "Prod",
+   "explicit": true,
+   "order": 0
+  },
+  {
+   "name": "Prod/Web",
+   "explicit": true,
+   "order": 0
+  }
+ ]
+}

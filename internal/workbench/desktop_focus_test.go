@@ -4,6 +4,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
 )
@@ -105,5 +106,73 @@ func TestAltTabStaysWithTheDesktopAfterClickingMottysControls(t *testing.T) {
 				t.Fatalf("remote saw Tab x%d and Alt x%d (press and release each), want 2 and 2", tab, alt)
 			}
 		})
+	}
+}
+
+// TestAFieldOfMottysKeepsTheKeyboardOverADesktop: a click into one of Motty's
+// own text fields while a desktop holds the keyboard leaves the keyboard in the
+// field, so what the user types goes there and not to the remote; a click on
+// the picture takes it back to the remote.
+func TestAFieldOfMottysKeepsTheKeyboardOverADesktop(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	state.sessions[0].term.live = true
+	remote := &keyRecorder{followingDesktop: newFollowingDesktop(800, 600, false)}
+	state.sessions[0].desk = newDesktopView(remote, false)
+	size := gfx.Size{Width: 1400, Height: 900}
+	state.Resize(size)
+	// The window routes text to the field that has the focus: here the
+	// terminal's and the assistant's message box.
+	driver, err := app.NewDriver(state.WindowConfig(app.Config{
+		Title: "fields", Width: int(size.Width), Height: int(size.Height),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
+		TextInput: func(context app.TextInputContext) *app.TextInput {
+			if context.Terminal {
+				return state.TerminalInput(context)
+			}
+			return state.AIPanelInput(context)
+		},
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Close)
+	session := &state.sessions[0]
+	desktopHit := hitTerminalList.At(int(session.ID))
+	picture := hitOf(t, driver, desktopHit)
+	if err := driver.Click(picture.Bounds.X+10, picture.Bounds.Y+10); err != nil {
+		t.Fatal(err)
+	}
+	state.toggleAIPanel()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.desktopHoldsTheKeyboard() {
+		t.Fatal("the desktop does not hold the keyboard before the click")
+	}
+
+	field := hitOf(t, driver, hitAIInput)
+	if err := driver.Click(field.Bounds.X+field.Bounds.Width/2, field.Bounds.Y+field.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitAIInput {
+		t.Fatalf("focus = %v after clicking the message box, want the box", got)
+	}
+	remote.take()
+	if err := driver.Type("df -h"); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.ai.input.String(); got != "df -h" {
+		t.Fatalf("the message box holds %q", got)
+	}
+	if keys := remote.take(); len(keys) != 0 {
+		t.Fatalf("typing into the message box reached the remote: %+v", keys)
+	}
+
+	if err := driver.Click(picture.Bounds.X+10, picture.Bounds.Y+10); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != desktopHit {
+		t.Fatalf("focus = %v after clicking the picture, want the desktop", got)
 	}
 }

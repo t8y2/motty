@@ -54,34 +54,23 @@ func TestProcessDetailsKeepsTwoColumnMetadataAndSelectableEnvironment(t *testing
 		t.Fatalf("environment table is not selectable: %q, %v", selected, ok)
 	}
 
+	// The 4 Monitor-style metric cards sit on one aligned horizontal row.
+	cardY := float32(0)
 	for _, label := range []string{
-		state.messages.Tools.RemoteProcessParentPID,
-		state.messages.Tools.RemoteProcessState,
+		state.messages.Tools.RemoteProcessCPU,
 		state.messages.Tools.RemoteProcessMemory,
 		state.messages.Tools.RemoteProcessVirtualMemory,
-		state.messages.Tools.RemoteProcessCollectedAt,
-	} {
-		if !remoteCanvasHasText(&canvas, label) {
-			t.Errorf("two-column metadata lacks %q", label)
-		}
-	}
-	secondColumnX := float32(0)
-	for _, label := range []string{
-		state.messages.Tools.RemoteProcessParentPID,
-		state.messages.Tools.RemoteProcessState,
-		state.messages.Tools.RemoteProcessMemory,
-		state.messages.Tools.RemoteProcessVirtualMemory,
-		state.messages.Tools.RemoteProcessCollectedAt,
+		state.messages.Tools.RemoteProcessElapsed,
 	} {
 		bounds, ok := remoteCanvasExactTextBounds(&canvas, label)
 		if !ok {
-			t.Errorf("second-column label %q is not painted", label)
+			t.Errorf("metric card label %q is not painted", label)
 			continue
 		}
-		if secondColumnX == 0 {
-			secondColumnX = bounds.X
-		} else if delta := bounds.X - secondColumnX; delta < -0.25 || delta > 0.25 {
-			t.Errorf("second-column label %q starts at %.2f, want %.2f", label, bounds.X, secondColumnX)
+		if cardY == 0 {
+			cardY = bounds.Y
+		} else if delta := bounds.Y - cardY; delta < -0.5 || delta > 0.5 {
+			t.Errorf("metric card label %q starts at Y=%.2f, want %.2f", label, bounds.Y, cardY)
 		}
 	}
 	if _, found := hitByID(&canvas, hitRemoteProcessDetailsText); !found {
@@ -527,11 +516,10 @@ func TestProcessCommandStatusSharesThePanelWithoutAGap(t *testing.T) {
 	if status.Bounds.Y < tab.Bounds.Bottom() {
 		t.Fatalf("the status %v overlaps the tab %v", status.Bounds, tab.Bounds)
 	}
-	// The line's box is the 28 pixel row, and the command starts where that row
-	// ends; any gap here is the outer column's GapItem back again.
-	if detail.Bounds.Y != status.Bounds.Y+28 {
+	// The command starts directly beneath the compact status line with no gap.
+	if detail.Bounds.Y != status.Bounds.Bottom() {
 		t.Fatalf("the command text starts at %v, not at the status row's bottom %v: a gap came back",
-			detail.Bounds.Y, status.Bounds.Y+28)
+			detail.Bounds.Y, status.Bounds.Bottom())
 	}
 }
 

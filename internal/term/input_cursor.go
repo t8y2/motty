@@ -1,5 +1,7 @@
 package term
 
+import "unicode/utf8"
+
 // Moving the shell's cursor to a clicked cell. A terminal has no way to place
 // another program's cursor, so the owner sends cursor keys, and the shell's own
 // line editor decides what they do. That is only sound while the cursor is on
@@ -66,8 +68,86 @@ func (t *Terminal) markInputStart(own bool) {
 	if !own || t.onAlt || t.pend {
 		return
 	}
+	if !t.promptActive {
+		t.promptLine = t.scrolled + uint64(t.cy) + 1
+		t.promptStart = 0
+		t.promptWrote = true
+		t.promptActive = true
+	}
 	t.inputStart = Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
 	t.inputStartSet = true
+}
+
+// InputEmpty reports whether the live cursor stands at the OSC 133 B input
+// start of an active token-bound prompt with no non-space text or soft wrap
+// after it on that logical line. It inspects the live screen directly,
+// independent of the scrollback view offset.
+func (t *Terminal) InputEmpty() bool {
+	if !t.promptActive || !t.inputStartSet || t.onAlt || t.pend {
+		return false
+	}
+	if t.cy < 0 || t.cy >= len(t.scr.lines) || t.cx < 0 || t.cx > t.cols {
+		return false
+	}
+	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
+	if cursor != t.inputStart {
+		return false
+	}
+	l := t.scr.lines[t.cy]
+	if l.wrapped {
+		return false
+	}
+	limit := min(len(l.cells), t.cols)
+	for x := t.cx; x < limit; x++ {
+		c := l.cells[x]
+		if c.Attr&WideTail != 0 {
+			continue
+		}
+		if c.R != 0 && c.R != ' ' {
+			return false
+		}
+	}
+	for _, mark := range l.marks {
+		if int(mark.Col) >= t.cx && int(mark.Col) < t.cols {
+			return false
+		}
+	}
+	return true
+}
+
+// LiveCursorRow returns the text on the live cursor's row up to the cursor and
+// the full trimmed text of that row, independent of the scrollback view offset.
+// ok is false when the cursor is at column zero, outside the live screen, or
+// splits a wide character.
+func (t *Terminal) LiveCursorRow() (before, full string, ok bool) {
+	if t.cy < 0 || t.cy >= len(t.scr.lines) || t.cx <= 0 || t.cx > t.cols {
+		return "", "", false
+	}
+	l := t.scr.lines[t.cy]
+	if t.cx < t.cols && t.cx < len(l.cells) && l.cells[t.cx].Attr&WideTail != 0 {
+		return "", "", false
+	}
+	var dst []byte
+	for x := 0; x < t.cx; x++ {
+		var c Cell
+		if x < len(l.cells) {
+			c = l.cells[x]
+		}
+		if c.Attr&WideTail != 0 {
+			continue
+		}
+		r := c.R
+		if r == 0 {
+			r = ' '
+		}
+		dst = utf8.AppendRune(dst, r)
+		for _, mark := range l.marks {
+			if int(mark.Col) == x {
+				dst = utf8.AppendRune(dst, mark.R)
+			}
+		}
+	}
+	return string(dst), l.text(t.cols), true
 }
 
 // InputMove is the number of characters the shell's editing cursor has to move

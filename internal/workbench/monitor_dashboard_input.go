@@ -48,6 +48,43 @@ func (s *State) restoreDashboard(panels []monitoring.Panel, active string) {
 	}
 }
 
+// dashboardSimpleColumnPointer gives the simple view's host divider its drag and
+// its double-click fit. It runs from the page's pointer only, before any other
+// handler can take a move; the table's controls keep their own presses.
+func (s *State) dashboardSimpleColumnPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
+	if s.activeSection != sectionDashboard || s.modal != modalNone {
+		return gfx.EventResult{}, false
+	}
+	p, d := s.dashboardPanel(), &s.dashboard
+	if p == nil || !p.Simple {
+		d.simpleDragging = false
+		return gfx.EventResult{}, false
+	}
+	if d.simpleDragging {
+		switch event.Kind {
+		case gfx.PointerMove:
+			width := event.X - d.simpleGrab - d.simpleHead.X + dashboardSimpleDividerInset
+			d.simpleHost = min(max(width, dashboardSimpleHostLeast), dashboardSimpleHostMost)
+			d.simpleChosen = true
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		case gfx.PointerUp, gfx.PointerExit:
+			d.simpleDragging = false
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		return gfx.EventResult{Handled: true}, true
+	}
+	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary || event.Target != hitDashboardSimpleDivider {
+		return gfx.EventResult{}, false
+	}
+	if event.ClickCount >= 2 {
+		d.simpleFitPending = true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	d.simpleDragging = true
+	d.simpleGrab = event.X - (d.simpleHead.X + s.dashboardSimpleHostColumn(d.simpleHead) - dashboardSimpleDividerInset)
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
 // dashboardScroll gives the wheel to the page's own scroll areas: the host list
 // in the dashboard, the picker and the order list in its dialog.
 func (s *State) dashboardScroll(e gfx.ScrollEvent) gfx.EventResult {
