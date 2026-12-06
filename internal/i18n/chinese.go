@@ -2600,6 +2600,8 @@ var chineseTools = ToolsMessages{
 	FilesDownloadCurrentFmt:              "下载文件将直接保存到 %s。",
 	FilesDownloadChoose:                  "选择文件夹",
 	FilesDownloadAsk:                     "每次询问",
+	FilesReceiveQuiet:                    "接收文件时不再询问",
+	FilesReceiveQuietDescription:         "终端里用 sz、tsz 传输的文件直接保存到默认下载文件夹，不再弹出接收窗口；终端里运行的程序都可以向该文件夹写入文件。",
 	FilesDownloadChooseFailed:            "无法打开文件夹选择器，请稍后重试。",
 	FilesDownloadDirectoryInvalidFmt:     "无法将此文件夹用作下载位置：%s",
 	FilesDownloadDirectorySavedFmt:       "下载文件将保存到 %s。",

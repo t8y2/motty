@@ -313,6 +313,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
 	}
 	row(settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadAskDescription)
+	if state.sftpDownloadDirectory != "" {
+		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
+	}
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)

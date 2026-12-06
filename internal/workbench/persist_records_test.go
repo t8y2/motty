@@ -70,7 +70,12 @@ func TestEverySavedStateFieldIsSharedOrKeptOnThisDevice(t *testing.T) {
 		"vertical_tabs_width":     true,
 		"workspace_layouts":       true,
 		"sftp_local_bookmarks":    true,
-		"sftp_download_directory": true, "default_editor": true, "custom_editor_path": true,
+		"sftp_download_directory": true,
+		// Whether a terminal receive may be saved without asking is a trust
+		// choice about this machine's download folder; another device must
+		// make its own.
+		"terminal_receive_quiet": true,
+		"default_editor":         true, "custom_editor_path": true,
 		"sftp_transfer_filter":   true,
 		"forward_bind_addresses": true,
 		// Whether the new-tab picker lists its shells expanded is this

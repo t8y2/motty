@@ -299,6 +299,7 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	for _, id := range []gfx.ID{
 		hitSettingsKeepTimesToggle, hitSettingsFollowToggle, hitSettingsFollowSetup,
 		hitSettingsConfigureColumns, hitSettingsDownloadDirectory, hitSettingsDownloadAsk,
+		hitSettingsReceiveQuiet,
 	} {
 		if _, ok := hitByID(&canvas, id); !ok {
 			t.Errorf("settings control %d is not painted", id)
@@ -327,25 +328,31 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 	state.Click(hitSettingsConfigureColumns)
 	state.Click(hitSFTPColumnSettingsToggles.At(int(sftpColumnSize)))
 	state.Click(hitSFTPColumnSettingsClose)
+	state.Click(hitSettingsReceiveQuiet)
+	if !state.terminalReceiveQuiet {
+		t.Fatal("receive-without-asking did not turn on")
+	}
 	state.Click(hitSettingsDownloadAsk)
-	if state.sftpDownloadDirectory != "" {
-		t.Fatal("ask-every-time setting did not clear the default folder")
+	if state.sftpDownloadDirectory != "" || state.terminalReceiveQuiet {
+		t.Fatalf("ask-every-time left folder %q and quiet %v", state.sftpDownloadDirectory, state.terminalReceiveQuiet)
 	}
 	state.Click(hitSettingsDownloadDirectory)
+	state.Click(hitSettingsReceiveQuiet)
 	saved, _, err := loadState(state.options.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if saved.SFTPParallel != 4 || saved.SFTPKeepTimes != "off" || saved.SFTPFollow != "" ||
-		saved.SFTPColumns != "name:1,size:0,modified:1,owner:0,group:0,permissions:0" || saved.SFTPDownloadDirectory != downloadDirectory {
-		t.Fatalf("saved = %d %q %q %q %q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow, saved.SFTPColumns, saved.SFTPDownloadDirectory)
+		saved.SFTPColumns != "name:1,size:0,modified:1,owner:0,group:0,permissions:0" || saved.SFTPDownloadDirectory != downloadDirectory ||
+		!saved.TerminalReceiveQuiet {
+		t.Fatalf("saved = %d %q %q %q %q %v", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow, saved.SFTPColumns, saved.SFTPDownloadDirectory, saved.TerminalReceiveQuiet)
 	}
 	restarted := newTestState(t, state.options)
 	if restarted.sftpParallel != 4 || !restarted.sftpKeepTimesOff || restarted.sftpFollowOff ||
 		restarted.sftpColumns.enabled(sftpColumnSize) || !restarted.sftpColumns.enabled(sftpColumnModified) ||
-		restarted.sftpDownloadDirectory != downloadDirectory {
-		t.Fatalf("restored = %d %v %v %+v %q", restarted.sftpParallel, restarted.sftpKeepTimesOff, restarted.sftpFollowOff,
-			restarted.sftpColumns, restarted.sftpDownloadDirectory)
+		restarted.sftpDownloadDirectory != downloadDirectory || !restarted.terminalReceiveQuiet {
+		t.Fatalf("restored = %d %v %v %+v %q %v", restarted.sftpParallel, restarted.sftpKeepTimesOff, restarted.sftpFollowOff,
+			restarted.sftpColumns, restarted.sftpDownloadDirectory, restarted.terminalReceiveQuiet)
 	}
 	_ = session
 }

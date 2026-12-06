@@ -189,6 +189,7 @@ type savedState struct {
 	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
 	SFTPColumns           string              `json:"sftp_columns,omitempty"`
 	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
+	TerminalReceiveQuiet  bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
 	SFTPTransferFilter    int                 `json:"sftp_transfer_filter,omitempty"`
 	DefaultEditor         string              `json:"default_editor,omitempty"` // this computer's editor for remote folders
 	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
@@ -752,6 +753,7 @@ func (state *State) snapshot() savedState {
 		FilePreviewMB:              state.filePreviewMB,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
+		TerminalReceiveQuiet:       state.terminalReceiveQuiet && state.sftpDownloadDirectory != "",
 		SFTPDownloadByHostDate:     state.sftpDownloadByHostDate,
 		SFTPTransferFilter:         state.transfers.filter,
 		DefaultEditor:              string(state.defaultEditor),

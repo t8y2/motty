@@ -1015,6 +1015,7 @@ type State struct {
 	sftpFilesSettings       sftpFilesSettingsCache
 	sftpDownloadDirectory   string
 	sftpDownloadByHostDate  bool
+	terminalReceiveQuiet    bool           // terminal receives skip the offer dialog; needs a default download folder
 	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
 	customEditorPath        string
 	monitorRect             gfx.Rect

@@ -147,6 +147,31 @@ func TestTrzszAnnouncementIsOfferedWithoutShowingItsBytes(t *testing.T) {
 	}
 }
 
+func TestTrzszReceiveIsSavedWithoutAskingWhenTheUserChoseSo(t *testing.T) {
+	state, session, shell := transferState(t)
+	destination := filepath.Join(t.TempDir(), "quiet-trzsz")
+	state.sftpDownloadDirectory = destination
+	state.terminalReceiveQuiet = true
+	script := &trzszScript{t: t, shell: shell}
+	shell.onWrite = func(p []byte) { script.write(p) }
+
+	shell.say(strings.Replace(trzszAnnouncement, "%c", "S", 1))
+	path := filepath.Join(destination, "hello.txt")
+	waitUntil(t, state, "the TRZSZ file saved without an offer", func() bool {
+		got, err := os.ReadFile(path)
+		return err == nil && string(got) == "hello" && session.transfer.phase == transferNone
+	})
+	if state.modal == modalFileTransfer {
+		t.Fatal("the receive dialog asked although the user chose not to be asked")
+	}
+	if script.step != 6 {
+		t.Fatalf("the script stopped at step %d", script.step)
+	}
+	if session.term.transferHoldsInput {
+		t.Fatal("the shell is still held after the transfer")
+	}
+}
+
 func TestTrzszOfferCanBeDeclined(t *testing.T) {
 	state, session, shell := transferState(t)
 	script := &trzszScript{t: t, shell: shell}

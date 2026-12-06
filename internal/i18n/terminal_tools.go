@@ -1427,6 +1427,8 @@ type ToolsMessages struct {
 	FilesDownloadCurrentFmt              string
 	FilesDownloadChoose                  string
 	FilesDownloadAsk                     string
+	FilesReceiveQuiet                    string
+	FilesReceiveQuietDescription         string
 	FilesDownloadChooseFailed            string
 	FilesDownloadDirectoryInvalidFmt     string
 	FilesDownloadDirectorySavedFmt       string

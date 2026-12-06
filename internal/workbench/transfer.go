@@ -25,8 +25,9 @@ import (
 // File transfer over the terminal's own stream: ZMODEM (sz and rz) and TRZSZ
 // (tsz and trz). A program on the other end starts it, and the terminal answers.
 // Nothing moves until the user has agreed and chosen where files go or which
-// files to send, and the other end never picks a path: names it sends are
-// reduced to a file name inside the folder the user chose.
+// files to send, except a receive the user chose to answer without asking,
+// which goes to the default download folder. The other end never picks a path:
+// names it sends are reduced to a file name inside the folder the user chose.
 
 // transferHits is the place of the controls this file paints.
 var transferHits = tree.Feature("transfer")
@@ -233,7 +234,7 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 				// The remote program is reading its standard input, not a shell.
 				session.term.transferHoldsInput = true
 			}
-			state.showNextPrompt()
+			state.offerTransfer(session)
 			// The remote saved the cursor where it wrote the announcement and
 			// uses it again for its final line. Keep that mark without showing
 			// the announcement itself.
@@ -272,7 +273,7 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 	if state.startArmedRZSZ(session, receiving) {
 		return rx[:index]
 	}
-	state.showNextPrompt()
+	state.offerTransfer(session)
 	return rx[:index]
 }
 
@@ -747,22 +748,62 @@ func (state *State) chooseFolderToReceive(session *Session, downloads bool) {
 		session.transfer.dialogError = m.TransferNoDownloads
 		return
 	}
-	if session.transfer.protocol == transferTrzsz {
-		engine, err := trzsz.NewReceive(dir, session.transfer.trigger)
-		if err != nil {
-			session.transfer.dialogError = err.Error()
-			return
-		}
-		session.transfer.saveDir = dir
-		state.closeModal()
-		state.startTransfer(session, trzszEngine{engine})
-		state.showNextPrompt()
+	engine := state.receiveEngine(session, dir)
+	if engine == nil {
+		return // the offer stays up and shows why it cannot start
+	}
+	state.closeModal()
+	state.startTransfer(session, engine)
+	state.showNextPrompt()
+}
+
+// offerTransfer raises a receive offer's dialog, or answers the offer into the
+// default download folder when the user chose not to be asked.
+func (state *State) offerTransfer(session *Session) {
+	if state.receiveWithoutAsking() && !session.transfer.sending {
+		state.startQuietReceive(session)
+	}
+	state.showNextPrompt()
+}
+
+// receiveWithoutAsking reports whether terminal receives may skip the offer
+// dialog: the user asked for it and a default download folder is set.
+func (state *State) receiveWithoutAsking() bool {
+	return state.terminalReceiveQuiet && state.sftpDownloadDirectory != ""
+}
+
+// startQuietReceive answers a receive offer into the default download folder.
+// A start that cannot happen leaves the reason on the offer, so the dialog that
+// asks instead can say what went wrong.
+func (state *State) startQuietReceive(session *Session) {
+	transfer := &session.transfer
+	dir := filepath.Clean(state.sftpDownloadDirectory)
+	if err := prepareDownloadDirectory(dir); err != nil {
+		transfer.dialogError = fmt.Sprintf(state.messages.Tools.FilesDownloadDirectoryUnavailableFmt, dir)
 		return
 	}
-	session.transfer.target = &folderTarget{dir: dir}
-	state.closeModal()
-	state.startTransfer(session, zmodem.NewReceiver(session.transfer.target))
-	state.showNextPrompt()
+	engine := state.receiveEngine(session, dir)
+	if engine == nil {
+		return
+	}
+	state.startTransfer(session, engine)
+}
+
+// receiveEngine builds the engine that writes a receive into dir. When it
+// cannot be built, the reason is left on the offer and the dialog asks.
+func (state *State) receiveEngine(session *Session, dir string) zmodem.Engine {
+	transfer := &session.transfer
+	if transfer.protocol == transferTrzsz {
+		engine, err := trzsz.NewReceive(dir, transfer.trigger)
+		if err != nil {
+			transfer.dialogError = err.Error()
+			return nil
+		}
+		transfer.saveDir = dir
+		return trzszEngine{engine}
+	}
+	transfer.target = &folderTarget{dir: dir}
+	return zmodem.NewReceiver(transfer.target)
 }
 
 // pickFilesToSend opens the file picker for an upload offer. Cancelling it
