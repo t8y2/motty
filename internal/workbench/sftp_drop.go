@@ -197,8 +197,12 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 	case gfx.FileDropOver:
 		if _, view := state.dropPanel(event.X, event.Y); view != nil {
 			row := state.dropFolderRow(view, event.Target)
-			changed := !view.dropping || view.dropRow != row
-			view.dropping, view.dropRow = true, row
+			treePath := ""
+			if row < 0 {
+				treePath, _ = view.directoryTreePath(event.Target)
+			}
+			changed := !view.dropping || view.dropRow != row || view.dropTreePath != treePath
+			view.dropping, view.dropRow, view.dropTreePath = true, row, treePath
 			others := state.clearDropExcept(view)
 			terminal := state.clearTerminalDrop()
 			return gfx.EventResult{Handled: true, Repaint: changed || others || terminal}
@@ -225,6 +229,8 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		remoteDir := view.path
 		if row := state.dropFolderRow(view, event.Target); row >= 0 {
 			remoteDir = path.Join(view.path, view.rows[row].entry.Name)
+		} else if directory, ok := view.directoryTreePath(event.Target); ok {
+			remoteDir = directory
 		}
 		queued := 0
 		var firstError string
@@ -461,7 +467,7 @@ func (state *State) clearDropPanels() bool {
 	changed := false
 	for index := range state.sessions {
 		if view := state.sessions[index].files; view != nil && view.dropping {
-			view.dropping, view.dropRow = false, -1
+			view.dropping, view.dropRow, view.dropTreePath = false, -1, ""
 			changed = true
 		}
 	}
@@ -489,7 +495,7 @@ func (state *State) clearDropExcept(keep *sftpView) bool {
 	changed := false
 	for index := range state.sessions {
 		if view := state.sessions[index].files; view != nil && view != keep && view.dropping {
-			view.dropping, view.dropRow = false, -1
+			view.dropping, view.dropRow, view.dropTreePath = false, -1, ""
 			changed = true
 		}
 	}

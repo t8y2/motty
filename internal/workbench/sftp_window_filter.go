@@ -111,6 +111,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 			folder.showHidden = !folder.showHidden
 			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(local)
+			w.view.refreshDirectoryTreeVisibility(local)
 			return true
 		case sftpWindowFilterClear[side]:
 			w.activeLocal, w.view.local = local, local

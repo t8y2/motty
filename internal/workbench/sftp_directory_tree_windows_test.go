@@ -66,13 +66,14 @@ func TestSFTPDirectoryTreeResolvesWindowsShortPathAlias(t *testing.T) {
 		parent = child
 	}
 
-	w := &sftpWindow{directoryTree: [2]sftpDirectoryTree{{
+	w := &sftpWindow{view: &sftpView{directoryTree: [2]sftpDirectoryTree{{
 		enabled:  true,
 		rootPath: rootPath,
 		roots:    []*sftpTreeNode{root},
 		nodes:    nodes,
-	}}}
-	w.syncDirectoryTreeToPath(true, alias)
+	}}}}
+	w.directoryTree = &w.view.directoryTree
+	w.view.syncDirectoryTreeToPath(true, alias)
 
 	if !sameDirectoryTreePath(true, w.directoryTree[0].selectedPath, canonical) {
 		t.Fatalf("selected path=%q, want canonical path %q", w.directoryTree[0].selectedPath, canonical)

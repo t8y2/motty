@@ -47,6 +47,8 @@ func TestSFTPOwnershipColumnsInFileLists(t *testing.T) {
 	})
 	t.Run("file transfer", func(t *testing.T) {
 		w := &sftpWindow{owner: state, session: *session, view: session.files}
+		// The window paints the view's directory trees, which it aliases.
+		w.directoryTree = &w.view.directoryTree
 		var canvas gfx.Canvas
 		w.paint(&canvas, gfx.Size{Width: 1200, Height: 600})
 		check(t, &canvas)

@@ -431,7 +431,7 @@ func TestSFTPWindowSamePaneDragMoveRemoteLocalAndTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.listLocal(w.view, localDir)
-	w.enableDirectoryTree(0, localDir)
+	w.view.enableDirectoryTree(0, localDir)
 	treeRowIdx := -1
 	waitWindowSFTP(t, w, func() bool {
 		w.paint(&canvas, size)

@@ -54,7 +54,7 @@ type sftpWindow struct {
 	fileProperties              sftpFileProperties
 	sudoSFTP                    sudoSFTPDialog
 	sudoSFTPOpen                bool
-	directoryTree               [2]sftpDirectoryTree
+	directoryTree               *[2]sftpDirectoryTree
 	// frame and visible let another window find this one while a file drag is
 	// outside its own content area. They are nil for a tab hosted by the main
 	// window, which the drag finds through the tab strip instead.
@@ -92,9 +92,10 @@ func (state *State) openSFTPWindow(source *Session) {
 
 func (state *State) newSFTPWindow(source *Session) *sftpWindow {
 	w := &sftpWindow{owner: state, activeLocal: true, phase: source.phase, language: state.language, pal: state.pal, sourceConn: source.conn}
+	w.view = &sftpView{owner: state, closed: false, detached: w, busy: true, operation: sftpclient.OperationList}
+	w.directoryTree = &w.view.directoryTree
 	w.directoryTree[0].enabled = state.sftpDirectoryTree
 	w.directoryTree[1].enabled = state.sftpDirectoryTree
-	w.view = &sftpView{detached: w, busy: true, operation: sftpclient.OperationList}
 	w.view.startListingStatus(state.messages.SFTPLoading)
 	// Both panes open with the visibility last chosen for their side.
 	w.view.sftpFolder.showHidden = state.sftpShowHidden
@@ -153,7 +154,7 @@ func (w *sftpWindow) startBrowser() {
 	if !w.ownsConnection {
 		w.sourceConn = connection
 	}
-	w.clearDirectoryTreeRequests()
+	w.view.clearDirectoryTreeRequests()
 	w.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	// Wake both windows when a transfer changes. w.invalidate alone only
 	// repaints the detached window, leaving the transfer center in the main
@@ -165,10 +166,10 @@ func (w *sftpWindow) startBrowser() {
 	state.listLocal(w.view, w.initialLocal)
 	state.listSFTP(w.view, w.initialRemote)
 	if w.directoryTree[0].enabled {
-		w.enableDirectoryTree(0, w.initialLocal)
+		w.view.enableDirectoryTree(0, w.initialLocal)
 	}
 	if w.directoryTree[1].enabled {
-		w.enableDirectoryTree(1, w.initialRemote)
+		w.view.enableDirectoryTree(1, w.initialRemote)
 	}
 	w.invalidate()
 }
@@ -330,8 +331,8 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 		state.releaseRemoteCopySource(w.view, id)
 	}
 	w.view.remoteCopies = nil
-	w.clearDirectoryTreeRequests()
-	w.invalidateDirectoryTree(false)
+	w.view.clearDirectoryTreeRequests()
+	w.view.invalidateDirectoryTree(false)
 	w.view.forgetListings()
 	w.view.remoteSeq++
 	w.view.navigation = sftpNavigation{}
@@ -412,9 +413,9 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 	state.listSFTP(w.view, targetDir)
 	if w.directoryTree[1].enabled {
 		if w.directoryTree[1].rootPath == "" {
-			w.enableDirectoryTree(1, targetDir)
+			w.view.enableDirectoryTree(1, targetDir)
 		} else {
-			w.loadExpandedDirectoryTree(false)
+			w.view.loadExpandedDirectoryTree(false)
 		}
 	}
 	w.invalidate()
@@ -481,10 +482,10 @@ func (w *sftpWindow) onClosed() {
 		w.owner.closeModal()
 	}
 	w.deferredListings = [2]func(){}
+	w.view.close()
 	w.view.localSeq++
 	w.view.remoteSeq++
 	w.cancelDrag()
-	w.clearDirectoryTreeRequests()
 	// The copied server files stay available while another terminal keeps the
 	// connection; only a window that takes its own connection away ends them.
 	if w.ownsConnection {
@@ -615,10 +616,7 @@ func (w *sftpWindow) hasWork() bool {
 }
 
 func (w *sftpWindow) folder(local bool) *sftpFolder {
-	if local {
-		return &w.view.lfolder
-	}
-	return &w.view.sftpFolder
+	return w.view.folder(local)
 }
 
 func (w *sftpWindow) navigate(local bool, location string) {
@@ -650,26 +648,38 @@ func (w *sftpWindow) openEntry(local bool, index int) {
 	w.activeLocal, w.view.local = local, local
 	folder.selectRow(index, 0)
 	w.selectionChanged(local)
+	w.openEntryEntry(local, entry)
+}
+
+// openEntryEntry opens one entry of a side without touching the list's
+// selection: the context menu's tree entry is the subject, not a selected row.
+func (w *sftpWindow) openEntryEntry(local bool, entry sftpclient.Entry) {
+	directory := w.view.menuEntryDirectory(local, w.folder(local).path)
+	location := path.Join(directory, entry.Name)
+	if local {
+		location = filepath.Join(directory, entry.Name)
+	}
 	if entry.IsDir() {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
 		w.navigate(local, location)
 	} else {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
 		w.owner.openFileWindow(w.view, location, local)
 	}
 }
 
 func (w *sftpWindow) queueSelection(local bool) {
 	var entries []sftpclient.Entry
-	for _, row := range w.folder(local).rows {
-		if row.selected {
-			entries = append(entries, row.entry)
+	// The context menu's tree entry stands in for the list's selection; it
+	// belongs to the side whose menu opened, so only that side queues it.
+	if w.view.local == local {
+		if entry, ok := w.owner.selectedSFTPEntry(w.view); ok {
+			entries = []sftpclient.Entry{entry}
+		}
+	}
+	if len(entries) == 0 {
+		for _, row := range w.folder(local).rows {
+			if row.selected {
+				entries = append(entries, row.entry)
+			}
 		}
 	}
 	w.queueEntries(local, entries, w.folder(local).path, w.folder(!local).path)
