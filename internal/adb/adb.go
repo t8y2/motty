@@ -116,7 +116,7 @@ func (client Client) ScrcpyExecutable() (string, error) {
 		return executable, nil
 	}
 	home, _ := os.UserHomeDir()
-	for _, path := range scrcpyCandidatePaths(runtime.GOOS, home) {
+	for _, path := range scrcpyFallbackPaths(runtime.GOOS, home) {
 		if isExecutableFile(path, runtime.GOOS) {
 			return path, nil
 		}
@@ -207,7 +207,7 @@ func (client Client) Executable() (string, error) {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	for _, dir := range adbCandidateDirs(runtime.GOOS, home, os.Getenv("LOCALAPPDATA")) {
+	for _, dir := range adbFallbackDirs(runtime.GOOS, home, os.Getenv("LOCALAPPDATA")) {
 		path := filepath.Join(dir, name)
 		if isExecutableFile(path, runtime.GOOS) {
 			return path, nil
@@ -232,7 +232,11 @@ type shellEnv struct {
 	androidSDKRoot string
 }
 
-var readLoginShellEnv = func() shellEnv { return loginShellEnv() }
+var (
+	adbFallbackDirs     = adbCandidateDirs
+	scrcpyFallbackPaths = scrcpyCandidatePaths
+	readLoginShellEnv   = func() shellEnv { return loginShellEnv() }
+)
 
 func parseShellEnv(output string) shellEnv {
 	var env shellEnv

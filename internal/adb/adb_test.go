@@ -181,6 +181,7 @@ func TestExecutableFindsADBFromLoginShellPATH(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stubFallbackLocations(t)
 	stubLoginShellEnv(t, shellEnv{path: customDir})
 	got, err := (Client{}).Executable()
 	if err != nil {
@@ -210,6 +211,7 @@ func TestExecutableFindsADBFromLoginShellAndroidHome(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stubFallbackLocations(t)
 	stubLoginShellEnv(t, shellEnv{androidHome: sdkRoot})
 	got, err := (Client{}).Executable()
 	if err != nil {
@@ -235,6 +237,7 @@ func TestScrcpyExecutableFindsScrcpyFromLoginShellPATH(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stubFallbackLocations(t)
 	stubLoginShellEnv(t, shellEnv{path: customDir})
 	got, err := (Client{}).ScrcpyExecutable()
 	if err != nil {
@@ -306,6 +309,18 @@ func TestParseShellEnvExtractsPATHAndAndroidRoots(t *testing.T) {
 	if got != want {
 		t.Fatalf("parseShellEnv() = %#v, want %#v", got, want)
 	}
+}
+
+func stubFallbackLocations(t *testing.T) {
+	t.Helper()
+	previousADB := adbFallbackDirs
+	previousScrcpy := scrcpyFallbackPaths
+	adbFallbackDirs = func(string, string, string) []string { return nil }
+	scrcpyFallbackPaths = func(string, string) []string { return nil }
+	t.Cleanup(func() {
+		adbFallbackDirs = previousADB
+		scrcpyFallbackPaths = previousScrcpy
+	})
 }
 
 func stubLoginShellEnv(t *testing.T, env shellEnv) {
