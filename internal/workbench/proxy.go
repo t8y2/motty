@@ -898,7 +898,7 @@ func (state *State) proxyLabel(route proxyRecord) string {
 	return route.label
 }
 
-func (state *State) refreshProxy(route *proxyRecord) {
+func (state *State) refreshProxy(route *proxyRecord, routeIndex map[uint32]int) {
 	target, targetOK := state.hostByID(route.TargetID)
 	jump, jumpOK := state.hostByID(route.JumpID)
 	if !targetOK || !jumpOK {
@@ -907,7 +907,7 @@ func (state *State) refreshProxy(route *proxyRecord) {
 		route.hops = nil
 		return
 	}
-	chain, valid := state.proxyChain(target, false)
+	chain, valid := state.proxyChainIndexed(target, false, routeIndex)
 	if !valid || len(chain) == 0 {
 		route.label = ""
 		route.cells = [4]string{}
@@ -953,8 +953,9 @@ func (state *State) refreshProxies() {
 	// The routes changed, so what the open dialog's target picker must not offer
 	// is new: let its next paint build the set again.
 	state.proxyEditor.takenTargets = nil
+	routeIndex := state.proxyRouteIndexByTarget()
 	for index := range state.proxies {
-		state.refreshProxy(&state.proxies[index])
+		state.refreshProxy(&state.proxies[index], routeIndex)
 	}
 	state.refreshProxyCount()
 	state.refreshBastionHubs()
@@ -1074,6 +1075,9 @@ func (state *State) batchAssociateProxies(jumpID uint32, targetIDs []uint32, ove
 		return 0, 0
 	}
 
+	routeIndex := state.proxyRouteIndexByTarget()
+	ancestors, jumpChainBroken := state.proxyJumpAncestors(jumpID, routeIndex)
+
 	for _, targetID := range targetIDs {
 		if targetID == jumpID {
 			continue
@@ -1084,24 +1088,18 @@ func (state *State) batchAssociateProxies(jumpID uint32, targetIDs []uint32, ove
 		}
 
 		// 环路检查
-		if state.proxyWouldCycle(targetID, jumpID) {
+		if jumpChainBroken || ancestors[targetID] {
 			continue
 		}
 
 		// 检查目标是否已有路由
-		existingRoute, hasExisting := state.proxyRouteForTarget(targetID)
-		if hasExisting {
+		if existingIdx, hasExisting := routeIndex[targetID]; hasExisting {
 			if !overwrite {
 				continue
 			}
 			// 覆盖现有路由时仅更新跳板机，保留原有的 ViaShell 与 Relay 配置，避免静默清空造成断连
-			for i := range state.proxies {
-				if state.proxies[i].ID == existingRoute.ID {
-					state.proxies[i].JumpID = jumpID
-					updated++
-					break
-				}
-			}
+			state.proxies[existingIdx].JumpID = jumpID
+			updated++
 		} else {
 			// 新增跳板路由
 			route := proxyRecord{
@@ -1112,6 +1110,7 @@ func (state *State) batchAssociateProxies(jumpID uint32, targetIDs []uint32, ove
 				Relay:    relay,
 			}
 			state.nextProxyID++
+			routeIndex[targetID] = len(state.proxies)
 			state.proxies = append(state.proxies, route)
 			added++
 		}
