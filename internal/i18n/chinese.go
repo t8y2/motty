@@ -1490,9 +1490,10 @@ var ChineseMessages = Messages{
 	SFTPChangingPermissionsCountFmt: "正在修改 %d 个项目的权限…",
 	SFTPPermissionsChangedCountFmt:  "已将 %d 个项目的权限修改为 %03o",
 
-	StatsMeasuring:   "正在测量主机资源…",
-	StatsUnsupported: "主机不支持资源读数",
-	StatsUnavailable: "资源读数暂不可用",
+	StatsMeasuring:      "正在测量主机资源…",
+	StatsUnsupported:    "主机不支持资源读数",
+	StatsUnavailable:    "资源读数暂不可用",
+	StatsCommandRefused: "服务器仅支持交互式终端（如堡垒机），拒绝了后台监控命令。监控无需额外配置，请直连目标机，或在主机设置中配置跳板机 / Shell 中继。",
 
 	TerminalFindLabel:       "在终端中查找",
 	TerminalFindPlaceholder: "查找",
@@ -3218,6 +3219,8 @@ var chineseTools = ToolsMessages{
 	RemoteEmptyContainers:             "没有容器。",
 	RemoteErrUnsupportedFmt:           "不支持这台服务器上的 ps：%s",
 	RemoteErrNoDocker:                 "这台服务器没有安装 Docker 或 Podman。",
+	RemoteErrCommandRefused:           "服务器仅支持交互式终端（如堡垒机），拒绝了后台命令执行。容器和进程管理无需额外配置，请直连目标机，或在主机设置中配置跳板机 / Shell 中继。",
+	RemoteErrMalformed:                "服务器返回了无法识别的命令输出。",
 	RemoteErrFailedFmt:                "失败：%s",
 	RemoteSnapshotCollectedFmt:        "采集于 %s",
 	RemoteSnapshotStaleFmt:            "已过期 · 采集于 %s · 刷新成功后可操作",

@@ -151,6 +151,7 @@ func (w *remoteToolsWindow) bind(owner *State, source *Session) {
 	w.session.Title, w.session.Address = source.Title, source.Address
 	w.session.conn, w.session.term, w.session.phase = w.connection, source.term, source.phase
 	w.session.dialedProtocol = source.dialedProtocol
+	w.session.serverVersion = source.serverVersion
 	w.session.sudoCommands, w.session.sudoPassword = source.sudoCommands, source.sudoPassword
 	// The widths belong to the workbench presenting the session, so a window
 	// that moves to another workbench follows that workbench's sizes.

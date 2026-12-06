@@ -254,6 +254,10 @@ func (state *State) ensureMonitor(session *Session) {
 		v.state = remoteStatsUnsupported
 		return
 	}
+	if session.interactiveOnlySession() {
+		v.state = remoteStatsCommandRefused
+		return
+	}
 	if v.panel.paused {
 		return
 	}

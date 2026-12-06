@@ -1454,9 +1454,10 @@ type Messages struct {
 	SFTPDownloadKeepBoth               string
 
 	// Opt-in remote resource monitoring in the terminal info bar.
-	StatsMeasuring   string
-	StatsUnsupported string
-	StatsUnavailable string
+	StatsMeasuring      string
+	StatsUnsupported    string
+	StatsUnavailable    string
+	StatsCommandRefused string
 
 	// Terminal find bar.
 	TerminalFindLabel        string

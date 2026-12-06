@@ -1184,6 +1184,8 @@ type ToolsMessages struct {
 	RemoteEmptyContainers             string
 	RemoteErrUnsupportedFmt           string
 	RemoteErrNoDocker                 string
+	RemoteErrCommandRefused           string
+	RemoteErrMalformed                string
 	RemoteErrFailedFmt                string
 	RemoteSnapshotCollectedFmt        string
 	RemoteSnapshotStaleFmt            string

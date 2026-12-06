@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 
 	"motty/internal/remotestats"
+	"motty/internal/sshconn"
 )
 
 type remoteStatsState uint8
@@ -17,6 +18,7 @@ const (
 	remoteStatsReady
 	remoteStatsUnsupported
 	remoteStatsFailed
+	remoteStatsCommandRefused
 )
 
 // remoteStatsView holds the monitor and its latest reading. The reading is kept
@@ -114,9 +116,14 @@ func (state *State) pumpRemoteStats(session *Session) {
 				return
 			}
 			if result.Err != nil {
-				if errors.Is(result.Err, remotestats.ErrUnsupported) {
+				gatewayRefused := session.unprobedGateway() && view.panel.count == 0 &&
+					(errors.Is(result.Err, remotestats.ErrMalformed) || errors.Is(result.Err, remotestats.ErrStalled) || errors.Is(result.Err, remotestats.ErrEnded))
+				switch {
+				case errors.Is(result.Err, remotestats.ErrUnsupported):
 					view.state = remoteStatsUnsupported
-				} else {
+				case errors.Is(result.Err, sshconn.ErrCommandRefused), gatewayRefused:
+					view.state = remoteStatsCommandRefused
+				default:
 					view.state = remoteStatsFailed
 				}
 				view.text = ""
@@ -151,6 +158,8 @@ func (state *State) remoteStatsText(view *remoteStatsView) string {
 		return view.text
 	case remoteStatsUnsupported:
 		return state.messages.StatsUnsupported
+	case remoteStatsCommandRefused:
+		return state.messages.StatsCommandRefused
 	case remoteStatsFailed:
 		return state.messages.StatsUnavailable
 	default:

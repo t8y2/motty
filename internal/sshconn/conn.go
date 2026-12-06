@@ -364,6 +364,13 @@ type Config struct {
 // session: by the owner's choice, or because that session is a device CLI.
 func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
+// interactiveOnlySession reports whether auxiliary exec channels must be
+// withheld on this connection, either by configuration or because the server's
+// banner identifies a device CLI or single-channel bastion.
+func (conn *Conn) interactiveOnlySession() bool {
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+}
+
 // Conn is one SSH connection. Methods are safe for concurrent use.
 type Conn struct {
 	config Config

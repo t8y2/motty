@@ -1490,9 +1490,10 @@ var TraditionalMessages = Messages{
 	SFTPChangingPermissionsCountFmt: "正在修改 %d 個專案的權限…",
 	SFTPPermissionsChangedCountFmt:  "已將 %d 個專案的權限修改為 %03o",
 
-	StatsMeasuring:   "正在測量主機資源…",
-	StatsUnsupported: "主機不支援資源讀數",
-	StatsUnavailable: "資源讀數暫不可用",
+	StatsMeasuring:      "正在測量主機資源…",
+	StatsUnsupported:    "主機不支援資源讀數",
+	StatsUnavailable:    "資源讀數暫不可用",
+	StatsCommandRefused: "伺服器僅支援互動式終端（如堡壘機），拒絕了背景監控指令。監控無需額外設定，請直連目標機，或在主機設定中設定跳板機 / Shell 中繼。",
 
 	TerminalFindLabel:       "在終端機中查詢",
 	TerminalFindPlaceholder: "尋找",
@@ -3218,6 +3219,8 @@ var traditionalTools = ToolsMessages{
 	RemoteEmptyContainers:             "沒有容器。",
 	RemoteErrUnsupportedFmt:           "不支援這台伺服器上的 ps：%s",
 	RemoteErrNoDocker:                 "這台伺服器沒有安裝 Docker 或 Podman。",
+	RemoteErrCommandRefused:           "伺服器僅支援互動式終端（如堡壘機），拒絕了背景指令執行。容器與程序管理無需額外設定，請直連目標機，或在主機設定中設定跳板機 / Shell 中繼。",
+	RemoteErrMalformed:                "伺服器傳回了無法識別的指令輸出。",
 	RemoteErrFailedFmt:                "失敗：%s",
 	RemoteSnapshotCollectedFmt:        "採集於 %s",
 	RemoteSnapshotStaleFmt:            "已過期 · 採集於 %s · 重新整理成功後可操作",

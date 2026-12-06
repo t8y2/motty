@@ -29,7 +29,7 @@ func TestParseConnectionReadsAJumpServerLink(t *testing.T) {
 			t.Fatalf("parseConnection(%q): %v", test.link, err)
 		}
 		if parsed.user != "JMS-tok-1" || parsed.password != "v+/=" || parsed.host != "10.103.1.20" || parsed.port != 2222 ||
-			parsed.label != "研发" || parsed.files != test.files || parsed.protocol != protocolSSH {
+			parsed.label != "研发" || parsed.files != test.files || parsed.protocol != protocolSSH || parsed.interactiveOnly != !test.files {
 			t.Fatalf("parseConnection(%q) = %+v", test.link, parsed)
 		}
 		if text, link := launchText([]string{test.link}); !link || text != test.link {
