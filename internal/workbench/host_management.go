@@ -270,6 +270,8 @@ func (state *State) openCopyHostID(id uint32) {
 		state.listWSLDistros()
 	}
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
+	// Duplicating a host does not copy its one-time-code secret.
+	state.editor.appendTOTP = false
 	state.editor.label = text.Editor{}
 	state.editor.label.Insert(fmt.Sprintf(state.messages.HostCopyLabelFmt, host.Label))
 	state.hostDialogMode = hostDialogCopy

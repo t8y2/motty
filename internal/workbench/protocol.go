@@ -127,6 +127,10 @@ func (protocol hostProtocol) isDesktop() bool {
 	return protocol == protocolVNC || protocol == protocolRDP
 }
 
+func (protocol hostProtocol) supportsPasswordTOTP() bool {
+	return protocol == protocolSSH || protocol == protocolRDP
+}
+
 func (protocol hostProtocol) hasEnterKeyChoice() bool {
 	return protocol == protocolSSH || protocol == protocolTelnet || protocol == protocolSerial
 }
@@ -207,6 +211,7 @@ type savedTransport struct {
 	// Credential is the id of the saved password an SSH, VNC or RDP host takes
 	// its password from (see credentials.go).
 	Credential string `json:"credential,omitempty"`
+	AppendTOTP bool   `json:"append_totp,omitempty"`
 	// ForwardX11 is set for an SSH host that forwards X11.
 	ForwardX11 bool `json:"forward_x11,omitempty"`
 	// AgentForward is set for an SSH host whose shells may use the local
@@ -282,7 +287,8 @@ type savedTransport struct {
 func (host Host) transport() savedTransport {
 	transport := savedTransport{Proxy: savedHostProxy(host.Proxy), Credential: host.Credential,
 		ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass,
-		EnterCRLF: host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
+		AppendTOTP: host.Protocol.supportsPasswordTOTP() && host.AppendTOTP,
+		EnterCRLF:  host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
 	// UTF-8 is the empty value, so a host that never chose a charset keeps its
 	// old record byte-for-byte.
 	if host.Encoding != "" && host.Encoding != charset.UTF8 {
@@ -371,6 +377,7 @@ func (host Host) transport() savedTransport {
 func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Proxy = restoredHostProxy(transport.Proxy)
 	host.Credential = strings.TrimSpace(transport.Credential)
+	host.AppendTOTP = false
 	host.ProxyProfile = strings.TrimSpace(transport.ProxyProfile)
 	host.ProxyBypass = strings.TrimSpace(transport.ProxyBypass)
 	if host.ProxyProfile != "" {
@@ -394,6 +401,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	switch transport.Protocol {
 	case "", "ssh":
 		host.Protocol = protocolSSH
+		host.AppendTOTP = transport.AppendTOTP
 		host.EnterCRLF = transport.EnterCRLF
 		if !transport.SSHOptions.Valid() {
 			return false
@@ -462,6 +470,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		}
 	case "rdp":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolRDP, transport.ViaSSH, transport.Clipboard, transport.Chromeless
+		host.AppendTOTP = transport.AppendTOTP
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone

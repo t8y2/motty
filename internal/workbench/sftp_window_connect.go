@@ -64,7 +64,7 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 	if state.modalSession == s.ID {
 		state.closeModal()
 	}
-	s.phase, s.version, s.answered, s.otpSent = sshconn.PhaseConnecting, 0, 0, false
+	s.phase, s.version, s.answered, s.otpSent = sshconn.PhaseConnecting, 0, 0, nil
 	s.attempt, s.questions, s.role = 0, nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""

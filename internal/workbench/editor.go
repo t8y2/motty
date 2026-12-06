@@ -138,6 +138,7 @@ type hostEditor struct {
 	// never shown again; otpSaved only says there is one.
 	otp                 text.Editor
 	otpSaved, otpRemove bool
+	appendTOTP          bool
 	// advancedOpen is the SSH form's Advanced section being open: the algorithm
 	// choice, the one-time code secret and the two switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
@@ -356,7 +357,7 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 			return messages.Desktop.ErrResolution
 		}
 	}
-	if editor.protocol == protocolSSH && editor.value(fieldOTP) != "" {
+	if editor.protocol.supportsPasswordTOTP() && editor.value(fieldOTP) != "" {
 		if _, err := otp.Parse(editor.value(fieldOTP)); err != nil {
 			editor.advancedOpen = true
 			return messages.Tools.ErrOTPInvalid
@@ -484,6 +485,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.appendTOTP = host.Protocol.supportsPasswordTOTP() && host.AppendTOTP
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode = host.algoMode()
 	editor.auth, editor.identity, editor.credential = host.Auth, host.Identity, host.Credential
@@ -580,16 +582,17 @@ func (editor *hostEditor) host(id uint32) Host {
 	tags, _ := parseHostTags(editor.value(fieldTags))
 	color, _ := normalizeHostColor(editor.value(fieldColor))
 	host := Host{
-		Color:    color,
-		ID:       id,
-		Label:    editor.value(fieldLabel),
-		Group:    editor.value(fieldGroup),
-		Notes:    editor.value(fieldNotes),
-		Icon:     editor.icon,
-		Address:  editor.value(fieldAddress),
-		User:     username,
-		Protocol: editor.protocol,
-		Encoding: editor.encoding,
+		Color:      color,
+		ID:         id,
+		Label:      editor.value(fieldLabel),
+		Group:      editor.value(fieldGroup),
+		Notes:      editor.value(fieldNotes),
+		Icon:       editor.icon,
+		Address:    editor.value(fieldAddress),
+		User:       username,
+		Protocol:   editor.protocol,
+		Encoding:   editor.encoding,
+		AppendTOTP: editor.protocol.supportsPasswordTOTP() && editor.appendTOTP,
 	}
 	if host.isWSL() {
 		host.Address, host.User = editor.wslDistro, ""
@@ -721,6 +724,7 @@ func (editor *hostEditor) reset() {
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.appendTOTP = false
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode, editor.auth, editor.identity, editor.credential = algoDefault, authAutomatic, "", ""
 	editor.sshOptions = nil
@@ -823,6 +827,7 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
+	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
 	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}
 		editor.port.Insert(editor.defaultPortText(protocol))
