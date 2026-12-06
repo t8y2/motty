@@ -626,6 +626,7 @@ func TestHeadlessConversationScrollsUpSmoothlyAfterWidthResize(t *testing.T) {
 		{name: "widen", startW: 360, endW: 700, streaming: false},
 		{name: "narrow", startW: 700, endW: 360, streaming: false},
 		{name: "widen_streaming", startW: 360, endW: 700, streaming: true},
+		{name: "widen_narrow_start_streaming", startW: 320, endW: 650, streaming: true},
 		{name: "narrow_streaming", startW: 700, endW: 360, streaming: true},
 	}
 	for _, tc := range cases {
