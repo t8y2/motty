@@ -97,8 +97,12 @@ func parseJMSLink(link string) (connection, error) {
 		label = strings.TrimSpace(payload.Name)
 	}
 	return connection{
-		target:   target{user: "JMS-" + id, host: host, port: port},
-		password: value, files: files, label: label, explicitProtocol: true,
+		target:           target{user: "JMS-" + id, host: host, port: port},
+		password:         value,
+		files:            files,
+		label:            label,
+		explicitProtocol: true,
+		interactiveOnly:  !files,
 	}, nil
 }
 

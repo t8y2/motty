@@ -3009,6 +3009,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		chosen := host
 		chosen.linkPassword = parsed.password
+		if parsed.interactiveOnly {
+			chosen.InteractiveOnly = true
+		}
 		state.selectedHostID = chosen.ID
 		state.openParsedHost(chosen, parsed.files)
 		return true
@@ -3044,6 +3047,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: parsed.user, Port: parsed.port,
 		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
+		InteractiveOnly: parsed.interactiveOnly,
 	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target

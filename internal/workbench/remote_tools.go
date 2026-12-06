@@ -249,6 +249,12 @@ func (state *State) applyRemoteTab() {
 	view.collectedAt, view.stale, view.snapshotStatus = time.Time{}, false, ""
 	view.containerUsage, view.containerUsageError = nil, ""
 	view.processesTruncated, view.commandsTruncated = false, false
+	if view.commandRefused {
+		state.rebuildRemoteRows()
+		view.serial++
+		view.loading, view.failed, view.status = false, true, m.RemoteErrCommandRefused
+		return
+	}
 	if view.noDocker && view.tab != remoteProcesses {
 		// Docker availability belongs to the connection, not its tab, and wins
 		// over a listing read before the engine went away. Keep the empty state
@@ -458,8 +464,9 @@ type remoteToolsView struct {
 	// listing instead of reading it again.
 	tabCache [6]remoteTabCache
 
-	loading  bool
-	noDocker bool
+	loading        bool
+	noDocker       bool
+	commandRefused bool
 	// needsPrivilege is set when the engine refused the login user's access to
 	// its socket, so the empty state offers the sudo switch.
 	needsPrivilege bool
@@ -1042,17 +1049,30 @@ func (state *State) refreshRemoteTools() {
 		return
 	}
 	view.serial++
+	if session.interactiveOnlySession() {
+		view.commandRefused = true
+		view.loading, view.failed, view.status = false, true, state.messages.Tools.RemoteErrCommandRefused
+		state.storeRemoteTab(view.tab)
+		return
+	}
 	serial, tab, key, sourceID := view.serial, view.tab, view.sort, session.ID
+	unprobedGateway := session.unprobedGateway()
+	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
 	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
 	go func() {
-		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout)
+		timeout := remoteTimeout
+		if unprobedGateway && !hadSnapshot {
+			timeout = 6 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), timeout)
 		defer cancel()
 		var (
 			procs         []remotetools.Process
 			hasEngine     bool
 			runtime       remotetools.Runtime
 			runtimeKnown  bool
+			probeFailed   bool
 			snapshot      remotetools.ProcessSnapshot
 			containers    []remotetools.Container
 			compose       []remotetools.ComposeProject
@@ -1067,6 +1087,8 @@ func (state *State) refreshRemoteTools() {
 			runner, runtime, err = remotetools.ResolveEngine(ctx, runner)
 			if err == nil {
 				runtimeKnown = true
+			} else {
+				probeFailed = true
 			}
 		}
 		if err == nil {
@@ -1137,6 +1159,13 @@ func (state *State) refreshRemoteTools() {
 				waiting.Wait()
 			}
 		}
+		if err != nil && !errors.Is(err, sshconn.ErrCommandRefused) && unprobedGateway && !hadSnapshot {
+			if probeFailed && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
+				err = sshconn.ErrCommandRefused
+			} else if !probeFailed && (errors.Is(err, remotetools.ErrMalformed) || errors.Is(err, context.DeadlineExceeded)) {
+				err = sshconn.ErrCommandRefused
+			}
+		}
 		collectedAt := time.Now()
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
@@ -1144,6 +1173,7 @@ func (state *State) refreshRemoteTools() {
 				return
 			}
 			view.loading = false
+			view.commandRefused = errors.Is(err, sshconn.ErrCommandRefused)
 			if tab != remoteProcesses {
 				view.noDocker = errors.Is(err, remotetools.ErrNoContainerRuntime)
 			}
@@ -1274,6 +1304,10 @@ func (state *State) remoteErrorText(err error) string {
 		return m.RemoteErrNoCompose
 	case errors.Is(err, remotetools.ErrComposeListUnsupported):
 		return m.RemoteErrComposeListUnsupported
+	case errors.Is(err, sshconn.ErrCommandRefused):
+		return m.RemoteErrCommandRefused
+	case errors.Is(err, remotetools.ErrMalformed):
+		return m.RemoteErrMalformed
 	case errors.Is(err, remotetools.ErrNoContainerRuntime):
 		return m.RemoteErrNoDocker
 	case errors.Is(err, remotetools.ErrNoShell):

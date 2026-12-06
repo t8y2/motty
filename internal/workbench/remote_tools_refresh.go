@@ -225,9 +225,10 @@ func (state *State) refreshRemoteToolsExplicit() {
 	if state.remote.loading {
 		return
 	}
-	state.remote.noDocker, state.remote.needsPrivilege = false, false
+	hadCommandRefused := state.remote.commandRefused
+	state.remote.noDocker, state.remote.needsPrivilege, state.remote.commandRefused = false, false, false
 	for tab := range state.remote.tabCache {
-		if remoteTab(tab) != remoteProcesses {
+		if hadCommandRefused || remoteTab(tab) != remoteProcesses {
 			state.remote.tabCache[tab] = remoteTabCache{}
 		}
 	}

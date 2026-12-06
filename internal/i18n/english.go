@@ -1489,9 +1489,10 @@ var EnglishMessages = Messages{
 	SFTPChangingPermissionsCountFmt: "Changing permissions of %d items…",
 	SFTPPermissionsChangedCountFmt:  "Changed permissions of %d items to %03o",
 
-	StatsMeasuring:   "Measuring host resources…",
-	StatsUnsupported: "Resource stats unsupported",
-	StatsUnavailable: "Resource stats unavailable",
+	StatsMeasuring:      "Measuring host resources…",
+	StatsUnsupported:    "Resource stats unsupported",
+	StatsUnavailable:    "Resource stats unavailable",
+	StatsCommandRefused: "This server only allows interactive terminal sessions (such as a bastion) and refused background monitoring commands. No server setup is needed — connect directly, or configure a jump host or shell relay.",
 
 	TerminalFindLabel:       "Find in terminal",
 	TerminalFindPlaceholder: "Find",
@@ -3197,6 +3198,8 @@ var englishTools = ToolsMessages{
 	RemoteEmptyContainers:             "There are no containers.",
 	RemoteErrUnsupportedFmt:           "This server's ps is not supported: %s",
 	RemoteErrNoDocker:                 "Neither Docker nor Podman is installed on this server.",
+	RemoteErrCommandRefused:           "This server only allows interactive terminal sessions (such as a bastion) and refused background command execution. No server setup is needed — connect directly, or configure a jump host or shell relay.",
+	RemoteErrMalformed:                "The server returned unexpected command output.",
 	RemoteErrFailedFmt:                "Failed: %s",
 	RemoteSnapshotCollectedFmt:        "Collected %s",
 	RemoteSnapshotStaleFmt:            "Stale · collected %s · refresh to enable changes",
