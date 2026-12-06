@@ -17,39 +17,37 @@ import (
 
 func TestSFTPPanelStartupDefaultsOverrideEachWorkspaceWithoutChangingWidths(t *testing.T) {
 	for _, open := range []bool{false, true} {
-		for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
-			t.Run(fmt.Sprintf("open=%v/side=%v", open, side), func(t *testing.T) {
-				world, options := newWorld(t)
-				state := newTestState(t, options)
-				state.sftpPanelAutoOpen, state.sftpPanelSide = open, side
-				widths := []float32{303, 417}
-				for i, width := range widths {
-					state.newHostSession(state.hosts[i])
-					id := state.deck.ActiveWorkspace()
-					context, _ := state.deck.Context(id)
-					context.Open, context.Side, context.Width = !open, layoutcore.ContextRight-side, width
-					if err := state.deck.SetContext(id, context); err != nil {
-						t.Fatal(err)
-					}
+		t.Run(fmt.Sprintf("open=%v", open), func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.sftpPanelAutoOpen = open
+			widths := []float32{303, 417}
+			for i, width := range widths {
+				state.newHostSession(state.hosts[i])
+				id := state.deck.ActiveWorkspace()
+				context, _ := state.deck.Context(id)
+				context.Open, context.Width = !open, width
+				if err := state.deck.SetContext(id, context); err != nil {
+					t.Fatal(err)
 				}
-				state.save()
-				dials := len(world.conns)
-				restored := newTestState(t, options)
-				if len(world.conns) != dials {
-					t.Fatal("restoring panel defaults dialed a disconnected session")
+			}
+			state.save()
+			dials := len(world.conns)
+			restored := newTestState(t, options)
+			if len(world.conns) != dials {
+				t.Fatal("restoring panel defaults dialed a disconnected session")
+			}
+			for i, workspace := range restored.deck.Workspaces(nil) {
+				context, _ := restored.deck.Context(workspace.ID)
+				if context.Kind != layoutcore.ContextSFTP || context.Open != open || context.Width != widths[i] {
+					t.Fatalf("workspace %v restored the temporary layout instead of defaults: %+v", workspace.ID, context)
 				}
-				for i, workspace := range restored.deck.Workspaces(nil) {
-					context, _ := restored.deck.Context(workspace.ID)
-					if context.Kind != layoutcore.ContextSFTP || context.Open != open || context.Side != side || context.Width != widths[i] {
-						t.Fatalf("workspace %v restored the temporary layout instead of defaults: %+v", workspace.ID, context)
-					}
-					restored.activateWorkspace(workspace.ID)
-					if after, _ := restored.deck.Context(workspace.ID); after != context {
-						t.Fatal("selecting the restored workspace changed its defaults")
-					}
+				restored.activateWorkspace(workspace.ID)
+				if after, _ := restored.deck.Context(workspace.ID); after != context {
+					t.Fatal("selecting the restored workspace changed its defaults")
 				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -121,11 +119,8 @@ func TestSFTPPanelNativeSwitchKeepsConcurrentUploadAndDownloadAtDisplayScales(t 
 			}
 			defer preview.Close()
 			for range 4 {
-				hit, ok := findSnapshotHit(preview.Snapshot(), contextID(hitSFTPPanelSide))
-				if !ok {
-					t.Fatal("move control is unavailable during transfer")
-				}
-				if err := preview.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				state.flipPanelSide(sidePanelFiles)
+				if err := preview.Resize(1400, 900); err != nil {
 					t.Fatal(err)
 				}
 				if session.conn != conn || session.files != files || files.worker != worker || files.path != "/home/test" {

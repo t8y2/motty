@@ -163,7 +163,9 @@ func TestSFTPSizeCommandMarksPartialResultsWithoutWalkingThem(t *testing.T) {
 	if results["partial"].size != 7 || !results["partial"].incomplete || !strings.Contains(results["partial"].text, "unreadable") {
 		t.Errorf("partial = %+v", results["partial"])
 	}
-	if results["fallback"].incomplete || reads != 1 {
+	// A tree that cannot be opened is not the folder's size either: the result
+	// carries the error and says it is partial.
+	if !results["fallback"].incomplete || results["fallback"].text != "no readable tree" || reads != 1 {
 		t.Errorf("fallback = %+v, opened %d readers", results["fallback"], reads)
 	}
 }

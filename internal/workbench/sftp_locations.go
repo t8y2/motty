@@ -119,8 +119,9 @@ func (w sftpPlaceBrowser) navigate(local bool, directory string) {
 		return
 	}
 	w.view.local = local
-	*w.folder(local).pathInput() = *text.NewEditor(directory)
-	w.owner.submitSFTPPath(w.view)
+	folder := w.folder(local)
+	*folder.pathInput() = *text.NewEditor(folder.displayFilename(directory))
+	w.owner.navigateSFTPPath(w.view, directory)
 }
 
 func localFavoriteIndex(favorites []string, directory string) int {

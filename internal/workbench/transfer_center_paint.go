@@ -16,7 +16,14 @@ func (state *State) paintTransferBadge(canvas *gfx.Canvas) {
 		return
 	}
 	center.anchor = box
-	if center.open {
+	center.anchorZone = toolbarDockTop
+	for _, hit := range state.toolbarDock.hits[:state.toolbarDock.count] {
+		if hit.tool.id == hitTransferCenter {
+			center.anchorZone = hit.zone
+			break
+		}
+	}
+	if center.open || center.hoverOpen {
 		canvas.Rounded(gfx.Rect{X: box.X, Y: box.Y + box.Height - 2, Width: box.Width, Height: 2}, 1, state.pal.accent)
 	}
 	if center.active > 0 {
@@ -83,7 +90,14 @@ func (state *State) transferCenterKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		return gfx.EventResult{}, false
 	}
 	center := &state.transfers
-	if !center.open || !state.transferCenterAvailable() || event.Release {
+	if event.Release {
+		return gfx.EventResult{}, false
+	}
+	if event.Key == gfx.KeyEscape && (center.hoverOpen || !center.hoverTarget.IsZero()) {
+		center.closeHover()
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if !center.open || !state.transferCenterAvailable() {
 		return gfx.EventResult{}, false
 	}
 	if event.Key == gfx.KeyEscape {

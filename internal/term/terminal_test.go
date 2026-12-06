@@ -1070,6 +1070,85 @@ func TestTokenAtIsTheRunOfTextUnderACellWithoutWrappingPunctuation(t *testing.T)
 	}
 }
 
+func TestTokenAtFollowsSoftWrapsThroughTheScrollback(t *testing.T) {
+	// The path wraps at 20 columns and its first row scrolls out of the
+	// two-row view: pointing at either row still names the whole path, as the
+	// right-click menu's copy row does.
+	const path = "/var/log/motty/report-final.txt"
+	screen := New(20, 2, 100)
+	screen.Write([]byte(path + "\r\n"))
+	for _, at := range []Position{{Row: 0, Column: 0}, {Row: 0, Column: 5}, {Row: 0, Column: 10}} {
+		if got := screen.TokenAt(at); got != path {
+			t.Errorf("token at %+v = %q, want %q", at, got, path)
+		}
+	}
+}
+
+func TestTokenAtStopsAtABlankOrALineEnd(t *testing.T) {
+	// Five written spaces fill the row and the wrap puts "bar" on the next:
+	// the wrap alone does not join what a space separates.
+	screen := New(8, 2, 0)
+	screen.Write([]byte("foo     bar"))
+	for _, test := range []struct {
+		at   Position
+		want string
+	}{
+		{Position{Row: 0, Column: 1}, "foo"},
+		{Position{Row: 1, Column: 1}, "bar"},
+	} {
+		if got := screen.TokenAt(test.at); got != test.want {
+			t.Errorf("token at %+v = %q, want %q", test.at, got, test.want)
+		}
+	}
+	// A row that ends in a hard line break is its own line, wrapped or not.
+	line := New(8, 2, 0)
+	line.Write([]byte("abcdefgh\r\nij"))
+	if got := line.TokenAt(Position{Row: 0, Column: 1}); got != "abcdefgh" {
+		t.Errorf("a full row before a line break = %q, want abcdefgh", got)
+	}
+	if got := line.TokenAt(Position{Row: 1, Column: 1}); got != "ij" {
+		t.Errorf("the row after a line break = %q, want ij", got)
+	}
+}
+
+func TestTokenAtFollowsAWideCharacterThatWrappedEarly(t *testing.T) {
+	// 世 needs two columns and only one is left, so the row ends in one
+	// unwritten column and the character starts the next row. That blank is
+	// not a separator.
+	screen := New(6, 2, 0)
+	screen.Write([]byte("abcde世f"))
+	token := "abcde世f"
+	for _, at := range []Position{{Row: 0, Column: 1}, {Row: 1, Column: 0}, {Row: 1, Column: 2}} {
+		if got := screen.TokenAt(at); got != token {
+			t.Errorf("token at %+v = %q, want %q", at, got, token)
+		}
+	}
+}
+
+func TestUnderlinedTextAtIsTheUnderlinedRunInOneColourAcrossWraps(t *testing.T) {
+	screen := New(20, 4, 0)
+	// An underlined name with spaces and wide characters, soft-wrapped onto the
+	// next row, then text in the same colour that is not underlined, then an
+	// underlined word in another colour right after it.
+	screen.Write([]byte("Done: \x1b[4;34mWorld Models 总结.md\x1b[24m。\x1b[4;31mnext\x1b[0m\r\n"))
+	for _, test := range []struct {
+		row, column int
+		want        string
+	}{
+		{0, 6, "World Models 总结.md"},  // its first cell
+		{0, 12, "World Models 总结.md"}, // the space inside it
+		{1, 0, "World Models 总结.md"},  // past the wrap
+		{0, 0, ""},                    // not underlined
+	} {
+		if got := screen.UnderlinedTextAt(Position{Row: test.row, Column: test.column}); got != test.want {
+			t.Errorf("UnderlinedTextAt(%d, %d) = %q, want %q", test.row, test.column, got, test.want)
+		}
+	}
+	if got := screen.UnderlinedTextAt(Position{Row: 1, Column: 10}); got != "next" {
+		t.Errorf("a run in another colour = %q", got)
+	}
+}
+
 func TestALongPlainASCIITextRunKeepsItsCellsAndColor(t *testing.T) {
 	term := New(200, 3, 0)
 	text := strings.Repeat("x", 150)

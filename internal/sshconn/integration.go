@@ -11,11 +11,11 @@ import (
 
 const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
 
-// shellProbe asks the login shell what it is: its path for the integration
-// script, and the family for callers that type commands into it. It runs on a
-// command session opened after the interactive shell, never before it.
-const shellProbe = shellIntegrationProbe + `
-echo "motty-shell:$PSVersionTable$FISH_VERSION"`
+// shellProbe asks the login shell which family it belongs to. It is one portable
+// command on purpose: Windows OpenSSH runs exec requests through cmd.exe, which
+// executes only the first line of a multiline command. The integration path is
+// asked for separately, only after the shell is known to be POSIX.
+const shellProbe = shellkind.Probe
 
 // ProbeShell learns the server's login shell over a command session. It must be
 // called only after the interactive shell session is open: on the first session
@@ -23,17 +23,26 @@ echo "motty-shell:$PSVersionTable$FISH_VERSION"`
 // banner does not name a full server is not asked at all, and a refusal is
 // reported to the connection the way every optional probe is.
 func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.Kind) {
-	if conn.config.InteractiveOnly || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown
 	}
 	probes := conn.probeState()
 	probes.begin()
 	data, err := conn.RunCommand(ctx, shellProbe, 4096)
-	probes.end(probeFailure(ctx, conn.ctx, err))
+	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
 		return "", shellkind.Unknown
 	}
 	kind = shellkind.ParseProbe(string(data))
+	if kind != shellkind.POSIX {
+		return "", kind
+	}
+	probes.begin()
+	data, err = conn.RunCommand(ctx, shellIntegrationProbe, 4096)
+	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
+	if err != nil {
+		return "", kind
+	}
 	_, value, ok := strings.Cut(string(data), "\x1emotty-shell:")
 	if !ok {
 		return "", kind
@@ -111,7 +120,7 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	probes := conn.probeState()
 	probes.begin()
 	output, err := conn.RunCommandInput(ctx, upload, []byte(body), 4096)
-	probes.end(probeFailure(ctx, conn.ctx, err))
+	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
 		return "", err
 	}
@@ -135,14 +144,17 @@ func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag 
 
 // integrationActivation is the short, history-guarded line written into the
 // running shell. The ready marker is on the last line that is still under the
-// history guard, so restoring history can never record it.
+// history guard, so restoring history can never record it. The cleanup names
+// rm through command: the line runs in the user's shell, where an alias or a
+// function named rm would otherwise stand in for deleting the private
+// directory (issue #1814).
 func integrationActivation(name, token, file, dir string) string {
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
 	// One line, read while history is off: sourcing, cleanup, dropping the one
 	// guard line the shell recorded, restoring the user's history, and the ready
 	// marker. Bash may prompt between physical lines, so keeping the install on
 	// one line leaves at most one prompt before the marker.
-	install := ". " + shellQuote(file) + "; rm -rf -- " + shellQuote(dir)
+	install := ". " + shellQuote(file) + "; command rm -rf -- " + shellQuote(dir)
 	// The tag is a no-op command whose only purpose is the echo above; it runs
 	// before the history guard, under the same first line.
 	tag := integrationEchoTag + token + "; "
@@ -232,7 +244,8 @@ func startScript(name, report, suffix string, forceTrap bool) string {
 _motty_umask=$(umask)
 umask 077
 _motty_dir=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || { umask "$_motty_umask"; exec "$1" -l; }
-trap 'rm -rf -- "$_motty_dir"' 0
+# command: this shell inherits the user's exported rm function, if any.
+trap 'command rm -rf -- "$_motty_dir"' 0
 trap 'exit 129' HUP
 trap 'exit 143' TERM
 `
@@ -273,7 +286,8 @@ cat >> "$_motty_dir/.zlogin" <<'MOTTY_ZSH'
 ` + zshIntegration(report) + `
 ` + firstPromptSPOffZsh + `
 if [[ -z $_motty_user_zdotdir_set && $ZDOTDIR == $HOME ]]; then unset ZDOTDIR; fi
-rm -rf -- "$_motty_runtime"
+# command: the user's .zshrc may define an rm alias or function.
+command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_user_zdotdir _motty_user_zdotdir_set
 MOTTY_ZSH
 umask "$_motty_umask"
@@ -563,7 +577,8 @@ elif [[ $_motty_pc_flags != *r* ]]; then
             ;;
     esac
 fi
-rm -rf -- "$_motty_runtime"
+# command: the user's startup files may define an rm alias or function.
+command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
 
 func zshIntegration(report string) string {
@@ -598,6 +613,44 @@ __motty_prompt_sp() {
     fi
 }
 precmd_functions+=(__motty_prompt_sp)
+# Themes that reorder precmd_functions and rebuild PROMPT from scratch (such as
+# Powerlevel10k) wipe _motty_prompt_marker from PS1 from the second prompt
+# onward (issue #1445). Emit 133;B once from zle-line-init when PS1 no longer
+# ends with our marker, restricted to primary prompts (CONTEXT=start) so PS2
+# continuations and vared never claim shell prompt ownership.
+__motty_emit_prompt_ready() {
+    emulate -L zsh
+    if [[ ${CONTEXT-} == start && ${PS1-} != *"$_motty_prompt_marker" ]]; then
+        builtin printf '\033]133;B__MOTTY_SUFFIX__\007'
+    fi
+}
+() {
+    emulate -L zsh
+    builtin zmodload zsh/zleparameter 2>/dev/null || return 0
+    if [[ ${widgets[zle-line-init]-} == user:azhw:* && $+functions[add-zle-hook-widget] -eq 1 ]]; then
+        __motty_zle_line_init() { __motty_emit_prompt_ready; }
+        add-zle-hook-widget line-init __motty_zle_line_init
+    elif [[ ${widgets[zle-line-init]-} != user:__motty_zle_line_init ]]; then
+        if (( $+widgets[zle-line-init] )); then
+            # Leading dot avoids zsh-syntax-highlighting re-wrapping the saved widget.
+            builtin zle -A zle-line-init ._motty_orig_zle-line-init
+            if [[ ${widgets[zle-line-init]-} == user:* ]]; then
+                __motty_zle_line_init() {
+                    __motty_emit_prompt_ready
+                    builtin zle ._motty_orig_zle-line-init -N -- "$@"
+                }
+            else
+                __motty_zle_line_init() {
+                    __motty_emit_prompt_ready
+                    builtin zle ._motty_orig_zle-line-init -Nw -- "$@"
+                }
+            fi
+        else
+            __motty_zle_line_init() { __motty_emit_prompt_ready; }
+        fi
+        builtin zle -N zle-line-init __motty_zle_line_init
+    fi
+}
 __motty_command_start() { printf '\033]133;C__MOTTY_SUFFIX__\007'; }
 typeset -ga preexec_functions
 preexec_functions=(__motty_command_start "${preexec_functions[@]}")

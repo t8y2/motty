@@ -49,6 +49,10 @@ func TestWindowBarStaysClearOfTheWindowButtons(t *testing.T) {
 // toolbar size, not by the rail's presence.
 func TestTheWindowBarDoesNotShiftWhenASessionConnects(t *testing.T) {
 	state := newTestState(t, testOptions(t))
+	// Session tools in the bar come with the session by design; this is about the
+	// rail's column, so the Files tools, which start in the bar, stand in a rail.
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+	state.toolbarDockChanged()
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
@@ -74,6 +78,10 @@ func TestTheWindowBarDoesNotShiftWhenASessionConnects(t *testing.T) {
 func TestTheWindowBarEndsOverTheSideRail(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	inTerminal(t, state)
+	// The bar's last control is the settings button unless tools of the session
+	// stand in the bar after it; the Files tools start there, so put them in a rail.
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+	state.toolbarDockChanged()
 	for _, size := range [...]terminalToolbarSize{terminalToolbarSmall, terminalToolbarMedium, terminalToolbarLarge} {
 		state.setTerminalToolbarSize(size)
 		var canvas gfx.Canvas
@@ -91,6 +99,34 @@ func TestTheWindowBarEndsOverTheSideRail(t *testing.T) {
 		railCenter := rail.X + rail.Width/2
 		if barCenter < railCenter-0.5 || barCenter > railCenter+0.5 {
 			t.Fatalf("%v: the bar's last control centres at %.1f, the rail at %.1f", size, barCenter, railCenter)
+		}
+	}
+}
+
+// The bar's first control sits over the left side rail's column like its last
+// one sits over the right's, so the home button and the tools below it read as
+// one vertical line, where no window buttons cover the bar's start.
+func TestTheWindowBarStartsOverTheLeftSideRail(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	inTerminal(t, state)
+	state.placePanelTools(toolbarTerminal, []string{"files", "file-transfer"}, state.railToolbarDockZoneFor(toolbarTerminal, "files"))
+	state.toolbarDockChanged()
+	for _, size := range [...]terminalToolbarSize{terminalToolbarSmall, terminalToolbarMedium, terminalToolbarLarge} {
+		state.setTerminalToolbarSize(size)
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		home, ok := hitByID(&canvas, hitHome)
+		if !ok {
+			t.Fatalf("%v: no home button in the bar", size)
+		}
+		tool, ok := hitByID(&canvas, hitSFTPOpen)
+		if !ok || tool.Bounds.Y < windowBarHeight {
+			t.Fatalf("%v: no Files tool in the left rail", size)
+		}
+		homeCenter := home.Bounds.X + home.Bounds.Width/2
+		toolCenter := tool.Bounds.X + tool.Bounds.Width/2
+		if homeCenter < toolCenter-0.5 || homeCenter > toolCenter+0.5 {
+			t.Fatalf("%v: the home button centres at %.1f, the rail's tools at %.1f", size, homeCenter, toolCenter)
 		}
 	}
 }

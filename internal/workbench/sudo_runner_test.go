@@ -33,7 +33,7 @@ func (connection *sudoRunnerTestConn) RunSudoCommand(ctx context.Context, comman
 }
 
 func TestRemoteContainersRetryWithSudoOnlyAfterUserConfirmation(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
+	state, server, _ := openRemoteContainersDialog(t)
 	for _, size := range []gfx.Size{{Width: 1400, Height: 900}, {Width: 700, Height: 650}} {
 		var canvas gfx.Canvas
 		state.Paint(&canvas, size)
@@ -48,14 +48,14 @@ func TestRemoteContainersRetryWithSudoOnlyAfterUserConfirmation(t *testing.T) {
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	connection := &sudoRunnerTestConn{fakeConn: session.conn.(*fakeConn)}
 	connection.run = func(ctx context.Context, command string, limit int) ([]byte, error) {
-		if strings.HasPrefix(command, "docker ps") {
+		if strings.Contains(command, "docker ps") {
 			return []byte(containerFixture), nil
 		}
 		return server.run(ctx, command, limit)
 	}
 	session.conn = connection
 	server.failures["docker ps"] = errors.New("permission denied")
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state.refreshRemoteToolsExplicit()
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	connection.mu.Lock()
 	before := len(connection.commands)
@@ -162,7 +162,7 @@ func TestMonitorRunnerUsesTheSameExplicitPrivilegeAsRemoteTools(t *testing.T) {
 	fake.runCommand = func(context.Context, string, int) ([]byte, error) { return []byte("ordinary"), nil }
 	read := func() string {
 		t.Helper()
-		output, err := monitorRunnerFor(session).RunCommand(context.Background(), "monitor", 128)
+		output, err := commandRunnerFor(session).RunCommand(context.Background(), "monitor", 128)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -32,10 +32,15 @@ type localConn struct {
 	status            sshconn.Status
 	dir               string
 	shell             string
+	fallbackShells    []string // alternative default shells when shell is blocked by system policy
+	args              []string // the user's launch arguments for shell, frozen when the connection was made
 	startErr          error
 	wslUser           string
 	wslDirectory      string
 	wslNoGUI          bool
+	backgroundShell   bool
+	prepareOnWake     bool // first-frame screen exists; resolve its shell once the window is available
+	pickedAtStartup   bool // only a new tab chosen by the startup picker needs its title resolved
 	networkProxy      networkProxyMode
 	lookupSystemProxy func() systemproxy.Settings
 }
@@ -61,9 +66,18 @@ func (conn *localConn) SubmitKeyPassphrase(string) {}
 func (conn *localConn) SkipIdentity()              {}
 func (conn *localConn) Cancel()                    {}
 
+// errNoLocalContainerShell is what a local terminal answers when asked to run a
+// container shell: only a distribution has an environment to enter.
+var errNoLocalContainerShell = errors.New("workbench: container shells need a WSL distribution")
+
 func (conn *localConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if conn.startErr != nil {
 		return nil, conn.startErr
+	}
+	if config.Command != "" && runtime.GOOS == "windows" {
+		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
+			return nil, errNoLocalContainerShell
+		}
 	}
 	shell, err := localshell.Start(conn.shellConfig(config, runtime.GOOS))
 	if err != nil {
@@ -74,10 +88,13 @@ func (conn *localConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	return shell, nil
 }
 
-// opensShellSlowly: following the system proxy runs the platform's settings
-// tool, which can take a while when a desktop service is stuck, so such a shell
-// opens off the window's thread. Otherwise starting a process is quick.
-func (conn *localConn) opensShellSlowly() bool { return conn.networkProxy == networkProxySystem }
+// opensShellSlowly reports that starting a local shell may wait on the desktop
+// or the shell process itself. Startup restores set backgroundShell so the
+// first frame can publish its text input surface without waiting for the
+// process; system-proxy shells keep the older asynchronous behavior as well.
+func (conn *localConn) opensShellSlowly() bool {
+	return conn.backgroundShell || conn.networkProxy == networkProxySystem
+}
 
 // proxyEnvironment is the proxy variables the shell is started with on top of
 // the ones it inherits: none unless the terminal follows the system. A WSL
@@ -100,11 +117,24 @@ func (conn *localConn) proxyEnvironment() []string {
 // reporting the shell supports there.
 func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) localshell.Config {
 	shell := localshell.Config{
-		Shell: conn.shell, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
+		Shell: conn.shell, FallbackShells: conn.fallbackShells, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
-		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory,
+		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
 	}
 	shell.Env = conn.proxyEnvironment()
+	if config.Command != "" {
+		shell.FallbackShells = nil
+		// A container shell runs the command instead of a login shell. wsl.exe
+		// starts the distribution's /bin/sh with it, and exec leaves the
+		// terminal and its signals to the container's shell.
+		shell.Args = []string{"/bin/sh", "-c", "exec " + config.Command}
+		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
+			// A program on this computer is started by the shell itself, not
+			// handed to the user's shell as a script to read.
+			shell.Shell, shell.Args = "/bin/sh", []string{"-c", "exec " + config.Command}
+		}
+		return shell
+	}
 	if config.IntegrateShell && goos == "windows" {
 		shell.DirectoryToken = config.IntegrationToken
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
@@ -125,8 +155,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		}
 		// Bash and Zsh report their folder when started through this shim, so
 		// the files panel can open and follow where the terminal is.
-		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil {
+		// Its startup script owns the shell's own arguments, so a shell the user
+		// gave arguments starts as itself with them and reports no folder.
+		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil && len(conn.args) == 0 {
 			shell.Shell, shell.Args = "/bin/sh", args
+			shell.Integrated = true
 		}
 	}
 	return shell
@@ -248,18 +281,51 @@ func (state *State) openLocalTerminalWith(shell localshell.Choice) *Session {
 	return state.createHostSession(host, host.Address)
 }
 
-// localSystem is the operating system this program runs on, so the tab wears
-// the same badge a remote machine of that kind would.
-func localSystem() sshconn.RemoteSystem {
-	switch runtime.GOOS {
-	case "darwin":
-		return sshconn.SystemDarwin
-	case "windows":
-		return sshconn.SystemWindows
-	case "linux":
-		return sshconn.SystemLinux
+// defaultLocalShellFallbacks lists alternative local shells to try when the
+// automatically selected default shell is blocked by system policy (for example
+// Windows AppLocker or Software Restriction Policies blocking powershell.exe).
+// Explicit shell choices do not use fallbacks.
+func (state *State) defaultLocalShellFallbacks(primary string) []string {
+	if runtime.GOOS != "windows" {
+		return nil
 	}
-	return sshconn.SystemUnknown
+	var fallbacks []string
+	add := func(program string) {
+		program = strings.TrimSpace(program)
+		if program == "" {
+			return
+		}
+		if _, wsl := localshell.WSLDistro(program); wsl {
+			return
+		}
+		cleaned := filepath.Clean(program)
+		if primary != "" && strings.EqualFold(filepath.Clean(primary), cleaned) {
+			return
+		}
+		for _, existing := range fallbacks {
+			if strings.EqualFold(filepath.Clean(existing), cleaned) {
+				return
+			}
+		}
+		fallbacks = append(fallbacks, program)
+	}
+	for _, choice := range state.localShellMenu.shells {
+		add(choice.Path)
+	}
+	if comspec := os.Getenv("COMSPEC"); comspec != "" {
+		add(comspec)
+	} else {
+		add("cmd.exe")
+	}
+	return fallbacks
+}
+
+// localSystem is the operating system this program runs on, so the tab wears
+// the same badge a remote machine of that kind would. localshell reads this
+// machine's own files through the same systemid classification a remote probe
+// uses, so a local Deepin terminal wears Deepin's badge.
+func localSystem() sshconn.RemoteSystem {
+	return localshell.LocalSystem()
 }
 
 // sessionAddress is what a session shows as its address: user, host and port for
@@ -270,7 +336,7 @@ func (state *State) sessionAddress(host Host) string {
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
 	case host.ID == localHostID:
 		return host.Address
-	case host.Protocol == protocolSerial:
+	case host.Protocol == protocolSerial, host.Protocol == protocolADB:
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)
@@ -278,12 +344,17 @@ func (state *State) sessionAddress(host Host) string {
 	return fmt.Sprintf("%s@%s:%d", state.login(host), host.Address, host.Port)
 }
 
-// isLocal reports whether a session runs on this machine.
+// isLocal reports whether a session runs on this machine. A local connection
+// proves it even when the session is a presenter copy that does not carry the
+// tab's dialed protocol, as the tools window's is.
 func (session *Session) isLocal() bool {
 	if session.HostID == localHostID {
 		return true
 	}
 	if session.conn != nil {
+		if _, local := session.conn.(*localConn); local {
+			return true
+		}
 		return session.dialedProtocol == protocolWSL
 	}
 	return session.host.isWSL()

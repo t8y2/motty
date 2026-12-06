@@ -64,15 +64,22 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 		control, encoded = payload[1:separator], payload[separator+1:]
 	}
 	params, ok := parseKittyParams(control)
+	replyParams := params
+	if t.kitty != nil {
+		replyParams = t.kitty.params
+		if params.present&kittyQuiet != 0 {
+			replyParams.quiet = params.quiet
+		}
+	}
 	if !ok {
-		t.replyKitty(params, "EINVAL:invalid control data")
+		t.replyKitty(replyParams, "EINVAL:invalid control data")
 		t.kitty = nil
 		return
 	}
 	if t.kitty != nil {
 		transfer := t.kitty
 		if !kittyContinuationMatches(transfer.params, params) {
-			t.replyKitty(transfer.params, "EINVAL:conflicting continuation control")
+			t.replyKitty(replyParams, "EINVAL:conflicting continuation control")
 			t.kitty = nil
 			return
 		}
@@ -102,6 +109,7 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 					return
 				}
 				if placed {
+					t.replaceKittyPlacement(placement, params.placementID, image)
 					t.attachImagePlacement(placement, image, nil)
 				}
 				t.replyKitty(params, "OK")
@@ -122,23 +130,27 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 		}
 	}
 	if params.medium != 0 && params.medium != 'd' {
-		t.replyKitty(params, "EINVAL:only direct transmission is accepted")
+		t.replyKitty(replyParams, "EINVAL:only direct transmission is accepted")
+		t.kitty = nil
 		return
 	}
 	chunk, err := decodeBase64Image(encoded)
 	if err != nil {
-		t.replyKitty(params, "EINVAL:invalid base64")
+		t.replyKitty(replyParams, "EINVAL:invalid base64")
 		t.kitty = nil
 		return
 	}
 	if t.kitty != nil {
 		transfer := t.kitty
 		if len(transfer.data)+len(chunk) > maxImageBytes {
-			t.replyKitty(transfer.params, "EFBIG:image payload exceeds limit")
+			t.replyKitty(replyParams, "EFBIG:image payload exceeds limit")
 			t.kitty = nil
 			return
 		}
 		transfer.data = append(transfer.data, chunk...)
+		if params.present&kittyQuiet != 0 {
+			transfer.params.quiet = params.quiet
+		}
 		if params.more {
 			return
 		}
@@ -246,7 +258,7 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			}
 			params.delete = value[0]
 			params.present |= kittyDelete
-		case 'f', 's', 'v', 'i', 'p', 'c', 'r', 'X', 'Y', 'w', 'h', 'z', 'm', 'q':
+		case 'f', 's', 'v', 'i', 'p', 'c', 'r', 'x', 'y', 'w', 'h', 'z', 'm', 'q':
 			n, valid := number()
 			if !valid || key != 'z' && n < 0 {
 				return params, false
@@ -273,10 +285,10 @@ func parseKittyParams(control []byte) (kittyParams, bool) {
 			case 'r':
 				params.rows = n
 				params.present |= kittyRows
-			case 'X':
+			case 'x':
 				params.sourceX = n
 				params.present |= kittySourceX
-			case 'Y':
+			case 'y':
 				params.sourceY = n
 				params.present |= kittySourceY
 			case 'w':
@@ -364,6 +376,27 @@ func decodeKittyPayload(data []byte, params kittyParams) ([]byte, int, int, erro
 func (t *Terminal) reserveKittyPlacement(params kittyParams, lineID uint64, column int) (uint64, bool) {
 	return t.reserveImagePlacement(lineID, column, params.sourceX, params.sourceY, params.sourceWidth, params.sourceHeight,
 		params.columns, params.rows, 0, 0, params.placementID, params.z)
+}
+
+// replaceKittyPlacement drops the placement that a put command supersedes.
+// Kitty identifies a placement by its image id and placement id, so a client
+// that resends both moves or resizes the placement instead of leaving a copy
+// at the old position; terminal multiplexers redraw scrolled rows this way. A
+// placement id of zero is not an identity, so placements without one stack.
+// The replacement runs before the new placement gets its pixels, so the
+// reservation being applied is never a candidate.
+func (t *Terminal) replaceKittyPlacement(id uint64, placementID uint32, image *storedImage) {
+	if t.images == nil || id == 0 || placementID == 0 || image == nil {
+		return
+	}
+	kept := t.images.placements[:0]
+	for _, placement := range t.images.placements {
+		if placement.ID != id && placement.Image == &image.image && placement.ProtocolID == placementID {
+			continue
+		}
+		kept = append(kept, placement)
+	}
+	t.images.retainPlacements(kept)
 }
 
 func (t *Terminal) deleteKitty(params kittyParams) {

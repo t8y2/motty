@@ -63,6 +63,12 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		}
 		add(hitSFTPSend, iconSFTPUpload, m.Tools.SendToServer)
 		if count > 0 {
+			if count == 1 {
+				add(hitSFTPRename, iconPencil, m.SFTPRename)
+			}
+			if localChmodEnabled() {
+				add(hitSFTPChmod, iconLock, m.SFTPPermissions)
+			}
 			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 		}
 		return actions
@@ -81,9 +87,9 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 		if !entry.IsDir() && archiveKindOf(entry.Name) != archiveNone && w.session.host.System != sshconn.SystemWindows {
 			add(hitSFTPExtract, iconArchive, m.Tools.Extract)
 		}
-		if entry.IsDir() && !entry.IsLink() && w.session.host.System != sshconn.SystemWindows {
-			add(hitSFTPCompress, iconArchive, m.Tools.Compress)
-		}
+	}
+	if count > 0 && w.session.host.System != sshconn.SystemWindows && sftpSelectionCompressible(folder) {
+		add(hitSFTPCompress, iconArchive, m.Tools.Compress)
 	}
 	if count > 0 {
 		add(hitSFTPChmod, iconLock, m.SFTPPermissions)
@@ -102,13 +108,14 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 		return
 	}
 	if id == hitSFTPProperties {
-		if properties, ok := captureSFTPProperties(w.folder(local), local); ok {
-			w.fileProperties.close()
-			w.fileProperties = properties
-			if canCalculateSFTPFolderSize(w.view) {
-				w.owner.calculateSFTPFolderSize(w.view, &w.fileProperties)
-			}
+		folder := w.folder(local)
+		properties, ok := captureSFTPProperties(folder, local)
+		if !ok {
+			return
 		}
+		w.fileProperties.close()
+		w.fileProperties = properties
+		w.owner.calculateSFTPPropertiesSize(w.view, folder, &w.fileProperties)
 		return
 	}
 	if w.browse.pending != nil || w.pendingLocal != "" || local && w.view.localBusy || !local && (w.view.busy || !w.connected()) {
@@ -172,15 +179,13 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			}
 		}
 	case hitSFTPRename:
-		if !local {
-			w.owner.beginSFTPRename(w.view)
-		}
+		w.owner.beginSFTPRename(w.view)
 	case hitSFTPMove:
 		if !local {
 			w.owner.openSFTPDialog(w.view, sftpDialogMove)
 		}
 	case hitSFTPChmod:
-		if !local {
+		if !local || localChmodEnabled() {
 			w.owner.openSFTPDialog(w.view, sftpDialogChmod)
 		}
 	case hitSFTPChown:

@@ -5,7 +5,9 @@
 package charset
 
 import (
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -126,6 +128,66 @@ func codec(name string) encoding.Encoding {
 		return charmap.KOI8R
 	}
 	return nil
+}
+
+// DecodeFilename turns a server's file name or slash-separated path into text
+// for showing it, one name at a time. A name that is valid UTF-8 already is
+// kept as it is, since servers whose names are in a legacy encoding commonly
+// hold UTF-8 names written by newer tools, and a legacy byte sequence is
+// rarely valid UTF-8 by chance. Any other name is read in the encoding the
+// host is set to when every byte belongs to it and the text encodes back to
+// the same bytes; a name that does not is kept as its bytes rather than shown
+// as a guess. The bytes stay the name's identity on the server: callers keep
+// them to address the entry and use this only for what people read.
+func DecodeFilename(raw, name string) string {
+	enc := codec(name)
+	if enc == nil || utf8.ValidString(raw) {
+		return raw
+	}
+	if !strings.Contains(raw, "/") {
+		return decodeName(raw, enc)
+	}
+	parts := strings.Split(raw, "/")
+	for index, part := range parts {
+		parts[index] = decodeName(part, enc)
+	}
+	return strings.Join(parts, "/")
+}
+
+func decodeName(raw string, enc encoding.Encoding) string {
+	if utf8.ValidString(raw) {
+		return raw
+	}
+	decoded, err := enc.NewDecoder().String(raw)
+	if err != nil || strings.ContainsRune(decoded, utf8.RuneError) {
+		return raw
+	}
+	if back, err := enc.NewEncoder().String(decoded); err != nil || back != raw {
+		return raw
+	}
+	return decoded
+}
+
+// EncodeFilename turns a name or slash-separated path typed here, or a file
+// name of this computer, into the bytes a server in the given encoding uses.
+// A name the encoding cannot hold is an error: writing a substitute would
+// create a file under a name nobody chose.
+func EncodeFilename(text, name string) (string, error) {
+	enc := codec(name)
+	if enc == nil {
+		return text, nil
+	}
+	if !utf8.ValidString(text) {
+		return "", fmt.Errorf("%q is not text the %s encoding can hold", text, name)
+	}
+	encoded, err := enc.NewEncoder().String(text)
+	if err != nil {
+		return "", fmt.Errorf("%q has characters the %s encoding cannot hold", text, name)
+	}
+	if back, err := enc.NewDecoder().String(encoded); err != nil || back != text {
+		return "", fmt.Errorf("%q has characters the %s encoding cannot hold", text, name)
+	}
+	return encoded, nil
 }
 
 // Decoder turns a remote byte stream into UTF-8. It is safe to call Append with

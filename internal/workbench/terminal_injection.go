@@ -113,7 +113,7 @@ func (injection *terminalInjection) queue(p []byte) {
 // integration. Window thread.
 func (state *State) startInjection(session *Session, shell Shell) {
 	t := session.term
-	if t == nil || !t.integrated || session.isLocal() || session.host.mosh() {
+	if t == nil || !t.integrated || session.isLocal() || session.host.bootTerminal() {
 		return
 	}
 	prober, ok := session.conn.(interface {
@@ -124,6 +124,12 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	if _, ok := shell.(*sshconn.Shell); !ok {
+		return
+	}
+	// A network device's CLI, which the vendor's server names before the shell
+	// starts, has no shell to integrate.
+	if k, ok := shell.(shellKinder); ok && k.Kind() == shellkind.Console {
+		t.integrated = false
 		return
 	}
 	token, directory := t.folderToken, session.startDirectory

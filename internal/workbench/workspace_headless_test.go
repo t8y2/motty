@@ -93,8 +93,8 @@ func TestHeadlessWorkspaceLaunchAndExplicitBroadcastFlow(t *testing.T) {
 	if len(sessions) != 2 || sessions[0].SessionID == 0 || sessions[1].SessionID == 0 {
 		t.Fatalf("launched panes = %+v", sessions)
 	}
-	if state.broadcast != 0 {
-		t.Fatalf("launch enabled broadcast for workspace %d", state.broadcast)
+	if state.broadcastOn() {
+		t.Fatalf("launch enabled broadcast for workspace %v", state.broadcastTabs)
 	}
 
 	for index := range world.conns {
@@ -126,8 +126,8 @@ func TestHeadlessWorkspaceLaunchAndExplicitBroadcastFlow(t *testing.T) {
 	}
 
 	click(hitWorkspaceHeaderBroadcast)
-	if state.broadcast != workspaceID {
-		t.Fatalf("broadcast = %d, want workspace %d", state.broadcast, workspaceID)
+	if !state.tabBroadcasting(workspaceID) {
+		t.Fatalf("broadcast = %v, want workspace %d", state.broadcastTabs, workspaceID)
 	}
 	sourceID := uint32(sessions[0].SessionID)
 	if !state.ActivatePane(sourceID) {
@@ -156,8 +156,11 @@ func TestHeadlessWorkspaceLaunchAndExplicitBroadcastFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !state.activateWorkspace(other) || state.broadcast != 0 {
-		t.Fatalf("tab change left broadcast %d", state.broadcast)
+	if !state.activateWorkspace(other) || state.broadcastOn() || !state.tabBroadcasting(workspaceID) {
+		t.Fatalf("tab change: activeOn=%v tabs=%v", state.broadcastOn(), state.broadcastTabs)
+	}
+	if !state.activateWorkspace(workspaceID) || !state.broadcastOn() || !state.tabBroadcasting(workspaceID) {
+		t.Fatalf("returning to workspace lost broadcast: activeOn=%v tabs=%v", state.broadcastOn(), state.broadcastTabs)
 	}
 }
 
@@ -197,7 +200,7 @@ func TestHeadlessWorkspaceTemplateKeepsSavedOrderAndMissingHosts(t *testing.T) {
 	if len(state.fileNotices.items) != 1 || state.fileNotices.items[0].kind != components.ToastWarning {
 		t.Fatalf("missing-host notice = %+v", state.fileNotices.items)
 	}
-	if len(state.deck.Panes(workspaceID, nil)) != 2 || state.broadcast != 0 {
-		t.Fatalf("template panes=%d broadcast=%d", len(state.deck.Panes(workspaceID, nil)), state.broadcast)
+	if len(state.deck.Panes(workspaceID, nil)) != 2 || state.broadcastOn() {
+		t.Fatalf("template panes=%d broadcast=%v", len(state.deck.Panes(workspaceID, nil)), state.broadcastTabs)
 	}
 }

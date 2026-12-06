@@ -2,12 +2,15 @@ package workbench
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"motty/internal/trzsz"
@@ -22,8 +25,9 @@ import (
 // File transfer over the terminal's own stream: ZMODEM (sz and rz) and TRZSZ
 // (tsz and trz). A program on the other end starts it, and the terminal answers.
 // Nothing moves until the user has agreed and chosen where files go or which
-// files to send, and the other end never picks a path: names it sends are
-// reduced to a file name inside the folder the user chose.
+// files to send, except a receive the user chose to answer without asking,
+// which goes to the default download folder. The other end never picks a path:
+// names it sends are reduced to a file name inside the folder the user chose.
 
 // transferHits is the place of the controls this file paints.
 var transferHits = tree.Feature("transfer")
@@ -44,6 +48,9 @@ var (
 	// hitDesktopReceiveCancelFor cancels the files a remote desktop's session
 	// is saving from its clipboard, one per session.
 	hitDesktopReceiveCancelFor = tree.Sub(transferHits, tree.Name("desktop-receive-cancel-for"))
+	// hitDesktopReceiveAcceptFor receives the files a remote desktop's session
+	// copied that were too large to be saved without asking, one per session.
+	hitDesktopReceiveAcceptFor = tree.Sub(transferHits, tree.Name("desktop-receive-accept-for"))
 )
 
 // maxHeldTransferBytes bounds what is kept while the user decides: a sender
@@ -97,7 +104,14 @@ type fileTransfer struct {
 	target  *folderTarget
 	sources []*os.File
 	// progress is what the card shows, refreshed as bytes move.
-	progress             zmodem.Progress
+	progress zmodem.Progress
+	// progressSlot is the newest progress the transfer goroutine published.
+	// Nil until the transfer is running.
+	progressSlot *progressSlot
+	// ownsRead is set while that goroutine is the only reader of the shell.
+	ownsRead bool
+	// loop is the goroutine's mailbox. The window sends it clocks, cancel and stop.
+	loop                 *transferLoop
 	dialogError          string
 	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// sizeText and doneText are built when the numbers change, not per paint.
@@ -220,7 +234,7 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 				// The remote program is reading its standard input, not a shell.
 				session.term.transferHoldsInput = true
 			}
-			state.showNextPrompt()
+			state.offerTransfer(session)
 			// The remote saved the cursor where it wrote the announcement and
 			// uses it again for its final line. Keep that mark without showing
 			// the announcement itself.
@@ -259,7 +273,7 @@ func (state *State) scanTransfer(session *Session, rx []byte) []byte {
 	if state.startArmedRZSZ(session, receiving) {
 		return rx[:index]
 	}
-	state.showNextPrompt()
+	state.offerTransfer(session)
 	return rx[:index]
 }
 
@@ -275,6 +289,9 @@ func (state *State) feedTransfer(session *Session, rx []byte) []byte {
 		transfer.held = append(transfer.held, rx...)
 		return nil
 	case transferRunning, transferClosing:
+		if zmodemDetailEnabled() && len(rx) > 0 {
+			log.Printf("motty: zmodem: session %d %s read %d bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(rx), zmodemHexPrefix(rx))
+		}
 		transfer.lastActive = state.now()
 		transfer.engine.Feed(rx)
 		state.afterTransferFeed(session)
@@ -294,10 +311,14 @@ func (state *State) afterTransferFeed(session *Session) {
 	transfer := &session.transfer
 	engine := transfer.engine
 	if out := engine.TakeOutput(nil); len(out) > 0 {
+		if zmodemDetailEnabled() {
+			log.Printf("motty: zmodem: session %d %s write %d bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(out), zmodemHexPrefix(out))
+		}
 		if session.term.shell == nil || !session.term.shell.Write(out) {
 			// The engine has already counted these bytes as sent. Going on would
 			// only drift away from a peer that never receives them, until it
 			// gives up: the transfer fails here instead.
+			log.Printf("motty: zmodem: session %d: the shell refused %d bytes", session.ID, len(out))
 			engine.Abort(errTransferOutputRefused)
 		}
 	}
@@ -339,7 +360,21 @@ func (state *State) reportTransfer(session *Session) {
 		if transfer.target != nil {
 			directory = transfer.target.dir
 		}
-		line = fmt.Sprintf(m.TransferReceivedFmt, engine.Progress().Files, directory)
+		files := engine.Progress().Files
+		line = fmt.Sprintf(m.TransferReceivedFmt, files, directory)
+		if target := transfer.target; target != nil && files > 0 {
+			location, open := directory, state.openLocalFolder
+			if files == 1 {
+				switch {
+				case session.rzsz != nil:
+					location, open = session.rzsz.localPath, state.revealTransferPath
+				case target.current != nil:
+					location, open = target.current.Name(), state.revealTransferPath
+				}
+			}
+			state.fileNotices.showAction(fileNotice{title: filepath.Base(location), detail: line, kind: components.ToastSuccess,
+				actionLabel: state.messages.Transfers.ShowInFolder, onAction: func() { open(location) }})
+		}
 	case errors.Is(err, zmodem.ErrCancelled):
 		line = m.TransferCancelled
 	default:
@@ -350,12 +385,42 @@ func (state *State) reportTransfer(session *Session) {
 	}
 	session.term.say(sgrMuted, "\r\n"+line)
 	state.status = line
+	log.Printf("motty: zmodem: session %d: %s", session.ID, line)
+	// The engine keeps the last frames in memory for the connection log. A
+	// failed transfer writes them here too, because that log is the record
+	// left after the window is gone.
+	if engine.Err() != nil {
+		state.logTransferTrace(session)
+	}
+}
+
+// logTransferTrace writes where a failed transfer stood and the frames still
+// remembered. A long send only keeps the newest ones.
+func (state *State) logTransferTrace(session *Session) {
+	engine := session.transfer.engine
+	if engine == nil {
+		return
+	}
+	progress := engine.Progress()
+	log.Printf("motty: zmodem: session %d file %q size=%d done=%d", session.ID, progress.Name, progress.Size, progress.Done)
+	tracer, ok := engine.(zmodem.Tracer)
+	if !ok {
+		return
+	}
+	for _, line := range tracer.Trace() {
+		log.Printf("motty: zmodem: session %d: %s", session.ID, line)
+	}
 }
 
 // endTransfer lets go of everything a transfer held.
 func (state *State) endTransfer(session *Session) {
-	if session == nil {
+	if session == nil || session.transfer.phase == transferNone {
 		return
+	}
+	session.transfer.ownsRead = false
+	if loop := session.transfer.loop; loop != nil {
+		session.transfer.loop = nil
+		loop.stop()
 	}
 	state.releaseTransferInput(session)
 	state.finishRZSZ(session)
@@ -363,6 +428,9 @@ func (state *State) endTransfer(session *Session) {
 	// waiting on another tab must not be handed back to the transfer that just
 	// ended, and closing that tab must not dismiss the one that takes its place.
 	transfer := session.transfer
+	if tracer, ok := transfer.engine.(zmodem.Tracer); ok {
+		session.lastTransferTrace = tracer.Trace()
+	}
 	session.transfer = fileTransfer{}
 	if transfer.engine != nil && session.term != nil {
 		session.term.transferLeftover = append(session.term.transferLeftover[:0], transfer.engine.Leftover()...)
@@ -391,6 +459,16 @@ func (state *State) pumpTransfer() {
 
 func (state *State) pumpSessionTransfer(session *Session) {
 	transfer := &session.transfer
+	if transfer.ownsRead {
+		state.publishTransferProgress(session)
+		state.noteRZSZ(session)
+		if transfer.loop != nil && (transfer.phase == transferRunning || transfer.phase == transferClosing) {
+			// The loop reads the same clock as the rest of the window. A wake
+			// is how a test's jumped time, or a quiet stretch, reaches it.
+			transfer.loop.wake()
+		}
+		return
+	}
 	if transfer.phase == transferNone {
 		return
 	}
@@ -473,6 +551,8 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	transfer.engine, transfer.phase = engine, transferRunning
 	transfer.sessionID = session.ID
 	transfer.lastActive = state.now()
+	log.Printf("motty: zmodem: session %d started, sending=%v", session.ID, transfer.sending)
+	state.attachZmodemDetail(session, engine)
 	if session.term != nil {
 		session.term.transferHoldsInput = true
 	}
@@ -481,15 +561,73 @@ func (state *State) startTransfer(session *Session, engine zmodem.Engine) {
 	state.releaseTransferModal(session)
 	held := transfer.held
 	transfer.held = nil
-	if transfer.protocol == transferTrzsz {
-		// TRZSZ has no repeating header to fold: what was held is the bytes
-		// that followed the announcement, and the engine starts with its own
-		// answer to it.
-		engine.Feed(held)
-	} else {
-		engine.Feed(newestTransferStart(held, transfer.sending))
+	if session.term != nil && session.term.shell != nil {
+		// Repeated start headers that arrived while the file or folder picker
+		// blocked the window thread are still sitting in the shell's buffer.
+		// Drain them before folding so only the newest copy reaches the engine.
+		held = session.term.shell.Drain(held)
 	}
-	state.afterTransferFeed(session)
+	fed := held
+	if transfer.protocol != transferTrzsz {
+		fed = newestTransferStart(held, transfer.sending)
+	}
+	// TRZSZ has no repeating header to fold: what was held is the bytes that
+	// followed the announcement, and the engine starts with its own answer to it.
+	if session.term == nil || session.term.shell == nil {
+		if zmodemDetailEnabled() && len(fed) > 0 {
+			log.Printf("motty: zmodem: session %d %s read %d held bytes %s", session.ID, time.Now().Format("15:04:05.000"), len(fed), zmodemHexPrefix(fed))
+		}
+		engine.Feed(fed)
+		state.afterTransferFeed(session)
+		return
+	}
+	transfer.progressSlot = &progressSlot{}
+	transfer.ownsRead = true
+	transfer.loop = newTransferLoop(state, session, fed)
+	go transfer.loop.run()
+	select {
+	case <-transfer.loop.started:
+	case <-transfer.loop.released:
+	}
+}
+
+// attachZmodemDetail gives a ZMODEM engine a place to write one line per frame
+// when the detail log is on. Other engines have nowhere to put it.
+func (state *State) attachZmodemDetail(session *Session, engine zmodem.Engine) {
+	setter, ok := engine.(interface{ SetDetail(func(string)) })
+	if !ok {
+		return
+	}
+	setter.SetDetail(state.zmodemDetail(session))
+}
+
+// zmodemDetail is the line writer for one session, or nil while the switch is off.
+func (state *State) zmodemDetail(session *Session) func(string) {
+	if state == nil || session == nil || !zmodemDetailEnabled() {
+		return nil
+	}
+	id := session.ID
+	return func(msg string) {
+		log.Printf("motty: zmodem: session %d %s %s", id, time.Now().Format("15:04:05.000"), msg)
+	}
+}
+
+// zmodemDetailEnabled is MOTTY_ZMODEM_TRACE. The lines are for a transfer that
+// misbehaves; they are not a setting.
+func zmodemDetailEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MOTTY_ZMODEM_TRACE"))) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// zmodemHexPrefix is the first 24 bytes of a chunk, so a frame is recognizable
+// without writing a whole file into the log.
+func zmodemHexPrefix(p []byte) string {
+	n := min(len(p), 24)
+	return hex.EncodeToString(p[:n])
 }
 
 // releaseTransferInput gives the shell back to the keyboard.
@@ -505,6 +643,10 @@ func (state *State) clickRunningTransfer(id gfx.ID) bool {
 	session := state.runningTransferByHit(id)
 	if session == nil || session.transfer.engine == nil {
 		return false
+	}
+	if loop := session.transfer.loop; loop != nil {
+		loop.cancel()
+		return true
 	}
 	session.transfer.engine.Cancel()
 	state.afterTransferFeed(session)
@@ -606,22 +748,62 @@ func (state *State) chooseFolderToReceive(session *Session, downloads bool) {
 		session.transfer.dialogError = m.TransferNoDownloads
 		return
 	}
-	if session.transfer.protocol == transferTrzsz {
-		engine, err := trzsz.NewReceive(dir, session.transfer.trigger)
-		if err != nil {
-			session.transfer.dialogError = err.Error()
-			return
-		}
-		session.transfer.saveDir = dir
-		state.closeModal()
-		state.startTransfer(session, trzszEngine{engine})
-		state.showNextPrompt()
+	engine := state.receiveEngine(session, dir)
+	if engine == nil {
+		return // the offer stays up and shows why it cannot start
+	}
+	state.closeModal()
+	state.startTransfer(session, engine)
+	state.showNextPrompt()
+}
+
+// offerTransfer raises a receive offer's dialog, or answers the offer into the
+// default download folder when the user chose not to be asked.
+func (state *State) offerTransfer(session *Session) {
+	if state.receiveWithoutAsking() && !session.transfer.sending {
+		state.startQuietReceive(session)
+	}
+	state.showNextPrompt()
+}
+
+// receiveWithoutAsking reports whether terminal receives may skip the offer
+// dialog: the user asked for it and a default download folder is set.
+func (state *State) receiveWithoutAsking() bool {
+	return state.terminalReceiveQuiet && state.sftpDownloadDirectory != ""
+}
+
+// startQuietReceive answers a receive offer into the default download folder.
+// A start that cannot happen leaves the reason on the offer, so the dialog that
+// asks instead can say what went wrong.
+func (state *State) startQuietReceive(session *Session) {
+	transfer := &session.transfer
+	dir := filepath.Clean(state.sftpDownloadDirectory)
+	if err := prepareDownloadDirectory(dir); err != nil {
+		transfer.dialogError = fmt.Sprintf(state.messages.Tools.FilesDownloadDirectoryUnavailableFmt, dir)
 		return
 	}
-	session.transfer.target = &folderTarget{dir: dir}
-	state.closeModal()
-	state.startTransfer(session, zmodem.NewReceiver(session.transfer.target))
-	state.showNextPrompt()
+	engine := state.receiveEngine(session, dir)
+	if engine == nil {
+		return
+	}
+	state.startTransfer(session, engine)
+}
+
+// receiveEngine builds the engine that writes a receive into dir. When it
+// cannot be built, the reason is left on the offer and the dialog asks.
+func (state *State) receiveEngine(session *Session, dir string) zmodem.Engine {
+	transfer := &session.transfer
+	if transfer.protocol == transferTrzsz {
+		engine, err := trzsz.NewReceive(dir, transfer.trigger)
+		if err != nil {
+			transfer.dialogError = err.Error()
+			return nil
+		}
+		transfer.saveDir = dir
+		return trzszEngine{engine}
+	}
+	transfer.target = &folderTarget{dir: dir}
+	return zmodem.NewReceiver(transfer.target)
 }
 
 // pickFilesToSend opens the file picker for an upload offer. Cancelling it
@@ -917,13 +1099,18 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 	running := 0
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.transfer.phase == transferRunning || session.desk.receivingFiles() {
+		if session.transfer.phase == transferRunning || session.desk.receivingFiles() || session.desk.pendingRemoteFiles() {
 			running++
 		}
 	}
 	if running == 0 {
 		return
 	}
+	for index := range state.sessions {
+		state.publishTransferProgress(&state.sessions[index])
+	}
+	// Bytes move on the transfer's own goroutine. This clock only refreshes
+	// the elapsed label, which changes once a second.
 	c.Canvas().RequestFrameIn(time.Second)
 	slot := 0
 	for index := range state.sessions {
@@ -933,6 +1120,8 @@ func (state *State) declareTransferProgressCards(c ui.C) {
 			state.declareOneTransferCard(c, session, slot)
 		case session.desk.receivingFiles():
 			state.declareDesktopReceiveCard(c, session, slot)
+		case session.desk.pendingRemoteFiles():
+			state.declareDesktopPendingCard(c, session, slot)
 		default:
 			continue
 		}
@@ -960,6 +1149,10 @@ type progressCard struct {
 	title, address, name, line string
 	fraction                   float32
 	cancel                     gfx.ID
+	// accept, when set, makes the card a question rather than a progress report:
+	// it shows no bar, and acceptLabel names the button that answers it.
+	accept      gfx.ID
+	acceptLabel string
 }
 
 // progressFraction is how much of size done is, zero while size is not known.
@@ -1026,11 +1219,26 @@ func (state *State) declareProgressCard(c ui.C, slot int, spec progressCard) {
 			}
 			ui.Text(c, name).Height(20).LineHeight(20).FillWidth().Ellipsis().
 				FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
-			ui.Progress(c, spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
+			if spec.acceptLabel == "" {
+				ui.Progress(c, spec.fraction).Height(8).FillWidth().Label(spec.title + " " + name)
+			}
 			ui.Row(c).Height(28).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(c, spec.line).Grow(1).Ellipsis().
 					FontSize(metrics.FontSizeS).Color(pal.muted)
 				ui.Button(c, cancel).Small().Secondary().Hit(spec.cancel, cancel)
+				if spec.acceptLabel != "" {
+					ui.Button(c, spec.acceptLabel).Small().Hit(spec.accept, spec.acceptLabel)
+				}
 			})
 		})
+}
+
+// transferTrace is what the session's newest ZMODEM transfer sent and heard: the
+// running one while it runs, else the one that ended last. It is empty for a
+// tab that has not transferred, and for TRZSZ, which keeps no frame trace.
+func (session *Session) transferTrace() []string {
+	if tracer, ok := session.transfer.engine.(zmodem.Tracer); ok && session.transfer.phase != transferNone {
+		return tracer.Trace()
+	}
+	return session.lastTransferTrace
 }

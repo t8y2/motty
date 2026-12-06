@@ -126,6 +126,7 @@ func TestRZSZUploadAndDownloadRoundTrip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(destDir, "note.txt.motty-partial")); !os.IsNotExist(err) {
 		t.Fatal("partial file was left behind")
 	}
+	clickReceivedLocation(t, state, filepath.Join(destDir, "note.txt"), false)
 }
 
 type collectBuffer struct {

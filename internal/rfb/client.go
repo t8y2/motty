@@ -27,6 +27,12 @@ const (
 	// maxCutText is the longest cut-text message the client reads and throws away
 	// rather than closing the connection.
 	maxCutText = 16 << 20
+	// maxFencePayload is the Fence extension's own limit on a fence's data.
+	maxFencePayload = 64
+	// keepAliveInterval is how long a VNC connection may stay silent before it
+	// sends the server's own keepalive. RealVNC Viewer uses 30 seconds; 15 also
+	// covers the shorter idle timeouts a server may be configured with.
+	keepAliveInterval = 15 * time.Second
 	// maxZRLE bounds the compressed bytes of one ZRLE rectangle beyond what the
 	// rectangle's own size explains.
 	maxZRLEExtra = 1 << 20
@@ -64,11 +70,16 @@ const (
 	encodingCursor      int32 = -239
 	encodingLastRect    int32 = -224
 	encodingDesktopSize int32 = -223
+	// encodingFence and encodingUltraVNCKeepAlive are the pseudo-encodings of
+	// the two idle keepalives a server may offer (see keepAlive). Fence is the
+	// RFB extension RealVNC and TigerVNC speak; the other is UltraVNC's.
+	encodingFence             int32 = -312
+	encodingUltraVNCKeepAlive int32 = -32767 // 0xFFFF8001
 )
 
 // DefaultEncodings is the preference order sent to the server: the most
 // compact first, Raw last as what every server must support.
-var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingDesktopSize, encodingExtendedClipboard, encodingCursor}
+var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingDesktopSize, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
 
 // PreferEncoding is DefaultEncodings with encoding moved to the front, which is
 // how a client tells the server which one to use when it supports several. The
@@ -207,6 +218,16 @@ type Client struct {
 	clipSettled bool
 	clipPending string
 	clipWaiting bool
+
+	// fence and ultraKeepAlive report the idle keepalive the server offered.
+	// keepAliveEvery is how often it is sent (zero means keepAliveInterval;
+	// tests shorten it); keepAliveOnce starts that timer only once, if at all,
+	// and keepAliveDone ends it with Run.
+	fence          bool
+	ultraKeepAlive bool
+	keepAliveEvery time.Duration
+	keepAliveOnce  sync.Once
+	keepAliveDone  chan struct{}
 
 	// decoder state
 	rowBuf  []byte
@@ -606,6 +627,29 @@ func (client *Client) SendKey(keysym uint32, down bool) error {
 	return client.write(message[:])
 }
 
+// RequestClipboard asks an extended-clipboard server for what its clipboard
+// holds now (a Peek). A server that did not agree to the extension is left
+// alone: the older cut text has no way to ask. The server answers with a
+// Notify, which the client turns into a Request for the text.
+func (client *Client) RequestClipboard() error {
+	client.mu.Lock()
+	extended := client.extClipboard
+	client.mu.Unlock()
+	if !extended {
+		return nil
+	}
+	return client.write(extendedMessage(clipPeek, nil))
+}
+
+// ClearClipboard forgets the text last given to the server, so a server that
+// asks for it afterwards (an extended clipboard Request or Peek) finds nothing.
+func (client *Client) ClearClipboard() {
+	client.mu.Lock()
+	client.clip = nil
+	client.clipPending, client.clipWaiting = "", false
+	client.mu.Unlock()
+}
+
 // SendClipboard gives the server text for its clipboard. A server that speaks
 // the extended clipboard gets UTF-8, handed over when it asks for it; any other
 // gets Latin-1, the only text RFC 6143 carries, with the characters it cannot
@@ -657,6 +701,9 @@ func (client *Client) Run(sink Sink) error {
 	client.mu.Lock()
 	client.running = true
 	client.mu.Unlock()
+	done := make(chan struct{})
+	client.keepAliveDone = done
+	defer close(done)
 	if err := client.request(false); err != nil {
 		return err
 	}
@@ -677,6 +724,10 @@ func (client *Client) Run(sink Sink) error {
 			sink.Bell()
 		case 3:
 			err = client.cutText(sink)
+		case 13:
+			err = client.offerUltraVNCKeepAlive()
+		case 248:
+			err = client.serverFence()
 		default:
 			err = fmt.Errorf("%w: message type %d", ErrProtocol, kind)
 		}
@@ -684,6 +735,122 @@ func (client *Client) Run(sink Sink) error {
 			return err
 		}
 	}
+}
+
+// Fence flags of the RFB Fence extension (RealVNC, TigerVNC).
+const (
+	fenceBlockBefore = 1 << 0
+	fenceBlockAfter  = 1 << 1
+	fenceSyncNext    = 1 << 2
+	fenceRequest     = 1 << 31
+)
+
+// startKeepAlive begins the idle keepalive once a server has offered one, and
+// does nothing at all otherwise: a server that offers neither extension is left
+// alone, and a connection that will never send a keepalive wakes no timer.
+func (client *Client) startKeepAlive() {
+	client.keepAliveOnce.Do(func() {
+		go client.keepAlive(client.keepAliveDone)
+	})
+}
+
+// keepAlive sends the server's own keepalive while the connection is otherwise
+// silent, so a server or a middlebox that expires idle clients does not drop a
+// desktop nobody is touching. RFB itself has no keepalive every server
+// understands: the only universal client message that could act as one, a
+// second FramebufferUpdateRequest, would make the pixel format of a late reply
+// unknowable and so break SetQuality. The extensions avoid that.
+func (client *Client) keepAlive(done <-chan struct{}) {
+	interval := client.keepAliveEvery
+	if interval <= 0 {
+		interval = keepAliveInterval
+	}
+	ticker := time.NewTicker(interval) //appaudit:allow VNC keepalive while the session is connected
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+		if err := client.sendKeepAlive(); err != nil {
+			return
+		}
+	}
+}
+
+// sendKeepAlive writes the keepalive the server offered. A server that offered
+// both gets the standard Fence, which it answers; the answer is read as an
+// ordinary fence.
+func (client *Client) sendKeepAlive() error {
+	client.mu.Lock()
+	fence, ultra := client.fence, client.ultraKeepAlive
+	client.mu.Unlock()
+	switch {
+	case fence:
+		return client.write(fenceMessage(fenceRequest, nil))
+	case ultra:
+		return client.write([]byte{13})
+	}
+	return nil
+}
+
+// fenceMessage is a ClientFence: message type 248, three padding bytes, flags,
+// a length and the payload.
+func fenceMessage(flags uint32, payload []byte) []byte {
+	message := make([]byte, 0, 9+len(payload))
+	message = append(message, 248, 0, 0, 0)
+	message = binary.BigEndian.AppendUint32(message, flags)
+	message = append(message, byte(len(payload)))
+	return append(message, payload...)
+}
+
+// serverFence reads a ServerFence and answers a request, which is also how the
+// server confirms that it speaks the extension, so the keepalive may use it.
+// The extension limits a payload to maxFencePayload bytes.
+func (client *Client) serverFence() error {
+	var header [7]byte // three padding bytes and the flags
+	if _, err := io.ReadFull(client.r, header[:]); err != nil {
+		return err
+	}
+	flags := binary.BigEndian.Uint32(header[3:])
+	length, err := client.r.ReadByte()
+	if err != nil {
+		return err
+	}
+	if length > maxFencePayload {
+		return fmt.Errorf("%w: a %d byte fence", ErrProtocol, length)
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(client.r, payload); err != nil {
+		return err
+	}
+	if flags&fenceRequest != 0 {
+		// Return the parts of the request this client understands, as the
+		// extension asks, so a server using a fence for synchronisation is not
+		// left waiting. Answer before confirming support, so a keepalive never
+		// overtakes the answer.
+		if err := client.write(fenceMessage(flags&(fenceBlockBefore|fenceBlockAfter|fenceSyncNext), payload)); err != nil {
+			return err
+		}
+	}
+	client.mu.Lock()
+	client.fence = true
+	client.mu.Unlock()
+	client.startKeepAlive()
+	return nil
+}
+
+// offerUltraVNCKeepAlive records that an UltraVNC server offered its one-byte
+// keepalive, which it does once the client lists the pseudo-encoding. Further
+// keepalives are sent by keepAlive; echoing this one would only make the two
+// ends answer each other.
+func (client *Client) offerUltraVNCKeepAlive() error {
+	client.mu.Lock()
+	client.ultraKeepAlive = true
+	client.mu.Unlock()
+	client.startKeepAlive()
+	return nil
 }
 
 func (client *Client) cutText(sink Sink) error {

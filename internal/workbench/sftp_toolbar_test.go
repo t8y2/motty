@@ -48,7 +48,8 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 	for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
 		for _, width := range []float32{480, 340, 320, 300, 280, 340, 480} {
 			context, _ := state.deck.Context(workspace)
-			context.Side, context.Width = side, width
+			context.Width = width
+			setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
 			if err := state.deck.SetContext(workspace, context); err != nil {
 				t.Fatal(err)
 			}
@@ -56,12 +57,11 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 				session.files.active().showHidden = hidden
 				var canvas gfx.Canvas
 				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-				if hidden {
-					// The eye is the status affordance for hidden entries on
-					// screen; narrowing must not take it away with the actions.
-					if _, ok := hitByID(&canvas, contextID(hitSFTPHiddenToggle)); !ok {
-						t.Fatalf("side=%v width=%v: the hidden-files indicator left the toolbar", side, width)
-					}
+				// The hidden-files toggle stays on the bar in both states;
+				// narrowing must not take it away with the actions.
+				toggle, ok := hitByID(&canvas, contextID(hitSFTPHiddenToggle))
+				if !ok || toggle.Label != state.messages.Tools.FilesShowHidden {
+					t.Fatalf("side=%v width=%v hidden=%v: the hidden-files toggle left the toolbar: %+v", side, width, hidden, toggle)
 				}
 				more, ok := hitByID(&canvas, contextID(hitSFTPHeaderMore))
 				if !ok {
@@ -87,10 +87,7 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 				for _, tool := range overflow {
 					id := tool.id
-					switch id {
-					case hitSFTPHiddenToggle:
-						id = hitSFTPHeaderHidden
-					case hitSFTPFollowToggle:
+					if id == hitSFTPFollowToggle {
 						id = hitSFTPHeaderFollow
 					}
 					label := state.panelMenuRowLabel(session.files, id)
@@ -98,8 +95,9 @@ func TestSFTPToolbarKeepsMoreAtRightAndMovesOverflowIntoMenu(t *testing.T) {
 						t.Fatalf("side=%v width=%v: overflow action %s missing or has wrong availability: %+v", side, width, tree.Text(id), hit)
 					}
 				}
-				if hit, ok := canvasMenuHit(&canvas, state.panelMenuRowLabel(session.files, hitSFTPHeaderHidden)); !ok || hit.Checked != hidden {
-					t.Fatalf("side=%v width=%v hidden=%v: hidden-files menu entry checked=%t", side, width, hidden, hit.Checked)
+				// The toggle's one entry is the bar's; the menu does not repeat it.
+				if _, repeated := canvasMenuHit(&canvas, state.messages.Tools.FilesShowHidden); repeated {
+					t.Fatalf("side=%v width=%v: the menu repeats the hidden-files toggle", side, width)
 				}
 				session.files.active().headerMenuOpen = false
 			}

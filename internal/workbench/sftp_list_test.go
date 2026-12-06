@@ -71,15 +71,15 @@ func TestSFTPEditorShowsWhichFileIsOpen(t *testing.T) {
 }
 
 func TestRemoteToolsTabsAndSortKeepApartInANarrowWindow(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
+	state, _, _ := openRemoteContainersDialog(t)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 520, Height: 380})
 	tabs, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabContainers)
-	sort, sortOK := hitByID(&canvas, hitRemoteSortMemory)
+	sort, sortOK := hitByID(&canvas, remoteTableHeaderID(remoteContainers, 0))
 	if !ok || !sortOK {
 		t.Fatal("the tabs or the sort order are not painted")
 	}
-	if tabs.Bounds.X+tabs.Bounds.Width > sort.Bounds.X+0.5 && sort.Bounds.X+sort.Bounds.Width > tabs.Bounds.X {
+	if tabs.Bounds.Y+tabs.Bounds.Height > sort.Bounds.Y+0.5 && sort.Bounds.Y+sort.Bounds.Height > tabs.Bounds.Y {
 		t.Fatalf("tabs %v and sort order %v overlap", tabs.Bounds, sort.Bounds)
 	}
 }

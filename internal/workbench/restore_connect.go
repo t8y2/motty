@@ -63,14 +63,12 @@ func (state *State) connectRestoredSessions() {
 	if state.restoreConnect == restoreConnectOff {
 		return
 	}
-	// "Active" means what is in front: every pane of the active tab, not just the
-	// focused one, since a split tab shows them all.
+	// A startup local tab may already be in front. Restore every pane of the
+	// tab that was active when the window was saved.
 	var visible map[uint32]bool
 	if state.restoreConnect == restoreConnectActive {
-		workspaceID := state.deck.ActiveWorkspace()
-		panes := state.deck.Panes(workspaceID, nil)
-		visible = make(map[uint32]bool, len(panes)+1)
-		visible[state.activeSessionID] = true
+		panes := state.deck.Panes(state.savedActiveWorkspace, nil)
+		visible = make(map[uint32]bool, len(panes))
 		for _, pane := range panes {
 			visible[uint32(pane.SessionID)] = true
 		}
@@ -121,10 +119,13 @@ func (state *State) abandonRestoredConnect(session *Session) {
 	session.autoRestore = false
 	session.phase = sshconn.PhaseClosed
 	session.attempt = 0
+	session.round = 0
+	session.passwordSaveChoice = false
 	session.busy = false
 	session.tone = toneBusy // the zero tone, as a freshly restored tab has
 	session.stage, session.since, session.finished = stageConnect, 0, 0
 	session.err = nil
+	session.agentErr = nil
 	session.restoreNote = state.messages.SessionRestoreNeedsYou
 	state.status = state.messages.StatusReadyIdle
 }
@@ -157,9 +158,10 @@ func (state *State) restoredPageKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
-// shareConnectionsPolicy is whether a new tab on a host that another tab of the
-// window is already connected to borrows that connection. It is the zero value,
-// on: a second shell then needs no handshake, no host-key check and no password.
+// shareConnectionsPolicy is whether a split borrows the connection of the pane
+// it repeats. It is the zero value, on: the second shell then needs no
+// handshake, no host-key check and no password. A new tab always dials its own,
+// because a bastion binds a transport to the asset picked on it (see shareFrom).
 type shareConnectionsPolicy uint8
 
 const (

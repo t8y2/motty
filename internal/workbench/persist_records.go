@@ -89,9 +89,12 @@ import (
 // writers would drop the new toolbar key and silently move it back.
 // Version 28 preserves the device-local interface text size as a pixel number:
 // an older full save would drop the field and reset the size.
+// Version 29 lists the shipped highlight rules with the user's and gives every
+// highlight a name, an off switch and a place in the list: highlights are array
+// records, so an older writer would drop those fields and reorder the list.
 // Toolbar preferences use optional setting records. Older clients preserve
 // unknown setting IDs, so promoting them from local state needs no new epoch.
-const configFormat = 28
+const configFormat = 29
 
 const (
 	kindSetting             = "setting"
@@ -131,7 +134,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 		return fmt.Errorf("development workspace: %w", err)
 	}
 	if workspace.Deck != nil {
-		if err := workspace.Deck.Validate(); err != nil {
+		if err := workspace.Deck.ValidateLimit(layoutcore.MaxPanes); err != nil {
 			return fmt.Errorf("development workspace: %w", err)
 		}
 		for _, entry := range workspace.Deck.Workspaces {
@@ -208,6 +211,9 @@ var entityFields = []entityField{
 	{field: "snippets", kind: "snippet", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "snippet_groups", kind: "snippet-group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "highlights", kind: "highlight", key: func(fields map[string]json.RawMessage) string {
+		if preset := fieldText(fields, "preset"); preset != "" {
+			return joinKey("preset", preset)
+		}
 		return joinKey(fieldText(fields, "pattern"), fieldText(fields, "regex"), fieldText(fields, "case_sensitive"))
 	}},
 	{field: "autofill_rules", kind: "autofill", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
@@ -244,17 +250,25 @@ func proxyRecordKey(fields map[string]json.RawMessage) string {
 var syncedSettings = map[string]bool{
 	"host_order":                   true,
 	"hidden_host_tags":             true,
+	"custom_host_tags":             true,
 	"highlight_builtin":            true,
+	"highlight_off":                true,
 	"terminalOption":               true,
 	"terminal_scrollback":          true,
+	"workspace_max_panes":          true,
+	"terminal_paste_line_delay_ms": true,
 	"connection_timeout_seconds":   true,
+	"default_ssh_port":             true,
+	"default_ssh_username":         true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
+	"close_on_end":                 true,
 	"terminal_clipboard":           true,
 	"terminal_cursor_steady":       true,
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
+	"terminal_shortcut_priority":   true,
 	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
@@ -268,12 +282,17 @@ var syncedSettings = map[string]bool{
 	"terminal_scheme":              true,
 	"terminal_scheme_dark":         true,
 	"terminal_scheme_light":        true,
+	"appearance_follow_terminal":   true,
+	"custom_schemes":               true,
 	"terminal_padding":             true,
 	"terminal_gutter":              true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
+	"terminal_line_height_percent": true,
+	"terminal_scrollbar_size":      true,
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
+	"container_prefer_bash":        true,
 	"terminal_password_hint":       true,
 	"terminal_close_confirm":       true,
 	"close_window_confirm":         true,
@@ -285,17 +304,22 @@ var syncedSettings = map[string]bool{
 	"sftp_path_input":              true,
 	"sftp_panel_auto_open":         true,
 	"sftp_clear_uploads":           true,
+	"sftp_download_by_host_date":   true,
 	"sftp_transfer_auto_open_off":  true,
 	"sftp_panel_side":              true,
 	"sftp_window_order":            true,
 	"sftp_open_mode":               true,
 	"sftp_directory_tree":          true,
+	"sftp_rename_on_click":         true,
+	"sftp_hidden_off":              true,
+	"sftp_local_show_hidden":       true,
 	"sftp_columns":                 true,
 	"command_history":              true,
 	"command_completion_mode":      true,
 	"command_suggest_off":          true,
 	"command_inline_suggest_off":   true,
 	"command_accept_hint_off":      true,
+	"command_tab_cycle":            true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -520,6 +544,8 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 		groups[index] = group
 	}
 	saved.HostGroups = groups
+	notes, noteFolders := saved.Notes, saved.NoteFolders
+	saved.Notes, saved.NoteFolders = nil, nil
 
 	whole, err := json.Marshal(saved)
 	if err != nil {
@@ -561,6 +587,20 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	for _, entity := range entityFields {
 		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
 			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == "note" {
+			entries, base.maxOrd, err = appendNoteEntries(entries, own, base, defaults, notes, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == "note-folder" {
+			entries, base.maxOrd, err = appendNoteFolderEntries(entries, own, base, defaults, noteFolders, base.maxOrd)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -642,6 +682,111 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 func isLinkedNote(fields map[string]json.RawMessage) bool {
 	raw := fields["link"]
 	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+}
+
+// appendNoteEntries splits notes into shared records and the device-local
+// linked_notes list directly from the typed slice, avoiding per-item map
+// decoding on large linked vaults.
+func appendNoteEntries(entries []configstore.Entry, own map[string]json.RawMessage, base *configBase, defaults configDefaults, notes []savedNote, maxOrd int64) ([]configstore.Entry, int64, error) {
+	if len(notes) == 0 {
+		return entries, maxOrd, nil
+	}
+	used := map[string]bool{}
+	var linked []savedNote
+	for _, note := range notes {
+		if note.Link != nil {
+			linked = append(linked, note)
+			continue
+		}
+		id := boundKey(note.ID)
+		if id == "" {
+			continue
+		}
+		unique := id
+		for number := 2; used[unique]; number++ {
+			unique = fmt.Sprintf("%s#%d", id, number)
+		}
+		id = unique
+		used[id] = true
+		item, err := json.Marshal(note)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		key := configstore.Key{Kind: "note", ID: id}
+		if _, held := base.payloads[key]; !held && defaults[key] == string(item) {
+			continue
+		}
+		ord, known := base.ords[key]
+		if !known {
+			maxOrd++
+			ord = maxOrd
+		}
+		payload, err := json.Marshal(recordPayload{Ord: ord, Data: item})
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		entries = append(entries, configstore.Entry{Kind: "note", ID: id, Payload: payload})
+	}
+	if len(linked) > 0 && own != nil {
+		raw, err := json.Marshal(linked)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		own[linkedNotesKey] = raw
+	}
+	return entries, maxOrd, nil
+}
+
+// appendNoteFolderEntries splits note folders into shared records and the
+// device-local linked_note_folders list directly from the typed slice.
+func appendNoteFolderEntries(entries []configstore.Entry, own map[string]json.RawMessage, base *configBase, defaults configDefaults, folders []savedNoteFolder, maxOrd int64) ([]configstore.Entry, int64, error) {
+	if len(folders) == 0 {
+		return entries, maxOrd, nil
+	}
+	used := map[string]bool{}
+	var linked []savedNoteFolder
+	for _, folder := range folders {
+		if folder.Link != nil {
+			linked = append(linked, folder)
+			continue
+		}
+		id := boundKey(folder.ID)
+		if id == "" {
+			continue
+		}
+		unique := id
+		for number := 2; used[unique]; number++ {
+			unique = fmt.Sprintf("%s#%d", id, number)
+		}
+		id = unique
+		used[id] = true
+		item, err := json.Marshal(folder)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		key := configstore.Key{Kind: "note-folder", ID: id}
+		if _, held := base.payloads[key]; !held && defaults[key] == string(item) {
+			continue
+		}
+		ord, known := base.ords[key]
+		if !known {
+			maxOrd++
+			ord = maxOrd
+		}
+		payload, err := json.Marshal(recordPayload{Ord: ord, Data: item})
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		entries = append(entries, configstore.Entry{Kind: "note-folder", ID: id, Payload: payload})
+	}
+	if len(linked) > 0 && own != nil {
+		raw, err := json.Marshal(linked)
+		if err != nil {
+			return nil, maxOrd, err
+		}
+		own[linkedNoteFoldersKey] = raw
+	}
+	return entries, maxOrd, nil
 }
 
 // linkedSavedFolders is the folders of a list that mirror a directory.
@@ -772,12 +917,12 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 		}
 		fields[entity.field], _ = json.Marshal(list)
 	}
-	if raw, ok := fields[linkedNotesKey]; ok {
-		fields["notes"] = mergeLinkedNotes(fields["notes"], raw)
+	linkedNotesRaw, hasLinkedNotes := fields[linkedNotesKey]
+	if hasLinkedNotes {
 		delete(fields, linkedNotesKey)
 	}
-	if raw, ok := fields[linkedNoteFoldersKey]; ok {
-		fields["note_folders"] = mergeLinkedNotes(fields["note_folders"], raw)
+	linkedFoldersRaw, hasLinkedFolders := fields[linkedNoteFoldersKey]
+	if hasLinkedFolders {
 		delete(fields, linkedNoteFoldersKey)
 	}
 	var collapsed []string
@@ -792,6 +937,42 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	var saved savedState
 	if err := json.Unmarshal(whole, &saved); err != nil {
 		return savedState{}, nil, err
+	}
+	if hasLinkedNotes {
+		var linked []savedNote
+		if json.Unmarshal(linkedNotesRaw, &linked) == nil && len(linked) > 0 {
+			if len(saved.Notes) == 0 {
+				saved.Notes = linked
+			} else {
+				ids := make(map[string]bool, len(saved.Notes))
+				for _, n := range saved.Notes {
+					ids[n.ID] = true
+				}
+				for _, n := range linked {
+					if !ids[n.ID] {
+						saved.Notes = append(saved.Notes, n)
+					}
+				}
+			}
+		}
+	}
+	if hasLinkedFolders {
+		var linked []savedNoteFolder
+		if json.Unmarshal(linkedFoldersRaw, &linked) == nil && len(linked) > 0 {
+			if len(saved.NoteFolders) == 0 {
+				saved.NoteFolders = linked
+			} else {
+				ids := make(map[string]bool, len(saved.NoteFolders))
+				for _, f := range saved.NoteFolders {
+					ids[f.ID] = true
+				}
+				for _, f := range linked {
+					if !ids[f.ID] {
+						saved.NoteFolders = append(saved.NoteFolders, f)
+					}
+				}
+			}
+		}
 	}
 	saved.Version, saved.HostCatalogVersion, saved.ShortcutVersion = stateFileVersion, hostCatalogSchemaVersion, shortcutSchemaVersion
 	for index := range saved.HostGroups {
@@ -1234,7 +1415,12 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 			// windows of this process never share their tabs.
 			base.windowName = windowKey(id, buildinfo.Development)
 			base.window = local[base.windowName]
-			saved = applyWindowState(saved, base.window, id)
+			if placement := local[discardedWindowPlacementKey()]; id == 1 && len(base.window) == 0 && len(placement) > 0 {
+				saved = applyWindowState(saved, placement, id)
+				clearSavedWorkspace(&saved)
+			} else {
+				saved = applyWindowState(saved, base.window, id)
+			}
 			if buildinfo.Development {
 				// A development build used to keep its workspace in a document of
 				// its own; that document is read once for a window that has no
@@ -1244,7 +1430,7 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 				clearSavedWorkspace(&saved)
 				if len(base.window) > 0 {
 					report.workspaceErr = applySavedWorkspace(&saved, base.window)
-				} else if raw, ok := local[developmentWorkspaceKey]; ok {
+				} else if raw, ok := local[developmentWorkspaceKey]; ok && !(id == 1 && len(local[discardedWindowPlacementKey()]) > 0) {
 					report.workspaceErr = applySavedWorkspace(&saved, raw)
 				}
 				base.developmentDamaged = report.workspaceErr != nil

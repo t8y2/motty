@@ -749,6 +749,77 @@ func TestClipboardBellAndInactiveClientAsksForNothing(t *testing.T) {
 	wait(t, done)
 }
 
+// A server that offers the Fence extension gets its request answered, and an
+// idle connection then uses that extension to keep itself alive.
+func TestIdleKeepAliveWithFence(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.keepAliveEvery = 10 * time.Millisecond
+	done := run(client, sink)
+	s.readRequest()
+	// The server confirms the pseudo-encoding the way TigerVNC does: a fence
+	// request with a four-byte payload naming the probe.
+	payload := u32(0)
+	s.write([]byte{248, 0, 0, 0}, []byte{0x80, 0, 0, 0}, []byte{4}, payload)
+	reply := s.read(9 + 4)
+	if reply[0] != 248 || binary.BigEndian.Uint32(reply[4:]) != 0 || reply[8] != 4 || !bytes.Equal(reply[9:], payload) {
+		t.Fatalf("fence reply = %v", reply)
+	}
+	keepalive := s.read(9)
+	if keepalive[0] != 248 || binary.BigEndian.Uint32(keepalive[4:]) != 0x80000000 || keepalive[8] != 0 {
+		t.Fatalf("idle keepalive = %v", keepalive)
+	}
+	s.finish()
+	wait(t, done)
+}
+
+// UltraVNC offers its one-byte keepalive once the client lists its
+// pseudo-encoding, and an idle connection sends it from then on.
+func TestIdleKeepAliveWithUltraVNC(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.keepAliveEvery = 10 * time.Millisecond
+	done := run(client, sink)
+	s.readRequest()
+	s.write([]byte{13})
+	if got := s.read(1); got[0] != 13 {
+		t.Fatalf("idle keepalive = %v", got)
+	}
+	s.finish()
+	wait(t, done)
+}
+
+// A fence larger than the extension allows is a protocol error, not a reason to
+// read an unbounded payload.
+func TestFencePayloadLimit(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := run(client, sink)
+	s.readRequest()
+	s.write([]byte{248, 0, 0, 0}, []byte{0x80, 0, 0, 0}, []byte{maxFencePayload + 1})
+	if err := wait(t, done); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("err = %v, want a protocol error for the oversized fence", err)
+	}
+}
+
 func TestInputMessages(t *testing.T) {
 	sink := &canvas{}
 	clientSide, serverSide := pair(t)

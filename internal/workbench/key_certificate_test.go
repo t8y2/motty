@@ -93,13 +93,13 @@ func TestCertificateAttachedFromTheKeychainIsKeptWithTheKey(t *testing.T) {
 
 	// A certificate for a different key changes nothing.
 	files = []string{wrong}
-	state.Click(hitKeysCertificate)
+	chooseKeyAction(t, state, state.messages.KeyCertificate)
 	if state.identities[0].Certificate {
 		t.Fatal("a certificate for another key was kept")
 	}
 
 	files = []string{issued}
-	state.Click(hitKeysCertificate)
+	chooseKeyAction(t, state, state.messages.KeyCertificate)
 	if !state.identities[0].Certificate {
 		t.Fatal("the certificate was not attached")
 	}
@@ -113,7 +113,7 @@ func TestCertificateAttachedFromTheKeychainIsKeptWithTheKey(t *testing.T) {
 	second := filepath.Join(t.TempDir(), "renewed-cert.pub")
 	writeWorkbenchCertificate(t, identity, second)
 	files = []string{second}
-	state.Click(hitKeysCertificate)
+	chooseKeyAction(t, state, state.messages.KeyCertificate)
 	record, err = readStoredKeyRecord(state.secrets.vault, state.identities[0].Path)
 	if err != nil || record.Certificate == "" || record.Certificate == attached {
 		t.Fatalf("certificate was not replaced: %+v, %v", record, err)

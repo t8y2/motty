@@ -73,7 +73,9 @@ func TestResizeRejoinsRowsEditedWhileNarrow(t *testing.T) {
 	for _, test := range []struct {
 		name, edit, want string
 	}{
-		{"overwrite", "\rXY", "abcdXYGH"},
+		// Writing a character at the row's first cell starts a new line instead
+		// (see TestResizeDoesNotJoinAProgressLineRewrittenBelowAWrappedRow);
+		// erasing, inserting and deleting inside the continuation keep it.
 		{"erase", "\r\x1b[2K", "abcd"},
 		{"insert", "\r\x1b[@", "abcd EFG"},
 		{"delete", "\r\x1b[P", "abcdFGH"},
@@ -87,6 +89,27 @@ func TestResizeRejoinsRowsEditedWhileNarrow(t *testing.T) {
 			expectText(t, terminal, test.want)
 		})
 	}
+}
+
+// A progress meter such as scp or wget redraws its line in place with a
+// carriage return. A resize that splits that line under it leaves the cursor on
+// the row the split made the continuation, and the program's next update then
+// starts there. The row above must stop continuing into it: keeping the link
+// would splice the old line and the new one together at the next reflow,
+// repeating and shifting text the program had replaced (#2393).
+func TestResizeDoesNotJoinAProgressLineRewrittenBelowAWrappedRow(t *testing.T) {
+	terminal := New(12, 4, 100)
+	feed(terminal, "0123456789AB") // exactly one row, cursor pending at its edge
+	terminal.Resize(8, 4)
+	expectText(t, terminal, "01234567\n89AB")
+	// The update that was in flight for the old width lands on the row the
+	// split left as the continuation, starting at its first cell.
+	feed(terminal, "\rNEW")
+	if terminal.Row(0).Wrapped {
+		t.Fatal("the rewritten continuation row still continues the row above")
+	}
+	terminal.Resize(20, 4)
+	expectText(t, terminal, "01234567\nNEWB")
 }
 
 func TestResizeReflowsHistory(t *testing.T) {
@@ -281,5 +304,40 @@ func TestResizeClampsASavedCursorTheShrunkScreenDoesNotHave(t *testing.T) {
 	checkInvariants(t, terminal)
 	if terminal.cy > terminal.rows-1 || terminal.cx > terminal.cols-1 {
 		t.Fatalf("restored cursor %d,%d is not on a %dx%d screen", terminal.cx, terminal.cy, terminal.cols, terminal.rows)
+	}
+}
+
+// A program that fills the rest of a row writes spaces to the edge: top pads
+// its column header in reverse video and each process row in the default
+// colors, then erases to the end of the line. That padding is the row's width,
+// not text, so narrowing the terminal rewraps only the text: no row of blanks
+// is added under each process row and no reverse-video stub under the header,
+// while the header stays filled to the edge of the rows it is shown on (#1824).
+func TestResizeDoesNotRewrapTheBlanksAProgramFilledARowWith(t *testing.T) {
+	const tail = "\x1b(B\x1b[m\x1b[39;49m\x1b[K\r\n"
+	pad := func(text string) string { return text + strings.Repeat(" ", 30-len(text)) }
+	input := "\x1b[7m" + pad("  PID USER     COMMAND") + tail +
+		"\x1b(B\x1b[m" + pad("    1 root     systemd") + tail +
+		"\x1b(B\x1b[m" + pad("    2 root     kthreadd") + tail + "$ "
+	for _, chunk := range []int{1, 7, len(input)} {
+		terminal := New(30, 8, 20)
+		for at := 0; at < len(input); at += chunk {
+			feed(terminal, input[at:min(at+chunk, len(input))])
+		}
+		terminal.Resize(24, 8)
+		expectText(t, terminal, "  PID USER     COMMAND\n    1 root     systemd\n    2 root     kthreadd\n$")
+		expectCursor(t, terminal, 2, 3)
+		for x, c := range terminal.Row(0).Cells {
+			if c.Attr&Inverse == 0 {
+				t.Fatalf("chunk %d: the header's reverse video stops at column %d of 24", chunk, x)
+			}
+		}
+		// The header's text no longer fits: it wraps, and only its text does.
+		terminal.Resize(12, 8)
+		expectText(t, terminal, "  PID USER\n   COMMAND\n    1 root\n   systemd\n    2 root\n   kthreadd\n$")
+		if terminal.Row(1).Wrapped || !terminal.Row(0).Wrapped {
+			t.Fatalf("chunk %d: the header wraps into %v rows", chunk, []bool{terminal.Row(0).Wrapped, terminal.Row(1).Wrapped})
+		}
+		checkInvariants(t, terminal)
 	}
 }

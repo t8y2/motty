@@ -171,8 +171,10 @@ func TestEncodePointerFields(t *testing.T) {
 func TestEncodeInputFlags(t *testing.T) {
 	data := EncodeInput()
 	flags := binary.LittleEndian.Uint16(data[4:6])
-	if flags != 0x0001 {
-		t.Errorf("inputFlags = 0x%04X, want 0x0001", flags)
+	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX: the X1/X2 side buttons are sent
+	// as extended mouse events only after the client advertises them.
+	if flags != 0x0005 {
+		t.Errorf("inputFlags = 0x%04X, want 0x0005 (scancodes and extended mouse)", flags)
 	}
 	kbLayout := binary.LittleEndian.Uint32(data[8:12])
 	if kbLayout != 0x409 {

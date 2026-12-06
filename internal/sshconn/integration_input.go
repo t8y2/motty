@@ -11,7 +11,7 @@ const inputEnvironmentFunction = `__motty_input_report() {
         _motty_input_charset=unknown
         _motty_input_locale=
         if command -v locale >/dev/null 2>&1; then
-            _motty_input_map=$(LC_ALL="${LC_ALL-}" LC_CTYPE="${LC_CTYPE-}" LANG="${LANG-}" command locale charmap 2>/dev/null) || _motty_input_map=
+            _motty_input_map=$({ LC_ALL="${LC_ALL-}" LC_CTYPE="${LC_CTYPE-}" LANG="${LANG-}" command locale charmap; } 2>/dev/null) || _motty_input_map=
             case $_motty_input_map in
                 UTF-8|UTF8|utf-8|utf8) _motty_input_charset=utf8 ;;
                 '') ;;
@@ -26,7 +26,7 @@ const inputEnvironmentFunction = `__motty_input_report() {
                         ''|*[!a-zA-Z0-9_.@-]*) continue ;;
                     esac
                     (( ${#_motty_input_try} <= 128 )) || continue
-                    _motty_input_map=$(LC_ALL="$_motty_input_try" command locale charmap 2>/dev/null) || continue
+                    _motty_input_map=$({ LC_ALL="$_motty_input_try" command locale charmap; } 2>/dev/null) || continue
                     case $_motty_input_map in
                         UTF-8|UTF8|utf-8|utf8) _motty_input_locale=$_motty_input_try; break ;;
                     esac

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -24,17 +23,21 @@ type sudoRemote struct {
 	session *sshconn.SudoSession
 }
 
-func (client sudoRemote) Close() error {
-	err := client.remote.Close()
-	return errors.Join(err, client.session.Close())
+// Share returns a copy of this remote that releases pool instead of closing the
+// privileged subsystem when it is closed.
+func (client sudoRemote) Share(pool *Shared) Remote {
+	client.remote.shared = pool
+	return client
 }
 
-func (client sudoRemote) preserveEditOwner(path string, original os.FileInfo) error {
-	stat, ok := original.Sys().(*sftp.FileStat)
-	if !ok || stat == nil {
-		return errors.New("sftp: privileged edit cannot determine the original owner")
+func (client sudoRemote) Close() error {
+	if client.remote.shared != nil {
+		// A lease only gives the subsystem back; the pool closes the session
+		// with the last one.
+		return client.remote.shared.Release()
 	}
-	return client.Chown(path, stat.UID, stat.GID)
+	err := client.remote.Close()
+	return errors.Join(err, client.session.Close())
 }
 
 func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote, error) {

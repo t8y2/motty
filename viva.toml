@@ -5,18 +5,22 @@
 [app]
 name = "Motty"
 id = "dev.motty.app"
-version = "0.4.39"
+version = "0.4.65"
 executable = "motty"
 package = "./cmd/motty"
 icon = "assets/icon.png"
 # Links the system hands to the program (see docs/decisions/0028 in ../viva).
-url_schemes = ["ssh", "telnet", "sftp", "xshell", "xftp"]
+url_schemes = ["ssh", "telnet", "sftp", "xshell", "xftp", "jms"]
 
 [[app.file_types]]
 name = "Markdown document"
 extensions = ["md", "markdown"]
 mime = "text/markdown"
 uti = "net.daringfireball.markdown"
+
+[[app.file_types]]
+name = "Folder"
+uti = "public.folder"
 
 [build]
 out = "build/dist"
@@ -27,7 +31,7 @@ copyright = "Motty"
 entitlements = "assets/macos.entitlements"
 
 [mac.info]
-NSMicrophoneUsageDescription = "A program running in a Motty local terminal is requesting access to your microphone."
+NSMicrophoneUsageDescription = "Motty requests microphone access for programs running in a local terminal or for remote desktop sessions with microphone forwarding enabled."
 
 [mac.dmg]
 background = "assets/dmg-background.png"

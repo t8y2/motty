@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -285,10 +286,15 @@ func TestLoadEncryptedPKCS8(t *testing.T) {
 }
 
 func TestInspectNamesUnsupportedPKCS8Schemes(t *testing.T) {
-	// The legacy PBES1 scheme of `openssl pkcs8 -topk8 -v1`: re-export is the
-	// only way forward, and the message must say so rather than looking like a
+	// An unsupported legacy PBES1 scheme (such as pbeWithMD2AndDES-CBC) cannot
+	// be opened, and the message must name the scheme rather than looking like a
 	// corrupt file.
-	der, err := base64.StdEncoding.DecodeString("MFgwHAYKKoZIhvcNAQwBAzAOBAib6sVjTeUhlQICCAAEODfkXOA0FGQvBSdX6VhUONvBCNPN6LSNZm3Tw7wIvDX/1acoYZr7HO3CcLUVn3fTlB/8e9dpcpMi")
+	der, err := asn1.Marshal(encryptedPrivateKeyInfo{
+		Algorithm: algorithmIdentifier{
+			Algorithm: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 1},
+		},
+		EncryptedData: []byte("12345678"),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

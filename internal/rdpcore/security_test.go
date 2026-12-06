@@ -137,6 +137,32 @@ func TestNegotiateNeverFallsBackToStandardSecurity(t *testing.T) {
 	}
 }
 
+func TestTLSOnlyRequestsAndRequiresTLS(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		selected uint32
+		wantErr  bool
+	}{
+		{"TLS", x224.ProtocolSSL, false},
+		{"standard security", x224.ProtocolRDP, true},
+		{"NLA", x224.ProtocolHybrid, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			address, requests := negotiationServer(t, func(uint32) []byte {
+				return connectionConfirm(x224.TypeRDPNegRsp, test.selected)
+			})
+			client := clientAt(t, address, SecurityTLSOnly)
+			err := client.negotiateX224WithFallback()
+			if test.wantErr && !errors.Is(err, ErrNegotiationFailed) || !test.wantErr && err != nil {
+				t.Fatalf("negotiation error = %v, want failure: %t", err, test.wantErr)
+			}
+			if requested := <-requests; requested != x224.ProtocolSSL {
+				t.Fatalf("requested %#x, want TLS only", requested)
+			}
+		})
+	}
+}
+
 // Connect refuses standard RDP security the caller did not ask for, and a
 // standard-only connection the server did not select.
 func TestConnectHoldsTheSecurityChoice(t *testing.T) {

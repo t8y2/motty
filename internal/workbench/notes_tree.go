@@ -28,6 +28,9 @@ type noteTreeScratch struct {
 	// way from those notes to the root; seen and walked are the cycle guards of
 	// the note walk and the folder walk.
 	matches, parents, seen, walked map[string]bool
+	folderByID                     map[string]savedNoteFolder
+	folderChildren                 map[string][]int
+	folderNotes                    map[string][]int
 }
 
 // reset empties the scratch for a new paint, keeping its storage.
@@ -39,6 +42,21 @@ func (sc *noteTreeScratch) reset() {
 	sc.parents = clearNoteSet(sc.parents)
 	sc.walked = clearNoteSet(sc.walked)
 	sc.seen = clearNoteSet(sc.seen)
+	if sc.folderByID == nil {
+		sc.folderByID = make(map[string]savedNoteFolder)
+	} else {
+		clear(sc.folderByID)
+	}
+	sc.folderChildren = clearNoteIndexMap(sc.folderChildren)
+	sc.folderNotes = clearNoteIndexMap(sc.folderNotes)
+}
+
+func clearNoteIndexMap(m map[string][]int) map[string][]int {
+	if m == nil {
+		return make(map[string][]int)
+	}
+	clear(m)
+	return m
 }
 
 // clearNoteSet returns set empty, or a new set the first time.

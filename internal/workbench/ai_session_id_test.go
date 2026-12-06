@@ -28,7 +28,8 @@ func (r *sessionRecorder) Stream(_ context.Context, req llm.Request) (<-chan llm
 	return out, nil
 }
 
-func (*sessionRecorder) Models(context.Context) ([]string, error) { return nil, nil }
+// Models returns an empty model list for this test provider.
+func (*sessionRecorder) Models(context.Context) ([]llm.ModelInfo, error) { return nil, nil }
 
 func (r *sessionRecorder) last() string {
 	r.mu.Lock()

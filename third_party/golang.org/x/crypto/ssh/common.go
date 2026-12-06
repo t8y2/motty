@@ -37,6 +37,8 @@ const (
 	CipherAES192CTR            = "aes192-ctr"
 	CipherAES256CTR            = "aes256-ctr"
 	InsecureCipherAES128CBC    = "aes128-cbc"
+	InsecureCipherAES192CBC    = "aes192-cbc"
+	InsecureCipherAES256CBC    = "aes256-cbc"
 	InsecureCipherTripleDESCBC = "3des-cbc"
 	InsecureCipherRC4          = "arcfour"
 	InsecureCipherRC4128       = "arcfour128"
@@ -128,6 +130,8 @@ var (
 	// package and which have security issues.
 	insecureCiphers = []string{
 		InsecureCipherAES128CBC,
+		InsecureCipherAES192CBC,
+		InsecureCipherAES256CBC,
 		InsecureCipherTripleDESCBC,
 		InsecureCipherRC4256,
 		InsecureCipherRC4128,
@@ -251,9 +255,22 @@ type Algorithms struct {
 	PublicKeyAuths []string
 }
 
+// withMLDSAHostKeyAlgos returns algos with the ML-DSA certificate algorithms
+// after the other certificate algorithms, and the ML-DSA key algorithms last.
+func withMLDSAHostKeyAlgos(algos []string) []string {
+	i := slices.IndexFunc(algos, func(algo string) bool {
+		_, isCert := certKeyAlgoNames[algo]
+		return !isCert
+	})
+	if i < 0 {
+		i = len(algos)
+	}
+	return slices.Concat(algos[:i], mldsaCertAlgos, algos[i:], mldsaKeyAlgos)
+}
+
 func init() {
-	supportedHostKeyAlgos = slices.Concat(supportedHostKeyAlgos, mldsaCertAlgos, mldsaKeyAlgos)
-	defaultHostKeyAlgos = slices.Concat(defaultHostKeyAlgos, mldsaCertAlgos, mldsaKeyAlgos)
+	supportedHostKeyAlgos = withMLDSAHostKeyAlgos(supportedHostKeyAlgos)
+	defaultHostKeyAlgos = withMLDSAHostKeyAlgos(defaultHostKeyAlgos)
 	supportedPubKeyAuthAlgos = slices.Concat(supportedPubKeyAuthAlgos, mldsaKeyAlgos)
 	defaultPubKeyAuthAlgos = slices.Concat(defaultPubKeyAuthAlgos, mldsaKeyAlgos)
 
@@ -280,9 +297,9 @@ func hashFunc(format string) (crypto.Hash, error) {
 	case KeyAlgoED25519:
 		// KeyAlgoED25519 doesn't pre-hash.
 		return 0, nil
-	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87:
-		// ML-DSA doesn't pre-hash. This case is not build tagged, availability
-		// is decided by mldsaKeyAlgos.
+	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519:
+		// These algorithms sign the message directly. This case is not build
+		// tagged, availability is decided by mldsaKeyAlgos.
 		return 0, nil
 	case KeyAlgoRSA:
 		if fips140.Enabled() {
@@ -292,6 +309,12 @@ func hashFunc(format string) (crypto.Hash, error) {
 	default:
 		return 0, fmt.Errorf("ssh: hash algorithm for format %q not mapped", format)
 	}
+}
+
+// DefaultHostKeyAlgorithms returns the client host-key offer in preference
+// order when ClientConfig.HostKeyAlgorithms is left unset.
+func DefaultHostKeyAlgorithms() []string {
+	return slices.Clone(defaultHostKeyAlgos)
 }
 
 // SupportedAlgorithms returns algorithms currently implemented by this package,
@@ -355,14 +378,20 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		CertAlgoECDSA521v01,
 		CertAlgoSKECDSA256v01,
 		CertAlgoED25519v01,
-		CertAlgoSKED25519v01,
-		KeyAlgoMLDSA44,
+		CertAlgoSKED25519v01:
+		return sigAlgo
+	case KeyAlgoMLDSA44,
 		KeyAlgoMLDSA65,
 		KeyAlgoMLDSA87,
 		CertAlgoMLDSA44v01Go,
 		CertAlgoMLDSA65v01Go,
-		CertAlgoMLDSA87v01Go:
-		return sigAlgo
+		CertAlgoMLDSA87v01Go,
+		KeyAlgoMLDSA44Ed25519,
+		CertAlgoMLDSA44Ed25519:
+		if slices.Contains(mldsaKeyAlgos, sigAlgo) || slices.Contains(mldsaCertAlgos, sigAlgo) {
+			return sigAlgo
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -449,7 +478,8 @@ func (a *DirectionAlgorithms) rekeyBytes() int64 {
 	// 2^(BLOCKSIZE/4) blocks. For all AES flavors BLOCKSIZE is
 	// 128.
 	switch a.Cipher {
-	case CipherAES128CTR, CipherAES192CTR, CipherAES256CTR, CipherAES128GCM, CipherAES256GCM, InsecureCipherAES128CBC:
+	case CipherAES128CTR, CipherAES192CTR, CipherAES256CTR, CipherAES128GCM, CipherAES256GCM,
+		InsecureCipherAES128CBC, InsecureCipherAES192CBC, InsecureCipherAES256CBC:
 		return 16 * (1 << 32)
 
 	}

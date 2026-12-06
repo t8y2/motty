@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"motty/internal/charset"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -71,6 +72,20 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 	session.term.followSeq++
 }
 
+// followedTerminalDirectory is the remote folder a file view opened from this
+// terminal starts in: the last report following accepted from its shell, while
+// following is on.
+func (state *State) followedTerminalDirectory(session *Session) (string, bool) {
+	if state.sftpFollowOff || session == nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
+		return "", false
+	}
+	directory := session.term.reportedDirectory.Path
+	if !validSyncDirectory(directory) {
+		return "", false
+	}
+	return path.Clean(directory), true
+}
+
 func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 	state.navigateSFTPDirectoryNavigation(view, directory, sftpNavigationManual, 0)
 }
@@ -78,7 +93,8 @@ func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 func (state *State) navigateSFTPDirectoryNavigation(view *sftpView, directory string, kind sftpNavigationKind, index int) {
 	directory = path.Clean(directory)
 	nav := state.beginSFTPNavigation(view, false, directory, kind, index)
-	state.requestTerminalDirectory(view, directory)
+	// A reveal that began at the terminal's own text must not type into it.
+	state.prepareTerminalDirectory(view, directory, false, nav.reveal.shellStays)
 	if view.terminalPath != "" {
 		// A cached listing is optimistic UI, not proof that this directory
 		// still exists. Reverse commands require a fresh successful read.
@@ -98,10 +114,10 @@ func validSyncDirectory(directory string) bool {
 // Only explicit navigation or the locate action owns a reverse request.
 // Refreshes and shell reports cannot form a feedback loop.
 func (state *State) requestTerminalDirectory(view *sftpView, directory string) {
-	state.prepareTerminalDirectory(view, directory, false)
+	state.prepareTerminalDirectory(view, directory, false, false)
 }
 
-func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate bool) {
+func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, ok := state.sftpSession(view)
 	if !ok || view.local || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
@@ -109,7 +125,7 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 	}
 	t := session.term
 	t.followPath = ""
-	if !state.sftpTerminalFollow && !locate {
+	if !locate && (!state.sftpTerminalFollow || shellStays) {
 		return
 	}
 	if t.takeOutput != nil {
@@ -128,18 +144,22 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 	view.terminalScreenVersion = t.screen.Version()
 }
 
-// A manual click can also target an ordinary POSIX shell, including a host
-// confined to its interactive session. Unlike automatic sync this is the
-// user's explicit command. Accept only a familiar empty shell prompt; never
-// use this fallback after this session's integration has taken ownership.
+// familiarShellPrompt matches a familiar empty shell prompt: the shape a
+// terminal may trust on the screen where the shell's own prompt marker cannot
+// speak. The locate action uses it to type a cd into an ordinary POSIX shell;
+// the assistant uses it to prove a nested shell's prompt is back (#2152). Each
+// caller keeps its own guard: the locate action never types after this
+// session's integration has taken ownership, because a child shell reports no
+// directory, and the assistant only accepts it on a terminal that has stayed
+// quiet.
 //
 // Bash-family prompts end in `$` or `#`, optionally behind a known user/host
 // shape. zsh's default prompt ends in `%` after the host name (`#` for root),
 // so those bare-word forms accept only `%` or `#`; a word followed by `$` is
 // still not a prompt. The terminator is required and trailing spaces are
 // anchored, so an echoed command line cannot match.
-var locateShellPrompt = regexp.MustCompile(
-	`^(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\r\n]*@[^\r\n]*\]|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|[A-Za-z][A-Za-z0-9._-]*[%#])[ \t]*$`)
+var familiarShellPrompt = regexp.MustCompile(
+	`^(?:\([^\r\n()]+\)[ \t]+)*(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\r\n]*@[^\r\n]*\]|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+[ \t]+|[A-Za-z][A-Za-z0-9._-]*)[%#])[ \t]*$`)
 
 func (state *State) terminalLocateReady(session *Session) bool {
 	if state.terminalDirectoryReady(session) {
@@ -163,7 +183,7 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	cursor := t.screen.Cursor()
 	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
 	return ok && strings.TrimSpace(t.screen.RowText(cursor.Y)) == strings.TrimSpace(string(prompt)) &&
-		locateShellPrompt.Match(prompt)
+		familiarShellPrompt.Match(prompt)
 }
 
 // The toolbar targets the displayed remote folder, not a selected child or an
@@ -182,7 +202,7 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 	if !state.canLocateSFTPTerminal(view) {
 		return
 	}
-	state.prepareTerminalDirectory(view, view.path, true)
+	state.prepareTerminalDirectory(view, view.path, true, false)
 	if view.terminalPath == "" {
 		view.terminalSyncSkipped = false
 		view.status = state.messages.Tools.FilesLocateTerminalSkipped
@@ -224,21 +244,23 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	if ok && session.term != nil && session.term.takeOutput != nil {
 		session.term.takeOutput()
 	}
-	ready, command := false, "builtin cd -- "+shellQuote(directory)+"\r"
+	argument := view.displayFilename(directory)
+	raw, encodeErr := charset.EncodeFilename(argument, view.filenameEncoding)
+	ready, command := false, "builtin cd -- "+shellQuote(argument)+"\r"
 	if ok && session.term != nil {
 		ready = state.terminalDirectoryReady(session)
 		if locate {
 			ready = state.terminalLocateReady(session)
 			if !session.term.folderIntegrationSeen {
 				// POSIX sh/dash do not have Bash's `builtin` command.
-				command = "command cd -- " + shellQuote(directory) + "\r"
+				command = "command cd -- " + shellQuote(argument) + "\r"
 				ready = ready && session.term.screen.Version() == view.terminalScreenVersion
 			}
 		}
 	}
 	// Output was drained above; a second drain after validating the snapshot
 	// could change the prompt between checking and sending the command.
-	if !ready || session.term.promptVersion != version || session.term.transferHoldsInput ||
+	if !ready || encodeErr != nil || raw != directory || session.term.promptVersion != version || session.term.transferHoldsInput ||
 		!session.term.sendInput([]byte(command), false, true) {
 		view.status = state.terminalFollowSkippedText(view)
 		if locate {

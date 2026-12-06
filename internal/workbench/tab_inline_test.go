@@ -8,6 +8,32 @@ import (
 	"github.com/vivaui/viva/text"
 )
 
+func TestF2RenamesTheFocusedTab(t *testing.T) {
+	state, tabs := fourTabs(t)
+	target := hitTabList.At(int(tabs[1]))
+	active := state.deck.ActiveWorkspace()
+	for _, event := range []gfx.KeyEvent{
+		{Target: target, Key: gfx.KeyF2, Release: true},
+		{Target: target, Key: gfx.KeyF2, Repeat: true},
+		{Target: target, Key: gfx.KeyF2, Modifiers: gfx.ModifierShift},
+		{Target: hitSettingsTab, Key: gfx.KeyF2},
+	} {
+		state.Key(event)
+		if state.tabInlineActive() {
+			t.Fatalf("unexpected rename for %+v", event)
+		}
+	}
+	result := state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyF2})
+	if !result.Handled || result.Focus != hitTabInline || state.tabInline.workspace != tabs[1] {
+		t.Fatalf("F2 on the second tab: result %+v, editing %v", result, state.tabInline.workspace)
+	}
+	state.tabInline.editor.Insert("Build box")
+	state.Key(gfx.KeyEvent{Target: hitTabInline, Key: gfx.KeyEnter})
+	if state.workspaceTabs[1].Title != "Build box" || state.deck.ActiveWorkspace() != active {
+		t.Fatalf("after rename: title %q, active tab %v", state.workspaceTabs[1].Title, state.deck.ActiveWorkspace())
+	}
+}
+
 func TestAnIdleEditorMatchesNoTab(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)

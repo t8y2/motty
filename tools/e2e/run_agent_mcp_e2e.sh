@@ -57,4 +57,20 @@ grep -q "closed-host  terminal_exec echo nope — failed" "$work/activity.log" |
 grep -q "terminal_exec echo [$][(][(]6[*]7[)][)]marker — ran" "$work/activity.log" || { echo "the activity list lacks the last command"; exit 1; }
 if grep -q "42marker" "$work/activity.log"; then echo "output leaked into the log"; exit 1; fi
 [ "$(sqlite3 "$work/home/motty-data/ai.db" "select count(*) from agent_audit")" = 0 ] || { echo "Clear did not empty the log"; exit 1; }
+
+echo "== a running server follows the access level =="
+level_home=$(mktemp -d)
+mkdir -p "$level_home/.ssh"
+ssh-keygen -q -t ed25519 -N "" -C agent-level-e2e -f "$level_home/.ssh/id_ed25519"
+E2E_EXTRA_PUBKEY="$level_home/.ssh/id_ed25519.pub" E2E_ALLOW_EXEC=1 "$server" 2249 >"$level_home/fixture.log" 2>&1 &
+level_pid=$!
+i=0
+while ! grep -q "^listening on" "$level_home/fixture.log" 2>/dev/null; do
+	i=$((i + 1))
+	if [ "$i" -gt 100 ]; then cat "$level_home/fixture.log"; exit 1; fi
+	sleep 0.05
+done
+python3 tools/e2e/agent_mcp_level_e2e.py "$head" "$bin" "$level_home" 2249
+kill "$level_pid" 2>/dev/null
+rm -rf "$level_home"
 echo "agent MCP end to end verified"

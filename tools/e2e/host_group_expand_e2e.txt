@@ -1,0 +1,81 @@
+# End to end: opening a host group while another group sits below it (issue #1842).
+# The hosts of the group that opens are put in at once and the group below slides
+# down to make room. They must be revealed as the room opens, never painted over
+# that group's rows: no host row is covered at any step of the slide.
+#
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/host_group_expand_e2e.txt
+#
+# lang: en
+rightclick 1000 700
+settle 300
+click "New Group"
+settle 300
+click textfield:Name
+type Alpha
+click "Create"
+settle 400
+rightclick 1000 700
+settle 300
+click "New Group"
+settle 300
+click textfield:Name
+type Zeta
+click "Create"
+settle 400
+click "New Host"
+settle 300
+type h1
+click textfield:Address
+type 10.0.0.1
+click combobox:Group
+settle 400
+click option:Alpha
+settle 300
+click "Add Host"
+settle 400
+click "New Host"
+settle 300
+type h2
+click textfield:Address
+type 10.0.0.2
+click combobox:Group
+settle 400
+click option:Alpha
+settle 300
+click "Add Host"
+settle 400
+click "New Host"
+settle 300
+type h3
+click textfield:Address
+type 10.0.0.3
+click combobox:Group
+settle 400
+click option:Zeta
+settle 300
+click "Add Host"
+settle 400
+settle 800
+# Fold Alpha, then open it with a press that does not wait for the slide to end.
+click 233 152
+settle 800
+expect absent button:h1
+down 233 152
+up 233 152
+wait 40
+# The room for h2 has not opened yet: it shows nothing, so it takes no press, and
+# the rows that do show are not covered by the group sliding down past them.
+expect state button:h1 reachable
+expect state button:h3 reachable
+expect absent button:h2
+wait 40
+expect state button:h1 reachable
+expect state button:h2 reachable
+expect state button:h3 reachable
+wait 700
+expect state button:h1 reachable
+expect state button:h2 reachable
+expect state button:h3 reachable
+expect layout clean
+shot /tmp/host-group-expand.png

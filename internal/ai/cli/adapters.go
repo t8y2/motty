@@ -50,7 +50,7 @@ var openCodeV2Adapter = adapter{
 		{
 			label:    "debug agents",
 			args:     []string{"--standalone", "debug", "agents"},
-			env:      openCodeV2Env(openCodeV2ProbeConfig()),
+			env:      openCodeV2ProbeEnv(openCodeV2ProbeConfig()),
 			isolate:  true,
 			validate: validateOpenCodeV2Permissions,
 		},
@@ -375,11 +375,21 @@ func openCodeEnv(config any) []string {
 // OpenCode 2 ignores the V1-only isolation variables. Project plugins and
 // Claude compatibility discovery are still suppressible; --standalone keeps the
 // private server from inheriting a running background server's config.
+//
+// The session must read the user's credential database: unlike V1, which keeps
+// credentials in auth.json, V2 stores them in its database, so pointing
+// OPENCODE_DB elsewhere would make every session unauthenticated.
 func openCodeV2Env(config any) []string {
 	return []string{
-		"OPENCODE_CONFIG_CONTENT=" + jsonString(config), "OPENCODE_DB=:memory:", "OPENCODE_DISABLE_PROJECT_CONFIG=1",
-		"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1",
+		"OPENCODE_CONFIG_CONTENT=" + jsonString(config),
+		"OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1",
 	}
+}
+
+// openCodeV2ProbeEnv is the run environment plus a database that cannot hold
+// credentials, for a capability probe that has no user data to read or keep.
+func openCodeV2ProbeEnv(config any) []string {
+	return append(openCodeV2Env(config), "OPENCODE_DB=:memory:")
 }
 
 // foreignQoderPlugins lists the user-scope plugins the session must disable.

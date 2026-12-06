@@ -9,30 +9,33 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/risk"
+	"motty/internal/ai/store"
 )
 
 const (
 	aiAutoRows           = 8 // the most rows the box grows to by itself
 	aiMaxReasons         = 4
-	aiMaxSummary         = 5
 	aiApprovalPad        = float32(10)
 	aiApprovalMinDetails = float32(48) // leave a usable scroll viewport above the actions
-	aiApprovalHeader     = aiApprovalPad + 24
-	aiApprovalCardPad    = aiApprovalPad - 1 // the card's own padding at its sides and foot
-	aiConfirmLabel       = float32(18)       // the confirmation instruction line
-	aiConfirmGap         = float32(2)        // between that line and its field
-	aiConfirmField       = float32(32)       // the confirmation field
-	aiConfirmFoot        = float32(8)        // the card's foot margin under the field
-	aiButtonHeight       = float32(30)
-	aiSendSize           = float32(28)
-	aiComposerBar        = float32(48) // the row under the text: the model chip and Send
-	aiComposerTarget     = float32(32) // the compact target selector above the text
-	aiComposerMargin     = float32(8)  // between the box and the panel's edges
-	aiComposerLineGap    = float32(7)  // between the rows of the box's text
-	aiComposerPad        = float32(8)  // the box's padding above and below the text
-	aiBottomTopPad       = float32(7)  // the bottom's padding above the approval card
-	aiBottomPadding      = float32(12)
-	aiMentionRow         = float32(28)
+	// aiApprovalDetailsShare bounds the room a pending question's details take
+	// from the panel's height ahead of the message box and the history.
+	aiApprovalDetailsShare = float32(0.55)
+	aiApprovalHeader       = aiApprovalPad + 24
+	aiApprovalCardPad      = aiApprovalPad - 1 // the card's own padding at its sides and foot
+	aiConfirmLabel         = float32(18)       // the confirmation instruction line
+	aiConfirmGap           = float32(2)        // between that line and its field
+	aiConfirmField         = float32(32)       // the confirmation field
+	aiConfirmFoot          = float32(8)        // the card's foot margin under the field
+	aiButtonHeight         = float32(30)
+	aiSendSize             = float32(28)
+	aiComposerBar          = float32(48) // the row under the text: the model chip and Send
+	aiComposerTarget       = float32(32) // the compact target selector above the text
+	aiComposerMargin       = float32(8)  // between the box and the panel's edges
+	aiComposerLineGap      = float32(7)  // between the rows of the box's text
+	aiComposerPad          = float32(8)  // the box's padding above and below the text
+	aiBottomTopPad         = float32(7)  // the bottom's padding above the approval card
+	aiBottomPadding        = float32(12)
+	aiMentionRow           = float32(28)
 )
 
 // aiApprovalMinimum is the least height the approval card needs: its title row,
@@ -59,10 +62,36 @@ func aiComposerMinimum(barHeight, fontSizeM float32) float32 {
 type aiApprovalLayout struct {
 	summary  []string
 	summaryH float32
+	// detailsH is the height of everything the details area holds: the
+	// command, the target, the reasons and the safer way. room is what the
+	// bottom reserved for that area this frame (see aiApprovalDetailsRoom).
+	detailsH, room float32
+	// roomExpanded is what the details would get with expanded set, so the
+	// size button is offered only when expanding gives them more.
+	roomExpanded float32
+	// expanded lifts the share bound for the question on show: its details
+	// take all the room the card's rows and the message box's minimum leave.
+	expanded bool
+	wrapped  []string
 	request  *aiApproval
 	key      int
 	bounds   gfx.Rect
 	scroll   *ui.ScrollState
+}
+
+// aiApprovalDetailsRoom is the height the pending question's details are
+// given. The user decides by reading them, not by typing, so they come ahead
+// of the message box the user may have dragged tall and of the history, which
+// scrolls anyway: as much as the details need, up to aiApprovalDetailsShare of
+// the panel, and never less than aiApprovalMinDetails. spare is what is left
+// once the card's fixed rows and the message box's minimum are reserved.
+func aiApprovalDetailsRoom(need, panelHeight, spare float32, expanded bool) float32 {
+	share := aiApprovalDetailsShare
+	if expanded {
+		share = 1
+	}
+	room := min(need, panelHeight*share, spare)
+	return max(room, aiApprovalMinDetails)
 }
 
 // aiBody holds where the panel's hand-painted parts went once its layout was
@@ -176,10 +205,22 @@ func (state *State) declareAIBottom(c ui.C, body *aiBody, boxHeight float32) {
 		}
 		// Bound extras to preserve fixed composer rows and the last editable line.
 		composerMin := aiComposerMinimum(panel.pageScratch.composerBarHeight, state.Theme().Metrics.FontSizeM)
+		// The details grow past their minimum before the message box keeps
+		// more than its own minimum; the box's preferred height is untouched.
+		layout := &panel.approvalLay
+		spare := available - reserved - composerMin + aiApprovalMinDetails
+		layout.room = aiApprovalDetailsRoom(layout.detailsH, panel.rect.Height, spare, layout.expanded)
+		layout.roomExpanded = aiApprovalDetailsRoom(layout.detailsH, panel.rect.Height, spare, true)
+		reserved += layout.room - aiApprovalMinDetails
 		extrasHeight = min(extrasHeight, max(available-reserved-composerMin, 0))
 		reserved += extrasHeight
 		// Temporarily shrink dragged boxes for approvals without changing the user's preferred height.
 		boxHeight = min(boxHeight, max(available-reserved, 0))
+		if layout.detailsH > layout.room+1 {
+			// The details still scroll: the question is what is being read, so
+			// the box keeps only its last editable line until it is answered.
+			boxHeight = min(boxHeight, composerMin)
+		}
 		bottom.Shrink(1).MinHeight(boxHeight + reserved)
 	}
 	bottom.Children(func() {
@@ -296,7 +337,7 @@ func (state *State) declareAISendButton(c ui.C, running, disabled bool) {
 	}
 	ui.Stack(c).Size(aiSendSize, aiSendSize).Shrink(0).Children(func() {
 		if !disabled && canvas != nil && canvas.FocusVisible() == hitAISend {
-			ui.Column(c).Fill().Margin(-2).Background(withAlpha(pal.accent, 0.5)).Radius(aiSendSize/2 + 2)
+			ui.Column(c).Fill().Margin(-2).Background(withAlpha(pal.focus, 0.5)).Radius(aiSendSize/2 + 2)
 		}
 		ui.Column(c).Fill().Center().Background(fill).Radius(aiSendSize/2).
 			HitWith(hitAISend, label, gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: label}).Children(func() {
@@ -375,17 +416,54 @@ func (state *State) aiNoticeText() string {
 	return ""
 }
 
-// aiLayoutApprovalSummary wraps the command of the pinned question in the
-// terminal's font, which sets the height of the box it is painted in.
+// aiLayoutApprovalSummary wraps every line of the pinned question's command
+// in the terminal's font, which sets the height of the box it is painted in.
+// The details area scrolls, so the whole command is laid out and read in
+// full before the user decides on it.
 func (state *State) aiLayoutApprovalSummary(canvas *gfx.Canvas, approval *aiApproval, width float32) {
 	layout := &state.ai.panel.approvalLay
 	if layout.request != approval {
 		layout.request = approval
 		layout.key++
+		layout.expanded = false
 	}
 	cell, cellHeight := canvas.MonoCellSize(aiSizes.mono, state.terminalFontFace)
-	layout.summary, _ = aiMonoWrap(layout.summary[:0], approval.request.Summary, max(int((width-2*aiApprovalPad-12)/cell), 8), aiMaxSummary)
+	// A command never wraps into more lines than it has bytes, so len+1 never truncates.
+	layout.summary, _ = aiMonoWrap(layout.summary[:0], approval.request.Summary, max(int((width-2*aiApprovalPad-12)/cell), 8), len(approval.request.Summary)+1)
 	layout.summaryH = aiBlockHeight(len(layout.summary), cellHeight, aiBoxPad)
+	layout.detailsH = layout.summaryH + 8 + state.aiApprovalNotesHeight(canvas, approval, width-2*aiApprovalPad-12)
+}
+
+// aiApprovalNotesHeight measures what declareAIApprovalDetails puts under the
+// command, with the same fonts, line heights, margins and line limits, so the
+// room reserved for the details matches what they paint.
+func (state *State) aiApprovalNotesHeight(canvas *gfx.Canvas, approval *aiApproval, width float32) float32 {
+	layout := &state.ai.panel.approvalLay
+	request := &approval.request
+	assessment := &request.Assessment
+	width = max(width, 1)
+	lines := func(value string, size, weight, width float32, limit int) float32 {
+		layout.wrapped = canvas.WrapLines(layout.wrapped[:0], value, size, weight, max(width, 1), limit)
+		return float32(max(len(layout.wrapped), 1))
+	}
+	height := float32(0)
+	if request.SessionLabel != "" {
+		target := state.messages.AIPanel.Target + ": " + request.SessionLabel
+		height += lines(target, aiSizes.small, gfx.WeightRegular, width, 0)*aiSizes.smallLine + 8
+	}
+	if len(assessment.Reasons) > 0 {
+		for index, reason := range assessment.Reasons {
+			if index == aiMaxReasons {
+				break
+			}
+			height += lines(reason, aiSizes.approval, gfx.WeightRegular, width-12, 2) * aiSizes.approvalLine
+		}
+		height += 4
+	}
+	if assessment.Safer != "" {
+		height += aiSizes.approvalLine + lines(assessment.Safer, aiSizes.approval, gfx.WeightRegular, width, 2)*aiSizes.approvalLine + 4
+	}
+	return height
 }
 
 // declareAIApproval declares the pinned question (a border is inside the padding,
@@ -407,6 +485,7 @@ func (state *State) declareAIApproval(c ui.C, body *aiBody) {
 	ui.Column(c).Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
 		ui.Row(c).Height(aiApprovalHeader).Items(ui.Start).Children(func() {
 			ui.Text(c, title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(20).Grow(1).MarginSides(8, 0, 0, 0)
+			state.declareAIApprovalTools(c, approval)
 			if !approval.escalation {
 				ui.Row(c).Height(16).PadX(6).Center().Shrink(0).MarginSides(10, 0, 0, 0).Background(fill).Radius(radius.control).Children(func() {
 					ui.Text(c, state.aiRiskText(assessment.Level)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(14)
@@ -414,7 +493,7 @@ func (state *State) declareAIApproval(c ui.C, body *aiBody) {
 			}
 		})
 		// Let long details scroll while the confirmation field and actions stay in view.
-		body.approvalDetails = ui.Scroll(c.KeyInt(panel.approvalLay.key)).MaxHeight(panel.rect.Height).Scrollbars().Children(func() {
+		body.approvalDetails = ui.Scroll(c.KeyInt(panel.approvalLay.key)).MinHeight(panel.approvalLay.room).MaxHeight(panel.rect.Height).Scrollbars().Children(func() {
 			state.declareAIApprovalDetails(c, approval)
 		})
 		if request.NeedsText {
@@ -453,6 +532,34 @@ func (state *State) declareAIApproval(c ui.C, body *aiBody) {
 				approve.Destructive()
 			}
 		})
+	})
+}
+
+// declareAIApprovalTools declares the card's own buttons beside its title: copy
+// the command, so it can be read or checked elsewhere, and give the details all
+// the room the panel can spare. The size button is offered only while
+// expanding would give the details more room, or to give that room back.
+func (state *State) declareAIApprovalTools(c ui.C, approval *aiApproval) {
+	panel, m := &state.ai.panel, state.messages.AIPanel
+	layout := &panel.approvalLay
+	ui.Row(c).Height(20).Gap(2).Shrink(0).MarginSides(6, 0, 0, 0).Items(ui.Center).Children(func() {
+		icon := iconCopy
+		if panel.copied == approval.request.Summary {
+			if left := aiCopiedFor - (state.now() - panel.copiedAt); left > 0 {
+				icon = iconCheck
+				if canvas := c.Canvas(); canvas != nil {
+					canvas.RequestFrameIn(left)
+				}
+			}
+		}
+		state.declareIconButton(c, hitAIApprovalCopy, icon, m.ApprovalCopy, false, iconButtonQuiet).Size(20, 20)
+		if layout.expanded || layout.roomExpanded > layout.room+1 {
+			size, hint := iconChevronsExpand, m.ApprovalExpand
+			if layout.expanded {
+				size, hint = iconChevronsCollapse, m.ApprovalCollapse
+			}
+			state.declareIconButtonWithOptions(c, hitAIApprovalSize, size, hint, false, iconButtonQuiet, 0, gfx.HitOptions{Expanded: layout.expanded}).Size(20, 20)
+		}
 	})
 }
 
@@ -514,13 +621,14 @@ func (state *State) declareAIReasoningChip(c ui.C) ui.Box {
 	effort := state.aiEffectiveReasoningEffort()
 	label := state.aiReasoningEffortLabel(effort)
 	displayText := m.ReasoningEffort + ": " + label
+	hint := m.ReasoningEffortHint + "\n" + displayText
 
 	fill := pal.surfaceSoft
 	if canvas := c.Canvas(); canvas != nil && (canvas.Pressed() == hitAIReasoningChip || canvas.Hovered() == hitAIReasoningChip) || state.ai.panel.reasoningMenu {
 		fill = pal.surfaceHot
 	}
 	return ui.Row(c).Height(aiSendSize-4).PadX(9).Gap(5).Shrink(1).MinWidth(50).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
-		HitWith(hitAIReasoningChip, displayText, gfx.HitOptions{Role: gfx.RoleButton, Expanded: state.ai.panel.reasoningMenu, Hint: m.ReasoningEffortHint}).Children(func() {
+		HitWith(hitAIReasoningChip, displayText, gfx.HitOptions{Role: gfx.RoleButton, Expanded: state.ai.panel.reasoningMenu, Hint: hint}).Children(func() {
 		ui.Icon(c, lucideIcons[iconSliders]).Size(12, 12).Color(pal.muted).Shrink(0)
 		ui.Text(c, displayText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().Shrink(1)
 		ui.Icon(c, lucideIcons[iconChevronDown]).Size(12, 12).Color(pal.muted).Shrink(0).MarginSides(0, 0, 0, 2)
@@ -571,7 +679,7 @@ func (state *State) declareAIModelChip(c ui.C) ui.Box {
 			chipIcon = lucideIcons[iconSliders]
 		}
 		ui.Icon(c, chipIcon).Size(13, 13).Color(pal.muted).Shrink(0)
-		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().Shrink(1)
+		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().EllipsisTooltip(true).Shrink(1)
 		ui.Icon(c, lucideIcons[iconChevronDown]).Size(12, 12).Color(pal.muted).Shrink(0).MarginSides(0, 0, 0, 2)
 		if state.ai.panel.modelMenu {
 			state.declareAIModelMenu(c, aiChipMenuAnchor(c, hitAIModelChip, accessible))
@@ -668,8 +776,8 @@ type aiMenuProvider struct {
 
 // aiMenuModel is a model the chip offers.
 type aiMenuModel struct {
-	name    string
-	current bool
+	name, label string
+	current     bool
 }
 
 // aiMenuProviders lists the enabled providers and the models switched on in the
@@ -694,10 +802,12 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 			}
 			current := selected && model.Name == ai.modelName
 			listed = listed || current
-			entry.models = append(entry.models, aiMenuModel{name: model.Name, current: current})
+			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, model)
+			entry.models = append(entry.models, aiMenuModel{name: model.Name, label: label, current: current})
 		}
 		if selected && !listed {
-			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, current: true})
+			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, store.Model{Name: ai.modelName})
+			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, label: label, current: true})
 		}
 		if len(entry.models) > 0 {
 			list = append(list, entry)
@@ -740,14 +850,14 @@ func (state *State) declareAIModelMenu(c ui.C, anchor ui.Box) {
 			provider := &providers[index]
 			var modelsWidth float32
 			for _, model := range provider.models {
-				modelsWidth = max(modelsWidth, textWidth(model.name))
+				modelsWidth = max(modelsWidth, textWidth(model.label))
 			}
 			modelsMenuWidth := aiMenuWidth(modelsWidth)
 			menu.Sub(provider.name, func(to *ui.MenuItems) {
 				to.WidthRange(modelsMenuWidth, modelsMenuWidth)
 				for row := range provider.models {
 					model := &provider.models[row]
-					if to.Item(model.name).Chosen(model.current).Clicked() {
+					if to.Item(model.label).Chosen(model.current).Clicked() {
 						state.aiChooseModel(index, row)
 					}
 				}

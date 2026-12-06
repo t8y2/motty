@@ -99,3 +99,130 @@ func TestInputMoveRefusesWhatItCannotPlace(t *testing.T) {
 		t.Error("moved after a resize")
 	}
 }
+
+func TestInputEmptyTracksPromptInputIndependentlyOfScrollback(t *testing.T) {
+	// Empty token-bound prompt.
+	term := promptTerminal(40, "")
+	if !term.InputEmpty() {
+		t.Fatal("empty token-bound prompt reported InputEmpty=false")
+	}
+
+	// Scrolling up into scrollback must not hide the live empty prompt.
+	term.Write([]byte("\r\n"))
+	for i := 0; i < 15; i++ {
+		term.Write([]byte("history line\r\n"))
+	}
+	term.Write([]byte(inputMarkA + "❯ " + inputMarkB))
+	if !term.Scroll(10) || term.ViewOffset() == 0 {
+		t.Fatal("failed to scroll into scrollback")
+	}
+	if !term.InputEmpty() {
+		t.Fatal("empty prompt while viewing scrollback reported InputEmpty=false")
+	}
+
+	// Typed text moves cursor past InputStart.
+	term.Write([]byte("rm -rf"))
+	if term.InputEmpty() {
+		t.Fatal("partially typed line reported InputEmpty=true")
+	}
+
+	// Moving cursor back to InputStart while text remains must still be false.
+	term.Write([]byte("\x1b[6D"))
+	if term.InputEmpty() {
+		t.Fatal("cursor at InputStart with remaining text reported InputEmpty=true")
+	}
+
+	// Erasing the text back to empty restores InputEmpty.
+	term.Write([]byte("\x1b[K"))
+	if !term.InputEmpty() {
+		t.Fatal("erased prompt line reported InputEmpty=false")
+	}
+
+	// Running command (133;C) and alternate screen clear InputEmpty.
+	term.Write([]byte(inputMarkC))
+	if term.InputEmpty() {
+		t.Fatal("running command reported InputEmpty=true")
+	}
+	term = promptTerminal(40, "")
+	term.Write([]byte("\x1b[?1049h"))
+	if term.InputEmpty() {
+		t.Fatal("alt screen reported InputEmpty=true")
+	}
+
+	// Untokenized markers are never trusted.
+	untrusted := New(40, 6, 100)
+	untrusted.Write([]byte("\x1b]133;A\a$ \x1b]133;B\a"))
+	if untrusted.InputEmpty() {
+		t.Fatal("untokenized prompt reported InputEmpty=true")
+	}
+}
+
+func TestLiveCursorRowIgnoresScrollbackOffset(t *testing.T) {
+	term := New(40, 6, 100)
+	for i := 0; i < 15; i++ {
+		term.Write([]byte("output line\r\n"))
+	}
+	term.Write([]byte("root@box:/etc# "))
+	if !term.Scroll(10) || term.ViewOffset() == 0 {
+		t.Fatal("failed to scroll into scrollback")
+	}
+	before, full, ok := term.LiveCursorRow()
+	if !ok || before != "root@box:/etc# " || full != "root@box:/etc#" {
+		t.Fatalf("LiveCursorRow = %q, %q, %v; want root@box:/etc# ", before, full, ok)
+	}
+	// Cursor moved left over text distinguishes before from full.
+	term.Write([]byte("ls\x1b[2D"))
+	before, full, ok = term.LiveCursorRow()
+	if !ok || before != "root@box:/etc# " || full != "root@box:/etc# ls" {
+		t.Fatalf("LiveCursorRow after left move = %q, %q, %v", before, full, ok)
+	}
+	// Column zero returns ok=false.
+	term.Write([]byte("\r\n"))
+	if _, _, ok := term.LiveCursorRow(); ok {
+		t.Fatal("column zero reported ok=true")
+	}
+}
+
+func TestClearScreenPreservesMultiLineAndCtrlLPromptInputEmpty(t *testing.T) {
+	// Multi-line prompt: OSC 133;A begins on the line above OSC 133;B.
+	// ClearScreen keeps only the cursor's row at row 0 and must keep the
+	// prompt active so InputEmpty and InputMove continue to work (#2371).
+	term := New(40, 6, 100)
+	term.SetPromptToken("t")
+	term.Write([]byte("previous output\r\n" + inputMarkA + "┌──(user@host)-[~/proj]\r\n└─$ " + inputMarkB))
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("before ClearScreen: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen returned false on main screen")
+	}
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after ClearScreen on multi-line prompt: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+	term.Write([]byte("ls -la"))
+	if got, ok := term.InputMove(Position{Row: 0, Column: 4}); !ok || got != -6 {
+		t.Fatalf("InputMove after ClearScreen = %d, %v; want -6, true", got, ok)
+	}
+
+	// Ctrl+L redraw (\x1b[H\x1b[2J + PS1 + 133;B without 133;A) pushes the
+	// original promptLine into scrollback; a subsequent ClearScreen must still
+	// preserve AtPrompt and InputEmpty (#2371).
+	term = promptTerminal(40, "")
+	term.Write([]byte("\x1b[H\x1b[2J$ " + inputMarkB))
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after CSI 2J + 133;B: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen after CSI 2J returned false")
+	}
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after CSI 2J + ClearScreen: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+
+	// Token-bound 133;B without a preceding 133;A after 133;C re-anchors
+	// promptActive on the current row.
+	term.Write([]byte(inputMarkC + "out\r\n$ " + inputMarkB))
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after standalone token-bound 133;B: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+}

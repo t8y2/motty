@@ -27,6 +27,9 @@ type WorkspaceDTO struct {
 }
 
 // ContextStateDTO persists one workspace's shared panel presentation.
+// MonitorLeft and Side are the sides a file written before the panels followed
+// their tools kept; they are read once, to move the tools there, and DTO no
+// longer writes them.
 type ContextStateDTO struct {
 	MonitorOpen  bool        `json:"monitor_open,omitempty"`
 	MonitorWidth float32     `json:"monitor_width,omitempty"`
@@ -57,7 +60,7 @@ func (deck *Deck) DTO() DeckDTO {
 			PaneMaximized: workspace.paneMaximized,
 			ID:            workspace.id, Title: workspace.title, Color: workspace.color, Locked: workspace.locked, Named: workspace.named, ActivePane: workspace.activePane,
 			Layout:  workspace.layout.DTO(),
-			Context: ContextStateDTO{Kind: workspace.context.Kind, Open: workspace.context.Open, Width: normalizeContext(workspace.context).Width, Side: workspace.context.Side, MonitorOpen: workspace.context.MonitorOpen, MonitorWidth: workspace.context.MonitorWidth, MonitorLeft: workspace.context.MonitorLeft},
+			Context: ContextStateDTO{Kind: workspace.context.Kind, Open: workspace.context.Open, Width: normalizeContext(workspace.context).Width, MonitorOpen: workspace.context.MonitorOpen, MonitorWidth: workspace.context.MonitorWidth},
 		}
 		visual := workspace.layout.Sessions(nil)
 		entry.Panes = make([]PaneDTO, 0, len(visual))
@@ -70,13 +73,23 @@ func (deck *Deck) DTO() DeckDTO {
 	return dto
 }
 
-// RestoreDeck validates and reconstructs a deck. Callers can safely fall back
-// to a zero Deck when this returns an error; no partial state is returned.
+// RestoreDeck validates and reconstructs a deck at the default pane limit.
+// Callers can safely fall back to a zero Deck when this returns an error; no
+// partial state is returned.
 func RestoreDeck(dto DeckDTO) (Deck, error) {
-	if err := dto.Validate(); err != nil {
+	return RestoreDeckLimit(dto, DefaultMaxPanes)
+}
+
+// RestoreDeckLimit is RestoreDeck at the configured pane ceiling. The file is
+// checked against what a build can hold, not against the setting, so lowering
+// the limit never throws away a workspace that already holds more panes; the
+// setting only refuses to add new ones.
+func RestoreDeckLimit(dto DeckDTO, limit int) (Deck, error) {
+	limit = normalizePaneLimit(limit)
+	if err := dto.ValidateLimit(MaxPanes); err != nil {
 		return Deck{}, err
 	}
-	deck := Deck{activeWorkspace: dto.ActiveWorkspace}
+	deck := Deck{activeWorkspace: dto.ActiveWorkspace, paneLimit: limit}
 	deck.workspaces = make([]workspaceRecord, len(dto.Workspaces))
 	for index := range dto.Workspaces {
 		entry := dto.Workspaces[index]
@@ -88,7 +101,7 @@ func RestoreDeck(dto DeckDTO) (Deck, error) {
 			paneMaximized: entry.PaneMaximized && len(entry.Panes) > 1,
 			id:            entry.ID, title: entry.Title, color: entry.Color, locked: entry.Locked, named: entry.Named, activePane: entry.ActivePane, layout: layout,
 			panes:    make([]Pane, len(entry.Panes)),
-			context:  normalizeContext(ContextState{Kind: entry.Context.Kind, Open: entry.Context.Open, Width: entry.Context.Width, Side: entry.Context.Side, MonitorOpen: entry.Context.MonitorOpen, MonitorWidth: entry.Context.MonitorWidth, MonitorLeft: entry.Context.MonitorLeft}),
+			context:  normalizeContext(ContextState{Kind: entry.Context.Kind, Open: entry.Context.Open, Width: entry.Context.Width, MonitorOpen: entry.Context.MonitorOpen, MonitorWidth: entry.Context.MonitorWidth}),
 			revision: 1,
 		}
 		for paneIndex, pane := range entry.Panes {
@@ -105,8 +118,14 @@ func RestoreDeck(dto DeckDTO) (Deck, error) {
 }
 
 // Validate rejects malformed, oversized, duplicated, disconnected, or
-// inconsistently bound workspace persistence.
+// inconsistently bound workspace persistence at the default pane limit.
 func (dto DeckDTO) Validate() error {
+	return dto.ValidateLimit(DefaultMaxPanes)
+}
+
+// ValidateLimit is Validate at the configured pane ceiling.
+func (dto DeckDTO) ValidateLimit(limit int) error {
+	limit = normalizePaneLimit(limit)
 	if dto.Version != DeckDTOVersion || len(dto.Workspaces) > MaxWorkspaces {
 		return fmt.Errorf("%w: invalid deck header", ErrInvalidLayout)
 	}
@@ -121,7 +140,7 @@ func (dto DeckDTO) Validate() error {
 	sessionIDs := make(map[SessionID]struct{})
 	activeWorkspace := false
 	for _, workspace := range dto.Workspaces {
-		if workspace.ID == 0 || len(workspace.Panes) > MaxPanes {
+		if workspace.ID == 0 || len(workspace.Panes) > limit {
 			return ErrInvalidLayout
 		}
 		if _, exists := workspaceIDs[workspace.ID]; exists {
@@ -134,7 +153,10 @@ func (dto DeckDTO) Validate() error {
 		if err := workspace.Layout.Validate(); err != nil {
 			return err
 		}
-		if err := validateContext(ContextState{Kind: workspace.Context.Kind, Open: workspace.Context.Open, Width: workspace.Context.Width, Side: workspace.Context.Side}); err != nil {
+		if workspace.Context.Side > ContextRight {
+			return ErrInvalidLayout
+		}
+		if err := validateContext(ContextState{Kind: workspace.Context.Kind, Open: workspace.Context.Open, Width: workspace.Context.Width}); err != nil {
 			return err
 		}
 		if len(workspace.Layout.Nodes) != 0 && len(workspace.Panes)*2-1 != len(workspace.Layout.Nodes) || len(workspace.Layout.Nodes) == 0 && len(workspace.Panes) != 0 {

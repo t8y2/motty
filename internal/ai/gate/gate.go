@@ -29,7 +29,10 @@ type SessionInfo struct {
 	Title     string
 	Address   string
 	Active    bool
-	Ready     bool // a shell is open and can take commands
+	Ready     bool // a shell is open and can take commands, or a desktop is on show
+	// Desktop is the protocol of a remote desktop session ("VNC", "RDP"), empty
+	// for a terminal. A desktop has no shell: the desktop tools work it.
+	Desktop string
 }
 
 type HostInfo struct {
@@ -57,6 +60,14 @@ type ExecResult struct {
 	TimedOut   bool
 	Retained   string
 	RetainLost bool
+	// SessionEnded means the terminal's shell went away before the command
+	// printed its completion marker: the shell exited, or the connection
+	// closed. ExitCode is then unknown, and nothing more can run in the
+	// session until the user reconnects.
+	SessionEnded bool
+	// ShellExitCode is the status the shell itself exited with when
+	// SessionEnded is set and the shell reported one, and -1 otherwise.
+	ShellExitCode int
 }
 
 // FileEntry is one SFTP directory entry.
@@ -72,6 +83,10 @@ type Backend interface {
 	Sessions(ctx context.Context) ([]SessionInfo, error)
 	ReadTerminal(ctx context.Context, args tools.TerminalReadArgs) (string, error)
 	Exec(ctx context.Context, args tools.TerminalExecArgs) (ExecResult, error)
+	// Send writes raw input to the session's terminal and returns how many
+	// bytes it accepted. It waits for nothing: a device console or an
+	// interactive program may have no prompt to wait for.
+	Send(ctx context.Context, args tools.TerminalSendArgs) (int, error)
 	// JobStart starts a command in the session and returns at once, giving the
 	// job id later calls use. Whether it runs in a terminal or on a connection
 	// of its own is the backend's. The job belongs to OutputOwner(ctx); JobPoll
@@ -143,6 +158,11 @@ type Gate struct {
 	// external MCP contract; references never change the default.
 	Target     *SessionInfo
 	References []SessionInfo
+	// Consent remembers the remote desktops whose screen the user agreed to
+	// send to the model. It outlives one call: the in-app assistant keeps one
+	// per request, the window's MCP server one for as long as it runs. Nil
+	// asks every time the policy asks.
+	Consent *Consent
 }
 
 func (g Gate) targetSession(session string) (string, error) {
@@ -174,6 +194,8 @@ type Result struct {
 	Text       string
 	IsError    bool
 	Structured json.RawMessage
+	// Images go back to the model with Text: the screen of a remote desktop.
+	Images []Image
 	// Denied is set when the user (or the mode) refused the action.
 	Denied bool
 }
@@ -205,6 +227,12 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if result, handled := g.runHostTool(ctx, name, raw); handled {
 		return result
+	}
+	if tools.IsDesktopTool(name) {
+		return g.runDesktopTool(ctx, name, raw)
+	}
+	if err := g.refuseDesktop(name, raw); err != nil {
+		return failure(err)
 	}
 	switch name {
 	case tools.NameListHosts:
@@ -364,7 +392,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 				}
 			}
 		}
-		response := Result{Text: text, IsError: result.TimedOut}
+		response := Result{Text: text, IsError: result.TimedOut || result.SessionEnded}
 		if args.RetainOutput {
 			fields := struct {
 				Preview          string `json:"preview"`
@@ -372,9 +400,10 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 				ExitCode         int    `json:"exit_code"`
 				Truncated        bool   `json:"truncated"`
 				TimedOut         bool   `json:"timed_out"`
+				SessionEnded     bool   `json:"session_ended"`
 				SourceOutputLost bool   `json:"source_output_lost"`
 				TotalBytes       *int   `json:"total_bytes,omitempty"`
-			}{Preview: result.Output, OutputID: outputID, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: result.TimedOut, SourceOutputLost: result.Truncated && outputID == ""}
+			}{Preview: result.Output, OutputID: outputID, ExitCode: result.ExitCode, Truncated: result.Truncated, TimedOut: result.TimedOut, SessionEnded: result.SessionEnded, SourceOutputLost: result.Truncated && outputID == ""}
 			if !result.Truncated {
 				total := len(result.Output)
 				fields.TotalBytes = &total
@@ -385,6 +414,34 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 			response.Structured, _ = json.Marshal(fields)
 		}
 		return response
+	case tools.NameTerminalSend:
+		args, err := tools.DecodeTerminalSend(raw)
+		if err != nil {
+			return failure(err)
+		}
+		if args.Session, err = g.targetSession(args.Session); err != nil {
+			return failure(err)
+		}
+		// Raw input can be a command line, a key that changes a view, or an
+		// answer to a prompt the assistant cannot see. It is judged as a
+		// command and never below medium risk: with no prompt to wait for, the
+		// terminal cannot report what the bytes did.
+		assessment := risk.Classify(sendText(args.Data))
+		if assessment.Level < risk.Medium {
+			// The bare keys carry no command to judge; the question is why the
+			// key is being sent, so the low-risk reason does not apply.
+			assessment = risk.Assessment{Level: risk.Medium, Reasons: []string{rawInputReason}}
+		} else {
+			assessment.Reasons = append(assessment.Reasons, rawInputReason)
+		}
+		if denied := g.ask(ctx, name, tools.Exec, args.Session, tools.TerminalSendSummary(args), assessment); denied != nil {
+			return *denied
+		}
+		sent, err := g.Backend.Send(ctx, args)
+		if err != nil {
+			return failure(err)
+		}
+		return Result{Text: fmt.Sprintf("sent %d bytes", sent)}
 	case tools.NameTerminalStart, tools.NameTerminalPoll, tools.NameTerminalStop:
 		return g.runJob(ctx, name, raw)
 	case tools.NameTerminalExecMany:
@@ -561,7 +618,7 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 			text.WriteString("[error: " + outcomes[index].err.Error() + "]")
 			continue
 		}
-		if outcomes[index].result.TimedOut {
+		if outcomes[index].result.TimedOut || outcomes[index].result.SessionEnded {
 			failed++
 		}
 		text.WriteString(formatExec(outcomes[index].result))
@@ -576,6 +633,12 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 // on a referenced connection alike. An approval always names the target it is
 // about.
 func (g Gate) ask(ctx context.Context, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
+	return g.askAs(ctx, false, tool, kind, session, summary, assessment, otherSessions...)
+}
+
+// askAs is ask that, when always is set, asks whatever the scope allows to
+// run unasked; only full access and a policy block still decide alone.
+func (g Gate) askAs(ctx context.Context, always bool, tool string, kind tools.Kind, session, summary string, assessment risk.Assessment, otherSessions ...string) *Result {
 	policy := g.Policy
 	if g.Scope != nil {
 		policy.AutoUpTo = g.Scope.Level()
@@ -584,6 +647,9 @@ func (g Gate) ask(ctx context.Context, tool string, kind tools.Kind, session, su
 		policy.AutoUpTo = risk.Medium
 	}
 	decision := policy.Decide(assessment)
+	if always && decision == risk.DecisionAuto {
+		decision = risk.DecisionAsk
+	}
 	// Full access explicitly authorizes all reachable connections without an
 	// approval, including references; it never overrides a hard policy block.
 	if g.Mode == ModeAllowAll && decision != risk.DecisionBlock {
@@ -653,6 +719,21 @@ func joinReasons(a risk.Assessment) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// rawInputReason says why a tool that types into the terminal always asks.
+const rawInputReason = "sends raw input instead of a command line"
+
+// sendText is raw input with its control keys read as the keys they are, so a
+// bare Enter or Ctrl-C is not judged as a malformed command and a carried line
+// break still separates the commands around it.
+func sendText(data string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, data)
+}
+
 func formatSessions(sessions []SessionInfo) string {
 	if len(sessions) == 0 {
 		return "no sessions are open"
@@ -667,7 +748,11 @@ func formatSessions(sessions []SessionInfo) string {
 		if s.Active {
 			active = " (active)"
 		}
-		fmt.Fprintf(&b, "%s: %s %s [%s]%s %s\n", s.ID, s.Title, s.Address, state, active, SessionHostMetadata(s))
+		kind := ""
+		if s.Desktop != "" {
+			kind = " [" + s.Desktop + " remote desktop: use desktop_screenshot and desktop_act]"
+		}
+		fmt.Fprintf(&b, "%s: %s %s [%s]%s%s %s\n", s.ID, s.Title, s.Address, state, active, kind, SessionHostMetadata(s))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -707,6 +792,10 @@ func formatExec(r ExecResult) string {
 	switch {
 	case r.TimedOut:
 		b.WriteString("[timed out; the command may still be running on the host]")
+	case r.SessionEnded && r.ShellExitCode >= 0:
+		fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+	case r.SessionEnded:
+		b.WriteString("[the terminal session ended before the command finished: the connection closed or the shell exited. Nothing more can run there until the user reconnects]")
 	case r.ExitCode < 0 && r.Truncated:
 		b.WriteString("[output truncated] [exit status unknown: the command returned to the prompt]")
 	case r.ExitCode < 0:

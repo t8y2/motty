@@ -45,8 +45,25 @@ func keyService(service string) string {
 // defaultKeystore keeps the data key of the vault at path in the system's secret
 // store, and in a key file next to the vault where the system has none.
 func defaultKeystore(vaultPath string) vault.Keystore {
-	return vault.FallbackKeystore{System: systemKeystore{}, File: vault.FileKeystore{Path: filepath.Join(filepath.Dir(vaultPath), "vault.key")}}
+	return systemFallbackKeystore(systemKeystore{}, filepath.Dir(vaultPath))
 }
+
+// systemFallbackKeystore puts the key files of the vault in dir behind system: a
+// sealed one for a store that is full, where the system can seal for its user,
+// and the plain one for a system with no store.
+func systemFallbackKeystore(system systemKeystore, dir string) vault.FallbackKeystore {
+	keys := vault.FallbackKeystore{System: system, File: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")}}
+	if app.Supports(app.CapabilityUserDataProtection) {
+		keys.Overflow = vault.SealedFileKeystore{Path: filepath.Join(dir, "vault.key.protected"), Sealer: userDataSealer{}}
+	}
+	return keys
+}
+
+// userDataSealer seals with the system's protection for the signed-in user.
+type userDataSealer struct{}
+
+func (userDataSealer) Seal(data []byte) ([]byte, error)   { return app.ProtectUserData(data) }
+func (userDataSealer) Open(sealed []byte) ([]byte, error) { return app.UnprotectUserData(sealed) }
 
 // keystoreError names what the system's store said in the vault's terms.
 func keystoreError(err error) error {
@@ -59,6 +76,8 @@ func keystoreError(err error) error {
 		return vault.ErrKeystoreUnavailable
 	case errors.Is(err, app.ErrPermissionDenied):
 		return vault.ErrKeystoreDenied
+	case errors.Is(err, app.ErrSecretStoreFull):
+		return vault.ErrKeystoreFull
 	}
 	return err
 }

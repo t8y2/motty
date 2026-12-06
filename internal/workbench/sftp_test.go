@@ -39,6 +39,23 @@ type workbenchSFTPRemote struct {
 	unreadable   map[string]bool   // folders whose listing is refused
 	missing      map[string]bool   // folders that no longer exist
 	onRead       func(dir string)  // runs before a folder is listed, outside the lock
+	// removeGate, while set, holds every removal until it is closed, so a
+	// test can look at the panel while a deletion is still on the server.
+	removeGate chan struct{}
+	removeHeld int // removals that reached the gate
+}
+
+// holdRemoval waits on the removal gate, outside the lock.
+func (remote *workbenchSFTPRemote) holdRemoval() {
+	remote.mu.Lock()
+	gate := remote.removeGate
+	if gate != nil {
+		remote.removeHeld++
+	}
+	remote.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 }
 
 func (remote *workbenchSFTPRemote) Symlink(target, link string) error {
@@ -327,6 +344,7 @@ func (remote *workbenchSFTPRemote) Rename(oldPath, newPath string) error {
 }
 
 func (remote *workbenchSFTPRemote) Remove(remotePath string) error {
+	remote.holdRemoval()
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if err := remote.removeErrAt[remotePath]; err != nil {
@@ -350,6 +368,7 @@ func (remote *workbenchSFTPRemote) Remove(remotePath string) error {
 }
 
 func (remote *workbenchSFTPRemote) RemoveDirectory(remotePath string) error {
+	remote.holdRemoval()
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if err := remote.removeErrAt[remotePath]; err != nil {
@@ -417,6 +436,20 @@ func (remote *workbenchSFTPRemote) Close() error {
 	remote.mu.Unlock()
 	return nil
 }
+
+// Share lets a document pool serve this backend to many documents at once, as
+// the real SFTP backend does: a lease closes without closing the fixture, and
+// the fixture closes with the last one.
+func (remote *workbenchSFTPRemote) Share(pool *sftpclient.Shared) sftpclient.Remote {
+	return &sharedWorkbenchSFTPRemote{workbenchSFTPRemote: remote, pool: pool}
+}
+
+type sharedWorkbenchSFTPRemote struct {
+	*workbenchSFTPRemote
+	pool *sftpclient.Shared
+}
+
+func (remote *sharedWorkbenchSFTPRemote) Close() error { return remote.pool.Release() }
 
 type workbenchFileInfo struct {
 	name string
@@ -609,7 +642,11 @@ func TestSFTPBrowseAndDownload(t *testing.T) {
 		requested = options
 		return target, nil
 	}
-	state.Click(hitSFTPEntryList.At(1))
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) {
+		t.Fatal("unexpected OpenDirectory for single-file download")
+		return "", app.ErrCanceled
+	}
+	pressSFTPRow(state, view, 1, 0)
 	state.Click(hitSFTPDownload)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
@@ -861,7 +898,7 @@ func TestSFTPMultiSelectDownloadsFilesAndDirectories(t *testing.T) {
 	}
 }
 
-func TestSFTPUploadsMultipleFilesAndDirectory(t *testing.T) {
+func TestSFTPUploadsMultipleFilesAndDirectories(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	first := filepath.Join(t.TempDir(), "first.txt")
 	second := filepath.Join(t.TempDir(), "second.txt")
@@ -889,23 +926,53 @@ func TestSFTPUploadsMultipleFilesAndDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "nested", "data.bin"), []byte("nested"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state.options.OpenDirectory = func(options app.OpenDirectoryOptions) (string, error) {
+	other := filepath.Join(filepath.Dir(directory), "项目 B")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "other.txt"), []byte("second folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.options.OpenDirectories = func(options app.OpenDirectoryOptions) ([]string, error) {
 		if options.Title != state.messages.SFTPUploadDirectoryTitle {
 			t.Fatalf("upload directory title = %q", options.Title)
 		}
-		return directory, nil
+		return []string{directory, other}, nil
 	}
 	state.Click(hitSFTPUploadDirectory)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return len(view.transfers) == 3 && view.transfers[2].State == sftpclient.TransferCompleted && !view.busy
+		return len(view.transfers) == 4 && view.transfers[2].State == sftpclient.TransferCompleted &&
+			view.transfers[3].State == sftpclient.TransferCompleted && !view.busy
 	})
 	remote.mu.Lock()
 	firstContent := string(remote.files["/home/test/first.txt"])
 	secondContent := string(remote.files["/home/test/second.txt"])
 	nestedContent := string(remote.files["/home/test/bundle/nested/data.bin"])
+	otherContent := string(remote.files["/home/test/项目 B/other.txt"])
 	remote.mu.Unlock()
 	if firstContent != "first" || secondContent != "second" || nestedContent != "nested" {
 		t.Fatalf("uploaded contents = %q, %q, %q", firstContent, secondContent, nestedContent)
+	}
+	if otherContent != "second folder" {
+		t.Fatalf("second folder content = %q", otherContent)
+	}
+}
+
+func TestSFTPUploadKeepsAnErrorWhenAnotherFolderIsQueued(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	view.adoptSFTPFilenameEncoding("GBK")
+	dir := t.TempDir()
+	paths := []string{filepath.Join(dir, "📁"), filepath.Join(dir, "docs-batch")}
+	for _, name := range paths {
+		if err := os.Mkdir(name, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.options.OpenDirectories = func(app.OpenDirectoryOptions) ([]string, error) { return paths, nil }
+	state.Click(hitSFTPUploadDirectory)
+	if len(view.transfers) != 1 || !strings.Contains(view.errorText, "📁") {
+		t.Fatalf("queued %d transfers, error = %q", len(view.transfers), view.errorText)
 	}
 }
 
@@ -1200,7 +1267,7 @@ func TestSFTPMultiDeleteStopsAfterFailureAndRefreshes(t *testing.T) {
 	remote.mu.Unlock()
 	state.Click(hitSFTPDialogSubmit)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && view.dialog == sftpDialogNone && len(view.deleteRemaining) == 0 && sftpRowIndexOrNegative(view, "notes.txt") >= 0
+		return !view.busy && !view.deletingRemote() && view.dialog == sftpDialogNone && len(view.deleteRemaining) == 0 && sftpRowIndexOrNegative(view, "notes.txt") >= 0
 	})
 	remote.mu.Lock()
 	_, untouched := remote.files["/home/test/notes.txt"]
@@ -1394,24 +1461,30 @@ func TestSFTPSaveCancelDoesNotTransfer(t *testing.T) {
 	}
 }
 
-func TestLeavingSFTPStopsItsWorker(t *testing.T) {
+// Leaving the terminal for another page suspends the panel's worker: the
+// connection and its subsystem go, the view and its listing stay for the
+// return.
+func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
+	view := session.files
 	worker := session.files.worker
 	state.Click(hitHosts)
-	if session.files != nil {
-		t.Fatal("SFTP page stayed attached")
+	if session.files != view {
+		t.Fatal("SFTP page dropped the panel's view")
+	}
+	if view.worker != nil {
+		t.Fatal("SFTP worker stayed attached")
 	}
 	select {
 	case <-worker.Done():
 	case <-time.After(time.Second):
 		t.Fatal("SFTP worker did not stop")
 	}
-	remote.mu.Lock()
-	closed := remote.closed
-	remote.mu.Unlock()
-	if !closed {
-		t.Fatal("SFTP subsystem stayed open")
-	}
+	waitFor(t, state, func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return remote.closed
+	})
 }
 
 func TestSFTPSteadyStatePaintDoesNotAllocate(t *testing.T) {

@@ -280,6 +280,7 @@ func (center *transferCenter) moreThanOneServer() bool {
 }
 
 func (center *transferCenter) rebuildRows() {
+	defer center.locateFolder()
 	center.rows = center.rows[:0]
 	// With every server in view, name each one inside a section: the history of
 	// two servers otherwise reads as one list and the reader cannot tell whose

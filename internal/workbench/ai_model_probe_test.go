@@ -1,11 +1,15 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/ai/gate"
+	"motty/internal/ai/llm"
 	"motty/internal/ai/probe"
 	"motty/internal/ai/store"
 )
@@ -106,6 +110,51 @@ func TestAIModelProbeAllAndCancel(t *testing.T) {
 	state.Click(hitAISetModelProbeAll)
 	if state.ai.cfg.probeCancel != nil {
 		t.Fatal("expected probeCancel to be cleared after cancel")
+	}
+}
+
+type codexBatchProbeClient struct{ *lister }
+
+// RunSession produces a reply without launching a real CLI or spending quota.
+func (*codexBatchProbeClient) RunSession(_ context.Context, _ llm.Request, _ func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
+	emit(llm.Event{Kind: llm.EventText, Text: "OK"})
+	return nil
+}
+
+// TestCodexProbeAll runs the model settings action through the native session path.
+func TestCodexProbeAll(t *testing.T) {
+	client := &codexBatchProbeClient{newLister()}
+	world := newSettingsWorldWith(t, client.lister, func(options *Options) {
+		options.AIProvider = func(store.Provider) llm.Provider { return client }
+	})
+	state := world.state
+	db := world.db(t)
+	provider := store.Provider{ID: "codex", Name: "Codex CLI", Kind: store.KindCodexCLI, Enabled: true}
+	if err := db.SaveProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	models := []store.Model{
+		{ProviderID: provider.ID, Name: "default", Enabled: true},
+		{ProviderID: provider.ID, Name: "codex-model", Enabled: true, Discovered: true},
+	}
+	if err := db.SaveModels(provider.ID, models); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.ai.cfg.selected = provider.ID
+	canvas, _ := world.paint()
+	if !slices.ContainsFunc(canvas.Hits(), func(hit gfx.Hit) bool { return hit.ID == hitAISetModelProbeAll }) {
+		t.Fatal("expected a Probe all button for Codex")
+	}
+	state.Click(hitAISetModelProbeAll)
+	if state.ai.cfg.dialog != aiDialogProbe || state.aiProbeConcurrency() != 1 {
+		t.Fatal("expected the Codex probe dialog with single-worker default")
+	}
+	state.Click(hitAISetProbeStart)
+	pumpSettings(t, state, "Codex batch probe results", func() bool { return state.ai.cfg.probeCancel == nil })
+	_, available, failed, _ := state.aiModelCounts(provider.ID)
+	if available != len(models) || failed != 0 {
+		t.Fatalf("Codex batch probe got %d available, %d failed", available, failed)
 	}
 }
 

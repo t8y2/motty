@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -28,6 +29,39 @@ func savePasteScreenshot(t *testing.T, preview *headless.Session, name string) {
 	}
 	if err := preview.Screenshot(filepath.Join(dir, name+".png")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPasteLineDelayQueueStaysWithTheOriginalTab(t *testing.T) {
+	state, first, second, view := openTwoLiveTabSession(t)
+	state.pasteLineDelayMS = 1000
+	now := time.Duration(0)
+	state.options.Now = func() time.Duration { return now }
+	session := &state.sessions[1] // The second tab is active.
+	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "one\ntwo\nthree"})
+	state.Click(hitPasteReviewLines)
+	firstTab := state.deck.Workspaces(nil)[0].ID
+	x, y := tabHitCenter(t, view, hitTabList.At(int(firstTab)))
+	if err := view.Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if state.activeSessionID != state.sessions[0].ID {
+		t.Fatal("the first tab did not become active")
+	}
+	state.pasteLineDelayMS = 25 // Subsequent pastes get the new preference.
+	for _, sample := range []struct {
+		at   time.Duration
+		want string
+	}{
+		{time.Second, "one\rtwo\r"},
+		{time.Second + 25*time.Millisecond, "one\rtwo\r"},
+		{2 * time.Second, "one\rtwo\rthree\r"},
+	} {
+		now = sample.at
+		state.Wake()
+		if first.typed() != "" || second.typed() != sample.want {
+			t.Fatalf("at %s first tab received %q, second received %q, want only %q on second", now, first.typed(), second.typed(), sample.want)
+		}
 	}
 }
 
@@ -138,7 +172,7 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 		state.options.ClipboardText = func() (string, error) { return "one\ntwo", nil }
 		var invalidator app.Invalidator
 		var nativeInput app.TextInput
-		preview, err := headless.Open(app.Config{Title: "Paste review", Width: 900, Height: 700, Tree: Tree(), Paint: state.Paint,
+		preview, err := headless.Open(state.WindowConfig(app.Config{Title: "Paste review", Width: 900, Height: 700, Tree: Tree(), Paint: state.Paint,
 			TextInput: func(context app.TextInputContext) *app.TextInput {
 				if context.Terminal {
 					return state.TerminalInput(context)
@@ -150,7 +184,7 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 				nativeInput = app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
 				return &nativeInput
 			},
-			OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, Invalidator: &invalidator}, nil, headless.Options{})
+			OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize, Invalidator: &invalidator}), nil, headless.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,6 +215,33 @@ func TestPasteReviewHeadlessEnterConfirms(t *testing.T) {
 		}
 		if state.modal != modalNone || shell.typed() != "" {
 			t.Fatalf("Escape: modal %v, sent %q", state.modal, shell.typed())
+		}
+	})
+	t.Run("Arrows choose a footer action before Enter", func(t *testing.T) {
+		state, preview, shell := open(t)
+		for _, step := range []struct {
+			key  gfx.Key
+			want gfx.ID
+		}{
+			{gfx.KeyLeft, hitPasteReviewLines},
+			{gfx.KeyLeft, hitPasteReviewCancel},
+			{gfx.KeyLeft, hitPasteReviewWhole},
+			{gfx.KeyRight, hitPasteReviewCancel},
+			{gfx.KeyEnd, hitPasteReviewWhole},
+			{gfx.KeyHome, hitPasteReviewCancel},
+		} {
+			if err := preview.Driver().Key(step.key, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := preview.Snapshot().Focused; got != step.want {
+				t.Fatalf("after %v: focus = %v, want %v", step.key, got, step.want)
+			}
+		}
+		if err := preview.Driver().Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if state.modal != modalNone || shell.typed() != "" {
+			t.Fatalf("Enter on Cancel: modal %v, sent %q", state.modal, shell.typed())
 		}
 	})
 	t.Run("Enter in the preview edits", func(t *testing.T) {

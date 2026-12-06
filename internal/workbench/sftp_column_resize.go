@@ -1,13 +1,12 @@
 package workbench
 
 import (
+	"math"
+
 	"github.com/vivaui/viva/gfx"
 )
 
-// The file lists' columns: the name takes the room left, and the size and
-// modification time have widths the user may drag. The dividers are a Viva
-// ColumnResize; this file keeps the state shared by both lists and fits a
-// column to its content on a double click.
+// The file lists share widths by column key. The name fills the remaining space.
 const (
 	sftpColumnMinName     = float32(120)
 	sftpColumnMinSize     = float32(54)
@@ -16,7 +15,7 @@ const (
 	sftpColumnNameGap     = float32(8)
 )
 
-var sftpColumnMinimums = [...]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified}
+var sftpColumnMinimums = [sftpColumnCount]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified, 56, 56, 56}
 
 var sftpColumnResizeHits = tree.Feature("sftp-column-resize")
 
@@ -25,109 +24,153 @@ var (
 	sftpWindowColumnDividers  = tree.Sub(sftpColumnResizeHits, tree.Name("window-divider"))
 )
 
-// sftpColumnMetrics is the three widths an SFTP list paints, in pixels.
-type sftpColumnMetrics struct {
-	name, size, modified float32
+// measureSFTPColumnText records what the modification time needs at the
+// window's current interface font and text size. The column used to be sized
+// for one font's metrics; a wider font or a larger interface text size then cut
+// the last digits off. The sample uses the layout the rows are formatted with,
+// so the measurement and the painted text cannot drift apart.
+func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
+	state.sftpColumnModifiedText = canvas.TextWidth(sftpModifiedLayout, metrics.FontSizeS)
+	state.sftpColumnShortText = canvas.TextWidth(sftpModifiedLayout[5:], metrics.FontSizeS)
 }
 
-// sftpColumnResizeAvailable reports whether both fixed columns are on. A list
-// that hides one keeps its old width-based layout, where there is no boundary
-// for both dividers to sit on.
+// Column widths are indexed by column key. The display order is a separate preference.
+type sftpColumnMetrics [sftpColumnCount]float32
+
 func (state *State) sftpColumnResizeAvailable() bool {
-	return state.sftpColumns.enabled(sftpColumnSize) && state.sftpColumns.enabled(sftpColumnModified)
-}
-
-// sftpColumnMetrics resolves the widths for a list whose columns occupy area.
-// Until the user drags one, the widths follow the room the list has; after
-// that they are the chosen ones, clamped so the name keeps its minimum.
-func (state *State) sftpColumnMetrics(area, gap float32) sftpColumnMetrics {
-	if !state.sftpColumnWidthsChosen {
-		state.sftpColumnSizeWidth, state.sftpColumnModifiedWidth = sftpColumnWidths(area)
-	}
-	size := max(state.sftpColumnSizeWidth, sftpColumnMinSize)
-	modified := max(state.sftpColumnModifiedWidth, sftpColumnMinModified)
-	name := area - size - modified - 2*gap
-	if name < sftpColumnMinName {
-		need := sftpColumnMinName - name
-		take := min(need, size-sftpColumnMinSize)
-		size -= take
-		need -= take
-		if need > 0 {
-			modified -= min(need, modified-sftpColumnMinModified)
+	// Size or date alone uses the file lists' compact layout. Ownership and
+	// permissions can be resized even when they are the only optional column.
+	for _, entry := range state.sftpColumns.entries {
+		if entry.Enabled && entry.Key >= sftpColumnOwner {
+			return true
 		}
-		name = area - size - modified - 2*gap
 	}
-	return sftpColumnMetrics{name: max(name, 0), size: size, modified: modified}
+	return state.sftpColumns.visibleOptional() >= 2
 }
 
-// applySFTPColumnFit gives the left column of a divider the width its content
-// needs, taking the difference from the column beside it.
-func (state *State) applySFTPColumnFit(metrics sftpColumnMetrics, divider int, fit float32) sftpColumnMetrics {
-	switch divider {
-	case 0:
-		total := metrics.name + metrics.size
-		name := min(max(fit, sftpColumnMinName), total-sftpColumnMinSize)
-		metrics.name, metrics.size = name, total-name
-	case 1:
-		total := metrics.size + metrics.modified
-		size := min(max(fit, sftpColumnMinSize), total-sftpColumnMinModified)
-		metrics.size, metrics.modified = size, total-size
-	default:
-		return metrics
+func (prefs sftpColumnPreferences) visibleKeys() (keys [sftpColumnCount]sftpColumnKey, count int) {
+	for _, entry := range prefs.entries {
+		if entry.Enabled {
+			keys[count] = entry.Key
+			count++
+		}
 	}
-	state.sftpColumnSizeWidth = metrics.size
-	state.sftpColumnModifiedWidth = metrics.modified
+	return
+}
+
+// The name takes the space left by the visible columns. When the visible
+// columns do not fit in a narrow pane, keep readable widths and let the list
+// scroll sideways instead of crushing the columns into ellipses.
+func (state *State) sftpColumnMetrics(area, gap float32) sftpColumnMetrics {
+	size, modified := state.sftpColumnWidths(area)
+	widths := sftpColumnMetrics{0, size, modified, 74, 74, 88}
+	keys, count := state.sftpColumns.visibleKeys()
+	space := max(0, area-float32(count-1)*gap)
+	name := space
+	for _, key := range keys[1:count] {
+		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
+			widths[key] = state.sftpColumnDraggedWidths[key]
+		}
+		name -= widths[key]
+	}
+	if name < sftpColumnMinName {
+		// Only contract unchosen optional columns toward their minimums when
+		// that is enough to avoid horizontal scrolling altogether. Once the
+		// columns overflow anyway, preserve their readable widths.
+		if !state.sftpColumnWidthsChosen {
+			slack := float32(0)
+			for _, key := range keys[1:count] {
+				slack += max(widths[key]-sftpColumnMinimums[key], 0)
+			}
+			if name+slack >= sftpColumnMinName {
+				for _, key := range keys[1:count] {
+					take := min(max(sftpColumnMinName-name, 0), max(widths[key]-sftpColumnMinimums[key], 0))
+					widths[key] -= take
+					name += take
+				}
+			}
+		}
+		if area > 0 && name < sftpColumnMinName {
+			name = sftpColumnMinName
+		}
+	}
+	widths[sftpColumnName] = max(0, name)
+	if !state.sftpColumnWidthsChosen {
+		state.sftpColumnDraggedWidths = widths
+	}
+	return widths
+}
+
+func (state *State) sftpColumnTotalWidth(widths sftpColumnMetrics, gap float32) float32 {
+	keys, count := state.sftpColumns.visibleKeys()
+	if count == 0 {
+		return 0
+	}
+	total := float32(count-1) * gap
+	for _, key := range keys[:count] {
+		total += widths[key]
+	}
+	return total
+}
+
+func snapSFTPScroll(offset float32) float32 {
+	return float32(math.Round(float64(offset)))
+}
+
+// A divider belongs to adjacent visible columns, including after reordering.
+func (state *State) applySFTPColumnFit(widths sftpColumnMetrics, divider int, fit float32) sftpColumnMetrics {
+	keys, count := state.sftpColumns.visibleKeys()
+	if divider < 0 || divider+1 >= count {
+		return widths
+	}
+	left, right := keys[divider], keys[divider+1]
+	total := widths[left] + widths[right]
+	// In a narrow pane the columns may already be below their preferred minimum.
+	low := min(widths[left], sftpColumnMinimums[left])
+	high := total - min(widths[right], sftpColumnMinimums[right])
+	widths[left] = min(max(fit, low), high)
+	widths[right] = total - widths[left]
+	state.sftpColumnDraggedWidths[left], state.sftpColumnDraggedWidths[right] = widths[left], widths[right]
 	state.sftpColumnWidthsChosen = true
-	return metrics
+	return widths
 }
 
-// resizeSFTPColumns applies a pointer position to one divider. The widths are
-// resolved from area, so the drag uses the geometry the last paint showed even
-// when a pointer arrives before the next frame.
 func (state *State) resizeSFTPColumns(divider int, x float32, area gfx.Rect, gap float32) bool {
-	if divider < 0 || divider > 1 || area.Width <= 0 {
+	keys, count := state.sftpColumns.visibleKeys()
+	if divider < 0 || divider+1 >= count || area.Width <= 0 {
 		return false
 	}
-	metrics := state.sftpColumnMetrics(area.Width, gap)
-	widths := [3]float32{metrics.name, metrics.size, metrics.modified}
-	left, right, ok := sftpColumnPairEdit(area, widths, gap, divider, x)
-	if !ok {
-		return false
+	widths := state.sftpColumnMetrics(area.Width, gap)
+	start := area.X + gap/2
+	for _, key := range keys[:divider] {
+		start += widths[key] + gap
 	}
-	if divider == 0 {
-		state.sftpColumnSizeWidth = right
-	} else {
-		state.sftpColumnSizeWidth = left
-		state.sftpColumnModifiedWidth = right
-	}
-	state.sftpColumnWidthsChosen = true
+	state.applySFTPColumnFit(widths, divider, x-start)
 	return true
 }
 
-// sftpColumnFitWidth is what a double click on a divider measures: the widest
-// name or size among the rows on screen, plus the icon and gaps the column
-// spends before its text.
 func (state *State) sftpColumnFitWidth(folder *sftpFolder, canvas *gfx.Canvas, divider int) float32 {
-	// Fit the rows at the top of the folder, where a long name is what the
-	// column has to show; measuring every row of a huge listing would make the
-	// click wait on the whole folder.
-	rows := folder.shownRows()
-	end := min(len(rows), 1000)
+	keys, count := state.sftpColumns.visibleKeys()
+	if divider < 0 || divider+1 >= count {
+		return 0
+	}
+	key := keys[divider]
 	longest := float32(0)
-	for index := 0; index < end; index++ {
-		row := rows[index]
-		if divider == 0 {
-			name := row.cells[1]
+	rows := folder.shownRows()
+	for index := range min(len(rows), 1000) {
+		row := &rows[index]
+		if key == sftpColumnName {
+			name := row.filenameLabel()
 			if row.entry.IsLink() && row.entry.LinkTarget != "" {
 				name += " → " + row.entry.LinkTarget
 			}
 			longest = max(longest, canvas.TextWidth(name, metrics.FontSizeM))
-			continue
+		} else {
+			longest = max(longest, canvas.TextWidth(row.columnText(key), metrics.FontSizeS))
 		}
-		longest = max(longest, canvas.TextWidth(row.cells[2], metrics.FontSizeS))
 	}
-	if divider == 0 {
-		return longest + sftpColumnIconWidth + sftpColumnNameGap
+	if key == sftpColumnName {
+		longest += sftpColumnIconWidth
 	}
 	return longest + sftpColumnNameGap
 }
@@ -145,88 +188,37 @@ func (state *State) pendingSFTPColumnMetrics(view *sftpView, folder *sftpFolder,
 	return metrics
 }
 
-// paintSFTPColumnResize paints the dividers and their hit strips over the
-// header, and returns the geometry through the caller's slices.
-func paintSFTPColumnResize(canvas *gfx.Canvas, theme gfx.Theme, area gfx.Rect, widths [3]float32, gap float32, ids [2]gfx.ID, label string, columns, dividers, hits []gfx.Rect) {
-	values := [3]float32{widths[0], widths[1], widths[2]}
-	if len(columns) > 2 {
-		for index := range 3 {
-			columns[index] = gfx.Rect{
-				X: sftpColumnLeft(area, values, gap, index), Y: area.Y,
-				Width: sftpColumnWidth(values, index), Height: area.Height,
-			}
-		}
+// paintSFTPColumnResize places a drag handle between adjacent visible header cells.
+// clip bounds the visible header strip so scrolled-out dividers neither paint
+// nor claim hits outside the panel.
+func (state *State) paintSFTPColumnResize(canvas *gfx.Canvas, area, clip gfx.Rect, widths sftpColumnMetrics, gap float32, scope gfx.Scope, offset int) {
+	keys, count := state.sftpColumns.visibleKeys()
+	if clip.Width > 0 && clip.Height > 0 {
+		canvas.Clip(gfx.Rect{X: clip.X, Y: clip.Y - 1, Width: clip.Width, Height: clip.Height + 2})
+		defer canvas.Unclip()
 	}
-	const hitSize = float32(4)
-	for index := range 2 {
-		x := sftpColumnLeft(area, values, gap, index) + sftpColumnWidth(values, index) + gap/2
-		if len(dividers) > index {
-			dividers[index] = gfx.Rect{X: x, Y: area.Y, Width: 1, Height: area.Height}
-		}
-		if len(hits) > index {
-			hits[index] = gfx.Rect{X: x - (hitSize-1)/2, Y: area.Y, Width: hitSize, Height: area.Height}
-		}
-		if dividers[index].Width <= 0 || dividers[index].Height <= 0 {
-			continue
-		}
-		canvas.Fill(dividers[index], theme.Border)
-		id := ids[index]
-		if id.IsZero() {
-			continue
-		}
-		line := theme.Ring
-		switch {
-		case canvas.Pressed() == id:
-			line = theme.Primary
-		case canvas.Hovered() != id:
-			line = gfx.Color{}
-		}
-		if line.Alpha != 0 {
-			// The hovered or pressed line grows a pixel above and below, as the
-			// painted ColumnResize did.
-			divider := dividers[index]
-			canvas.Rounded(gfx.Rect{X: divider.X - 1, Y: divider.Y - 1, Width: 3, Height: divider.Height + 2}, 1, line)
-		}
-		canvas.HitWithOptions(id, hits[index], label, gfx.HitOptions{
-			Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal, SkipFocus: true,
-		})
-	}
-}
-
-// sftpColumnWidth is one column's width, at least its minimum.
-func sftpColumnWidth(widths [3]float32, index int) float32 {
-	return max(widths[index], sftpColumnMinimums[index])
-}
-
-// sftpColumnLeft is where a column starts in area.
-func sftpColumnLeft(area gfx.Rect, widths [3]float32, gap float32, index int) float32 {
 	x := area.X
-	for at := 0; at < index && at < len(widths); at++ {
-		x += sftpColumnWidth(widths, at) + gap
-	}
-	return x
-}
-
-// sftpColumnPairEdit maps a pointer position to the widths of the two columns
-// either side of divider. Their sum does not change, and neither goes below its
-// minimum.
-func sftpColumnPairEdit(area gfx.Rect, widths [3]float32, gap float32, divider int, x float32) (left, right float32, ok bool) {
-	if divider < 0 || divider+1 >= len(widths) {
-		return 0, 0, false
-	}
-	total := sftpColumnWidth(widths, divider) + sftpColumnWidth(widths, divider+1)
-	left = x - sftpColumnLeft(area, widths, gap, divider) - gap/2
-	low, high := sftpColumnMinimums[divider], sftpColumnMinimums[divider+1]
-	if low+high > total {
-		if low+high <= 0 {
-			left = total / 2
-		} else {
-			left = total * low / (low + high)
+	theme := state.Theme()
+	for divider, key := range keys[:count-1] {
+		x += widths[key] + gap/2
+		if clip.Width <= 0 || (x+2.5 > clip.X && x-1.5 < clip.X+clip.Width) {
+			rect := gfx.Rect{X: x, Y: area.Y, Width: 1, Height: area.Height}
+			id := scope.At(offset + divider)
+			canvas.Fill(rect, theme.Border)
+			if canvas.Pressed() == id || canvas.Hovered() == id {
+				line := theme.Ring
+				if canvas.Pressed() == id {
+					line = theme.Primary
+				}
+				canvas.Rounded(gfx.Rect{X: x - 1, Y: area.Y - 1, Width: 3, Height: area.Height + 2}, 1, line)
+			}
+			rect.X, rect.Width = x-1.5, 4
+			canvas.HitWithOptions(id, rect, state.messages.Tools.FilesResizeColumn, gfx.HitOptions{
+				Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal, SkipFocus: true,
+			})
 		}
-	} else {
-		left = min(max(left, low), total-high)
+		x += gap / 2
 	}
-	return left, total - left, true
 }
 
 // sftpColumnPointer handles the docked file panel's column dividers. It runs
@@ -259,7 +251,7 @@ func (state *State) sftpColumnPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		return gfx.EventResult{}, false
 	}
 	column, ok := event.Target.In(hitSFTPPanelColumnDivider)
-	if !ok || column > 1 {
+	if !ok || column >= state.sftpColumns.visibleOptional() {
 		return gfx.EventResult{}, false
 	}
 	if event.ClickCount >= 2 {
@@ -271,16 +263,12 @@ func (state *State) sftpColumnPointer(event gfx.PointerEvent) (gfx.EventResult, 
 }
 
 // paintColumnDividers draws one pane's column dividers over its header.
-func (w *sftpWindow) paintColumnDividers(canvas *gfx.Canvas, side int) {
+func (w *sftpWindow) paintColumnDividers(canvas *gfx.Canvas, side int, clip gfx.Rect) {
 	area := w.ui.columnArea[side]
 	if area.Width <= 0 {
 		return
 	}
-	ids := [2]gfx.ID{sftpWindowColumnDividers.At(side * 2), sftpWindowColumnDividers.At(side*2 + 1)}
-	var columns [3]gfx.Rect
-	var dividers, hits [2]gfx.Rect
-	paintSFTPColumnResize(canvas, w.owner.Theme(), area, w.ui.columnWidths[side], sftpColumnNameGap, ids,
-		w.owner.messages.Tools.FilesResizeColumn, columns[:], dividers[:], hits[:])
+	w.owner.paintSFTPColumnResize(canvas, area, clip, w.ui.columnWidths[side], sftpColumnNameGap, sftpWindowColumnDividers, side*int(sftpColumnCount-1))
 }
 
 // columnResizePointer handles the dual-pane window's column dividers, one side
@@ -308,11 +296,11 @@ func (w *sftpWindow) columnResizePointer(event gfx.PointerEvent) (gfx.EventResul
 		return gfx.EventResult{}, false
 	}
 	index, ok := event.Target.In(sftpWindowColumnDividers)
-	if !ok || index >= 4 {
+	if !ok || index >= 2*int(sftpColumnCount-1) {
 		return gfx.EventResult{}, false
 	}
-	side, divider := index/2, index%2
-	if w.ui.columnArea[side].Width <= 0 {
+	side, divider := index/int(sftpColumnCount-1), index%int(sftpColumnCount-1)
+	if divider >= w.owner.sftpColumns.visibleOptional() || w.ui.columnArea[side].Width <= 0 {
 		return gfx.EventResult{}, false
 	}
 	if event.ClickCount >= 2 {

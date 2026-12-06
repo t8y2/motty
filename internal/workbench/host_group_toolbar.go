@@ -10,7 +10,7 @@ func (state *State) hostGroupsExpansionActions() (expand, collapse bool) {
 	// The group headers of the list and grid are the only place the controls
 	// act in those views, so a flat list or a leaf filter offers nothing. The
 	// tree view always has its groups to open and close.
-	if !state.hostSide.visible && (state.hostFilterOn || state.hostsFlat()) {
+	if state.hostSearchType != connectionAll || !state.hostSide.visible && (state.hostFilterOn || state.hostsFlat()) {
 		return false, false
 	}
 	for _, group := range state.hostGroups {

@@ -20,6 +20,7 @@ const (
 	shortcutNewWindow
 	shortcutFind
 	shortcutCopy
+	shortcutCut
 	shortcutPaste
 	shortcutNewTab
 	shortcutDuplicateTab
@@ -52,6 +53,7 @@ const (
 	shortcutBroadcast
 	shortcutBroadcastAll
 	shortcutAppLock
+	shortcutSelectAll
 	shortcutActionCount
 )
 
@@ -84,6 +86,8 @@ var (
 	paneSplitChords   = defaultPaneSplitChords
 	broadcastChord    = defaultBroadcastChord
 	broadcastAllChord = defaultBroadcastAllChord
+	selectAllChord    = defaultSelectAllChord
+	assistantChord    = defaultAssistantChord
 )
 
 func defaultShortcuts() shortcutMap {
@@ -93,6 +97,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutNewWindow, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'n'})
 	shortcuts.chords.Set(shortcutFind, keymap.Chord{Modifiers: primary, Char: 'f'})
 	shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: primary, Char: 'c'})
+	shortcuts.chords.Set(shortcutCut, keymap.Chord{Modifiers: primary, Char: 'x'})
 	shortcuts.chords.Set(shortcutPaste, keymap.Chord{Modifiers: primary, Char: 'v'})
 	shortcuts.chords.Set(shortcutNewTab, keymap.Chord{Modifiers: primary, Char: 't'})
 	// Ctrl+Shift+D is the split default on Windows and Linux, and
@@ -119,7 +124,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutPaneClose, keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'w'})
 	shortcuts.chords.Set(shortcutFilesPath, keymap.Chord{Modifiers: primary, Char: 'l'})
 	shortcuts.chords.Set(shortcutSFTP, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 's'})
-	shortcuts.chords.Set(shortcutAssistant, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'a'})
+	shortcuts.chords.Set(shortcutAssistant, assistantChord())
 	shortcuts.chords.Set(shortcutHostsPanel, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'b'})
 	shortcuts.chords.Set(shortcutZoomIn, keymap.Chord{Modifiers: primary, Char: '='})
 	shortcuts.chords.Set(shortcutZoomOut, keymap.Chord{Modifiers: primary, Char: '-'})
@@ -136,6 +141,7 @@ func defaultShortcuts() shortcutMap {
 	shortcuts.chords.Set(shortcutBroadcast, broadcastChord())
 	shortcuts.chords.Set(shortcutBroadcastAll, broadcastAllChord())
 	shortcuts.chords.Set(shortcutAppLock, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'l'})
+	shortcuts.chords.Set(shortcutSelectAll, selectAllChord())
 	shortcuts.refreshLabels()
 	return shortcuts
 }
@@ -144,7 +150,7 @@ func defaultShortcuts() shortcutMap {
 // ships. Each device records the generation its table was last reconciled
 // against, so a default a later build changed is replaced once rather than on
 // every start.
-const shortcutDefaultsGeneration = 1
+const shortcutDefaultsGeneration = 2
 
 // legacyPaneSplitChords are the split defaults builds before generation 1
 // shipped. On macOS Command+Alt+H is the menu bar's Hide Others, which an
@@ -153,6 +159,13 @@ func legacyPaneSplitChords() (horizontal, vertical keymap.Chord) {
 	primary := primaryModifier
 	return keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'h'},
 		keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'v'}
+}
+
+// legacyAssistantChord is the Assistant default builds before generation 2
+// shipped. Control+Shift+A is Select All in Windows Terminal and GNOME Terminal,
+// so on Windows and Linux Select All takes it and the Assistant moves.
+func legacyAssistantChord() keymap.Chord {
+	return keymap.Chord{Modifiers: primaryModifier | gfx.ModifierShift, Char: 'a'}
 }
 
 // migrateChangedDefaults replaces the default chords a later generation changed
@@ -169,6 +182,7 @@ func (shortcuts *shortcutMap) migrateChangedDefaults(taken func(keymap.Chord) bo
 	}{
 		{shortcutPaneSplitHorizontal, previousHorizontal, horizontal},
 		{shortcutPaneSplitVertical, previousVertical, vertical},
+		{shortcutAssistant, legacyAssistantChord(), assistantChord()},
 	} {
 		if shortcuts.chords.Chord(change.action) != change.was {
 			continue
@@ -177,6 +191,14 @@ func (shortcuts *shortcutMap) migrateChangedDefaults(taken func(keymap.Chord) bo
 			continue
 		}
 		shortcuts.bind(change.action, change.now)
+	}
+	// Select All arrived with generation 2 and could not take its default while
+	// an older table still held the chord for the Assistant, so it is given
+	// once that chord has moved.
+	if !shortcuts.chords.Chord(shortcutSelectAll).Valid() {
+		if now := selectAllChord(); taken == nil || !taken(now) {
+			shortcuts.bind(shortcutSelectAll, now)
+		}
 	}
 }
 
@@ -221,14 +243,14 @@ func labelFor(action shortcutAction, chord keymap.Chord) string {
 	return chordLabel(chord)
 }
 
-// validForSnippet is Valid with one more rule. Control alone is how a terminal
-// reads its own keys (Ctrl+R searches history, Ctrl+D ends input), so where
-// Command is not the modifier a snippet chord needs Shift or Alt as well.
+// validForSnippet is Valid with one more rule: a snippet shortcut needs a
+// modifier, because a bare character would replace typing in the terminal.
+// Control, Alt and Command all qualify. Which of those keys a shell also reads
+// is the user's call: the editor warns when the chord is one the terminal would
+// otherwise receive, rather than refusing it.
 func validForSnippet(chord keymap.Chord) bool {
-	printable := chord.Char >= 'a' && chord.Char <= 'z' || chord.Char >= '0' && chord.Char <= '9' || chord.Char == '=' || chord.Char == '-'
-	return chord.Valid() && printable && chord.Key == gfx.KeyUnknown &&
-		chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 &&
-		chord.Modifiers&(gfx.ModifierMeta|gfx.ModifierShift|gfx.ModifierAlt) != 0
+	return chord.Valid() && chord.Key == gfx.KeyUnknown &&
+		chord.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt|gfx.ModifierMeta) != 0
 }
 
 // validForAcceptSuggestion is Valid with the rule the terminal's key path adds:
@@ -256,6 +278,10 @@ var clipboardAliases = [...]struct {
 }{
 	{keymap.Chord{Modifiers: gfx.ModifierShift, Key: gfx.KeyInsert}, shortcutPaste},
 	{keymap.Chord{Modifiers: gfx.ModifierControl, Key: gfx.KeyInsert}, shortcutCopy},
+	// Shift+Delete is the third of the trio in the text editors that kept it,
+	// where it cuts. The file panel cuts where its copy does, on the rows of
+	// its own list, so the key keeps its meaning everywhere else.
+	{keymap.Chord{Modifiers: gfx.ModifierShift, Key: gfx.KeyDelete}, shortcutCut},
 }
 
 // actionFor is the action a chord runs: the one bound to it, or else the
@@ -348,6 +374,14 @@ func (shortcuts *shortcutMap) anyBound() bool {
 	return false
 }
 
+// clipboard reports whether the action moves files, so a surface that edits
+// text of its own keeps the key for itself everywhere the trio does not act on
+// rows: the file panels own copy, cut and paste; the notes tree only borrows
+// them for its own selections.
+func (action shortcutAction) clipboard() bool {
+	return action == shortcutCopy || action == shortcutCut || action == shortcutPaste
+}
+
 func (action shortcutAction) String() string {
 	switch action {
 	case shortcutCommandPalette:
@@ -358,6 +392,8 @@ func (action shortcutAction) String() string {
 		return "find"
 	case shortcutCopy:
 		return "copy"
+	case shortcutCut:
+		return "cut"
 	case shortcutPaste:
 		return "paste"
 	case shortcutNewTab:
@@ -422,6 +458,8 @@ func (action shortcutAction) String() string {
 		return "broadcast_input_all"
 	case shortcutAppLock:
 		return "lock_application"
+	case shortcutSelectAll:
+		return "select_all"
 	default:
 		return ""
 	}
@@ -556,6 +594,11 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
+	if !action.globalInTerminal() && state.terminalTakesShortcuts(event.Target) {
+		// Decline both the press and the release. The focused terminal encodes
+		// them according to the shell's keyboard protocol.
+		return gfx.EventResult{}
+	}
 	// The accept-suggestion key is terminal input, not an application action:
 	// the terminal's own key path matches it against a live suggestion, and
 	// every other context keeps the key. Returning unhandled here leaves text
@@ -567,26 +610,19 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// close-tab binding. Decline both the press and the release before shortcut
 	// routing consumes them; terminalKey encodes the program's keyboard mode.
 	if chord.Modifiers == gfx.ModifierControl && chord.Char == 'w' &&
-		action == shortcutCloseTab && state.modal == modalNone && state.terminalPage() {
-		_, target, embedded := state.decodePaneHit(event.Target)
-		if !embedded {
-			target = event.Target
-		}
-		session := state.terminalSession(target)
-		if session == nil {
-			session = state.terminalPageSession(target)
-		}
-		if session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended {
-			return gfx.EventResult{}
-		}
+		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
+		return gfx.EventResult{}
 	}
-	if state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "") {
-		if action == shortcutCopy || action == shortcutPaste || action == shortcutNone {
+	if state.notesOverlayOpen() {
+		if action.clipboard() || action == shortcutSelectAll || action == shortcutNone {
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
 	}
 	if event.Release {
+		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
+			return gfx.EventResult{}
+		}
 		// Swallow the release of every press this routing consumed, a snippet
 		// chord included, so a terminal that asked for releases is not sent the
 		// end of a press it never saw.
@@ -648,7 +684,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result := state.notePreviewShortcut(event); result.Handled {
 		return result
 	}
-	if state.noteSidebarVisible() && tree.Within(event.Target.Scope(), notesHits) && event.Target != hitNoteSearch && (action == shortcutPaste || action == shortcutCopy) {
+	if state.noteSidebarVisible() && tree.Within(event.Target.Scope(), notesHits) && event.Target != hitNoteSearch && action.clipboard() {
 		return gfx.EventResult{Handled: true}
 	}
 	if result, handled := state.aiPanelShortcut(event); handled {
@@ -660,13 +696,24 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
 		return result
 	}
+	if action == shortcutSelectAll {
+		return state.runSelectAllShortcut(event)
+	}
+	if action == shortcutCut {
+		// Only file rows cut. Anywhere else the chord belongs to what has the
+		// keyboard: Ctrl+X to nano or readline, Shift+Delete to the shell.
+		return gfx.EventResult{}
+	}
 	if action == shortcutNone {
-		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal {
+		if index := state.snippetFor(chord, -1); index >= 0 && state.activeSection == sectionTerminal && !state.terminalOnly {
 			if !event.Repeat {
 				state.sendSnippet(index)
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
+		return gfx.EventResult{}
+	}
+	if state.terminalOnly && !shortcutInTerminalOnly(action) {
 		return gfx.EventResult{}
 	}
 	if action == shortcutTabNumber {
@@ -708,6 +755,29 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return state.duplicateTerminal(event.Target)
 	}
 	return state.executeShortcut(action)
+}
+
+func (action shortcutAction) globalInTerminal() bool {
+	return action == shortcutCommandPalette || action == shortcutAppLock
+}
+
+func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
+	return state.terminalShortcutPriority && !state.terminalMenu.open && state.openMenuScroll() == nil &&
+		!state.notesOverlayOpen() && state.runningTerminalInput(target)
+}
+
+func (state *State) runningTerminalInput(target gfx.ID) bool {
+	if state.modal != modalNone || !state.terminalPage() || target.IsZero() {
+		return false
+	}
+	if _, local, embedded := state.decodePaneHit(target); embedded {
+		target = local
+	}
+	session := state.terminalSession(target)
+	if session == nil {
+		session = state.terminalPageSession(target)
+	}
+	return session != nil && state.paintsTerminalPane(session) && session.term.shell != nil && !session.term.ended
 }
 
 // shortcutTextInput includes native inputs owned by embedded presenters, whose
@@ -805,10 +875,10 @@ func (state *State) keyShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if _, view := state.focusedDesktop(event.Target); view != nil && !view.released {
 		return gfx.EventResult{}, false
 	}
-	// A terminal owns Command chords: terminalKey drives the tabs and the
-	// program's line edits with them, so the application table does not take
-	// them first.
-	if event.Modifiers&gfx.ModifierMeta != 0 && state.terminalHasMetaChords(event.Target) {
+	// A terminal owns the Command chords nobody bound: terminalKey turns them
+	// into the program's line edits or forwards them. A chord the user bound
+	// belongs to the application table, as any other binding does.
+	if event.Modifiers&gfx.ModifierMeta != 0 && !state.shortcutBound(event) && state.terminalHasMetaChords(event.Target) {
 		return gfx.EventResult{}, false
 	}
 	result := state.shortcut(event, chord)
@@ -842,6 +912,9 @@ func (action shortcutAction) repeats() bool {
 }
 
 func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
+	if state.terminalOnly && !shortcutInTerminalOnly(action) {
+		return gfx.EventResult{}
+	}
 	result := gfx.EventResult{Handled: true, Repaint: true}
 	session, hasSession := state.sessionByIDPointer(state.activeSessionID)
 	switch action {
@@ -854,6 +927,12 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutNewWindow:
 		state.openNewWindow()
 	case shortcutFind:
+		if hasSession && session.desk != nil {
+			if state.desktopHoldsTheKeyboard() && session.desk.isRDP() {
+				session.desk.remoteControlChord('f')
+			}
+			break
+		}
 		if hasSession && session.term != nil {
 			return state.openTerminalFind(session)
 		}
@@ -879,6 +958,9 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutNewTab:
 		state.Click(hitNewTab)
+		if state.terminalOnly {
+			result.Focus = state.activeTerminalFocusHit()
+		}
 	case shortcutDuplicateTab:
 		if state.activeSection == sectionTerminal {
 			if workspace := state.deck.ActiveWorkspace(); workspace != 0 && state.duplicateTab(workspace) {
@@ -966,8 +1048,56 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 		state.toggleBroadcastAll()
+	case shortcutSelectAll:
+		session = state.selectAllTerminalSession(gfx.ID{})
+		if !state.selectAllTerminal(session) {
+			return gfx.EventResult{}
+		}
 	}
 	return result
+}
+
+func (state *State) notesOverlayOpen() bool {
+	return state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "")
+}
+
+// selectAllTerminalSession returns the live terminal eligible for Select All for
+// target, yielding when focus belongs to non-terminal controls or desktops.
+func (state *State) selectAllTerminalSession(target gfx.ID) *Session {
+	if state.activeSection != sectionTerminal || state.modal != modalNone || state.notesOverlayOpen() {
+		return nil
+	}
+	if _, local, embedded := state.decodePaneHit(target); embedded {
+		target = local
+	}
+	if state.shortcutTextInput(target) {
+		return nil
+	}
+	session := state.terminalSession(target)
+	if session == nil {
+		session = state.terminalPageSession(target)
+	}
+	if session == nil && (target.IsZero() || target.Scope() == hitTabList) {
+		session, _ = state.sessionByIDPointer(state.activeSessionID)
+	}
+	if session == nil || session.desk != nil || session.term == nil || session.term.screen == nil {
+		return nil
+	}
+	return session
+}
+
+func (state *State) runSelectAllShortcut(event gfx.KeyEvent) gfx.EventResult {
+	session := state.selectAllTerminalSession(event.Target)
+	if session == nil {
+		return gfx.EventResult{}
+	}
+	if event.Repeat {
+		return gfx.EventResult{Handled: true}
+	}
+	if !state.selectAllTerminal(session) {
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 func encodeTerminalPaste(value string, terminal *terminal) []byte {

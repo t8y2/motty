@@ -18,8 +18,8 @@ func TestSFTPPanelSettingsPersistAndDoNotMoveExistingWorkspace(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	workspace := state.deck.ActiveWorkspace()
 	before, _ := state.deck.Context(workspace)
-	if state.sftpPanelAutoOpen || state.sftpPanelSide != layoutcore.ContextLeft {
-		t.Fatal("legacy settings must default to hidden, left")
+	if state.sftpPanelAutoOpen || !state.panelOnLeft(sidePanelFiles) {
+		t.Fatal("the files panel must default to hidden, at the left beside its tool")
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsFiles)
@@ -28,67 +28,37 @@ func TestSFTPPanelSettingsPersistAndDoNotMoveExistingWorkspace(t *testing.T) {
 	if _, ok := hitByID(&canvas, hitSettingsPanelAutoOpen); !ok {
 		t.Fatal("missing file panel setting", hitSettingsPanelAutoOpen)
 	}
-	for _, side := range []layoutcore.ContextSide{layoutcore.ContextLeft, layoutcore.ContextRight} {
-		if _, ok := settingsChoiceIn(&canvas, state.settingsSFTPPanelPositionLabel(side)); !ok {
-			t.Fatalf("missing file panel position %q", state.settingsSFTPPanelPositionLabel(side))
-		}
-	}
 	state.Click(hitSettingsPanelAutoOpen)
-	left := settingsChoiceHitInRow(t, state, state.messages.Tools.FilesPanelPosition, state.settingsSFTPPanelPositionLabel(layoutcore.ContextLeft))
-	right := settingsChoiceHitInRow(t, state, state.messages.Tools.FilesPanelPosition, state.settingsSFTPPanelPositionLabel(layoutcore.ContextRight))
-	result := windowKeyRoutes(state, gfx.KeyEvent{Target: left.ID, Key: gfx.KeyRight})
-	if !result.Handled || result.Focus != right.ID || result.Activate != right.ID {
-		t.Fatal("panel position does not support arrow-key selection")
-	}
-	var rove gfx.Canvas
-	rove.BeginEventPass(result.Activate, gfx.ClickInfo{})
-	state.Paint(&rove, gfx.Size{Width: 1400, Height: 1100})
-	rove.EndEventPass()
-	if state.sftpPanelSide != layoutcore.ContextRight {
-		t.Fatal("the arrow key did not select the right panel")
-	}
-	clickSettingsChoice(t, state, state.settingsSFTPPanelPositionLabel(layoutcore.ContextRight))
 	if current, _ := state.deck.Context(workspace); current != before {
 		t.Fatal("editing defaults moved an existing workspace")
 	}
 	saved, _, err := loadState(state.options.StatePath)
-	if err != nil || !saved.SFTPPanelAutoOpen || saved.SFTPPanelSide != "right" {
+	if err != nil || !saved.SFTPPanelAutoOpen {
 		t.Fatalf("panel settings were not saved: %+v, %v", saved, err)
 	}
 	restored := newTestState(t, state.options)
 	context, _ := restored.deck.Context(restored.deck.ActiveWorkspace())
-	if !restored.sftpPanelAutoOpen || restored.sftpPanelSide != layoutcore.ContextRight || !context.Open || context.Side != layoutcore.ContextRight {
-		t.Fatal("startup used the previous left-docked layout instead of the defaults")
+	if !restored.sftpPanelAutoOpen || !context.Open {
+		t.Fatal("startup did not open the panel as the setting says")
 	}
 	for _, language := range []i18n.Language{i18n.Chinese, i18n.English} {
 		state.setLanguage(language)
-		for _, label := range []string{state.messages.Tools.FilesPanelAutoOpen, state.messages.Tools.FilesPanelPosition} {
-			app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(&state.settings.search)
-			searchSettings(t, state, label)
-			if state.settings.count == 0 || state.settings.results[0].category != settingsFiles {
-				t.Fatal("panel setting is missing from search", label)
-			}
+		app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(&state.settings.search)
+		searchSettings(t, state, state.messages.Tools.FilesPanelAutoOpen)
+		if state.settings.count == 0 || state.settings.results[0].category != settingsFiles {
+			t.Fatal("panel setting is missing from search", state.messages.Tools.FilesPanelAutoOpen)
 		}
 	}
-	// Cold restore may hide a formerly open panel, but switching to it at runtime
-	// must not undo the header's choice or start a second SFTP worker.
+	// Moving the panel moves its tools, keeps its file view and worker, and is
+	// what the next start shows.
 	state.ActivatePane(session.ID)
 	view, worker := session.files, session.files.worker
-	state.Click(contextID(hitSFTPPanelSide))
-	context, _ = state.deck.Context(workspace)
-	if context.Side != layoutcore.ContextRight || session.files != view || session.files.worker != worker {
-		t.Fatal("moving the panel recreated its file view or worker")
+	state.flipPanelSide(sidePanelFiles)
+	if state.panelOnLeft(sidePanelFiles) || session.files != view || session.files.worker != worker {
+		t.Fatal("moving the panel recreated its file view or worker, or left it at the left")
 	}
-	state.Click(hitSFTPClose)
-	state.Click(hitSettings)
-	windowKeyRoutes(state, gfx.KeyEvent{Target: hitSettingsSearch, Key: gfx.KeyEscape})
-	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsPanelAutoOpen)
-	clickSettingsChoice(t, state, state.settingsSFTPPanelPositionLabel(layoutcore.ContextLeft))
-	restored = newTestState(t, state.options)
-	context, _ = restored.deck.Context(restored.deck.ActiveWorkspace())
-	if context.Open || context.Side != layoutcore.ContextLeft {
-		t.Fatal("disabled/left startup defaults were not applied")
+	if restored = newTestState(t, state.options); restored.panelOnLeft(sidePanelFiles) {
+		t.Fatal("the next start docked the files panel back at the left")
 	}
 }
 
@@ -109,7 +79,7 @@ func TestSFTPPanelMovingDoesNotInterruptActiveTransfer(t *testing.T) {
 	}
 	state.Click(hitTransfersClose)
 	for range 4 {
-		state.Click(hitSFTPPanelSide)
+		state.flipPanelSide(sidePanelFiles)
 	}
 	if session.files != files || files.worker != worker {
 		t.Fatal("moving replaced an active worker")
@@ -126,19 +96,19 @@ func TestSFTPPanelMovingDoesNotInterruptActiveTransfer(t *testing.T) {
 
 func TestSFTPPanelInitialDefaultsAreWorkspaceLocalAndNotReappliedOnReconnectOrSplit(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.sftpPanelAutoOpen, state.sftpPanelSide = true, layoutcore.ContextRight
+	state.sftpPanelAutoOpen = true
 	first := state.newHostSession(state.hosts[0])
 	firstID := first.ID
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
-	if !context.Open || context.Side != layoutcore.ContextRight {
+	if !context.Open {
 		t.Fatal("new workspace ignored defaults")
 	}
-	state.Click(hitSFTPPanelSide)
+	state.flipPanelSide(sidePanelFiles)
 	state.Click(hitSFTPClose)
 	want, _ := state.deck.Context(workspace)
 	second := state.newHostSession(state.hosts[1])
-	if context, _ = state.deck.Context(state.deck.ActiveWorkspace()); !context.Open || context.Side != layoutcore.ContextRight || second.ID == firstID {
+	if context, _ = state.deck.Context(state.deck.ActiveWorkspace()); !context.Open || second.ID == firstID {
 		t.Fatal("manual presentation leaked into the next workspace")
 	}
 	state.activateWorkspace(workspace)
@@ -155,7 +125,7 @@ func TestSFTPPanelInitialDefaultsAreWorkspaceLocalAndNotReappliedOnReconnectOrSp
 	if !local.isLocal() {
 		t.Fatal("test did not open a local terminal")
 	}
-	if context, _ = state.deck.Context(state.deck.ActiveWorkspace()); !context.Open || context.Side != layoutcore.ContextRight {
+	if context, _ = state.deck.Context(state.deck.ActiveWorkspace()); !context.Open {
 		t.Fatal("local files did not use the same defaults")
 	}
 	unsupported := state.hosts[0]
@@ -197,7 +167,7 @@ func TestSFTPToolbarButtonTogglesPanel(t *testing.T) {
 func TestShowInFilesKeepsAnOpenPanelOpen(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test" })
-	state.showInFiles(session, "/home/test/docs/guide.md")
+	state.showInFiles(session, "/home/test/docs/guide.md", sftpReveal{})
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" })
 	if context, _ := state.deck.Context(state.deck.ActiveWorkspace()); !context.Open || context.Kind != layoutcore.ContextSFTP {
 		t.Fatalf("showing a folder closed the panel: %+v", context)
@@ -213,10 +183,11 @@ func TestSFTPPanelRemembersResizedWidthAcrossWorkspacesAndRestores(t *testing.T)
 	if !ok {
 		t.Fatal("context divider is missing")
 	}
-	base := state.baseWorkspacePixelBounds(size)
-	dragX := base.X + 420 + 0.5
+	pressX := divider.Bounds.X + divider.Bounds.Width/2
+	// The divider follows the pointer from where it was pressed.
+	dragX := pressX + 420 - state.panelExtent(sidePanelFiles, size)
 	y := divider.Bounds.Y + divider.Bounds.Height/2
-	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: divider.Bounds.X, Y: y, Viewport: size})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, X: pressX, Y: y, Viewport: size})
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: dragX, Y: y, Viewport: size})
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hitContextDivider, Captured: true, X: dragX, Y: y, Viewport: size})
 

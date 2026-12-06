@@ -39,11 +39,9 @@ const (
 type ruleDelete struct {
 	kind ruleDeleteKind
 	// rule identifies an autofill rule by pointer, so a list that changed under
-	// the dialog cannot make it delete another one; a highlight rule has no
-	// identity of its own and is found by its index and pattern.
+	// the dialog cannot make it delete another one. Highlight rules are deleted
+	// from the rule list's selection, each found by its index and contents.
 	autofill *autofill.Rule
-	index    int
-	pattern  string
 	name     string
 	text     bool
 	// credential is the saved password to delete, by id; uses is how many hosts
@@ -110,15 +108,6 @@ func (state *State) askDeleteProxyProfile(index int) {
 	state.modal = modalDeleteRule
 }
 
-func (state *State) askDeleteHighlightRule(index int) {
-	rules := state.highlighting.rules
-	if index < 0 || index >= len(rules) {
-		return
-	}
-	state.ruleDelete = ruleDelete{kind: ruleDeleteHighlight, index: index, pattern: rules[index].Pattern, name: rules[index].Pattern}
-	state.modal = modalDeleteRule
-}
-
 func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 	ask := state.ruleDelete
 	switch id {
@@ -142,10 +131,6 @@ func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 			state.deleteProxyProfile(ask.proxyProfile)
 		case ruleDeleteHostTag:
 			state.deleteHostTag(ask.name)
-		case ruleDeleteHighlight:
-			if rules := state.highlighting.rules; ask.index < len(rules) && rules[ask.index].Pattern == ask.pattern {
-				state.deleteHighlightRule(ask.index)
-			}
 		}
 	case hitRuleDeleteCancel, hitRuleDeleteClose, hitRuleDeleteDismiss:
 		state.closeModal()

@@ -108,6 +108,60 @@ func (t *Terminal) ImageRow(lineID uint64) (int, bool) {
 	return 0, false
 }
 
+// mainLineRow returns the row of lineID relative to the live main screen
+// (0..rows-1 on screen, negative in scrollback), ignoring any active scrollback view.
+func (t *Terminal) mainLineRow(lineID uint64) (int, bool) {
+	if lineID == 0 {
+		return 0, false
+	}
+	for row, line := range t.main.lines {
+		if line.id == lineID {
+			return row, true
+		}
+	}
+	for index := 0; index < t.histCount; index++ {
+		if t.histAt(index).id == lineID {
+			return index - t.histCount, true
+		}
+	}
+	return 0, false
+}
+
+// imageSpanRows returns how many terminal rows a placement covers vertically,
+// starting at its anchor line.
+func (t *Terminal) imageSpanRows(placement ImagePlacement) int {
+	if placement.HeightCells > 0 {
+		return placement.HeightCells
+	}
+	cellW, cellH := t.cellPixelsW, t.cellPixelsH
+	if cellH <= 0 {
+		return 1
+	}
+	sourceW, sourceH := placement.SourceWidth, placement.SourceHeight
+	if placement.Image != nil {
+		if sourceW <= 0 {
+			sourceW = placement.Image.Width
+		}
+		if sourceH <= 0 {
+			sourceH = placement.Image.Height
+		}
+	}
+	var heightPx int
+	switch {
+	case placement.HeightPixels > 0:
+		heightPx = placement.HeightPixels
+	case placement.WidthCells > 0 && sourceW > 0 && sourceH > 0 && cellW > 0:
+		heightPx = (placement.WidthCells*cellW*sourceH + sourceW - 1) / sourceW
+	case placement.WidthPixels > 0 && sourceW > 0 && sourceH > 0:
+		heightPx = (placement.WidthPixels*sourceH + sourceW - 1) / sourceW
+	case sourceH > 0:
+		heightPx = sourceH
+	default:
+		return 1
+	}
+	return max(1, (heightPx+cellH-1)/cellH)
+}
+
 func (t *Terminal) acceptImage(pixels []byte, width, height int, protocolID uint32) *storedImage {
 	if !validDecodedImage(pixels, width, height) {
 		return nil
