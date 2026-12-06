@@ -333,6 +333,7 @@ func (state *State) syncActiveSession() {
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
 		state.activeSessionID = 0
+		state.syncTerminalFocus()
 		return
 	}
 	previous := state.activeSessionID
@@ -341,6 +342,7 @@ func (state *State) syncActiveSession() {
 	if previous != state.activeSessionID {
 		state.syncMux()
 	}
+	state.syncTerminalFocus()
 }
 
 // syncCachedWorkspacePane keeps the tab strip's workspace snapshots aligned

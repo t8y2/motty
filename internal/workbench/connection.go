@@ -997,6 +997,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		state.closeCompletionList()
 		t := session.term
 		t.shell, t.ended, t.live, t.inputSent, t.told = nil, false, false, false, toldNothing
+		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
 		t.noShellTold = false
 		t.resetFolderSync()
@@ -1039,6 +1040,7 @@ func (state *State) Wake() {
 	defer state.syncDesktopSleep()
 	defer state.flushTerminalDirectories()
 	defer state.syncLocalProxySessions()
+	defer state.syncTerminalFocus()
 	state.adoptHistoryClear()
 	state.adoptCompletion()
 	state.pumpNoteLinks()
