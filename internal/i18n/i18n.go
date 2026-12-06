@@ -482,6 +482,7 @@ type Messages struct {
 	TipSFTPClose                           string
 	TipFiles                               string
 	TipFilesLocal                          string
+	TipFilesDevice                         string
 	SFTPInsertPath                         string
 	MenuCut                                string
 	MenuCopy                               string

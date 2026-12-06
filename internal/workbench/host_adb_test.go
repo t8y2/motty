@@ -1,0 +1,177 @@
+package workbench
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"motty/internal/adb"
+	"motty/internal/sshconn"
+)
+
+func TestADBFormShowsOnlyDeviceControls(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitDialogAddress); !ok {
+		t.Fatal("ADB form has no device field")
+	}
+	if _, ok := hitByID(canvas, hitDialogADBDetect); !ok {
+		t.Fatal("ADB form has no detect button")
+	}
+	for _, id := range []gfx.ID{hitDialogUser, hitDialogPort, hitDialogPassword, hitHostProxyConfigure, hitHostJumpConfigure, hitDialogTest} {
+		if _, ok := hitByID(canvas, id); ok {
+			t.Fatalf("ADB form painted unrelated control %v", id)
+		}
+	}
+}
+
+func TestADBHostRoundTripsWithoutSSHPortOrAccount(t *testing.T) {
+	for _, selector := range []string{"R58M123", "192.168.1.8:5555"} {
+		t.Run(selector, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.openHostDialog()
+			state.editor.setProtocol(protocolADB)
+			state.editor.label.Insert("Phone")
+			state.editor.address.Insert(selector)
+			state.Click(hitDialogSubmit)
+			if state.modal != modalNone {
+				t.Fatalf("submit error = %q", state.dialogError)
+			}
+			host := state.hosts[len(state.hosts)-1]
+			if host.Protocol != protocolADB || host.Address != selector || host.Port != 0 || host.User != "" || host.target != selector {
+				t.Fatalf("saved host = %+v", host)
+			}
+			transport := host.transport()
+			if transport.Protocol != "adb" {
+				t.Fatalf("transport = %+v", transport)
+			}
+			restored := Host{Address: selector}
+			if !restored.applyTransport(transport) || restored.Protocol != protocolADB || restored.Port != 0 || restored.User != "" {
+				t.Fatalf("restored host = %+v", restored)
+			}
+		})
+	}
+}
+
+func TestADBHostRejectsInvalidSelectors(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.editor.label.Insert("Phone")
+	for _, selector := range []string{"", "--help", "two devices", "line\nbreak"} {
+		state.editor.address = text.Editor{}
+		state.editor.address.Insert(selector)
+		if got := state.editor.validate(nil, 0, state.messages); got != state.messages.Tools.ADBInvalid {
+			t.Errorf("selector %q error = %q", selector, got)
+		}
+	}
+}
+
+func TestADBDiscoveryPopulatesTheDevicePicker(t *testing.T) {
+	options := testOptions(t)
+	options.ADBDevices = func(context.Context) ([]adb.Device, error) {
+		return []adb.Device{{Serial: "R58M123", State: "device", Model: "OPPO_A92"}, {Serial: "192.168.1.8:5555", State: "offline"}}, nil
+	}
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.scanADBDevices()
+	waitUntil(t, state, "ADB discovery", func() bool { return !state.editor.adbScanning })
+	if !reflect.DeepEqual(state.editor.adbDevices, []adb.Device{{Serial: "R58M123", State: "device", Model: "OPPO_A92"}, {Serial: "192.168.1.8:5555", State: "offline"}}) {
+		t.Fatalf("devices = %#v", state.editor.adbDevices)
+	}
+	state.editor.address.Insert("R58M123")
+	paintedTexts(state)
+	if got := state.editor.form.adbChoice; got != "R58M123 · OPPO A92" {
+		t.Fatalf("selected device label = %q", got)
+	}
+}
+
+func TestADBDiscoveryFillsTheOnlyConnectedDevice(t *testing.T) {
+	options := testOptions(t)
+	options.ADBDevices = func(context.Context) ([]adb.Device, error) {
+		return []adb.Device{{Serial: "R58M123", State: "device", Model: "OPPO_A92"}}, nil
+	}
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.scanADBDevices()
+	waitUntil(t, state, "ADB discovery", func() bool { return !state.editor.adbScanning })
+	if got := state.editor.value(fieldAddress); got != "R58M123" {
+		t.Fatalf("the only device did not fill the field: %q", got)
+	}
+	if state.dialogError != "" {
+		t.Fatalf("auto-selected device reported %q", state.dialogError)
+	}
+}
+
+func TestADBDiscoveryLeavesTheFieldAloneWithSeveralDevices(t *testing.T) {
+	options := testOptions(t)
+	options.ADBDevices = func(context.Context) ([]adb.Device, error) {
+		return []adb.Device{{Serial: "R58M123", State: "device"}, {Serial: "192.168.1.8:5555", State: "offline"}}, nil
+	}
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.scanADBDevices()
+	waitUntil(t, state, "ADB discovery", func() bool { return !state.editor.adbScanning })
+	if got := state.editor.value(fieldAddress); got != "" {
+		t.Fatalf("several devices filled the field: %q", got)
+	}
+}
+
+func TestADBDiscoveryFailureDoesNotPreventSavingASerial(t *testing.T) {
+	options := testOptions(t)
+	options.ADBDevices = func(context.Context) ([]adb.Device, error) { return nil, adb.ErrADBNotFound }
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.editor.label.Insert("Phone")
+	state.editor.address.Insert("R58M123")
+	hosts := len(state.hosts)
+	state.scanADBDevices()
+	waitUntil(t, state, "ADB discovery failure", func() bool { return !state.editor.adbScanning })
+	if state.dialogError != state.messages.Tools.ADBNotFound {
+		t.Fatalf("discovery error = %q", state.dialogError)
+	}
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone || len(state.hosts) != hosts+1 {
+		t.Fatalf("manual serial was not saved: modal=%v error=%q", state.modal, state.dialogError)
+	}
+}
+
+func TestADBConnectionCopyUsesSelectorAndProtocol(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := Host{Protocol: protocolADB, Address: "R58M123"}
+	if got := connectionAddressAndPort(host); got != "R58M123" {
+		t.Fatalf("copy address = %q", got)
+	}
+	if got := connectionProtocolName(host); got != "ADB" {
+		t.Fatalf("copy protocol = %q", got)
+	}
+	if got := state.connectionCopyUsername(host); got != "" {
+		t.Fatalf("copy username = %q", got)
+	}
+}
+
+func TestADBHostOpensATab(t *testing.T) {
+	options := testOptions(t)
+	options.ADBConn = func(Host, func()) Connection {
+		// A connection that stays on the connection page: this proves the host
+		// became a tab, without starting adb or a shell.
+		return &streamConn{status: sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}, cancel: func() {}}
+	}
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Phone", Address: "R58M123", Protocol: protocolADB})
+	session := state.openHostSession(host)
+	if session == nil {
+		t.Fatal("an ADB host opened no tab")
+	}
+	if session.Address != "R58M123" || session.host.Protocol != protocolADB || session.conn == nil {
+		t.Fatalf("ADB tab = %+v", session)
+	}
+}

@@ -48,6 +48,10 @@ type hostFormScroll struct {
 	// for the form's tab ring.
 	authField, portsField ui.FormFieldState
 	authBox, portsBox     ui.Box
+	adbField              ui.FormFieldState
+	adbBox                ui.Box
+	adbChoice             string
+	adbChoices            []string
 	// baudField and baudBox are the serial line's common-rate select, baudChoice
 	// the rate it shows, and baudChoices the options, rebuilt each paint.
 	baudField   ui.FormFieldState
@@ -266,7 +270,7 @@ func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
 // its list open: the open list owns the wheel wherever the pointer is.
 func (state *State) hostFormPageListOpen() bool {
 	f := &state.editor.form
-	for _, box := range [...]ui.Box{f.iconBox, f.authBox, f.portsBox, f.idleIntervalBox, f.idleUnitBox, f.idleInputBox, f.qualityBody.depthBox, f.qualityBody.encodingBox, f.resolutionBody.box, f.scaleBody.box} {
+	for _, box := range [...]ui.Box{f.iconBox, f.authBox, f.portsBox, f.adbBox, f.idleIntervalBox, f.idleUnitBox, f.idleInputBox, f.qualityBody.depthBox, f.qualityBody.encodingBox, f.resolutionBody.box, f.scaleBody.box} {
 		if !box.Valid() {
 			continue
 		}

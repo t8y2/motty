@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"motty/internal/adb"
 	"motty/internal/desktop"
 	"strconv"
 	"strings"
@@ -182,6 +184,12 @@ type hostEditor struct {
 	desktopScale desktopScale
 	// ports are the serial ports found when the picker was last opened.
 	ports []serial.Port
+	// adbDevices is the last explicit adb discovery result. Discovery is
+	// cancelled when this dialog is reset or loaded for another host.
+	adbDevices        []adb.Device
+	adbScanning       bool
+	adbScanCancel     context.CancelFunc
+	adbScanGeneration uint64
 }
 
 type hostField uint8
@@ -321,6 +329,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
+		if editor.protocol == protocolADB {
+			return messages.Tools.ADBInvalid
+		}
 		return messages.ErrAddressRequired
 	}
 	if editor.protocol == protocolWSL {
@@ -338,6 +349,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if !validSingleLineCommand(editor.wslCommand.String()) {
 			editor.advancedOpen = true
 			return messages.SettingsLocalStartupInvalid
+		}
+	} else if editor.protocol == protocolADB {
+		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
+			return messages.Tools.ADBInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -452,9 +467,20 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 // picker that reloads them when it opens. A test replaces it.
 var serialPorts = serial.Ports
 
+func (editor *hostEditor) cancelADBScan() {
+	editor.adbScanGeneration++
+	if editor.adbScanCancel != nil {
+		editor.adbScanCancel()
+	}
+	editor.adbScanCancel = nil
+	editor.adbScanning = false
+	editor.adbDevices = nil
+}
+
 func (editor *hostEditor) load(host Host) {
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
+	editor.cancelADBScan()
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -672,7 +698,7 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.Algo = &hostAlgo{mode: algoCustom, list: editor.value(fieldAlgorithms)}
 		}
 	}
-	if editor.protocol != protocolSerial && !host.isWSL() {
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -699,6 +725,7 @@ func (editor *hostEditor) host(id uint32) Host {
 
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
+	editor.cancelADBScan()
 	editor.loadWSL(Host{})
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
@@ -752,6 +779,9 @@ func (editor *hostEditor) reset() {
 func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
+	}
+	if protocol == protocolADB {
+		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
 }

@@ -100,6 +100,9 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if session.isLocal() {
 		filesHint = state.messages.TipFilesLocal
 	}
+	if session.host.Protocol == protocolADB {
+		filesHint = state.messages.TipFilesDevice
+	}
 	tools = append(tools, barTool{id: hitSFTPOpen, icon: iconFolderOpen, hint: filesHint, disabled: !session.canBrowseFiles(), style: filesStyle})
 	if state.localProxyActionVisible(session) {
 		tool := barTool{id: hitLocalProxyOpen, icon: iconLocalProxy, hint: state.messages.LocalProxy.Title}

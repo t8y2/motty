@@ -493,6 +493,7 @@ type ToolsMessages struct {
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
+	ProtocolADB            string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
@@ -533,6 +534,18 @@ type ToolsMessages struct {
 	ErrSerialDevice        string
 	TelnetPlaintext        string
 	SerialOpenedFmt        string
+
+	ADBDevice            string
+	ADBDevicePlaceholder string
+	ADBDevices           string
+	ADBDetect            string
+	ADBDetecting         string
+	ADBNoDevices         string
+	ADBDiscoveryFailed   string
+	ADBInvalid           string
+	ADBNotFound          string
+	ADBDeviceMissingFmt  string
+	ADBDeviceStateFmt    string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string

@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"motty/internal/adb"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"motty/internal/aiproviderimport"
@@ -233,6 +234,10 @@ type Options struct {
 	Keystore vault.Keystore
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
+	// ADBDevices discovers local ADB devices. Nil uses the installed adb.
+	ADBDevices func(context.Context) ([]adb.Device, error)
+	// ADBConn builds the device tab's connection. Nil runs the installed adb.
+	ADBConn func(Host, func()) Connection
 	// Log holds the program's recent log lines, for the diagnostics report. Nil
 	// leaves the report without any.
 	Log *diag.Log
@@ -476,6 +481,10 @@ func (options Options) withDefaults() Options {
 	}
 	if options.Dial == nil {
 		options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+	}
+	if options.ADBDevices == nil {
+		client := adb.Client{}
+		options.ADBDevices = client.Devices
 	}
 	if options.SaveFile == nil {
 		options.SaveFile = app.SaveFile
@@ -806,6 +815,18 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 		state.finishStartingConnection(session, automatic)
 		return
 	}
+	if host.Protocol == protocolADB {
+		// A device tab: adb answers here, the terminal runs `adb shell`, and
+		// the file panel streams through the same adb.
+		notify := state.notifyFor(session)
+		if state.options.ADBConn != nil {
+			session.conn = state.options.ADBConn(host, notify)
+		} else {
+			session.conn = state.newADBConn(host, notify)
+		}
+		state.finishStartingConnection(session, automatic)
+		return
+	}
 	if !host.isSSH() {
 		// Telnet and serial: a stream, dialed in the background.
 		session.conn = state.newStreamConn(host, state.notifyFor(session))
@@ -867,7 +888,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 }
 
 func (state *State) reuseRouteFor(host Host) (connectionRoute, bool) {
-	if host.isLocal() || host.Protocol == protocolSerial {
+	if host.isLocal() || host.Protocol == protocolSerial || host.Protocol == protocolADB {
 		return connectionRoute{}, true
 	}
 	config, route, valid := state.hostCatalog.sshConfigFor(host, host, state.connectionEnv(nil))

@@ -1732,7 +1732,7 @@ func (worker *Worker) execute(next request) Result {
 		} else {
 			result.Path, result.Entries, result.Err = worker.list(client, next.remote, generation)
 		}
-		result.Approximate = IsSCP(client)
+		result.Approximate = IsApproximate(client)
 		if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
 			if _, ok := client.(remoteLinks); ok {
 				result.LinksPending = true
