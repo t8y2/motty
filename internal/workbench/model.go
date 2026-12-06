@@ -433,7 +433,7 @@ type Session struct {
 	passwordSaveEndpoint sshconn.Endpoint
 	passwordSaveRole     sshconn.EndpointRole
 	passwordSaveAttempt  int
-	term                    *terminal
+	term                 *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
