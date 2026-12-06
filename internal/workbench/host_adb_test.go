@@ -323,3 +323,30 @@ func TestADBTabOffersScreenMirroringInItsTools(t *testing.T) {
 		t.Fatal("the tool did not open the screen")
 	}
 }
+
+func TestADBConnectionPageOffersScreenMirroring(t *testing.T) {
+	options := testOptions(t)
+	launched := make(chan string, 1)
+	options.LaunchADBMirror = func(serial string) error { launched <- serial; return nil }
+	options.ADBConn = func(Host, func()) Connection {
+		return &streamConn{status: sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}, cancel: func() {}}
+	}
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Phone", Address: "R58M123", Protocol: protocolADB})
+	if session := state.openHostSession(host); session == nil {
+		t.Fatal("an ADB host opened no tab")
+	}
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitConnMirror); !ok {
+		t.Fatal("the connection page has no screen-mirroring button")
+	}
+	state.Click(hitConnMirror)
+	select {
+	case got := <-launched:
+		if got != "R58M123" {
+			t.Fatalf("mirrored serial = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection page did not open the screen")
+	}
+}

@@ -115,6 +115,7 @@ var (
 	hitConnLog                 = tree.ID(connHits, "conn-log")
 	hitConnProgress            = tree.ID(connHits, "conn-progress")
 	hitConnClose               = tree.ID(connHits, "conn-close")
+	hitConnMirror              = tree.ID(connHits, "conn-mirror")
 	hitConnRetry               = tree.ID(connHits, "conn-retry")
 	hitConnForget              = tree.ID(connHits, "conn-forget")
 	hitConnCancelReconnect     = tree.ID(connHits, "conn-cancel-reconnect")
