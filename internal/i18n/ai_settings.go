@@ -74,6 +74,9 @@ type AISettingsMessages struct {
 	CLIFormDescription       string
 	CLIDefaultModel          string
 	CLIModelsNote            string
+	CLIModelsUnsupported     string
+	CLIModelsFetchedFmt      string
+	CLIErrModels             string
 	CLIModelsCheck           string
 	CodexModelsRefresh       string
 	CodexModelsUnavailable   string
@@ -230,6 +233,8 @@ type AISettingsMessages struct {
 	RiskHigh                string
 	MaxSteps                string
 	MaxStepsDesc            string
+	TargetLimit             string
+	TargetLimitDesc         string
 	ContextLines            string
 	ContextLinesDesc        string
 	ContextOff              string

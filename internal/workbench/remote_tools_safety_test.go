@@ -207,7 +207,12 @@ func TestRemotePIDReuseBetweenConfirmationAndExecutionNeverSignals(t *testing.T)
 }
 
 func TestRemoteFailedTabSwitchNeverShowsAnotherTabsTimestamp(t *testing.T) {
-	state, server := openRemoteToolsOnProcesses(t)
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteToolsTab(session, remoteImages, true)
+	waitFor(t, state, func() bool { return !state.remote.loading })
 	previous := state.remote.snapshotStatus
 	server.failures["docker ps"] = errors.New("missing docker")
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)

@@ -66,6 +66,7 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	Themes         ThemeMessages
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
 	Mux            MuxMessages
@@ -267,6 +268,9 @@ type Messages struct {
 	TrayHintTitle string
 	TrayHintBody  string
 
+	// Optional app navigation and its window-bar button.
+	HideAppNavigation, HideAppNavigationDescription, ShowAppNavigation string
+
 	// Settings workspace.
 	SettingsTitle                          string
 	SettingsDescription                    string
@@ -395,7 +399,13 @@ type Messages struct {
 	SettingsTerminalFontClassic            string
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
+	SettingsWorkspaceMaxPanes              string
+	SettingsWorkspaceMaxPanesDescription   string
 	SettingsConnectionTimeout              string
+	SettingsDefaultSSHPort                 string
+	SettingsDefaultSSHPortDescription      string
+	SettingsDefaultSSHUsername             string
+	SettingsDefaultSSHUsernameDescription  string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
 	SettingsConnectionKeepAliveOff         string
@@ -511,6 +521,8 @@ type Messages struct {
 	SettingsTerminalClipboardAllow       string
 	SettingsShortcuts                    string
 	ShortcutsReset                       string
+	ShortcutsTerminalPriority            string
+	ShortcutsTerminalPriorityDescription string
 	ShortcutsClearAll                    string
 	ShortcutsDelete                      string
 	ShortcutsCaptureTitle                string
@@ -673,7 +685,6 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
-	ErrLabelRequired                     string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
@@ -759,6 +770,8 @@ type Messages struct {
 	MenuCloseTabsToRight string
 	MenuCloseTabsBelow   string
 	MenuDuplicateTab     string
+
+	MenuDuplicateTerminal string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.
@@ -1257,40 +1270,46 @@ type Messages struct {
 	HostPickerNoMatches string
 
 	// SFTP remote-file page.
-	SFTPFiles            string
-	SFTPUp               string
-	SFTPRefresh          string
-	SFTPDownload         string
-	SFTPUpload           string
-	SFTPUploadDirectory  string
-	SFTPNewFile          string
-	SFTPNewDirectory     string
-	SFTPSudoEnable       string
-	SFTPSudoDisable      string
-	SFTPModeToggle       string
-	SFTPSudoHint         string
-	SFTPSudoPassword     string
-	SFTPSudoBusy         string
-	SudoCommandsEnable   string
-	SudoCommandsDisable  string
-	SudoCommandsHint     string
-	DashboardSudoEnable  string
-	DashboardSudoDisable string
-	DashboardSudoHint    string
-	SFTPOpen             string
-	SFTPRename           string
-	SFTPMove             string
-	SFTPDelete           string
-	SFTPPermissions      string
-	SFTPCancelTransfer   string
-	SFTPLoading          string
-	SFTPUnavailable      string
-	SFTPCanceling        string
-	SFTPCanceled         string
-	SFTPSaveTitle        string
-	SFTPSaveCanceled     string
-	SFTPEmpty            string
-	SFTPErrorFmt         string
+	SFTPFiles               string
+	SFTPUp                  string
+	SFTPRefresh             string
+	SFTPDownload            string
+	SFTPUpload              string
+	SFTPUploadDirectory     string
+	SFTPNewFile             string
+	SFTPNewDirectory        string
+	SFTPSudoEnable          string
+	SFTPSudoTitle           string
+	SFTPSudoDisable         string
+	SFTPModeToggle          string
+	SFTPSudoHint            string
+	SFTPSudoPassword        string
+	SudoPasswordPlaceholder string
+	SudoSessionOnlyNote     string
+	SudoConfirmEnable       string
+	SFTPSudoBusy            string
+	SudoCommandsEnable      string
+	SudoCommandsTitle       string
+	SudoCommandsDisable     string
+	SudoCommandsHint        string
+	DashboardSudoEnable     string
+	DashboardSudoTitle      string
+	DashboardSudoDisable    string
+	DashboardSudoHint       string
+	SFTPOpen                string
+	SFTPRename              string
+	SFTPMove                string
+	SFTPDelete              string
+	SFTPPermissions         string
+	SFTPCancelTransfer      string
+	SFTPLoading             string
+	SFTPUnavailable         string
+	SFTPCanceling           string
+	SFTPCanceled            string
+	SFTPSaveTitle           string
+	SFTPSaveCanceled        string
+	SFTPEmpty               string
+	SFTPErrorFmt            string
 	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
 	// SFTPErrorCopyHint is what the line's tooltip says a click does.
 	SFTPErrorCopied   string
@@ -1376,6 +1395,7 @@ type Messages struct {
 	SFTPDeleteForcePartialFmt   string
 	SFTPDeletingFmt             string
 	SFTPDeletingCountFmt        string
+	SFTPDeletingProgressFmt     string
 	SFTPDeletedFmt              string
 	SFTPDeletedCountFmt         string
 	SFTPPermissionsTitle        string

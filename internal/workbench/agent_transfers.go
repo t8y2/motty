@@ -125,6 +125,17 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 }
 
 func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArgs, upload bool) (gate.Transfer, error) {
+	if !args.Wait {
+		return b.queueTransfer(ctx, args, upload, nil)
+	}
+	settled := make(chan gate.Transfer, 1)
+	if _, err := b.queueTransfer(ctx, args, upload, settled); err != nil {
+		return gate.Transfer{}, err
+	}
+	return <-settled, nil
+}
+
+func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArgs, upload bool, settled chan<- gate.Transfer) (gate.Transfer, error) {
 	if err := ctx.Err(); err != nil {
 		return gate.Transfer{}, err
 	}
@@ -199,6 +210,12 @@ func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArg
 	go func() {
 		defer b.transferGroup.Done()
 		defer cancel()
+		if settled != nil {
+			// A queued transfer outlives its reply. A waiting call owns its
+			// transfer until it settles, including cancellation and timeout.
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+		}
 		err := b.runTransfer(taskCtx, task, host, args, upload)
 		task.mu.Lock()
 		if task.value.State != "completed" {
@@ -226,6 +243,9 @@ func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArg
 		}
 		task.mu.Lock()
 		task.done = true
+		if settled != nil {
+			settled <- task.value
+		}
 		task.mu.Unlock()
 	}()
 	return value, nil
@@ -347,7 +367,7 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	values := []gate.Transfer{}
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if id == "" || id == task.value.ID {
+		if (id == "" || id == task.value.ID) && b.readableHostHistory(task.value.Session) {
 			task.updateLocked()
 			value := task.value
 			if value.CancelRequested && task.workingLocked() {
@@ -374,7 +394,7 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.value.ID != id {
+		if task.value.ID != id || !b.readableHostHistory(task.value.Session) {
 			task.mu.Unlock()
 			continue
 		}

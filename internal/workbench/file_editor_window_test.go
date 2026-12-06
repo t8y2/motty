@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -160,26 +162,26 @@ func TestDocumentAndComparisonWindowsUseTheContentTitlebar(t *testing.T) {
 	d := documentFixture(t)
 	var canvas gfx.Canvas
 	d.paint(&canvas, gfx.Size{Width: 900, Height: 640})
-	if box := d.ui.contentBox.Rect(); box.Y < TitlebarHeight || box.Width <= 0 {
+	if box := d.ui.contentBox.Rect(); box.Y < standaloneTitlebarHeight || box.Width <= 0 {
 		t.Fatalf("editor content starts at %+v, inside the titlebar", box)
 	}
 	movable := false
 	for _, hit := range canvas.Hits() {
-		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == TitlebarHeight
+		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == standaloneTitlebarHeight
 	}
 	if !movable {
 		t.Fatal("document window has no draggable titlebar")
 	}
 	named := map[string]bool{}
 	for _, text := range canvas.Texts() {
-		if text.Bounds.Y+text.Bounds.Height <= TitlebarHeight {
+		if text.Bounds.Y+text.Bounds.Height <= standaloneTitlebarHeight {
 			named[text.Value] = true
 		}
 	}
 	if !named[d.name] || !named[d.source] {
 		t.Fatalf("document titlebar does not name the file and its source: %v", named)
 	}
-	if config := d.config(); config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+	if config := d.config(); config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 		t.Fatalf("document window lost its custom titlebar: %+v", config)
 	}
 
@@ -188,11 +190,41 @@ func TestDocumentAndComparisonWindowsUseTheContentTitlebar(t *testing.T) {
 	d.comparison.result = components.DiffCodeLines(d.comparison.baseline, d.editor.String())
 	var compare gfx.Canvas
 	d.paintComparison(&compare, gfx.Size{Width: 1000, Height: 720})
-	if box := d.comparison.ui.contentBox.Rect(); box.Y < TitlebarHeight || box.Width <= 0 {
+	if box := d.comparison.ui.contentBox.Rect(); box.Y < standaloneTitlebarHeight || box.Width <= 0 {
 		t.Fatalf("comparison content starts at %+v, inside the titlebar", box)
 	}
-	if config := d.comparisonConfig(); config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+	if config := d.comparisonConfig(); config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 		t.Fatalf("comparison window lost its custom titlebar: %+v", config)
+	}
+}
+
+func TestSharedFileWindowBorderUsesPageOwner(t *testing.T) {
+	d := documentFixture(t)
+	manager := &d.owner.fileWindows
+	manager.documents = map[string]*fileDocument{d.cacheKey: d}
+	manager.order = []string{d.cacheKey}
+	manager.active = d.cacheKey
+
+	config := manager.config()
+	if got, want := config.WindowBorderColor(), windowClearColor(d.owner.pal.windowStroke); got != want {
+		t.Fatalf("shared file window border = %v, want the page owner's border %v", got, want)
+	}
+
+	view, err := headless.Open(d.config(), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("MOTTY_DOCUMENT_SCREENSHOT_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Screenshot(filepath.Join(dir, "editor-window.png")); err != nil && !errors.Is(err, headless.ErrNoRenderer) {
+			t.Fatal(err)
+		}
 	}
 }
 

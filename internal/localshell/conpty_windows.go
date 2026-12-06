@@ -25,7 +25,35 @@ type pseudoConsole struct {
 	passthrough bool
 }
 
-func systemPseudoConsole() pseudoConsole {
+var (
+	kernel32DLL               = windows.NewLazySystemDLL("kernel32.dll")
+	systemCreatePseudoConsole = kernel32DLL.NewProc("CreatePseudoConsole")
+	systemResizePseudoConsole = kernel32DLL.NewProc("ResizePseudoConsole")
+	systemClosePseudoConsole  = kernel32DLL.NewProc("ClosePseudoConsole")
+	// probeSystemPseudoConsole checks that kernel32 exports the inbox ConPTY
+	// entry points. Replaceable in tests to simulate pre-1809 Windows builds
+	// (such as Windows Server 2012/2016) where those exports do not exist.
+	probeSystemPseudoConsole = func() error {
+		for _, proc := range []*windows.LazyProc{
+			systemCreatePseudoConsole,
+			systemResizePseudoConsole,
+			systemClosePseudoConsole,
+		} {
+			if err := proc.Find(); err != nil {
+				return fmt.Errorf("localshell: system ConPTY unavailable: %w", err)
+			}
+		}
+		return nil
+	}
+)
+
+// systemPseudoConsole returns the inbox ConPTY exported by kernel32.dll.
+// Pre-1809 Windows builds do not export CreatePseudoConsole; probing first
+// avoids the panic that x/sys/windows triggers via LazyProc.mustFind.
+func systemPseudoConsole() (pseudoConsole, error) {
+	if err := probeSystemPseudoConsole(); err != nil {
+		return pseudoConsole{}, err
+	}
 	return pseudoConsole{
 		create: func(size windows.Coord, in, out windows.Handle, flags uint32, console *windows.Handle) error {
 			return windows.CreatePseudoConsole(size, in, out, flags, console)
@@ -34,7 +62,7 @@ func systemPseudoConsole() pseudoConsole {
 			return windows.ResizePseudoConsole(console, size)
 		},
 		close: windows.ClosePseudoConsole,
-	}
+	}, nil
 }
 
 var (
@@ -146,7 +174,13 @@ func createPseudoConsole(size windows.Coord, in, out windows.Handle) (windows.Ha
 			bundledErr = err
 		}
 	}
-	system := systemPseudoConsole()
+	system, err := systemPseudoConsole()
+	if err != nil {
+		if bundledErr != nil {
+			return 0, pseudoConsole{}, errors.Join(bundledErr, err)
+		}
+		return 0, pseudoConsole{}, err
+	}
 	if err := system.create(size, in, out, 0, &console); err != nil {
 		if bundledErr != nil {
 			return 0, pseudoConsole{}, errors.Join(bundledErr, err)

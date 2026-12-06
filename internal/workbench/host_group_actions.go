@@ -31,6 +31,7 @@ const (
 )
 
 type hostGroupActions struct {
+	fromPanel  bool
 	open       bool
 	path       string
 	at         gfx.Point
@@ -98,6 +99,7 @@ func (state *State) createHostRootGroup(name string) bool {
 }
 
 func (state *State) openHostGroupActions(path string, at gfx.Point) {
+	state.groupActions.fromPanel = false
 	state.hostMenu.open = false
 	state.hostBlankMenu.open = false
 	state.hostGroupMenu, state.hostFilterMenu, state.importMenu = false, false, false
@@ -136,6 +138,10 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitGroupSelectDescendants:
+		if a.fromPanel {
+			state.selectHostsPanelGroup(a.path)
+		}
 	case hitGroupNewHost:
 		state.openHostDialog()
 		state.editor.group.Insert(a.path)
@@ -185,6 +191,10 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	}
 	m := state.messages.HostGroupActions
 	var rows menuRows
+	if a.fromPanel {
+		rows.add(components.ContextMenuItem{ID: hitGroupSelectDescendants, Label: state.messages.HostsPanel.SelectDescendants})
+		rows.separate()
+	}
 	rows.add(components.ContextMenuItem{ID: hitGroupNewHost, Label: state.messages.NewHost, Icon: lucideIcons[iconPlus]})
 	rows.add(components.ContextMenuItem{ID: hitGroupNewChild, Label: m.NewChild, Icon: lucideIcons[iconFolderOpen]})
 	rows.add(components.ContextMenuItem{ID: hitGroupPaste, Label: state.messages.PasteHost, Icon: lucideIcons[iconCopy], Disabled: len(state.hostClipboard) == 0})

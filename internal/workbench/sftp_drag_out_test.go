@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
 )
 
 // TestDraggingARemoteRowOutPromisesItsContent is the feature the issue asks for:
@@ -94,6 +95,23 @@ func TestDraggingALocalRowOutOffersItsPath(t *testing.T) {
 // of the window is what tells the page the drag left the application.
 func TestDraggingAPanelRowOutOfTheWindowPromisesIt(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
+	promise := dragPanelRowOut(t, state, session, "notes.txt")
+	if promise.Size != 11 {
+		t.Fatalf("the panel promised %d bytes, want 11", promise.Size)
+	}
+	reader, err := promise.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(reader)
+	reader.Close()
+	if string(body) != "hello world" {
+		t.Fatalf("the promised file read %q", body)
+	}
+}
+
+func dragPanelRowOut(t *testing.T, state *State, session *Session, name string) app.FilePromise {
+	t.Helper()
 	preview, err := headless.Open(state.WindowConfig(app.Config{
 		Title: "File panel", Width: 1200, Height: 800, Tree: Tree(),
 		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key,
@@ -101,14 +119,14 @@ func TestDraggingAPanelRowOutOfTheWindowPromisesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer preview.Close()
+	t.Cleanup(func() { preview.Close() })
 	if err := preview.Rest(); err != nil {
 		t.Fatal(err)
 	}
 	folder := session.files.active()
-	index := sftpFolderRowIndex(folder, "notes.txt")
+	index := sftpFolderRowIndex(folder, name)
 	if index < 0 {
-		t.Fatal("missing notes.txt")
+		t.Fatalf("missing %s", name)
 	}
 	row, ok := findSnapshotHit(preview.Snapshot(), folder.listRowsScope.At(index))
 	if !ok {
@@ -128,17 +146,88 @@ func TestDraggingAPanelRowOutOfTheWindowPromisesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	promises := preview.Driver().DraggedPromises()
-	if len(promises) != 1 || promises[0].Name != "notes.txt" || promises[0].Size != 11 {
-		t.Fatalf("the panel drag offered %+v, want notes.txt", promises)
+	if len(promises) != 1 || promises[0].Name != name {
+		t.Fatalf("the panel drag offered %+v, want %s", promises, name)
 	}
-	reader, err := promises[0].Open()
-	if err != nil {
-		t.Fatal(err)
+	return promises[0]
+}
+
+func TestDraggedFolderKeepsItsTransportWhenThePanelIsReopened(t *testing.T) {
+	for _, resumeFirst := range []bool{false, true} {
+		name := "new panel"
+		if resumeFirst {
+			name = "resumed panel"
+		}
+		t.Run(name, func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			resume := func() {
+				t.Helper()
+				waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.prefetching) == 0 })
+				state.suspendIdleSFTP(session)
+				if session.files == nil || session.files.worker != nil {
+					t.Fatal("the panel did not suspend")
+				}
+				state.openSFTP(session)
+				waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+			}
+			if resumeFirst {
+				resume()
+			}
+			promise := dragPanelRowOut(t, state, session, "docs")
+			check := func() {
+				t.Helper()
+				children, err := promise.List()
+				if err != nil || len(children) != 1 || children[0].Name != "guide.md" {
+					t.Fatalf("the desktop read a different folder: %+v, %v", children, err)
+				}
+			}
+			if resumeFirst {
+				state.closeSFTP(session)
+				check()
+			} else {
+				resume()
+				dedicated := &fakeConn{sftp: separateConnectionRemote()}
+				current := session.files.openFiles
+				state.options.Dial = func(sshconn.Config) Connection { return dedicated }
+				state.startFileConnection(session, session.files, "/home/test")
+				dedicated.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return v.dedicated != nil && v.dedicated.ready
+				})
+				remote, err := current()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer remote.Close()
+				if remote != dedicated.sftp {
+					t.Fatal("the reopened panel's opener did not follow its dedicated connection")
+				}
+				check()
+			}
+		})
 	}
-	body, _ := io.ReadAll(reader)
-	reader.Close()
-	if string(body) != "hello world" {
-		t.Fatalf("the promised file read %q", body)
+}
+
+func TestRepeatedDragDirectoryListingResolvesThePromisedPath(t *testing.T) {
+	remote := linkPromiseFixture(t)
+	remote.links["/alias"] = "/home/test/conf.d"
+	promise := remoteDirectoryPromise(func() (sftpclient.Remote, error) { return remote, nil }, "alias", "/alias", nil, func(err error) { t.Error(err) })
+	listed := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := promise.List()
+			listed <- err
+		}()
+	}
+	for range 2 {
+		if err := <-listed; err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote.links["/alias"] = "/usr/local/openresty/nginx/conf/nested"
+	children, err := promise.List()
+	if err != nil || len(children) != 1 || children[0].Name != "inner.conf" {
+		t.Fatalf("a second listing followed a stale path: %+v, %v", children, err)
 	}
 }
 

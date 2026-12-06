@@ -106,6 +106,8 @@ func (state *State) clickSidebarSettings(id gfx.ID) {
 		return
 	case id == hitSidebarSettingsShowAll:
 		state.hiddenNav = 0
+	case id == hitSettingsHideAppNavigation:
+		state.appNavigation = appNavigationState{hide: !state.appNavigation.hide}
 	case id.Scope() == hitSidebarToggles:
 		page := navPage(item(id))
 		if page == navPageHosts || page >= navPageCount {
@@ -142,8 +144,9 @@ func (state *State) sidebarSettingsScroll(event gfx.ScrollEvent) gfx.EventResult
 	return result
 }
 
-// declareSidebarSettings declares the dialog as a dialog of the workbench
-// page: its body is the room the page List is painted into.
+const sidebarVisibilityControlsHeight = 68
+
+// declareSidebarSettings declares the navigation controls and the page list.
 func (state *State) declareSidebarSettings(c ui.C) {
 	if state.modal != modalSidebarSettings {
 		return
@@ -151,7 +154,7 @@ func (state *State) declareSidebarSettings(c ui.C) {
 	editor, m := &state.sidebarEditor, state.messages
 	listHeight := float32(len(editor.pages)) * sidebarEntryHeight
 	viewport := dialogViewport(c)
-	editor.bodyHeight = min(listHeight, max(viewport.Height-250, 96))
+	editor.bodyHeight = min(listHeight+sidebarVisibilityControlsHeight, max(viewport.Height-250, 96))
 	editor.current = c
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: m.SettingsSidebar, Description: m.SettingsSidebarHint,
@@ -166,7 +169,15 @@ func (state *State) declareSidebarSettings(c ui.C) {
 // the room the dialog leaves for it.
 func (state *State) declareSidebarSettingsBody(c ui.C) {
 	editor := &state.sidebarEditor
+	m, theme := state.messages, c.Theme()
 	ui.Column(c).FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Height(sidebarVisibilityControlsHeight).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c, m.HideAppNavigation).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
+				ui.Paragraph(c, m.HideAppNavigationDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
+			})
+			ui.Switch(c, state.pageFlag(state.appNavigation.hide), "").Hit(hitSettingsHideAppNavigation, m.HideAppNavigation).Shrink(0)
+		})
 		editor.list = ui.List(c, &editor.rows, len(editor.pages), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.messages.SettingsSidebar)

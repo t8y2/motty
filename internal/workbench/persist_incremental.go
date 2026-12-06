@@ -308,16 +308,17 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Protocol == right.Protocol && left.Encoding == right.Encoding &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
-		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace &&
+		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.EnterCRLF == right.EnterCRLF &&
 		sameSavedProxy(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
 		left.Algorithms == right.Algorithms && left.AlgorithmList == right.AlgorithmList &&
 		left.Authentication == right.Authentication && left.Identity == right.Identity && left.Credential == right.Credential &&
+		left.AppendTOTP == right.AppendTOTP &&
 		left.SSHOptions.Equal(right.SSHOptions) && left.IdentitiesOnly == right.IdentitiesOnly &&
 		left.ForwardX11 == right.ForwardX11 && left.AgentForward == right.AgentForward &&
 		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
 		left.NoHistory == right.NoHistory && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
-		left.LoginCommandPolicy == right.LoginCommandPolicy && left.Transfer == right.Transfer &&
+		left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
 		left.IdleInputCustom == right.IdleInputCustom &&
 		slices.Equal(left.RemoteLogPaths, right.RemoteLogPaths) &&

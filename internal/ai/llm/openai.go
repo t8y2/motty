@@ -552,6 +552,7 @@ func (h *oaHandler) reasoningText(delta string, em *emitter) error {
 	}
 	h.reasoningCalls = append(h.reasoningCalls, calls...)
 	if text != "" {
+		h.thought.WriteString(text)
 		return em.send(Event{Kind: EventReasoning, Text: text})
 	}
 	return nil
@@ -584,6 +585,7 @@ func (h *oaHandler) flushReasoning(em *emitter) error {
 	}
 	h.reasoningCalls = append(h.reasoningCalls, calls...)
 	if text != "" {
+		h.thought.WriteString(text)
 		return em.send(Event{Kind: EventReasoning, Text: text})
 	}
 	return nil
@@ -661,7 +663,6 @@ func (h *oaHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		r = ch.Delta.Reasoning
 	}
 	if r != "" {
-		h.thought.WriteString(r)
 		if err := h.reasoningText(r, em); err != nil {
 			return false, err
 		}

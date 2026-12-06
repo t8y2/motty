@@ -526,6 +526,23 @@ func (s *rigServer) play(conn net.Conn, script rigScript, request []byte) (rigCo
 	}
 	if script.redirect != nil {
 		if redirects {
+			// The client sends Input Synchronize after Font Map. Read it before
+			// sending the active redirection and returning to the deferred TCP
+			// close. On Windows, closing with unread input can reset the
+			// connection before the client reads the redirection.
+			frame, err := readMCS(secured)
+			if err != nil {
+				return seen, fmt.Errorf("waiting for the client's Input Synchronize: %w", err)
+			}
+			_, body, err := pdu.DecodeShareControlHeader(discardLogger, frame.data)
+			if err != nil {
+				return seen, fmt.Errorf("reading the client's Input Synchronize header: %w", err)
+			}
+			input, _, err := pdu.DecodeShareDataHeader(discardLogger, body)
+			if err != nil || frame.channel != rigIOChannel || input.PDUType2 != pdu.PDUType2Input {
+				return seen, fmt.Errorf("waiting for the client's Input Synchronize: channel %d, data type %#x, error %v",
+					frame.channel, input.PDUType2, err)
+			}
 			return seen, redirectNow()
 		}
 		// Told where the session lives, it stays where it is.

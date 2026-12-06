@@ -74,6 +74,9 @@ type desktopRequest struct {
 	// pixels and display scale; see desktop.Options.
 	Width, Height int
 	Scale         float32
+	// LockKeys is which of this computer's lock keys are on when the connection
+	// opens; see desktop.Options.LockKeys.
+	LockKeys desktop.LockKeys
 	// Verify decides on the certificate an RDP server presents; see
 	// desktop.Options.VerifyCertificate.
 	Verify          func(address string, der []byte) error
@@ -127,7 +130,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	}
 	options := desktop.Options{
 		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
-		ColorDepth: host.ColorDepth,
+		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}
 	if host.Protocol == protocolRDP {
 		options.Username, options.Domain = rdpAccount(host.User)
@@ -753,6 +756,7 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 	}
 	conn.request.KeepAlive = state.connectionKeepAlive
 	conn.request.Width, conn.request.Height, conn.request.Scale = target.width, target.height, target.scale
+	conn.request.LockKeys = state.lockKeys()
 	var config sshconn.Config
 	tunneled := false
 	switch {

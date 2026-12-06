@@ -23,8 +23,9 @@ const (
 // what Remove addresses it by: an image's reference (or its ID when untagged), a
 // volume's name, a network's ID.
 type Resource struct {
-	Key   string
-	Cells []string
+	Key      string
+	Cells    []string
+	Dangling bool // true for untagged (<none>:<none>) images
 }
 
 // listing is the command and the number of `|` separated fields it prints.
@@ -121,8 +122,9 @@ func ParseResources(kind Kind, output []byte, fields int) ([]Resource, error) {
 			// Cells: name (repository:tag), ID, size, age. An image with several
 			// tags is one row per tag; an untagged one is removed by its ID.
 			resource.Key = parts[1]
-			if strings.HasSuffix(parts[1], ":<none>") || parts[1] == "<none>:<none>" {
+			if strings.HasSuffix(parts[1], ":<none>") || strings.HasPrefix(parts[1], "<none>:") || parts[1] == "<none>:<none>" {
 				resource.Key = parts[0]
+				resource.Dangling = true
 			}
 			resource.Cells = []string{parts[1], parts[0], parts[2], parts[3]}
 		case Volumes:
@@ -312,4 +314,191 @@ func CreateResource(ctx context.Context, runner Runner, kind Kind, name string) 
 		return run(ctx, runner, "docker network create "+name+" 2>&1")
 	}
 	return fmt.Errorf("remotetools: images are pulled, not created")
+}
+
+// PruneTarget identifies which category of unused container engine resources
+// to reclaim.
+type PruneTarget uint8
+
+const (
+	PruneDanglingImages PruneTarget = iota
+	PruneUnusedImages
+	PruneStoppedContainers
+	PruneUnusedVolumes
+	PruneUnusedNetworks
+	PruneBuildCache
+)
+
+func (target PruneTarget) command() string {
+	switch target {
+	case PruneUnusedImages:
+		return "docker image prune -a -f 2>&1"
+	case PruneStoppedContainers:
+		return "docker container prune -f 2>&1"
+	case PruneUnusedVolumes:
+		return "docker volume prune -f 2>&1"
+	case PruneUnusedNetworks:
+		return "docker network prune -f 2>&1"
+	case PruneBuildCache:
+		return "docker builder prune -f 2>&1"
+	default:
+		return "docker image prune -f 2>&1"
+	}
+}
+
+// PruneResult captures the summary returned by a prune command.
+type PruneResult struct {
+	Reclaimed string
+	Output    string
+}
+
+// Prune removes unused Docker/Podman objects of the chosen category.
+func Prune(ctx context.Context, runner Runner, target PruneTarget) (PruneResult, error) {
+	output, err := runner.RunCommand(ctx, target.command(), maxOutput)
+	text := strings.TrimSpace(string(output))
+	if err != nil {
+		if missingContainerCLI(output) {
+			return PruneResult{}, ErrNoContainerRuntime
+		}
+		if text != "" {
+			line, _, _ := strings.Cut(text, "\n")
+			return PruneResult{}, &Failure{Message: line, Err: err}
+		}
+		return PruneResult{}, err
+	}
+	return ParsePruneOutput(text), nil
+}
+
+// ParsePruneOutput extracts the reclaimed space line when present.
+func ParsePruneOutput(text string) PruneResult {
+	result := PruneResult{Output: text}
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "total reclaimed space:") {
+			_, value, _ := strings.Cut(trimmed, ":")
+			result.Reclaimed = strings.TrimSpace(value)
+			break
+		}
+	}
+	return result
+}
+
+// DiskUsageRow is one category returned by `docker system df`.
+type DiskUsageRow struct {
+	Type        string `json:"Type"`
+	TotalCount  string `json:"TotalCount"`
+	Active      string `json:"Active"`
+	Size        string `json:"Size"`
+	Reclaimable string `json:"Reclaimable"`
+}
+
+// DiskUsage reads engine storage usage via `docker system df --format '{{json .}}'`.
+func DiskUsage(ctx context.Context, runner Runner) ([]DiskUsageRow, error) {
+	output, err := runner.RunCommand(ctx, "docker system df --format '{{json .}}' 2>&1", maxOutput)
+	if err != nil {
+		if missingContainerCLI(output) {
+			return nil, ErrNoContainerRuntime
+		}
+		text := strings.TrimSpace(string(output))
+		if text != "" {
+			line, _, _ := strings.Cut(text, "\n")
+			return nil, &Failure{Message: line, Err: err}
+		}
+		return nil, err
+	}
+	return ParseDiskUsage(output)
+}
+
+// ParseDiskUsage reads either NDJSON (`{{json .}}`) or JSON array output from
+// `docker system df` / `podman system df`.
+func ParseDiskUsage(output []byte) ([]DiskUsageRow, error) {
+	text := strings.TrimSpace(string(output))
+	if text == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(text, "[") {
+		var rows []DiskUsageRow
+		if err := json.Unmarshal([]byte(text), &rows); err != nil {
+			return nil, ErrMalformed
+		}
+		return rows, nil
+	}
+	var rows []DiskUsageRow
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var row DiskUsageRow
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			return nil, &Failure{Message: line, Err: ErrMalformed}
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+// TagImage applies targetRef to sourceRef. Both references are validated.
+func TagImage(ctx context.Context, runner Runner, sourceRef, targetRef string) error {
+	if !ValidReference(sourceRef) {
+		return fmt.Errorf("remotetools: %q is not an image reference", sourceRef)
+	}
+	if !ValidReference(targetRef) {
+		return fmt.Errorf("remotetools: %q is not an image reference", targetRef)
+	}
+	return run(ctx, runner, "docker tag "+sourceRef+" "+targetRef+" 2>&1")
+}
+
+// ImageHistoryLayer is one layer line from `docker history`.
+type ImageHistoryLayer struct {
+	ID           string
+	CreatedSince string
+	Size         string
+	CreatedBy    string
+}
+
+// ImageHistory lists the layers of an image reference or ID.
+func ImageHistory(ctx context.Context, runner Runner, ref string) ([]ImageHistoryLayer, error) {
+	if !ValidReference(ref) {
+		return nil, fmt.Errorf("remotetools: %q is not an image reference", ref)
+	}
+	output, err := runner.RunCommand(ctx, "docker history --no-trunc --format '{{.ID}}|{{.CreatedSince}}|{{.Size}}|{{.CreatedBy}}' "+ref+" 2>&1", maxOutput)
+	if err != nil {
+		if missingContainerCLI(output) {
+			return nil, ErrNoContainerRuntime
+		}
+		text := strings.TrimSpace(string(output))
+		if text != "" {
+			line, _, _ := strings.Cut(text, "\n")
+			return nil, &Failure{Message: line, Err: err}
+		}
+		return nil, err
+	}
+	return ParseImageHistory(output), nil
+}
+
+// ParseImageHistory parses pipe-delimited `docker history` lines.
+func ParseImageHistory(output []byte) []ImageHistoryLayer {
+	var layers []ImageHistoryLayer
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 4)
+		if len(parts) < 4 {
+			continue
+		}
+		layers = append(layers, ImageHistoryLayer{
+			ID:           strings.TrimSpace(parts[0]),
+			CreatedSince: strings.TrimSpace(parts[1]),
+			Size:         strings.TrimSpace(parts[2]),
+			CreatedBy:    strings.TrimSpace(parts[3]),
+		})
+		if len(layers) == maxItems {
+			break
+		}
+	}
+	return layers
 }

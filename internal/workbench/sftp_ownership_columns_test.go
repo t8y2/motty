@@ -47,6 +47,8 @@ func TestSFTPOwnershipColumnsInFileLists(t *testing.T) {
 	})
 	t.Run("file transfer", func(t *testing.T) {
 		w := &sftpWindow{owner: state, session: *session, view: session.files}
+		// The window paints the view's directory trees, which it aliases.
+		w.directoryTree = &w.view.directoryTree
 		var canvas gfx.Canvas
 		w.paint(&canvas, gfx.Size{Width: 1200, Height: 600})
 		check(t, &canvas)
@@ -120,11 +122,13 @@ func TestSFTPResizesReorderedOwnershipColumns(t *testing.T) {
 	}
 	state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,group,owner,permissions")
 	narrow := state.sftpColumnMetrics(250, 8)
-	var total float32
-	for _, width := range narrow {
-		total += width
+	total := state.sftpColumnTotalWidth(narrow, 8)
+	if narrow[sftpColumnName] < sftpColumnMinName || total <= 250 {
+		t.Fatalf("narrow columns should keep readable widths and overflow to horizontal scroll: %v (total=%v)", narrow, total)
 	}
-	if narrow[sftpColumnName] < 100 || total+5*8 > 250.01 {
-		t.Fatalf("narrow columns lose filename or overflow: %v", narrow)
+	for _, key := range []sftpColumnKey{sftpColumnSize, sftpColumnModified, sftpColumnGroup, sftpColumnOwner, sftpColumnPermissions} {
+		if narrow[key] < sftpColumnMinimums[key] {
+			t.Fatalf("narrow column %s was crushed below minimum: %v < %v", sftpColumnKeyName(key), narrow[key], sftpColumnMinimums[key])
+		}
 	}
 }

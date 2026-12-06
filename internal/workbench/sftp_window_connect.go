@@ -64,7 +64,7 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 	if state.modalSession == s.ID {
 		state.closeModal()
 	}
-	s.phase, s.version, s.answered, s.otpSent = sshconn.PhaseConnecting, 0, 0, false
+	s.phase, s.version, s.answered, s.otpSent = sshconn.PhaseConnecting, 0, 0, nil
 	s.attempt, s.questions, s.role = 0, nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
@@ -126,12 +126,15 @@ func (state *State) pumpSFTPConnections() {
 		}
 		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
+			w.reveal()
 			state.rememberSecret(s)
 			if w.view.worker == nil && w.view.lfolder.path == "" {
 				w.startBrowser()
 			} else if w.boundConn != s.conn || w.view.worker == nil {
 				w.reconnectBrowser(s)
 			}
+		} else if s.phase == sshconn.PhaseFailed {
+			w.reveal()
 		}
 		w.view.invalidateDetached()
 	}

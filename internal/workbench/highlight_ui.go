@@ -778,7 +778,6 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	state.restoreHighlightRules(saved)
 	clear(state.snippets.list)
 	state.snippets.list = state.snippets.list[:0]
-	state.snippets.dropped = 0
 	state.snippets.customGroups = state.snippets.customGroups[:0]
 	for _, group := range saved.SnippetGroups {
 		if clean := restoreSnippetGroup(group.Name); clean != "" {
@@ -801,12 +800,6 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	for _, entry := range saved.Snippets {
 		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group)}
 		if clean.Name == "" || clean.Command == "" {
-			continue
-		}
-		if len(state.snippets.list) == maxSnippets {
-			// The saved state carries more than a workspace keeps. The page says
-			// how many were left behind, because the next write drops them.
-			state.snippets.dropped++
 			continue
 		}
 		state.snippets.list = append(state.snippets.list, clean)

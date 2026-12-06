@@ -118,6 +118,18 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 		if entry.Group > toolbarTerminal {
 			continue
 		}
+		if entry.Group == toolbarTerminal && entry.Key == "remote-tools" {
+			zone := entry.Zone
+			if !slices.Contains(toolbarDockZones[:], zone) {
+				zone = defaultToolbarDockZone(entry.Group)
+			}
+			for _, migratedKey := range [2]string{"containers", "processes"} {
+				if !slices.ContainsFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == entry.Group && other.Key == migratedKey }) {
+					prefs.dock = append(prefs.dock, toolbarDockEntry{Group: entry.Group, Key: migratedKey, Zone: zone})
+				}
+			}
+			continue
+		}
 		if _, ok := toolbarSpecFor(entry.Group, entry.Key); !ok {
 			continue
 		}
@@ -439,7 +451,13 @@ func (state *State) refitToolbarDock() {
 // Keep a useful tab area; excess top actions remain available in the menu.
 func (state *State) toolbarTopLimit() int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	limit := max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	if state.appNavigationButtonShown() {
+		// Reserve the way back to navigation. At the narrowest width all the
+		// regular tools can still fit in their overflow menu.
+		limit--
+	}
+	return limit
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {

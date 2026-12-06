@@ -127,6 +127,14 @@ func (protocol hostProtocol) isDesktop() bool {
 	return protocol == protocolVNC || protocol == protocolRDP
 }
 
+func (protocol hostProtocol) supportsPasswordTOTP() bool {
+	return protocol == protocolSSH || protocol == protocolRDP
+}
+
+func (protocol hostProtocol) hasEnterKeyChoice() bool {
+	return protocol == protocolSSH || protocol == protocolTelnet || protocol == protocolSerial
+}
+
 // isDesktop reports whether the host is a remote desktop: its tab shows a
 // picture, not a terminal.
 func (host Host) isDesktop() bool {
@@ -179,6 +187,7 @@ type savedTransport struct {
 	// key sends BS instead of DEL; empty (or missing) sends DEL, as a host that
 	// never chose one always did.
 	Backspace string `json:"backspace,omitempty"`
+	EnterCRLF bool   `json:"enter_crlf,omitempty"`
 	// Proxy is nil when this host inherits the global outbound proxy. An entry
 	// whose kind is "direct" explicitly bypasses it.
 	Proxy *savedOutboundProxy `json:"proxy,omitempty"`
@@ -202,6 +211,7 @@ type savedTransport struct {
 	// Credential is the id of the saved password an SSH, VNC or RDP host takes
 	// its password from (see credentials.go).
 	Credential string `json:"credential,omitempty"`
+	AppendTOTP bool   `json:"append_totp,omitempty"`
 	// ForwardX11 is set for an SSH host that forwards X11.
 	ForwardX11 bool `json:"forward_x11,omitempty"`
 	// AgentForward is set for an SSH host whose shells may use the local
@@ -220,6 +230,8 @@ type savedTransport struct {
 	LoginCommand       string `json:"login_command,omitempty"`
 	SetEnv             string `json:"set_env,omitempty"`
 	LoginCommandPolicy string `json:"login_command_policy,omitempty"`
+	// LoginPrompt is the prompt pattern the login command waits for.
+	LoginPrompt string `json:"login_prompt,omitempty"`
 	// IdleKeepAliveSeconds is how often an idle terminal is sent input; zero is
 	// off. IdleInput is "cr", "nul" or "custom" (empty follows the protocol),
 	// and IdleInputCustom is the escaped text for "custom".
@@ -274,7 +286,9 @@ type savedTransport struct {
 
 func (host Host) transport() savedTransport {
 	transport := savedTransport{Proxy: savedHostProxy(host.Proxy), Credential: host.Credential,
-		ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass}
+		ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass,
+		AppendTOTP: host.Protocol.supportsPasswordTOTP() && host.AppendTOTP,
+		EnterCRLF:  host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
 	// UTF-8 is the empty value, so a host that never chose a charset keeps its
 	// old record byte-for-byte.
 	if host.Encoding != "" && host.Encoding != charset.UTF8 {
@@ -352,6 +366,7 @@ func (host Host) transport() savedTransport {
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
+	transport.LoginPrompt = host.LoginPrompt
 	transport.RemoteLogPaths = host.RemoteLogPaths
 	return transport
 }
@@ -362,6 +377,7 @@ func (host Host) transport() savedTransport {
 func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Proxy = restoredHostProxy(transport.Proxy)
 	host.Credential = strings.TrimSpace(transport.Credential)
+	host.AppendTOTP = false
 	host.ProxyProfile = strings.TrimSpace(transport.ProxyProfile)
 	host.ProxyBypass = strings.TrimSpace(transport.ProxyBypass)
 	if host.ProxyProfile != "" {
@@ -381,9 +397,12 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Encoding = encoding
 	host.Terminal = terminalSSH
 	host.applyIdleKeepAlive(transport)
+	host.EnterCRLF = false
 	switch transport.Protocol {
 	case "", "ssh":
 		host.Protocol = protocolSSH
+		host.AppendTOTP = transport.AppendTOTP
+		host.EnterCRLF = transport.EnterCRLF
 		if !transport.SSHOptions.Valid() {
 			return false
 		}
@@ -404,6 +423,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.NoHistory = transport.NoHistory
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
+		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
 		host.RemoteLogPaths = restoreRemoteLogPaths(transport.RemoteLogPaths)
 		switch transport.Terminal {
 		case "", "ssh":
@@ -440,6 +460,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
 	case "telnet":
 		host.Protocol, host.Credential = protocolTelnet, ""
+		host.EnterCRLF = transport.EnterCRLF
 		host.Backspace = restoredBackspace(transport.Backspace)
 	case "vnc":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolVNC, transport.ViaSSH, transport.Clipboard, transport.Chromeless
@@ -449,6 +470,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		}
 	case "rdp":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolRDP, transport.ViaSSH, transport.Clipboard, transport.Chromeless
+		host.AppendTOTP = transport.AppendTOTP
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone
@@ -481,6 +503,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			return false
 		}
 		host.Protocol, host.Line = protocolSerial, line
+		host.EnterCRLF = transport.EnterCRLF
 		host.Backspace = restoredBackspace(transport.Backspace)
 	default:
 		return false

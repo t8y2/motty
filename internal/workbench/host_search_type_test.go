@@ -103,6 +103,51 @@ func TestHostSearchTypeKeepsThePanelAndItsCollapsedGroupsIndependent(t *testing.
 	}
 }
 
+func TestHostSearchTypeBulkGroupControlsUseFilteredPanelState(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.setLanguage(i18n.English)
+	state.hosts[0].Terminal = terminalMosh
+	state.hosts[1].Terminal = terminalET
+	state.hostDataChanged()
+	group := state.hostGroupIndex("prod")
+	state.hostGroups[group].Expanded = false
+	view := hostFilterContextView(t, state, gfx.Size{Width: 1400, Height: 900})
+
+	chooseHostSearchType(t, view, state, state.hostConnectionChoiceLabel(connectionMosh))
+	if _, shown := hostsPanelRowOf(state, "alpha"); !shown {
+		t.Fatal("the protocol filter did not reveal its matching host")
+	}
+	if hit := hostFilterContextHit(t, view, hitHostsPanelCollapse); hit.Disabled {
+		t.Fatal("collapse-all is disabled after selecting a protocol")
+	}
+	hostFilterContextClick(t, view, hitHostsPanelCollapse, false)
+	if _, shown := hostsPanelRowOf(state, "alpha"); shown {
+		t.Fatal("collapse-all did not fold the protocol-filtered group")
+	}
+	if state.hostGroups[group].Expanded {
+		t.Fatal("collapse-all changed the catalog's saved expansion")
+	}
+	if hit := hostFilterContextHit(t, view, hitHostsPanelExpand); hit.Disabled {
+		t.Fatal("expand-all is disabled after collapsing the filtered group")
+	}
+	hostFilterContextClick(t, view, hitHostsPanelExpand, false)
+	if _, shown := hostsPanelRowOf(state, "alpha"); !shown {
+		t.Fatal("expand-all did not restore the protocol-filtered host")
+	}
+
+	chooseHostSearchType(t, view, state, state.hostConnectionChoiceLabel(connectionET))
+	if _, shown := hostsPanelRowOf(state, "beta"); !shown {
+		t.Fatal("changing protocol kept the previous temporary fold")
+	}
+	chooseHostSearchType(t, view, state, state.messages.SessionLogs.ProtocolAll)
+	if _, shown := hostsPanelRowOf(state, "alpha"); shown {
+		t.Fatal("clearing the protocol filter lost the catalog's saved collapse")
+	}
+	if state.hostGroups[group].Expanded {
+		t.Fatal("filtered bulk controls changed the catalog's saved expansion")
+	}
+}
+
 func TestHostSearchTypeConnectsOnlyAMatchingSavedHost(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)

@@ -600,13 +600,40 @@ func TestSFTPWindowDownloadKeepsLocalNamesUsable(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowCompressFormatPicker(t *testing.T) {
+	_, w, _, host, _ := dualSFTPFixture(t, 1)
+	w.view.selectRow(sftpRowIndex(t, w.view, "notes.txt"), 0)
+	w.fileAction(false, hitSFTPCompress)
+	window := host.windows[0].view
+	if err := window.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := window.ClickLabel("ZIP"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.view.dialogEditor.String(); got != "notes.txt.zip" {
+		t.Fatalf("window archive name = %q", got)
+	}
+	if err := window.Keys("left"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.view.dialogEditor.String(); got != "notes.txt.tar.gz" {
+		t.Fatalf("keyboard format choice named the archive %q", got)
+	}
+	w.click(hitSFTPDialogCancel)
+	w.fileAction(false, hitSFTPCompress)
+	if got := w.view.dialogEditor.String(); got != "notes.txt.tar.gz" {
+		t.Fatalf("reopened archive name = %q", got)
+	}
+}
+
 func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 	for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
 		t.Run(fmt.Sprintf("%.2f", scale), func(t *testing.T) {
 			state, w, _, host, _ := dualSFTPFixture(t, scale)
 			state.setLanguage(i18n.Chinese)
 			view := host.windows[0].view
-			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 				t.Fatalf("transfer window lost its custom titlebar: %+v", config)
 			}
 			for _, light := range []bool{false, true} {
@@ -620,7 +647,7 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					view.Rest()
 					for _, bounds := range w.ui.list {
 						// The panes sit under the window's own titlebar, never over it.
-						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < TitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
+						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < standaloneTitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
 							t.Fatal("pane escaped viewport", scale, size, bounds)
 						}
 					}

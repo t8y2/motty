@@ -12,7 +12,7 @@ import (
 	"motty/internal/remotetools"
 )
 
-var remoteColumnCounts = [...]int{remoteProcesses: 6, remoteContainers: 7, remoteImages: 4, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
+var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 7, remoteImages: 4, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
 
 func remoteTableHeaderID(tab remoteTab, column int) gfx.ID {
 	if tab == remoteProcesses {
@@ -82,12 +82,20 @@ func (state *State) sortRemoteRows() {
 	if column < 0 || column >= remoteColumnCounts[view.tab] {
 		return
 	}
-	numeric := view.tab == remoteProcesses && (column == 0 || column == 2 || column == 3 || column == 4) ||
+	numeric := view.tab == remoteProcesses && (column == 0 || column >= 2 && column <= 5) ||
 		view.tab == remoteContainers && (column == 2 || column == 3) ||
 		view.tab == remoteImages && (column == 2 || column == 3)
 	for i := range view.rows {
 		row := &view.rows[i]
-		value := strings.TrimSpace(row.cells[column])
+		value := row.cells[column]
+		if row.raw[column] != "" {
+			value = row.raw[column]
+		}
+		if view.tab == remoteProcesses && column == 5 {
+			// Port lists are in numeric order. Sort rows by the lowest port.
+			value, _, _ = strings.Cut(value, ",")
+		}
+		value = strings.TrimSpace(value)
 		row.orderText = strings.ToLower(value)
 		row.orderValid = value != "" && value != "-" && value != "--" && row.orderText != "n/a" && row.orderText != "<none>"
 		if numeric {

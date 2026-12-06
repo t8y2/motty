@@ -59,6 +59,7 @@ authorized saved hosts.
 | `list_sessions` | List open sessions. |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
+| `terminal_send` | Send raw input — a bare Enter, Ctrl-C, a key — to the terminal without waiting for a prompt (desktop HTTP MCP only). |
 | `terminal_start`, `terminal_poll`, `terminal_stop` | Start a long-running terminal command without waiting, read its new output by offset, and stop it (desktop HTTP MCP only). |
 | `tool_output_read` | Page through retained desktop HTTP `terminal_exec` output without rerunning the command. |
 | `sftp_list`, `sftp_read` | List and read remote files. |
@@ -137,6 +138,20 @@ disconnects the command keeps running, but a new MCP session cannot recover the
 job id; inspect the terminal or press Ctrl-C there. Motty never replays a
 command.
 
+### Device consoles (Telnet and serial)
+
+A serial or Telnet console has no shell marker to wait for: `terminal_exec`
+types the line exactly as given and ends when the device's prompt returns.
+Asynchronous kernel records printed after that prompt do not hide it, and a
+prompt that changed completely — a reboot into an initramfs, a new host name —
+also ends the command, once the screen has been quiet for a moment.
+
+A bootloader, a login prompt or another interactive question has no prompt that
+`terminal_exec` can wait for, so `terminal_send` writes raw input instead: a bare
+Enter (`enter`), Ctrl-C (`data: "\u0003"`) or any other character the prompt
+expects. It writes the bytes exactly as given and returns at once, and its
+approval is the same as for a command.
+
 ## Clients that only speak stdio
 
 `motty mcp-bridge` relays MCP over stdio to the running application:
@@ -166,6 +181,22 @@ It works on the saved hosts you opened to agents, over connections of its own. A
 host is closed to agents until you turn on **Allow MCP agents to use this host**
 under **Advanced** in its settings; the choice is kept on this computer only, so a
 host that syncs in from another device starts closed.
+
+To give a project access to particular hosts, add `--host` to that client's
+`mcp-serve` arguments. Repeat it to select several hosts.
+
+```json
+["mcp-serve", "--data-dir", "/path/to/motty-data", "--host", "staging", "--host", "ops@db.example.com:2222"]
+```
+
+Each value can be a saved host ID (such as `host_abc`), a host label, an address,
+or a full `user@address:port` (`user@[IPv6]:port` for IPv6). It must identify
+exactly one SSH host already open to agents. An empty, unknown or ambiguous
+value stops startup. For duplicate names or addresses, use the host ID.
+The selection follows those IDs for the lifetime of the process. Revoking a host
+in Motty removes it from this client on its next call. Opening a different host
+or giving it a selected name does not add it. With one available host, tools can
+omit `session`. Without `--host`, the client sees all SSH hosts open to agents.
 
 | | |
 | --- | --- |
@@ -220,7 +251,7 @@ in-app assistant. Replies retain text `content` and add machine-readable
 | `sftp_read` | Byte `offset` or `tail: true`, up to 256 KiB per call; returns byte counts, next offset, EOF and truncation. Use `encoding: "base64"` for arbitrary bytes. |
 | `sftp_stat` | Size, type, permissions and modification time, without following the final symlink. |
 | `sftp_checksum` | Stream a regular file through `sha256` or `sha512` without returning its content. |
-| `sftp_upload`, `sftp_download` | Binary-safe file/directory transfers returning task IDs; poll for completion. Offered only with full access and `--transfer-root` (see below). |
+| `sftp_upload`, `sftp_download` | Transfer binary files or directories. Poll `transfer_status` on the same server, or set `wait: true` to receive the final result in this call. Requires full access and an allowed local directory. |
 | `transfer_status` | Query `transfer_id`, or omit it to list this process's retained history. |
 | `transfer_cancel` | Request cancellation; poll until the task settles. |
 
@@ -277,11 +308,16 @@ Paths outside these roots and local symlink components are refused. Use dedicate
 directories you control: do not let untrusted processes replace their directories
 or links during a transfer. This restriction is not an OS filesystem sandbox.
 
-Example upload arguments:
+A client that starts a new `motty mcp-serve` for each call can upload with these arguments.
 
 ```json
-{"session":"<host ID from list_sessions>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","existing":"fail"}
+{"session":"<host ID from list_sessions>","local_path":"E:\\Transfers\\archive.zip","remote_path":"/tmp/archive.zip","wait":true}
 ```
+
+With `"wait": true`, the upload or download reply includes the final state and
+byte counts. If the transfer fails, the tool error includes the task details.
+Canceling the waiting call or reaching its timeout cancels that transfer.
+Leave `wait` out to receive a queued task ID and poll on the same server.
 
 Directories require `recursive: true`; paths name the complete destination, not
 just its parent. `existing` defaults to `fail`; replacement requires `replace`.

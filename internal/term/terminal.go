@@ -403,12 +403,17 @@ func (t *Terminal) ClearScreen() bool {
 	if t.onAlt {
 		return false
 	}
-	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && row == t.cy {
+	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
+	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
+		if row != t.cy {
+			t.promptStart = 0
+			t.promptDrawing = false
+		}
 	} else {
 		t.promptActive, t.promptDrawing, t.promptWrote = false, false, false
 	}
-	if t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy {
+	if inputOnRow {
 		t.inputStart.Line = t.scrolled + 1
 	} else {
 		t.inputStartSet = false

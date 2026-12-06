@@ -27,6 +27,39 @@ func (v deployTestVault) Get(key string) (string, bool, error) {
 	return value, ok, nil
 }
 
+func TestHostKeyDeployUsesTheLoginEndpointsTOTP(t *testing.T) {
+	target := sshconn.Endpoint{Host: "target.example.test", Port: 22, User: "ops"}
+	jump := sshconn.Endpoint{Host: "jump.example.test", Port: 2222, User: "ops"}
+	task := hostKeyDeployTask{
+		logins: map[sshconn.Endpoint]hostKeyDeployLogin{
+			target: {password: "target-password", totp: "target-seed"},
+			jump:   {password: "jump-password", totp: "jump-seed"},
+		},
+		secrets: deployTestVault{
+			"target-password": "target-password", "target-seed": testOTPSeed,
+			"jump-password": "jump-password", "jump-seed": testOTPSeed,
+		},
+	}
+	now := time.Unix(59, 0)
+	status := sshconn.Status{Attempt: 1, Questions: []sshconn.Question{{Text: "Password + OTP:", Secret: true}}}
+	for _, endpoint := range []sshconn.Endpoint{target, jump} {
+		status.Endpoint = endpoint
+		want := task.logins[endpoint].password + testOTPCode
+		if got, err := task.loginPassword(status, now); err != nil || got != want {
+			t.Fatalf("%s did not get its combined login: %v", endpoint.Host, err)
+		}
+	}
+	delete(task.secrets.(deployTestVault), "jump-seed")
+	status.Endpoint = jump
+	if got, err := task.loginPassword(status, now); err == nil || got != "" {
+		t.Fatal("a missing jump seed allowed sending the bare password")
+	}
+	task.logins[jump] = hostKeyDeployLogin{password: "jump-password"}
+	if got, err := task.loginPassword(status, now); err == nil || got != "" {
+		t.Fatal("a combined prompt allowed sending the bare jump password with appending disabled")
+	}
+}
+
 func testDeploySigner(t *testing.T) ssh.Signer {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
@@ -183,7 +216,7 @@ func TestHostKeyDeploymentUsesFreshExactKeyHandshake(t *testing.T) {
 						return bytes.Clone(private), nil
 					},
 				},
-				passwords: map[sshconn.Endpoint]string{endpoint: "test-pass"}, secrets: deployTestVault{"test-pass": "fixture"},
+				logins: map[sshconn.Endpoint]hostKeyDeployLogin{endpoint: {password: "test-pass"}}, secrets: deployTestVault{"test-pass": "fixture"},
 			}
 			if tc.stopBefore {
 				cancel()

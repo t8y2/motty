@@ -143,23 +143,24 @@ func (p *provider) Stream(context.Context, llm.Request) (<-chan llm.Event, error
 	return nil, errors.New("cli: native_session_required")
 }
 
-// Models checks CLI compatibility and, for Codex, starts app-server to query
-// its model catalog. The discovery phase has a 15-second timeout after the
-// compatibility checks. Call Models off the UI thread.
+// Models checks CLI compatibility and queries its metadata catalog. Discovery
+// takes at most 30 seconds after compatibility checks (15 seconds for the Codex
+// app-server exchange). Call Models off the UI thread.
 func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	c, err := resolve(p.kind, p.path)
 	if err != nil {
 		return nil, err
 	}
+	dir, err := os.MkdirTemp("", "motty-cli-model-probe-")
+	if err != nil {
+		return nil, errors.New("cli: runtime_directory_failed")
+	}
+	defer os.RemoveAll(dir)
+	c.dir = dir
 	if err = probe(ctx, p.kind, &c); err != nil {
 		return nil, err
 	}
-	models := []llm.ModelInfo{{ID: "default"}}
-	if p.kind != store.KindCodexCLI {
-		return models, nil
-	}
-	catalog, err := codexModels(ctx, c)
-	return append(models, catalog...), err
+	return discoverModels(ctx, p.kind, c)
 }
 
 // RunSession executes a request with Motty-scoped tools.

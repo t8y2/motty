@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"time"
 
+	"motty/internal/term"
+
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -201,19 +203,27 @@ func gutterStyles(size float32, face gfx.MonoFace, pal *palette) (number, writte
 	return number, written
 }
 
+// rowHasGutterContent reports whether row has been written or wrapped so
+// cursor-up progress redraws keep numbering lines below the active cursor
+// without revealing untouched blank rows at the bottom of the grid.
+func rowHasGutterContent(line term.Row) bool {
+	return line.Used > 0 || line.Written != 0 || line.Wrapped || len(line.Marks) > 0
+}
+
 // paintGutter draws the strip for row. entry is the row's cache entry. The
 // number is right-aligned against the rule's side of its block so the digits
 // line up whatever their count; the time starts after it.
 // A row that continues the line above it shows nothing: the line keeps the number
 // and time of the row that begins it, so rewrapping leaves the strip as it was.
 func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal, geometry terminalGeometry, row int, y float32, number, written gfx.TextStyle) {
-	if !t.gutterHeads[row] {
+	numbers, heads := t.presentedGutter()
+	if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
 		return
 	}
 
 	mode := state.terminalGutter
-	line := t.screen.Row(row)
-	lineNumber := t.gutterNumbers[row]
+	line := t.presentedRow(row)
+	lineNumber := numbers[row]
 	cached := &entry.gutter
 	if cached.mode != mode || cached.number != lineNumber || cached.at != line.Written || (cached.line == "" && cached.written == "") {
 		cached.number, cached.at, cached.mode = lineNumber, line.Written, mode

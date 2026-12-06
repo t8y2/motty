@@ -30,7 +30,7 @@ func TestWorkspaceRestoredActiveTabKeepsHeaderAndLayout(t *testing.T) {
 	panelHit(t, canvas, hitWorkspaceHeaderBack)
 	panelHit(t, canvas, hitWorkspaceHeaderSave)
 	panelHit(t, canvas, hitWorkspaceHeaderLayout)
-	if hit := panelHit(t, canvas, hitWorkspaceHeaderBroadcast); !hit.Disabled || second.broadcast != 0 {
+	if hit := panelHit(t, canvas, hitWorkspaceHeaderBroadcast); !hit.Disabled || second.broadcastOn() {
 		t.Fatal("restored, disconnected workspace can broadcast")
 	}
 	if _, ok := second.temporaryWorkspaceLayouts[workspace]; !ok {

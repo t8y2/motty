@@ -36,7 +36,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 	toolbarTerminal: {
 		// Latency is a status readout, not an action: it shares the Settings >
 		// Show latency switch and only its dock position and order are saved here.
-		{"latency", hitToolbarLatency, iconActivity},
+		{"latency", hitToolbarLatency, iconLatency},
 		{"notes", hitNotesPanel, iconNotebook},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
@@ -47,7 +47,8 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
 		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
-		{"remote-tools", hitProcessToolsOpen, iconProcess},
+		{"containers", hitContainerToolsOpen, iconDocker},
+		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
 		{"mux", hitMuxToggle, iconPanelsTopLeft},
 	},
@@ -145,7 +146,11 @@ func (state *State) syncLatencyToolbarEntry() {
 // The tab strip gives back space as tools move to another dock.
 func (state *State) windowBarButtons() int {
 	var tools [maxBarTools]barTool
-	return min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	count := min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	if state.appNavigationButtonShown() {
+		count++
+	}
+	return count
 }
 
 func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry {
@@ -154,6 +159,16 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 	}
 	result := make([]toolbarEntry, 0, len(toolbarCatalog[group]))
 	for _, entry := range entries {
+		// Migrate legacy combined "remote-tools" key into separate containers
+		// and processes entries, preserving the user's enabled preference.
+		if group == toolbarTerminal && entry.Key == "remote-tools" {
+			for _, migratedKey := range [2]string{"containers", "processes"} {
+				if !slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == migratedKey }) {
+					result = append(result, toolbarEntry{Key: migratedKey, Enabled: entry.Enabled})
+				}
+			}
+			continue
+		}
 		if _, ok := toolbarSpecFor(group, entry.Key); !ok {
 			continue
 		}
@@ -271,13 +286,12 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.TipStatsStart
 	case hitRemoteToolsOpen:
 		return m.Tools.RemoteMenu
+	case hitContainerToolsOpen:
+		return m.Tools.RemoteContainersMenu
 	case hitToolbarLatency:
 		return m.Tools.LatencyRow
 	case hitProcessToolsOpen:
-		// The tools panel holds containers as well as processes, and the sidebar
-		// entry names it after both: the toolbar button is the same panel, so the
-		// customization list wears the same name.
-		return m.Tools.RemoteMenu
+		return m.Tools.RemoteProcessesMenu
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:

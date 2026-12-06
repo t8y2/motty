@@ -18,6 +18,14 @@ type filesTransport struct {
 	conn Connection
 }
 
+// A desktop drop may ask for files after the panel closes or reconnects.
+// Bind its opener to this transport, which can switch to a dedicated connection.
+func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode) {
+	transport := &filesTransport{conn: connection}
+	view.transport = transport
+	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(transport.connection(), mode) }
+}
+
 func (transport *filesTransport) connection() Connection {
 	transport.mu.Lock()
 	defer transport.mu.Unlock()

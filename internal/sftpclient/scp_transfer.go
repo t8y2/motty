@@ -50,13 +50,14 @@ func (worker *Worker) proceed(generation, id uint64) bool {
 }
 
 type scpDownloader struct {
-	worker     *Worker
-	next       request
-	generation uint64
-	files      int
-	bytes      int64
-	details    *TransferFiles
-	activeFile int // -1 between files
+	worker      *Worker
+	next        request
+	generation  uint64
+	files       int
+	bytes       int64
+	details     *TransferFiles
+	activeFile  int // -1 between files
+	directories []directoryMode
 }
 
 func (worker *Worker) scpDownload(remote *scpRemote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
@@ -64,6 +65,11 @@ func (worker *Worker) scpDownload(remote *scpRemote, next request, generation ui
 	stats, err := remote.client.Download(next.remote, next.recursive, downloader)
 	if downloader.activeFile >= 0 {
 		err = worker.finishTransferFile(generation, next.id, downloader.details, downloader.activeFile, err)
+	}
+	if err == nil {
+		// The tree is local now, so its folders take the source mode last: a
+		// read-only source folder would otherwise keep the download out of itself.
+		applyLocalDirectoryModes(downloader.directories)
 	}
 	return stats.Files, stats.Bytes, 0, err
 }
@@ -74,13 +80,21 @@ func (d *scpDownloader) Dir(relative string, mode fs.FileMode, _ time.Time) erro
 	}
 	if relative == "." {
 		d.details = d.worker.beginTransferFiles(d.next.id, nil)
-		return ensureLocalRoot(d.next.local, d.next.policy)
+		if err := ensureLocalRoot(d.next.local, d.next.policy); err != nil {
+			return err
+		}
+		d.directories = append(d.directories, directoryMode{path: d.next.local, mode: mode})
+		return nil
 	}
 	local, err := joinLocalWithin(d.next.local, d.worker.localRelative(relative))
 	if err != nil {
 		return err
 	}
-	return ensureLocalDirectory(local, mode)
+	if err := ensureLocalDirectory(local, mode); err != nil {
+		return err
+	}
+	d.directories = append(d.directories, directoryMode{path: local, mode: mode})
+	return nil
 }
 
 func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Time, size int64) (scpclient.FileWriter, error) {

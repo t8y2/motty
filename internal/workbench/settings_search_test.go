@@ -224,6 +224,22 @@ func TestSearchResultsSteadyPaintDoesNotAllocate(t *testing.T) {
 	}
 }
 
+func TestContainerBashPreferenceIsSearchableAndSaved(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	if state.containerPreferBash {
+		t.Fatal("new settings must keep sh first")
+	}
+	searchSettings(t, state, state.messages.Tools.ContainerPreferBash)
+	if state.settings.count != 1 || state.settings.results[0].category != settingsTerminal {
+		t.Fatalf("container shell setting search results: %+v", state.settings.results[:state.settings.count])
+	}
+	state.Click(hitSettingsContainerBash)
+	if !newTestState(t, options).containerPreferBash {
+		t.Fatal("reopening the workbench lost the preferred container shell")
+	}
+}
+
 func TestCustomEditorSettingAppearsInSearchWhenAvailable(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	if !state.customEditorSettingVisible() {

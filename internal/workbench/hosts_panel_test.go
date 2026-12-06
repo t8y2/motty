@@ -1,6 +1,9 @@
 package workbench
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -109,6 +112,163 @@ func TestHostsPanelTripleClickConnectsOnce(t *testing.T) {
 	}
 	if state.hostsPanel.selected != 2 {
 		t.Fatalf("the third press left host %d selected, want 2", state.hostsPanel.selected)
+	}
+}
+
+func TestHostsPanelKeyboardSelectionDoesNotChangeTheSession(t *testing.T) {
+	state := hostsPanelFixture(t)
+	panel := &state.hostsPanel
+	active := state.activeSessionID
+	sessionCount := len(state.sessions)
+	index, ok := hostsPanelRowOf(state, "beta")
+	if !ok {
+		t.Fatal("beta is missing from the sidebar")
+	}
+	target := panel.tree.RowID(index)
+	for _, modifier := range []gfx.Modifiers{gfx.ModifierControl, gfx.ModifierMeta} {
+		if result := state.Key(gfx.KeyEvent{Target: target, Text: "a", Modifiers: modifier}); !result.Handled {
+			t.Fatal("select all did not handle the keyboard shortcut")
+		}
+		selected := slices.Clone(panel.batch.ids)
+		slices.Sort(selected)
+		if !slices.Equal(selected, []uint32{1, 2, 3}) {
+			t.Fatalf("select all chose %v", selected)
+		}
+		if result := state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape}); !result.Handled || len(panel.batch.ids) != 0 {
+			t.Fatal("Escape did not clear the sidebar selection")
+		}
+	}
+	if state.activeSessionID != active || len(state.sessions) != sessionCount || state.modal != modalNone {
+		t.Fatal("selecting changed the active connection")
+	}
+}
+
+func TestHostsPanelGroupSelectionIncludesCollapsedDescendantsAndRespectsNewFilters(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.toggleHostGroup(state.hostGroupIndex("prod"))
+	state.rebuildHostsPanelRows()
+	if _, visible := hostsPanelRowOf(state, "beta"); visible {
+		t.Fatal("test requires a collapsed group")
+	}
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1, 2}) {
+		t.Fatalf("group action selected %v", got)
+	}
+	state.hostsPanel.search.SetText("alpha")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1}) {
+		t.Fatalf("filter left hidden targets selected: %v", got)
+	}
+}
+
+func TestHostsPanelBatchActionsUseOnlyTheSidebarSelection(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostSelections = []uint32{3}
+	state.hostsPanel.batch.ids = []uint32{1, 2}
+	state.chooseHostsPanelAction(hitHostsPanelConnect)
+	if state.modal != modalWorkspaceDraft || !state.workspaceDraft.selected["a"] ||
+		!state.workspaceDraft.selected["b"] || state.workspaceDraft.selected["c"] {
+		t.Fatalf("workspace took the wrong selection: %v", state.workspaceDraft.selected)
+	}
+	state.closeModal()
+	state.hostsPanel.batch.ids = []uint32{2, 3}
+	state.chooseHostsPanelAction(hitHostMenuDelete)
+	if state.modal != modalDeleteHost || !state.hostsPanel.batchDelete || !slices.Equal(state.hostActionIDs, []uint32{2, 3}) {
+		t.Fatalf("delete confirmation has modal %v, targets %v", state.modal, state.hostActionIDs)
+	}
+	canvas, _ := paintAt(state, panelWide)
+	if !canvasHasText(canvas, "beta") || !canvasHasText(canvas, "gamma") {
+		t.Fatal("delete confirmation did not render the captured host names")
+	}
+}
+
+func TestHostsPanelBatchEditChangesOnlyCheckedFieldsAndSkipsIncompatibleHosts(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hosts[1].Protocol = protocolRDP
+	state.hosts[1].finish()
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	canvas, _ := paintAt(state, panelWide)
+	if _, ok := hitByID(canvas, hitFormFieldCheck.At(batchLoginCommand)); !ok {
+		t.Fatal("missing the checkbox for the login command")
+	}
+	state.Click(hitFormFieldCheck.At(batchLoginCommand))
+	if !state.form.selectedFields[batchLoginCommand] {
+		t.Fatal("clicking the field checkbox did not select it")
+	}
+	form := &state.form
+	form.set(batchUser, "do-not-use")
+	form.set(batchLoginCommand, "status")
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	first, _ := state.hostByID(1)
+	second, _ := state.hostByID(2)
+	if first.LoginCommand != "status" || first.User != "ops" || second.LoginCommand != "" || second.User != "ops" {
+		t.Fatalf("unexpected edit: first command=%q user=%q, second command=%q user=%q",
+			first.LoginCommand, first.User, second.LoginCommand, second.User)
+	}
+	if !strings.Contains(state.status, "beta") {
+		t.Fatalf("failure feedback did not name beta: %s", state.status)
+	}
+}
+
+func TestHostsPanelBatchCopyAndMoveUseTheCapturedHosts(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostsPanel.batch.ids = []uint32{1, 2}
+	state.chooseHostsPanelAction(hitHostMenuCopyTo)
+	applied, err := state.applyHostGroup("Copies")
+	if !state.hostGroupMenu || !applied || err != nil {
+		t.Fatalf("copy failed: %v", state.status)
+	}
+	var copied int
+	for _, host := range state.hosts {
+		if host.Group == "Copies" {
+			copied++
+		}
+	}
+	if copied != 2 || len(state.hosts) != 5 {
+		t.Fatalf("copied %d into the destination, total %d", copied, len(state.hosts))
+	}
+	state.moveHostsPanelBatch([]uint32{1, 2}, "Moved")
+	for id, want := range map[uint32]string{1: "Moved", 2: "Moved", 3: ""} {
+		if host, ok := state.hostByID(id); !ok || host.Group != want {
+			t.Fatalf("host %d group=%q, want %q", id, host.Group, want)
+		}
+	}
+}
+
+func TestHostsPanelBatchMoveReportsSaveFailureAndKeepsHostsInPlace(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.saveBlocked = true
+
+	state.moveHostsPanelBatch([]uint32{1, 2}, "Moved")
+
+	for _, id := range []uint32{1, 2} {
+		host, ok := state.hostByID(id)
+		if !ok || host.Group != "prod" {
+			t.Fatalf("host %d group=%q, want prod after failed save", id, host.Group)
+		}
+	}
+	wantResult := fmt.Sprintf(state.messages.HostsPanel.BatchResultFmt, 0, 2)
+	if !strings.Contains(state.status, wantResult) ||
+		!strings.Contains(state.status, "configuration was written by a newer build") {
+		t.Fatalf("failed move was not reported: %q", state.status)
+	}
+}
+
+func TestHostsPanelBatchOpenMakesOneTabPerHost(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostsPanel.batch.ids = []uint32{1, 2}
+	before := len(state.sessions)
+	state.chooseHostsPanelAction(hitHostsPanelOpenTabs)
+	if len(state.sessions) != before+2 {
+		t.Fatalf("opened %d sessions, want 2", len(state.sessions)-before)
+	}
+	for i, id := range []uint32{1, 2} {
+		if state.sessions[before+i].HostID != id {
+			t.Fatalf("opened another host in tab %d: %+v", i, state.sessions[before+i].HostID)
+		}
 	}
 }
 

@@ -350,6 +350,11 @@ type Options struct {
 	// SystemAppearance is the system's light or dark look. It decides the look of
 	// a user who has not chosen one. Nil uses app.SystemAppearance.
 	SystemAppearance func() app.Appearance
+	// LockKeys reports which of this computer's lock keys are on, which a remote
+	// desktop tells the system on the other side so that both keyboards type
+	// the same case. Nil uses app.LockKeys. It is asked on the window thread,
+	// where the platform answers.
+	LockKeys func() gfx.LockKeys
 	// WatchSystemAppearance calls its argument whenever the system's look changes
 	// and returns what stops that. Nil uses app.WatchSystemAppearance.
 	WatchSystemAppearance func(changed func()) (stop func())
@@ -517,6 +522,9 @@ func (options Options) withDefaults() Options {
 	if options.SystemAppearance == nil {
 		options.SystemAppearance = app.SystemAppearance
 	}
+	if options.LockKeys == nil {
+		options.LockKeys = app.LockKeys
+	}
 	if options.WatchSystemAppearance == nil {
 		options.WatchSystemAppearance = app.WatchSystemAppearance
 	}
@@ -661,6 +669,7 @@ const (
 	modalProxyProfile
 	modalPasteReview
 	modalIconColorPicker
+	modalThemeEditor
 	modalAgentHosts
 	modalHostKeyDeploy
 	modalAppLock
@@ -939,7 +948,7 @@ func (state *State) shareFrom(session *Session, host Host) (Connection, *Session
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
-	session.answered, session.otpSent = 0, false
+	session.answered, session.otpSent = 0, nil
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -1630,6 +1639,9 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	if state.modal == modalThemeEditor {
+		state.themeEditor = themeEditorState{}
+	}
 	if state.modal == modalAppLock {
 		state.lockUI.formFields = [3]appLockFormField{}
 		state.lockUI.formCount = 0

@@ -57,6 +57,7 @@ func newCompletionWorldWith(t *testing.T, integrated bool) *completionWorld {
 		shell.say("\r\ntester@openwrt:~$ ")
 		state.Wake()
 	}
+	waitFor(t, state, func() bool { return !state.completion.catalogLoading })
 	catalog, err := completion.Builtin()
 	if err != nil {
 		t.Fatal(err)
@@ -572,9 +573,10 @@ func TestCompletionClickAfterTabReplacesTheRow(t *testing.T) {
 	}
 }
 
-// A quick command that only opens the send flow has no text to type, so a Tab
-// cycle steps over it to the first row it can put on the line.
-func TestCompletionTabSkipsAQuickCommandSendRow(t *testing.T) {
+// A quick command that opens the send flow has no one-line text to type, so a
+// Tab cycle highlights it while keeping the typed label on the line, and steps
+// on to the next row on the next Tab (#2397).
+func TestCompletionTabCyclesQuickCommandSendRow(t *testing.T) {
 	w := newCompletionWorld(t)
 	w.state.history.inlineOff = true // automatic-list mode
 	w.state.snippets.list = []snippet{
@@ -595,11 +597,19 @@ func TestCompletionTabSkipsAQuickCommandSendRow(t *testing.T) {
 	}
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
 	w.state.Wake()
+	if list.selected != send || !list.active {
+		t.Fatalf("first Tab selected %d (active=%v), want send row %d", list.selected, list.active, send)
+	}
+	if got := w.line(t); got != "Deplo" {
+		t.Fatalf("line %q, want the typed label kept for the send row", got)
+	}
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
 	if got := w.line(t); got != "deploy --now" {
 		t.Fatalf("line %q, want the typable row's command", got)
 	}
 	if list.selected == send || !list.active {
-		t.Fatalf("Tab selected the send row (%d) or closed the list", list.selected)
+		t.Fatalf("second Tab stayed on the send row (%d) or closed the list", list.selected)
 	}
 }
 
@@ -625,8 +635,15 @@ func TestCompletionClickAfterTabOnASendRowOpensTheSendFlow(t *testing.T) {
 	if send < 0 {
 		t.Fatalf("the untypable quick command has no send row: %+v", list.candidates)
 	}
+	// Step onto the typable row first so a click on the send row replaces the
+	// text Tab typed rather than only the original label.
 	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
 	w.state.Wake()
+	w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+	w.state.Wake()
+	if got := w.line(t); got != "deploy --now" {
+		t.Fatalf("line %q, want %q before click", got, "deploy --now")
+	}
 	before := w.shell.typed()
 	w.state.Click(hitCompletionList.At(send))
 	w.state.Wake()
@@ -1535,4 +1552,664 @@ func TestCompletionTabGoesToShellByDefault(t *testing.T) {
 	if handled || result.Handled || w.state.completion.list.active {
 		t.Fatal("Tab was taken by the list instead of the shell")
 	}
+}
+
+// Over SSH, readline echoes an in-place edit across multiple packets: backspaces
+// (\b\x1b[K or \b before erasing) arrive ahead of the replacement suffix, so
+// intermediate frames show prefixes of the previous candidate or characters to
+// the right of the cursor. The Tab cycle must keep its candidate list open
+// across every intermediate echo (#2228).
+func TestCompletionTabCycleSurvivesChunkedShellEcho(t *testing.T) {
+	for _, integrated := range []bool{true, false} {
+		name := "integrated"
+		if !integrated {
+			name = "plain"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newCompletionWorldWith(t, integrated)
+			w.state.history.inlineOff = true // automatic-list mode
+			w.type_("ca")
+			waitCompletionList(t, w)
+			list := &w.state.completion.list
+			if len(list.candidates) < 3 {
+				t.Fatalf("ca offered %d candidates", len(list.candidates))
+			}
+			rows := append([]completion.Candidate(nil), list.candidates...)
+			base := w.line(t)
+
+			var pendingChunks []string
+			w.shell.onWrite = func(p []byte) {
+				for _, r := range string(p) {
+					switch r {
+					case '\x7f', '\b':
+						// Split cursor-left and erase-to-EOL across separate wakes,
+						// as PTY/SSH reads from readline can.
+						pendingChunks = append(pendingChunks, "\b", "\x1b[K")
+					case '\r':
+						pendingChunks = append(pendingChunks, "\r\n")
+					default:
+						pendingChunks = append(pendingChunks, string(r))
+					}
+				}
+			}
+			flushEcho := func() {
+				for len(pendingChunks) > 0 {
+					chunk := pendingChunks[0]
+					pendingChunks = pendingChunks[1:]
+					w.shell.say(chunk)
+					w.state.Wake()
+				}
+			}
+
+			for step := 0; step < 3; step++ {
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+				flushEcho()
+				if !list.active || !list.cycle.active {
+					t.Fatalf("step %d (%q): list closed (active=%v cycle=%v)", step, rows[step].Text, list.active, list.cycle.active)
+				}
+				if list.selected != step {
+					t.Fatalf("step %d: selected=%d, want %d", step, list.selected, step)
+				}
+				if got, want := w.line(t), base+rows[step].Insert; got != want {
+					t.Fatalf("step %d: line=%q, want %q", step, got, want)
+				}
+			}
+			if strings.Contains(w.shell.typed(), "\t") {
+				t.Fatalf("Tab leaked to the shell: %q", w.shell.typed())
+			}
+		})
+	}
+}
+
+// Pressing Tab faster than a remote SSH link echoes must advance through the
+// candidates on every press instead of dropping presses or closing the list, and
+// Enter or typing before the echo settles must act on the highlighted candidate.
+func TestCompletionRapidTabPressesBeforeEcho(t *testing.T) {
+	t.Run("coalesces in-flight steps", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 3 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+		deliverNext := func() {
+			for len(wire) > 0 {
+				batch := append([]string(nil), wire...)
+				wire = nil
+				for _, chunk := range batch {
+					for i := 0; i < len(chunk); i++ {
+						w.shell.say(chunk[i : i+1])
+						w.state.Wake()
+					}
+				}
+			}
+		}
+
+		// Three rapid Tab presses before any remote echo arrives.
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		if !list.active || list.selected != 2 {
+			t.Fatalf("after 3 rapid Tabs before echo: active=%v selected=%d, want selected=2", list.active, list.selected)
+		}
+
+		deliverNext()
+		if !list.active || !list.cycle.active || list.selected != 2 {
+			t.Fatalf("after echo settled: active=%v cycle=%v selected=%d", list.active, list.cycle.active, list.selected)
+		}
+		if got, want := w.line(t), base+rows[2].Insert; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("enter runs the highlighted row before echo arrives", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 2 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		if list.active {
+			t.Fatal("Enter left the list open")
+		}
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+		}
+		w.state.Wake()
+		if !strings.HasSuffix(w.shell.typed(), "\r") {
+			t.Fatalf("Enter did not submit the line: %q", w.shell.typed())
+		}
+		// Screen row 0 after prompt holds the submitted command before newline.
+		rowText := w.session.term.screen.RowText(0)
+		want := base + rows[1].Insert
+		if !strings.HasSuffix(strings.TrimSpace(rowText), want) {
+			t.Fatalf("submitted row=%q, want suffix %q", rowText, want)
+		}
+	})
+
+	t.Run("typing continues the highlighted row before echo arrives", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 2 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.tick()
+		w.state.typed(w.session, []byte(" --version"))
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
+		if got, want := w.line(t), base+rows[1].Insert+" --version"; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("click and arrows replace an in-flight row", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 3 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		if list.selected != 1 {
+			t.Fatalf("Down while echoing: selected=%d, want 1", list.selected)
+		}
+		w.state.Click(hitCompletionList.At(2))
+		if list.active {
+			t.Fatal("click left the list open")
+		}
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
+		if got, want := w.line(t), base+rows[2].Insert; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("click after queued echo lands chooses the clicked row", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("ca")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) < 3 {
+			t.Fatalf("ca offered %d candidates", len(list.candidates))
+		}
+		rows := append([]completion.Candidate(nil), list.candidates...)
+		base := w.line(t)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		// First step's echo arrives in rx before Wake runs, then user clicks row 2.
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+		}
+		wire = nil
+		w.shell.onWrite = func(p []byte) {
+			w.shell.say(completionShellEcho(string(p)))
+		}
+
+		w.state.Click(hitCompletionList.At(2))
+		w.state.Wake()
+		if got, want := w.line(t), base+rows[2].Insert; got != want {
+			t.Fatalf("line=%q, want %q", got, want)
+		}
+	})
+
+	t.Run("tab during un-echoed typing waits for the rebuilt list", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		w.state.history.inlineOff = true
+		w.type_("c")
+		waitCompletionList(t, w)
+
+		var wire []string
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, completionShellEcho(string(p)))
+		}
+		// User types 'a' and immediately presses Tab before 'a' echoes back.
+		w.tick()
+		w.state.typed(w.session, []byte("a"))
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: terminalHit(w.state, 0)})
+		if strings.Contains(w.shell.typed(), "\t") {
+			t.Fatalf("Tab leaked to the shell while 'a' was echoing: %q", w.shell.typed())
+		}
+		for _, chunk := range wire {
+			w.shell.say(chunk)
+			w.state.Wake()
+		}
+		wire = nil
+		if got := w.line(t); got != "ca" {
+			t.Fatalf("stale candidate was typed over un-echoed input: line=%q, want %q", got, "ca")
+		}
+	})
+}
+
+// attachUTF8LineEcho simulates readline echoing UTF-8 wide characters (2 cells)
+// and Ctrl+U line clears so tests with Chinese quick-command keywords match a
+// real UTF-8 shell.
+func attachUTF8LineEcho(w *completionWorld) {
+	var buf []rune
+	eraseRune := func(r rune) string {
+		if r >= 0x80 {
+			return "\b\b  \b\b"
+		}
+		return "\b \b"
+	}
+	w.shell.onWrite = func(p []byte) {
+		var out strings.Builder
+		for _, r := range string(p) {
+			switch r {
+			case '\x7f', '\b':
+				if len(buf) > 0 {
+					last := buf[len(buf)-1]
+					buf = buf[:len(buf)-1]
+					out.WriteString(eraseRune(last))
+				}
+			case '\x15':
+				for i := len(buf) - 1; i >= 0; i-- {
+					out.WriteString(eraseRune(buf[i]))
+				}
+				buf = nil
+			case '\r':
+				buf = nil
+				out.WriteString("\r\n")
+			default:
+				buf = append(buf, r)
+				out.WriteRune(r)
+			}
+		}
+		w.shell.say(out.String())
+	}
+}
+
+// Chinese-named quick commands that open the send flow (multi-line or templated)
+// must still be reachable with Tab/Shift+Tab and confirmed with Enter (#2397).
+func TestCompletionTabCyclesChineseQuickCommandSendRows(t *testing.T) {
+	t.Run("only send row stays open on Tab and opens picker on Enter", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.history.inlineOff = true
+		w.state.snippets.list = []snippet{
+			{Name: "更新系统并删除更新后的缓存", Command: "apt update && \\\napt clean"},
+		}
+		w.type_("缓存")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) != 1 || !list.candidates[0].SnippetSend {
+			t.Fatalf("candidates = %+v, want 1 SnippetSend row", list.candidates)
+		}
+
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 0 {
+			t.Fatalf("after Tab: active=%v selected=%d, want active=true selected=0", list.active, list.selected)
+		}
+		if got := w.line(t); got != "缓存" {
+			t.Fatalf("after Tab line = %q, want %q", got, "缓存")
+		}
+		if strings.Contains(w.shell.typed(), "\t") {
+			t.Fatalf("Tab leaked to the shell: %q", w.shell.typed())
+		}
+
+		before := w.shell.typed()
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		w.state.Wake()
+		if list.active {
+			t.Fatal("Enter left the completion list open")
+		}
+		if got := w.shell.typed(); got != before+"\x15" {
+			t.Fatalf("Enter typed %q, want only line clear after %q", got, before)
+		}
+		if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
+			t.Fatalf("modal = %v snippets=%v, want snippet picker", w.state.modal, w.state.commandPalette.snippets)
+		}
+	})
+
+	t.Run("cycles between single-line and multi-line Chinese quick commands", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.history.inlineOff = true
+		w.state.snippets.list = []snippet{
+			{Name: "查询历史命令", Command: "history"},
+			{Name: "清除历史命令", Command: "history -c\nhistory -w"},
+		}
+		w.type_("历史")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		if len(list.candidates) != 2 || list.candidates[0].SnippetSend || !list.candidates[1].SnippetSend {
+			t.Fatalf("candidates = %+v, want [typable, SnippetSend]", list.candidates)
+		}
+
+		target := terminalHit(w.state, 0)
+		// First Tab selects the single-line command and replaces the label on the line.
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 0 || w.line(t) != "history" {
+			t.Fatalf("1st Tab: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+		}
+
+		// Second Tab moves to the multi-line send row and restores the typed label.
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 1 || w.line(t) != "历史" {
+			t.Fatalf("2nd Tab: active=%v selected=%d line=%q, want selected=1 line=%q", list.active, list.selected, w.line(t), "历史")
+		}
+
+		// Third Tab wraps back to the first row.
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 0 || w.line(t) != "history" {
+			t.Fatalf("3rd Tab: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+		}
+
+		// Shift+Tab steps back to the send row, and Enter opens the snippet picker on it.
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierShift, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 1 || w.line(t) != "历史" {
+			t.Fatalf("Shift+Tab: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+		}
+		before := w.shell.typed()
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		w.state.Wake()
+		if list.active {
+			t.Fatal("Enter left the completion list open")
+		}
+		if got := w.shell.typed(); got != before+"\x15" {
+			t.Fatalf("Enter typed %q, want only line clear", got)
+		}
+		if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
+			t.Fatalf("modal = %v snippets=%v, want snippet picker", w.state.modal, w.state.commandPalette.snippets)
+		}
+		palette := &w.state.commandPalette
+		if targetID := palette.entries[palette.visible[palette.selected]].target; targetID != hitSnippetSendList.At(1) {
+			t.Fatalf("picker selected %v, want snippet 1", targetID)
+		}
+	})
+
+	t.Run("templated quick command selected by Tab opens variable dialog on Enter", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.history.inlineOff = true
+		w.state.snippets.list = []snippet{
+			{Name: "部署服务", Command: "deploy --env {{env}}"},
+		}
+		w.type_("部署")
+		waitCompletionList(t, w)
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if !w.state.completion.list.active || w.state.completion.list.selected != 0 {
+			t.Fatalf("after Tab: active=%v selected=%d", w.state.completion.list.active, w.state.completion.list.selected)
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		w.state.Wake()
+		if w.state.modal != modalSnippetVariables {
+			t.Fatalf("modal = %v, want modalSnippetVariables", w.state.modal)
+		}
+		if w.state.snippetPrompt.snippetIndex != 0 {
+			t.Fatalf("snippetIndex = %d, want 0", w.state.snippetPrompt.snippetIndex)
+		}
+	})
+
+	t.Run("arrow keys follow send rows during active Tab cycle", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.history.inlineOff = true
+		w.state.snippets.list = []snippet{
+			{Name: "查询历史命令", Command: "history"},
+			{Name: "清除历史命令", Command: "history -c\nhistory -w"},
+		}
+		w.type_("历史")
+		waitCompletionList(t, w)
+		list := &w.state.completion.list
+		target := terminalHit(w.state, 0)
+
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if list.selected != 0 || w.line(t) != "history" {
+			t.Fatalf("after Tab: selected=%d line=%q", list.selected, w.line(t))
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 1 || w.line(t) != "历史" {
+			t.Fatalf("after Down: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 0 || w.line(t) != "history" {
+			t.Fatalf("after Up: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+		}
+	})
+
+	t.Run("rapid Tab onto send row before echo opens picker on Enter", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.history.inlineOff = true
+		w.state.snippets.list = []snippet{
+			{Name: "查询历史命令", Command: "history"},
+			{Name: "清除历史命令", Command: "history -c\nhistory -w"},
+		}
+		w.type_("历史")
+		waitCompletionList(t, w)
+
+		// Defer shell echo to simulate an in-flight edit over SSH.
+		var wire []string
+		prevWrite := w.shell.onWrite
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, string(p))
+		}
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		if list := &w.state.completion.list; !list.active || list.selected != 1 {
+			t.Fatalf("after 2 rapid Tabs: active=%v selected=%d, want selected=1", list.active, list.selected)
+		}
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		for _, chunk := range wire {
+			prevWrite([]byte(chunk))
+		}
+		w.state.Wake()
+		if w.state.completion.list.active {
+			t.Fatal("Enter left the completion list open")
+		}
+		if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
+			t.Fatalf("modal = %v snippets=%v, want snippet picker", w.state.modal, w.state.commandPalette.snippets)
+		}
+		palette := &w.state.commandPalette
+		if targetID := palette.entries[palette.visible[palette.selected]].target; targetID != hitSnippetSendList.At(1) {
+			t.Fatalf("picker selected %v, want snippet 1", targetID)
+		}
+	})
+
+	t.Run("queued echo drained on Enter does not rewrite base before clearing", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.history.inlineOff = true
+		w.state.snippets.list = []snippet{
+			{Name: "查询历史命令", Command: "history"},
+			{Name: "清除历史命令", Command: "history -c\nhistory -w"},
+		}
+		w.type_("历史")
+		waitCompletionList(t, w)
+
+		// Defer echo during the two rapid Tab presses, then queue the first
+		// step's echo into rx without pumping Wake before Enter runs.
+		var wire []string
+		prevWrite := w.shell.onWrite
+		w.shell.onWrite = func(p []byte) {
+			wire = append(wire, string(p))
+		}
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		for _, chunk := range wire {
+			prevWrite([]byte(chunk))
+		}
+		wire = nil
+		w.shell.onWrite = prevWrite
+
+		before := w.shell.typed()
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: target})
+		w.state.Wake()
+		if got := w.shell.typed(); got != before+"\x15" {
+			t.Fatalf("Enter typed %q, want only Ctrl+U after %q", got, before)
+		}
+		if w.state.modal != modalCommandPalette || !w.state.commandPalette.snippets {
+			t.Fatalf("modal = %v snippets=%v, want snippet picker", w.state.modal, w.state.commandPalette.snippets)
+		}
+	})
+
+	t.Run("manual open starting on highlighted send row advances on first Tab", func(t *testing.T) {
+		w := newCompletionWorld(t)
+		attachUTF8LineEcho(w)
+		w.state.snippets.list = []snippet{
+			{Name: "清除历史命令", Command: "history -c\nhistory -w"},
+			{Name: "查询历史命令", Command: "history"},
+		}
+		w.type_("历史")
+		w.state.openCompletions()
+		list := &w.state.completion.list
+		if !list.active || list.selected != 0 || !list.candidates[0].SnippetSend {
+			t.Fatalf("manual list: active=%v selected=%d candidates=%+v", list.active, list.selected, list.candidates)
+		}
+		target := terminalHit(w.state, 0)
+		w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+		w.state.Wake()
+		if !list.active || list.selected != 1 || w.line(t) != "history" {
+			t.Fatalf("1st Tab on manual send row: active=%v selected=%d line=%q, want selected=1 line=history", list.active, list.selected, w.line(t))
+		}
+	})
+
+	t.Run("chunked SSH echo across UTF-8 label and send row in integrated and plain shells", func(t *testing.T) {
+		for _, integrated := range []bool{true, false} {
+			name := "integrated"
+			if !integrated {
+				name = "plain"
+			}
+			t.Run(name, func(t *testing.T) {
+				w := newCompletionWorldWith(t, integrated)
+				w.state.history.inlineOff = true
+				w.state.snippets.list = []snippet{
+					{Name: "查询历史命令", Command: "history"},
+					{Name: "清除历史命令", Command: "history -c\nhistory -w"},
+				}
+
+				var buf []rune
+				var pendingChunks []string
+				w.shell.onWrite = func(p []byte) {
+					for _, r := range string(p) {
+						switch r {
+						case '\x7f', '\b':
+							if len(buf) > 0 {
+								last := buf[len(buf)-1]
+								buf = buf[:len(buf)-1]
+								if last >= 0x80 {
+									pendingChunks = append(pendingChunks, "\b\b", "\x1b[K")
+								} else {
+									pendingChunks = append(pendingChunks, "\b", "\x1b[K")
+								}
+							}
+						case '\r':
+							buf = nil
+							pendingChunks = append(pendingChunks, "\r\n")
+						default:
+							buf = append(buf, r)
+							pendingChunks = append(pendingChunks, string(r))
+						}
+					}
+				}
+				flushEcho := func() {
+					for len(pendingChunks) > 0 {
+						chunk := pendingChunks[0]
+						pendingChunks = pendingChunks[1:]
+						w.shell.say(chunk)
+						w.state.Wake()
+					}
+				}
+
+				w.tick()
+				w.state.typed(w.session, []byte("历史"))
+				flushEcho()
+				waitCompletionList(t, w)
+				list := &w.state.completion.list
+				target := terminalHit(w.state, 0)
+
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+				flushEcho()
+				if !list.active || list.selected != 0 || w.line(t) != "history" {
+					t.Fatalf("step 1: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+				}
+
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+				flushEcho()
+				if !list.active || list.selected != 1 || w.line(t) != "历史" {
+					t.Fatalf("step 2: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+				}
+
+				w.state.Key(gfx.KeyEvent{Key: gfx.KeyTab, Target: target})
+				flushEcho()
+				if !list.active || list.selected != 0 || w.line(t) != "history" {
+					t.Fatalf("step 3: active=%v selected=%d line=%q", list.active, list.selected, w.line(t))
+				}
+			})
+		}
+	})
 }

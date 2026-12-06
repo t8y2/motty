@@ -84,7 +84,8 @@ func TestAgentDirectoryTransfersAndShutdown(t *testing.T) {
 	})
 }
 
-func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T) {
+func newAgentTransferWorld(t *testing.T) (*agentWorld, string) {
+	t.Helper()
 	world := newAgentWorld(t)
 	root := t.TempDir()
 	world.options.TransferRoots = []string{root}
@@ -97,6 +98,11 @@ func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T)
 		t.Fatal(err)
 	}
 	closeAgentTestResource(t, database)
+	return world, root
+}
+
+func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T) {
+	world, root := newAgentTransferWorld(t)
 	payload := bytes.Repeat([]byte{1, 255, 0, 8}, 100000)
 	local := filepath.Join(root, "binary.bin")
 	validated, validationErr := validateTransferRoots(world.options.TransferRoots)
@@ -187,7 +193,7 @@ func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T)
 	if err != nil || !bytes.Equal(actual, payload) {
 		t.Fatalf("protocol transfer bytes differ: %v", err)
 	}
-	database, err = store.Open(world.options.AIDatabasePath)
+	database, err := store.Open(world.options.AIDatabasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +231,49 @@ func TestAgentTransferRefusesAnUnavailableAuditLog(t *testing.T) {
 	}
 	if connections, _ := world.server.counts(); connections != 0 {
 		t.Fatal("unaudited transfer reached host")
+	}
+}
+
+func TestAgentMCPWaitsForOneShotTransfers(t *testing.T) {
+	world, root := newAgentTransferWorld(t)
+
+	// Each call starts a fresh stdio server with just one request and EOF.
+	call := func(tool, local, remote string, wantError bool) gate.Transfer {
+		t.Helper()
+		args := map[string]any{"local_path": local, "remote_path": remote, "wait": true}
+		params := map[string]any{"name": tool, "arguments": args}
+		request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := serveAgent(t, world.options, string(request))[1]
+		var reply struct {
+			Result struct {
+				IsError  bool          `json:"isError"`
+				Transfer gate.Transfer `json:"structuredContent"`
+			}
+		}
+		if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Result.IsError != wantError || reply.Result.Transfer.ID == "" {
+			t.Fatalf("%s returned %s: %v", tool, line, err)
+		}
+		return reply.Result.Transfer
+	}
+	payload := []byte{0, 1, 255, 13, 10}
+	source, target := filepath.Join(root, "source.bin"), filepath.Join(root, "download.bin")
+	if err := os.WriteFile(source, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result := call(tools.NameSFTPUpload, source, "remote.bin", false); result.State != "completed" || result.BytesDone != int64(len(payload)) {
+		t.Fatalf("upload: %+v", result)
+	}
+	if result := call(tools.NameSFTPDownload, target, "remote.bin", false); result.State != "completed" || result.BytesDone != int64(len(payload)) {
+		t.Fatalf("download: %+v", result)
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("downloaded %x, want %x: %v", got, payload, err)
+	}
+	if result := call(tools.NameSFTPUpload, source, "remote.bin", true); result.State != "failed" || result.Error == "" {
+		t.Fatalf("existing destination: %+v", result)
 	}
 }
 
@@ -449,6 +498,36 @@ func TestAgentFileTransferCancellationEndsStalledSFTPButNotCommands(t *testing.T
 	}
 	if _, err := os.Stat(filepath.Join(root, "download")); !os.IsNotExist(err) {
 		t.Fatalf("canceled task created destination: %v", err)
+	}
+}
+
+func TestCancelingAWaitingCallStopsItsTransfer(t *testing.T) {
+	world := newAgentWorld(t)
+	world.server.stallSFTP = make(chan struct{}, 1)
+	backend, root := transferTestBackend(t, world)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	args := tools.TransferArgs{LocalPath: filepath.Join(root, "download"), RemotePath: "file", Wait: true}
+	var result gate.Transfer
+	var err error
+	done := make(chan struct{})
+	go func() {
+		result, err = backend.StartTransfer(ctx, args, false)
+		close(done)
+	}()
+	select {
+	case <-world.server.stallSFTP:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SFTP was never requested")
+	}
+	cancel()
+	select {
+	case <-done:
+		if err != nil || result.State != "canceled" || result.ID == "" || result.Error == "" {
+			t.Fatalf("canceled call returned %+v: %v", result, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled call left the transfer running")
 	}
 }
 

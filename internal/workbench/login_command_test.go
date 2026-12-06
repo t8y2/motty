@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"motty/internal/sshconn"
 )
 
@@ -565,4 +566,166 @@ func strconvItoa(n int) string {
 		n /= 10
 	}
 	return string(digits[i:])
+}
+
+// promptSession connects a host whose login command waits for a prompt
+// pattern, like a network device that reports no shell integration.
+func promptSession(t *testing.T, command, prompt string) (*State, *fakeShell, *time.Duration) {
+	t.Helper()
+	world, options := newWorld(t)
+	hosts := append([]savedHost(nil), sampleHosts...)
+	hosts[0].savedTransport.LoginCommand = command
+	hosts[0].savedTransport.LoginPrompt = prompt
+	if err := saveState(options.StatePath, savedState{Hosts: hosts}); err != nil {
+		t.Fatal(err)
+	}
+	now := new(time.Duration)
+	options.Now = func() time.Duration { return *now }
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	return state, fake.shell(t), now
+}
+
+// settleLogin lets the shell's output go quiet for longer than any quiet rule.
+func settleLogin(state *State, now *time.Duration) {
+	*now += loginCommandGrace + loginCommandQuiet
+	state.Wake()
+}
+
+// A device that attaches to a second CLI pauses in the middle of its banner,
+// with text on the cursor line that is not a prompt. Quiet alone would take
+// that pause for readiness; with the host's prompt each line waits for it.
+func TestLoginCommandWaitsForTheHostsPromptPastAPauseInTheOutput(t *testing.T) {
+	state, shell, now := promptSession(t, "connect asa\nenable\nterminal pager 0", `[>#]\s*$`)
+	if err := state.secrets.vault.Set(hostLoginPasswordName(state.sessions[0].host), "enablepw"); err != nil {
+		t.Fatal(err)
+	}
+
+	shell.say("Last login: today\r\nAttaching to the device")
+	settleLogin(state, now)
+	if got := shell.typed(); got != "" {
+		t.Fatalf("typed %q before the prompt", got)
+	}
+	shell.say(" ... done\r\nfirepower# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "connect asa\r" {
+		t.Fatalf("typed %q at the first prompt", got)
+	}
+
+	shell.say("connect asa\r\nAttaching to Diagnostic CLI ... Press 'Ctrl+a then d' to detach.\r\nType help or '?' for a list of available commands.\r\n")
+	settleLogin(state, now)
+	shell.say("Loading")
+	settleLogin(state, now)
+	if got := shell.typed(); got != "connect asa\r" {
+		t.Fatalf("sent the next line before the second CLI's prompt: %q", got)
+	}
+
+	shell.say("\r\nasa> ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "connect asa\renable\r" {
+		t.Fatalf("typed %q at the second CLI's prompt", got)
+	}
+
+	// enable's password prompt is answered from the host's login command
+	// password, and the privileged prompt carries on with the last line.
+	shell.say("enable\r\nPassword: ")
+	state.Wake()
+	pause(state, now)
+	if got := shell.typed(); got != "connect asa\renable\renablepw\r" {
+		t.Fatalf("typed %q at enable's password prompt", got)
+	}
+	shell.say("\r\nasa# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "connect asa\renable\renablepw\rterminal pager 0\r" {
+		t.Fatalf("typed %q at the privileged prompt", got)
+	}
+	if aborted := state.sessions[0].LoginCommandAborted(); aborted != "" {
+		t.Fatalf("aborted: %q", aborted)
+	}
+}
+
+// A password prompt the host has no answer for is the person's to answer: the
+// next line waits for the prompt behind it rather than giving up.
+func TestLoginCommandWaitingForTheHostsPromptLetsThePersonAnswerAPassword(t *testing.T) {
+	state, shell, now := promptSession(t, "enable\nterminal pager 0", `[>#]\s*$`)
+	shell.say("asa> ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	shell.say("enable\r\nPassword: ")
+	settleLogin(state, now)
+	settleLogin(state, now)
+	if got, aborted := shell.typed(), state.sessions[0].LoginCommandAborted(); got != "enable\r" || aborted != "" {
+		t.Fatalf("typed %q, aborted %q while the password prompt waited", got, aborted)
+	}
+	shell.say("\r\nasa# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "enable\rterminal pager 0\r" {
+		t.Fatalf("typed %q after the person answered", got)
+	}
+}
+
+func TestLoginCommandGivesUpWhenTheHostsPromptNeverComes(t *testing.T) {
+	state, shell, now := promptSession(t, "enable\nterminal pager 0", `[>#]\s*$`)
+	*now += time.Second // the wait starts at a real moment, not the zero clock
+	shell.say("Press RETURN to get started")
+	state.Wake()
+	*now += loginCommandExecTimeout
+	state.Wake()
+	if got := shell.typed(); got != "" {
+		t.Fatalf("typed %q without the prompt", got)
+	}
+	if state.sessions[0].LoginCommandAborted() == "" {
+		t.Fatal("the wait for the prompt never ended")
+	}
+}
+
+func TestHostFormOffersSavesAndRefusesTheLoginPrompt(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitAddHost)
+	typeInto(state, hitDialogLabel, "Firewall")
+	typeInto(state, hitDialogAddress, "fw.example.com")
+	if state.editor.loginPromptShown() {
+		t.Fatal("the prompt is offered with no login command to wait for")
+	}
+	typeInto(state, hitDialogLoginCommand, "connect asa\nenable")
+	if !state.editor.loginPromptShown() {
+		t.Fatal("the prompt is not offered for a login command")
+	}
+	typeInto(state, hitDialogLoginPrompt, `.*`)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNewHost || state.dialogError != state.messages.Tools.ErrLoginPrompt {
+		t.Fatalf("a prompt matching the empty line was accepted: modal=%v error=%q", state.modal, state.dialogError)
+	}
+	state.editor.loginPrompt = text.Editor{}
+	typeInto(state, hitDialogLoginPrompt, `[>#]\s*$`)
+	state.Click(hitDialogSubmit)
+	if state.modal == modalNewHost {
+		t.Fatalf("form refused: %q", state.dialogError)
+	}
+	added := state.hosts[len(state.hosts)-1]
+	if added.LoginPrompt != `[>#]\s*$` || added.transport().LoginPrompt != `[>#]\s*$` {
+		t.Fatalf("saved prompt %q", added.LoginPrompt)
+	}
+
+	reloaded := newTestState(t, options)
+	reloaded.openEditHostID(reloaded.hosts[len(reloaded.hosts)-1].ID)
+	if got := reloaded.editor.value(fieldLoginPrompt); got != `[>#]\s*$` {
+		t.Fatalf("echoed prompt %q", got)
+	}
+	if restoredLoginPrompt("(") != "" || restoredLoginPrompt(" x* ") != "" {
+		t.Fatal("a saved prompt the form would refuse was read back")
+	}
 }

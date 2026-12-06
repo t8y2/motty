@@ -37,6 +37,7 @@ type hostFormScroll struct {
 	fieldIdleInterval, fieldIdleCustomInput                          dialogField
 	fieldSetEnv                                                      dialogField
 	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
+	fieldLoginPrompt                                                 dialogField
 	fieldResolution, fieldNotes                                      dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
@@ -100,9 +101,12 @@ type hostFormScroll struct {
 	// algoLayout is the algorithm mode this frame's advanced rows were laid out
 	// for, before the page's choice writes the mode a click chose.
 	algoLayout algoMode
+	algoPicker hostAlgorithmPicker
 	// loginPasswordLayout is whether this frame's rows include the login command
 	// password, decided before this frame's typing can change the login command.
 	loginPasswordLayout bool
+	// loginPromptLayout is the same for the login command's prompt pattern.
+	loginPromptLayout bool
 	// layoutProtocol is the protocol this frame's body was laid out for, before
 	// the page's choice writes the protocol a click chose.
 	layoutProtocol hostProtocol
@@ -113,6 +117,7 @@ type hostFormScroll struct {
 	// the form laid out.
 	vncBody  hostVNCRowsBody
 	algoBody hostAlgoRowsBody
+	otpBody  hostOTPRowsBody
 	idleBody hostIdleKeepAliveRowsBody
 	// qualityBody is the quality section of a desktop host.
 	qualityBody hostQualityBody
@@ -128,7 +133,7 @@ type hostFormScroll struct {
 
 // hostFormChoiceIDs is the chosen option hit of each Choice of the host form.
 type hostFormChoiceIDs struct {
-	protocol, flow, backspace, algo, transfer, loginPolicy gfx.ID
+	protocol, flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
 }
 
 // hostFormBody is where the host form's body put each control: the slots it
@@ -138,7 +143,7 @@ type hostFormBody struct {
 	iconField, colorField, transfer, proxy, jump, advanced  ui.Box
 	vncRows                                                 ui.Box
 	flow, algo                                              ui.Box
-	backspace                                               ui.Box
+	backspace, enterKey                                     ui.Box
 	// proxyRow and jumpRow are the controls the proxy and jump fields place,
 	// and proxyAction and jumpAction the slots their buttons are painted in.
 	proxyRow, jumpRow       ui.Box

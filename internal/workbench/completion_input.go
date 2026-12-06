@@ -20,7 +20,6 @@ type suggestionSnapshot struct {
 	// row: closing the list clears that grant, so the proof carries it.
 	manual            bool
 	historyGeneration uint64
-	catalogGeneration uint64
 }
 
 func (state *State) captureSuggestion(session *Session, line string) suggestionSnapshot {
@@ -29,20 +28,19 @@ func (state *State) captureSuggestion(session *Session, line string) suggestionS
 		line:                      line,
 		manual:                    state.completion.manual,
 		historyGeneration:         state.completion.generation,
-		catalogGeneration:         state.completion.catalogGeneration,
 	}
 }
 
 func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	session := state.inputOwnerAfterDrain(snapshot.sessionID, snapshot.owner)
-	if session == nil || state.broadcastOn() || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
+	if session == nil || state.broadcasting(session.ID) || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
 		return nil
 	}
 	t := session.term
 	if t.folderToken != snapshot.token || t.inputGuard.epoch != snapshot.epoch || t.promptVersion != snapshot.version {
 		return nil
 	}
-	if state.completion.generation != snapshot.historyGeneration || state.completion.catalogGeneration != snapshot.catalogGeneration {
+	if state.completion.generation != snapshot.historyGeneration {
 		return nil
 	}
 	if len(t.rx) > 0 {
@@ -55,13 +53,41 @@ func (state *State) suggestionOwner(snapshot suggestionSnapshot) *Session {
 	return session
 }
 
+// cycleInFlightOwner revalidates a session whose Tab cycle still has an edit in
+// flight: the caller has already drained queued output, so the screen has not
+// reached pendingLine yet and the proof is the snapshot recorded when
+// pendingLine was written plus suggestionPending itself.
+func (state *State) cycleInFlightOwner(snapshot suggestionSnapshot, pendingLine string) *Session {
+	session, ok := state.sessionByIDPointer(snapshot.sessionID)
+	if !ok || snapshot.owner == nil || session.term != snapshot.owner {
+		return nil
+	}
+	if state.broadcasting(session.ID) || state.historyClearing() || (state.history.suggestOff && !snapshot.manual) {
+		return nil
+	}
+	t := session.term
+	if t.folderToken != snapshot.token || t.inputGuard.epoch != snapshot.epoch || t.promptVersion != snapshot.version {
+		return nil
+	}
+	if state.completion.generation != snapshot.historyGeneration {
+		return nil
+	}
+	if len(t.rx) > 0 || cmdhistory.Secret(pendingLine) {
+		return nil
+	}
+	if t.suggestionPending == nil || t.suggestionPending.line != pendingLine {
+		return nil
+	}
+	if !state.completionEligible(session) {
+		return nil
+	}
+	return session
+}
+
 // sendSuggestion types one suffix into the session. Catalog-sourced text is
 // checked once more here, immediately before it becomes input: the importer
-// already refuses unsafe tokens and values, but a tampered or damaged cache
-// decoded later must not be able to type characters that neither a command
-// token nor a literal value can contain. Text learned from the user's own
-// history is their own input and is not constrained further than the
-// control-character guard below.
+// already refuses unsafe tokens and values, and this keeps the last step before
+// typing independent of the catalog's build.
 func (state *State) sendSuggestion(session *Session, suffix string, fromCatalog bool) {
 	if suffix == "" || len(suffix) > cmdhistory.MaxCommand || !utf8.ValidString(suffix) {
 		return
@@ -176,6 +202,9 @@ func (state *State) sendPathSuggestion(session *Session, suffix string) {
 // checked against the escape grammar it was built from; history and quick
 // commands keep the control-character refusal.
 func completionRowSafe(candidate completion.Candidate) bool {
+	if candidate.SnippetSend {
+		return candidate.SnippetIndex >= 0
+	}
 	insert := candidate.Insert
 	if insert == "" || len(insert) > cmdhistory.MaxCommand || !utf8.ValidString(insert) {
 		return false

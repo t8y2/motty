@@ -4,10 +4,15 @@
 device's prompt, not wrap it in a POSIX completion marker the device rejects.
 
     cd tools/e2esshd && go build -o /tmp/e2esshd . && cd ../..
-    E2E_DEVICE_CLI=1 E2ESSHD_BANNER=SSH-2.0-HUAWEI-1.5 /tmp/e2esshd 2311 > /tmp/dc-vendor.log 2>&1 &
+    E2E_DEVICE_CLI=1 E2E_DEVICE_CLI_LOGS=1 E2ESSHD_BANNER=SSH-2.0-HUAWEI-1.5 /tmp/e2esshd 2311 > /tmp/dc-vendor.log 2>&1 &
     E2E_DEVICE_CLI=1 /tmp/e2esshd 2312 > /tmp/dc-plain.log 2>&1 &
     go build -tags vivahead -o /tmp/motty-head ./cmd/motty
     python3 tools/e2e/device_console_e2e.py /tmp/dc-vendor.log /tmp/dc-plain.log
+
+The first fixture also prints an asynchronous kernel record after every prompt
+(issue #2378), so the prompt is never the last line the device drew. terminal_exec
+must find it there, terminal_send must send raw keys, and a reboot whose prompt
+shares no text with the old one must still end a command.
 
 Both fixtures serve the same device CLI. The first names its vendor in the
 identification string, so the session is a device console without any setting;
@@ -103,14 +108,16 @@ def connect(label):
 
 
 # MCP on, with commands allowed, before any host so its address is known.
+# The controls are reached by name: the settings page's geometry is not part of
+# this test.
 run("""
     click "设置"
     settle 300
     click "MCP"
     settle 300
-    click 1230 224
+    click "允许外部代理（MCP）"
     settle 500
-    click 1237 287
+    click "全部允许"
     settle 300
     click "确认全部允许"
     settle 300
@@ -230,6 +237,57 @@ for label, log in (("vendor-switch", vendor_log), ("plain-switch", plain_log)):
     check(f"{label}: the session still works after a timeout",
           not failed and "2026-11-30 10:04:05" in text and "timed out" not in text, text)
 
+    if label != "vendor-switch":
+        continue
+
+    # Issue #2378: the device prints kernel records after its prompt, so the
+    # last line on screen is a log rather than the prompt. terminal_exec must
+    # still find the prompt above them (the commands above already prove it).
+    failed, text = call("terminal_read", {"session": sid, "lines": 20})
+    check("vendor-switch: the prompt sits above the device's asynchronous records",
+          "<switch>" in text and "New USB device found" in text and not failed, text)
+
+    # Raw keys: a bare Enter refreshes the prompt, and Ctrl-C reaches the device,
+    # neither of which terminal_exec can do on a console without a prompt.
+    with open(log) as f:
+        interrupts = f.read().count("device-cli interrupt")
+    failed, text = call("terminal_send", {"session": sid, "enter": True})
+    check("vendor-switch: terminal_send sends a bare Enter",
+          not failed and "sent 1 bytes" in text, text)
+    failed, text = call("terminal_send", {"session": sid, "data": "\u0003"})
+    check("vendor-switch: terminal_send sends Ctrl-C",
+          not failed and "sent 1 bytes" in text, text)
+    cmd("settle 800")
+    with open(log) as f:
+        check("vendor-switch: the device saw the raw Ctrl-C",
+              f.read().count("device-cli interrupt") == interrupts + 1, "the device did not see Ctrl-C")
+    failed, text = call("terminal_exec", {"session": sid, "command": "display clock", "timeout_seconds": 10})
+    check("vendor-switch: the session still works after raw input",
+          not failed and "2026-11-30 10:04:05" in text and "timed out" not in text, text)
+
+    # Issue #2378: a reboot leaves a prompt that shares no text with the old
+    # one. The job must complete there instead of staying busy until it is
+    # stopped by hand.
+    failed, text = call("terminal_start", {"session": sid, "command": "reboot"})
+    job = re.search(r"\[job (\S+):", text)
+    check("vendor-switch: a reboot is started as a job", not failed and job is not None, text)
+    if job:
+        deadline, polled = time.time() + 15, ""
+        state_now = ""
+        while time.time() < deadline:
+            failed, polled = call("terminal_poll", {"job_id": job.group(1)})
+            found = re.search(r"\[job \S+: (\w+)", polled)
+            state_now = found.group(1) if found else ""
+            if state_now and state_now != "running":
+                break
+            cmd("settle 300")
+        check("vendor-switch: the reboot completes at the new prompt",
+              state_now == "completed" and "Booting Linux" in polled and "terminal ready" in polled, polled)
+        cmd("shot /tmp/device-console-2378-reboot.png")
+    failed, text = call("terminal_exec", {"session": sid, "command": "display clock", "timeout_seconds": 10})
+    check("vendor-switch: commands run at the prompt after the reboot",
+          not failed and "2026-11-30 10:04:05" in text and "timed out" not in text, text)
+
 # The control: the same device reached as a shell gets the wrapper and rejects it.
 connect("plain-unset")
 sid = session_of("plain-unset")
@@ -238,6 +296,47 @@ failed, text = call("terminal_exec", {"session": sid, "command": "display clock"
 sent = log_commands(plain_log)[before:]
 check("plain-unset: without the switch the command arrives wrapped (the issue)",
       any("GOPAI_" in s or s.startswith("{") for s in sent), (sent, text))
+
+# Raw input is a write to the user's terminal, so under the Ask level it needs
+# approval. The question shows the bytes with their control characters escaped,
+# where an invisible Ctrl-C would otherwise be approved blind.
+sid = session_of("vendor-switch")
+run("""
+    click "设置"
+    settle 300
+    click "MCP"
+    settle 300
+    click "询问"
+    settle 500
+    click "vendor-switch"
+    settle 500
+""")
+# A level change restarts the HTTP service, so this client's session is gone.
+mcp_session = ""
+rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
+denied = {}
+
+
+def send_ctrl_c():
+    try:
+        result = json.loads(rpc("tools/call", {"name": "terminal_send", "arguments": {"session": sid, "data": "\u0003"}}))["result"]
+        denied["r"] = (result.get("isError", False), "".join(c["text"] for c in result["content"]))
+    except Exception as err:  # a transport failure is a failed check, not a crash
+        denied["r"] = (True, "transport: " + repr(err))
+
+
+th = threading.Thread(target=send_ctrl_c)
+th.start()
+for _ in range(10):
+    if not th.is_alive():
+        break
+    cmd("settle 500")
+cmd("shot /tmp/device-console-2378-approval.png")
+cmd('click "拒绝"')
+th.join(timeout=10)
+asked, text = denied.get("r", (True, "no response"))
+check("a raw send asks for approval and the dialog shows the escaped key",
+      asked and "declined" in text, text)
 
 proc.stdin.write("quit\n"); proc.stdin.flush()
 sys.exit(1 if failures else 0)

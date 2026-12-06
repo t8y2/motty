@@ -22,9 +22,9 @@ func containerRowByKey(t *testing.T, state *State, key string) remoteRow {
 }
 
 func TestContainerTableShowsDockerStatsUsage(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	canvas := remoteToolsPaint(t, state)
 
 	m := state.messages.Tools
 	if got := state.remote.tableHeadings[2]; got != m.RemoteColCPU {
@@ -43,7 +43,6 @@ func TestContainerTableShowsDockerStatsUsage(t *testing.T) {
 	if stopped.cells[2] != "—" || stopped.cells[3] != "—" {
 		t.Fatalf("stopped container cells = %q", stopped.cells)
 	}
-	canvas := remoteToolsPaint(t, state)
 	for _, value := range []string{"1.25", "12.5MiB / 7.6GiB", m.RemoteColContainerMemory} {
 		if !remoteCanvasHasText(canvas, value) {
 			t.Errorf("container table lacks %q", value)
@@ -52,8 +51,7 @@ func TestContainerTableShowsDockerStatsUsage(t *testing.T) {
 }
 
 func TestContainerTableKeepsListingWhenUsageFails(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	server.failures["docker stats"] = errors.New("exit status 1")
 	state.refreshRemoteToolsExplicit()
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
@@ -71,8 +69,7 @@ func TestContainerTableKeepsListingWhenUsageFails(t *testing.T) {
 }
 
 func TestContainerRowsSortByTheirUsageColumns(t *testing.T) {
-	state, _, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, _, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	state.remote.containers = []remotetools.Container{
 		{ID: "aaaaaaaaaaaa", Name: "slow"},
@@ -128,12 +125,11 @@ func TestContainerDetailsOverviewShowsInspectAndUsage(t *testing.T) {
 }
 
 func TestContainerDetailsReportsConfigurationFailureAndRetries(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
 	server.failures["docker inspect"] = errors.New("exit status 1")
-	selectRemoteToolsRow(state, 0)
-	clickRemoteToolsAction(t, state, hitRemoteContainerDetails)
+	rightClickRemoteToolsRow(t, state, 0)
+	clickRemoteToolsMenuItem(t, state, state.messages.Tools.RemoteContainerDetails)
 	waitFor(t, state, func() bool {
 		return state.remote.containerDetails.inspectLoaded && !state.remote.containerDetails.inspectLoading
 	})

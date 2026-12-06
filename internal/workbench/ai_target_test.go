@@ -116,7 +116,7 @@ func TestAIReferencesDoNotChangeTheDefaultTarget(t *testing.T) {
 	first, second := &state.sessions[0], &state.sessions[1]
 	second.term.write([]byte("REFERENCE_B_ONLY"))
 	state.aiChooseOnlyTarget(hitAITargets.At(int(first.ID)))
-	context := state.aiMentionContext("@"+mentionSlug(second.Title), 0)
+	context := state.aiMentionContext(state.aiRequestReferences("@"+mentionSlug(second.Title)), 0)
 	if !strings.Contains(context, "REFERENCE_B_ONLY") {
 		t.Fatal("cross-session reference stopped working")
 	}

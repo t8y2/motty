@@ -247,16 +247,13 @@ func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, r
 			failed(err)
 			return nil, err
 		}
-		if resolved != remotePath {
-			remotePath = resolved
-		}
 		// The chain of folders above this one is what a link may point back at.
 		// A link to a folder already in it would copy out forever.
 		chain := ancestors
-		if !slices.Contains(chain, remotePath) {
-			chain = append(slices.Clone(chain), remotePath)
+		if !slices.Contains(chain, resolved) {
+			chain = append(slices.Clone(chain), resolved)
 		}
-		infos, err := remote.ReadDir(remotePath)
+		infos, err := remote.ReadDir(resolved)
 		if err != nil {
 			return nil, err
 		}
@@ -266,7 +263,7 @@ func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, r
 				continue
 			}
 			name := safeLocalName(info.Name())
-			childPath := path.Join(remotePath, info.Name())
+			childPath := path.Join(resolved, info.Name())
 			if info.Mode()&os.ModeSymlink != 0 {
 				target, err := resolveRemotePath(remote, childPath)
 				if err != nil {

@@ -27,6 +27,7 @@ var (
 		fields: []string{
 			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit
@@ -63,12 +64,12 @@ var (
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
 		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
 		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
-		"terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
+		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
 		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
-		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode",
+		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
-		"connection_timeout_seconds", "connection_keepalive_seconds", "connection_keepalive_off",
+		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser",
@@ -77,6 +78,7 @@ var (
 		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
+		"sftp_download_by_host_date",
 		"default_editor", "custom_editor_path",
 	}}
 )

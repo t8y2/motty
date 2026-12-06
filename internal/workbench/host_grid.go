@@ -240,6 +240,7 @@ func (state *State) clickHostView(id gfx.ID) bool {
 	}
 	if state.activeSection == sectionHosts && state.modal == modalNone && state.hostView != mode {
 		state.hostView, state.hostsScroll = mode, 0
+		state.hostFieldsMenu = false
 		state.save()
 	}
 	return true

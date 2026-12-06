@@ -7,13 +7,22 @@ import (
 
 // duplicateTerminal 在聚焦终端后插入副本，保留自定义布局和显示模式。
 func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
-	session := state.focusedShortcutTerminal(target)
-	if session == nil {
+	return state.duplicateTerminalSession(state.focusedShortcutTerminal(target))
+}
+
+// duplicateTerminalSession repeats the given terminal in a new pane of its tab.
+// The new pane borrows the source transport when connection sharing is enabled,
+// so a bastion keeps the asset already chosen for that terminal.
+func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
+	if session == nil || session.term == nil || session.host.Address == "" {
 		return gfx.EventResult{}
 	}
-	workspaceID, paneID, _ := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-	if len(state.deck.Panes(workspaceID, nil)) >= layoutcore.MaxPanes {
-		state.showActionWarning(state.messages.ShortcutDuplicateTerminal, state.messages.WorkspaceDraftLimit)
+	workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok {
+		return gfx.EventResult{}
+	}
+	if len(state.deck.Panes(workspaceID, nil)) >= state.workspacePanes() {
+		state.showActionWarning(state.messages.ShortcutDuplicateTerminal, state.workspaceLimitMessage())
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	// 创建会话可能重新分配 sessions，提前复制源信息。

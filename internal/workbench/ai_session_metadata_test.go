@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/sshconn"
@@ -50,7 +51,7 @@ func TestAISessionMetadataAliasesReconnectAndCatalog(t *testing.T) {
 	if s.aiSessionInfo(second).HostGroup != "New/Group" || backend.bindings[0].info.HostGroup != host.Group {
 		t.Fatal("catalog should refresh between requests, remain fixed within a request")
 	}
-	context := s.aiMentionContext("@"+sessionMentionName(second), 0)
+	context := s.aiMentionContext([]gate.SessionInfo{s.aiSessionInfo(second)}, 0)
 	if !strings.Contains(context, fmt.Sprintf("host_id=%q", host.CatalogID)) || !strings.Contains(context, `host_group="New/Group"`) {
 		t.Fatalf("mention missing metadata: %s", context)
 	}

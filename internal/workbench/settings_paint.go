@@ -20,7 +20,7 @@ const (
 	// cut: a long font family must not push the row's own name out of the card.
 	settingsValueMax = float32(180)
 	// settingsChoiceMax is the largest number of options a choice row offers.
-	settingsChoiceMax = 4
+	settingsChoiceMax = 5
 	// settingsWordsMin is the room a row's name and explanation need beside its
 	// control; a row that would leave them less puts the control under them.
 	settingsWordsMin = float32(150)
@@ -400,6 +400,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			}
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
+			state.paintWorkspacePanesSetting(page)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
@@ -419,9 +420,12 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
 		page.group("", func() {
-			settingsChoiceRow(page, messages.SettingsAppearance, "", &state.appearanceMode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
-				func() { state.chooseAppearanceMode(state.appearanceMode); state.save() }, nil)
+			state.paintAppearanceMode(page)
 			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
+			state.paintApplicationOpacity(page)
+		})
+		state.paintApplicationThemeSettings(page)
+		page.group("", func() {
 			if state.terminalTransparent() {
 				state.paintTerminalTransparencySetting(page)
 			}
@@ -457,6 +461,38 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 	})
 }
 
+func (state *State) paintAppearanceMode(page *settingsPage) {
+	choices, label, name := settingsAppearanceChoices[:], state.messages.SettingsAppearance, state.settingsAppearanceLabel
+	mode := &state.applicationThemeUI.mode
+	*mode = state.appearanceMode
+	changed := func() { state.chooseAppearanceMode(*mode); state.save() }
+	labelWidth := page.canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)
+	if settingsChoiceWidth(page, choices, name)+labelWidth <= page.width-60 {
+		settingsChoiceRow(page, label, "", mode, choices, name, changed, nil)
+		return
+	}
+
+	page.separator()
+	c := page.c
+	row := ui.Column(c).PadSides(12, 18, 12, 18).Gap(6)
+	page.matchAnchor(label, row, 0)
+	row.Children(func() {
+		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(21)
+		ui.RadioGroup(c).Gap(0).Children(func() {
+			for _, options := range [][]appearanceMode{choices[:3], choices[3:]} {
+				ui.Row(c).Gap(16).Children(func() {
+					for _, option := range options {
+						ui.Radio(c, mode, option, name(option))
+					}
+				})
+			}
+		})
+		if *mode != state.appearanceMode {
+			changed()
+		}
+	})
+}
+
 func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 	c, slider := page.c, &state.terminalTransparency
 	label := state.messages.SettingsTransparency
@@ -480,12 +516,6 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
 		page.group(messages.Completion.Group, func() {
-			status, _ := state.completionCatalogStatus()
-			actions := []components.ButtonAction{{ID: hitCompletionUpdate, Label: messages.Completion.Check, Variant: components.ButtonOutline}}
-			if state.completion.proxyFailed && !state.completion.updating {
-				actions = append(actions, components.ButtonAction{ID: hitCompletionUpdateDirectRetry, Label: messages.Completion.CheckDirect, Variant: components.ButtonOutline})
-			}
-			page.actionRow(messages.Completion.CatalogRow, status, false, actions...)
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 				func() { state.setCompletionMode(completion); state.save() }, nil)
@@ -545,6 +575,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
+			page.toggleRow(messages.Tools.ContainerPreferBash, messages.Tools.ContainerPreferBashHint, state.containerPreferBash, hitSettingsContainerBash)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
 		})
@@ -556,12 +587,29 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 	})
 }
 
+var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+
 func (state *State) paintConnectionSettings(page *settingsPage) {
+	// The page's edit menu can change the field during a click pass without
+	// delivering a native text event.
+	if canvas := page.canvas(); !canvas.NativeTextMenu() {
+		if _, clicked := canvas.ClickTarget(); clicked {
+			before := state.sshUsernameField.Text()
+			page.c.After(func() {
+				if value := state.sshUsernameField.Text(); value != before {
+					state.saveDefaultSSHUsername(value)
+				}
+			})
+		}
+	}
 	messages := state.messages
 	page.groups(func() {
 		page.group("", func() {
 			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
 				func() { state.save() }, nil)
+			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
+				state.sshPortEdit.declare(page.c, hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
+			})
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
@@ -577,6 +625,10 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			state.paintOutboundProxyRow(page)
 			state.paintSSHBrowserSetting(page)
+			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
+				ui.TextField(page.c, &state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
+					FillWidth().Height(32)
+			})
 		})
 		state.paintProxyProfileSettings(page)
 		state.paintSSHSyncSettings(page)

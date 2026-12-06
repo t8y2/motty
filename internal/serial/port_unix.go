@@ -36,6 +36,12 @@ func open(name string, settings Settings) (device, error) {
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
+	// A line carries one console: a second open would read part of what the
+	// device sends, and the program the user is looking at could sit blank while
+	// another one takes the output. Claim the line the way a terminal program
+	// does, so a later open is refused instead of quietly halved. A device that
+	// cannot grant this still leaves a usable port.
+	_ = unix.IoctlSetInt(fd, unix.TIOCEXCL, 0)
 	var pipe [2]int
 	if err := unix.Pipe(pipe[:]); err != nil {
 		unix.Close(fd)

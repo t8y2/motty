@@ -70,7 +70,7 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if (w == nil || w == state.activeSFTPWindow()) && state.transfers.open && len(state.transfers.batch.targets) > 0 {
 		return false
 	}
-	return w == nil || !w.closeConfirm && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
+	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {
@@ -130,7 +130,7 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
 			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonOutline},
 		}
-		if canKeepBothUpload(entry) {
+		if canKeepBoth(entry) {
 			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonOutline})
 		}
 		actions = append(actions,
@@ -141,8 +141,12 @@ func (state *State) declareTransferConflict(c ui.C, view *sftpView) {
 	})
 }
 
-func canKeepBothUpload(entry *transferEntry) bool {
-	return entry.snapshot.Operation == sftpclient.OperationUpload && !entry.snapshot.Recursive
+func canKeepBoth(entry *transferEntry) bool {
+	if entry == nil || entry.snapshot.Recursive {
+		return false
+	}
+	return entry.snapshot.Operation == sftpclient.OperationUpload ||
+		entry.snapshot.Operation == sftpclient.OperationRemoteCopy
 }
 
 func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
@@ -155,7 +159,7 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		view.invalidateDetached()
 	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
 		batch := view.conflictPrompt
-		if id == hitTransferConflictKeepBoth && !canKeepBothUpload(state.transfers.capturedEntry(batch.targets[0])) {
+		if id == hitTransferConflictKeepBoth && !canKeepBoth(state.transfers.capturedEntry(batch.targets[0])) {
 			return false
 		}
 		view.conflictPrompt = transferBatch{}

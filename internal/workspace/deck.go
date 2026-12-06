@@ -14,8 +14,14 @@ type PaneID uint32
 
 // Deck limits keep accidental splits and corrupted persistence bounded.
 const (
-	MaxWorkspaces       = 32
-	MaxPanes            = 12
+	MaxWorkspaces = 32
+	// MaxPanes is the compiled ceiling for one workspace: the pane scratch
+	// arrays are sized for it, and no setting may raise a limit above it.
+	MaxPanes = 32
+	// DefaultMaxPanes is the limit a deck starts with; MinMaxPanes is the
+	// smallest limit a setting may ask for.
+	DefaultMaxPanes     = 12
+	MinMaxPanes         = 2
 	MinPaneRatio        = float32(0.15)
 	MaxPaneRatio        = float32(0.85)
 	DefaultContextWidth = float32(340)
@@ -108,6 +114,27 @@ type Deck struct {
 	activeWorkspace WorkspaceID
 	nextWorkspace   WorkspaceID
 	nextPane        PaneID
+	// paneLimit is the configured ceiling for one workspace. Zero means the
+	// deck was built without one, which reads as DefaultMaxPanes.
+	paneLimit int
+}
+
+// PaneLimit returns the configured pane ceiling of one workspace.
+func (deck *Deck) PaneLimit() int {
+	return normalizePaneLimit(deck.paneLimit)
+}
+
+// SetPaneLimit stores the configured pane ceiling. Values outside
+// MinMaxPanes..MaxPanes are clamped, so a bad setting cannot wedge the deck.
+func (deck *Deck) SetPaneLimit(limit int) {
+	deck.paneLimit = normalizePaneLimit(limit)
+}
+
+func normalizePaneLimit(limit int) int {
+	if limit == 0 {
+		return DefaultMaxPanes
+	}
+	return min(max(limit, MinMaxPanes), MaxPanes)
 }
 
 // Create appends a workspace containing one empty pane and activates it.
@@ -322,7 +349,7 @@ func (deck *Deck) Split(workspaceID WorkspaceID, target PaneID, axis Axis) (Pane
 	if !ok {
 		return 0, ErrWorkspaceNotFound
 	}
-	if len(workspace.panes) >= MaxPanes {
+	if len(workspace.panes) >= deck.PaneLimit() {
 		return 0, ErrPaneLimit
 	}
 	if _, ok := workspace.pane(target); !ok {

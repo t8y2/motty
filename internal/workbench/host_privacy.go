@@ -97,6 +97,7 @@ func (state *State) clickHostPrivacy(id gfx.ID) bool {
 		return true
 	}
 	state.hostOrderMenu = false
+	state.hostFieldsMenu = false
 	state.importMenu = false
 	state.hostFilterMenu = false
 	state.hostGroupMenu = false

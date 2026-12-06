@@ -43,6 +43,8 @@ type Host struct {
 	// expects BS. It is also the pty's erase character for an SSH host.
 	// Meaningful only where hostAsksBackspace says the host has the choice.
 	Backspace backspaceKey
+	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.
+	EnterCRLF bool
 	// A WSL host uses Address for its distribution and User for the Linux
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
@@ -65,6 +67,8 @@ type Host struct {
 	// takes its password from; empty keeps the host's own. An id that no saved
 	// password has is treated as empty.
 	Credential string
+	// AppendTOTP sends the account password followed by the current TOTP code.
+	AppendTOTP bool
 	// ForwardX11 asks the server to forward the X11 connections of this host's
 	// shells to the local display. Off unless the user turned it on.
 	ForwardX11 bool
@@ -97,7 +101,11 @@ type Host struct {
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
 	LoginCommandPolicy loginFailurePolicy
-	RemoteLogPaths     []remoteLogPath
+	// LoginPrompt is the pattern of the shell prompt the login command waits
+	// for before typing each line, where the shell does not report its prompt
+	// itself. Empty keeps the quiet-output rule.
+	LoginPrompt    string
+	RemoteLogPaths []remoteLogPath
 	// Encoding is the character set of the remote shell's byte stream. Empty
 	// means UTF-8. A legacy server whose LANG names GB18030, Big5 or Shift_JIS
 	// needs its output decoded and its input encoded with that charset.
@@ -194,6 +202,7 @@ type Host struct {
 type reuseHostPolicy struct {
 	line             serial.Settings
 	backspace        backspaceKey
+	enterCRLF        bool
 	setEnv           string
 	encoding         string
 	user             string
@@ -223,7 +232,7 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
@@ -428,9 +437,8 @@ type Session struct {
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64
-	// otpSent is set once a one-time code was typed for this connection, so a
-	// refused one is never sent again by itself.
-	otpSent   bool
+	// Track each hop separately so a refused code is never sent again by itself.
+	otpSent   map[otpEndpoint]bool
 	busy      bool
 	tone      tone
 	hostKey   sshconn.HostKeyInfo

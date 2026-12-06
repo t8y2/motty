@@ -39,6 +39,23 @@ type workbenchSFTPRemote struct {
 	unreadable   map[string]bool   // folders whose listing is refused
 	missing      map[string]bool   // folders that no longer exist
 	onRead       func(dir string)  // runs before a folder is listed, outside the lock
+	// removeGate, while set, holds every removal until it is closed, so a
+	// test can look at the panel while a deletion is still on the server.
+	removeGate chan struct{}
+	removeHeld int // removals that reached the gate
+}
+
+// holdRemoval waits on the removal gate, outside the lock.
+func (remote *workbenchSFTPRemote) holdRemoval() {
+	remote.mu.Lock()
+	gate := remote.removeGate
+	if gate != nil {
+		remote.removeHeld++
+	}
+	remote.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 }
 
 func (remote *workbenchSFTPRemote) Symlink(target, link string) error {
@@ -327,6 +344,7 @@ func (remote *workbenchSFTPRemote) Rename(oldPath, newPath string) error {
 }
 
 func (remote *workbenchSFTPRemote) Remove(remotePath string) error {
+	remote.holdRemoval()
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if err := remote.removeErrAt[remotePath]; err != nil {
@@ -350,6 +368,7 @@ func (remote *workbenchSFTPRemote) Remove(remotePath string) error {
 }
 
 func (remote *workbenchSFTPRemote) RemoveDirectory(remotePath string) error {
+	remote.holdRemoval()
 	remote.mu.Lock()
 	defer remote.mu.Unlock()
 	if err := remote.removeErrAt[remotePath]; err != nil {
@@ -623,7 +642,11 @@ func TestSFTPBrowseAndDownload(t *testing.T) {
 		requested = options
 		return target, nil
 	}
-	state.Click(hitSFTPEntryList.At(1))
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) {
+		t.Fatal("unexpected OpenDirectory for single-file download")
+		return "", app.ErrCanceled
+	}
+	pressSFTPRow(state, view, 1, 0)
 	state.Click(hitSFTPDownload)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		return len(view.transfers) == 1 && view.transfers[0].State == sftpclient.TransferCompleted
@@ -1244,7 +1267,7 @@ func TestSFTPMultiDeleteStopsAfterFailureAndRefreshes(t *testing.T) {
 	remote.mu.Unlock()
 	state.Click(hitSFTPDialogSubmit)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && view.dialog == sftpDialogNone && len(view.deleteRemaining) == 0 && sftpRowIndexOrNegative(view, "notes.txt") >= 0
+		return !view.busy && !view.deletingRemote() && view.dialog == sftpDialogNone && len(view.deleteRemaining) == 0 && sftpRowIndexOrNegative(view, "notes.txt") >= 0
 	})
 	remote.mu.Lock()
 	_, untouched := remote.files["/home/test/notes.txt"]
@@ -1457,12 +1480,11 @@ func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("SFTP worker did not stop")
 	}
-	remote.mu.Lock()
-	closed := remote.closed
-	remote.mu.Unlock()
-	if !closed {
-		t.Fatal("SFTP subsystem stayed open")
-	}
+	waitFor(t, state, func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return remote.closed
+	})
 }
 
 func TestSFTPSteadyStatePaintDoesNotAllocate(t *testing.T) {

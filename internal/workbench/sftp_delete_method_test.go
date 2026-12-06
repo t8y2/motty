@@ -256,11 +256,11 @@ func TestSFTPForceDeleteCancelKeepsWhatAlreadyLeft(t *testing.T) {
 	state.Click(hitSFTPDialogSubmit)
 
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return view.busy && remote.readCount("/home/test/docs") > docsReads
+		return view.deletingRemote() && remote.readCount("/home/test/docs") > docsReads
 	})
 	state.cancelSFTPOperation(view)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && !view.deleteForce && view.status == state.messages.SFTPCanceled &&
+		return !view.busy && !view.deletingRemote() && view.status == state.messages.SFTPCanceled &&
 			sftpRowIndexOrNegative(view, "aaa") < 0
 	})
 	remote.mu.Lock()

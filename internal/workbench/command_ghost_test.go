@@ -293,7 +293,7 @@ func TestNoSuggestionIsOfferedWhileBroadcasting(t *testing.T) {
 	if _, ok := h.ghost(); !ok {
 		t.Fatal("no suggestion before broadcasting")
 	}
-	h.state.broadcast = h.state.deck.ActiveWorkspace()
+	h.state.setTabBroadcast(h.state.deck.ActiveWorkspace(), true)
 	if rest, ok := h.ghost(); ok {
 		t.Fatalf("a broadcasting tab is offered %q", rest)
 	}

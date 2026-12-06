@@ -60,9 +60,8 @@ func TestParseRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// The trusted key comes first, so a server with several key types is checked
-// against it; everything else stays offered, so a server that lost that key
-// type can still be reached.
+// The trusted key comes first among the allowed algorithms, so a server with
+// several key types can still be checked against it.
 func TestHostKeyAlgorithmsPreferTheKnownKeyAndKeepTheRest(t *testing.T) {
 	known := algorithmsFor(ssh.KeyAlgoRSA)
 	if got := hostKeyAlgorithms(nil, nil); got != nil {
@@ -100,11 +99,82 @@ func TestHostKeyAlgorithmsPreferTheKnownKeyAndKeepTheRest(t *testing.T) {
 		t.Fatalf("a server without the saved key type is unreachable: %v", defaults)
 	}
 	check("known and wanted", hostKeyAlgorithms(known, wanted), wanted)
-	// A list that leaves the trusted key out does not hide it.
-	check("no overlap", hostKeyAlgorithms(known, []string{ssh.KeyAlgoED25519}), known)
+	onlyEd25519 := []string{ssh.KeyAlgoED25519}
+	if got := hostKeyAlgorithms(known, onlyEd25519); !slices.Equal(got, onlyEd25519) {
+		t.Fatalf("trusted RSA key widened an explicit Ed25519 offer: %v", got)
+	}
 	// A list that leaves ssh-rsa out keeps it out when the key on file is not RSA.
 	if got := hostKeyAlgorithms([]string{ssh.KeyAlgoED25519}, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA256}); slices.Contains(got, ssh.KeyAlgoRSA) {
 		t.Fatalf("ssh-rsa offered although the list left it out: %v", got)
+	}
+}
+
+func TestTrustedRSAHostKeyRespectsTheConfiguredAlgorithms(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed25519Key := newSigner(t)
+	for _, tc := range []struct {
+		name         string
+		offerEd25519 bool
+		hostKeys     []string
+		want         string
+	}{
+		{"both keys, Ed25519 selected", true, []string{ssh.KeyAlgoED25519}, ssh.KeyAlgoED25519},
+		{"RSA only, Ed25519 selected", false, []string{ssh.KeyAlgoED25519}, ""},
+		{"both keys, host key selection cleared", true, nil, ssh.KeyAlgoRSASHA512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startServer(t, func(s *testServer) {
+				s.hostKey = rsaKey
+				s.password = "pw"
+				if tc.offerEd25519 {
+					s.extraHostKeys = []ssh.Signer{ed25519Key}
+				}
+			})
+			host, port := server.host()
+			endpoint := EndpointKey(host, port)
+			h := dial(t, server, func(c *Config) {
+				keys, err := newHostKeys(c.KnownHostsPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := keys.remember(endpoint, rsaKey.PublicKey()); err != nil {
+					t.Fatal(err)
+				}
+				c.Algorithms = map[string]Algorithms{endpoint: {HostKeys: tc.hostKeys}}
+			})
+			status := h.until("a host key or authentication result", func(s Status) bool {
+				return s.Phase == PhaseHostKeyPrompt || s.Phase == PhasePasswordPrompt || s.Phase == PhaseFailed
+			})
+			switch tc.want {
+			case "":
+				var mismatch *ssh.AlgorithmNegotiationError
+				if !errors.As(status.Err, &mismatch) || !slices.Equal(mismatch.SupportedAlgorithms, tc.hostKeys) {
+					t.Fatalf("wanted a negotiation failure offering only %v, got phase %v, error %v", tc.hostKeys, status.Phase, status.Err)
+				}
+				return
+			case ssh.KeyAlgoED25519:
+				if status.Phase != PhaseHostKeyPrompt || status.HostKey.Fingerprint != ssh.FingerprintSHA256(ed25519Key.PublicKey()) {
+					t.Fatalf("expected the new Ed25519 host key prompt, got phase %v, key %+v", status.Phase, status.HostKey)
+				}
+				h.conn.TrustHostKey(false)
+				h.phase(PhasePasswordPrompt)
+			default:
+				if status.Phase != PhasePasswordPrompt {
+					t.Fatalf("expected the saved RSA key to be trusted, got phase %v, error %v", status.Phase, status.Err)
+				}
+			}
+			h.conn.SubmitPassword("pw")
+			if got := h.phase(PhaseConnected).Negotiated.HostKey; got != tc.want {
+				t.Fatalf("negotiated host key %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -193,5 +263,75 @@ func TestACustomListLimitsWhatIsOffered(t *testing.T) {
 	connected := h.phase(PhaseConnected)
 	if connected.Negotiated.Cipher != "aes128-ctr" || len(connected.Negotiated.Weak()) != 0 {
 		t.Fatalf("negotiated %+v", connected.Negotiated)
+	}
+}
+
+func TestCustomAlgorithmCategoriesDuringHandshake(t *testing.T) {
+	server := startServer(t, func(s *testServer) {
+		s.password = "pw"
+		// CTR negotiates a separate MAC. Offer two of each so both client
+		// preferences are observable in the same handshake.
+		s.algorithms = &ssh.Config{
+			Ciphers: []string{ssh.CipherAES128CTR, ssh.CipherAES256CTR},
+			MACs:    []string{ssh.HMACSHA256, ssh.HMACSHA512},
+		}
+	})
+	host, port := server.host()
+	for _, tc := range []struct {
+		name, list, wantCipher, wantMAC string
+	}{
+		{"defaults", "", ssh.CipherAES128CTR, ssh.HMACSHA256},
+		{"custom order", "aes256-ctr,aes128-ctr,hmac-sha2-512,hmac-sha2-256", ssh.CipherAES256CTR, ssh.HMACSHA512},
+		{"ciphers cleared", "hmac-sha2-512,hmac-sha2-256", ssh.CipherAES128CTR, ssh.HMACSHA512},
+		{"MACs cleared", "aes256-ctr,aes128-ctr", ssh.CipherAES256CTR, ssh.HMACSHA256},
+		{"only an unavailable cipher selected", "aes192-ctr", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			custom, err := ParseAlgorithms(tc.list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := dial(t, server, func(c *Config) {
+				if tc.list != "" {
+					c.Algorithms = map[string]Algorithms{EndpointKey(host, port): custom}
+				}
+			})
+			first := h.until("the algorithm negotiation result", func(s Status) bool {
+				return s.Phase == PhaseFailed || s.Phase == PhaseHostKeyPrompt
+			})
+			if tc.wantCipher == "" {
+				var mismatch *ssh.AlgorithmNegotiationError
+				if !errors.As(first.Err, &mismatch) || !slices.Equal(mismatch.SupportedAlgorithms, custom.Ciphers) {
+					t.Fatalf("expected a cipher mismatch offering only %v, got %v", custom.Ciphers, first.Err)
+				}
+				return
+			}
+			if first.Phase != PhaseHostKeyPrompt {
+				t.Fatalf("handshake failed: %v", first.Err)
+			}
+			h.conn.TrustHostKey(false)
+			h.phase(PhasePasswordPrompt)
+			h.conn.SubmitPassword("pw")
+			got := h.phase(PhaseConnected).Negotiated
+			if got.Cipher != tc.wantCipher || got.MAC != tc.wantMAC {
+				t.Fatalf("negotiated %s / %s, want %s / %s", got.Cipher, got.MAC, tc.wantCipher, tc.wantMAC)
+			}
+			if tc.list == "" {
+				defaults := DefaultAlgorithms()
+				firstOffered := func(preferences, offered []string) string {
+					for _, name := range preferences {
+						if slices.Contains(offered, name) {
+							return name
+						}
+					}
+					return ""
+				}
+				cipher := firstOffered(defaults.Ciphers, server.algorithms.Ciphers)
+				mac := firstOffered(defaults.MACs, server.algorithms.MACs)
+				if cipher != got.Cipher || mac != got.MAC {
+					t.Errorf("displayed defaults prefer %s / %s, negotiated %s / %s", cipher, mac, got.Cipher, got.MAC)
+				}
+			}
+		})
 	}
 }

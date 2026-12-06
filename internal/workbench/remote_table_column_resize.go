@@ -76,7 +76,7 @@ func fitRemoteTableColumns(columns []components.TableColumn, width float32) {
 func (resize *remoteTableColumnResize) component(canvas *gfx.Canvas, theme gfx.Theme) components.ColumnResize {
 	return components.BeginColumnResize(canvas, theme, resize.bounds, resize.widths[:resize.count]).
 		Minimums(resize.minimums[:resize.count]).Fits(resize.fits[:resize.count]).
-		Dividers(resize.ids[:resize.count-1]).HandleSize(8)
+		Dividers(resize.ids[:resize.count-1]).HandleSize(8).OnReach()
 }
 
 // remoteChosenWidths is the workbench's chosen widths for a tab. The tools

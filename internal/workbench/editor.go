@@ -20,6 +20,12 @@ import (
 // hostEditor holds the New Host dialog state: one text editor per field.
 // Keyboard focus belongs to the runtime; the dialog never tracks it.
 type hostEditor struct {
+	// A new SSH host starts with the port from Connection settings.
+	// Loading an existing or copied host clears this override.
+	newSSHPort int
+	// The fallback for the current draft when saving or testing a new SSH host.
+	defaultSSHUsername string
+
 	label   text.Editor
 	address text.Editor
 	user    text.Editor
@@ -89,7 +95,9 @@ type hostEditor struct {
 	algorithms       text.Editor
 	// loginCommand is the line typed into the host's shells after login.
 	loginCommand text.Editor
-	setEnv       text.Editor
+	// loginPrompt is the prompt pattern the login command waits for.
+	loginPrompt text.Editor
+	setEnv      text.Editor
 	// idleKeepAlive is the Advanced section's inactivity probe: the chosen
 	// interval, its custom value and unit, and what the probe sends.
 	idleKeepAlive   idleKeepAlivePreset
@@ -130,6 +138,7 @@ type hostEditor struct {
 	// never shown again; otpSaved only says there is one.
 	otp                 text.Editor
 	otpSaved, otpRemove bool
+	appendTOTP          bool
 	// advancedOpen is the SSH form's Advanced section being open: the algorithm
 	// choice, the one-time code secret and the two switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
@@ -150,6 +159,7 @@ type hostEditor struct {
 	flow             serial.Flow
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
+	enterCRLF bool
 	// viaSSH, clipboard and chromeless are the switches of a VNC or RDP host;
 	// console, noAudio, microphone, allMonitors and the security switches
 	// are RDP's own: the server's console (administrative) session, muting
@@ -191,6 +201,7 @@ const (
 	fieldLoginPassword
 	fieldPassphrase
 	fieldLoginCommand
+	fieldLoginPrompt
 	fieldIdleInterval
 	fieldIdleInputCustom
 	fieldResolution
@@ -225,6 +236,8 @@ func (editor *hostEditor) field(field hostField) *text.Editor {
 		return &editor.passphrase
 	case fieldLoginCommand:
 		return &editor.loginCommand
+	case fieldLoginPrompt:
+		return &editor.loginPrompt
 	case fieldIdleInterval:
 		return &editor.idleInterval
 	case fieldResolution:
@@ -289,7 +302,7 @@ func (editor *hostEditor) etPortNumber() (uint16, bool) {
 func (editor *hostEditor) portNumber() (uint16, bool) {
 	value := editor.value(fieldPort)
 	if value == "" {
-		return Host{Protocol: editor.protocol}.defaultPort(), true
+		return editor.protocolPort(editor.protocol), true
 	}
 	port, err := strconv.Atoi(value)
 	if err != nil || port < 1 || port > 65535 {
@@ -304,9 +317,6 @@ func (editor *hostEditor) portNumber() (uint16, bool) {
 // machine under another account, or reached through a bastion under another name,
 // is a different host, and so is the same server filed in a second group.
 func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.Messages) string {
-	if editor.value(fieldLabel) == "" {
-		return messages.ErrLabelRequired
-	}
 	if editor.protocol != protocolWSL && editor.value(fieldAddress) == "" {
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
@@ -347,7 +357,7 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 			return messages.Desktop.ErrResolution
 		}
 	}
-	if editor.protocol == protocolSSH && editor.value(fieldOTP) != "" {
+	if editor.protocol.supportsPasswordTOTP() && editor.value(fieldOTP) != "" {
 		if _, err := otp.Parse(editor.value(fieldOTP)); err != nil {
 			editor.advancedOpen = true
 			return messages.Tools.ErrOTPInvalid
@@ -377,6 +387,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	if editor.protocol == protocolSSH && !validLoginCommand(editor.value(fieldLoginCommand)) {
 		editor.advancedOpen = true
 		return messages.Tools.ErrLoginCommand
+	}
+	if editor.loginPromptShown() && !validLoginPrompt(editor.value(fieldLoginPrompt)) {
+		editor.advancedOpen = true
+		return messages.Tools.ErrLoginPrompt
 	}
 	if editor.moshTerminal() && editor.encoding != "" && editor.encoding != charset.UTF8 {
 		return messages.Tools.ErrMoshEncoding
@@ -439,6 +453,8 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 var serialPorts = serial.Ports
 
 func (editor *hostEditor) load(host Host) {
+	editor.newSSHPort = 0
+	editor.defaultSSHUsername = ""
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -461,12 +477,15 @@ func (editor *hostEditor) load(host Host) {
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
 	editor.loginCommand.Insert(host.LoginCommand)
+	editor.loginPrompt = text.Editor{}
+	editor.loginPrompt.Insert(host.LoginPrompt)
 	editor.setEnv = text.Editor{}
 	editor.setEnv.Insert(host.SetEnv)
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.appendTOTP = host.Protocol.supportsPasswordTOTP() && host.AppendTOTP
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode = host.algoMode()
 	editor.auth, editor.identity, editor.credential = host.Auth, host.Identity, host.Credential
@@ -481,7 +500,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -502,6 +521,7 @@ func (editor *hostEditor) load(host Host) {
 	if hostAsksBackspace(host.Protocol, host.Terminal) {
 		editor.backspace = host.Backspace
 	}
+	editor.enterCRLF = host.EnterCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
 	editor.console = host.Protocol == protocolRDP && host.Console
@@ -555,19 +575,24 @@ func (editor *hostEditor) loadWSL(host Host) {
 
 // host builds the host the form currently describes.
 func (editor *hostEditor) host(id uint32) Host {
+	username := editor.value(fieldUser)
+	if username == "" && editor.protocol == protocolSSH {
+		username = editor.defaultSSHUsername
+	}
 	tags, _ := parseHostTags(editor.value(fieldTags))
 	color, _ := normalizeHostColor(editor.value(fieldColor))
 	host := Host{
-		Color:    color,
-		ID:       id,
-		Label:    editor.value(fieldLabel),
-		Group:    editor.value(fieldGroup),
-		Notes:    editor.value(fieldNotes),
-		Icon:     editor.icon,
-		Address:  editor.value(fieldAddress),
-		User:     editor.value(fieldUser),
-		Protocol: editor.protocol,
-		Encoding: editor.encoding,
+		Color:      color,
+		ID:         id,
+		Label:      editor.value(fieldLabel),
+		Group:      editor.value(fieldGroup),
+		Notes:      editor.value(fieldNotes),
+		Icon:       editor.icon,
+		Address:    editor.value(fieldAddress),
+		User:       username,
+		Protocol:   editor.protocol,
+		Encoding:   editor.encoding,
+		AppendTOTP: editor.protocol.supportsPasswordTOTP() && editor.appendTOTP,
 	}
 	if host.isWSL() {
 		host.Address, host.User = editor.wslDistro, ""
@@ -587,6 +612,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if hostAsksBackspace(editor.protocol, editor.terminal) {
 		host.Backspace = editor.backspace
 	}
+	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
 	if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
@@ -630,6 +656,10 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoHistory = editor.noHistory
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy
+		host.LoginPrompt = ""
+		if editor.loginPromptShown() {
+			host.LoginPrompt = editor.value(fieldLoginPrompt)
+		}
 		if !editor.bootTerminal() {
 			host.SetEnv = strings.Trim(strings.ReplaceAll(editor.setEnv.String(), "\r\n", "\n"), "\n")
 		}
@@ -659,6 +689,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Credential = editor.credential
 	}
 	host.normalizeEndpoint()
+	if host.Label == "" {
+		host.Label = autoHostLabel(host)
+	}
 	setHostTags(&host, tags)
 	host.finish()
 	return host
@@ -667,6 +700,7 @@ func (editor *hostEditor) host(id uint32) Host {
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
 	editor.loadWSL(Host{})
+	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.color = text.Editor{}
@@ -684,11 +718,13 @@ func (editor *hostEditor) reset() {
 	editor.port = text.Editor{}
 	editor.algorithms = text.Editor{}
 	editor.loginCommand = text.Editor{}
+	editor.loginPrompt = text.Editor{}
 	editor.setEnv = text.Editor{}
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.appendTOTP = false
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode, editor.auth, editor.identity, editor.credential = algoDefault, authAutomatic, "", ""
 	editor.sshOptions = nil
@@ -700,11 +736,12 @@ func (editor *hostEditor) reset() {
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
 	editor.advancedOpen = false
-	editor.port.Insert(strconv.Itoa(defaultPort))
+	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
+	editor.enterCRLF = false
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
@@ -712,11 +749,18 @@ func (editor *hostEditor) reset() {
 
 // defaultPortText is what the port field holds for a protocol until the user
 // types something: the standard port, or the line most serial devices start with.
-func defaultPortText(protocol hostProtocol) string {
+func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	return strconv.Itoa(int(Host{Protocol: protocol}.defaultPort()))
+	return strconv.Itoa(int(editor.protocolPort(protocol)))
+}
+
+func (editor *hostEditor) protocolPort(protocol hostProtocol) uint16 {
+	if protocol == protocolSSH && editor.newSSHPort != 0 {
+		return uint16(editor.newSSHPort)
+	}
+	return Host{Protocol: protocol}.defaultPort()
 }
 
 // chooseBaud writes a rate the common-rate select chose into the line field,
@@ -783,9 +827,10 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
-	if value := editor.value(fieldPort); value == "" || value == defaultPortText(previous) {
+	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
+	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}
-		editor.port.Insert(defaultPortText(protocol))
+		editor.port.Insert(editor.defaultPortText(protocol))
 	}
 	if previous == protocolSerial {
 		// The device the form offered means nothing to another protocol.

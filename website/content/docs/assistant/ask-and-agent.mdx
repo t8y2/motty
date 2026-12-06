@@ -10,7 +10,7 @@ settings file.
 
 ### Local CLI providers
 
-Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, or **Pi CLI** to use
+Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, **Pi CLI**, or **Qoder CLI** to use
 an already installed local agent. Leave the executable path empty to discover its command,
 or enter the path to the executable (spaces are supported; shell commands and
 extra arguments are not). Executable paths are local to each computer and are
@@ -26,6 +26,16 @@ and provider configuration. Motty loads the Codex CLI model list when you add
 the provider. Select a model in the conversation or use **Refresh models** in
 settings to check for changes. For any CLI provider, select **CLI default
 model** to follow its configuration, or manually add a model ID.
+
+Claude Code, OpenCode, Pi and Qoder also read their model catalogs dynamically from
+the installed CLI. Opening settings, selecting an enabled CLI provider or saving
+its configuration refreshes the catalog in the background; **Refresh models** is
+also available. Discovery sends no prompt and starts no inference or login.
+When discovery is unsupported or fails, saved models are kept and default/manual
+entry remains available. A complete refresh also keeps the model explicitly chosen
+for the current conversation, even if it is no longer listed.
+Custom CLI selectors are kept verbatim rather than classified by HTTP name heuristics.
+Codex keeps its model probes; other CLI listings do not verify inference access.
 
 Official-account sign-in is optional when the CLI already has a working
 third-party provider, API key, or gateway configuration. Authentication status
@@ -101,6 +111,13 @@ SFTP.
 In Ask mode the assistant can request a switch to Agent when a request needs a
 tool. If you approve, the request is retried in Agent mode and the choice is
 remembered. If you decline, the assistant answers without the tool.
+
+Set **Connection limit** in **Settings > AI assistant** to allow 1–64 connections
+per question (default 7). The total includes the default connection, the other
+connections you select and explicit `@mentions`. Selected connections take
+precedence; mentions fill the remaining slots in their order in the message.
+Lowering the limit trims the selection for the next question. A request already
+running keeps the connections it started with.
 
 ### Attachments and SSH uploads
 
