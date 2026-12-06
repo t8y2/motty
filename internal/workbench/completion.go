@@ -259,31 +259,36 @@ type completionCycle struct {
 	line   string
 }
 
-// completionCycleLine is what typing one row leaves on the prompt. A row that
-// names a label rather than continuing the line replaces it whole.
+// completionCycleLine is what typing one row leaves on the prompt. A send row
+// opens the quick command's send flow rather than typing into the shell, so it
+// keeps the line the user typed; a row that names a label replaces it whole.
 func completionCycleLine(base string, candidate completion.Candidate) string {
+	if candidate.SnippetSend {
+		return base
+	}
 	if candidate.ReplaceLine {
 		return candidate.Insert
 	}
 	return base + candidate.Insert
 }
 
-// completionTypableRow reports whether a row puts text on the line. A send row
-// opens the quick command's send flow instead, so a Tab cycle steps over it.
-func completionTypableRow(candidate completion.Candidate) bool {
-	return candidate.Insert != ""
+// completionCycleRow reports whether a row can be stepped onto with Tab: either
+// it puts text on the line, or it is a quick-command send row that keeps the
+// typed line and opens the send flow on Enter.
+func completionCycleRow(candidate completion.Candidate) bool {
+	return candidate.Insert != "" || candidate.SnippetSend
 }
 
-// completionTypableRowNear finds the first typable row at or after index in the
+// completionCycleRowNear finds the first cyclable row at or after index in the
 // direction step, wrapping once. ok is false when the list has none.
-func completionTypableRowNear(candidates []completion.Candidate, index, step int) (int, bool) {
+func completionCycleRowNear(candidates []completion.Candidate, index, step int) (int, bool) {
 	n := len(candidates)
 	if n == 0 || step == 0 {
 		return 0, false
 	}
 	for moved := 0; moved < n; moved++ {
 		at := ((index+moved*step)%n + n) % n
-		if completionTypableRow(candidates[at]) {
+		if completionCycleRow(candidates[at]) {
 			return at, true
 		}
 	}
@@ -1144,6 +1149,11 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{}, false
 		}
 		if list.cycle.active {
+			if list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend {
+				session.term.noteAcceptedKey(event)
+				state.acceptCompletion(session)
+				return handled, true
+			}
 			// Tab has already put a completion on the line (or queued a
 			// coalesced row while an earlier step echoes): flush the highlighted
 			// row and let Enter run it instead of typing it a second time.
@@ -1325,7 +1335,7 @@ func (state *State) completionStep(session *Session, delta int) bool {
 		return false
 	}
 	if state.completionCycleEchoing(session) {
-		index, ok := completionTypableRowNear(list.candidates, list.cycle.index+delta, delta)
+		index, ok := completionCycleRowNear(list.candidates, list.cycle.index+delta, delta)
 		if !ok {
 			return false
 		}
@@ -1352,22 +1362,26 @@ func (state *State) completionStep(session *Session, delta int) bool {
 		// The shortcut's list starts on its first row; Shift+Tab steps back
 		// from it, as it would from any highlighted row.
 		base, start = line, list.selected-1
+	case list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend:
+		// A highlighted send row already leaves the typed label untouched, so
+		// Tab steps to the next row instead of repeating a visual no-op.
+		base, start = line, list.selected+delta
 	case list.selected >= 0:
 		base, start = line, list.selected
 	case delta < 0:
 		base, start = line, len(list.candidates)-1
 	}
-	index, ok := completionTypableRowNear(list.candidates, start, delta)
+	index, ok := completionCycleRowNear(list.candidates, start, delta)
 	if !ok {
 		return false
 	}
 	return state.completionTypeRow(session, list, index, base, line)
 }
 
-// completionFollowSelection types the typable row the arrows moved to once a
-// Tab cycle has a row on the line, so the highlight and the prompt agree. Rows
-// that only open the quick command flow are stepped over. It reports whether
-// the list may keep the key.
+// completionFollowSelection keeps the prompt line aligned with the row the
+// arrows moved to once a Tab cycle is active: a typable row is written onto the
+// line, and a quick-command send row restores the typed base so Enter opens its
+// send flow. It reports whether the list may keep the key.
 func (state *State) completionFollowSelection(session *Session, step int) bool {
 	list := &state.completion.list
 	if !list.cycle.active {
@@ -1379,7 +1393,7 @@ func (state *State) completionFollowSelection(session *Session, step int) bool {
 	if !list.active || !list.cycle.active {
 		return false
 	}
-	index, ok := completionTypableRowNear(list.candidates, list.selected, step)
+	index, ok := completionCycleRowNear(list.candidates, list.selected, step)
 	if !ok {
 		return false
 	}
@@ -1520,6 +1534,11 @@ func (state *State) acceptCompletion(session *Session) {
 	if !list.active {
 		return
 	}
+	// Draining output during acceptance or revalidation must neither reopen the
+	// automatic menu nor fire a coalesced cycle edit before the chosen row acts.
+	wasAccepting := state.completion.accepting
+	state.completion.accepting = true
+	defer func() { state.completion.accepting = wasAccepting }()
 	drained := false
 	if list.cycle.active {
 		if session != nil && session.term != nil && session.term.takeOutput != nil {
@@ -1574,10 +1593,6 @@ func (state *State) acceptCompletion(session *Session) {
 		session.term.takeOutput()
 	}
 	state.closeCompletionList()
-	// Revalidating drains output, and that pump may try to open the automatic
-	// menu again for a line that has not changed yet.
-	state.completion.accepting = true
-	defer func() { state.completion.accepting = false }()
 	if !hasCandidate {
 		return
 	}

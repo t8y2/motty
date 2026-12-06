@@ -202,6 +202,9 @@ func (state *State) sendPathSuggestion(session *Session, suffix string) {
 // checked against the escape grammar it was built from; history and quick
 // commands keep the control-character refusal.
 func completionRowSafe(candidate completion.Candidate) bool {
+	if candidate.SnippetSend {
+		return candidate.SnippetIndex >= 0
+	}
 	insert := candidate.Insert
 	if insert == "" || len(insert) > cmdhistory.MaxCommand || !utf8.ValidString(insert) {
 		return false
