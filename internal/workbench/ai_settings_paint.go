@@ -216,7 +216,9 @@ func (page *settingsPage) aiFrame(height float32, label, description string, des
 // lineFor): pressing them flips the switch that control declares.
 func (page *settingsPage) aiFrameFor(labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
 	c, pal := page.c, page.state.pal
-	page.rowOf(height).PadX(18).Gap(24).Children(func() {
+	row := page.rowOf(height).PadX(18).Gap(24)
+	page.matchAnchor(label, row, 0)
+	row.Children(func() {
 		words := ui.Column(c).Grow(1).Children(func() {
 			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 			ui.Paragraph(c, description, settingsDescLines).FontSize(metrics.FontSizeS).Color(descriptionColor).LineHeight(15).MarginSides(1, 0, 0, 0)

@@ -408,7 +408,6 @@ type ToolsMessages struct {
 
 	// Searching the settings.
 	SearchPlaceholder string
-	SearchTitle       string
 	SearchEmptyFmt    string
 
 	// Importing sessions from other clients.

@@ -2418,7 +2418,6 @@ var chineseTools = ToolsMessages{
 	ProxyCommandUnconfirmed:        "这台主机的代理命令从 SSH config 导入，尚未确认：请在 编辑主机 › 出站代理 中检查并保存。",
 
 	SearchPlaceholder: "搜索设置",
-	SearchTitle:       "搜索结果",
 	SearchEmptyFmt:    "没有匹配“%s”的设置。",
 
 	ImportSessions:               "从其他软件导入",

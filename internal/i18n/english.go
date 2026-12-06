@@ -2418,7 +2418,6 @@ var englishTools = ToolsMessages{
 	ProxyCommandUnconfirmed:        "This host's proxy command came from an imported SSH config and is not confirmed yet: check and save it in Edit Host › Outbound proxy.",
 
 	SearchPlaceholder: "Search settings",
-	SearchTitle:       "Search results",
 	SearchEmptyFmt:    "No setting matches “%s”.",
 
 	ImportSessions:               "Import from",

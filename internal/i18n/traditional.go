@@ -2418,7 +2418,6 @@ var traditionalTools = ToolsMessages{
 	ProxyCommandUnconfirmed:        "這台主機的代理指令從 SSH config 匯入，尚未確認：請在 編輯主機 › 出站代理 中檢查並儲存。",
 
 	SearchPlaceholder: "搜尋設定",
-	SearchTitle:       "搜尋結果",
 	SearchEmptyFmt:    "沒有符合「%s」的設定。",
 
 	ImportSessions:               "從其他軟體匯入",
