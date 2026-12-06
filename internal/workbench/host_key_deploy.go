@@ -288,8 +288,8 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 		out.Error, out.Detail = hostKeyDeployFailureDetails(err)
 		return out
 	}
+	defer first.Cancel()
 	result, err := first.RunCommandInput(ctx, hostKeyInstallCommand, public, 4096)
-	first.Cancel()
 	if err != nil {
 		out.Error, out.Detail = hostKeyInstallFailure(err), err.Error()
 		return out
@@ -313,10 +313,16 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 
 	// Open a separate transport. For the target, offer this exact raw key
 	// only: no agent, default key, certificate, or password fallback.
-	// The first transport may still read its Authentication map after
-	// Cancel, so the verification override goes into a copy.
+	// The first transport may still read its Authentication map, so the
+	// verification override goes into a copy.
 	config := task.config
 	config.Authentication = maps.Clone(config.Authentication)
+	if len(config.ProxyJumps) > 0 {
+		// Reuse the authenticated jump transport; its TOTP may be one-time.
+		config.ProxyJumps = nil
+		config.Proxy = nil
+		config.TargetDialContext = first.DialProxyJumpContext
+	}
 	target := sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}
 	config.Authentication[deploymentEndpoint(target)] = sshconn.Authentication{
 		Methods: sshconn.AuthPublicKey, IdentityFiles: []string{keyRef}, RequirePublicKey: true,

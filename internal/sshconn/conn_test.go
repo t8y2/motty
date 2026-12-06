@@ -1011,6 +1011,67 @@ func TestProxyJumpsAuthenticateEveryEndpointInRouteOrder(t *testing.T) {
 	}
 }
 
+func TestDialProxyJumpContextUsesInnermostAuthenticatedJump(t *testing.T) {
+	target := startServer(t, func(server *testServer) { server.password = "target-secret" })
+	targetHost, targetPort := target.host()
+	targetAddress := net.JoinHostPort(targetHost, itoa(targetPort))
+	inner := startServer(t, func(server *testServer) {
+		server.password = "inner-secret"
+		server.direct = targetAddress
+	})
+	innerHost, innerPort := inner.host()
+	innerAddress := net.JoinHostPort(innerHost, itoa(innerPort))
+	outer := startServer(t, func(server *testServer) {
+		server.password = "outer-secret"
+		server.direct = innerAddress
+	})
+	outerHost, outerPort := outer.host()
+	route := []Endpoint{
+		{Host: outerHost, Port: outerPort, User: "outer-user"},
+		{Host: innerHost, Port: innerPort, User: "inner-user"},
+	}
+
+	h := dial(t, target, func(config *Config) { config.ProxyJumps = route })
+	for _, step := range []struct {
+		endpoint Endpoint
+		password string
+	}{
+		{route[0], "outer-secret"},
+		{route[1], "inner-secret"},
+		{Endpoint{Host: targetHost, Port: targetPort, User: "tester"}, "target-secret"},
+	} {
+		h.phase(PhaseHostKeyPrompt)
+		h.conn.TrustHostKey(false)
+		h.phase(PhasePasswordPrompt)
+		h.conn.SubmitPassword(step.password)
+	}
+	h.phase(PhaseConnected)
+
+	stream, err := h.conn.DialProxyJumpContext(context.Background(), Endpoint{Host: targetHost, Port: targetPort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _, _, err := ssh.NewClientConn(stream, targetAddress, &ssh.ClientConfig{
+		User: "tester", Auth: []ssh.AuthMethod{ssh.Password("target-secret")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	if err != nil {
+		_ = stream.Close()
+		t.Fatalf("new target handshake through the authenticated jump: %v", err)
+	}
+	_ = client.Close()
+
+	if got := len(outer.offered()); got != 1 {
+		t.Fatalf("outer jump authentication count = %d, want one", got)
+	}
+	if got := len(inner.offered()); got != 1 {
+		t.Fatalf("inner jump authentication count = %d, want one", got)
+	}
+	if got := len(target.offered()); got != 2 {
+		t.Fatalf("target authentication count = %d, want initial and verification handshakes", got)
+	}
+}
+
 func TestProxyJumpRefusalDoesNotFallBackToADirectConnection(t *testing.T) {
 	target := startServer(t, func(server *testServer) { server.password = "target-secret" })
 	jump := startServer(t, func(server *testServer) { server.password = "jump-secret" })

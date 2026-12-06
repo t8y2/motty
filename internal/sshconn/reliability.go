@@ -28,6 +28,8 @@ func (worker *keepAliveWorker) Close() error {
 
 func (config Config) validate() error {
 	switch {
+	case config.TargetDialContext != nil && len(config.ProxyJumps) > 0:
+		return errors.New("sshconn: target dialer cannot be combined with proxy jumps")
 	case config.DialTimeout < 0:
 		return errors.New("sshconn: dial timeout must not be negative")
 	case config.KeepAlive.Interval < 0:
