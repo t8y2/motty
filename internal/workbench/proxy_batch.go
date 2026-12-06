@@ -383,7 +383,7 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 			list := ui.List(c, &dialog.list, len(candidates), state.declareProxyBatchCandidateRow).
 				Grow(1).Basis(0).MinHeight(0).FillWidth().
 				Border(1, pal.line).Radius(radius.control).Background(pal.surface).Clip().
-				Scrollbars().ScrollbarSize(catalogBarGutter).
+				AlwaysScrollbars().ScrollbarSize(catalogBarGutter).
 				Label(messages.ProxyBatchAssociateTitle)
 			list.DrawOver(func(d *ui.DrawContext) {
 				dialog.listRect = d.Rect
