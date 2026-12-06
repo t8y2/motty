@@ -578,6 +578,13 @@ func (state *State) paintCommandsDrawer(canvas *gfx.Canvas) {
 	state.paintCommandsBar(canvas)
 }
 
+func (state *State) workspaceStripGround() gfx.Color {
+	if state.showsBackground() {
+		return state.ground(state.pal.shell)
+	}
+	return withAlpha(state.pal.shell, 0.6)
+}
+
 // paintCommandsBar draws the bottom strip of quick commands under the panes.
 func (state *State) paintCommandsBar(canvas *gfx.Canvas) {
 	bar := state.commandsBarRect()
@@ -588,7 +595,7 @@ func (state *State) paintCommandsBar(canvas *gfx.Canvas) {
 		return
 	}
 	// A faint fill and a top hairline set the strip apart from the terminal.
-	canvas.Fill(bar, withAlpha(state.pal.shell, 0.6))
+	canvas.Fill(bar, state.workspaceStripGround())
 	line := state.pal.line
 	if state.commands.resizing || canvas.Hovered() == hitCommandsResize {
 		line = state.pal.accent
@@ -648,7 +655,7 @@ func (state *State) paintCommandsSidebar(canvas *gfx.Canvas) {
 	if bar.Width <= 0 || bar.Height <= 0 {
 		return
 	}
-	canvas.Fill(bar, withAlpha(state.pal.shell, 0.6))
+	canvas.Fill(bar, state.workspaceStripGround())
 	m := state.messages.Tools
 	// The inner edge drags the bar's width. The strip is wider than the line it
 	// sits on, so it is easy to grab without moving anything until it is pulled.
