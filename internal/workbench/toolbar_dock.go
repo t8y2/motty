@@ -87,10 +87,15 @@ func (state *State) ensureToolbarDock() {
 	if state.toolbars.dock != nil {
 		return
 	}
-	state.toolbars.restoreDock([]toolbarDockEntry{})
-	for i := range state.toolbars.dock {
-		entry := &state.toolbars.dock[i]
-		entry.Zone = state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
+	// Materialize the same layout toolbarDockTools shows before the first move.
+	// restoreDock migrates saved layouts and can reorder tools across groups.
+	state.toolbars.dock = make([]toolbarDockEntry, 0, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
+	for group := toolbarWindow; group <= toolbarTerminal; group++ {
+		for _, entry := range state.toolbars.entries(group) {
+			state.toolbars.dock = append(state.toolbars.dock, toolbarDockEntry{
+				Group: group, Key: entry.Key, Zone: state.defaultToolbarDockZoneFor(group, entry.Key),
+			})
+		}
 	}
 }
 
