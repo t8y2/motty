@@ -1436,6 +1436,142 @@ func TestKeyboardInteractiveMultiRoundPasswordChangeEntersTerminal(t *testing.T)
 	}
 }
 
+func TestKeyboardInteractivePasswordChangeSaveChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		confirmAnswer  string
+		uncheckConfirm bool
+		wantConnected  bool
+		wantVaultValue string
+	}{
+		{
+			name:           "success stores new password",
+			confirmAnswer:  "NewPass!456",
+			wantConnected:  true,
+			wantVaultValue: "NewPass!456",
+		},
+		{
+			name:           "failed exchange preserves old password",
+			confirmAnswer:  "WrongConfirm",
+			wantConnected:  false,
+			wantVaultValue: "oldpass",
+		},
+		{
+			name:           "unchecking save on confirmation round preserves old password",
+			confirmAnswer:  "NewPass!456",
+			uncheckConfirm: true,
+			wantConnected:  true,
+			wantVaultValue: "oldpass",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, options := newWorld(t)
+			options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+			options.Invalidate = func() {}
+
+			serverConfig := &ssh.ServerConfig{
+				MaxAuthTries: 1,
+				KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+					ans, err := ask("", "", []string{"Password: "}, []bool{false})
+					if err != nil || len(ans) != 1 || ans[0] != "oldpass" {
+						return nil, os.ErrPermission
+					}
+					ans, err = ask("", "", []string{"Current password: "}, []bool{false})
+					if err != nil || len(ans) != 1 || ans[0] != "oldpass" {
+						return nil, os.ErrPermission
+					}
+					newPass, err := ask("", "", []string{"New password: "}, []bool{false})
+					if err != nil || len(newPass) != 1 || newPass[0] == "" {
+						return nil, os.ErrPermission
+					}
+					confirm, err := ask("", "", []string{"Retype new password: "}, []bool{false})
+					if err != nil || len(confirm) != 1 || confirm[0] != newPass[0] {
+						return nil, os.ErrPermission
+					}
+					return nil, nil
+				},
+			}
+			port := startHostMFAServer(t, serverConfig)
+			state := newTestState(t, options)
+			host := addStreamHost(state, Host{
+				Label: "ExpiredSave", Address: "127.0.0.1", Port: port, User: "tester",
+				Protocol: protocolSSH, InteractiveOnly: true,
+			})
+			if err := state.secrets.vault.Prepare(); err != nil {
+				t.Fatal(err)
+			}
+			secretName := hostSecretName(host.CatalogID, hostPasswordPart)
+			if err := state.secrets.vault.Set(secretName, "oldpass"); err != nil {
+				t.Fatal(err)
+			}
+
+			openHost(state)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			waitUntil(t, state, "host key", func() bool { return state.modal == modalHostKey || session.failed() })
+			state.Click(hitHostKeyTrust)
+
+			// Round 1 ("Password: ") autofills "oldpass".
+			// Round 2 ("Current password: "): do not tick save.
+			waitUntil(t, state, "current password", func() bool {
+				return (state.modal == modalPassword && session.round == 2) || session.failed()
+			})
+			if state.secrets.save {
+				t.Fatal("round 2 started with save checked")
+			}
+			typeInto(state, hitPasswordField, "oldpass")
+			state.Click(hitPasswordSubmit)
+
+			// Round 3 ("New password: "): tick save.
+			waitUntil(t, state, "new password", func() bool {
+				return (state.modal == modalPassword && session.round == 3) || session.failed()
+			})
+			if !state.secrets.canSave {
+				t.Fatal("round 3 cannot save")
+			}
+			state.secrets.save = true
+			typeInto(state, hitPasswordField, "NewPass!456")
+			state.Click(hitPasswordSubmit)
+
+			// Round 4 ("Retype new password: "): save choice must stay checked.
+			waitUntil(t, state, "retype new password", func() bool {
+				return (state.modal == modalPassword && session.round == 4) || session.failed()
+			})
+			if !state.secrets.save {
+				t.Fatal("round 4 cleared the save checkbox chosen on round 3")
+			}
+			if tc.uncheckConfirm {
+				state.secrets.save = false
+			}
+			typeInto(state, hitPasswordField, tc.confirmAnswer)
+			state.Click(hitPasswordSubmit)
+
+			if tc.wantConnected {
+				waitUntil(t, state, "connected", func() bool {
+					return (session.phase == sshconn.PhaseConnected && session.term != nil && session.term.shell != nil) || session.failed()
+				})
+				if session.failed() {
+					t.Fatalf("unexpected failure: %v", session.err)
+				}
+			} else {
+				waitUntil(t, state, "failed", func() bool {
+					return session.failed() || session.phase == sshconn.PhaseConnected
+				})
+				if session.phase == sshconn.PhaseConnected {
+					t.Fatal("expected failed exchange, but connection succeeded")
+				}
+			}
+
+			got, found, err := state.secrets.vault.Get(secretName)
+			if err != nil || !found {
+				t.Fatalf("vault.Get(%q): found=%v err=%v", secretName, found, err)
+			}
+			if got != tc.wantVaultValue {
+				t.Fatalf("vault password = %q, want %q", got, tc.wantVaultValue)
+			}
+		})
+	}
+}
+
 func TestMultiQuestionDialogFillsThePasswordAndTheCurrentCode(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)

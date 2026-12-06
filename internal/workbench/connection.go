@@ -948,7 +948,7 @@ func (state *State) shareFrom(session *Session, host Host) (Connection, *Session
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
-	session.answered, session.otpSent, session.round = 0, nil, 0
+	session.answered, session.otpSent, session.round, session.passwordSaveChoice = 0, nil, 0, false
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -1208,6 +1208,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.status = fmt.Sprintf(state.messages.Tools.AlgoWeakFmt, strings.Join(weak, ", "))
 		}
 		// After the connected line: a saved or failed save is what the user needs to read.
+		session.passwordSaveChoice = false
 		state.rememberSecret(session)
 		state.ensureSessionContextSFTP(session)
 		if w := state.sftpWindows[session.ID]; w != nil && !w.closed && !w.ownsConnection {
@@ -1220,6 +1221,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+		session.passwordSaveChoice = false
 		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
@@ -1239,6 +1241,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+		session.passwordSaveChoice = false
 		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)

@@ -249,6 +249,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.otpSent = nil
 	v.attempt = 0
 	v.round = 0
+	v.passwordSaveChoice = false
 	v.questions = nil
 	v.err = nil
 	v.pendingSecretName = ""

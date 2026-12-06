@@ -998,6 +998,102 @@ func TestKeyboardInteractiveBoundsNotificationOnlyRounds(t *testing.T) {
 	})
 }
 
+func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		failFirstAttempt bool
+	}{
+		{name: "partial success on first try then publickey fails"},
+		{name: "retry then partial success then publickey fails", failFirstAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keyPath, _ := writeKey(t, t.TempDir())
+			var pubKeyAttempts int
+			var stage2Called bool
+
+			stage2 := func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				stage2Called = true
+				ans, err := ask("", "", []string{"Second factor: "}, []bool{false})
+				if err != nil || len(ans) != 1 || ans[0] != "otp-999" {
+					return nil, os.ErrPermission
+				}
+				return nil, nil
+			}
+			server := startServer(t, func(s *testServer) {
+				s.interactive = func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+					ans, err := ask("", "", []string{"Password: "}, []bool{false})
+					if err != nil || len(ans) != 1 || ans[0] != "first-ok" {
+						return nil, os.ErrPermission
+					}
+					return nil, &ssh.PartialSuccessError{
+						Next: ssh.ServerAuthCallbacks{
+							PublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, error) {
+								pubKeyAttempts++
+								return nil, os.ErrPermission
+							},
+							KeyboardInteractiveCallback: stage2,
+						},
+					}
+				}
+			})
+
+			host, port := server.host()
+			h := dial(t, server, func(c *Config) {
+				c.IdentityFiles = []string{keyPath}
+				c.Authentication = map[Endpoint]Authentication{
+					{Host: host, Port: port, User: "tester"}: {
+						Methods:       AuthPublicKey | AuthKeyboardInteractive,
+						IdentityFiles: []string{keyPath},
+					},
+				}
+			})
+			h.phase(PhaseHostKeyPrompt)
+			h.conn.TrustHostKey(false)
+
+			if tc.failFirstAttempt {
+				s1 := h.until("first factor attempt 1", func(s Status) bool {
+					return s.Phase == PhasePasswordPrompt && s.Attempt == 1 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
+				})
+				if s1.Round != 1 {
+					t.Fatalf("attempt 1 round = %d, want 1", s1.Round)
+				}
+				h.conn.SubmitPassword("wrong")
+				s2 := h.until("first factor attempt 2", func(s Status) bool {
+					return s.Phase == PhasePasswordPrompt && s.Attempt == 2 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
+				})
+				if s2.Round != 1 {
+					t.Fatalf("attempt 2 round = %d, want 1", s2.Round)
+				}
+				h.conn.SubmitPassword("first-ok")
+			} else {
+				h.until("first factor", func(s Status) bool {
+					return s.Phase == PhasePasswordPrompt && s.Attempt == 1 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
+				})
+				h.conn.SubmitPassword("first-ok")
+			}
+
+			second := h.until("second factor", func(s Status) bool {
+				return s.Phase == PhasePasswordPrompt && len(s.Questions) == 1 && s.Questions[0].Text == "Second factor: "
+			})
+			if second.Attempt != 1 || second.Round != 1 {
+				t.Fatalf("second factor status = attempt %d round %d, want 1/1", second.Attempt, second.Round)
+			}
+			h.conn.SubmitPassword("otp-999")
+
+			connected := h.phase(PhaseConnected)
+			if connected.Method != "keyboard-interactive" {
+				t.Fatalf("method = %q, want keyboard-interactive", connected.Method)
+			}
+			if pubKeyAttempts == 0 {
+				t.Fatal("expected publickey to be tried and refused before falling back to keyboard-interactive")
+			}
+			if !stage2Called {
+				t.Fatal("expected second keyboard-interactive challenge to run")
+			}
+		})
+	}
+}
+
 func TestClosingDuringAPromptCancelsAndReleasesTheGoroutine(t *testing.T) {
 	for name, phase := range map[string]Phase{"host key": PhaseHostKeyPrompt, "password": PhasePasswordPrompt} {
 		t.Run(name, func(t *testing.T) {

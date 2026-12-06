@@ -32,17 +32,20 @@ func (conn *Conn) authMethods(host string, authentication Authentication) ([]ssh
 		methods = AuthAll
 	}
 	auth := make([]ssh.AuthMethod, 0, 3)
+	var priorMethods []string
 	var interactive *interactiveAuth
 	if methods&AuthKerberos != 0 && KerberosAvailable {
 		auth = append(auth, conn.kerberosAuth(host))
+		priorMethods = append(priorMethods, "gssapi-with-mic")
 	}
 	if methods&AuthPublicKey != 0 {
 		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 			return conn.publicKeySigners(authentication)
 		}))
+		priorMethods = append(priorMethods, "publickey")
 	}
 	if methods&AuthKeyboardInteractive != 0 {
-		interactive = &interactiveAuth{conn: conn}
+		interactive = &interactiveAuth{conn: conn, priorMethods: priorMethods}
 		auth = append(auth, interactive.nextMethod())
 	}
 	if methods&AuthPassword != 0 {
@@ -377,7 +380,9 @@ const (
 // SSH_MSG_USERAUTH_FAILURE advance Attempt up to maxPasswordAttempts.
 type interactiveAuth struct {
 	conn           *Conn
+	priorMethods   []string
 	asked          bool
+	reopen         bool
 	exchangeRounds int
 	questionRounds int
 	attempt        int
@@ -404,6 +409,15 @@ func (a *interactiveAuth) nextMethod() ssh.AuthMethod {
 	return ssh.KeyboardInteractive(a.challenge)
 }
 
+func (a *interactiveAuth) hasPriorMethod(ctx *ssh.ClientAuthContext) bool {
+	for _, method := range a.priorMethods {
+		if !slices.Contains(ctx.TriedMethods, method) && slices.Contains(ctx.AllowedMethods, method) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *interactiveAuth) next(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 	if a == nil {
 		return nil, nil
@@ -419,16 +433,22 @@ func (a *interactiveAuth) next(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, erro
 	if a.conn.ctx.Err() != nil {
 		return nil, ErrCanceled
 	}
-	if newPartial && ctx.PartialSuccessMethods[len(ctx.PartialSuccessMethods)-1] == "keyboard-interactive" {
+	if newPartial {
 		a.reset()
-		return nil, nil
-	}
-	if newTried && ctx.TriedMethods[len(ctx.TriedMethods)-1] == "keyboard-interactive" {
+		a.conn.resetAttempts()
+		a.reopen = true
+	} else if newTried && ctx.TriedMethods[len(ctx.TriedMethods)-1] == "keyboard-interactive" {
 		asked := a.asked
 		a.reset()
+		a.reopen = false
 		if asked && slices.Contains(ctx.AllowedMethods, "keyboard-interactive") && a.conn.canRetryAttempt() {
 			return a.nextMethod(), nil
 		}
+		return nil, nil
+	}
+	if a.reopen && slices.Contains(ctx.AllowedMethods, "keyboard-interactive") && !a.hasPriorMethod(ctx) {
+		a.reopen = false
+		return a.nextMethod(), nil
 	}
 	return nil, nil
 }
@@ -584,6 +604,12 @@ func (conn *Conn) canRetryAttempt() bool {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 	return conn.attempts < maxPasswordAttempts
+}
+
+func (conn *Conn) resetAttempts() {
+	conn.mu.Lock()
+	conn.attempts = 0
+	conn.mu.Unlock()
 }
 
 // askQuestions publishes one prompt round and blocks until the UI answers it

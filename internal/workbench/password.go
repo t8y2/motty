@@ -63,6 +63,22 @@ func (state *State) preparePassword(session *Session) {
 	passwordIndex := basePasswordInputIndex(questions, totpName)
 	state.passwordBaseIndex = passwordIndex
 	state.updatePasswordCanSave(session)
+	if session.round > 1 {
+		// The server accepted the earlier round and moved on, so an autofilled
+		// password from round 1 was not refused and must not be forgotten if a
+		// later round in the exchange fails.
+		session.filledSecret = ""
+	}
+	if session.round > 1 && session.passwordSaveChoice &&
+		session.passwordSaveEndpoint == session.endpoint &&
+		session.passwordSaveRole == session.role &&
+		session.passwordSaveAttempt == session.attempt {
+		if state.secrets.canSave {
+			state.secrets.save = true
+		}
+	} else {
+		session.passwordSaveChoice = false
+	}
 	switch {
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "":
 		// Only a round that asks for the password alone can blame it. A round
@@ -265,6 +281,10 @@ func (state *State) submitPassword() {
 	}
 	session.conn.SubmitAnswers(answers)
 	if passwordIndex >= 0 && passwordIndex < len(answers) {
+		session.passwordSaveChoice = state.secrets.canSave && state.secrets.save && !usingCredential
+		session.passwordSaveEndpoint = session.endpoint
+		session.passwordSaveRole = session.role
+		session.passwordSaveAttempt = session.attempt
 		if usingCredential {
 			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
 		} else {
