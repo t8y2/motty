@@ -2548,6 +2548,11 @@ var englishTools = ToolsMessages{
 	ADBNotFound:          "adb was not found. Install Android SDK Platform-Tools and add adb to PATH.",
 	ADBDeviceMissingFmt:  "ADB device %s is not connected. Reconnect it and try again.",
 	ADBDeviceStateFmt:    "ADB device %s is not ready (%s). Unlock it, authorize USB debugging, and try again.",
+	ADBMirror:            "Open screen mirroring",
+	ADBScrcpyNotFound:    "scrcpy was not found. Install scrcpy and add it to PATH.",
+	ADBMirrorFailed:      "Could not open the screen. Check that the device is connected and authorized.",
+	ADBMirrorLaunchedFmt: "Opened %s in scrcpy.",
+	CopyADBSerial:        "Copy serial number",
 
 	TransferSentFmt:               "Sent %d files.",
 	TransferReceivedFmt:           "Received %d files into %s.",

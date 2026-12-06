@@ -17,6 +17,7 @@ var (
 	hitHostMenuDismiss      = tree.ID(hostMenuHits, "host-menu-dismiss")
 	hitHostMenuConnect      = tree.ID(hostMenuHits, "host-menu-connect")
 	hitHostMenuSFTP         = tree.ID(hostMenuHits, "host-menu-sftp")
+	hitHostMenuMirror       = tree.ID(hostMenuHits, "host-menu-mirror")
 	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
 	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
 	hitHostMenuCopyInfo     = tree.ID(hostMenuHits, "host-menu-copy-info")
@@ -119,9 +120,15 @@ func (state *State) declareHostMenu(c ui.C) {
 	if host.isSSH() && !host.bootTerminal() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
+	if host.Protocol == protocolADB {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuMirror, Label: messages.Tools.ADBMirror, Icon: icon(iconDesktop), Disabled: several})
+	}
 	rows.separate()
-	address := connectionAddressAndPort(host)
-	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: several || address == ""})
+	address, addressLabel := connectionAddressAndPort(host), messages.CopyAddressAndPort
+	if host.Protocol == protocolADB {
+		addressLabel = messages.Tools.CopyADBSerial
+	}
+	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: addressLabel, Icon: icon(iconCopy), Disabled: several || address == ""})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
 	if state.hostSupportsPasswordCopy(host) {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey), Disabled: several})
@@ -169,6 +176,8 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		}
 	case hitHostMenuSFTP:
 		state.openHostSFTPWindow(host)
+	case hitHostMenuMirror:
+		state.launchADBMirror(host)
 	case hitHostMenuAddress:
 		state.copyConnectionText(connectionAddressAndPort(host))
 	case hitHostMenuName:

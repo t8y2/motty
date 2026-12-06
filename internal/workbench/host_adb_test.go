@@ -2,8 +2,10 @@ package workbench
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -173,5 +175,44 @@ func TestADBHostOpensATab(t *testing.T) {
 	}
 	if session.Address != "R58M123" || session.host.Protocol != protocolADB || session.conn == nil {
 		t.Fatalf("ADB tab = %+v", session)
+	}
+}
+
+func TestADBHostMenuOpensScreenMirroring(t *testing.T) {
+	options := testOptions(t)
+	launched := make(chan string, 1)
+	options.LaunchADBMirror = func(serial string) error { launched <- serial; return nil }
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Phone", Address: "R58M123", Protocol: protocolADB})
+	rightClickHost(state, host.ID)
+	canvas, _ := paintedTexts(state)
+	if hit, ok := hitByID(canvas, hitHostMenuMirror); !ok || hit.Disabled {
+		t.Fatalf("ADB host menu has no screen mirroring row: %+v found=%v", hit, ok)
+	}
+	chooseMenu(t, state, hitHostMenuMirror)
+	select {
+	case got := <-launched:
+		if got != "R58M123" {
+			t.Fatalf("launched selector = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the menu did not launch scrcpy")
+	}
+	waitUntil(t, state, "ADB mirror launch", func() bool { return len(state.adbMirroring) == 0 })
+	if want := fmt.Sprintf(state.messages.Tools.ADBMirrorLaunchedFmt, host.Label); state.status != want {
+		t.Fatalf("status = %q, want %q", state.status, want)
+	}
+}
+
+func TestADBMirrorFailureExplainsAMissingScrcpy(t *testing.T) {
+	options := testOptions(t)
+	options.LaunchADBMirror = func(string) error { return adb.ErrScrcpyNotFound }
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Phone", Address: "R58M123", Protocol: protocolADB})
+	rightClickHost(state, host.ID)
+	chooseMenu(t, state, hitHostMenuMirror)
+	waitUntil(t, state, "ADB mirror failure", func() bool { return len(state.adbMirroring) == 0 })
+	if state.status != state.messages.Tools.ADBScrcpyNotFound {
+		t.Fatalf("status = %q", state.status)
 	}
 }

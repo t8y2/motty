@@ -2,10 +2,13 @@ package adb
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseDevicesIgnoresDaemonNoiseAndKeepsDeviceState(t *testing.T) {
@@ -82,6 +85,45 @@ func TestConnectUsesTheWirelessSelectorAsOneArgument(t *testing.T) {
 	}
 }
 
+func TestScrcpyCommandPassesTheSelectorWithoutAShell(t *testing.T) {
+	command := scrcpyCommand("scrcpy", "R58M123")
+	want := []string{"scrcpy", "--serial", "R58M123"}
+	if !reflect.DeepEqual(command.Args, want) {
+		t.Fatalf("scrcpy args = %q, want %q", command.Args, want)
+	}
+}
+
+func TestLaunchStartsScrcpyWithTheSelector(t *testing.T) {
+	executable := helperExecutable(t)
+	marker := filepath.Join(t.TempDir(), "scrcpy")
+	t.Setenv("MOTTY_SCRCPY_HELPER", "1")
+	t.Setenv("MOTTY_SCRCPY_MARKER", marker)
+	client := Client{ADB: executable, Scrcpy: executable}
+	if err := client.Launch("R58M123"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(marker)
+		if err == nil {
+			if string(data) != "R58M123" {
+				t.Fatalf("scrcpy serial = %q", data)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("scrcpy did not start: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestLaunchRejectsAnInvalidSelectorBeforeStarting(t *testing.T) {
+	if err := (Client{Scrcpy: helperExecutable(t)}).Launch("bad selector"); !errors.Is(err, ErrInvalidSelector) {
+		t.Fatalf("Launch error = %v", err)
+	}
+}
+
 func helperExecutable(t *testing.T) string {
 	t.Helper()
 	executable, err := os.Executable()
@@ -93,6 +135,12 @@ func helperExecutable(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("MOTTY_SCRCPY_HELPER") == "1" && len(os.Args) > 2 && os.Args[1] == "--serial" {
+		if marker := os.Getenv("MOTTY_SCRCPY_MARKER"); marker != "" {
+			_ = os.WriteFile(marker, []byte(os.Args[2]), 0o600)
+		}
+		return
+	}
 	if os.Getenv("MOTTY_ADB_HELPER") == "1" {
 		switch os.Args[1] {
 		case "devices":

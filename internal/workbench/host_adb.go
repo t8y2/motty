@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/vivaui/viva/text"
 
@@ -57,4 +58,46 @@ func (state *State) adbError(err error) string {
 		return state.messages.Tools.ADBNotFound
 	}
 	return state.messages.Tools.ADBDiscoveryFailed
+}
+
+// launchADBMirror opens scrcpy for one host. The action is explicit, so the
+// window is never spawned by connecting; a second request for the same host
+// while the first is starting is ignored. The result is a notice on the window
+// thread, since the launch runs off it.
+func (state *State) launchADBMirror(host Host) {
+	key := host.CatalogID
+	if key == "" {
+		key = host.Address
+	}
+	if state.adbMirroring == nil {
+		state.adbMirroring = make(map[string]bool)
+	}
+	if state.adbMirroring[key] {
+		return
+	}
+	state.adbMirroring[key] = true
+	launch, selector := state.options.LaunchADBMirror, host.Address
+	go func() {
+		err := launch(selector)
+		state.aiPost(func(state *State) {
+			delete(state.adbMirroring, key)
+			if err != nil {
+				state.showActionFailure(state.messages.Tools.ADBMirror, err, state.adbMirrorError(err))
+				return
+			}
+			state.showActionInfo(state.messages.Tools.ADBMirror, fmt.Sprintf(state.messages.Tools.ADBMirrorLaunchedFmt, host.Label))
+		})
+	}()
+}
+
+// adbMirrorError explains a launch that failed.
+func (state *State) adbMirrorError(err error) string {
+	switch {
+	case errors.Is(err, adb.ErrScrcpyNotFound):
+		return state.messages.Tools.ADBScrcpyNotFound
+	case errors.Is(err, adb.ErrADBNotFound):
+		return state.messages.Tools.ADBNotFound
+	default:
+		return state.messages.Tools.ADBMirrorFailed
+	}
 }

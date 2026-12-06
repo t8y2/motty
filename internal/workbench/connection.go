@@ -238,6 +238,8 @@ type Options struct {
 	ADBDevices func(context.Context) ([]adb.Device, error)
 	// ADBConn builds the device tab's connection. Nil runs the installed adb.
 	ADBConn func(Host, func()) Connection
+	// LaunchADBMirror opens scrcpy for a device. Nil uses the installed scrcpy.
+	LaunchADBMirror func(string) error
 	// Log holds the program's recent log lines, for the diagnostics report. Nil
 	// leaves the report without any.
 	Log *diag.Log
@@ -485,6 +487,10 @@ func (options Options) withDefaults() Options {
 	if options.ADBDevices == nil {
 		client := adb.Client{}
 		options.ADBDevices = client.Devices
+	}
+	if options.LaunchADBMirror == nil {
+		client := adb.Client{}
+		options.LaunchADBMirror = client.Launch
 	}
 	if options.SaveFile == nil {
 		options.SaveFile = app.SaveFile

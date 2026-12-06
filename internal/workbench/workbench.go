@@ -676,6 +676,7 @@ type State struct {
 	hostSide           hostCatalogSide
 	hostLoginHint      hostDefaultUserHintCache
 	hostsPanel         hostsPanel
+	adbMirroring       map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
 	panelDocks    [sidePanelCount]panelDock

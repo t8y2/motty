@@ -546,6 +546,11 @@ type ToolsMessages struct {
 	ADBNotFound          string
 	ADBDeviceMissingFmt  string
 	ADBDeviceStateFmt    string
+	ADBMirror            string
+	ADBScrcpyNotFound    string
+	ADBMirrorFailed      string
+	ADBMirrorLaunchedFmt string
+	CopyADBSerial        string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string

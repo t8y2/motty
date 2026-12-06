@@ -23,6 +23,7 @@ import (
 
 var (
 	ErrADBNotFound     = errors.New("adb executable not found")
+	ErrScrcpyNotFound  = errors.New("scrcpy executable not found")
 	ErrInvalidSelector = errors.New("invalid ADB device selector")
 )
 
@@ -52,10 +53,11 @@ func (device Device) Label() string {
 	return label
 }
 
-// Client runs the user's adb executable. An empty path is resolved from PATH
-// and the Android SDK environment.
+// Client runs the user's adb and scrcpy executables. Empty paths are resolved
+// from PATH, the Android SDK environment and the standard macOS location.
 type Client struct {
-	ADB string
+	ADB    string
+	Scrcpy string
 }
 
 // NormalizeSelector validates an ADB USB serial, mDNS name or host:port
@@ -71,6 +73,73 @@ func NormalizeSelector(value string) (string, bool) {
 		}
 	}
 	return value, true
+}
+
+// Launch opens scrcpy in its own window for selector. The child is reaped when
+// it exits and is deliberately not tied to a connection: closing Motty must not
+// kill a mirror window already open.
+func (client Client) Launch(selector string) error {
+	selector, ok := NormalizeSelector(selector)
+	if !ok {
+		return ErrInvalidSelector
+	}
+	adbExecutable, err := client.Executable()
+	if err != nil {
+		return err
+	}
+	executable, err := client.ScrcpyExecutable()
+	if err != nil {
+		return err
+	}
+	if IsNetworkSelector(selector) {
+		if err := client.Connect(context.Background(), selector); err != nil {
+			return err
+		}
+	}
+	command := scrcpyCommand(executable, selector)
+	command.Env = envWithADB(adbExecutable)
+	configureCommand(command)
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("start scrcpy: %w", err)
+	}
+	go func() { _ = command.Wait() }()
+	return nil
+}
+
+// ScrcpyExecutable resolves the scrcpy program this computer has.
+func (client Client) ScrcpyExecutable() (string, error) {
+	if client.Scrcpy != "" {
+		return client.Scrcpy, nil
+	}
+	if executable, err := exec.LookPath("scrcpy"); err == nil {
+		return executable, nil
+	}
+	if runtime.GOOS == "darwin" {
+		for _, path := range []string{"/Applications/scrcpy.app/Contents/MacOS/scrcpy"} {
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				return path, nil
+			}
+		}
+	}
+	return "", ErrScrcpyNotFound
+}
+
+func scrcpyCommand(executable, selector string) *exec.Cmd {
+	return exec.Command(executable, "--serial", selector)
+}
+
+// envWithADB lets scrcpy find the same adb executable Motty resolved, including
+// when it came from ANDROID_HOME rather than the GUI process's PATH.
+func envWithADB(executable string) []string {
+	directory := filepath.Dir(executable)
+	environment := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if len(entry) >= len("PATH=") && strings.EqualFold(entry[:len("PATH=")], "PATH=") {
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	return append(environment, "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // IsNetworkSelector reports a host:port selector, which adb must connect to
