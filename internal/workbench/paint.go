@@ -4433,6 +4433,9 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 		if protocol.isDesktop() {
 			return icons.Monitor
 		}
+		if protocol == protocolADB {
+			return icons.Smartphone
+		}
 		return icons.Server
 	}
 	if system, ok := icon.system(); ok {
