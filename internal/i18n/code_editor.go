@@ -16,14 +16,16 @@ type CodeEditorMessages struct {
 	GoToLineLabel, GoToLinePlaceholderFmt   string
 	// PositionFmt is the caret's line and column; SelectedFmt follows it when
 	// text is selected.
-	PositionFmt, SelectedFmt string
-	IndentTabs, IndentSpaces string
-	WrapOn, WrapOff          string
-	Format                   string
-	Formatted                string
-	FormatNoChanges          string
-	FormatErrorFmt           string
-	FoldCollapse, FoldExpand string
+	PositionFmt, SelectedFmt                string
+	IndentTabs, IndentSpaces                string
+	WrapOn, WrapOff                         string
+	Format                                  string
+	Formatted                               string
+	FormatNoChanges                         string
+	FormatErrorFmt                          string
+	FoldCollapse, FoldExpand                string
+	SyntaxLanguage, SyntaxAuto, SyntaxPlain string
+	Overview, ShowOverview, HideOverview    string
 }
 
 var englishCodeEditor = CodeEditorMessages{
@@ -41,6 +43,8 @@ var englishCodeEditor = CodeEditorMessages{
 	Format: "Format", Formatted: "Formatted", FormatNoChanges: "Already formatted",
 	FormatErrorFmt: "Format failed (line %d, col %d): %s",
 	FoldCollapse:   "Collapse block", FoldExpand: "Expand block",
+	SyntaxLanguage: "Syntax language", SyntaxAuto: "Automatic", SyntaxPlain: "Plain text",
+	Overview: "Document overview", ShowOverview: "Show overview", HideOverview: "Hide overview",
 }
 
 var chineseCodeEditor = CodeEditorMessages{
@@ -58,4 +62,6 @@ var chineseCodeEditor = CodeEditorMessages{
 	Format: "格式化", Formatted: "已格式化", FormatNoChanges: "格式已规范",
 	FormatErrorFmt: "格式化失败（第 %d 行，第 %d 列）：%s",
 	FoldCollapse:   "折叠代码块", FoldExpand: "展开代码块",
+	SyntaxLanguage: "语法语言", SyntaxAuto: "自动识别", SyntaxPlain: "纯文本",
+	Overview: "文档总览", ShowOverview: "显示总览", HideOverview: "隐藏总览",
 }

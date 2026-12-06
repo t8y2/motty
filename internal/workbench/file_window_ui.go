@@ -63,6 +63,7 @@ type fileDocumentUI struct {
 	// image and the diff; what those paint by hand goes into them.
 	contentBox ui.Box
 	code       components.CodeEditor
+	overview   documentOverview
 	diff       components.CodeDiff
 	input      app.TextInput
 	// encodingChoice is the encoding select's value, empty for Automatic. It is
@@ -119,7 +120,6 @@ func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
 			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
 		})
 	} else {
-		d.ui.editorBounds = d.ui.contentBox.Rect()
 		d.paintCodeEditor(canvas, theme, d.ui.contentBox.Rect())
 	}
 	d.notices.paintAt(canvas, theme, gfx.Rect{Width: size.Width, Height: size.Height}, d.owner.toastPlacement.position())
@@ -229,15 +229,29 @@ func (d *fileDocument) locationFolder() string {
 // declareLocationRow declares a single-line row with the folder of the active
 // document above the editor, so the path reads without hovering.
 func (d *fileDocument) declareLocationRow(c ui.C) {
-	if d.location == "" {
+	showTools := d.ready && d.image == nil
+	if d.location == "" && !showTools {
 		return
 	}
 	theme := d.owner.Theme()
 	folder := d.locationFolder()
-	ui.Row(c).FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
+	height := float32(20)
+	if showTools {
+		height = 28
+	}
+	ui.Row(c).FillWidth().Height(height).Gap(8).Shrink(0).Items(ui.Center).Children(func() {
 		ui.Text(c, folder).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
-			Ellipsis().LineHeight(20).Grow(1).
+			Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0).
 			HitWith(hitDocumentPath, folder, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.location})
+		if showTools {
+			d.declareDocumentLanguage(c)
+			code := d.owner.messages.CodeEditor
+			label := code.HideOverview
+			if d.edit.hideOverview {
+				label = code.ShowOverview
+			}
+			d.pageButton(c, "overview", hitDocumentOverviewToggle, label).Small().Outline().Height(28)
+		}
 	})
 }
 
@@ -372,7 +386,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	snapshot := components.CodeDiffSnapshot{
 		Result: d.comparison.result, ID: hitDocumentInput, Label: m.DiffLabel,
-		Value: value, Language: documentLanguage(d.name), Highlight: uiState.highlighter,
+		Value: value, Language: d.syntaxLanguage(), Highlight: uiState.highlighter,
 		AddedColor: theme.Success, RemovedColor: theme.Danger,
 		FontSize: d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,
 		Disabled: d.busy || d.comparison.loading || d.comparison.confirm, Focused: focused,
@@ -1020,6 +1034,9 @@ func (d *fileDocument) pointer(event gfx.PointerEvent) gfx.EventResult {
 
 	if d.confirm != "" {
 		return gfx.EventResult{}
+	}
+	if result := d.pointerDocumentOverview(event); result.Handled {
+		return result
 	}
 	return d.ui.code.Pointer(event)
 }

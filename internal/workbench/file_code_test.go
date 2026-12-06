@@ -109,6 +109,102 @@ func documentCaretAt(d *fileDocument, line, column int) {
 	d.editor.MoveTo(d.editor.RuneIndex(text.OffsetAt(value, text.Position{Line: line, Column: column})), false)
 }
 
+func TestDocumentSyntaxSelectorKeepsTheEditedBuffer(t *testing.T) {
+	d := newCodeDocument(t, "config.txt", "# example\nname: old\n")
+	w := openCodeDocumentWindow(t, d, fileWindowMinWidth, 480, 1)
+	d.editor.MoveTo(d.editor.RuneCount(), false)
+	d.editor.Insert("enabled: true\n")
+	d.editor.SetSelection(text.Range{Start: 2, End: 7})
+	w.refresh(t)
+	value, selection := d.editor.String(), d.editor.Selection()
+	pick := func(label string) {
+		t.Helper()
+		trigger, ok := w.Hit(d.owner.messages.CodeEditor.SyntaxLanguage)
+		if !ok {
+			t.Fatal("syntax menu has no trigger")
+		}
+		if err := w.ClickLabel(d.owner.messages.CodeEditor.SyntaxLanguage); err != nil {
+			t.Fatal(err)
+		}
+		delta := float32(-1200)
+		if label == "YAML" {
+			delta = 1200
+		}
+		if err := w.Scroll(gfx.ScrollEvent{X: trigger.Bounds.X, Y: trigger.Bounds.Y, DeltaY: delta, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.ClickLabel(label); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick("YAML")
+	if d.syntaxLanguage() != "yaml" || d.edit.options.LineComment != "#" || !d.canFormatConfig() {
+		t.Fatalf("YAML mode was not applied: language %q, options %+v", d.syntaxLanguage(), d.edit.options)
+	}
+	pick(d.owner.messages.CodeEditor.SyntaxPlain)
+	if d.syntaxLanguage() != "text" || d.edit.options.LineComment != "" || d.canFormatConfig() {
+		t.Fatal("plain text mode still has language-specific rules")
+	}
+	pick(d.owner.messages.CodeEditor.SyntaxAuto)
+	if d.syntaxLanguage() != "txt" {
+		t.Fatalf("automatic syntax returned %q for a .txt file", d.syntaxLanguage())
+	}
+	if d.editor.String() != value || d.editor.Selection() != selection || !d.dirty() {
+		t.Fatal("changing language disturbed the edit or its selection")
+	}
+	if !d.editor.Undo() || d.editor.String() != d.original {
+		t.Fatal("changing language lost undo history")
+	}
+}
+
+func TestDocumentOverviewScrollsWithoutMovingTheCaret(t *testing.T) {
+	d := newCodeDocument(t, "config.yaml", strings.Repeat("items:\n  - "+strings.Repeat("long value ", 12)+"\n", 180))
+	w := openCodeDocumentWindow(t, d, fileWindowMinWidth, 480, 1)
+	d.editor.MoveTo(0, false)
+	w.refresh(t)
+	track := documentHitBounds(t, w, hitDocumentOverview)
+	field := documentHitBounds(t, w, hitDocumentInput)
+	if track.X < field.X+field.Width {
+		t.Fatal("overview overlaps the editor")
+	}
+	x := track.X + track.Width/2
+	if err := w.Click(x, track.Y+track.Height*.65); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := d.ui.code.VisibleLines()
+	if first < 100 || d.editor.Caret() != 0 || d.dirty() {
+		t.Fatalf("overview click: first line %d, caret %d, dirty %v", first, d.editor.Caret(), d.dirty())
+	}
+	thumb := d.ui.overview.thumb
+	if err := w.Press(x, thumb.Y+thumb.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Move(x, track.Y+track.Height+4); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Release(x, track.Y+track.Height+4); err != nil {
+		t.Fatal(err)
+	}
+	if d.ui.code.ScrollY() != d.ui.code.MaxScrollY() || d.editor.Caret() != 0 || d.dirty() {
+		t.Fatal("overview drag did not reach the end with the caret and contents intact")
+	}
+	if err := w.ClickLabel(d.owner.messages.CodeEditor.HideOverview); err != nil {
+		t.Fatal(err)
+	}
+	if documentHasHit(w, hitDocumentOverview) || documentHitBounds(t, w, hitDocumentInput).Width <= field.Width {
+		t.Fatal("hiding the overview did not give the space back to the editor")
+	}
+	if err := w.ClickLabel(d.owner.messages.CodeEditor.ShowOverview); err != nil {
+		t.Fatal(err)
+	}
+	if !documentHasHit(w, hitDocumentOverview) {
+		t.Fatal("showing the overview did not restore the navigation target")
+	}
+}
+
 func TestDocumentOpensAtTheStartWithNothingToUndo(t *testing.T) {
 	d := newCodeDocument(t, "main.go", "package main\n\nfunc main() {\n}\n")
 	if d.editor.CanUndo() {
