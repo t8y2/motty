@@ -2101,7 +2101,11 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 		links      []plannedLink
 		filesPlan  = make([]plannedUpload, 0, len(plan))
 		activeDirs = make(map[string]bool)
-		dirModes   = []directoryMode{{path: next.remote, mode: info.Mode()}}
+		// dirSources keeps each folder's source mode until prepareRemoteDirectories
+		// has decided whether that folder already existed. An existing folder keeps
+		// the mode it already had; only a folder the upload creates takes the
+		// source mode.
+		dirSources = []directoryMode{{path: next.remote, mode: info.Mode()}}
 	)
 	for _, item := range plan {
 		if worker.stopped(generation, next.id) {
@@ -2123,7 +2127,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 				levels = append(levels, nil)
 			}
 			levels[depth] = append(levels[depth], remotePath)
-			dirModes = append(dirModes, directoryMode{path: remotePath, mode: item.info.Mode()})
+			dirSources = append(dirSources, directoryMode{path: remotePath, mode: item.info.Mode()})
 		case item.link != "":
 			target, err := worker.remoteRelative(item.link)
 			if err != nil {
@@ -2157,8 +2161,34 @@ func (worker *Worker) upload(client Remote, next request, generation uint64) (fi
 		}
 		files, bytes, resumed = progress.counts()
 	}
-	// The contents are in place, so the folders can take the source mode last:
-	// a read-only source folder would otherwise keep the upload out of itself.
+	// The contents are in place, so the folders can take their final mode last:
+	// a read-only source folder, or one the destination already had read-only,
+	// would otherwise keep the upload out of itself. A folder the destination
+	// already had keeps the mode it had before the upload opened it for
+	// writing; only folders this upload created take the source mode.
+	rootPath := path.Clean(next.remote)
+	dirModes := make([]directoryMode, 0, len(dirSources))
+	sourceModes := localPermissionBits()
+	for _, dir := range dirSources {
+		mode := dir.mode
+		skip := false
+		clean := path.Clean(dir.path)
+		switch {
+		case clean == rootPath:
+			if rootFresh {
+				skip = !sourceModes
+			} else {
+				mode = rootInfo.Mode()
+			}
+		default:
+			if state, ok := dirStates[clean]; ok && !state.fresh {
+				mode = state.mode
+			} else if ok && state.fresh {
+				skip = !sourceModes
+			}
+		}
+		dirModes = append(dirModes, directoryMode{path: dir.path, mode: mode, skip: skip})
+	}
 	return files, bytes, resumed, worker.applyRemoteDirectoryModes(advanced, generation, next.id, dirModes)
 }
 
@@ -2581,6 +2611,10 @@ func runConcurrentBounded[T any](
 type remoteDirState struct {
 	fresh   bool
 	unknown bool
+	// mode is the existing folder's own permission bits, so a transfer can
+	// restore them after opening the folder for writing. It is zero for a
+	// folder the transfer just created.
+	mode    os.FileMode
 	entries map[string]os.FileInfo
 	folded  map[string]struct{}
 }
@@ -2718,6 +2752,7 @@ func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transfe
 			} else {
 				state = remoteDirState{unknown: true}
 			}
+			state.mode = info.Mode()
 		default:
 			lstatInfo, lstatExists, err := remoteLstat(client, remotePath)
 			if err != nil {
@@ -2740,6 +2775,7 @@ func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transfe
 				} else {
 					state = remoteDirState{unknown: true}
 				}
+				state.mode = lstatInfo.Mode()
 			} else {
 				if err := client.Mkdir(remotePath); err != nil {
 					return false, err
@@ -3032,6 +3068,12 @@ type localPlanItem struct {
 	link      string
 }
 
+// localPermissionBits reports whether this machine's file modes carry Unix
+// permission bits. Windows reports a synthetic 0666 for every file and 0777 for
+// every directory, so sending those to a server would widen new entries to
+// world-writable instead of leaving the server's own defaults in place.
+func localPermissionBits() bool { return runtime.GOOS != "windows" }
+
 // planLocal validates a local source and lists what an upload moves. A single
 // file is a plan of one item; a directory holds every entry below it but the
 // root itself.
@@ -3123,14 +3165,18 @@ func planTotals(plan []localPlanItem) (files int, bytes int64) {
 }
 
 type uploadStreamOptions struct {
-	stop          <-chan struct{}
-	onBackoff     func()
-	finalInfo     os.FileInfo
-	finalExists   bool
-	finalKnown    bool
-	partialInfo   os.FileInfo
-	partialExists bool
-	partialKnown  bool
+	stop      <-chan struct{}
+	onBackoff func()
+	// sourceModeKnown says the source's permission bits are real Unix bits and
+	// may be applied to a newly created destination file. A remote source is
+	// always known; a local Windows source is not.
+	sourceModeKnown bool
+	finalInfo       os.FileInfo
+	finalExists     bool
+	finalKnown      bool
+	partialInfo     os.FileInfo
+	partialExists   bool
+	partialKnown    bool
 }
 
 func (worker *Worker) uploadFile(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
@@ -3138,11 +3184,12 @@ func (worker *Worker) uploadFile(client transferRemote, localPath, remotePath st
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
+	opts.sourceModeKnown = localPermissionBits()
 	return worker.uploadStreamWithOptions(client, func() (io.ReadCloser, error) { return os.Open(localPath) }, sourceInfo, localPath, remotePath, policy, generation, transferID, trusted, sink, opts)
 }
 
 func (worker *Worker) uploadStream(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
-	return worker.uploadStreamWithOptions(client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink, uploadStreamOptions{})
+	return worker.uploadStreamWithOptions(client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink, uploadStreamOptions{sourceModeKnown: true})
 }
 
 // uploadStreamWithOptions writes sourceInfo's content into remotePath through a
@@ -3173,6 +3220,15 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			return sourceInfo.Size(), sourceInfo.Size(), nil
 		}
 	}
+	// A file the destination already had keeps its permissions; only a file
+	// this transfer creates takes the source's. Overwriting a deployed file
+	// must not silently widen or narrow what its owner gave it. A local source
+	// without Unix permission bits leaves the server's default alone.
+	finalMode := sourceInfo.Mode()
+	if finalExists {
+		finalMode = finalInfo.Mode()
+	}
+	setMode := finalExists || opts.sourceModeKnown
 	partial := remotePartialPath(remotePath, sourceIdentity)
 	partialInfo, partialExists := opts.partialInfo, opts.partialExists
 	if !opts.partialKnown {
@@ -3316,7 +3372,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	}
 	closed = true
 	releaseHandle(true)
-	// The bytes are already on the server. Carrying the source permissions and
+	// The bytes are already on the server. Carrying the final permissions and
 	// modification time over is best-effort, and sending both SETSTAT packets
 	// together overlaps their network round trip into one flight unless serial
 	// mode is latched for a bastion that rejects concurrent requests.
@@ -3329,7 +3385,10 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 				_ = timer.Chtimes(partial, sourceInfo.ModTime(), sourceInfo.ModTime())
 				close(timesDone)
 			}()
-			chmodErr := client.Chmod(partial, sourceInfo.Mode().Perm())
+			var chmodErr error
+			if setMode {
+				chmodErr = client.Chmod(partial, finalMode.Perm())
+			}
 			<-timesDone
 			return chmodErr
 		}); errors.Is(err, ErrUploadFinalizeTimeout) {
@@ -3337,7 +3396,10 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 	} else {
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chmod", func() error {
-			return client.Chmod(partial, sourceInfo.Mode().Perm())
+			if !setMode {
+				return nil
+			}
+			return client.Chmod(partial, finalMode.Perm())
 		}); errors.Is(err, ErrUploadFinalizeTimeout) {
 			return written, resumed, err
 		}
@@ -3456,10 +3518,15 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 		}
 		target := path.Join(next.destination, name)
 		if plan.items[0].directory {
-			if err := ensureRemoteRoot(client, target, next.policy); err != nil {
+			existing, info, err := ensureRemoteRoot(client, target, next.policy)
+			if err != nil {
 				return files, bytes, resumed, err
 			}
-			dirModes = append(dirModes, directoryMode{path: target, mode: plan.items[0].mode})
+			mode := plan.items[0].mode
+			if existing {
+				mode = info.Mode()
+			}
+			dirModes = append(dirModes, directoryMode{path: target, mode: mode})
 		}
 		for _, item := range plan.items {
 			if worker.stopped(generation, next.id) {
@@ -3471,10 +3538,15 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			}
 			if item.directory {
 				if item.relative != "." {
-					if err := ensureRemoteDirectory(client, targetPath); err != nil {
+					existing, info, err := ensureRemoteDirectory(client, targetPath)
+					if err != nil {
 						return files, bytes, resumed, err
 					}
-					dirModes = append(dirModes, directoryMode{path: targetPath, mode: item.mode})
+					mode := item.mode
+					if existing {
+						mode = info.Mode()
+					}
+					dirModes = append(dirModes, directoryMode{path: targetPath, mode: mode})
 				}
 				continue
 			}
@@ -3677,10 +3749,15 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 	var dirModes []directoryMode
 	if rootIsDirectory {
 		details = worker.beginTransferFiles(next.id, paths)
-		if err := ensureLocalRoot(next.local, next.policy); err != nil {
+		existing, info, err := ensureLocalRoot(next.local, next.policy)
+		if err != nil {
 			return 0, 0, 0, err
 		}
-		dirModes = append(dirModes, directoryMode{path: next.local, mode: plan[0].mode})
+		mode := plan[0].mode
+		if existing {
+			mode = info.Mode()
+		}
+		dirModes = append(dirModes, directoryMode{path: next.local, mode: mode})
 	}
 	for _, item := range plan {
 		if worker.stopped(generation, next.id) {
@@ -3694,11 +3771,16 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			}
 		}
 		if item.directory {
-			if err := ensureLocalDirectory(localPath, item.mode); err != nil {
+			existing, info, err := ensureLocalDirectory(localPath, item.mode)
+			if err != nil {
 				return files, bytes, resumed, err
 			}
 			if item.relative != "." {
-				dirModes = append(dirModes, directoryMode{path: localPath, mode: item.mode})
+				mode := item.mode
+				if existing {
+					mode = info.Mode()
+				}
+				dirModes = append(dirModes, directoryMode{path: localPath, mode: mode})
 			}
 			continue
 		}
@@ -3887,6 +3969,12 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 			return size, size, nil
 		}
 	}
+	// A local file that is already there keeps its permissions; only a file
+	// this download creates takes the remote source's.
+	finalMode := mode
+	if finalExists {
+		finalMode = finalInfo.Mode()
+	}
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return 0, 0, err
 	}
@@ -3943,7 +4031,7 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 	if err := destination.Sync(); err != nil {
 		return written, resumed, err
 	}
-	if err := destination.Chmod(mode.Perm()); err != nil {
+	if err := destination.Chmod(finalMode.Perm()); err != nil {
 		return written, resumed, err
 	}
 	if err := destination.Close(); err != nil {
@@ -4739,6 +4827,9 @@ func (worker *Worker) verifyPrefixParallel(source, partial io.ReaderAt, size int
 type directoryMode struct {
 	path string
 	mode os.FileMode
+	// skip leaves a newly created folder at the server's or the computer's
+	// default mode, for a local source whose permission bits are synthetic.
+	skip bool
 }
 
 // openRemoteDirectoryForWriting gives an existing destination folder the
@@ -4780,6 +4871,9 @@ func (worker *Worker) applyRemoteDirectoryModes(client transferRemote, generatio
 			return nil
 		}
 		dir := dirs[index]
+		if dir.skip {
+			continue
+		}
 		err := worker.finalizeUploadTimer(&timer, generation, transferID, "chmod", func() error {
 			return client.Chmod(dir.path, dir.mode.Perm())
 		})
@@ -4795,85 +4889,88 @@ func (worker *Worker) applyRemoteDirectoryModes(client transferRemote, generatio
 // the contents are still complete.
 func applyLocalDirectoryModes(dirs []directoryMode) {
 	for index := len(dirs) - 1; index >= 0; index-- {
+		if dirs[index].skip {
+			continue
+		}
 		_ = os.Chmod(dirs[index].path, dirs[index].mode.Perm())
 	}
 }
 
-func ensureRemoteRoot(client transferRemote, remotePath string, policy ExistingPolicy) error {
+func ensureRemoteRoot(client transferRemote, remotePath string, policy ExistingPolicy) (existing bool, info os.FileInfo, err error) {
 	info, exists, err := remoteLstat(client, remotePath)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	if exists {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+			return false, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 		}
 		if !info.IsDir() || policy == ExistingFail {
-			return &ConflictError{Path: remotePath}
+			return false, nil, &ConflictError{Path: remotePath}
 		}
 		openRemoteDirectoryForWriting(client, remotePath, info)
-		return nil
+		return true, info, nil
 	}
-	return client.Mkdir(remotePath)
+	return false, nil, client.Mkdir(remotePath)
 }
 
-func ensureRemoteDirectory(client transferRemote, remotePath string) error {
+func ensureRemoteDirectory(client transferRemote, remotePath string) (existing bool, info os.FileInfo, err error) {
 	info, exists, err := remoteLstat(client, remotePath)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	if exists {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+			return false, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 		}
 		if !info.IsDir() {
-			return &ConflictError{Path: remotePath}
+			return false, nil, &ConflictError{Path: remotePath}
 		}
 		openRemoteDirectoryForWriting(client, remotePath, info)
-		return nil
+		return true, info, nil
 	}
-	return client.Mkdir(remotePath)
+	return false, nil, client.Mkdir(remotePath)
 }
 
-func ensureLocalRoot(localPath string, policy ExistingPolicy) error {
+func ensureLocalRoot(localPath string, policy ExistingPolicy) (existing bool, info os.FileInfo, err error) {
 	info, exists, err := localLstat(localPath)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	if exists {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
+			return false, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
 		}
 		if !info.IsDir() || policy == ExistingFail {
-			return &ConflictError{Path: localPath}
+			return false, nil, &ConflictError{Path: localPath}
 		}
 		openLocalDirectoryForWriting(localPath, info)
-		return nil
+		return true, info, nil
 	}
-	return os.MkdirAll(localPath, 0o755)
+	return false, nil, os.MkdirAll(localPath, 0o755)
 }
 
-func ensureLocalDirectory(localPath string, mode os.FileMode) error {
+func ensureLocalDirectory(localPath string, mode os.FileMode) (existing bool, info os.FileInfo, err error) {
 	info, exists, err := localLstat(localPath)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	if exists {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
+			return false, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
 		}
 		if !info.IsDir() {
-			return &ConflictError{Path: localPath}
+			return false, nil, &ConflictError{Path: localPath}
 		}
 		openLocalDirectoryForWriting(localPath, info)
-		return nil
+		return true, info, nil
 	}
 	// The folder has to take its contents before it takes its final mode: a
 	// read-only source folder created with that mode could not be written into.
 	if err := os.MkdirAll(localPath, mode.Perm()|0o700); err != nil {
-		return err
+		return false, nil, err
 	}
-	return os.Chmod(localPath, mode.Perm()|0o700)
+	return false, nil, os.Chmod(localPath, mode.Perm()|0o700)
 }
 
 // commitRemote moves a finished upload's partial file onto its final name.
