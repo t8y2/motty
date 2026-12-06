@@ -1036,6 +1036,7 @@ func (state *State) setActiveSection(section uint8) {
 	if returning {
 		state.refreshReturnedLocalFiles()
 	}
+	state.syncTerminalFocus()
 }
 
 // leaveSnippetsSection flushes coalesced inline snippet saves and clears

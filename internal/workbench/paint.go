@@ -689,16 +689,18 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		if base.OnActivate != nil {
 			base.OnActivate()
 		}
-		state.reportTerminalWindowFocus(true)
+		state.windowInactive = false
+		state.syncTerminalFocus()
 		if w := state.activeSFTPWindow(); w != nil && state.modal == modalNone {
 			w.activate()
 		}
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
-		state.reportTerminalWindowFocus(false)
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
+		state.windowInactive = true
+		state.syncTerminalFocus()
 		state.discardBlurredStartupText(gfx.ID{})
 		if deactivate != nil {
 			return deactivate()

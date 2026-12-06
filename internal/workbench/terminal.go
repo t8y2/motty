@@ -288,6 +288,10 @@ type terminal struct {
 	// slice at most: a key is never made to wait for a backlog, whose echo of it
 	// would queue behind the backlog anyway, and a frame takes the rest.
 	takeOutput func()
+	// focusKnown and focusReported track the last xterm focus state reported to
+	// this terminal so CSI I / CSI O are sent only when focus actually changes.
+	focusKnown    bool
+	focusReported bool
 	// completionFeed says whether the recorder must follow typing for command
 	// completion even when the history itself is not wanted: the built-in
 	// catalog is public data and works with learning off.
@@ -1958,24 +1962,45 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 	return session, true
 }
 
-// reportTerminalWindowFocus sends xterm focus events to the active terminal
-// when its application has enabled DECSET 1004.
-func (state *State) reportTerminalWindowFocus(focused bool) {
-	session, ok := state.terminalSideRailSession()
-	if !ok || state.appAccessBlocked() {
-		return
+// syncTerminalFocus reports xterm focus events (DECSET 1004) whenever the
+// visible active terminal changes due to window activation, tab or pane
+// switches, section switches, or application lock transitions.
+func (state *State) syncTerminalFocus() {
+	var focusedID uint32
+	if !state.windowInactive && !state.appAccessBlocked() {
+		if session, ok := state.terminalSideRailSession(); ok {
+			focusedID = session.ID
+		}
 	}
-	// The application may have changed the mode since the last frame.
-	state.pumpFor(session, 0)
-	t := session.term
-	if t == nil || t.ended || t.transferHoldsInput || !t.screen.Modes().FocusReporting {
-		return
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		t := session.term
+		if t == nil || t.shell == nil || t.ended {
+			continue
+		}
+		want := session.ID == focusedID
+		if !t.focusKnown {
+			t.focusKnown = true
+			t.focusReported = want
+			continue
+		}
+		if t.focusReported == want || t.transferHoldsInput {
+			continue
+		}
+		// The application may have changed the mode since the last frame.
+		if t.takeOutput != nil {
+			t.takeOutput()
+		}
+		t.focusReported = want
+		if t.ended || t.transferHoldsInput || !t.screen.Modes().FocusReporting {
+			continue
+		}
+		report := "\x1b[O"
+		if want {
+			report = "\x1b[I"
+		}
+		t.sendProtocol([]byte(report))
 	}
-	report := "\x1b[O"
-	if focused {
-		report = "\x1b[I"
-	}
-	t.sendProtocol([]byte(report))
 }
 
 // paneIsInactive reports a pane that shares its workspace without being the
