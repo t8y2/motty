@@ -62,6 +62,7 @@ func TestLocalDirectoryRestoredShellReallyStartsInEachFolder(t *testing.T) {
 		t.Skip("supported local shell not installed")
 	}
 	state := newTestState(t, testOptions(t))
+	state.localStart = localStartRemember
 	state.localShell, state.sftpFollowOff = program, true
 	dirs := []string{t.TempDir(), t.TempDir()}
 	for i := range dirs {

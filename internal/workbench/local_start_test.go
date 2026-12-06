@@ -104,17 +104,27 @@ func TestHomeFolderStartsRestoredLocalTabsAtHome(t *testing.T) {
 	}
 }
 
-// A new local terminal starts in the folder of the local tab in front when the
-// folder is remembered, and at home when the home folder is chosen.
+// A new local terminal starts at home by default, and starts in the folder of
+// the local tab in front when the remembered folder choice is enabled.
 func TestNewLocalTerminalStartsWhereTheLocalTabInFrontIs(t *testing.T) {
 	state, first := openLocal(t)
 	closeShells(t, state)
 	directory := realTempDir(t)
 	first.localDirectory = directory
 
+	atHome := state.openLocalTerminal()
+	if atHome == nil {
+		t.Fatal("no second local terminal opened")
+	}
+	if got := localDirOf(t, atHome); got != "" {
+		t.Fatalf("with the default home folder chosen a new local terminal starts in %q", got)
+	}
+
+	state.activeSessionID = first.ID
+	state.setLocalStartPolicy(localStartRemember)
 	second := state.openLocalTerminal()
 	if second == nil {
-		t.Fatal("no second local terminal opened")
+		t.Fatal("no third local terminal opened")
 	}
 	if got := localDirOf(t, second); got != directory || second.localDirectory != directory {
 		t.Fatalf("new local terminal starts in %q (remembered %q), want %q", got, second.localDirectory, directory)
@@ -122,20 +132,52 @@ func TestNewLocalTerminalStartsWhereTheLocalTabInFrontIs(t *testing.T) {
 	if state.pendingDirectory != "" {
 		t.Fatalf("pending directory %q outlived the session it was for", state.pendingDirectory)
 	}
+}
 
-	state.setLocalStartPolicy(localStartHome)
-	third := state.openLocalTerminal()
-	if got := localDirOf(t, third); got != "" {
-		t.Fatalf("with the home folder chosen a new local terminal starts in %q", got)
+// With the default home folder policy, closing a local terminal after moving to
+// another directory and opening a new local terminal starts at home rather than
+// the previously exited directory.
+func TestDefaultLocalTerminalStartsAtHomeAfterClosingTab(t *testing.T) {
+	options := testOptions(t)
+	first := newTestState(t, options)
+	closeShells(t, first)
+	if first.localStart != localStartHome {
+		t.Fatalf("default = %v, want home", first.localStart)
+	}
+	first.restoreSessions([]savedSession{{Local: true}}, 1)
+	session := &first.sessions[0]
+	session.term = newTerminal(80, 24)
+	first.configureTerminal(session)
+	session.term.promptStarted, session.term.folderIntegrationSeen = true, true
+	directory := realTempDir(t)
+	first.terminalDirectory(session.ID, term.Cwd{Path: directory})
+	first.closeSession(session.ID)
+
+	reopened := first.openLocalTerminal()
+	if reopened == nil {
+		t.Fatal("no local terminal opened after closing previous one")
+	}
+	if got := localDirOf(t, reopened); got != "" {
+		t.Fatalf("reopened local terminal starts in %q, want home", got)
+	}
+	first.Close()
+
+	again := newTestState(t, options)
+	closeShells(t, again)
+	opened := again.openLocalTerminal()
+	if got := localDirOf(t, opened); got != "" {
+		t.Fatalf("local terminal after a relaunch starts in %q, want home", got)
 	}
 }
 
-// The folder a local shell was last in outlives its tab and the app: a local
-// terminal opened after a relaunch, with no local tab in front, starts there.
+// When the remembered folder choice is enabled, the folder a local shell was
+// last in outlives its tab and the app: a local terminal opened after a
+// relaunch, with no local tab in front, starts there.
 func TestLastLocalFolderOutlivesTheTabAndTheApp(t *testing.T) {
 	skipWithoutUnixShell(t)
 	options := testOptions(t)
 	first := newTestState(t, options)
+	first.setLocalStartPolicy(localStartRemember)
 	first.restoreSessions([]savedSession{{Local: true}}, 1)
 	session := &first.sessions[0]
 	session.term = newTerminal(80, 24)
@@ -151,6 +193,9 @@ func TestLastLocalFolderOutlivesTheTabAndTheApp(t *testing.T) {
 
 	again := newTestState(t, options)
 	closeShells(t, again)
+	if again.localStart != localStartRemember {
+		t.Fatalf("reopened with localStart = %v, want remember", again.localStart)
+	}
 	if again.lastLocalDirectory != directory {
 		t.Fatalf("reopened with last local folder %q, want %q", again.lastLocalDirectory, directory)
 	}
@@ -178,19 +223,19 @@ func TestClosingRemembersTheLocalTabInFront(t *testing.T) {
 func TestLocalStartSettingChoosesAndPersists(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
-	if state.localStart != localStartRemember {
-		t.Fatalf("default = %v, want remember", state.localStart)
+	if state.localStart != localStartHome {
+		t.Fatalf("default = %v, want home", state.localStart)
 	}
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
-	for _, policy := range []localStartPolicy{localStartRemember, localStartHome} {
+	for _, policy := range []localStartPolicy{localStartHome, localStartRemember} {
 		if _, ok := settingsChoiceIn(&canvas, state.settingsLocalStartLabel(policy)); !ok {
 			t.Fatalf("settings paint no local folder choice %q", state.settingsLocalStartLabel(policy))
 		}
 	}
-	for _, want := range []localStartPolicy{localStartHome, localStartRemember} {
+	for _, want := range []localStartPolicy{localStartRemember, localStartHome} {
 		clickSettingsChoice(t, state, state.settingsLocalStartLabel(want))
 		if state.localStart != want {
 			t.Fatalf("clicking %v set %v, want %v", want, state.localStart, want)
@@ -199,8 +244,8 @@ func TestLocalStartSettingChoosesAndPersists(t *testing.T) {
 			t.Fatalf("restored %v, want %v", again.localStart, want)
 		}
 	}
-	from := settingsChoiceHit(t, state, state.settingsLocalStartLabel(localStartRemember))
-	to := settingsChoiceHit(t, state, state.settingsLocalStartLabel(localStartHome))
+	from := settingsChoiceHit(t, state, state.settingsLocalStartLabel(localStartHome))
+	to := settingsChoiceHit(t, state, state.settingsLocalStartLabel(localStartRemember))
 	next := windowKeyRoutes(state, gfx.KeyEvent{Target: from.ID, Key: gfx.KeyRight})
 	if !next.Handled || next.Focus != to.ID || next.Activate != to.ID {
 		t.Fatalf("arrow key on the choice = %+v", next)
@@ -209,8 +254,8 @@ func TestLocalStartSettingChoosesAndPersists(t *testing.T) {
 	canvas.BeginEventPass(next.Activate, gfx.ClickInfo{})
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
 	canvas.EndEventPass()
-	if state.localStart != localStartHome {
-		t.Fatalf("arrow key set %v, want home", state.localStart)
+	if state.localStart != localStartRemember {
+		t.Fatalf("arrow key set %v, want remember", state.localStart)
 	}
 	searchSettings(t, state, state.messages.SettingsLocalStart)
 	if state.settings.count != 1 {
