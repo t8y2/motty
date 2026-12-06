@@ -2549,6 +2549,7 @@ var englishTools = ToolsMessages{
 	ADBDeviceMissingFmt:  "ADB device %s is not connected. Reconnect it and try again.",
 	ADBDeviceStateFmt:    "ADB device %s is not ready (%s). Unlock it, authorize USB debugging, and try again.",
 	ADBMirror:            "Open screen mirroring",
+	ADBMirrorAuto:        "Open screen mirroring when connecting",
 	ADBScrcpyNotFound:    "scrcpy was not found. Install scrcpy and add it to PATH.",
 	ADBMirrorFailed:      "Could not open the screen. Check that the device is connected and authorized.",
 	ADBMirrorLaunchedFmt: "Opened %s in scrcpy.",

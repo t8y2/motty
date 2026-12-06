@@ -2549,6 +2549,7 @@ var chineseTools = ToolsMessages{
 	ADBDeviceMissingFmt:  "ADB 设备 %s 未连接。请重新连接后重试。",
 	ADBDeviceStateFmt:    "ADB 设备 %s 尚未就绪（%s）。请解锁设备并授权 USB 调试后重试。",
 	ADBMirror:            "打开屏幕镜像",
+	ADBMirrorAuto:        "连接时自动打开屏幕镜像",
 	ADBScrcpyNotFound:    "找不到 scrcpy。请安装 scrcpy，并将其加入 PATH。",
 	ADBMirrorFailed:      "无法打开屏幕镜像。请确认设备已连接并已授权调试。",
 	ADBMirrorLaunchedFmt: "已用 scrcpy 打开 %s。",

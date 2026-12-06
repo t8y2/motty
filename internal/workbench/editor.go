@@ -190,6 +190,8 @@ type hostEditor struct {
 	adbScanning       bool
 	adbScanCancel     context.CancelFunc
 	adbScanGeneration uint64
+	// autoMirror opens scrcpy when this ADB host connects.
+	autoMirror bool
 }
 
 type hostField uint8
@@ -518,6 +520,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.sshOptions = host.SSHOptions.Clone()
 	editor.identitiesOnly = host.IdentitiesOnly
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
 	editor.interactiveOnly = host.InteractiveOnly
@@ -698,6 +701,9 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.Algo = &hostAlgo{mode: algoCustom, list: editor.value(fieldAlgorithms)}
 		}
 	}
+	if editor.protocol == protocolADB {
+		host.AutoMirror = editor.autoMirror
+	}
 	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
@@ -757,6 +763,7 @@ func (editor *hostEditor) reset() {
 	editor.sshOptions = nil
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.autoMirror = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.transfer = false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false

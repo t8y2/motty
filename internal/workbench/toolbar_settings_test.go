@@ -245,7 +245,7 @@ func TestTerminalToolbarDefaultOrderMatchesTheRail(t *testing.T) {
 		"notes", "close-pane", "broadcast", "snippets",
 		"split-horizontal", "split-vertical",
 		"record", "export-recording", "save-output", "encoding", "export-log",
-		"resources", "files", "local-proxy", "file-transfer", "containers", "processes", "remote-logs", "mux",
+		"resources", "files", "screen-mirror", "local-proxy", "file-transfer", "containers", "processes", "remote-logs", "mux",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("terminal toolbar order = %v, want %v", got, want)

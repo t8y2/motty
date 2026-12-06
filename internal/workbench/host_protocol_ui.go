@@ -48,6 +48,7 @@ var (
 	hitDialogPortsTrigger         = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
 	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
 	hitDialogADBDetect            = tree.ID(hostProtocolUiHits, "dialog-adb-detect")
+	hitDialogADBAutoMirror        = tree.ID(hostProtocolUiHits, "dialog-adb-auto-mirror")
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
 	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
@@ -351,6 +352,11 @@ func (state *State) declareHostEndpointSlots(c ui.C, parent ui.Box, rowHeight fl
 			})
 			slots.second = ui.Slot(c).Grow(1)
 			state.declareHostADBDevicesSelect(c, slots.second, rowHeight)
+			row := ui.Row(c).Height(rowHeight).Items(ui.Center).Children(func() {
+				ui.Checkbox(c, state.pageFlag(editor.autoMirror), tools.ADBMirrorAuto).
+					Hit(hitDialogADBAutoMirror, tools.ADBMirrorAuto).Grow(1)
+			})
+			state.noteCheck(hitDialogADBAutoMirror, row)
 		case protocolVNC:
 			ui.Row(c).Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot(c).Grow(1)
@@ -675,6 +681,9 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitDialogADBDetect:
 		state.scanADBDevices()
 		return true
+	case id == hitDialogADBAutoMirror:
+		editor.autoMirror = !editor.autoMirror
+		return true
 	case id == hitDialogViaSSH:
 		// A route owns the connection of a host that has one; the same-machine
 		// tunnel cannot also apply.
@@ -775,8 +784,10 @@ func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
 		return 3
-	case protocolTelnet, protocolADB:
+	case protocolTelnet:
 		return 2
+	case protocolADB:
+		return 3
 	case protocolSSH:
 		rows := 2
 		if state.hostAsksKeyPassphrase() {

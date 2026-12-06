@@ -216,3 +216,110 @@ func TestADBMirrorFailureExplainsAMissingScrcpy(t *testing.T) {
 		t.Fatalf("status = %q", state.status)
 	}
 }
+
+func TestADBHostFormSavesAutoMirror(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolADB)
+	state.editor.label.Insert("Phone")
+	state.editor.address.Insert("R58M123")
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitDialogADBAutoMirror); !ok {
+		t.Fatal("the ADB form does not offer automatic screen mirroring")
+	}
+	state.Click(hitDialogADBAutoMirror)
+	if !state.editor.autoMirror {
+		t.Fatal("the checkbox did not turn on")
+	}
+	state.Click(hitDialogSubmit)
+	host := state.hosts[len(state.hosts)-1]
+	if !host.AutoMirror {
+		t.Fatalf("saved host = %+v", host)
+	}
+	if transport := host.transport(); !transport.AutoMirror {
+		t.Fatalf("saved transport = %+v", transport)
+	}
+	restored := Host{Address: "R58M123"}
+	if !restored.applyTransport(host.transport()) || !restored.AutoMirror {
+		t.Fatalf("restored host = %+v", restored)
+	}
+}
+
+func TestADBHostFormHidesAutoMirrorFromOtherProtocols(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolSSH)
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitDialogADBAutoMirror); ok {
+		t.Fatal("an SSH host offers ADB screen mirroring")
+	}
+}
+
+func TestADBAutoMirrorOpensOnceWhenTheHostConnects(t *testing.T) {
+	options := testOptions(t)
+	launched := make(chan string, 2)
+	options.LaunchADBMirror = func(serial string) error { launched <- serial; return nil }
+	options.ADBConn = func(Host, func()) Connection {
+		return &streamConn{status: sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}, cancel: func() {}}
+	}
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Phone", Address: "R58M123", Protocol: protocolADB, AutoMirror: true})
+	session := state.openHostSession(host)
+	if session == nil {
+		t.Fatal("an ADB host opened no tab")
+	}
+	state.apply(session, sshconn.Status{Version: 2, Phase: sshconn.PhaseConnected})
+	select {
+	case got := <-launched:
+		if got != "R58M123" {
+			t.Fatalf("mirrored serial = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("connecting did not open the screen")
+	}
+	waitUntil(t, state, "automatic mirror", func() bool { return len(state.adbMirroring) == 0 })
+	state.apply(session, sshconn.Status{Version: 3, Phase: sshconn.PhaseConnected})
+	select {
+	case <-launched:
+		t.Fatal("the same session opened a second screen")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestADBTabOffersScreenMirroringInItsTools(t *testing.T) {
+	options := testOptions(t)
+	launched := make(chan string, 1)
+	options.LaunchADBMirror = func(serial string) error { launched <- serial; return nil }
+	options.ADBConn = func(Host, func()) Connection {
+		return &streamConn{status: sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}, cancel: func() {}}
+	}
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{Label: "Phone", Address: "R58M123", Protocol: protocolADB})
+	session := state.openHostSession(host)
+	if session == nil {
+		t.Fatal("an ADB host opened no tab")
+	}
+	state.activeSessionID, state.activeSection = session.ID, sectionTerminal
+	// The pane's tools are painted once the tab has a terminal; the connection
+	// stays on its page, which is enough for the tool itself.
+	session.term = &terminal{}
+	var list [maxBarTools]barTool
+	found := false
+	for _, tool := range state.activeTerminalTools(session, &list) {
+		if tool.id == hitADBMirror {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the ADB tab has no screen-mirroring tool")
+	}
+	state.Click(hitADBMirror)
+	select {
+	case got := <-launched:
+		if got != "R58M123" {
+			t.Fatalf("mirrored serial = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tool did not open the screen")
+	}
+}

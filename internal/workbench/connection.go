@@ -1239,6 +1239,11 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		if w := state.sftpWindows[session.ID]; w != nil && !w.closed && !w.ownsConnection {
 			w.syncBorrowedConnection()
 		}
+		if previousPhase != sshconn.PhaseConnected && session.host.Protocol == protocolADB &&
+			session.host.AutoMirror && !session.mirrorOpened {
+			session.mirrorOpened = true
+			state.launchADBMirror(session.host)
+		}
 	case sshconn.PhaseClosed:
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()

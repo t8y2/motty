@@ -10,6 +10,21 @@ import (
 	"motty/internal/adb"
 )
 
+// The device tab's screen-mirroring button, in the pane's tools.
+var (
+	adbHits      = tree.Feature("adb")
+	hitADBMirror = tree.ID(adbHits, "mirror")
+)
+
+// clickADBMirror opens the active device tab's screen in scrcpy.
+func (state *State) clickADBMirror() {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.host.Protocol != protocolADB {
+		return
+	}
+	state.launchADBMirror(session.host)
+}
+
 // scanADBDevices refreshes the host form's device list off the window thread.
 // A result for a dialog that has since closed or loaded another host is ignored.
 func (state *State) scanADBDevices() {

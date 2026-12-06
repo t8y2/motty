@@ -2549,6 +2549,7 @@ var traditionalTools = ToolsMessages{
 	ADBDeviceMissingFmt:  "ADB 裝置 %s 未連線。請重新連線後重試。",
 	ADBDeviceStateFmt:    "ADB 裝置 %s 尚未就緒（%s）。請解鎖裝置並授權 USB 除錯後重試。",
 	ADBMirror:            "開啟螢幕鏡像",
+	ADBMirrorAuto:        "連線時自動開啟螢幕鏡像",
 	ADBScrcpyNotFound:    "找不到 scrcpy。請安裝 scrcpy，並將其加入 PATH。",
 	ADBMirrorFailed:      "無法開啟螢幕鏡像。請確認裝置已連線並已授權除錯。",
 	ADBMirrorLaunchedFmt: "已用 scrcpy 開啟 %s。",

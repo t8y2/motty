@@ -2594,6 +2594,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickForwards(id)
 	case tree.Within(id.Scope(), keysHits):
 		state.clickKeys(id)
+	case id == hitADBMirror:
+		state.clickADBMirror()
 	case tree.Within(id.Scope(), sftpHits):
 		// While a file-manager tab is in front it is the only sftp view painted,
 		// so its overlays' window-named rows go to its window; otherwise the

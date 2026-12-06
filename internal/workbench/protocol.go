@@ -172,7 +172,8 @@ func (session *Session) canBrowseFiles() bool {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"` // "telnet", "serial", "vnc", "rdp", "wsl" or "adb"
+	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "wsl" or "adb"
+	AutoMirror   bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
 	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
@@ -337,7 +338,7 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "wsl", WSLDirectory: host.WSLDirectory, WSLNoGUI: host.WSLNoGUI,
 			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory}
 	case protocolADB:
-		return savedTransport{Protocol: "adb"}
+		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
 		if host.Backspace == backspaceCtrlH {
@@ -495,7 +496,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.LoginCommand, host.NoHistory = transport.LoginCommand, transport.NoHistory
 		return validWSLDirectory(host.WSLDirectory) && validSingleLineCommand(host.LoginCommand)
 	case "adb":
-		host.Protocol = protocolADB
+		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror
 		_, valid := adb.NormalizeSelector(host.Address)
 		return valid
 	case "serial":
@@ -803,6 +804,9 @@ func hostTarget(host Host) string {
 // normalizeEndpoint gives a host the port its protocol defaults to when it has
 // none, and takes the account and port away from one that has no use for them.
 func (host *Host) normalizeEndpoint() {
+	if host.Protocol != protocolADB {
+		host.AutoMirror = false
+	}
 	if host.Protocol == protocolADB {
 		host.Address, _ = adb.NormalizeSelector(host.Address)
 		host.User, host.Port, host.System = "", 0, sshconn.SystemUnknown

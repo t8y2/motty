@@ -45,7 +45,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"save-output", hitTerminalSaveOutput, iconSave},
 		{"encoding", hitTerminalEncoding, iconTerminalEncoding},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
-		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
+		{"files", hitSFTPOpen, iconFolderOpen}, {"screen-mirror", hitADBMirror, iconDesktop}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
@@ -310,6 +310,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.ConnExportLog
 	case hitSFTPOpen:
 		return m.TipFiles
+	case hitADBMirror:
+		return m.Tools.ADBMirror
 	case hitLocalProxyOpen:
 		return m.LocalProxy.Title
 	case hitSFTPDetach:

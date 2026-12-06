@@ -547,6 +547,7 @@ type ToolsMessages struct {
 	ADBDeviceMissingFmt  string
 	ADBDeviceStateFmt    string
 	ADBMirror            string
+	ADBMirrorAuto        string
 	ADBScrcpyNotFound    string
 	ADBMirrorFailed      string
 	ADBMirrorLaunchedFmt string
