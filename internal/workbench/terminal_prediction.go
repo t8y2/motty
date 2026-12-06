@@ -11,8 +11,13 @@ import (
 const (
 	maxTerminalPredictionBytes  = 256
 	maxTerminalPredictionChunks = 64
-	terminalPredictionConfirm   = 3
-	terminalPredictionTrust     = 2 * time.Second
+	// One confirmed echo proves the row. Mosh's prediction engine requires its
+	// model to prove itself anew on each row and treats a prediction the server
+	// confirmed as that proof, so a prompt that does not echo input never earns
+	// it and a shell that does shows the rest of the line at once. Demanding
+	// more echoes only delays the first visible text by another round trip,
+	// which is the lag a weak link makes painful.
+	terminalPredictionConfirm = 1
 	// The link decides whether a guess is shown, with the thresholds and the
 	// hysteresis of mosh's prediction engine so that a delay hovering at an edge
 	// does not flicker. A guess is drawn once echoes take longer than ShowAbove,
@@ -50,13 +55,14 @@ const (
 //
 // Two things can make a guess visible. A prompt proof: the shell's own marker
 // (OSC 133 B with this shell's token) says the cursor is on its input line and
-// no control key has been typed since. Or echo trust: three runes the server
-// echoed back, each checked against the emulator's screen after the output was
-// applied, so a shell that colors or redraws the line still counts as long as
-// the cells hold what was typed. Output that does not leave exactly the typed
-// text before the cursor, or that moves the cursor elsewhere, takes the guess
-// back; so does a control key, a stale guess, and any output when nothing is
-// pending.
+// no control key has been typed since. Or echo trust: a rune the server echoed
+// back, checked against the emulator's screen after the output was applied, so
+// a shell that colors or redraws the line still counts as long as the cells
+// hold what was typed. The proof belongs to the row: a line editor that echoes
+// one character keeps echoing, while a prompt that asks for a secret never
+// earns it and is a new row anyway. Output that does not leave exactly the
+// typed text before the cursor, or that moves the cursor elsewhere, takes the
+// guess back; so does a control key, a stale guess, and the end of the row.
 type terminalPrediction struct {
 	phase terminalPredictionPhase
 	// proven is set while the guess rests on a prompt proof rather than echoes.
@@ -85,8 +91,7 @@ type terminalPrediction struct {
 	anchorX, anchorY int
 	prefix           uint64
 
-	confirmed    int
-	trustedUntil time.Duration
+	confirmed int
 	// echo is the smoothed delay between a key and its echo, zero until one was
 	// timed. It describes the link, so it outlives a reset, and so does shown,
 	// the display decision drawn from it (see terminalPredictionShowAbove).
@@ -112,7 +117,6 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.cells = 0
 	prediction.chunks = 0
 	prediction.confirmed = 0
-	prediction.trustedUntil = 0
 	prediction.text = ""
 	prediction.inputID = 0
 	return changed
@@ -226,8 +230,6 @@ func (prediction *terminalPrediction) input(screen *term.Terminal, input []byte,
 	switch {
 	case prediction.stale(now):
 		prediction.fail()
-	case prediction.phase == terminalPredictionActive && !prediction.proven && now > prediction.trustedUntil:
-		prediction.reset()
 	case prediction.proven && !proof:
 		prediction.reset() // the line was left
 	}
@@ -304,7 +306,6 @@ func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.
 	prediction.anchorX = cursor.X
 	prediction.prefix = predictionRowHash(screen, cursor.Y, cursor.X)
 	prediction.confirmed += utf8.RuneCount(echoed)
-	prediction.trustedUntil = now + terminalPredictionTrust
 	if prediction.sealed && prediction.length == 0 {
 		prediction.reset()
 		return wasVisible
