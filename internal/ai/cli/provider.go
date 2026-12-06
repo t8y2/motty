@@ -90,6 +90,16 @@ func resolve(kind, path string) (command, error) {
 				}
 			}
 		}
+		// Claude Code 2.1+ npm installs ship a native binary in place of cli.js,
+		// and its shim runs that executable directly.
+		natives := map[string]string{store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "bin", "claude.exe")}
+		if native := natives[kind]; native != "" {
+			exe := filepath.Join(dir, "node_modules", native)
+			if st, e := os.Stat(exe); e == nil && !st.IsDir() {
+				c.program = exe
+				return c, nil
+			}
+		}
 		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js")}
 		entry := filepath.Join(dir, "node_modules", packages[kind])
 		if packages[kind] == "" {
