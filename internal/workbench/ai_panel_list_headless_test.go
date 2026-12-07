@@ -885,3 +885,112 @@ func TestHeadlessVariableHeightConversationScrollsUpToTop(t *testing.T) {
 		}
 	})
 }
+
+// TestHeadlessResizeMidLongMessagePreservesIntraRowPosition verifies that
+// widening or narrowing the AI panel while the reader is midway through a tall
+// assistant message preserves the reader's intra-row scroll position instead of
+// jumping back to the start of that message.
+func TestHeadlessResizeMidLongMessagePreservesIntraRowPosition(t *testing.T) {
+	cases := []struct {
+		name      string
+		fromWidth float32
+		toWidth   float32
+	}{
+		{name: "widen", fromWidth: 360, toWidth: 680},
+		{name: "narrow", fromWidth: 680, toWidth: 360},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _ := panelState(t, nil)
+			withModel(t, state)
+			var longBody strings.Builder
+			for p := 0; p < 60; p++ {
+				fmt.Fprintf(&longBody, "Section %02d: detailed explanation paragraph that wraps across multiple lines in the assistant panel.\n\n", p)
+			}
+			state.ai.items = []aiItem{
+				{kind: aiUser, text: "First short question"},
+				{kind: aiAssistant, text: "First short answer."},
+				{kind: aiUser, text: "Explain everything in detail"},
+				{kind: aiAssistant, text: longBody.String()},
+				{kind: aiUser, text: "Follow-up question"},
+				{kind: aiAssistant, text: "Short follow-up answer."},
+			}
+			const longRow = 3
+			state.ai.panelWidth = tc.fromWidth
+			state.ai.open = true
+
+			view := openAIPanelView(t, state)
+			defer view.Close()
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Scroll to roughly the middle of the tall assistant message (row 3).
+			list := state.ai.panel.list
+			at := gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+			for step := 0; step < 80; step++ {
+				rowTop := state.ai.panel.messageList.RowOffset(longRow)
+				rowHeight := state.ai.panel.messageList.RowHeightAt(longRow)
+				sc := aiListScroll(t, state)
+				if rowHeight > list.Height*2 && sc.Offset >= rowTop+rowHeight*0.4 && sc.Offset <= rowTop+rowHeight*0.6 {
+					break
+				}
+				if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -120, Precise: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			beforeTop := state.ai.panel.messageList.RowOffset(longRow)
+			beforeHeight := state.ai.panel.messageList.RowHeightAt(longRow)
+			beforeOffset := aiListScroll(t, state).Offset
+			beforeFrac := (beforeOffset - beforeTop) / beforeHeight
+			if beforeFrac < 0.35 || beforeFrac > 0.65 {
+				t.Fatalf("failed to position reader midway through long row: offset=%.1f top=%.1f height=%.1f frac=%.3f",
+					beforeOffset, beforeTop, beforeHeight, beforeFrac)
+			}
+
+			// Resize the AI panel width while reading the middle of the long row.
+			state.ai.panelWidth = tc.toWidth
+			if err := view.Resize(1400, 900); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+
+			afterTop := state.ai.panel.messageList.RowOffset(longRow)
+			afterHeight := state.ai.panel.messageList.RowHeightAt(longRow)
+			afterScroll := aiListScroll(t, state)
+			afterFrac := (afterScroll.Offset - afterTop) / afterHeight
+
+			if aiListFollows(state) {
+				t.Fatalf("resizing mid-row snapped back to following the end: offset=%.1f max=%.1f", afterScroll.Offset, afterScroll.Max())
+			}
+			if afterScroll.Offset <= afterTop+50 {
+				t.Fatalf("resizing mid-row jumped back to row start: offset=%.1f top=%.1f height=%.1f (before frac=%.3f)",
+					afterScroll.Offset, afterTop, afterHeight, beforeFrac)
+			}
+			if diff := abs32(afterFrac - beforeFrac); diff > 0.05 {
+				t.Fatalf("intra-row position drifted across resize: beforeFrac=%.3f afterFrac=%.3f (offset=%.1f top=%.1f height=%.1f)",
+					beforeFrac, afterFrac, afterScroll.Offset, afterTop, afterHeight)
+			}
+
+			// Continuing to scroll up from the preserved mid-row position must work smoothly.
+			prevOffset := afterScroll.Offset
+			list = state.ai.panel.list
+			at = gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+			if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -120, Precise: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			if got := aiListScroll(t, state).Offset; got >= prevOffset {
+				t.Fatalf("upward scroll after mid-row resize did not move up: %.1f -> %.1f", prevOffset, got)
+			}
+		})
+	}
+}
