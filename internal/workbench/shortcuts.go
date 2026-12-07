@@ -672,7 +672,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.remoteLogShortcut(event); handled {
 		return result
 	}
-	if state.modal != modalNone {
+	if state.modal != modalNone || state.monitorProcessDetailsOpen() {
 		return gfx.EventResult{}
 	}
 	if _, view := state.focusedDesktop(event.Target); view != nil && (isEscapeChord(event) || !view.released) {
