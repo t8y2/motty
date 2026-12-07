@@ -85,7 +85,7 @@ func (state *State) devDeclareControls(c ui.C) {
 			ui.Switch(c.KeyInt(3), &controls.switches[3], "").SwitchText("ON", "OFF")
 			ui.Switch(c.KeyInt(4), &controls.switches[4], "").SwitchIcons(debugCheckMark, debugCrossMark)
 			ui.Switch(c.KeyInt(5), &controls.switches[5], "").Small()
-			ui.Switch(c.KeyInt(6), &controls.switches[6], "").Loading(c.Canvas().WindowActive())
+			ui.Switch(c.KeyInt(6), &controls.switches[6], "").Loading(true)
 		})
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Slider")

@@ -137,13 +137,30 @@ func TestDebugCaretBlinksAndRestsInTheBackground(t *testing.T) {
 		t.Fatal("the focused caret in the active window stopped asking for frames")
 	}
 
-	// In a background window it rests lit and the canvas comes to rest.
+	// In a background window it rests lit and the canvas comes to rest, while
+	// the demo loading switch stays in its loading state and non-interactive.
 	canvas.SetWindowActive(false)
 	if !paintDebug(&canvas, time.Hour+components.CaretBlinkHalf+time.Millisecond) {
 		t.Fatal("the caret in a background window is dark")
 	}
 	if _, ok := canvas.NextFrame(); ok {
 		t.Fatal("the caret in a background window still asks for a frame")
+	}
+	var loadingSwitch gfx.Hit
+	var foundLoading bool
+	for _, hit := range canvas.Hits() {
+		if hit.Role == gfx.RoleSwitch && hit.SkipTab && !hit.Disabled {
+			loadingSwitch, foundLoading = hit, true
+			break
+		}
+	}
+	if !foundLoading {
+		t.Fatal("the demo loading switch lost its loading state while the window is inactive")
+	}
+	beforeSwitch := state.dev.controls.switches[6]
+	state.Click(loadingSwitch.ID)
+	if state.dev.controls.switches[6] != beforeSwitch {
+		t.Fatal("clicking the demo loading switch while inactive toggled its value")
 	}
 }
 
