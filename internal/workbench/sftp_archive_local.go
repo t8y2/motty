@@ -40,20 +40,16 @@ func localCompress(ctx context.Context, directory string, names []string, destin
 	if err != nil {
 		return err
 	}
-	packed := false
-	defer func() {
-		closeErr := file.Close()
-		if packed && closeErr != nil {
-			// The bytes never reached the disk whole, so the archive is not an
-			// archive: it is removed rather than reported as one.
-			os.Remove(destination)
-		}
-		if !packed {
-			// A pack that failed or was canceled leaves no half archive behind.
-			os.Remove(destination)
-		}
-	}()
-	add, finish, err := localArchiveWriter(ctx, file, compressSuffix(destination))
+	err = writeLocalArchive(ctx, file, directory, names, compressSuffix(destination))
+	if err != nil {
+		os.Remove(destination)
+	}
+	return err
+}
+
+func writeLocalArchive(ctx context.Context, file io.WriteCloser, directory string, names []string, suffix string) (err error) {
+	defer func() { err = errors.Join(err, file.Close()) }()
+	add, finish, err := localArchiveWriter(ctx, file, suffix)
 	if err != nil {
 		return err
 	}
@@ -63,13 +59,12 @@ func localCompress(ctx context.Context, directory string, names []string, destin
 	if err := finish(); err != nil {
 		return err
 	}
-	packed = true
 	return nil
 }
 
 // localArchiveWriter returns the callback that stores one entry and the one
 // that closes the archive, for the format the destination names.
-func localArchiveWriter(ctx context.Context, file *os.File, suffix string) (func(localArchiveEntry) error, func() error, error) {
+func localArchiveWriter(ctx context.Context, file io.Writer, suffix string) (func(localArchiveEntry) error, func() error, error) {
 	switch suffix {
 	case ".zip":
 		writer := zip.NewWriter(file)

@@ -3,8 +3,11 @@ package workbench
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -226,5 +229,104 @@ func TestLocalArchiveNameUsesTheFolderNotItsPath(t *testing.T) {
 	}
 	if strings.ContainsAny(base+".tar.gz", "/\\") {
 		t.Fatalf("the suggested name is a path: %q", base)
+	}
+}
+
+type localArchiveCloseFailure struct {
+	bytes.Buffer
+	err    error
+	closed bool
+}
+
+func (file *localArchiveCloseFailure) Close() error {
+	file.closed = true
+	return file.err
+}
+
+func TestLocalArchiveReportsDestinationCloseFailure(t *testing.T) {
+	dir := writeLocalArchiveFixture(t)
+	closeErr := errors.New("destination close failed")
+	for _, suffix := range []string{".zip", ".tar.gz"} {
+		t.Run(suffix, func(t *testing.T) {
+			file := &localArchiveCloseFailure{err: closeErr}
+			err := writeLocalArchive(context.Background(), file, dir, []string{"a.txt"}, suffix)
+			if !file.closed || !errors.Is(err, closeErr) {
+				t.Fatalf("destination close failure was lost: closed=%v err=%v", file.closed, err)
+			}
+			// A source error must survive a second failure while closing.
+			file = &localArchiveCloseFailure{err: closeErr}
+			err = writeLocalArchive(context.Background(), file, dir, []string{"missing"}, suffix)
+			if !errors.Is(err, os.ErrNotExist) || !errors.Is(err, closeErr) {
+				t.Fatalf("source or destination error was lost: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalCompressRemovesFailedAndCanceledArchives(t *testing.T) {
+	dir := writeLocalArchiveFixture(t)
+	for _, suffix := range []string{".zip", ".tar.gz"} {
+		for _, canceled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/canceled=%v", suffix, canceled), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				sources, want := []string{"a.txt", "missing"}, os.ErrNotExist
+				if canceled {
+					cancel()
+					sources, want = []string{"dir"}, context.Canceled
+				}
+				target := filepath.Join(dir, "failed"+suffix)
+				if err := localCompress(ctx, dir, sources, target); !errors.Is(err, want) {
+					t.Fatalf("compression error = %v, want %v", err, want)
+				}
+				if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unfinished archive remains: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestLocalCompressGuardsSourcesAndFinishesOnItsOriginalSide(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%v", existing), func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			root := localFixture(t)
+			view := openLocalPane(t, state, session, root)
+			clickSFTPLocalRow(t, state, view, "report.txt")
+			target := filepath.Join(root, "picked.zip")
+			if existing {
+				if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state.startSFTPArchiveLocal(session, view, root, []string{"report.txt"}, "picked.zip")
+			if !view.localBusy {
+				t.Fatal("compression did not reserve the local sources")
+			}
+			for _, action := range []gfx.ID{hitSFTPRename, hitSFTPDelete, hitSFTPChmod, hitSFTPCompress} {
+				state.clickSFTPLocal(session, view, action)
+				if view.rename != nil || view.dialog != sftpDialogNone {
+					t.Fatal("a source mutation opened during compression", action)
+				}
+			}
+			if state.moveLocalEntries(view, root, []sftpclient.Entry{{Name: "report.txt"}}, filepath.Join(root, "photos")) {
+				t.Fatal("a source move started during compression")
+			}
+			remotePath := view.path
+			view.local = false
+			waitSFTP(t, state, session, func(view *sftpView) bool { return !view.extracting })
+			if view.localBusy || view.local || view.path != remotePath {
+				t.Fatal("completion did not release its own side")
+			}
+			if existing {
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "keep" {
+					t.Fatalf("existing destination changed: %q, %v", data, err)
+				}
+			} else if sftpRowNameIndex(view.lfolder.rows, "picked.zip") < 0 {
+				t.Fatal("completion did not refresh the original local pane")
+			}
+		})
 	}
 }

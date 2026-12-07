@@ -69,6 +69,9 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 			if localChmodEnabled() {
 				add(hitSFTPChmod, iconLock, m.SFTPPermissions)
 			}
+			if sftpSelectionCompressible(folder) {
+				add(hitSFTPCompress, iconArchive, m.Tools.Compress)
+			}
 			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 		}
 		return actions

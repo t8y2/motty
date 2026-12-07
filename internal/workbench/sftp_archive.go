@@ -25,6 +25,7 @@ type archiveResult struct {
 	directory, target string
 	sources           []string
 	compress          bool
+	local             bool
 	output            []byte
 	err               error
 }
@@ -36,7 +37,7 @@ func (state *State) pumpSFTPArchive(session *Session, view *sftpView) {
 	select {
 	case result := <-view.archiveResults:
 		view.archiveResults = nil
-		state.finishSFTPArchive(session.ID, view, result.sequence, result.directory, result.sources, result.target, result.compress, result.output, result.err)
+		state.finishSFTPArchive(session.ID, view, result.sequence, result.directory, result.sources, result.target, result.compress, result.output, result.err, result.local)
 	default:
 	}
 }
@@ -153,18 +154,18 @@ func (view *sftpView) archiveDialogSources() []string {
 
 // archiveSourceName names what an archive operation works on for the messages
 // that report it: the entry's own name, or how many entries there are.
-func (state *State) archiveSourceName(view *sftpView, sources []string) string {
+func (state *State) archiveSourceName(folder *sftpFolder, sources []string) string {
 	if len(sources) == 1 {
-		return view.active().displayFilename(sources[0])
+		return folder.displayFilename(sources[0])
 	}
 	return fmt.Sprintf(state.messages.SFTPItemsFmt, len(sources))
 }
 
 // archiveSourcePath is archiveSourceName with its folder for the one entry; a
 // whole selection has no single path, so its count names it.
-func (state *State) archiveSourcePath(view *sftpView, directory string, sources []string) string {
+func (state *State) archiveSourcePath(folder *sftpFolder, local bool, directory string, sources []string) string {
 	if len(sources) == 1 {
-		return view.active().displayFilename(view.archiveLocation(directory, sources[0]))
+		return folder.displayFilename(archiveLocation(local, directory, sources[0]))
 	}
 	return fmt.Sprintf(state.messages.SFTPItemsFmt, len(sources))
 }
@@ -188,8 +189,8 @@ func (view *sftpView) archiveBaseName(directory string, entries []sftpclient.Ent
 
 // archiveLocation joins an archive's folder and name the way the panel shows
 // paths: server paths use slashes, this machine's follow its own separator.
-func (view *sftpView) archiveLocation(directory, name string) string {
-	if view.local {
+func archiveLocation(local bool, directory, name string) string {
+	if local {
 		return filepath.Join(directory, name)
 	}
 	return path.Join(directory, name)
@@ -197,7 +198,7 @@ func (view *sftpView) archiveLocation(directory, name string) string {
 
 func (state *State) openSFTPCompressDialog(view *sftpView) {
 	session, ok := state.sftpSession(view)
-	if !ok || !state.canCompressSFTP(session, view) {
+	if !ok || view.extracting || view.local && view.localBusy || !state.canCompressSFTP(session, view) {
 		return
 	}
 	entries := make([]sftpclient.Entry, 0, selectedSFTPCount(view))
@@ -267,7 +268,7 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 	view.busy, view.extracting = true, true
 	view.operation = sftpclient.OperationList
 	view.errorText, view.refreshStatus = "", ""
-	source := state.archiveSourceName(view, sources)
+	source := state.archiveSourceName(view.active(), sources)
 	view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)
 	if compress {
 		view.status = fmt.Sprintf(state.messages.Tools.CompressRunningFmt, source)
@@ -291,10 +292,10 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 // the pack can be canceled.
 func (state *State) startSFTPArchiveLocal(session *Session, view *sftpView, directory string, sources []string, target string) {
 	state.closeSFTPDialog(view)
-	view.busy, view.extracting = true, true
+	view.busy, view.extracting, view.localBusy = true, true, true
 	view.operation = sftpclient.OperationList
 	view.errorText, view.refreshStatus = "", ""
-	view.status = fmt.Sprintf(state.messages.Tools.CompressRunningFmt, state.archiveSourceName(view, sources))
+	view.status = fmt.Sprintf(state.messages.Tools.CompressRunningFmt, state.archiveSourceName(&view.lfolder, sources))
 	view.archiveSequence++
 	sequence := view.archiveSequence
 	results, notify := make(chan archiveResult, 1), state.notifyForView(session, view)
@@ -304,17 +305,22 @@ func (state *State) startSFTPArchiveLocal(session *Session, view *sftpView, dire
 	go func() {
 		defer cancel()
 		err := localCompress(ctx, directory, sources, filepath.Join(directory, target))
-		results <- archiveResult{sequence: sequence, directory: directory, sources: sources, target: target, compress: true, err: err}
+		results <- archiveResult{sequence: sequence, directory: directory, sources: sources, target: target, compress: true, local: true, err: err}
 		notify()
 	}()
 }
 
-func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence uint64, directory string, sources []string, target string, compress bool, output []byte, err error) {
+func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence uint64, directory string, sources []string, target string, compress bool, output []byte, err error, local bool) {
 	session, ok := state.sftpSession(view)
 	if !ok || session.ID != sessionID || session.files != view || !view.extracting || view.archiveSequence != sequence {
 		return
 	}
 	m := state.messages.Tools
+	folder := &view.sftpFolder
+	if local {
+		folder = &view.lfolder
+		view.localBusy = false
+	}
 	view.extracting, view.busy, view.cancelExtract = false, false, nil
 	view.errorText = ""
 	if err != nil {
@@ -324,33 +330,33 @@ func (state *State) finishSFTPArchive(sessionID uint32, view *sftpView, sequence
 			title, format = m.CompressFailedTitle, m.CompressFailedFmt
 		}
 		if errors.Is(err, context.Canceled) {
-			state.fileOpenNotice(view.detached, state.messages.SFTPCanceled, fmt.Sprintf(m.ArchiveCanceledFmt, state.archiveSourcePath(view, directory, sources)), components.ToastInfo)
+			state.fileOpenNotice(view.detached, state.messages.SFTPCanceled, fmt.Sprintf(m.ArchiveCanceledFmt, state.archiveSourcePath(folder, local, directory, sources)), components.ToastInfo)
 			return
 		}
 		reason := strings.TrimSpace(string(output))
 		switch {
 		case errors.Is(err, fs.ErrExist):
-			reason = fmt.Sprintf(m.ArchiveDestinationExistsFmt, view.displayFilename(view.archiveLocation(directory, target)))
+			reason = fmt.Sprintf(m.ArchiveDestinationExistsFmt, folder.displayFilename(archiveLocation(local, directory, target)))
 		case strings.Contains(reason, archiveMissingTool):
 			_, tool, _ := strings.Cut(reason, archiveMissingTool)
 			tool, _, _ = strings.Cut(tool, "\n")
 			reason = fmt.Sprintf(m.ArchiveToolMissingFmt, strings.TrimSpace(tool))
 		case strings.Contains(reason, archiveExists):
-			reason = fmt.Sprintf(m.ArchiveDestinationExistsFmt, view.displayFilename(view.archiveLocation(directory, target)))
+			reason = fmt.Sprintf(m.ArchiveDestinationExistsFmt, folder.displayFilename(archiveLocation(local, directory, target)))
 		case reason == "":
 			reason = err.Error()
 		}
-		state.fileOpenPathReason(view.detached, title, format, state.archiveSourcePath(view, directory, sources), firstLines(reason, 3), components.ToastError)
+		state.fileOpenPathReason(view.detached, title, format, state.archiveSourcePath(folder, local, directory, sources), firstLines(reason, 3), components.ToastError)
 		return
 	}
 	view.forgetListings()
-	source := state.archiveSourceName(view, sources)
-	view.refreshStatus = fmt.Sprintf(m.ExtractDoneFmt, source, view.displayFilename(target))
+	source := state.archiveSourceName(folder, sources)
+	view.refreshStatus = fmt.Sprintf(m.ExtractDoneFmt, source, folder.displayFilename(target))
 	if compress {
-		view.refreshStatus = fmt.Sprintf(m.CompressDoneFmt, source, view.displayFilename(target))
+		view.refreshStatus = fmt.Sprintf(m.CompressDoneFmt, source, folder.displayFilename(target))
 	}
-	if view.active().path == directory {
-		if view.local {
+	if folder.path == directory {
+		if local {
 			state.listLocal(view, directory)
 		} else {
 			state.listSFTP(view, directory)
