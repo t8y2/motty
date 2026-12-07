@@ -541,6 +541,7 @@ type ToolsMessages struct {
 	ADBDetecting         string
 	ADBNoDevices         string
 	ADBDiscoveryFailed   string
+	ADBConnectFailedFmt  string
 	ADBInvalid           string
 	ADBNotFound          string
 	ADBDeviceMissingFmt  string

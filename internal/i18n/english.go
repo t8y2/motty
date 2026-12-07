@@ -2560,6 +2560,7 @@ var englishTools = ToolsMessages{
 	ADBDetecting:         "Detecting…",
 	ADBNoDevices:         "No ADB devices found. Unlock the device and authorize USB debugging.",
 	ADBDiscoveryFailed:   "Could not find ADB devices. Check that adb works, then try again.",
+	ADBConnectFailedFmt:  "Could not connect to %s. Check that wireless debugging is on and the address and port are right.",
 	ADBInvalid:           "Enter an ADB serial number or host:port without spaces.",
 	ADBNotFound:          "adb was not found. Install Android SDK Platform-Tools and add adb to PATH.",
 	ADBDeviceMissingFmt:  "ADB device %s is not connected. Reconnect it and try again.",

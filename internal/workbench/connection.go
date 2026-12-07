@@ -234,8 +234,9 @@ type Options struct {
 	Keystore vault.Keystore
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
-	// ADBDevices discovers local ADB devices. Nil uses the installed adb.
-	ADBDevices func(context.Context) ([]adb.Device, error)
+	// ADBDevices discovers local ADB devices, connecting the wireless selector
+	// it is given first. Nil uses the installed adb.
+	ADBDevices func(context.Context, string) ([]adb.Device, error)
 	// ADBConn builds the device tab's connection. Nil runs the installed adb.
 	ADBConn func(Host, func()) Connection
 	// LaunchADBMirror opens scrcpy for a device. Nil uses the installed scrcpy.
@@ -489,7 +490,7 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ADBDevices == nil {
 		client := adb.Client{}
-		options.ADBDevices = client.Devices
+		options.ADBDevices = client.Discover
 	}
 	if options.LaunchADBMirror == nil {
 		client := adb.Client{}

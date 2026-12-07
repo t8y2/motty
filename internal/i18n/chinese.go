@@ -2560,6 +2560,7 @@ var chineseTools = ToolsMessages{
 	ADBDetecting:         "检测中…",
 	ADBNoDevices:         "没有发现 ADB 设备。请解锁设备并授权 USB 调试。",
 	ADBDiscoveryFailed:   "无法查找 ADB 设备，请检查 adb 是否可用后重试。",
+	ADBConnectFailedFmt:  "无法连接到 %s。请确认设备已开启无线调试，且地址和端口正确。",
 	ADBInvalid:           "请输入不含空格的 ADB 序列号或 host:port。",
 	ADBNotFound:          "找不到 adb。请安装 Android SDK Platform-Tools，并将 adb 加入 PATH。",
 	ADBDeviceMissingFmt:  "ADB 设备 %s 未连接。请重新连接后重试。",

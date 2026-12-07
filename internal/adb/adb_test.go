@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,67 @@ func TestConnectUsesTheWirelessSelectorAsOneArgument(t *testing.T) {
 	if err := client.Connect(context.Background(), "192.168.1.8:5555"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestDiscoverConnectsAWirelessSelectorBeforeListing(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "connect")
+	t.Setenv("MOTTY_ADB_CONNECT_MARKER", marker)
+	t.Setenv("MOTTY_ADB_HELPER_DEVICES", "List of devices attached\n192.168.1.8:5555 device model:Pixel_8\n")
+	devices, err := (Client{ADB: helperExecutable(t)}).Discover(context.Background(), "192.168.1.8:5555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].Serial != "192.168.1.8:5555" || devices[0].State != "device" {
+		t.Fatalf("devices = %#v", devices)
+	}
+	if got := connectedSelectors(t, marker); !reflect.DeepEqual(got, []string{"192.168.1.8:5555"}) {
+		t.Fatalf("adb connect was asked for %q", got)
+	}
+}
+
+func TestDiscoverLeavesSelectorsADBAlreadyListsAlone(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "connect")
+	t.Setenv("MOTTY_ADB_CONNECT_MARKER", marker)
+	client := Client{ADB: helperExecutable(t)}
+	for _, selector := range []string{"", "R58M123", "adb-R58M123-_adb-tls-connect._tcp", "two devices"} {
+		devices, err := client.Discover(context.Background(), selector)
+		if err != nil {
+			t.Fatalf("Discover(%q) error = %v", selector, err)
+		}
+		if len(devices) != 1 || devices[0].Serial != "R58M123" {
+			t.Fatalf("Discover(%q) devices = %#v", selector, devices)
+		}
+	}
+	if got := connectedSelectors(t, marker); got != nil {
+		t.Fatalf("adb connect ran for selectors adb already lists: %q", got)
+	}
+}
+
+// adb reports a refused connection in its output and, on some versions, still
+// exits 0: the device list is what tells whether the connect took.
+func TestDiscoverReportsAWirelessSelectorThatIsNotInTheList(t *testing.T) {
+	for _, exitStatus := range []string{"0", "1"} {
+		t.Run("connect exits "+exitStatus, func(t *testing.T) {
+			t.Setenv("MOTTY_ADB_CONNECT_EXIT", exitStatus)
+			t.Setenv("MOTTY_ADB_HELPER_DEVICES", "List of devices attached\nR58M123 device model:Test_Phone\n")
+			devices, err := (Client{ADB: helperExecutable(t)}).Discover(context.Background(), "192.168.1.8:5555")
+			if !errors.Is(err, ErrConnectFailed) {
+				t.Fatalf("Discover error = %v, want %v", err, ErrConnectFailed)
+			}
+			if len(devices) != 1 || devices[0].Serial != "R58M123" {
+				t.Fatalf("a failed connect hid the devices adb knows: %#v", devices)
+			}
+		})
+	}
+}
+
+func connectedSelectors(t *testing.T, marker string) []string {
+	t.Helper()
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(data))
 }
 
 func TestScrcpyCommandPassesTheSelectorWithoutAShell(t *testing.T) {
@@ -350,8 +412,23 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MOTTY_ADB_HELPER") == "1" {
 		switch os.Args[1] {
 		case "devices":
+			if output, ok := os.LookupEnv("MOTTY_ADB_HELPER_DEVICES"); ok {
+				os.Stdout.WriteString(output)
+				return
+			}
 			os.Stdout.WriteString("List of devices attached\nR58M123 device model:Test_Phone transport_id:1\n")
 		case "connect":
+			if marker := os.Getenv("MOTTY_ADB_CONNECT_MARKER"); marker != "" {
+				if file, err := os.OpenFile(marker, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					file.WriteString(os.Args[2] + "\n")
+					file.Close()
+				}
+			}
+			if status := os.Getenv("MOTTY_ADB_CONNECT_EXIT"); status != "" {
+				os.Stdout.WriteString("cannot connect to " + os.Args[2] + ": Connection refused\n")
+				code, _ := strconv.Atoi(status)
+				os.Exit(code)
+			}
 			if os.Args[2] != "192.168.1.8:5555" {
 				os.Exit(2)
 			}

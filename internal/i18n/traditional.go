@@ -2560,6 +2560,7 @@ var traditionalTools = ToolsMessages{
 	ADBDetecting:         "檢測中…",
 	ADBNoDevices:         "沒有發現 ADB 裝置。請解鎖裝置並授權 USB 除錯。",
 	ADBDiscoveryFailed:   "無法查詢 ADB 裝置，請檢查 adb 是否可用後重試。",
+	ADBConnectFailedFmt:  "無法連線到 %s。請確認裝置已開啟無線除錯，且位址與連接埠正確。",
 	ADBInvalid:           "請輸入不含空格的 ADB 序列號或 host:port。",
 	ADBNotFound:          "找不到 adb。請安裝 Android SDK Platform-Tools，並將 adb 加入 PATH。",
 	ADBDeviceMissingFmt:  "ADB 裝置 %s 未連線。請重新連線後重試。",
