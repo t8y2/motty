@@ -703,31 +703,31 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 				if ct.Running() {
 					if ui.Button(c, m.RemoteRestart).Outline().Small().Shrink(0).Clicked() {
 						c.After(func() {
-							state.remote.selected = ct.ID
+							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
-							state.clickRemoteTools(hitRemoteRestart)
+							state.clickRemoteRowAction(hitRemoteRestart)
 						})
 					}
 					if ui.Button(c, m.RemoteStop).Outline().Small().Shrink(0).Clicked() {
 						c.After(func() {
-							state.remote.selected = ct.ID
+							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
-							state.clickRemoteTools(hitRemoteStop)
+							state.clickRemoteRowAction(hitRemoteStop)
 						})
 					}
 					if ui.Button(c, m.RemoteEnterShell).Small().Shrink(0).Clicked() {
 						c.After(func() {
-							state.remote.selected = ct.ID
+							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
-							state.clickRemoteTools(hitRemoteShell)
+							state.clickRemoteRowAction(hitRemoteShell)
 						})
 					}
 				} else {
 					if ui.Button(c, m.RemoteStart).Small().Shrink(0).Clicked() {
 						c.After(func() {
-							state.remote.selected = ct.ID
+							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
-							state.clickRemoteTools(hitRemoteStart)
+							state.clickRemoteRowAction(hitRemoteStart)
 						})
 					}
 				}

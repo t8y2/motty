@@ -169,7 +169,7 @@ func (state *State) toggleRemoteRowCheck(key string, kind remoteRowKind) {
 		}
 		return
 	}
-	target := strings.TrimPrefix(key, "compose-child:")
+	target := strings.TrimPrefix(key, composeChildRowPrefix)
 	if view.checkedKeys[target] {
 		delete(view.checkedKeys, target)
 	} else {
