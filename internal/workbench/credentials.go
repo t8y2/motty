@@ -453,9 +453,25 @@ func (state *State) paintHostPasswordWithCredential(canvas *gfx.Canvas, content 
 	if !state.hostTakesCredential() {
 		focused := canvas.Focused() == hitDialogPassword
 		value := editor.password.String()
+		selection := editor.password.Selection()
+		// A click on the field that already has the keyboard starts its caret lit,
+		// as ui.Field does for every other field in the form.
+		if !focused || canvas.Clicked(hitDialogPassword) && canvas.Pressed() == hitDialogPassword {
+			editor.passwordBlink.Rest()
+		}
+		compositionStart, compositionEnd := 0, 0
+		if marked, ok := editor.password.Composition(); ok {
+			compositionStart = editor.password.ByteOffset(marked.Start)
+			compositionEnd = editor.password.ByteOffset(marked.End)
+		}
 		state.paintSecretInputSlots(canvas, content, components.InputSnapshot{
 			ID: hitDialogPassword, Label: title, Value: value, Placeholder: placeholder, Secure: true,
-			Focused: focused, PlatformEditing: focused && value != "",
+			Focused: focused, ShowCaret: focused && selection.Start == selection.End,
+			Caret:            editor.password.ByteOffset(editor.password.Caret()),
+			SelectionStart:   editor.password.ByteOffset(selection.Start),
+			SelectionEnd:     editor.password.ByteOffset(selection.End),
+			CompositionStart: compositionStart, CompositionEnd: compositionEnd,
+			Blink: &editor.passwordBlink,
 		}, arrow, true)
 		return
 	}

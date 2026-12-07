@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/charset"
@@ -35,7 +36,8 @@ type hostEditor struct {
 	// password is the value shown in this dialog: what was typed, or the saved one
 	// read back from the vault. It is never copied into Host; a successful submit
 	// stores it separately.
-	password text.Editor
+	password      text.Editor
+	passwordBlink components.CaretBlink
 	// passphrase unlocks the private key the host is pinned to; it is kept in
 	// the vault under the key, never in the host.
 	passphrase text.Editor
@@ -496,6 +498,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.address = text.Editor{}
 	editor.user = text.Editor{}
 	editor.password, editor.passphrase, editor.passphraseFor, editor.passwordSaved = text.Editor{}, text.Editor{}, "", false
+	editor.passwordBlink.Rest()
 	editor.keyLostError = ""
 	editor.group = text.Editor{}
 	editor.tags = text.Editor{}
@@ -748,6 +751,7 @@ func (editor *hostEditor) reset() {
 	editor.address = text.Editor{}
 	editor.user = text.Editor{}
 	editor.password, editor.passphrase, editor.passphraseFor, editor.passwordSaved = text.Editor{}, text.Editor{}, "", false
+	editor.passwordBlink.Rest()
 	editor.keyLostError = ""
 	editor.group = text.Editor{}
 	editor.tags = text.Editor{}
@@ -872,6 +876,7 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
+	editor.passwordBlink.Rest()
 	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
 	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}
