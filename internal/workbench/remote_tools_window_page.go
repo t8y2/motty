@@ -76,9 +76,8 @@ func (w *remoteToolsWindow) declareWindow(c ui.C) {
 		w.declareTitlebar(c)
 		ui.Container(c).Grow(1).Shrink(1).PadSides(0, remoteToolsContentPad, remoteToolsContentPad, remoteToolsContentPad).Children(func() {
 			tab := w.declareToolbar(c)
-			w.declareSearch(c)
 			w.declareTable(c, tab)
-			w.declareStatus(c, tab)
+			w.ui.declareRemoteToolsStatus(c, tab)
 			w.declareActions(c)
 		})
 		// Dialogs are overlays of this page: they take no room in the column.
@@ -93,21 +92,20 @@ func (w *remoteToolsWindow) declareTitlebar(c ui.C) {
 	declareWindowTitlebar(c, w.ui.pal, w.ui.messages.Tools.RemoteTitle, w.session.Title+" · "+w.session.Address)
 }
 
-// declareToolbar declares the tab choice, the refresh controls and the sudo
-// switch, on one line once the content is wide enough for them and with the
-// controls on a line of their own under the tabs otherwise. It returns the tab
-// the paint started with: the choice writes a new tab while it is declared, and
-// the body laid out from the old one is what the rest of this paint shows.
+// declareToolbar declares the tab strip, the search field, the refresh
+// controls and the sudo switch, on one line once the content is wide enough
+// for all of them and with the field and the controls on a line of their own
+// under the tabs otherwise. It returns the tab the paint started with: the
+// strip writes a new tab while it is declared, and the body laid out from the
+// old one is what the rest of this paint shows.
 func (w *remoteToolsWindow) declareToolbar(c ui.C) remoteTab {
-	view := &w.ui.remote
-	tab := view.tab
+	tab := w.ui.remote.tab
 	ui.Column(c).Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(remoteToolsToolbarGap) }).Children(func() {
 		ui.Row(c).Height(remoteToolbarHeight).Grow(1).Shrink(1).Children(func() {
-			if ui.Choice(c, &view.tab, remoteTabChoices[:], w.ui.remoteTabLabel).Width(600).Shrink(1).FillHeight().Changed() {
-				w.ui.applyRemoteTab()
-			}
+			w.ui.declareRemoteTabStrip(c, tab, w.ui.remoteTabLabel)
 		})
-		ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Children(func() {
+		ui.Row(c).Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(remoteToolsToolbarGap).Children(func() {
+			w.ui.declareRemoteToolsSearch(c)
 			ui.Spacer(c)
 			w.declareRefreshControls(c)
 			w.declareSudo(c)
@@ -138,34 +136,6 @@ func (w *remoteToolsWindow) declareSudo(c ui.C) {
 	}
 }
 
-func (w *remoteToolsWindow) declareSearch(c ui.C) {
-	m, pal, view := w.ui.messages.Tools, w.ui.pal, &w.ui.remote
-	search := &view.searches[view.tab]
-	if !search.fieldBound {
-		search.field.Bind(search.queryEditor())
-		search.fieldBound = true
-	}
-	query := search.queryEditor().String()
-	ui.Column(c).Height(remoteSearchHeight).Shrink(0).MarginSides(8, 0, 0, 0).Children(func() {
-		field := ui.TextField(c, &search.field, m.RemoteSearch, m.RemoteSearchPlaceholder, ui.WithID(hitRemoteSearch)).
-			Height(32).FillWidth().Shrink(0).Icon(lucideIcons[iconSearch]).NavigationKeys()
-		if query != "" {
-			field = field.Action(lucideIcons[iconClose], m.RemoteSearchClear)
-		}
-		if field.Changed() {
-			view.resetScroll = true
-			w.ui.rebuildRemoteRows()
-		}
-		if field.ActionClicked() {
-			w.ui.clearRemoteSearch()
-		}
-		summary := view.searchSummary
-		ui.Text(c, summary).FontSize(w.ui.Theme().Metrics.FontSizeS).Color(pal.muted).
-			Height(20).MarginTop(4).Ellipsis().
-			HitWith(hitRemoteSearchScope, summary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: summary})
-	})
-}
-
 // declareTable declares the table the current tab lists. The header is a page
 // row of sortable cells and the rows are a page List: the list takes the row
 // selection, the wheel and the row's context menu, and paints only the rows on
@@ -174,31 +144,6 @@ func (w *remoteToolsWindow) declareTable(c ui.C, tab remoteTab) {
 	w.menuCtx = c
 	fallback := w.ui.viewport.Width - 2*remoteToolsContentPad - remoteToolsTableMargin - 2
 	w.ui.declareRemoteToolsTable(c, tab, fallback)
-}
-
-func (w *remoteToolsWindow) declareStatus(c ui.C, tab remoteTab) {
-	pal, view := w.ui.pal, &w.ui.remote
-	status := view.status
-	missingDocker := view.noDocker && tab != remoteProcesses && view.collectedAt.IsZero()
-	if view.loading && len(view.rows) == 0 && !missingDocker {
-		status = ""
-	}
-	if missingDocker && !view.loading || w.ui.remoteStatusInPlaceholder(tab) {
-		status = ""
-	}
-	color := pal.muted
-	if view.failed {
-		color = pal.danger
-	}
-	ui.Row(c).Height(remoteToolsStatusHeight).Shrink(0).Items(ui.Center).MarginSides(6, 0, 0, 0).Children(func() {
-		ui.Text(c, status).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).
-			Height(24).Ellipsis().Grow(1)
-		if view.snapshotStatus != "" {
-			ui.Text(c, view.snapshotStatus).FontSize(w.ui.Theme().Metrics.FontSizeS).Weight(gfx.WeightMedium).
-				Color(pal.muted).Width(360).Height(24).Shrink(1).Ellipsis().
-				HitWith(hitRemoteSnapshotStatus, view.snapshotStatus, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
-		}
-	})
 }
 
 // declareActions declares the footer's action buttons, wrapped into as many rows

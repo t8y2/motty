@@ -208,7 +208,14 @@ type Config struct {
 // Provider streams model output and lists models.
 type Provider interface {
 	Stream(ctx context.Context, req Request) (<-chan Event, error)
-	Models(ctx context.Context) ([]string, error)
+	Models(ctx context.Context) ([]ModelInfo, error)
+}
+
+// ModelInfo identifies a selectable model.
+type ModelInfo struct {
+	ID string
+	// DisplayName is empty when the provider supplies no label. The UI falls back to ID.
+	DisplayName string
 }
 
 // HTTPError is returned for a non-2xx response. Body is a bounded,
@@ -422,16 +429,17 @@ func (i Image) dataURL() string {
 	return "data:" + i.MediaType + ";base64," + base64.StdEncoding.EncodeToString(i.Data)
 }
 
-func sortedUnique(ids []string) []string {
+// sortedModels converts IDs into a sorted catalog without empty or duplicate IDs.
+func sortedModels(ids []string) []ModelInfo {
 	sort.Strings(ids)
-	out := ids[:0]
+	models := make([]ModelInfo, 0, len(ids))
 	for i, s := range ids {
 		if s == "" || (i > 0 && s == ids[i-1]) {
 			continue
 		}
-		out = append(out, s)
+		models = append(models, ModelInfo{ID: s})
 	}
-	return out
+	return models
 }
 
 // errorMessage extracts a message from an "error" JSON value, which may be an

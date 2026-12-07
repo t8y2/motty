@@ -1,0 +1,12 @@
+# Pressing a tab and dragging it must not move the window.
+place 200 100 2000 1300
+focus
+sleep 1500
+newlocal
+sleep 800
+newlocal
+sleep 800
+rect
+dragw 230 18 260 90
+rect
+shot tab-drag-window

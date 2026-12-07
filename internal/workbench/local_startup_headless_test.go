@@ -29,7 +29,7 @@ func TestLocalTerminalWaitsForRealShellOutput(test *testing.T) {
 	options := testOptions(test)
 	options.Invalidate = invalidator.Invalidate
 	state := newTestState(test, options)
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	local := &state.sessions[0]
 	deadline := time.Now().Add(3 * time.Second)
 	for {

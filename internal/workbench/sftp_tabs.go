@@ -471,6 +471,7 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 	if s := &w.ui.panes[sideIndex(!firstLocal)]; s.list.Valid() {
 		w.paintPaneDetails(canvas, s, !firstLocal)
 	}
+	w.paintPaneHeaderOverlays(canvas, false)
 	w.paintQueue(canvas, w.ui.queue, bounds)
 	if w.drag.active {
 		w.paintDrag(canvas)

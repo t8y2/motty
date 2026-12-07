@@ -121,7 +121,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSaveOutput, icon: iconSave, hint: state.messages.Tools.MenuSaveOutput, style: iconButtonQuiet})
 	tools = append(tools, barTool{
 		id:       hitTerminalEncoding,
-		icon:     iconGlobe,
+		icon:     iconTerminalEncoding,
 		hint:     state.encodingToolHint(session),
 		disabled: !state.sessionSupportsEncoding(session),
 		style:    iconButtonQuiet,
@@ -173,7 +173,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	// The value is formatted by the badge's own paint, not here: this list is
 	// rebuilt several times per frame.
 	if state.latencyAvailable(session) {
-		ordered = append(ordered, barTool{id: hitToolbarLatency, icon: iconActivity})
+		ordered = append(ordered, barTool{id: hitToolbarLatency, icon: iconLatency})
 	}
 	return ordered
 }
@@ -474,7 +474,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
-	predictionText, predictionRuns, predictionCells, predicting := t.prediction.overlay(state.now())
+	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -515,7 +515,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
 	// The strip is empty on the alternate screen, whose program owns the grid.
-	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen() && t.sync == nil
+	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen()
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
@@ -534,38 +534,66 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
 	t.prepareLogicalLines()
-	if gutterShown {
+	if gutterShown && t.sync == nil {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
-		// see paintGutter.
-		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(t.gutterNumbers, t.gutterHeads)
+		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
+		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(
+			t.gutterNumbers[:cap(t.gutterNumbers)],
+			t.gutterHeads[:cap(t.gutterHeads)],
+		)
 	}
 	if cap(t.rowIDs) < rows {
 		t.rowIDs = make([]uint64, rows)
 	} else {
 		t.rowIDs = t.rowIDs[:rows]
 	}
-	firstFindMatch := 0
+	firstMatch := 0
 	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
 	}
+	selectionMatches := terminalSelectionMatches(t)
+	selectionBackground := withAlpha(pal.termFG, 0.25)
+	var predictedRow *rowEntry
+	if predicting && cursor.Y < rows {
+		cursorCol := -1
+		if block {
+			cursorCol = caretX
+		}
+		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+	}
+	lastGutterRow := min(cursor.Y, rows-1)
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
 		}
 		line := t.presentedRow(row)
+		if gutterShown && row > lastGutterRow && rowHasGutterContent(line) {
+			lastGutterRow = row
+		}
 		t.rowIDs[row] = line.ID
-		entry := t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+		var entry *rowEntry
+		if predictedRow != nil && row == cursor.Y {
+			entry = predictedRow
+		} else {
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+		}
 		y := geometry.top + float32(row)*cellHeight
 		for _, span := range entry.spans {
-			from := snap(geometry.left + float32(span.from)*cellWidth)
-			to := snap(geometry.left + float32(span.to)*cellWidth)
+			// Viva snaps each rectangle to the device pixel grid (Fill), the
+			// same edge the cell glyphs and runs are placed on. Rounding to a
+			// half point here first makes the two disagree at fractional scales.
+			from := geometry.left + float32(span.from)*cellWidth
+			to := geometry.left + float32(span.to)*cellWidth
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
 		if finding {
-			firstFindMatch = state.paintTerminalFindMatches(canvas, &t.find, geometry, row, t.screen.ViewLine(row), firstFindMatch, findInk, findBackground)
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.screen.ViewLine(row), firstMatch, findInk, findBackground, cellSpan{})
+		} else if len(selectionMatches) > 0 {
+			from, to, _ := t.selection.span(t.screen.LineNumber(row), line, cols)
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.screen.ViewLine(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
@@ -576,21 +604,23 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		edge := geometry.left - gutterRuleGap/2
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
-	firstFindMatch = 0
+	firstMatch = 0
 	for row := 0; row < rows; row++ {
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
 		}
-		entry := t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
-		y := geometry.top + float32(row)*cellHeight
-		if from, to, selected := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols); selected {
-			left := snap(geometry.left + float32(from)*cellWidth)
-			right := snap(geometry.left + float32(to)*cellWidth)
-			canvas.Fill(gfx.Rect{X: left, Y: y, Width: right - left, Height: cellHeight}, withAlpha(pal.termFG, 0.25))
+		var entry *rowEntry
+		if predictedRow != nil && row == cursor.Y {
+			entry = predictedRow
+		} else {
+			entry = t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
-		if gutterShown && row <= cursor.Y {
-			// Rows below the cursor have not been written yet.
+		y := geometry.top + float32(row)*cellHeight
+		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
+			canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
+		}
+		if gutterShown && row <= lastGutterRow {
 			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
@@ -608,7 +638,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstFindMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstFindMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -626,20 +656,6 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		state.paintTerminalImages(canvas, t, geometry, false, t.rowIDs)
 	}
 	t.cache.end(rows)
-	if predicting && cursor.Y < rows {
-		// Typed text the server has not echoed yet, drawn at once over the cursor
-		// cell and the cells after it in the terminal's own color, so the echo
-		// that replaces it changes nothing a reader could see. The block cursor
-		// stays visible past the text. It never enters the terminal's own buffer.
-		x := geometry.left + float32(cursor.X)*cellWidth
-		y := geometry.top + float32(cursor.Y)*cellHeight
-		width := float32(predictionCells) * cellWidth
-		canvas.Fill(gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}, pal.terminal)
-		for index := range predictionRuns {
-			predictionRuns[index].Color = pal.termFG
-		}
-		canvas.LabelRuns(predictionText, gfx.Rect{X: x, Y: y, Width: width, Height: cellHeight}, style, cellWidth, predictionRuns)
-	}
 
 	if cursor.Visible && cursor.Y < rows {
 		cursorColor := pal.cursor
@@ -689,6 +705,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if declareHit {
 		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
+			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {
@@ -742,6 +759,9 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			X:     geometry.left + float32(placement.Column)*state.cellWidth,
 			Y:     geometry.top + float32(row)*state.cellHeight,
 			Width: width, Height: height,
+		}
+		if bounds.Y+bounds.Height <= geometry.top || bounds.Y >= geometry.area.Y+geometry.area.Height {
+			continue
 		}
 		canvas.DrawBitmapRegion(gfx.Bitmap{
 			Pix: placement.Image.Pix, Width: placement.Image.Width, Height: placement.Image.Height,

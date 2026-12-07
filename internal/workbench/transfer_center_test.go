@@ -452,6 +452,27 @@ func TestTransferCenterHidingAndNavigatingDoesNotCancelACopy(t *testing.T) {
 	}
 }
 
+func TestTransferHistoryKeepsWorkThatCanStillContinue(t *testing.T) {
+	state := &State{}
+	entries := make([]transferEntry, maxTransferHistory+2)
+	for index := range entries {
+		entries[index] = transferEntry{id: index + 1, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferCompleted}}
+	}
+	entries[0].snapshot.State = sftpclient.TransferInterrupted
+	entries[1].snapshot.State = sftpclient.TransferFailed
+	entries[1].conflict = true
+	state.transfers.entries = entries
+
+	state.trimTransferHistory()
+	kept := state.transfers.entries
+	if len(kept) != maxTransferHistory {
+		t.Fatalf("history kept %d entries, want %d", len(kept), maxTransferHistory)
+	}
+	if kept[0].id != 1 || kept[1].id != 2 {
+		t.Fatalf("first IDs = %d, %d, want 1, 2", kept[0].id, kept[1].id)
+	}
+}
+
 func TestTransferCenterWorkerIDsAreScopedAndRemovalDoesNotReappear(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files

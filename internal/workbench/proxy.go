@@ -189,6 +189,11 @@ type proxyEditor struct {
 	// targetChoices and jumpChoices are the choices the comboboxes offer,
 	// rebuilt when the dialog is declared.
 	targetChoices, jumpChoices []uint32
+	// takenTargets is the set of hosts another route already reaches, which the
+	// target picker does not offer. It is built once for the dialog, which the
+	// picker asks for every host in every paint, and refreshProxies clears it
+	// when a route changes behind the dialog.
+	takenTargets map[uint32]bool
 	// focusTarget asks the next declaration to put the keyboard in the target
 	// combobox, as the hand-painted dialog did when it opened.
 	focusTarget bool
@@ -249,13 +254,32 @@ func (editor *proxyEditor) syncChoices() {
 	editor.targetChoice, editor.jumpChoice = editor.targetID, editor.jumpID
 }
 
+// takenProxyTargets is the set of hosts a route other than the one the dialog
+// edits already reaches. A route takes one target, so the target picker offers
+// none of them. The picker asks for every host in every paint, so the set is
+// built once for the dialog rather than searched route by route for each host;
+// refreshProxies clears it so a route changed behind the dialog is still seen.
+func (state *State) takenProxyTargets() map[uint32]bool {
+	editor := &state.proxyEditor
+	if editor.takenTargets == nil {
+		editor.takenTargets = make(map[uint32]bool, len(state.proxies))
+		for _, route := range state.proxies {
+			if route.ID != editor.routeID {
+				editor.takenTargets[route.TargetID] = true
+			}
+		}
+	}
+	return editor.takenTargets
+}
+
 // proxyTargetChoices are the hosts a route can reach: route targets that no
 // other route has taken.
 func (state *State) proxyTargetChoices() []uint32 {
 	editor := &state.proxyEditor
 	choices := editor.targetChoices[:0]
+	taken := state.takenProxyTargets()
 	for _, host := range state.hosts {
-		if host.isRouteTarget() && !state.proxyTargetConfiguredExcluding(host.ID, editor.routeID) {
+		if host.isRouteTarget() && !taken[host.ID] {
 			choices = append(choices, host.ID)
 		}
 	}
@@ -283,6 +307,21 @@ func (state *State) hostPickerName(id uint32) string {
 		return host.Label
 	}
 	return ""
+}
+
+// hostPickerOption describes a host combobox choice. The muted detail carries
+// the group and the address, so hosts that share a name stay distinguishable in
+// the list and in the closed field, and a search by either finds the host.
+func (state *State) hostPickerOption(id uint32) ui.ComboboxOption {
+	host, ok := state.hostByID(id)
+	if !ok {
+		return ui.ComboboxOption{}
+	}
+	detail := host.Address
+	if group := strings.TrimSpace(host.Group); group != "" {
+		detail = group + " · " + detail
+	}
+	return ui.ComboboxOption{Label: host.Label, Detail: detail}
 }
 
 func (editor *proxyEditor) relayCommand() string {
@@ -537,19 +576,6 @@ func (state *State) clickProxies(id gfx.ID) {
 	if state.activeSection != sectionProxies {
 		return
 	}
-	// 二次确认弹窗的处理
-	if state.modal == modalProxyDeleteConfirm {
-		switch id {
-		case hitProxyDeleteConfirmSubmit:
-			state.removeProxyByID(state.proxyPendingDeleteID)
-			state.modal = modalNone
-			state.proxyPendingDeleteID = 0
-		case hitProxyDeleteConfirmClose, hitProxyDeleteConfirmCancel:
-			state.modal = modalNone
-			state.proxyPendingDeleteID = 0
-		}
-		return
-	}
 	if state.modal == modalProxyBatchDeleteConfirm {
 		switch id {
 		case hitProxyBatchDeleteConfirmSubmit:
@@ -617,7 +643,7 @@ func (state *State) clickProxies(id gfx.ID) {
 		}
 	case id.Scope() == hitProxyRowDeleteList:
 		if index, ok := id.In(hitProxyRowDeleteList); ok {
-			state.openProxyDeleteConfirm(uint32(index))
+			state.openProxyDeleteConfirm(uint32(index), false)
 		}
 	case id.Scope() == hitProxyHubTabList:
 		if index, ok := id.In(hitProxyHubTabList); ok {
@@ -706,12 +732,37 @@ func (state *State) toggleSelectedProxy() {
 }
 
 // openProxyDeleteConfirm 打开单条路由删除确认弹窗
-func (state *State) openProxyDeleteConfirm(routeID uint32) {
+func (state *State) openProxyDeleteConfirm(routeID uint32, fromHostForm bool) {
 	if _, ok := state.proxyByID(routeID); !ok {
 		return
 	}
 	state.proxyPendingDeleteID = routeID
+	state.proxyDeleteFromForm = fromHostForm
 	state.modal = modalProxyDeleteConfirm
+}
+
+func (state *State) clickProxyDeleteConfirm(id gfx.ID) {
+	switch id {
+	case hitProxyDeleteConfirmSubmit:
+		state.removeProxyByID(state.proxyPendingDeleteID)
+		state.closeProxyDeleteConfirm(true)
+	case hitProxyDeleteConfirmClose, hitProxyDeleteConfirmCancel:
+		state.closeProxyDeleteConfirm(false)
+	}
+}
+
+func (state *State) closeProxyDeleteConfirm(removed bool) {
+	fromHostForm := state.proxyDeleteFromForm
+	state.proxyPendingDeleteID = 0
+	state.proxyDeleteFromForm = false
+	state.modal = modalNone
+	if fromHostForm {
+		if removed {
+			state.closeProxyDialog()
+		} else {
+			state.modal = modalNewProxy
+		}
+	}
 }
 
 // openProxyBatchDeleteConfirm 打开批量删除确认弹窗
@@ -899,6 +950,9 @@ func (state *State) refreshProxy(route *proxyRecord) {
 }
 
 func (state *State) refreshProxies() {
+	// The routes changed, so what the open dialog's target picker must not offer
+	// is new: let its next paint build the set again.
+	state.proxyEditor.takenTargets = nil
 	for index := range state.proxies {
 		state.refreshProxy(&state.proxies[index])
 	}

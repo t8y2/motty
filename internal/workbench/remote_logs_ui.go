@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"motty/internal/highlight"
 	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 	layoutcore "motty/internal/workspace"
@@ -72,7 +73,7 @@ func (state *State) serverLogsRailTool(session *Session, active bool) (barTool, 
 }
 
 func (session *Session) remoteLogHost() bool {
-	return session.HostID != 0 && session.host.isSSH() && !session.host.mosh() && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows
+	return session.HostID != 0 && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows
 }
 
 func (state *State) clickRemoteLogs(id gfx.ID) bool {
@@ -537,6 +538,8 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 	}
 	d.Canvas.Clip(box)
 	drawn := 0
+	var lastLine int32 = -1
+	var marks []highlight.Color
 	// One row past the viewport paints a partially scrolled row; the clip trims it.
 	for row := start; row < view.outputRows() && drawn <= visibleRows; row++ {
 		item := view.rows[row]
@@ -548,14 +551,25 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 			numberStyle.Color = p.muted
 			d.Canvas.LabelAligned(strconv.FormatInt(view.snapshot.first+int64(item.line)+1, 10), number, numberStyle, gfx.AlignRight)
 		}
-		style.Color = p.termFG
-		switch {
-		case strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL"):
-			style.Color = p.danger
-		case strings.Contains(line, "WARN"):
-			style.Color = p.warning
+		if item.line != lastLine {
+			lastLine = item.line
+			// The terminal's rules color the words they match; the rest of the
+			// line keeps its severity color.
+			marks = view.lineKeywords(state.highlights, line, row, visibleRows+1)
+			style.Color = p.termFG
+			switch {
+			case strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL"):
+				style.Color = p.danger
+			case strings.Contains(line, "WARN"):
+				style.Color = p.warning
+			}
 		}
-		d.Canvas.Label(line[item.start:item.end], gfx.Rect{X: box.X + remoteLogTextLeft, Y: y, Width: max(0, box.Width-remoteLogTextInset), Height: remoteLogRowHeight}, style)
+		bounds := gfx.Rect{X: box.X + remoteLogTextLeft, Y: y, Width: max(0, box.Width-remoteLogTextInset), Height: remoteLogRowHeight}
+		if marks == nil {
+			d.Canvas.Label(line[item.start:item.end], bounds, style)
+		} else {
+			state.drawLogKeywords(d.Canvas, bounds, style, line[item.start:item.end], marks[item.start:item.end], cellWidth)
+		}
 		drawn++
 	}
 	// The selection paints over the text as the assistant's does: a quarter of
@@ -585,6 +599,72 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 		}
 		style.Color = p.muted
 		d.Canvas.LabelCenter(label, box, style)
+	}
+}
+
+// Match the original line so patterns, including anchors, see through display
+// wraps. Only the lines on screen need a cache, independent of the tail's age.
+func (view *remoteLogView) lineKeywords(rules *highlight.Set, line string, row, visible int) []highlight.Color {
+	if rules != view.keywordRules {
+		view.keywordRules, view.keywordLines = rules, nil
+	}
+	if rules.Empty() {
+		return nil
+	}
+	if len(view.keywordLines) < visible {
+		view.keywordLines = slices.Grow(view.keywordLines, visible-len(view.keywordLines))[:visible]
+	}
+	entry := &view.keywordLines[row%len(view.keywordLines)]
+	if entry.line != line {
+		entry.line = line
+		marks := markBuffer(&entry.marks, len(line))
+		entry.matched = rules.Mark([]byte(line), marks)
+		if entry.matched {
+			// A combining mark and its base paint as one glyph. Like the
+			// terminal cell, the cluster takes its last matched byte's color.
+			for start, end := 0, 0; start < len(line); start = end {
+				end = text.NextGraphemeBoundary(line, start)
+				for i := start + 1; i < end; i++ {
+					if marks[i] != highlight.None {
+						marks[start] = marks[i]
+					}
+				}
+				for i := start + 1; i < end; i++ {
+					marks[i] = marks[start]
+				}
+			}
+		}
+	}
+	if !entry.matched {
+		return nil
+	}
+	return entry.marks
+}
+
+func (state *State) drawLogKeywords(canvas *gfx.Canvas, bounds gfx.Rect, style gfx.TextStyle, row string, marks []highlight.Color, cellWidth float32) {
+	if cellWidth <= 0 || bounds.Width <= 0 {
+		return
+	}
+	base := style.Color
+	for start := 0; start < len(row) && bounds.Width > 0; {
+		color := marks[start]
+		end, cells := start, 0
+		// An unwrapped row can be far wider than the viewport. Include a
+		// partially visible grapheme, then stop before scanning the rest.
+		for end < len(row) && marks[end] == color && float32(cells)*cellWidth < bounds.Width {
+			next := text.NextGraphemeBoundary(row, end)
+			cells += remoteLogCells(row[end:next])
+			end = next
+		}
+		style.Color = base
+		if color != highlight.None {
+			style.Color = state.ruleColor(color)
+		}
+		canvas.Label(row[start:end], bounds, style)
+		width := float32(cells) * cellWidth
+		bounds.X += width
+		bounds.Width -= width
+		start = end
 	}
 }
 
@@ -692,6 +772,7 @@ func remoteLogCells(value string) int {
 // resetOutput drops the rows, wrap and selection of the previous stream.
 func (view *remoteLogView) resetOutput() {
 	view.snapshot = remoteLogSnapshot{}
+	view.keywordLines = nil
 	view.rows, view.rowsReady, view.rowsRevision, view.rowsQuery, view.rowsCols = view.rows[:0], false, 0, "", 0
 	view.lineStarts = view.lineStarts[:0]
 	view.plainStart, view.plainEnd = 0, 0

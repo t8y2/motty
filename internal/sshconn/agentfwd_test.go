@@ -60,17 +60,35 @@ func startAgent(t *testing.T, comment string) (string, ssh.PublicKey) {
 // accepted.
 func startAgentServer(t *testing.T, comment string) *testAgent {
 	t.Helper()
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return runAgentServer(t, comment, true)
+}
+
+// startEmptyAgent is an agent that answered and holds no keys, the state of a
+// password manager whose vault is locked.
+func startEmptyAgent(t *testing.T) *testAgent {
+	t.Helper()
+	return runAgentServer(t, "", false)
+}
+
+// runAgentServer runs the reference x/crypto keyring on a unix socket, holding
+// one ed25519 key with the given comment unless withKey is false.
+func runAgentServer(t *testing.T, comment string, withKey bool) *testAgent {
+	t.Helper()
 	keyring := agent.NewKeyring()
-	if err := keyring.Add(agent.AddedKey{PrivateKey: private, Comment: comment}); err != nil {
-		t.Fatal(err)
+	var public ssh.PublicKey
+	if withKey {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := keyring.Add(agent.AddedKey{PrivateKey: private, Comment: comment}); err != nil {
+			t.Fatal(err)
+		}
+		public = signer.PublicKey()
 	}
 	dir, err := os.MkdirTemp("", "motty-agent-")
 	if err != nil {
@@ -86,7 +104,7 @@ func startAgentServer(t *testing.T, comment string) *testAgent {
 		listener.Close()
 		os.RemoveAll(dir)
 	})
-	local := &testAgent{path: path, public: signer.PublicKey()}
+	local := &testAgent{path: path, public: public}
 	go func() {
 		for {
 			connection, err := listener.Accept()

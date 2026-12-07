@@ -1,10 +1,14 @@
 package workbench
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -333,7 +337,7 @@ func TestFilesSettingsApplyToTheWorkerAndAreSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	if saved.SFTPParallel != 4 || saved.SFTPKeepTimes != "off" || saved.SFTPFollow != "" ||
-		saved.SFTPColumns != "name:1,size:0,modified:1" || saved.SFTPDownloadDirectory != downloadDirectory {
+		saved.SFTPColumns != "name:1,size:0,modified:1,owner:0,group:0,permissions:0" || saved.SFTPDownloadDirectory != downloadDirectory {
 		t.Fatalf("saved = %d %q %q %q %q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow, saved.SFTPColumns, saved.SFTPDownloadDirectory)
 	}
 	restarted := newTestState(t, state.options)
@@ -366,7 +370,7 @@ func TestSFTPColumnSettingsReorderFromTheKeyboardAndSave(t *testing.T) {
 	if !result.Handled || result.Focus != row.ID {
 		t.Fatalf("keyboard move = %+v", result)
 	}
-	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1"; got != want {
+	if got, want := state.sftpColumns.String(), "name:1,modified:1,size:1,owner:0,group:0,permissions:0"; got != want {
 		t.Fatalf("column order = %q, want %q", got, want)
 	}
 	saved, _, err := loadState(state.options.StatePath)
@@ -476,5 +480,166 @@ func TestTheSelectedItemsDetailsNameItsOwnerAndLinkTarget(t *testing.T) {
 	link := state.sftpDetails(sftpclient.Entry{Name: "l", Mode: os.ModeSymlink | 0o777, LinkTarget: "gone", LinkBroken: true})
 	if !strings.Contains(link, "→ gone") || !strings.Contains(link, state.messages.Tools.LinkBroken) {
 		t.Errorf("link details = %q", link)
+	}
+}
+
+func TestExtractCurrentCommandQuotesAndRunsInCurrentDirectory(t *testing.T) {
+	command := extractCurrentCommand(archiveZip, "/srv/it's here/a b.zip", "/srv/it's here")
+	for _, want := range []string{`'/srv/it'\''s here/a b.zip'`, `cd -- '/srv/it'\''s here'`, "unzip -q -n --", "LC_ALL="} {
+		if !strings.Contains(command, want) {
+			t.Errorf("command %q lacks %q", command, want)
+		}
+	}
+	for _, unwanted := range []string{archiveExists, "mkdir --", "rmdir --"} {
+		if strings.Contains(command, unwanted) {
+			t.Errorf("direct extract command %q unexpectedly contains %q", command, unwanted)
+		}
+	}
+	if got := extractCurrentCommand(archiveTar, "/x/y.tar.gz", "/x"); !strings.Contains(got, "cd -- '/x' || exit; tar -xf '/x/y.tar.gz'") {
+		t.Errorf("tar direct command = %q", got)
+	}
+	if extractCurrentCommand(archiveNone, "/x", "/y") != "" {
+		t.Error("a command for something that is not an archive")
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		return
+	}
+	if _, err := exec.LookPath("tar"); err != nil {
+		return
+	}
+	dir := t.TempDir()
+	archivePath := filepath.Join(dir, "bundle.tar.gz")
+	file, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	payload := []byte("direct extract body\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "inside.txt", Mode: 0o644, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := exec.Command("sh", "-c", extractCurrentCommand(archiveTar, archivePath, dir)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("direct tar extract failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "inside.txt"))
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("extracted file = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bundle")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected wrapper directory created: %v", err)
+	}
+
+	badPath := filepath.Join(dir, "bad.tar.gz")
+	if err := os.WriteFile(badPath, []byte("not-a-tar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("sh", "-c", extractCurrentCommand(archiveTar, badPath, dir)).Run(); err == nil {
+		t.Fatal("corrupt archive unexpectedly succeeded")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("target directory was removed after failed extract: %v", err)
+	}
+}
+
+func TestExtractingIntoCurrentDirectoryThroughDialogOption(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	view := session.files
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{name: "pack.zip", size: 10, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+	remote.files["/home/test/pack.zip"] = []byte("zip bytes")
+	remote.mu.Unlock()
+	state.Click(hitSFTPRefresh)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 3 })
+
+	var ran string
+	fake.mu.Lock()
+	fake.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		ran = command
+		remote.mu.Lock()
+		remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{name: "extracted.txt", size: 4, mode: 0o644, when: time.Unix(1_700_000_400, 0)})
+		remote.mu.Unlock()
+		return []byte("done"), nil
+	}
+	fake.mu.Unlock()
+
+	clickSFTPRow(t, state, view, "pack.zip")
+	state.Click(hitSFTPExtract)
+	if view.dialog != sftpDialogExtract || view.extractIntoCurrent || view.dialogEditor.String() != "pack" {
+		t.Fatalf("dialog=%d direct=%t folder=%q", view.dialog, view.extractIntoCurrent, view.dialogEditor.String())
+	}
+
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	directHit, ok := hitByID(&canvas, hitSFTPExtractDirect)
+	if !ok || directHit.Checked {
+		t.Fatalf("direct extract checkbox = %+v, ok=%t", directHit, ok)
+	}
+
+	// Clearing the folder name while unchecked keeps validation intact.
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(&view.dialogEditor)
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextDeleteBackward}.Apply(&view.dialogEditor)
+	state.Click(hitSFTPDialogSubmit)
+	if view.dialog != sftpDialogExtract || view.dialogError != state.messages.Tools.ExtractErrorFolder {
+		t.Fatalf("empty folder error = %q, dialog=%d", view.dialogError, view.dialog)
+	}
+
+	driver := modalEventDriver(t, state)
+	clickPaintedHit(t, driver, hitSFTPExtractDirect)
+	if !view.extractIntoCurrent || view.dialogError != "" {
+		t.Fatalf("direct toggle did not enable or clear error: direct=%t err=%q", view.extractIntoCurrent, view.dialogError)
+	}
+	if state.EditorFor(hitSFTPDialogField) != nil {
+		t.Fatal("disabled folder field still exposed an active editor")
+	}
+
+	canvas.Reset()
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	directHit, ok = hitByID(&canvas, hitSFTPExtractDirect)
+	if !ok || !directHit.Checked {
+		t.Fatalf("direct extract checkbox after click = %+v, ok=%t", directHit, ok)
+	}
+	fieldHit, ok := hitByID(&canvas, hitSFTPDialogField)
+	if !ok || !fieldHit.Disabled {
+		t.Fatalf("folder field after checking direct extract = %+v, ok=%t", fieldHit, ok)
+	}
+
+	if res := state.Key(gfx.KeyEvent{Target: hitSFTPExtractDirect, Key: gfx.KeyEnter}); !res.Handled {
+		t.Fatal("Enter on direct-extract checkbox did not submit")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && !view.extracting && len(view.rows) == 4 })
+	if !strings.Contains(ran, "cd -- '/home/test'") || !strings.Contains(ran, "unzip -q -n -- '/home/test/pack.zip'") {
+		t.Fatalf("ran %q", ran)
+	}
+	if strings.Contains(ran, "mkdir --") || strings.Contains(ran, archiveExists) {
+		t.Fatalf("direct extract unexpectedly checked/created subfolder: %q", ran)
+	}
+	if !strings.Contains(view.status, "pack.zip") || !strings.Contains(view.status, "/home/test") || view.errorText != "" {
+		t.Fatalf("status=%q error=%q", view.status, view.errorText)
+	}
+
+	// Reopening the extract dialog resets direct mode and re-enables the folder field.
+	clickSFTPRow(t, state, view, "pack.zip")
+	state.Click(hitSFTPExtract)
+	if view.extractIntoCurrent || state.EditorFor(hitSFTPDialogField) == nil {
+		t.Fatalf("reopened extract dialog retained direct=%t", view.extractIntoCurrent)
 	}
 }

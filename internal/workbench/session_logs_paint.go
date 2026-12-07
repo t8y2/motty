@@ -1127,7 +1127,7 @@ func (state *State) declareSessionLogFilterTrigger(c ui.C, id gfx.ID, filter ses
 	chevron := width >= 96
 	trigger := ui.ButtonBase(c, label).Radius(radius.control).Border(1, border).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: hint, Selected: active, Expanded: open, Expandable: true}).
-		Focus(ui.Look{}.Ring(1.5, pal.accent))
+		Focus(ui.Look{}.Ring(1.5, pal.focus))
 	if !open && !active {
 		trigger = trigger.Hover(ui.Look{}.Color(pal.text)).Pressed(ui.Look{}.Background(pal.surfaceHot))
 	}
@@ -1157,7 +1157,7 @@ func (state *State) declareSessionLogFavoriteFilter(c ui.C) ui.Box {
 	}
 	toggle := ui.ButtonBase(c, m.FilterFavorite).Radius(radius.control).Border(1, border).
 		HitWith(hitSessionLogsFavoriteFilter, m.FilterFavorite, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.FilterFavorite, Selected: view.favoriteOnly}).
-		Focus(ui.Look{}.Ring(1.5, pal.accent)).
+		Focus(ui.Look{}.Ring(1.5, pal.focus)).
 		Hover(ui.Look{}.Color(pal.text)).
 		Pressed(ui.Look{}.Background(pal.surfaceHot))
 	toggle.Children(func() {

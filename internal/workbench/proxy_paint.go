@@ -249,7 +249,7 @@ func (state *State) declareSegmentedHubTab(c ui.C, id gfx.ID, label, countLabel 
 	tabBox := ui.ButtonBase(c, label).Height(32).Radius(radius.control-2).Shrink(0).PadSides(0, 12, 0, 12).Gap(6).Items(ui.Center).
 		Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected}).
-		Focus(ui.Look{}.Ring(1.5, pal.accent))
+		Focus(ui.Look{}.Ring(1.5, pal.focus))
 	if !selected {
 		tabBox = tabBox.Hover(ui.Look{}.Background(pal.surface.WithAlpha(0.5))).
 			Pressed(ui.Look{}.Background(pal.surfaceHot))
@@ -437,6 +437,11 @@ func (state *State) declareProxyDialog(c ui.C) {
 	})
 	dialog.Body(func() { state.declareProxyDialogBody(c) })
 	dialog.Footer(func() {
+		if state.proxyEditor.editing && state.proxyEditor.fromHostForm {
+			if dialogButton(c, messages.Tools.HostJumpClear, components.ButtonDestructive, false).Clicked() {
+				c.After(func() { state.openProxyDeleteConfirm(state.proxyEditor.routeID, true) })
+			}
+		}
 		if dialogButton(c, messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			c.After(func() { state.clickProxyDialog(hitProxyDialogCancel) })
 		}
@@ -458,7 +463,9 @@ func (state *State) declareProxyDialogBody(c ui.C) {
 	column.Children(func() {
 		ui.FormField(c, &editor.targetRow, messages.ProxyFieldTarget).Height(rowHeight).Children(func() {
 			ui.Row(c).Fill().Items(ui.Center).Gap(8).Children(func() {
-				chooser := ui.Combobox(c, &editor.targetChoice, state.proxyTargetChoices(), state.hostPickerName, messages.ProxyFieldTarget).
+				choices := state.proxyTargetChoices()
+				chooser := ui.Combobox(c, &editor.targetChoice, choices, state.hostPickerName, messages.ProxyFieldTarget).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).Grow(1)
 				if editor.focusTarget {
 					chooser.AutoFocus()
@@ -473,7 +480,9 @@ func (state *State) declareProxyDialogBody(c ui.C) {
 		}
 		ui.FormField(c, &editor.jumpRow, messages.ProxyFieldJump).Height(rowHeight).Children(func() {
 			ui.Row(c).Fill().Items(ui.Center).Gap(8).Children(func() {
-				ui.Combobox(c, &editor.jumpChoice, state.proxyJumpChoices(), state.hostPickerName, messages.ProxyFieldJump).
+				choices := state.proxyJumpChoices()
+				ui.Combobox(c, &editor.jumpChoice, choices, state.hostPickerName, messages.ProxyFieldJump).
+					Describe(func(i int) ui.ComboboxOption { return state.hostPickerOption(choices[i]) }).
 					Placeholder(messages.HostPickerSearch).Empty(messages.HostPickerNoMatches).Grow(1)
 				state.declareProxyNewHostButton(c, hitProxyDialogNewJump)
 			})
@@ -542,7 +551,7 @@ func (state *State) proxyRelayNote() string {
 func (state *State) declareProxyDeleteConfirmDialog(c ui.C) {
 	route, ok := state.proxyByID(state.proxyPendingDeleteID)
 	if !ok {
-		state.modal = modalNone
+		state.closeProxyDeleteConfirm(true)
 		return
 	}
 	messages := state.messages

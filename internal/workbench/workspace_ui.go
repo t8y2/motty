@@ -6,6 +6,7 @@ import (
 	"math"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
+	"time"
 )
 
 const (
@@ -157,6 +158,7 @@ func (state *State) paintsTerminalPane(session *Session) bool {
 // names them, so focus, keys, text, wheel and hits all use the page's routing;
 // the window bar, pane tabs, dividers and the docked SFTP panel stay outside.
 func (state *State) declareWorkspacePanes(c ui.C) {
+	state.syncPaneSplittersFromKeyboard(c.Canvas())
 	state.refreshWorkspaceViews()
 	for index := range state.sessionBodies {
 		state.sessionBodies[index].declared = false
@@ -212,10 +214,27 @@ func (state *State) declareWorkspacePanes(c ui.C) {
 // is the ground a press switches panes with.
 func (state *State) declareEmptyPane(c ui.C, frame, bounds gfx.Rect, index int, active bool) {
 	if len(state.panes) > 1 {
-		ui.Row(c).Absolute().Left(bounds.X - frame.X).Top(bounds.Y - frame.Y).Width(bounds.Width).Height(infoBarHeight).
-			Items(ui.Center).Children(func() {
-			ui.Text(c, state.messages.LabelNewTab).Grow(1).Ellipsis().MarginSides(0, 0, 0, termPadX)
-			state.declarePaneMaximizeButton(c, state.panes[index].ID)
+		// The bar is pane chrome like a terminal's: an opaque surface with its
+		// own line, so a background picture stays behind the terminals instead
+		// of showing through the empty pane's header.
+		pal := state.pal
+		barBackground, barBorder := pal.workspace, pal.line
+		if state.workspaceManaged(state.deck.ActiveWorkspace()) && active {
+			barBackground = barBackground.Mix(pal.accent, .045)
+			barBorder = state.activePaneRimColor()
+		}
+		titleColor := pal.muted
+		if active {
+			titleColor = pal.text
+		}
+		ui.Stack(c).Absolute().Left(bounds.X - frame.X).Top(bounds.Y - frame.Y).Width(bounds.Width).Height(infoBarHeight).
+			Background(barBackground).Children(func() {
+			ui.Row(c).Fill().PadX(termPadX).Items(ui.Center).Children(func() {
+				ui.Text(c, state.messages.LabelNewTab).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
+					Grow(1).Ellipsis().MarginSides(0, 0, 0, termPadX)
+				state.declarePaneMaximizeButton(c, state.panes[index].ID)
+			})
+			ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(barBorder)
 		})
 		bounds.Y += infoBarHeight
 		bounds.Height = max(0, bounds.Height-infoBarHeight)
@@ -688,6 +707,7 @@ func (state *State) declarePaneSplitters(c ui.C, frame gfx.Rect) {
 				if first <= 0 || second <= 0 {
 					continue
 				}
+				first, second = paneSplitterLimits(bounds, node.Axis, first, second, split.Ratio)
 				state.declarePaneSplitter(c, frame, bounds, split, entry, first, second)
 				continue
 			}
@@ -696,6 +716,25 @@ func (state *State) declarePaneSplitters(c ui.C, frame gfx.Rect) {
 		entry.state.Pos = 0
 	}
 	state.paneSplitters = state.paneSplitters[:used]
+}
+
+// paneSplitterLimits caps the pane minimums handed to ui.Splitter at the seam
+// the deck actually drew. The deck keeps every pane a fraction of the frame, so
+// after the workspace narrows a pane may sit under its minimum; the divider has
+// to stay on that seam, and a minimum above it would pull the divider off the
+// panes it separates. The cap leaves a drag its usual limits whenever the panes
+// meet them.
+func paneSplitterLimits(bounds gfx.Rect, axis layoutcore.Axis, first, second, ratio float32) (minFirst, minSecond float32) {
+	span := bounds.Width
+	if axis == layoutcore.Vertical {
+		span = bounds.Height
+	}
+	room := max(span-1, 0) // the divider is one pixel thick
+	seam := ratio * room
+	if seam <= 0 || seam >= room {
+		return first, second
+	}
+	return min(first, seam), min(second, room-seam)
 }
 
 // paneSplitterAt returns the SplitterState kept for a split, reusing the entry
@@ -718,6 +757,39 @@ func (state *State) paneSplitterAt(index int, split PaneSplit) *paneSplitterUI {
 	return &state.paneSplitters[len(state.paneSplitters)-1]
 }
 
+// paneRatioSaveDelay is how long a keyboard resize rests before its ratio is
+// written: a held arrow key repeats many times a second, and each repeat would
+// otherwise rewrite the store.
+const paneRatioSaveDelay = 400 * time.Millisecond
+
+// syncPaneSplittersFromKeyboard commits any ratio change a focused pane
+// splitter's keyboard handler (arrow keys, Home, End) made since the previous
+// paint, before the workspace lays its panes out for this frame. The panes
+// follow at once; the store is written once the keys have rested.
+func (state *State) syncPaneSplittersFromKeyboard(canvas *gfx.Canvas) {
+	now := state.now()
+	for index := range state.paneSplitters {
+		splitter := &state.paneSplitters[index]
+		if splitter.state.Dragging() || splitter.dragging {
+			continue
+		}
+		if splitter.state.Ratio > 0 && splitter.state.Ratio != splitter.deckRatio {
+			splitter.deckRatio = splitter.state.Ratio
+			state.applyPaneSplitRatio(splitter.node, splitter.state.Ratio)
+			state.paneRatioUnsaved, state.paneRatioChangedAt = true, now
+		}
+	}
+	if !state.paneRatioUnsaved {
+		return
+	}
+	if wait := paneRatioSaveDelay - (now - state.paneRatioChangedAt); wait > 0 {
+		canvas.RequestFrameIn(wait)
+		return
+	}
+	state.paneRatioUnsaved = false
+	state.save()
+}
+
 func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split PaneSplit, entry *paneSplitterUI, minFirst, minSecond float32) {
 	container := ui.Row(c)
 	if split.Axis == layoutcore.Vertical {
@@ -726,7 +798,12 @@ func (state *State) declarePaneSplitter(c ui.C, frame, bounds gfx.Rect, split Pa
 	container.Absolute().
 		Left(bounds.X - frame.X).Top(bounds.Y - frame.Y).
 		Width(bounds.Width).Height(bounds.Height).Children(func() {
-		ui.Slot(c).Width(entry.state.Pos).Shrink(0)
+		slot := ui.Slot(c).Shrink(0)
+		if split.Axis == layoutcore.Vertical {
+			slot.Height(entry.state.Pos)
+		} else {
+			slot.Width(entry.state.Pos)
+		}
 		ui.Splitter(c, &entry.state).SplitterThickness(1).Mins(minFirst, minSecond).
 			Hit(hitPaneDividerList.At(splitterIndex(state.paneSplits, split.NodeID)), state.messages.PaneResize)
 		ui.Slot(c).Grow(1)
@@ -915,7 +992,7 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 	state.refreshWorkspaceViews()
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
-	if workspaceID == 0 || activePane == 0 || len(state.panes) >= layoutcore.MaxPanes {
+	if workspaceID == 0 || activePane == 0 || len(state.panes) >= state.workspacePanes() {
 		return gfx.Rect{}, false
 	}
 	var active Pane
@@ -953,21 +1030,31 @@ func (state *State) activePaneSplitBounds(axis layoutcore.Axis) (gfx.Rect, bool)
 func (state *State) splitWithCurrentHost(axis layoutcore.Axis) {
 	var host Host
 	var directory string
-	repeat := false
+	var repeatFrom uint32
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.activeSection == sectionTerminal && session.host.Address != "" {
-		host, repeat = session.host, true
+		host, repeatFrom = session.host, session.ID
 		directory = session.splitDirectory()
 	}
 	if !state.splitActivePane(axis) {
 		return
 	}
-	if repeat {
+	if repeatFrom != 0 {
 		workspaceID := state.deck.ActiveWorkspace()
 		state.pendingWorkspace, state.pendingPane = workspaceID, state.deck.ActivePane(workspaceID)
 		state.pendingDirectory = directory
+		state.pendingSplitFrom = repeatFrom
 		state.newHostSession(host)
 	}
 	state.save()
+}
+
+// splitToOtherHost splits the active pane and leaves the new one empty, which
+// shows the places a connection can go: the same page a pane closed on its
+// session shows, so choosing another host needs nothing the user has not seen.
+func (state *State) splitToOtherHost(axis layoutcore.Axis) {
+	if state.splitActivePane(axis) {
+		state.save()
+	}
 }
 
 // paneInSplit reports whether the session's pane shares its tab with another.

@@ -53,6 +53,8 @@ func (shell *floodShell) say(p []byte) bool {
 	return true
 }
 
+func (shell *floodShell) WatchOutput(func()) {}
+
 func (shell *floodShell) Drain(dst []byte) []byte {
 	shell.mu.Lock()
 	dst = append(dst, shell.data...)

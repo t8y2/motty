@@ -264,7 +264,7 @@ func TestTheTerminalCellFollowsTheFontTheWindowMeasures(t *testing.T) {
 	measured.SetTextEngine(narrowFontEngine{gfx.ReferenceTextEngine()})
 	state.Paint(&measured, size)
 	width, height := measured.MonoCellSize(state.terminalFontSize, state.terminalFontFace)
-	if state.cellWidth != width || state.cellHeight != height*state.terminalLineHeight.factor() {
+	if state.cellWidth != width || state.cellHeight != height*state.terminalLineHeightFactor() {
 		t.Fatalf("cell %vx%v, want the canvas's %vx%v", state.cellWidth, state.cellHeight, width, height)
 	}
 	if columns, _ := state.sessions[0].term.screen.Size(); columns <= referenceColumns {

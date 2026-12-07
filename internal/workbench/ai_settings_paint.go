@@ -384,7 +384,7 @@ func (state *State) aiModelsStatus() (string, bool) {
 	case cfg.fetched && cfg.fetchErr != "":
 		return fmt.Sprintf(m.ModelsFailedFmt, cfg.fetchErr), true
 	case cfg.fetched:
-		if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) {
+		if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) && provider.Kind != store.KindCodexCLI {
 			return m.CLIModelsNote, false
 		}
 		return fmt.Sprintf(m.ModelsFetchedFmt, cfg.fetchCount), false
@@ -407,7 +407,9 @@ func (state *State) paintAIModels(page *settingsPage) {
 	page.group(m.ModelsTitle, func() {
 		// Which provider, what it holds, and the probe & fetch buttons.
 		fetchLabel := m.ModelsFetch
-		if store.IsCLIKind(provider.Kind) {
+		if provider.Kind == store.KindCodexCLI {
+			fetchLabel = m.CodexModelsRefresh
+		} else if store.IsCLIKind(provider.Kind) {
 			fetchLabel = m.CLIModelsCheck
 		}
 		description := fmt.Sprintf(m.ModelsDescFmt, total, enabled)
@@ -420,9 +422,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 		if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
 			probeLabel = m.ModelsProbeCancel
 		}
-		// A CLI provider answers through its own session, so it has no endpoint
-		// to probe: the buttons are not offered at all.
-		probeable := !store.IsCLIKind(provider.Kind)
+		probeable := aiCanProbeModels(provider.Kind)
 		page.aiFrame(settingsRowHeight, fmt.Sprintf(m.ModelsOfFmt, provider.Name), description, pal.muted, func() {
 			ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
 				if probeable {
@@ -544,10 +544,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 			isProbing := state.aiIsProbing(provider.ID, model.Name)
 
 			page.rowOf(aiModelRowHeight).PadX(18).Gap(10).Children(func() {
-				label := model.Name
-				if store.IsCLIKind(provider.Kind) && model.Name == "default" {
-					label = m.CLIDefaultModel
-				}
+				label := state.aiModelLabel(store.IsCLIKind(provider.Kind), model)
 				// Name and reasoning chip (left-aligned, clickable to configure reasoning effort)
 				ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
 					ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(nameWeight).Color(nameColor).MarginSides(0, 4, 0, 0)
@@ -670,9 +667,11 @@ func (state *State) bindAIInputFields() {
 	cfg.inputBound = true
 	cfg.modelSearch.Restrict(printableLine, 200)
 	cfg.modelInput.Restrict(modelNameRune, 200)
-	cfg.stepsInput.Restrict(stepDigit, 3)
+	cfg.stepsInput.Restrict(decimalDigit, 3)
+	cfg.mcpPortInput.Restrict(decimalDigit, 5)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
+	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
 	// before the first paint) keeps what it selected.
@@ -738,6 +737,24 @@ func (state *State) declareAIStepsField(c ui.C) ui.Box {
 		Size(aiStepsValueWidth, 32)
 }
 
+func (state *State) declareAIMCPPortField(c ui.C) ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.mcpPortEditing {
+		stored := ""
+		if port := state.ai.settings.mcpPort; port != 0 {
+			stored = strconv.Itoa(port)
+		}
+		if cfg.mcpPortInput.String() != stored {
+			cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: cfg.mcpPortInput.RuneCount()})
+			cfg.mcpPortInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(c, &cfg.mcpPortField, m.MCPPortAutomatic, m.MCPPort, ui.WithID(hitAISetMCPPort)).
+		Size(96, 32)
+}
+
 func (state *State) paintAIBehaviour(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
@@ -762,6 +779,7 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 			})
 		})
 		lines := settings.contextLines
+		state.paintAITargetLimit(page)
 		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
 			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
 		text := settings.maxTextBytes >> 20
@@ -804,13 +822,21 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		page.aiFrameFor(hitAISetMCPEnabled, settingsRowHeight, m.MCPEnable, m.MCPEnableDesc, pal.muted, func() {
 			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
 		})
+		page.mcpFrame(m.MCPPort, m.MCPPortDesc, pal.muted, func() {
+			state.declareAIMCPPortField(c)
+		})
 		mode := settings.mcpMode
 		settingsChoiceRow(page, m.MCPMode, m.MCPModeDesc, &mode, aiMCPModeChoices[:], state.aiMCPModeLabel,
 			func() { state.applyAIMCPMode(mode) }, nil)
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
-		page.mcpFrame(m.MCPEndpoint, endpoint, pal.muted, func() {
+		endpointColor := pal.muted
+		if settings.mcpEnabled && state.ai.mcpError != "" {
+			endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)
+			endpointColor = pal.danger
+		}
+		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
 		})
 		page.mcpFrame(m.MCPToken, description, color, func() {
@@ -975,8 +1001,7 @@ func (state *State) declareAIReasoning(c ui.C) {
 }
 
 // declareAIProbeBody declares the probe dialog's two choices. The concurrency
-// and the timeout are the effective values, so the defaults (4 and 15s) show as
-// chosen before anything was stored.
+// and the timeout are the effective values, so their defaults show as chosen.
 func (state *State) declareAIProbeBody(c ui.C) {
 	pal, m, cfg := state.pal, state.messages.AISettings, &state.ai.cfg
 	ui.Column(c).Height(aiProbeBodyHeight).PadSides(2, 4, 0, 4).Gap(10).Children(func() {

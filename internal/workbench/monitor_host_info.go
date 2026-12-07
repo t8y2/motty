@@ -101,7 +101,7 @@ func (state *State) paintHostInfoText(canvas *gfx.Canvas, b gfx.Rect, session *S
 						canvas.Rounded(bounds, cornerPx(4), background)
 					}
 					if canvas.FocusVisible() == ids[i] {
-						canvas.RoundedBorder(bounds, cornerPx(4), 1, colors.cpu, background)
+						canvas.RoundedBorder(bounds, cornerPx(4), 1, state.pal.focus, background)
 					}
 					textBounds = bounds.Inset(gfx.Insets{Left: 4, Right: 4})
 					color = colors.cpu

@@ -1,0 +1,34 @@
+# End to end: a settings page's Restore defaults asks first, then puts that
+# page's options back to their defaults.
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/settings_restore_defaults_e2e.txt
+
+# lang: en
+click "Settings"
+waitfor "Terminal" 3000
+click "Terminal"
+settle 500
+click id:settings/settings-font-size-up
+click id:settings/settings-font-size-up
+click id:settings/settings-font-size-up
+scroll 1500 900 0 400
+settle 500
+expect text "16 pt" within 3000
+shot /tmp/restore-defaults-before.png
+
+scroll 1500 900 0 -2000
+settle 500
+click "Restore defaults"
+waitfor "Restore defaults?" 3000
+settle 300
+expect layout clean
+shot /tmp/restore-defaults-confirm.png
+
+click button:"Restore defaults"
+settle 500
+scroll 1500 900 0 400
+settle 500
+expect text "13 pt" within 3000
+expect layout clean
+shot /tmp/restore-defaults-after.png

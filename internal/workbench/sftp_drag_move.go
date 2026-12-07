@@ -343,6 +343,93 @@ func (state *State) ensureSFTPPanelDrag(view *sftpView) *sftpPanelDrag {
 	return drag
 }
 
+// sftpPanelPathDrag is the docked panel's drag state while a terminal can take
+// the path of the row being dragged, or nil when the panel has no row to drag.
+// The terminal control registers itself as a drop target with it, so a row can
+// be dropped on the shell beside the panel as well as on a folder of the list.
+func (state *State) sftpPanelPathDrag() *sftpPanelDrag {
+	if state.activeSection != sectionTerminal || state.modal != modalNone {
+		return nil
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.files == nil {
+		return nil
+	}
+	view := session.files
+	if !state.sftpPanelCanDrag(view, view.active()) {
+		return nil
+	}
+	return state.ensureSFTPPanelDrag(view)
+}
+
+// sftpPathDropSession is the terminal whose control identity target names, when
+// that terminal has a live shell to type into.
+func (state *State) sftpPathDropSession(target gfx.ID) (*Session, bool) {
+	session := state.terminalPageSession(target)
+	if session == nil || session.term == nil || session.term.shell == nil {
+		return nil, false
+	}
+	return session, true
+}
+
+// sftpPathDropAllowed keeps a path on the side it came from: a local file's
+// path belongs to this computer's shell, a remote file's path to the server's.
+// A path typed into the other side would name something that is not there.
+func sftpPathDropAllowed(local bool, session *Session) bool {
+	return session != nil && session.term != nil && session.term.shell != nil && local == session.isLocal()
+}
+
+// insertSFTPPaths types the entries' absolute paths into the terminal, quoted
+// for its shell, the way dropping files from this computer on a local terminal
+// does. A space follows, so the next word is not part of the path. Once the
+// path is sent, keyboard focus returns to that terminal so typing can continue
+// without clicking it first.
+func (state *State) insertSFTPPaths(session *Session, local bool, directory string, entries []sftpclient.Entry) bool {
+	if session == nil || session.term == nil || session.term.shell == nil || directory == "" || len(entries) == 0 {
+		return false
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name != "" {
+			paths = append(paths, joinSFTPPath(local, directory, entry.Name))
+		}
+	}
+	if len(paths) == 0 {
+		return false
+	}
+	var text string
+	if local {
+		text = quotedPaths(paths, session.wslDistro())
+	} else {
+		quoted := make([]string, len(paths))
+		for index, p := range paths {
+			quoted[index] = shellEscapePath(p)
+		}
+		text = strings.Join(quoted, " ")
+	}
+	if !session.term.send([]byte(text + " ")) {
+		return false
+	}
+	state.focusTerminalAfterPathDrop(session)
+	return true
+}
+
+// focusTerminalAfterPathDrop makes session the active pane and returns keyboard
+// focus to its terminal control on the next paint.
+func (state *State) focusTerminalAfterPathDrop(session *Session) {
+	if session == nil || session.term == nil {
+		return
+	}
+	if state.activeSessionID != session.ID {
+		state.ActivatePane(session.ID)
+	}
+	session.term.pageIdentity(session.ID)
+	if focus := state.paneIdentity(session, session.term.controlID); !focus.IsZero() {
+		state.pendingFocus = focus
+	}
+	state.invalidateWindow()
+}
+
 // sftpPanelDragMoved lets a drag of a row leave the application: once the
 // pointer is outside every Motty window, the desktop takes the gesture and the
 // files are offered to it. Until then the panel keeps its own move targets.
@@ -425,6 +512,9 @@ func (state *State) sftpPanelDragAccept(view *sftpView, source, target gfx.ID) b
 	if !state.sftpPanelCanDrag(view, folder) {
 		return false
 	}
+	if session, ok := state.sftpPathDropSession(target); ok {
+		return sftpPathDropAllowed(view.local, session)
+	}
 	entries := state.sftpPanelDraggedEntries(view, source)
 	targetDir, ok := state.sftpPanelDragTargetDir(view, target)
 	if !ok {
@@ -444,6 +534,12 @@ func (state *State) sftpPanelDragDrop(view *sftpView, source, target gfx.ID) {
 		return
 	}
 	entries := state.sftpPanelDraggedEntries(view, source)
+	if session, ok := state.sftpPathDropSession(target); ok {
+		if sftpPathDropAllowed(view.local, session) {
+			state.insertSFTPPaths(session, view.local, folder.path, entries)
+		}
+		return
+	}
 	targetDir, ok := state.sftpPanelDragTargetDir(view, target)
 	if !ok {
 		return

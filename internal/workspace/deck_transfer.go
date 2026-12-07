@@ -14,14 +14,16 @@ func (deck *Deck) ExportWorkspace(id WorkspaceID) (WorkspaceDTO, bool) {
 
 // Import adds a tab from another deck, or from ExportWorkspace, at index among
 // the tabs (past the last is the last) and makes it active. The tab and every
-// pane get fresh identifiers in this deck. sessions says what each pane's
+// pane get fresh identifiers in this deck. Existing tabs may exceed this
+// deck's configured pane limit, just as restored tabs may; the limit prevents
+// adding panes to a tab, not moving it. sessions says what each pane's
 // session is called here (a session absent from it, or mapped to zero, leaves
 // its pane empty), and a session that is already in this deck is refused.
 func (deck *Deck) Import(dto WorkspaceDTO, sessions map[SessionID]SessionID, index int) (WorkspaceID, error) {
 	if len(deck.workspaces) >= MaxWorkspaces {
 		return 0, ErrWorkspaceFull
 	}
-	if err := (DeckDTO{Version: DeckDTOVersion, ActiveWorkspace: dto.ID, Workspaces: []WorkspaceDTO{dto}}).Validate(); err != nil {
+	if err := (DeckDTO{Version: DeckDTOVersion, ActiveWorkspace: dto.ID, Workspaces: []WorkspaceDTO{dto}}).ValidateLimit(MaxPanes); err != nil {
 		return 0, err
 	}
 	// New pane identifiers, and the layout's leaves renamed to them.

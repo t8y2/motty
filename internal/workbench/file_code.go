@@ -279,8 +279,8 @@ func (d *fileDocument) paintFindBar(canvas *gfx.Canvas, theme gfx.Theme, area gf
 	snapshot := components.FindBarSnapshot{
 		Find:        editorField(canvas, hitDocumentFind, code.FindLabel, code.FindPlaceholder, &session.Query, false),
 		Replacement: editorField(canvas, hitDocumentReplace, code.ReplaceLabel, code.ReplacePlaceholder, &session.Replacement, readOnly),
-		Replacing:   edit.replacing,
-		PreviousID:  hitDocumentFindPrevious, NextID: hitDocumentFindNext, CloseID: hitDocumentFindClose,
+		Replacing:   edit.replacing, CompactReplacement: true,
+		PreviousID: hitDocumentFindPrevious, NextID: hitDocumentFindNext, CloseID: hitDocumentFindClose,
 		MatchCaseID: hitDocumentFindCase, WholeWordID: hitDocumentFindWord, RegexpID: hitDocumentFindRegexp,
 		ToggleReplaceID: hitDocumentFindToggle, ReplaceOneID: hitDocumentReplaceOne, ReplaceAllID: hitDocumentReplaceAll,
 		MatchCase: session.Options.CaseSensitive, WholeWord: session.Options.WholeWord, Regexp: session.Options.Regexp,

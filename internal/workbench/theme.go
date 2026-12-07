@@ -115,6 +115,12 @@ type palette struct {
 	muted gfx.Color
 	faint gfx.Color
 
+	// focus is the keyboard focus ring. It is a neutral gray rather than the
+	// accent ink, as shadcn's ring token is, so a focused control reads as
+	// focused and not as a second primary action; components take it as
+	// theme.Ring.
+	focus gfx.Color
+
 	accent     gfx.Color
 	accentHot  gfx.Color
 	accentSoft gfx.Color // tinted backgrounds for accent icons
@@ -162,6 +168,8 @@ var darkPalette = palette{
 	muted: gfx.RGB(158, 168, 182),
 	faint: gfx.RGB(113, 124, 140),
 
+	focus: gfx.RGB(113, 124, 140),
+
 	accent:     gfx.RGB(226, 231, 238),
 	accentHot:  gfx.RGB(255, 255, 255),
 	accentSoft: gfx.RGB(44, 50, 60),
@@ -205,6 +213,8 @@ var lightPalette = palette{
 	text:  gfx.RGB(38, 38, 42),
 	muted: gfx.RGB(94, 94, 100),
 	faint: gfx.RGB(134, 134, 140),
+
+	focus: gfx.RGB(134, 134, 140),
 
 	accent:     gfx.RGB(38, 38, 42),
 	accentHot:  gfx.RGB(0, 0, 0),
@@ -341,7 +351,7 @@ func (pal *palette) theme() gfx.Theme {
 	theme.SecondaryForeground = pal.text
 	theme.Accent = pal.surfaceHot
 	theme.AccentForeground = pal.text
-	theme.Ring = pal.accent
+	theme.Ring = pal.focus
 	theme.Success = pal.success
 	theme.Danger = pal.danger
 	if pal.dark {

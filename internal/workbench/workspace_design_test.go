@@ -97,7 +97,7 @@ func TestWorkspaceBroadcastReportsSwitchStateAndStops(t *testing.T) {
 	}
 	state.Click(hitWorkspaceHeaderBroadcast)
 	canvas, _ = paintAt(state, gfx.Size{Width: 960, Height: 600})
-	if panelHit(t, canvas, hitWorkspaceHeaderBroadcast).Checked || state.broadcast != 0 {
+	if panelHit(t, canvas, hitWorkspaceHeaderBroadcast).Checked || state.broadcastOn() {
 		t.Fatal("broadcast did not stop")
 	}
 }

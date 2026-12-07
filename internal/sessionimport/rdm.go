@@ -18,24 +18,30 @@ import (
 // a bare list of entries or as an object whose Connections list holds them.
 // Each entry names its kind by ConnectionType, the number of Devolutions'
 // connection type enumeration (some builds write the member name instead), and
-// its folder as a backslash-separated Group path. Only SSH Shell entries are
-// read: their address, port, login and password live under Terminal.
+// its folder as a backslash-separated Group path. SSH Shell entries keep their
+// address, port, login and password under Terminal; RDP entries keep their
+// address in Url and the login, Windows domain and password under RDP.
 const (
+	rdmRDP      = 1
 	rdmGroup    = 25
 	rdmSSHShell = 77
 
-	// rdmSSHPasswordKey is the constant RDM derives its 3DES key from when it
-	// obfuscates the password of an SSH Shell entry. It is built into every
-	// RDM and does not depend on the user, the machine or a master password, so
-	// the export holds the password in a form anyone can read, not in a
-	// protected one.
+	// rdmDefaultRDPPort is the port an RDP entry uses when it names none.
+	rdmDefaultRDPPort = 3389
+
+	// RDM obfuscates each connection type's saved password with its own 3DES
+	// key, derived from one of these GUID strings. The keys are built into
+	// every RDM and do not depend on the user, the machine or a master
+	// password, so the export holds the password in a form anyone can read,
+	// not in a protected one.
 	rdmSSHPasswordKey = "{D6037472-976A-4EAB-8135-DE779F4EDF29}"
+	rdmRDPPasswordKey = "{9E6D0FD3-AD2B-4fe1-BBAC-F520BF2F1AE1}"
 )
 
 // rdmTypeNames maps the member names some RDM builds write in ConnectionType to
 // their numbers. Names this table lacks read as a kind that is not imported.
 var rdmTypeNames = map[string]int{
-	"group": rdmGroup, "sshshell": rdmSSHShell,
+	"rdp": rdmRDP, "group": rdmGroup, "sshshell": rdmSSHShell,
 	"credential": 26, "templategroup": 52, "smartfolder": 113, "root": 92,
 	"datasource": 81, "repository": 109, "hub": 101, "document": 45,
 	"contact": 31, "dataentry": 32, "datareport": 33, "sheet": 69, "customer": 55,
@@ -68,7 +74,19 @@ type rdmEntry struct {
 	Type     rdmConnectionType `json:"ConnectionType"`
 	Name     string            `json:"Name"`
 	Group    string            `json:"Group"`
+	URL      string            `json:"Url"`
 	Terminal rdmTerminal       `json:"Terminal"`
+	RDP      rdmRDPSettings    `json:"RDP"`
+}
+
+// rdmRDP is the RDP part of an entry. The address is the entry's own Url. RDM
+// keeps the login's Windows domain apart from the account name, and its port is
+// 3389 unless the entry says otherwise.
+type rdmRDPSettings struct {
+	User         string     `json:"UserName"`
+	Domain       string     `json:"Domain"`
+	Port         lenientInt `json:"Port"`
+	SafePassword string     `json:"SafePassword"`
 }
 
 // rdmTerminal is the SSH Shell part of an entry. Its private key settings are
@@ -106,9 +124,9 @@ func (terminal rdmTerminal) usesKey() bool {
 	return false
 }
 
-// ParseRDM reads a Remote Desktop Manager JSON export. SSH Shell entries come
-// out with their folders and, when the entry logs in with a password, that
-// password; entries of other kinds are counted as skipped.
+// ParseRDM reads a Remote Desktop Manager JSON export. SSH Shell and RDP
+// entries come out with their folders and, when the entry saves a login
+// password, that password; entries of other kinds are counted as skipped.
 func ParseRDM(path string) (Result, error) {
 	data, err := readFileBytes(path)
 	if err != nil {
@@ -139,7 +157,7 @@ func ParseRDM(path string) (Result, error) {
 	source := filepath.Base(path)
 	shortened, unreadable := false, 0
 	for _, entry := range entries {
-		if entry.Type != rdmSSHShell {
+		if entry.Type != rdmSSHShell && entry.Type != rdmRDP {
 			if !rdmNotSessions[int(entry.Type)] {
 				result.Skipped++
 			}
@@ -151,19 +169,30 @@ func ParseRDM(path string) (Result, error) {
 		}
 		group, cut := netcattyGroup(strings.ReplaceAll(entry.Group, `\`, "/"))
 		shortened = shortened || cut
-		terminal := entry.Terminal
-		password := ""
-		if terminal.usesKey() {
+		kind, host, user, port := SSH, entry.Terminal.Host, entry.Terminal.User, int(entry.Terminal.Port)
+		key, secret := rdmSSHPasswordKey, entry.Terminal.SafePassword
+		if entry.Type == rdmRDP {
+			kind, host, user, port = RDP, entry.URL, rdmRDPUser(entry.RDP), int(entry.RDP.Port)
+			if port == 0 {
+				port = rdmDefaultRDPPort
+			}
+			key, secret = rdmRDPPasswordKey, entry.RDP.SafePassword
+		} else if entry.Terminal.usesKey() {
+			// A private key entry may keep its passphrase in SafePassword, not
+			// the login password.
 			result.Keys++
-		} else if terminal.SafePassword != "" {
-			if password = rdmDeobfuscate(terminal.SafePassword, rdmSSHPasswordKey); password == "" {
+			secret = ""
+		}
+		password := ""
+		if secret != "" {
+			if password = rdmDeobfuscate(secret, key); password == "" {
 				unreadable++
 			}
 		}
 		before := len(result.Entries)
 		result.add(Entry{
-			Name: entry.Name, Group: group, Host: terminal.Host, Port: int(terminal.Port),
-			User: terminal.User, Password: password, Source: source,
+			Name: entry.Name, Group: group, Protocol: kind, Host: host, Port: port,
+			User: user, Password: password, Source: source,
 		})
 		if len(result.Entries) > before && password != "" {
 			result.PlainSecrets++
@@ -183,6 +212,18 @@ func firstJSONByte(data []byte) byte {
 		return trimmed[0]
 	}
 	return 0
+}
+
+// rdmRDPUser is the account an RDP entry signs in as. RDM keeps the Windows
+// domain in its own field; Motty's RDP host accepts it before the account name
+// ("CORP\alice"), as Windows writes it. An account that already names a domain
+// or is a user principal name is left as it is.
+func rdmRDPUser(rdp rdmRDPSettings) string {
+	user, domain := strings.TrimSpace(rdp.User), strings.TrimSpace(rdp.Domain)
+	if user == "" || domain == "" || strings.ContainsAny(user, `\@`) {
+		return user
+	}
+	return domain + `\` + user
 }
 
 // rdmDeobfuscate undoes RDM's password obfuscation: base64 of 3DES-ECB with

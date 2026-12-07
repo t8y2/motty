@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -120,6 +122,9 @@ func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth
 					ui.Row(c).Fill().Children(func() {
 						state.declareRemoteTableHeaderHits(c)
 					})
+					// The header is the table's one rule: rows are told apart by
+					// their hover and selection surfaces alone.
+					ui.Slot(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 					ui.Slot(c).Fill().Draw(view.columnResize.draw)
 				})
 			}
@@ -129,7 +134,7 @@ func (state *State) declareRemoteToolsTable(c ui.C, tab remoteTab, fallbackWidth
 			}
 			state.syncRemoteTableChoice(tab)
 			list := ui.List(c, &view.lists[tab], len(view.rows), view.rowDecl).
-				Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(10).Label(label)
+				Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(6).Label(label)
 			if scroll := list.ScrollState(); scroll != nil {
 				if view.resetScroll {
 					scroll.ScrollTo(0)
@@ -246,6 +251,43 @@ func (state *State) takeRemoteTableChoice(c ui.C, tab remoteTab) {
 	})
 }
 
+// remoteCellKind is how a column paints its cell: one line of text, the
+// memory figure with its limit beside it in a quieter tone, or a state with
+// the dot that tells its health at a glance.
+type remoteCellKind uint8
+
+const (
+	remoteCellText remoteCellKind = iota
+	remoteCellMemory
+	remoteCellState
+)
+
+// remoteCellStyle is a column's presentation, set with its schema: the kind
+// of cell it paints, whether its text is secondary, and whether it is set in
+// the fixed-pitch face.
+type remoteCellStyle struct {
+	kind  remoteCellKind
+	muted bool
+	mono  bool
+}
+
+// remoteStateDotColor is the dot a container state is marked with: green
+// while it runs, amber while it is paused or restarting, and quiet otherwise,
+// so the rows that are not simply running are the ones that stand out.
+func (state *State) remoteStateDotColor(raw, text string) gfx.Color {
+	value := raw
+	if value == "" {
+		value = text
+	}
+	switch value {
+	case "running":
+		return state.pal.success
+	case "paused", "restarting":
+		return state.pal.warning
+	}
+	return state.Theme().MutedForeground
+}
+
 // declareRemoteTableRow declares one visible row: its cells at the fitted
 // column widths, its selection or hover surface, and its context menu.
 func (state *State) declareRemoteTableRow(row ui.ListRow) {
@@ -265,20 +307,64 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	element.Children(func() {
 		for column := 0; column < view.tableCount; column++ {
 			spec := view.tableColumns[column]
-			cell := ui.Text(row.C, record.cells[column]).Height(height).Shrink(0).
-				FontSize(theme.Metrics.FontSizeM).Color(theme.Foreground).Ellipsis().LineHeight(height).
-				PadX(theme.Metrics.GapItem)
+			style := view.tableCellStyles[column]
+			text := record.cells[column]
+			if style.kind == remoteCellText {
+				cell := ui.Text(row.C, text).Height(height).Shrink(0).
+					FontSize(theme.Metrics.FontSizeM).Color(theme.Foreground).Ellipsis().EllipsisTooltip(true).
+					LineHeight(height).PadX(theme.Metrics.GapItem)
+				if style.muted {
+					cell = cell.Muted()
+				}
+				if style.mono {
+					cell = cell.Mono()
+				}
+				if spec.Alignment == components.TableAlignRight {
+					cell = cell.TextEnd()
+				}
+				if spec.Width > 0 {
+					cell.Width(spec.Width)
+				} else {
+					cell.Grow(1).Basis(0)
+				}
+				continue
+			}
+			// A composite cell lays its parts out in a row of its own: the
+			// memory figure beside its limit, the state beside its dot.
+			cell := ui.Row(row.C).Height(height).Shrink(0).Items(ui.Center).Gap(6).PadX(theme.Metrics.GapItem)
 			if spec.Alignment == components.TableAlignRight {
-				cell = cell.TextEnd()
+				cell = cell.Justify(ui.End)
 			}
 			if spec.Width > 0 {
 				cell.Width(spec.Width)
 			} else {
 				cell.Grow(1).Basis(0)
 			}
-		}
-		if row.Index+1 < len(view.rows) {
-			ui.Slot(row.C).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+			cell.Children(func() {
+				// A part gives way before it reaches into the next column.
+				part := func(value string) ui.Box {
+					text := ui.Text(row.C, value).FontSize(theme.Metrics.FontSizeM).Color(theme.Foreground).
+						Ellipsis().EllipsisTooltip(true).Shrink(1)
+					if style.mono {
+						text = text.Mono()
+					}
+					return text
+				}
+				switch style.kind {
+				case remoteCellMemory:
+					used, limit, split := strings.Cut(text, " / ")
+					if !split {
+						part(text)
+						return
+					}
+					part(used)
+					part(" / " + limit).Muted()
+				case remoteCellState:
+					ui.Slot(row.C).Size(6, 6).Radius(3).Shrink(0).
+						Background(state.remoteStateDotColor(record.raw[column], text))
+					part(text)
+				}
+			})
 		}
 	})
 	if event, ok := row.C.Canvas().PointerOn(row.ID); ok &&
@@ -322,13 +408,17 @@ func (state *State) paintRemoteTableHeader(d *ui.DrawContext) {
 		}
 		cell := gfx.Rect{X: x, Y: bounds.Y, Width: width, Height: bounds.Height}
 		header := view.tableHeaderCells[column]
-		if canvas.Hovered() == header.ID || canvas.Pressed() == header.ID {
+		hovered := canvas.Hovered() == header.ID
+		if hovered || canvas.Pressed() == header.ID {
 			canvas.Fill(cell, theme.Hover)
 		}
 		if !header.Disabled && canvas.FocusVisible() == header.ID {
 			canvas.RoundedBorder(cell.Inset(gfx.All(1)), theme.Metrics.RadiusControl, 1, theme.Ring, gfx.Color{})
 		}
-		color := theme.Foreground
+		// The headings are secondary text, so the rows carry the table's
+		// weight. A column that is not the sorted one shows its arrow only
+		// under the pointer or the keyboard focus, as the affordance it is.
+		color := theme.MutedForeground
 		if header.Disabled {
 			color.Alpha *= 0.5
 		}
@@ -336,27 +426,37 @@ func (state *State) paintRemoteTableHeader(d *ui.DrawContext) {
 		label := canvas.FitLine(header.Label, size, gfx.WeightMedium, max(textBounds.Width-remoteTableSortIconSize-remoteTableSortIconGap, 0))
 		labelWidth := min(canvas.TextWidthWeight(label, size, gfx.WeightMedium), max(textBounds.Width-remoteTableSortIconSize-remoteTableSortIconGap, 0))
 		groupWidth := min(labelWidth+remoteTableSortIconGap+remoteTableSortIconSize, max(textBounds.Width, 0))
+		// A right-aligned heading keeps its label against the figures it names,
+		// so its arrow leads instead of trailing.
+		labelX, iconX := textBounds.X, textBounds.X+labelWidth+remoteTableSortIconGap
 		switch spec.Alignment {
 		case components.TableAlignRight:
-			textBounds.X += max(textBounds.Width-groupWidth, 0)
+			labelX = textBounds.X + max(textBounds.Width-labelWidth, 0)
+			iconX = labelX - remoteTableSortIconGap - remoteTableSortIconSize
 		case components.TableAlignCenter:
-			textBounds.X += max(textBounds.Width-groupWidth, 0) / 2
+			labelX = textBounds.X + max(textBounds.Width-groupWidth, 0)/2
+			iconX = labelX + labelWidth + remoteTableSortIconGap
 		}
-		textBounds.Width = labelWidth
+		textBounds.X, textBounds.Width = labelX, labelWidth
 		canvas.Clip(cell)
 		canvas.Label(label, textBounds, gfx.TextStyle{Size: size, Weight: gfx.WeightMedium, Color: color})
 		icon := remoteTableUnsortedIcon
+		sorted := true
 		switch header.Sort {
 		case components.TableSortAscending:
 			icon = remoteTableAscendingIcon
 		case components.TableSortDescending:
 			icon = remoteTableDescendingIcon
+		default:
+			sorted = false
 		}
-		canvas.DrawIcon(icon, gfx.Rect{
-			X:     textBounds.X + labelWidth + remoteTableSortIconGap,
-			Y:     bounds.Y + (bounds.Height-remoteTableSortIconSize)/2,
-			Width: remoteTableSortIconSize, Height: remoteTableSortIconSize,
-		}, color)
+		if sorted || hovered || canvas.FocusVisible() == header.ID {
+			canvas.DrawIcon(icon, gfx.Rect{
+				X:     iconX,
+				Y:     bounds.Y + (bounds.Height-remoteTableSortIconSize)/2,
+				Width: remoteTableSortIconSize, Height: remoteTableSortIconSize,
+			}, color)
+		}
 		canvas.Unclip()
 		x += width
 		remaining -= width

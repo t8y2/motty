@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,6 +46,55 @@ func TestLocalCutPastesAsAMove(t *testing.T) {
 	}
 	if !state.sftpRemoteClipboard().empty() {
 		t.Fatal("the paste kept the cut on the clipboard")
+	}
+}
+
+func TestCopyCurrentPathReplacesLocalCut(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	dir := localFixture(t)
+	view := openLocalPane(t, state, session, dir)
+	clickSFTPLocalRow(t, state, view, "report.txt")
+	if !state.cutSFTPSelection(view) {
+		t.Fatal("a local selection was not cut")
+	}
+
+	target := filepath.Join(dir, "photos")
+	if err := state.listLocal(view, target); err != nil {
+		t.Fatal(err)
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return view.lfolder.path == target })
+	preview := openWorkbenchSession(t, state)
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	list, ok := hitByIDSnapshot(preview.Snapshot().Hits, hitSFTPListBackground)
+	if !ok {
+		t.Fatal("missing file-list background")
+	}
+	checkSFTPBackgroundCopiesPath(t, state, preview, list.Bounds, target)
+	if state.pasteSFTPClipboard(view) {
+		t.Fatal("pasting the directory path moved the old cut")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report.txt")); err != nil {
+		t.Fatalf("the cut file no longer exists at its source: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "report.txt")); !os.IsNotExist(err) {
+		t.Fatalf("the cut file appeared in the target: %v", err)
+	}
+}
+
+func TestFailedSFTPTextCopyKeepsLocalCut(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	dir := localFixture(t)
+	view := openLocalPane(t, state, session, dir)
+	clickSFTPLocalRow(t, state, view, "report.txt")
+	if !state.cutSFTPSelection(view) {
+		t.Fatal("a local selection was not cut")
+	}
+	state.options.SetClipboardText = func(string) error { return errors.New("clipboard unavailable") }
+	state.copySFTPCurrentPath(view)
+	if clip := state.sftpRemoteClipboard(); !clip.local || !clip.cut || len(clip.entries) != 1 {
+		t.Fatalf("failed text copy changed the cut: %+v", clip)
 	}
 }
 

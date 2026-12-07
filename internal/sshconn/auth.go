@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -69,14 +71,15 @@ func (conn *Conn) publicKeySigners(authentication Authentication) ([]ssh.Signer,
 	var skipped []string
 	if authentication.Agent {
 		agentSigners, err := conn.agentSigners()
-		switch {
-		case err == nil:
+		if err == nil {
 			agents = append(agents, agentSigners...)
-		case conn.config.AgentAddress != "":
-			// The user pointed at this agent; saying nothing would leave a
-			// failed login with no hint that the agent was never reached.
+		} else if conn.config.AgentAddress != "" {
+			// The user pointed at this agent, and its address is what a
+			// warning about the unreachable socket is worth printing.
 			skipped = append(skipped, fmt.Sprintf("ssh-agent (%v)", err))
 		}
+		agentErr := conn.agentFailure(authentication, agentSigners, err)
+		conn.update(func(status *Status) { status.AgentErr = agentErr })
 	}
 	if !authentication.Agent && conn.config.SecurityKeyAgent == nil && conn.hasSecurityKeyIdentity(authentication) {
 		// A security key can only sign through an agent. Ask the default
@@ -97,6 +100,29 @@ func (conn *Conn) publicKeySigners(authentication Authentication) ([]ssh.Signer,
 	}
 	return signers, nil
 }
+
+// agentFailure is why the agent supplied a login no key, or nil when it did.
+// An endpoint that offers only the agent's keys, or whose agent the user named,
+// depends on it: a refused login then belongs to the agent, not to the server
+// that was never offered anything. A host that also takes a password or a key
+// file logs in on a machine without an agent, which is the ordinary case, so it
+// hears nothing.
+func (conn *Conn) agentFailure(authentication Authentication, signers []ssh.Signer, err error) error {
+	if authentication.Methods != AuthPublicKey && conn.config.AgentAddress == "" {
+		return nil
+	}
+	switch {
+	case err != nil:
+		return err
+	case len(signers) == 0:
+		return errAgentWithoutKeys
+	}
+	return nil
+}
+
+// errAgentWithoutKeys is the state of an agent that answered and holds
+// nothing, as a password manager's does while its vault is locked.
+var errAgentWithoutKeys = errors.New("the ssh-agent holds no keys")
 
 // identityFiles is the identity list one endpoint tries, in order: the
 // configured files, or the default OpenSSH names when none were configured,
@@ -341,11 +367,69 @@ func (conn *Conn) keyboardInteractive(name, instruction string, questions []stri
 		return nil, fmt.Errorf("sshconn: keyboard-interactive asked %d questions, more than the %d supported", len(questions), maxQuestions)
 	}
 	conn.method("keyboard-interactive")
+	return conn.askQuestions(PhasePasswordPrompt, interactiveQuestions(name, instruction, questions, echo))
+}
+
+// interactiveQuestions splits a keyboard-interactive round the way a terminal
+// client prints it (RFC 4256 section 3.3): the name and instruction, then each
+// prompt, with the answer typed after the prompt's last line. Everything before
+// that line is context the user needs, a bastion's "1. OTP / 2. EMAIL" menu
+// above "Option>" for one; a dialog that showed only the first line would ask
+// for the wrong answer.
+func interactiveQuestions(name, instruction string, questions []string, echo []bool) []Question {
+	lead := joinLines(cleanServerText(name), cleanServerText(instruction))
 	prompts := make([]Question, len(questions))
-	for index, text := range questions {
-		prompts[index] = Question{Text: text, Secret: !echo[index]}
+	for index, raw := range questions {
+		// The answer goes after the last line that says something; the
+		// wording of that line is kept as sent, its trailing space included.
+		text := strings.TrimRight(cleanServerText(raw), "\n")
+		before, last := "", text
+		if cut := strings.LastIndexByte(strings.TrimRight(text, " \t\n"), '\n'); cut >= 0 {
+			before, last = text[:cut], text[cut+1:]
+		}
+		context := before
+		if index == 0 {
+			context = joinLines(lead, before)
+		}
+		prompts[index] = Question{Text: last, Context: context, Secret: !echo[index]}
 	}
-	return conn.askQuestions(PhasePasswordPrompt, prompts)
+	return prompts
+}
+
+// cleanServerText keeps the printable text of a server message. Line breaks
+// are normalized to "\n" and other control characters dropped, as OpenSSH does
+// before printing the same strings, so a server cannot place escape sequences
+// or carriage returns in the dialog.
+func cleanServerText(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n', r == '\t':
+			return r
+		case r == '\r':
+			return '\n'
+		case r < 0x20, r == 0x7f, r >= 0x80 && r < 0xa0, r == utf8.RuneError:
+			return -1
+		}
+		return r
+	}, text)
+}
+
+// joinLines joins the non-empty parts, trimmed of surrounding blank lines, one
+// per line.
+func joinLines(parts ...string) string {
+	var out strings.Builder
+	for _, part := range parts {
+		part = strings.Trim(part, "\n")
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(part)
+	}
+	return out.String()
 }
 
 // askQuestions publishes one prompt round and blocks until the UI answers it

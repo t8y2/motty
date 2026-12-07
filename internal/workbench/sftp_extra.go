@@ -33,6 +33,7 @@ var (
 	hitSFTPBookmarkList    = tree.ID(sftpHits, "sftp-bookmark-list")
 	hitSFTPBookmarkDismiss = tree.ID(sftpHits, "sftp-bookmark-dismiss")
 	hitSFTPExtract         = tree.ID(sftpHits, "sftp-extract")
+	hitSFTPExtractDirect   = tree.ID(sftpHits, "sftp-extract-direct")
 	hitSFTPCompress        = tree.ID(sftpHits, "sftp-compress")
 	hitSFTPLocateTerminal  = tree.ID(sftpHits, "sftp-locate-terminal")
 	hitSFTPDialogField2    = tree.ID(sftpHits, "sftp-dialog-field2")
@@ -62,6 +63,7 @@ var (
 	hitSettingsCustomEditorClear    = tree.ID(sftpHits, "settings-custom-editor-clear")
 	hitSettingsConfigureColumns     = tree.ID(sftpHits, "settings-configure-columns")
 	hitSettingsDownloadDirectory    = tree.ID(sftpHits, "settings-download-directory")
+	hitSettingsDownloadByHostDate   = tree.ID(sftpHits, "settings-download-by-host-date")
 	hitSettingsDownloadAsk          = tree.ID(sftpHits, "settings-download-ask")
 	hitSettingsPreviewMinus         = tree.ID(sftpHits, "settings-preview-minus")
 	hitSettingsPreviewValue         = tree.ID(sftpHits, "settings-preview-value")
@@ -218,11 +220,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// extractCommand is the command that unpacks archive into a new folder next to
-// it. Check the unpacker before creating anything, and refuse an existing
-// destination, including a dangling symbolic link. ZIP never prompts for input.
-func extractCommand(kind archiveKind, archive, folder string) string {
-	var unpack, tool string
+// extractSetup returns the server tool/locale checks and unpack command for kind.
+func extractSetup(kind archiveKind, archive string) (checks, unpack string, ok bool) {
+	var tool string
 	switch kind {
 	case archiveZip:
 		tool = "unzip"
@@ -231,16 +231,37 @@ func extractCommand(kind archiveKind, archive, folder string) string {
 		tool = "tar"
 		unpack = "tar -xf " + shellQuote(archive)
 	default:
-		return ""
+		return "", "", false
 	}
-	checks := archiveToolCheck(tool)
+	checks = archiveToolCheck(tool)
 	if kind == archiveZip {
 		checks += archiveUTF8Locale()
+	}
+	return checks, unpack, true
+}
+
+// extractCommand is the command that unpacks archive into a new folder next to
+// it. Check the unpacker before creating anything, and refuse an existing
+// destination, including a dangling symbolic link. ZIP never prompts for input.
+func extractCommand(kind archiveKind, archive, folder string) string {
+	checks, unpack, ok := extractSetup(kind, archive)
+	if !ok {
+		return ""
 	}
 	return "( " + checks + archiveDestinationCheck(folder) +
 		"mkdir -- " + shellQuote(folder) + " && cd -- " + shellQuote(folder) + " || exit; " +
 		unpack + "; result=$?; if [ \"$result\" -ne 0 ]; then rmdir -- " + shellQuote(folder) +
 		" 2>/dev/null || :; fi; exit \"$result\" ) 2>&1"
+}
+
+// extractCurrentCommand unpacks archive directly inside directory without
+// creating a wrapper folder. Check the unpacker before entering directory.
+func extractCurrentCommand(kind archiveKind, archive, directory string) string {
+	checks, unpack, ok := extractSetup(kind, archive)
+	if !ok {
+		return ""
+	}
+	return "( " + checks + "cd -- " + shellQuote(directory) + " || exit; " + unpack + " ) 2>&1"
 }
 
 func (state *State) selectedArchive(session *Session, view *sftpView) (sftpclient.Entry, bool) {
@@ -263,6 +284,7 @@ func (state *State) openSFTPExtractDialog(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = entry
 	view.archiveDirectory = view.path
+	view.extractIntoCurrent = false
 	view.dialogError = ""
 	view.dialogEditor.Insert(archiveFolderName(view.displayFilename(entry.Name)))
 	view.dialog = sftpDialogExtract
@@ -274,16 +296,24 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 	if !ok || session.conn == nil {
 		return false
 	}
-	folder := strings.TrimSpace(view.dialogEditor.String())
-	if folder == "" || strings.ContainsAny(folder, "/\x00") || folder == "." || folder == ".." {
-		view.dialogError = m.ExtractErrorFolder
-		return false
-	}
 	entry := view.dialogEntry
 	kind := archiveKindOf(entry.Name)
 	directory := view.archiveDirectory
 	if directory == "" {
 		directory = view.path
+	}
+	if view.extractIntoCurrent {
+		command := extractCurrentCommand(kind, path.Join(directory, entry.Name), directory)
+		if command == "" {
+			return false
+		}
+		state.startSFTPArchive(session, view, directory, []string{entry.Name}, path.Base(directory), command, false)
+		return true
+	}
+	folder := strings.TrimSpace(view.dialogEditor.String())
+	if folder == "" || strings.ContainsAny(folder, "/\x00") || folder == "." || folder == ".." {
+		view.dialogError = m.ExtractErrorFolder
+		return false
 	}
 	remoteFolder, err := view.remoteFilename(folder)
 	if err != nil {
@@ -294,7 +324,7 @@ func (state *State) submitSFTPExtract(view *sftpView) bool {
 	if command == "" {
 		return false
 	}
-	state.startSFTPArchive(session, view, directory, entry.Name, remoteFolder, command, false)
+	state.startSFTPArchive(session, view, directory, []string{entry.Name}, remoteFolder, command, false)
 	return true
 }
 
@@ -463,6 +493,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				page.actionRow(m.FilesCustomEditor, description, false, actions...)
 			}
 			page.actionRow(m.FilesDownloadDirectory, downloadDescription, false, downloadActions...)
+			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
@@ -526,6 +557,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsDownloadAsk:
 		state.sftpDownloadDirectory = ""
 		state.status = state.messages.Tools.FilesDownloadAskSaved
+		state.save()
+	case hitSettingsDownloadByHostDate:
+		state.sftpDownloadByHostDate = !state.sftpDownloadByHostDate
 		state.save()
 	case hitSettingsKeepTimesToggle:
 		state.sftpKeepTimesOff = !state.sftpKeepTimesOff
@@ -648,6 +682,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
+	state.sftpRenameOnClick = saved.SFTPRenameOnClick
 	state.sftpShowHidden = !saved.SFTPHiddenOff
 	state.sftpLocalShowHidden = saved.SFTPLocalShowHidden
 	if saved.SFTPPanelWidth >= layoutcore.MinContextWidth && saved.SFTPPanelWidth <= layoutcore.MaxContextWidth {
@@ -655,6 +690,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	}
 	state.sftpColumns = restoreSFTPColumnPreferences(saved.SFTPColumns)
 	state.sftpDownloadDirectory = restoreSFTPDownloadDirectory(saved.SFTPDownloadDirectory)
+	state.sftpDownloadByHostDate = saved.SFTPDownloadByHostDate
 	if saved.SFTPTransferFilter >= transferFilterAll && saved.SFTPTransferFilter < transferFilterCount {
 		state.transfers.filter = saved.SFTPTransferFilter
 	}

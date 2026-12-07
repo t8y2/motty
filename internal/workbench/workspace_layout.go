@@ -249,7 +249,6 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	if !state.deck.ActivateWorkspace(id) {
 		return false
 	}
-	state.clearTabBroadcast()
 	state.workspaceHeaderMenu = workspaceHeaderMenuNone
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
@@ -260,7 +259,29 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 		state.fitWorkspaceTerminals(id)
 		state.fitSFTP(state.viewport)
 	}
+	state.requestActiveWorkspaceFocus()
 	return true
+}
+
+// requestActiveWorkspaceFocus returns keyboard focus to the active workspace's
+// terminal or remote desktop after activating a workspace tab. Switching to
+// another tab mounts a new terminal control that auto-focuses, whereas clicking
+// the already-active tab moves focus to the tab hit without remounting the
+// terminal; requesting focus here keeps both paths consistent.
+func (state *State) requestActiveWorkspaceFocus() {
+	if state.tabInlineActive() {
+		return
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.restored || state.showsProgress(session) {
+		return
+	}
+	if session.term != nil && session.term.find.open {
+		return
+	}
+	if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
+		state.pendingFocus = focus
+	}
 }
 
 // leaveTerminalSection stops broadcasting when the terminal page is left by a
@@ -560,7 +581,7 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 				pane.SessionID = layoutcore.SessionID(sourceSessions[index])
 			}
 		}
-		if deck, err := layoutcore.RestoreDeck(dto); err == nil {
+		if deck, err := layoutcore.RestoreDeckLimit(dto, state.workspacePanes()); err == nil {
 			state.deck = deck
 			for _, workspace := range state.deck.Workspaces(nil) {
 				panes := state.deck.Panes(workspace.ID, nil)
@@ -577,5 +598,6 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 		}
 	}
 	state.deck = layoutcore.Deck{}
+	state.deck.SetPaneLimit(state.workspacePanes())
 	state.ensureWorkspaceDeck()
 }

@@ -138,7 +138,7 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		return
 	}
 	template := state.templates[index]
-	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(template.HostIDs), template.HostIDs, template.Layout)
+	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(template.HostIDs), template.HostIDs, template.Layout, state.workspacePanes())
 	if err != nil {
 		detail := state.messages.WorkspaceTemplateApplyFailed
 		if err == ErrWorkspaceLaunchEmpty && len(plan.Missing) > 0 {
@@ -442,7 +442,7 @@ func (state *State) paintWorkspaceLibraryRow(canvas *gfx.Canvas, bounds gfx.Rect
 	}
 	canvas.RoundedBorder(bounds, radius.control, 1, border, background)
 	if focused {
-		canvas.RoundedBorder(bounds, radius.control, 1.5, pal.accent, background)
+		canvas.RoundedBorder(bounds, radius.control, 1.5, pal.focus, background)
 	}
 
 	hostLabels := make([]string, 0, len(template.HostIDs))

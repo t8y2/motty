@@ -8,6 +8,7 @@ package netclient
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"time"
 
@@ -35,8 +36,16 @@ func DirectClient(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: directTransport, Timeout: timeout}
 }
 
-// IsProxyUnavailable reports whether err was caused by failure to read or
-// evaluate the desktop's proxy settings.
-func IsProxyUnavailable(err error) bool {
-	return errors.Is(err, proxy.ErrUnavailable)
+// IsProxyFailure reports whether err came from reading the desktop's proxy
+// settings or connecting to the proxy it selected. A direct connection failure
+// is not a proxy failure: offering to bypass the proxy would not repair it.
+func IsProxyFailure(err error) bool {
+	if errors.Is(err, proxy.ErrUnavailable) {
+		return true
+	}
+	// net/http wraps failures to establish an HTTP CONNECT or SOCKS tunnel in
+	// net.OpError with Op "proxyconnect". This includes an unresolvable proxy
+	// host, which can happen when a TUN adapter takes over the network.
+	var operation *net.OpError
+	return errors.As(err, &operation) && operation.Op == "proxyconnect"
 }

@@ -226,7 +226,7 @@ func (page *settingsPage) linkCard(id gfx.ID, mark linkMark, label, description 
 	}
 	border := withAlpha(pal.line, 0.85)
 	if canvas.Focused() == id {
-		border = pal.accent
+		border = pal.focus
 	}
 	card := ui.Column(c).FillWidth().Height(86).PadSides(12, 12, 12, 12).Gap(5).Justify(ui.Center).Background(background).Radius(radius.control).Border(1, border)
 	page.matchAnchor(label, card, 0)

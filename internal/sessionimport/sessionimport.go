@@ -4,8 +4,8 @@
 // fields Motty keeps. It reads files or folders the user chose and never
 // executes, resolves or contacts anything in them.
 //
-// Only connection fields, a session's command after login and readable SSH
-// login password candidates are taken. The caller decides whether to save
+// Only connection fields, a session's command after login and readable SSH and
+// RDP login password candidates are taken. The caller decides whether to save
 // those candidates in a vault. Tabby may also carry local private-key paths.
 // Other clients' encrypted credentials and private key contents are not read.
 package sessionimport
@@ -1269,10 +1269,13 @@ func netcattyGroup(path string) (string, bool) {
 
 // ParseSecureCRT reads a SecureCRT Sessions folder — the tree of .ini files
 // under Config/Sessions — or one session file from it. The folders inside
-// become groups. SecureCRT stores every saved password encrypted, so a session
-// brings its address, login name and port but never a password; the caller
-// warns about that the way it does for any other client whose credentials
-// cannot be read.
+// become groups. A session that signs in with an entry of SecureCRT's
+// credential manager stores no login name of its own; the name is the entry's,
+// kept as Config/Credentials/<title>.ini next to Sessions, and is read from
+// there when that folder is beside the chosen one. SecureCRT stores every
+// saved password encrypted, so a session brings its address, login name and
+// port but never a password; the caller warns about that the way it does for
+// any other client whose credentials cannot be read.
 func ParseSecureCRT(path string) (Result, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -1287,7 +1290,8 @@ func ParseSecureCRT(path string) (Result, error) {
 	}
 	var result Result
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	if !parseSecureCRTSession(&result, text, name, "", filepath.Base(path)) {
+	credentials := secureCRTCredentials(secureCRTConfigDir(filepath.Dir(path)))
+	if !parseSecureCRTSession(&result, text, name, "", filepath.Base(path), credentials) {
 		return result, errors.New("not a SecureCRT session: it has no Hostname or Protocol Name")
 	}
 	return result, nil
@@ -1300,6 +1304,14 @@ func parseSecureCRTFolder(root string) (Result, error) {
 		totalSize uint64
 		shortened bool
 	)
+	configDir := secureCRTConfigDir(root)
+	credentials := secureCRTCredentials(configDir)
+	// The chosen folder may be Config itself; its Credentials folder holds
+	// logins for the sessions, not sessions of its own.
+	credentialsDir := ""
+	if configDir != "" && filepath.Clean(configDir) == filepath.Clean(root) {
+		credentialsDir = filepath.Join(configDir, "Credentials")
+	}
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			if path == root {
@@ -1308,7 +1320,13 @@ func parseSecureCRTFolder(root string) (Result, error) {
 			result.warn("%s: %v", filepath.Base(path), err)
 			return nil
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+		if entry.IsDir() {
+			if credentialsDir != "" && filepath.Clean(path) == credentialsDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		base := entry.Name()
@@ -1341,7 +1359,7 @@ func parseSecureCRTFolder(root string) (Result, error) {
 		group, cut := secureCRTGroup(filepath.ToSlash(filepath.Dir(relative)), root)
 		shortened = shortened || cut
 		name := strings.TrimSuffix(base, filepath.Ext(base))
-		if parseSecureCRTSession(&result, text, name, group, relative) {
+		if parseSecureCRTSession(&result, text, name, group, relative, credentials) {
 			sessions++
 		}
 		return nil
@@ -1384,14 +1402,11 @@ func secureCRTGroup(relativeDir, root string) (string, bool) {
 
 // parseSecureCRTSession reads one session file. It reports whether the file
 // described a session at all, so an unrelated .ini in the folder, or a session
-// of a kind that is skipped, is not mistaken for an unreadable folder.
-func parseSecureCRTSession(result *Result, text, name, group, source string) bool {
-	values := map[string]string{}
-	for _, line := range strings.Split(text, "\n") {
-		if key, value, ok := secureCRTLine(line); ok {
-			values[key] = value
-		}
-	}
+// of a kind that is skipped, is not mistaken for an unreadable folder. A
+// session that names a credential entry takes that entry's login name when it
+// stores none of its own.
+func parseSecureCRTSession(result *Result, text, name, group, source string, credentials map[string]string) bool {
+	values := secureCRTValues(text)
 	protocol := strings.ToUpper(strings.TrimSpace(values["protocol name"]))
 	host := strings.TrimSpace(values["hostname"])
 	if protocol == "" && host == "" {
@@ -1413,6 +1428,11 @@ func parseSecureCRTSession(result *Result, text, name, group, source string) boo
 		}
 	}
 	user := strings.TrimSpace(values["username"])
+	if user == "" {
+		if title := strings.TrimSpace(values["credential title"]); title != "" {
+			user = credentials[strings.ToLower(title)]
+		}
+	}
 	if kind == Telnet {
 		user = ""
 	}
@@ -1430,6 +1450,96 @@ func parseSecureCRTSession(result *Result, text, name, group, source string) boo
 		Name: name, Group: group, Protocol: kind, Host: host, Port: port, User: user, Source: source,
 	})
 	return true
+}
+
+// secureCRTValues reads a session or credential file into its typed keys,
+// lower-cased.
+func secureCRTValues(text string) map[string]string {
+	values := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		if key, value, ok := secureCRTLine(line); ok {
+			values[key] = value
+		}
+	}
+	return values
+}
+
+// secureCRTConfigDir finds the Config folder that owns the Sessions folder a
+// chosen path lies in, whether the path is the Sessions folder itself, a
+// Config folder, or one session file inside a group. Empty when the path is
+// not under one.
+func secureCRTConfigDir(path string) string {
+	path = filepath.Clean(path)
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		path = filepath.Dir(path)
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if strings.EqualFold(filepath.Base(dir), "Sessions") {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return filepath.Dir(dir)
+			}
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			break
+		}
+	}
+	if info, err := os.Stat(filepath.Join(path, "Sessions")); err == nil && info.IsDir() {
+		return path
+	}
+	return ""
+}
+
+// secureCRTCredentials reads the login names of SecureCRT's credential
+// manager, kept beside the Sessions folder as Config/Credentials/<title>.ini,
+// and answers them by lower-cased title — the form a session's Credential
+// Title names. A credential's saved password stays encrypted and is not read.
+func secureCRTCredentials(configDir string) map[string]string {
+	if configDir == "" {
+		return nil
+	}
+	root := filepath.Join(configDir, "Credentials")
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return nil
+	}
+	credentials := map[string]string{}
+	var (
+		files     int
+		totalSize uint64
+	)
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !strings.HasSuffix(strings.ToLower(entry.Name()), ".ini") {
+			return nil
+		}
+		if files >= MaxEntries {
+			return filepath.SkipAll
+		}
+		files++
+		if info, infoErr := entry.Info(); infoErr == nil {
+			totalSize += uint64(info.Size())
+			if totalSize > maxArchiveSize {
+				return filepath.SkipAll
+			}
+		}
+		text, readErr := readFile(path)
+		if readErr != nil {
+			return nil
+		}
+		user := strings.TrimSpace(secureCRTValues(text)["username"])
+		if user == "" {
+			return nil
+		}
+		title := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		credentials[strings.ToLower(strings.TrimSpace(title))] = user
+		return nil
+	})
+	_ = walkErr
+	if len(credentials) == 0 {
+		return nil
+	}
+	return credentials
 }
 
 // secureCRTPortKeys is the port field a protocol writes, most specific first.

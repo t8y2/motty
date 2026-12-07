@@ -38,9 +38,22 @@ var (
 	hitAITargetTabs = tree.Sub(aiPanelHits, tree.Name("ai-target-tabs"))
 )
 
-// maxAITargets is the connections one question can be about: the default plus
-// as many more as a message may @mention.
-const maxAITargets = 1 + maxMentions
+// The target limit includes the default connection, selections and @mentions.
+// Keep the old seven-connection default; cap an explicit choice at 64 so one
+// question's context and tool bindings stay bounded.
+const (
+	defaultAITargetLimit = 7
+	aiTargetsMin         = 1
+	aiTargetsMax         = 64
+)
+
+func (state *State) aiTargetLimit() int {
+	limit := state.ai.settings.maxTargets
+	if limit < aiTargetsMin || limit > aiTargetsMax {
+		return defaultAITargetLimit
+	}
+	return limit
+}
 
 func aiSessionInfo(session *Session) gate.SessionInfo {
 	info := gate.SessionInfo{ID: sessionHandle(session.ID), Title: session.Title, Address: session.Address}
@@ -201,8 +214,15 @@ func (state *State) aiExtraTargets() []gate.SessionInfo {
 		return nil
 	}
 	primary := state.aiTarget().ID
+	limit := state.aiTargetLimit()
+	if primary != "" {
+		limit--
+	}
 	var live []gate.SessionInfo
 	for _, extra := range state.ai.extras {
+		if len(live) >= limit {
+			break
+		}
 		if extra.ID == primary {
 			continue
 		}
@@ -217,7 +237,14 @@ func (state *State) aiExtraTargets() []gate.SessionInfo {
 func (state *State) aiExtraCount() int {
 	count := 0
 	primary := state.aiTarget().ID
+	limit := state.aiTargetLimit()
+	if primary != "" {
+		limit--
+	}
 	for _, extra := range state.ai.extras {
+		if count >= limit {
+			break
+		}
 		if extra.ID == primary {
 			continue
 		}
@@ -259,6 +286,9 @@ func (state *State) aiSetSelected(ids []uint32) {
 		if state.ai.target.ID == "" {
 			state.ai.target = state.aiSessionInfo(session)
 		} else {
+			if len(state.ai.extras)+1 >= state.aiTargetLimit() {
+				break
+			}
 			state.ai.extras = append(state.ai.extras, state.aiSessionInfo(session))
 		}
 	}
@@ -290,13 +320,21 @@ func (state *State) aiAppendQuestion(question, key, label string) {
 func (state *State) aiRequestReferences(question string) []gate.SessionInfo {
 	var scratch [8]mentionName
 	references := state.aiExtraTargets()
+	primary := state.aiTarget().ID
+	limit := state.aiTargetLimit()
+	if primary != "" {
+		limit--
+	}
 	for _, id := range findMentions(question, state.mentionNames(scratch[:0])) {
+		if len(references) >= limit {
+			break
+		}
 		session, ok := state.sessionByIDPointer(id)
 		if !ok || session.term == nil {
 			continue
 		}
 		info := state.aiSessionInfo(session)
-		if !slices.ContainsFunc(references, func(have gate.SessionInfo) bool { return have.ID == info.ID }) {
+		if info.ID != primary && !slices.ContainsFunc(references, func(have gate.SessionInfo) bool { return have.ID == info.ID }) {
 			references = append(references, info)
 		}
 	}
@@ -463,9 +501,9 @@ func (state *State) aiChooseTarget(id gfx.ID) bool {
 		if slices.Contains(selected, id) {
 			continue
 		}
-		if len(selected) >= maxAITargets {
+		if len(selected) >= state.aiTargetLimit() {
 			state.aiSetSelected(selected)
-			state.ai.notice = fmt.Sprintf(state.messages.AIPanel.TargetLimitFmt, maxAITargets)
+			state.ai.notice = fmt.Sprintf(state.messages.AIPanel.TargetLimitFmt, state.aiTargetLimit())
 			return true
 		}
 		selected = append(selected, id)
@@ -487,7 +525,7 @@ func (state *State) aiChooseOnlyTarget(id gfx.ID) bool {
 	if !ok {
 		return false
 	}
-	state.aiSetSelected(ids[:min(len(ids), maxAITargets)])
+	state.aiSetSelected(ids[:min(len(ids), state.aiTargetLimit())])
 	state.ai.panel.targetOpen = false
 	return true
 }

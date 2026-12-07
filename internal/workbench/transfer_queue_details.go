@@ -64,7 +64,11 @@ func (state *State) declareTransferDetailCard(c ui.C, details *transferDetails, 
 	width := min(492, c.Bounds().Width-24)
 	spec := ui.PopoverSpec{
 		Side: components.PopoverBottom, Align: ui.Start, Offset: 1, Width: width,
-		DismissID: dismiss, KeepOpenOnAnchor: true,
+		// The window-wide dismiss hit would take hover away from the anchor.
+		NoDismiss: details.pinned == 0, KeepOpenOnAnchor: true,
+	}
+	if details.pinned != 0 {
+		spec.DismissID = dismiss
 	}
 	if ui.Popover(c, anchor, &details.open, spec, func() {
 		state.declareTransferDetailBody(c, entry, card, &details.selection)

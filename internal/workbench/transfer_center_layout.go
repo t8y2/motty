@@ -26,6 +26,7 @@ func (state *State) declareTransferCenter(c ui.C) {
 		return
 	}
 	center.handlers(state)
+	center.countFolderFiles()
 	viewport := c.Bounds()
 	anchor := center.anchor
 	if anchor.Width <= 0 {
@@ -76,7 +77,7 @@ func (center *transferCenter) preferredHeight() float32 {
 	if center.retryCount > 0 || center.conflictCount > 0 {
 		height += 29 + 10
 	}
-	return min(540, height+max(76, float32(len(center.rows))*transferRowHeight))
+	return min(540, height+max(76, float32(len(center.rows)+center.fileRows)*transferRowHeight))
 }
 
 // compactPreferredHeight shows at most three tasks. The list keeps every record
@@ -211,7 +212,7 @@ func (state *State) declareTransferCompact(c ui.C, height float32) {
 			}
 		})
 		ui.Row(c).Height(26).Shrink(0).FillWidth().Gap(4).Items(ui.Center).
-			Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.accent)).
+			Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.focus)).
 			HitWith(hitTransfersExpand, m.Details, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.Details}).Children(func() {
 			ui.Text(c, m.Details).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1)
 			ui.Icon(c, lucideIcons[iconChevronRight]).Size(14, 14).Color(pal.muted).Shrink(0)
@@ -249,7 +250,7 @@ func (state *State) declareTransferBody(c ui.C, height float32) {
 		state.declareTransferFilters(c, width)
 		state.declareTransferRecovery(c)
 
-		center.listBox = ui.List(c, &center.listState, len(center.rows), center.rowDecl).Grow(1).MinHeight(0).FillWidth().
+		center.listBox = ui.List(c, &center.listState, len(center.rows)+center.fileRows, center.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			Label(m.Title).AlwaysScrollbars().ScrollbarSize(10).HitWith(hitTransfersList, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
 		center.body.list = center.listBox
 		if scroll := center.listBox.ScrollState(); scroll != nil && center.scroll != center.scrollSynced {
@@ -312,7 +313,7 @@ func (state *State) declareTransferTab(c ui.C, index int, label string) {
 	ui.Row(c).MinWidth(0).MaxWidth(126).Grow(1).Height(28).PadX(8).Gap(6).Center().
 		Radius(radius.control).Background(background).
 		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.22).Over(background))).
-		Focus(ui.Look{}.Ring(1.5, pal.accent)).
+		Focus(ui.Look{}.Ring(1.5, pal.focus)).
 		HitWith(hitTransfersFilter.At(index), label, gfx.HitOptions{
 			Role: gfx.RoleTab, Selected: selected, Value: center.groups[index].count,
 		}).Children(func() {
@@ -413,7 +414,7 @@ func (state *State) declareTransferAction(c ui.C, id gfx.ID, icon uint8, label s
 		ink, fill, edge = pal.faint, withAlpha(fill, fill.Alpha*0.45), withAlpha(edge, edge.Alpha*0.45)
 	}
 	ui.ButtonBase(c, label).Height(29).Shrink(0).PadX(8).Gap(6).Radius(radius.control).Background(fill).Border(1, edge).
-		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.4).Over(fill))).Focus(ui.Look{}.Ring(1.5, pal.accent)).
+		Hover(ui.Look{}.Background(withAlpha(pal.surfaceHot, 0.4).Over(fill))).Focus(ui.Look{}.Ring(1.5, pal.focus)).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled}).Children(func() {
 		ui.Icon(c, lucideIcons[icon]).Size(14, 14).Color(ink)
 		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(ink)

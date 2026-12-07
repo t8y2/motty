@@ -1300,3 +1300,49 @@ func clickSnapshotLabel(t *testing.T, view *headless.Session, role gfx.Role, lab
 		t.Fatal(err)
 	}
 }
+
+// The direction picker opens over the transfer center's own surface: the panel
+// declares its body on the panel's layer, so the list takes the layer above it
+// instead of being painted under it (#1936). A row that lies inside the panel
+// must still take the click.
+func TestTransferCenterDirectionMenuOpensAbovePopover(t *testing.T) {
+	state := transferDesignPreview(t)
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1400, Height: 900, Tree: Tree(), Paint: state.Paint,
+		OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Wait(200 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	clickSnapshotLabel(t, view, gfx.RoleCombobox, state.messages.Transfers.Direction)
+	snapshot := view.Snapshot()
+	option, ok := findSnapshotHitByLabel(snapshot, gfx.RoleOption, state.transferDirectionLabel(transferUpload))
+	if !ok {
+		t.Fatal("the open direction list has no upload row")
+	}
+	// The row the click must reach is the one the panel would paint over.
+	surface := state.transfers.surface
+	if option.Bounds.Y+option.Bounds.Height > surface.Y+surface.Height {
+		t.Fatalf("upload row %+v does not overlap the panel %+v, so it proves nothing", option.Bounds, surface)
+	}
+	panel := uint16(0)
+	for _, text := range snapshot.Texts {
+		if text.Value == state.messages.Transfers.Title {
+			panel = max(panel, text.Layer)
+		}
+	}
+	if panel == 0 {
+		t.Fatal("the transfer center has no painted title")
+	}
+	if option.Layer <= panel {
+		t.Fatalf("the upload row paints on layer %d, not above the panel title on %d", option.Layer, panel)
+	}
+	clickSnapshotLabel(t, view, gfx.RoleOption, state.transferDirectionLabel(transferUpload))
+	if state.transfers.direction != transferUpload {
+		t.Fatalf("direction = %v, want upload", state.transfers.direction)
+	}
+}

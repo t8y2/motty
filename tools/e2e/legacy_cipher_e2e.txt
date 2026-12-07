@@ -1,0 +1,44 @@
+# End to end: a host set to the compatible SSH algorithms reaches a server whose
+# only cipher is aes256-cbc. The default offer leaves every CBC cipher out, and
+# the library implements aes256-cbc only through the vendored patch in
+# third_party/golang.org/x/crypto, so before it the handshake ended with "no
+# common algorithm for client to server cipher" no matter which mode was chosen.
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   E2ESSHD_CIPHERS=aes256-cbc /tmp/e2esshd 22424 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/legacy_cipher_e2e.txt
+#
+# The field positions are the host form's, as the other form scripts use them.
+# lang: en
+
+click "New Host"
+settle 700
+click 540 182
+type cbc-device
+click 650 252
+type 127.0.0.1
+click 968 252
+select 0 2
+type 22424
+click 490 322
+type tester
+click "Advanced"
+settle 500
+click "Compatible"
+settle 300
+click "Add Host"
+settle 800
+dblclick 700 160
+waitfor "Trust" 5000
+click "Trust and Save"
+waitfor "Password" 5000
+type secret
+key enter
+waitfor "tester@e2e" 10000
+type echo LEGACY_CIPHER_OK
+key enter
+waitfor "LEGACY_CIPHER_OK" 5000
+settle 400
+expect layout clean
+shot /tmp/legacy-cipher.png

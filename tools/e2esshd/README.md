@@ -38,13 +38,19 @@ With `E2E_ALLOW_EXEC=1` a command requested together with a terminal runs on a p
 
 `E2ESSHD_KEX=name[,name]` restricts the key exchange to those algorithms, so a test can stand in for a server that offers only one, old or unusual KEX (see `tools/e2e/group_exchange_e2e.txt`).
 
+`E2ESSHD_CIPHERS=name[,name]` restricts the ciphers to those algorithms, so a test can stand in for a device that offers only a cipher the client keeps out of its default offer, such as `aes256-cbc` (see `tools/e2e/legacy_cipher_e2e.txt`). It needs the patched `golang.org/x/crypto` in `third_party`, which `go.mod` replaces the fixture's dependency with.
+
 `E2E_LOGIN_MESSAGE='line one\nline two'` gives the server a login message (PAM's MOTD, last login) that behaves as in OpenSSH: it belongs to the connection, the first session that starts a program takes it, and only a shell request prints it. A command or an SFTP subsystem that comes first drops it for good, so a client that opens one before its shell loses the banner; the log says `login-message shown to shell` or `login-message dropped by <exec|subsystem>` (see `tools/e2e/login_message_e2e.txt`).
 
 `E2E_DEVICE_CLI=1` makes the shell request start a network device's command line instead of Bash: a `<switch>` prompt, echo and line editing by the server, `display clock` and `quit`, and every other line answered with a caret and `Error: Unrecognized command found at '^' position.`, as a VRP device answers it. Each line is logged as `device-cli command=...`. Pair it with `E2ESSHD_BANNER=SSH-2.0-HUAWEI-1.5` to stand in for a device whose server names its vendor (see `tools/e2e/device_console_e2e.py`).
 
 `E2E_SFTP_GBK=1` serves SFTP from memory with file names in GBK bytes (`报告.txt`, `中文资料/测试.txt`) beside a UTF-8 folder (`新建文件夹`), under `/home/motty`, as an old server set to a legacy locale holds them. It is in memory because some file systems refuse a name that is not UTF-8. Every create, write and rename is logged as `legacy-write <method> <hex path>`, so a check can see which encoding Motty wrote in (see `tools/e2e/sftp_legacy_names_e2e.txt`).
 
+`E2E_SFTP_HOLD=1` keeps an SFTP channel open after the client ends its input, until the connection ends, and logs `sftp subsystem held open`. The client waits for a channel close that never comes, as it does on a link that stalled; closing a tab must not wait for it (see `tools/e2e/close_tab_stalled_sftp_e2e.txt`).
+
 `E2E_SFTP_ONLY=1` makes it an account restricted to SFTP: a shell request is accepted, prints `This service allows sftp connections only.` and ends with exit status 1, while the SFTP subsystem keeps working (see `tools/e2e/sftp_only_e2e.txt`).
+
+`E2E_BASTION_ASSETS=alpha[,beta]` turns every shell into a bastion's asset menu: the first shell asks for an asset and, once one is picked, prints `connected to <asset>`; every later shell on the same transport starts inside that asset instead of showing the menu, as an appliance that binds a connection to the asset chosen on it does. A client that opens a second tab of the same host must therefore dial its own transport — a borrowed one skips the menu (see `tools/e2e/bastion_new_tab_e2e.txt`; the log says `bastion asset=<name>` when a transport is bound).
 
 `E2E_ONE_SESSION=1` allows one session channel per SSH connection: the first one accepted claims the transport and every later session channel is refused with `administratively prohibited ("open failed")`, as an embedded SSH server that binds a connection to its first service does. A file panel on such a server has to open a connection of its own (see `tools/e2e/sftp_separate_connection_e2e.txt`; the log says `session-refused session` when the second channel is turned away).
 
@@ -74,6 +80,11 @@ instead of a password: it asks `Password: ` and `Verification code: ` together
 and accepts `secret` and `123456`. Password authentication is refused, so a
 client that answers only one question cannot get in. Run it on a port of its
 own (`E2ESSHD_KBI=1 /tmp/e2esshd 2223`) to drive the multi-factor login path.
+
+With `E2ESSHD_KBI=menu` it logs in the way a bastion with a second factor
+does: the password `secret` is a partial success, then one keyboard-interactive
+request asks `1. OTP` / `2. EMAIL` above an `Option> ` line and, after `1`, for
+`[OTP Code]: ` (accepting `123456`; see `tools/e2e/kbi_menu_e2e.txt`).
 
 With `E2ESSHD_KBI=password` the only keyboard-interactive question is `Password: `
 (accepting `secret`), which is how a default OpenSSH with PAM takes the password;

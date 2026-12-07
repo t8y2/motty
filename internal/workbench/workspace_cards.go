@@ -174,8 +174,12 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 	}
 	active := item.session != 0 && item.session == state.activeSessionID
 	canvas.Rounded(box, radius.control, background)
-	if active || canvas.FocusVisible() == region.id {
+	switch {
+	case active:
+		// The active card is a state of the workspace, so it keeps the accent.
 		canvas.RoundedBorder(box, radius.control, 1.5, pal.accent, background)
+	case canvas.FocusVisible() == region.id:
+		canvas.RoundedBorder(box, radius.control, 1.5, pal.focus, background)
 	}
 	color := pal.text
 	if !available {

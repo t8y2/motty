@@ -511,6 +511,36 @@ func FuzzSender(f *testing.F) {
 	})
 }
 
+// FuzzSenderAcrossReads splits a reply at every width, including a ZRPOS and a
+// ZNAK. A header that arrives in pieces has to resume the same way a whole one does.
+func FuzzSenderAcrossReads(f *testing.F) {
+	zrpos := appendHexHeader(nil, zRPOS, positionBytes(0))
+	znak := appendHexHeader(nil, zNAK, [4]byte{})
+	f.Add(append(append([]byte{}, zrpos...), znak...), byte(1))
+	f.Add(append(append([]byte{}, znak...), zrpos...), byte(3))
+	f.Fuzz(func(t *testing.T, data []byte, width byte) {
+		payload := bytes.Repeat([]byte{0x11}, 8192)
+		sender := NewSender([]SendFile{{
+			Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+		}}, SendOptions{BlockSize: 1024, Window: 4096})
+		sender.Feed(start())
+		sender.TakeOutput(nil)
+		chunk := int(width)%8 + 1
+		for len(data) > 0 {
+			n := min(chunk, len(data))
+			sender.Feed(data[:n])
+			if len(sender.TakeOutput(nil)) > 8<<20 {
+				t.Fatal("one read produced an unbounded answer")
+			}
+			data = data[n:]
+			if sender.Finished() {
+				return
+			}
+		}
+		sender.Progress()
+	})
+}
+
 // fileHeaderCount counts ZFILE headers, the frame that offers one file.
 func fileHeaderCount(data []byte) int {
 	return bytes.Count(data, []byte{'*', 0x18, 'A', zFILE}) + bytes.Count(data, []byte{'*', 0x18, 'C', zFILE})
@@ -559,6 +589,94 @@ func TestARepeatedReadyBetweenFilesOffersTheNextFileOnce(t *testing.T) {
 	if got := fileHeaderCount(sender.TakeOutput(nil)); got != 1 {
 		t.Fatalf("a timeout offered the waiting file %d times", got)
 	}
+}
+
+// lrz counts every header that is not at the byte it has, and stops at 20.
+// A window keeps a header every 2 KiB, and one read of that burst resends the
+// window once.
+func TestABurstOfZRPOSResendsOneWindow(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x11}, 20000)
+	sender := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	sender.Feed(start())
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("a window's headers = %v", got)
+	}
+
+	complain := appendHexHeader(nil, zRPOS, positionBytes(0))
+	// The resend was already taken. A later read asking for the same offset
+	// has to send it again: the first copy may have been lost.
+	sender.Feed(complain)
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("a later read of the same ZRPOS produced data headers %v", got)
+	}
+
+	again := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	again.Feed(start())
+	again.TakeOutput(nil)
+	var burst []byte
+	for range 20 {
+		burst = append(burst, complain...)
+	}
+	again.Feed(burst)
+	if got := dataPositions(again.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{0, 2048}) {
+		t.Fatalf("one read of 20 ZRPOS produced data headers %v", got)
+	}
+
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(4096)))
+	if got := dataPositions(sender.TakeOutput(nil)); fmt.Sprint(got) != fmt.Sprint([]uint32{4096, 6144}) {
+		t.Fatalf("a later offset produced data headers %v", got)
+	}
+}
+
+// A ZRPOS or a ZNAK can arrive cut between two reads. Either way it resends
+// one window, and the two halves do not resend it twice.
+func TestAResumeSplitAcrossReadsResendsOnce(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x11}, 20000)
+	frames := []struct {
+		name string
+		raw  []byte
+		want []uint32
+	}{
+		{"ZRPOS", appendHexHeader(nil, zRPOS, positionBytes(2048)), []uint32{2048, 4096}},
+		{"ZNAK", appendHexHeader(nil, zNAK, [4]byte{}), []uint32{4096, 6144}},
+	}
+	for _, frame := range frames {
+		for cut := 0; cut <= len(frame.raw); cut++ {
+			sender := NewSender([]SendFile{{
+				Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+			}}, SendOptions{BlockSize: 1024, Window: 4096})
+			sender.Feed(start())
+			sender.TakeOutput(nil)
+			sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+			sender.TakeOutput(nil)
+			var got []uint32
+			sender.Feed(frame.raw[:cut])
+			got = append(got, dataPositions(sender.TakeOutput(nil))...)
+			sender.Feed(frame.raw[cut:])
+			got = append(got, dataPositions(sender.TakeOutput(nil))...)
+			if fmt.Sprint(got) != fmt.Sprint(frame.want) {
+				t.Fatalf("%s cut %d/%d produced data headers %v", frame.name, cut, len(frame.raw), got)
+			}
+		}
+	}
+}
+
+// dataPositions is the file offset in each ZDATA header.
+func dataPositions(data []byte) []uint32 {
+	var p parser
+	var got []uint32
+	for _, b := range data {
+		if p.step(b) == evHeader && p.hdr.kind == zDATA {
+			got = append(got, p.hdr.position)
+		}
+	}
+	return got
 }
 
 func TestASilentPeerEndsTheTransferAfterEnoughTimeouts(t *testing.T) {
@@ -651,5 +769,121 @@ func TestFileInformationEndsAtItsNull(t *testing.T) {
 	receiver.Feed(appendSubpacket(nil, []byte("short.bin\x005000\x00"), zcrcw, true, false))
 	if got := target.infos["short.bin"]; got.Size != 5000 {
 		t.Fatalf("size = %d, want 5000", got.Size)
+	}
+}
+
+// lrzsz sends ZSINIT (for example under sz -e) as a hex header followed by
+// CR LF XON and a ZDLE-escaped subpacket. The hex header terminator must be
+// consumed before reading the subpacket, otherwise its bytes corrupt the CRC
+// and stall the transfer at 0 bytes until timeout.
+func TestHexZSINITWithCRLFAndXONIsAccepted(t *testing.T) {
+	payload := []byte("escaped control transfer payload")
+	for _, tc := range []struct {
+		name    string
+		trailer []byte
+		attn    []byte
+	}{
+		{name: "lrzsz_cr_lf80_xon", trailer: []byte{'\r', 0x8a, xon}, attn: []byte{0}},
+		{name: "cr_lf", trailer: []byte{'\r', '\n'}, attn: []byte{0}},
+		{name: "cr_only_before_cr_payload", trailer: []byte{'\r'}, attn: []byte{'\r', 0}},
+		{name: "no_trailer", trailer: nil, attn: []byte{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := &memTarget{}
+			receiver := NewReceiver(target)
+			receiver.Feed(appendHexHeader(nil, zRQINIT, [4]byte{}))
+			receiver.TakeOutput(nil)
+
+			// Build hex ZSINIT header with TESCCTL (ZF0 = 0x40), stripping
+			// appendHexHeader's default trailer so each trailer variant is tested.
+			hdr := appendHexHeader(nil, zSINIT, [4]byte{0, 0, 0, escCtl})
+			hdr = hdr[:len(hdr)-3] // drop \r \x8a \x11
+			var wire []byte
+			wire = append(wire, hdr...)
+			wire = append(wire, tc.trailer...)
+			wire = appendSubpacket(wire, tc.attn, zcrcw, false, true)
+
+			// Feed byte by byte to exercise every parser state boundary.
+			for _, b := range wire {
+				receiver.Feed([]byte{b})
+			}
+			reply := receiver.TakeOutput(nil)
+			var p parser
+			var kinds []byte
+			for _, b := range reply {
+				if p.step(b) == evHeader {
+					kinds = append(kinds, p.hdr.kind)
+				}
+			}
+			if len(kinds) != 1 || kinds[0] != zACK {
+				t.Fatalf("ZSINIT reply headers = %v, want [ZACK]; trace=%v", kinds, receiver.Trace())
+			}
+
+			// Follow up with a complete file transfer to confirm the receiver
+			// stayed synchronized after ZSINIT.
+			receiver.Feed(appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, true))
+			receiver.Feed(appendSubpacket(nil, []byte("ok.bin\x0032 0 100644 0 1 32\x00"), zcrcw, true, true))
+			receiver.TakeOutput(nil)
+			receiver.Feed(appendBinaryHeader(nil, zDATA, positionBytes(0), true, true))
+			receiver.Feed(appendSubpacket(nil, payload, zcrce, true, true))
+			receiver.Feed(appendBinaryHeader(nil, zEOF, positionBytes(uint32(len(payload))), true, true))
+			receiver.TakeOutput(nil)
+			receiver.Feed(appendHexHeader(nil, zFIN, [4]byte{}))
+			receiver.Feed([]byte("OO"))
+			if got := target.files["ok.bin"]; got == nil || !bytes.Equal(got.Bytes(), payload) {
+				t.Fatalf("received file mismatch: got %v", got)
+			}
+		})
+	}
+}
+
+// A burst of identical ZRPOS frames within one read must resend only once even
+// when the resend reaches EOF and moves the sender into sWaitEOF.
+func TestABurstOfZRPOSAtEOFResendsOnce(t *testing.T) {
+	payload := make([]byte, 8192)
+	sender := NewSender([]SendFile{{
+		Name: "tail.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	sender.Feed(start())
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zACK, positionBytes(4096)))
+	sender.TakeOutput(nil)
+
+	// Sender is now in sWaitEOF. Feed 8 identical ZRPOS 4096 frames in one read.
+	var burst []byte
+	for range 8 {
+		burst = appendHexHeader(burst, zRPOS, positionBytes(4096))
+	}
+	sender.Feed(burst)
+	got := dataPositions(sender.TakeOutput(nil))
+	if want := []uint32{4096, 6144}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("ZRPOS burst at EOF produced ZDATA headers %v, want %v", got, want)
+	}
+}
+
+// A hex header that carries no data leaves nothing for a later resync to
+// consume: after a timeout the first byte of the resent data is data, not part
+// of that header's trailer.
+func TestATimeoutResyncKeepsTheFirstDataByteAfterAHeaderWithoutData(t *testing.T) {
+	var p parser
+	var got event
+	// The header completes on its last hex digit; stop there, before the
+	// trailer bytes are read.
+	header := appendHexHeader(nil, zEOF, positionBytes(0))
+	for _, b := range header[:len(header)-3] {
+		got = p.step(b)
+	}
+	if got != evHeader {
+		t.Fatalf("hex header not parsed: %v", got)
+	}
+	p.resyncData(false)
+	payload := []byte("\r\nhello")
+	for _, b := range appendSubpacket(nil, payload, zcrcw, false, false) {
+		got = p.step(b)
+	}
+	if got != evData || !bytes.Equal(p.data, payload) {
+		t.Fatalf("got event %v data %q, want %q", got, p.data, payload)
 	}
 }

@@ -224,7 +224,7 @@ func TestSavingTemporaryWorkspaceReportsAnUnwritableStoreWithoutChangingState(t 
 	beforeTemplates := slices.Clone(state.templates)
 	beforeSelected := state.selectedWorkspaceTemplateID
 	beforeExpanded := state.workspaceLibraryExpanded
-	beforeBroadcast := state.broadcast
+	beforeBroadcast := state.broadcastScope()
 	beforeStatus := state.status
 	beforeSection := state.activeSection
 	beforeNoticeCount := len(state.fileNotices.items)
@@ -246,9 +246,9 @@ func TestSavingTemporaryWorkspaceReportsAnUnwritableStoreWithoutChangingState(t 
 	if columns, ok := state.temporaryWorkspaceLayouts[workspaceID]; !ok || !isGrid(columns, 2) {
 		t.Fatalf("failed save changed temporary marker: columns=%+v present=%t", columns, ok)
 	}
-	if state.broadcast != beforeBroadcast || state.status != beforeStatus || state.activeSection != beforeSection {
-		t.Fatalf("failed save changed broadcast=%d status=%q section=%d, want %d %q %d",
-			state.broadcast, state.status, state.activeSection, beforeBroadcast, beforeStatus, beforeSection)
+	if !reflect.DeepEqual(state.broadcastScope(), beforeBroadcast) || state.status != beforeStatus || state.activeSection != beforeSection {
+		t.Fatalf("failed save changed broadcast=%+v status=%q section=%d, want %+v %q %d",
+			state.broadcastScope(), state.status, state.activeSection, beforeBroadcast, beforeStatus, beforeSection)
 	}
 	if len(state.fileNotices.items) != beforeNoticeCount {
 		t.Fatalf("failed save showed a success notice: %+v", state.fileNotices.items)

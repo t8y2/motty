@@ -10,10 +10,11 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-func TestLaunchTwelveHostsCreatesOneWorkspaceAndDialsEveryHost(t *testing.T) {
+func TestLaunchFillsOneWorkspaceAndDialsEveryHost(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
-	hosts := make([]Host, layoutcore.MaxPanes)
+	limit := state.workspacePanes()
+	hosts := make([]Host, limit)
 	for index := range hosts {
 		hosts[index] = testWorkspaceHost(fmt.Sprintf("server-%d", index), fmt.Sprintf("server-%d.example.com", index))
 	}
@@ -25,14 +26,14 @@ func TestLaunchTwelveHostsCreatesOneWorkspaceAndDialsEveryHost(t *testing.T) {
 	if state.activeSessionID != sessions[0].ID {
 		t.Fatalf("active session %d, want the first pane's %d", state.activeSessionID, sessions[0].ID)
 	}
-	if len(sessions) != layoutcore.MaxPanes || len(state.deck.Panes(workspaceID, nil)) != layoutcore.MaxPanes || len(world.configs) != layoutcore.MaxPanes {
+	if len(sessions) != limit || len(state.deck.Panes(workspaceID, nil)) != limit || len(world.configs) != limit {
 		t.Fatalf("sessions=%d panes=%d dials=%d", len(sessions), len(state.deck.Panes(workspaceID, nil)), len(world.configs))
 	}
 	if err := state.deck.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := layoutcore.RestoreDeck(state.deck.DTO())
-	if err != nil || len(restored.Panes(workspaceID, nil)) != layoutcore.MaxPanes {
+	restored, err := layoutcore.RestoreDeckLimit(state.deck.DTO(), limit)
+	if err != nil || len(restored.Panes(workspaceID, nil)) != limit {
 		t.Fatalf("restored panes=%d err=%v", len(restored.Panes(workspaceID, nil)), err)
 	}
 	size := gfx.Size{Width: 1600, Height: 1100}
@@ -64,7 +65,7 @@ func TestLaunchWorkspaceInstallsEveryStructureBeforeDialing(t *testing.T) {
 		testWorkspaceHost("db", "db.example.com"),
 		testWorkspaceHost("cache", "cache.example.com"),
 	}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(2))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(2), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestLaunchWorkspaceStartsConnectionsInHostOrder(t *testing.T) {
 		testWorkspaceHost("db", "db.example.com"),
 		testWorkspaceHost("cache", "cache.example.com"),
 	}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(3))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_cache", "host_web", "host_db"}, layoutcore.GridSpec(3), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func TestLaunchWorkspaceUsesOneDeckTabAndLeavesBroadcastOff(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	catalog := []Host{testWorkspaceHost("web", "web.example.com"), testWorkspaceHost("db", "db.example.com")}
-	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_web", "host_db"}, layoutcore.GridSpec(2))
+	plan, err := PlanWorkspaceLaunch(catalog, []string{"host_web", "host_db"}, layoutcore.GridSpec(2), layoutcore.MaxPanes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,8 +206,8 @@ func TestLaunchWorkspaceUsesOneDeckTabAndLeavesBroadcastOff(t *testing.T) {
 	if len(state.deck.Workspaces(nil)) != tabs+1 || state.deck.ActiveWorkspace() != workspaceID {
 		t.Fatalf("tabs %d -> %d, active=%d", tabs, len(state.deck.Workspaces(nil)), state.deck.ActiveWorkspace())
 	}
-	if state.broadcast != 0 {
-		t.Fatalf("broadcast enabled on launch: %d", state.broadcast)
+	if state.broadcastOn() {
+		t.Fatalf("broadcast enabled on launch: %v", state.broadcastTabs)
 	}
 	for index := range state.sessions {
 		if state.sessions[index].phase == sshconn.PhaseConnected {
@@ -228,7 +229,7 @@ func TestLaunchWorkspaceSaveFailureLeavesNoTabSessionOrIdentity(t *testing.T) {
 	state.activeSection = sectionWorkspaces
 	state.nextSessionID = 41
 	state.activeSessionID = 0
-	state.broadcast = previous
+	state.setTabBroadcast(previous, true)
 	config := state.config
 	workspacesBefore := len(state.deck.Workspaces(nil))
 	sessionsBefore := len(state.sessions)
@@ -256,10 +257,10 @@ func TestLaunchWorkspaceSaveFailureLeavesNoTabSessionOrIdentity(t *testing.T) {
 			len(state.deck.Workspaces(nil)), len(state.sessions), workspacesBefore, sessionsBefore)
 	}
 	if state.deck.ActiveWorkspace() != previous || state.activeSection != sectionWorkspaces ||
-		state.nextSessionID != 41 || state.activeSessionID != 0 || state.broadcast != previous {
-		t.Fatalf("rollback active=%d section=%d next=%d session=%d broadcast=%d",
+		state.nextSessionID != 41 || state.activeSessionID != 0 || !state.tabBroadcasting(previous) {
+		t.Fatalf("rollback active=%d section=%d next=%d session=%d broadcast=%v",
 			state.deck.ActiveWorkspace(), state.activeSection, state.nextSessionID,
-			state.activeSessionID, state.broadcast)
+			state.activeSessionID, state.broadcastTabs)
 	}
 	if state.pauseSave != pauseSaveBefore {
 		t.Fatalf("rollback pauseSave = %d, want %d", state.pauseSave, pauseSaveBefore)

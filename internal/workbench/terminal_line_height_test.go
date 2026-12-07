@@ -7,58 +7,32 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-// TestTerminalLineHeightDefaultLeavesCellHeightUntouched pins the contract that
-// the new line-spacing setting is off by default: with no choice made, the row
-// height is exactly the font's own cell, so every existing terminal and scroll
-// measurement keeps its prior value.
-func TestTerminalLineHeightDefaultLeavesCellHeightUntouched(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	base := state.cellHeight // normal spacing == the font's own cell
-	if state.terminalLineHeight != lineHeightNormal {
-		t.Fatalf("default spacing = %v, want normal", state.terminalLineHeight)
-	}
-	// Normal must be identity, else the default view would already differ.
-	if lineHeightNormal.factor() != 1 {
-		t.Fatalf("normal factor = %v, want 1", lineHeightNormal.factor())
-	}
-	// The factors step away from the base in both directions.
-	if lineHeightCompact.factor() >= 1 {
-		t.Fatalf("compact factor = %v, want < 1", lineHeightCompact.factor())
-	}
-	if lineHeightRoomy.factor() <= 1 {
-		t.Fatalf("roomy factor = %v, want > 1", lineHeightRoomy.factor())
-	}
-	_ = base
-}
-
-// TestTerminalLineHeightScalesCellHeight checks that each choice rescales the row
-// height from the same font, and only the height (columns are untouched).
+// TestTerminalLineHeightScalesCellHeight checks the spacing rescales the row
+// height from the same font, and only the height (columns are untouched), and that
+// the default leaves the font's own cell as it was.
 func TestTerminalLineHeightScalesCellHeight(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	var canvas gfx.Canvas
 	paint := func() { state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900}) }
 	paint()
-	base := state.cellHeight
-	baseWidth := state.cellWidth
-	for _, mode := range []lineHeight{lineHeightCompact, lineHeightRoomy} {
-		if !state.setTerminalLineHeight(mode) {
-			t.Fatalf("setTerminalLineHeight(%v) reported no change", mode)
-		}
+	if state.terminalLineHeight.Value != terminalLineHeightDefault {
+		t.Fatalf("default spacing = %v, want %d", state.terminalLineHeight.Value, terminalLineHeightDefault)
+	}
+	base, baseWidth := state.cellHeight, state.cellWidth
+	for _, percent := range []float32{terminalLineHeightMin, 125, terminalLineHeightMax} {
+		state.terminalLineHeight.Value = percent
 		paint()
-		if got := state.cellHeight; !aboutEqual(got, base*mode.factor()) {
-			t.Fatalf("after %v cell height = %v, want %v", mode, got, base*mode.factor())
+		if want := base * percent / terminalLineHeightDefault; !aboutEqual(state.cellHeight, want) {
+			t.Fatalf("at %v%% cell height = %v, want %v", percent, state.cellHeight, want)
 		}
-		if got := state.cellWidth; !aboutEqual(got, baseWidth) {
-			t.Fatalf("after %v cell width changed to %v, want %v", mode, got, baseWidth)
+		if !aboutEqual(state.cellWidth, baseWidth) {
+			t.Fatalf("at %v%% cell width changed to %v, want %v", percent, state.cellWidth, baseWidth)
 		}
 	}
-	// Switching back to normal restores the exact base height.
-	if !state.setTerminalLineHeight(lineHeightNormal) {
-		t.Fatal("returning to normal reported no change")
-	}
+	state.terminalLineHeight.Value = terminalLineHeightDefault
 	paint()
 	if !aboutEqual(state.cellHeight, base) {
-		t.Fatalf("after normal cell height = %v, want base %v", state.cellHeight, base)
+		t.Fatalf("back at the default cell height = %v, want base %v", state.cellHeight, base)
 	}
 }
 
@@ -67,17 +41,37 @@ func TestTerminalLineHeightScalesCellHeight(t *testing.T) {
 func TestTerminalLineHeightPersistsRoundTrip(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
-	state.setTerminalLineHeight(lineHeightRoomy)
+	state.terminalLineHeight.Value = 115
 	state.save()
 	reloaded := newTestState(t, options)
-	if reloaded.terminalLineHeight != lineHeightRoomy {
-		t.Fatalf("reloaded spacing = %v, want roomy", reloaded.terminalLineHeight)
+	if reloaded.terminalLineHeight.Value != 115 {
+		t.Fatalf("reloaded spacing = %v, want 115", reloaded.terminalLineHeight.Value)
 	}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	reloaded.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if !aboutEqual(reloaded.cellHeight, state.cellHeight) {
 		t.Fatalf("reloaded cell height = %v, want %v", reloaded.cellHeight, state.cellHeight)
+	}
+}
+
+// TestTerminalLineHeightReadsTheThreeNamedSpacings keeps the choice made before
+// the slider: a file that names a spacing lands on the percentage it drew at.
+func TestTerminalLineHeightReadsTheThreeNamedSpacings(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	for name, want := range map[string]float32{"compact": 90, "roomy": 125, "normal": 100, "": 100} {
+		state.restoreTerminalLineHeight(savedState{TerminalLineHeight: name})
+		if state.terminalLineHeight.Value != want {
+			t.Fatalf("%q restored as %v, want %v", name, state.terminalLineHeight.Value, want)
+		}
+	}
+	state.restoreTerminalLineHeight(savedState{TerminalLineHeight: "roomy", TerminalLineHeightPercent: 110})
+	if state.terminalLineHeight.Value != 110 {
+		t.Fatalf("a saved percentage must win over the old name, got %v", state.terminalLineHeight.Value)
+	}
+	state.restoreTerminalLineHeight(savedState{TerminalLineHeightPercent: 900})
+	if state.terminalLineHeight.Value != terminalLineHeightMax {
+		t.Fatalf("an out-of-range file must clamp, got %v", state.terminalLineHeight.Value)
 	}
 }
 
@@ -103,8 +97,8 @@ func TestSyncedLineSpacingRefitsOpenTerminals(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.restoreShared(saved)
-	if state.terminalLineHeight != lineHeightRoomy {
-		t.Fatalf("spacing = %v, want roomy", state.terminalLineHeight)
+	if state.terminalLineHeight.Value != 125 {
+		t.Fatalf("spacing = %v, want 125", state.terminalLineHeight.Value)
 	}
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	_, after := state.sessions[0].term.screen.Size()

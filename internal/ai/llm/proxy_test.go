@@ -36,12 +36,12 @@ func TestHTTPProxyCarriesRequestsAndUsesItsPassword(t *testing.T) {
 		APIKey:   "test",
 		ProxyURL: strings.Replace(proxy.URL, "http://", "http://"+user+":"+password+"@", 1),
 	})
-	names, err := provider.Models(context.Background())
+	models, err := provider.Models(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !seen.Load() || len(names) != 2 || names[0] != "m1" {
-		t.Fatalf("names = %v, proxy seen = %t", names, seen.Load())
+	if !seen.Load() || len(models) != 2 || models[0].ID != "m1" {
+		t.Fatalf("models = %v, proxy seen = %t", models, seen.Load())
 	}
 }
 
@@ -53,12 +53,12 @@ func TestSOCKS5ProxyCarriesRequests(t *testing.T) {
 		APIKey:   "test",
 		ProxyURL: "socks5://" + user + ":" + password + "@" + address,
 	})
-	names, err := provider.Models(context.Background())
+	models, err := provider.Models(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 1 || names[0] != "m1" {
-		t.Fatalf("names = %v", names)
+	if len(models) != 1 || models[0].ID != "m1" {
+		t.Fatalf("models = %v", models)
 	}
 }
 

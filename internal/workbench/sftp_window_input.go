@@ -22,25 +22,29 @@ type sftpWindowDrag struct {
 	entries                  []sftpclient.Entry
 	// screen and outside place the pointer among this process's windows; target
 	// is where the release would land, and the highlights name what is lit.
-	screen         gfx.Point
-	outside        bool
-	target         sftpDragTarget
-	highlighted    *sftpWindow
-	highlightedTab *State
+	screen              gfx.Point
+	outside             bool
+	target              sftpDragTarget
+	highlighted         *sftpWindow
+	highlightedTab      *State
+	highlightedTerminal *State
 }
 
 // sftpDragTarget is where a file drag would land: a pane of this or another
-// server window, or the tab of another server. A file tab names a state
-// and a session; the target folder is read when the release happens.
+// server window, the tab of another server, or a terminal that would take the
+// dragged rows' paths. A file tab names a state and a session; the target
+// folder is read when the release happens. A terminal names its window and
+// session.
 type sftpDragTarget struct {
-	kind  uint8 // sftpDragNone, sftpDragPeer, sftpDragTab, sftpDragMove
-	peer  *sftpWindow
-	local bool // the target pane is this computer's
-	dir   string
-	row   int
-	move  sftpMoveTarget
-	state *State
-	tab   uint32
+	kind    uint8 // sftpDragNone, sftpDragPeer, sftpDragTab, sftpDragMove, sftpDragTerminal
+	peer    *sftpWindow
+	local   bool // the target pane is this computer's
+	dir     string
+	row     int
+	move    sftpMoveTarget
+	state   *State
+	tab     uint32
+	session uint32
 }
 
 const (
@@ -48,6 +52,7 @@ const (
 	sftpDragPeer
 	sftpDragTab
 	sftpDragMove
+	sftpDragTerminal
 )
 
 func (w *sftpWindow) cancelDrag() {
@@ -74,7 +79,11 @@ func (w *sftpWindow) clearDragHighlights() {
 			state.options.Invalidate()
 		}
 	}
-	w.drag.highlighted, w.drag.highlightedTab = nil, nil
+	if state := w.drag.highlightedTerminal; state != nil {
+		state.clearTerminalPathDrop()
+		state.invalidateWindow()
+	}
+	w.drag.highlighted, w.drag.highlightedTab, w.drag.highlightedTerminal = nil, nil, nil
 }
 
 // trackFileDrag resolves where a file drag would land: a file tab of any main
@@ -94,6 +103,17 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 		}
 	}
 	w.setDragTabHighlight(nil, 0)
+	// A terminal of another main window takes the rows' paths as text rather
+	// than moving their files.
+	if w.window == nil || w.drag.outside {
+		if state, session, bounds, ok := w.owner.terminalPaneAtScreen(w.drag.screen); ok && sftpPathDropAllowed(w.drag.fromLocal, session) {
+			w.setDragPeerHighlight(nil, false, false, "", -1)
+			w.setDragTerminalHighlight(state, session.ID, bounds)
+			w.drag.target = sftpDragTarget{kind: sftpDragTerminal, state: state, session: session.ID}
+			return
+		}
+	}
+	w.setDragTerminalHighlight(nil, 0, gfx.Rect{})
 	if !w.drag.outside || event.Viewport.Width <= 0 {
 		if local, target, row, valid := w.dropTarget(event.X, event.Y, w.drag.fromLocal); valid {
 			w.setDragPeerHighlight(nil, false, false, "", -1)
@@ -174,6 +194,25 @@ func (w *sftpWindow) setDragTabHighlight(state *State, tab uint32) {
 	}
 }
 
+// setDragTerminalHighlight lights the terminal another window's drag would type
+// the rows' paths into.
+func (w *sftpWindow) setDragTerminalHighlight(state *State, session uint32, bounds gfx.Rect) {
+	if old := w.drag.highlightedTerminal; old != nil && old != state {
+		old.clearTerminalPathDrop()
+		old.invalidateWindow()
+	}
+	w.drag.highlightedTerminal = state
+	if state == nil || session == 0 {
+		return
+	}
+	drop := terminalPathDrop{session: session, bounds: bounds}
+	if state.terminalPathDrop == drop {
+		return
+	}
+	state.terminalPathDrop = drop
+	state.invalidateWindow()
+}
+
 // dropFileDrag queues what the release would move: a same-window drop keeps its
 // old path; a peer pane or another server's tab decides the direction by the
 // two sides.
@@ -194,6 +233,26 @@ func (w *sftpWindow) dropFileDrag() {
 		}
 	case sftpDragTab:
 		w.dropOnTab(target)
+	case sftpDragTerminal:
+		w.dropOnTerminal(target)
+	}
+}
+
+// dropOnTerminal types the dragged rows' paths into the terminal the release
+// was over, quoted for that shell, and brings its window forward so typing can
+// continue without clicking the terminal first.
+func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
+	if target.state == nil {
+		return
+	}
+	session, ok := target.state.sessionByIDPointer(target.session)
+	if !ok || !sftpPathDropAllowed(w.drag.fromLocal, session) {
+		return
+	}
+	if target.state.insertSFTPPaths(session, w.drag.fromLocal, w.drag.sourceDir, w.drag.entries) {
+		if target.state.options.Raise != nil {
+			target.state.options.Raise()
+		}
 	}
 }
 
@@ -495,6 +554,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 // the scroll bars, the row drags and drops, and the popups. The panes' Lists are
 // part of the window page now, so their clicks complete there first.
 func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
+	if result := w.owner.sftpRenameClick(w, event); result.Handled {
+		return result
+	}
 	if w.view.worker == nil {
 		return gfx.EventResult{}
 	}
@@ -623,7 +685,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Button != gfx.PointerButtonPrimary {
 		return gfx.EventResult{}
 	}
-	if event.ClickCount >= 2 {
+	if event.DoubleClick() {
 		w.openEntry(local, index)
 		return handled
 	}
@@ -716,7 +778,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	for side := range 2 {
-		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < 3 {
+		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
 			w.cancelDrag()
 			w.activeLocal, w.view.local = side == 0, side == 0
 			order := &w.ui.sort[side]
@@ -852,7 +914,7 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 		return nil
 	}
 	if w.view.dialog != sftpDialogNone {
-		if context.ID == hitSFTPDialogField {
+		if context.ID == hitSFTPDialogField && !(w.view.dialog == sftpDialogExtract && w.view.extractIntoCurrent) {
 			w.input = app.TextInput{Editor: &w.view.dialogEditor}
 			return &w.input
 		}
@@ -1083,7 +1145,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit) {
+	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (w.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
 		w.owner.submitSFTPDialog(w.view)
 		return handled
 	}
@@ -1345,22 +1407,42 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true}
 	}
 	for side, bounds := range w.ui.list {
-		if pointInRect(event.X, event.Y, bounds) {
-			before := w.listOffset(side)
-			folder := w.folder(side == 0)
-			if event.Precise {
-				// A trackpad moves exactly what it reports, as the side panel
-				// does; the List keeps the offset and its scrollbar follows.
-				folder.wheel = 0
-				w.setListOffset(side, before+event.DeltaY)
-			} else {
-				// A notch is whole rows, accumulated as the side panel does, so
-				// both lists move alike for the same wheel.
-				scrollFolder(folder, event)
-				w.setListOffset(side, float32(folder.first)*sftpRowHeight)
-			}
-			return gfx.EventResult{Handled: true, Repaint: before != w.ui.offset[side]}
+		header := gfx.Rect{}
+		if w.ui.panes[side].header.Valid() {
+			header = w.ui.panes[side].header.Rect()
 		}
+		onList := pointInRect(event.X, event.Y, bounds)
+		onHeader := header.Width > 0 && header.Height > 0 && pointInRect(event.X, event.Y, header)
+		if !onList && !onHeader {
+			continue
+		}
+		folder := w.folder(side == 0)
+		horizontal := event.DeltaX != 0 || event.Modifiers&gfx.ModifierShift != 0
+		if scroll := folder.listScroll; scroll != nil && scroll.MaxX() > 0 && horizontal {
+			result := scroll.Wheel(event)
+			w.ui.offset[side] = scroll.Offset
+			w.ui.offsetSynced[side] = scroll.Offset
+			folder.scrollOffset = scroll.Offset
+			folder.scrollX = scroll.OffsetX
+			folder.first = max(0, int(scroll.Offset/sftpRowHeight))
+			return result
+		}
+		if !onList {
+			continue
+		}
+		before := w.listOffset(side)
+		if event.Precise {
+			// A trackpad moves exactly what it reports, as the side panel
+			// does; the List keeps the offset and its scrollbar follows.
+			folder.wheel = 0
+			w.setListOffset(side, before+event.DeltaY)
+		} else {
+			// A notch is whole rows, accumulated as the side panel does, so
+			// both lists move alike for the same wheel.
+			scrollFolder(folder, event)
+			w.setListOffset(side, float32(folder.first)*sftpRowHeight)
+		}
+		return gfx.EventResult{Handled: true, Repaint: before != w.ui.offset[side]}
 	}
 	// The transfer queue is a page ScrollArea now: a wheel over it is the page's.
 	return gfx.EventResult{}
@@ -1402,6 +1484,10 @@ func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 // clickFileMenuAction runs a choice of the file list's context menu. The page menu
 // has already closed it, so the choice is taken by identity alone.
 func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
+	if id == hitSFTPCopyCurrentPath {
+		w.owner.copySFTPCurrentPath(w.view)
+		return
+	}
 	if id == hitSFTPMenuSudo {
 		w.owner.toggleSudoSFTP(&w.session, w.view)
 		return
@@ -1409,6 +1495,11 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 	if index, ok := id.In(sftpWindowMenuActions); ok && index < len(sftpWindowActionIDs) {
 		w.fileAction(w.activeLocal, sftpWindowActionIDs[index])
 		return
+	}
+	if id == hitSFTPWindowMenuCopyName {
+		if err := w.owner.copySFTPNames(w.folder(w.activeLocal)); err != nil {
+			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
+		}
 	}
 	if id == hitSFTPWindowMenuCopy {
 		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), w.activeLocal); err != nil {

@@ -18,6 +18,12 @@ type Rect struct{ X, Y, Width, Height int }
 // Empty reports whether the rectangle covers nothing.
 func (r Rect) Empty() bool { return r.Width <= 0 || r.Height <= 0 }
 
+// Contains reports whether other lies entirely inside r.
+func (r Rect) Contains(other Rect) bool {
+	return other.X >= r.X && other.Y >= r.Y &&
+		other.X+other.Width <= r.X+r.Width && other.Y+other.Height <= r.Y+r.Height
+}
+
 // Union is the smallest rectangle holding both.
 func (r Rect) Union(other Rect) Rect {
 	switch {
@@ -38,6 +44,11 @@ const (
 	ButtonLeft Buttons = 1 << iota
 	ButtonMiddle
 	ButtonRight
+	// ButtonBack and ButtonForward are the side buttons of a mouse, which
+	// browsers and file managers use to move through history. A protocol with
+	// no such buttons ignores them.
+	ButtonBack
+	ButtonForward
 )
 
 // Wheel is a scroll of whole notches: positive Y is down (toward newer
@@ -206,6 +217,20 @@ type Session interface {
 	Close() error
 }
 
+// AccountSource is a Session whose server authenticated a system account and
+// still holds the password that account was let in with. Authentication signs
+// in the connection, not the user's session: macOS Screen Sharing accepts the
+// account with ARD and then shows its own login window, where the same account
+// still has to be signed in by hand. The workbench types that password when the
+// user asks it to, because the protocol cannot do it for them. A session that
+// authenticated no account (a password-only VNC server) does not implement it.
+type AccountSource interface {
+	Session
+	// Account returns the account the server accepted and its password; ok is
+	// false when the session no longer holds them.
+	Account() (username, password string, ok bool)
+}
+
 // FileClipboard is a Session that can give files from this computer to the
 // remote system's clipboard, so that the remote user pastes them: RDP does, as
 // a clipboard file transfer; VNC has no such transfer and does not implement it.
@@ -228,6 +253,17 @@ type ImageClipboard interface {
 	// SetClipboardImage makes the PNG picture what the remote clipboard holds,
 	// replacing the text it held before.
 	SetClipboardImage(png []byte) error
+}
+
+// ClipboardSharer is a Session whose clipboard exchange can be turned on and
+// off while it runs, as the status line's switch does. Off, the session neither
+// sends the local clipboard nor keeps the remote's. VNC and RDP are.
+type ClipboardSharer interface {
+	Session
+	// SetClipboardSharing turns the exchange on or off. Turning it off drops
+	// what the remote already copied here; turning it on takes the remote's
+	// next copy.
+	SetClipboardSharing(shared bool)
 }
 
 // FileReceiver is a Session that can take files the remote system put on its
@@ -355,6 +391,13 @@ type Resizer interface {
 	Resize(width, height int, scale float32) error
 }
 
+// Refresher is a Session that can ask the server to repaint a desktop region.
+// It is used when a desktop becomes visible again after it was out of sight.
+type Refresher interface {
+	Session
+	Refresh(rect Rect) error
+}
+
 // Monitor is one display of a multi-monitor desktop, in the pixels of the
 // remote desktop. The primary monitor's top-left corner is the origin, so a
 // monitor left of or above it has a negative X or Y.
@@ -470,14 +513,15 @@ type Options struct {
 	// Encrypted says the stream the Dialer returns is already protected, as a
 	// channel through an SSH connection is: the backend reports it in Info.
 	Encrypted bool
-	// Clipboard allows the clipboard to cross in both directions. Off, the
-	// backend neither sends the local clipboard nor keeps the remote's.
+	// Clipboard starts the clipboard crossing in both directions. Off, the
+	// backend neither sends the local clipboard nor keeps the remote's; a
+	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
-	// the remote clipboard's file list without its content, so a local paste
-	// reads the content later (see FileLister). A backend that cannot leaves it
-	// false and downloads as usual; the workbench only asks where the platform
-	// can put promised files on the clipboard.
+	// the remote clipboard's file list without its content, so the caller reads
+	// the content later (see FileLister): when a local paste asks for it, or
+	// once the user has decided to receive the files. A backend that cannot
+	// leaves it false and downloads as usual.
 	DeferClipboardFiles bool
 	// Audio plays the remote system's sound on this computer's default output
 	// device. Off, the backend asks the server for no audio at all. A machine
@@ -502,12 +546,23 @@ type Options struct {
 	// session; the backend reports the connection as not encrypted. VNC chooses
 	// its security types with the server and ignores this.
 	StandardSecurity bool
+	// TLSOnly makes an RDP connection use TLS without CredSSP.
+	TLSOnly bool
 	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key
 	// exchange (with AES-CBC, AES-GCM or 3DES) to a server that offers nothing newer.
 	// They have no forward secrecy and CBC has known weaknesses, so this is an
 	// explicit accommodation for an old server, not a default. Modern suites
 	// stay in the offer; VNC ignores this.
 	LegacyTLS bool
+	// RawNTLM starts an RDP connection's CredSSP with unwrapped NTLM tokens
+	// instead of SPNEGO, for a server whose SPNEGO support is broken. TLS,
+	// NTLMv2 MIC/channel binding and the CredSSP public-key check stay in
+	// force. VNC ignores this.
+	RawNTLM bool
+	// NoH264 keeps an RDP connection from offering H.264 (AVC) to the server,
+	// which then paints with RemoteFX or ClearCodec, for a machine that decodes
+	// it slowly or a server whose H.264 stream is wrong. VNC ignores this.
+	NoH264 bool
 	// ColorDepth is the bits per pixel to ask the server for, to spend less
 	// bandwidth at the cost of colours: 32, 16 or 8 for VNC, 32, 24 or 16 for
 	// RDP. Zero, and any depth the protocol has no format for, is 32. An RDP

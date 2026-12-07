@@ -43,11 +43,11 @@ type snippet struct {
 }
 
 const (
-	// maxSnippets bounds the list a damaged state file could carry, not a
-	// working set: users migrating from other tools arrive with hundreds of
-	// commands (#211), and a list of this size costs the page's table and
-	// the command palette nothing noticeable.
-	maxSnippets    = 512
+	// The list has no entry-count limit: a count says nothing about what the
+	// list costs, while users arrive with thousands of commands when they
+	// migrate from another tool (#211, #2310). The page's tree and the command
+	// palette paint only the rows on screen, and the per-record limit below is
+	// the real bound on what one snippet may carry.
 	maxSnippetName = 80
 	// maxSnippetCommand bounds one command. A snippet is one configstore record,
 	// and the store refuses a payload over its MaxPayload; the editor accepts up
@@ -231,6 +231,7 @@ type snippetInlineEditor struct {
 	errorSelection ui.TextSelectionState // what the user selected of error, to copy it
 	breadcrumb     string
 	shortcutLbl    string
+	shortcutWarn   string // the bound chord is also one the terminal reads
 	dirty          bool
 	saveTimer      *time.Timer
 	saveDelay      time.Duration
@@ -432,7 +433,7 @@ func (state *State) sendSnippet(index int) bool {
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run) {
+		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run, pasteLineGap) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}

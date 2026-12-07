@@ -36,6 +36,29 @@ func pointerShapeOf(width, height, hotX, hotY int) desktop.PointerShape {
 	return desktop.PointerShape{Width: width, Height: height, HotX: hotX, HotY: hotY, BGRA: make([]byte, width*height*4)}
 }
 
+// buttonDesktop records the buttons each pointer event carries to the remote.
+type buttonDesktop struct {
+	*followingDesktop
+	buttonMu sync.Mutex
+	buttons  []desktop.Buttons
+}
+
+func (s *buttonDesktop) SendPointer(_ int, _ int, buttons desktop.Buttons) error {
+	s.buttonMu.Lock()
+	s.buttons = append(s.buttons, buttons)
+	s.buttonMu.Unlock()
+	return nil
+}
+
+func (s *buttonDesktop) lastButtons() desktop.Buttons {
+	s.buttonMu.Lock()
+	defer s.buttonMu.Unlock()
+	if len(s.buttons) == 0 {
+		return 0
+	}
+	return s.buttons[len(s.buttons)-1]
+}
+
 func TestEndedDesktopPresentsPendingPictureWithoutRestoringRemotePointer(t *testing.T) {
 	remote := &pointingDesktop{followingDesktop: newFollowingDesktop(640, 480, false)}
 	view := newDesktopView(remote, false)
@@ -412,4 +435,42 @@ func lastCanvasHit(t *testing.T, canvas *gfx.Canvas, id gfx.ID) gfx.Hit {
 	}
 	t.Fatalf("the canvas has no hit %v", id)
 	return gfx.Hit{}
+}
+
+// TestDesktopSideButtonsReachTheRemote keeps the mouse's X1/X2 buttons from
+// being dropped between the window and the remote: each press and release
+// reaches the session as the matching desktop button, which RDP sends as an
+// extended mouse event.
+func TestDesktopSideButtonsReachTheRemote(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		pointer gfx.PointerButton
+		button  desktop.Buttons
+	}{
+		{"back", gfx.PointerButtonBack, desktop.ButtonBack},
+		{"forward", gfx.PointerButtonForward, desktop.ButtonForward},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			remote := &buttonDesktop{followingDesktop: newFollowingDesktop(640, 480, false)}
+			view := newDesktopView(remote, false)
+			t.Cleanup(view.close)
+			view.width, view.height = 640, 480
+			state := &State{}
+			session := &Session{ID: 1, desk: view}
+			size := gfx.Size{Width: 1024, Height: 768}
+
+			state.desktopPointer(session, gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: test.pointer, X: 100, Y: 100, Viewport: size,
+			})
+			if got := remote.lastButtons(); got&test.button == 0 {
+				t.Fatalf("press sent buttons %v, want %v held", got, test.button)
+			}
+			state.desktopPointer(session, gfx.PointerEvent{
+				Kind: gfx.PointerUp, Button: test.pointer, X: 100, Y: 100, Viewport: size,
+			})
+			if got := remote.lastButtons(); got != 0 {
+				t.Fatalf("release sent buttons %v, want none held", got)
+			}
+		})
+	}
 }

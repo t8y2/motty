@@ -78,7 +78,7 @@ func (state *State) declareIconColorChoices(c ui.C, cellWidth float32) {
 			card := ui.Column(c).Height(110).PadY(10).Gap(8).Items(ui.Center).Justify(ui.Center).
 				Background(fill).Radius(radius.control).Border(borderWidth, border).
 				Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
-				Focus(ui.Look{}.Ring(2, pal.accent)).
+				Focus(ui.Look{}.Ring(2, pal.focus)).
 				HitWith(hitSettingsIconColors.At(int(color)), label, gfx.HitOptions{
 					Role: gfx.RoleRadio, Checked: selected, Selected: selected, SkipTab: !selected, Cursor: gfx.PointerCursorHand,
 				})
