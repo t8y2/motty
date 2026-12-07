@@ -1570,8 +1570,11 @@ func bannerLines(banner string) []string {
 }
 
 // promptKey identifies one question a connection asked, so an answered one is
-// not shown again and a repeated password prompt is.
-func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
+// not shown again and a repeated password prompt is. The wording is part of
+// the key: after a password is accepted, the next factor starts a new
+// exchange that reuses the attempt and the round, and that factor is a
+// different question.
+func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole, questions []sshconn.Question) uint64 {
 	var kind uint64
 	switch phase {
 	case sshconn.PhaseHostKeyPrompt:
@@ -1593,6 +1596,15 @@ func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoin
 	mix(identity)
 	mix(endpoint.Host)
 	mix(endpoint.User)
+	for _, question := range questions {
+		mix("\x00")
+		mix(question.Text)
+		mix("\x00")
+		mix(question.Context)
+		if question.Secret {
+			mix("\x01")
+		}
+	}
 	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32 | uint64(round&0xff)<<40
 	hash *= 1099511628211
 	return hash
@@ -1611,7 +1623,7 @@ func (state *State) showNextPrompt() {
 		return
 	}
 	for session := range state.connectionSessions() {
-		key := promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+		key := promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role, session.questions)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
@@ -1819,7 +1831,7 @@ func (state *State) promptSession() *Session {
 
 // answered records that the open prompt was handled and moves on.
 func (state *State) answered(session *Session) {
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role, session.questions)
 	state.closeModal()
 	state.showNextPrompt()
 }

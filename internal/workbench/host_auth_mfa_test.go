@@ -151,6 +151,78 @@ func TestPrivateKeyAuthenticationContinuesWithMFA(t *testing.T) {
 	}
 }
 
+// JumpServer accepts the account password, then asks for the one-time code on a
+// new keyboard-interactive exchange. The saved code has to be sent; asking the
+// person again, or sending the password a second time, does not log in.
+func TestPasswordPartialSuccessThenOTPIsAnsweredFromTheSecret(t *testing.T) {
+	_, options := newWorld(t)
+	options.WallNow = func() time.Time { return time.Unix(59, 0) }
+	options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+	options.Invalidate = func() {}
+
+	answers := make(chan string, 4)
+	challenge := func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		// JumpServer echoes the code and puts the account on the line above it.
+		replies, err := ask("tester", "Please Enter MFA Code.", []string{"[OTP Code]: "}, []bool{true})
+		if err != nil {
+			return nil, err
+		}
+		if len(replies) != 1 {
+			return nil, os.ErrPermission
+		}
+		answers <- replies[0]
+		if replies[0] != testOTPCode {
+			return nil, os.ErrPermission
+		}
+		return nil, nil
+	}
+	serverConfig := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != "hunter2" {
+				return nil, os.ErrPermission
+			}
+			// The code prompt is not offered until the password is accepted.
+			// Offering it from the start lets the client skip the password.
+			return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{KeyboardInteractiveCallback: challenge}}
+		},
+	}
+	port := startHostMFAServer(t, serverConfig)
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{
+		Label: "MFA", Address: "127.0.0.1", Port: port, User: "tester",
+		Protocol: protocolSSH, Auth: authPassword, InteractiveOnly: true,
+	})
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(hostSecretName(host.CatalogID, hostPasswordPart), "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(hostSecretName(host.CatalogID, hostOTPPart), testOTPSeed); err != nil {
+		t.Fatal(err)
+	}
+
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "host key confirmation", func() bool { return state.modal == modalHostKey || session.failed() })
+	if session.failed() {
+		t.Fatalf("failed before host key: %v", session.err)
+	}
+	state.Click(hitHostKeyTrust)
+	waitUntil(t, state, "authenticated shell", func() bool {
+		return strings.Contains(screenText(state, 0), "MFA connected") || session.failed() || state.modal == modalPassword
+	})
+	if state.modal == modalPassword {
+		t.Fatalf("login stopped for the user: questions=%v error=%q", session.questions, state.passwordError)
+	}
+	if session.failed() {
+		t.Fatalf("connection failed: %s (%v)", session.failure, session.err)
+	}
+	if len(answers) != 1 || <-answers != testOTPCode {
+		t.Fatal("the saved one-time code was not sent after the password")
+	}
+}
+
 // startHostMFAServer performs a real SSH handshake and opens a minimal shell,
 // so the test follows the saved host's connection, prompt and OTP paths.
 func startHostMFAServer(t *testing.T, config *ssh.ServerConfig) uint16 {
