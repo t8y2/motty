@@ -122,17 +122,11 @@ const settingsWorkspacePart = "settings-workspace"
 // been laid out so the settings can be declared in it.
 func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 	chrome := &state.chrome
-	left := state.toolbarDockSideReserveFor(true, false)
-	rail := state.navigationRailWidth()
-	if rail == 0 {
-		// Without the sidebar the card keeps the same margin on both sides.
-		rail = chrome.shellCardRight
-	}
-	left += chrome.shellCardAssistant
+	left := state.toolbarDockSideReserveFor(true, false) + state.sectionCardLeft() + chrome.shellCardAssistant
 	return gfx.Rect{
-		X:      left + rail,
+		X:      left,
 		Y:      windowBarHeight,
-		Width:  max(window.Width-left-rail-chrome.shellCardRight, 0),
+		Width:  max(window.Width-left-chrome.shellCardRight, 0),
 		Height: max(window.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-state.sectionCardBottom(), 0),
 	}.Inset(gfx.All(workspaceBorder))
 }
