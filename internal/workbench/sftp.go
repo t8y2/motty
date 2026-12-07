@@ -658,6 +658,10 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 		return
 	}
+	if id == hitSFTPMenuCdToTerminal {
+		state.cdSFTPToTerminal(session, view)
+		return
+	}
 	if id == hitSFTPCalculateDirectorySize {
 		view.active().headerMenuOpen = false
 		state.calculateSFTPDirectorySize(view)

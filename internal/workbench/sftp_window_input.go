@@ -1557,4 +1557,7 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 	if id == hitSFTPMenuPasteFiles {
 		w.pasteClipboard()
 	}
+	if id == hitSFTPMenuCdToTerminal {
+		w.owner.cdSFTPToTerminal(&w.session, w.view)
+	}
 }

@@ -37,6 +37,7 @@ var (
 	hitSFTPMenuCutFiles     = tree.ID(sftpMenuHits, "sftp-menu-cut-files")
 	hitSFTPMenuPasteFiles   = tree.ID(sftpMenuHits, "sftp-menu-paste-files")
 	hitSFTPMenuGoToLink     = tree.ID(sftpMenuHits, "sftp-menu-go-to-link")
+	hitSFTPMenuCdToTerminal = tree.ID(sftpMenuHits, "sftp-menu-cd-to-terminal")
 )
 
 // sftpMenuAction is the button of the bar that a menu row stands for.
@@ -82,6 +83,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPCutFiles, true
 	case hitSFTPMenuPasteFiles:
 		return hitSFTPPasteFiles, true
+	case hitSFTPMenuCdToTerminal:
+		return hitSFTPMenuCdToTerminal, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink,
 		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
@@ -284,6 +287,10 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuSudo, Label: label, Icon: icon(iconLock)})
 	}
+	term := session.term
+	cdAvailable := !local && term != nil && term.shell != nil && !term.ended
+	rows.separate()
+	rows.add(components.ContextMenuItem{ID: hitSFTPMenuCdToTerminal, Label: messages.SFTPWindow.CdToTerminal, Icon: icon(iconTerminal), Disabled: !cdAvailable})
 
 	return rows
 }

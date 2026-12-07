@@ -514,6 +514,33 @@ func (state *State) followSFTPUserBusy(session *Session, view *sftpView) bool {
 	return window.listBlocked() || window.ui.profileQuickOpen
 }
 
+// cdSFTPToTerminal sends a cd command for the current remote directory to the
+// session's terminal. With a single entry selected, it cd's into it when it is
+// a directory, or into its parent when it is a file. With no selection it cd's
+// into the panel's current path.
+func (state *State) cdSFTPToTerminal(session *Session, view *sftpView) {
+	if session.term == nil || session.term.shell == nil || session.term.ended || view.local {
+		return
+	}
+	target := view.path
+	if folder := view.active(); folder != nil {
+		count, entry := selectedSFTP(view)
+		if count == 1 {
+			full := path.Join(folder.path, entry.Name)
+			if entry.IsDir() {
+				target = full
+			} else {
+				target = path.Dir(full)
+			}
+		}
+	}
+	if target == "" {
+		return
+	}
+	command := "builtin cd -- " + shellQuote(target) + "\r"
+	session.term.send([]byte(command))
+}
+
 // followLocalTerminalDirectory moves a local terminal's panel to the folder its
 // shell reported, once, unless the panel is in the middle of something else.
 func (state *State) followLocalTerminalDirectory(session *Session, view *sftpView) {
