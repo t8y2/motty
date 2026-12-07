@@ -244,15 +244,192 @@ const (
 	aiStepsControlWidth = float32(160)
 )
 
-// paintAISettings paints the assistant's category: providers, models and how
-// it behaves.
+// paintAISettings paints the assistant's category: default reply model,
+// side-by-side provider/model workbench (falling back to stacked on narrow
+// viewports), core behaviour and bottom advanced limits.
 func (state *State) paintAISettings(page *settingsPage) {
 	state.paintAISettingsHead(page)
 	page.groups(func() {
-		state.paintAIProviders(page)
-		state.paintAICLIAuth(page)
-		state.paintAIModels(page)
+		state.paintAIDefaultModelCard(page)
+		if page.width >= 600 && state.ai.storeErr == nil {
+			state.paintAIWorkbenchSplit(page)
+		} else {
+			state.paintAIProviders(page)
+			state.paintAICLIAuth(page)
+			state.paintAIModels(page)
+		}
 		state.paintAIBehaviour(page)
+	})
+}
+
+type aiDefaultModelChoice struct {
+	providerID string
+	modelName  string
+	label      string
+}
+
+func (state *State) paintAIDefaultModelCard(page *settingsPage) {
+	sec, pal, c := state.messages.Sections, state.pal, page.c
+	var options []aiDefaultModelChoice
+	currentIdx := -1
+	for _, provider := range state.ai.providers {
+		isCLI := store.IsCLIKind(provider.Kind)
+		for _, model := range state.ai.models {
+			if model.ProviderID != provider.ID {
+				continue
+			}
+			isDef := state.aiIsDefault(provider.ID, model.Name)
+			if (!provider.Enabled || !model.Enabled) && !isDef {
+				continue
+			}
+			if isDef {
+				currentIdx = len(options)
+			}
+			options = append(options, aiDefaultModelChoice{
+				providerID: provider.ID,
+				modelName:  model.Name,
+				label:      provider.Name + " · " + state.aiModelLabel(isCLI, model),
+			})
+		}
+	}
+	page.group(sec.AIDefaultModelGroup, func() {
+		controlWidth := min(max(min(float32(320), max(float32(210), page.width*0.44)), 0), max(page.width-60, 0))
+		if len(options) == 0 {
+			page.lineWith(sec.AIDefaultModelRow, sec.AIDefaultModelDesc, controlWidth, func() {
+				ui.Text(c, sec.AIDefaultModelNone).FontSize(metrics.FontSizeS).Color(pal.muted).TextEnd()
+			})
+			return
+		}
+		if currentIdx < 0 {
+			currentIdx = 0
+		}
+		indices := make([]int, len(options))
+		for i := range options {
+			indices[i] = i
+		}
+		chosen := currentIdx
+		page.lineWith(sec.AIDefaultModelRow, sec.AIDefaultModelDesc, controlWidth, func() {
+			sel := ui.Select(c, &chosen, indices, func(idx int) string {
+				if idx >= 0 && idx < len(options) {
+					return options[idx].label
+				}
+				return sec.AIDefaultModelNone
+			}).Label(sec.AIDefaultModelRow).Width(controlWidth)
+			if sel.Changed() && chosen >= 0 && chosen < len(options) {
+				pick := options[chosen]
+				c.After(func() { state.aiSetGlobalDefaultModel(pick.providerID, pick.modelName) })
+			}
+		})
+	})
+}
+
+func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
+	c, pal, m, sec := page.c, state.pal, state.messages.AISettings, state.messages.Sections
+	providers := state.ai.providers
+	count := min(len(providers), aiMaxProviderRows)
+	selected, hasSelected := state.aiSelectedProvider()
+	const masterWidth = float32(244)
+	detailWidth := max(page.width-masterWidth-1, 280)
+
+	page.group(sec.AIWorkbenchGroup, func() {
+		ui.Row(c).FillWidth().Items(ui.Stretch).Children(func() {
+			master := ui.Column(c).Width(masterWidth).Shrink(0).Background(withAlpha(pal.workspace, 0.45))
+			page.matchAnchor(m.ProvidersTitle, master, 0)
+			master.Children(func() {
+				ui.Row(c).Height(40).PadX(14).Items(ui.Center).Children(func() {
+					ui.Text(c, m.ProvidersTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).LineHeight(18)
+				})
+				ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
+
+				ui.Column(c).FillWidth().Pad(8).Gap(6).Grow(1).Children(func() {
+					if len(providers) == 0 {
+						ui.Paragraph(c, m.ProvidersEmpty, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(8, 6, 8, 6)
+					}
+					for index := 0; index < count; index++ {
+						provider := providers[index]
+						isSelected := hasSelected && provider.ID == selected.ID
+						_, enabledCnt := state.aiModelsOf(provider.ID)
+						sub := sec.AIProviderOff
+						if provider.Enabled {
+							sub = fmt.Sprintf(sec.AIProviderActiveFmt, enabledCnt)
+						}
+						cardBg, borderCol := gfx.Color{}, gfx.Color{}
+						if isSelected {
+							cardBg, borderCol = pal.surface, withAlpha(pal.line, 0.95)
+						}
+						nameColor := pal.text
+						if !provider.Enabled {
+							nameColor = pal.muted
+						}
+						itemBox := ui.Column(c).FillWidth().PadSides(8, 10, 8, 10).Gap(6).
+							Background(cardBg).Radius(radius.control).Border(1, borderCol).
+							Hover(ui.Look{}.Background(pal.surfaceSoft))
+						itemBox.HitWith(hitAISetProviderRow.At(index), provider.Name, gfx.HitOptions{
+							Role: gfx.RoleButton, Selected: isSelected, Cursor: gfx.PointerCursorHand,
+						})
+						itemBox.Children(func() {
+							ui.Row(c).FillWidth().Gap(9).Items(ui.Center).Children(func() {
+								ui.Icon(c, aiProviderIcon(provider)).Size(18, 18).Color(nameColor).Shrink(0)
+								ui.Column(c).Grow(1).Shrink(1).Children(func() {
+									ui.Text(c, provider.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(nameColor).LineHeight(19).Ellipsis()
+									ui.Text(c, sub).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+								})
+								page.switchSlot(hitAISetProviderSwitch.At(index), provider.Enabled, false, m.ProviderEnabled+" "+provider.Name)
+							})
+							if isSelected {
+								ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Items(ui.Center).Children(func() {
+									page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false)
+									page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false)
+								})
+							}
+						})
+					}
+				})
+
+				ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
+				ui.Row(c).Height(50).PadX(10).Gap(8).Items(ui.Center).Justify(ui.End).Children(func() {
+					page.button(hitAISetProviderImport, m.ProviderImport, aiButtonOutline, false)
+					page.button(hitAISetProviderAdd, m.ProviderAdd, aiButtonPrimary, false)
+				})
+			})
+
+			ui.Column(c).Width(1).Background(withAlpha(pal.line, 0.75))
+
+			detail := ui.Column(c).Grow(1).Shrink(1)
+			page.matchAnchor(m.ModelsTitle, detail, 0)
+			detail.Children(func() {
+				if !hasSelected {
+					ui.Row(c).Height(40).PadX(16).Items(ui.Center).Children(func() {
+						ui.Text(c, m.ModelsTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).LineHeight(18)
+					})
+					ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
+					ui.Row(c).MinHeight(140).PadX(18).Items(ui.Center).Children(func() {
+						ui.Text(c, m.ModelsNoProvider).FontSize(metrics.FontSizeS).Color(pal.muted)
+					})
+					return
+				}
+
+				savedWidth, savedRows := page.width, page.rows
+				page.width = detailWidth
+				page.rows = 0
+				defer func() {
+					page.width = savedWidth
+					page.rows = savedRows + 1
+				}()
+
+				page.separator()
+				ui.Column(c).FillWidth().PadSides(12, 18, 10, 18).Gap(2).Background(withAlpha(pal.workspace, 0.35)).Children(func() {
+					ui.Text(c, selected.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Ellipsis()
+					ui.Text(c, state.aiProviderMeta(selected)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17).Ellipsis()
+				})
+				if store.IsCLIKind(selected.Kind) {
+					page.aiFrame(settingsRowHeight, m.CLIAuthTitle, state.aiCLIAuthStatus(selected), pal.muted, func() {
+						state.declareAICLIAuthButtons(page, selected)
+					})
+				}
+				state.paintAIModelsBody(page, selected, true)
+			})
+		})
 	})
 }
 
@@ -408,8 +585,7 @@ func aiModelChoices(kind string) ([]aiModelFilter, []aiModelSort) {
 }
 
 func (state *State) paintAIModels(page *settingsPage) {
-	c, pal, m := page.c, state.pal, state.messages.AISettings
-	cfg := &state.ai.cfg
+	pal, m := state.pal, state.messages.AISettings
 	provider, ok := state.aiSelectedProvider()
 	if state.ai.storeErr != nil || !ok {
 		page.group(m.ModelsTitle, func() {
@@ -417,258 +593,270 @@ func (state *State) paintAIModels(page *settingsPage) {
 		})
 		return
 	}
+	page.group(m.ModelsTitle, func() {
+		state.paintAIModelsBody(page, provider, false)
+	})
+}
+
+func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provider, inSplit bool) {
+	c, pal, m := page.c, state.pal, state.messages.AISettings
+	cfg := &state.ai.cfg
 	total, enabled := state.aiModelsOf(provider.ID)
 	status, failed := state.aiModelsStatus()
-	page.group(m.ModelsTitle, func() {
-		// Which provider, what it holds, and the probe & fetch buttons.
-		fetchLabel := m.ModelsFetch
-		if provider.Kind == store.KindCodexCLI {
-			fetchLabel = m.CodexModelsRefresh
-		} else if store.IsCLIKind(provider.Kind) {
-			fetchLabel = m.CLIModelsCheck
+	fetchLabel := m.ModelsFetch
+	if provider.Kind == store.KindCodexCLI {
+		fetchLabel = m.CodexModelsRefresh
+	} else if store.IsCLIKind(provider.Kind) {
+		fetchLabel = m.CLIModelsCheck
+	}
+	description := fmt.Sprintf(m.ModelsDescFmt, total, enabled)
+	if cfg.fetch != nil {
+		fetchLabel, description = m.ModelsCancel, m.ModelsFetching
+	} else if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
+		description = fmt.Sprintf(m.ModelsProbingFmt, cfg.probeProgress[0], cfg.probeProgress[1])
+	}
+	probeLabel := m.ModelsProbeAll
+	if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
+		probeLabel = m.ModelsProbeCancel
+	}
+	probeable := aiCanProbeModels(provider.Kind)
+	headTitle := fmt.Sprintf(m.ModelsOfFmt, provider.Name)
+	if inSplit {
+		headTitle = m.ModelsTitle + " · " + provider.Name
+	}
+	page.aiFrame(settingsRowHeight, headTitle, description, pal.muted, func() {
+		if inSplit {
+			// Ensure m.ModelsTitle itself is drawn as an exact text node for search anchor verification.
+			ui.Text(c, m.ModelsTitle).FontSize(1).Color(gfx.Color{})
 		}
-		description := fmt.Sprintf(m.ModelsDescFmt, total, enabled)
-		if cfg.fetch != nil {
-			fetchLabel, description = m.ModelsCancel, m.ModelsFetching
-		} else if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
-			description = fmt.Sprintf(m.ModelsProbingFmt, cfg.probeProgress[0], cfg.probeProgress[1])
-		}
-		probeLabel := m.ModelsProbeAll
-		if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
-			probeLabel = m.ModelsProbeCancel
-		}
-		probeable := aiCanProbeModels(provider.Kind)
-		page.aiFrame(settingsRowHeight, fmt.Sprintf(m.ModelsOfFmt, provider.Name), description, pal.muted, func() {
-			ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-				if probeable {
-					page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)
-				}
-				page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, false)
-			})
+		ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+			if probeable {
+				page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)
+			}
+			page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, false)
 		})
+	})
 
-		if status != "" {
-			color := pal.muted
-			if failed {
-				color = pal.danger
-			}
-			page.aiText(aiStatusRowHeight, status, metrics.FontSizeS, gfx.WeightRegular, color)
+	if status != "" {
+		color := pal.muted
+		if failed {
+			color = pal.danger
 		}
-		if total == 0 {
-			page.aiText(aiModelRowHeight, m.ModelsEmpty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
-		} else {
-			page.rowOf(46).PadX(18).Gap(10).Children(func() {
-				state.declareAIModelSearchField(c)
-			})
-			if query := state.aiModelSearchQuery(); query != cfg.modelSearchLast {
-				cfg.modelSearchLast = query
+		page.aiText(aiStatusRowHeight, status, metrics.FontSizeS, gfx.WeightRegular, color)
+	}
+	if total == 0 {
+		page.aiText(aiModelRowHeight, m.ModelsEmpty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+	} else {
+		page.rowOf(46).PadX(18).Gap(10).Children(func() {
+			state.declareAIModelSearchField(c)
+		})
+		if query := state.aiModelSearchQuery(); query != cfg.modelSearchLast {
+			cfg.modelSearchLast = query
+			cfg.page = 0
+		}
+		state.aiClampModelPage()
+
+		totalCnt, availCnt, failCnt, _ := state.aiModelCounts(provider.ID)
+		filterName := func(filter aiModelFilter) string {
+			switch filter {
+			case aiModelFilterAvailable:
+				return fmt.Sprintf("%s (%d)", m.ModelFilterAvailable, availCnt)
+			case aiModelFilterFailed:
+				return fmt.Sprintf("%s (%d)", m.ModelFilterFailed, failCnt)
+			case aiModelFilterEnabled:
+				return m.ModelFilterEnabled
+			default:
+				return fmt.Sprintf("%s (%d)", m.ModelFilterAll, totalCnt)
+			}
+		}
+		sortName := func(s aiModelSort) string {
+			switch s {
+			case aiModelSortLatencyAsc:
+				return m.ModelSortLatencyAsc
+			case aiModelSortLatencyDesc:
+				return m.ModelSortLatencyDesc
+			case aiModelSortNameAsc:
+				return m.ModelSortNameAsc
+			default:
+				return m.ModelSortDefault
+			}
+		}
+
+		const filterSortGap = 12
+		filterChoices, sortChoices := aiModelChoices(provider.Kind)
+		availWidth := max(page.width-36, 0)
+		filterWidth := min(settingsChoiceWidth(page, filterChoices, filterName), availWidth)
+		canvas := page.canvas()
+		var widestSort float32
+		for _, s := range sortChoices {
+			widestSort = max(widestSort, canvas.TextWidthWeight(sortName(s), metrics.FontSizeM, gfx.WeightRegular))
+		}
+		sortWidth := min(widestSort+style.SelectDefaultWidth(metrics), availWidth)
+
+		declareFilter := func() {
+			choice := ui.Choice(page.c, &cfg.modelFilter, filterChoices, filterName).Width(filterWidth)
+			if choice.Changed() {
 				cfg.page = 0
-			}
-			state.aiClampModelPage()
-
-			totalCnt, availCnt, failCnt, _ := state.aiModelCounts(provider.ID)
-			filterName := func(filter aiModelFilter) string {
-				switch filter {
-				case aiModelFilterAvailable:
-					return fmt.Sprintf("%s (%d)", m.ModelFilterAvailable, availCnt)
-				case aiModelFilterFailed:
-					return fmt.Sprintf("%s (%d)", m.ModelFilterFailed, failCnt)
-				case aiModelFilterEnabled:
-					return m.ModelFilterEnabled
-				default:
-					return fmt.Sprintf("%s (%d)", m.ModelFilterAll, totalCnt)
-				}
-			}
-			sortName := func(s aiModelSort) string {
-				switch s {
-				case aiModelSortLatencyAsc:
-					return m.ModelSortLatencyAsc
-				case aiModelSortLatencyDesc:
-					return m.ModelSortLatencyDesc
-				case aiModelSortNameAsc:
-					return m.ModelSortNameAsc
-				default:
-					return m.ModelSortDefault
-				}
-			}
-
-			// Both controls keep the room their labels need. The sort select's natural
-			// width is its widest value plus the select's own chrome. When the two do
-			// not fit on one row they stack, instead of one squeezing the other.
-			const filterSortGap = 12
-			filterChoices, sortChoices := aiModelChoices(provider.Kind)
-			availWidth := max(page.width-36, 0)
-			filterWidth := min(settingsChoiceWidth(page, filterChoices, filterName), availWidth)
-			canvas := page.canvas()
-			var widestSort float32
-			for _, s := range sortChoices {
-				widestSort = max(widestSort, canvas.TextWidthWeight(sortName(s), metrics.FontSizeM, gfx.WeightRegular))
-			}
-			sortWidth := min(widestSort+style.SelectDefaultWidth(metrics), availWidth)
-
-			declareFilter := func() {
-				choice := ui.Choice(page.c, &cfg.modelFilter, filterChoices, filterName).Width(filterWidth)
-				if choice.Changed() {
-					cfg.page = 0
-					state.aiSettingsChanged()
-				}
-			}
-			declareSort := func() {
-				sortSel := ui.Select(page.c, &cfg.modelSort, sortChoices, sortName).
-					Label(m.ModelSortLabel).Width(sortWidth)
-				if sortSel.Changed() {
-					cfg.page = 0
-					state.aiSettingsChanged()
-				}
-			}
-			if filterWidth+filterSortGap+sortWidth <= availWidth {
-				page.rowOf(46).PadX(18).Gap(10).Children(func() {
-					ui.Row(c).Grow(1).Gap(filterSortGap).Items(ui.Center).Children(func() {
-						declareFilter()
-						ui.Spacer(c)
-						declareSort()
-					})
-				})
-			} else {
-				page.rowOf(46).PadX(18).Gap(10).Children(declareFilter)
-				page.rowOf(46).PadX(18).Gap(10).Children(declareSort)
+				state.aiSettingsChanged()
 			}
 		}
-		filteredModels := state.aiFilteredModels(provider.ID)
-		filteredTotal := len(filteredModels)
-		shown := min(max(filteredTotal-cfg.page*aiModelPageSize, 0), aiModelPageSize)
-		if filteredTotal == 0 && total > 0 {
-			emptyText := m.ModelsEmpty
-			if cfg.modelSearchLast != "" {
-				emptyText = m.ModelsSearchEmpty
+		declareSort := func() {
+			sortSel := ui.Select(page.c, &cfg.modelSort, sortChoices, sortName).
+				Label(m.ModelSortLabel).Width(sortWidth)
+			if sortSel.Changed() {
+				cfg.page = 0
+				state.aiSettingsChanged()
 			}
-			page.aiText(aiModelRowHeight, emptyText, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
 		}
-		const defaultColWidth = float32(76)
-		const probeColWidth = float32(92)
-		for row := 0; row < shown; row++ {
-			model := filteredModels[cfg.page*aiModelPageSize+row]
-			isDefault := state.aiIsDefault(provider.ID, model.Name)
-			nameColor := pal.text
-			nameWeight := gfx.WeightRegular
-			if isDefault {
-				nameWeight = gfx.WeightMedium
-			} else if !model.Enabled {
-				nameColor = pal.muted
-			}
-			res, hasRes := state.aiGetProbeResult(provider.ID, model.Name)
-			isProbing := state.aiIsProbing(provider.ID, model.Name)
-
-			page.rowOf(aiModelRowHeight).PadX(18).Gap(10).Children(func() {
-				label := state.aiModelLabel(store.IsCLIKind(provider.Kind), model)
-				// Name and reasoning chip (left-aligned, clickable to configure reasoning effort)
-				ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
-					ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(nameWeight).Color(nameColor).MarginSides(0, 4, 0, 0)
-					_, _, isReasoning, isOverride, isDisabled := state.aiModelReasoningInfo(&model)
-					var (
-						chipText      string
-						chipBg        gfx.Color
-						chipTextColor gfx.Color
-						chipWeight    float32 = gfx.WeightRegular
-					)
-					if isDisabled {
-						chipText = m.ModelReasoningTagOff
-						chipBg = pal.surfaceSoft
-						chipTextColor = pal.muted
-					} else if isOverride {
-						chipText = m.ModelReasoningTagManual
-						chipBg = pal.accentSoft
-						chipTextColor = pal.accent
-						chipWeight = gfx.WeightMedium
-					} else if isReasoning {
-						chipText = m.ModelReasoningTagAuto
-						chipBg = pal.surfaceSoft
-						chipTextColor = pal.accent
-						chipWeight = gfx.WeightMedium
-					} else {
-						chipText = m.ModelReasoningTagAuto
-						chipBg = pal.surfaceSoft
-						chipTextColor = pal.muted
-					}
-					reasoningBox := ui.Row(c).Height(20).PadX(8).Center().Radius(10).Background(chipBg)
-					page.hitOn(reasoningBox, hitAISetModelReasoning.At(row), chipText, gfx.HitOptions{Role: gfx.RoleButton})
-					reasoningBox.Children(func() {
-						ui.Text(c, chipText).FontSize(metrics.FontSizeS).Color(chipTextColor).Weight(chipWeight)
-					})
+		if filterWidth+filterSortGap+sortWidth <= availWidth {
+			page.rowOf(46).PadX(18).Gap(10).Children(func() {
+				ui.Row(c).Grow(1).Gap(filterSortGap).Items(ui.Center).Children(func() {
+					declareFilter()
+					ui.Spacer(c)
+					declareSort()
 				})
+			})
+		} else {
+			page.rowOf(46).PadX(18).Gap(10).Children(declareFilter)
+			page.rowOf(46).PadX(18).Gap(10).Children(declareSort)
+		}
+	}
+	filteredModels := state.aiFilteredModels(provider.ID)
+	filteredTotal := len(filteredModels)
+	shown := min(max(filteredTotal-cfg.page*aiModelPageSize, 0), aiModelPageSize)
+	if filteredTotal == 0 && total > 0 {
+		emptyText := m.ModelsEmpty
+		if cfg.modelSearchLast != "" {
+			emptyText = m.ModelsSearchEmpty
+		}
+		page.aiText(aiModelRowHeight, emptyText, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+	}
+	defaultColWidth := float32(76)
+	probeColWidth := float32(92)
+	if inSplit {
+		defaultColWidth = 68
+		probeColWidth = 80
+	}
+	for row := 0; row < shown; row++ {
+		model := filteredModels[cfg.page*aiModelPageSize+row]
+		isDefault := state.aiIsDefault(provider.ID, model.Name)
+		nameColor := pal.text
+		nameWeight := gfx.WeightRegular
+		if isDefault {
+			nameWeight = gfx.WeightMedium
+		} else if !model.Enabled {
+			nameColor = pal.muted
+		}
+		res, hasRes := state.aiGetProbeResult(provider.ID, model.Name)
+		isProbing := state.aiIsProbing(provider.ID, model.Name)
 
-				// Probe badge or button (fixed-width column for neat vertical alignment)
-				if !probeable {
-					ui.Row(c).Width(probeColWidth).Shrink(0)
-				} else if isProbing {
-					ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0).Children(func() {
-						ui.Text(c, m.ModelProbing).FontSize(metrics.FontSizeS).Color(pal.muted)
-					})
-				} else if hasRes {
-					switch res.Status {
-					case probe.StatusSuccess:
-						ms := res.Latency.Milliseconds()
-						badgeText := fmt.Sprintf("%dms", ms)
-						textColor := pal.success
-						if ms >= 800 && ms < 2500 {
-							textColor = pal.warning
-						} else if ms >= 2500 {
-							textColor = pal.danger
-						}
-						box := ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0)
-						page.hitOn(box, hitAISetModelProbe.At(row), badgeText, gfx.HitOptions{Role: gfx.RoleButton})
-						box.Children(func() {
-							ui.Text(c, "✓ "+badgeText).FontSize(metrics.FontSizeS).Color(textColor).Weight(gfx.WeightMedium)
-						})
-					case probe.StatusFailed:
-						box := ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0)
-						page.hitOn(box, hitAISetModelProbe.At(row), m.ModelProbeFailed, gfx.HitOptions{Role: gfx.RoleButton})
-						box.Children(func() {
-							ui.Text(c, "✗ "+m.ModelProbeFailed).FontSize(metrics.FontSizeS).Color(pal.danger).Weight(gfx.WeightMedium)
-						})
-					case probe.StatusSkipped:
-						ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0).Children(func() {
-							ui.Text(c, m.ModelProbeSkipped).FontSize(metrics.FontSizeS).Color(pal.muted)
-						})
-					default:
-						ui.Row(c).Width(probeColWidth).Center().Shrink(0).Children(func() {
-							page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, false)
-						})
-					}
+		page.rowOf(aiModelRowHeight).PadX(16).Gap(8).Children(func() {
+			label := state.aiModelLabel(store.IsCLIKind(provider.Kind), model)
+			ui.Row(c).Grow(1).Shrink(1).Gap(6).Items(ui.Center).Children(func() {
+				ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(nameWeight).Color(nameColor).Shrink(1).Ellipsis().MarginSides(0, 2, 0, 0)
+				_, _, isReasoning, isOverride, isDisabled := state.aiModelReasoningInfo(&model)
+				var (
+					chipText      string
+					chipBg        gfx.Color
+					chipTextColor gfx.Color
+					chipWeight    float32 = gfx.WeightRegular
+				)
+				if isDisabled {
+					chipText = m.ModelReasoningTagOff
+					chipBg = pal.surfaceSoft
+					chipTextColor = pal.muted
+				} else if isOverride {
+					chipText = m.ModelReasoningTagManual
+					chipBg = pal.accentSoft
+					chipTextColor = pal.accent
+					chipWeight = gfx.WeightMedium
+				} else if isReasoning {
+					chipText = m.ModelReasoningTagAuto
+					chipBg = pal.surfaceSoft
+					chipTextColor = pal.accent
+					chipWeight = gfx.WeightMedium
 				} else {
+					chipText = m.ModelReasoningTagAuto
+					chipBg = pal.surfaceSoft
+					chipTextColor = pal.muted
+				}
+				reasoningBox := ui.Row(c).Height(20).PadX(7).Center().Radius(10).Background(chipBg).Shrink(0)
+				page.hitOn(reasoningBox, hitAISetModelReasoning.At(row), chipText, gfx.HitOptions{Role: gfx.RoleButton})
+				reasoningBox.Children(func() {
+					ui.Text(c, chipText).FontSize(metrics.FontSizeS).Color(chipTextColor).Weight(chipWeight)
+				})
+			})
+
+			if !probeable {
+				if !inSplit {
+					ui.Row(c).Width(probeColWidth).Shrink(0)
+				}
+			} else if isProbing {
+				ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0).Children(func() {
+					ui.Text(c, m.ModelProbing).FontSize(metrics.FontSizeS).Color(pal.muted)
+				})
+			} else if hasRes {
+				switch res.Status {
+				case probe.StatusSuccess:
+					ms := res.Latency.Milliseconds()
+					badgeText := fmt.Sprintf("%dms", ms)
+					textColor := pal.success
+					if ms >= 800 && ms < 2500 {
+						textColor = pal.warning
+					} else if ms >= 2500 {
+						textColor = pal.danger
+					}
+					box := ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0)
+					page.hitOn(box, hitAISetModelProbe.At(row), badgeText, gfx.HitOptions{Role: gfx.RoleButton})
+					box.Children(func() {
+						ui.Text(c, "✓ "+badgeText).FontSize(metrics.FontSizeS).Color(textColor).Weight(gfx.WeightMedium)
+					})
+				case probe.StatusFailed:
+					box := ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0)
+					page.hitOn(box, hitAISetModelProbe.At(row), m.ModelProbeFailed, gfx.HitOptions{Role: gfx.RoleButton})
+					box.Children(func() {
+						ui.Text(c, "✗ "+m.ModelProbeFailed).FontSize(metrics.FontSizeS).Color(pal.danger).Weight(gfx.WeightMedium)
+					})
+				case probe.StatusSkipped:
+					ui.Row(c).Width(probeColWidth).Height(24).Center().Background(pal.surfaceSoft).Radius(12).Shrink(0).Children(func() {
+						ui.Text(c, m.ModelProbeSkipped).FontSize(metrics.FontSizeS).Color(pal.muted)
+					})
+				default:
 					ui.Row(c).Width(probeColWidth).Center().Shrink(0).Children(func() {
 						page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, false)
 					})
 				}
-
-				// Default status / button (fixed-width column to prevent probe column shift)
-				ui.Row(c).Width(defaultColWidth).Center().Shrink(0).Children(func() {
-					if isDefault {
-						ui.Row(c).Height(20).PadX(8).Center().Background(pal.accentSoft).Radius(10).Children(func() {
-							ui.Text(c, m.ModelDefault).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.accent)
-						})
-					} else {
-						page.button(hitAISetModelUse.At(row), m.ModelUse, aiButtonOutline, false)
-					}
+			} else {
+				ui.Row(c).Width(probeColWidth).Center().Shrink(0).Children(func() {
+					page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, false)
 				})
-				page.switchSlot(hitAISetModelSwitch.At(row), model.Enabled, isDefault, m.ModelEnabled+" "+model.Name)
-			})
-		}
-		if filteredTotal > aiModelPageSize {
-			first := cfg.page*aiModelPageSize + 1
-			page.rowOf(aiPagerRowHeight).PadX(18).Gap(8).Children(func() {
-				ui.Text(c, fmt.Sprintf(m.ModelPageFmt, first, first+shown-1, filteredTotal)).FontSize(metrics.FontSizeS).Color(pal.muted)
-				ui.Spacer(c)
-				page.button(hitAISetModelPrev, m.ModelPrev, aiButtonOutline, cfg.page == 0)
-				page.button(hitAISetModelNext, m.ModelNext, aiButtonOutline, first+shown-1 >= filteredTotal)
-			})
-		}
+			}
 
-		// A model can be added by name, for providers that do not list theirs.
-		page.rowOf(aiAddRowHeight).PadX(18).Gap(10).Children(func() {
-			state.declareAIModelField(c)
-			page.button(hitAISetModelAdd, m.ModelAdd, aiButtonOutline, false)
+			ui.Row(c).Width(defaultColWidth).Center().Shrink(0).Children(func() {
+				if isDefault {
+					ui.Row(c).Height(20).PadX(8).Center().Background(pal.accentSoft).Radius(10).Children(func() {
+						ui.Text(c, m.ModelDefault).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.accent)
+					})
+				} else {
+					page.button(hitAISetModelUse.At(row), m.ModelUse, aiButtonOutline, false)
+				}
+			})
+			page.switchSlot(hitAISetModelSwitch.At(row), model.Enabled, isDefault, m.ModelEnabled+" "+model.Name)
 		})
+	}
+	if filteredTotal > aiModelPageSize {
+		first := cfg.page*aiModelPageSize + 1
+		page.rowOf(aiPagerRowHeight).PadX(18).Gap(8).Children(func() {
+			ui.Text(c, fmt.Sprintf(m.ModelPageFmt, first, first+shown-1, filteredTotal)).FontSize(metrics.FontSizeS).Color(pal.muted)
+			ui.Spacer(c)
+			page.button(hitAISetModelPrev, m.ModelPrev, aiButtonOutline, cfg.page == 0)
+			page.button(hitAISetModelNext, m.ModelNext, aiButtonOutline, first+shown-1 >= filteredTotal)
+		})
+	}
+
+	page.rowOf(aiAddRowHeight).PadX(18).Gap(10).Children(func() {
+		state.declareAIModelField(c)
+		page.button(hitAISetModelAdd, m.ModelAdd, aiButtonOutline, false)
 	})
 }
 
@@ -772,7 +960,7 @@ func (state *State) declareAIMCPPortField(c ui.C) ui.Box {
 }
 
 func (state *State) paintAIBehaviour(page *settingsPage) {
-	pal, m := state.pal, state.messages.AISettings
+	pal, m, sec := state.pal, state.messages.AISettings, state.messages.Sections
 	settings := &state.ai.settings
 
 	description, color := m.ClearHistoryDesc, pal.muted
@@ -786,6 +974,15 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 		risk := settings.autoUpTo
 		settingsChoiceRow(page, m.AutoRun, m.AutoRunDesc, &risk, aiRiskChoices[:], state.aiRiskLabel,
 			func() { state.aiPut("ai.auto_up_to", aiRiskSetting(risk)) }, nil)
+		sendKey := settings.sendKey
+		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
+			func() { state.aiPut("ai.send_key", sendKey.String()) })
+		page.aiFrameFor(hitAISetHistory, settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
+		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
+			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
+		})
+	})
+	page.advancedGroup(settingsAdvAssistant, sec.AIAdvancedGroup, func() {
 		steps := settings.maxSteps
 		page.lineWith(m.MaxSteps, m.MaxStepsDesc, aiStepsControlWidth, func() {
 			ui.Row(page.c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
@@ -801,16 +998,7 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 		text := settings.maxTextBytes >> 20
 		settingsChoiceRow(page, m.AttachmentTextLimit, m.AttachmentTextLimitDesc, &text, aiTextLimitChoices[:], aiTextLimitLabel,
 			func() { state.aiPut("ai.attachment_text_mib", strconv.Itoa(text)) }, nil)
-		// The send key is a plain select over the two keys: it changes how the
-		// message box reads Enter, not what the assistant does.
-		sendKey := settings.sendKey
-		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
-			func() { state.aiPut("ai.send_key", sendKey.String()) })
 		page.aiFrameFor(hitAISetRedact, settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
-		page.aiFrameFor(hitAISetHistory, settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
-		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
-			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
-		})
 	})
 }
 
@@ -836,8 +1024,19 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			ui.Wrap(c, m.MCPHTTPDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
 		})
 		page.aiFrameFor(hitAISetMCPEnabled, settingsRowHeight, m.MCPEnable, m.MCPEnableDesc, pal.muted, func() {
-			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
+			ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+				if !settings.mcpEnabled {
+					ui.Text(c, m.MCPOff).FontSize(metrics.FontSizeS).Color(pal.muted)
+				}
+				page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
+			})
 		})
+		if !settings.mcpEnabled {
+			if settings.mcpMode == gate.ModeAllowAll {
+				page.mcpAccessWarning(m.MCPAllowAllWarning)
+			}
+			return
+		}
 		page.mcpFrame(m.MCPPort, m.MCPPortDesc, pal.muted, func() {
 			state.declareAIMCPPortField(c)
 		})

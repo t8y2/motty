@@ -46,7 +46,7 @@ func TestSidebarSettingsDialogMatchesTheToolbarDialog(t *testing.T) {
 	}
 	sidebar := newTestState(t, testOptions(t))
 	sidebar.setLanguage(i18n.Chinese)
-	openGeneralSettings(sidebar)
+	sidebar.activeSection, sidebar.settingsCategory = sectionSettings, settingsLayout
 	sidebar.Click(hitSidebarSettingsOpen)
 	if sidebar.modal != modalSidebarSettings {
 		t.Fatal("the Sidebar row did not open its dialog")
@@ -59,7 +59,7 @@ func TestSidebarSettingsDialogMatchesTheToolbarDialog(t *testing.T) {
 
 	toolbar := newTestState(t, testOptions(t))
 	toolbar.setLanguage(i18n.Chinese)
-	openGeneralSettings(toolbar)
+	toolbar.activeSection, toolbar.settingsCategory = sectionSettings, settingsLayout
 	toolbar.openToolbarSettings(toolbarWindow)
 	toolbarHits := paint(toolbar)
 	toolbarRows := dialogRowHits(toolbarHits)
@@ -153,7 +153,7 @@ func TestSidebarSettingsDialogMatchesTheToolbarDialog(t *testing.T) {
 func TestSidebarSettingsListScrollsToTheLastPage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.Chinese)
-	openGeneralSettings(state)
+	state.activeSection, state.settingsCategory = sectionSettings, settingsLayout
 	state.Click(hitSidebarSettingsOpen)
 	var invalidator app.Invalidator
 	state.options.Invalidate = invalidator.Invalidate
@@ -187,7 +187,7 @@ func TestSidebarSettingsListScrollsToTheLastPage(t *testing.T) {
 // order writes nothing.
 func TestSidebarSettingsReorderMovesThePages(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	openGeneralSettings(state)
+	state.activeSection, state.settingsCategory = sectionSettings, settingsLayout
 	state.Click(hitSidebarSettingsOpen)
 	pages := state.sidebarEditor.pages
 	if len(pages) != len(sidebarPages) {
@@ -265,7 +265,7 @@ func TestSidebarPaintFollowsTheArrangedOrder(t *testing.T) {
 // Escape closes the dialog, as it does the toolbar editor.
 func TestSidebarSettingsClosesOnEscape(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	openGeneralSettings(state)
+	state.activeSection, state.settingsCategory = sectionSettings, settingsLayout
 	state.Click(hitSidebarSettingsOpen)
 	if state.modal != modalSidebarSettings {
 		t.Fatal("the Sidebar row did not open its dialog")

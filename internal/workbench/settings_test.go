@@ -269,13 +269,15 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 		t.Fatalf("default network proxy = %v", state.networkProxy)
 	}
 	clickSettingsChoice(t, state, state.messages.SettingsLanguageChinese)
+	state.selectSettingsCategory(settingsAppearance)
 	clickSettingsChoice(t, state, state.messages.SettingsAppearanceLight)
 	state.selectSettingsCategory(settingsConnection)
-	clickSettingsChoice(t, state, state.settingsNetworkProxyLabel(networkProxySystem))
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionTimeout, state.settingsTimeoutLabel(30*time.Second))
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	clickSettingsChoice(t, state, state.settingsReconnectLabel(reconnectForever))
 	state.selectSettingsCategory(settingsTerminal)
+	state.settings.advOpen[settingsAdvTerminal] = true
+	clickSettingsChoice(t, state, state.settingsNetworkProxyLabel(networkProxySystem))
 	clickSettingsChoice(t, state, state.settingsOptionLabel(terminalOptionMeta))
 	for range 4 {
 		state.Click(hitSettingsFontSizeUp)
@@ -341,13 +343,15 @@ func TestSettingsChoicesAndWorkspaceSurviveRestart(t *testing.T) {
 	first := newTestState(t, options)
 	first.Click(hitSettings)
 	clickSettingsChoice(t, first, first.messages.SettingsLanguageChinese)
+	first.selectSettingsCategory(settingsAppearance)
 	clickSettingsChoice(t, first, first.messages.SettingsAppearanceLight)
 	first.selectSettingsCategory(settingsConnection)
-	clickSettingsChoice(t, first, first.settingsNetworkProxyLabel(networkProxySystem))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionTimeout, first.settingsTimeoutLabel(5*time.Second))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionKeepAlive, first.settingsKeepAliveLabel(30*time.Second))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionReconnect, first.settingsReconnectLabel(reconnectThree))
 	first.selectSettingsCategory(settingsTerminal)
+	first.settings.advOpen[settingsAdvTerminal] = true
+	clickSettingsChoice(t, first, first.settingsNetworkProxyLabel(networkProxySystem))
 	clickSettingsChoice(t, first, first.settingsOptionLabel(terminalOptionMeta))
 	first.Click(hitSettingsFontSizeUp)
 	first.Click(hitSettingsFontSizeUp)
@@ -408,6 +412,7 @@ func TestSettingsApplyScrollbackToExistingTerminalsAndReliabilityToNewConnection
 	if terminal.screen.ScrollbackLimit() != 1000 {
 		t.Fatalf("existing terminal scrollback max = %d", terminal.screen.ScrollbackLimit())
 	}
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvTerminal)))
 	typeScrollback(t, state, "100000")
 	if terminal.screen.ScrollbackLimit() != 100000 || state.terminalScrollback != 100000 {
 		t.Fatalf("existing terminal scrollback max = %d, setting = %d", terminal.screen.ScrollbackLimit(), state.terminalScrollback)
@@ -456,11 +461,14 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		}
 	}
 	m := state.messages
+	state.settings.advOpen[settingsAdvTerminal] = true
 
 	rove(settingsTerminal, m.SettingsTerminalOption, state.settingsOptionLabel(terminalOptionText), state.settingsOptionLabel(terminalOptionMeta),
 		func() bool { return state.terminalOption == terminalOptionMeta })
 	rove(settingsTerminal, m.Tools.PaddingRow, m.Tools.PaddingNormal, m.Tools.PaddingRoomy,
 		func() bool { return state.terminalPad == padRoomy })
+	rove(settingsTerminal, m.Tools.CursorShapeRow, state.settingsCursorStyleLabel(cursorBlock), state.settingsCursorStyleLabel(cursorBar),
+		func() bool { return state.terminalCursorStyle == cursorBar })
 	rove(settingsTerminal, m.Tools.CursorThicknessRow, m.Tools.CursorNormal, m.Tools.CursorThick,
 		func() bool { return state.terminalCursorThickness == cursorThick })
 	rove(settingsTerminal, m.Tools.GutterRow, m.Tools.GutterOff, m.Tools.GutterNumbers,
@@ -473,11 +481,11 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	clickSettingsChoiceInRow(t, state, m.History.SuggestRow, state.settingsCompletionLabel(completionOff))
 	rove(settingsTerminal, m.History.SuggestRow, state.settingsCompletionLabel(completionOff), state.settingsCompletionLabel(completionList),
 		func() bool { return state.completionMode() == completionList })
-	rove(settingsTerminal, m.Tools.TabTitleRow, state.settingsTabTitleLabel(tabTitleTerminal), state.settingsTabTitleLabel(tabTitleDirectory),
+	rove(settingsLayout, m.Tools.TabTitleRow, state.settingsTabTitleLabel(tabTitleTerminal), state.settingsTabTitleLabel(tabTitleDirectory),
 		func() bool { return state.tabTitleMode == tabTitleDirectory })
 	rove(settingsTerminal, m.SettingsLocalStart, state.settingsLocalStartLabel(localStartRemember), state.settingsLocalStartLabel(localStartHome),
 		func() bool { return state.localStart == localStartHome })
-	rove(settingsConnection, m.SettingsNetworkProxy, state.settingsNetworkProxyLabel(networkProxyDirect), state.settingsNetworkProxyLabel(networkProxySystem),
+	rove(settingsTerminal, m.SettingsNetworkProxy, state.settingsNetworkProxyLabel(networkProxyDirect), state.settingsNetworkProxyLabel(networkProxySystem),
 		func() bool { return state.networkProxy == networkProxySystem })
 	rove(settingsConnection, m.SettingsConnectionTimeout, state.settingsTimeoutLabel(10*time.Second), state.settingsTimeoutLabel(30*time.Second),
 		func() bool { return state.connectionTimeout == 30*time.Second })

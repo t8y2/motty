@@ -107,8 +107,9 @@ func TestCompletionControlsAndKeysHaveSeparateSettingsHomes(t *testing.T) {
 				}
 			}
 			state.selectSettingsCategory(settingsShortcuts)
+			state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvShortcuts)))
 			canvas.Reset()
-			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 2400})
+			state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
 			if _, ok := hitByID(&canvas, hitShortcutRowList.At(int(shortcutCompletion-1))); !ok {
 				t.Fatal("the shortcut for opening completions is not visible")
 			}

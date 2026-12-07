@@ -720,6 +720,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 			return result
 		}
 		result := key(event)
+		result = state.promoteSettingsVisualRadioFocus(result)
 		if state.appAccessBlocked() {
 			result.Handled = true
 		}

@@ -452,23 +452,29 @@ func (state *State) paintSchemeSettings(page *settingsPage) {
 // paintSchemePicks is two rows: seven well-known built-ins, Rose Pine Moon from
 // the bundled collection and the active scheme when it is not one of those.
 func (state *State) paintSchemePicks(page *settingsPage) {
-	m, c, pal := state.messages.Tools, page.c, state.pal
+	m := state.messages.Tools
 	page.group(m.SchemeGroup, func() {
-		page.rows++
-		ui.Column(c).PadSides(14, 18, 22, 18).Children(func() {
-			ui.Paragraph(c, m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
-			look := m.SchemeLookDark
-			if state.terminalSchemeAppearance() == appearanceLight {
-				look = m.SchemeLookLight
-			}
-			ui.Text(c, look).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 14, 0)
-			ui.Row(c).Items(ui.Center).Gap(10).MarginSides(0, 0, 10, 0).Children(func() {
-				ui.Text(c, m.SchemeQuickPicks).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
-				page.button(hitThemeNew, state.messages.Themes.NewTheme, aiButtonOutline, false)
-				page.button(hitSchemeBrowseAll, fmt.Sprintf(m.SchemeMoreFmt, state.schemeTotal()), aiButtonOutline, false)
-			})
-			state.paintSchemeCards(page, state.schemeQuickPicks())
+		state.paintSchemePicksRows(page)
+	})
+}
+
+func (state *State) paintSchemePicksRows(page *settingsPage) {
+	m, c, pal := state.messages.Tools, page.c, state.pal
+	page.separator()
+	box := ui.Column(c).PadSides(14, 18, 18, 18)
+	page.matchAnchor(m.SchemeGroup, box, 0)
+	box.Children(func() {
+		ui.Row(c).Items(ui.Center).Gap(10).MarginSides(0, 0, 4, 0).Children(func() {
+			ui.Text(c, m.SchemeGroup).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21).Grow(1)
+			page.button(hitThemeNew, state.messages.Themes.NewTheme, aiButtonOutline, false)
+			page.button(hitSchemeBrowseAll, fmt.Sprintf(m.SchemeMoreFmt, state.schemeTotal()), aiButtonOutline, false)
 		})
+		look := m.SchemeLookDark
+		if state.terminalSchemeAppearance() == appearanceLight {
+			look = m.SchemeLookLight
+		}
+		ui.Paragraph(c, m.SchemeDescription+" · "+look, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 12, 0)
+		state.paintSchemeCards(page, state.schemeQuickPicks())
 	})
 }
 

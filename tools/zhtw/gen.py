@@ -28,6 +28,7 @@ SIDE_CATALOGS = [
     "mux.go",
     "remote_logs.go",
     "session_logs.go",
+    "settings_sections.go",
     "ssh_sync.go",
 ]
 

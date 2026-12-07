@@ -308,6 +308,7 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 		// sit with it rather than among the application's other preferences.
 		page.group(m.About.UpdateTitle, func() {
 			state.paintUpdateRows(page)
+			state.paintDiagnosticsSetting(page)
 		})
 		page.group(m.About.CommunityTitle, func() {
 			page.tileBox(func() {

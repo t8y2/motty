@@ -1195,6 +1195,7 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	world.addOpenAI(t, "Work", "", "k")
 	state.Click(hitAISetFetchModels)
 	pumpSettings(t, state, "the fetch", func() bool { return state.ai.cfg.fetch == nil })
+	state.Click(hitSettingsAdvancedGroup.At(int(settingsAdvAssistant)))
 	canvas, _ := world.paint()
 	// The page's Choices are named in the settings workspace page, not in the
 	// application's own block of hit identities.
@@ -1223,8 +1224,8 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	want := []gfx.ID{
 		hitAISetProviderSwitch.At(0), hitAISetProviderEdit.At(0), hitAISetProviderDelete.At(0), hitAISetProviderAdd,
 		hitAISetFetchModels, hitAISetModelUse.At(1), hitAISetModelSwitch.At(1), hitAISetModelAdd,
-		choice(state.messages.AISettings.RiskLow), hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"),
-		hitAISetRedact, hitAISetHistory, hitAISetClearHistory,
+		choice(state.messages.AISettings.RiskLow), hitAISetHistory, hitAISetClearHistory,
+		hitAISetStepsMinus, hitAISetStepsPlus, choice("60"), choice("4 MiB"), hitAISetRedact,
 	}
 	for _, id := range []gfx.ID{hitAISetProviderRow.At(0), hitAISetModelInput, hitAISetStepsValue} {
 		if !slices.Contains(order, id) {
@@ -1252,6 +1253,7 @@ func TestAISettingsFocusOrderFollowsThePage(t *testing.T) {
 	}
 
 	state.selectSettingsCategory(settingsMCP)
+	state.Click(hitAISetMCPEnabled)
 	canvas, _ = world.paint()
 	order = stops(canvas)
 	mcpObserve, ok := settingsChoiceIn(canvas, state.messages.AISettings.MCPModeObserve)

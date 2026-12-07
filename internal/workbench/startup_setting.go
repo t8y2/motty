@@ -98,6 +98,12 @@ func (state *State) startupHostsSettingVisible() bool {
 func (state *State) paintStartupSettings(page *settingsPage) {
 	m := state.messages
 	page.toggleRow(m.SettingsStartupEnable, m.SettingsStartupEnableDescription, state.startupEnabled, hitSettingsStartupEnable)
+	if !state.startupEnabled {
+		if state.startupPicker.open {
+			state.startupPicker.open = false
+		}
+		return
+	}
 	state.declareStartupPicker(page)
 	page.toggleRow(m.SettingsStartupReuse, m.SettingsStartupReuseDescription, state.startupReuse, hitSettingsStartupReuse)
 }

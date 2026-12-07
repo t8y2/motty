@@ -146,9 +146,8 @@ func TestAppLockHeadlessEnableLockAndPasswordUnlock(t *testing.T) {
 	}
 	click(hitSettings)
 	click(hitSettingsCategoryList.At(int(settingsSecurity)))
-	change, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAppLockChange)
-	if !ok || !change.Disabled {
-		t.Fatal("change-password row is not visibly disabled before enrollment")
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAppLockChange); ok {
+		t.Fatal("change-password row should stay hidden before enrollment")
 	}
 	click(hitAppLockToggle)
 	if s.appLockEnabled() {
@@ -252,8 +251,8 @@ func TestAppLockHeadlessEnableLockAndPasswordUnlock(t *testing.T) {
 	if s.appLockEnabled() || s.modal != modalNone {
 		t.Fatalf("disable did not finish: enabled=%v error=%q", s.appLockEnabled(), s.lockUI.error)
 	}
-	if change, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAppLockChange); !ok || !change.Disabled {
-		t.Fatal("change-password control did not return to disabled state")
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAppLockChange); ok {
+		t.Fatal("change-password control should hide again when protection is disabled")
 	}
 }
 

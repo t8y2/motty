@@ -694,16 +694,23 @@ func (state *State) declareAutofillConfirmBody(c ui.C) {
 
 // paintAutofillSettings is the Autofill rules group of Settings.
 func (state *State) paintAutofillSettings(page *settingsPage) {
+	page.group(state.messages.Autofill.Group, func() {
+		state.paintAutofillRow(page)
+	})
+}
+
+func (state *State) paintAutofillRow(page *settingsPage) {
 	m := state.messages.Autofill
 	rules := state.autofillRules.rules
-	page.group(m.Group, func() {
-		page.actionRow(m.Row, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(rules)), false,
-			components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline})
-		full := len(rules) >= autofill.MaxRules
-		page.actionRow(m.Row, m.RowDescription, full,
-			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonOutline})
-	})
+	full := len(rules) >= autofill.MaxRules
+	desc := fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(rules))
+	if m.RowDescription != "" {
+		desc += " · " + m.RowDescription
+	}
+	page.actionRowFlow(m.Row, desc, false,
+		components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline},
+		components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonOutline, Disabled: full},
+		components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonOutline, Disabled: full})
 }
 
 // ---------------------------------------------------------------------------

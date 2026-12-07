@@ -55,7 +55,7 @@ func TestToolbarSettingsNativeControlsDragKeyboardAndSwitchAcrossScales(t *testi
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			state := newTestState(t, testOptions(t))
 			state.setLanguage(i18n.Chinese)
-			openGeneralSettings(state)
+			state.activeSection, state.settingsCategory = sectionSettings, settingsLayout
 			var invalidator app.Invalidator
 			state.options.Invalidate = invalidator.Invalidate
 			view, err := headless.Open(state.WindowConfig(app.Config{Width: 1200, Height: 900, Tree: Tree(), Invalidator: &invalidator, OnWake: state.Wake, Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize}), nil, headless.Options{Scale: scale})

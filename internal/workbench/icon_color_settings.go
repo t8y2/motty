@@ -18,9 +18,36 @@ var (
 )
 
 func (state *State) paintIconColorSetting(page *settingsPage) {
-	m := state.messages
-	page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
-		components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
+	m, c, pal := state.messages, page.c, state.pal
+	if page.width < 520 {
+		page.valueActionRow(m.SettingsIconColor, m.SettingsIconColorDescription, state.iconColorLabel(state.iconColor), false,
+			components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
+		return
+	}
+	var buttonSlot ui.Box
+	page.lineWith(m.SettingsIconColor, m.SettingsIconColorDescription, 296, func() {
+		ui.Row(c).Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
+			for color := iconMint; color < iconColorCount; color++ {
+				selected := state.iconColor == color
+				label := state.iconColorLabel(color)
+				border, fill, bw := gfx.Color{}, gfx.Color{}, float32(0)
+				if selected {
+					border, fill, bw = pal.text, pal.surfaceSoft, 1.5
+				}
+				swatch := ui.Row(c).Size(32, 32).Center().Radius(8).Background(fill).Border(bw, border).
+					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
+					Focus(ui.Look{}.Ring(2, pal.focus)).
+					HitWith(hitSettingsIconInline.At(int(color)), label, gfx.HitOptions{
+						Role: gfx.RoleButton, Selected: selected, Cursor: gfx.PointerCursorHand,
+					})
+				swatch.Children(func() {
+					ui.Image(c, color.previewBitmap()).Size(26, 26).Shrink(0)
+				})
+			}
+			buttonSlot = ui.Row(c).Height(34).Shrink(0).Items(ui.Center).MarginSides(0, 0, 0, 4)
+		})
+	})
+	page.buttons(buttonSlot, false, components.ButtonAction{ID: hitSettingsIconColorChoose, Label: m.Tools.FontChoose, Variant: components.ButtonOutline})
 }
 
 func (state *State) openIconColorPicker() {

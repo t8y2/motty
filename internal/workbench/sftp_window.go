@@ -549,7 +549,9 @@ func (state *State) invalidateSFTPWindows() {
 			w.invalidate()
 		}
 	}
-	state.options.Invalidate()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 func (w *sftpWindow) invalidate() {

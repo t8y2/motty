@@ -375,40 +375,46 @@ func (s *State) declareAICLILogin(c ui.C) {
 	}
 }
 
+func (s *State) aiCLIAuthStatus(p store.Provider) string {
+	m := s.messages.AISettings
+	switch s.ai.auth[p.ID] {
+	case cli.AuthSignedOut:
+		return m.CLIAuthSignedOut
+	case cli.AuthConfigured:
+		return m.CLIAuthConfigured
+	case cli.AuthChecking:
+		return m.CLIAuthChecking
+	case cli.AuthSigningIn:
+		return m.CLIAuthSigningIn
+	case cli.AuthFailed:
+		return m.CLIAuthFailed
+	case cli.AuthCanceled:
+		return m.CLIAuthCanceled
+	}
+	return m.CLIAuthUnknown
+}
+
+func (s *State) declareAICLIAuthButtons(page *settingsPage, p store.Provider) {
+	m := s.messages.AISettings
+	ui.Row(page.c).Gap(8).Shrink(0).Children(func() {
+		page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
+		if p.Kind == store.KindCodexCLI {
+			page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
+		}
+		page.button(hitAICLILogin, m.CLIAuthLogin, aiButtonPrimary, s.ai.login != nil)
+	})
+}
+
 func (s *State) paintAICLIAuth(page *settingsPage) {
 	p, ok := s.aiSelectedProvider()
 	if !ok || !store.IsCLIKind(p.Kind) {
 		return
 	}
 	m := s.messages.AISettings
-	status := m.CLIAuthUnknown
-	switch s.ai.auth[p.ID] {
-	case cli.AuthSignedOut:
-		status = m.CLIAuthSignedOut
-	case cli.AuthConfigured:
-		status = m.CLIAuthConfigured
-	case cli.AuthChecking:
-		status = m.CLIAuthChecking
-	case cli.AuthSigningIn:
-		status = m.CLIAuthSigningIn
-	case cli.AuthFailed:
-		status = m.CLIAuthFailed
-	case cli.AuthCanceled:
-		status = m.CLIAuthCanceled
-	}
+	status := s.aiCLIAuthStatus(p)
 	page.group(m.CLIAuthTitle, func() {
 		page.aiFrame(settingsRowHeight, p.Name, status, s.pal.muted, func() {
-			// The authentication controls are actions, not flexible labels. If
-			// they shrink with the card, the primary Sign in button disappears on
-			// ordinary narrow windows; keep their intrinsic width and let the
-			// status words wrap instead.
-			ui.Row(page.c).Gap(8).Shrink(0).Children(func() {
-				page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
-				if p.Kind == store.KindCodexCLI {
-					page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
-				}
-				page.button(hitAICLILogin, m.CLIAuthLogin, aiButtonPrimary, s.ai.login != nil)
-			})
+			s.declareAICLIAuthButtons(page, p)
 		})
 	})
 }

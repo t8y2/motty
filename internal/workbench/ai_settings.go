@@ -1555,6 +1555,25 @@ func (state *State) aiToggleModel(row int) {
 	state.aiWrote()
 }
 
+func (state *State) aiSetGlobalDefaultModel(providerID, modelName string) {
+	if providerID == "" || modelName == "" || state.aiIsDefault(providerID, modelName) {
+		return
+	}
+	db, err := state.aiStore()
+	if err == nil {
+		err = db.SetModelEnabled(providerID, modelName, true)
+	}
+	if err == nil {
+		err = db.SetDefaultModel(providerID, modelName)
+	}
+	if err != nil {
+		provider, _ := state.aiProviderByID(providerID)
+		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	state.aiWrote()
+}
+
 func (state *State) aiIsDefault(providerID, model string) bool {
 	settings := &state.ai.settings
 	return settings.defaultProvider == providerID && settings.defaultModel == model

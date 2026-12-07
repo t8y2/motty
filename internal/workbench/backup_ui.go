@@ -15,10 +15,12 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
+	"motty/internal/repofile"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -1030,40 +1032,101 @@ func (state *State) syncTexts() (row, run string) {
 	return view.rowText, view.runText
 }
 
-func (state *State) paintBackupSettings(page *settingsPage) {
+func (state *State) activeSyncConfigureAction() (gfx.ID, string) {
 	m := state.messages.Tools
+	switch state.sync.kind {
+	case syncS3:
+		return hitSyncConfigureS3, m.SyncConfigureS3
+	case syncGist:
+		if state.sync.gist.provider == gist.Gitee {
+			return hitSyncConfigureGitee, m.SyncConfigureGitee
+		}
+		return hitSyncConfigureGist, m.SyncConfigureGist
+	case syncRepofile:
+		switch state.sync.repofile.provider {
+		case repofile.GitLab:
+			return hitSyncConfigureGitLab, m.SyncConfigureGitLab
+		case repofile.CNB:
+			return hitSyncConfigureCNB, m.SyncConfigureCNB
+		default:
+			return hitSyncConfigureGitea, m.SyncConfigureGitea
+		}
+	default:
+		return hitSyncConfigure, m.SyncConfigure
+	}
+}
+
+func (state *State) paintBackupSettings(page *settingsPage) {
+	m, sec, c := state.messages.Tools, state.messages.Sections, page.c
 	row, run := state.syncTexts()
+	primaryID, primaryLabel := state.activeSyncConfigureAction()
+	services := [...]struct {
+		id    gfx.ID
+		label string
+	}{
+		{hitSyncConfigure, m.SyncConfigure},
+		{hitSyncConfigureS3, m.SyncConfigureS3},
+		{hitSyncConfigureGist, m.SyncConfigureGist},
+		{hitSyncConfigureGitee, m.SyncConfigureGitee},
+		{hitSyncConfigureGitea, m.SyncConfigureGitea},
+		{hitSyncConfigureGitLab, m.SyncConfigureGitLab},
+		{hitSyncConfigureCNB, m.SyncConfigureCNB},
+	}
+
+	enabledScopes := 0
+	for _, category := range syncCategories {
+		if state.syncScope.allows(category) {
+			enabledScopes++
+		}
+	}
+	scopeSummary := fmt.Sprintf(sec.SyncScopeSummaryAllFmt, enabledScopes, len(syncCategories))
+	if enabledScopes < len(syncCategories) {
+		scopeSummary = fmt.Sprintf(sec.SyncScopeSummaryPartFmt, enabledScopes, len(syncCategories))
+	}
+
 	page.groups(func() {
-		page.group(m.BackupGroupFile, func() {
-			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
-			)
-		})
 		page.group(m.BackupGroupSync, func() {
-			// The services are seven buttons: in a narrow card they fold under one
-			// another instead of leaving the card.
-			page.actionRowFlow(m.SyncRow, row, false,
-				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonOutline},
-			)
+			if state.settings.syncServiceMenuOpen && state.modal != modalNone {
+				state.settings.syncServiceMenuOpen = false
+			}
+			page.lineWrapFor(gfx.ID{}, m.SyncRow, row, 0, func() {
+				ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+					page.button(primaryID, primaryLabel, aiButtonOutline, false)
+					trigger := ui.Button(c, sec.SyncServiceSwitch).Small().Outline().Icon(lucideIcons[iconChevronDown]).
+						HitWith(hitSyncServiceMenu, sec.SyncServiceSwitch, gfx.HitOptions{
+							Role: gfx.RoleButton, Expanded: state.settings.syncServiceMenuOpen,
+						})
+					if state.settings.syncServiceMenuOpen {
+						ui.PopupLayer(c, popupLayer)
+						ui.Menu(c, trigger, &state.settings.syncServiceMenuOpen, func(items *ui.MenuItems) {
+							items.RowHeight(contextMenuRow)
+							for _, svc := range services {
+								chosen := state.sync.configured() && svc.id == primaryID
+								item := items.Item(svc.label).Chosen(chosen)
+								if item.Clicked() {
+									targetID := svc.id
+									state.settings.syncServiceMenuOpen = false
+									c.After(func() { state.clickBackupSettings(targetID) })
+								}
+							}
+						})
+					}
+				})
+			})
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
+			page.actionRow(m.SyncScopeGroup, scopeSummary, false,
+				components.ButtonAction{ID: hitSyncScopeManage, Label: sec.SyncScopeManage, Variant: components.ButtonOutline},
+			)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
 			)
 		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
-			}
+		page.group(m.BackupGroupFile, func() {
+			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
+				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
+			)
 		})
 	})
 }

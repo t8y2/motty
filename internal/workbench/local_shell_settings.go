@@ -209,6 +209,13 @@ func (state *State) hideShell(shell string, hidden bool) {
 }
 
 func (state *State) paintLocalShellSetting(page *settingsPage) {
+	state.paintLocalShellRow(page)
+	if localShellSettingVisible() {
+		state.paintLocalStartupSetting(page)
+	}
+}
+
+func (state *State) paintLocalShellRow(page *settingsPage) {
 	if !localShellSettingVisible() {
 		return
 	}
@@ -273,7 +280,6 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 			}
 		})
 	})
-	state.paintLocalStartupSetting(page)
 }
 
 // paintShellEye paints the trailing eye of a shell row: open where the pickers

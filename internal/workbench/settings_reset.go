@@ -15,8 +15,7 @@ import (
 var hitSettingsRestoreDefaults = tree.ID(settingsHits, "restore-defaults")
 
 // settingsDefaults names what a page's Restore defaults resets: the saved
-// fields by their keys in savedState, and the few options that share a record
-// with something the page keeps (extra).
+// fields by their keys in savedState, and any pointer-cloned record (extra).
 type settingsDefaults struct {
 	fields []string
 	extra  func(saved *savedState, pristine *savedState)
@@ -25,57 +24,56 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
+			"language", "d3d11_low_memory_uploads", "tray_icon_off", "close_action",
+			"keep_windows_on_exit", "relaunch_action", "close_window_confirm",
+		},
+	}
+	layoutDefaults = settingsDefaults{
+		fields: []string{
+			"terminal_only", "tab_orientation", "horizontal_tab_width",
+			"vertical_tabs_auto_hide", "vertical_tabs_grouping", "tab_title_mode", "terminal_tab_title",
+			"tab_double_click", "tab_numbers", "workspace_max_panes",
+			"background_output_alerts", "toast_position",
+			"hidden_nav", "nav_order", "hide_app_navigation", "rdp_floating_hosts",
+			"terminal_toolbar_position",
 		},
 		extra: func(saved, pristine *savedState) {
-			// The tools' layout and docking go back; where the terminal's tools sit
-			// is Appearance's choice and stays in the same record.
-			layout := savedToolbars{PanelSides: true}
 			if pristine.Toolbars != nil {
-				layout = *pristine.Toolbars
+				cp := *pristine.Toolbars
+				saved.Toolbars = &cp
+			} else {
+				saved.Toolbars = nil
 			}
-			if saved.Toolbars != nil {
-				layout.Position, layout.Size = saved.Toolbars.Position, saved.Toolbars.Size
-			}
-			saved.Toolbars = &layout
 		},
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "appearance_follow_terminal", "terminal_transparency", "corners", "icon_color",
+			"theme", "appearance_follow_terminal", "corners", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"toast_position", "terminal_toolbar_position", "tab_orientation", "horizontal_tab_width",
-			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
-		},
-		extra: func(saved, pristine *savedState) {
-			if saved.Toolbars != nil && pristine.Toolbars != nil {
-				saved.Toolbars.Position = pristine.Toolbars.Position
-			}
 		},
 	}
 	terminalDefaults = settingsDefaults{fields: []string{
-		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
+		"terminal_transparency", "terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
-		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
-		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
-		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
-		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
-		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
+		"terminal_show_latency", "terminal_paste_image",
+		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "terminal_password_hint",
+		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "network_proxy",
+		"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light", "terminal_find",
+		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off",
+		"command_completion_mode", "command_tab_cycle",
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
-		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
+		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path",
 		"ssh_browser",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
-		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
+		"sftp_rename_on_click", "sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sftp_download_by_host_date",
@@ -89,6 +87,8 @@ func settingsDefaultsFor(category settingsCategory) (*settingsDefaults, bool) {
 	switch category {
 	case settingsGeneral:
 		return &generalDefaults, true
+	case settingsLayout:
+		return &layoutDefaults, true
 	case settingsAppearance:
 		return &appearanceDefaults, true
 	case settingsTerminal:
@@ -162,8 +162,6 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 	state.restoreSettings(saved)
 	state.validateTerminalFont()
 	state.validateInterfaceFont()
-	// The page's own choices apply what they wrote to what is already open; so
-	// does the page's restore.
 	if state.language != language {
 		state.applyLanguage()
 	}
@@ -175,6 +173,8 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 		if state.options.SetTrayIcon != nil {
 			state.options.SetTrayIcon(!state.trayIconOff)
 		}
+	case settingsLayout:
+		state.applyTabOrientation()
 	case settingsTerminal:
 		state.applyTerminalPadding()
 		state.applyTerminalGutter()
@@ -184,5 +184,6 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 		state.applySFTPSettings()
 		state.invalidateSFTPWindows()
 	}
+	state.markSettingsModifiedDirty()
 	state.save()
 }

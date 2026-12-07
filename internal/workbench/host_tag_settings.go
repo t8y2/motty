@@ -285,28 +285,19 @@ func (state *State) clickHostTagSettings(id gfx.ID) bool {
 
 // paintHostTagSettings is the Host tags group of Settings.
 func (state *State) paintHostTagSettings(page *settingsPage) {
-	m := state.messages.HostTags
-	entries := state.hostTagInventory()
-	page.group(m.Group, func() {
-		for index, entry := range entries {
-			uses := m.UsedByNone
-			if entry.hosts > 0 {
-				uses = fmt.Sprintf(m.UsedByFmt, entry.hosts)
-			}
-			if entry.builtin != "" {
-				uses = m.BuiltIn + " · " + uses
-			}
-			page.actionRow(entry.name, uses, false,
-				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
-		}
-		// The way to a tag no host has yet. With nothing listed, the row also
-		// says so; the tags the hosts have are edited on the hosts.
-		label := ""
-		if len(entries) == 0 {
-			label = m.Empty
-		}
-		page.actionRow(label, "", false,
-			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline})
+	page.group(state.messages.HostTags.Group, func() {
+		state.paintHostTagSummaryRow(page)
 	})
+}
+
+func (state *State) paintHostTagSummaryRow(page *settingsPage) {
+	m, sec := state.messages.HostTags, state.messages.Sections
+	entries := state.hostTagInventory()
+	desc := m.Empty
+	if len(entries) > 0 {
+		desc = fmt.Sprintf(sec.HostTagsSummaryFmt, len(entries))
+	}
+	page.actionRow(m.Group, desc, false,
+		components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline},
+		components.ButtonAction{ID: hitHostTagManage, Label: sec.HostTagsManage, Variant: components.ButtonOutline})
 }

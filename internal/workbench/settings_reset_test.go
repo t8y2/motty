@@ -42,6 +42,7 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.sftpParallel = 1
 	state.tabNumbers = true
 	state.sftpRenameOnClick = true
+	state.closeWindowConfirmOff = true
 	state.cornerStyle = cornersSquare
 	state.save()
 	hosts := len(state.hosts)
@@ -73,19 +74,34 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 		t.Errorf("connection options kept: timeout %v, reconnect %v", state.connectionTimeout, state.connectionReconnect)
 	}
 	state.selectSettingsCategory(settingsFiles)
-	state.Click(hitSettingsRestoreDefaults)
-	state.Click(hitFormSubmit)
-	state.selectSettingsCategory(settingsAppearance)
-	state.Click(hitSettingsRestoreDefaults)
-	state.Click(hitFormSubmit)
-	state.selectSettingsCategory(settingsGeneral)
-	if !state.sftpRenameOnClick || !newTestState(t, options).sftpRenameOnClick {
-		t.Fatal("the file rename preference was not preserved on restart and other pages' resets")
+	if !state.sftpRenameOnClick {
+		t.Fatal("the file rename preference was reset before Files was restored")
 	}
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
 	if state.sftpRenameOnClick {
-		t.Fatal("restoring General did not reset the file rename preference")
+		t.Fatal("restoring Files did not reset the file rename preference")
+	}
+	state.selectSettingsCategory(settingsAppearance)
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	state.selectSettingsCategory(settingsLayout)
+	if !state.tabNumbers {
+		t.Fatal("tab numbers were reset before Layout & tabs was restored")
+	}
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	if state.tabNumbers {
+		t.Fatal("restoring Layout & tabs did not reset tab numbers")
+	}
+	state.selectSettingsCategory(settingsGeneral)
+	if !state.closeWindowConfirmOff || !newTestState(t, options).closeWindowConfirmOff {
+		t.Fatal("the close-window preference was not preserved on restart and other pages' resets")
+	}
+	state.Click(hitSettingsRestoreDefaults)
+	state.Click(hitFormSubmit)
+	if state.closeWindowConfirmOff {
+		t.Fatal("restoring General did not reset the close-window preference")
 	}
 	if state.sftpParallel != pristine.sftpParallel || state.tabNumbers || state.cornerStyle != pristine.cornerStyle {
 		t.Errorf("options kept: parallel %d, tab numbers %v, corners %v", state.sftpParallel, state.tabNumbers, state.cornerStyle)

@@ -143,27 +143,127 @@ func (state *State) completionKeys() [7]completionKeyHelp {
 // the page joins no strings.
 func (state *State) acceptSuggestionKeyLabel() string { return state.shortcuts.acceptKeys }
 
-// paintShortcutSettings is the Keyboard shortcuts category: one row per action
-// with its chord on a button that opens the capture dialog. The page header
-// holds the way back to the defaults.
+var (
+	shortcutsGlobalGroupActions = [...]shortcutAction{
+		shortcutCommandPalette,
+		shortcutNewWindow,
+		shortcutSettings,
+		shortcutAppLock,
+		shortcutZoomIn,
+		shortcutZoomOut,
+		shortcutZoomReset,
+	}
+	shortcutsTabsGroupActions = [...]shortcutAction{
+		shortcutNewTab,
+		shortcutLocalTerminal,
+		shortcutDuplicateTab,
+		shortcutDuplicateTerminal,
+		shortcutTerminalFolder,
+		shortcutCloseTab,
+		shortcutNextTab,
+		shortcutPreviousTab,
+		shortcutTabNumber,
+		shortcutPaneSplitHorizontal,
+		shortcutPaneSplitVertical,
+		shortcutPanePrevious,
+		shortcutPaneNext,
+		shortcutPaneMaximize,
+		shortcutPaneClose,
+	}
+	shortcutsTerminalGroupActions = [...]shortcutAction{
+		shortcutCopy,
+		shortcutCut,
+		shortcutPaste,
+		shortcutSelectAll,
+		shortcutFind,
+		shortcutClearScreen,
+		shortcutHistory,
+		shortcutCompletion,
+		shortcutAcceptSuggestion,
+		shortcutSnippetPicker,
+	}
+	shortcutsToolsGroupActions = [...]shortcutAction{
+		shortcutHostsPanel,
+		shortcutSFTP,
+		shortcutFilesPath,
+		shortcutAssistant,
+		shortcutBroadcast,
+		shortcutBroadcastAll,
+	}
+)
+
+// paintShortcutSettings is the Keyboard shortcuts category: four semantic
+// action groups, an optional "Modified only" filter, and a single collapsible
+// reference card for fixed completion-list navigation keys at the bottom.
 func (state *State) paintShortcutSettings(page *settingsPage) {
-	messages := state.messages
+	messages, sec := state.messages, state.messages.Sections
+	onlyMod := state.settings.shortcutsOnlyModified
+	var defaults shortcutMap
+	if onlyMod {
+		defaults = defaultShortcuts()
+	}
+	showAction := func(action shortcutAction) bool {
+		if !onlyMod {
+			return true
+		}
+		return state.shortcuts.chords.Chord(action) != defaults.chords.Chord(action)
+	}
+	groups := [...]struct {
+		title   string
+		actions []shortcutAction
+	}{
+		{sec.ShortcutsGlobalGroup, shortcutsGlobalGroupActions[:]},
+		{sec.ShortcutsTabsGroup, shortcutsTabsGroupActions[:]},
+		{sec.ShortcutsTerminalGroup, shortcutsTerminalGroupActions[:]},
+		{sec.ShortcutsToolsGroup, shortcutsToolsGroupActions[:]},
+	}
+
 	page.rowHeight = shortcutRowHeight
 	page.groups(func() {
-		page.group("", func() {
-			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
-			for action := shortcutAction(1); action < shortcutActionCount; action++ {
-				page.actionRow(state.shortcutActionLabel(action), "", false,
-					components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonOutline})
+		anyShown := false
+		for idx, grp := range groups {
+			hasRow := idx == 0 && !onlyMod
+			if !hasRow {
+				for _, action := range grp.actions {
+					if showAction(action) {
+						hasRow = true
+						break
+					}
+				}
 			}
-		})
-		page.group(messages.Completion.KeysGroup, func() {
-			for _, help := range state.completionKeys() {
-				page.line(help.label, help.description, 180).Children(func() {
-					ui.Text(page.c, help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
-				})
+			if !hasRow {
+				continue
 			}
-		})
+			anyShown = true
+			actions := grp.actions
+			firstGroup := idx == 0 && !onlyMod
+			page.group(grp.title, func() {
+				if firstGroup {
+					page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
+				}
+				for _, action := range actions {
+					if !showAction(action) {
+						continue
+					}
+					page.actionRow(state.shortcutActionLabel(action), "", false,
+						components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonOutline})
+				}
+			})
+		}
+		if !anyShown {
+			page.group("", func() {
+				page.hintRow(sec.ShortcutsModifiedEmpty)
+			})
+		}
+		if !onlyMod {
+			page.advancedGroup(settingsAdvShortcuts, sec.ShortcutsCompletionHelp, func() {
+				for _, help := range state.completionKeys() {
+					page.line(help.label, help.description, 180).Children(func() {
+						ui.Text(page.c, help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+					})
+				}
+			})
+		}
 	})
 }
 

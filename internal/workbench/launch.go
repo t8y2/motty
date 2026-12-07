@@ -412,13 +412,11 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 	page.actionRow(m.GeneralUpdate, description, false, actions...)
 }
 
-// paintDiagnosticsSetting is the exported report of what this copy is doing,
-// among the other General page rows about how the application runs.
+// paintDiagnosticsSetting paints the exported diagnostics report row so it can
+// sit cleanly inside the About page's updates & diagnostics card.
 func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 	m := state.messages.Tools
-	page.group("", func() {
-		page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonOutline})
-	})
+	page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonOutline})
 }
 
 // clickLaunchSettings handles the presses of those settings.

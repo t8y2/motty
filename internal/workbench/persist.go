@@ -992,6 +992,7 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
+	state.markSettingsModifiedDirty()
 	defer func() {
 		message := state.noteSaveFailure()
 		// Pending note text is not by itself a failure: a draft inside an IME

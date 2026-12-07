@@ -700,6 +700,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
+	if state.clickSettingsUX(id) {
+		return true
+	}
 	if state.clickLocalShell(id) || state.clickStartupHosts(id) {
 		return true
 	}
