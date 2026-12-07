@@ -169,6 +169,7 @@ type hostEditor struct {
 	// when fullscreen, Standard RDP Security, TLS without NLA, raw NTLM tokens
 	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
 	// server needs.
+	reconnectOnResize                                                                                                               bool
 	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
@@ -553,6 +554,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.enterCRLF = host.EnterCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
+	editor.reconnectOnResize = host.Protocol == protocolRDP && host.ReconnectOnResize
 	editor.console = host.Protocol == protocolRDP && host.Console
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
@@ -646,6 +648,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
 	if editor.protocol == protocolRDP {
+		host.ReconnectOnResize = editor.reconnectOnResize
 		host.Console = editor.console
 		host.NoAudio = editor.noAudio
 		host.Microphone = editor.microphone
@@ -777,6 +780,7 @@ func (editor *hostEditor) reset() {
 	editor.backspace = backspaceDEL
 	editor.enterCRLF = false
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
+	editor.reconnectOnResize = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }

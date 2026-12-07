@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/desktop"
+	"motty/internal/sshconn"
 )
 
 const desktopFullscreenChord = "Ctrl+Alt+Enter"
@@ -303,6 +304,11 @@ func (state *State) desktopFullscreenKey(event gfx.KeyEvent) (gfx.EventResult, b
 
 func (state *State) syncDesktopFullscreen() {
 	if state.winChrome.fullscreen && state.winChrome.fullscreenSession != 0 && state.fullscreenDesktop() == nil {
+		if session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession); ok && session.ID == state.activeSessionID && session.desk == nil && state.modal == modalNone && state.activeSection == sectionTerminal {
+			if conn, ok := session.conn.(*desktopConn); ok && conn.resizeRedial && session.phase != sshconn.PhaseFailed && session.phase != sshconn.PhaseClosed {
+				return
+			}
+		}
 		state.toggleDesktopFullscreen(nil)
 	}
 }

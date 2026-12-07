@@ -155,9 +155,18 @@ func TestTheHostEditorOffersThePictureAloneSwitch(t *testing.T) {
 	state.openHostDialog()
 	clickHostChoice(t, state, state.messages.Desktop.ProtocolRDP)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	state.Paint(&canvas, hostChoicePaint)
 	if _, ok := hitByID(&canvas, hitDialogChromeless); !ok {
 		t.Fatal("a desktop host's editor offers no picture-alone switch")
+	}
+	if _, ok := hitByID(&canvas, hitDialogReconnectOnResize); !ok || state.editor.host(0).ReconnectOnResize {
+		t.Fatal("an RDP host must offer auto-reconnect with dynamic resizing as the default")
+	}
+	state.clickHostProtocol(hitDialogReconnectOnResize)
+	edited := state.editor.host(0)
+	state.editor.load(edited)
+	if !edited.ReconnectOnResize || !state.editor.reconnectOnResize {
+		t.Fatal("the RDP resize method was lost when reopening the host editor")
 	}
 	clickHostChoice(t, state, state.messages.Tools.ProtocolSSH)
 	canvas = gfx.Canvas{}
@@ -166,6 +175,11 @@ func TestTheHostEditorOffersThePictureAloneSwitch(t *testing.T) {
 		t.Fatal("an SSH host's editor offers the desktop's switch")
 	}
 	clickHostChoice(t, state, state.messages.Desktop.ProtocolVNC)
+	canvas = gfx.Canvas{}
+	state.Paint(&canvas, hostChoicePaint)
+	if _, ok := hitByID(&canvas, hitDialogReconnectOnResize); ok || state.editor.host(0).ReconnectOnResize {
+		t.Fatal("a VNC host inherited an RDP resize preference")
+	}
 	state.clickHostProtocol(hitDialogChromeless) // the switch is one of the protocol clicks
 	if host := state.editor.host(0); !host.Chromeless {
 		t.Fatalf("the checked switch builds %+v", host)
