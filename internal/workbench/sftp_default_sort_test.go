@@ -37,7 +37,7 @@ func TestSFTPDefaultSortOrders(t *testing.T) {
 		{Name: "b", CreatedTime: early, ModTime: late, Size: 1},
 		{Name: "c", ModTime: time.Unix(3, 0), Size: 3},
 	}
-	for index, want := range []string{"dzabc", "dzabc", "dzbac", "zdcba", "dzabc", "dzbac", "dzcab"} {
+	for index, want := range []string{"dzabc", "dzabc", "dzbac", "zdcba", "dzabc", "dzbac", "zdcab"} {
 		folder := sftpFolder{}
 		for _, entry := range entries {
 			folder.rows = append(folder.rows, sftpRow{entry: entry, sortName: entry.Name})

@@ -59,10 +59,9 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 		result := 0
 		switch sftpColumnKey(order.column) {
 		case sftpColumnSize:
-			if a.entry.IsDir() {
-				return strings.Compare(a.sortName, b.sortName)
+			if !a.entry.IsDir() {
+				result = cmp.Compare(a.entry.Size, b.entry.Size)
 			}
-			result = cmp.Compare(a.entry.Size, b.entry.Size)
 		case sftpColumnKey(sftpSortCreated):
 			if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
 				if a.entry.CreatedTime.IsZero() {
