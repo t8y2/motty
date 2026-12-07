@@ -2880,6 +2880,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if result, handled := state.scrollCommandsBar(event); handled {
 		return result
 	}
+	// An open file dialog owns the wheel over its backdrop; only its own list
+	// takes it, and the panel behind does not move.
+	if state.sftpFileDialogOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	// A wheel over a control of the files panel belongs to the panel's list. The
 	// panel is part of the workbench page now, so the event already has window
 	// coordinates and the control's own identity.

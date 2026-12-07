@@ -1380,6 +1380,11 @@ type Messages struct {
 	SFTPMoveDescription         string
 	SFTPMoveDestination         string
 	SFTPMoveSubmit              string
+	SFTPFolderBrowse            string
+	SFTPPickFolderTitle         string
+	SFTPPickFolderUp            string
+	SFTPPickFolderSelect        string
+	SFTPPickFolderEmpty         string
 	SFTPErrMoveRequired         string
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string

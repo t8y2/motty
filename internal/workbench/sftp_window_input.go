@@ -1138,6 +1138,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := w.owner.sftpOwnershipKey(w.view, event); handled {
 		return result
 	}
+	if result, handled := w.owner.sftpFolderPickerKey(w.view, event); handled {
+		return result
+	}
 	if event.Key == gfx.KeyEscape {
 		if w.closeConfirm {
 			w.click(hitSFTPWindowCloseCancel)
@@ -1442,6 +1445,13 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if w.view.bookmarksOpen {
 		// The places menu is a page menu; the page owns its wheel.
 		return gfx.EventResult{}
+	}
+	if w.view.dialog == sftpDialogPickFolder {
+		// The destination browser's folder list is a page List; the dialog owns
+		// the wheel over everything behind it.
+		result := w.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
 	}
 	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return gfx.EventResult{Handled: true}

@@ -828,6 +828,13 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
+	// An open file dialog owns the wheel over its backdrop. Its own List is a
+	// page control, and nothing behind the dialog may scroll under it.
+	if state.sftpFileDialogOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	panel := &state.ai.panel
 	if panel.rect.Width > 0 && pointInRect(event.X, event.Y, panel.rect) && state.aiBackgroundScrollBlocked() {
 		return gfx.EventResult{Handled: true}
