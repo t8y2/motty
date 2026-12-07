@@ -353,3 +353,87 @@ func TestSendingASnippetFromThePageAsksWhichTerminalWhenThereAreSeveral(t *testi
 		t.Fatalf("section=%d active=%d, want the chosen terminal shown", state.activeSection, state.activeSessionID)
 	}
 }
+
+func TestLeavingSnippetsWhileRecordingShortcutRestoresButtonLabel(t *testing.T) {
+	t.Run("saved snippet without shortcut", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		state.snippets.list = []snippet{{Name: "List", Command: "ls"}}
+		state.refreshSnippets()
+
+		state.Click(hitSnippets)
+		state.Click(hitSnippetInlineShortcut)
+		if !state.snippets.inline.capturing || state.snippets.inline.shortcutLbl != state.messages.Tools.SnippetShortcutRecording {
+			t.Fatalf("before leave: capturing=%v label=%q", state.snippets.inline.capturing, state.snippets.inline.shortcutLbl)
+		}
+
+		state.Click(hitHosts)
+		state.Click(hitSnippets)
+		if state.snippets.inline.capturing {
+			t.Fatal("capturing stayed true after leaving and returning to Snippets")
+		}
+		if got, want := state.snippets.inline.shortcutLbl, state.messages.Tools.SnippetShortcutNone; got != want {
+			t.Fatalf("shortcut label = %q, want %q", got, want)
+		}
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		hit, ok := hitByID(&canvas, hitSnippetInlineShortcut)
+		if !ok {
+			t.Fatal("shortcut button was not painted")
+		}
+		if hit.Label != state.messages.Tools.SnippetShortcutNone {
+			t.Fatalf("painted shortcut button label = %q, want %q", hit.Label, state.messages.Tools.SnippetShortcutNone)
+		}
+	})
+
+	t.Run("saved snippet with terminal-warning shortcut", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		chord := keymap.Chord{Modifiers: gfx.ModifierAlt, Char: 's'}
+		state.snippets.list = []snippet{{Name: "List", Command: "ls", Shortcut: chord}}
+		state.refreshSnippets()
+
+		state.Click(hitSnippets)
+		state.Click(hitSnippetInlineShortcut)
+		if !state.snippets.inline.capturing || state.snippets.inline.shortcutLbl != state.messages.Tools.SnippetShortcutRecording {
+			t.Fatalf("before leave: capturing=%v label=%q", state.snippets.inline.capturing, state.snippets.inline.shortcutLbl)
+		}
+
+		state.Click(hitKeychain)
+		state.Click(hitSnippets)
+		if state.snippets.inline.capturing {
+			t.Fatal("capturing stayed true after leaving and returning to Snippets")
+		}
+		if got, want := state.snippets.inline.shortcutLbl, chordLabel(chord); got != want {
+			t.Fatalf("shortcut label = %q, want %q", got, want)
+		}
+		if got, want := state.snippets.inline.shortcutWarn, state.messages.Tools.SnippetShortcutWarn; got != want {
+			t.Fatalf("shortcut warning = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("draft snippet", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+
+		state.Click(hitSnippets)
+		state.Click(hitSnippetAdd)
+		typeInto(state, hitSnippetInlineName, "Draft")
+		state.Click(hitSnippetInlineShortcut)
+		if !state.snippets.inline.capturing || state.snippets.inline.shortcutLbl != state.messages.Tools.SnippetShortcutRecording {
+			t.Fatalf("before leave: capturing=%v label=%q", state.snippets.inline.capturing, state.snippets.inline.shortcutLbl)
+		}
+
+		state.Click(hitHosts)
+		state.Click(hitSnippets)
+		if !state.snippets.inline.draft {
+			t.Fatal("draft state was lost after leaving and returning")
+		}
+		if state.snippets.inline.capturing {
+			t.Fatal("capturing stayed true on draft after leaving and returning")
+		}
+		if got, want := state.snippets.inline.shortcutLbl, state.messages.Tools.SnippetShortcutNone; got != want {
+			t.Fatalf("draft shortcut label = %q, want %q", got, want)
+		}
+	})
+}
