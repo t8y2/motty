@@ -1320,12 +1320,22 @@ func (state *State) remoteErrorText(err error) string {
 	return fmt.Sprintf(m.RemoteErrFailedFmt, err)
 }
 
+const composeChildRowPrefix = "compose-child:"
+
+func remoteContainerRowKey(tab remoteTab, containerID string) string {
+	if tab == remoteCompose {
+		return composeChildRowPrefix + containerID
+	}
+	return containerID
+}
+
 func (state *State) openContainerShell(container remotetools.Container) {
 	preferBash := state.containerPreferBash
 	if w := state.remoteWindow; w != nil {
 		preferBash = w.owner.containerPreferBash
 	}
-	state.runContainerTerminalAction(remoteContainers, container.ID,
+	tab := state.remote.tab
+	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			return remotetools.ShellCommand(ctx, runner, runtime, container.ID, preferBash)
 		},
@@ -1337,7 +1347,8 @@ func (state *State) openContainerShell(container remotetools.Container) {
 // followContainerLog types the log command into the session's terminal, where
 // the user can read, scroll and stop it as they would any command.
 func (state *State) followContainerLog(container remotetools.Container) {
-	state.runContainerTerminalAction(remoteContainers, container.ID,
+	tab := state.remote.tab
+	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
 		func(_ context.Context, _ remotetools.Runner, runtime remotetools.Runtime) (string, error) {
 			command, ok := remotetools.LogsCommand(runtime, container.ID)
 			if !ok {
@@ -1510,7 +1521,7 @@ func (state *State) rebuildRemoteRows() {
 						shortID = shortID[:8]
 					}
 					view.rows = append(view.rows, remoteRow{
-						key:         "compose-child:" + member.ID,
+						key:         remoteContainerRowKey(remoteCompose, member.ID),
 						kind:        remoteRowComposeChild,
 						parentKey:   project.Name,
 						containerID: member.ID,
