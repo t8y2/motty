@@ -222,7 +222,8 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	page.groups(func() {
 		anyShown := false
 		for idx, grp := range groups {
-			hasRow := idx == 0 && !onlyMod
+			firstGroup := idx == 0 && (!onlyMod || state.terminalShortcutPriority)
+			hasRow := firstGroup
 			if !hasRow {
 				for _, action := range grp.actions {
 					if showAction(action) {
@@ -236,7 +237,6 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			}
 			anyShown = true
 			actions := grp.actions
-			firstGroup := idx == 0 && !onlyMod
 			page.group(grp.title, func() {
 				if firstGroup {
 					page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)

@@ -3,9 +3,14 @@ package workbench
 import (
 	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -48,10 +53,206 @@ var (
 
 type modifiedSettingItem struct {
 	key      string
+	keys     []string
 	category settingsCategory
 	label    string
 	anchor   string
 	advanced settingsAdvancedGroup
+}
+
+type modifiedSavedSpec struct {
+	keys     []string
+	category settingsCategory
+	label    string
+	anchor   string
+	advanced settingsAdvancedGroup
+}
+
+func chooseAnchor(visible bool, exact, fallback string) string {
+	if visible {
+		return exact
+	}
+	return fallback
+}
+
+// modifiedSavedStateSpecs enumerates every user-editable preference backed by
+// savedState fields (except composite pointer structs Toolbars and
+// ApplicationTheme, which are decomposed per sub-control in
+// computeModifiedSettings). Keeping this as one table lets tests assert by
+// reflection that every field in settings_reset.go and savedState is accounted
+// for.
+func (state *State) modifiedSavedStateSpecs() []modifiedSavedSpec {
+	m, tools, sec := state.messages, state.messages.Tools, state.messages.Sections
+	navVisible := !state.terminalOnly
+	localShellVis := localShellSettingVisible()
+
+	return []modifiedSavedSpec{
+		// General
+		{[]string{"language"}, settingsGeneral, m.SettingsLanguage, m.SettingsLanguage, settingsAdvNone},
+		{[]string{"tray_icon_off"}, settingsGeneral, tools.GeneralTrayIcon, chooseAnchor(state.options.SetTrayIcon != nil, tools.GeneralTrayIcon, sec.GeneralLifecycleGroup), settingsAdvNone},
+		{[]string{"close_action"}, settingsGeneral, tools.GeneralClose, chooseAnchor(state.closeActionVisible(), tools.GeneralClose, sec.GeneralLifecycleGroup), settingsAdvNone},
+		{[]string{"keep_windows_on_exit"}, settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindows, settingsAdvNone},
+		{[]string{"close_window_confirm"}, settingsGeneral, tools.CloseWindowConfirmRow, tools.CloseWindowConfirmRow, settingsAdvNone},
+		{[]string{"relaunch_action"}, settingsGeneral, tools.GeneralRelaunch, chooseAnchor(state.options.NewWindow != nil, tools.GeneralRelaunch, sec.GeneralLifecycleGroup), settingsAdvGeneral},
+		{[]string{"d3d11_low_memory_uploads"}, settingsGeneral, m.SettingsD3D11Memory, chooseAnchor(state.options.D3D11Renderer, m.SettingsD3D11Memory, sec.GeneralLifecycleGroup), settingsAdvGeneral},
+
+		// Layout & tabs
+		{[]string{"terminal_only"}, settingsLayout, m.SettingsInterface, m.SettingsInterface, settingsAdvNone},
+		{[]string{"tab_orientation"}, settingsLayout, m.SettingsTabOrientation, m.SettingsTabOrientation, settingsAdvNone},
+		{[]string{"horizontal_tab_width"}, settingsLayout, m.SettingsHorizontalTabWidth, chooseAnchor(state.tabOrientation == tabsHorizontal, m.SettingsHorizontalTabWidth, m.SettingsTabOrientation), settingsAdvNone},
+		{[]string{"vertical_tabs_auto_hide"}, settingsLayout, m.SettingsTabsAutoHide, chooseAnchor(state.tabOrientation == tabsVertical, m.SettingsTabsAutoHide, m.SettingsTabOrientation), settingsAdvNone},
+		{[]string{"vertical_tabs_grouping"}, settingsLayout, m.SettingsTabsGrouping, chooseAnchor(state.tabOrientation == tabsVertical, m.SettingsTabsGrouping, m.SettingsTabOrientation), settingsAdvNone},
+		{[]string{"tab_title_mode", "terminal_tab_title"}, settingsLayout, tools.TabTitleRow, tools.TabTitleRow, settingsAdvNone},
+		{[]string{"tab_double_click"}, settingsLayout, m.SettingsTabDoubleClick, m.SettingsTabDoubleClick, settingsAdvNone},
+		{[]string{"hidden_nav", "nav_order", "hide_app_navigation"}, settingsLayout, m.SettingsSidebar, chooseAnchor(navVisible, m.SettingsSidebar, m.SettingsInterface), settingsAdvNone},
+		{[]string{"terminal_toolbar_position"}, settingsLayout, m.SettingsToolbarPosition, chooseAnchor(navVisible, m.SettingsToolbarPosition, m.SettingsInterface), settingsAdvNone},
+		{[]string{"rdp_floating_hosts"}, settingsLayout, m.HostsPanel.FloatRDP, chooseAnchor(navVisible, state.toolbarGroupName(toolbarWindow), m.SettingsInterface), settingsAdvNone},
+		{[]string{"terminal_toolbar_size"}, settingsLayout, m.SettingsToolbarSize, chooseAnchor(navVisible, state.toolbarGroupName(toolbarTerminal), m.SettingsInterface), settingsAdvNone},
+		{[]string{"tab_numbers"}, settingsLayout, m.SettingsTabNumbers, m.SettingsTabNumbers, settingsAdvLayout},
+		{[]string{"workspace_max_panes"}, settingsLayout, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanes, settingsAdvLayout},
+		{[]string{"background_output_alerts"}, settingsLayout, m.SettingsOutputAlerts, m.SettingsOutputAlerts, settingsAdvLayout},
+		{[]string{"toast_position"}, settingsLayout, m.SettingsToastPosition, m.SettingsToastPosition, settingsAdvLayout},
+
+		// Appearance
+		{[]string{"theme"}, settingsAppearance, m.SettingsAppearance, m.SettingsAppearance, settingsAdvNone},
+		{[]string{"appearance_follow_terminal"}, settingsAppearance, m.SettingsAppearanceFollowTerminal, m.SettingsAppearanceFollowTerminal, settingsAdvNone},
+		{[]string{"corners"}, settingsAppearance, m.SettingsCorners, m.SettingsCorners, settingsAdvNone},
+		{[]string{"icon_color"}, settingsAppearance, m.SettingsIconColor, m.SettingsIconColor, settingsAdvNone},
+		{[]string{"interface_text_size"}, settingsAppearance, m.SettingsTextSize, m.SettingsTextSize, settingsAdvNone},
+		{[]string{"interface_font", "interface_font_main_weight", "interface_font_bold_weight"}, settingsAppearance, m.SettingsInterfaceFont, chooseAnchor(state.interfaceFontRowVisible(), m.SettingsInterfaceFont, sec.AppearanceStyleGroup), settingsAdvNone},
+
+		// Terminal
+		{[]string{"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light"}, settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, settingsAdvNone},
+		{[]string{"terminal_transparency"}, settingsTerminal, m.SettingsTransparency, chooseAnchor(state.terminalTransparent(), m.SettingsTransparency, tools.SchemeGroup), settingsAdvNone},
+		{[]string{"background"}, settingsTerminal, tools.BgEnabled, tools.BgEnabled, settingsAdvNone},
+		{[]string{"terminal_font_family", "terminal_font_face", "terminal_font_main_weight", "terminal_font_bold_weight"}, settingsTerminal, m.SettingsTerminalFontFamily, m.SettingsTerminalFontFamily, settingsAdvNone},
+		{[]string{"terminal_font_size"}, settingsTerminal, m.SettingsTerminalFontSize, m.SettingsTerminalFontSize, settingsAdvNone},
+		{[]string{"terminal_line_height_percent", "terminal_line_height"}, settingsTerminal, tools.LineHeightRow, tools.LineHeightRow, settingsAdvNone},
+		{[]string{"terminal_ligatures_off"}, settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigatures, settingsAdvNone},
+		{[]string{"terminal_padding"}, settingsTerminal, tools.PaddingRow, tools.PaddingRow, settingsAdvNone},
+		{[]string{"terminal_cursor_steady"}, settingsTerminal, tools.CursorRow, tools.CursorRow, settingsAdvNone},
+		{[]string{"terminal_cursor"}, settingsTerminal, tools.CursorShapeRow, tools.CursorShapeRow, settingsAdvNone},
+		{[]string{"terminal_cursor_thickness"}, settingsTerminal, tools.CursorThicknessRow, chooseAnchor(state.terminalCursorStyle != cursorBlock, tools.CursorThicknessRow, tools.CursorShapeRow), settingsAdvNone},
+		{[]string{"terminal_copy_on_select"}, settingsTerminal, tools.CopyOnSelectRow, tools.CopyOnSelectRow, settingsAdvNone},
+		{[]string{"terminal_right_click_paste"}, settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteRow, settingsAdvNone},
+		{[]string{"terminal_paste_confirm_off"}, settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmRow, settingsAdvNone},
+		{[]string{"terminal_paste_line_delay_ms"}, settingsTerminal, m.PasteReview.Interval, chooseAnchor(!state.pasteConfirmOff, m.PasteReview.Interval, tools.PasteConfirmRow), settingsAdvNone},
+		{[]string{"local_start"}, settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStart, settingsAdvNone},
+		{[]string{"local_shell", "hidden_shells"}, settingsTerminal, m.SettingsLocalShell, chooseAnchor(localShellVis, m.SettingsLocalShell, sec.TerminalShellGroup), settingsAdvNone},
+		{[]string{"command_completion_mode", "command_suggest_off", "command_inline_suggest_off"}, settingsTerminal, m.History.SuggestRow, m.History.SuggestRow, settingsAdvNone},
+		{[]string{"command_history"}, settingsTerminal, m.History.SettingsRow, m.History.SettingsRow, settingsAdvNone},
+		{[]string{"highlight_off"}, settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabled, settingsAdvNone},
+		{[]string{"terminal_close_confirm"}, settingsTerminal, tools.CloseConfirmRow, tools.CloseConfirmRow, settingsAdvNone},
+		{[]string{"terminal_find"}, settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, settingsAdvTerminal},
+		{[]string{"terminal_scrollback"}, settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollback, settingsAdvTerminal},
+		{[]string{"terminal_font_fallbacks"}, settingsTerminal, tools.FontFallbackRow, tools.FontFallbackRow, settingsAdvTerminal},
+		{[]string{"terminal_intense"}, settingsTerminal, tools.IntenseRow, tools.IntenseRow, settingsAdvTerminal},
+		{[]string{"terminal_gutter"}, settingsTerminal, tools.GutterRow, tools.GutterRow, settingsAdvTerminal},
+		{[]string{"terminal_scrollbar_size"}, settingsTerminal, m.SettingsTerminalScrollbarSize, m.SettingsTerminalScrollbarSize, settingsAdvTerminal},
+		{[]string{"terminal_cursor_program"}, settingsTerminal, tools.CursorProgramRow, tools.CursorProgramRow, settingsAdvTerminal},
+		{[]string{"terminal_clipboard"}, settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboard, settingsAdvTerminal},
+		{[]string{"terminalOption"}, settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOption, settingsAdvTerminal},
+		{[]string{"terminal_word_separators"}, settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsRow, settingsAdvTerminal},
+		{[]string{"network_proxy"}, settingsTerminal, m.SettingsNetworkProxy, m.SettingsNetworkProxy, settingsAdvTerminal},
+		{[]string{"terminal_input_click_off"}, settingsTerminal, tools.InputClickRow, tools.InputClickRow, settingsAdvTerminal},
+		{[]string{"terminal_link_plain_click"}, settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickRow, settingsAdvTerminal},
+		{[]string{"terminal_paste_image"}, settingsTerminal, tools.PasteImageRow, tools.PasteImageRow, settingsAdvTerminal},
+		{[]string{"command_tab_cycle"}, settingsTerminal, m.Completion.TabCycleRow, m.Completion.TabCycleRow, settingsAdvTerminal},
+		{[]string{"command_accept_hint_off"}, settingsTerminal, m.Completion.AcceptHintRow, m.Completion.AcceptHintRow, settingsAdvTerminal},
+		{[]string{"local_startup_commands", "local_shell_args"}, settingsTerminal, m.SettingsLocalStartupCommands, chooseAnchor(localShellVis, m.SettingsLocalStartupCommands, sec.TerminalAdvancedGroup), settingsAdvTerminal},
+		{[]string{"terminal_password_hint"}, settingsTerminal, tools.PasswordHintRow, tools.PasswordHintRow, settingsAdvTerminal},
+		{[]string{"container_prefer_bash"}, settingsTerminal, tools.ContainerPreferBash, tools.ContainerPreferBash, settingsAdvTerminal},
+		{[]string{"terminal_show_latency"}, settingsTerminal, tools.LatencyRow, tools.LatencyRow, settingsAdvTerminal},
+		{[]string{"terminal_bell_off"}, settingsTerminal, tools.BellRow, tools.BellRow, settingsAdvTerminal},
+		{[]string{"terminal_notifications"}, settingsTerminal, tools.NotifyRow, tools.NotifyRow, settingsAdvTerminal},
+
+		// Connection
+		{[]string{"default_ssh_username"}, settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsername, settingsAdvNone},
+		{[]string{"default_ssh_port"}, settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPort, settingsAdvNone},
+		{[]string{"connection_timeout_seconds"}, settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeout, settingsAdvNone},
+		{[]string{"connection_keepalive_seconds", "connection_keepalive_off"}, settingsConnection, m.SettingsConnectionKeepAlive, m.SettingsConnectionKeepAlive, settingsAdvNone},
+		{[]string{"connection_reconnect"}, settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnect, settingsAdvNone},
+		{[]string{"close_on_end"}, settingsConnection, m.SettingsCloseOnEnd, m.SettingsCloseOnEnd, settingsAdvNone},
+		{[]string{"restore_connect"}, settingsConnection, m.SettingsRestore, m.SettingsRestore, settingsAdvNone},
+		{[]string{"startup_disabled"}, settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnable, settingsAdvNone},
+		{[]string{"startup_local", "startup_shell", "startup_hosts"}, settingsConnection, m.SettingsStartupRow, chooseAnchor(state.startupEnabled, m.SettingsStartupRow, m.SettingsStartupEnable), settingsAdvNone},
+		{[]string{"startup_reuse"}, settingsConnection, m.SettingsStartupReuse, chooseAnchor(state.startupEnabled, m.SettingsStartupReuse, m.SettingsStartupEnable), settingsAdvNone},
+		{[]string{"ssh_agent", "ssh_agent_path"}, settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgent, settingsAdvNone},
+		{[]string{"share_connections"}, settingsConnection, m.SettingsShare, m.SettingsShare, settingsAdvConnection},
+		{[]string{"ssh_browser"}, settingsConnection, m.SettingsSSHBrowser, m.SettingsSSHBrowser, settingsAdvConnection},
+
+		// Files
+		{[]string{"sftp_panel_auto_open"}, settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpen, settingsAdvNone},
+		{[]string{"sftp_follow"}, settingsFiles, tools.FilesFollow, tools.FilesFollow, settingsAdvNone},
+		{[]string{"sftp_terminal_follow"}, settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollow, settingsAdvNone},
+		{[]string{"sftp_window_order"}, settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrder, settingsAdvNone},
+		{[]string{"sftp_open_mode"}, settingsFiles, tools.FilesOpenMode, tools.FilesOpenMode, settingsAdvNone},
+		{[]string{"sftp_directory_tree"}, settingsFiles, tools.FilesDirectoryTree, tools.FilesDirectoryTree, settingsAdvNone},
+		{[]string{"default_editor"}, settingsFiles, tools.FilesEditor, tools.FilesEditor, settingsAdvNone},
+		{[]string{"custom_editor_path"}, settingsFiles, tools.FilesCustomEditor, chooseAnchor(state.defaultEditor == editorCustom, tools.FilesCustomEditor, tools.FilesEditor), settingsAdvNone},
+		{[]string{"sftp_download_directory"}, settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadDirectory, settingsAdvNone},
+		{[]string{"terminal_receive_quiet"}, settingsFiles, tools.FilesReceiveQuiet, chooseAnchor(state.sftpDownloadDirectory != "", tools.FilesReceiveQuiet, tools.FilesDownloadDirectory), settingsAdvNone},
+		{[]string{"sftp_rename_on_click"}, settingsFiles, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClick, settingsAdvNone},
+		{[]string{"sftp_parallel"}, settingsFiles, tools.FilesParallel, tools.FilesParallel, settingsAdvNone},
+		{[]string{"sftp_path_input"}, settingsFiles, tools.FilesPathStyle, tools.FilesPathStyle, settingsAdvFiles},
+		{[]string{"sftp_columns"}, settingsFiles, tools.FilesColumns, tools.FilesColumns, settingsAdvFiles},
+		{[]string{"file_preview_mb"}, settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimit, settingsAdvFiles},
+		{[]string{"sftp_transfer_auto_open_off"}, settingsFiles, tools.FilesTransferAutoOpen, tools.FilesTransferAutoOpen, settingsAdvFiles},
+		{[]string{"sftp_clear_uploads"}, settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompleted, settingsAdvFiles},
+		{[]string{"sftp_download_by_host_date"}, settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDate, settingsAdvFiles},
+		{[]string{"sftp_keep_times"}, settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimes, settingsAdvFiles},
+
+		// MCP (savedState-backed default host policy)
+		{[]string{"agent_host_mode"}, settingsMCP, m.AISettings.AgentHosts, m.AISettings.AgentHosts, settingsAdvNone},
+
+		// Security
+		{[]string{"session_logs_off"}, settingsSecurity, m.SessionLogs.SettingsCaptureRow, m.SessionLogs.SettingsCaptureRow, settingsAdvNone},
+
+		// Backup & sync
+		{[]string{"sync_excluded"}, settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, settingsAdvNone},
+
+		// Keyboard shortcuts
+		{[]string{"terminal_shortcut_priority"}, settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriority, settingsAdvNone},
+
+		// About
+		{[]string{"update_source"}, settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSource, settingsAdvNone},
+		{[]string{"update_check"}, settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartup, settingsAdvNone},
+	}
+}
+
+func (state *State) toolbarGroupModified(group toolbarGroup) bool {
+	entries := state.toolbars.entries(group)
+	defaults := toolbarDefaults[group]
+	if len(entries) != len(defaults) {
+		return true
+	}
+	for i := range entries {
+		if entries[i].Key != defaults[i].Key {
+			return true
+		}
+		if group == toolbarTerminal && entries[i].Key == "latency" {
+			continue
+		}
+		if entries[i].Enabled != defaults[i].Enabled {
+			return true
+		}
+	}
+	if group <= toolbarTerminal && state.toolbars.dock != nil {
+		idx := 0
+		for _, dockEntry := range state.toolbars.dock {
+			if dockEntry.Group != group {
+				continue
+			}
+			if dockEntry.Zone != state.defaultToolbarDockZoneFor(group, dockEntry.Key) {
+				return true
+			}
+			if idx < len(defaults) && dockEntry.Key != defaults[idx].Key {
+				return true
+			}
+			idx++
+		}
+	}
+	return false
 }
 
 // markSettingsModifiedDirty flags the cached "Modified N" badge for refresh
@@ -76,164 +277,361 @@ func (state *State) ensureSettingsModifiedCache() {
 	view.modifiedTitle = fmt.Sprintf(state.messages.Sections.ModifiedTitleFmt, len(view.modifiedItems))
 }
 
-func (state *State) computeModifiedSettings(dst []modifiedSettingItem) []modifiedSettingItem {
-	saved := state.snapshot()
-	pristine := state.pristine
-	if pristine.InterfaceTextSize == 0 {
-		pristine.InterfaceTextSize = int(interfaceTextSizeDefault)
+func normalizeSavedForModified(s savedState) savedState {
+	if s.InterfaceTextSize == 0 {
+		s.InterfaceTextSize = int(interfaceTextSizeDefault)
 	}
+	s.HorizontalTabWidth = normalizeHorizontalTabWidth(s.HorizontalTabWidth)
+	return s
+}
+
+func (state *State) normalizedPristine() savedState {
+	pristine := normalizeSavedForModified(state.pristine)
+	// State.pristine is captured before restore() applies savedState{}, where
+	// UpdateCheck != "off" enables startup update checks on non-elevated windows.
+	if !state.elevated {
+		pristine.UpdateCheck = updateCheckString(true)
+	}
+	return pristine
+}
+
+func savedValueEqual(a, b reflect.Value) bool {
+	switch a.Kind() {
+	case reflect.Slice, reflect.Map:
+		if a.Len() == 0 && b.Len() == 0 {
+			return true
+		}
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
+}
+
+func syncToolbarSavedFields(saved *savedState) {
+	if saved.Toolbars != nil {
+		saved.Toolbars.Position = saved.TerminalToolbarPosition
+		saved.Toolbars.Size = saved.TerminalToolbarSize
+	}
+}
+
+func (state *State) computeModifiedSettings(dst []modifiedSettingItem) []modifiedSettingItem {
+	saved := normalizeSavedForModified(state.snapshot())
+	pristine := state.normalizedPristine()
 	fieldIndex := savedFieldIndex()
 	curVal := reflect.ValueOf(&saved).Elem()
 	defVal := reflect.ValueOf(&pristine).Elem()
 	m, tools := state.messages, state.messages.Tools
+	aiMsg := m.AISettings
+	navVisible := !state.terminalOnly
 
-	specs := [...]struct {
-		key      string
-		category settingsCategory
-		label    string
-		anchor   string
-		advanced settingsAdvancedGroup
-	}{
-		{"language", settingsGeneral, m.SettingsLanguage, m.SettingsLanguage, settingsAdvNone},
-		{"tray_icon_off", settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIcon, settingsAdvNone},
-		{"close_action", settingsGeneral, tools.GeneralClose, tools.GeneralTrayIcon, settingsAdvNone},
-		{"keep_windows_on_exit", settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindows, settingsAdvNone},
-		{"close_window_confirm", settingsGeneral, tools.CloseWindowConfirmRow, tools.CloseWindowConfirmRow, settingsAdvNone},
-		{"relaunch_action", settingsGeneral, tools.GeneralRelaunch, tools.GeneralRelaunch, settingsAdvGeneral},
-		{"d3d11_low_memory_uploads", settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11Memory, settingsAdvGeneral},
-
-		{"terminal_only", settingsLayout, m.SettingsInterface, m.SettingsInterface, settingsAdvNone},
-		{"tab_orientation", settingsLayout, m.SettingsTabOrientation, m.SettingsTabOrientation, settingsAdvNone},
-		{"horizontal_tab_width", settingsLayout, m.SettingsHorizontalTabWidth, m.SettingsTabOrientation, settingsAdvNone},
-		{"vertical_tabs_auto_hide", settingsLayout, m.SettingsTabsAutoHide, m.SettingsTabOrientation, settingsAdvNone},
-		{"vertical_tabs_grouping", settingsLayout, m.SettingsTabsGrouping, m.SettingsTabOrientation, settingsAdvNone},
-		{"tab_title_mode", settingsLayout, tools.TabTitleRow, tools.TabTitleRow, settingsAdvNone},
-		{"tab_double_click", settingsLayout, m.SettingsTabDoubleClick, m.SettingsTabDoubleClick, settingsAdvNone},
-		{"terminal_toolbar_position", settingsLayout, m.SettingsToolbarPosition, m.SettingsToolbarPosition, settingsAdvNone},
-		{"tab_numbers", settingsLayout, m.SettingsTabNumbers, m.SettingsTabNumbers, settingsAdvLayout},
-		{"workspace_max_panes", settingsLayout, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanes, settingsAdvLayout},
-		{"background_output_alerts", settingsLayout, m.SettingsOutputAlerts, m.SettingsOutputAlerts, settingsAdvLayout},
-		{"toast_position", settingsLayout, m.SettingsToastPosition, m.SettingsToastPosition, settingsAdvLayout},
-
-		{"theme", settingsAppearance, m.SettingsAppearance, m.SettingsAppearance, settingsAdvNone},
-		{"appearance_follow_terminal", settingsAppearance, m.SettingsAppearanceFollowTerminal, m.SettingsAppearanceFollowTerminal, settingsAdvNone},
-		{"corners", settingsAppearance, m.SettingsCorners, m.SettingsCorners, settingsAdvNone},
-		{"icon_color", settingsAppearance, m.SettingsIconColor, m.SettingsIconColor, settingsAdvNone},
-		{"interface_text_size", settingsAppearance, m.SettingsTextSize, m.SettingsTextSize, settingsAdvNone},
-		{"interface_font", settingsAppearance, m.SettingsInterfaceFont, m.SettingsInterfaceFont, settingsAdvNone},
-
-		{"terminal_transparency", settingsTerminal, m.SettingsTransparency, m.SettingsTransparency, settingsAdvNone},
-		{"terminal_font_size", settingsTerminal, m.SettingsTerminalFontSize, m.SettingsTerminalFontSize, settingsAdvNone},
-		{"terminal_font_family", settingsTerminal, m.SettingsTerminalFontFamily, m.SettingsTerminalFontFamily, settingsAdvNone},
-		{"terminal_line_height_percent", settingsTerminal, tools.LineHeightRow, tools.LineHeightRow, settingsAdvNone},
-		{"terminal_ligatures_off", settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigatures, settingsAdvNone},
-		{"terminal_padding", settingsTerminal, tools.PaddingRow, tools.PaddingRow, settingsAdvNone},
-		{"terminal_cursor", settingsTerminal, tools.CursorShapeRow, tools.CursorShapeRow, settingsAdvNone},
-		{"terminal_cursor_steady", settingsTerminal, tools.CursorRow, tools.CursorRow, settingsAdvNone},
-		{"terminal_copy_on_select", settingsTerminal, tools.CopyOnSelectRow, tools.CopyOnSelectRow, settingsAdvNone},
-		{"terminal_right_click_paste", settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteRow, settingsAdvNone},
-		{"terminal_paste_confirm_off", settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmRow, settingsAdvNone},
-		{"command_completion_mode", settingsTerminal, m.History.SuggestRow, m.History.SuggestRow, settingsAdvNone},
-		{"command_history", settingsTerminal, m.History.SettingsRow, m.History.SettingsRow, settingsAdvNone},
-		{"terminal_close_confirm", settingsTerminal, tools.CloseConfirmRow, tools.CloseConfirmRow, settingsAdvNone},
-		{"terminal_scrollback", settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollback, settingsAdvTerminal},
-		{"terminalOption", settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOption, settingsAdvTerminal},
-		{"terminal_clipboard", settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboard, settingsAdvTerminal},
-		{"terminal_word_separators", settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsRow, settingsAdvTerminal},
-		{"network_proxy", settingsTerminal, m.SettingsNetworkProxy, m.SettingsNetworkProxy, settingsAdvTerminal},
-		{"container_prefer_bash", settingsTerminal, tools.ContainerPreferBash, tools.ContainerPreferBash, settingsAdvTerminal},
-
-		{"default_ssh_username", settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsername, settingsAdvNone},
-		{"default_ssh_port", settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPort, settingsAdvNone},
-		{"connection_timeout_seconds", settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeout, settingsAdvNone},
-		{"connection_keepalive_seconds", settingsConnection, m.SettingsConnectionKeepAlive, m.SettingsConnectionKeepAlive, settingsAdvNone},
-		{"connection_keepalive_off", settingsConnection, m.SettingsConnectionKeepAlive, m.SettingsConnectionKeepAlive, settingsAdvNone},
-		{"connection_reconnect", settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnect, settingsAdvNone},
-		{"close_on_end", settingsConnection, m.SettingsCloseOnEnd, m.SettingsCloseOnEnd, settingsAdvNone},
-		{"restore_connect", settingsConnection, m.SettingsRestore, m.SettingsRestore, settingsAdvNone},
-		{"ssh_agent", settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgent, settingsAdvNone},
-		{"share_connections", settingsConnection, m.SettingsShare, m.SettingsShare, settingsAdvConnection},
-
-		{"sftp_panel_auto_open", settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpen, settingsAdvNone},
-		{"sftp_follow", settingsFiles, tools.FilesFollow, tools.FilesFollow, settingsAdvNone},
-		{"sftp_terminal_follow", settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollow, settingsAdvNone},
-		{"sftp_window_order", settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrder, settingsAdvNone},
-		{"sftp_open_mode", settingsFiles, tools.FilesOpenMode, tools.FilesOpenMode, settingsAdvNone},
-		{"sftp_directory_tree", settingsFiles, tools.FilesDirectoryTree, tools.FilesDirectoryTree, settingsAdvNone},
-		{"default_editor", settingsFiles, tools.FilesEditor, tools.FilesEditor, settingsAdvNone},
-		{"sftp_rename_on_click", settingsFiles, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClick, settingsAdvNone},
-		{"sftp_parallel", settingsFiles, tools.FilesParallel, tools.FilesParallel, settingsAdvNone},
-		{"sftp_path_input", settingsFiles, tools.FilesPathStyle, tools.FilesPathStyle, settingsAdvFiles},
-		{"file_preview_mb", settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimit, settingsAdvFiles},
-		{"sftp_clear_uploads", settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompleted, settingsAdvFiles},
-		{"sftp_keep_times", settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimes, settingsAdvFiles},
-	}
-
-	seenLabel := ""
-	for _, spec := range specs {
-		idx, ok := fieldIndex[spec.key]
-		if !ok {
+	for _, spec := range state.modifiedSavedStateSpecs() {
+		modified := false
+		for _, k := range spec.keys {
+			if idx, ok := fieldIndex[k]; ok {
+				if !savedValueEqual(curVal.Field(idx), defVal.Field(idx)) {
+					modified = true
+					break
+				}
+			}
+		}
+		if !modified {
 			continue
 		}
-		if reflect.DeepEqual(curVal.Field(idx).Interface(), defVal.Field(idx).Interface()) {
-			continue
-		}
-		if spec.label == seenLabel {
-			continue
-		}
-		seenLabel = spec.label
 		dst = append(dst, modifiedSettingItem{
-			key: spec.key, category: spec.category,
+			key: spec.keys[0], keys: spec.keys, category: spec.category,
 			label: spec.label, anchor: spec.anchor, advanced: spec.advanced,
 		})
 	}
+
+	// Decomposed composite savedState preferences: Toolbars (per toolbar group)
+	// and ApplicationTheme (opacity vs custom palette colors).
+	for group := toolbarWindow; group <= toolbarSFTP; group++ {
+		if state.toolbarGroupModified(group) {
+			name := state.toolbarGroupName(group)
+			dst = append(dst, modifiedSettingItem{
+				key:      "toolbars:" + strconv.Itoa(int(group)),
+				category: settingsLayout,
+				label:    name,
+				anchor:   chooseAnchor(navVisible, name, m.SettingsInterface),
+			})
+		}
+	}
+	if state.applicationTheme.Opacity != nil && *state.applicationTheme.Opacity != 100 {
+		dst = append(dst, modifiedSettingItem{
+			key:      "application_theme:opacity",
+			category: settingsAppearance,
+			label:    m.Themes.InterfaceBackgroundOpacity,
+			anchor:   m.Themes.InterfaceBackgroundOpacity,
+		})
+	}
+	if len(state.applicationTheme.Colors) > 0 {
+		dst = append(dst, modifiedSettingItem{
+			key:      "application_theme:colors",
+			category: settingsAppearance,
+			label:    m.Themes.InterfaceColors,
+			anchor:   chooseAnchor(state.appearanceMode == appearanceCustom, m.Themes.InterfaceColors, m.SettingsAppearance),
+		})
+	}
+
+	// Cloud sync auto-sync switch (stored on sync.manual when a service is configured).
+	if state.sync.configured() && state.sync.manual {
+		dst = append(dst, modifiedSettingItem{
+			key:      "sync:manual",
+			category: settingsBackup,
+			label:    tools.SyncAuto,
+			anchor:   tools.SyncAuto,
+		})
+	}
+
+	// Keyboard shortcuts: tab-number modifier lives on Layout & tabs; all other
+	// customized action chords live on Keyboard shortcuts.
+	defShortcuts := defaultShortcuts()
+	if state.shortcuts.chords.Chord(shortcutTabNumber) != defShortcuts.chords.Chord(shortcutTabNumber) {
+		dst = append(dst, modifiedSettingItem{
+			key:      "shortcut:tab_number",
+			category: settingsLayout,
+			label:    m.SettingsTabNumberKeys,
+			anchor:   m.SettingsTabNumberKeys,
+			advanced: settingsAdvLayout,
+		})
+	}
+	for action := shortcutAction(1); action < shortcutActionCount; action++ {
+		if action == shortcutTabNumber {
+			continue
+		}
+		if state.shortcuts.chords.Chord(action) != defShortcuts.chords.Chord(action) {
+			label := state.shortcutActionLabel(action)
+			dst = append(dst, modifiedSettingItem{
+				key:      "shortcut:" + strconv.Itoa(int(action)),
+				category: settingsShortcuts,
+				label:    label,
+				anchor:   label,
+			})
+		}
+	}
+
+	// AI Assistant & MCP preferences (stored in the AI SQLite store).
+	aiCur, aiDef := state.ai.settings, defaultAISettings()
+	if aiCur.autoUpTo != aiDef.autoUpTo {
+		dst = append(dst, modifiedSettingItem{key: "ai:auto_up_to", category: settingsAssistant, label: aiMsg.AutoRun, anchor: aiMsg.AutoRun})
+	}
+	if aiCur.sendKey != aiDef.sendKey {
+		dst = append(dst, modifiedSettingItem{key: "ai:send_key", category: settingsAssistant, label: aiMsg.SendKey, anchor: aiMsg.SendKey})
+	}
+	if aiCur.keepHistory != aiDef.keepHistory {
+		dst = append(dst, modifiedSettingItem{key: "ai:keep_history", category: settingsAssistant, label: aiMsg.History, anchor: aiMsg.History})
+	}
+	if aiCur.maxSteps != 0 && aiCur.maxSteps != aiDef.maxSteps {
+		dst = append(dst, modifiedSettingItem{key: "ai:max_steps", category: settingsAssistant, label: aiMsg.MaxSteps, anchor: aiMsg.MaxSteps, advanced: settingsAdvAssistant})
+	}
+	if aiCur.maxTargets != 0 && aiCur.maxTargets != aiDef.maxTargets {
+		dst = append(dst, modifiedSettingItem{key: "ai:max_targets", category: settingsAssistant, label: aiMsg.TargetLimit, anchor: aiMsg.TargetLimit, advanced: settingsAdvAssistant})
+	}
+	if aiCur.contextLines != aiDef.contextLines {
+		dst = append(dst, modifiedSettingItem{key: "ai:context_lines", category: settingsAssistant, label: aiMsg.ContextLines, anchor: aiMsg.ContextLines, advanced: settingsAdvAssistant})
+	}
+	if aiCur.maxTextBytes != 0 && (aiCur.maxTextBytes>>20) != (aiDef.maxTextBytes>>20) {
+		dst = append(dst, modifiedSettingItem{key: "ai:attachment_text_mib", category: settingsAssistant, label: aiMsg.AttachmentTextLimit, anchor: aiMsg.AttachmentTextLimit, advanced: settingsAdvAssistant})
+	}
+	if aiCur.redact != aiDef.redact {
+		dst = append(dst, modifiedSettingItem{key: "ai:redact", category: settingsAssistant, label: aiMsg.Redact, anchor: aiMsg.Redact, advanced: settingsAdvAssistant})
+	}
+	if aiCur.mcpEnabled != aiDef.mcpEnabled {
+		dst = append(dst, modifiedSettingItem{key: "ai:mcp_enabled", category: settingsMCP, label: aiMsg.MCPEnable, anchor: aiMsg.MCPEnable})
+	}
+	if aiCur.mcpPort != aiDef.mcpPort {
+		dst = append(dst, modifiedSettingItem{key: "ai:mcp_port", category: settingsMCP, label: aiMsg.MCPPort, anchor: chooseAnchor(aiCur.mcpEnabled, aiMsg.MCPPort, aiMsg.MCPEnable)})
+	}
+	if aiCur.mcpMode != aiDef.mcpMode {
+		dst = append(dst, modifiedSettingItem{key: "ai:mcp_mode", category: settingsMCP, label: aiMsg.MCPMode, anchor: chooseAnchor(aiCur.mcpEnabled, aiMsg.MCPMode, aiMsg.MCPEnable)})
+	}
+	if aiCur.agentMode != aiDef.agentMode {
+		dst = append(dst, modifiedSettingItem{key: "ai:agent_mode", category: settingsMCP, label: aiMsg.AgentMode, anchor: aiMsg.AgentMode})
+	}
+
 	return dst
 }
 
-func (state *State) resetSingleModifiedField(key string, category settingsCategory) {
-	fieldIndex := savedFieldIndex()
-	idx, ok := fieldIndex[key]
-	if !ok {
+func (state *State) resetShortcutActionToDefault(action shortcutAction) {
+	if action <= shortcutNone || action >= shortcutActionCount {
 		return
 	}
-	language, position := state.language, state.terminalToolbarPosition
-	saved := state.snapshot()
-	reflect.ValueOf(&saved).Elem().Field(idx).Set(reflect.ValueOf(&state.pristine).Elem().Field(idx))
-	if key == "connection_keepalive_seconds" || key == "connection_keepalive_off" {
-		if idxOff, okOff := fieldIndex["connection_keepalive_off"]; okOff {
-			reflect.ValueOf(&saved).Elem().Field(idxOff).Set(reflect.ValueOf(&state.pristine).Elem().Field(idxOff))
-		}
-		if idxSec, okSec := fieldIndex["connection_keepalive_seconds"]; okSec {
-			reflect.ValueOf(&saved).Elem().Field(idxSec).Set(reflect.ValueOf(&state.pristine).Elem().Field(idxSec))
+	want := defaultShortcuts().chords.Chord(action)
+	if want == (keymap.Chord{}) {
+		state.shortcuts.unbind(action)
+		return
+	}
+	if conflict := state.shortcuts.boundAction(want); conflict != shortcutNone && conflict != action {
+		state.shortcuts.unbind(conflict)
+	}
+	state.shortcuts.bind(action, want)
+}
+
+func (state *State) resetAIModifiedSetting(key string) bool {
+	def := defaultAISettings()
+	put := func(dbKey, val string, fallback func()) {
+		if !state.aiPut(dbKey, val) {
+			state.ai.cfg.notice = ""
+			fallback()
+			state.aiSettingsChanged()
 		}
 	}
-	state.restoreSettings(saved)
+	switch key {
+	case "ai:auto_up_to":
+		put("ai.auto_up_to", aiRiskSetting(def.autoUpTo), func() { state.ai.settings.autoUpTo = def.autoUpTo })
+	case "ai:send_key":
+		put("ai.send_key", def.sendKey.String(), func() { state.ai.settings.sendKey = def.sendKey })
+	case "ai:keep_history":
+		put("ai.keep_history", "true", func() { state.ai.settings.keepHistory = def.keepHistory })
+	case "ai:max_steps":
+		state.ai.cfg.stepsEditing = false
+		put("ai.max_steps", strconv.Itoa(def.maxSteps), func() { state.ai.settings.maxSteps = def.maxSteps })
+		state.ai.cfg.stepsInput.SetSelection(text.Range{Start: 0, End: state.ai.cfg.stepsInput.RuneCount()})
+		state.ai.cfg.stepsInput.Insert(strconv.Itoa(def.maxSteps))
+	case "ai:max_targets":
+		put("ai.max_targets", strconv.Itoa(def.maxTargets), func() { state.ai.settings.maxTargets = def.maxTargets })
+	case "ai:context_lines":
+		put("ai.context_lines", strconv.Itoa(def.contextLines), func() { state.ai.settings.contextLines = def.contextLines })
+	case "ai:attachment_text_mib":
+		put("ai.attachment_text_mib", strconv.Itoa(def.maxTextBytes>>20), func() { state.ai.settings.maxTextBytes = def.maxTextBytes })
+	case "ai:redact":
+		put("ai.redact", "true", func() { state.ai.settings.redact = def.redact })
+	case "ai:mcp_enabled":
+		put("ai.mcp.enabled", "false", func() { state.ai.settings.mcpEnabled = def.mcpEnabled })
+	case "ai:mcp_port":
+		state.ai.cfg.mcpPortEditing = false
+		put("ai.mcp.port", "0", func() { state.ai.settings.mcpPort = 0 })
+		state.ai.cfg.mcpPortInput.SetSelection(text.Range{Start: 0, End: state.ai.cfg.mcpPortInput.RuneCount()})
+	case "ai:mcp_mode":
+		put("ai.mcp.mode", "observe", func() { state.ai.settings.mcpMode = def.mcpMode })
+	case "ai:agent_mode":
+		put("ai.agent.mode", "observe", func() { state.ai.settings.agentMode = def.agentMode })
+	default:
+		return false
+	}
+	return true
+}
+
+func (state *State) applyPostRestoreEffects() {
 	state.validateTerminalFont()
 	state.validateInterfaceFont()
+	if state.options.SetTrayIcon != nil {
+		state.options.SetTrayIcon(!state.trayIconOff)
+	}
+	state.applyMetrics()
+	state.applyTabOrientation()
+	state.applyTerminalPadding()
+	state.applyTerminalGutter()
+	state.rebuildTerminalLook()
+	state.applyReconnectPolicy()
+	state.applySFTPSettings()
+	state.invalidateSFTPWindows()
+	if state.updateAtStart {
+		state.scheduleUpdateCheck(state.update.firstDelay)
+	} else {
+		state.stopUpdateCheck()
+	}
+}
+
+func (state *State) resetModifiedItem(item modifiedSettingItem) {
+	if state.resetAIModifiedSetting(item.key) {
+		state.markSettingsModifiedDirty()
+		return
+	}
+	switch {
+	case item.key == "application_theme:opacity":
+		state.applicationTheme.Opacity = nil
+		state.applicationThemeUI.opacity.Value = 100
+		state.refreshApplicationTheme()
+		state.markSettingsModifiedDirty()
+		state.save()
+		return
+	case item.key == "application_theme:colors":
+		savedOpacity := state.applicationTheme.Opacity
+		state.applicationTheme.Colors = nil
+		state.applicationTheme.Opacity = savedOpacity
+		state.refreshApplicationTheme()
+		state.markSettingsModifiedDirty()
+		state.save()
+		return
+	case strings.HasPrefix(item.key, "toolbars:"):
+		if idx, err := strconv.Atoi(strings.TrimPrefix(item.key, "toolbars:")); err == nil && idx >= int(toolbarWindow) && idx <= int(toolbarSFTP) {
+			group := toolbarGroup(idx)
+			state.toolbars.layouts[group] = nil
+			state.resetToolbarDockGroup(group)
+			state.toolbarDockChanged()
+			state.markSettingsModifiedDirty()
+			return
+		}
+	case item.key == "sync:manual":
+		state.sync.manual = false
+		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+		state.markSettingsModifiedDirty()
+		state.save()
+		state.scheduleSync()
+		return
+	case item.key == "shortcut:tab_number":
+		state.resetShortcutActionToDefault(shortcutTabNumber)
+		state.markSettingsModifiedDirty()
+		state.save()
+		return
+	case strings.HasPrefix(item.key, "shortcut:"):
+		if idx, err := strconv.Atoi(strings.TrimPrefix(item.key, "shortcut:")); err == nil {
+			state.resetShortcutActionToDefault(shortcutAction(idx))
+			state.markSettingsModifiedDirty()
+			state.save()
+			return
+		}
+	case item.key == "background":
+		state.removeBackground()
+		state.markSettingsModifiedDirty()
+		return
+	}
+
+	keys := item.keys
+	if len(keys) == 0 {
+		for _, spec := range state.modifiedSavedStateSpecs() {
+			if slices.Contains(spec.keys, item.key) {
+				keys = spec.keys
+				break
+			}
+		}
+		if len(keys) == 0 {
+			keys = []string{item.key}
+		}
+	}
+	fieldIndex := savedFieldIndex()
+	language, position := state.language, state.terminalToolbarPosition
+	saved := state.snapshot()
+	pristine := state.normalizedPristine()
+	target := reflect.ValueOf(&saved).Elem()
+	source := reflect.ValueOf(&pristine).Elem()
+	changed := false
+	for _, k := range keys {
+		if idx, ok := fieldIndex[k]; ok {
+			target.Field(idx).Set(source.Field(idx))
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if state.elevated {
+		saved.TerminalOnly = state.terminalOnly
+	}
+	syncToolbarSavedFields(&saved)
+	state.restoreSettings(saved)
 	if state.language != language {
 		state.applyLanguage()
 	}
 	if state.terminalToolbarPosition != position {
 		state.applyTerminalToolbarPosition()
 	}
-	switch category {
-	case settingsGeneral:
-		if state.options.SetTrayIcon != nil {
-			state.options.SetTrayIcon(!state.trayIconOff)
-		}
-	case settingsLayout:
-		state.applyTabOrientation()
-	case settingsTerminal:
-		state.applyTerminalPadding()
-		state.applyTerminalGutter()
-	case settingsConnection:
-		state.applyReconnectPolicy()
-	case settingsFiles:
-		state.applySFTPSettings()
-		state.invalidateSFTPWindows()
-	}
+	state.applyPostRestoreEffects()
 	state.markSettingsModifiedDirty()
 	state.save()
+}
+
+func (state *State) resetSingleModifiedField(key string, category settingsCategory) {
+	state.resetModifiedItem(modifiedSettingItem{key: key, category: category})
 }
 
 func (state *State) resetAllModifiedSettings() {
@@ -245,39 +643,88 @@ func (state *State) resetAllModifiedSettings() {
 	fieldIndex := savedFieldIndex()
 	language, position := state.language, state.terminalToolbarPosition
 	saved := state.snapshot()
+	pristine := state.normalizedPristine()
 	target := reflect.ValueOf(&saved).Elem()
-	source := reflect.ValueOf(&state.pristine).Elem()
+	source := reflect.ValueOf(&pristine).Elem()
+	hasSaved := false
+	resetBackground := false
+	var resetToolbarGroups []toolbarGroup
+
 	for _, item := range items {
-		if idx, ok := fieldIndex[item.key]; ok {
-			target.Field(idx).Set(source.Field(idx))
-		}
-		if item.key == "connection_keepalive_seconds" || item.key == "connection_keepalive_off" {
-			if idxOff, okOff := fieldIndex["connection_keepalive_off"]; okOff {
-				target.Field(idxOff).Set(source.Field(idxOff))
+		switch {
+		case state.resetAIModifiedSetting(item.key):
+		case item.key == "application_theme:opacity":
+			if saved.ApplicationTheme != nil {
+				saved.ApplicationTheme.Opacity = nil
 			}
-			if idxSec, okSec := fieldIndex["connection_keepalive_seconds"]; okSec {
-				target.Field(idxSec).Set(source.Field(idxSec))
+			state.applicationTheme.Opacity = nil
+			state.applicationThemeUI.opacity.Value = 100
+			hasSaved = true
+		case item.key == "application_theme:colors":
+			if saved.ApplicationTheme != nil {
+				saved.ApplicationTheme.Colors = nil
+			}
+			state.applicationTheme.Colors = nil
+			hasSaved = true
+		case strings.HasPrefix(item.key, "toolbars:"):
+			if idx, err := strconv.Atoi(strings.TrimPrefix(item.key, "toolbars:")); err == nil && idx >= int(toolbarWindow) && idx <= int(toolbarSFTP) {
+				resetToolbarGroups = append(resetToolbarGroups, toolbarGroup(idx))
+			}
+		case item.key == "sync:manual":
+			if saved.Sync != nil {
+				saved.Sync.Manual = false
+			}
+			state.sync.manual = false
+			state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+			hasSaved = true
+		case item.key == "shortcut:tab_number":
+			state.resetShortcutActionToDefault(shortcutTabNumber)
+			saved.Shortcuts = state.snapshot().Shortcuts
+			hasSaved = true
+		case strings.HasPrefix(item.key, "shortcut:"):
+			if idx, err := strconv.Atoi(strings.TrimPrefix(item.key, "shortcut:")); err == nil {
+				state.resetShortcutActionToDefault(shortcutAction(idx))
+				saved.Shortcuts = state.snapshot().Shortcuts
+				hasSaved = true
+			}
+		case item.key == "background":
+			resetBackground = true
+		default:
+			for _, k := range item.keys {
+				if idx, ok := fieldIndex[k]; ok {
+					target.Field(idx).Set(source.Field(idx))
+					hasSaved = true
+				}
 			}
 		}
 	}
-	state.restoreSettings(saved)
-	state.validateTerminalFont()
-	state.validateInterfaceFont()
-	if state.language != language {
-		state.applyLanguage()
+	if resetBackground {
+		state.removeBackground()
 	}
-	if state.terminalToolbarPosition != position {
-		state.applyTerminalToolbarPosition()
+	if hasSaved {
+		if state.elevated {
+			saved.TerminalOnly = state.terminalOnly
+		}
+		syncToolbarSavedFields(&saved)
+		state.restoreSettings(saved)
+		if state.language != language {
+			state.applyLanguage()
+		}
+		if state.terminalToolbarPosition != position {
+			state.applyTerminalToolbarPosition()
+		}
+		state.applyPostRestoreEffects()
+		state.save()
 	}
-	state.applyTabOrientation()
-	state.applyTerminalPadding()
-	state.applyTerminalGutter()
-	state.applyReconnectPolicy()
-	state.applySFTPSettings()
-	state.invalidateSFTPWindows()
+	if len(resetToolbarGroups) > 0 {
+		for _, group := range resetToolbarGroups {
+			state.toolbars.layouts[group] = nil
+			state.resetToolbarDockGroup(group)
+		}
+		state.toolbarDockChanged()
+	}
 	state.settings.onlyModified = false
 	state.markSettingsModifiedDirty()
-	state.save()
 }
 
 // declareModifiedNavPill renders the compact "Modified N" filter pill in the
@@ -679,6 +1126,9 @@ func (state *State) clickSettingsUX(id gfx.ID) bool {
 		if idx >= 0 && idx < len(state.settings.modifiedItems) {
 			target := state.settings.modifiedItems[idx]
 			state.settings.onlyModified = false
+			if target.category == settingsShortcuts && state.settings.shortcutsOnlyModified {
+				state.settings.shortcutsOnlyModified = false
+			}
 			state.selectSettingsCategory(target.category)
 			if target.advanced != settingsAdvNone {
 				state.settings.advOpen[target.advanced] = true
@@ -694,7 +1144,7 @@ func (state *State) clickSettingsUX(id gfx.ID) bool {
 		idx := item(id)
 		if idx >= 0 && idx < len(state.settings.modifiedItems) {
 			target := state.settings.modifiedItems[idx]
-			state.resetSingleModifiedField(target.key, target.category)
+			state.resetModifiedItem(target)
 		}
 		return true
 	case id.Scope() == hitSettingsAdvancedGroup:

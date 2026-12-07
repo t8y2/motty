@@ -35,7 +35,7 @@ var (
 			"tab_double_click", "tab_numbers", "workspace_max_panes",
 			"background_output_alerts", "toast_position",
 			"hidden_nav", "nav_order", "hide_app_navigation", "rdp_floating_hosts",
-			"terminal_toolbar_position",
+			"terminal_toolbar_position", "terminal_toolbar_size",
 		},
 		extra: func(saved, pristine *savedState) {
 			if pristine.Toolbars != nil {

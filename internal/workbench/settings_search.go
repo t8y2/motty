@@ -698,6 +698,7 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 		return true // pressing the box only focuses it
 	case id == hitSettingsModifiedFilter:
 		state.clearSettingsSearch()
+		state.markSettingsModifiedDirty()
 		state.settings.onlyModified = !state.settings.onlyModified
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}

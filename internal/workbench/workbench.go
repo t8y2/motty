@@ -2052,6 +2052,9 @@ func (state *State) Click(id gfx.ID) {
 	}
 	if !state.clickNoteExit(id) {
 		state.click(id, true)
+		if state.activeSection == sectionSettings {
+			state.markSettingsModifiedDirty()
+		}
 		state.keepKeyboardOnDesktop()
 	}
 }

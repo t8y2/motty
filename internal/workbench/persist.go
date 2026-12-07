@@ -1184,6 +1184,7 @@ func (state *State) restoreSettings(saved savedState) {
 	state.applyTerminalCursorStyle()
 	// restoreShared replaced the hosts: lookups by ID need the new places.
 	state.indexHosts()
+	state.markSettingsModifiedDirty()
 }
 
 // reloadSettings makes this window show the configuration the store now holds,
