@@ -747,7 +747,7 @@ func (state *State) declareSchemeDrawer(c ui.C) {
 		scheme.bound = true
 	}
 	bounds := c.Bounds()
-	extent := min(max(bounds.Width*0.40, 420), 560)
+	extent := min(max(bounds.Width*0.42, 420), 560)
 	// The body is the panel's inner width, the extent less its padding: the same
 	// room the drawer's own layout gives it.
 	bodyWidth := extent - 2*state.Theme().Metrics.PadSurface
@@ -756,7 +756,9 @@ func (state *State) declareSchemeDrawer(c ui.C) {
 		columns = 2
 	}
 	ui.Drawer(c, &state.schemeBrowserOpen, m.SchemeAll, ui.DrawerSpec{
-		Side: ui.DrawerLeft, Size: extent,
+		Side:         ui.DrawerRight,
+		Size:         extent,
+		Inset:        gfx.Insets{Top: windowBarHeight},
 		InitialFocus: hitSchemeSearch,
 	}, func() {
 		state.declareSchemeDrawerBody(c, columns)

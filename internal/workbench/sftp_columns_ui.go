@@ -111,7 +111,7 @@ func (state *State) declareSFTPColumnSettings(c ui.C) {
 	}
 	editor.rows.Handle = hitSFTPColumnSettingsHandles
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: m.FilesColumnsTitle, Description: m.FilesColumnsHint, Width: 560, Layer: dialogLayer, Scope: dialogScope,
+		Title: m.FilesColumnsTitle, Description: m.FilesColumnsHint, Width: formWidth, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSFTPColumnSettingsDismiss, CloseID: hitSFTPColumnSettingsClose,
 	})
 	dialog.Body(func() {

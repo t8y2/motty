@@ -43,29 +43,32 @@ type SettingsSectionMessages struct {
 	FindSummaryRow         string
 	FindCustomize          string
 
-	ConnDefaultsGroup  string
-	ConnLifecycleGroup string
-	ConnRoutingGroup   string
-	ConnAdvancedGroup  string
-	HostTagsSummaryFmt string
-	HostTagsManage     string
+	ConnDefaultsGroup         string
+	ConnLifecycleGroup        string
+	ConnRoutingGroup          string
+	ConnAdvancedGroup         string
+	HostTagsSummaryFmt        string
+	HostTagsManage            string
+	HostTagsInlinePlaceholder string
 
 	FilesEditTransferGroup string
 	FilesAdvancedGroup     string
 
-	AIDefaultModelGroup string
-	AIDefaultModelRow   string
-	AIDefaultModelDesc  string
-	AIDefaultModelNone  string
-	AIWorkbenchGroup    string
-	AIProviderActiveFmt string
-	AIProviderOff       string
-	AIAdvancedGroup     string
+	AIDefaultModelGroup    string
+	AIDefaultModelRow      string
+	AIDefaultModelDesc     string
+	AIDefaultModelNone     string
+	AIDefaultModelSearchPH string
+	AIWorkbenchGroup       string
+	AIProviderActiveFmt    string
+	AIProviderOff          string
+	AIAdvancedGroup        string
 
 	SyncServiceSwitch       string
 	SyncScopeSummaryAllFmt  string
 	SyncScopeSummaryPartFmt string
 	SyncScopeManage         string
+	SyncScopeEnableAll      string
 
 	ShortcutsGlobalGroup    string
 	ShortcutsTabsGroup      string
@@ -118,29 +121,32 @@ var englishSettingsSections = SettingsSectionMessages{
 	FindSummaryRow:         "Find highlight style",
 	FindCustomize:          "Customize…",
 
-	ConnDefaultsGroup:  "SSH defaults & keepalive",
-	ConnLifecycleGroup: "Session lifecycle & startup",
-	ConnRoutingGroup:   "Agent, proxy & host sync",
-	ConnAdvancedGroup:  "Connection sharing & tunnel browser",
-	HostTagsSummaryFmt: "%d tags",
-	HostTagsManage:     "Manage tags…",
+	ConnDefaultsGroup:         "SSH defaults & keepalive",
+	ConnLifecycleGroup:        "Session lifecycle & startup",
+	ConnRoutingGroup:          "Agent, proxy & host sync",
+	ConnAdvancedGroup:         "Connection sharing & tunnel browser",
+	HostTagsSummaryFmt:        "%d tags",
+	HostTagsManage:            "Manage tags…",
+	HostTagsInlinePlaceholder: "Type a tag name and press Enter…",
 
 	FilesEditTransferGroup: "Editing, downloads & concurrency",
 	FilesAdvancedGroup:     "Columns, preview limit & archiving",
 
-	AIDefaultModelGroup: "Default reply model",
-	AIDefaultModelRow:   "Default model for new chats",
-	AIDefaultModelDesc:  "Multiple providers can stay enabled below; their enabled models appear in the chat composer's quick model switcher.",
-	AIDefaultModelNone:  "No enabled models",
-	AIWorkbenchGroup:    "Providers & models",
-	AIProviderActiveFmt: "%d models enabled",
-	AIProviderOff:       "Disabled",
-	AIAdvancedGroup:     "Agent steps, terminal context & redaction",
+	AIDefaultModelGroup:    "Default reply model",
+	AIDefaultModelRow:      "Default model for new chats",
+	AIDefaultModelDesc:     "Multiple providers can stay enabled below; their enabled models appear in the chat composer's quick model switcher.",
+	AIDefaultModelNone:     "No enabled models",
+	AIDefaultModelSearchPH: "Search enabled models…",
+	AIWorkbenchGroup:       "Providers & models",
+	AIProviderActiveFmt:    "%d models enabled",
+	AIProviderOff:          "Disabled",
+	AIAdvancedGroup:        "Agent steps, terminal context & redaction",
 
 	SyncServiceSwitch:       "Switch service…",
 	SyncScopeSummaryAllFmt:  "All enabled (%d/%d)",
 	SyncScopeSummaryPartFmt: "%d of %d enabled",
 	SyncScopeManage:         "Choose content…",
+	SyncScopeEnableAll:      "Enable all",
 
 	ShortcutsGlobalGroup:    "Global & window",
 	ShortcutsTabsGroup:      "Tabs & split panes",
@@ -193,29 +199,32 @@ var chineseSettingsSections = SettingsSectionMessages{
 	FindSummaryRow:         "查找高亮样式",
 	FindCustomize:          "自定义…",
 
-	ConnDefaultsGroup:  "SSH 默认参数与重连保活",
-	ConnLifecycleGroup: "会话生命周期与启动",
-	ConnRoutingGroup:   "密钥代理、网络路由与资产同步",
-	ConnAdvancedGroup:  "高级连接复用与隧道浏览器",
-	HostTagsSummaryFmt: "共 %d 个标签",
-	HostTagsManage:     "管理标签…",
+	ConnDefaultsGroup:         "SSH 默认参数与重连保活",
+	ConnLifecycleGroup:        "会话生命周期与启动",
+	ConnRoutingGroup:          "密钥代理、网络路由与资产同步",
+	ConnAdvancedGroup:         "高级连接复用与隧道浏览器",
+	HostTagsSummaryFmt:        "共 %d 个标签",
+	HostTagsManage:            "管理标签…",
+	HostTagsInlinePlaceholder: "输入新标签名，按回车直接添加…",
 
 	FilesEditTransferGroup: "编辑、下载与并发传输",
 	FilesAdvancedGroup:     "列表列配置、预览上限与归档策略",
 
-	AIDefaultModelGroup: "默认回答模型",
-	AIDefaultModelRow:   "新对话默认使用的模型",
-	AIDefaultModelDesc:  "下方可同时启用多个服务商，其已开启的模型都会出现在聊天输入框的模型快速切换菜单中。",
-	AIDefaultModelNone:  "尚无已启用的模型",
-	AIWorkbenchGroup:    "服务商与模型库",
-	AIProviderActiveFmt: "已启用 %d 个模型",
-	AIProviderOff:       "已停用",
-	AIAdvancedGroup:     "代理步数、上下文行数与脱敏限制",
+	AIDefaultModelGroup:    "默认回答模型",
+	AIDefaultModelRow:      "新对话默认使用的模型",
+	AIDefaultModelDesc:     "下方可同时启用多个服务商，其已开启的模型都会出现在聊天输入框的模型快速切换菜单中。",
+	AIDefaultModelNone:     "尚无已启用的模型",
+	AIDefaultModelSearchPH: "搜索已启用的模型…",
+	AIWorkbenchGroup:       "服务商与模型库",
+	AIProviderActiveFmt:    "已启用 %d 个模型",
+	AIProviderOff:          "已停用",
+	AIAdvancedGroup:        "代理步数、上下文行数与脱敏限制",
 
 	SyncServiceSwitch:       "切换或配置服务…",
 	SyncScopeSummaryAllFmt:  "全部开启 (%d/%d)",
 	SyncScopeSummaryPartFmt: "已开启 %d / %d 类",
 	SyncScopeManage:         "选择内容…",
+	SyncScopeEnableAll:      "全部开启",
 
 	ShortcutsGlobalGroup:    "全局与窗口",
 	ShortcutsTabsGroup:      "标签页与分屏窗格",

@@ -401,7 +401,7 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 	}
 	bodyHeight := withError(420, form.dialogError)
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Width: 560, Layer: dialogLayer, BodyHeight: bodyHeight,
+		Title: title, Width: formWidth, Layer: dialogLayer, BodyHeight: bodyHeight,
 		Scope: dialogScope, CloseID: hitProxyProfileClose, InitialFocusID: hitProxyProfileName,
 	})
 	dialog.Body(func() {

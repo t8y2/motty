@@ -158,7 +158,7 @@ func (state *State) declareSidebarSettings(c ui.C) {
 	editor.current = c
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: m.SettingsSidebar, Description: m.SettingsSidebarHint,
-		Width: 560, Layer: dialogLayer, Scope: dialogScope,
+		Width: formWidth, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitSidebarSettingsDismiss, CloseID: hitSidebarSettingsClose,
 	})
 	dialog.Body(editor.body)

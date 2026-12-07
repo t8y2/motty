@@ -153,6 +153,10 @@ type settingsUI struct {
 	modifiedItems         []modifiedSettingItem
 	advOpen               [settingsAdvCount]bool
 	hostTagsDrawerOpen    bool
+	hostTagInput          text.Editor
+	hostTagField          ui.Field
+	hostTagBound          bool
+	hostTagErr            string
 	syncScopeDrawerOpen   bool
 	syncServiceMenuOpen   bool
 	shortcutsOnlyModified bool

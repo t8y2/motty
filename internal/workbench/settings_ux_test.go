@@ -174,6 +174,9 @@ func TestSettingsAllCategoriesPaintCleanlyAcrossExpandedAndDrawerStates(t *testi
 		state.settings.findExpanded = true
 		for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
 			state.selectSettingsCategory(cat)
+			if cat == settingsTerminal {
+				state.schemeBrowserOpen = true
+			}
 			if cat == settingsConnection {
 				state.settings.hostTagsDrawerOpen = true
 			}
@@ -185,11 +188,67 @@ func TestSettingsAllCategoriesPaintCleanlyAcrossExpandedAndDrawerStates(t *testi
 			state.Paint(&canvas, size)
 			canvas.Reset()
 			state.Paint(&canvas, size)
+			state.schemeBrowserOpen = false
 		}
 		state.settings.onlyModified = true
 		var modCanvas gfx.Canvas
 		state.Paint(&modCanvas, size)
 		state.settings.onlyModified = false
 	}
+
+	// Verify inline Host Tag quick-add works in place without popping a modal,
+	// while an empty inline field still opens the traditional add-tag form.
+	state.selectSettingsCategory(settingsConnection)
+	state.settings.hostTagsDrawerOpen = true
+	state.settings.hostTagInput.Insert("灰度")
+	state.Click(hitHostTagAddHits)
+	if state.modal != modalNone {
+		t.Fatalf("inline quick-add unexpectedly opened modal %v", state.modal)
+	}
+	foundGray := false
+	for _, entry := range state.hostTagInventory() {
+		if entry.name == "灰度" {
+			foundGray = true
+			break
+		}
+	}
+	if !foundGray || state.settings.hostTagInput.String() != "" {
+		t.Fatalf("inline quick-add did not save tag or clear input: inventory=%v input=%q",
+			state.hostTagInventory(), state.settings.hostTagInput.String())
+	}
+
+	// Verify Sync Scope inline Enable-All button restores disabled scopes in one click.
+	state.selectSettingsCategory(settingsBackup)
+	state.settings.syncScopeDrawerOpen = true
+	state.Click(hitSyncCategories.At(0))
+	if state.syncScope.allows(syncCategories[0]) {
+		t.Fatal("toggling first sync category did not disable it")
+	}
+	var syncCanvas gfx.Canvas
+	state.Paint(&syncCanvas, gfx.Size{Width: 1400, Height: 900})
+	if _, ok := hitByID(&syncCanvas, hitSyncScopeEnableAll); !ok {
+		t.Fatal("Enable-All button should appear when sync scope panel is expanded with disabled items")
+	}
+	state.Click(hitSyncScopeEnableAll)
+	if !state.syncScope.allows(syncCategories[0]) {
+		t.Fatal("Enable-All button did not re-enable all sync scopes")
+	}
+
+	// Verify Settings secondary modals paint cleanly under strict -tags dev checks.
+	openers := []func(){
+		state.openSidebarSettings,
+		func() { state.openToolbarSettings(toolbarTerminal) },
+		state.openSFTPColumnSettings,
+		state.openOutboundProxyDialog,
+		func() { state.openProxyProfileDialog("") },
+		state.openIconColorPicker,
+	}
+	for _, open := range openers {
+		open()
+		var dialogCanvas gfx.Canvas
+		state.Paint(&dialogCanvas, gfx.Size{Width: 1400, Height: 900})
+		state.closeModal()
+	}
 }
+
 

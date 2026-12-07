@@ -37,7 +37,9 @@ var (
 	hitSettingsIconInline    = tree.Sub(settingsHits, tree.Name("icon-color-inline"))
 
 	hitHostTagManage        = tree.ID(settingsHits, "host-tag-manage")
+	hitHostTagInlineInput   = tree.ID(hostTagSettingsHits, "inline-input")
 	hitSyncScopeManage      = tree.ID(settingsHits, "sync-scope-manage")
+	hitSyncScopeEnableAll   = tree.ID(settingsHits, "sync-scope-enable-all")
 	hitSyncServiceMenu      = tree.ID(settingsHits, "sync-service-menu")
 	hitShortcutFilterMod    = tree.ID(settingsHits, "shortcut-filter-modified")
 	hitFindSettingsOpen     = tree.ID(settingsHits, "find-settings-open")
@@ -663,100 +665,6 @@ func (state *State) paintAppearanceThemeCards(page *settingsPage) {
 	})
 }
 
-// declareSettingsDrawers renders contextual right-hand drawers on the active
-// settings page (Host tags management on Connection; Sync content scopes on
-// Backup & sync) so dynamic lists never bloat the main settings scroll.
-func (state *State) declareSettingsDrawers(c ui.C) {
-	if state.settingsSearching() || state.modal != modalNone || state.settings.onlyModified {
-		return
-	}
-	bounds := c.Bounds()
-	extent := min(max(bounds.Width*0.38, 380), 480)
-
-	if state.settingsCategory == settingsConnection && state.settings.hostTagsDrawerOpen {
-		m := state.messages.HostTags
-		ui.Drawer(c, &state.settings.hostTagsDrawerOpen, m.Group, ui.DrawerSpec{
-			Side: ui.DrawerRight, Size: extent,
-		}, func() {
-			state.declareHostTagsDrawerBody(c)
-		}, func() {
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				ui.Button(c, m.Add).Hit(hitHostTagAddHits, m.Add)
-			})
-		})
-	}
-
-	if state.settingsCategory == settingsBackup && state.settings.syncScopeDrawerOpen {
-		m := state.messages.Tools
-		ui.Drawer(c, &state.settings.syncScopeDrawerOpen, m.SyncScopeGroup, ui.DrawerSpec{
-			Side: ui.DrawerRight, Size: extent,
-		}, func() {
-			state.declareSyncScopeDrawerBody(c)
-		}, nil)
-	}
-}
-
-func (state *State) declareHostTagsDrawerBody(c ui.C) {
-	m, pal := state.messages.HostTags, state.pal
-	entries := state.hostTagInventory()
-	scroll := ui.Scroll(c).Grow(1).Basis(0)
-	scroll.Children(func() {
-		if len(entries) == 0 {
-			ui.Text(c, m.Empty).FontSize(metrics.FontSizeM).Color(pal.muted).LineHeight(22)
-			return
-		}
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			for index, entry := range entries {
-				uses := m.UsedByNone
-				if entry.hosts > 0 {
-					uses = fmt.Sprintf(m.UsedByFmt, entry.hosts)
-				}
-				if entry.builtin != "" {
-					uses = m.BuiltIn + " · " + uses
-				}
-				ui.Row(c).FillWidth().MinHeight(56).PadSides(8, 12, 8, 12).Gap(10).Items(ui.Center).
-					Background(pal.workspace).Radius(radius.control).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).Children(func() {
-						ui.Text(c, entry.name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Ellipsis()
-						ui.Text(c, uses).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16).Ellipsis()
-					})
-					ui.Row(c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
-						ui.Button(c, m.Rename).Small().Outline().Hit(hitHostTagRenameList.At(index), m.Rename)
-						ui.Button(c, m.Delete).Small().DestructiveOutline().Hit(hitHostTagDeleteList.At(index), m.Delete)
-					})
-				})
-			}
-		})
-	})
-}
-
-func (state *State) declareSyncScopeDrawerBody(c ui.C) {
-	m, pal := state.messages.Tools, state.pal
-	ui.Column(c).Fill().Gap(10).Children(func() {
-		ui.Paragraph(c, m.SyncScopeDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17)
-		scroll := ui.Scroll(c).Grow(1).Basis(0)
-		scroll.Children(func() {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				for index, category := range syncCategories {
-					label, description := state.syncCategoryText(category)
-					on := state.syncScope.allows(category)
-					id := hitSyncCategories.At(index)
-					ui.Row(c).FillWidth().MinHeight(52).PadSides(8, 12, 8, 12).Gap(12).Items(ui.Center).
-						Background(pal.workspace).Radius(radius.control).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
-						ui.Column(c).Grow(1).Shrink(1).Children(func() {
-							ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20)
-							if description != "" {
-								ui.Paragraph(c, description, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15)
-							}
-						})
-						ui.Switch(c, state.pageFlag(on), "").Label(label).Hit(id, label).Shrink(0)
-					})
-				}
-			})
-		})
-	})
-}
-
 func (state *State) clickSettingsUX(id gfx.ID) bool {
 	switch {
 	case id == hitSettingsModifiedBack:
@@ -806,9 +714,16 @@ func (state *State) clickSettingsUX(id gfx.ID) bool {
 		return true
 	case id == hitHostTagManage:
 		state.settings.hostTagsDrawerOpen = !state.settings.hostTagsDrawerOpen
+		state.settings.hostTagErr = ""
 		return true
 	case id == hitSyncScopeManage:
 		state.settings.syncScopeDrawerOpen = !state.settings.syncScopeDrawerOpen
+		return true
+	case id == hitSyncScopeEnableAll:
+		state.syncScope = syncScope{}
+		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+		state.save()
+		state.scheduleSync()
 		return true
 	case id == hitShortcutFilterMod:
 		state.settings.shortcutsOnlyModified = !state.settings.shortcutsOnlyModified

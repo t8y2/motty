@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -263,14 +264,19 @@ func (state *State) paintAISettings(page *settingsPage) {
 }
 
 type aiDefaultModelChoice struct {
+	key        string
 	providerID string
 	modelName  string
 	label      string
+	detail     string
+	search     string
 }
 
 func (state *State) paintAIDefaultModelCard(page *settingsPage) {
-	sec, pal, c := state.messages.Sections, state.pal, page.c
-	var options []aiDefaultModelChoice
+	sec, m, pal, c := state.messages.Sections, state.messages.AISettings, state.pal, page.c
+	cfg := &state.ai.cfg
+	options := cfg.defaultModelOptions[:0]
+	keys := cfg.defaultModelKeys[:0]
 	currentIdx := -1
 	for _, provider := range state.ai.providers {
 		isCLI := store.IsCLIKind(provider.Kind)
@@ -285,13 +291,28 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 			if isDef {
 				currentIdx = len(options)
 			}
+			fullLabel := state.aiModelLabel(isCLI, model)
+			primary, groupSuffix, hasGroup := strings.Cut(fullLabel, " · ")
+			detail := provider.Name
+			if hasGroup && strings.TrimSpace(groupSuffix) != "" {
+				detail = provider.Name + " · " + strings.TrimSpace(groupSuffix)
+			} else {
+				primary = fullLabel
+			}
+			key := provider.ID + "\x00" + model.Name
+			keys = append(keys, key)
 			options = append(options, aiDefaultModelChoice{
+				key:        key,
 				providerID: provider.ID,
 				modelName:  model.Name,
-				label:      provider.Name + " · " + state.aiModelLabel(isCLI, model),
+				label:      primary,
+				detail:     detail,
+				search:     provider.Name + " " + model.Name + " " + fullLabel,
 			})
 		}
 	}
+	cfg.defaultModelOptions = options
+	cfg.defaultModelKeys = keys
 	page.group(sec.AIDefaultModelGroup, func() {
 		controlWidth := min(max(min(float32(320), max(float32(210), page.width*0.44)), 0), max(page.width-60, 0))
 		if len(options) == 0 {
@@ -303,21 +324,21 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 		if currentIdx < 0 {
 			currentIdx = 0
 		}
-		indices := make([]int, len(options))
-		for i := range options {
-			indices[i] = i
-		}
-		chosen := currentIdx
+		cfg.defaultModelChoice = options[currentIdx].key
 		page.lineWith(sec.AIDefaultModelRow, sec.AIDefaultModelDesc, controlWidth, func() {
-			sel := ui.Select(c, &chosen, indices, func(idx int) string {
-				if idx >= 0 && idx < len(options) {
-					return options[idx].label
+			combo := ui.Combobox(c, &cfg.defaultModelChoice, cfg.defaultModelKeys, nil, sec.AIDefaultModelRow).
+				Describe(func(i int) ui.ComboboxOption {
+					opt := cfg.defaultModelOptions[i]
+					return ui.ComboboxOption{Label: opt.label, Detail: opt.detail, Search: opt.search}
+				}).
+				Placeholder(sec.AIDefaultModelSearchPH).
+				Empty(m.ModelsSearchEmpty).
+				Width(controlWidth).
+				Hit(hitAIDefaultModelSelect, sec.AIDefaultModelRow)
+			if combo.Changed() {
+				if providerID, modelName, ok := strings.Cut(cfg.defaultModelChoice, "\x00"); ok && providerID != "" && modelName != "" {
+					c.After(func() { state.aiSetGlobalDefaultModel(providerID, modelName) })
 				}
-				return sec.AIDefaultModelNone
-			}).Label(sec.AIDefaultModelRow).Width(controlWidth)
-			if sel.Changed() && chosen >= 0 && chosen < len(options) {
-				pick := options[chosen]
-				c.After(func() { state.aiSetGlobalDefaultModel(pick.providerID, pick.modelName) })
 			}
 		})
 	})
@@ -328,16 +349,24 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 	providers := state.ai.providers
 	count := min(len(providers), aiMaxProviderRows)
 	selected, hasSelected := state.aiSelectedProvider()
-	const masterWidth = float32(244)
+	const (
+		masterWidth       = float32(248)
+		splitHeaderHeight = float32(52)
+	)
 	detailWidth := max(page.width-masterWidth-1, 280)
 
 	page.group(sec.AIWorkbenchGroup, func() {
 		ui.Row(c).FillWidth().Items(ui.Stretch).Children(func() {
-			master := ui.Column(c).Width(masterWidth).Shrink(0).Background(withAlpha(pal.workspace, 0.45))
+			master := ui.Column(c).Width(masterWidth).Shrink(0).Background(withAlpha(pal.workspace, 0.42))
 			page.matchAnchor(m.ProvidersTitle, master, 0)
 			master.Children(func() {
-				ui.Row(c).Height(40).PadX(14).Items(ui.Center).Children(func() {
+				ui.Row(c).Height(splitHeaderHeight).PadX(14).Items(ui.Center).Justify(ui.Between).Children(func() {
 					ui.Text(c, m.ProvidersTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).LineHeight(18)
+					if len(providers) > 0 {
+						ui.Row(c).Height(18).PadX(6).Center().Radius(9).Background(pal.surfaceSoft).Children(func() {
+							ui.Text(c, strconv.Itoa(len(providers))).FontSize(metrics.FontSizeS).Color(pal.muted)
+						})
+					}
 				})
 				ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
 
@@ -355,7 +384,7 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 						}
 						cardBg, borderCol := gfx.Color{}, gfx.Color{}
 						if isSelected {
-							cardBg, borderCol = pal.surface, withAlpha(pal.line, 0.95)
+							cardBg, borderCol = pal.surface, withAlpha(pal.accent, 0.42)
 						}
 						nameColor := pal.text
 						if !provider.Enabled {
@@ -368,8 +397,11 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 							Role: gfx.RoleButton, Selected: isSelected, Cursor: gfx.PointerCursorHand,
 						})
 						itemBox.Children(func() {
-							ui.Row(c).FillWidth().Gap(9).Items(ui.Center).Children(func() {
-								ui.Icon(c, aiProviderIcon(provider)).Size(18, 18).Color(nameColor).Shrink(0)
+							ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+								if isSelected {
+									ui.Column(c).Width(3).Height(20).Radius(1.5).Background(pal.accent).Shrink(0)
+								}
+								ui.Icon(c, aiProviderIcon(provider)).Size(17, 17).Color(nameColor).Shrink(0)
 								ui.Column(c).Grow(1).Shrink(1).Children(func() {
 									ui.Text(c, provider.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(nameColor).LineHeight(19).Ellipsis()
 									ui.Text(c, sub).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
@@ -377,7 +409,8 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 								page.switchSlot(hitAISetProviderSwitch.At(index), provider.Enabled, false, m.ProviderEnabled+" "+provider.Name)
 							})
 							if isSelected {
-								ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Items(ui.Center).Children(func() {
+								ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.45))
+								ui.Row(c).FillWidth().Gap(6).PadSides(2, 0, 0, 0).Justify(ui.End).Items(ui.Center).Children(func() {
 									page.button(hitAISetProviderEdit.At(index), m.ProviderEdit, aiButtonOutline, false)
 									page.button(hitAISetProviderDelete.At(index), m.ProviderDelete, aiButtonOutline, false)
 								})
@@ -387,7 +420,7 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 				})
 
 				ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
-				ui.Row(c).Height(50).PadX(10).Gap(8).Items(ui.Center).Justify(ui.End).Children(func() {
+				ui.Row(c).Height(48).PadX(10).Gap(8).Items(ui.Center).Justify(ui.End).Children(func() {
 					page.button(hitAISetProviderImport, m.ProviderImport, aiButtonOutline, false)
 					page.button(hitAISetProviderAdd, m.ProviderAdd, aiButtonPrimary, false)
 				})
@@ -399,7 +432,7 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 			page.matchAnchor(m.ModelsTitle, detail, 0)
 			detail.Children(func() {
 				if !hasSelected {
-					ui.Row(c).Height(40).PadX(16).Items(ui.Center).Children(func() {
+					ui.Row(c).Height(splitHeaderHeight).PadX(18).Items(ui.Center).Children(func() {
 						ui.Text(c, m.ModelsTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).LineHeight(18)
 					})
 					ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
@@ -417,11 +450,15 @@ func (state *State) paintAIWorkbenchSplit(page *settingsPage) {
 					page.rows = savedRows + 1
 				}()
 
-				page.separator()
-				ui.Column(c).FillWidth().PadSides(12, 18, 10, 18).Gap(2).Background(withAlpha(pal.workspace, 0.35)).Children(func() {
-					ui.Text(c, selected.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Ellipsis()
-					ui.Text(c, state.aiProviderMeta(selected)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17).Ellipsis()
+				ui.Row(c).FillWidth().Height(splitHeaderHeight).PadX(18).Gap(10).Items(ui.Center).Background(withAlpha(pal.workspace, 0.25)).Children(func() {
+					ui.Icon(c, aiProviderIcon(selected)).Size(18, 18).Color(pal.text).Shrink(0)
+					ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
+						ui.Text(c, selected.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(19).Ellipsis()
+						ui.Text(c, state.aiProviderMeta(selected)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+					})
 				})
+				ui.Column(c).Height(1).Background(withAlpha(pal.line, 0.7))
+
 				if store.IsCLIKind(selected.Kind) {
 					page.aiFrame(settingsRowHeight, m.CLIAuthTitle, state.aiCLIAuthStatus(selected), pal.muted, func() {
 						state.declareAICLIAuthButtons(page, selected)
@@ -622,13 +659,13 @@ func (state *State) paintAIModelsBody(page *settingsPage, provider store.Provide
 	probeable := aiCanProbeModels(provider.Kind)
 	headTitle := fmt.Sprintf(m.ModelsOfFmt, provider.Name)
 	if inSplit {
-		headTitle = m.ModelsTitle + " · " + provider.Name
+		headTitle = m.ModelsTitle
+		if status != "" && !failed && cfg.fetch == nil {
+			description += "  ·  " + status
+			status = ""
+		}
 	}
 	page.aiFrame(settingsRowHeight, headTitle, description, pal.muted, func() {
-		if inSplit {
-			// Ensure m.ModelsTitle itself is drawn as an exact text node for search anchor verification.
-			ui.Text(c, m.ModelsTitle).FontSize(1).Color(gfx.Color{})
-		}
 		ui.Row(c).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
 			if probeable {
 				page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)

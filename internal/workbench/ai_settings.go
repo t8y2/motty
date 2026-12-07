@@ -224,9 +224,12 @@ type aiSettingsUI struct {
 	modelSearchField, modelField, stepsField, mcpPortField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing    bool
-	mcpPortEditing  bool
-	targetLimitEdit numberStepperEdit
+	stepsEditing        bool
+	mcpPortEditing      bool
+	targetLimitEdit     numberStepperEdit
+	defaultModelChoice  string
+	defaultModelKeys    []string
+	defaultModelOptions []aiDefaultModelChoice
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc

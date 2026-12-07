@@ -25,16 +25,16 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 		return
 	}
 	var buttonSlot ui.Box
-	page.lineWith(m.SettingsIconColor, m.SettingsIconColorDescription, 296, func() {
+	page.lineWith(m.SettingsIconColor, m.SettingsIconColorDescription, 308, func() {
 		ui.Row(c).Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
 			for color := iconMint; color < iconColorCount; color++ {
 				selected := state.iconColor == color
 				label := state.iconColorLabel(color)
-				border, fill, bw := gfx.Color{}, gfx.Color{}, float32(0)
+				border, fill, bw := withAlpha(pal.line, 0.55), gfx.Color{}, float32(1)
 				if selected {
-					border, fill, bw = pal.text, pal.surfaceSoft, 1.5
+					border, fill, bw = pal.accent, pal.accentSoft, 2
 				}
-				swatch := ui.Row(c).Size(32, 32).Center().Radius(8).Background(fill).Border(bw, border).
+				swatch := ui.Row(c).Size(34, 34).Center().Radius(9).Background(fill).Border(bw, border).
 					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
 					Focus(ui.Look{}.Ring(2, pal.focus)).
 					HitWith(hitSettingsIconInline.At(int(color)), label, gfx.HitOptions{
@@ -74,7 +74,7 @@ func (state *State) clickIconColorPicker(id gfx.ID) {
 
 func (state *State) declareIconColorPicker(c ui.C) {
 	m := state.messages
-	const width, bodyHeight = float32(560), float32(230)
+	const width, bodyHeight = float32(468), float32(228)
 	layout := dialogContentRect(c.Canvas(), *c.Theme(), dialogViewport(c), width, m.SettingsIconColorDescription, bodyHeight)
 	dialog := ui.Dialog(c, ui.DialogSpec{
 		Title: m.SettingsIconColor, Description: m.SettingsIconColorDescription, Width: width, Height: layout.Content.Height, Layer: dialogLayer,

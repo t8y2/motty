@@ -1114,9 +1114,23 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				})
 			})
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRow(m.SyncScopeGroup, scopeSummary, false,
-				components.ButtonAction{ID: hitSyncScopeManage, Label: sec.SyncScopeManage, Variant: components.ButtonOutline},
-			)
+			scopeManageLabel := sec.SyncScopeManage
+			if state.settings.syncScopeDrawerOpen {
+				scopeManageLabel = sec.AdvancedCollapse
+			}
+			if state.settings.syncScopeDrawerOpen && enabledScopes < len(syncCategories) {
+				page.actionRow(m.SyncScopeGroup, scopeSummary, false,
+					components.ButtonAction{ID: hitSyncScopeEnableAll, Label: sec.SyncScopeEnableAll, Variant: components.ButtonOutline},
+					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonOutline},
+				)
+			} else {
+				page.actionRow(m.SyncScopeGroup, scopeSummary, false,
+					components.ButtonAction{ID: hitSyncScopeManage, Label: scopeManageLabel, Variant: components.ButtonOutline},
+				)
+			}
+			if state.settings.syncScopeDrawerOpen {
+				state.paintSyncScopeInlinePanel(page)
+			}
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
@@ -1127,6 +1141,54 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
 				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
 			)
+		})
+	})
+}
+
+func (state *State) paintSyncScopeInlinePanel(page *settingsPage) {
+	m, pal, c := state.messages.Tools, state.pal, page.c
+	page.separator()
+	ui.Column(c).FillWidth().PadSides(12, 18, 14, 18).Gap(10).Background(withAlpha(pal.workspace, 0.28)).Children(func() {
+		ui.Paragraph(c, m.SyncScopeDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
+		renderCell := func(index int) {
+			category := syncCategories[index]
+			label, description := state.syncCategoryText(category)
+			on := state.syncScope.allows(category)
+			id := hitSyncCategories.At(index)
+			cell := ui.Row(c).FillWidth().MinHeight(54).PadSides(8, 12, 8, 12).Gap(10).Items(ui.Center).
+				Background(pal.surface).Radius(radius.control).Border(1, withAlpha(pal.line, 0.78))
+			page.matchAnchor(label, cell, 0)
+			cell.Children(func() {
+				words := ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
+					ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(19).Ellipsis()
+					if description != "" {
+						ui.Paragraph(c, description, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(14)
+					}
+				})
+				page.labels(id, words, label, false)
+				page.switchSlot(id, on, false, label)
+			})
+		}
+		if page.width >= 520 {
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				for i := 0; i < len(syncCategories); i += 2 {
+					first := i
+					ui.Row(c).FillWidth().Gap(8).Items(ui.Stretch).Children(func() {
+						ui.Column(c).Grow(1).Basis(0).Children(func() { renderCell(first) })
+						ui.Column(c).Grow(1).Basis(0).Children(func() {
+							if first+1 < len(syncCategories) {
+								renderCell(first + 1)
+							}
+						})
+					})
+				}
+			})
+			return
+		}
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			for i := range syncCategories {
+				renderCell(i)
+			}
 		})
 	})
 }

@@ -207,7 +207,6 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	if !showingModified && state.settingsCategory == settingsTerminal && !state.settingsSearching() && state.modal == modalNone && state.schemeBrowserOpen {
 		state.declareSchemeDrawer(c)
 	}
-	state.declareSettingsDrawers(c)
 }
 
 // paintSettingsDetails paints what the settings declared into its slots once the
