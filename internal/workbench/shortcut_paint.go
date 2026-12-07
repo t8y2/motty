@@ -105,7 +105,7 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 	switch id {
 	case hitShortcutCaptureReset:
 		if state.globalShortcutCapture {
-			state.clearGlobalToggleShortcut()
+			state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
 			return
 		}
 		defaults := defaultShortcuts()
@@ -211,19 +211,15 @@ func (state *State) declareShortcutCaptureDialog(c ui.C) {
 	})
 	dialog.Footer(func() {
 		var actions [3]components.ButtonAction
-		count := 0
+		actions[0] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline}
+		count := 1
+		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
 		if state.globalShortcutCapture {
-			if state.globalToggleShortcut.Valid() {
-				actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonOutline}
-				count++
-			}
-		} else {
-			actions[count] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline}
+			hasBinding = state.globalToggleShortcut.Valid()
+		}
+		if hasBinding {
+			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonOutline}
 			count++
-			if state.shortcuts.chords.Chord(state.shortcutCapture).Valid() {
-				actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonOutline}
-				count++
-			}
 		}
 		actions[count] = components.ButtonAction{ID: hitShortcutCaptureCancel, Label: messages.Cancel, Variant: components.ButtonSecondary}
 		count++

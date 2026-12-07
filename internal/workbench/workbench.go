@@ -1507,7 +1507,8 @@ func New(options Options) *State {
 		terminalClipboard:     defaultTerminalClipboard,
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
-		globalToggleText:      "—",
+		globalToggleShortcut:  defaultGlobalToggleShortcut(),
+		globalToggleText:      chordLabel(defaultGlobalToggleShortcut()),
 		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
 		localProxyPort:        defaultLocalProxyPort,
 		lookupSystemProxy:     systemproxy.Lookup,
@@ -2496,7 +2497,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
 		state.terminalShortcutPriority = false
-		state.unbindGlobalToggleShortcut()
+		state.resetGlobalToggleShortcut()
 		state.dropSnippetChordsTaken()
 		state.save()
 	case id == hitShortcutGlobalToggle:

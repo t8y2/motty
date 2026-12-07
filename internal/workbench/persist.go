@@ -1179,6 +1179,10 @@ func (state *State) restore(saved savedState) {
 func (state *State) restoreSettings(saved savedState) {
 	state.restoreLocal(saved)
 	state.restoreShared(saved)
+	// Restore the global toggle shortcut after both local and shared tables are
+	// loaded so an upgrade from a file without this key leaves any existing
+	// in-app or snippet binding intact if it already uses the default chord.
+	state.restoreGlobalToggleShortcut(saved.GlobalToggleShortcut)
 	state.restoreBackground(saved.Background)
 	// The cursor shape and whether a program may change it reach the terminals
 	// this window already has, not only the ones opened later.
@@ -1273,7 +1277,6 @@ func (state *State) restoreLocal(saved savedState) {
 	state.networkProxy = networkProxyModeFromString(saved.NetworkProxy)
 	state.sshBrowser = sshbrowser.ParseFamily(saved.SSHBrowser)
 	state.restoreWindowAppearance(saved)
-	state.setGlobalToggleChord(restoreGlobalToggleShortcut(saved.GlobalToggleShortcut))
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
 	state.fonts.family, state.fonts.classic = "", terminalFontFaceFromString(saved.TerminalFontFace) == gfx.MonoClassic

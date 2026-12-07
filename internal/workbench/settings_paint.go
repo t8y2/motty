@@ -302,8 +302,9 @@ func (page *settingsPage) header(title string) {
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonOutline})
 		case settingsShortcuts:
 			messages := page.state.messages
+			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleShortcut.Valid()
 			page.headerButtons(
-				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound() && !page.state.globalToggleShortcut.Valid()},
+				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound() && !hasGlobal},
 				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline},
 			)
 		}

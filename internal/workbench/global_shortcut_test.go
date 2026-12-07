@@ -11,6 +11,19 @@ import (
 	"github.com/vivaui/viva/text"
 )
 
+func TestDefaultGlobalToggleShortcutIsValidAndUnclaimed(t *testing.T) {
+	def := defaultGlobalToggleShortcut()
+	want := app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "M"}
+	got, ok := chordToGlobalShortcut(def)
+	if !ok || got != want {
+		t.Fatalf("defaultGlobalToggleShortcut() = (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+	shortcuts := defaultShortcuts()
+	if conflict := shortcuts.boundAction(def); conflict != shortcutNone {
+		t.Fatalf("default global shortcut collides with built-in action %s", conflict)
+	}
+}
+
 func TestChordToGlobalShortcutConversion(t *testing.T) {
 	validCases := []struct {
 		chord keymap.Chord
@@ -76,7 +89,7 @@ func TestChordToGlobalShortcutConversion(t *testing.T) {
 	}
 }
 
-func TestGlobalShortcutSettingVisibilityAndSearch(t *testing.T) {
+func TestGlobalShortcutSettingVisibilitySearchAndZeroAllocPaint(t *testing.T) {
 	// Without a registrar (such as an elevated window), the row is hidden.
 	without := newTestState(t, freshOptions(t))
 	showShortcutSettings(without)
@@ -86,16 +99,22 @@ func TestGlobalShortcutSettingVisibilityAndSearch(t *testing.T) {
 		t.Fatal("global shortcut row painted even though SetGlobalToggleShortcut is nil")
 	}
 
-	// With a registrar, the row paints and is searchable.
+	// With a registrar, the row paints, is searchable, and steady repaints allocate nothing.
 	opts := freshOptions(t)
 	opts.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return nil }
 	with := newTestState(t, opts)
 	showShortcutSettings(with)
 	canvas.Reset()
-	with.Paint(&canvas, gfx.Size{Width: 1200, Height: 900})
+	size := gfx.Size{Width: 1200, Height: 900}
+	with.Paint(&canvas, size)
 	if _, ok := hitByID(&canvas, hitShortcutGlobalToggle); !ok {
 		t.Fatal("global shortcut row did not paint when SetGlobalToggleShortcut is set")
 	}
+	with.Paint(&canvas, size)
+	if allocs := steadyAllocs(func() { canvas.Reset(); with.Paint(&canvas, size) }); allocs != 0 {
+		t.Fatalf("shortcut settings paint with global toggle allocated %v times", allocs)
+	}
+
 	with.settings.search = *text.NewEditor("global hotkey")
 	if !with.settingsSearching() || with.settings.count == 0 {
 		t.Fatal("settings search did not match global toggle shortcut")
@@ -112,7 +131,7 @@ func TestGlobalShortcutSettingVisibilityAndSearch(t *testing.T) {
 	}
 }
 
-func TestGlobalShortcutCapturePersistsConflictsSuspendAndClear(t *testing.T) {
+func TestGlobalShortcutCapturePersistsConflictsSuspendResetAndClear(t *testing.T) {
 	type call struct {
 		shortcut app.GlobalShortcut
 		enabled  bool
@@ -131,14 +150,21 @@ func TestGlobalShortcutCapturePersistsConflictsSuspendAndClear(t *testing.T) {
 
 	state := newTestState(t, opts)
 	showShortcutSettings(state)
-	if state.globalToggleLabel() != "—" {
-		t.Fatalf("initial global toggle label = %q, want —", state.globalToggleLabel())
+	wantDefault := app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "M"}
+	if got, ok := state.GlobalToggleShortcut(); !ok || got != wantDefault {
+		t.Fatalf("initial GlobalToggleShortcut() = (%+v, %v), want (%+v, true)", got, ok, wantDefault)
+	}
+	if state.globalToggleLabel() != "Ctrl+Alt+M" {
+		t.Fatalf("initial global toggle label = %q, want Ctrl+Alt+M", state.globalToggleLabel())
 	}
 
-	// Open capture dialog by clicking the row button.
+	// Open capture dialog by clicking the row button; active default hotkey is suspended.
 	state.Click(hitShortcutGlobalToggle)
 	if state.modal != modalShortcutCapture || !state.globalShortcutCapture {
 		t.Fatalf("capture did not open: modal=%d global=%v", state.modal, state.globalShortcutCapture)
+	}
+	if len(calls) != 1 || calls[0].enabled {
+		t.Fatalf("opening capture did not suspend active default hotkey: calls=%+v", calls)
 	}
 
 	// Reject a bare letter (missing Control/Alt/Command).
@@ -220,7 +246,7 @@ func TestGlobalShortcutCapturePersistsConflictsSuspendAndClear(t *testing.T) {
 		t.Fatalf("restored label = %q, want Ctrl+Alt+Space", restored.globalToggleLabel())
 	}
 
-	// Delete shortcut clears binding and persists cleared state.
+	// Delete shortcut clears binding and stays deleted across restarts (does not revert to default).
 	calls = nil
 	restored.Click(hitShortcutGlobalToggle)
 	restored.Click(hitShortcutCaptureDelete)
@@ -232,27 +258,80 @@ func TestGlobalShortcutCapturePersistsConflictsSuspendAndClear(t *testing.T) {
 	}
 	afterDelete := newTestState(t, opts)
 	if _, ok := afterDelete.GlobalToggleShortcut(); ok {
-		t.Fatal("deleted global shortcut came back after restart")
+		t.Fatal("deleted global shortcut reverted to default after restart")
+	}
+	if afterDelete.globalToggleLabel() != "—" {
+		t.Fatalf("restarted deleted label = %q, want —", afterDelete.globalToggleLabel())
 	}
 
-	// Clear All and Reset Defaults also clear the global shortcut.
+	// Single-shortcut Reset in capture dialog restores default Ctrl+Alt+M.
+	calls = nil
 	afterDelete.Click(hitShortcutGlobalToggle)
-	afterDelete.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Text: "m"})
-	if _, ok := afterDelete.GlobalToggleShortcut(); !ok {
-		t.Fatal("failed to rebind global shortcut before Clear All")
+	afterDelete.Click(hitShortcutCaptureReset)
+	if afterDelete.modal != modalNone || afterDelete.globalToggleLabel() != "Ctrl+Alt+M" {
+		t.Fatalf("capture reset left modal=%d label=%q", afterDelete.modal, afterDelete.globalToggleLabel())
 	}
+	if got, ok := afterDelete.GlobalToggleShortcut(); !ok || got != wantDefault {
+		t.Fatalf("after capture reset: GlobalToggleShortcut() = (%+v, %v), want (%+v, true)", got, ok, wantDefault)
+	}
+
+	// Clear All unbinds the global shortcut and persists across restart.
 	afterDelete.Click(hitShortcutClearAll)
 	if _, ok := afterDelete.GlobalToggleShortcut(); ok {
 		t.Fatal("Clear All did not clear global shortcut")
 	}
-
-	afterDelete.Click(hitShortcutGlobalToggle)
-	afterDelete.Shortcut(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Text: "m"})
-	if _, ok := afterDelete.GlobalToggleShortcut(); !ok {
-		t.Fatal("failed to rebind global shortcut before Reset")
+	afterClearAll := newTestState(t, opts)
+	if _, ok := afterClearAll.GlobalToggleShortcut(); ok {
+		t.Fatal("global shortcut came back after Clear All and restart")
 	}
-	afterDelete.Click(hitShortcutReset)
-	if _, ok := afterDelete.GlobalToggleShortcut(); ok {
-		t.Fatal("Reset defaults did not clear global shortcut")
+
+	// Page-level Reset defaults restores default Ctrl+Alt+M and drops any conflicting snippet chord.
+	afterClearAll.snippets.list = []snippet{{Name: "Motty", Command: "echo hi", Shortcut: defaultGlobalToggleShortcut()}}
+	afterClearAll.Click(hitShortcutReset)
+	if got, ok := afterClearAll.GlobalToggleShortcut(); !ok || got != wantDefault {
+		t.Fatalf("Reset defaults did not restore default global shortcut: (%+v, %v)", got, ok)
+	}
+	if afterClearAll.snippets.list[0].Shortcut.Valid() {
+		t.Fatal("Reset defaults did not clear snippet conflicting with default global shortcut")
+	}
+
+	// If OS registration fails on page-level Reset defaults, any previous binding is unregistered cleanly.
+	calls = nil
+	regErr = errors.New("busy")
+	afterClearAll.Click(hitShortcutReset)
+	if len(calls) != 2 || !calls[0].enabled || calls[1].enabled {
+		t.Fatalf("failed Reset defaults should attempt enable then clear stale binding, got calls=%+v", calls)
+	}
+}
+
+func TestGlobalShortcutUpgradeRespectsExistingCustomBinding(t *testing.T) {
+	def := defaultGlobalToggleShortcut()
+	// Legacy config file (GlobalToggleShortcut == nil) where user already bound
+	// Ctrl+Alt+M to Find: upgrading must keep Find's binding and leave global toggle unbound.
+	state := newTestState(t, freshOptions(t))
+	saved := state.snapshot()
+	saved.GlobalToggleShortcut = nil
+	saved.Shortcuts = append(saved.Shortcuts, savedShortcut{
+		Action:    shortcutFind.String(),
+		Key:       def.Name(),
+		Modifiers: uint8(def.Modifiers),
+	})
+	state.restoreSettings(saved)
+	if state.shortcuts.chords.Chord(shortcutFind) != def {
+		t.Fatalf("upgrade lost user's Find binding: %+v", state.shortcuts.chords.Chord(shortcutFind))
+	}
+	if _, ok := state.GlobalToggleShortcut(); ok {
+		t.Fatal("upgrade claimed default global shortcut even though Find already used it")
+	}
+
+	// Same check when an existing snippet already holds Ctrl+Alt+M.
+	saved2 := state.snapshot()
+	saved2.GlobalToggleShortcut = nil
+	saved2.Shortcuts = nil
+	saved2.Snippets = []savedSnippet{{Name: "Deploy", Command: "deploy.sh"}}
+	saved2.SnippetShortcuts = []savedSnippetKey{{Name: "Deploy", Key: def.Name(), Modifiers: uint8(def.Modifiers)}}
+	state.restoreSettings(saved2)
+	if _, ok := state.GlobalToggleShortcut(); ok {
+		t.Fatal("upgrade claimed default global shortcut even though a snippet already used it")
 	}
 }

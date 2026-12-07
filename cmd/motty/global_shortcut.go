@@ -232,18 +232,13 @@ func (g *globalToggle) Toggle() {
 		}
 		// Restore any other windows hidden together on the previous toggle
 		// first, and show target last so it takes foreground focus.
-		seenTarget := false
 		for _, entry := range g.hiddenGroup {
-			if entry == nil || entry.window == nil || entry.window.Closed() {
-				continue
-			}
-			if entry == target {
-				seenTarget = true
+			if entry == nil || entry.window == nil || entry.window.Closed() || entry == target {
 				continue
 			}
 			toShow = append(toShow, entry.window)
 		}
-		if !seenTarget || len(toShow) > 0 || target != nil {
+		if target != nil {
 			toShow = append(toShow, target.window)
 		}
 		g.hiddenGroup = nil

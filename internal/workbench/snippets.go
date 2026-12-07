@@ -347,7 +347,8 @@ func (state *State) chordOwner(chord keymap.Chord, skip int) string {
 // uses, which is what resetting the shortcuts to their defaults can cause.
 func (state *State) dropSnippetChordsTaken() {
 	for index := range state.snippets.list {
-		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone {
+		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone ||
+			(state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut) {
 			state.snippets.list[index].Shortcut = keymap.Chord{}
 		}
 	}

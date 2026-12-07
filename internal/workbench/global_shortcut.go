@@ -10,10 +10,19 @@ import (
 )
 
 // savedGlobalShortcut persists the user's system-wide toggle hotkey on this
-// device. An absent value means no global hotkey is registered.
+// device. A nil pointer in savedState means this device has never recorded a
+// choice (so the default applies); a non-nil pointer with an empty Key means
+// the user explicitly cleared the binding and wants it to stay unbound.
 type savedGlobalShortcut struct {
 	Key       string `json:"key"`
 	Modifiers uint8  `json:"modifiers"`
+}
+
+// defaultGlobalToggleShortcut is the out-of-the-box system-wide show/hide
+// hotkey: Ctrl+Alt+M (M for Motty), chosen to avoid common OS/desktop bindings
+// and all built-in Motty shortcuts across Windows, macOS and Linux.
+func defaultGlobalToggleShortcut() keymap.Chord {
+	return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'm'}
 }
 
 const globalShortcutRequiredModifiers = gfx.ModifierControl | gfx.ModifierAlt | gfx.ModifierMeta
@@ -80,23 +89,40 @@ func chordToGlobalShortcut(chord keymap.Chord) (app.GlobalShortcut, bool) {
 	return app.GlobalShortcut{Modifiers: chord.Modifiers, Key: name}, true
 }
 
-func restoreGlobalToggleShortcut(saved *savedGlobalShortcut) keymap.Chord {
-	if saved == nil || saved.Key == "" {
-		return keymap.Chord{}
+func (state *State) restoreGlobalToggleShortcut(saved *savedGlobalShortcut) {
+	if saved == nil {
+		// Fresh install or upgrade from a build before this setting existed:
+		// adopt the default unless an existing in-app shortcut or snippet
+		// already claims it.
+		def := defaultGlobalToggleShortcut()
+		if state.shortcuts.boundAction(def) != shortcutNone || state.snippetNamed(def) != "" {
+			state.setGlobalToggleChord(keymap.Chord{})
+			return
+		}
+		state.setGlobalToggleChord(def)
+		return
+	}
+	if saved.Key == "" {
+		state.setGlobalToggleChord(keymap.Chord{})
+		return
 	}
 	chord, ok := keymap.Parse(gfx.Modifiers(saved.Modifiers), saved.Key)
 	if !ok {
-		return keymap.Chord{}
+		state.setGlobalToggleChord(keymap.Chord{})
+		return
 	}
 	if _, valid := chordToGlobalShortcut(chord); !valid {
-		return keymap.Chord{}
+		state.setGlobalToggleChord(keymap.Chord{})
+		return
 	}
-	return chord
+	state.setGlobalToggleChord(chord)
 }
 
 func savedGlobalToggleShortcut(chord keymap.Chord) *savedGlobalShortcut {
 	if _, ok := chordToGlobalShortcut(chord); !ok {
-		return nil
+		// Record an explicit empty key so deleting the global shortcut stays
+		// unbound across restarts instead of taking the default back.
+		return &savedGlobalShortcut{}
 	}
 	return &savedGlobalShortcut{Key: chord.Name(), Modifiers: uint8(chord.Modifiers)}
 }
@@ -194,6 +220,19 @@ func (state *State) unbindGlobalToggleShortcut() {
 	}
 	state.globalShortcutSuspended = false
 	state.setGlobalToggleChord(keymap.Chord{})
+}
+
+func (state *State) resetGlobalToggleShortcut() {
+	def := defaultGlobalToggleShortcut()
+	state.globalShortcutSuspended = false
+	state.setGlobalToggleChord(def)
+	if global, ok := chordToGlobalShortcut(def); ok && state.options.SetGlobalToggleShortcut != nil {
+		if err := state.options.SetGlobalToggleShortcut(global, true); err != nil {
+			// Clear any previous binding so the OS does not keep firing a
+			// different hotkey than the reset label displays.
+			_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+		}
+	}
 }
 
 func (state *State) cancelShortcutCapture() {
