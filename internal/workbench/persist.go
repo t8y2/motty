@@ -184,6 +184,7 @@ type savedState struct {
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
 	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
+	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
 	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"`
 	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`
 	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
@@ -748,6 +749,7 @@ func (state *State) snapshot() savedState {
 		SFTPHiddenOff:              !state.sftpShowHidden,
 		SFTPLocalShowHidden:        state.sftpLocalShowHidden,
 		SFTPPanelWidth:             state.sftpPanelWidth,
+		SFTPDefaultSort:            state.sftpDefaultSort,
 		SFTPWindowOrder:            state.sftpWindowOrder.String(),
 		SFTPOpenMode:               state.sftpOpenMode.String(),
 		FilePreviewMB:              state.filePreviewMB,

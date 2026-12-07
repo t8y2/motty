@@ -1458,7 +1458,15 @@ type ToolsMessages struct {
 	FilesTransferAutoOpen                               string
 	FilesClearCompleted, FilesClearCompletedDescription string
 
-	FilesPanelGroup  string
-	FilesWindowGroup string
-	FilesCommonGroup string
+	FilesPanelGroup                               string
+	FilesDefaultSort, FilesDefaultSortDescription string
+	FilesSortName                                 string
+	FilesSortCreatedDesc                          string
+	FilesSortCreatedAsc                           string
+	FilesSortModifiedDesc                         string
+	FilesSortModifiedAsc                          string
+	FilesSortSizeAsc                              string
+	FilesSortSizeDesc                             string
+	FilesWindowGroup                              string
+	FilesCommonGroup                              string
 }
