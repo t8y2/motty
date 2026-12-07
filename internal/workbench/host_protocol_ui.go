@@ -952,7 +952,7 @@ func (state *State) advancedSectionHeight() float32 {
 		return advancedHeaderHeight
 	}
 	if state.editor.protocol == protocolWSL {
-		return advancedHeaderHeight + 2*hostFormRowHeight + 64
+		return advancedHeaderHeight + 2*hostFormRowHeight + 64 + dialogCheckHeight + 6
 	}
 	return advancedHeaderHeight + hostFormRowHeight + state.sshAdvancedRowsHeight() + state.idleAdvancedRowsHeight()
 }
