@@ -12,18 +12,19 @@ import (
 // control here is a real Viva one, so its looks and motion can be tried with the pointer and the
 // keyboard. It is dev-only, like the page.
 type debugControls struct {
-	started  bool
-	checks   [3]bool
-	plan     int
-	switches [7]bool
-	volume   ui.SliderState
-	price    ui.SliderState
-	stars    *rate.Rate
-	score    float32
-	halves   *rate.Rate
-	half     float32
-	locked   *rate.Rate
-	average  float32
+	started       bool
+	checks        [3]bool
+	disabledCheck bool
+	plan          int
+	switches      [7]bool
+	volume        ui.SliderState
+	price         ui.SliderState
+	stars         *rate.Rate
+	score         float32
+	halves        *rate.Rate
+	half          float32
+	locked        *rate.Rate
+	average       float32
 }
 
 // controls prepares the controls' models on first use.
@@ -33,6 +34,7 @@ func (c *debugControls) init() {
 	}
 	c.started = true
 	c.checks = [3]bool{true, false, false}
+	c.disabledCheck = true
 	c.switches = [7]bool{true, false, true, true, false, true, false}
 	c.volume.Value, c.price.Value = 40, 70
 	c.stars, c.halves, c.locked = rate.New(), rate.New().AllowHalf(), rate.New().AllowHalf().ReadOnly()
@@ -47,6 +49,7 @@ var (
 	debugCrossMark = gfx.Icon{ViewBox: 24, Stroke: 3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(6, 6), gfx.LineTo(18, 18), gfx.MoveTo(18, 6), gfx.LineTo(6, 18),
 	}}
+	debugSliderMarks = [...]ui.SliderMark{{Value: 0}, {Value: 50}, {Value: 100}}
 )
 
 // devDeclareControls declares the live controls: checkboxes, radios, switches of each shape,
@@ -64,8 +67,7 @@ func (state *State) devDeclareControls(c ui.C) {
 			ui.Checkbox(c, &controls.checks[0], "Checked")
 			ui.Checkbox(c, &controls.checks[1], "Unchecked")
 			ui.Checkbox(c, &controls.checks[2], "Mixed").Mixed(!controls.checks[2])
-			disabled := true
-			ui.Checkbox(c, &disabled, "Disabled").Disabled(true)
+			ui.Checkbox(c, &controls.disabledCheck, "Disabled").Disabled(true)
 		})
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Radio")
@@ -83,12 +85,12 @@ func (state *State) devDeclareControls(c ui.C) {
 			ui.Switch(c.KeyInt(3), &controls.switches[3], "").SwitchText("ON", "OFF")
 			ui.Switch(c.KeyInt(4), &controls.switches[4], "").SwitchIcons(debugCheckMark, debugCrossMark)
 			ui.Switch(c.KeyInt(5), &controls.switches[5], "").Small()
-			ui.Switch(c.KeyInt(6), &controls.switches[6], "").Loading(true)
+			ui.Switch(c.KeyInt(6), &controls.switches[6], "").Loading(c.Canvas().WindowActive())
 		})
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Slider")
 			ui.Slider(c.Key("volume"), &controls.volume).Width(180)
-			ui.Slider(c.Key("price"), &controls.price).Width(180).Marks([]ui.SliderMark{{Value: 0}, {Value: 50}, {Value: 100}})
+			ui.Slider(c.Key("price"), &controls.price).Width(180).Marks(debugSliderMarks[:])
 		})
 		ui.Row(c).Gap(20).Items(ui.Center).Children(func() {
 			label("Rate")

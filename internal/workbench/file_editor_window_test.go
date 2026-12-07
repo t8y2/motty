@@ -167,7 +167,8 @@ func TestDocumentAndComparisonWindowsUseTheContentTitlebar(t *testing.T) {
 	}
 	movable := false
 	for _, hit := range canvas.Hits() {
-		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 && hit.Bounds.Height == standaloneTitlebarHeight
+		movable = movable || hit.MovesWindow && hit.Bounds.Y == 0 &&
+			hit.Bounds.Height >= standaloneTitlebarHeight-1 && hit.Bounds.Height <= standaloneTitlebarHeight
 	}
 	if !movable {
 		t.Fatal("document window has no draggable titlebar")

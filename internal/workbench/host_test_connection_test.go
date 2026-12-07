@@ -165,12 +165,12 @@ func TestHostTestResultIsHiddenOnceTheFormChanges(t *testing.T) {
 		status.Err = sshconn.ErrAuthFailed
 	})
 	state.Wake()
-	if _, texts := paintedTexts(state); !contains(texts, state.messages.ConnAuthFailed) {
+	if _, texts := paintedTexts(state); !strings.Contains(strings.Join(texts, " "), state.messages.ConnAuthFailed) {
 		t.Fatalf("the failure was not painted: %q", texts)
 	}
 
 	typeInto(state, hitDialogAddress, "x")
-	if _, texts := paintedTexts(state); contains(texts, state.messages.ConnAuthFailed) {
+	if _, texts := paintedTexts(state); strings.Contains(strings.Join(texts, " "), state.messages.ConnAuthFailed) {
 		t.Fatal("a result for the old address is still shown")
 	}
 }

@@ -280,7 +280,7 @@ func (state *State) failureLine(session *Session) string {
 // footer: a reconnect's localized countdown beside its four actions, whole in
 // every supported language.
 const (
-	cardWidth  = float32(560)
+	cardWidth  = float32(600)
 	cardPad    = float32(28)
 	cardHeader = float32(106)
 	cardFooter = float32(64)

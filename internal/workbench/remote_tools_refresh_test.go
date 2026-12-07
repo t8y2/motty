@@ -632,22 +632,21 @@ func TestRemoteToolsLoadingPlaceholderKeepsItsOldGeometry(t *testing.T) {
 		X: centerX - 8, Y: label.Bounds.Y - 24, Width: 16, Height: 16,
 	}
 	found := false
-	for _, rectangle := range canvas.Rectangles() {
-		bounds := rectangle.Bounds
-		if bounds.X >= spinner.X && bounds.X+bounds.Width <= spinner.X+spinner.Width &&
-			bounds.Y >= spinner.Y && bounds.Y+bounds.Height <= spinner.Y+spinner.Height &&
-			bounds.Width > 0 && bounds.Height > 0 {
+	for _, triangle := range canvas.Triangles() {
+		inside := true
+		for _, point := range triangle.Points {
+			if point.X < spinner.X-0.5 || point.X > spinner.X+spinner.Width+0.5 ||
+				point.Y < spinner.Y-0.5 || point.Y > spinner.Y+spinner.Height+0.5 {
+				inside = false
+				break
+			}
+		}
+		if inside {
 			found = true
 			break
 		}
 	}
 	if !found {
-		var near []gfx.Rectangle
-		for _, rectangle := range canvas.Rectangles() {
-			if rectangle.Bounds.Y > spinner.Y-16 && rectangle.Bounds.Y < spinner.Y+spinner.Height+16 {
-				near = append(near, rectangle)
-			}
-		}
-		t.Fatalf("no spinner spoke in %v above the label %v; near %+v", spinner, label.Bounds, near)
+		t.Fatalf("no spinner spoke in %v above the label %v (%d triangles painted)", spinner, label.Bounds, len(canvas.Triangles()))
 	}
 }

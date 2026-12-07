@@ -217,7 +217,7 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 // at its end never hides the name. The whole path stays in the row's hint.
 func (d *fileDocument) locationFolder() string {
 	dir := path.Dir(filepath.ToSlash(d.location))
-	if d.local {
+	if d.local && !strings.HasPrefix(d.location, "/") {
 		dir = filepath.Dir(d.location)
 	}
 	if dir == "." || dir == "" {
