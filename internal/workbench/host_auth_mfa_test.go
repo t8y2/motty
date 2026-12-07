@@ -223,6 +223,131 @@ func TestPasswordPartialSuccessThenOTPIsAnsweredFromTheSecret(t *testing.T) {
 	}
 }
 
+// The password method asks a hidden question with no wording. A later factor
+// may ask that same question. It is a new exchange and has to be answered.
+func TestIdenticalQuestionInTheNextExchangeIsAnswered(t *testing.T) {
+	_, options := newWorld(t)
+	options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+	options.Invalidate = func() {}
+
+	second := make(chan string, 1)
+	challenge := func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		replies, err := ask("", "", []string{""}, []bool{false})
+		if err != nil {
+			return nil, err
+		}
+		if len(replies) != 1 {
+			return nil, os.ErrPermission
+		}
+		second <- replies[0]
+		if replies[0] != "hunter2" {
+			return nil, os.ErrPermission
+		}
+		return nil, nil
+	}
+	serverConfig := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != "hunter2" {
+				return nil, os.ErrPermission
+			}
+			return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{KeyboardInteractiveCallback: challenge}}
+		},
+	}
+	port := startHostMFAServer(t, serverConfig)
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{
+		Label: "MFA", Address: "127.0.0.1", Port: port, User: "tester",
+		Protocol: protocolSSH, Auth: authPassword, InteractiveOnly: true,
+	})
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(hostSecretName(host.CatalogID, hostPasswordPart), "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "host key confirmation", func() bool { return state.modal == modalHostKey || session.failed() })
+	state.Click(hitHostKeyTrust)
+	waitUntil(t, state, "authenticated shell", func() bool {
+		return strings.Contains(screenText(state, 0), "MFA connected") || session.failed() || state.modal == modalPassword
+	})
+	if state.modal == modalPassword || session.failed() {
+		t.Fatalf("the identical second factor was not answered: modal=%v failure=%s err=%v", state.modal == modalPassword, session.failure, session.err)
+	}
+	if len(second) != 1 || <-second != "hunter2" {
+		t.Fatal("the second exchange did not receive the saved password")
+	}
+}
+
+// A hidden PIN is not the account password. Once that password has been
+// accepted, typing the PIN wrong must not report a password retry or delete it.
+func TestWrongPINKeepsTheAcceptedPassword(t *testing.T) {
+	_, options := newWorld(t)
+	options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+	options.Invalidate = func() {}
+
+	var pins int
+	challenge := func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		pins++
+		replies, err := ask("", "PIN:", []string{"PIN:"}, []bool{false})
+		if err != nil {
+			return nil, err
+		}
+		if len(replies) != 1 || replies[0] == "" {
+			return nil, os.ErrPermission
+		}
+		return nil, os.ErrPermission
+	}
+	serverConfig := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != "hunter2" {
+				return nil, os.ErrPermission
+			}
+			return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{KeyboardInteractiveCallback: challenge}}
+		},
+	}
+	port := startHostMFAServer(t, serverConfig)
+	state := newTestState(t, options)
+	host := addStreamHost(state, Host{
+		Label: "MFA", Address: "127.0.0.1", Port: port, User: "tester",
+		Protocol: protocolSSH, Auth: authPassword, InteractiveOnly: true,
+	})
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(hostSecretName(host.CatalogID, hostPasswordPart), "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "host key confirmation", func() bool { return state.modal == modalHostKey || session.failed() })
+	state.Click(hitHostKeyTrust)
+	waitUntil(t, state, "PIN prompt", func() bool {
+		return state.modal == modalPassword || session.failed()
+	})
+	if state.modal != modalPassword || session.failed() {
+		t.Fatalf("PIN prompt did not open: failure=%s err=%v", session.failure, session.err)
+	}
+	typeInto(state, hitPasswordField, "000000")
+	state.Click(hitPasswordSubmit)
+	waitUntil(t, state, "PIN retry", func() bool {
+		return state.modal == modalPassword && session.attempt == 2 || session.failed()
+	})
+	if session.failed() || state.modal != modalPassword || session.attempt != 2 {
+		t.Fatalf("PIN retry: modal=%v attempt=%d failure=%s err=%v", state.modal == modalPassword, session.attempt, session.failure, session.err)
+	}
+	if state.passwordError != state.messages.PasswordRetryFactor {
+		t.Fatalf("retry message = %q, want the later-factor message", state.passwordError)
+	}
+	saved, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart))
+	if err != nil || !found || saved != "hunter2" {
+		t.Fatalf("saved password after the refused PIN: found=%v err=%v", found, err)
+	}
+}
+
 // startHostMFAServer performs a real SSH handshake and opens a minimal shell,
 // so the test follows the saved host's connection, prompt and OTP paths.
 func startHostMFAServer(t *testing.T, config *ssh.ServerConfig) uint16 {

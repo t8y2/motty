@@ -76,7 +76,8 @@ func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 		session.conn.Cancel()
 	}
 	session.version, session.phase = 0, sshconn.PhaseConnecting
-	session.attempt, session.round, session.answered, session.otpSent, session.passwordSaveChoice = 0, 0, 0, nil, false
+	session.attempt, session.round, session.exchange, session.seenExchange, session.factorAccepted = 0, 0, 0, 0, false
+	session.answered, session.otpSent, session.passwordSaveChoice = 0, nil, false
 	session.questions, session.identity = nil, ""
 	session.hostKey, session.err = sshconn.HostKeyInfo{}, nil
 	session.endpoint = sshconn.Endpoint{Host: tunnel.host.Address, Port: tunnel.host.Port, User: state.login(tunnel.host)}
@@ -134,8 +135,7 @@ func (state *State) adoptForwardTunnelStatus(tunnel *forwardTunnel, status sshco
 	session := &tunnel.session
 	session.version = status.Version
 	session.phase = status.Phase
-	session.attempt = status.Attempt
-	session.round = status.Round
+	state.adoptAuthPrompt(session, status)
 	session.hostKey = status.HostKey
 	session.questions = status.Questions
 	session.identity = status.IdentityPath

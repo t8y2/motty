@@ -203,6 +203,10 @@ type Status struct {
 	// keyboard-interactive exchange may ask several (for example, a forced
 	// password change).
 	Round int
+	// Exchange identifies one authentication exchange. A partial success starts
+	// another at attempt 1, round 1, so attempt and round alone do not: the
+	// next factor can ask the same question as the factor the server accepted.
+	Exchange int
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -391,7 +395,11 @@ type Conn struct {
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
 	// attempts counts password prompts across authentication methods.
-	attempts   int
+	attempts int
+	// exchange counts authentication exchanges. It advances for a new password
+	// prompt and for each keyboard-interactive method, including the one a
+	// partial success opens, and stays put across rounds of that method.
+	exchange   int
 	lastMethod string
 	closers    []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
@@ -963,6 +971,7 @@ func (conn *Conn) dialEndpointThrough(previous *ssh.Client, previousEndpoint, en
 func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.mu.Lock()
 	conn.attempts = 0
+	conn.exchange = 0
 	conn.lastMethod = ""
 	conn.status.Version++
 	conn.status.Phase = PhaseConnecting
@@ -970,6 +979,7 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.status.EndpointRole = role
 	conn.status.Attempt = 0
 	conn.status.Round = 0
+	conn.status.Exchange = 0
 	conn.status.Questions = nil
 	conn.status.IdentityPath = ""
 	conn.status.HostKey = HostKeyInfo{}

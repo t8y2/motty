@@ -352,7 +352,7 @@ func (conn *Conn) passwordPrompt() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return conn.askPassword(attempt, "")
+	return conn.askPassword(attempt, conn.nextExchange(), "")
 }
 
 // maxQuestions bounds one keyboard-interactive round. A server that asks more
@@ -392,6 +392,7 @@ type interactiveAuth struct {
 	abortErr       error
 	prevTried      int
 	prevPartial    int
+	exchange       int
 }
 
 func (a *interactiveAuth) reset() {
@@ -406,6 +407,7 @@ func (a *interactiveAuth) reset() {
 
 func (a *interactiveAuth) nextMethod() ssh.AuthMethod {
 	a.reset()
+	a.exchange = a.conn.nextExchange()
 	return ssh.KeyboardInteractive(a.challenge)
 }
 
@@ -520,7 +522,7 @@ func (a *interactiveAuth) challenge(name, instruction string, questions []string
 	a.notices = nil
 	a.noticeCount = 0
 	a.noticeBytes = 0
-	answers, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.questionRounds, prompts)
+	answers, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.questionRounds, a.exchange, prompts)
 	if err != nil {
 		a.abortErr = err
 		return nil, err
@@ -600,6 +602,15 @@ func (conn *Conn) nextAttempt() (int, error) {
 	return conn.attempts, nil
 }
 
+// nextExchange starts one authentication exchange. Rounds inside it share the
+// number; a partial success and a refused retry each start another.
+func (conn *Conn) nextExchange() int {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	conn.exchange++
+	return conn.exchange
+}
+
 func (conn *Conn) canRetryAttempt() bool {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
@@ -614,10 +625,11 @@ func (conn *Conn) resetAttempts() {
 
 // askQuestions publishes one prompt round and blocks until the UI answers it
 // or the connection closes.
-func (conn *Conn) askQuestions(phase Phase, attempt, round int, questions []Question) ([]string, error) {
+func (conn *Conn) askQuestions(phase Phase, attempt, round, exchange int, questions []Question) ([]string, error) {
 	response, err := conn.ask(phase, func(status *Status) {
 		status.Attempt = attempt
 		status.Round = round
+		status.Exchange = exchange
 		status.Questions = questions
 	})
 	if err != nil {
@@ -634,8 +646,8 @@ func (conn *Conn) askQuestions(phase Phase, attempt, round int, questions []Ques
 }
 
 // askPassword asks the plain password method's one secret question.
-func (conn *Conn) askPassword(attempt int, question string) (string, error) {
-	answers, err := conn.askQuestions(PhasePasswordPrompt, attempt, 1, []Question{{Text: question, Secret: true}})
+func (conn *Conn) askPassword(attempt, exchange int, question string) (string, error) {
+	answers, err := conn.askQuestions(PhasePasswordPrompt, attempt, 1, exchange, []Question{{Text: question, Secret: true}})
 	if err != nil {
 		return "", err
 	}

@@ -63,6 +63,15 @@ func (state *State) preparePassword(session *Session) {
 	passwordIndex := basePasswordInputIndex(questions, totpName)
 	state.passwordBaseIndex = passwordIndex
 	state.updatePasswordCanSave(session)
+	if session.exchange != session.seenExchange {
+		if session.seenExchange != 0 && session.attempt <= 1 {
+			// The server accepted the previous factor and opened another
+			// exchange. A refusal here belongs to the new factor.
+			session.filledSecret = ""
+			session.factorAccepted = true
+		}
+		session.seenExchange = session.exchange
+	}
 	if session.round > 1 {
 		// The server accepted the earlier round and moved on, so an autofilled
 		// password from round 1 was not refused and must not be forgotten if a
@@ -80,7 +89,7 @@ func (state *State) preparePassword(session *Session) {
 		session.passwordSaveChoice = false
 	}
 	switch {
-	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "":
+	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "" && !session.factorAccepted:
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry

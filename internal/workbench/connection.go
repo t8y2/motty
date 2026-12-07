@@ -976,6 +976,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
 	session.answered, session.otpSent, session.round, session.passwordSaveChoice = 0, nil, 0, false
+	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -1156,8 +1157,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	previousPhase := session.phase
 	session.version = status.Version
 	session.phase = status.Phase
-	session.attempt = status.Attempt
-	session.round = status.Round
+	state.adoptAuthPrompt(session, status)
 	session.securityKey = status.SecurityKey
 	session.busy = false
 	session.hostKey = status.HostKey
@@ -1569,12 +1569,24 @@ func bannerLines(banner string) []string {
 	return lines
 }
 
-// promptKey identifies one question a connection asked, so an answered one is
-// not shown again and a repeated password prompt is. The wording is part of
-// the key: after a password is accepted, the next factor starts a new
-// exchange that reuses the attempt and the round, and that factor is a
-// different question.
-func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole, questions []sshconn.Question) uint64 {
+// adoptAuthPrompt copies the authentication prompt identity. A new endpoint
+// starts that tracking over, so a jump host's accepted password is not treated
+// as the target's.
+func (state *State) adoptAuthPrompt(session *Session, status sshconn.Status) {
+	if status.Endpoint.Host != "" && (status.Endpoint != session.endpoint || status.EndpointRole != session.role) {
+		session.factorAccepted = false
+		session.seenExchange = 0
+	}
+	session.attempt = status.Attempt
+	session.round = status.Round
+	session.exchange = status.Exchange
+}
+
+// promptKey identifies one prompt a connection asked, so an answered one is
+// not shown again and a repeated password prompt is. Exchange distinguishes
+// a later factor that reuses the attempt and the round, including one that
+// asks the same question as the factor the server already accepted.
+func promptKey(phase sshconn.Phase, attempt, round, exchange int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
 	var kind uint64
 	switch phase {
 	case sshconn.PhaseHostKeyPrompt:
@@ -1596,16 +1608,7 @@ func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoin
 	mix(identity)
 	mix(endpoint.Host)
 	mix(endpoint.User)
-	for _, question := range questions {
-		mix("\x00")
-		mix(question.Text)
-		mix("\x00")
-		mix(question.Context)
-		if question.Secret {
-			mix("\x01")
-		}
-	}
-	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32 | uint64(round&0xff)<<40
+	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32 | uint64(round&0xff)<<40 | uint64(uint16(exchange))<<48
 	hash *= 1099511628211
 	return hash
 }
@@ -1623,7 +1626,7 @@ func (state *State) showNextPrompt() {
 		return
 	}
 	for session := range state.connectionSessions() {
-		key := promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role, session.questions)
+		key := promptKey(session.phase, session.attempt, session.round, session.exchange, session.identity, session.endpoint, session.role)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
@@ -1831,7 +1834,7 @@ func (state *State) promptSession() *Session {
 
 // answered records that the open prompt was handled and moves on.
 func (state *State) answered(session *Session) {
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role, session.questions)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.exchange, session.identity, session.endpoint, session.role)
 	state.closeModal()
 	state.showNextPrompt()
 }
