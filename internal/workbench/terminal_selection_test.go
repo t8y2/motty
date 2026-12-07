@@ -694,13 +694,9 @@ func TestTerminalMouseWheelPrecedesAlternateScroll(t *testing.T) {
 		X:         x, Y: y, DeltaX: state.cellWidth, DeltaY: -state.cellHeight,
 		Viewport: state.viewport, Target: terminalTestHit(state, session), Precise: true,
 	})
-	// The wheel keeps its xterm button codes; the primary modifier adds its bit,
-	// Control (16) on Windows and Linux, Meta (8) on macOS.
-	mod := 16
-	if keymap.Primary&gfx.ModifierMeta != 0 {
-		mod = 8
-	}
-	want := fmt.Sprintf("\x1b[<%d;8;3M\x1b[<%d;8;3M", 64+mod, 67+mod)
+	// The wheel keeps its xterm button codes. Primary is Control on Windows and
+	// Linux, and Command on macOS; neither maps to xterm's Alt modifier bit.
+	want := "\x1b[<64;8;3M\x1b[<67;8;3M"
 	if !result.Handled || result.Repaint || shell.typed() != want {
 		t.Fatalf("result=%+v input=%q, want %q", result, shell.typed(), want)
 	}
