@@ -19,6 +19,7 @@ type fakeToggleWindow struct {
 	shows     int
 	hides     int
 	log       *[]string
+	onHide    func()
 }
 
 func (w *fakeToggleWindow) Show() {
@@ -41,6 +42,9 @@ func (w *fakeToggleWindow) Hide() {
 	w.hides++
 	if w.log != nil {
 		*w.log = append(*w.log, "hide:"+w.name)
+	}
+	if w.onHide != nil {
+		w.onHide()
 	}
 }
 
@@ -201,6 +205,29 @@ func TestGlobalToggleMultiWindowHidesAllAndRestoresActiveLast(t *testing.T) {
 	}
 }
 
+func TestGlobalTogglePreservesHiddenGroupDuringFocusChanges(t *testing.T) {
+	var events []string
+	first := &fakeToggleWindow{name: "first", log: &events}
+	second := &fakeToggleWindow{name: "second", log: &events}
+	toggle := newGlobalToggle(nil, nil)
+	firstEntry := toggle.Add(first)
+	secondEntry := toggle.Add(second)
+	toggle.Activate(firstEntry)
+	first.onHide = func() { toggle.Activate(secondEntry) }
+
+	toggle.Toggle()
+	if !first.hidden || !second.hidden {
+		t.Fatal("both windows should be hidden")
+	}
+	// A delayed activation for a window already hidden must not change the group.
+	toggle.Activate(secondEntry)
+	events = nil
+	toggle.Toggle()
+	if want := []string{"show:second", "show:first"}; !slices.Equal(events, want) {
+		t.Fatalf("restore after focus changes = %v, want %v", events, want)
+	}
+}
+
 func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 	host := &multiWindowToggleHost{}
 	app.UseApplicationRunner(func(start func(app.Host) error) error {
@@ -239,6 +266,9 @@ func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 		if !wbCtrl.hidden || !sftpCtrl.hidden || !editorCtrl.hidden {
 			t.Fatalf("expected all windows hidden, got wb=%v sftp=%v editor=%v", wbCtrl.hidden, sftpCtrl.hidden, editorCtrl.hidden)
 		}
+		// Native activation events can arrive after the hide was requested.
+		sftpCtrl.activate()
+		editorCtrl.activate()
 
 		// Second press restores all three windows, focusing the standalone editor LAST.
 		host.events = nil
@@ -256,6 +286,23 @@ func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 		if !slices.Equal(host.events, []string{"show:editor"}) {
 			t.Fatalf("unfocused editor toggle = %v, want [show:editor]", host.events)
 		}
+		editorCtrl.activate()
+
+		// The last active standalone window cannot be shown while locked. The
+		// shortcut must restore the workbench instead, without revealing content.
+		wbWin.Hide()
+		sftpWin.SetConcealed(true)
+		editorWin.SetConcealed(true)
+		locked = true
+		editorCtrl.deactivate()
+		host.events = nil
+		hotkeys.Toggle()
+		if !slices.Equal(host.events, []string{"show:workbench"}) || !sftpCtrl.hidden || !editorCtrl.hidden {
+			t.Fatalf("locked fallback = %v (sftp hidden=%v, editor hidden=%v)", host.events, sftpCtrl.hidden, editorCtrl.hidden)
+		}
+		locked = false
+		sftpWin.SetConcealed(false)
+		editorWin.SetConcealed(false)
 		editorCtrl.activate()
 
 		// Closing the standalone editor removes it from tracking; subsequent toggles only affect workbench + SFTP.

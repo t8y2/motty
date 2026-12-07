@@ -106,6 +106,7 @@ type globalToggle struct {
 	windows     []*toggleEntry
 	lastActive  *toggleEntry
 	hiddenGroup []*toggleEntry
+	hiding      bool
 }
 
 func newGlobalToggle(post func(func()), onUnbind func()) *globalToggle {
@@ -192,9 +193,6 @@ func (g *globalToggle) WrapOpenContentWindow(
 
 		onActivate := config.OnActivate
 		config.OnActivate = func() {
-			if adapter != nil {
-				adapter.noteShown()
-			}
 			if entry != nil {
 				g.Activate(entry)
 			} else {
@@ -291,6 +289,10 @@ func (g *globalToggle) Activate(entry *toggleEntry) {
 	}
 	var restoreContent []toggleWindow
 	g.mu.Lock()
+	if slices.Contains(g.hiddenGroup, entry) && (g.hiding || entry.window.Hidden()) {
+		g.mu.Unlock()
+		return
+	}
 	for _, candidate := range g.windows {
 		candidate.active = candidate == entry
 	}
@@ -469,6 +471,7 @@ func (g *globalToggle) Toggle() {
 		// the next press restores the same set with activeEntry focused.
 		g.lastActive = activeEntry
 		g.hiddenGroup = g.hiddenGroup[:0]
+		g.hiding = true
 		for _, entry := range live {
 			if !entry.window.Hidden() && !entry.window.Minimized() {
 				entry.active = false
@@ -478,8 +481,14 @@ func (g *globalToggle) Toggle() {
 		}
 	} else if len(live) > 0 {
 		target := g.lastActive
-		if target == nil || target.window == nil || target.window.Closed() {
-			target = live[len(live)-1]
+		if !toggleEntryCanShow(target) {
+			target = nil
+			for i := len(live) - 1; i >= 0; i-- {
+				if toggleEntryCanShow(live[i]) {
+					target = live[i]
+					break
+				}
+			}
 			g.lastActive = target
 		}
 		// Restore any other windows hidden together on the previous toggle
@@ -500,7 +509,22 @@ func (g *globalToggle) Toggle() {
 	for _, w := range toHide {
 		w.Hide()
 	}
+	if len(toHide) > 0 {
+		g.mu.Lock()
+		g.hiding = false
+		g.mu.Unlock()
+	}
 	for _, w := range toShow {
 		w.Show()
 	}
+}
+
+func toggleEntryCanShow(entry *toggleEntry) bool {
+	if entry == nil || entry.window == nil || entry.window.Closed() {
+		return false
+	}
+	if content, ok := entry.window.(*contentToggleWindow); ok && content.isLocked() {
+		return false
+	}
+	return true
 }
