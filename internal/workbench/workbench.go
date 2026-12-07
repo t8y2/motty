@@ -1736,7 +1736,21 @@ func (state *State) setAppearance(appearance appearance) {
 	state.pal = state.resolveApplicationPalette(appearance)
 	state.theme = state.pal.theme()
 	state.rebuildTerminalLook()
+	state.invalidateContentWindows()
+}
+
+// invalidateContentWindows repaints every window this workbench opened beside
+// its own. They draw with its palette and read its language, and none of them
+// is painted by the main window's invalidator, so a change of look would
+// otherwise stay unseen in them until something else repainted them.
+func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
+	for _, w := range state.sftpWindows {
+		if !w.closed && w.window != nil {
+			w.window.Invalidate()
+		}
+	}
+	state.fileWindows.invalidate()
 }
 
 // systemLogin is the account name SSH uses for a host that names none.
