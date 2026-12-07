@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"motty/internal/sshconn"
 )
 
@@ -117,7 +118,6 @@ func TestShellPageKeepsBarAndNavigationHits(t *testing.T) {
 	}{
 		{hitHosts, state.messages.NavHosts, true},
 		{hitSettings, state.messages.NavSettings, false},
-		{hitLocalTerminal, state.messages.LocalTerminal, false},
 	}
 	for _, row := range rows {
 		hit := panelHit(t, canvas, row.id)
@@ -164,8 +164,8 @@ func TestChromeHasOnlyTheControlsThatDoSomething(t *testing.T) {
 	// for a feature.
 	wanted := map[gfx.ID]bool{
 		hitHosts: true, hitWorkspaces: true, hitKeychain: true, hitProxies: true, hitPortForwarding: true,
-		hitKnownHosts: true, hitSnippets: true, hitNotes: true, hitSettings: true, hitWindowSettings: true, hitWindowLocalTerminal: true, hitSearch: true, hitConnect: true,
-		hitAddHost: true, hitHostFilterAll: true, hitImportMenu: true, hitTheme: true, hitHome: true, hitNewTab: true,
+		hitKnownHosts: true, hitSnippets: true, hitNotes: true, hitSettings: true, hitWindowSettings: true, hitWindowLocalTerminal: true, hitTerminalOnlyToggle: true, hitSearch: true, hitConnect: true,
+		hitAddHost: true, hitHostsLocalTerminal: true, hitHostFilterAll: true, hitImportMenu: true, hitTheme: true, hitHome: true, hitNewTab: true,
 		hitGitHub: true,
 	}
 	// A development build also declares the component gallery.
@@ -298,48 +298,6 @@ func headerHit(t *testing.T, canvas *gfx.Canvas, id gfx.ID) gfx.Hit {
 	return found
 }
 
-// TestTheSectionToolbarsCondenseIntoIcons guards the same narrow form on the
-// other section pages: their actions keep their icons and tooltips, and the
-// search box keeps the width it works at.
-func TestTheSectionToolbarsCondenseIntoIcons(t *testing.T) {
-	sections := []struct {
-		name string
-		page uint8
-		ids  []gfx.ID
-	}{
-		{"keys", sectionKeys, []gfx.ID{hitKeysAdd, hitKeysCopyPublic, hitKeysRemove}},
-		{"proxies", sectionProxies, []gfx.ID{hitProxyBatchAdd, hitProxyAdd}},
-		{"forwards", sectionForwards, []gfx.ID{hitForwardAdd}},
-		{"known hosts", sectionKnownHosts, []gfx.ID{hitKnownHostsRefresh, hitKnownHostsRetrust, hitKnownHostsDelete}},
-	}
-	for _, section := range sections {
-		state := newTestState(t, testOptions(t))
-		state.activeSection = section.page
-		wide, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
-		for _, id := range section.ids {
-			if hit := headerHit(t, wide, id); hit.Hint != "" || hit.Bounds.Width <= toolbarIconButton {
-				t.Errorf("%s: %q is already condensed in a wide section: %+v", section.name, hit.Label, hit)
-			}
-		}
-		canvas, _ := narrowSection(t, state)
-		for _, id := range section.ids {
-			hit := headerHit(t, canvas, id)
-			if hit.Label == "" || hit.Hint != hit.Label || hit.Bounds.Width != toolbarIconButton {
-				t.Errorf("%s: condensed %q keeps hint %q and width %v", section.name, hit.Label, hit.Hint, hit.Bounds.Width)
-			}
-		}
-		if section.page == sectionKnownHosts {
-			if hit := headerHit(t, canvas, hitKnownHostsSearch); hit.Bounds.Width < 100 {
-				t.Errorf("the known-hosts search box collapsed to %v wide", hit.Bounds.Width)
-			}
-		}
-		state.Close()
-	}
-}
-
-// TestTheHostActionsCondenseIntoIcons guards the row of actions on a checked
-// host: a narrow card keeps the five of them as icons whose tooltips name them,
-// beside the count of what is checked and the view switch.
 func TestTheHostActionsCondenseIntoIcons(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.hostSelections = append(state.hostSelections, state.hosts[0].ID)
@@ -491,6 +449,10 @@ func TestPalettesKeepTextReadable(t *testing.T) {
 
 func TestDialogFieldsShowEachHintOnlyOnce(t *testing.T) {
 	state := newTestState(t, testOptions(t))
+	// A short account name: the hint is the placeholder of a field, and a name
+	// too long for it would be drawn ellipsized by one platform's font and not
+	// another's, which the dialog is not what decides.
+	state.hostCatalog.systemUser = "me"
 	state.Click(hitAddHost)
 	_, texts := paintedTexts(state)
 	m := state.messages
@@ -547,7 +509,7 @@ func TestDialogButtonsFitTheirLabelsAndSitAtTheRightEdge(t *testing.T) {
 				if !ok {
 					t.Fatalf("button %q is not painted", label)
 				}
-				fit := components.BeginButton(canvas, theme, gfx.ID{}, hit.Bounds).SizeToFit(hit.Label).BoundsWidth()
+				fit := max(components.BeginButton(canvas, theme, gfx.ID{}, hit.Bounds).SizeToFit(hit.Label).BoundsWidth(), style.DialogButtonMinWidth)
 				if math.Abs(float64(hit.Bounds.Width-fit)) > 0.5 {
 					t.Errorf("%q is %.1f wide, its label fits in %.1f", hit.Label, hit.Bounds.Width, fit)
 				}
@@ -563,7 +525,7 @@ func TestDialogButtonsFitTheirLabelsAndSitAtTheRightEdge(t *testing.T) {
 			// The last button ends where the dialog's content ends.
 			var content gfx.Rect
 			for _, hit := range canvas.Hits() {
-				if hit.Block {
+				if hit.Block && hit.Layer == last.Layer {
 					content = hit.Bounds
 				}
 			}

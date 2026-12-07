@@ -227,6 +227,116 @@ func TestDigitShortcutFollowsTheGroupedTabOrder(t *testing.T) {
 	}
 }
 
+func TestControlTabFollowsGroupedVerticalTabOrder(t *testing.T) {
+	// Open A1, B, A2 so deck order [A1, B, A2] differs from grouped visual order [A1, A2, B].
+	entries := groupingEntries()[:3]
+	state := restoredGroupedTabs(t, entries...)
+	ids := tabOrder(state)
+	next := gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierControl}
+	previous := gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierControl | gfx.ModifierShift}
+
+	state.activateWorkspace(ids[0])
+	wantForward := []layoutcore.WorkspaceID{ids[2], ids[1], ids[0]}
+	for _, want := range wantForward {
+		if result := state.Key(next); !result.Handled {
+			t.Fatalf("Ctrl+Tab was not handled: %+v", result)
+		}
+		if got := state.deck.ActiveWorkspace(); got != want {
+			t.Fatalf("after Ctrl+Tab active = %d, want %d (ids=%v)", got, want, ids)
+		}
+	}
+
+	wantBackward := []layoutcore.WorkspaceID{ids[1], ids[2], ids[0]}
+	for _, want := range wantBackward {
+		if result := state.Key(previous); !result.Handled {
+			t.Fatalf("Ctrl+Shift+Tab was not handled: %+v", result)
+		}
+		if got := state.deck.ActiveWorkspace(); got != want {
+			t.Fatalf("after Ctrl+Shift+Tab active = %d, want %d (ids=%v)", got, want, ids)
+		}
+	}
+
+	// Collapsing the server group must still allow Ctrl+Tab to reach every tab in visual order.
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1200, Height: 760}
+	state.Paint(&canvas, size)
+	header := state.verticalTabs.grouped.groups[0].id()
+	clickVerticalTabGroupPage(t, state, header, size)
+	if !state.verticalTabs.grouped.collapsed[state.verticalTabs.grouped.groups[0].key] {
+		t.Fatal("expected first group to be collapsed")
+	}
+	state.activateWorkspace(ids[1])
+	state.Key(next)
+	if got := state.deck.ActiveWorkspace(); got != ids[0] {
+		t.Fatalf("Ctrl+Tab from B with collapsed group = %d, want %d", got, ids[0])
+	}
+	state.Key(next)
+	if got := state.deck.ActiveWorkspace(); got != ids[2] {
+		t.Fatalf("Ctrl+Tab into collapsed group = %d, want %d", got, ids[2])
+	}
+}
+
+func TestControlTabCyclesBetweenGroupedVerticalTabsAndFileTabs(t *testing.T) {
+	state, source, _, _, _ := openSFTPTabFixture(t)
+	state.setTabOrientation(tabsVertical)
+	state.setVerticalTabsGrouping(true)
+
+	hostA := Host{ID: 101, Label: "Server A", Protocol: protocolSSH, Address: "a.example.com", User: "admin", Port: 22}
+	hostB := Host{ID: 102, Label: "Server B", Protocol: protocolSSH, Address: "b.example.com", User: "admin", Port: 22}
+	addRestoredTab := func(host Host) layoutcore.WorkspaceID {
+		t.Helper()
+		id := state.nextSessionID
+		state.nextSessionID++
+		state.sessions = append(state.sessions, Session{
+			ID: id, HostID: host.ID, host: host,
+			Title: host.Label, Address: host.Address,
+			restored: true,
+		})
+		ws, pane, err := state.deck.Create(host.Label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.deck.Bind(ws, pane, layoutcore.SessionID(id)); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	a1 := addRestoredTab(hostA)
+	b := addRestoredTab(hostB)
+	a2 := addRestoredTab(hostA)
+	state.rebuildTabOptions()
+	_ = source
+
+	visual := state.visualWorkspaceTabs()
+	if len(visual) != 4 {
+		t.Fatalf("visual tabs = %d, want 4", len(visual))
+	}
+	// Verify grouping placed a1 and a2 together ahead of b in visual order.
+	if visual[1].ID != a1 || visual[2].ID != a2 || visual[3].ID != b {
+		t.Fatalf("unexpected visual order %v (a1=%d b=%d a2=%d)", visual, a1, b, a2)
+	}
+	lastWorkspace := visual[len(visual)-1].ID
+	if !state.activateWorkspace(lastWorkspace) {
+		t.Fatalf("could not activate last visual tab %d", lastWorkspace)
+	}
+
+	next := gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierControl}
+	previous := gfx.KeyEvent{Key: gfx.KeyTab, Modifiers: gfx.ModifierControl | gfx.ModifierShift}
+
+	if res := state.Key(next); !res.Handled || state.activeSection != sectionSFTP {
+		t.Fatalf("Ctrl+Tab from last grouped tab did not reach SFTP tab: res=%+v section=%d", res, state.activeSection)
+	}
+	if res := state.Key(next); !res.Handled || state.activeSection != sectionTerminal || state.deck.ActiveWorkspace() != visual[0].ID {
+		t.Fatalf("Ctrl+Tab from SFTP tab did not wrap to first grouped tab: res=%+v section=%d active=%d want=%d", res, state.activeSection, state.deck.ActiveWorkspace(), visual[0].ID)
+	}
+	if res := state.Key(previous); !res.Handled || state.activeSection != sectionSFTP {
+		t.Fatalf("Ctrl+Shift+Tab from first grouped tab did not return to SFTP tab: res=%+v section=%d", res, state.activeSection)
+	}
+	if res := state.Key(previous); !res.Handled || state.activeSection != sectionTerminal || state.deck.ActiveWorkspace() != lastWorkspace {
+		t.Fatalf("Ctrl+Shift+Tab from SFTP tab did not return to last grouped tab: res=%+v section=%d active=%d want=%d", res, state.activeSection, state.deck.ActiveWorkspace(), lastWorkspace)
+	}
+}
+
 func TestVerticalTabGroupingDistinguishesTargetsAndMixedSplits(t *testing.T) {
 	entries := groupingEntries()
 	// A shell path has to be one the restore accepts on this platform: on

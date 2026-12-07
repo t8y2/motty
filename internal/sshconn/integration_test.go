@@ -153,21 +153,47 @@ func TestIntegrationCommandStartMarkerMatchesScripts(t *testing.T) {
 	}
 }
 
+// Zsh themes such as Powerlevel10k overwrite PROMPT after __motty_report runs,
+// stripping the PS1 133;B suffix. Verify that both startup and WSL scripts
+// install the tokenized zle-line-init fallback gated on CONTEXT=start.
+func TestZshIntegrationEmitsPromptReadyFromZleLineInit(t *testing.T) {
+	const token = "zle-token"
+	wantMarker := `\033]133;B;motty=` + token + `\007`
+	for name, script := range map[string]string{
+		"local-zsh": integrationScript("/bin/zsh", token),
+		"wsl":       WSLIntegrationScript(token, "MOTTY_CD"),
+	} {
+		if !strings.Contains(script, wantMarker) {
+			t.Errorf("%s script does not emit %q from zle-line-init", name, wantMarker)
+		}
+		if !strings.Contains(script, "${CONTEXT-} == start") {
+			t.Errorf("%s script does not guard zle-line-init on CONTEXT=start", name)
+		}
+		if !strings.Contains(script, "add-zle-hook-widget line-init __motty_zle_line_init") {
+			t.Errorf("%s script does not preserve add-zle-hook-widget", name)
+		}
+		if strings.Contains(script, "__MOTTY_SUFFIX__") {
+			t.Errorf("%s script has unreplaced __MOTTY_SUFFIX__", name)
+		}
+	}
+}
+
 // The shell family decides how the assistant may type a command. It is asked
 // after the interactive shell is open, over a command channel that therefore
 // cannot consume the connection's login message (ADR 0025).
 func TestProbeShellAnswersFromTheLoginShell(t *testing.T) {
 	answers := map[string]struct {
-		output string
-		path   string
-		want   shellkind.Kind
+		kindOutput string
+		pathOutput string
+		path       string
+		want       shellkind.Kind
 	}{
-		"posix":      {"\x1emotty-shell:/bin/bash\x1f\nmotty-shell:\n", "/bin/bash", shellkind.POSIX},
-		"powershell": {"motty-shell:System.Management.Automation.PSVersionHashtable\r\n", "", shellkind.PowerShell},
-		"cmd":        {"\"motty-shell:$PSVersionTable$FISH_VERSION\"\r\n", "", shellkind.Cmd},
-		"nushell":    {"\x1emotty-shell:$SHELL\x1f\nmotty-shell:$PSVersionTable$FISH_VERSION\n", "$SHELL", shellkind.Nushell},
-		"fish":       {"\x1emotty-shell:/bin/bash\x1f\nmotty-shell:3.7.1\n", "/bin/bash", shellkind.Fish},
-		"garbage":    {"unexpected", "", shellkind.Unknown},
+		"posix":      {"motty-shell:\n", "\x1emotty-shell:/bin/bash\x1f\n", "/bin/bash", shellkind.POSIX},
+		"powershell": {"motty-shell:System.Management.Automation.PSVersionHashtable\r\n", "", "", shellkind.PowerShell},
+		"cmd":        {"\"motty-shell:$PSVersionTable$FISH_VERSION\"\r\n", "", "", shellkind.Cmd},
+		"nushell":    {"motty-shell:$PSVersionTable$FISH_VERSION\n", "", "", shellkind.Nushell},
+		"fish":       {"motty-shell:3.7.1\n", "", "", shellkind.Fish},
+		"garbage":    {"unexpected", "", "", shellkind.Unknown},
 	}
 	for name, answer := range answers {
 		t.Run(name, func(t *testing.T) {
@@ -176,10 +202,14 @@ func TestProbeShellAnswersFromTheLoginShell(t *testing.T) {
 				server.version = "SSH-2.0-OpenSSH_9.6"
 				server.command = func(command string, channel ssh.Channel) {
 					defer channel.Close()
-					if command != shellProbe {
+					switch command {
+					case shellProbe:
+						io.WriteString(channel, answer.kindOutput)
+					case shellIntegrationProbe:
+						io.WriteString(channel, answer.pathOutput)
+					default:
 						t.Errorf("unexpected command %q", command)
 					}
-					io.WriteString(channel, answer.output)
 					_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 				}
 			})
@@ -189,6 +219,37 @@ func TestProbeShellAnswersFromTheLoginShell(t *testing.T) {
 				t.Fatalf("ProbeShell = %q, %v; want %q, %v", path, kind, answer.path, answer.want)
 			}
 		})
+	}
+}
+
+// Windows OpenSSH runs an exec request through cmd.exe, which executes only the
+// first line of a multiline command. The shell-family probe must therefore be a
+// single portable command; otherwise cmd.exe never reaches the echo that names
+// it and terminal_exec falls back to the POSIX wrapper.
+func TestProbeShellClassifiesCmdWhenServerRunsOnlyTheFirstLine(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password, server.shell = "secret", echoShell
+		server.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
+		server.command = func(command string, channel ssh.Channel) {
+			defer channel.Close()
+			if first, _, ok := strings.Cut(command, "\n"); ok {
+				command = first
+			}
+			switch {
+			case strings.HasPrefix(command, "printf "):
+				io.WriteString(channel, "'printf' is not recognized as an internal or external command\r\n")
+			case strings.HasPrefix(command, `echo "motty-shell:`):
+				io.WriteString(channel, "\"motty-shell:$PSVersionTable$FISH_VERSION\"\r\n")
+			default:
+				t.Errorf("unexpected command %q", command)
+			}
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		}
+	})
+	h := connect(t, server)
+	path, kind := h.conn.ProbeShell(context.Background())
+	if path != "" || kind != shellkind.Cmd {
+		t.Fatalf("ProbeShell = %q, %v; want no integration path and cmd.exe", path, kind)
 	}
 }
 

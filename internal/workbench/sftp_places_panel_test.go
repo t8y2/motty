@@ -33,7 +33,7 @@ func TestSFTPPanelPlacesNativeNavigationMatchesDetachedFavorites(t *testing.T) {
 				}
 				files.local = true
 				context, _ := state.deck.Context(state.deck.ActiveWorkspace())
-				context.Side = side
+				setPanelSide(t, state, sidePanelFiles, side == layoutcore.ContextLeft)
 				if err := state.deck.SetContext(state.deck.ActiveWorkspace(), context); err != nil {
 					t.Fatal(err)
 				}

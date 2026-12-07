@@ -1,8 +1,8 @@
 ---
-title: 串口、Telnet 与本地 Shell
-description: 行为和 SSH 会话一样的其他标签页类型。
+title: 串口、Telnet、ADB 与本地 Shell
+description: 其他连接类型，包括通过 adb 访问安卓设备。
 ---
-终端标签页不一定是 SSH。这些会话使用同一个终端。
+终端标签页不一定是 SSH。串口、Telnet、本地 Shell 和安卓设备都使用同一个终端。
 
 ## 串口
 
@@ -17,6 +17,18 @@ YMODEM 传文件，见 [ZMODEM、XMODEM 与 YMODEM](/zh/docs/files/zmodem-xmodem
 <Callout type="warn">
   Telnet 不加密，自身也没有认证。你输入的所有内容都以明文传输。
 </Callout>
+
+## ADB
+
+ADB 主机为一台安卓设备打开标签页：终端运行 `adb shell`，文件面板浏览设备上的文件夹，
+并下载、上传文件。Motty 使用本机安装的 `adb`，从 `PATH` 或
+`ANDROID_HOME`/`ANDROID_SDK_ROOT` 查找。设备需要开启 USB 调试，并授权这台电脑访问。
+
+可以填写 USB 序列号或无线 `host:port` 地址，也可以点“检测”列出 `adb devices`；
+只有一个已连接的设备时会直接填入。无线地址会先执行 `adb connect`。
+
+文件面板用 `ls` 列出目录，因此列表是近似的：名称、大小和时间都是 `ls` 的输出。
+上传和下载通过 adb 双向流式传输。
 
 ## 本地 Shell
 

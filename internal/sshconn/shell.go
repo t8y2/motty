@@ -7,10 +7,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
 	"motty/internal/termsize"
 	"motty/internal/x11fwd"
@@ -33,10 +35,21 @@ type ShellConfig struct {
 	// window size's own pixel fields. Zero means the terminal has not measured
 	// its font: the server is then told no pixel size rather than a guess.
 	PixelWidth, PixelHeight int
+	// SetEnv holds the literal environment assignments requested for this host.
+	SetEnv map[string]string
 	// Term is the TERM value. Empty means xterm-256color.
 	Term string
 	// Command starts in this PTY instead of the remote login shell when nonempty.
 	Command string
+	// Sudo starts Command under sudo, for a command that needs a privilege the
+	// login user lacks, such as a container engine's socket. Command must be
+	// nonempty: a login shell is never started this way.
+	Sudo bool
+	// SudoPassword answers sudo's prompt for Sudo; empty is a sudo that asks
+	// for none. Echo is off while it is sent, so it never reaches the host's
+	// shell command line or the terminal, and it is not kept after the command
+	// starts.
+	SudoPassword string
 	// IntegrateShell asks the caller to install folder and prompt reporting in
 	// this shell. A local shell receives a startup wrapper; an SSH shell starts
 	// as a plain login session and the caller injects the hooks afterwards
@@ -87,6 +100,8 @@ type Shell struct {
 
 	output outputBuffer
 	input  inputQueue
+	// watch, while set, receives output wakes instead of notify.
+	watch atomic.Pointer[func()]
 
 	mu      sync.Mutex
 	exitErr error
@@ -117,10 +132,23 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// for (ADR 0025).
 	defer conn.releasePrimaryShell()
 	command := config.Command
+	if config.Sudo && command == "" {
+		return nil, errors.New("sshconn: a command started under sudo needs a command")
+	}
+	if config.Sudo && hasTerminalControl(config.SudoPassword) {
+		// The password goes through a pty's line discipline: its signal, erase
+		// and kill characters would act on the line instead of reaching sudo.
+		return nil, errors.New("sshconn: the sudo password contains a terminal control character")
+	}
 	// What the shell is decides how a command can be typed into it. A command
-	// of the user's own starts something nobody can name from here; otherwise
-	// the family is learned after the shell starts, by ProbeShell.
+	// of the user's own starts something nobody can name from here. A network
+	// device's CLI is known before it starts, from the host's setting or from
+	// the vendor's own server; otherwise the family is learned after the shell
+	// starts, by ProbeShell.
 	kind := shellkind.Unknown
+	if command == "" && (conn.config.DeviceConsole || DeviceBanner(conn.Status().ServerVersion)) {
+		kind = shellkind.Console
+	}
 	session, err := client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("open session: %w", err)
@@ -134,14 +162,33 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
-	// about the color depth, so COLORTERM is asked for either way.
-	if !conn.config.InteractiveOnly && standardImplementation(conn.Status().ServerVersion) {
-		if !config.SkipUTF8Locale {
-			_ = session.Setenv("LANG", utf8Locale())
+	// about the color depth, so COLORTERM is asked for either way. TERM_PROGRAM
+	// says which terminal this is: a program that reaches the desktop only
+	// through the terminal, such as a multiplexer forwarding a notification,
+	// has to tell one terminal from another.
+	if !conn.config.interactiveOnly() && standardImplementation(conn.Status().ServerVersion) {
+		setDefault := func(name, value string) {
+			if _, configured := config.SetEnv[name]; !configured {
+				_ = session.Setenv(name, value)
+			}
 		}
-		_ = session.Setenv("COLORTERM", "truecolor")
+		if !config.SkipUTF8Locale {
+			setDefault("LANG", utf8Locale())
+		}
+		setDefault("COLORTERM", "truecolor")
+		setDefault("TERM_PROGRAM", buildinfo.TerminalProgram)
+		setDefault("TERM_PROGRAM_VERSION", buildinfo.Version)
 	}
-	term := config.Term
+	// Explicit assignments also apply to gateways. A server may decline an
+	// individual name through AcceptEnv and still offer a usable shell.
+	for name, value := range config.SetEnv {
+		_ = session.Setenv(name, value)
+	}
+	// OpenSSH sets TERM from the PTY request, even when it accepts an env request.
+	term := config.SetEnv["TERM"]
+	if term == "" {
+		term = config.Term
+	}
 	if term == "" {
 		term = "xterm-256color"
 	}
@@ -165,18 +212,30 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	}
 	shell.output.init(shell.wake)
 	shell.input.init()
-	session.Stdout = outputWriter{shell}
-	session.Stderr = outputWriter{shell}
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		shell.releaseX11()
 		session.Close()
 		return nil, fmt.Errorf("open stdin: %w", err)
 	}
-	var startErr error
-	if command == "" {
-		startErr = session.Shell()
+	var startup *sudoShellStartup
+	if config.Sudo {
+		startup = &sudoShellStartup{
+			stdin: stdin, password: config.SudoPassword, forward: outputWriter{shell},
+			ready: make(chan struct{}), failed: make(chan struct{}),
+		}
+		session.Stdout, session.Stderr = startup, startup
 	} else {
+		session.Stdout = outputWriter{shell}
+		session.Stderr = outputWriter{shell}
+	}
+	var startErr error
+	switch {
+	case command == "":
+		startErr = session.Shell()
+	case config.Sudo:
+		startErr = session.Start(sudoShellCommand(command))
+	default:
 		startErr = session.Start(command)
 	}
 	if startErr != nil {
@@ -187,7 +246,6 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		}
 		return nil, fmt.Errorf("start command: %w", startErr)
 	}
-	go shell.sendLoop(stdin)
 	go func() {
 		err := session.Wait()
 		shell.releaseX11()
@@ -199,6 +257,13 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		close(shell.done)
 		shell.wake()
 	}()
+	if startup != nil {
+		if err := startup.handshake(shell.done, sudoShellStartupTimeout); err != nil {
+			session.Close()
+			return nil, err
+		}
+	}
+	go shell.sendLoop(stdin)
 	return shell, nil
 }
 
@@ -212,8 +277,35 @@ func utf8Locale() string {
 }
 
 func (shell *Shell) wake() {
+	if watch := shell.watch.Load(); watch != nil && *watch != nil {
+		(*watch)()
+		return
+	}
 	if shell.notify != nil {
 		shell.notify()
+	}
+}
+
+// WatchOutput hands output wakes to fn until it is called with nil. fn may run
+// on the reader goroutine and must not block. Bytes already waiting are
+// reported before it returns.
+func (shell *Shell) WatchOutput(fn func()) {
+	if fn == nil {
+		shell.watch.Store(nil)
+		if shell.Pending() > 0 && shell.notify != nil {
+			shell.notify()
+		}
+		return
+	}
+	shell.watch.Store(&fn)
+	if shell.Pending() > 0 {
+		fn()
+		return
+	}
+	select {
+	case <-shell.done:
+		fn()
+	default:
 	}
 }
 

@@ -45,9 +45,10 @@ func rdpAccount(account string) (user, domain string) {
 
 // desktopRequest is what opening a remote desktop needs.
 type desktopRequest struct {
-	Host    Host
-	Timeout time.Duration
-	Proxy   *sshconn.Proxy
+	Host      Host
+	Timeout   time.Duration
+	KeepAlive time.Duration
+	Proxy     *sshconn.Proxy
 	// Tunnel, when set, is the SSH connection the server is reached through: the
 	// address is then dialed from the SSH server, as its own loopback.
 	Tunnel Connection
@@ -73,14 +74,27 @@ type desktopRequest struct {
 	// pixels and display scale; see desktop.Options.
 	Width, Height int
 	Scale         float32
+	// LockKeys is which of this computer's lock keys are on when the connection
+	// opens; see desktop.Options.LockKeys.
+	LockKeys desktop.LockKeys
 	// Verify decides on the certificate an RDP server presents; see
 	// desktop.Options.VerifyCertificate.
 	Verify          func(address string, der []byte) error
 	VerifyServerKey func(address string, publicKeyDER []byte) error
-	// FilePromises lets an RDP session leave the remote clipboard's files on
-	// the server until this computer pastes the promise; see
-	// desktop.Options.DeferClipboardFiles.
-	FilePromises bool
+}
+
+// desktopKeepAliveConfig translates the configured idle duration into
+// operating-system TCP keepalive parameters matching a 5s three-probe retry.
+func desktopKeepAliveConfig(interval time.Duration) sshconn.KeepAliveConfig {
+	if interval <= 0 {
+		return sshconn.KeepAliveConfig{}
+	}
+	count := 3
+	return sshconn.KeepAliveConfig{
+		Interval: interval,
+		Timeout:  min(interval, 5*time.Second),
+		CountMax: &count,
+	}
 }
 
 // openDesktopSession is the production opener.
@@ -89,6 +103,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	address := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
 	// The account a proxy command's %r names: the user alone, without an RDP domain.
 	proxyUser, _ := rdpAccount(host.User)
+	keepAlive := desktopKeepAliveConfig(request.KeepAlive)
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		if request.Tunnel != nil {
 			if request.TunnelRelay != "" {
@@ -96,28 +111,40 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			}
 			return request.Tunnel.DialContext(ctx, network, address)
 		}
-		if request.Proxy.Uses(address) {
-			return request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
+		var socket net.Conn
+		var err error
+		viaProxy := request.Proxy.Uses(address)
+		if viaProxy {
+			socket, err = request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
+		} else {
+			dialer := net.Dialer{Timeout: request.Timeout, KeepAlive: -1}
+			socket, err = dialer.DialContext(ctx, network, address)
 		}
-		dialer := net.Dialer{Timeout: request.Timeout}
-		return dialer.DialContext(ctx, network, address)
+		if err == nil && keepAlive.Interval > 0 {
+			sshconn.ConfigureTCPKeepAlive(socket, keepAlive)
+		}
+		return socket, err
 	}
 	if request.Tunnel != nil && !request.TunnelTarget {
 		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host.Port)))
 	}
 	options := desktop.Options{
 		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
-		ColorDepth: host.ColorDepth,
+		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}
 	if host.Protocol == protocolRDP {
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio // silent only when the host asked for it
+		options.Microphone = host.Microphone
 		options.Console = host.Console
 		options.StandardSecurity = host.StandardSecurity
+		options.TLSOnly = host.TLSOnly
 		options.LegacyTLS = host.LegacyTLS
+		options.RawNTLM = host.RawNTLM
+		options.NoH264 = host.NoH264
 		effects := host.desktopEffects()
 		options.Effects = &effects
-		options.DeferClipboardFiles = request.FilePromises
+		options.DeferClipboardFiles = true
 		options.Width, options.Height, options.Scale = request.Width, request.Height, request.Scale
 		if request.Verify != nil {
 			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
@@ -160,12 +187,14 @@ type desktopSource interface {
 // through SSH, lets the SSH connection's questions (host key, password) through
 // first. Once up it holds the desktop session for the tab to show.
 type desktopConn struct {
-	notify  func()
-	ctx     context.Context
-	cancel  context.CancelFunc
-	request desktopRequest
-	open    func(context.Context, desktopRequest) (desktop.Session, error)
-	inner   Connection // the SSH tunnel, nil for a direct connection
+	resizeRedial     bool
+	keyboardReleased bool
+	notify           func()
+	ctx              context.Context
+	cancel           context.CancelFunc
+	request          desktopRequest
+	open             func(context.Context, desktopRequest) (desktop.Session, error)
+	inner            Connection // the SSH tunnel, nil for a direct connection
 
 	mu               sync.Mutex
 	status           sshconn.Status
@@ -185,6 +214,7 @@ type desktopConn struct {
 	certAsking   bool
 	certAsked    int
 	attempt      int
+	prompt       uint64
 	innerVersion uint64
 	dialing      bool
 	closed       bool
@@ -274,9 +304,10 @@ func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, 
 	}
 	conn.mu.Lock()
 	conn.certAsked++
+	conn.prompt++
 	conn.certAsking = true
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhaseHostKeyPrompt, Endpoint: conn.endpoint(),
+		Version: conn.status.Version, Phase: sshconn.PhaseHostKeyPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(),
 		Attempt: conn.certAsked, HostKey: info,
 	}
 	conn.publish()
@@ -334,10 +365,11 @@ func (conn *desktopConn) publish() {
 func (conn *desktopConn) ask() (string, error) {
 	conn.mu.Lock()
 	conn.attempt++
+	conn.prompt++
 	conn.asking = true
 	conn.credentialMode, conn.credentialFields = false, 1
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
 		// A remote desktop asks one plain secret question. Autofill and the
 		// save box both decide by the question list; without it a saved VNC or
 		// RDP password can be written but never used again.
@@ -365,10 +397,11 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 		questions = []sshconn.Question{{}, {Secret: true}}
 	}
 	conn.attempt++
+	conn.prompt++
 	conn.asking, conn.credentialMode = true, true
 	conn.credentialFields = len(questions)
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt,
 		Endpoint: conn.endpoint(), Attempt: conn.attempt, Questions: questions,
 	}
 	conn.publish()
@@ -463,6 +496,10 @@ func (conn *desktopConn) innerChanged() {
 		return
 	}
 	conn.innerVersion = status.Version
+	// The desktop's own questions share one numbering with the tunnel's: the
+	// VNC password is asked after the gateway's prompt was answered, and a
+	// number that started again at 1 would look like that answered question.
+	conn.prompt = max(conn.prompt, status.Prompt)
 	switch status.Phase {
 	case sshconn.PhaseConnected:
 		if conn.dialing {
@@ -651,26 +688,23 @@ func (conn *desktopConn) StreamCommand(context.Context, string, int, func([]byte
 const rdpCertificatesFile = "rdp_certificates"
 
 // gatewayFor is the SSH host a tunneled desktop goes through: the saved SSH host
-// with the same address and account, so its port, algorithms and jump route
-// apply, or else plain SSH on the default port. An RDP host has no SSH account of
-// its own, so the first saved SSH host with its address stands for it.
+// at its address, with the same account for VNC, so its port, algorithms and
+// jump route apply, or else plain SSH on the default port signing in as the
+// account the form names. An RDP record names the Windows account, which is the
+// SSH login of the same machine; this computer's account is never assumed.
 func (state *State) gatewayFor(host Host) Host {
 	if host.Protocol == protocolRDP {
-		// The account of an RDP host is the Windows one: the SSH account is the
-		// one saved for the same address, or the local account.
 		for _, saved := range state.hosts {
 			if saved.isSSH() && saved.Address == host.Address {
 				return saved
 			}
 		}
-		gateway := Host{Address: host.Address, Port: defaultPort}
-		gateway.finish()
-		return gateway
-	}
-	login := state.login(host)
-	for _, saved := range state.hosts {
-		if saved.isSSH() && saved.Address == host.Address && state.login(saved) == login {
-			return saved
+	} else {
+		login := state.login(host)
+		for _, saved := range state.hosts {
+			if saved.isSSH() && saved.Address == host.Address && state.login(saved) == login {
+				return saved
+			}
 		}
 	}
 	gateway := Host{Address: host.Address, User: host.User, Port: defaultPort}
@@ -679,7 +713,7 @@ func (state *State) gatewayFor(host Host) Host {
 }
 
 // newDesktopConn creates the connection of a VNC host.
-func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
+func (state *State) newDesktopConn(session *Session, host Host, target desktopTarget, previous *desktopConn) *desktopConn {
 	notify := state.notifyFor(session)
 	open := state.dialDesktop
 	if open == nil {
@@ -690,7 +724,13 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		certs = pins.New(filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile))
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
-	conn.request.FilePromises = state.clipboardFilePromises()
+	if previous != nil {
+		previous.mu.Lock()
+		for identity, trusted := range previous.trusted {
+			conn.trusted[identity] = trusted
+		}
+		previous.mu.Unlock()
+	}
 	if state.options.KnownHostsPath != "" {
 		conn.identityFile = filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)
 	}
@@ -722,13 +762,14 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 			}
 		}
 	}
-	target := state.desktopTargetFor(session)
 	if size, fixed := host.fixedDesktopSize(); fixed {
 		// The server's own interface scale stays 100%: the fixed size is a
 		// resolution, and the picture is scaled to the pane on this side.
 		target = desktopTarget{width: size.width, height: size.height, scale: 1}
 	}
+	conn.request.KeepAlive = state.connectionKeepAlive
 	conn.request.Width, conn.request.Height, conn.request.Scale = target.width, target.height, target.scale
+	conn.request.LockKeys = state.lockKeys()
 	var config sshconn.Config
 	tunneled := false
 	switch {

@@ -29,24 +29,28 @@ type toolbarSpec struct {
 var toolbarCatalog = [3][]toolbarSpec{
 	toolbarWindow: {
 		{"transfers", hitTransferCenter, iconTransfer}, {"hosts", hitHostsPanel, iconDirectoryTree}, {"assistant", hitAIToggle, iconBot},
-		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"commands", hitCommandPalette, iconSearch},
+		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"terminal-only", hitTerminalOnlyToggle, iconSquareTerminal},
+		{"commands", hitCommandPalette, iconSearch},
 		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub}, {"settings", hitWindowSettings, iconSettings},
 	},
 	toolbarTerminal: {
 		// Latency is a status readout, not an action: it shares the Settings >
 		// Show latency switch and only its dock position and order are saved here.
-		{"latency", hitToolbarLatency, iconActivity},
+		{"latency", hitToolbarLatency, iconLatency},
 		{"notes", hitNotesPanel, iconNotebook},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
 		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
 		{"save-output", hitTerminalSaveOutput, iconSave},
+		{"encoding", hitTerminalEncoding, iconTerminalEncoding},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
-		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
+		{"files", hitSFTPOpen, iconFolderOpen}, {"screen-mirror", hitADBMirror, iconDesktop}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
-		{"remote-tools", hitProcessToolsOpen, iconProcess},
+		{"containers", hitContainerToolsOpen, iconDocker},
+		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
+		{"mux", hitMuxToggle, iconPanelsTopLeft},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -74,8 +78,12 @@ var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
 }()
 
 type toolbarPreferences struct {
-	layouts                     [3][]toolbarEntry
-	dock                        []toolbarDockEntry
+	layouts [3][]toolbarEntry
+	dock    []toolbarDockEntry
+	// panelSides is set once the tools are known to stand where the panels
+	// are: a file this build or a later one wrote, or one migratePanelSides
+	// has moved the tools of.
+	panelSides                  bool
 	summary                     [3]string
 	summaryCounts, summarySizes [3]int
 	summaryFormat               string
@@ -87,6 +95,11 @@ type savedToolbars struct {
 	Dock     []toolbarDockEntry `json:"dock,omitempty"`
 	Position string             `json:"position,omitempty"`
 	Size     string             `json:"size,omitempty"`
+	// PanelSides marks tools placed by a build whose panels open beside them.
+	// Every such build writes it, so a record without it is from before, and
+	// is migrated once (migratePanelSides); it travels with the tools' places,
+	// so no device moves them a second time.
+	PanelSides bool `json:"panel_sides,omitempty"`
 }
 
 func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
@@ -97,6 +110,14 @@ func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
 }
 
 func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
+	if state.elevated && elevatedHidesTool(id) {
+		return false
+	}
+	// The terminal-only window has no tool rails, and of the window bar's tools
+	// keeps only the way to the settings. The layouts themselves are untouched.
+	if state.terminalOnly && (group == toolbarTerminal || group == toolbarWindow && !terminalOnlyWindowTool(id)) {
+		return false
+	}
 	// The latency badge belongs to the Show latency preference, not to the
 	// layout: a saved entry can be stale, and RDP desktops share the switch.
 	if group == toolbarTerminal && id == hitToolbarLatency {
@@ -125,7 +146,11 @@ func (state *State) syncLatencyToolbarEntry() {
 // The tab strip gives back space as tools move to another dock.
 func (state *State) windowBarButtons() int {
 	var tools [maxBarTools]barTool
-	return min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	count := min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	if state.appNavigationButtonShown() {
+		count++
+	}
+	return count
 }
 
 func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry {
@@ -134,6 +159,16 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 	}
 	result := make([]toolbarEntry, 0, len(toolbarCatalog[group]))
 	for _, entry := range entries {
+		// Migrate legacy combined "remote-tools" key into separate containers
+		// and processes entries, preserving the user's enabled preference.
+		if group == toolbarTerminal && entry.Key == "remote-tools" {
+			for _, migratedKey := range [2]string{"containers", "processes"} {
+				if !slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == migratedKey }) {
+					result = append(result, toolbarEntry{Key: migratedKey, Enabled: entry.Enabled})
+				}
+			}
+			continue
+		}
 		if _, ok := toolbarSpecFor(group, entry.Key); !ok {
 			continue
 		}
@@ -148,12 +183,21 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 	if group == toolbarTerminal && !slices.ContainsFunc(result, func(entry toolbarEntry) bool { return entry.Key == "latency" }) {
 		result = slices.Insert(result, 0, toolbarEntry{Key: "latency", Enabled: toolbarDefaultEnabled(group, "latency")})
 	}
-	// New entries become available after an upgrade; existing hidden entries
-	// remain hidden. Unknown/duplicate IDs cannot create phantom controls.
-	for _, entry := range toolbarDefaults[group] {
-		if !slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == entry.Key }) {
-			result = append(result, entry)
+	// New entries become available after an upgrade, beside the entry the
+	// catalog puts them after; existing hidden entries remain hidden.
+	// Unknown/duplicate IDs cannot create phantom controls.
+	for index, entry := range toolbarDefaults[group] {
+		if slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == entry.Key }) {
+			continue
 		}
+		at := len(result)
+		if index > 0 {
+			previous := toolbarDefaults[group][index-1].Key
+			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == previous }); found >= 0 {
+				at = found + 1
+			}
+		}
+		result = slices.Insert(result, at, entry)
 	}
 	return result
 }
@@ -176,13 +220,17 @@ func (prefs *toolbarPreferences) restore(saved *savedToolbars) {
 	prefs.layouts[toolbarTerminal] = normalizeToolbar(toolbarTerminal, saved.Terminal)
 	prefs.layouts[toolbarSFTP] = normalizeToolbar(toolbarSFTP, saved.SFTP)
 	prefs.restoreDock(saved.Dock)
+	prefs.panelSides = saved.PanelSides
 }
 
 func (prefs *toolbarPreferences) snapshot() *savedToolbars {
 	if prefs.layouts[0] == nil && prefs.layouts[1] == nil && prefs.layouts[2] == nil && prefs.dock == nil {
 		return nil
 	}
-	return &savedToolbars{Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2]), Dock: slices.Clone(prefs.dock)}
+	return &savedToolbars{
+		Window: slices.Clone(prefs.layouts[0]), Terminal: slices.Clone(prefs.layouts[1]), SFTP: slices.Clone(prefs.layouts[2]), Dock: slices.Clone(prefs.dock),
+		PanelSides: true,
+	}
 }
 
 // Keep layout and placement in one shared record. An explicit default layout
@@ -190,7 +238,7 @@ func (prefs *toolbarPreferences) snapshot() *savedToolbars {
 func (prefs *toolbarPreferences) sharedSnapshot(position terminalToolbarPosition, size terminalToolbarSize) *savedToolbars {
 	saved := prefs.snapshot()
 	if saved == nil {
-		saved = &savedToolbars{}
+		saved = &savedToolbars{PanelSides: true}
 	}
 	saved.Position, saved.Size = position.String(), size.String()
 	return saved
@@ -222,6 +270,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.LabelGitHub
 	case hitWindowSettings:
 		return m.NavSettings
+	case hitTerminalOnlyToggle:
+		return m.SettingsInterfaceTerminalOnly
 	case hitBroadcast:
 		return m.Tools.BroadcastTip
 	case hitTerminalSnippets:
@@ -236,24 +286,32 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.TipStatsStart
 	case hitRemoteToolsOpen:
 		return m.Tools.RemoteMenu
+	case hitContainerToolsOpen:
+		return m.Tools.RemoteContainersMenu
 	case hitToolbarLatency:
 		return m.Tools.LatencyRow
 	case hitProcessToolsOpen:
-		return m.Tools.RemoteTabProcesses
+		return m.Tools.RemoteProcessesMenu
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:
 		return state.noteText("Notes", "笔记")
+	case hitMuxToggle:
+		return m.Mux.Title
 	case hitTerminalRecord:
 		return m.TipRecordStart
 	case hitTerminalSaveOutput:
 		return m.Tools.MenuSaveOutput
+	case hitTerminalEncoding:
+		return m.Tools.MenuEncoding
 	case hitTerminalRecordingExport:
 		return m.RecordingExport
 	case hitConnExport:
 		return m.ConnExportLog
 	case hitSFTPOpen:
 		return m.TipFiles
+	case hitADBMirror:
+		return m.Tools.ADBMirror
 	case hitLocalProxyOpen:
 		return m.LocalProxy.Title
 	case hitSFTPDetach:

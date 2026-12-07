@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -28,6 +30,10 @@ type auxiliaryProbes struct {
 	mu       sync.Mutex
 	inFlight int
 	failedAt time.Time
+	// answered is set once the server ran a probe command. A server that does
+	// that permits command sessions, so a later end of the transport is the
+	// link's, however recently a probe failed.
+	answered bool
 	changed  chan struct{}
 }
 
@@ -42,18 +48,25 @@ func (probes *auxiliaryProbes) begin() {
 	probes.mu.Unlock()
 }
 
-// end records how a probe ended; a nil error finished without one.
-func (probes *auxiliaryProbes) end(err error) {
+// end records how a probe ended: failure is what the server did to it, nil when
+// it finished without a verdict, and answered reports that the server ran it.
+// It reports whether this is the first probe the server ran.
+func (probes *auxiliaryProbes) end(failure error, answered bool) (first bool) {
 	probes.mu.Lock()
 	probes.inFlight--
-	if err != nil {
+	if failure != nil {
 		probes.failedAt = time.Now()
+	}
+	if answered && !probes.answered {
+		probes.answered = true
+		first = true
 	}
 	probes.mu.Unlock()
 	select {
 	case probes.changed <- struct{}{}:
 	default:
 	}
+	return first
 }
 
 // settle waits, bounded, for probes that a dead transport is still waking, and
@@ -63,6 +76,10 @@ func (probes *auxiliaryProbes) settle(limit time.Duration) bool {
 	defer timer.Stop()
 	for {
 		probes.mu.Lock()
+		if probes.answered {
+			probes.mu.Unlock()
+			return false
+		}
 		failed, idle := probes.failedRecentlyLocked(), probes.inFlight == 0
 		probes.mu.Unlock()
 		if failed {
@@ -83,9 +100,10 @@ func (probes *auxiliaryProbes) settle(limit time.Duration) bool {
 }
 
 // failedRecentlyLocked reports whether a probe failed within the window that
-// lets it explain a disconnect. The caller holds probes.mu.
+// lets it explain a disconnect. The caller holds probes.mu. A server that has
+// run one probe is not refusing them.
 func (probes *auxiliaryProbes) failedRecentlyLocked() bool {
-	return !probes.failedAt.IsZero() && time.Since(probes.failedAt) <= auxiliaryProbeWindow
+	return !probes.answered && !probes.failedAt.IsZero() && time.Since(probes.failedAt) <= auxiliaryProbeWindow
 }
 
 // refused reports whether a probe failed within that window. A tab whose
@@ -97,6 +115,15 @@ func (probes *auxiliaryProbes) refused() bool {
 	return probes.failedRecentlyLocked()
 }
 
+// endProbeCommand records how one of the connection's own probe commands ended
+// and publishes the first answer the server gave, so that the owner learns this
+// host permits command sessions while the connection is still up.
+func (conn *Conn) endProbeCommand(failure error, answered bool) {
+	if conn.probeState().end(failure, answered) {
+		conn.update(func(status *Status) { status.ProbesAnswered = true })
+	}
+}
+
 // probeState is the probe set of the transport this Conn uses: its own, or the
 // owner's when the Conn shares one.
 func (conn *Conn) probeState() *auxiliaryProbes {
@@ -104,6 +131,21 @@ func (conn *Conn) probeState() *auxiliaryProbes {
 		return conn.owner.probes
 	}
 	return conn.probes
+}
+
+// probeOutcome classifies how a probe command ended. The server answered when
+// the command ran, whatever its exit status: only a server that permits command
+// sessions reports one. Client-side timeouts and cancellations are no verdict,
+// so they are not mistaken for a server refusing auxiliary probes.
+func probeOutcome(ctx, connCtx context.Context, err error) (failure error, answered bool) {
+	if err == nil {
+		return nil, true
+	}
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		return nil, true
+	}
+	return probeFailure(ctx, connCtx, err), false
 }
 
 // probeFailure filters out client-side timeouts and cancellations so they are

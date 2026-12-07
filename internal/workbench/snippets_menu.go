@@ -7,13 +7,14 @@ import (
 )
 
 var (
-	hitSnippetMenuDismiss = tree.ID(snippetsHits, "snippet-menu-dismiss")
-	hitSnippetMenuSend    = tree.ID(snippetsHits, "snippet-menu-send")
-	hitSnippetMenuEdit    = tree.ID(snippetsHits, "snippet-menu-edit")
-	hitSnippetMenuCopy    = tree.ID(snippetsHits, "snippet-menu-copy")
-	hitSnippetMenuDelete  = tree.ID(snippetsHits, "snippet-menu-delete")
-	hitSnippetMenuUp      = tree.ID(snippetsHits, "snippet-menu-up")
-	hitSnippetMenuDown    = tree.ID(snippetsHits, "snippet-menu-down")
+	hitSnippetMenuDismiss   = tree.ID(snippetsHits, "snippet-menu-dismiss")
+	hitSnippetMenuSend      = tree.ID(snippetsHits, "snippet-menu-send")
+	hitSnippetMenuEdit      = tree.ID(snippetsHits, "snippet-menu-edit")
+	hitSnippetMenuCopy      = tree.ID(snippetsHits, "snippet-menu-copy")
+	hitSnippetMenuDelete    = tree.ID(snippetsHits, "snippet-menu-delete")
+	hitSnippetMenuUp        = tree.ID(snippetsHits, "snippet-menu-up")
+	hitSnippetMenuDown      = tree.ID(snippetsHits, "snippet-menu-down")
+	hitSnippetMenuMoveGroup = tree.ID(snippetsHits, "snippet-menu-move-group")
 )
 
 // snippetMenu is the right-click menu of a row of the Snippets page: which
@@ -103,6 +104,9 @@ func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 	}
 	if moves && (!state.snippetMenu.fromPicker || state.snippets.pickerGrouped) {
 		rows.separate()
+		if !state.snippetMenu.fromPicker {
+			rows.add(components.ContextMenuItem{ID: hitSnippetMenuMoveGroup, Label: m.SnippetMoveToGroup, Icon: icon(iconFolderOpen)})
+		}
 		rows.add(components.ContextMenuItem{ID: hitSnippetMenuUp, Label: m.SnippetMoveUp, Icon: icon(iconArrowUp), Disabled: neighbor(state.snippetMenu.index, -1) < 0})
 		rows.add(components.ContextMenuItem{ID: hitSnippetMenuDown, Label: m.SnippetMoveDown, Icon: icon(iconChevronDown), Disabled: neighbor(state.snippetMenu.index, 1) < 0})
 	}
@@ -146,6 +150,8 @@ func (state *State) chooseSnippetMenu(id gfx.ID) {
 				state.showActionFailure(state.messages.Tools.SnippetCopyContent, err, state.messages.ActionFeedback.ClipboardFailed)
 			}
 		}
+	case hitSnippetMenuMoveGroup:
+		state.openSnippetMoveGroup(index)
 	case hitSnippetMenuUp:
 		if menu.fromPicker {
 			state.moveSnippetPicker(index, -1)

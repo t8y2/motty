@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"syscall"
 	"testing"
 	"time"
 
@@ -87,8 +89,40 @@ func TestProxyLookupFailsClosedWhenSystemProxyUnavailable(t *testing.T) {
 	if !errors.Is(err, proxy.ErrUnavailable) {
 		t.Fatalf("expected ErrUnavailable, got %v", err)
 	}
-	if !IsProxyUnavailable(err) {
-		t.Fatalf("IsProxyUnavailable(%v) = false, want true", err)
+	if !IsProxyFailure(err) {
+		t.Fatalf("IsProxyFailure(%v) = false, want true", err)
+	}
+}
+
+func TestIsProxyFailureDistinguishesProxyAndDestinationFailures(t *testing.T) {
+	proxyDNS := &url.Error{
+		Op:  "Get",
+		URL: "https://dl.motty.page/latest.json",
+		Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "http", IsNotFound: true}},
+	}
+	destinationDNS := &url.Error{
+		Op:  "Get",
+		URL: "https://dl.motty.page/latest.json",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "dl.motty.page", IsNotFound: true}},
+	}
+	for _, test := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"unreadable settings", fmt.Errorf("%w: PAC failed", proxy.ErrUnavailable), true},
+		{"proxy DNS failure", proxyDNS, true},
+		{"proxy connection refused", &url.Error{Op: "Get", Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: syscall.ECONNREFUSED}}, true},
+		{"destination DNS failure", destinationDNS, false},
+		{"canceled request", context.Canceled, false},
+		{"HTTP status failure", errors.New("update: the release feed answered 503 Service Unavailable"), false},
+		{"no failure", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := IsProxyFailure(test.err); got != test.want {
+				t.Fatalf("IsProxyFailure(%v) = %v, want %v", test.err, got, test.want)
+			}
+		})
 	}
 }
 

@@ -174,9 +174,9 @@ func DecodeCacheBitmapV1(
 		}
 		pixels = decompBuf
 	} else {
-		// Uncompressed: flip rows to bottom-up order (MS-RDPEGDI 2.2.2.2.1.3.2)
-		rowSize := width * bytesPP
-		rawLen := height * rowSize
+		// Uncompressed rows are already bottom-up on the wire, the order the
+		// cache keeps.
+		rawLen := height * width * bytesPP
 		if len(bitmapData) < rawLen {
 			return decompBuf
 		}
@@ -185,11 +185,7 @@ func DecodeCacheBitmapV1(
 		} else {
 			decompBuf = make([]byte, rawLen)
 		}
-		for y := 0; y < height; y++ {
-			srcOff := y * rowSize
-			dstOff := (height - y - 1) * rowSize
-			copy(decompBuf[dstOff:dstOff+rowSize], bitmapData[srcOff:srcOff+rowSize])
-		}
+		copy(decompBuf, bitmapData[:rawLen])
 		pixels = decompBuf
 	}
 
@@ -340,23 +336,18 @@ func DecodeCacheBitmapV2(
 			pixels = decompBuf
 		}
 	} else {
-		// Uncompressed: flip rows to bottom-up order (MS-RDPEGDI 2.2.2.2.1.3.3)
-		rowSize := w * bppBytes
-		rawLen := h * rowSize
+		// Uncompressed rows are already bottom-up on the wire, the order the
+		// cache keeps.
+		rawLen := h * w * bppBytes
 		if len(bitmapData) < rawLen {
 			return decompBuf
 		}
-		need := rawLen
-		if cap(decompBuf) >= need {
-			decompBuf = decompBuf[:need]
+		if cap(decompBuf) >= rawLen {
+			decompBuf = decompBuf[:rawLen]
 		} else {
-			decompBuf = make([]byte, need)
+			decompBuf = make([]byte, rawLen)
 		}
-		for y := 0; y < h; y++ {
-			srcOff := y * rowSize
-			dstOff := (h - y - 1) * rowSize
-			copy(decompBuf[dstOff:dstOff+rowSize], bitmapData[srcOff:srcOff+rowSize])
-		}
+		copy(decompBuf, bitmapData[:rawLen])
 		pixels = decompBuf
 	}
 

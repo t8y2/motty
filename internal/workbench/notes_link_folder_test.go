@@ -264,3 +264,47 @@ func TestLinkedFolderMemberEditsWriteBackAndConflictLikeLinkedFiles(t *testing.T
 		t.Fatalf("body = %q", got)
 	}
 }
+
+func TestLinkFolderSkipsNonMarkdownDirectoriesAndPrunesStaleEmptySubfolders(t *testing.T) {
+	s, root := folderFixture(t, map[string]string{
+		"docs/guide.md":          "hello",
+		"code/src/main/app.go":   "package main",
+		"code/build/out/bin.txt": "artifact",
+	})
+	if len(s.notes.list) != 1 {
+		t.Fatalf("notes = %d, want 1", len(s.notes.list))
+	}
+	// Only the root folder and docs/ should be mirrored; code/src/main and code/build/out hold no Markdown.
+	if len(s.notes.folders) != 2 {
+		t.Fatalf("folders = %d (%+v), want 2 (root + docs)", len(s.notes.folders), s.notes.folders)
+	}
+
+	// Simulate stale empty linked subfolders persisted by an earlier build alongside a user-created library subfolder.
+	rootFolder := s.noteFolderRoot(root)
+	stale := savedNoteFolder{
+		ID:     "stale-empty",
+		Name:   "stale",
+		Parent: rootFolder.ID,
+		Order:  len(s.notes.folders),
+		Link:   &noteFolderLink{Path: filepath.Join(root, "stale")},
+	}
+	custom := savedNoteFolder{
+		ID:     "custom-local",
+		Name:   "custom",
+		Parent: rootFolder.ID,
+		Order:  len(s.notes.folders) + 1,
+	}
+	s.notes.folders = append(s.notes.folders, stale, custom)
+	s.probeNoteFolder(root, nil, true)
+	settle(t, s, "full rescan to prune stale linked folder", func() bool {
+		st := s.noteScans[root]
+		_, staleExists := s.noteFolder(stale.ID)
+		return st != nil && !st.running && !staleExists
+	})
+	if _, ok := s.noteFolder(custom.ID); !ok {
+		t.Fatal("user-created non-linked subfolder was unexpectedly pruned")
+	}
+	if _, ok := s.noteFolder(rootFolder.ID); !ok {
+		t.Fatal("linked root folder was unexpectedly pruned")
+	}
+}

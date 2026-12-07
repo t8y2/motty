@@ -38,7 +38,14 @@ func dashboardHeadingHeight(w float32) float32 {
 // drawn over the same place.
 func (s *State) paintDashboardIdentity(c *gfx.Canvas, h Host, b gfx.Rect) {
 	s.paintHostCatalogIcon(c, h, gfx.Rect{X: b.X, Y: b.Y + 9, Width: 34, Height: 34}, s.pal.workspace)
-	monitorLabel(c, h.Label, gfx.Rect{X: b.X + 46, Y: b.Y + 3, Width: b.Width - 50, Height: 27}, 16, s.pal.text, gfx.WeightSemibold)
+	label := gfx.Rect{X: b.X + 46, Y: b.Y + 3, Width: b.Width - 50, Height: 27}
+	name := elide(c, h.Label, 16, gfx.WeightSemibold, label.Width)
+	c.Label(name, label, gfx.TextStyle{Size: 16, Color: s.pal.text, Weight: gfx.WeightSemibold})
+	if name != h.Label && h.ID != 0 {
+		// The column may be narrower than the name: the whole name is still
+		// reachable by hovering it, as a truncated file name is in the lists.
+		c.HitWithOptions(hitDashboardHostLabel.At(int(h.ID)), label, h.Label, gfx.HitOptions{Hint: h.Label, SkipFocus: true})
+	}
 	monitorLabel(c, h.Address, gfx.Rect{X: b.X + 46, Y: b.Y + 30, Width: b.Width - 50, Height: 22}, 12, s.pal.muted, gfx.WeightRegular)
 }
 
@@ -58,7 +65,14 @@ func (s *State) paintDashboardHeading(c *gfx.Canvas, p *monitoring.Panel, h Host
 		}
 		nameW = min(nameW, max(64, b.Width-reserve))
 	}
-	monitorLabel(c, h.Label, gfx.Rect{X: b.X + 42, Y: y, Width: nameW, Height: 42}, 15, pal.text, gfx.WeightSemibold)
+	label := gfx.Rect{X: b.X + 42, Y: y, Width: nameW, Height: 42}
+	name := elide(c, h.Label, 15, gfx.WeightSemibold, label.Width)
+	c.Label(name, label, gfx.TextStyle{Size: 15, Color: pal.text, Weight: gfx.WeightSemibold})
+	if name != h.Label && h.ID != 0 {
+		// The heading keeps the card's actions on one line, so a long name is
+		// elided; hovering it still gives the whole name.
+		c.HitWithOptions(hitDashboardHostLabel.At(int(h.ID)), label, h.Label, gfx.HitOptions{Hint: h.Label, SkipFocus: true})
+	}
 	port := h.Port
 	if port == 0 {
 		port = 22
@@ -139,9 +153,74 @@ func dashboardSimpleHeight(r *dashboardRow) float32 {
 	}
 	return max(dashboardSimpleRowLeast, 40+float32(n)*30)
 }
-func dashboardSimpleColumns(b gfx.Rect) (float32, float32) {
-	host := min(float32(260), b.Width*.24)
-	return b.X + host, b.X + host + 58
+
+// The simple view's table has three columns: the host identity, the per-host
+// view strip, and the metric cells. The host column starts as a share of the
+// row and can be dragged; the metric cells keep a readable least width, so a
+// wider host column grows the table instead of crushing them.
+const (
+	dashboardSimpleViewColumn  = float32(58)
+	dashboardSimpleTail        = float32(48) // room the metric cells leave at the row's right end
+	dashboardSimpleGutter      = float32(12) // the row's right edge inside the scroll content
+	dashboardSimpleHostLeast   = float32(160)
+	dashboardSimpleHostMost    = float32(1200)
+	dashboardSimpleMetricLeast = float32(110)
+	// The host name's left inset, its right gap and a little slack: the column
+	// width that paints the whole name.
+	dashboardSimpleNameInset = float32(78)
+	// The host divider sits this far inside the column boundary, in the gap
+	// between the name and the view strip.
+	dashboardSimpleDividerInset = float32(4)
+)
+
+func dashboardSimpleColumns(b gfx.Rect, host float32) (float32, float32) {
+	return b.X + host, b.X + host + dashboardSimpleViewColumn
+}
+
+// dashboardSimpleHostColumn is the width of the simple view's host column. The
+// table's own share applies until the user drags its divider; the chosen width
+// is kept for the session, as the file lists keep theirs.
+func (s *State) dashboardSimpleHostColumn(b gfx.Rect) float32 {
+	if host := s.dashboardChosenHostColumn(); host > 0 {
+		return host
+	}
+	return min(float32(260), b.Width*.24)
+}
+
+// dashboardChosenHostColumn is the width the user dragged or fitted, clamped to
+// the column's least and most; zero while the table's own share applies.
+func (s *State) dashboardChosenHostColumn() float32 {
+	d := &s.dashboard
+	if !d.simpleChosen || d.simpleHost <= 0 {
+		return 0
+	}
+	return min(max(d.simpleHost, dashboardSimpleHostLeast), dashboardSimpleHostMost)
+}
+
+// fitDashboardSimpleHost sizes the host column to the longest name the table
+// shows, so a double click on the divider reveals every label.
+func (s *State) fitDashboardSimpleHost(c *gfx.Canvas, ids []string) {
+	longest := float32(0)
+	for _, id := range ids {
+		if host, ok := s.dashboardHost(id); ok {
+			longest = max(longest, c.TextWidthWeight(host.Label, 16, gfx.WeightSemibold))
+		}
+	}
+	d := &s.dashboard
+	d.simpleHost = min(max(longest+dashboardSimpleNameInset, dashboardSimpleHostLeast), dashboardSimpleHostMost)
+	d.simpleChosen = true
+}
+
+// dashboardVisibleMetrics counts the metric cells a row shows, so the table can
+// reserve their least width before it decides how wide the host column may be.
+func dashboardVisibleMetrics(r *dashboardRow) int {
+	count := 0
+	for _, shown := range r.visible {
+		if shown {
+			count++
+		}
+	}
+	return count
 }
 func dashboardDeviceColumns(x, w float32) [7]float32 {
 	return [7]float32{x + 8, x + w*.26, x + w*.45, x + w*.59, x + w*.73, x + w*.86, x + w - 8}

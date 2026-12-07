@@ -55,11 +55,21 @@ func (state *State) chooseHostBlankMenu(id gfx.ID) {
 	case hitHostBlankNewHost:
 		state.openHostDialog()
 	case hitHostBlankNewGroup:
-		state.groupActions = hostGroupActions{op: hostGroupCreateRoot}
-		state.hostGroupEditor = text.Editor{}
-		state.dialogError = ""
-		state.modal = modalMoveHostGroup
+		state.openNewHostGroup()
 	case hitHostBlankPaste:
 		state.pasteHostsInto("")
 	}
+}
+
+// openNewHostGroup asks for the name of a group at the top of the tree.
+//
+// The empty part of the session manager is not the only way here: a secondary
+// press on nothing opens its menu, and a list that fills the panel leaves
+// nothing to press, so the panel header and the command palette offer the same
+// dialog directly (#1950).
+func (state *State) openNewHostGroup() {
+	state.groupActions = hostGroupActions{op: hostGroupCreateRoot}
+	state.hostGroupEditor = text.Editor{}
+	state.dialogError = ""
+	state.modal = modalMoveHostGroup
 }

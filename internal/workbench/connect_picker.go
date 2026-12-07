@@ -24,9 +24,14 @@ var (
 	hitConnectPickShells = tree.Sub(connectPickerHits, tree.Name("connect-pick-shell"))
 	// hitConnectPickEdit is the pencil of a host row, by the host's ID too: it
 	// opens the host's edit dialog instead of connecting.
-	hitConnectPickEdit         = tree.Sub(connectPickerHits, tree.Name("connect-pick-edit"))
-	hitConnectPickWorkspaceNew = tree.ID(connectPickerHits, "workspace-new")
-	hitConnectPickWorkspaces   = tree.Sub(connectPickerHits, tree.Name("workspace-template"))
+	hitConnectPickEdit = tree.Sub(connectPickerHits, tree.Name("connect-pick-edit"))
+	// hitConnectPickLocalElevated and hitConnectPickShellElevated are the shield
+	// of the Local Terminal row and of a shell under it: the same choice with
+	// administrator rights (see elevated.go).
+	hitConnectPickLocalElevated = tree.ID(connectPickerHits, "connect-pick-local-elevated")
+	hitConnectPickShellElevated = tree.Sub(connectPickerHits, tree.Name("connect-pick-shell-elevated"))
+	hitConnectPickWorkspaceNew  = tree.ID(connectPickerHits, "workspace-new")
+	hitConnectPickWorkspaces    = tree.Sub(connectPickerHits, tree.Name("workspace-template"))
 )
 
 func (state *State) openConnectPicker() {
@@ -150,6 +155,46 @@ func connectPickEdit(target gfx.ID) gfx.ID {
 		return gfx.ID{}
 	}
 	return hitConnectPickEdit.At(item(target))
+}
+
+// connectPickElevated is the shield of a row that starts a local shell: zero for
+// the rows that do not.
+func connectPickElevated(target gfx.ID) gfx.ID {
+	switch {
+	case target == hitConnectPickLocal:
+		return hitConnectPickLocalElevated
+	case target.Scope() == hitConnectPickShells:
+		return hitConnectPickShellElevated.At(item(target))
+	}
+	return gfx.ID{}
+}
+
+// connectPickShell is the shell a picker row or its shield stands for, and
+// whether it stands for one at all. The Local Terminal row is the default shell,
+// which is the empty path.
+func (state *State) connectPickShell(id gfx.ID) (path string, ok bool) {
+	switch {
+	case id == hitConnectPickLocal, id == hitConnectPickLocalElevated:
+		return "", true
+	case id.Scope() == hitConnectPickShells, id.Scope() == hitConnectPickShellElevated:
+		choices := state.localShellMenu.choices
+		if index := item(id); index >= 0 && index < len(choices) {
+			return choices[index].Path, true
+		}
+	}
+	return "", false
+}
+
+// startElevatedFromPicker closes the picker and asks for the elevated copy, as
+// choosing a row closes it and opens the tab.
+func (state *State) startElevatedFromPicker(id gfx.ID) bool {
+	shell, ok := state.connectPickShell(id)
+	if !ok || !state.canStartElevated() {
+		return false
+	}
+	state.closeCommandPalette()
+	state.startElevatedTerminal(shell)
+	return true
 }
 
 // clickConnectPick connects the picker's choice in a tab of its own.

@@ -8,7 +8,7 @@ import (
 // A host-menu connection has no terminal, pane or persisted session. SSH's
 // existing authentication dialogs and vault still own host trust and secrets.
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.mosh() || host.ID == localHostID || !state.sftpManagersAvailable() {
+	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || !state.sftpManagersAvailable() {
 		return
 	}
 	for _, w := range state.sftpWindows {
@@ -64,8 +64,8 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 	if state.modalSession == s.ID {
 		state.closeModal()
 	}
-	s.phase, s.version, s.answered, s.otpSent = sshconn.PhaseConnecting, 0, 0, false
-	s.attempt, s.questions, s.role = 0, nil, sshconn.EndpointTarget
+	s.phase, s.version, s.answered, s.prompt, s.otpSent, s.passwordSaveChoice = sshconn.PhaseConnecting, 0, 0, 0, nil, false
+	s.attempt, s.round, s.questions, s.role = 0, 0, nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
@@ -112,7 +112,7 @@ func (state *State) pumpSFTPConnections() {
 		if s.version == status.Version && s.phase == status.Phase {
 			continue
 		}
-		s.version, s.phase, s.attempt = status.Version, status.Phase, status.Attempt
+		s.version, s.phase, s.attempt, s.round, s.prompt = status.Version, status.Phase, status.Attempt, status.Round, status.Prompt
 		s.hostKey, s.questions, s.identity = status.HostKey, status.Questions, status.IdentityPath
 		s.role, s.err = status.EndpointRole, status.Err
 		if status.Endpoint.Host != "" {
@@ -126,12 +126,15 @@ func (state *State) pumpSFTPConnections() {
 		}
 		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
+			w.reveal()
 			state.rememberSecret(s)
 			if w.view.worker == nil && w.view.lfolder.path == "" {
 				w.startBrowser()
 			} else if w.boundConn != s.conn || w.view.worker == nil {
 				w.reconnectBrowser(s)
 			}
+		} else if s.phase == sshconn.PhaseFailed {
+			w.reveal()
 		}
 		w.view.invalidateDetached()
 	}

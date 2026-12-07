@@ -375,6 +375,92 @@ func TestTheConnectionOutlivesAUsersShellWhileTheFilesUseIt(t *testing.T) {
 	}
 }
 
+// A page switch only hides the file panel: the workspace keeps it open, so the
+// release suspends its worker and keeps the view. Coming back to the tab
+// reattaches the worker over the same connection, the listing stays on screen,
+// and the folder on it is read again in the background.
+func TestAPageSwitchSuspendsThePanelAndKeepsItsListing(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	view := session.files
+	rows := len(view.rows)
+
+	state.Click(hitWorkspaces)
+	if session.files != view || view.worker != nil {
+		t.Fatalf("files=%v worker=%v, want the same view with its worker suspended", session.files == view, view.worker != nil)
+	}
+	if fake.canceled != 0 {
+		t.Fatal("the terminal connection was canceled by the page switch")
+	}
+
+	workspaceID := state.deck.ActiveWorkspace()
+	paneID := state.deck.ActivePane(workspaceID)
+	if !state.activatePane(workspaceID, paneID) {
+		t.Fatal("the tab did not come back")
+	}
+	if view.worker == nil || view.busy || len(view.rows) != rows {
+		t.Fatalf("worker=%v busy=%v rows=%d, want the listing kept and the worker back", view.worker != nil, view.busy, len(view.rows))
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.prefetching) == 0 })
+	state.openSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && sftpRowIndexOrNegative(view, "guide.md") >= 0 })
+	if fake.canceled != 0 {
+		t.Fatal("the terminal connection did not survive the suspend and the return")
+	}
+}
+
+func TestAPageSwitchReportsFailedBackgroundRefresh(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	view := session.files
+	state.openSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test/docs" && len(view.rows) > 0 })
+	state.Click(hitHosts)
+	fake.mu.Lock()
+	fake.sftp = folderSyncErrorRemote{remote}
+	fake.mu.Unlock()
+
+	workspaceID := state.deck.ActiveWorkspace()
+	paneID := state.deck.ActivePane(workspaceID)
+	if !state.activatePane(workspaceID, paneID) {
+		t.Fatal("the tab did not come back")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return len(view.prefetching) == 0 && view.errorText != "" })
+	if len(view.rows) != 0 {
+		t.Fatalf("failed refresh left %d stale rows", len(view.rows))
+	}
+	if _, cached := view.listing(view.path); cached {
+		t.Fatal("failed refresh left the unreadable directory in the cache")
+	}
+}
+
+// A panel with work under way keeps its worker over a page switch: the
+// suspension only takes an idle panel's.
+func TestABusyPanelKeepsItsWorkerOverAPageSwitch(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	worker := view.worker
+	view.busy = true
+	state.suspendIdleSFTP(session)
+	if view.worker != worker {
+		t.Fatal("the worker was suspended while the panel was busy")
+	}
+	view.busy = false
+	state.suspendIdleSFTP(session)
+	if view.worker != nil {
+		t.Fatal("the idle panel kept its worker")
+	}
+}
+
+// A suspended panel still closes with its tab: the full release takes the
+// suspended view away, and nothing is left for a later cleanup to trip over.
+func TestASuspendedPanelStillClosesWithItsTab(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	state.suspendIdleSFTP(session)
+	state.releaseIdleSFTP(session)
+	if session.files != nil {
+		t.Fatal("the suspended view was left behind")
+	}
+}
+
 // exitStatus is a stand-in for *ssh.ExitError.
 type exitStatus struct{ code int }
 
@@ -631,11 +717,12 @@ func TestAnIdleConnectedTerminalAsksForNoFrames(t *testing.T) {
 	state := newTestState(t, options)
 	fake := connect(t, state, world)
 
-	// While the connection is being made its page and the tab's light animate,
-	// at their own pace rather than the display's.
+	// While the connection is being made the page asks for the next frame at
+	// display cadence. A fixed delay here is waited out after the present, so
+	// the rail skips refreshes until the pointer asks for frames of its own.
 	canvas, _ := paintedTexts(state)
-	if delay, ok := canvas.NextFrame(); !ok || delay < min(pulseStep, connectionSignalStep) {
-		t.Fatalf("a connecting session asks for its next frame after %v, %v; want a paced request", delay, ok)
+	if delay, ok := canvas.NextFrame(); !ok || delay != 0 {
+		t.Fatalf("a connecting session asks for its next frame after %v, %v; want the next display frame", delay, ok)
 	}
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
 	state.Wake()
@@ -823,5 +910,42 @@ func TestEscapeOutsideThePanelStillClosesIt(t *testing.T) {
 	}
 	if session.files != nil {
 		t.Fatal("Escape outside the panel did not close it")
+	}
+}
+
+// The system's "one screen at a time" wheel setting asks for a screen of what
+// the wheel is over. A terminal shows its own rows, not the window's: one notch
+// moves most of the visible screen and keeps its edge rows in view, so a reader
+// does not lose their place.
+func TestTheWheelPageScrollsOneScreenOfTheTerminal(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	var output strings.Builder
+	for line := 1; line <= 300; line++ {
+		output.WriteString("line ")
+		output.WriteString(strings.Repeat("x", line%7))
+		output.WriteString("\r\n")
+	}
+	shell.say(output.String())
+	state.Wake()
+	t0 := state.sessions[0].term
+	size := gfx.Size{Width: 1000, Height: 700}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	_, rows := t0.screen.Size()
+	if t0.screen.Scrollback() < rows*2 {
+		t.Fatalf("scrollback = %d, need two screens of %d", t0.screen.Scrollback(), rows)
+	}
+	// The platform reports a page as a screen of the window; the terminal moves a
+	// screen of its own rows, which is what a user sees in the pane.
+	result := state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: -float32(size.Height), Pages: -1, Viewport: size})
+	if !result.Handled || !result.Repaint {
+		t.Fatalf("page scroll: %+v", result)
+	}
+	if got := t0.screen.ViewOffset(); got >= rows || got < rows/2 {
+		t.Fatalf("one page notch showed offset %d, want most of a screen of %d rows with an overlap", got, rows)
+	}
+	state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: float32(size.Height), Pages: 1, Viewport: size})
+	if got := t0.screen.ViewOffset(); got != 0 {
+		t.Fatalf("a page notch down left offset %d, want the bottom", got)
 	}
 }

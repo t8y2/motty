@@ -8,10 +8,10 @@ import (
 
 // keysSectionUI is what the keychain page's declaration leaves for its paint.
 type keysSectionUI struct {
-	empty, addButton, removeButton, passphraseButton, certificateButton, copyButton, copyPrivateButton, editButton, exportButton ui.Box
-	copyWidth, copyPrivateWidth, editWidth, exportWidth, passphraseWidth, certificateWidth, removeWidth, addWidth                float32
-	copyIcon, copyPrivateIcon, editIcon, exportIcon, passphraseIcon, certificateIcon, removeIcon, addIcon                        uint8
-	condensed                                                                                                                    bool
+	empty, addButton, removeButton, editButton, moreButton ui.Box
+	removeWidth, editWidth, moreWidth, addWidth            float32
+	removeIcon, editIcon, moreIcon, addIcon                uint8
+	condensed                                              bool
 	// draw is the page hook that paints the empty state and the Add Key menu. It
 	// is kept so a paint does not build a closure for the hook.
 	draw func(*ui.DrawContext)
@@ -21,6 +21,10 @@ type keysSectionUI struct {
 // header, its open/empty body and its footer. The buttons, the table and the
 // empty state's icon are painted into the slots it leaves.
 func (state *State) declareKeysWorkspace(c ui.C) {
+	if state.keychainTab == keychainIdentities {
+		state.declareCredentialsWorkspace(c)
+		return
+	}
 	canvas := c.Canvas()
 	pal, messages := state.pal, state.messages
 	bounds := state.catalogSectionBounds()
@@ -30,17 +34,14 @@ func (state *State) declareKeysWorkspace(c ui.C) {
 		titleLeast = float32(220)
 		gap        = float32(10)
 	)
-	labeled := toolbarButtonWidth(canvas, messages.KeyCopyPublic, true) + gap + toolbarButtonWidth(canvas, messages.KeyCopyPrivate, true) + gap + toolbarButtonWidth(canvas, messages.KeyEdit, true) + gap + toolbarButtonWidth(canvas, messages.KeyExport, true) + gap + toolbarButtonWidth(canvas, messages.KeySavePassphrase, true) + gap + toolbarButtonWidth(canvas, messages.KeyCertificate, true) + gap + toolbarButtonWidth(canvas, messages.KeyRemove, false) + gap + toolbarButtonWidth(canvas, messages.KeyAdd, true) + gap + titleLeast
+	labeled := toolbarButtonWidth(canvas, messages.KeyEdit, true) + gap + toolbarButtonWidth(canvas, messages.KeyRemove, false) + gap + toolbarIconButton + gap + toolbarButtonWidth(canvas, messages.KeyAdd, true) + gap + titleLeast
 	condensed := labeled > bounds.Width-36
-	copyWidth, copyIcon := toolbarButtonLayout(canvas, messages.KeyCopyPublic, iconCopy, iconCopy, condensed)
-	copyPrivateWidth, copyPrivateIcon := toolbarButtonLayout(canvas, messages.KeyCopyPrivate, iconCopy, iconCopy, condensed)
 	editWidth, editIcon := toolbarButtonLayout(canvas, messages.KeyEdit, iconPencil, iconPencil, condensed)
-	exportWidth, exportIcon := toolbarButtonLayout(canvas, messages.KeyExport, iconDownload, iconDownload, condensed)
-	passphraseWidth, passphraseIcon := toolbarButtonLayout(canvas, messages.KeySavePassphrase, iconLock, iconLock, condensed)
-	certificateWidth, certificateIcon := toolbarButtonLayout(canvas, messages.KeyCertificate, iconCircleCheck, iconCircleCheck, condensed)
 	removeWidth, removeIcon := toolbarButtonLayout(canvas, messages.KeyRemove, 0, iconTrash, condensed)
+	// More is always its icon: its label is the tooltip.
+	moreWidth, moreIcon := toolbarIconButton, iconEllipsis
 	addWidth, addIcon := toolbarButtonLayout(canvas, messages.KeyAdd, iconPlus, iconPlus, condensed)
-	titleRoom := max(bounds.Width-36-copyWidth-gap-copyPrivateWidth-gap-editWidth-gap-exportWidth-gap-passphraseWidth-gap-certificateWidth-gap-removeWidth-gap-addWidth, 0)
+	titleRoom := max(bounds.Width-36-editWidth-gap-removeWidth-gap-moreWidth-gap-addWidth, 0)
 	statusColor, statusValue := pal.muted, ""
 	selected, hasSelection := state.identityByID(state.selectedIdentityID)
 	if hasSelection {
@@ -52,18 +53,13 @@ func (state *State) declareKeysWorkspace(c ui.C) {
 			statusColor, statusValue = pal.danger, selected.Error
 		}
 	}
-	selectedEncrypted := hasSelection && selected.Encrypted && !selected.SecurityKey
-	// A security key keeps its private half in the device: there is none to copy,
-	// and its file is a handle the agent resolves, not a key to rewrite.
-	canCopy := hasSelection && selected.Error == ""
-	canCopyPrivate := canCopy && !selected.SecurityKey
-	canEdit := canCopyPrivate && selected.Stored
-	canCertify := canCopy && selected.Stored
+	canEdit := state.keyCan(keyActionEdit)
+	moreEnabled := hasSelection
 	view := &state.sectionBodies.keys
 	draw := view.draw
 	*view = keysSectionUI{
-		copyWidth: copyWidth, copyPrivateWidth: copyPrivateWidth, editWidth: editWidth, exportWidth: exportWidth, passphraseWidth: passphraseWidth, certificateWidth: certificateWidth, removeWidth: removeWidth, addWidth: addWidth,
-		copyIcon: copyIcon, copyPrivateIcon: copyPrivateIcon, editIcon: editIcon, exportIcon: exportIcon, passphraseIcon: passphraseIcon, certificateIcon: certificateIcon, removeIcon: removeIcon, addIcon: addIcon,
+		editWidth: editWidth, removeWidth: removeWidth, moreWidth: moreWidth, addWidth: addWidth,
+		editIcon: editIcon, removeIcon: removeIcon, moreIcon: moreIcon, addIcon: addIcon,
 		condensed: condensed,
 	}
 	if draw == nil {
@@ -74,18 +70,17 @@ func (state *State) declareKeysWorkspace(c ui.C) {
 	body.Children(func() {
 		ui.Row(c).Children(func() {
 			ui.Column(c).Grow(1).PadSides(3, 0, 0, 0).Children(func() {
-				ui.Text(c, messages.KeyTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Width(min(bounds.Width*0.45, titleRoom)).Ellipsis()
-				ui.Paragraph(c, messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom))
+				state.declareKeychainTabs(c)
+				ui.Paragraph(c, messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
 			})
-			view.copyButton = state.declareButtonSized(c, hitKeysCopyPublic, messages.KeyCopyPublic, copyIcon, false, false, canCopy, toolbarFont, condensed).Size(copyWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.copyPrivateButton = state.declareButtonSized(c, hitKeysCopyPrivate, messages.KeyCopyPrivate, copyPrivateIcon, false, false, canCopyPrivate, toolbarFont, condensed).Size(copyPrivateWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
 			view.editButton = state.declareButtonSized(c, hitKeysEdit, messages.KeyEdit, editIcon, false, false, canEdit, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.exportButton = state.declareButtonSized(c, hitKeysExport, messages.KeyExport, exportIcon, false, false, canCopy, toolbarFont, condensed).Size(exportWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.passphraseButton = state.declareButtonSized(c, hitKeysPassphrase, messages.KeySavePassphrase, passphraseIcon, false, false, selectedEncrypted, toolbarFont, condensed).Size(passphraseWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
-			view.certificateButton = state.declareButtonSized(c, hitKeysCertificate, messages.KeyCertificate, certificateIcon, false, false, canCertify, toolbarFont, condensed).Size(certificateWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
 			view.removeButton = state.declareButtonSized(c, hitKeysRemove, messages.KeyRemove, removeIcon, false, false, state.selectedIdentityID != 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
+			view.moreButton = state.declareButtonSized(c, hitKeysMore, messages.KeyMore, moreIcon, false, false, moreEnabled, toolbarFont, true).Size(moreWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
 			view.addButton = state.declareButtonSized(c, hitKeysAdd, messages.KeyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight).Shrink(0)
 			state.declareKeysMenu(c, view.addButton)
+			state.declareKeysMoreMenu(c, view.moreButton)
+			state.declareKeysRowMenu(c)
+			state.openKeysRowMenuOn(c.Canvas())
 		})
 		if len(state.identities) == 0 {
 			view.empty = state.reserveEmptyPage(c, bounds, messages.KeyEmpty, messages.KeyEmptySub, messages.KeyAdd, hitKeysAdd, iconKey, true)
@@ -150,4 +145,122 @@ func (state *State) declareKeysMenu(c ui.C, anchor ui.Box) {
 			}
 		}
 	})
+}
+
+// keyAction is something the Keychain page can do with the selected key.
+type keyAction uint8
+
+const (
+	keyActionCopyPublic keyAction = iota
+	keyActionCopyPrivate
+	keyActionEdit
+	keyActionExport
+	keyActionDeploy
+	keyActionPassphrase
+	keyActionCertificate
+)
+
+// keyCan says whether an action applies to the selected key. It is the one place
+// the toolbar, the More menu and a row's menu take their disabled rows from.
+func (state *State) keyCan(action keyAction) bool {
+	selected, ok := state.identityByID(state.selectedIdentityID)
+	if !ok {
+		return false
+	}
+	usable := selected.Error == ""
+	switch action {
+	case keyActionCopyPublic, keyActionExport:
+		return usable
+	case keyActionCopyPrivate:
+		// A security key keeps its private half in the device: there is none to copy.
+		return usable && !selected.SecurityKey
+	case keyActionEdit:
+		// Only a key Motty keeps is Motty's to rewrite.
+		return usable && !selected.SecurityKey && selected.Stored
+	case keyActionDeploy:
+		return usableDeployIdentity(selected)
+	case keyActionPassphrase:
+		return selected.Encrypted && !selected.SecurityKey
+	case keyActionCertificate:
+		return usable && selected.Stored
+	}
+	return false
+}
+
+// keyActionRows is what a key's More menu and its row's menu offer: handing the
+// key over, then what is kept with it. Edit and Remove are on the toolbar, and a
+// row's menu adds them in front.
+func (state *State) keyActionRows(rows *menuRows, withToolbarActions bool) {
+	m := state.messages
+	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
+	if withToolbarActions {
+		rows.add(components.ContextMenuItem{ID: hitKeysEdit, Label: m.KeyEdit, Icon: icon(iconPencil), Disabled: !state.keyCan(keyActionEdit)})
+		rows.separate()
+	}
+	rows.add(components.ContextMenuItem{ID: hitKeysCopyPublic, Label: m.KeyCopyPublic, Icon: icon(iconCopy), Disabled: !state.keyCan(keyActionCopyPublic)})
+	rows.add(components.ContextMenuItem{ID: hitKeysCopyPrivate, Label: m.KeyCopyPrivate, Icon: icon(iconCopy), Disabled: !state.keyCan(keyActionCopyPrivate)})
+	rows.add(components.ContextMenuItem{ID: hitKeysExport, Label: m.KeyExport, Icon: icon(iconDownload), Disabled: !state.keyCan(keyActionExport)})
+	rows.add(components.ContextMenuItem{ID: hitKeysDeploy, Label: m.KeyDeploy, Icon: icon(iconUpload), Disabled: !state.keyCan(keyActionDeploy)})
+	rows.separate()
+	rows.add(components.ContextMenuItem{ID: hitKeysPassphrase, Label: m.KeySavePassphrase, Icon: icon(iconLock), Disabled: !state.keyCan(keyActionPassphrase)})
+	rows.add(components.ContextMenuItem{ID: hitKeysCertificate, Label: m.KeyCertificate, Icon: icon(iconCircleCheck), Disabled: !state.keyCan(keyActionCertificate)})
+	if withToolbarActions {
+		rows.separate()
+		rows.add(components.ContextMenuItem{ID: hitKeysRemove, Label: m.KeyRemove, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
+	}
+}
+
+// declareKeysMoreMenu declares the menu under the toolbar's More button.
+func (state *State) declareKeysMoreMenu(c ui.C, anchor ui.Box) {
+	if !state.keysMore {
+		return
+	}
+	if _, ok := state.identityByID(state.selectedIdentityID); !ok || state.modal != modalNone {
+		state.keysMore = false
+		return
+	}
+	var rows menuRows
+	state.keyActionRows(&rows, false)
+	state.declareMenuOn(c, &state.keysMore, anchor, &rows, state.chooseKeysMenu)
+}
+
+// openKeysRowMenuOn is called while painting a key's row: when this paint is the
+// event pass of a secondary press on it, the key is selected and its menu opens
+// there.
+func (state *State) openKeysRowMenuOn(canvas *gfx.Canvas) {
+	index, event, ok := canvas.PointerIn(hitKeyRowList)
+	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary || state.modal != modalNone || state.activeSection != sectionKeys {
+		return
+	}
+	if index < 0 || index >= len(state.identities) {
+		return
+	}
+	state.selectIdentity(state.identities[index].ID)
+	state.keysMenu, state.keysMore = false, false
+	state.keysRowMenu, state.keysRowMenuAt = true, gfx.Point{X: event.X, Y: event.Y}
+	canvas.Consume()
+}
+
+// declareKeysRowMenu declares the menu of the row a right click opened.
+func (state *State) declareKeysRowMenu(c ui.C) {
+	if !state.keysRowMenu {
+		return
+	}
+	if _, ok := state.identityByID(state.selectedIdentityID); !ok || state.modal != modalNone || state.activeSection != sectionKeys || state.keychainTab != keychainKeys {
+		state.keysRowMenu = false
+		return
+	}
+	var rows menuRows
+	state.keyActionRows(&rows, true)
+	state.declareRowsMenu(c, &state.keysRowMenu, state.keysRowMenuAt, hitKeysMenuDismiss, &rows, state.chooseKeysMenu)
+}
+
+// chooseKeysMenu runs a choice of the More menu or a row's menu, which closed
+// with it. The choices are the toolbar's own identities.
+func (state *State) chooseKeysMenu(id gfx.ID) {
+	if id == hitKeysDeploy {
+		state.openHostKeyDeployment()
+		return
+	}
+	state.clickKeys(id)
 }

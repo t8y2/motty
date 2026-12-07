@@ -149,18 +149,12 @@ func (state *State) restoreCredentials(saved savedState) {
 var credentialHits = tree.Feature("credentials")
 
 var (
-	hitSettingsCredentialAdd = tree.ID(credentialHits, "settings-credential-add")
-	hitCredentialName        = tree.ID(credentialHits, "credential-name")
-	hitCredentialUser        = tree.ID(credentialHits, "credential-user")
-	hitCredentialPassword    = tree.ID(credentialHits, "credential-password")
-	hitCredentialSubmit      = tree.ID(credentialHits, "credential-submit")
-	hitCredentialCancel      = tree.ID(credentialHits, "credential-cancel")
-	hitCredentialClose       = tree.ID(credentialHits, "credential-close")
-)
-
-var (
-	hitCredentialEditList   = tree.Sub(credentialHits, tree.Name("credential-edit"))   // + credential index
-	hitCredentialDeleteList = tree.Sub(credentialHits, tree.Name("credential-delete")) // + credential index
+	hitCredentialName     = tree.ID(credentialHits, "credential-name")
+	hitCredentialUser     = tree.ID(credentialHits, "credential-user")
+	hitCredentialPassword = tree.ID(credentialHits, "credential-password")
+	hitCredentialSubmit   = tree.ID(credentialHits, "credential-submit")
+	hitCredentialCancel   = tree.ID(credentialHits, "credential-cancel")
+	hitCredentialClose    = tree.ID(credentialHits, "credential-close")
 )
 
 // credentialUI is the dialog that adds or edits a shared password.
@@ -385,43 +379,6 @@ func (state *State) credentialField(c ui.C, id gfx.ID, field *ui.Field, title, p
 	})
 }
 
-func (state *State) paintCredentialSettings(page *settingsPage) {
-	m := state.messages.Credentials
-	page.group(m.Group, func() {
-		for index, entry := range state.credentials {
-			uses := m.UsedByNone
-			if count := state.credentialUses(entry.ID); count > 0 {
-				uses = fmt.Sprintf(m.UsedByFmt, count)
-			}
-			if entry.User != "" {
-				uses = entry.User + " · " + uses
-			}
-			page.actionRow(entry.Name, uses, false,
-				components.ButtonAction{ID: hitCredentialEditList.At(index), Label: m.Edit, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitCredentialDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
-		}
-		page.actionRow(m.Row, m.RowDescription, len(state.credentials) >= maxCredentials,
-			components.ButtonAction{ID: hitSettingsCredentialAdd, Label: m.Add, Variant: components.ButtonOutline})
-	})
-}
-
-// clickCredentialSettings handles the Settings group's buttons.
-func (state *State) clickCredentialSettings(id gfx.ID) bool {
-	switch {
-	case id == hitSettingsCredentialAdd:
-		state.openCredentialDialog("")
-	case id.Scope() == hitCredentialEditList:
-		if index := item(id); index >= 0 && index < len(state.credentials) {
-			state.openCredentialDialog(state.credentials[index].ID)
-		}
-	case id.Scope() == hitCredentialDeleteList:
-		state.askDeleteCredential(item(id))
-	default:
-		return false
-	}
-	return true
-}
-
 // ---------------------------------------------------------------------------
 // The host form's choice
 
@@ -464,13 +421,18 @@ func (state *State) hostTakesCredential() bool {
 // field is empty, so the user sees the login the host will sign in as. Otherwise
 // it is the hint the field would show anyway.
 func (state *State) hostUserHint(hint string) string {
-	if !state.hostTakesCredential() {
-		return hint
-	}
-	if entry, _ := state.credentialByID(state.editor.credential); entry.User != "" {
-		return entry.User
+	if username := state.hostCredentialUsername(); username != "" {
+		return username
 	}
 	return hint
+}
+
+func (state *State) hostCredentialUsername() string {
+	if !state.hostOffersCredential() {
+		return ""
+	}
+	entry, _ := state.credentialByID(state.editor.credential)
+	return entry.User
 }
 
 // paintHostPasswordWithCredential is the password field of a form that has
@@ -571,20 +533,44 @@ func (state *State) clickHostCredential(id gfx.ID) bool {
 	return true
 }
 
-// hostSystemUserHint is the hint of a login field whose empty value signs in as
-// the system account: it names that account instead of leaving the user to guess
-// what an empty field means. It is built again only when the language changes,
-// because it is asked for on every painted frame.
-func (state *State) hostSystemUserHint() string {
-	m := state.messages
-	if state.hostCatalog.systemUser == "" {
-		return m.FieldUserPlaceholder
+// newSSHHostDefaultUser supplies the fallback for a new SSH host's empty
+// username field. A username from its password credential takes precedence.
+func (state *State) newSSHHostDefaultUser() string {
+	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH || state.defaultSSHUsername == "" {
+		return ""
 	}
-	if cache := &state.systemUserHint; cache.format != m.FieldUserDefaultFmt || cache.user != state.hostCatalog.systemUser {
-		*cache = systemUserHintCache{format: m.FieldUserDefaultFmt, user: state.hostCatalog.systemUser}
-		cache.text = fmt.Sprintf(cache.format, cache.user)
+	if state.hostCredentialUsername() != "" {
+		return ""
 	}
-	return state.systemUserHint.text
+	return state.defaultSSHUsername
 }
 
-type systemUserHintCache struct{ format, user, text string }
+func (state *State) hostSSHUserHint() string {
+	if username := state.hostCredentialUsername(); username != "" {
+		return username
+	}
+	if state.hostDialogMode == hostDialogAdd && state.defaultSSHUsername != "" {
+		return state.hostDefaultUserHint(state.defaultSSHUsername)
+	}
+	return state.hostSystemUserHint()
+}
+
+func (state *State) hostSystemUserHint() string {
+	return state.hostDefaultUserHint(state.hostCatalog.systemUser)
+}
+
+// hostDefaultUserHint names the account an empty login field will use. Reuse
+// the formatted hint until the account or language changes.
+func (state *State) hostDefaultUserHint(username string) string {
+	m := state.messages
+	if username == "" {
+		return m.FieldUserPlaceholder
+	}
+	if cache := &state.hostLoginHint; cache.format != m.FieldUserDefaultFmt || cache.user != username {
+		*cache = hostDefaultUserHintCache{format: m.FieldUserDefaultFmt, user: username}
+		cache.text = fmt.Sprintf(cache.format, cache.user)
+	}
+	return state.hostLoginHint.text
+}
+
+type hostDefaultUserHintCache struct{ format, user, text string }

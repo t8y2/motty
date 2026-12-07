@@ -32,7 +32,7 @@ func TestWin32GitBashCompletionThroughConPTY(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.options.Invalidate = func() {}
 	state.localShell = bash
-	state.Click(hitLocalTerminal)
+	state.Click(hitHostsLocalTerminal)
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.term == nil || session.term.shell == nil {
 		t.Fatal("Git Bash did not start")
@@ -86,6 +86,30 @@ func TestWin32InputModeSendsTheConsolePacket(t *testing.T) {
 	hit := terminalHit(state, 0)
 	if input := state.TerminalInput(app.TextInputContext{ID: hit, Terminal: true}); input == nil || !input.KeyReleases {
 		t.Fatalf("terminal input does not ask for raw keys: %+v", input)
+	}
+}
+
+func TestWin32InputModeSendsHomeAndEndWithoutConsoleIdentity(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[?9001h")
+	state.Wake()
+	shell.input = nil
+
+	for _, test := range []struct {
+		name string
+		key  gfx.Key
+		want string
+	}{
+		{"home", gfx.KeyHome, "\x1b[36;71;0;1;0;1_"},
+		{"end", gfx.KeyEnd, "\x1b[35;79;0;1;0;1_"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key(state, 0, gfx.KeyEvent{Key: test.key})
+			if got := string(shell.input); got != test.want {
+				t.Fatalf("packet = %q, want %q", got, test.want)
+			}
+			shell.input = nil
+		})
 	}
 }
 
@@ -234,7 +258,7 @@ func TestWin32InputTypingAndCompletion(t *testing.T) {
 		t.Fatalf("ghost2 = %q, %v; want %q, true", ghost2, ghostOk2, "heckout main")
 	}
 
-	// Catalog static ghost without history
+	// The catalog never draws a ghost, with Win32Input on or not (#320)
 	h2 := ghostWorld(t) // empty history
 	catalog, err := completion.Builtin()
 	if err != nil {
@@ -255,8 +279,8 @@ func TestWin32InputTypingAndCompletion(t *testing.T) {
 		h2.state.Wake()
 	}
 	ghostStatic, okStatic := h2.ghost()
-	if !okStatic || ghostStatic != "s" {
-		t.Fatalf("staticGhost with Win32Input on = %q, %v; want %q, true", ghostStatic, okStatic, "s")
+	if okStatic {
+		t.Fatalf("catalog ghost with Win32Input on = %q; want none", ghostStatic)
 	}
 }
 

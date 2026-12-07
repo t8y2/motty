@@ -20,11 +20,15 @@ func TestSharedTerminalToolbarStaysAtWorkspaceOuterEdge(t *testing.T) {
 			state, _ := monitorFixture(t)
 			session := &state.sessions[0]
 			state.terminalToolbarPosition = position
+			// The Files tools stand in the top bar by default; this test is of the rail.
+			state.moveToolbarDockTool(hitSFTPOpen, state.railToolbarDockZoneFor(toolbarTerminal, "files"), gfx.ID{}, false)
 			id := state.deck.ActiveWorkspace()
 			context, _ := state.deck.Context(id)
 			context.MonitorOpen = true
 			context.MonitorWidth = 320
-			context.MonitorLeft = position == terminalToolbarLeft
+			// The monitor is docked beside the rail that stands at the outer edge
+			// on its side, to check that it keeps clear of the rail.
+			setPanelSide(t, state, sidePanelMonitor, position == terminalToolbarLeft)
 			context.Open = false
 			if err := state.deck.SetContext(id, context); err != nil {
 				t.Fatal(err)
@@ -430,13 +434,17 @@ func TestSplitScrollbarUsesPaintedPaneCoordinates(t *testing.T) {
 	geometry := state.terminalScrollGeometry(session, state.layoutForSession(session.ID).area)
 	x := bar.Bounds.X + bar.Bounds.Width/2
 	grab := geometry.VerticalThumb.Y + geometry.VerticalThumb.Height/2
-	result := state.Pointer(gfx.PointerEvent{
+	barID := terminalControlParts(session.ID).At(terminalPartScrollbar)
+	event := gfx.PointerEvent{
 		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
-		Target: terminalControlParts(session.ID).At(terminalPartScrollbar),
-		X:      x, Y: grab, Viewport: size,
+		Target: barID, X: x, Y: grab, Viewport: size,
+	}
+	canvas.DeliverPointer(event, size, func(c *gfx.Canvas, paintSize gfx.Size) {
+		c.SetInteraction(gfx.ID{}, barID, gfx.ID{}, false)
+		state.Paint(c, paintSize)
 	})
-	if !result.Handled || !session.term.barDragging {
-		t.Fatalf("scrollbar press=%+v dragging=%v", result, session.term.barDragging)
+	if !session.term.scrollDrag.Dragging() {
+		t.Fatal("a press on the thumb did not start the scrollbar drag")
 	}
 }
 
@@ -551,8 +559,10 @@ func TestSharedToolbarAndPanelsStayInTheirOuterBands(t *testing.T) {
 			state.ai.panelWidth = 280
 			workspace := state.deck.ActiveWorkspace()
 			context, _ := state.deck.Context(workspace)
-			context.Kind, context.Open, context.Side = layoutcore.ContextSFTP, true, layoutcore.ContextRight
-			context.MonitorOpen, context.MonitorLeft = true, position == terminalToolbarLeft
+			context.Kind, context.Open = layoutcore.ContextSFTP, true
+			context.MonitorOpen = true
+			setPanelSide(t, state, sidePanelFiles, false)
+			setPanelSide(t, state, sidePanelMonitor, position == terminalToolbarLeft)
 			if err := state.deck.SetContext(workspace, context); err != nil {
 				t.Fatal(err)
 			}

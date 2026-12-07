@@ -17,7 +17,8 @@ Removed: `client/`, `display/`, `util/ppm.go`, and the protocol packages
 serial, parallel, smartcard, USB and camera redirection), with the options and
 code in `client.go` that used them, and `Dump*` debugging functions that wrote
 files. Audio output came back as a new `protocol/rdpsnd` package (PCM only)
-after the copy was taken; see `docs/remote-desktop.md`.
+and microphone input as a new `protocol/audin` package (PCM only) after the
+copy was taken; see `docs/remote-desktop.md`.
 
 Changed:
 
@@ -80,11 +81,7 @@ Changed:
   repeat a held key: `SendKeyboard` and `SendUnicode` take a `repeat` argument
   and a repeat press carries `KBD_FLAGS_DOWN` (`0x4000`), the flag FreeRDP and
   mstsc set on a key the server already has down.
-* The heartbeat pauses while output is suppressed and starts a fresh window on
-  resume. A hidden tab tells the server to stop sending picture updates, so the
-  expected silence was being read as a dead link and ended the connection about
-  ten seconds after switching away; the keepalive is skipped meanwhile because
-  a suppressed server must not answer it.
+* Removed the upstream `RefreshRect` heartbeat and 10-second silence timeout (`HeartbeatTimeout` / `ErrHeartbeatTimeout`); idle RDP links rely on transport-level TCP keepalives so silent desktops and gateway portals are not disconnected. `SetOutputSuppressed` asks the server to pause updates while a tab is hidden and requests a full repaint when active again.
 * A 32bpp pointer's alpha channel decides transparency, with the AND mask able
   only to hide a pixel; 32bpp data with no alpha at all still falls back to the
   masks. A server that omits the AND mask entirely (`lengthAndMask = 0`) leaves
@@ -125,3 +122,14 @@ Changed:
 * `disp.Handler.Resize` and `ResizeMulti` compute physical monitor dimensions at
   96 DPI (100% scale) instead of 75 DPI, matching `ResizeWithDPI` and the
   `TS_UD_CS_CORE` handshake calculation (rounded to the nearest millimeter).
+* `Client.ResizeMulti` sizes the desktop as the box around the monitors, so a
+  monitor left of or above the primary one (which is at the origin) counts,
+  refuses more monitors than the server's display control capabilities allow
+  (`MaxMonitors`), takes `displayMu` as `ResizeDisplay` does, and keeps the
+  primary monitor's scale as the session's.
+* Uncompressed legacy bitmaps (bitmap updates, Cache Bitmap Rev1/Rev2) are taken
+  as bottom-up, the order the wire carries them in (MS-RDPBCGR 2.2.9.1.1.3.1.2.2)
+  and the framebuffer and cache keep. Upstream flipped them as if top-down, so
+  every tile a server sent uncompressed was drawn upside down. Servers do that
+  for 64x64 tiles run-length coding cannot shrink, such as a remote desktop shown
+  inside the session (issue #1932).

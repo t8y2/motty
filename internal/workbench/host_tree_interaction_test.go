@@ -63,6 +63,72 @@ func TestHostListArrowsAndEnterUseTheTreeRows(t *testing.T) {
 	}
 }
 
+func TestF2EditsTheFocusedHostRow(t *testing.T) {
+	for _, view := range []string{"list", "cards", "session manager", "new tab"} {
+		t.Run(view, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			var target gfx.ID
+			switch view {
+			case "list":
+				canvas, _ := paintAt(state, panelWide)
+				row, ok := hostListHostHit(canvas, state, state.hosts[1].ID)
+				if !ok {
+					t.Fatal("the second host is not visible")
+				}
+				target = row.ID
+			case "cards":
+				state.hostView = hostViewGrid
+				canvas, _ := paintAt(state, panelWide)
+				target = hitHostList.At(int(state.hosts[1].ID))
+				if _, ok := hitByID(canvas, target); !ok {
+					t.Fatal("the second card is not visible")
+				}
+			case "session manager":
+				state = hostsPanelFixture(t)
+				index, ok := hostsPanelRowOf(state, "beta")
+				if !ok {
+					t.Fatal("beta is not in the session manager")
+				}
+				target = state.hostsPanel.tree.RowID(index)
+			case "new tab":
+				openEmptyTab(state)
+				canvas, _ := paintAt(state, panelWide)
+				target = hitNewTabHostList.At(1)
+				if _, ok := hitByID(canvas, target); !ok {
+					t.Fatal("the second saved host is not visible on the new tab")
+				}
+			}
+			want := state.hosts[1].ID
+			state.selectedHostID = state.hosts[0].ID
+			state.toggleHostSelection(state.hosts[0].ID)
+			state.toggleHostSelection(want)
+			windowKeyRoutes(state, gfx.KeyEvent{Key: gfx.KeyF2, Target: target})
+			if state.modal != modalNone {
+				t.Fatal("F2 opened an editor for a multiple selection")
+			}
+			state.toggleHostSelection(want)
+			for _, event := range []gfx.KeyEvent{
+				{Key: gfx.KeyF2, Target: target, Modifiers: gfx.ModifierShift},
+				{Key: gfx.KeyF2, Target: target, Repeat: true},
+				{Key: gfx.KeyF2, Target: target, Release: true},
+			} {
+				windowKeyRoutes(state, event)
+				if state.modal != modalNone {
+					t.Fatalf("unexpected editor for %+v", event)
+				}
+			}
+			result := windowKeyRoutes(state, gfx.KeyEvent{Key: gfx.KeyF2, Target: target})
+			if !result.Handled || state.modal != modalNewHost || state.hostDialogMode != hostDialogEdit || state.hostDialogID != want {
+				t.Fatalf("F2 handled %v, modal %v, edited host %d, want %d", result.Handled, state.modal, state.hostDialogID, want)
+			}
+			canvas, _ := paintAt(state, panelWide)
+			if canvas.InitialFocus() != hitDialogLabel || state.editor.label.String() != state.hosts[1].Label {
+				t.Fatal("the edit dialog did not focus the chosen host's label")
+			}
+		})
+	}
+}
+
 // clickRow delivers a click on a page-named row the way the runtime does: the
 // paint runs as the click's event pass, and what it deferred runs after it.
 func clickRow(state *State, size gfx.Size, id gfx.ID) {

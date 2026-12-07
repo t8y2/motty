@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,6 +151,9 @@ func fileDesktopState(t *testing.T, remote desktop.Session, clipboard bool, opti
 	}
 	if options.SetClipboardFiles != nil {
 		state.options.SetClipboardFiles = options.SetClipboardFiles
+	}
+	if options.SetClipboardText != nil {
+		state.options.SetClipboardText = options.SetClipboardText
 	}
 	if options.SetClipboardFilePromises != nil {
 		state.options.SetClipboardFilePromises = options.SetClipboardFilePromises
@@ -665,6 +669,16 @@ type promisingDesktop struct {
 	reads     []promiseRead
 	released  []uint64
 	downloads []uint64
+	text      string
+	hasText   bool
+}
+
+func (s *promisingDesktop) RemoteClipboard() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text, ok := s.text, s.hasText
+	s.hasText = false
+	return text, ok
 }
 
 type promiseRead struct {
@@ -893,5 +907,142 @@ func TestADescriptorTreeTheClipboardCannotTakeIsRefused(t *testing.T) {
 	kids, err := promises[0].List()
 	if err != nil || len(kids) != 1 || kids[0].Name != "inner.txt" {
 		t.Fatalf("the folder's children are %+v, %v", kids, err)
+	}
+}
+
+// receiveOnlyState is a desktop session on a computer whose clipboard cannot
+// hold promised files, so a remote copy is saved or waits to be received.
+func receiveOnlyState(t *testing.T, remote *promisingDesktop) (*State, *Session) {
+	t.Helper()
+	return fileDesktopState(t, remote, true, Options{
+		SetClipboardText:      func(string) error { return nil },
+		ClipboardFilePromises: func() bool { return false },
+		SetClipboardFilePromises: func([]app.FilePromise, func()) error {
+			t.Error("a promise was made on a clipboard that cannot hold one")
+			return nil
+		},
+	})
+}
+
+// TestSmallRemoteFilesAreSavedAtOnce keeps the copy-then-paste the user does for
+// a few small files unchanged where a paste cannot read the content later.
+func TestSmallRemoteFilesAreSavedAtOnce(t *testing.T) {
+	remote := newPromisingDesktop()
+	remote.list = desktop.ClipboardFileList{Version: 5, Files: []desktop.FileListing{
+		{Name: "a.txt", Size: autoReceiveBytes / 2},
+		{Name: "folder", Dir: true},
+		{Name: `folder.txt`, Size: autoReceiveBytes / 2},
+	}}
+	remote.hasList = true
+	state, session := receiveOnlyState(t, remote)
+	state.pumpDesktop(session)
+	if got := remote.downloadedVersions(); len(got) != 1 || got[0] != 5 {
+		t.Fatalf("downloaded %v, want the list at once", got)
+	}
+	if session.desk.pendingRemoteFiles() {
+		t.Fatal("a small selection waits for an answer")
+	}
+}
+
+// TestLargeRemoteFilesWaitUntilReceived is the point of the card: copying a
+// large selection in the remote session transfers nothing until the user says
+// to receive it, and the answer saves exactly the list that was offered.
+func TestLargeRemoteFilesWaitUntilReceived(t *testing.T) {
+	remote := newPromisingDesktop()
+	remote.list = desktop.ClipboardFileList{Version: 8, Files: []desktop.FileListing{{Name: "big.iso", Size: autoReceiveBytes + 1}}}
+	remote.hasList = true
+	state, session := receiveOnlyState(t, remote)
+	state.pumpDesktop(session)
+	if got := remote.downloadedVersions(); len(got) != 0 {
+		t.Fatalf("downloaded %v before the user asked", got)
+	}
+	if !session.desk.pendingRemoteFiles() {
+		t.Fatal("no card waits for the files")
+	}
+	state.pumpDesktop(session)
+	if got := remote.downloadedVersions(); len(got) != 0 {
+		t.Fatalf("downloaded %v by a later frame", got)
+	}
+	if !state.clickDesktopReceiveAccept(hitDesktopReceiveAcceptFor.At(int(session.ID))) {
+		t.Fatal("the receive button was not handled")
+	}
+	if got := remote.downloadedVersions(); len(got) != 1 || got[0] != 8 {
+		t.Fatalf("downloaded %v, want the offered list", got)
+	}
+	if session.desk.pendingRemoteFiles() {
+		t.Fatal("the card stays after the files were received")
+	}
+}
+
+// TestRemoteFilesOfUnknownSizeWait treats a server that does not say how large
+// its files are as large: saving them unasked could fill the disk.
+func TestRemoteFilesOfUnknownSizeWait(t *testing.T) {
+	remote := newPromisingDesktop()
+	remote.list = desktop.ClipboardFileList{Version: 2, Files: []desktop.FileListing{{Name: "a.bin", Size: -1}}}
+	remote.hasList = true
+	state, session := receiveOnlyState(t, remote)
+	state.pumpDesktop(session)
+	if len(remote.downloadedVersions()) != 0 || !session.desk.pendingRemoteFiles() {
+		t.Fatalf("downloaded %v, pending %v", remote.downloadedVersions(), session.desk.pendingRemoteFiles())
+	}
+}
+
+// TestLeavingRemoteFilesLetsTheServerGo covers both ways a waiting selection
+// ends without being received: the user dismisses the card, or the remote copies
+// something else. Either way nothing is saved and the server's data is let go.
+func TestLeavingRemoteFilesLetsTheServerGo(t *testing.T) {
+	large := desktop.ClipboardFileList{Version: 9, Files: []desktop.FileListing{{Name: "big.iso", Size: autoReceiveBytes + 1}}}
+	t.Run("dismissed", func(t *testing.T) {
+		remote := newPromisingDesktop()
+		remote.list, remote.hasList = large, true
+		state, session := receiveOnlyState(t, remote)
+		state.pumpDesktop(session)
+		state.clickDesktopReceiveCancel(hitDesktopReceiveCancelFor.At(int(session.ID)))
+		if got := remote.releasedVersions(); len(got) != 1 || got[0] != 9 {
+			t.Fatalf("released %v, want the offered list", got)
+		}
+		if session.desk.pendingRemoteFiles() || len(remote.downloadedVersions()) != 0 {
+			t.Fatal("a dismissed selection was kept or saved")
+		}
+	})
+	t.Run("replaced by text", func(t *testing.T) {
+		remote := newPromisingDesktop()
+		remote.list, remote.hasList = large, true
+		state, session := receiveOnlyState(t, remote)
+		state.pumpDesktop(session)
+		remote.mu.Lock()
+		remote.text, remote.hasText = "hello", true
+		remote.mu.Unlock()
+		state.pumpDesktop(session)
+		if got := remote.releasedVersions(); len(got) != 1 || got[0] != 9 {
+			t.Fatalf("released %v, want the offered list", got)
+		}
+		if session.desk.pendingRemoteFiles() {
+			t.Fatal("the card stays after the remote copied text")
+		}
+	})
+}
+
+// TestWaitingRemoteFilesShowACardWithTheAnswer makes sure the user can see what
+// the remote copied and has the button that saves it: the card is the only place
+// the question lives, since nothing else tells a Mac user the files did not move.
+func TestWaitingRemoteFilesShowACardWithTheAnswer(t *testing.T) {
+	remote := newPromisingDesktop()
+	remote.list = desktop.ClipboardFileList{Version: 1, Files: []desktop.FileListing{
+		{Name: "a.iso", Size: autoReceiveBytes * 4},
+		{Name: "b.iso", Size: autoReceiveBytes * 4},
+	}}
+	remote.hasList = true
+	state, session := receiveOnlyState(t, remote)
+	state.pumpDesktop(session)
+	_, texts := paintedTexts(state)
+	m := state.messages.Tools
+	want := fmt.Sprintf(m.DesktopFilesPendingFmt, 2, formatBytes(autoReceiveBytes*8))
+	if !contains(texts, want) || !contains(texts, m.DesktopFilesReceive) || !contains(texts, state.messages.Cancel) {
+		t.Fatalf("the card paints %q, want %q with the receive and cancel buttons", texts, want)
+	}
+	state.clickDesktopReceiveCancel(hitDesktopReceiveCancelFor.At(int(session.ID)))
+	if _, texts = paintedTexts(state); contains(texts, want) {
+		t.Fatal("the card stays after it was dismissed")
 	}
 }

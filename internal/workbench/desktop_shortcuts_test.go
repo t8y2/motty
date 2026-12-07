@@ -128,3 +128,63 @@ func TestAWindowThatCannotTakeTheShortcutsIsLeftAlone(t *testing.T) {
 		t.Fatalf("a window that refused was asked %d times", asked)
 	}
 }
+
+// Shortcut capture must update on toggleCapture and Paint without waiting for
+// an unrelated background Wake, so returning to an idle RDP tab or re-enabling
+// capture via Ctrl+Alt+G immediately recaptures system and global shortcuts.
+func TestShortcutCaptureSyncsOnToggleAndPaintWithoutWake(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.options.Invalidate = func() {}
+	state.connectionReconnect = reconnectOff
+	state.dialDesktop = func(context.Context, desktopRequest) (desktop.Session, error) {
+		return newFollowingDesktop(1600, 900, false), nil
+	}
+	var log shortcutLog
+	state.SetShortcutCapture(log.capture)
+	state.SetWindow(func() (gfx.Rect, bool) { return gfx.Rect{}, true }, func() bool { return true })
+
+	screen := newFrames(state, 1)
+	size := gfx.Size{Width: 1400, Height: 900}
+	screen.paint(size, 0)
+	eventCanvases[state] = &screen.canvas
+	addStreamHost(state, Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP})
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "the picture", func() bool { return session.desk != nil && session.desk.width > 0 })
+	screen.paint(size, 0)
+	if !log.held() {
+		t.Fatalf("a painted desktop did not take shortcuts without Wake: asked %v", log.asked)
+	}
+
+	state.toggleCapture(session.desk)
+	if log.held() {
+		t.Fatal("toggleCapture(release) did not release shortcuts immediately")
+	}
+	state.toggleCapture(session.desk)
+	if !log.held() {
+		t.Fatal("toggleCapture(capture) did not recapture shortcuts immediately")
+	}
+
+	state.activeSection = sectionSettings
+	screen.paint(size, 0)
+	if log.held() {
+		t.Fatal("switching to settings and painting did not release shortcuts without Wake")
+	}
+	state.activeSection = sectionTerminal
+	screen.paint(size, 0)
+	if !log.held() {
+		t.Fatal("returning to an idle desktop and painting did not recapture shortcuts without Wake")
+	}
+
+	state.modal = modalPassword
+	screen.paint(size, 0)
+	if log.held() {
+		t.Fatal("opening a modal and painting did not release shortcuts without Wake")
+	}
+	state.modal = modalNone
+	screen.paint(size, 0)
+	if !log.held() {
+		t.Fatal("closing a modal over an idle desktop and painting did not recapture shortcuts without Wake")
+	}
+}

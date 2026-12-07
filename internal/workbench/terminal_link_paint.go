@@ -15,8 +15,8 @@ func (state *State) paintTerminalLink(canvas *gfx.Canvas, terminal *terminal, ge
 	if !ok {
 		return
 	}
-	left := snap(geometry.left + float32(from)*state.cellWidth)
-	right := snap(geometry.left + float32(to)*state.cellWidth)
+	left := geometry.left + float32(from)*state.cellWidth
+	right := geometry.left + float32(to)*state.cellWidth
 	y := geometry.top + float32(row+1)*state.cellHeight - 1
 	canvas.Fill(gfx.Rect{X: left, Y: y, Width: right - left, Height: 1}, state.pal.text)
 }

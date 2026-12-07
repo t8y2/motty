@@ -294,7 +294,7 @@ func TestConfigureTCPKeepAlive(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			socket := &recordingTCPKeepAliveConn{}
-			if !configureTCPKeepAlive(socket, test.keepAlive) {
+			if !ConfigureTCPKeepAlive(socket, test.keepAlive) {
 				t.Fatal("TCP keepalive was not configured")
 			}
 			if socket.settings != test.want {

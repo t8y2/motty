@@ -352,7 +352,7 @@ func (state *State) clickSSHSync(id gfx.ID) {
 		}
 		state.syncSSHConfig(true)
 	case hitSettingsSSHSyncFile:
-		paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: m.FilePickerTitle})
+		paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: m.FilePickerTitle, ShowHiddenFiles: true})
 		if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 			return
 		}

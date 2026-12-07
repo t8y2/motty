@@ -4,18 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/text"
 
 	"motty/internal/otp"
+	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
 
-// One-time code secrets are kept in the saved-passwords vault, one per account,
-// as an otpauth:// address. The host dialog is where they are given and taken
-// away; the connection (vault_ui.go) answers the server's question with them.
+// One-time code secrets are kept in the saved-passwords vault, one per host,
+// as an otpauth:// address.
 
 // otpName is where the one-time code secret of a host is kept: under the host,
 // so that it follows the host wherever its address or login is edited.
@@ -26,7 +27,7 @@ func otpName(host Host) string { return hostSecretName(host.CatalogID, hostOTPPa
 func (state *State) prepareOTPState(host Host) {
 	editor, vaultFile := &state.editor, state.secrets.vault
 	editor.otpSaved, editor.otpRemove = false, false
-	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !host.isSSH() {
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !host.Protocol.supportsPasswordTOTP() {
 		return
 	}
 	_, editor.otpSaved, _ = vaultFile.Get(otpName(host))
@@ -36,7 +37,7 @@ func (state *State) prepareOTPState(host Host) {
 // host is not stored with its secret silently dropped.
 func (state *State) otpPrecheck() string {
 	editor := &state.editor
-	if editor.protocol != protocolSSH || (editor.value(fieldOTP) == "" && !editor.otpRemove) {
+	if !editor.protocol.supportsPasswordTOTP() || (editor.value(fieldOTP) == "" && !editor.otpRemove) {
 		return ""
 	}
 	vaultFile := state.secrets.vault
@@ -57,10 +58,10 @@ func (state *State) otpPrecheck() string {
 // by otpPrecheck before this is called.
 func (state *State) hostDialogOTPChanges(host Host) (changes []vault.Change, failure string) {
 	editor := &state.editor
-	if host.Protocol != protocolSSH || (editor.value(fieldOTP) == "" && !editor.otpRemove) {
+	if !host.Protocol.supportsPasswordTOTP() {
 		return nil, ""
 	}
-	if state.secrets.vault == nil {
+	if (editor.value(fieldOTP) != "" || editor.otpRemove) && state.secrets.vault == nil {
 		return nil, state.messages.Tools.ErrOTPNoVault
 	}
 	name := otpName(host)
@@ -70,17 +71,115 @@ func (state *State) hostDialogOTPChanges(host Host) (changes []vault.Change, fai
 		if err != nil {
 			return nil, state.messages.Tools.ErrOTPInvalid
 		}
+		if host.AppendTOTP && secret.Kind != otp.TOTP {
+			return nil, state.messages.Tools.ErrPasswordTOTPRequired
+		}
 		return []vault.Change{{Name: name, Value: secret.String()}}, ""
 	case editor.otpRemove:
+		if host.AppendTOTP {
+			return nil, state.messages.Tools.ErrPasswordTOTPRequired
+		}
 		return []vault.Change{{Name: name, Delete: true}}, ""
+	case host.AppendTOTP:
+		if _, ok := state.savedPasswordTOTP(name); !ok {
+			return nil, state.messages.Tools.ErrPasswordTOTPRequired
+		}
 	}
 	return nil, ""
+}
+
+// passwordTOTPSecret names the seed of the host which asks for the password.
+// A jump uses its own setting, even when the target is an RDP host.
+func (catalog *hostCatalog) passwordTOTPSecret(target Host, endpoint sshconn.Endpoint, role sshconn.EndpointRole) string {
+	host := target
+	if role != sshconn.EndpointTarget {
+		host, _ = catalog.hostByConnection(endpoint.Host, endpoint.User, endpoint.Port)
+	}
+	if !host.AppendTOTP || !host.Protocol.supportsPasswordTOTP() {
+		return ""
+	}
+	return hostSecretName(catalog.secretOwner(target, endpoint, role), hostOTPPart)
+}
+
+type otpPromptKind uint8
+
+const (
+	noOTPPrompt otpPromptKind = iota
+	codeOnlyPrompt
+	passwordPlusOTPPrompt
+	ambiguousOTPPrompt
+)
+
+// These names refer to a code, even though they contain a word for "password".
+var otpPasswordNames = strings.NewReplacer(
+	"one-time password", "otp", "one time password", "otp", "one-time-password", "otp",
+	"一次性密码", "otp", "一次性密碼", "otp", "一次性口令", "otp",
+	"动态密码", "otp", "動態密碼", "otp", "动态口令", "otp", "動態口令", "otp",
+)
+
+func classifyOTPPrompt(wording string) otpPromptKind {
+	label := otpPasswordNames.Replace(strings.ToLower(wording))
+	if !otp.LooksLikeQuestion(label) {
+		return noOTPPrompt
+	}
+	if !looksLikePasswordPrompt(label) {
+		return codeOnlyPrompt
+	}
+	// Only an explicit password-first pair specifies how to join the answers.
+	// A reversed pair, an alternative or an instruction stays with the user.
+	label = strings.TrimRight(strings.TrimSpace(label), ":：")
+	for _, separator := range []string{"+", "＋", " and "} {
+		password, code, found := strings.Cut(label, separator)
+		if !found || !slices.Contains(passwordPromptWords, strings.TrimSpace(password)) {
+			continue
+		}
+		switch strings.TrimSpace(code) {
+		case "otp", "totp", "verification code", "authenticator code", "token", "passcode", "验证码", "驗證碼":
+			return passwordPlusOTPPrompt
+		}
+	}
+	return ambiguousOTPPrompt
+}
+
+func isCombinedOTPQuestion(questions []sshconn.Question) bool {
+	return len(questions) == 1 && classifyOTPPrompt(questions[0].Text) == passwordPlusOTPPrompt
+}
+
+func (state *State) promptPasswordTOTP(session *Session, questions []sshconn.Question) string {
+	if session.round > 1 || !isPasswordQuestion(questions, true) {
+		return ""
+	}
+	return state.hostCatalog.passwordTOTPSecret(session.host, session.endpoint, session.role)
+}
+
+func parsePasswordTOTP(value string) (otp.Secret, bool) {
+	secret, err := otp.Parse(value)
+	return secret, err == nil && secret.Kind == otp.TOTP
+}
+
+func (state *State) savedPasswordTOTP(name string) (otp.Secret, bool) {
+	value, result := state.vaultSecret(name)
+	if result != vaultFound {
+		return otp.Secret{}, false
+	}
+	return parsePasswordTOTP(value)
+}
+
+func (state *State) passwordWithTOTP(password, name string) (string, bool) {
+	if name == "" {
+		return password, true
+	}
+	secret, ok := state.savedPasswordTOTP(name)
+	if !ok {
+		return "", false
+	}
+	return password + secret.Code(state.options.WallNow()), true
 }
 
 // noteOTPCommit records that the secret was stored or removed, after the vault
 // transaction has released its lock. It does not touch the vault.
 func (state *State) noteOTPCommit(host Host) {
-	if host.Protocol != protocolSSH {
+	if !host.Protocol.supportsPasswordTOTP() {
 		return
 	}
 	label := state.login(host) + "@" + host.Address

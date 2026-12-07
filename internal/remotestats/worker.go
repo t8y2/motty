@@ -31,6 +31,9 @@ const (
 	kindPOSIX commandKind = iota
 	kindWindows
 	kindDarwin
+	// kindDevice samples a network device's console through a command line of
+	// its own: no shell command and no streamed line protocol.
+	kindDevice
 )
 
 // Worker owns one goroutine and one remote command only while the user has
@@ -46,6 +49,10 @@ type Worker struct {
 	command string
 	kind    commandKind
 	metrics Metrics
+	// A device console samples through a command line of its own rather than a
+	// command session; opener and vendor are set only for that kind.
+	opener ConsoleOpener
+	vendor DeviceVendor
 	// now is the receiver's clock, which times the macOS interface counters.
 	now func() time.Time
 }

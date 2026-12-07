@@ -48,6 +48,7 @@ var (
 	hitImportXPipe           = tree.ID(sessionImportHits, "import-xpipe")
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
+	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -102,6 +103,8 @@ func importClientName(client sessionimport.Client) string {
 		return "Tabby"
 	case sessionimport.WinSCP:
 		return "WinSCP"
+	case sessionimport.RDM:
+		return "Remote Desktop Manager"
 	}
 	return "MobaXterm"
 }
@@ -132,6 +135,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importTabby()
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
+	case hitImportRDM:
+		state.importSessions(sessionimport.RDM)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -153,6 +158,7 @@ func (state *State) importSessionsWithOptions(client sessionimport.Client, optio
 	}
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
 		Title: fmt.Sprintf(m.ImportPickerFmt, importClientName(client)), AllowMultiple: true,
+		ShowHiddenFiles: true,
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		state.status = m.ImportCanceled
@@ -181,7 +187,7 @@ func (state *State) importSessionFolder(client sessionimport.Client, options ses
 	if client == sessionimport.FinalShell || client == sessionimport.Xterminal || client == sessionimport.XPipe {
 		title = fmt.Sprintf(m.ImportConfigFolderPickerFmt, name)
 	}
-	folder, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: title})
+	folder, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: title, ShowHiddenFiles: true})
 	if errors.Is(err, app.ErrCanceled) || err == nil && folder == "" {
 		state.status = m.ImportCanceled
 		return
@@ -380,6 +386,7 @@ func (state *State) declareImportSessions(c ui.C) {
 		{hitImportXPipe, "XPipe"},
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
+		{hitImportRDM, "Remote Desktop Manager"},
 	}
 	const columns = 2
 	gap := theme.Metrics.GapItem
@@ -525,23 +532,28 @@ func (state *State) declareSessionImportPreview(c ui.C) {
 func (state *State) sessionImportPasswords(result sessionimport.Result, plan hostImportPlan) ([]sessionImportPassword, int) {
 	hosts := make(map[sessionImportHostKey]Host, len(state.hosts)+len(plan.hosts))
 	for _, host := range state.hosts {
-		if host.isSSH() {
+		if sessionImportKeepsPassword(host) {
 			hosts[sessionImportHostKeyFor(host)] = host
 		}
 	}
 	for _, host := range plan.hosts {
-		if host.isSSH() {
+		if sessionImportKeepsPassword(host) {
 			hosts[sessionImportHostKeyFor(host)] = host
 		}
 	}
 	byName := make(map[string]sessionImportPassword)
 	conflicted := make(map[string]bool)
 	for _, entry := range result.Entries {
-		if entry.Protocol != sessionimport.SSH || entry.Password == "" {
+		protocol, ok := sessionImportPasswordProtocol(entry.Protocol)
+		if !ok || entry.Password == "" {
 			continue
 		}
+		port := uint16(entry.Port)
+		if port == 0 && protocol == protocolRDP {
+			port = defaultRDPPort
+		}
 		host, ok := hosts[sessionImportHostKeyFor(Host{
-			Label: entry.Name, Address: entry.Host, User: entry.User, Port: uint16(entry.Port),
+			Label: entry.Name, Protocol: protocol, Address: entry.Host, User: entry.User, Port: port,
 		})]
 		if !ok {
 			continue
@@ -564,10 +576,11 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 	return passwords, len(conflicted)
 }
 
-// sessionImportHostKey is the identity of an imported SSH host as the user sees
-// it: its name and destination. Two sessions at one address with different
-// names are different hosts, and each keeps its own password.
+// sessionImportHostKey is the identity of an imported session as the user sees
+// it: its protocol, name and destination. Two sessions at one address with
+// different names are different hosts, and each keeps its own password.
 type sessionImportHostKey struct {
+	protocol   hostProtocol
 	label      string
 	connection hostConnection
 	terminal   hostTerminal
@@ -576,11 +589,32 @@ type sessionImportHostKey struct {
 
 func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 	return sessionImportHostKey{
+		protocol:   host.Protocol,
 		label:      strings.ToLower(strings.TrimSpace(host.Label)),
 		connection: connectionKey(host.Address, host.User, host.Port),
 		terminal:   host.Terminal,
 		viaSSH:     host.ViaSSH,
 	}
+}
+
+// sessionImportKeepsPassword reports whether a host of an imported session can
+// keep its saved login password in the vault: an SSH host and an RDP host,
+// whose password always comes from the vault.
+func sessionImportKeepsPassword(host Host) bool {
+	return host.isSSH() || host.Protocol == protocolRDP
+}
+
+// sessionImportPasswordProtocol is the host protocol an imported session's
+// saved password belongs to, and false for a session a password is not read
+// for.
+func sessionImportPasswordProtocol(protocol sessionimport.Protocol) (hostProtocol, bool) {
+	switch protocol {
+	case sessionimport.SSH:
+		return protocolSSH, true
+	case sessionimport.RDP:
+		return protocolRDP, true
+	}
+	return protocolSSH, false
 }
 
 func (state *State) sessionImportPasswordChanges() ([]vault.Change, error) {

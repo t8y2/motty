@@ -200,7 +200,7 @@ func wslStartDirectory(dir, distro string) string {
 
 // wslEnvironmentVariables are the variables WSL is told to carry into the
 // distribution, besides the ones the user already shares.
-var wslEnvironmentVariables = []string{"TERM", "COLORTERM", WSLDirectoryVariable}
+var wslEnvironmentVariables = []string{"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", WSLDirectoryVariable}
 
 // wslShared is WSLENV with the variables a Motty shell needs added, keeping
 // whatever the user already shares and its translation flags.

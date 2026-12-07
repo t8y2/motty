@@ -72,6 +72,12 @@ func (preset AgentPreset) Address(goos, home string, exists func(string) bool) s
 	return candidates[0]
 }
 
+// SystemAgentAddress is where the system's agent is: SSH_AUTH_SOCK, or on
+// Windows the OpenSSH pipe. The empty string means the system has none, which is
+// what a program started from a desktop launcher sees when a terminal's
+// SSH_AUTH_SOCK was never inherited.
+func SystemAgentAddress() string { return agentAddress("") }
+
 // agentAddress is the ssh-agent a connection offers: the address the user
 // chose, else SSH_AUTH_SOCK, else on Windows the OpenSSH pipe. The empty string
 // means there is none.
@@ -98,11 +104,7 @@ func dialAgent(address string) (net.Conn, error) {
 	if isAgentPipe(address) {
 		return dialAgentPipe(strings.ReplaceAll(address, "/", `\`))
 	}
-	conn, err := net.DialTimeout("unix", address, agentDialTimeout)
-	if err != nil {
-		return nil, err
-	}
-	return conn, nil
+	return dialAgentSocket(address)
 }
 
 var errNoAgent = errors.New("no ssh-agent is running (SSH_AUTH_SOCK is not set)")

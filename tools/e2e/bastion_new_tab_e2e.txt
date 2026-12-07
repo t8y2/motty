@@ -1,0 +1,49 @@
+# 端到端：同一台已保存的堡垒机主机再开一个标签页，必须拨自己的连接。
+# 堡垒机把一条连接上的所有通道都绑到这条连接上选过的资产（e2esshd 的
+# E2E_BASTION_ASSETS）：第二个标签页若借第一条连接，会跳过资产菜单、直接落在
+# 第一台资产上，于是同一个堡垒机主机再也进不了别的资产（#2164）。分屏仍然复用
+# 它所重复的那个窗格，见 share_test.go。
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .) && cd ../..
+#   E2E_BASTION_ASSETS=alpha,beta /tmp/e2esshd 2394 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/bastion_new_tab_e2e.txt
+#
+# 跑完后 /tmp/e2esshd.log 恰有两行 `connection user=tester` 和一行
+# `bastion asset=alpha`：第一个标签页选了资产，第二个标签页拨自己的连接并停在
+# 资产菜单；两个标签页都在菜单或资产里，`layout` 没有重叠或被裁掉的文字。
+click "新建主机"
+settle 500
+click id:shell/dialog-label
+type jump
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-port
+key backspace
+key backspace
+type 2394
+click id:shell/dialog-password
+type secret
+click "添加主机"
+settle 400
+dblclick 500 156
+waitfor "信任此主机" 10000
+click "信任并保存"
+waitfor "asset>" 10000
+type alpha
+key enter
+waitfor "connected to alpha" 5000
+shot /tmp/bastion-asset.png
+
+# 再开一个标签页选同一台主机：它要重新登录堡垒机，再看到资产菜单，而不是
+# 借第一个标签页的连接到 alpha。
+click id:shell/new-tab
+settle 600
+dblclick "jump"
+waitfor "asset>" 10000
+expect no-text "connected to alpha"
+settle 300
+shot /tmp/bastion-new-tab.png
+layout

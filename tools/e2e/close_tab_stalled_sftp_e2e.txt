@@ -1,0 +1,34 @@
+# 端到端：关闭一个文件通道卡住的标签页时窗口不能无响应（#2197）。
+# 夹具用 E2E_SFTP_HOLD=1 让 SFTP 通道在客户端结束输入后一直不关闭，客户端看到的
+# 正是链路卡住时的样子。修复前，确认「关闭标签页」后窗口线程一直等这个通道关闭，
+# 脚本在下一条命令处超时；修复后标签页立即关掉，回到主机列表。
+#
+#   cd tools/e2esshd && go build -o /tmp/e2esshd . && cd ../..
+#   E2E_SFTP_HOLD=1 /tmp/e2esshd 2297 2>/tmp/e2esshd-2297.log &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py /tmp/close-stalled-home tools/e2e/close_tab_stalled_sftp_e2e.txt
+#
+# 之后 `grep sftp /tmp/e2esshd-2297.log` 应看到 opened、held open，以及连接
+# 结束后的 closed：通道仍由关闭的连接收尾，没有遗留。
+
+click "搜索"
+type tester@127.0.0.1:2297
+click "连接"
+waitfor "信任此主机" 3000
+click "仅本次连接"
+waitfor "密码" 3000
+type secret
+key enter
+settle 2500
+key cmd+shift+s
+waitfor "alpha.txt" 5000
+settle 300
+key cmd+w
+waitfor "关闭正在运行的会话" 3000
+shot /tmp/close-stalled-confirm.png
+click "关闭标签页"
+expect no-text "alpha.txt" within 3000
+settle 300
+texts
+layout
+shot /tmp/close-stalled-after.png

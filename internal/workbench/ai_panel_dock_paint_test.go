@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
-	layoutcore "motty/internal/workspace"
 )
 
 // The docked assistant is a column of the workspace, and the window frame takes
@@ -33,6 +32,7 @@ func TestTheDockedAssistantIsBoundedFromTheSideRail(t *testing.T) {
 	// Move the configurable tools left and hide the server-log entry
 	// to exercise the layout with no rail beside the assistant.
 	state.terminalToolbarPosition = terminalToolbarLeft
+	setPanelSide(t, state, sidePanelFiles, true) // the files tools would otherwise take the right rail
 	for i, entry := range state.toolbars.customize(toolbarTerminal) {
 		if entry.Key == "remote-logs" {
 			state.toolbars.layouts[toolbarTerminal][i].Enabled = false
@@ -72,10 +72,11 @@ func TestTheClosedAssistantLeavesTheTerminalUnlined(t *testing.T) {
 func TestTheFilesPanelIsBoundedFromTheSideRail(t *testing.T) {
 	state, _, _, _ := openTestSFTP(t)
 	state.terminalToolbarPosition = terminalToolbarLeft
+	setPanelSide(t, state, sidePanelFiles, true)
 
 	canvas, _ := paintAt(state, panelWide)
 	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || context.Side != layoutcore.ContextLeft {
+	if !ok || !context.Open || !state.panelOnLeft(sidePanelFiles) {
 		t.Fatalf("the files panel is not docked left: %+v", context)
 	}
 	panel := state.contextRect

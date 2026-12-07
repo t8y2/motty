@@ -39,9 +39,13 @@ type aiBackend struct {
 	sftp map[uint32]sftpclient.Remote // one per session, opened when first needed
 }
 
+// aiSessionBinding is a connection a request may use, as it was when the
+// request began: its terminal, or for a remote desktop its picture, and the
+// channel that closes when that connection ends.
 type aiSessionBinding struct {
 	info     gate.SessionInfo
 	terminal *terminal
+	desk     *desktopView
 	done     <-chan struct{}
 }
 
@@ -77,6 +81,9 @@ func (b *aiBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 		session, err := b.session(args.Session)
 		if err != nil {
 			return "", err
+		}
+		if protocol := desktopProtocol(session); protocol != "" {
+			return "", gate.DesktopSessionError(sessionHandle(session.ID), protocol)
 		}
 		if session.term == nil {
 			return "", errNoShell
@@ -116,7 +123,39 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	if err != nil {
 		return gate.ExecResult{}, err
 	}
-	return b.state.aiExecWait(exec, execTimeout(args.TimeoutSeconds), ctx.Done()), nil
+	result, err := b.state.aiExecWait(exec, execTimeout(args.TimeoutSeconds), ctx.Done())
+	if err != nil {
+		return gate.ExecResult{}, err
+	}
+	return result, nil
+}
+
+// Send writes raw input to the session's terminal. It checks what a terminal
+// must be to take keys at all — a live shell that is not owned by another
+// assistant action, a file transfer or a shell setup — and nothing about a
+// prompt, which is the whole point of the tool.
+func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
+	return aiCall(b.state, ctx, func() (int, error) {
+		session, err := b.session(args.Session)
+		if err != nil {
+			return 0, err
+		}
+		if protocol := desktopProtocol(session); protocol != "" {
+			return 0, gate.DesktopSessionError(sessionHandle(session.ID), protocol)
+		}
+		t := session.term
+		if t == nil || t.shell == nil || !t.live {
+			return 0, errNoShell
+		}
+		if t.exec != nil {
+			return 0, errExecBusy
+		}
+		p := args.SendBytes()
+		if !t.sendRawInput(p) {
+			return 0, errExecRefuse
+		}
+		return len(p), nil
+	})
 }
 
 func (b *aiBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
@@ -184,6 +223,9 @@ func (b *aiBackend) remote(ctx context.Context, handle string) (sftpclient.Remot
 		session, err := b.session(handle)
 		if err != nil {
 			return target{}, err
+		}
+		if protocol := desktopProtocol(session); protocol != "" {
+			return target{}, gate.DesktopSessionError(sessionHandle(session.ID), protocol)
 		}
 		if !session.hasServer() || session.conn == nil || session.phase != sshconn.PhaseConnected {
 			return target{}, errors.New(errSFTPNeedsSSH)

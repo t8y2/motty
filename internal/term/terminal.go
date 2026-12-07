@@ -189,15 +189,18 @@ type Terminal struct {
 	clockAt              int64              // clock() for the current Write, see clockNow
 	clockValid           bool
 
-	cx, cy   int
-	pend     bool // a character was written in the last column; wrap on the next
-	pen      pen
-	top, bot int // scroll region, inclusive
-	tabs     []bool
-	charsets [4]charset
-	gl       uint8
-	modes    Modes
-	cursor   CursorStyle
+	cx, cy int
+	pend   bool // a character was written in the last column; wrap on the next
+	// mainScreenCleared prevents repeated CSI 2J redraws from the same
+	// main-screen program from adding one copy of every frame to history.
+	mainScreenCleared bool
+	pen               pen
+	top, bot          int // scroll region, inclusive
+	tabs              []bool
+	charsets          [4]charset
+	gl                uint8
+	modes             Modes
+	cursor            CursorStyle
 	// defaultCursor is the shape the cursor takes until a program asks for its
 	// own with DECSCUSR; SetDefaultCursor sets it from the user's settings.
 	defaultCursor CursorStyle
@@ -251,24 +254,32 @@ type Terminal struct {
 	promptSaved   []*line
 	promptCol     int
 
-	inputEnvironmentFn func(InputEnvironment)
-	homeDirectoryFn    func(string)
-	commandStartFn     func()
-	commandFinishedFn  func(int)
-	syncFn             func(bool)
-	cwd                Cwd
-	kittyNotes         []kittyPending // OSC 99 notifications still waiting for chunks
-	defFG, defBG       [3]uint8
-	haveDefaults       bool
+	inputEnvironmentFn  func(InputEnvironment)
+	homeDirectoryFn     func(string)
+	commandStartFn      func()
+	commandFinishedFn   func(int)
+	screenClearedFn     func()
+	scrollbackClearedFn func()
+	syncFn              func(bool)
+	cwd                 Cwd
+	kittyNotes          []kittyPending // OSC 99 notifications still waiting for chunks
+	defFG, defBG        [3]uint8
+	haveDefaults        bool
 
 	lastRune rune   // for REP
 	runBuf   []rune // text decoded for the run path, reused across writes
 	nextID   uint64
-	version  uint64
+	// nextLogical allocates the identity of each new logical line; it is never
+	// reset, so a live identity is never reused.
+	nextLogical uint64
+	version     uint64
+	viewVersion uint64
 	// generation counts the structural changes that make line numbers name
 	// other text; see BufferGeneration.
 	generation uint64
-	reflow     reflow
+	// reflowEpoch counts resizes that change the grid size; see ReflowEpoch.
+	reflowEpoch uint64
+	reflow      reflow
 
 	parser
 }
@@ -298,7 +309,11 @@ func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
 
 // Version changes whenever anything visible may have changed: written bytes,
 // resizes and scrolling the view. The owner can skip repainting while it holds.
-func (t *Terminal) Version() uint64 { return t.version }
+func (t *Terminal) Version() uint64 { return t.version + t.viewVersion }
+
+// BufferVersion changes when the retained content may have changed, including
+// a resize or discarded history. Scrolling the viewport alone leaves it alone.
+func (t *Terminal) BufferVersion() uint64 { return t.version }
 
 // BufferGeneration changes when the retained line numbers stop naming the text
 // they named before: a reset, and entering or leaving the alternate screen.
@@ -375,6 +390,9 @@ func (t *Terminal) ClearScrollback() {
 	}
 	t.clearHistory()
 	t.version++
+	if t.scrollbackClearedFn != nil {
+		t.scrollbackClearedFn()
+	}
 }
 
 // ClearScreen drops the history and erases every row except the one the cursor
@@ -388,12 +406,18 @@ func (t *Terminal) ClearScreen() bool {
 	if t.onAlt {
 		return false
 	}
-	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && row == t.cy {
+	t.mainScreenCleared = false
+	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
+	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
+		if row != t.cy {
+			t.promptStart = 0
+			t.promptDrawing = false
+		}
 	} else {
 		t.promptActive, t.promptDrawing, t.promptWrote = false, false, false
 	}
-	if t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy {
+	if inputOnRow {
 		t.inputStart.Line = t.scrolled + 1
 	} else {
 		t.inputStartSet = false
@@ -414,6 +438,9 @@ func (t *Terminal) ClearScreen() bool {
 	t.cy = 0
 	t.generation++
 	t.version++
+	if t.screenClearedFn != nil {
+		t.screenClearedFn()
+	}
 	return true
 }
 
@@ -477,7 +504,7 @@ func (t *Terminal) Scroll(lines int) bool {
 		return false
 	}
 	t.view = view
-	t.version++
+	t.viewVersion++
 	return true
 }
 
@@ -635,6 +662,7 @@ func (t *Terminal) SetCursorFromProgram(fromProgram bool) {
 // Reset restores the power-on state and clears the screen. History stays.
 func (t *Terminal) Reset() {
 	t.parser = parser{}
+	t.mainScreenCleared = false
 	t.kitty = nil
 	t.discardImageJobs()
 	if t.images != nil {
@@ -652,6 +680,9 @@ func (t *Terminal) Reset() {
 	t.title = ""
 	t.generation++
 	t.resetState()
+	if t.screenClearedFn != nil {
+		t.screenClearedFn()
+	}
 }
 
 // resetState sets modes, cursor, margins and tabs to their defaults.
@@ -765,6 +796,8 @@ func (t *Terminal) recycle(l *line) *line {
 	l.at = 0
 	t.nextID++
 	l.id = t.nextID
+	t.nextLogical++
+	l.logical = t.nextLogical
 	l.version = 0
 	return l
 }
@@ -783,15 +816,33 @@ func (t *Terminal) pushScreenToHistory() {
 			last = y
 		}
 	}
-	for y := 0; y <= last; y++ {
+	if t.images != nil {
+		for _, placement := range t.images.placements {
+			row, ok := t.mainLineRow(placement.LineID)
+			if !ok {
+				continue
+			}
+			if bottom := row + t.imageSpanRows(placement) - 1; bottom >= 0 {
+				last = max(last, bottom)
+			}
+		}
+	}
+	screenPush := min(last, len(lines)-1)
+	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
 		lines[y] = t.recycle(l)
 	}
+	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
+		extra = min(extra, t.histMax)
+		for range extra {
+			t.pushHistory(t.allocLine())
+		}
+	}
 }
 
 // lineHasContent reports whether a row holds something a clear would destroy: a
-// character other than a space, a combining mark, or an image anchored to it.
+// character other than a space, a tab, a combining mark, or an image anchored to it.
 // A background color alone is not content, as in Windows Terminal.
 func (t *Terminal) lineHasContent(l *line) bool {
 	cells := l.cells
@@ -799,7 +850,7 @@ func (t *Terminal) lineHasContent(l *line) bool {
 		cells = cells[:t.cols]
 	}
 	for _, c := range cells {
-		if c.R != 0 && c.R != ' ' {
+		if c.R != 0 && c.R != ' ' || c.tab != 0 {
 			return true
 		}
 	}
@@ -898,7 +949,7 @@ func (t *Terminal) pushHistory(l *line) {
 	} else {
 		dst.hyperlinks = nil
 	}
-	dst.wrapped, dst.id, dst.version, dst.at = l.wrapped, l.id, l.version, l.at
+	dst.wrapped, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.id, l.logical, l.version, l.at
 	t.hist[(t.histHead+t.histCount)%t.histMax] = dst
 	t.histCount++
 	t.histBytes += lineHistoryBytes(dst)
@@ -923,7 +974,7 @@ func (t *Terminal) popHistory() *line {
 		t.histHead = 0
 	}
 	l := &line{cells: append([]Cell(nil), h.cells...), marks: append([]Mark(nil), h.marks...),
-		wrapped: h.wrapped, id: h.id, version: h.version, at: h.at}
+		wrapped: h.wrapped, id: h.id, logical: h.logical, version: h.version, at: h.at}
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
 		l.hyperlinks = &links
@@ -1035,6 +1086,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.pend = false
 	t.view = min(t.view, t.histCount)
 	t.version++
+	t.reflowEpoch++
 }
 
 // resizeLines adapts one buffer to the new row count (and the already updated

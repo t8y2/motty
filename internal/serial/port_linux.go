@@ -4,8 +4,12 @@ package serial
 
 import "golang.org/x/sys/unix"
 
-// flush drops what the line still holds in either direction.
-func flush(fd int) { _ = unix.IoctlSetInt(fd, unix.TCFLSH, unix.TCIOFLUSH) }
+// flush drops what an earlier user left to send, keeping what the device sent.
+// Linux names one usable direction at a time and has no TCOFLUSH constant.
+func flush(fd int) {
+	const tcoflush = 1
+	_ = unix.IoctlSetInt(fd, unix.TCFLSH, tcoflush)
+}
 
 // configure puts the line in raw mode at the settings. Linux takes any baud
 // rate through termios2's BOTHER, so there is no table of standard rates.

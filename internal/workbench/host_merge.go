@@ -127,7 +127,7 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 	}
 	for _, merge := range merges {
 		kept := state.resolveMerged(merge.dropped.CatalogID)
-		parts := []string{hostPasswordPart, hostOTPPart}
+		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart}
 		if merge.dropped.Protocol == protocolVNC {
 			prefix := hostSecretName(merge.dropped.CatalogID, "vnc-system-password:")
 			for _, name := range names {
@@ -156,13 +156,4 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 		}
 	}
 	return nil
-}
-
-func (catalog *hostCatalog) hostByCatalogID(id string) (Host, bool) {
-	for _, host := range catalog.hosts {
-		if host.CatalogID == id {
-			return host, true
-		}
-	}
-	return Host{}, false
 }

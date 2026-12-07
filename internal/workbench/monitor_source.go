@@ -1,16 +1,55 @@
 package workbench
 
 import (
-	"motty/internal/localshell"
+	"strings"
+
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 )
 
-// monitorRunner is what the samplers need to run their fixed commands: an
-// authenticated server connection, or this computer for a local terminal.
-type monitorRunner interface {
+// sessionRunner is where a session's fixed commands run: an authenticated
+// server connection, this computer, or a WSL distribution on it.
+type sessionRunner interface {
 	remotestats.Runner
 	remotestats.DetailRunner
+}
+
+// deviceConsoleSession reports whether the interactive session is a network
+// device's command line rather than a shell. A device that names its vendor in
+// its identification string is one without the host setting.
+func deviceConsoleSession(session *Session) bool {
+	return session != nil && (session.deviceConsole || sshconn.DeviceBanner(session.serverVersion))
+}
+
+// deviceVendorOf names the command language a device console speaks. A device
+// whose vendor is not named, or whose commands the monitor does not have, is
+// the zero vendor: the monitor says plainly that it has no reading for it.
+func deviceVendorOf(session *Session) remotestats.DeviceVendor {
+	if session == nil {
+		return 0
+	}
+	software, ok := sshconn.DeviceSoftware(session.serverVersion)
+	if !ok {
+		return 0
+	}
+	switch {
+	case strings.EqualFold(software, "huawei"), strings.EqualFold(software, "vrp"):
+		return remotestats.DeviceVRP
+	case strings.EqualFold(software, "cisco"):
+		return remotestats.DeviceIOS
+	}
+	return 0
+}
+
+// startDeviceMonitorWorker samples a device through a command line of its own.
+// The SSH connection opens that console; a connection that cannot (another
+// kind of transport) has no device reading to offer.
+func startDeviceMonitorWorker(session *Session, notify func(), vendor remotestats.DeviceVendor, seconds int) *remotestats.Worker {
+	opener, ok := session.conn.(remotestats.ConsoleOpener)
+	if !ok {
+		return nil
+	}
+	return remotestats.StartDeviceConsole(opener, notify, vendor, seconds)
 }
 
 // monitorSupported reports whether the resource monitor has a command for a
@@ -22,7 +61,8 @@ func monitorSupported(system sshconn.RemoteSystem) bool {
 
 // monitorOffered reports whether a session can be monitored: a live shell on a
 // connected server, or on this computer. Unlike the remote tools it needs no
-// server, since a local terminal is sampled by running the same commands here.
+// server and no WSL distribution, since a local terminal is sampled by running
+// the same commands here.
 func (state *State) monitorOffered(session *Session) bool {
 	if session == nil || session.conn == nil || session.phase != sshconn.PhaseConnected || session.term == nil || !session.term.live {
 		return false
@@ -30,26 +70,31 @@ func (state *State) monitorOffered(session *Session) bool {
 	return session.isLocal() || session.hasServer()
 }
 
-// monitorSystem is the system a session's monitor samples. A WSL shell is a
-// distribution running on this computer, not the computer itself: its readings
-// come from inside the distribution, so it is Linux whatever Windows reports.
-func monitorSystem(session *Session) sshconn.RemoteSystem {
+// interactiveOnlySession reports whether auxiliary exec channels must be
+// withheld for this session: by host setting, device CLI, or a single-channel
+// bastion banner.
+func (session *Session) interactiveOnlySession() bool {
+	return session != nil && !session.isLocal() && (session.host.interactiveOnly() || sshconn.InteractiveOnlyBanner(session.serverVersion))
+}
+
+// unprobedGateway reports whether the session is connected to an SSH bastion or
+// proxy banner (such as JumpServer KoKo or Teleport) that has never answered a
+// command probe. When such a gateway accepts an exec channel only to print its
+// menu or wait for input, initial probe failures reflect interactive-only
+// access rather than a broken daemon on a target host.
+func (session *Session) unprobedGateway() bool {
+	return session != nil && !session.isLocal() && !session.host.ProbesAnswered && sshconn.GatewayBanner(session.serverVersion)
+}
+
+// commandSystem is the system a session's fixed commands assume. A WSL shell is
+// a distribution running on this computer, not the computer itself: its
+// commands run inside the distribution, so it is Linux whatever Windows
+// reports.
+func commandSystem(session *Session) sshconn.RemoteSystem {
 	if session.wslDistro() != "" {
 		return sshconn.SystemLinux
 	}
 	return session.host.System
-}
-
-// monitorRunnerFor is where a session's monitor commands run.
-func monitorRunnerFor(session *Session) monitorRunner {
-	if session.isLocal() {
-		if distro := session.wslDistro(); distro != "" {
-			conn := session.conn.(*localConn) // wslDistro only reports a local connection
-			return remotestats.WSL{Exe: localshell.WSLExecutable(), Distro: distro, User: conn.wslUser}
-		}
-		return remotestats.Local{}
-	}
-	return commandRunnerFor(session)
 }
 
 func startMonitorWorker(runner remotestats.Runner, notify func(), system sshconn.RemoteSystem, seconds int, selected ...remotestats.Metrics) *remotestats.Worker {

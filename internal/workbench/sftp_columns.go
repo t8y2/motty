@@ -14,6 +14,9 @@ const (
 	sftpColumnName sftpColumnKey = iota
 	sftpColumnSize
 	sftpColumnModified
+	sftpColumnOwner
+	sftpColumnGroup
+	sftpColumnPermissions
 	sftpColumnCount
 )
 
@@ -33,6 +36,7 @@ func defaultSFTPColumnPreferences() sftpColumnPreferences {
 		{Key: sftpColumnName, Enabled: true},
 		{Key: sftpColumnSize, Enabled: true},
 		{Key: sftpColumnModified, Enabled: true},
+		{Key: sftpColumnOwner}, {Key: sftpColumnGroup}, {Key: sftpColumnPermissions},
 	}}
 }
 
@@ -89,6 +93,62 @@ func (prefs *sftpColumnPreferences) moveOptional(from, to int) bool {
 	return true
 }
 
+// moveVisibleOptional moves sourceKey before the insertBeforeVisible-th visible
+// column (1..visibleCount, where 0 is the fixed name column), preserving the
+// relative placement of hidden columns.
+func (prefs *sftpColumnPreferences) moveVisibleOptional(sourceKey sftpColumnKey, insertBeforeVisible int) bool {
+	if sourceKey == sftpColumnName {
+		return false
+	}
+	keys, count := prefs.visibleKeys()
+	if count < 3 {
+		return false
+	}
+	fromVis := -1
+	for i := 1; i < count; i++ {
+		if keys[i] == sourceKey {
+			fromVis = i
+			break
+		}
+	}
+	if fromVis < 1 {
+		return false
+	}
+	if insertBeforeVisible < 1 {
+		insertBeforeVisible = 1
+	}
+	if insertBeforeVisible > count {
+		insertBeforeVisible = count
+	}
+	if insertBeforeVisible == fromVis || insertBeforeVisible == fromVis+1 {
+		return false
+	}
+	entryIndex := func(key sftpColumnKey) int {
+		for i := range prefs.entries {
+			if prefs.entries[i].Key == key {
+				return i
+			}
+		}
+		return -1
+	}
+	fromIdx := entryIndex(sourceKey)
+	if fromIdx < 1 {
+		return false
+	}
+	var toIdx int
+	if insertBeforeVisible == count {
+		toIdx = entryIndex(keys[count-1])
+	} else {
+		beforeIdx := entryIndex(keys[insertBeforeVisible])
+		if fromIdx < beforeIdx {
+			toIdx = beforeIdx - 1
+		} else {
+			toIdx = beforeIdx
+		}
+	}
+	return prefs.moveOptional(fromIdx, toIdx)
+}
+
 func (prefs sftpColumnPreferences) visibleOptional() int {
 	count := 0
 	for _, entry := range prefs.entries {
@@ -112,26 +172,17 @@ func (prefs sftpColumnPreferences) String() string {
 	return strings.Join(values[:], ",")
 }
 
+var sftpColumnNames = [sftpColumnCount]string{"name", "size", "modified", "owner", "group", "permissions"}
+
 func sftpColumnKeyName(key sftpColumnKey) string {
-	switch key {
-	case sftpColumnName:
-		return "name"
-	case sftpColumnSize:
-		return "size"
-	case sftpColumnModified:
-		return "modified"
-	}
-	return ""
+	return sftpColumnNames[key]
 }
 
 func sftpColumnKeyFromName(value string) (sftpColumnKey, bool) {
-	switch value {
-	case "name":
-		return sftpColumnName, true
-	case "size":
-		return sftpColumnSize, true
-	case "modified":
-		return sftpColumnModified, true
+	for key, name := range sftpColumnNames {
+		if name == value {
+			return sftpColumnKey(key), true
+		}
 	}
 	return 0, false
 }
@@ -179,7 +230,7 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 	if recognized == 0 {
 		return defaultSFTPColumnPreferences()
 	}
-	for _, key := range [...]sftpColumnKey{sftpColumnSize, sftpColumnModified} {
+	for key := sftpColumnSize; key < sftpColumnCount; key++ {
 		if seen[key] {
 			continue
 		}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,12 @@ var (
 	hitSFTPReveal       = tree.ID(sftpHits, "sftp-reveal")
 	hitSFTPOpenFolder   = tree.ID(sftpHits, "sftp-open-folder")
 )
+
+// localChmodEnabled is localChmodAvailable, and is what the panel asks before
+// it offers to change this computer's permissions: the menu, the buttons and
+// the window's action bar read it in one place, so a platform without a mode
+// shows none of them. A test stands in for such a platform here.
+var localChmodEnabled = localChmodAvailable
 
 // maxLocalEntries bounds a local listing; a bigger folder shows its first part.
 const maxLocalEntries = 20000
@@ -286,6 +293,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 			continue
 		}
 		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
+		entry.CreatedTime = localCreationTime(dir, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {
@@ -346,12 +354,16 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	if listing.navigation.id != 0 && listing.navigation.id != view.lfolder.navigation.id {
 		return
 	}
+	defer state.settleReveal(view)
 	if view.detached != nil {
 		view.detached.pendingLocal = ""
 	}
 	folder := &view.lfolder
 	changed := !sameDirectoryTreeLocation(true, folder.path, listing.dir)
 	place, restore := folder.acceptNavigation(listing.dir, listing.navigation)
+	if changed {
+		folder.leaveFilter()
+	}
 	folder.path = listing.dir
 	if view.detached != nil && listing.navigation.kind == sftpNavigationManual && !state.sftpPathInput {
 		// The accepted path replaces the editor with breadcrumbs; hand the
@@ -454,6 +466,16 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if validLocalDirectory(folder.path) {
 			state.openLocalFolder(folder.path)
 		}
+	case id == hitSFTPRename:
+		// The press belongs to the local side whatever its state: falling
+		// through would rename on the server instead of here.
+		if !view.localBusy {
+			state.beginSFTPRename(view)
+		}
+	case id == hitSFTPChmod:
+		if !view.localBusy && localChmodEnabled() {
+			state.openSFTPDialog(view, sftpDialogChmod)
+		}
 	case id == hitSFTPDelete:
 		// The press belongs to the local side whatever its state: falling
 		// through would run the server's delete on this computer's panel.
@@ -471,7 +493,7 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 			state.navigateLocalDirectory(view, folder.crumbs[index].path)
 		}
 	case id.Scope() == hitSFTPEntryList && folder.searching():
-		state.pressSFTPSearchResult(view, folder, folder.first+item(id), 1)
+		state.pressSFTPSearchResult(view, folder, folder.first+item(id), false)
 	case id.Scope() == hitSFTPEntryList:
 		index := folder.first + item(id)
 		if index < len(folder.rows) {
@@ -513,7 +535,7 @@ func (state *State) openLocalExternal(view *sftpView) {
 		err = errors.New(state.messages.SFTPWindow.LocalEditNotFile)
 	}
 	if err == nil {
-		err = state.openWithConfiguredEditor(location)
+		err = state.openWithConfiguredEditor(location, view.detached)
 	}
 	if err != nil {
 		if isExecutablePathError(err) {
@@ -538,16 +560,12 @@ func (state *State) revealLocalSelected(view *sftpView) {
 // insertLocalPaths types the selected items' paths into the local shell, quoted
 // for it, the way dropping the files on the terminal does.
 func (state *State) insertLocalPaths(session *Session, view *sftpView) {
-	if session.term == nil || session.term.shell == nil {
-		return
+	rows := selectedSFTPRows(view)
+	entries := make([]sftpclient.Entry, 0, len(rows))
+	for _, row := range rows {
+		entries = append(entries, row.entry)
 	}
-	var paths []string
-	for _, row := range selectedSFTPRows(view) {
-		paths = append(paths, filepath.Join(view.lfolder.path, row.entry.Name))
-	}
-	if len(paths) > 0 {
-		session.term.send([]byte(quotedPaths(paths, session.wslDistro()) + " "))
-	}
+	state.insertSFTPPaths(session, true, view.lfolder.path, entries)
 }
 
 // sendLocalSelection uploads the selected local items into the server's folder.
@@ -556,9 +574,13 @@ func (state *State) sendLocalSelection(view *sftpView) {
 	if remoteDir == "" {
 		return
 	}
+	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir)
+		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+			batch = append(batch, id)
+		}
 	}
+	view.recordUploadBatch(batch)
 }
 
 // downloadHere fetches the selected server items into the local folder on show
@@ -572,7 +594,7 @@ func (state *State) downloadHere(view *sftpView) {
 	for _, row := range selected {
 		requests = append(requests, sftpDownloadRequest{
 			view: view, remoteDir: view.path, entry: row.entry,
-			localPath: filepath.Join(view.lfolder.path, safeLocalName(row.entry.Name)),
+			localPath: filepath.Join(view.lfolder.path, safeLocalName(row.filenameLabel())),
 		})
 	}
 	state.queueSFTPDownloads(view, requests)
@@ -627,6 +649,51 @@ func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, cr
 	state.listLocal(view, view.lfolder.path)
 	view.status = fmt.Sprintf(createdFmt, target)
 	return true
+}
+
+// submitLocalRename renames one entry in the folder the draft was opened in.
+// The destination is that same folder, so the entry keeps its place; the local
+// filesystem is asked once and the panel is shown again on the new name. fail
+// keeps the draft open with the reason, as a failed remote rename does.
+func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, name string, fail func(detail string) bool) bool {
+	// Local paths are the platform's: filepath joins them with its own
+	// separator, where the server's own paths take the POSIX one.
+	source := filepath.Join(edit.directory, edit.original)
+	target := filepath.Join(edit.directory, name)
+	// os.Rename replaces a file that is already there where the server's
+	// rename refuses one, so the destination is looked at first. A case-only
+	// rename on a case-insensitive filesystem finds the source itself.
+	if info, err := os.Lstat(target); err == nil {
+		if from, fromErr := os.Lstat(source); fromErr != nil || !os.SameFile(info, from) {
+			return fail(state.messages.SFTPErrDirectoryExists)
+		}
+	}
+	if err := os.Rename(source, target); err != nil {
+		return fail(state.localFileError(err))
+	}
+	if edit.keepSelection {
+		state.refreshLocalDirectory(view)
+	} else {
+		view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
+		state.listLocal(view, edit.directory)
+	}
+	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
+	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
+	return true
+}
+
+// localFileError says what a failed change to this computer's files means in
+// the panel's words. What has no wording of its own keeps the system's.
+func (state *State) localFileError(err error) string {
+	switch {
+	case errors.Is(err, os.ErrExist), errors.Is(err, sftpclient.ErrDestinationExists):
+		return state.messages.SFTPErrDirectoryExists
+	case errors.Is(err, os.ErrPermission):
+		return state.messages.SFTPErrPermissionDenied
+	case localFileSystemReadOnly(err):
+		return state.messages.SFTPErrReadOnlyLocation
+	}
+	return err.Error()
 }
 
 // submitLocalDelete removes the local entries the confirmation named. A folder
@@ -732,6 +799,152 @@ func removeLocalEntry(location string, force bool) (bool, error) {
 	return false, err
 }
 
+// submitLocalChmod applies one mode to the local entries the permissions
+// dialog named. A recursive selection can hold a whole tree, so the walk runs
+// on a goroutine the way a local deletion does; the panel stays usable while
+// it does, and the mode reaches every entry even when one of them refuses.
+func (state *State) submitLocalChmod(view *sftpView, mode uint32, entries []sftpclient.Entry, recursive bool) {
+	if len(entries) == 0 || view.localBusy {
+		return
+	}
+	dir := view.lfolder.path
+	state.closeSFTPDialog(view)
+	view.errorText = ""
+	view.localBusy = true
+	if len(entries) > 1 {
+		view.status = fmt.Sprintf(state.messages.SFTPChangingPermissionsCountFmt, len(entries))
+	} else {
+		view.status = fmt.Sprintf(state.messages.SFTPChangingPermissionsFmt, entries[0].Name)
+	}
+	go func() {
+		result := chmodLocalEntries(dir, entries, os.FileMode(mode), recursive)
+		state.aiPost(func(*State) { state.finishLocalChmod(view, result) })
+	}()
+}
+
+// localChmodResult is what changing permissions of local entries did. changed
+// counts every entry that took the mode, a recursive walk's included; the first
+// failure names the path that refused and why, so the panel can say both.
+type localChmodResult struct {
+	dir          string
+	mode         os.FileMode
+	changed      int
+	changedFirst string
+	failed       int
+	firstFailed  string
+	firstErr     error
+}
+
+func (result *localChmodResult) record(location string, err error) {
+	result.failed++
+	if result.firstErr == nil {
+		result.firstFailed, result.firstErr = location, err
+	}
+}
+
+func (result *localChmodResult) changedAt(location string) {
+	if result.changed == 0 {
+		result.changedFirst = location
+	}
+	result.changed++
+}
+
+// chmodLocalEntries applies mode to entries of dir in the order the list showed
+// them. It touches no State, so a goroutine may run it while the window keeps
+// painting.
+func chmodLocalEntries(dir string, entries []sftpclient.Entry, mode os.FileMode, recursive bool) localChmodResult {
+	result := localChmodResult{dir: dir, mode: mode}
+	for _, entry := range entries {
+		location := filepath.Join(dir, entry.Name)
+		if recursive {
+			chmodLocalTree(location, mode, &result)
+			continue
+		}
+		// A plain change is the one os.Chmod makes: it follows a link, as a
+		// single change on the server does.
+		if err := os.Chmod(location, mode); err != nil {
+			result.record(location, err)
+			continue
+		}
+		result.changedAt(location)
+	}
+	return result
+}
+
+// chmodLocalTree changes location and everything below it, the way a recursive
+// server-side change does: a link is neither changed nor followed, and an entry
+// that refuses does not stop the rest of the tree.
+func chmodLocalTree(location string, mode os.FileMode, result *localChmodResult) {
+	info, err := os.Lstat(location)
+	switch {
+	case err != nil:
+		result.record(location, err)
+		return
+	case info.Mode()&os.ModeSymlink != 0:
+		return
+	case !info.IsDir():
+		if err := os.Chmod(location, mode); err != nil {
+			result.record(location, err)
+			return
+		}
+		result.changedAt(location)
+		return
+	}
+	// WalkDir reads the tree without following links, so what it visits below a
+	// folder is that folder's own entries.
+	if err := filepath.WalkDir(location, func(current string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			result.record(current, err)
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if err := os.Chmod(current, mode); err != nil {
+			result.record(current, err)
+			return nil
+		}
+		result.changedAt(current)
+		return nil
+	}); err != nil {
+		result.record(location, err)
+	}
+}
+
+// finishLocalChmod puts a finished permission change on screen. The folder is
+// read again because a name takes its color from its mode, and a failure says
+// which path refused and why while the entries that took the mode keep it.
+func (state *State) finishLocalChmod(view *sftpView, result localChmodResult) {
+	session, ok := state.sftpSession(view)
+	if !ok || session.files != view || !view.localBusy {
+		return
+	}
+	view.localBusy = false
+	messages := state.messages
+	if (view.local || view.detached != nil) && filepath.Clean(view.lfolder.path) == filepath.Clean(result.dir) {
+		view.localSeq++
+		state.retireLocalListingStatus(view)
+		state.listLocal(view, result.dir)
+	}
+	if result.firstErr != nil {
+		detail := state.localFileError(result.firstErr)
+		view.status = detail
+		state.fileOpenNotice(view.detached, messages.SFTPPermissionsTitle,
+			fmt.Sprintf("%s: %s", result.firstFailed, detail), components.ToastError)
+		view.invalidateDetached()
+		return
+	}
+	switch {
+	case result.changed > 1:
+		view.status = fmt.Sprintf(messages.SFTPPermissionsChangedCountFmt, result.changed, result.mode.Perm())
+	case result.changed == 1:
+		view.status = fmt.Sprintf(messages.SFTPPermissionsChangedFmt, result.changedFirst, result.mode.Perm())
+	default:
+		view.status = ""
+	}
+	view.invalidateDetached()
+}
+
 // finishLocalDelete puts a finished local deletion on screen: the rows that
 // left go out of the folder on show without reading it again, while a failure
 // says that what was removed is gone for good and re-reads what is left.
@@ -797,7 +1010,7 @@ func scrollFolder(folder *sftpFolder, event gfx.ScrollEvent) gfx.EventResult {
 	if folder.visibleRows <= 0 || rows <= folder.visibleRows {
 		return gfx.EventResult{Handled: true}
 	}
-	folder.wheel += event.StepY(sftpRowHeight) / sftpRowHeight
+	folder.wheel += event.StepYIn(sftpRowHeight, float32(folder.visibleRows)*sftpRowHeight) / sftpRowHeight
 	lines := int(folder.wheel)
 	if lines == 0 {
 		return gfx.EventResult{Handled: true}

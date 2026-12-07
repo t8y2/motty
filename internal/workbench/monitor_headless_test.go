@@ -242,7 +242,7 @@ func TestMonitorNativePanelAtDifferentScales(t *testing.T) {
 				}
 			}
 
-			for page, label := range []string{state.messages.Monitor.Overview, state.messages.Monitor.Disks, state.messages.Monitor.Network} {
+			for page, label := range []string{state.messages.Monitor.Overview, state.messages.Monitor.ProcessSection, state.messages.Monitor.Disks, state.messages.Monitor.Network} {
 				if err = view.ClickLabel(label); err != nil {
 					t.Fatal(err)
 				}
@@ -274,10 +274,13 @@ func TestMonitorNativePanelAtDifferentScales(t *testing.T) {
 				if err = view.Resize(1280, 900); err != nil {
 					t.Fatal(err)
 				}
-				if state.monitorRect.Width != width {
-					t.Fatalf("stretch width=%v want%v", state.monitorRect.Width, width)
+				// The monitor takes the width asked for, unless the panes beside it
+				// would be narrower than they may be: then it stops where they do.
+				got, panes := state.monitorRect.Width, state.workspacePixelBounds(gfx.Size{Width: 1280, Height: 900}).Width
+				if got != width && (got > width || panes > minPaneWidth+1) {
+					t.Fatalf("stretch width=%v want %v (panes %v, least %v)", got, width, panes, minPaneWidth)
 				}
-				for _, label := range []string{state.messages.Monitor.Overview, state.messages.Monitor.Disks, state.messages.Monitor.Network} {
+				for _, label := range []string{state.messages.Monitor.Overview, state.messages.Monitor.ProcessSection, state.messages.Monitor.Disks, state.messages.Monitor.Network} {
 					hit, ok := view.Hit(label)
 					if !ok || hit.Bounds.Width < 60 || hit.Bounds.X < state.monitorRect.X || hit.Bounds.X+hit.Bounds.Width > state.monitorRect.X+state.monitorRect.Width {
 						t.Fatalf("tab outside elastic panel: %+v", hit)

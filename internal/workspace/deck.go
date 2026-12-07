@@ -14,8 +14,14 @@ type PaneID uint32
 
 // Deck limits keep accidental splits and corrupted persistence bounded.
 const (
-	MaxWorkspaces       = 32
-	MaxPanes            = 12
+	MaxWorkspaces = 32
+	// MaxPanes is the compiled ceiling for one workspace: the pane scratch
+	// arrays are sized for it, and no setting may raise a limit above it.
+	MaxPanes = 32
+	// DefaultMaxPanes is the limit a deck starts with; MinMaxPanes is the
+	// smallest limit a setting may ask for.
+	DefaultMaxPanes     = 12
+	MinMaxPanes         = 2
 	MinPaneRatio        = float32(0.15)
 	MaxPaneRatio        = float32(0.85)
 	DefaultContextWidth = float32(340)
@@ -37,8 +43,9 @@ const (
 	ContextSessionDetails
 )
 
-// ContextSide is the edge at which a workspace's context panel is docked.
-// The zero value preserves the original left-docked layout.
+// ContextSide is an edge a panel docks at. A workspace no longer keeps one:
+// the application docks each panel at the side of the tool that opens it, and
+// ContextStateDTO only reads the sides older files kept.
 type ContextSide uint8
 
 const (
@@ -51,11 +58,9 @@ const (
 type ContextState struct {
 	MonitorOpen  bool    // independent monitor, alongside the shared context panel
 	MonitorWidth float32 // zero uses DefaultMonitorWidth
-	MonitorLeft  bool    // false preserves the original right-docked monitor
 	Kind         ContextKind
 	Open         bool
 	Width        float32
-	Side         ContextSide
 }
 
 var (
@@ -109,6 +114,27 @@ type Deck struct {
 	activeWorkspace WorkspaceID
 	nextWorkspace   WorkspaceID
 	nextPane        PaneID
+	// paneLimit is the configured ceiling for one workspace. Zero means the
+	// deck was built without one, which reads as DefaultMaxPanes.
+	paneLimit int
+}
+
+// PaneLimit returns the configured pane ceiling of one workspace.
+func (deck *Deck) PaneLimit() int {
+	return normalizePaneLimit(deck.paneLimit)
+}
+
+// SetPaneLimit stores the configured pane ceiling. Values outside
+// MinMaxPanes..MaxPanes are clamped, so a bad setting cannot wedge the deck.
+func (deck *Deck) SetPaneLimit(limit int) {
+	deck.paneLimit = normalizePaneLimit(limit)
+}
+
+func normalizePaneLimit(limit int) int {
+	if limit == 0 {
+		return DefaultMaxPanes
+	}
+	return min(max(limit, MinMaxPanes), MaxPanes)
 }
 
 // Create appends a workspace containing one empty pane and activates it.
@@ -323,7 +349,7 @@ func (deck *Deck) Split(workspaceID WorkspaceID, target PaneID, axis Axis) (Pane
 	if !ok {
 		return 0, ErrWorkspaceNotFound
 	}
-	if len(workspace.panes) >= MaxPanes {
+	if len(workspace.panes) >= deck.PaneLimit() {
 		return 0, ErrPaneLimit
 	}
 	if _, ok := workspace.pane(target); !ok {
@@ -585,7 +611,7 @@ func normalizeContext(context ContextState) ContextState {
 }
 
 func validateContext(context ContextState) error {
-	if context.Kind > ContextSessionDetails || context.Side > ContextRight || context.Open && context.Kind == ContextNone ||
+	if context.Kind > ContextSessionDetails || context.Open && context.Kind == ContextNone ||
 		context.Width != context.Width || context.Width != 0 && (context.Width < MinContextWidth || context.Width > MaxContextWidth) {
 		return ErrInvalidLayout
 	}

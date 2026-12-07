@@ -20,6 +20,7 @@ import (
 
 const (
 	manifestFile = "viva.toml"
+	versionFile  = "internal/buildinfo/buildinfo.go"
 	updateFile   = "internal/update/update.go"
 	notesDir     = "docs/releases"
 )
@@ -28,7 +29,8 @@ var (
 	versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	stableTag      = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	manifestLine   = regexp.MustCompile(`(?m)^version = "[^"]*"`)
-	updateLine     = regexp.MustCompile(`(?m)^const Current = "[^"]*"`)
+	buildLine      = regexp.MustCompile(`(?m)^const Version = "[^"]*"`)
+	updateLine     = regexp.MustCompile(`(?m)^const Current = buildinfo\.Version$`)
 )
 
 func main() {
@@ -156,6 +158,10 @@ func prepare(d deps, o options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	build, err := d.read(versionFile)
+	if err != nil {
+		return err
+	}
 	update, err := d.read(updateFile)
 	if err != nil {
 		return err
@@ -164,12 +170,18 @@ func prepare(d deps, o options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	updateVersion, err := currentUpdateVersion(update)
+	buildVersion, err := currentBuildVersion(build)
 	if err != nil {
 		return err
 	}
-	if manifestVersion != updateVersion {
-		return fmt.Errorf("%s says %s but %s says %s; make them agree first", manifestFile, manifestVersion, updateFile, updateVersion)
+	// The updater names the version buildinfo declares, so the two cannot drift:
+	// a literal in update.go would keep the old version while the packages, the
+	// update feed and TERM_PROGRAM_VERSION moved on.
+	if !updateLine.Match(update) {
+		return fmt.Errorf("%s must set `const Current = buildinfo.Version`, as the updater takes its version from %s", updateFile, versionFile)
+	}
+	if manifestVersion != buildVersion {
+		return fmt.Errorf("%s says %s but %s says %s; make them agree first", manifestFile, manifestVersion, versionFile, buildVersion)
 	}
 	switch {
 	case previous == "":
@@ -213,7 +225,7 @@ func prepare(d deps, o options, out io.Writer) error {
 		return err
 	}
 
-	if err := bump(d, o, manifest, update, out); err != nil {
+	if err := bump(d, o, manifest, build, out); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "\nnext: review `git diff`, commit %q, tag %s with the notes as its body,\n", "chore(release): "+o.version, tag)
@@ -273,12 +285,12 @@ func previousRelease(d deps) (string, error) {
 	return best, nil
 }
 
-func bump(d deps, o options, manifest, update []byte, out io.Writer) error {
+func bump(d deps, o options, manifest, build []byte, out io.Writer) error {
 	nextManifest, err := setManifestVersion(manifest, o.version)
 	if err != nil {
 		return err
 	}
-	nextUpdate, err := setUpdateVersion(update, o.version)
+	nextBuild, err := setBuildVersion(build, o.version)
 	if err != nil {
 		return err
 	}
@@ -289,28 +301,28 @@ func bump(d deps, o options, manifest, update []byte, out io.Writer) error {
 	if err := d.write(manifestFile, nextManifest); err != nil {
 		return err
 	}
-	if err := d.write(updateFile, nextUpdate); err != nil {
+	if err := d.write(versionFile, nextBuild); err != nil {
 		_ = d.write(manifestFile, manifest)
 		return err
 	}
 	written, err := d.read(manifestFile)
 	if err != nil {
 		_ = d.write(manifestFile, manifest)
-		_ = d.write(updateFile, update)
+		_ = d.write(versionFile, build)
 		return err
 	}
-	writtenUpdate, err := d.read(updateFile)
+	writtenBuild, err := d.read(versionFile)
 	if err != nil {
 		_ = d.write(manifestFile, manifest)
-		_ = d.write(updateFile, update)
+		_ = d.write(versionFile, build)
 		return err
 	}
-	if string(written) != string(nextManifest) || string(writtenUpdate) != string(nextUpdate) {
+	if string(written) != string(nextManifest) || string(writtenBuild) != string(nextBuild) {
 		_ = d.write(manifestFile, manifest)
-		_ = d.write(updateFile, update)
+		_ = d.write(versionFile, build)
 		return fmt.Errorf("the version files did not keep the change; restored them")
 	}
-	fmt.Fprintf(out, "\n== version %s\n  %s\n  %s\n", o.version, manifestFile, updateFile)
+	fmt.Fprintf(out, "\n== version %s\n  %s\n  %s\n", o.version, manifestFile, versionFile)
 	return nil
 }
 
@@ -321,11 +333,11 @@ func setManifestVersion(body []byte, version string) ([]byte, error) {
 	return manifestLine.ReplaceAll(body, []byte(`version = "`+version+`"`)), nil
 }
 
-func setUpdateVersion(body []byte, version string) ([]byte, error) {
-	if matches := updateLine.FindAllIndex(body, -1); len(matches) != 1 {
-		return nil, fmt.Errorf("%s needs exactly one `const Current = \"...\"` line, found %d", updateFile, len(matches))
+func setBuildVersion(body []byte, version string) ([]byte, error) {
+	if matches := buildLine.FindAllIndex(body, -1); len(matches) != 1 {
+		return nil, fmt.Errorf("%s needs exactly one `const Version = \"...\"` line, found %d", versionFile, len(matches))
 	}
-	return updateLine.ReplaceAll(body, []byte(`const Current = "`+version+`"`)), nil
+	return buildLine.ReplaceAll(body, []byte(`const Version = "`+version+`"`)), nil
 }
 
 func currentManifestVersion(body []byte) (string, error) {
@@ -336,10 +348,10 @@ func currentManifestVersion(body []byte) (string, error) {
 	return string(match[1]), nil
 }
 
-func currentUpdateVersion(body []byte) (string, error) {
-	match := regexp.MustCompile(`(?m)^const Current = "([^"]*)"`).FindSubmatch(body)
+func currentBuildVersion(body []byte) (string, error) {
+	match := regexp.MustCompile(`(?m)^const Version = "([^"]*)"`).FindSubmatch(body)
 	if match == nil {
-		return "", fmt.Errorf("no current version in %s", updateFile)
+		return "", fmt.Errorf("no version in %s", versionFile)
 	}
 	return string(match[1]), nil
 }

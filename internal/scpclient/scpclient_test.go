@@ -468,6 +468,21 @@ func TestUpload(t *testing.T) {
 	}
 }
 
+// A source with synthetic mode bits must not make the sink change the
+// destination's permissions, so the upload runs without -p.
+func TestUploadWithoutAttributesLeavesModesToTheSink(t *testing.T) {
+	client, commands := newClient(func(_ string, p *scriptPeer) { runSink(p, nil, nil) })
+	err := client.UploadWithoutAttributes("/srv/in", true, func(s *Sender) error {
+		return s.File("a.txt", 0o666, time.Time{}, 5, strings.NewReader("hello"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if (*commands)[0] != "scp -t -r -- '/srv/in'" {
+		t.Fatalf("command = %q", (*commands)[0])
+	}
+}
+
 func TestUploadRefusesUnsafeNamesAndShortSources(t *testing.T) {
 	ready := func(_ string, p *scriptPeer) { runSink(p, nil, nil) }
 	client, _ := newClient(ready)

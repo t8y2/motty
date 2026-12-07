@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -152,6 +154,13 @@ func TestWorkerUploadRequiresConfirmationAndResumesMatchingPartial(t *testing.T)
 	if err := os.WriteFile(finalPath, []byte("stable remote"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	localTime, remoteTime := time.Unix(1_700_000_000, 0), time.Unix(1_800_000_000, 0)
+	if err := os.Chtimes(localPath, localTime, localTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(finalPath, remoteTime, remoteTime); err != nil {
+		t.Fatal(err)
+	}
 	partialPath := filepath.Join(root, remotePartialPath("upload.bin", localPath))
 	prefix := content[:7]
 	if err := os.WriteFile(partialPath, prefix, 0o600); err != nil {
@@ -162,6 +171,11 @@ func TestWorkerUploadRequiresConfirmationAndResumesMatchingPartial(t *testing.T)
 	if !errors.Is(result.Err, ErrDestinationExists) {
 		t.Fatalf("upload conflict = %+v", result)
 	}
+	details := worker.Transfers(nil)[0].UploadConflict
+	if details == nil || details.RemotePath != "upload.bin" || details.LocalSize != int64(len(content)) || details.RemoteSize != int64(len("stable remote")) ||
+		!details.LocalModTime.Equal(localTime) || !details.RemoteModTime.Equal(remoteTime) {
+		t.Fatalf("upload conflict metadata = %+v", details)
+	}
 	if got, err := os.ReadFile(finalPath); err != nil || string(got) != "stable remote" {
 		t.Fatalf("remote final changed before confirmation: %q, %v", got, err)
 	}
@@ -171,6 +185,9 @@ func TestWorkerUploadRequiresConfirmationAndResumesMatchingPartial(t *testing.T)
 	result = waitResult(t, worker)
 	if result.Err != nil || result.Resumed != int64(len(prefix)) || result.Bytes != int64(len(content)) {
 		t.Fatalf("upload resume result = %+v", result)
+	}
+	if details := worker.Transfers(nil)[0].UploadConflict; details != nil {
+		t.Fatalf("retried upload kept conflict metadata: %+v", details)
 	}
 	if got, err := os.ReadFile(finalPath); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("remote final = %q, %v", got, err)
@@ -367,27 +384,71 @@ func TestRemoteDirectoryRejectsTraversalNames(t *testing.T) {
 	}
 }
 
-type renameFallbackRemote struct {
+// asideRemote is a server whose posix-rename is refused, the way gateways that
+// proxy it as a plain rename refuse it, and whose rename never replaces.
+type asideRemote struct {
 	*traversalRemote
-	renameCalled bool
+	files map[string]string
+	// failInto makes the rename onto this name fail once the old file left it.
+	failInto string
+	// failRestore makes moving the old file back fail too.
+	failRestore bool
 }
 
-func (remote *renameFallbackRemote) PosixRename(string, string) error {
-	return errors.New("posix rename unavailable")
+func (remote *asideRemote) PosixRename(string, string) error {
+	return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
 }
 
-func (remote *renameFallbackRemote) Rename(string, string) error {
-	remote.renameCalled = true
+func (remote *asideRemote) Rename(oldPath, newPath string) error {
+	content, ok := remote.files[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if _, taken := remote.files[newPath]; taken {
+		return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
+	}
+	if newPath == remote.failInto && (oldPath == ".part" || remote.failRestore) {
+		return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
+	}
+	delete(remote.files, oldPath)
+	remote.files[newPath] = content
 	return nil
 }
 
-func TestRemoteReplacementNeverFallsBackAfterExistingDestination(t *testing.T) {
-	remote := &renameFallbackRemote{traversalRemote: &traversalRemote{}}
-	if err := commitRemote(remote, ".part", "final", true); err == nil || remote.renameCalled {
-		t.Fatalf("existing replacement = %v, rename called = %t", err, remote.renameCalled)
+func (remote *asideRemote) Remove(name string) error {
+	delete(remote.files, name)
+	return nil
+}
+
+// A server that cannot replace atomically still gets the new file, and at no
+// point does a failure leave the destination's old content without a name.
+func TestRemoteReplacementWithoutAtomicRenameKeepsOldFileUntilReplaced(t *testing.T) {
+	remote := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}}
+	if err := commitRemote(remote, ".part", "final", true); err != nil {
+		t.Fatalf("replacement = %v", err)
 	}
-	if err := commitRemote(remote, ".part", "new", false); err != nil || !remote.renameCalled {
-		t.Fatalf("new-file fallback = %v, rename called = %t", err, remote.renameCalled)
+	if len(remote.files) != 1 || remote.files["final"] != "new" {
+		t.Fatalf("after replacement files = %v", remote.files)
+	}
+
+	failing := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}, failInto: "final"}
+	if err := commitRemote(failing, ".part", "final", true); err == nil {
+		t.Fatal("failed replacement reported success")
+	}
+	if failing.files["final"] != "old" || failing.files[".part"] != "new" || len(failing.files) != 2 {
+		t.Fatalf("failed replacement must restore the old file and keep the upload: %v", failing.files)
+	}
+
+	stuck := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}, failInto: "final", failRestore: true}
+	err := commitRemote(stuck, ".part", "final", true)
+	var kept string
+	for name, content := range stuck.files {
+		if content == "old" {
+			kept = name
+		}
+	}
+	if err == nil || kept == "" || !strings.Contains(err.Error(), kept) || stuck.files[".part"] != "new" {
+		t.Fatalf("unrestorable replacement: err = %v, files = %v", err, stuck.files)
 	}
 }
 
@@ -550,8 +611,15 @@ func TestUploadReplacesExistingFileWhenServerRefusesRenameOverIt(t *testing.T) {
 	if result.TransferID != id || result.Err != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if len(strict.calls) != 2 || strict.calls[0] != "remove payload.txt" || strict.calls[1] != "rename payload.txt" {
-		t.Fatalf("replace calls = %v", strict.calls)
+	// The old file is moved aside rather than removed, so no step leaves its
+	// content without a name; only the moved-aside copy is removed at the end.
+	for _, call := range strict.calls {
+		if call == "remove payload.txt" {
+			t.Fatalf("replace removed the destination before replacing it: %v", strict.calls)
+		}
+	}
+	if staged, err := filepath.Glob(filepath.Join(root, ".motty.*")); err != nil || len(staged) != 0 {
+		t.Fatalf("leftover staged files = %v, %v (calls %v)", staged, err, strict.calls)
 	}
 	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("replaced content = %q, err %v", got, err)
@@ -599,38 +667,48 @@ func TestUploadCompletesWhenServerRefusesPermissionChange(t *testing.T) {
 	requireExists(t, filepath.Join(root, remotePartialPath("payload.txt", source)), false)
 }
 
-// syncRefusingRemote answers fsync@openssh.com with the generic failure status,
-// as a gateway that advertises the extension but does not pass it through does.
-type syncRefusingRemote struct {
+// syncHangingRemote records any flush request and never answers it, as a
+// gateway that advertises fsync@openssh.com but does not pass it through does.
+// pkg/sftp waits for that reply with no way to cancel only that request, so an
+// upload that asks for it can leave the wait only by discarding the subsystem
+// (#2053).
+type syncHangingRemote struct {
 	remote
-	syncCalls int
+	hang      <-chan struct{}
+	syncCalls atomic.Int32
 }
 
-type syncRefusingFile struct {
+type syncHangingFile struct {
 	TransferFile
-	remote *syncRefusingRemote
+	remote *syncHangingRemote
 }
 
-func (file syncRefusingFile) Sync() error {
-	file.remote.syncCalls++
-	return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
+func (file syncHangingFile) Sync() error {
+	file.remote.syncCalls.Add(1)
+	<-file.remote.hang
+	return os.ErrClosed
 }
 
-func (remote *syncRefusingRemote) OpenTransferFile(path string, flags int) (TransferFile, error) {
+func (remote *syncHangingRemote) OpenTransferFile(path string, flags int) (TransferFile, error) {
 	file, err := remote.remote.OpenTransferFile(path, flags)
 	if err != nil {
 		return nil, err
 	}
-	return syncRefusingFile{TransferFile: file, remote: remote}, nil
+	return syncHangingFile{TransferFile: file, remote: remote}, nil
 }
 
-func TestUploadCompletesWhenServerRefusesFlush(t *testing.T) {
-	refusing := &syncRefusingRemote{}
+func TestUploadNeverWaitsOnFlush(t *testing.T) {
+	hang := make(chan struct{})
+	hanging := &syncHangingRemote{hang: hang}
 	worker, root := newProtocolWorkerOn(t, nil, func(base remote) Remote {
-		refusing.remote = base
-		return refusing
+		hanging.remote = base
+		return hanging
 	})
-	content := []byte("upload through a gateway that refuses fsync\n")
+	defer close(hang)
+	// A flush this client sent would hit this bound instead of the transfer
+	// finishing in time; the upload must never get there.
+	worker.finalizeTimeout = 50 * time.Millisecond
+	content := []byte("upload through a gateway that ignores fsync\n")
 	source := filepath.Join(t.TempDir(), "payload.txt")
 	if err := os.WriteFile(source, content, 0o600); err != nil {
 		t.Fatal(err)
@@ -643,8 +721,8 @@ func TestUploadCompletesWhenServerRefusesFlush(t *testing.T) {
 	if result.TransferID != id || result.Err != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if refusing.syncCalls == 0 {
-		t.Fatal("the upload never asked for the flush")
+	if calls := hanging.syncCalls.Load(); calls != 0 {
+		t.Fatalf("upload sent %d flush requests; a gateway that never answers one stalls it", calls)
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "payload.txt")); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("uploaded content = %q, err %v", got, err)
@@ -830,18 +908,24 @@ func TestTransferProgressCancelAndDisconnectCleanup(t *testing.T) {
 	}
 }
 
-func TestTransferQueueIsBounded(t *testing.T) {
+// A selection larger than any fixed batch queues every transfer of every kind:
+// none is dropped for want of room.
+func TestTransferQueueTakesEveryTransfer(t *testing.T) {
 	remote := newProgressRemote()
 	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
 	defer worker.Close()
 	worker.SetParallel(1) // the fake has one shared file
-	for index := range maxQueuedRequests {
+	const count = 3 * maxQueuedRequests
+	for index := range count {
 		if id, queued := worker.QueueDownload("large.bin", filepath.Join(t.TempDir(), "file"), false, ExistingResume); !queued || id == 0 {
-			t.Fatalf("queue item %d rejected", index)
+			t.Fatalf("download %d rejected", index)
 		}
 	}
-	if id, queued := worker.QueueDownload("overflow", filepath.Join(t.TempDir(), "overflow"), false, ExistingResume); queued || id != 0 {
-		t.Fatalf("overflow transfer = %d, %t", id, queued)
+	if id, queued := worker.QueueUpload(filepath.Join(t.TempDir(), "upload"), "upload", false, ExistingFail); !queued || id == 0 {
+		t.Fatal("an upload after many downloads was rejected")
+	}
+	if got := len(worker.Transfers(nil)); got != count+1 {
+		t.Fatalf("the worker holds %d transfers, want %d", got, count+1)
 	}
 }
 

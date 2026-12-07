@@ -99,8 +99,15 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 	case store.KindQoderCLI:
 		c.args = append(c.args, "status", "-o", "json")
 	case store.KindOpenCodeCLI:
-		// An auth-list entry is not proof that the selected provider is usable.
-		return AuthUnknown, nil
+		if err := probe(ctx, kind, &c); err != nil {
+			return AuthUnknown, err
+		}
+		if c.flavor != openCodeV2 {
+			return AuthUnknown, nil
+		}
+		c.args = append(c.args, "--standalone", "auth", "list", "--format", "json")
+		c.env = append(c.env, "OPENCODE_CONFIG_CONTENT={}", "OPENCODE_DISABLE_PROJECT_CONFIG=1",
+			"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1")
 	case store.KindPiCLI:
 		// Pi checks credentials for a named provider, and this provider entry
 		// selects only "default", so there is no account state to report.
@@ -121,6 +128,12 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 }
 
 func classifyAuth(kind string, stdout, stderr []byte, failed bool) AuthState {
+	if kind == store.KindOpenCodeCLI {
+		if failed {
+			return AuthUnknown
+		}
+		return classifyOpenCodeAuth(stdout)
+	}
 	if kind == store.KindClaudeCLI {
 		var status struct {
 			LoggedIn *bool `json:"loggedIn"`
@@ -157,4 +170,19 @@ func classifyAuth(kind string, stdout, stderr []byte, failed bool) AuthState {
 		}
 	}
 	return AuthUnknown
+}
+
+func classifyOpenCodeAuth(raw []byte) AuthState {
+	var integrations []struct {
+		Connections []json.RawMessage `json:"connections"`
+	}
+	if json.Unmarshal(raw, &integrations) != nil {
+		return AuthUnknown
+	}
+	for _, integration := range integrations {
+		if len(integration.Connections) > 0 {
+			return AuthConfigured
+		}
+	}
+	return AuthSignedOut
 }

@@ -62,16 +62,19 @@ func TestTerminalToolbarSendsASnippetToItsTerminal(t *testing.T) {
 }
 
 func TestSnippetPickerListsEverySnippetTheCatalogKeeps(t *testing.T) {
+	// More than the 512 the page used to stop at: a long list imported from
+	// another tool must not be cut off anywhere.
+	const count = 600
 	state := newTestState(t, testOptions(t))
-	for i := 0; i < maxSnippets; i++ {
+	for i := 0; i < count; i++ {
 		state.snippets.list = append(state.snippets.list, snippet{Name: fmt.Sprintf("cmd %d", i), Command: fmt.Sprintf("echo %d", i)})
 	}
 	state.openSnippetPicker()
-	if got := len(state.commandPalette.visible); got != maxSnippets {
-		t.Fatalf("the picker lists %d snippets, want all %d: a long list imported from another tool must not be cut off", got, maxSnippets)
+	if got := len(state.commandPalette.visible); got != count {
+		t.Fatalf("the picker lists %d snippets, want all %d: a long list imported from another tool must not be cut off", got, count)
 	}
-	last := state.commandPalette.entries[state.commandPalette.visible[maxSnippets-1]]
-	if want := hitSnippetSendList.At(maxSnippets - 1); last.target != want {
+	last := state.commandPalette.entries[state.commandPalette.visible[count-1]]
+	if want := hitSnippetSendList.At(count - 1); last.target != want {
 		t.Fatalf("the last row sends %s, want %s", tree.Text(last.target), tree.Text(want))
 	}
 	state.closeCommandPalette()

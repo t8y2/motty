@@ -128,6 +128,13 @@ func (state *State) dropFolderRow(view *sftpView, target gfx.ID) int {
 	return index
 }
 
+// terminalPathDrop is a terminal a file dragged from a file window would type
+// its path into: the pane it fills and the session the path belongs to.
+type terminalPathDrop struct {
+	session uint32
+	bounds  gfx.Rect
+}
+
 // terminalDrop is a terminal that files dragged over it would be uploaded
 // from: the pane it fills and the folder on the server they would go into.
 type terminalDrop struct {
@@ -214,24 +221,36 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: state.terminalTakesPaths(event.X, event.Y) || state.recordingDropArea(), Repaint: repaint}
 	}
 	repaint := state.clearDrop()
-	if session, view := state.dropPanel(event.X, event.Y); view != nil {
+	if _, view := state.dropPanel(event.X, event.Y); view != nil {
 		remoteDir := view.path
 		if row := state.dropFolderRow(view, event.Target); row >= 0 {
 			remoteDir = path.Join(view.path, view.rows[row].entry.Name)
 		}
 		queued := 0
+		var batch []uint64
+		var firstError string
 		for _, local := range event.Paths {
 			info, err := os.Stat(local)
 			if err != nil {
+				if firstError == "" {
+					firstError = state.formatSFTPError(err)
+				}
 				continue
 			}
-			state.queueSFTPUploadTo(view, local, info.IsDir(), remoteDir)
-			queued++
+			if id := state.queueSFTPUploadTo(view, local, info.IsDir(), remoteDir); id != 0 {
+				queued++
+				batch = append(batch, id)
+			} else if firstError == "" {
+				firstError = view.errorText
+			}
 		}
+		view.recordUploadBatch(batch)
 		if queued > 0 {
 			view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, remoteDir)
 		}
-		_ = session
+		if firstError != "" {
+			view.errorText = firstError
+		}
 		return gfx.EventResult{Handled: queued > 0, Repaint: true}
 	}
 	if session, _, ok := state.desktopDropAt(event.X, event.Y); ok {
@@ -263,6 +282,9 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 			label = state.messages.Tools.DropDesktopFiles
 		}
 		state.paintSFTPDropOverlay(canvas, drop.bounds, label)
+	}
+	if drop := state.terminalPathDrop; drop.session != 0 {
+		state.paintSFTPDropOverlayWithIcon(canvas, drop.bounds, state.messages.SFTPInsertPath, iconTerminal)
 	}
 }
 
@@ -339,6 +361,7 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 	// stays as it was rather than opening over the shell and taking the keyboard.
 	transfersOpen := state.transfers.open
 	batch := terminalUploadBatch{view: view, title: session.Title, directory: upload.directory, pending: map[uint64]struct{}{}}
+	var uploadIDs []uint64
 	for _, local := range paths {
 		info, err := os.Stat(local)
 		if err != nil {
@@ -346,8 +369,10 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 		}
 		if id := state.queueSFTPUploadTo(view, local, info.IsDir(), upload.directory); id != 0 {
 			batch.pending[id] = struct{}{}
+			uploadIDs = append(uploadIDs, id)
 		}
 	}
+	view.recordUploadBatch(uploadIDs)
 	state.transfers.open = transfersOpen
 	batch.total = len(batch.pending)
 	if batch.total == 0 {
@@ -454,6 +479,14 @@ func (state *State) clearDropPanels() bool {
 func (state *State) clearTerminalDrop() bool {
 	changed := state.terminalDrop != terminalDrop{}
 	state.terminalDrop = terminalDrop{}
+	return changed
+}
+
+// clearTerminalPathDrop ends the highlight of a file window's drag over a
+// terminal of this window and reports whether anything showed it.
+func (state *State) clearTerminalPathDrop() bool {
+	changed := state.terminalPathDrop != terminalPathDrop{}
+	state.terminalPathDrop = terminalPathDrop{}
 	return changed
 }
 

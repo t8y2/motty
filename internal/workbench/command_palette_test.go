@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -128,6 +129,46 @@ func TestCommandPaletteFiltersAndExecutesCommands(t *testing.T) {
 	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
 	if !result.Handled || state.modal != modalNone || state.activeSection != sectionSettings {
 		t.Fatalf("execute result=%+v modal=%d section=%d", result, state.modal, state.activeSection)
+	}
+}
+
+func TestCommandPaletteSearchesSavedHostsAndConnectsInNewTab(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	host := state.hosts[0]
+	before := len(state.deck.Workspaces(nil))
+	state.openCommandPalette()
+	palette := &state.commandPalette
+	target := hitConnectPickList.At(int(host.ID))
+	for _, index := range palette.visible {
+		if palette.entries[index].target == target {
+			t.Fatal("saved host appeared without a search")
+		}
+	}
+	for _, query := range []string{host.Label, host.Address} {
+		palette.search = text.Editor{}
+		palette.search.Insert(query)
+		state.refreshCommandPalette()
+		found := false
+		for _, index := range palette.visible {
+			if palette.entries[index].target == target {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("search %q did not find saved host", query)
+		}
+	}
+	for row, index := range palette.visible {
+		if palette.entries[index].target == target {
+			palette.selected = row
+			break
+		}
+	}
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.HostID != host.ID || len(state.deck.Workspaces(nil)) != before+1 || state.modal != modalNone {
+		t.Fatalf("connection: session=%+v ok=%v tabs=%d modal=%d", session, ok, len(state.deck.Workspaces(nil)), state.modal)
 	}
 }
 
@@ -544,11 +585,245 @@ func paletteLists(state *State, label string) bool {
 
 func commandPaletteRow(t testing.TB, state *State, target gfx.ID) int {
 	t.Helper()
-	for row, entry := range state.commandPalette.entries {
-		if entry.target == target {
+	for row, index := range state.commandPalette.visible {
+		if state.commandPalette.entries[index].target == target {
 			return row
 		}
 	}
 	t.Fatalf("command palette target %d is not listed", target)
 	return -1
+}
+
+func setCommandPaletteQuery(state *State, query string) []string {
+	state.commandPalette.search = text.Editor{}
+	if query != "" {
+		app.TextEvent{Kind: app.TextInsert, Text: query}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	}
+	state.refreshCommandPalette()
+	primaries := make([]string, 0, len(state.commandPalette.visible))
+	for _, index := range state.commandPalette.visible {
+		entry := &state.commandPalette.entries[index]
+		name := entry.primary
+		if name == "" {
+			name = entry.label
+		}
+		primaries = append(primaries, name)
+	}
+	return primaries
+}
+
+func TestCommandPaletteFuzzyAndAcronymMatching(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sessions = append(state.sessions,
+		Session{ID: 1, Title: "Prod-Web", restored: true},
+		Session{ID: 2, Title: "Dev-API", restored: true},
+	)
+	state.activeSessionID, state.nextSessionID = 1, 3
+	state.snippets.list = []snippet{
+		{Name: "deploy production", Command: "echo deploy"},
+		{Name: "delete pod", Command: "kubectl delete pod"},
+		{Name: "dp", Command: "kubectl get ns"},
+		{Name: "delete-pod", Command: "kubectl delete pod -l app=web"},
+		{Name: "delete_pod", Command: "kubectl delete pod -l app=api"},
+		{Name: "deletePod", Command: "kubectl delete pod -l app=job"},
+		{Name: "restart nginx", Command: "systemctl restart nginx"},
+		{Name: "rollout status", Group: "dp-ops", Command: "kubectl rollout status"},
+		{Name: "inspect cluster", Command: "echo dp-check"},
+	}
+
+	// Verify both Command Palette and Snippet Picker share fuzzy + acronym ranking.
+	state.openCommandPalette()
+
+	// Built-in commands and open sessions also support acronym / subsequence matching.
+	if got := setCommandPaletteQuery(state, "stgs"); len(got) == 0 || state.commandPalette.entries[state.commandPalette.visible[0]].target != hitSettings {
+		t.Fatalf(`query "stgs" = %v; want Settings first`, got)
+	}
+	if got := setCommandPaletteQuery(state, "pw"); !slices.Contains(got, "Prod-Web") {
+		t.Fatalf(`query "pw" did not match session "Prod-Web" in %v`, got)
+	}
+
+	// Wrapper prefixes ("Snippet: ") must not trigger false-positive acronym hits.
+	if got := setCommandPaletteQuery(state, "snp"); slices.Contains(got, "delete pod") {
+		t.Fatalf(`query "snp" spuriously matched snippet via wrapper prefix: %v`, got)
+	}
+
+	// Exact match ranks above shorter/higher-scoring boundary match ("delete pod"),
+	// which ranks above "deploy production", above detail match, above command body.
+	dpUpper := setCommandPaletteQuery(state, "DP")
+	dpLower := setCommandPaletteQuery(state, "dp")
+	if !slices.Equal(dpLower, dpUpper) {
+		t.Fatalf(`case sensitivity mismatch: "dp"=%v vs "DP"=%v`, dpLower, dpUpper)
+	}
+	wantEntries := []string{
+		"dp",
+		"delete pod",
+		"delete-pod",
+		"delete_pod",
+		"deletePod",
+		"deploy production",
+		"rollout status",
+		"inspect cluster",
+	}
+	for _, want := range wantEntries {
+		if !slices.Contains(dpLower, want) {
+			t.Fatalf(`query "dp" missed %q in %v`, want, dpLower)
+		}
+	}
+	assertBefore := func(results []string, first, second string) {
+		t.Helper()
+		i, j := slices.Index(results, first), slices.Index(results, second)
+		if i < 0 || j < 0 || i >= j {
+			t.Fatalf("expected %q before %q in %v", first, second, results)
+		}
+	}
+	assertBefore(dpLower, "dp", "delete pod")
+	assertBefore(dpLower, "delete pod", "deploy production")
+	assertBefore(dpLower, "deploy production", "rollout status")
+	assertBefore(dpLower, "rollout status", "inspect cluster")
+
+	// Subsequence / acronym / space-tolerant queries from issue #1408.
+	for _, q := range []string{"do", "del pod", "dlepo", "dpo"} {
+		got := setCommandPaletteQuery(state, q)
+		if !slices.Contains(got, "delete pod") {
+			t.Fatalf("query %q did not match %q in %v", q, "delete pod", got)
+		}
+	}
+	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
+		t.Fatalf(`query "rn" did not match "restart nginx" in %v`, got)
+	}
+
+	// Snippet picker preserves the exact same fuzzy matching and ranking rules.
+	state.openSnippetPicker()
+	pickerResults := setCommandPaletteQuery(state, "dp")
+	assertBefore(pickerResults, "dp", "delete pod")
+	assertBefore(pickerResults, "delete pod", "deploy production")
+	assertBefore(pickerResults, "deploy production", "rollout status")
+	assertBefore(pickerResults, "rollout status", "inspect cluster")
+	if got := setCommandPaletteQuery(state, "rn"); !slices.Contains(got, "restart nginx") {
+		t.Fatalf(`snippet picker query "rn" did not match "restart nginx" in %v`, got)
+	}
+}
+
+// TestCommandPaletteOffersANewHostForATypedTarget guards the fallback a typed
+// address gets when nothing else answers the search: choosing it opens the New
+// Host form on that endpoint instead of an empty one.
+func TestCommandPaletteOffersANewHostForATypedTarget(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	if got := len(state.commandPalette.visible); got != 1 {
+		t.Fatalf("visible rows = %d, want the new-host fallback alone", got)
+	}
+	entry := state.commandPalette.entries[state.commandPalette.visible[0]]
+	if want := state.messages.NewHost + " 10.2.3.4:2202"; !entry.newHost || entry.label != want {
+		t.Fatalf("fallback row = %+v, want %q", entry, want)
+	}
+	result := state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	if !result.Handled || state.modal != modalNewHost || state.commandPalette.rawQuery != "" {
+		t.Fatalf("choosing the fallback: %+v modal=%d query=%q", result, state.modal, state.commandPalette.rawQuery)
+	}
+	if got := state.editor.value(fieldAddress); got != "10.2.3.4" {
+		t.Fatalf("address = %q, want the typed target", got)
+	}
+	if got := state.editor.value(fieldPort); got != "2202" {
+		t.Fatalf("port = %q, want the typed port", got)
+	}
+	if state.editor.protocol != protocolSSH {
+		t.Fatalf("protocol = %v, want SSH", state.editor.protocol)
+	}
+}
+
+// TestCommandPaletteNewHostFallbackCarriesTheTypedLogin keeps the login a typed
+// target names with the address, as typing it in the host page's own search box
+// would.
+func TestCommandPaletteNewHostFallbackCarriesTheTypedLogin(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "admin@10.2.3.4:2222"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	if state.modal != modalNewHost {
+		t.Fatalf("modal = %d, want the New Host form", state.modal)
+	}
+	if got := state.editor.value(fieldUser); got != "admin" {
+		t.Fatalf("user = %q, want the typed login", got)
+	}
+	if got := state.editor.value(fieldPort); got != "2222" {
+		t.Fatalf("port = %q, want the typed port", got)
+	}
+}
+
+// TestCommandPaletteNewHostFallbackYieldsToASavedHost keeps the row off text
+// that already names a saved endpoint: that text means the host, not a new one.
+func TestCommandPaletteNewHostFallbackYieldsToASavedHost(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts = append(state.hosts, Host{ID: 99, Label: "prod", Address: "10.2.3.4", Port: 2202, Protocol: protocolSSH})
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	if state.commandPalette.fallbackShown {
+		t.Fatal("new host fallback was shown for a saved endpoint")
+	}
+	if got := len(state.commandPalette.visible); got != 1 {
+		t.Fatalf("visible rows = %d, want 1 saved host row", got)
+	}
+	entry := state.commandPalette.entries[state.commandPalette.visible[0]]
+	if entry.newHost || entry.target != hitConnectPickList.At(99) {
+		t.Fatalf("visible entry = %+v, want saved host connect entry", entry)
+	}
+	// A scheme-qualified query that matches no saved host row still yields to the
+	// saved endpoint rather than offering a New Host fallback.
+	setCommandPaletteQuery(state, "ssh://10.2.3.4:2202")
+	if state.commandPalette.fallbackShown || len(state.commandPalette.visible) != 0 {
+		t.Fatalf("scheme query fallbackShown=%v visible=%d, want false/0", state.commandPalette.fallbackShown, len(state.commandPalette.visible))
+	}
+}
+
+// TestCommandPaletteNewHostFallbackLeavesTheNextSearchAlone keeps the row out of
+// the entries the list owns: a new query must not inherit it, and the command
+// it was hiding must answer again.
+func TestCommandPaletteNewHostFallbackLeavesTheNextSearchAlone(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "10.2.3.4:2202"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if !state.commandPalette.fallbackShown {
+		t.Fatal("the fallback row did not survive a paint of the same search")
+	}
+	state.commandPalette.search = text.Editor{}
+	app.TextEvent{Kind: app.TextInsert, Text: "settings"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	found := false
+	for _, index := range state.commandPalette.visible {
+		entry := &state.commandPalette.entries[index]
+		if entry.newHost {
+			t.Fatal("the fallback row outlived the address that offered it")
+		}
+		if entry.label == state.messages.NavSettings {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("typing %q did not find its command after the fallback", "settings")
+	}
+}
+
+// TestCommandPaletteNewHostFallbackCarriesTheNamedProtocol keeps the protocol a
+// typed target named: a Telnet address must not open as an SSH host.
+func TestCommandPaletteNewHostFallbackCarriesTheNamedProtocol(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitCommandPalette)
+	app.TextEvent{Kind: app.TextInsert, Text: "telnet 10.2.3.4 2323"}.Apply(state.EditorFor(hitCommandPaletteSearch))
+	state.refreshCommandPalette()
+	state.Key(gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter})
+	if state.modal != modalNewHost || state.editor.protocol != protocolTelnet {
+		t.Fatalf("modal=%d protocol=%d, want the Telnet host form", state.modal, state.editor.protocol)
+	}
+	if got := state.editor.value(fieldPort); got != "2323" {
+		t.Fatalf("port = %q, want the typed port", got)
+	}
 }

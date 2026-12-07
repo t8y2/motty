@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -43,6 +44,7 @@ var (
 	hitDocumentConfirmUpload = tree.ID(documentHits, "confirm-upload")
 	hitDocumentUploadConfirm = tree.ID(documentHits, "upload-confirm")
 	hitDocumentLocation      = tree.ID(documentHits, "location")
+	hitDocumentPath          = tree.ID(documentHits, "path")
 	hitDocumentStatus        = tree.ID(documentHits, "status")
 	hitDocumentDiffScroll    = tree.ID(documentHits, "diff-scroll-v")
 	hitDocumentDiffScrollX   = tree.ID(documentHits, "diff-scroll-h")
@@ -149,10 +151,14 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 				d.owner.fileWindows.declareTabsSection(c, bounds.Width)
 				ui.Divider(c).Background(theme.Border)
 			}
+			d.declareLocationRow(c)
 			if d.problem != "" {
 				ui.Paragraph(c, d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
-			d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64)
+			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
+				d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				if d.image == nil {
 					d.declareEncoding(c, bounds)
@@ -204,6 +210,35 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 	// A note that could not be saved asks in this window too, not only in the
 	// workbench window behind it.
 	d.owner.declareNoteExit(c)
+}
+
+// locationFolder is the folder the document is in, which is what the location
+// row shows: the file's own name is the window title, so cutting a long folder
+// at its end never hides the name. The whole path stays in the row's hint.
+func (d *fileDocument) locationFolder() string {
+	dir := path.Dir(filepath.ToSlash(d.location))
+	if d.local {
+		dir = filepath.Dir(d.location)
+	}
+	if dir == "." || dir == "" {
+		return d.location
+	}
+	return dir
+}
+
+// declareLocationRow declares a single-line row with the folder of the active
+// document above the editor, so the path reads without hovering.
+func (d *fileDocument) declareLocationRow(c ui.C) {
+	if d.location == "" {
+		return
+	}
+	theme := d.owner.Theme()
+	folder := d.locationFolder()
+	ui.Row(c).FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Text(c, folder).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
+			Ellipsis().LineHeight(20).Grow(1).
+			HitWith(hitDocumentPath, folder, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.location})
+	})
 }
 
 // declareEncoding declares the footer's encoding select: a label and the page's
@@ -402,7 +437,10 @@ func (d *fileDocument) declareComparisonWindow(c ui.C) {
 			if d.comparison.result.Stats.Coarse {
 				ui.Text(c, m.CompareCoarse).FontSize(theme.Metrics.FontSizeS).Color(d.owner.pal.warning).Ellipsis()
 			}
-			uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64)
+			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
+				uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				d.declareFooterProgress(c)
 				status := d.comparisonStatus()
@@ -951,8 +989,12 @@ func (d *fileDocument) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 {
 			d.zoom(float32(math.Pow(1.0015, float64(-event.DeltaY))))
 		} else {
-			d.ui.pan.X -= event.DeltaX
-			d.ui.pan.Y -= event.DeltaY
+			dx, dy := event.DeltaX, event.DeltaY
+			if event.Pages != 0 {
+				dx, dy = event.StepXIn(1, d.ui.imageBounds.Width), event.StepYIn(1, d.ui.imageBounds.Height)
+			}
+			d.ui.pan.X -= dx
+			d.ui.pan.Y -= dy
 			width := float32(d.image.Width) * d.ui.imageGeometry.Scale
 			height := float32(d.image.Height) * d.ui.imageGeometry.Scale
 			x, y := max((width-d.ui.imageBounds.Width)/2, 0), max((height-d.ui.imageBounds.Height)/2, 0)

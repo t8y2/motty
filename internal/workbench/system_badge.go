@@ -52,6 +52,7 @@ var distroBadges = map[sshconn.RemoteSystem]distroBadge{
 	sshconn.SystemSlackware:      {icons.Slackware, gfx.RGB(60, 60, 60)},
 	// A vendor's own distribution carries the vendor's mark and color.
 	sshconn.SystemAnolis:            {icons.Anolis, gfx.RGB(78, 154, 39)},
+	sshconn.SystemOpenEuler:         {icons.Openeuler, gfx.RGB(29, 42, 166)},
 	sshconn.SystemTencentOS:         {icons.Tencentos, gfx.RGB(0, 82, 217)},
 	sshconn.SystemAmazonLinux:       {icons.Amazonlinux, gfx.RGB(35, 47, 62)},
 	sshconn.SystemAzureLinux:        {icons.Azurelinux, gfx.RGB(0, 120, 212)},
@@ -105,6 +106,8 @@ func systemBadgeArt(system sshconn.RemoteSystem, dark bool) (badgeArt, bool) {
 		return badgeArt{background: background, glyphs: [maxBadgeGlyphs]badgeGlyph{
 			{icons.Linux, 0.10, foreground}, {icons.LinuxDetail, 0.10, background}, {icons.LinuxAccent, 0.10, gfx.RGB(245, 192, 33)},
 		}, count: 3}, true
+	case sshconn.SystemDevuan:
+		return badgeArt{background: paper, glyphs: [maxBadgeGlyphs]badgeGlyph{{icons.Devuan, 0.16, gfx.RGB(0, 0, 0)}}, count: 1}, true
 	}
 	if badge, ok := distroBadges[system]; ok {
 		// VMware's mark is a monogram two and a half times wider than it is tall,

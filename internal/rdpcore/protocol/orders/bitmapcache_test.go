@@ -225,8 +225,7 @@ func TestDecodeCacheBitmapV2_Uncompressed32bpp(t *testing.T) {
 	if entry.Width != w || entry.Height != h {
 		t.Fatalf("got %dx%d, want %dx%d", entry.Width, entry.Height, w, h)
 	}
-	// Uncompressed path flips rows (bottom-up), then BGRX→RGBA.
-	// For 2x2 with all identical pixels, flipping doesn't change the result.
+	// BGRX→RGBA; every pixel is the same, so row order does not matter here.
 	// BGRX(0x10,0x20,0x30,0xFF) → RGBA(0x30,0x20,0x10,0xFF)
 	wantPixels := make([]byte, w*h*4)
 	for i := 0; i < len(wantPixels); i += 4 {
@@ -321,4 +320,44 @@ func TestExtraFlagsThreaded(t *testing.T) {
 	if gotFlags != 0x1234 {
 		t.Fatalf("ExtraFlags = 0x%04X, want 0x1234", gotFlags)
 	}
+}
+
+// Uncompressed cache bitmaps are bottom-up on the wire like every other
+// uncompressed bitmap, and the cache keeps bottom-up pixels, so the first row
+// sent stays the first row stored.
+func TestDecodeCacheBitmap_UncompressedKeepsBottomUpRows(t *testing.T) {
+	// 1x2 bitmap at 32bpp: bottom row blue, top row red (BGRX on the wire).
+	wire := []byte{0xFF, 0, 0, 0, 0, 0, 0xFF, 0}
+	// The cache holds RGBA, bottom row first.
+	want := []byte{0, 0, 0xFF, 0xFF, 0xFF, 0, 0, 0xFF}
+
+	t.Run("V1", func(t *testing.T) {
+		var bc BitmapCache
+		bc.Init([NumBitmapCaches]int{600, 300, 2048})
+		// cacheID, pad, width, height, bpp, bufsize(u16 LE), cacheIdx(u16 LE)
+		secData := append([]byte{1, 0, 1, 2, 32, byte(len(wire)), 0, 3, 0}, wire...)
+		DecodeCacheBitmapV1(&bc, secData, false, nil, nil)
+		entry := bc.Get(1, 3)
+		if entry == nil {
+			t.Fatal("expected cached entry")
+		}
+		if !bytes.Equal(entry.Data, want) {
+			t.Fatalf("cached rows = %X, want %X", entry.Data, want)
+		}
+	})
+
+	t.Run("V2", func(t *testing.T) {
+		var bc BitmapCache
+		bc.Init([NumBitmapCaches]int{600, 300, 2048})
+		secData := append([]byte{1, 2, 0x00, byte(len(wire)), 0x03}, wire...)
+		extraFlags := uint16(1) | (6 << bmpCache2ModeShift)
+		DecodeCacheBitmapV2(&bc, extraFlags, secData, false, nil, nil)
+		entry := bc.Get(1, 3)
+		if entry == nil {
+			t.Fatal("expected cached entry")
+		}
+		if !bytes.Equal(entry.Data, want) {
+			t.Fatalf("cached rows = %X, want %X", entry.Data, want)
+		}
+	})
 }

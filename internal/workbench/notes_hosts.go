@@ -235,3 +235,13 @@ func (s *State) applyNoteHostUpdates() {
 		s.refreshNoteHosts()
 	}
 }
+
+// noteSidebarHost is the saved host of the active terminal, whose notes the
+// panel beside it shows; false while the terminal has none.
+func (s *State) noteSidebarHost() (noteHost, bool) {
+	session, ok := s.sessionByIDPointer(s.activeSessionID)
+	if !ok || session.host.CatalogID == "" {
+		return noteHost{}, false
+	}
+	return s.noteHostByID(session.host.CatalogID)
+}

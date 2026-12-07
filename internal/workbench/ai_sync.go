@@ -36,8 +36,10 @@ type savedAIProvider struct {
 }
 
 type savedAIModel struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled,omitempty"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Discovered  bool   `json:"discovered,omitempty"`
 }
 
 // savedAIProviders is the HTTP providers for the state, or nil while the assistant's
@@ -68,7 +70,9 @@ func (state *State) savedAIProviderCollection(cli bool) *[]savedAIProvider {
 		}
 		for _, model := range ai.models {
 			if model.ProviderID == provider.ID {
-				entry.Models = append(entry.Models, savedAIModel{Name: model.Name, Enabled: model.Enabled})
+				entry.Models = append(entry.Models, savedAIModel{
+					Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered,
+				})
 			}
 		}
 		list = append(list, entry)
@@ -125,7 +129,9 @@ func (state *State) importAIProviderCollections(http, cli *[]savedAIProvider) {
 		}
 		models := make([]store.Model, 0, len(entry.Models))
 		for _, model := range entry.Models {
-			models = append(models, store.Model{ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled})
+			models = append(models, store.Model{
+				ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered,
+			})
 		}
 		_ = db.SaveModels(entry.ID, models)
 	}
@@ -180,7 +186,9 @@ func (state *State) adoptRecordedProviders(db *store.Store) {
 		_ = db.SaveProvider(store.Provider{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, BaseURL: entry.BaseURL, ModelsURL: entry.ModelsURL, ProxyURL: entry.ProxyURL, HasProxyPassword: entry.HasProxyPassword, AuthStyle: entry.AuthStyle, APIFormat: entry.APIFormat, HasKey: entry.HasKey, Enabled: entry.Enabled})
 		models := make([]store.Model, 0, len(entry.Models))
 		for _, model := range entry.Models {
-			models = append(models, store.Model{ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled})
+			models = append(models, store.Model{
+				ProviderID: entry.ID, Name: model.Name, Enabled: model.Enabled, DisplayName: model.DisplayName, Discovered: model.Discovered,
+			})
 		}
 		_ = db.SaveModels(entry.ID, models)
 	}

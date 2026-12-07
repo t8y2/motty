@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -119,8 +120,9 @@ func TestExpandedVerticalTabsCoverTheWorkspaceAndBlockItsPresses(t *testing.T) {
 			state.Paint(&canvas, size)
 			rail := state.verticalTabs.bounds.Width
 			workspace := state.workspacePixelBounds(size)
-			if rail <= 0 || workspace.X != rail {
-				t.Fatalf("the collapsed rail is %v wide and the workspace starts at %v", rail, workspace.X)
+			// The workspace starts after the tab rail and the left tool rail.
+			if tools := state.toolbarDockSideReserveFor(true, true); rail <= 0 || workspace.X != rail+tools {
+				t.Fatalf("the collapsed rail is %v wide, the left tools %v, and the workspace starts at %v", rail, tools, workspace.X)
 			}
 			state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: rail / 2, Y: 300, Viewport: size})
 			canvas.Reset()
@@ -156,8 +158,10 @@ func TestExpandedVerticalTabsCoverTheWorkspaceAndBlockItsPresses(t *testing.T) {
 				t.Fatalf("the sidebar group is a Tab stop: %+v", group)
 			}
 
-			// Drive the real pointer: the click on the blank surface must leave
-			// the focus where the click on the row put it, not on the pane below.
+			// Drive the real pointer: clicking a live terminal's active tab returns
+			// focus to its terminal (a restored tab has none and keeps focus on the
+			// row), and clicking the blank sidebar surface must not let the press
+			// reach the pane below.
 			view := verticalTabsWindow(t, state, size)
 			driver := view.Driver()
 			if err := driver.Move(rail/2, 300); err != nil {
@@ -166,8 +170,26 @@ func TestExpandedVerticalTabsCoverTheWorkspaceAndBlockItsPresses(t *testing.T) {
 			if err := driver.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
 				t.Fatal(err)
 			}
-			if focused := view.Snapshot().Focused; focused != row.ID {
-				t.Fatalf("clicking the sidebar row focused %v, want %v", focused, row.ID)
+			wantFocus := terminalTestHit(state, &state.sessions[0])
+			if restored {
+				wantFocus = row.ID
+			}
+			if focused := view.Snapshot().Focused; focused != wantFocus {
+				t.Fatalf("clicking the sidebar row focused %v, want %v", focused, wantFocus)
+			}
+			if !restored {
+				// Clear terminal focus via the bare titlebar, then re-hover the rail so
+				// a fall-through click on the blank sidebar surface would visibly steal
+				// focus back to the pane below.
+				if err := driver.Click(size.Width/2, windowBarHeight/2); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Move(rail/2, 300); err != nil {
+					t.Fatal(err)
+				}
+				if view.Snapshot().Focused == wantFocus {
+					t.Fatal("titlebar click did not clear terminal focus before clicking the blank sidebar")
+				}
 			}
 			if err := driver.Click(blank.X, blank.Y); err != nil {
 				t.Fatal(err)
@@ -418,4 +440,85 @@ func steadyAllocs(paint func()) float64 {
 		best = min(best, testing.AllocsPerRun(50, paint))
 	}
 	return best
+}
+
+// The separator at the edge of the session list moves the live terminal with
+// a pinned sidebar and leaves it in place when the sidebar overlays the pane.
+func TestVerticalTabsResizeFromTheSidebarEdge(t *testing.T) {
+	for _, mode := range []string{"pinned", "auto-hide"} {
+		t.Run(mode, func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			state.setTabOrientation(tabsVertical)
+			autoHide := mode == "auto-hide"
+			state.setVerticalTabsAutoHide(autoHide)
+			size := gfx.Size{Width: 1400, Height: 900}
+			view := verticalTabsWindow(t, state, size)
+			driver := view.Driver()
+			separatorID := hitVerticalTabsResize
+			if autoHide {
+				if _, ok := hitByIDSnapshot(view.Snapshot().Hits, separatorID); ok {
+					t.Fatal("the collapsed rail has a resize handle")
+				}
+				if err := driver.Move(20, 250); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Advance(500 * time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const adjustment = 120
+			separator, ok := hitByIDSnapshot(view.Snapshot().Hits, separatorID)
+			if !ok || separator.Role != gfx.RoleSeparator || separator.Cursor != gfx.PointerCursorResizeHorizontal {
+				t.Fatalf("the sidebar edge has no horizontal resize handle: %+v", separator)
+			}
+			startWidth := state.verticalTabs.bounds.Width
+			before := state.workspacePixelBounds(size)
+			x, y := separator.Bounds.X+1, separator.Bounds.Y+400
+			if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Move(x-40, y); err != nil {
+				t.Fatal(err)
+			}
+			if got := state.verticalTabs.bounds.Width; got != startWidth-40 {
+				t.Fatalf("sidebar width after dragging left = %v, want %v", got, startWidth-40)
+			}
+			if err := driver.Move(x+adjustment, y); err != nil {
+				t.Fatal(err)
+			}
+			if got := state.verticalTabs.bounds.Width; got != startWidth+adjustment {
+				t.Fatalf("sidebar width during the drag = %v, want %v", got, startWidth+adjustment)
+			}
+			if err := driver.Release(x+adjustment, y, gfx.PointerButtonPrimary); err != nil {
+				t.Fatal(err)
+			}
+			want := before
+			if !autoHide {
+				want.X += adjustment
+				want.Width -= adjustment
+			}
+			if got := state.workspacePixelBounds(size); got != want {
+				t.Fatalf("terminal rectangle after resizing = %+v, want %+v", got, want)
+			}
+			restored := newTestState(t, state.options)
+			restored.setVerticalTabsAutoHide(false)
+			if got := restored.verticalTabsColumn(size); got != startWidth+adjustment {
+				t.Fatalf("reopened settings gave width %v, want %v", got, startWidth+adjustment)
+			}
+			if got := restored.verticalTabsColumn(gfx.Size{Width: 600, Height: size.Height}); got != 240 {
+				t.Fatalf("narrow window gave width %v, want 240", got)
+			}
+			if got := restored.verticalTabsColumn(size); got != startWidth+adjustment {
+				t.Fatalf("preferred width after growing again = %v, want %v", got, startWidth+adjustment)
+			}
+			if !autoHide {
+				if err := driver.Key(gfx.KeyLeft, 0); err != nil {
+					t.Fatal(err)
+				}
+				if got := state.verticalTabs.bounds.Width; got != startWidth+adjustment-16 {
+					t.Fatalf("width after pressing Left on the divider = %v, want %v", got, startWidth+adjustment-16)
+				}
+			}
+		})
+	}
 }

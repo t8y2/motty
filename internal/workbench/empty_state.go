@@ -19,6 +19,7 @@ const (
 type sectionBodies struct {
 	forwards         forwardSectionUI
 	keys             keysSectionUI
+	credentials      credentialsSectionUI
 	knownHosts       knownHostsSectionUI
 	proxies          proxySectionUI
 	snippets         snippetsSectionUI
@@ -34,6 +35,14 @@ type sectionBodies struct {
 func (state *State) catalogSectionBounds() gfx.Rect {
 	width, height := state.hostsWorkspaceSize()
 	return gfx.Rect{Width: width, Height: height}
+}
+
+// declareCatalogDescription declares a catalog page's description paragraph.
+// It always reserves two lines, so a one-line and a two-line description leave
+// the same header height and switching tabs does not shift the body (#1059).
+func (state *State) declareCatalogDescription(c ui.C, text string) ui.Box {
+	line := metrics.FontSizeS + 7
+	return ui.Paragraph(c, text, 2).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(line).Height(2 * line)
 }
 
 // declareCatalogSection declares the active catalog section's body in the

@@ -73,10 +73,11 @@ func TestSFTPHistoryLocalRestoreVisibleNamesAndBounds(t *testing.T) {
 	state.navigateLocalDirectory(view, away)
 	folder.filterInputEditor().Insert("a")
 	state.navigateSFTPHistory(view, true, -1)
-	if folder.path != root || len(folder.rows) != 1 || folder.rows[0].selected || folder.selected != -1 || folder.anchor != -1 || folder.first != 0 {
-		t.Fatalf("restored invisible selection: %+v", folder)
+	// A query typed in another folder does not follow the way back (#1827),
+	// so the place the folder was left at comes back with all of its names.
+	if folder.path != root || folder.filterEditor.String() != "" || len(folder.rows) != 3 || folder.selected != 1 || !folder.rows[1].selected {
+		t.Fatalf("going back did not restore the folder as it was left: %+v", folder)
 	}
-	folder.clearFilter()
 	for i := range 65 {
 		dir := filepath.Join(away, "d", fmt.Sprintf("d%03d", i))
 		if err := os.MkdirAll(dir, 0700); err != nil {

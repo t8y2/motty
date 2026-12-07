@@ -78,7 +78,7 @@ func object(raw []byte) (map[string]json.RawMessage, bool) {
 // patchJSON applies the difference, not the caller's entire snapshot, to the
 // latest value inside the write transaction. A missing field differs from null.
 func patchJSON(current, before, after []byte) ([]byte, error) {
-	if sameJSON(before, after) {
+	if bytes.Equal(before, after) {
 		return current, nil
 	}
 	old, oldObject := object(before)
@@ -90,6 +90,7 @@ func patchJSON(current, before, after []byte) ([]byte, error) {
 		return current, nil
 	}
 	if oldObject && nextObject && liveObject {
+		changed := false
 		for key := range old {
 			if _, exists := next[key]; !exists {
 				value, err := patchJSON(live[key], old[key], nil)
@@ -97,22 +98,42 @@ func patchJSON(current, before, after []byte) ([]byte, error) {
 					return nil, fmt.Errorf("%s: %w", key, err)
 				}
 				if value == nil {
-					delete(live, key)
-				} else {
+					if _, had := live[key]; had {
+						delete(live, key)
+						changed = true
+					}
+				} else if !bytes.Equal(live[key], value) {
 					live[key] = value
+					changed = true
 				}
 			}
 		}
 		for key, value := range next {
+			if bytes.Equal(old[key], value) {
+				continue
+			}
 			patched, err := patchJSON(live[key], old[key], value)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", key, err)
 			}
-			if patched != nil {
+			if patched != nil && !bytes.Equal(live[key], patched) {
 				live[key] = patched
+				changed = true
 			}
 		}
+		if !changed {
+			return current, nil
+		}
 		return json.Marshal(live)
+	}
+	if bytes.Equal(current, after) {
+		return current, nil
+	}
+	if bytes.Equal(current, before) {
+		return after, nil
+	}
+	if sameJSON(before, after) {
+		return current, nil
 	}
 	if sameJSON(current, after) {
 		return current, nil

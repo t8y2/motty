@@ -37,6 +37,7 @@ const (
 	appearancePinnedDark appearanceMode = iota
 	appearancePinnedLight
 	appearanceFollowSystem
+	appearanceCustom
 )
 
 // saved is the mode as the state file keeps it. Dark is the default and is kept
@@ -49,6 +50,8 @@ func (m appearanceMode) saved() string {
 		return "light"
 	case appearanceFollowSystem:
 		return "system"
+	case appearanceCustom:
+		return "custom"
 	}
 	return ""
 }
@@ -61,6 +64,8 @@ func appearanceModeFromString(value string) appearanceMode {
 		return appearancePinnedDark
 	case "system":
 		return appearanceFollowSystem
+	case "custom":
+		return appearanceCustom
 	}
 	return appearancePinnedDark
 }
@@ -89,7 +94,9 @@ func (state *State) switchLook(theme gfx.Theme, switchState gfx.State, progress 
 // palette is every color the workbench paints with. Switching the theme swaps
 // one pointer; nothing else about painting changes.
 type palette struct {
-	dark bool
+	hideApplicationBackground bool
+	customApplicationColors   bool
+	dark                      bool
 
 	shell        gfx.Color // window bar, sidebar and the frame around the workspace
 	workspace    gfx.Color // main content, dialogs
@@ -114,6 +121,12 @@ type palette struct {
 	muted gfx.Color
 	faint gfx.Color
 
+	// focus is the keyboard focus ring. It is a neutral gray rather than the
+	// accent ink, as shadcn's ring token is, so a focused control reads as
+	// focused and not as a second primary action; components take it as
+	// theme.Ring.
+	focus gfx.Color
+
 	accent     gfx.Color
 	accentHot  gfx.Color
 	accentSoft gfx.Color // tinted backgrounds for accent icons
@@ -125,8 +138,11 @@ type palette struct {
 
 	// cursor is the terminal's cursor block; ansi are its sixteen named
 	// colors, chosen to stay legible on the terminal background.
-	cursor gfx.Color
-	ansi   [16][3]uint8
+	cursor          gfx.Color
+	ansi            [16][3]uint8
+	selection       gfx.Color
+	selectionText   gfx.Color
+	customSelection bool
 
 	// The rest is the terminal's own look, filled in by rebuildTerminalLook: the
 	// color of its text, the words it colors, and a number that changes with the
@@ -160,6 +176,8 @@ var darkPalette = palette{
 	text:  gfx.RGB(226, 231, 238),
 	muted: gfx.RGB(158, 168, 182),
 	faint: gfx.RGB(113, 124, 140),
+
+	focus: gfx.RGB(113, 124, 140),
 
 	accent:     gfx.RGB(226, 231, 238),
 	accentHot:  gfx.RGB(255, 255, 255),
@@ -204,6 +222,8 @@ var lightPalette = palette{
 	text:  gfx.RGB(38, 38, 42),
 	muted: gfx.RGB(94, 94, 100),
 	faint: gfx.RGB(134, 134, 140),
+
+	focus: gfx.RGB(134, 134, 140),
 
 	accent:     gfx.RGB(38, 38, 42),
 	accentHot:  gfx.RGB(0, 0, 0),
@@ -331,6 +351,9 @@ func (pal *palette) theme() gfx.Theme {
 	theme.Primary = pal.accent
 	theme.PrimaryForeground = pal.onAccent
 	theme.Selection = gfx.RGB(pal.ansi[4][0], pal.ansi[4][1], pal.ansi[4][2])
+	if pal.customApplicationColors {
+		theme.Selection = pal.accent
+	}
 	theme.Selection.Alpha = 0.30
 	if !pal.dark {
 		theme.Selection.Alpha = 0.22
@@ -340,10 +363,10 @@ func (pal *palette) theme() gfx.Theme {
 	theme.SecondaryForeground = pal.text
 	theme.Accent = pal.surfaceHot
 	theme.AccentForeground = pal.text
-	theme.Ring = pal.accent
+	theme.Ring = pal.focus
 	theme.Success = pal.success
 	theme.Danger = pal.danger
-	if pal.dark {
+	if pal.dark && !pal.customApplicationColors {
 		theme.Input = gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 0.16}
 	} else {
 		theme.Input = pal.line

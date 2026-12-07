@@ -19,6 +19,10 @@ workbench containing the source session. Closing tools cancels pending requests
 without disconnecting SSH. Closing or disconnecting the source session closes its
 tool window too. Lists still refresh manually.
 
+By default a container terminal tries `sh`, then `bash`, then `ash`. Enable
+**Prefer Bash in container terminals** in **Settings → Terminal** to try `bash`
+first, with `sh` and `ash` as fallbacks.
+
 Every command Motty runs for this is fixed text. What varies is a number or a
 validated container name, never free text, so nothing the server prints or you type
 can become shell syntax.

@@ -66,8 +66,10 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	Themes         ThemeMessages
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
+	Mux            MuxMessages
 	HostsPanel     HostsPanelMessages
 	ActionFeedback ActionFeedbackMessages
 	Monitor        MonitorMessages
@@ -266,6 +268,9 @@ type Messages struct {
 	TrayHintTitle string
 	TrayHintBody  string
 
+	// Optional app navigation and its window-bar button.
+	HideAppNavigation, HideAppNavigationDescription, ShowAppNavigation string
+
 	// Settings workspace.
 	SettingsTitle                          string
 	SettingsDescription                    string
@@ -277,8 +282,15 @@ type Messages struct {
 	SettingsAppearanceSystem               string
 	SettingsAppearanceDark                 string
 	SettingsAppearanceLight                string
+	SettingsAppearanceFollowTerminal       string
+	SettingsTerminalScrollbarSize          string
+	SettingsTerminalScrollbarThin          string
+	SettingsTerminalScrollbarMedium        string
+	SettingsTerminalScrollbarWide          string
 	SettingsTransparency                   string
 	SettingsTransparencyDescription        string
+	SettingsD3D11Memory                    string
+	SettingsD3D11MemoryDescription         string
 	SettingsCorners                        string
 	SettingsCornersRounded                 string
 	SettingsCornersSquare                  string
@@ -291,21 +303,21 @@ type Messages struct {
 	SettingsIconOrange                     string
 	SettingsIconGraphite                   string
 	SettingsTextSize                       string
-	SettingsTextSizeDescription            string
 	SettingsInterfaceFont                  string
 	SettingsInterfaceFontDefault           string
 	SettingsInterfaceFontUnsupportedFmt    string
 	SettingsOutputAlerts                   string
+	SettingsFileRenameOnClick              string
+	SettingsFileRenameOnClickDescription   string
 	SettingsOutputAlertsDescription        string
 	SettingsTabOrientation                 string
-	SettingsTabOrientationDescription      string
+	SettingsHorizontalTabWidth             string
+	SettingsHorizontalTabWidthDescription  string
 	SettingsTabDoubleClick                 string
-	SettingsTabDoubleClickDescription      string
 	SettingsTabDoubleClickNone             string
 	SettingsTabsHorizontal                 string
 	SettingsTabsVertical                   string
 	SettingsTabNumbers                     string
-	SettingsTabNumbersDescription          string
 	SettingsTabNumberKeys                  string
 	SettingsTabNumberKeysDescription       string
 	SettingsTabsAutoHide                   string
@@ -313,6 +325,17 @@ type Messages struct {
 	SettingsTabsGrouping                   string
 	SettingsTabsGroupingDescription        string
 	SettingsSidebar                        string
+	SettingsInterface                      string
+	SettingsInterfaceConfirmTitle          string
+	SettingsInterfaceConfirmBody           string
+	SettingsInterfaceConfirm               string
+	SettingsRestoreDefaults                string
+	SettingsRestoreDefaultsTitle           string
+	SettingsRestoreDefaultsBody            string
+	SettingsInterfaceFull                  string
+	SettingsInterfaceTerminalOnly          string
+	SettingsInterfaceTerminalOnlyOn        string
+	SettingsInterfaceTerminalOnlyOff       string
 	SettingsSidebarHint                    string
 	SettingsSidebarShownFmt                string
 	SettingsSidebarShowAll                 string
@@ -320,6 +343,7 @@ type Messages struct {
 	VerticalTabsPin                        string
 	VerticalTabsAutoHide                   string
 	VerticalTabsScrollbar                  string
+	VerticalTabsResize                     string
 	TabStripScrollbar                      string
 	TabStripScrollLeft                     string
 	TabStripScrollRight                    string
@@ -354,6 +378,8 @@ type Messages struct {
 	SettingsLocalStartupCommands           string
 	SettingsLocalStartupDescription        string
 	SettingsLocalStartupCommand            string
+	SettingsLocalStartupArgs               string
+	SettingsLocalStartupArgsInvalid        string
 	SettingsLocalStartupEdit               string
 	SettingsLocalStartupSave               string
 	SettingsLocalStartupInvalid            string
@@ -361,23 +387,37 @@ type Messages struct {
 	ShellEyeHide                           string
 	ShellEyeShow                           string
 	LocalShellChoose                       string
+	LocalShellElevated                     string
+	LocalTerminalElevated                  string
+	Administrator                          string
+	StatusElevatedFailedFmt                string
 	SettingsTerminalFontSize               string
-	SettingsTerminalFontSizeDescription    string
 	SettingsTerminalFontFamily             string
+	SettingsTerminalLigatures              string
+	SettingsTerminalLigaturesDescription   string
 	SettingsTerminalFontSystem             string
 	SettingsTerminalFontClassic            string
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
+	SettingsWorkspaceMaxPanes              string
+	SettingsWorkspaceMaxPanesDescription   string
 	SettingsConnectionTimeout              string
+	SettingsDefaultSSHPort                 string
+	SettingsDefaultSSHPortDescription      string
+	SettingsDefaultSSHUsername             string
+	SettingsDefaultSSHUsernameDescription  string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
-	SettingsConnectionKeepAliveDescription string
 	SettingsConnectionKeepAliveOff         string
 	SettingsConnectionReconnect            string
 	SettingsConnectionReconnectDescription string
 	SettingsConnectionReconnectOff         string
 	SettingsConnectionReconnectThree       string
 	SettingsConnectionReconnectForever     string
+	SettingsCloseOnEnd                     string
+	SettingsCloseOnEndKeep                 string
+	SettingsCloseOnEndClean                string
+	SettingsCloseOnEndAlways               string
 	SettingsShare                          string
 	SettingsShareDescription               string
 	ConnShareRefusedFmt                    string
@@ -423,6 +463,7 @@ type Messages struct {
 	SettingsSSHAgent                       string
 	SettingsSSHAgentDescription            string
 	SettingsSSHAgentUsingFmt               string
+	SettingsSSHAgentMissing                string
 	SettingsSSHAgentSystem                 string
 	SettingsSSHAgentCustom                 string
 	SettingsSSHAgentCustomTitle            string
@@ -442,6 +483,7 @@ type Messages struct {
 	TipSFTPClose                           string
 	TipFiles                               string
 	TipFilesLocal                          string
+	TipFilesDevice                         string
 	SFTPInsertPath                         string
 	MenuCut                                string
 	MenuCopy                               string
@@ -451,6 +493,15 @@ type Messages struct {
 	CopyHostAddress                        string
 	CopyAddressAndPort                     string
 	CopyConnectionName                     string
+	CopyConnectionInfoWithPassword         string
+	CopyInfoFieldName                      string
+	CopyInfoFieldProtocol                  string
+	CopyCredentialInfoConfirmTitle         string
+	CopyCredentialConfirmDescriptionFmt    string
+	CopyCredentialConfirmAction            string
+	CopyCredentialCopiedAutoClearFmt       string
+	CopyCredentialCleared                  string
+	CopyCredentialMissing                  string
 	MenuPaste                              string
 	MenuPasteSelection                     string
 	MenuSelectAll                          string
@@ -472,6 +523,8 @@ type Messages struct {
 	SettingsTerminalClipboardAllow       string
 	SettingsShortcuts                    string
 	ShortcutsReset                       string
+	ShortcutsTerminalPriority            string
+	ShortcutsTerminalPriorityDescription string
 	ShortcutsClearAll                    string
 	ShortcutsDelete                      string
 	ShortcutsCaptureTitle                string
@@ -480,10 +533,18 @@ type Messages struct {
 	ShortcutsInvalid                     string
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
+	ShortcutsGlobalGroup                 string
+	ShortcutGlobalToggle                 string
+	ShortcutGlobalToggleDescription      string
+	ShortcutsGlobalCaptureDescription    string
+	ShortcutsGlobalInvalid               string
+	ShortcutsGlobalUnsupported           string
+	ShortcutsGlobalRegisterFailedFmt     string
 	ShortcutCommandPalette               string
 	ShortcutFind                         string
 	ShortcutFilesPath                    string
 	ShortcutCopy                         string
+	ShortcutCut                          string
 	ShortcutPaste                        string
 	ShortcutNewTab                       string
 	ShortcutDuplicateTerminal            string
@@ -494,6 +555,7 @@ type Messages struct {
 	ShortcutPreviousTab                  string
 	ShortcutTabNumber                    string
 	ShortcutClearScreen                  string
+	ShortcutSelectAll                    string
 	RecordingStart                       string
 	RecordingStop                        string
 	RecordingExport                      string
@@ -501,6 +563,13 @@ type Messages struct {
 	RecordingStopped                     string
 	RecordingExportedFmt                 string
 	RecordingExportFailedFmt             string
+	MenuOutputLogFile                    string
+	MenuOutputLogStop                    string
+	OutputLogFileTitle                   string
+	OutputLogSecretNotice                string
+	OutputLogStartedFmt                  string
+	OutputLogStoppedFmt                  string
+	OutputLogFailedFmt                   string
 	RecordingOpen                        string
 	RecordingInvalid                     string
 	RecordingPlay                        string
@@ -580,6 +649,13 @@ type Messages struct {
 	HostPasswordNotCarried  string
 	FieldGroup              string
 	FieldGroupPlaceholder   string
+
+	// HostAgentHintFmt is the SSH agent help icon's tooltip on the host form:
+	// which agent the SSH Agent choice will use, and where it is changed.
+	HostAgentHintFmt     string
+	HostAgentSystemUnset string
+	HostAgentCustom      string
+
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
 	FieldEncoding                        string
@@ -589,6 +665,8 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	FieldHostNotes                       string
+	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string
 	HostGroupsEmpty                      string
 	HostGroupCreatePrefix                string
@@ -623,7 +701,6 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
-	ErrLabelRequired                     string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
@@ -631,6 +708,7 @@ type Messages struct {
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
 	ErrHostTagsInvalid                   string
+	ErrHostNotesInvalid                  string
 	Cancel                               string
 	AddHost                              string
 	SaveHost                             string
@@ -708,6 +786,8 @@ type Messages struct {
 	MenuCloseTabsToRight string
 	MenuCloseTabsBelow   string
 	MenuDuplicateTab     string
+
+	MenuDuplicateTerminal string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.
@@ -746,6 +826,8 @@ type Messages struct {
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	RDPDisconnectDescription      string
+	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
 	RenameTerminalTitle           string
 	RenameTerminalPlaceholder     string
@@ -782,6 +864,7 @@ type Messages struct {
 	PaneNext            string
 	PaneSplitHorizontal string
 	PaneSplitVertical   string
+	PaneSplitOtherHost  string
 	PaneMaximize        string
 	PaneRestore         string
 	PaneMaximizeToggle  string
@@ -814,6 +897,7 @@ type Messages struct {
 	ConnRejected            string
 	ConnFailedFmt           string
 	ConnAuthFailed          string
+	ConnAgentNoKey          string
 	ConnTooManyAuthAttempts string
 	ConnSkippedKeyFmt       string
 	ConnChangedTitle        string
@@ -841,6 +925,7 @@ type Messages struct {
 	HostKeyForget                  string
 	HostKeyForgetHint              string
 	PasswordTitle                  string
+	VerificationTitle              string // a keyboard-interactive round with no password question
 	PasswordDescription            string
 	PasswordLabel                  string
 	PasswordHint                   string
@@ -907,6 +992,7 @@ type Messages struct {
 	KeyDescription              string
 	KeyImport                   string
 	KeyRemove                   string
+	KeyMore                     string
 	KeyColumnName               string
 	KeyColumnType               string
 	KeyColumnProtection         string
@@ -965,6 +1051,41 @@ type Messages struct {
 	KeyGenerate                 string
 	KeyCopyPublic               string
 	KeyExport                   string
+	KeyDeploy                   string
+	KeyDeployTitle              string
+	KeyDeployDescription        string
+	KeyDeployDescriptionFmt     string
+	KeyDeployDescriptionHint    string
+	KeyDeploySwitch             string
+	KeyDeploySwitchDescription  string
+	KeyDeploySubmit             string
+	KeyDeployClose              string
+	KeyDeployStop               string
+	KeyDeployWaiting            string
+	KeyDeployCanceled           string
+	KeyDeployInstalled          string
+	KeyDeploySwitched           string
+	KeyDeployHostUnsupported    string
+	KeyDeployRouteUnsupported   string
+	KeyDeployNotConfirmed       string
+	KeyDeployCertUnsupported    string
+	KeyDeployNotVerified        string
+	KeyDeployChanged            string
+	KeyDeployKeptCanceled       string
+	KeyDeploySaveFailed         string
+	KeyDeployVerifyHostKey      string
+	KeyDeployVerifyTimeout      string
+	KeyDeployVerifyFailed       string
+	KeyDeployRemoteUnsupported  string
+	KeyDeployNotRegular         string
+	KeyDeployUnwritable         string
+	KeyDeployHostKey            string
+	KeyDeployNoPassword         string
+	KeyDeployAuthFailed         string
+	KeyDeployTimeout            string
+	KeyDeployKeyUnavailable     string
+	KeyDeployNoHosts            string
+	KeyDeployFailed             string
 	KeyExportTitle              string
 	KeyExportedFmt              string
 	KeyExportReadFailed         string
@@ -1065,6 +1186,7 @@ type Messages struct {
 	ForwardFieldRelay             string
 	ForwardRelayPlaceholder       string
 	ForwardRefusedHint            string
+	ForwardRemoteRefusedHint      string
 	ForwardRelayRefused           string
 	ErrForwardRelayFmt            string
 	ForwardDestinationPlaceholder string
@@ -1164,40 +1286,50 @@ type Messages struct {
 	HostPickerNoMatches string
 
 	// SFTP remote-file page.
-	SFTPFiles            string
-	SFTPUp               string
-	SFTPRefresh          string
-	SFTPDownload         string
-	SFTPUpload           string
-	SFTPUploadDirectory  string
-	SFTPNewFile          string
-	SFTPNewDirectory     string
-	SFTPSudoEnable       string
-	SFTPSudoDisable      string
-	SFTPModeToggle       string
-	SFTPSudoHint         string
-	SFTPSudoPassword     string
-	SFTPSudoBusy         string
-	SudoCommandsEnable   string
-	SudoCommandsDisable  string
-	SudoCommandsHint     string
-	DashboardSudoEnable  string
-	DashboardSudoDisable string
-	DashboardSudoHint    string
-	SFTPOpen             string
-	SFTPRename           string
-	SFTPMove             string
-	SFTPDelete           string
-	SFTPPermissions      string
-	SFTPCancelTransfer   string
-	SFTPLoading          string
-	SFTPUnavailable      string
-	SFTPCanceling        string
-	SFTPCanceled         string
-	SFTPSaveTitle        string
-	SFTPSaveCanceled     string
-	SFTPEmpty            string
-	SFTPErrorFmt         string
+	SFTPFiles               string
+	SFTPUp                  string
+	SFTPRefresh             string
+	SFTPDownload            string
+	SFTPUpload              string
+	SFTPUploadDirectory     string
+	SFTPNewFile             string
+	SFTPNewDirectory        string
+	SFTPSudoEnable          string
+	SFTPSudoTitle           string
+	SFTPSudoDisable         string
+	SFTPModeToggle          string
+	SFTPSudoHint            string
+	SFTPSudoPassword        string
+	SudoPasswordPlaceholder string
+	SudoSessionOnlyNote     string
+	SudoConfirmEnable       string
+	SFTPSudoBusy            string
+	SudoCommandsEnable      string
+	SudoCommandsTitle       string
+	SudoCommandsDisable     string
+	SudoCommandsHint        string
+	DashboardSudoEnable     string
+	DashboardSudoTitle      string
+	DashboardSudoDisable    string
+	DashboardSudoHint       string
+	SFTPOpen                string
+	SFTPRename              string
+	SFTPMove                string
+	SFTPDelete              string
+	SFTPPermissions         string
+	SFTPCancelTransfer      string
+	SFTPLoading             string
+	SFTPUnavailable         string
+	SFTPCanceling           string
+	SFTPCanceled            string
+	SFTPSaveTitle           string
+	SFTPSaveCanceled        string
+	SFTPEmpty               string
+	SFTPErrorFmt            string
+	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
+	// SFTPErrorCopyHint is what the line's tooltip says a click does.
+	SFTPErrorCopied   string
+	SFTPErrorCopyHint string
 	// SFTPDedicatedConnecting is the panel's status while the connection it
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
@@ -1236,10 +1368,12 @@ type Messages struct {
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
 	SFTPErrPermissionDenied     string
+	SFTPErrReadOnlyLocation     string
 	SFTPCreatingDirectoryFmt    string
 	SFTPDirectoryCreatedFmt     string
 	SFTPNewName                 string
 	SFTPErrRenameInvalid        string
+	SFTPErrNameEncodingFmt      string
 	SFTPRenamingFmt             string
 	SFTPRenamedFmt              string
 	SFTPMoveTitle               string
@@ -1277,6 +1411,7 @@ type Messages struct {
 	SFTPDeleteForcePartialFmt   string
 	SFTPDeletingFmt             string
 	SFTPDeletingCountFmt        string
+	SFTPDeletingProgressFmt     string
 	SFTPDeletedFmt              string
 	SFTPDeletedCountFmt         string
 	SFTPPermissionsTitle        string
@@ -1334,9 +1469,10 @@ type Messages struct {
 	SFTPDownloadKeepBoth               string
 
 	// Opt-in remote resource monitoring in the terminal info bar.
-	StatsMeasuring   string
-	StatsUnsupported string
-	StatsUnavailable string
+	StatsMeasuring      string
+	StatsUnsupported    string
+	StatsUnavailable    string
+	StatsCommandRefused string
 
 	// Terminal find bar.
 	TerminalFindLabel        string

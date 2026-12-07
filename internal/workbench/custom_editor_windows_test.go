@@ -32,7 +32,7 @@ func TestCustomEditorPickerLaunchAndLocalFolder(t *testing.T) {
 		return nil
 	}
 	localFile := `C:\Users\测试 User\notes.yml`
-	if err := state.openWithConfiguredEditor(localFile); err != nil {
+	if err := state.openWithConfiguredEditor(localFile, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-launched; got != [2]string{executable, localFile} {
@@ -60,7 +60,7 @@ func TestCustomEditorPickerLaunchAndLocalFolder(t *testing.T) {
 	}
 
 	state.customEditorPath = `C:\Tools\Editor.txt`
-	if err := state.openWithConfiguredEditor(localFile); err == nil || !strings.Contains(err.Error(), state.messages.Tools.FilesCustomEditorInvalid) {
+	if err := state.openWithConfiguredEditor(localFile, nil); err == nil || !strings.Contains(err.Error(), state.messages.Tools.FilesCustomEditorInvalid) {
 		t.Fatalf("invalid executable error = %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestCustomEditorReceivesRemoteTemporaryFileAndSyncsBack(t *testing.T) {
 		launched <- [2]string{exe, path}
 		return nil
 	}
-	state.options.EditPollInterval = 5 * time.Millisecond
+	state.options.EditQuietPeriod = 5 * time.Millisecond
 
 	clickSFTPRow(t, state, session.files, "notes.txt")
 	state.Click(hitSFTPEditExternal)

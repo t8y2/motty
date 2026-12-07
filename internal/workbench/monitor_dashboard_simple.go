@@ -11,20 +11,33 @@ import (
 // paintDashboardSimpleHead paints the simple view's column headings. It is part
 // of the scrolled content, at the same place the hand-painted table put it.
 func (s *State) paintDashboardSimpleHead(c *gfx.Canvas, b gfx.Rect) {
+	d := &s.dashboard
+	d.simpleHead = b
 	c.Fill(b, s.pal.surfaceSoft)
-	tabs, data := dashboardSimpleColumns(b)
+	tabs, data := dashboardSimpleColumns(b, s.dashboardSimpleHostColumn(b))
 	for _, cell := range []struct {
 		x, w  float32
 		label string
 	}{{b.X + 8, tabs - b.X - 16, s.messages.Dashboard.Host}, {tabs, 48, s.messages.Dashboard.View}, {data, b.X + b.Width - data - 8, s.messages.Dashboard.Metrics}} {
 		monitorLabel(c, cell.label, gfx.Rect{X: cell.x, Y: b.Y, Width: cell.w, Height: b.Height}, 12, s.pal.muted, gfx.WeightMedium)
 	}
+	// The divider between the name and the view strip is the host column's
+	// drag handle. Its line stays quiet until the pointer reaches it.
+	line := gfx.Rect{X: tabs - dashboardSimpleDividerInset, Y: b.Y, Width: 1, Height: b.Height}
+	color := s.pal.line
+	if d.simpleDragging || c.Hovered() == hitDashboardSimpleDivider {
+		color = s.pal.accent
+	}
+	c.Fill(line, color)
+	c.HitWithOptions(hitDashboardSimpleDivider,
+		gfx.Rect{X: line.X - 4, Y: b.Y, Width: 9, Height: b.Height}, s.messages.Dashboard.ResizeColumn,
+		gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal, SkipFocus: true})
 }
 
 // The second column belongs to each host. Mixed views can share one compact
 // list without changing another host's selection or its collection lifetime.
 func (s *State) paintDashboardSimpleRow(c *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, b gfx.Rect) {
-	tabs, data := dashboardSimpleColumns(b)
+	tabs, data := dashboardSimpleColumns(b, s.dashboardSimpleHostColumn(b))
 	s.paintDashboardIdentity(c, h, gfx.Rect{X: b.X + 8, Y: b.Y + 17, Width: tabs - b.X - 20, Height: 55})
 	s.paintDashboardProblem(c, p, h, r, gfx.Rect{X: b.X + 54, Y: b.Y + 75, Width: tabs - b.X - 64, Height: 18})
 	metrics := gfx.Rect{X: data, Y: b.Y, Width: b.X + b.Width - data - 48, Height: b.Height}

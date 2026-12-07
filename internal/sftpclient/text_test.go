@@ -134,6 +134,43 @@ func TestWorkerSavesTextAtomicallyAndDetectsConflict(t *testing.T) {
 	}
 }
 
+// A save must not wait on the optional flush either: a gateway that advertises
+// fsync@openssh.com without answering it would otherwise stall the whole worker
+// with no request to cancel (#2053).
+func TestSaveTextNeverWaitsOnUnansweredFlush(t *testing.T) {
+	hang := make(chan struct{})
+	hanging := &syncHangingRemote{hang: hang}
+	worker, root := newProtocolWorkerOn(t, nil, func(base remote) Remote {
+		hanging.remote = base
+		return hanging
+	})
+	defer close(hang)
+	remotePath := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(remotePath, []byte("before\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if !worker.OpenText("notes.txt") {
+		t.Fatal("open was not queued")
+	}
+	opened := waitResult(t, worker)
+	if opened.Err != nil {
+		t.Fatalf("opened = %+v", opened)
+	}
+	if !worker.SaveText("notes.txt", "after\n", opened.Document.Revision, false) {
+		t.Fatal("save was not queued")
+	}
+	saved := waitResult(t, worker)
+	if saved.Err != nil {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if calls := hanging.syncCalls.Load(); calls != 0 {
+		t.Fatalf("save sent %d flush requests; a gateway that never answers one stalls it", calls)
+	}
+	if got, err := os.ReadFile(remotePath); err != nil || string(got) != "after\n" {
+		t.Fatalf("remote = %q, %v", got, err)
+	}
+}
+
 func TestWorkerTreatsRemoteSizeChangesAsConflicts(t *testing.T) {
 	worker, root := newProtocolWorker(t)
 	remotePath := filepath.Join(root, "boundary.txt")

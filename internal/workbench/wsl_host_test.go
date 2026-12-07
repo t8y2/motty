@@ -32,7 +32,7 @@ func TestSavedWSLHostKeepsItsCatalogIdentityAndSettings(t *testing.T) {
 	editor.wslUser.Insert("alice")
 	editor.wslDirectory.Insert("/home/alice/my project")
 	editor.wslCommand.Insert("printf 'ready\\n'")
-	editor.wslNoGUI, editor.noHistory = true, true
+	editor.wslNoGUI, editor.noHistory, editor.autoRecord = true, true, true
 	state.submitHostDialog()
 	host, ok := state.hostByID(state.selectedHostID)
 	if state.dialogError != "" || !ok || !host.isWSL() || host.Address != "" || host.Port != 0 {
@@ -50,7 +50,8 @@ func TestSavedWSLHostKeepsItsCatalogIdentityAndSettings(t *testing.T) {
 	}
 	restored := state.sessions[0]
 	if got := restored.host; got.CatalogID != host.CatalogID || got.User != "alice" || got.Group != host.Group ||
-		got.Tags != host.Tags || got.WSLDirectory != host.WSLDirectory || got.LoginCommand != host.LoginCommand || !got.WSLNoGUI || !got.NoHistory {
+		got.Tags != host.Tags || got.WSLDirectory != host.WSLDirectory || got.LoginCommand != host.LoginCommand ||
+		!got.WSLNoGUI || !got.NoHistory || !got.AutoRecord {
 		t.Fatalf("restored host = %+v", got)
 	}
 	if runtime.GOOS == "windows" && restored.localDirectory != saved.Sessions[0].LocalDirectory {
@@ -58,7 +59,8 @@ func TestSavedWSLHostKeepsItsCatalogIdentityAndSettings(t *testing.T) {
 	}
 	entry := saved.Hosts[len(saved.Hosts)-1]
 	imported, ok := state.hostFromCatalogEntry(entry)
-	if !ok || imported.Address != host.Address || imported.User != host.User || imported.WSLDirectory != host.WSLDirectory || imported.LoginCommand != host.LoginCommand || imported.WSLNoGUI != host.WSLNoGUI {
+	if !ok || imported.Address != host.Address || imported.User != host.User || imported.WSLDirectory != host.WSLDirectory ||
+		imported.LoginCommand != host.LoginCommand || imported.WSLNoGUI != host.WSLNoGUI || imported.AutoRecord != host.AutoRecord {
 		t.Fatalf("imported WSL host = %+v (%v)", imported, ok)
 	}
 }
@@ -79,7 +81,7 @@ func TestSavedWSLHostSharesDistributionBetweenShellFilesAndMonitor(t *testing.T)
 	if got := state.localPanelStart(session); got != `\\wsl.localhost\Ubuntu-22.04\` {
 		t.Fatalf("files open at %q", got)
 	}
-	if runner, ok := monitorRunnerFor(session).(remotestats.WSL); !ok || runner.Distro != "Ubuntu-22.04" || runner.User != host.User {
+	if runner, ok := commandRunnerFor(session).(remotestats.WSL); !ok || runner.Distro != "Ubuntu-22.04" || runner.User != host.User {
 		t.Fatalf("monitor runner = %+v", runner)
 	}
 	var term terminal
@@ -89,11 +91,39 @@ func TestSavedWSLHostSharesDistributionBetweenShellFilesAndMonitor(t *testing.T)
 	}
 }
 
+func TestWSLTerminalOffersTheContainerToolsInsideItsDistribution(t *testing.T) {
+	host := Host{ID: 42, Protocol: protocolWSL, Address: "Ubuntu-22.04", User: "alice"}
+	conn := newWSLHostConn(host, "", func() string { return "Ubuntu-22.04" }, i18n.For(i18n.English).WSL)
+	if conn.startErr != nil {
+		t.Fatal(conn.startErr)
+	}
+	state := &State{}
+	session := &Session{HostID: host.ID, host: host, conn: conn, dialedProtocol: protocolWSL, phase: sshconn.PhaseConnected, term: &terminal{live: true}, Title: "Ubuntu"}
+	if !state.remoteToolsOffered(session) {
+		t.Fatal("the container tools are not offered in a WSL terminal")
+	}
+	if got := commandSystem(session); got != sshconn.SystemLinux {
+		t.Fatalf("the tools assume %v", got)
+	}
+	runner, ok := commandRunnerFor(session).(remotestats.WSL)
+	if !ok || runner.Distro != "Ubuntu-22.04" || runner.User != "alice" {
+		t.Fatalf("the tools run through %+v", runner)
+	}
+	// A container shell runs the container's command instead of a login shell,
+	// inside the distribution and through sh; none of the host's integration is
+	// started for it.
+	config := conn.shellConfig(sshconn.ShellConfig{IntegrateShell: true, Command: "docker exec -it 0f1e web sh"}, "windows")
+	if got := strings.Join(config.Args, " "); got != "/bin/sh -c exec docker exec -it 0f1e web sh" || config.WSLScript != "" {
+		t.Fatalf("container shell config = %+v", config)
+	}
+}
+
 func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("WSL is a Windows host protocol")
 	}
-	state := newTestState(t, testOptions(t))
+	options := testOptions(t)
+	state := newTestState(t, options)
 	state.localShellMenu.discoverWSL = func(context.Context) []localshell.Choice {
 		return localshell.WSLChoices([]string{"Ubuntu", "Debian"})
 	}
@@ -134,6 +164,7 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 	if !state.editor.wslUseUser {
 		t.Fatal("custom user option did not turn on")
 	}
+	selectedDistribution := false
 	for _, hit := range view.Snapshot().Hits {
 		if hit.Role == gfx.RoleCombobox && hit.Label == state.messages.WSL.Distribution {
 			must(view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2))
@@ -142,8 +173,37 @@ func TestSavedWSLHostFormListsDistributionsAndOptionalUser(t *testing.T) {
 			if state.editor.wslDistro != "Debian" {
 				t.Fatalf("selected distribution = %q", state.editor.wslDistro)
 			}
-			return
+			selectedDistribution = true
+			break
 		}
 	}
-	t.Fatal("distribution picker is missing")
+	if !selectedDistribution {
+		t.Fatal("distribution picker is missing")
+	}
+	if !state.editor.advancedOpen {
+		click(state.messages.Tools.AdvancedOptions)
+	}
+	click(state.messages.Tools.AutoRecord)
+	if !state.editor.autoRecord {
+		t.Fatal("the WSL auto-record option did not turn on")
+	}
+	state.editor.label.Insert("Debian WSL")
+	state.submitHostDialog()
+	if state.dialogError != "" {
+		t.Fatalf("save WSL host: %q", state.dialogError)
+	}
+	hostID := state.selectedHostID
+	if host, ok := state.hostByID(hostID); !ok || !host.AutoRecord {
+		t.Fatalf("saved WSL host = %+v (%v)", host, ok)
+	}
+
+	reloaded := newTestState(t, options)
+	host, ok := reloaded.hostByID(hostID)
+	if !ok || !host.AutoRecord {
+		t.Fatalf("reloaded WSL host = %+v (%v)", host, ok)
+	}
+	reloaded.openEditHostID(hostID)
+	if !reloaded.editor.autoRecord {
+		t.Fatal("the WSL auto-record option did not survive reloading the host form")
+	}
 }

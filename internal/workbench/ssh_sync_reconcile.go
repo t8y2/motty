@@ -11,6 +11,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/keyidentity"
 	"motty/internal/sshconfig"
+	"motty/internal/sshconn"
 )
 
 // The sync is made in two passes so that a failure leaves nothing half done. The
@@ -813,6 +814,12 @@ func (r *sshReconciler) applyPull(pull sshHostPull) {
 	if pull.port != nil {
 		updated.Port = *pull.port
 	}
+	// The alias now reaches another server: what the old one reported about
+	// itself is not the new one's.
+	if !sameDestination(previous, updated) {
+		updated.System = sshconn.SystemUnknown
+		updated.ProbesAnswered = false
+	}
 	updated.normalizeEndpoint()
 	updated.finish()
 	if other := state.hostIndexSame(updated); other >= 0 && other != index {
@@ -936,7 +943,7 @@ func (r *sshReconciler) offerIdentities() {
 		if slices.ContainsFunc(state.identities, func(known identityRecord) bool { return known.Path == path }) {
 			continue
 		}
-		record := inspectIdentity(state.nextIdentityID, path, state.keyMessages())
+		record := inspectIdentity(state.nextIdentityID, path, state.keyMessages(), state.secrets.vault)
 		if record.Error != "" {
 			if _, err := keyidentity.PublicKey(path); err == nil {
 				continue

@@ -1,0 +1,12 @@
+# lang: zh-CN
+# Issue 1897: the file settings row names both uploads and downloads. Run:
+#   MOTTY_HEAD=/tmp/motty-head-1897 python3 tools/headless_drive.py --build "$(mktemp -d)" /tmp/issue1897-settings.txt
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "文件"
+settle 600
+expect text "上传和下载完成后自动清除记录"
+layout
+shot /tmp/issue1897-settings.png

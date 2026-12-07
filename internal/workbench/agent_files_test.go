@@ -84,7 +84,8 @@ func TestAgentDirectoryTransfersAndShutdown(t *testing.T) {
 	})
 }
 
-func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T) {
+func newAgentTransferWorld(t *testing.T) (*agentWorld, string) {
+	t.Helper()
 	world := newAgentWorld(t)
 	root := t.TempDir()
 	world.options.TransferRoots = []string{root}
@@ -97,13 +98,19 @@ func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T)
 		t.Fatal(err)
 	}
 	closeAgentTestResource(t, database)
+	return world, root
+}
+
+func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T) {
+	world, root := newAgentTransferWorld(t)
 	payload := bytes.Repeat([]byte{1, 255, 0, 8}, 100000)
 	local := filepath.Join(root, "binary.bin")
 	validated, validationErr := validateTransferRoots(world.options.TransferRoots)
 	if validationErr != nil {
 		t.Fatal(validationErr)
 	}
-	check := &agentBackend{transferRoots: validated}
+	check := &agentBackend{}
+	check.access.Store(&agentAccess{mode: gate.ModeAllowAll, roots: validated})
 	if _, err := check.transferPath(local, false, false); err != nil {
 		t.Fatalf("normalized roots %q do not accept local path %q: %v", validated, local, err)
 	}
@@ -186,7 +193,7 @@ func TestAgentMCPTransferSurvivesTheStartReplyAndRecordsCompletion(t *testing.T)
 	if err != nil || !bytes.Equal(actual, payload) {
 		t.Fatalf("protocol transfer bytes differ: %v", err)
 	}
-	database, err = store.Open(world.options.AIDatabasePath)
+	database, err := store.Open(world.options.AIDatabasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,12 +234,55 @@ func TestAgentTransferRefusesAnUnavailableAuditLog(t *testing.T) {
 	}
 }
 
+func TestAgentMCPWaitsForOneShotTransfers(t *testing.T) {
+	world, root := newAgentTransferWorld(t)
+
+	// Each call starts a fresh stdio server with just one request and EOF.
+	call := func(tool, local, remote string, wantError bool) gate.Transfer {
+		t.Helper()
+		args := map[string]any{"local_path": local, "remote_path": remote, "wait": true}
+		params := map[string]any{"name": tool, "arguments": args}
+		request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := serveAgent(t, world.options, string(request))[1]
+		var reply struct {
+			Result struct {
+				IsError  bool          `json:"isError"`
+				Transfer gate.Transfer `json:"structuredContent"`
+			}
+		}
+		if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Result.IsError != wantError || reply.Result.Transfer.ID == "" {
+			t.Fatalf("%s returned %s: %v", tool, line, err)
+		}
+		return reply.Result.Transfer
+	}
+	payload := []byte{0, 1, 255, 13, 10}
+	source, target := filepath.Join(root, "source.bin"), filepath.Join(root, "download.bin")
+	if err := os.WriteFile(source, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result := call(tools.NameSFTPUpload, source, "remote.bin", false); result.State != "completed" || result.BytesDone != int64(len(payload)) {
+		t.Fatalf("upload: %+v", result)
+	}
+	if result := call(tools.NameSFTPDownload, target, "remote.bin", false); result.State != "completed" || result.BytesDone != int64(len(payload)) {
+		t.Fatalf("download: %+v", result)
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("downloaded %x, want %x: %v", got, payload, err)
+	}
+	if result := call(tools.NameSFTPUpload, source, "remote.bin", true); result.State != "failed" || result.Error == "" {
+		t.Fatalf("existing destination: %+v", result)
+	}
+}
+
 func transferTestBackend(t *testing.T, world *agentWorld) (*agentBackend, string) {
 	t.Helper()
 	root := t.TempDir()
 	world.options.TransferRoots = []string{root}
 	backend := world.backend()
-	backend.allowWrites = true
+	backend.grantForTest(gate.ModeAllowAll)
 	return backend, root
 }
 
@@ -451,6 +501,36 @@ func TestAgentFileTransferCancellationEndsStalledSFTPButNotCommands(t *testing.T
 	}
 }
 
+func TestCancelingAWaitingCallStopsItsTransfer(t *testing.T) {
+	world := newAgentWorld(t)
+	world.server.stallSFTP = make(chan struct{}, 1)
+	backend, root := transferTestBackend(t, world)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	args := tools.TransferArgs{LocalPath: filepath.Join(root, "download"), RemotePath: "file", Wait: true}
+	var result gate.Transfer
+	var err error
+	done := make(chan struct{})
+	go func() {
+		result, err = backend.StartTransfer(ctx, args, false)
+		close(done)
+	}()
+	select {
+	case <-world.server.stallSFTP:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SFTP was never requested")
+	}
+	cancel()
+	select {
+	case <-done:
+		if err != nil || result.State != "canceled" || result.ID == "" || result.Error == "" {
+			t.Fatalf("canceled call returned %+v: %v", result, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled call left the transfer running")
+	}
+}
+
 func TestAgentFileTransfersRefuseUnauthorizedPathsHostsAndModes(t *testing.T) {
 	world := newAgentWorld(t)
 	backend, root := transferTestBackend(t, world)
@@ -464,14 +544,14 @@ func TestAgentFileTransfersRefuseUnauthorizedPathsHostsAndModes(t *testing.T) {
 			}
 		})
 	}
-	backend.allowWrites = false
+	backend.grantForTest(gate.ModeObserve)
 	if _, err := backend.StartTransfer(ctx, tools.TransferArgs{LocalPath: filepath.Join(root, "file"), RemotePath: "file", Existing: "fail"}, false); err == nil {
 		t.Fatal("read-only backend wrote a local file")
 	}
 	if connections, _ := world.server.counts(); connections != 0 {
 		t.Fatal("refused transfer still connected")
 	}
-	backend.allowWrites = true
+	backend.grantForTest(gate.ModeAllowAll)
 	backend.Close()
 	if _, err := backend.StartTransfer(ctx, tools.TransferArgs{LocalPath: filepath.Join(root, "file"), RemotePath: "file", Existing: "fail"}, false); err == nil {
 		t.Fatal("closed backend started transfer")

@@ -32,7 +32,11 @@ func desktopWindowClass() string {
 	id, err := claimInstanceID(datadir.Current().Dir)
 	if err != nil {
 		log.Printf("motty: desktop identity: %v", err)
-		return applicationID
+		id = applicationID
+	}
+	if elevatedRun {
+		// Its own taskbar button, apart from the user's windows.
+		id += elevatedClaimSuffix
 	}
 	return id
 }
@@ -41,7 +45,9 @@ func desktopWindowClass() string {
 // prevent Explorer from reusing a cached green icon when the choice changes.
 // Neither the installed executable nor the installer's icon is rewritten.
 func desktopWindowIcon(icon app.WindowIcon) app.WindowIcon {
-	if os.Getenv("VIVA_HEADLESS") != "" {
+	if os.Getenv("VIVA_HEADLESS") != "" || elevatedRun {
+		// The resources and shortcuts are files of the user's profile and Start
+		// menu, which an elevated copy does not write.
 		return icon
 	}
 	desktopIcons.Lock()

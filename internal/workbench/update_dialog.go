@@ -297,6 +297,9 @@ func (state *State) drawUpdateNotes(d *ui.DrawContext) {
 func (state *State) scrollUpdateNotes(event gfx.ScrollEvent) gfx.EventResult {
 	notes := &state.update.notes
 	step := event.StepY(updateNotesLine)
+	if event.Pages != 0 {
+		step = event.StepYIn(1, notes.viewHeight)
+	}
 	before := notes.scroll
 	notes.scroll = min(max(before+step, 0), notes.max)
 	return gfx.EventResult{Handled: true, Repaint: notes.scroll != before}
@@ -375,7 +378,7 @@ func (state *State) updateKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 // arrows, a screen for the page keys, the ends for Home and End.
 func (notes *updateNotes) offsetForKey(key gfx.Key) (float32, bool) {
 	step := 2 * updateNotesLine
-	page := max(notes.viewHeight*0.9, step)
+	page := max(gfx.ScrollPage(notes.viewHeight), step)
 	offset := notes.scroll
 	switch key {
 	case gfx.KeyUp:

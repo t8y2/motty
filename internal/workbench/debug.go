@@ -54,6 +54,8 @@ type devState struct {
 	editor  text.Editor
 	code    components.CodeEditor
 	started bool
+	// controls are the live controls above the editor.
+	controls debugControls
 	// inspector names the control under the pointer, and outlines the controls
 	// of the frame, over the whole window. devInspectorChord cycles it.
 	inspector inspector.Inspector
@@ -83,11 +85,6 @@ func (state *State) devEditor() *text.Editor {
 func (state *State) devDeclareNavigation(c ui.C) {
 	state.navigationItem(c, hitDebug, iconBug, state.messages.NavDebug, state.activeSection == sectionDebug, 4)
 }
-
-// devPlaysIconMotion reports whether id is the gallery's row. It is a sidebar
-// row like the others, so its icon moves when it is chosen; only the row itself
-// is missing from a release build.
-func devPlaysIconMotion(id gfx.ID) bool { return id == hitDebug }
 
 // devClick opens the gallery from the sidebar and handles its controls.
 func (state *State) devClick(id gfx.ID) bool {

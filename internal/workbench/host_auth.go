@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/field"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -27,6 +28,7 @@ var (
 	hitDialogAuthDismiss      = tree.ID(hostAuthUiHits, "dialog-auth-dismiss")
 	hitDialogAuthItemList     = tree.Sub(hostAuthUiHits, tree.Name("dialog-auth-item"))
 	hitDialogIdentity         = tree.ID(hostAuthUiHits, "dialog-identity")
+	hitDialogAgentHelp        = tree.ID(hostAuthUiHits, "dialog-agent-help")
 	hitDialogIdentityDismiss  = tree.ID(hostAuthUiHits, "dialog-identity-dismiss")
 	hitDialogIdentityAll      = tree.ID(hostAuthUiHits, "dialog-identity-all")
 	hitDialogIdentityHelp     = tree.ID(hostAuthUiHits, "dialog-identity-help")
@@ -83,6 +85,20 @@ func (state *State) authLabel(authentication hostAuth) string {
 	default:
 		return state.messages.AuthAutomatic
 	}
+}
+
+// paintHostAgentHelp draws the question mark beside the authentication choice
+// that says which agent SSH Agent will use. The form has no field for a global
+// setting, so the detail stays in a hover instead of taking a row.
+func (state *State) paintHostAgentHelp(canvas *gfx.Canvas, bounds gfx.Rect) {
+	theme, m := state.Theme(), state.messages
+	layout := field.Measure(theme, bounds, field.Spec{Title: m.FieldAuthentication})
+	labelWidth := canvas.TextWidthWeight(m.FieldAuthentication, theme.Metrics.FontSizeM, gfx.WeightMedium)
+	help := gfx.Rect{
+		X: layout.Label.X + labelWidth + 6, Y: layout.Label.Y + (layout.Label.Height-16)/2,
+		Width: 16, Height: 16,
+	}
+	state.paintHelpIcon(canvas, hitDialogAgentHelp, state.hostAgentHint(), help)
 }
 
 func (state *State) paintHostIdentityChoice(canvas *gfx.Canvas, bounds gfx.Rect) {

@@ -43,11 +43,11 @@ type snippet struct {
 }
 
 const (
-	// maxSnippets bounds the list a damaged state file could carry, not a
-	// working set: users migrating from other tools arrive with hundreds of
-	// commands (#211), and a list of this size costs the page's table and
-	// the command palette nothing noticeable.
-	maxSnippets    = 512
+	// The list has no entry-count limit: a count says nothing about what the
+	// list costs, while users arrive with thousands of commands when they
+	// migrate from another tool (#211, #2310). The page's tree and the command
+	// palette paint only the rows on screen, and the per-record limit below is
+	// the real bound on what one snippet may carry.
 	maxSnippetName = 80
 	// maxSnippetCommand bounds one command. A snippet is one configstore record,
 	// and the store refuses a payload over its MaxPayload; the editor accepts up
@@ -86,6 +86,10 @@ var (
 	hitSnippetBlankMenuDismiss   = tree.ID(snippetsHits, "snippet-blank-menu-dismiss")
 	hitSnippetBlankNewGroup      = tree.ID(snippetsHits, "snippet-blank-new-group")
 	hitSnippetBlankNewSnippet    = tree.ID(snippetsHits, "snippet-blank-new-snippet")
+	hitSnippetMoveGroupClose     = tree.ID(snippetsHits, "snippet-move-group-close")
+	hitSnippetMoveGroupCancel    = tree.ID(snippetsHits, "snippet-move-group-cancel")
+	hitSnippetMoveGroupConfirm   = tree.ID(snippetsHits, "snippet-move-group-confirm")
+	hitSnippetMoveGroupDismiss   = tree.ID(snippetsHits, "snippet-move-group-dismiss")
 
 	// Inline editor controls on the Snippets page.
 	hitSnippetInlineName         = tree.ID(snippetsHits, "snippet-inline-name")
@@ -130,7 +134,8 @@ type snippetsUI struct {
 	sendAt gfx.Point
 	// deleting is the snippet index plus one the delete confirmation asks about;
 	// zero means no confirmation is open.
-	deleting int
+	deleting  int
+	moveModal snippetMoveGroupModal
 
 	// Directory-tree browser state on the Snippets page.
 	tree                ui.TreeState
@@ -228,6 +233,7 @@ type snippetInlineEditor struct {
 	errorSelection ui.TextSelectionState // what the user selected of error, to copy it
 	breadcrumb     string
 	shortcutLbl    string
+	shortcutWarn   string // the bound chord is also one the terminal reads
 	dirty          bool
 	saveTimer      *time.Timer
 	saveDelay      time.Duration
@@ -327,6 +333,9 @@ func (state *State) snippetNamed(chord keymap.Chord) string {
 // chordOwner says what already uses a chord: a built-in action, or a snippet
 // other than the one at skip. It is "" when the chord is free.
 func (state *State) chordOwner(chord keymap.Chord, skip int) string {
+	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+		return state.messages.ShortcutGlobalToggle
+	}
 	if action := state.shortcuts.actionFor(chord); action != shortcutNone {
 		return state.shortcutActionLabel(action)
 	}
@@ -340,7 +349,8 @@ func (state *State) chordOwner(chord keymap.Chord, skip int) string {
 // uses, which is what resetting the shortcuts to their defaults can cause.
 func (state *State) dropSnippetChordsTaken() {
 	for index := range state.snippets.list {
-		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone {
+		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone ||
+			(state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut) {
 			state.snippets.list[index].Shortcut = keymap.Chord{}
 		}
 	}
@@ -355,6 +365,7 @@ func (state *State) deleteSnippet(index int) {
 	state.snippets.list = append(list[:index:index], list[index+1:]...)
 	state.snippets.resetSnippetPreview()
 	state.refreshSnippets()
+	state.selectFirstVisibleSnippet()
 	state.status = fmt.Sprintf(state.messages.Tools.StatusSnippetRemovedFmt, list[index].Name)
 	state.save()
 }
@@ -452,7 +463,7 @@ func (state *State) sendSnippet(index int) bool {
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run) {
+		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run, pasteLineGap) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}

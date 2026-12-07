@@ -56,8 +56,6 @@ func isMarkdownName(name string) bool {
 type folderScan struct {
 	// files maps a slash path below the root to what reading it found.
 	files map[string]linkedFile
-	// dirs are the directories below the root that were seen, including empty ones.
-	dirs []string
 	// gone are paths that no longer exist; anything below one is gone too.
 	gone []string
 	// full: the scan covers the whole root, so a member it did not find is gone.
@@ -99,7 +97,6 @@ func scanTree(root, rel string, budget *scanBudget, out *folderScan) {
 			return nil
 		}
 		if entry.IsDir() {
-			out.dirs = append(out.dirs, sub)
 			return nil
 		}
 		if !isMarkdownName(entry.Name()) {
@@ -142,7 +139,6 @@ func probeLinkedFolder(root string, names []string, full bool) folderScan {
 				scan.gone = append(scan.gone, name)
 			}
 		case info.IsDir():
-			scan.dirs = append(scan.dirs, name)
 			scanTree(root, name, &budget, &scan)
 		case isMarkdownName(name):
 			scan.files[name] = readLinkedFile(filepath.Join(root, filepath.FromSlash(name)))
@@ -220,26 +216,22 @@ func (s *State) noteFolderRoot(root string) *savedNoteFolder {
 	return nil
 }
 
-// ensureNoteFolder is the folder mirroring the directory at rel below root,
-// made with the folders above it when it is new.
-func (s *State) ensureNoteFolder(root, rel string) string {
-	rootFolder := s.noteFolderRoot(root)
-	if rootFolder == nil {
-		return ""
-	}
+// ensureNoteFolderCached is the folder mirroring the directory at rel below
+// root, made with the folders above it when it is new, using byPath to avoid
+// linear scans across all folders.
+func (s *State) ensureNoteFolderCached(root, rootID, rel string, byPath map[string]string) (string, bool) {
 	if rel == "" || rel == "." {
-		return rootFolder.ID
+		return rootID, false
 	}
 	abs := filepath.Join(root, filepath.FromSlash(rel))
-	for _, f := range s.notes.folders {
-		if f.Link != nil && !f.Link.Root && f.Link.Path == abs {
-			return f.ID
-		}
+	if id, ok := byPath[abs]; ok {
+		return id, false
 	}
-	parent := s.ensureNoteFolder(root, path.Dir(rel))
+	parent, _ := s.ensureNoteFolderCached(root, rootID, path.Dir(rel), byPath)
 	f := savedNoteFolder{ID: noteID(), Name: path.Base(rel), Parent: parent, Order: len(s.notes.folders), Link: &noteFolderLink{Path: abs}}
 	s.notes.folders = append(s.notes.folders, f)
-	return f.ID
+	byPath[abs] = f.ID
+	return f.ID, true
 }
 
 // noteFolderAdopt applies what a read of a linked root found: it is the one
@@ -249,9 +241,12 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 	if rootFolder == nil {
 		return
 	}
+	rootID := rootFolder.ID
 	defer s.invalidateNoteViews()
 	members := map[string]string{} // absolute path -> note id
-	for _, n := range s.notes.list {
+	noteIdx := make(map[string]int, len(s.notes.list))
+	for i, n := range s.notes.list {
+		noteIdx[n.ID] = i
 		if n.Link != nil && n.Link.Tree == root {
 			members[n.Link.Path] = n.ID
 		}
@@ -259,7 +254,7 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 	abs := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
 	if scan.rootMissing {
 		for abspath, id := range members {
-			s.noteLinkAdopt(id, abspath, linkedFile{missing: true, err: fs.ErrNotExist})
+			s.noteLinkAdoptAt(id, abspath, linkedFile{missing: true, err: fs.ErrNotExist}, noteIdx[id], false)
 		}
 		return
 	}
@@ -271,8 +266,11 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 	for _, rel := range rootFolder.Link.Hidden {
 		hidden[rel] = true
 	}
-	for _, dir := range scan.dirs {
-		s.ensureNoteFolder(root, dir)
+	folderByPath := make(map[string]string, len(s.notes.folders))
+	for _, f := range s.notes.folders {
+		if f.Link != nil && !f.Link.Root {
+			folderByPath[f.Link.Path] = f.ID
+		}
 	}
 
 	// Members whose files are gone. Rename detection below then finds, among
@@ -291,9 +289,34 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 		}
 		if rel = filepath.ToSlash(rel); isGone(rel) {
 			if _, present := scan.files[rel]; !present {
-				s.noteLinkAdopt(id, abspath, linkedFile{missing: true, err: fs.ErrNotExist})
+				s.noteLinkAdoptAt(id, abspath, linkedFile{missing: true, err: fs.ErrNotExist}, noteIdx[id], false)
 			}
 		}
+	}
+
+	// Index missing members by body hash once so rename detection is O(1) per file.
+	missingByHash := map[string][]string{}
+	for _, id := range members {
+		if st := s.noteLinks[id]; st != nil && st.missing && st.bodyHash != "" {
+			missingByHash[st.bodyHash] = append(missingByHash[st.bodyHash], id)
+		}
+	}
+	takeRenamed := func(body string) string {
+		if strings.TrimSpace(body) == "" {
+			return ""
+		}
+		want := noteHash(body)
+		ids := missingByHash[want]
+		for len(ids) > 0 {
+			id := ids[0]
+			ids = ids[1:]
+			if st := s.noteLinks[id]; st != nil && st.missing && st.bodyHash == want {
+				missingByHash[want] = ids
+				return id
+			}
+		}
+		delete(missingByHash, want)
+		return ""
 	}
 
 	rels := make([]string, 0, len(scan.files))
@@ -301,7 +324,7 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
-	created := false
+	dirty := false
 	skipped := scan.skipped
 	for _, rel := range rels {
 		if hidden[rel] {
@@ -310,42 +333,51 @@ func (s *State) noteFolderAdopt(root string, scan folderScan, full bool) {
 		file := scan.files[rel]
 		abspath := abs(rel)
 		if id, ok := members[abspath]; ok {
-			s.noteLinkAdopt(id, abspath, file)
+			if s.noteLinkAdoptAt(id, abspath, file, noteIdx[id], false) {
+				dirty = true
+			}
 			continue
 		}
 		if file.err != nil {
 			skipped++
 			continue
 		}
-		if id := s.noteRenamedFrom(root, members, file.body); id != "" {
+		if id := takeRenamed(file.body); id != "" {
 			// The same text under a new name: the note follows its file, keeping
 			// what Motty holds about it.
-			delete(members, s.noteLinkPath(id))
-			i := s.noteIndex(id)
+			i := noteIdx[id]
+			delete(members, s.notes.list[i].Link.Path)
+			folderID, _ := s.ensureNoteFolderCached(root, rootID, pathDir(rel), folderByPath)
 			s.notes.list[i].Link.Path = abspath
-			s.notes.list[i].Folder = s.ensureNoteFolder(root, pathDir(rel))
+			s.notes.list[i].Folder = folderID
 			if d := s.noteDrafts()[id]; d != nil {
 				d.draft.Link, d.draft.Folder = s.notes.list[i].Link, s.notes.list[i].Folder
 			}
 			members[abspath] = id
 			st := s.noteLinkInfo(id)
 			st.missing, st.problem = false, ""
-			s.noteLinkAdopt(id, abspath, file)
+			s.noteLinkAdoptAt(id, abspath, file, i, false)
+			dirty = true
 			continue
 		}
 		now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
-		note := savedNote{Revision: noteID(), ID: noteID(), Title: strings.TrimSuffix(path.Base(rel), filepath.Ext(rel)), Body: file.body, Folder: s.ensureNoteFolder(root, pathDir(rel)), Created: now, Updated: now, Order: len(s.notes.list), Link: &noteLink{Path: abspath, Tree: root}}
+		folderID, _ := s.ensureNoteFolderCached(root, rootID, pathDir(rel), folderByPath)
+		note := savedNote{Revision: noteID(), ID: noteID(), Title: strings.TrimSuffix(path.Base(rel), filepath.Ext(rel)), Body: file.body, Folder: folderID, Created: now, Updated: now, Order: len(s.notes.list), Link: &noteLink{Path: abspath, Tree: root}}
 		if len(mustNoteJSON(recordPayload{Data: mustNoteJSON(note)})) > configstore.MaxPayload {
 			skipped++
 			continue
 		}
+		noteIdx[note.ID] = len(s.notes.list)
 		s.notes.list = append(s.notes.list, note)
 		members[abspath] = note.ID
 		st := s.noteLinkInfo(note.ID)
 		st.bodyHash, st.bom = noteHash(file.body), file.bom
-		created = true
+		dirty = true
 	}
-	if created || len(scan.dirs) > 0 {
+	if scan.full && !scan.truncated && s.pruneEmptyLinkedFolders(root, rootID) {
+		dirty = true
+	}
+	if dirty {
 		s.save()
 	}
 	switch {
@@ -364,20 +396,36 @@ func pathDir(rel string) string {
 	return d
 }
 
-// noteRenamedFrom is the member of root whose file is missing and whose last
-// text is body, or "". An empty text matches nothing: it says nothing about
-// which file it was.
-func (s *State) noteRenamedFrom(root string, members map[string]string, body string) string {
-	if strings.TrimSpace(body) == "" {
-		return ""
+// pruneEmptyLinkedFolders removes mirrored subfolders under root that hold no
+// notes, library subfolders, or active selection, keeping the tree free of
+// non-Markdown directories (including ones saved by earlier builds).
+func (s *State) pruneEmptyLinkedFolders(root, rootID string) bool {
+	prefix := root + string(filepath.Separator)
+	parentOf := make(map[string]string, len(s.notes.folders))
+	for _, f := range s.notes.folders {
+		parentOf[f.ID] = f.Parent
 	}
-	want := noteHash(body)
-	for _, id := range members {
-		if st := s.noteLinks[id]; st != nil && st.missing && st.bodyHash == want {
-			return id
+	keep := map[string]bool{rootID: true}
+	markAncestors := func(id string) {
+		for id != "" && !keep[id] {
+			keep[id] = true
+			id = parentOf[id]
 		}
 	}
-	return ""
+	markAncestors(s.notes.folder)
+	for _, n := range s.notes.list {
+		markAncestors(n.Folder)
+	}
+	for _, f := range s.notes.folders {
+		if f.Link == nil || f.Link.Root || !strings.HasPrefix(f.Link.Path, prefix) {
+			markAncestors(f.ID)
+		}
+	}
+	before := len(s.notes.folders)
+	s.notes.folders = slices.DeleteFunc(s.notes.folders, func(f savedNoteFolder) bool {
+		return f.Link != nil && !f.Link.Root && strings.HasPrefix(f.Link.Path, prefix) && !keep[f.ID]
+	})
+	return len(s.notes.folders) != before
 }
 
 // linkFolder links a directory of Markdown files as a folder of notes.

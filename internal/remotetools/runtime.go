@@ -11,7 +11,8 @@ import (
 // the engine the server has.
 type Runtime uint8
 
-// The engines, in the order a server is probed: Docker wins when both exist.
+// The engines, in the order a server is probed: Docker comes first when both
+// are installed and reach an engine.
 const (
 	RuntimeDocker Runtime = iota
 	RuntimePodman
@@ -33,17 +34,18 @@ const runtimeProbeCommand = "motty-container-runtime"
 // that does not know the server's system has only the portable Docker command,
 // so it answers Docker.
 func DetectRuntime(ctx context.Context, runner Runner) (Runtime, error) {
-	if _, ok := runner.(*systemRunner); !ok {
+	system, ok := systemOf(runner)
+	if !ok {
 		return RuntimeDocker, nil
 	}
 	output, err := runner.RunCommand(ctx, runtimeProbeCommand, 256)
 	text := strings.TrimSpace(string(output))
-	switch {
-	case err == nil && text == "podman":
-		return RuntimePodman, nil
-	case err == nil && text == "docker":
-		return RuntimeDocker, nil
-	case missingContainerCLI(output):
+	if err == nil {
+		if _, runtime, ok := resolveEngineProgram(system.system, text); ok {
+			return runtime, nil
+		}
+	}
+	if missingContainerCLI(output) {
 		return RuntimeDocker, ErrNoContainerRuntime
 	}
 	if line, _, _ := strings.Cut(text, "\n"); line != "" && err != nil {

@@ -72,7 +72,10 @@ func (s *trzszScript) write(p []byte) {
 	case !s.sending && s.step == 4 && strings.HasPrefix(line, "#SUCC:"):
 		s.say("#DATA:" + trzsz.EncodeText([]byte("hello")) + "\n")
 		if s.stall {
-			s.step = 5
+			// The acknowledgement of this data is not answered, so the transfer
+			// stays running. Replies are read as soon as they are written, so
+			// leaving the next step armed would finish the file in the same turn.
+			s.step = 0
 			return
 		}
 		s.step = 5
@@ -141,6 +144,31 @@ func TestTrzszAnnouncementIsOfferedWithoutShowingItsBytes(t *testing.T) {
 	}
 	if !strings.Contains(screenText(state, 0), "Received 1 files") {
 		t.Fatalf("screen = %q", screenText(state, 0))
+	}
+}
+
+func TestTrzszReceiveIsSavedWithoutAskingWhenTheUserChoseSo(t *testing.T) {
+	state, session, shell := transferState(t)
+	destination := filepath.Join(t.TempDir(), "quiet-trzsz")
+	state.sftpDownloadDirectory = destination
+	state.terminalReceiveQuiet = true
+	script := &trzszScript{t: t, shell: shell}
+	shell.onWrite = func(p []byte) { script.write(p) }
+
+	shell.say(strings.Replace(trzszAnnouncement, "%c", "S", 1))
+	path := filepath.Join(destination, "hello.txt")
+	waitUntil(t, state, "the TRZSZ file saved without an offer", func() bool {
+		got, err := os.ReadFile(path)
+		return err == nil && string(got) == "hello" && session.transfer.phase == transferNone
+	})
+	if state.modal == modalFileTransfer {
+		t.Fatal("the receive dialog asked although the user chose not to be asked")
+	}
+	if script.step != 6 {
+		t.Fatalf("the script stopped at step %d", script.step)
+	}
+	if session.term.transferHoldsInput {
+		t.Fatal("the shell is still held after the transfer")
 	}
 }
 

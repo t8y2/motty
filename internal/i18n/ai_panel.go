@@ -23,7 +23,6 @@ type AIPanelMessages struct {
 	Close     string
 
 	NewConversation       string
-	History               string
 	HistoryTitle          string
 	HistoryEmpty          string
 	HistoryOpen           string
@@ -136,6 +135,8 @@ type AIPanelMessages struct {
 	ToolSFTPRead         string
 	ToolSFTPWrite        string
 	ToolSFTPRemove       string
+	ToolDesktopShot      string
+	ToolDesktopAct       string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
 
@@ -177,6 +178,9 @@ type AIPanelMessages struct {
 	Approve             string
 	Decline             string
 	ApprovalSafer       string
+	ApprovalCopy        string // copies the pending question's command
+	ApprovalExpand      string // gives the question's details all the room the panel can spare
+	ApprovalCollapse    string
 	EscalationTitle     string
 	EscalationSummary   string
 	EscalationApprove   string

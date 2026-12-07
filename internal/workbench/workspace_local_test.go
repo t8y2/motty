@@ -108,7 +108,7 @@ func TestWorkspaceLocalTerminalLaunchesWithSSHAndBroadcasts(t *testing.T) {
 		t.Fatalf("broadcast starts enabled: remote typed %q", got)
 	}
 	state.toggleBroadcast()
-	if state.broadcast != workspace {
+	if !state.tabBroadcasting(workspace) {
 		t.Fatalf("mixed workspace cannot broadcast: %+v", state.workspaceConnectionState(workspace))
 	}
 	command = "printf 'workspace-%s\\n' 'broadcast-ready'\r"
@@ -279,14 +279,14 @@ func TestWorkspaceDraftListsEachLocalShellAndKeepsItInTheTemplate(t *testing.T) 
 	if !state.workspaceDraft.selected[beta.CatalogID] || !state.workspaceDraft.selected[wsl.CatalogID] {
 		t.Fatalf("edit selection lost the shells: %+v", state.workspaceDraft.selected)
 	}
-	plan, err := PlanWorkspaceLaunch(state.workspaceHosts(), template.HostIDs, template.Layout)
+	plan, err := PlanWorkspaceLaunch(state.workspaceHosts(), template.HostIDs, template.Layout, layoutcore.MaxPanes)
 	if err != nil || len(plan.Hosts) != 3 || len(plan.Missing) != 0 {
 		t.Fatalf("plan = %+v, error = %v", plan, err)
 	}
 	if plan.Hosts[0].localShell != second || plan.Hosts[1].localShell != localshell.WSLShell("Ubuntu") || plan.Hosts[2].ID == localHostID {
 		t.Fatalf("planned hosts run %q %q local=%v", plan.Hosts[0].localShell, plan.Hosts[1].localShell, plan.Hosts[2].ID == localHostID)
 	}
-	plan, err = PlanWorkspaceLaunch(state.workspaceHosts(), []string{workspaceLocalTerminalRef}, layoutcore.GridSpec(1))
+	plan, err = PlanWorkspaceLaunch(state.workspaceHosts(), []string{workspaceLocalTerminalRef}, layoutcore.GridSpec(1), layoutcore.MaxPanes)
 	if err != nil || len(plan.Hosts) != 1 || plan.Hosts[0].localShell != "" {
 		t.Fatalf("bare local reference planned %+v, error = %v", plan.Hosts, err)
 	}
@@ -333,7 +333,7 @@ func TestWorkspaceLaunchCatalogResolvesFilteredShells(t *testing.T) {
 	// Hidden: the draft drops the row, the launch catalog still resolves the
 	// saved shell.
 	state.hideShell(second, true)
-	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog([]string{ref}), []string{ref}, layoutcore.GridSpec(1))
+	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog([]string{ref}), []string{ref}, layoutcore.GridSpec(1), layoutcore.MaxPanes)
 	if err != nil || len(plan.Missing) != 0 || len(plan.Hosts) != 1 || plan.Hosts[0].localShell != second {
 		t.Fatalf("hidden shell plan = %+v, error = %v", plan, err)
 	}
@@ -341,14 +341,14 @@ func TestWorkspaceLaunchCatalogResolvesFilteredShells(t *testing.T) {
 	// Made the default: the sentinel covers the row, the pinned shell still
 	// resolves.
 	state.localShell = second
-	plan, err = PlanWorkspaceLaunch(state.workspaceLaunchCatalog([]string{ref}), []string{ref}, layoutcore.GridSpec(1))
+	plan, err = PlanWorkspaceLaunch(state.workspaceLaunchCatalog([]string{ref}), []string{ref}, layoutcore.GridSpec(1), layoutcore.MaxPanes)
 	if err != nil || len(plan.Missing) != 0 || len(plan.Hosts) != 1 || plan.Hosts[0].localShell != second {
 		t.Fatalf("defaulted shell plan = %+v, error = %v", plan, err)
 	}
 
 	// A reference nothing resolves stays missing rather than gaining a pane:
 	// nothing to launch, and the id lands in Missing for the warning.
-	plan, err = PlanWorkspaceLaunch(state.workspaceLaunchCatalog([]string{"host_nope"}), []string{"host_nope"}, layoutcore.GridSpec(1))
+	plan, err = PlanWorkspaceLaunch(state.workspaceLaunchCatalog([]string{"host_nope"}), []string{"host_nope"}, layoutcore.GridSpec(1), layoutcore.MaxPanes)
 	if len(plan.Missing) != 1 || len(plan.Hosts) != 0 || plan.Missing[0] != "host_nope" {
 		t.Fatalf("unknown id plan = %+v", plan)
 	}
