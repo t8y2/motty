@@ -118,6 +118,44 @@ func TestWorkspaceLayoutDragAutoSavesWithoutReconnectAndEscapeReturnsFocus(t *te
 	}
 }
 
+func TestWorkspaceLayoutPresetsRemainClickableWithoutReconnect(t *testing.T) {
+	for _, viewport := range []struct {
+		name  string
+		width int
+	}{
+		{name: "wide", width: 1400},
+		{name: "narrow", width: 680},
+	} {
+		t.Run(viewport.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			workspace := launchTemporaryWorkspace(t, state, 0, 1, 2)
+			for _, connection := range world.conns {
+				finishWorkspaceConnection(t, state, connection)
+			}
+			before := paneSessionIDs(state.deck.Panes(workspace, nil))
+			dials := len(world.configs)
+			view := workspaceEditorView(t, state)
+			if err := view.Resize(viewport.width, 900); err != nil {
+				t.Fatal(err)
+			}
+			workspaceEditorClick(t, view, hitWorkspaceHeaderLayout)
+			for index := len(workspacePresets) - 1; index >= 0; index-- {
+				workspaceEditorClick(t, view, hitWorkspaceHeaderPresets.At(index))
+				if got := state.workspaceLayoutSpec(workspace); !got.Equal(workspacePresets[index]) {
+					t.Fatalf("preset %d applied %+v, want %+v", index, got, workspacePresets[index])
+				}
+				if got := paneSessionIDs(state.deck.Panes(workspace, nil)); !slices.Equal(got, before) {
+					t.Fatalf("preset %d changed sessions from %v to %v", index, before, got)
+				}
+				if len(world.configs) != dials {
+					t.Fatalf("preset %d opened new connections: got %d, want %d", index, len(world.configs), dials)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkspaceTemplateDragAutoSavesThroughWindow(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
