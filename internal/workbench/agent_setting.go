@@ -135,11 +135,42 @@ func (state *State) sshAgentRowDescription() string {
 	if cache.description == "" || cache.choice != state.sshAgent || cache.language != state.language {
 		cache.choice, cache.language = state.sshAgent, state.language
 		cache.description = m.SettingsSSHAgentDescription
-		if address := state.sshAgent.resolved(); address != "" {
+		address := state.sshAgent.resolved()
+		switch {
+		case state.sshAgent.kind == agentKindSystem && sshconn.SystemAgentAddress() == "":
+			// The system choice is the one a program started from the Dock or
+			// the Start menu gets wrong: it has no SSH_AUTH_SOCK, so the row
+			// must say the agent is missing rather than describe an agent that
+			// will never answer.
+			cache.description = m.SettingsSSHAgentMissing
+		case address != "":
 			cache.description = fmt.Sprintf(m.SettingsSSHAgentUsingFmt, address)
 		}
 	}
 	return cache.description
+}
+
+// hostAgentName is the agent a host's connections will offer, as the host
+// form's help icon names it. The custom choice's path stays where it is set.
+func (state *State) hostAgentName() string {
+	switch state.sshAgent.kind {
+	case agentKindOnePassword:
+		return "1Password"
+	case agentKindBitwarden:
+		return "Bitwarden"
+	case agentKindCustom:
+		return state.messages.HostAgentCustom
+	}
+	if sshconn.SystemAgentAddress() == "" {
+		return state.messages.HostAgentSystemUnset
+	}
+	return state.messages.SettingsSSHAgentSystem
+}
+
+// hostAgentHint is the help icon's tooltip beside the authentication choice:
+// which agent the SSH Agent choice will use, and where to change it.
+func (state *State) hostAgentHint() string {
+	return fmt.Sprintf(state.messages.HostAgentHintFmt, state.hostAgentName())
 }
 
 // setSSHAgent applies a choice to the connections made from now on; the ones

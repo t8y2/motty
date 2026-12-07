@@ -463,6 +463,7 @@ type Messages struct {
 	SettingsSSHAgent                       string
 	SettingsSSHAgentDescription            string
 	SettingsSSHAgentUsingFmt               string
+	SettingsSSHAgentMissing                string
 	SettingsSSHAgentSystem                 string
 	SettingsSSHAgentCustom                 string
 	SettingsSSHAgentCustomTitle            string
@@ -641,6 +642,13 @@ type Messages struct {
 	HostPasswordNotCarried  string
 	FieldGroup              string
 	FieldGroupPlaceholder   string
+
+	// HostAgentHintFmt is the SSH agent help icon's tooltip on the host form:
+	// which agent the SSH Agent choice will use, and where it is changed.
+	HostAgentHintFmt     string
+	HostAgentSystemUnset string
+	HostAgentCustom      string
+
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
 	FieldEncoding                        string

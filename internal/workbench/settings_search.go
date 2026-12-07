@@ -317,7 +317,16 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
-	row(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription)
+	// The agent row is found by the password managers whose keys it offers,
+	// which its label never names.
+	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
+	switch state.language {
+	case i18n.Chinese:
+		agentAlias += " 密钥 密码管理器"
+	case i18n.TraditionalChinese:
+		agentAlias += " 金鑰 密碼管理器"
+	}
+	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
