@@ -172,6 +172,10 @@ type Host struct {
 	RawNTLM          bool
 	NoH264           bool
 	Chromeless       bool
+	// VNCAuthOnly permits RSA-AES modes that encrypt login credentials but
+	// leave the remote desktop session unencrypted. Off unless explicitly set.
+	VNCAuthOnly bool
+
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,

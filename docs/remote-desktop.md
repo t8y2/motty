@@ -173,15 +173,20 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 
 ## VNC specifics
 
-Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
-security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
-colour pixel format asked from the server, so no pixel is converted; encodings
-Raw, CopyRect, RRE, Hextile and ZRLE (one zlib stream for the connection);
-DesktopSize; pointer, key and cut-text messages.
+VNC negotiates RFB 3.3/3.7/3.8, mapping known 4.0, RealVNC 4.1 and RealVNC 5.0
+banners to 3.8. Security types include None, VNC Authentication, RSA-AES
+(types 5/6/129/130), VeNCrypt 0.2 X509None/X509Vnc/X509Plain and Apple Remote
+Desktop (type 30). Motty requests 32-bit true colour by default. Supported
+encodings are Raw, CopyRect, RRE, Hextile and ZRLE (one zlib stream for the
+connection), with DesktopSize and Cursor pseudo-encodings. The client also
+handles pointer, key and clipboard messages.
 
-* **RealVNC RA2** authenticates the server's RSA public key before asking
+* **RealVNC RSA-AES** authenticates the server's RSA public key before asking
   for credentials and keeps authentication, framebuffer, input, and clipboard
-  messages encrypted with AES-128-EAX. A server using **Always on** encryption
+  messages encrypted with AES-128-EAX (RA2) or AES-256-EAX (RA256).
+  RA2ne/RA256ne encrypt only authentication and require explicit host permission.
+  Certificate-based VeNCrypt supports X509None/X509Vnc/X509Plain using TLS 1.2
+  or newer. A server using **Always on** encryption
   and **UNIX password** authentication asks for its system username/password.
   Direct VNC hosts have an optional username field; if omitted, the connection
   asks for both fields. A tunneled host's saved username continues to name the
@@ -190,8 +195,11 @@ DesktopSize; pointer, key and cut-text messages.
   VNC and RDP pins share a local endpoint store, keyed by protocol, the typed
   address, and port. Deleting or merging a host preserves its server pin;
   **Forget this server** removes the pin so the next connection asks again.
-  RSA-AES rejection
-  never retries with a weaker security type. See [RealVNC support](vnc-realvnc.md).
+  An identity rejection ends the connection without trying another security
+  type. See [VNC security negotiation](vnc-realvnc.md).
+  The status strip names the negotiated mode. Security details show the actual
+  authentication, cipher, TLS version, server fingerprint and offers read in
+  this connection, with SSH protection listed separately.
 
 * **VNC Authentication is weak**: DES with at most eight password characters and a
   challenge that crosses the network in the clear, so a captured exchange can be
@@ -213,9 +221,8 @@ DesktopSize; pointer, key and cut-text messages.
   the rectangle, RRE sub-rectangles at most the pixels), every rectangle and copy
   must lie inside the desktop, and decoders read no further than the structure
   they decode. Fuzz tests cover the message loop, ZRLE tiles and the handshake.
-* The remote cursor is drawn by the server into the framebuffer (the cursor
-  pseudo-encoding is not requested). The local pointer over the picture is a
-  crosshair.
+* The local pointer uses the shape received from the server. Until a shape
+  arrives, the pointer over the picture is a crosshair.
 * Clipboard: per host, default off, text only. Remote to local is applied at
   once; local to remote is sent when the pointer is pressed or a paste chord is
   typed, if it changed. Servers that speak the Extended Clipboard
@@ -241,9 +248,9 @@ DesktopSize; pointer, key and cut-text messages.
   extension (RealVNC, TigerVNC), whose server requests are answered in any case,
   or UltraVNC's one-byte KeepAlive. One is sent every 15 seconds while the
   connection is up. A server that offers neither is sent nothing it might refuse.
-* Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG,
-  extended clipboard, images in the clipboard, audio, file transfer, changing
-  the remote resolution, multiple screens.
+* Not supported: anonymous VeNCrypt/TLS, Tight/JPEG, non-text clipboard
+  formats, audio, file transfer, changing the remote resolution, multiple
+  screens.
 * macOS Screen Sharing: Apple Remote Desktop authentication (security type 30)
   signs in with the Mac's own account and password, so the server needs no
   legacy VNC password. That exchange encrypts the credentials only; the desktop
@@ -738,5 +745,5 @@ a console session, and xrdp ignores the field.
 
 ## Follow-ups
 
-* VeNCrypt/TLS with a certificate trust prompt like the SSH host-key prompt.
+* Anonymous VeNCrypt/TLS suites that Go's TLS implementation does not support.
 * Telling a covered or minimized window apart (Viva).

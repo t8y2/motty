@@ -170,6 +170,8 @@ type hostEditor struct {
 	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
 	// server needs.
 	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
+
+	vncAuthOnly bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
 	// and the visual effects an RDP server may render.
@@ -557,6 +559,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
+	editor.vncAuthOnly = host.Protocol == protocolVNC && host.VNCAuthOnly
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
@@ -669,6 +672,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	}
 	if editor.protocol == protocolVNC {
 		host.ColorDepth, host.PreferredEncoding = vncColorDepth(editor.colorDepth), editor.desktopEncoding
+		host.VNCAuthOnly = editor.vncAuthOnly
 	}
 	if editor.protocol == protocolSSH {
 		host.SSHOptions = editor.sshOptions.Clone()
@@ -779,6 +783,7 @@ func (editor *hostEditor) reset() {
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
+	editor.vncAuthOnly = false
 }
 
 // defaultPortText is what the port field holds for a protocol until the user

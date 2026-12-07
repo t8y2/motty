@@ -45,6 +45,9 @@ var (
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
 	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
+
+	hitDesktopSecurity       = tree.ID(desktopHits, "security")
+	hitDesktopSecurityStatus = tree.ID(desktopHits, "security-status")
 )
 
 const (
@@ -161,6 +164,10 @@ type desktopView struct {
 	resolutionMenu bool
 	// dockMenu is whether the fullscreen bar's dock menu is open.
 	dockMenu bool
+
+	securityInfo   desktop.Info
+	securityLocale string
+	securityStatus string
 }
 
 // imageDigest identifies the picture a desktop's clipboard was last given, so the
@@ -1444,6 +1451,8 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 				state.aiStop()
 			}
 		}
+	case hitDesktopSecurity, hitDesktopSecurityStatus:
+		state.openDesktopSecurity(session)
 	case hitDesktopCtrlAltDel:
 		if !view.ended {
 			view.desktopUserInput()
@@ -1655,6 +1664,9 @@ func (state *State) declareDesktopTools(c ui.C, session *Session, view *desktopV
 		if view.ended {
 			quality = quality.Disabled(true)
 		}
+		if session.host.Protocol == protocolVNC && bounds.Width >= 640 {
+			ui.Button(c, m.SecurityDetails).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopSecurity), m.SecurityDetails)
+		}
 		state.declareDesktopQualityMenu(c, session, view, quality)
 		if rdpBar {
 			state.declareDesktopResolutionMenu(c, session, view, resolution)
@@ -1780,7 +1792,10 @@ func (state *State) declareDesktopStrip(c ui.C, session *Session, view *desktopV
 			// shows the copy this opens.
 			ui.Row(c).Grow(1).Shrink(1).Items(ui.Center).Children(func() {
 				if facts := state.desktopStripFacts(view, session); facts != "" {
-					ui.Text(c, facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
+					status := ui.Text(c, facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
+					if session.host.Protocol == protocolVNC && !view.chromeless && !view.fullscreen {
+						status.HitWith(state.paneIdentity(session, hitDesktopSecurityStatus), m.Desktop.SecurityDetails, gfx.HitOptions{Role: gfx.RoleButton})
+					}
 					ui.Text(c, " · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
 				}
 				state.declareDesktopClipboardSwitch(c, session, view)
@@ -2031,6 +2046,11 @@ func (state *State) desktopStripFacts(view *desktopView, session *Session) strin
 		parts = append(parts, size)
 	}
 	switch {
+	case session.host.Protocol == protocolVNC && view.session.Info().Security != "":
+		parts = append(parts, state.vncSecurityStatus(view))
+		if session.host.tunneled() || session.desktopTunnel {
+			parts = append(parts, m.StripEncrypted)
+		}
 	case session.host.tunneled() || session.desktopTunnel:
 		parts = append(parts, m.StripEncrypted)
 	case view.session.Info().Encrypted:
@@ -2092,4 +2112,12 @@ func (state *State) vncKeyDescription(key sshconn.HostKeyInfo) string {
 		return fmt.Sprintf(m.VNCKeyChangedFmt, key.Address, key.Known[0])
 	}
 	return fmt.Sprintf(m.VNCKeyNewFmt, key.Address)
+}
+
+func (state *State) vncCertificateDescription(key sshconn.HostKeyInfo) string {
+	m := state.messages.Desktop
+	if len(key.Known) > 0 {
+		return fmt.Sprintf(m.VNCCertChangedFmt, key.Address, key.Known[0])
+	}
+	return fmt.Sprintf(m.VNCCertNewFmt, key.Address)
 }

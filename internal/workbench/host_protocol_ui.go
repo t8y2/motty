@@ -26,6 +26,7 @@ var (
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogVNCAuthOnly          = tree.ID(hostProtocolUiHits, "dialog-vnc-auth-only")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogTLSOnly              = tree.ID(hostProtocolUiHits, "dialog-tls-only")
@@ -702,6 +703,10 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.microphone = !editor.microphone
 	case id == hitDialogAllMonitors:
 		editor.allMonitors = !editor.allMonitors
+	case id == hitDialogVNCAuthOnly:
+		if editor.protocol == protocolVNC {
+			editor.vncAuthOnly = !editor.vncAuthOnly
+		}
 	case id == hitDialogStandardSecurity:
 		editor.standardSecurity = !editor.standardSecurity
 		if editor.standardSecurity {
@@ -1217,7 +1222,11 @@ func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolRDP {
 		return rdpRowsHeight + desktopQualityRowsHeight(protocolRDP)
 	}
-	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
+	height := vncRowsHeight + desktopQualityRowsHeight(protocolVNC) + (12 + 20) + 12 + 54
+	if state.editor.viaSSH {
+		height += 8 + 36
+	}
+	return height
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host
@@ -1276,6 +1285,12 @@ func (state *State) declareHostVNCRows(c ui.C) {
 			_, b.rawNTLMHelp = state.declareDialogCheckHelp(c, hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
 			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
+		} else if editor.protocol == protocolVNC {
+			state.declareDialogCheck(c, hitDialogVNCAuthOnly, m.AllowVNCAuthOnly, editor.vncAuthOnly, 12, 0)
+			ui.Paragraph(c, m.VNCNegotiationHint, 3).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted).MarginSides(12, 0, 0, 0)
+			if editor.viaSSH {
+				ui.Paragraph(c, m.VNCTunnelCredentialsHint, 2).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted).MarginSides(8, 0, 0, 0)
+			}
 		}
 		ui.Slot(c).Height(16)
 		state.declareDesktopQualityRows(c)
