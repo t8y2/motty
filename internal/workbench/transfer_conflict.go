@@ -19,15 +19,166 @@ var (
 	hitTransferConflictReplace    = tree.ID(transferCenterHits, "conflict-replace")
 )
 
-// A prompt captures a finite set of conflicts from one connection. New tasks,
-// other connections and newer retry attempts cannot inherit its overwrite choice.
+type transferAutoDecision struct {
+	worker  *sftpclient.Worker
+	attempt uint64
+	policy  sftpclient.ExistingPolicy
+}
+
+type uploadBatchRef struct {
+	worker *sftpclient.Worker
+	batch  uint64
+}
+
+func (view *sftpView) recordUploadBatch(ids []uint64) {
+	if view == nil || view.worker == nil || len(ids) < 2 {
+		return
+	}
+	view.uploadBatchSeq++
+	if view.uploadBatches == nil {
+		view.uploadBatches = make(map[uint64]uploadBatchRef, len(ids))
+	}
+	ref := uploadBatchRef{worker: view.worker, batch: view.uploadBatchSeq}
+	for _, id := range ids {
+		if id != 0 {
+			view.uploadBatches[id] = ref
+		}
+	}
+}
+
+func (state *State) pruneUploadBatches(view *sftpView) {
+	if view == nil || len(view.uploadBatches) == 0 {
+		return
+	}
+	for id, ref := range view.uploadBatches {
+		if view.worker == nil || view.worker != ref.worker {
+			delete(view.uploadBatches, id)
+			continue
+		}
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == id && !e.removed
+		})
+		if at < 0 {
+			delete(view.uploadBatches, id)
+			continue
+		}
+		entry := &state.transfers.entries[at]
+		if !transferActive(entry.snapshot) && !transferRetryEligible(entry, true) {
+			delete(view.uploadBatches, id)
+		}
+	}
+}
+
+// A prompt captures a finite set of conflicts from one connection, plus any
+// still-active uploads from the same originating upload batch(es) so a
+// multi-file upload is answered in one click. Unrelated downloads, other
+// batches, new tasks queued afterward, other connections and newer retry
+// attempts cannot inherit its overwrite choice.
 func (state *State) pruneTransferConflict(view *sftpView) bool {
 	prompt := &view.conflictPrompt
+	if len(prompt.pending) > 0 {
+		prompt.pending = slices.DeleteFunc(prompt.pending, func(target transferTarget) bool {
+			entry := state.transfers.capturedEntry(target)
+			if entry == nil || entry.snapshot.QueueOrder != target.attempt {
+				return true
+			}
+			if transferRetryEligible(entry, true) {
+				if !slices.ContainsFunc(prompt.targets, func(existing transferTarget) bool {
+					return existing.entry == target.entry && existing.id == target.id && existing.attempt == target.attempt
+				}) {
+					prompt.targets = append(prompt.targets, target)
+				}
+				return true
+			}
+			return !transferActive(entry.snapshot)
+		})
+	}
 	prompt.targets = slices.DeleteFunc(prompt.targets, func(target transferTarget) bool {
 		entry := state.transfers.capturedEntry(target)
 		return entry == nil || entry.snapshot.QueueOrder != target.attempt || !transferRetryEligible(entry, true)
 	})
-	return len(prompt.targets) > 0
+	if len(prompt.targets) == 0 {
+		prompt.pending = nil
+		return false
+	}
+	return true
+}
+
+func (state *State) recordPendingTransferConflict(view *sftpView, pending []transferTarget, policy sftpclient.ExistingPolicy) {
+	if len(pending) == 0 {
+		return
+	}
+	if view.conflictAuto == nil {
+		view.conflictAuto = make(map[uint64]transferAutoDecision, len(pending))
+	}
+	for _, target := range pending {
+		if target.owner != view || target.worker == nil {
+			continue
+		}
+		view.conflictAuto[target.id] = transferAutoDecision{
+			worker:  target.worker,
+			attempt: target.attempt,
+			policy:  policy,
+		}
+	}
+}
+
+// applyPendingTransferConflicts applies any recorded bulk conflict decision
+// (Replace All / Skip All) to already-queued transfers from that prompt once
+// they report a conflict, and prunes decisions whose transfers have settled.
+// When transferID is non-zero, it reports whether that transfer no longer needs
+// a conflict prompt.
+func (state *State) applyPendingTransferConflicts(view *sftpView, transferID uint64) bool {
+	if view == nil {
+		return false
+	}
+	handled := false
+	retried := false
+	for id, decision := range view.conflictAuto {
+		if view.worker == nil || view.worker != decision.worker {
+			delete(view.conflictAuto, id)
+			continue
+		}
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == id && !e.removed
+		})
+		if at < 0 {
+			delete(view.conflictAuto, id)
+			continue
+		}
+		entry := &state.transfers.entries[at]
+		if entry.snapshot.QueueOrder != decision.attempt {
+			delete(view.conflictAuto, id)
+			continue
+		}
+		if transferRetryEligible(entry, true) {
+			delete(view.conflictAuto, id)
+			if decision.worker.Retry(id, decision.policy) {
+				retried = true
+				view.errorText = ""
+				if id == transferID {
+					handled = true
+				}
+			}
+			continue
+		}
+		if !transferActive(entry.snapshot) {
+			delete(view.conflictAuto, id)
+		}
+	}
+	if retried {
+		state.refreshSFTPTransfers(view)
+	}
+	state.pruneUploadBatches(view)
+	if transferID != 0 && !handled {
+		at := slices.IndexFunc(state.transfers.entries, func(e transferEntry) bool {
+			return e.owner == view && e.snapshot.ID == transferID && !e.removed
+		})
+		if at < 0 || !transferRetryEligible(&state.transfers.entries[at], true) {
+			handled = true
+		}
+	}
+	return handled
 }
 
 func (state *State) transferConflictView() *sftpView {
@@ -158,6 +309,13 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		view.conflictPrompt = transferBatch{}
 		view.invalidateDetached()
 	case hitTransferConflictSkipAll, hitTransferConflictReplaceAll, hitTransferConflictReplace, hitTransferConflictKeepBoth:
+		if len(view.conflictPrompt.pending) > 0 && view.worker != nil {
+			state.refreshSFTPTransfers(view)
+			if !state.pruneTransferConflict(view) {
+				view.invalidateDetached()
+				return true
+			}
+		}
 		batch := view.conflictPrompt
 		if id == hitTransferConflictKeepBoth && !canKeepBoth(state.transfers.capturedEntry(batch.targets[0])) {
 			return false
@@ -166,7 +324,11 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		if id == hitTransferConflictReplace || id == hitTransferConflictKeepBoth {
 			view.conflictPrompt = batch
 			view.conflictPrompt.targets = slices.Clone(batch.targets[1:])
+			if len(view.conflictPrompt.targets) == 0 {
+				view.conflictPrompt.pending = nil
+			}
 			batch.targets = batch.targets[:1]
+			batch.pending = nil
 		}
 		switch id {
 		case hitTransferConflictSkipAll:
@@ -174,7 +336,11 @@ func (state *State) clickTransferConflict(view *sftpView, id gfx.ID) bool {
 		case hitTransferConflictKeepBoth:
 			batch.policy = sftpclient.ExistingKeepBoth
 		}
+		if id == hitTransferConflictReplaceAll || id == hitTransferConflictSkipAll {
+			state.recordPendingTransferConflict(view, batch.pending, batch.policy)
+		}
 		state.dispatchTransferBatch(batch)
+		state.applyPendingTransferConflicts(view, 0)
 		// Conflicts that arrived after this prompt need their own choice.
 		state.showTransferConflict(view)
 		view.invalidateDetached()
