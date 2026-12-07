@@ -991,6 +991,39 @@ func TestCommandSidebarSpansTheContentHeightBesideASideRail(t *testing.T) {
 	assertCommandSidebarSitsInsideTheDockFrame(t, state, canvas, size)
 }
 
+func TestCommandsDrawerRespectsPictureVisibility(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.duplicateTerminal(terminalTestHitByID(state, state.activeSessionID))
+	state.togglePaneMaximized(0)
+	state.commands.shown = true
+	state.bg.set = true
+	state.bg.pix = []byte{0, 0, 0, 255}
+	state.bg.width, state.bg.height = 1, 1
+	for _, placement := range commandsPlacementChoices {
+		state.commands.placement = placement
+		for _, visibility := range []float32{0, 50, 100} {
+			state.bg.visibility.Value = visibility
+			canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+			want := state.pal.shell
+			want.Alpha *= 1 - visibility/100
+			found := slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+				return rect.Bounds == state.commands.bar && rect.Color == want
+			})
+			if !found {
+				t.Fatalf("placement %v visibility %v: missing drawer fill %+v", placement, visibility, want)
+			}
+			if visibility < 100 {
+				tabs := state.workspaceFocusTabsBounds(state.deck.ActiveWorkspace(), state.viewport)
+				if !slices.ContainsFunc(canvas.Rectangles(), func(rect gfx.Rectangle) bool {
+					return rect.Bounds == tabs && rect.Color == want
+				}) {
+					t.Fatalf("placement %v visibility %v: missing matching focus tab strip fill", placement, visibility)
+				}
+			}
+		}
+	}
+}
+
 func assertCommandSidebarSitsInsideTheDockFrame(t *testing.T, state *State, canvas *gfx.Canvas, size gfx.Size) {
 	t.Helper()
 	frame := state.toolbarDockFrame(size, true)
