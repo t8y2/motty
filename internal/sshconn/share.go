@@ -35,7 +35,7 @@ func (conn *Conn) Share(notify func()) (*Conn, error) {
 	status := owner.status
 	status.Version = 1
 	status.Phase = PhaseConnected
-	status.Attempt, status.Round, status.Questions, status.IdentityPath, status.Skipped, status.Err = 0, 0, nil, "", nil, nil
+	status.Attempt, status.Round, status.Prompt, status.Questions, status.IdentityPath, status.Skipped, status.Err = 0, 0, 0, nil, "", nil, nil
 	status.AgentErr = nil
 	child := &Conn{
 		config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}),

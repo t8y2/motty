@@ -338,7 +338,7 @@ func (s *State) pumpDashboard() {
 		}
 		status := v.conn.Status()
 		if status.Version != v.version || status.Phase != v.phase {
-			v.version, v.phase, v.attempt, v.round = status.Version, status.Phase, status.Attempt, status.Round
+			v.version, v.phase, v.attempt, v.round, v.prompt = status.Version, status.Phase, status.Attempt, status.Round, status.Prompt
 			v.hostKey, v.questions, v.identity = status.HostKey, status.Questions, status.IdentityPath
 			v.role, v.err = status.EndpointRole, status.Err
 			if status.Endpoint.Host != "" {

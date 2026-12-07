@@ -214,6 +214,7 @@ type desktopConn struct {
 	certAsking   bool
 	certAsked    int
 	attempt      int
+	prompt       uint64
 	innerVersion uint64
 	dialing      bool
 	closed       bool
@@ -303,9 +304,10 @@ func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, 
 	}
 	conn.mu.Lock()
 	conn.certAsked++
+	conn.prompt++
 	conn.certAsking = true
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhaseHostKeyPrompt, Endpoint: conn.endpoint(),
+		Version: conn.status.Version, Phase: sshconn.PhaseHostKeyPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(),
 		Attempt: conn.certAsked, HostKey: info,
 	}
 	conn.publish()
@@ -363,10 +365,11 @@ func (conn *desktopConn) publish() {
 func (conn *desktopConn) ask() (string, error) {
 	conn.mu.Lock()
 	conn.attempt++
+	conn.prompt++
 	conn.asking = true
 	conn.credentialMode, conn.credentialFields = false, 1
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
 		// A remote desktop asks one plain secret question. Autofill and the
 		// save box both decide by the question list; without it a saved VNC or
 		// RDP password can be written but never used again.
@@ -394,10 +397,11 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 		questions = []sshconn.Question{{}, {Secret: true}}
 	}
 	conn.attempt++
+	conn.prompt++
 	conn.asking, conn.credentialMode = true, true
 	conn.credentialFields = len(questions)
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt,
 		Endpoint: conn.endpoint(), Attempt: conn.attempt, Questions: questions,
 	}
 	conn.publish()
@@ -492,6 +496,10 @@ func (conn *desktopConn) innerChanged() {
 		return
 	}
 	conn.innerVersion = status.Version
+	// The desktop's own questions share one numbering with the tunnel's: the
+	// VNC password is asked after the gateway's prompt was answered, and a
+	// number that started again at 1 would look like that answered question.
+	conn.prompt = max(conn.prompt, status.Prompt)
 	switch status.Phase {
 	case sshconn.PhaseConnected:
 		if conn.dialing {

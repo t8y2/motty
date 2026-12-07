@@ -452,6 +452,11 @@ type Session struct {
 	phase   sshconn.Phase
 	attempt int
 	round   int
+	// prompt is the connection's number for the question it waits on; answered
+	// is the one the user has handled. Two prompts can share an attempt and a
+	// round (a second factor asked after a partial success), so the number is
+	// what tells them apart.
+	prompt uint64
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64

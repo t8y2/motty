@@ -997,7 +997,7 @@ func (state *State) shareFrom(session *Session, host Host) (Connection, *Session
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
-	session.answered, session.otpSent, session.round, session.passwordSaveChoice = 0, nil, 0, false
+	session.answered, session.prompt, session.otpSent, session.round, session.passwordSaveChoice = 0, 0, nil, 0, false
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -1180,6 +1180,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	session.phase = status.Phase
 	session.attempt = status.Attempt
 	session.round = status.Round
+	session.prompt = status.Prompt
 	session.securityKey = status.SecurityKey
 	session.busy = false
 	session.hostKey = status.HostKey
@@ -1594,33 +1595,16 @@ func bannerLines(banner string) []string {
 	return lines
 }
 
-// promptKey identifies one question a connection asked, so an answered one is
-// not shown again and a repeated password prompt is.
-func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
-	var kind uint64
-	switch phase {
-	case sshconn.PhaseHostKeyPrompt:
-		kind = 1
-	case sshconn.PhasePasswordPrompt:
-		kind = 2
-	case sshconn.PhaseKeyPassphrasePrompt:
-		kind = 3
-	default:
+// promptKey identifies the question a session is waiting on, so an answered one
+// is not shown again and the next one is. The connection numbers its prompts:
+// their contents are not enough to tell them apart, because a server may accept
+// one method as a partial success and ask its second factor through another,
+// whose attempt and round both start again at 1.
+func promptKey(phase sshconn.Phase, prompt uint64) uint64 {
+	if prompt == 0 || !isPromptPhase(phase) {
 		return 0
 	}
-	hash := uint64(1469598103934665603)
-	mix := func(value string) {
-		for index := 0; index < len(value); index++ {
-			hash ^= uint64(value[index])
-			hash *= 1099511628211
-		}
-	}
-	mix(identity)
-	mix(endpoint.Host)
-	mix(endpoint.User)
-	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32 | uint64(round&0xff)<<40
-	hash *= 1099511628211
-	return hash
+	return prompt
 }
 
 // showNextPrompt opens the dialog for the first unanswered question, unless
@@ -1636,7 +1620,7 @@ func (state *State) showNextPrompt() {
 		return
 	}
 	for session := range state.connectionSessions() {
-		key := promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+		key := promptKey(session.phase, session.prompt)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
@@ -1844,7 +1828,7 @@ func (state *State) promptSession() *Session {
 
 // answered records that the open prompt was handled and moves on.
 func (state *State) answered(session *Session) {
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.prompt)
 	state.closeModal()
 	state.showNextPrompt()
 }

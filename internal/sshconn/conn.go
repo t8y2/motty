@@ -203,6 +203,12 @@ type Status struct {
 	// keyboard-interactive exchange may ask several (for example, a forced
 	// password change).
 	Round int
+	// Prompt numbers the questions this connection publishes, from the first
+	// it ever asked. A reader that has answered one prompt needs this number
+	// to recognize the next: a server may accept one method as a partial
+	// success and then ask its second factor through another, whose attempt
+	// and round both start again at 1. It names the question Phase asks.
+	Prompt uint64
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -391,7 +397,10 @@ type Conn struct {
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
 	// attempts counts password prompts across authentication methods.
-	attempts   int
+	attempts int
+	// prompts counts every question this connection published, so a prompt
+	// can be told from the one before it even when both look the same.
+	prompts    uint64
 	lastMethod string
 	closers    []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
@@ -698,8 +707,10 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	open := &prompt{phase: phase, reply: make(chan reply, 1)}
 	conn.mu.Lock()
 	conn.pending = open
+	conn.prompts++
 	conn.status.Version++
 	conn.status.Phase = phase
+	conn.status.Prompt = conn.prompts
 	conn.status.Questions = nil
 	if fill != nil {
 		fill(&conn.status)

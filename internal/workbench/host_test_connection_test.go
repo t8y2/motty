@@ -174,3 +174,25 @@ func TestHostTestResultIsHiddenOnceTheFormChanges(t *testing.T) {
 		t.Fatal("a result for the old address is still shown")
 	}
 }
+
+// A host whose password comes from a saved identity has no password of its own
+// in the form. Testing its connection must look where the connection would,
+// not report that nothing was entered.
+func TestHostTestUsesTheIdentityTheFormNames(t *testing.T) {
+	state, known := otpState(t)
+	entry := addCredentialWithUser(t, state, "FP-jms", "deploy", "shared-password")
+	useCredential(t, state, hostLabeled(t, state, "Production"), entry)
+	editProduction(t, state)
+
+	state.Click(hitDialogTest)
+	conn := known.conns[len(known.conns)-1]
+	conn.set(passwordPrompt(1))
+	state.Wake()
+
+	if len(conn.passwords) != 1 || conn.passwords[0] != "shared-password" {
+		t.Fatalf("the identity's password was not offered: %q", conn.passwords)
+	}
+	if state.hostTest.outcome != hostTestRunning {
+		t.Fatalf("outcome = %v %q", state.hostTest.outcome, state.hostTest.message)
+	}
+}
