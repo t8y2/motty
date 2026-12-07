@@ -6,6 +6,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -178,6 +181,9 @@ func TestSFTPDirectCopyRunsOnTheSourceServer(t *testing.T) {
 	if !strings.Contains(stream, "test ! -e") || !strings.Contains(stream, "motty-direct-exists") {
 		t.Fatalf("the script misses the existence probe: %q", stream)
 	}
+	if strings.Contains(stream, "test ! -e --") {
+		t.Fatalf("the existence probe uses the non-POSIX '--' form bash and dash reject: %q", stream)
+	}
 	// The direct job never touches the destination's SFTP or this computer's disk.
 	destRemote.mu.Lock()
 	_, relayed := destRemote.files["/home/test/notes.txt"]
@@ -323,5 +329,53 @@ func TestParseRsyncProgress(t *testing.T) {
 	}
 	if _, ok := parseRsyncProgress("sending incremental file list"); ok {
 		t.Fatal("a banner is not progress")
+	}
+}
+
+// TestDirectExistChecksRunUnderARealShell runs the generated existence probe
+// through actual shells. The destination answers with its login shell's test
+// builtin, and bash and dash reject the GNU-style 'test -e -- path'; a probe
+// they cannot parse fails, which would silently route every direct copy back
+// through the relay.
+func TestDirectExistChecksRunUnderARealShell(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.ToSlash(filepath.Join(dir, "present.txt"))
+	if err := os.WriteFile(existing, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	absent := filepath.ToSlash(filepath.Join(dir, "gone.txt"))
+	spaced := filepath.ToSlash(filepath.Join(dir, "with space.txt"))
+	var shells []string
+	if bash, err := exec.LookPath("bash"); err == nil {
+		shells = append(shells, bash)
+	}
+	if runtime.GOOS != "windows" {
+		shells = append(shells, "/bin/sh")
+	}
+	if len(shells) == 0 {
+		t.Skip("no POSIX shell found")
+	}
+	for _, shell := range shells {
+		for _, check := range []struct {
+			want  int
+			paths []string
+		}{
+			{want: 0, paths: []string{absent}},
+			{want: 0, paths: []string{spaced, absent}},
+			{want: 1, paths: []string{existing, absent}},
+			{want: 1, paths: []string{absent, existing}},
+		} {
+			err := exec.Command(shell, "-c", directExistChecks(check.paths)).Run()
+			code := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatalf("%s: run: %v", shell, err)
+			}
+			if code != check.want {
+				t.Errorf("%s: directExistChecks(%q) exited %d, want %d", shell, check.paths, code, check.want)
+			}
+		}
 	}
 }

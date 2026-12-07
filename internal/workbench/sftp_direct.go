@@ -182,6 +182,11 @@ type directCopyPlan struct {
 // run performs the copy on the source server and reports progress as rsync
 // delivers it.
 func (plan directCopyPlan) run(ctx context.Context, targetDir string, report func(sftpclient.DirectProgress)) error {
+	if !path.IsAbs(targetDir) {
+		// The existence checks below rely on every destination path starting
+		// with '/' so no quoted operand can read as an option.
+		return fmt.Errorf("%w: the destination path is not absolute", sftpclient.ErrDirectUnsupported)
+	}
 	// The servers run the copy with bash: rsync's status has to survive the
 	// pipe that turns its carriage-return progress into whole lines.
 	probe, err := plan.runner.ExecAgentForwarded(ctx,
@@ -211,13 +216,13 @@ func (plan directCopyPlan) run(ctx context.Context, targetDir string, report fun
 	// rsync still runs with --ignore-existing: a file created on the
 	// destination between the check and the transfer is left alone instead of
 	// silently overwritten.
-	checks := make([]string, 0, len(plan.sources))
+	targets := make([]string, 0, len(plan.sources))
 	for _, source := range plan.sources {
-		checks = append(checks, "test ! -e -- "+shellQuote(path.Join(targetDir, path.Base(source))))
+		targets = append(targets, path.Join(targetDir, path.Base(source)))
 	}
 	conflictProbe := "ssh -p " + strconv.Itoa(plan.port) +
 		` -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$motty_known_hosts"` +
-		" -- " + shellQuote(plan.target) + " " + shellQuote(strings.Join(checks, " && "))
+		" -- " + shellQuote(plan.target) + " " + shellQuote(directExistChecks(targets))
 	var command strings.Builder
 	command.WriteString(`rsync -a --ignore-existing --info=progress2 --timeout=300`)
 	fmt.Fprintf(&command, ` -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" --`, plan.port)
@@ -253,6 +258,21 @@ exit ${PIPESTATUS[0]}`
 		return err
 	}
 	return nil
+}
+
+// directExistChecks is the command a destination shell runs to refuse taken
+// names: it succeeds only when none of the paths exists. The check uses the
+// plain POSIX form because bash and dash implement 'test' as a builtin that
+// rejects or misreads the GNU-style 'test -e -- path', which would fail the
+// pre-check and fall the copy back to the relay. The paths themselves keep the
+// form safe: they are under an absolute directory, so no quoted operand can
+// begin with a dash and read as an option.
+func directExistChecks(paths []string) string {
+	checks := make([]string, 0, len(paths))
+	for _, p := range paths {
+		checks = append(checks, "test ! -e "+shellQuote(p))
+	}
+	return strings.Join(checks, " && ")
 }
 
 // parseRsyncProgress reads one rsync --info=progress2 line: the cumulative
