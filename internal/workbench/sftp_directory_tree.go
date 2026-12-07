@@ -402,6 +402,7 @@ func directoryTreeRelativeParts(local bool, root, location string) ([]string, bo
 
 func (w *sftpWindow) syncDirectoryTreeToPath(local bool, location string) {
 	side := sideIndex(local)
+	local = !w.paneRemote(local)
 	tree := &w.directoryTree[side]
 	if !tree.enabled || location == "" {
 		return
@@ -462,14 +463,14 @@ func (w *sftpWindow) syncDirectoryTreeToPath(local bool, location string) {
 		}
 	}
 	if sameDirectoryTreePath(local, node.path, location) && !node.loaded {
-		folder := w.folder(local)
+		folder := w.folder(side == 0)
 		if sameDirectoryTreeLocation(local, folder.path, location) {
 			entries := make([]sftpclient.Entry, len(folder.allRows))
 			for index := range folder.allRows {
 				entries[index] = folder.allRows[index].entry
 			}
 			cancelDirectoryTreeRead(tree, local, node)
-			w.setDirectoryTreeChildren(tree, local, node, entries, false)
+			w.setDirectoryTreeChildren(tree, side, node, entries, false)
 		}
 	}
 }
@@ -477,8 +478,10 @@ func (w *sftpWindow) syncDirectoryTreeToPath(local bool, location string) {
 // Only unfinished navigation follows background reads. Refreshing an already
 // displayed folder must keep the user's collapsed branches and tree selection.
 func (w *sftpWindow) syncDirectoryTreeAfterBackgroundLoad(local bool) {
+	side := sideIndex(local)
 	current := w.folder(local).path
-	tree := &w.directoryTree[sideIndex(local)]
+	local = !w.paneRemote(local)
+	tree := &w.directoryTree[side]
 	if tree.followPath == "" {
 		return
 	}
@@ -486,17 +489,18 @@ func (w *sftpWindow) syncDirectoryTreeAfterBackgroundLoad(local bool) {
 		tree.followPath = ""
 		return
 	}
-	w.syncDirectoryTreeToPath(local, current)
+	w.syncDirectoryTreeToPath(side == 0, current)
 }
 
 func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
 	if node == nil || node.loaded || node.loading {
 		return
 	}
+	local := !w.paneRemote(side == 0)
 	tree := &w.directoryTree[side]
 	node.loading, node.err = true, ""
 	tree.revealSelected = true
-	if side == 0 {
+	if local {
 		generation := tree.generation
 		node.requestID++
 		requestID := node.requestID
@@ -509,7 +513,8 @@ func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
 		}()
 		return
 	}
-	if w.view.worker == nil {
+	view := w.paneView(side == 0)
+	if view.worker == nil {
 		node.loading = false
 		node.err = w.owner.messages.SFTPUnavailable
 		return
@@ -519,7 +524,7 @@ func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
 		tree.requests = make(map[uint64]string)
 	}
 	id := sftpDirectoryTreeRequestBit | tree.requestID
-	if !w.view.worker.PrefetchWithID(node.path, id) {
+	if !view.worker.PrefetchWithID(node.path, id) {
 		node.loading = false
 		node.err = w.owner.messages.SFTPUnavailable
 		return
@@ -543,7 +548,7 @@ func (w *sftpWindow) applyLocalDirectoryTreeResult(tree *sftpDirectoryTree, node
 		node.err = err.Error()
 		node.loaded = true
 	} else {
-		w.setDirectoryTreeChildren(tree, true, node, children, truncated)
+		w.setDirectoryTreeChildren(tree, 0, node, children, truncated)
 	}
 	w.syncDirectoryTreeAfterBackgroundLoad(true)
 	w.loadExpandedDirectoryTree(true)
@@ -599,7 +604,8 @@ func directoryEntries(entries []sftpclient.Entry) []sftpclient.Entry {
 	return directories
 }
 
-func (w *sftpWindow) setDirectoryTreeChildren(tree *sftpDirectoryTree, local bool, node *sftpTreeNode, entries []sftpclient.Entry, truncated bool) {
+func (w *sftpWindow) setDirectoryTreeChildren(tree *sftpDirectoryTree, side int, node *sftpTreeNode, entries []sftpclient.Entry, truncated bool) {
+	local := !w.paneRemote(side == 0)
 	existing := make(map[string]*sftpTreeNode, len(node.children))
 	for _, child := range node.children {
 		existing[directoryTreePathKey(local, child.path)] = child
@@ -617,7 +623,7 @@ func (w *sftpWindow) setDirectoryTreeChildren(tree *sftpDirectoryTree, local boo
 		if child == nil {
 			child = &sftpTreeNode{path: location}
 		}
-		child.name = w.folder(local).displayFilename(entry.Name)
+		child.name = w.folder(side == 0).displayFilename(entry.Name)
 		tree.nodes[key] = child
 		children = append(children, child)
 		retained[key] = struct{}{}
@@ -659,7 +665,9 @@ func (w *sftpWindow) observeDirectoryTreeListing(local bool, directory string, e
 	if w == nil {
 		return
 	}
-	tree := &w.directoryTree[sideIndex(local)]
+	side := sideIndex(local)
+	local = !w.paneRemote(local)
+	tree := &w.directoryTree[side]
 	if !tree.enabled {
 		return
 	}
@@ -668,9 +676,9 @@ func (w *sftpWindow) observeDirectoryTreeListing(local bool, directory string, e
 	node := directoryTreeResolveNode(tree, local, directory)
 	if node != nil {
 		cancelDirectoryTreeRead(tree, local, node)
-		w.setDirectoryTreeChildren(tree, local, node, entries, len(entries) > maxDirectoryTreeChildren)
+		w.setDirectoryTreeChildren(tree, side, node, entries, len(entries) > maxDirectoryTreeChildren)
 	}
-	w.loadExpandedDirectoryTree(local)
+	w.loadExpandedDirectoryTree(side == 0)
 	w.invalidate()
 }
 
@@ -681,32 +689,36 @@ func (w *sftpWindow) acceptDirectoryTreeResult(result sftpclient.Result) bool {
 	if w == nil || result.Operation != sftpclient.OperationList || result.ListID == 0 {
 		return false
 	}
-	tree := &w.directoryTree[1]
-	directory, ok := tree.requests[result.ListID]
-	if !ok || !sameDirectoryTreePath(false, directory, result.Path) {
-		return false
-	}
-	node := tree.nodes[directoryTreePathKey(false, result.Path)]
-	if node == nil {
-		delete(tree.requests, result.ListID)
-		return true
-	}
-	if result.Err != nil {
-		node.loading = false
-		node.loaded = true
-		node.err = result.Err.Error()
-		delete(tree.requests, result.ListID)
-	} else {
-		if result.LinksPending && !result.FollowUp {
+	for side := range 2 {
+		local := !w.paneRemote(side == 0)
+		tree := &w.directoryTree[side]
+		directory, ok := tree.requests[result.ListID]
+		if !ok || !sameDirectoryTreePath(local, directory, result.Path) {
+			continue
+		}
+		node := tree.nodes[directoryTreePathKey(local, result.Path)]
+		if node == nil {
+			delete(tree.requests, result.ListID)
 			return true
 		}
-		w.setDirectoryTreeChildren(tree, false, node, result.Entries, len(result.Entries) > maxDirectoryTreeChildren)
-		delete(tree.requests, result.ListID)
-		w.syncDirectoryTreeAfterBackgroundLoad(false)
+		if result.Err != nil {
+			node.loading = false
+			node.loaded = true
+			node.err = result.Err.Error()
+			delete(tree.requests, result.ListID)
+		} else {
+			if result.LinksPending && !result.FollowUp {
+				return true
+			}
+			w.setDirectoryTreeChildren(tree, side, node, result.Entries, len(result.Entries) > maxDirectoryTreeChildren)
+			delete(tree.requests, result.ListID)
+			w.syncDirectoryTreeAfterBackgroundLoad(side == 0)
+		}
+		w.loadExpandedDirectoryTree(side == 0)
+		w.invalidate()
+		return true
 	}
-	w.loadExpandedDirectoryTree(false)
-	w.invalidate()
-	return true
+	return false
 }
 
 func (w *sftpWindow) flattenDirectoryTree(side int) []sftpTreeVisibleRow {
@@ -897,7 +909,7 @@ func (w *sftpWindow) toggleDirectoryTreeRow(side, index int) {
 	node := tree.visible[index].node
 	tree.selectedPath = node.path
 	tree.revealSelected = true
-	w.activeLocal, w.view.local = side == 0, side == 0
+	w.setActivePane(side == 0)
 	node.expanded = !node.expanded
 	if node.expanded {
 		cancelDirectoryTreeRead(tree, side == 0, node)
@@ -916,7 +928,7 @@ func (w *sftpWindow) chooseDirectoryTreeRow(side, index int) {
 	node := tree.visible[index].node
 	tree.selectedPath = node.path
 	tree.revealSelected = true
-	w.activeLocal, w.view.local = side == 0, side == 0
+	w.setActivePane(side == 0)
 	if !sameDirectoryTreePath(side == 0, w.folder(side == 0).path, node.path) {
 		w.navigate(side == 0, node.path)
 	}
@@ -930,6 +942,7 @@ func (w *sftpWindow) refreshDirectoryTreeNode(local bool, dir string) {
 		return
 	}
 	side := sideIndex(local)
+	local = !w.paneRemote(local)
 	tree := &w.directoryTree[side]
 	if !tree.enabled || len(tree.nodes) == 0 {
 		return

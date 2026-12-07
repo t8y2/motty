@@ -148,7 +148,7 @@ func (w *sftpWindow) releaseConnection() {
 	}
 	// A server-to-server copy that started here still reads through this
 	// connection. Its last transfer releases the connection when it settles.
-	if len(w.view.outgoingCopies) > 0 {
+	if len(w.view.outgoingCopies) > 0 || w.left.view != nil && len(w.left.view.outgoingCopies) > 0 || w.right.view != nil && len(w.right.view.outgoingCopies) > 0 {
 		return
 	}
 	if w.ownsConnection {

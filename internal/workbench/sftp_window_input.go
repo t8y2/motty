@@ -8,11 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"motty/internal/sftpclient"
+	layoutcore "motty/internal/workspace"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
-	"motty/internal/sftpclient"
 )
 
 type sftpWindowDrag struct {
@@ -148,7 +150,7 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 		directory := w.drag.sourceDir
 		fromLocal := w.drag.fromLocal
 		w.cancelDrag()
-		w.owner.dragFilesOut(w, w.view, entries, directory, fromLocal)
+		w.owner.dragFilesOut(w, w.paneView(fromLocal), entries, directory, fromLocal)
 		return
 	}
 	w.setDragPeerHighlight(nil, false, false, "", -1)
@@ -226,10 +228,11 @@ func (w *sftpWindow) dropFileDrag() {
 		}
 		w.dropOnPeer(target)
 	case sftpDragMove:
-		if target.local {
-			w.owner.moveLocalEntries(w.view, w.drag.sourceDir, w.drag.entries, target.dir)
+		sourceView := w.paneView(w.drag.fromLocal)
+		if !w.paneRemote(w.drag.fromLocal) {
+			w.owner.moveLocalEntries(sourceView, w.drag.sourceDir, w.drag.entries, target.dir)
 		} else {
-			w.owner.moveSFTPEntries(w.view, w.drag.sourceDir, w.drag.entries, target.dir)
+			w.owner.moveSFTPEntries(sourceView, w.drag.sourceDir, w.drag.entries, target.dir)
 		}
 	case sftpDragTab:
 		w.dropOnTab(target)
@@ -265,7 +268,7 @@ func (w *sftpWindow) dropOnPeer(target sftpDragTarget) {
 		w.queueEntries(false, w.drag.entries, w.drag.sourceDir, target.dir)
 		peer.localRefresh = true
 	case !w.drag.fromLocal && !target.local:
-		queued, rejected := peer.owner.queueRemoteCopies(peer.view, copySourceFromView(w.view), w.drag.sourceDir, target.dir, w.drag.entries)
+		queued, rejected := peer.owner.queueRemoteCopies(peer.paneView(target.local), copySourceFromView(w.paneView(w.drag.fromLocal)), w.drag.sourceDir, target.dir, w.drag.entries)
 		w.reportRemoteCopy(queued, rejected, target.dir)
 	}
 }
@@ -286,7 +289,7 @@ func (w *sftpWindow) dropOnTab(target sftpDragTarget) {
 		targetWindow.queueEntries(true, w.drag.entries, w.drag.sourceDir, dir)
 		return
 	}
-	queued, rejected := target.state.queueRemoteCopies(targetWindow.view, copySourceFromView(w.view), w.drag.sourceDir, dir, w.drag.entries)
+	queued, rejected := target.state.queueRemoteCopies(targetWindow.view, copySourceFromView(w.paneView(w.drag.fromLocal)), w.drag.sourceDir, dir, w.drag.entries)
 	w.reportRemoteCopy(queued, rejected, dir)
 }
 
@@ -354,20 +357,21 @@ func (w *sftpWindow) rowID(side, index int) gfx.ID {
 }
 
 func (w *sftpWindow) transferConflictOpen() bool {
-	return w.owner != nil && w.owner.transferConflictShowing(w.view)
+	return w.owner != nil && (w.owner.transferConflictShowing(w.view) || w.left.view != nil && w.owner.transferConflictShowing(w.left.view) ||
+		w.right.view != nil && w.owner.transferConflictShowing(w.right.view))
 }
 
 // listBlocked reports a layer above the file lists that owns the keyboard or
 // the pointer, so a row key must not reach the folder behind it.
 func (w *sftpWindow) listBlocked() bool {
-	return w.view.worker == nil || w.localListBlocked()
+	return w.view.worker == nil && w.left.view == nil && w.right.view == nil || w.localListBlocked()
 }
 
 // localListBlocked is listBlocked for this computer's files, which need no
 // worker of the server's to act.
 func (w *sftpWindow) localListBlocked() bool {
 	return w.fileProperties.open || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 ||
-		w.view.dialog != sftpDialogNone || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen()
+		w.anyDialog() || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen()
 }
 
 // listTypeahead moves to the row whose name begins with the letters typed. The
@@ -463,8 +467,9 @@ func (w *sftpWindow) dropTargetAny(x, y float32) (local bool, target string, row
 // dropTargetSide is the folder one pane offers a drop at.
 func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, row int, valid bool) {
 	side := sideIndex(local)
+	remote := w.paneRemote(local)
 	row = -1
-	if !w.connected() || w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
+	if remote && !w.paneConnected(local) || w.navigationBusy() || w.bookmark.open || w.anyDialog() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
 		return
 	}
 	folder := w.folder(local)
@@ -475,10 +480,10 @@ func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, ro
 	index := int((y - w.ui.list[side].Y + w.ui.offset[side]) / sftpRowHeight)
 	if index >= 0 && index < len(folder.rows) && folder.rows[index].entry.IsDir() && !folder.rows[index].entry.LinkBroken {
 		row = index
-		if local {
-			target = filepath.Join(target, folder.rows[index].entry.Name)
-		} else {
+		if remote {
 			target = path.Join(target, folder.rows[index].entry.Name)
+		} else {
+			target = filepath.Join(target, folder.rows[index].entry.Name)
 		}
 	}
 	valid = true
@@ -493,13 +498,14 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 		return sftpMoveTarget{}
 	}
 	local := w.drag.fromLocal
-	if w.navigationBusy() || w.bookmark.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	if w.navigationBusy() || w.bookmark.open || w.anyDialog() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
 		return sftpMoveTarget{}
 	}
-	if local && w.view.localBusy {
+	if !remote && w.view.localBusy {
 		return sftpMoveTarget{}
 	}
-	if !local && (!w.connected() || w.view.busy) {
+	if remote && (!w.paneConnected(local) || view.busy) {
 		return sftpMoveTarget{}
 	}
 	side := sideIndex(local)
@@ -513,8 +519,8 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 		if index >= 0 && index < len(folder.rows) {
 			entry := folder.rows[index].entry
 			if entry.IsDir() && !entry.LinkBroken {
-				targetDir := joinSFTPPath(local, folder.path, entry.Name)
-				if validFileMoveTarget(local, w.drag.sourceDir, w.drag.entries, targetDir) {
+				targetDir := joinSFTPPath(!remote, folder.path, entry.Name)
+				if validFileMoveTarget(!remote, w.drag.sourceDir, w.drag.entries, targetDir) {
 					return sftpMoveTarget{
 						kind: sftpMoveTargetRow,
 						dir:  targetDir,
@@ -538,7 +544,7 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 		index := int((y - tree.bounds.Y + tree.scrollOffset) / sftpDirectoryTreeRowHeight)
 		if index >= 0 && index < len(tree.visible) {
 			node := tree.visible[index].node
-			if node != nil && validFileMoveTarget(local, w.drag.sourceDir, w.drag.entries, node.path) {
+			if node != nil && validFileMoveTarget(!remote, w.drag.sourceDir, w.drag.entries, node.path) {
 				return sftpMoveTarget{
 					kind: sftpMoveTargetTree,
 					dir:  node.path,
@@ -556,7 +562,7 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 		return sftpMoveTarget{}
 	}
 	// 3. Ancestor breadcrumb in the same pane's address bar.
-	return sftpBreadcrumbMoveTarget(folder, local, w.drag.sourceDir, w.drag.entries, x, y)
+	return sftpBreadcrumbMoveTarget(folder, !remote, w.drag.sourceDir, w.drag.entries, x, y)
 }
 
 // pointer sends a pointer event to the window's hand-painted chrome: the split,
@@ -566,7 +572,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if result := w.owner.sftpRenameClick(w, event); result.Handled {
 		return result
 	}
-	if w.view.worker == nil {
+	if w.view.worker == nil && w.left.view == nil && w.right.view == nil {
 		return gfx.EventResult{}
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
@@ -578,7 +584,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
+	if w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.anyDialog() || w.transferConflictOpen() {
 		return gfx.EventResult{}
 	}
 	if w.bookmark.open {
@@ -666,7 +672,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		for side, id := range sftpWindowList {
 			if event.Target == id && event.Button == gfx.PointerButtonSecondary {
 				w.cancelDrag()
-				w.activeLocal, w.view.local = side == 0, side == 0
+				w.setActivePane(side == 0)
 				w.folder(side == 0).clearSelection()
 				w.selectionChanged(side == 0)
 				w.ui.menuOpen, w.ui.menuAt = true, gfx.Point{X: event.X, Y: event.Y}
@@ -676,11 +682,12 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	folder := w.folder(local)
-	if index < 0 || index >= len(folder.rows) || (!local && w.view.busy) {
+	remote, view := w.paneRemote(local), w.paneView(local)
+	if index < 0 || index >= len(folder.rows) || remote && view.busy {
 		return handled
 	}
 	w.selectionChanged(local)
-	w.activeLocal, w.view.local = local, local
+	w.setActivePane(local)
 	handled.Focus = event.Target
 	if event.Button == gfx.PointerButtonSecondary {
 		w.cancelDrag()
@@ -701,7 +708,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if !folder.rows[index].selected || event.Modifiers != 0 {
 		folder.selectRow(index, event.Modifiers)
 	}
-	canDrag := (!local && w.connected() && !w.view.busy) || (local && !w.view.localBusy && w.pendingLocal == "")
+	canDrag := remote && w.paneConnected(local) && !view.busy || !remote && !w.view.localBusy && w.pendingLocal == ""
 	if canDrag {
 		w.drag = sftpWindowDrag{armed: true, fromLocal: local, start: gfx.Point{X: event.X, Y: event.Y}, at: gfx.Point{X: event.X, Y: event.Y}, sourceDir: folder.path}
 	}
@@ -712,8 +719,14 @@ func (w *sftpWindow) click(id gfx.ID) {
 	if w.owner.clickTransferConflict(w.view, id) {
 		return
 	}
+	if w.left.view != nil && w.owner.transferConflictShowing(w.left.view) && w.owner.clickTransferConflict(w.left.view, id) {
+		return
+	}
+	if w.right.view != nil && w.owner.transferConflictShowing(w.right.view) && w.owner.clickTransferConflict(w.right.view, id) {
+		return
+	}
 	defer w.invalidate()
-	if w.view.worker == nil {
+	if w.view.worker == nil && w.left.view == nil && w.right.view == nil {
 		return
 	}
 	if w.clickFileProperties(id) {
@@ -745,8 +758,8 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.clickBookmarkEditor(id)
 		return
 	}
-	if w.view.dialog != sftpDialogNone {
-		w.owner.clickSFTPDialog(w.view, id)
+	if view := w.dialogView(); view.dialog != sftpDialogNone {
+		w.owner.clickSFTPDialog(view, id)
 		return
 	}
 	if w.externalConflict != 0 {
@@ -767,9 +780,22 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	for side := range 2 {
+		local := side == 0
+		if id == hitSFTPWindowNewTab[side] {
+			w.openNewTab()
+			return
+		}
+		if id == hitSFTPWindowLocalTab[side] {
+			w.activateWorkspaceTab(local, 0)
+			return
+		}
+		if workspace, ok := id.In(sftpWindowWorkspaceTabs[side]); ok {
+			w.activateWorkspaceTab(local, layoutcore.WorkspaceID(workspace))
+			return
+		}
 		if id == sftpWindowTreeToggle[side] {
-			w.activeLocal, w.view.local = side == 0, side == 0
-			w.toggleDirectoryTree(side == 0)
+			w.setActivePane(local)
+			w.toggleDirectoryTree(local)
 			return
 		}
 	}
@@ -793,7 +819,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 	for side := range 2 {
 		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
 			w.cancelDrag()
-			w.activeLocal, w.view.local = side == 0, side == 0
+			w.setActivePane(side == 0)
 			order := &w.ui.sort[side]
 			order.toggle(column)
 			w.sortFolder(side == 0)
@@ -857,26 +883,28 @@ func (w *sftpWindow) click(id gfx.ID) {
 			return
 		case sftpWindowUp[side]:
 			parent := path.Dir(w.folder(local).path)
-			if local {
+			if !w.paneRemote(local) {
 				parent = filepath.Dir(w.folder(local).path)
 			}
 			w.navigate(local, parent)
 			return
 		case sftpWindowNewFile[side]:
-			if w.browse.pending != nil || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected()) {
+			remote, view := w.paneRemote(local), w.paneView(local)
+			if w.browse.pending != nil || !remote && w.pendingLocal != "" || remote && (view.busy || !w.paneConnected(local)) {
 				return
 			}
-			w.activeLocal, w.view.local = local, local
+			w.setActivePane(local)
 			w.cancelDrag()
-			w.owner.openSFTPDialog(w.view, sftpDialogCreateFile)
+			w.owner.openSFTPDialog(view, sftpDialogCreateFile)
 			return
 		case sftpWindowNewFolder[side]:
-			if w.browse.pending != nil || local && w.pendingLocal != "" || !local && (w.view.busy || !w.connected()) {
+			remote, view := w.paneRemote(local), w.paneView(local)
+			if w.browse.pending != nil || !remote && w.pendingLocal != "" || remote && (view.busy || !w.paneConnected(local)) {
 				return
 			}
-			w.activeLocal, w.view.local = local, local
+			w.setActivePane(local)
 			w.cancelDrag()
-			w.owner.openSFTPDialog(w.view, sftpDialogCreateDirectory)
+			w.owner.openSFTPDialog(view, sftpDialogCreateDirectory)
 			return
 		}
 	}
@@ -889,28 +917,37 @@ func (w *sftpWindow) click(id gfx.ID) {
 }
 
 func (w *sftpWindow) refresh(local bool) {
+	remote, view := w.paneRemote(local), w.paneView(local)
 	if w.browse.pending != nil || w.bookmark.open {
 		return
 	}
-	if local {
+	if !remote {
 		w.owner.refreshLocalDirectory(w.view)
-	} else if w.canReconnectOwned() && !w.view.busy {
+	} else if !local && w.right.view == nil && w.canReconnectOwned() && !view.busy {
 		w.dialOwned(false)
-	} else if !w.view.busy && w.connected() {
-		w.view.forgetListings()
-		w.owner.listSFTP(w.view, w.view.path)
+	} else if !view.busy && w.paneConnected(local) {
+		view.forgetListings()
+		w.owner.listSFTP(view, view.path)
 	}
 }
 
 // Only deliberate returns to the manager refresh it; wakes and paints do not
 // poll. Leave interactions and in-flight navigation in charge of their rows.
 func (w *sftpWindow) activate() {
-	if w.closed || !w.connected() || w.listBlocked() || w.navigationBusy() || w.drag.armed || w.drag.active || w.foreign.active ||
-		w.view.localBusy || w.view.editPath != "" || w.view.pathEditing || w.view.lfolder.pathEditing || w.ui.profileQuickOpen {
+	if w.closed || !w.connected() && w.left.view == nil && w.right.view == nil || w.listBlocked() || w.navigationBusy() || w.drag.armed || w.drag.active || w.foreign.active ||
+		w.view.localBusy || w.view.editPath != "" || w.view.pathEditing || w.view.lfolder.pathEditing || w.ui.profileQuickOpen ||
+		w.left.view != nil && (w.left.view.editPath != "" || w.left.view.pathEditing) ||
+		w.right.view != nil && (w.right.view.editPath != "" || w.right.view.pathEditing) {
 		return
 	}
 	w.refresh(true)
-	if w.connected() && w.view.path != "" {
+	if !w.paneRemote(true) {
+		return
+	}
+	if view := w.paneView(true); view.path != "" {
+		w.owner.refreshSFTPDirectory(view, view.path)
+	}
+	if w.view.path != "" {
 		w.owner.refreshSFTPDirectory(w.view, w.view.path)
 	}
 }
@@ -933,31 +970,33 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 		}
 		return nil
 	}
-	if w.view.dialog != sftpDialogNone {
-		if context.ID == hitSFTPDialogField && !(w.view.dialog == sftpDialogExtract && w.view.extractIntoCurrent) {
-			w.input = app.TextInput{Editor: &w.view.dialogEditor}
+	if view := w.dialogView(); view.dialog != sftpDialogNone {
+		if context.ID == hitSFTPDialogField && !(view.dialog == sftpDialogExtract && view.extractIntoCurrent) {
+			w.input = app.TextInput{Editor: &view.dialogEditor}
 			return &w.input
 		}
 		if context.ID == hitSFTPDialogField2 {
-			w.input = app.TextInput{Editor: &w.view.dialogEditor2}
+			w.input = app.TextInput{Editor: &view.dialogEditor2}
 			return &w.input
 		}
 		return nil
 	}
-	if context.ID == hitSFTPInlineRename && w.view.rename != nil {
-		return &w.view.rename.input
+	if context.ID == hitSFTPInlineRename {
+		if view := w.dialogView(); view.rename != nil {
+			return &view.rename.input
+		}
 	}
 	for side, id := range sftpWindowFilter {
 		folder := w.folder(side == 0)
 		if context.ID == id && folder.filterOpen && !w.headerMenuOpen() && !w.ui.menuOpen && !w.view.bookmarksOpen {
-			w.activeLocal, w.view.local = side == 0, side == 0
+			w.setActivePane(side == 0)
 			input := &folder.filterInput
 			input.Editor = nil
 			input.State = app.TextStateOf(folder.filterInputEditor())
 			input.OnEvent = func(event app.TextEvent) (app.TextState, error) {
 				before := folder.filterInputEditor().String()
 				w.cancelDrag()
-				next := w.owner.applySFTPFilterText(w.view, folder, event)
+				next := w.owner.applySFTPFilterText(w.paneView(side == 0), folder, event)
 				if next.Value != before {
 					w.ui.offset[side] = float32(folder.first) * sftpRowHeight
 				}
@@ -968,7 +1007,7 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 	}
 	for side, id := range sftpWindowPath {
 		if context.ID == id {
-			w.activeLocal, w.view.local = side == 0, side == 0
+			w.setActivePane(side == 0)
 			w.input = app.TextInput{Editor: w.folder(side == 0).pathInput()}
 			return &w.input
 		}
@@ -982,7 +1021,7 @@ func (w *sftpWindow) startPathEditing(side int) gfx.EventResult {
 		folder.resetPathInput()
 	}
 	folder.pathEditing = true
-	w.activeLocal, w.view.local = side == 0, side == 0
+	w.setActivePane(side == 0)
 	w.cancelDrag()
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowPath[side], FocusVisible: true}
 }
@@ -1040,7 +1079,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
-	if w.view.worker == nil {
+	if w.view.worker == nil && w.left.view == nil && w.right.view == nil {
 		if event.Key == gfx.KeyEscape && !event.Repeat {
 			w.requestHostClose()
 			return handled
@@ -1135,7 +1174,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := w.profileQuickKey(event); handled {
 		return result
 	}
-	if result, handled := w.owner.sftpOwnershipKey(w.view, event); handled {
+	if result, handled := w.owner.sftpOwnershipKey(w.dialogView(), event); handled {
 		return result
 	}
 	if event.Key == gfx.KeyEscape {
@@ -1143,8 +1182,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			w.click(hitSFTPWindowCloseCancel)
 		} else if w.externalConflict != 0 {
 			w.click(hitSFTPWindowExternalKeep)
-		} else if w.view.dialog != sftpDialogNone {
-			w.owner.closeSFTPDialog(w.view)
+		} else if view := w.dialogView(); view.dialog != sftpDialogNone {
+			w.owner.closeSFTPDialog(view)
 		} else if w.headerMenuOpen() {
 			w.closeHeaderMenu()
 		} else if len(w.ui.queueBatch.targets) > 0 {
@@ -1178,8 +1217,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (w.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
-		w.owner.submitSFTPDialog(w.view)
+	if view := w.dialogView(); view.dialog != sftpDialogNone && event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
+		w.owner.submitSFTPDialog(view)
 		return handled
 	}
 	if w.headerMenuOpen() || w.ui.menuOpen {
@@ -1190,7 +1229,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		// The places menu is a page menu; the page owns its keys.
 		return gfx.EventResult{}
 	}
-	if w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.dialog != sftpDialogNone || w.transferConflictOpen() {
+	if w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.anyDialog() || w.transferConflictOpen() {
 		return gfx.EventResult{}
 	}
 	if !event.Repeat && event.Modifiers == 0 && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {
@@ -1206,7 +1245,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			isText = isText || event.Target == sftpWindowPath[side] || event.Target == sftpWindowFilter[side]
 		}
 		if local, fileControl := w.targetSide(event.Target); fileControl && !isText {
-			w.owner.navigateSFTPHistory(w.view, local, delta)
+			w.owner.navigateSFTPHistory(w.paneView(local), local, delta)
 			return handled
 		}
 	}
@@ -1223,10 +1262,10 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	for side, id := range sftpWindowPath {
 		if event.Target == id {
 			if event.Key == gfx.KeyEnter {
-				if _, composing := w.folder(side == 0).pathInput().Composition(); !composing && !event.Repeat && event.Modifiers == 0 && (side == 0 || !w.view.busy) {
+				if _, composing := w.folder(side == 0).pathInput().Composition(); !composing && !event.Repeat && event.Modifiers == 0 && (!w.paneRemote(side == 0) || !w.paneView(side == 0).busy) {
 					w.cancelDrag()
-					w.activeLocal, w.view.local = side == 0, side == 0
-					w.owner.submitSFTPPath(w.view)
+					w.setActivePane(side == 0)
+					w.owner.submitSFTPPath(w.paneView(side == 0))
 				}
 				return handled
 			}
@@ -1244,7 +1283,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Key != gfx.KeyTab {
 		// Tabbing through rows to reach another control does not move the
 		// side the toolbar actions apply to.
-		w.activeLocal, w.view.local = local, local
+		w.setActivePane(local)
 	}
 	folder := w.folder(w.activeLocal)
 	switch event.Key {
@@ -1258,29 +1297,30 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	case gfx.KeyF2:
 		blocked := w.localListBlocked()
-		if !w.activeLocal {
-			blocked = w.listBlocked()
+		if w.paneRemote(w.activeLocal) {
+			blocked = w.listBlocked() || !w.paneConnected(w.activeLocal)
 		}
 		if !blocked && !event.Repeat && event.Modifiers == 0 {
-			w.view.local = w.activeLocal
-			if w.owner.beginSFTPRename(w.view) {
+			w.setActivePane(w.activeLocal)
+			if w.owner.beginSFTPRename(w.paneView(w.activeLocal)) {
 				return handled
 			}
 		}
 	case gfx.KeyDelete:
-		if w.activeLocal {
+		remote, view := w.paneRemote(w.activeLocal), w.paneView(w.activeLocal)
+		if !remote {
 			if !w.view.localBusy && w.pendingLocal == "" && w.browse.pending == nil {
 				w.cancelDrag()
-				w.view.local = true
-				w.owner.openSFTPDialog(w.view, sftpDialogDelete)
+				w.setActivePane(w.activeLocal)
+				w.owner.openSFTPDialog(view, sftpDialogDelete)
 				return handled
 			}
 			return handled
 		}
-		if !w.view.busy && w.connected() {
+		if !view.busy && w.paneConnected(w.activeLocal) {
 			w.cancelDrag()
-			w.view.local = false
-			w.owner.openSFTPDialog(w.view, sftpDialogDelete)
+			w.setActivePane(w.activeLocal)
+			w.owner.openSFTPDialog(view, sftpDialogDelete)
 			return handled
 		}
 	case gfx.KeyBackspace:
@@ -1339,7 +1379,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
 		return gfx.EventResult{}
 	}
-	if w.view.worker == nil && strings.ToLower(event.Text) != "w" {
+	if w.view.worker == nil && w.left.view == nil && w.right.view == nil && strings.ToLower(event.Text) != "w" {
 		return gfx.EventResult{}
 	}
 	for _, id := range sftpWindowPath {
@@ -1347,7 +1387,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 	}
-	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
+	if w.fileProperties.open || w.anyDialog() || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
 		return gfx.EventResult{}
 	}
 	for _, id := range sftpWindowFilter {
@@ -1356,7 +1396,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	if local, ok := w.targetSide(event.Target); ok {
-		w.activeLocal, w.view.local = local, local
+		w.setActivePane(local)
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
 	// Copy and paste are application actions with bindings the settings page
@@ -1443,8 +1483,13 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		// The places menu is a page menu; the page owns its wheel.
 		return gfx.EventResult{}
 	}
-	if w.fileProperties.open || w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
+	if w.fileProperties.open || w.anyDialog() || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return gfx.EventResult{Handled: true}
+	}
+	for side := range w.ui.tabScroll {
+		if result, handled := w.ui.tabScroll[side].scroll(event); handled {
+			return result
+		}
 	}
 	for side, bounds := range w.ui.list {
 		header := gfx.Rect{}
@@ -1525,7 +1570,7 @@ func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 // has already closed it, so the choice is taken by identity alone.
 func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 	if id == hitSFTPCopyCurrentPath {
-		w.owner.copySFTPCurrentPath(w.view)
+		w.owner.copySFTPCurrentPath(w.paneView(w.activeLocal))
 		return
 	}
 	if id == hitSFTPMenuSudo {
@@ -1542,7 +1587,7 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		}
 	}
 	if id == hitSFTPWindowMenuCopy {
-		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), w.activeLocal); err != nil {
+		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), !w.paneRemote(w.activeLocal)); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
 	}
