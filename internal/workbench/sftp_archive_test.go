@@ -187,7 +187,7 @@ func TestArchiveFailureNoticePreservesReasonAfterLongPath(t *testing.T) {
 	view := session.files
 	view.busy, view.extracting, view.archiveSequence = true, true, 1
 	directory := "/home/test/" + strings.Repeat("very-long-directory/", 20)
-	state.finishSFTPArchive(session.ID, view, 1, directory, []string{"中文.zip"}, "destination", false, []byte(archiveMissingTool+"unzip\n"), errors.New("exit 127"))
+	state.finishSFTPArchive(session.ID, view, 1, directory, []string{"中文.zip"}, "destination", false, []byte(archiveMissingTool+"unzip\n"), errors.New("exit 127"), false)
 	if len(state.fileNotices.items) != 1 {
 		t.Fatalf("archive notices = %d", len(state.fileNotices.items))
 	}
@@ -214,7 +214,7 @@ func TestArchiveFailuresUseGlobalLocalizedNotices(t *testing.T) {
 				state.setLanguage(i18n.Chinese)
 				view := session.files
 				view.busy, view.extracting, view.archiveSequence = true, true, 1
-				state.finishSFTPArchive(session.ID, view, 1, view.path, []string{"中文.zip"}, "destination", compress, []byte(test.output), test.err)
+				state.finishSFTPArchive(session.ID, view, 1, view.path, []string{"中文.zip"}, "destination", compress, []byte(test.output), test.err, false)
 				if view.errorText != "" || view.busy || view.extracting || len(state.fileNotices.items) != 1 {
 					t.Fatalf("archive error remained inline or did not settle: %q", view.errorText)
 				}
@@ -236,8 +236,8 @@ func TestArchiveCompletionCannotChangeAReopenedPanelOrANewerTask(t *testing.T) {
 	old.busy, old.extracting, old.archiveSequence = true, true, 1
 	replacement := &sftpView{busy: true, extracting: true, archiveSequence: 2}
 	session.files = replacement
-	state.finishSFTPArchive(session.ID, old, 1, "/home/test", []string{"old.zip"}, "old", false, nil, errors.New("old error"))
-	state.finishSFTPArchive(session.ID, replacement, 1, "/home/test", []string{"old.zip"}, "old", false, nil, errors.New("old error"))
+	state.finishSFTPArchive(session.ID, old, 1, "/home/test", []string{"old.zip"}, "old", false, nil, errors.New("old error"), false)
+	state.finishSFTPArchive(session.ID, replacement, 1, "/home/test", []string{"old.zip"}, "old", false, nil, errors.New("old error"), false)
 	if !replacement.busy || !replacement.extracting || len(state.fileNotices.items) != 0 {
 		t.Fatal("an old completion changed a new panel or task")
 	}

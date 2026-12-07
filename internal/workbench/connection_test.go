@@ -395,9 +395,32 @@ func (fake *fakeConn) Cancel() {
 // set changes the status like a connection update: the version always moves.
 func (fake *fakeConn) set(change func(*sshconn.Status)) {
 	fake.mu.Lock()
+	before := fake.status
 	change(&fake.status)
+	if isPromptPhase(fake.status.Phase) && !samePrompt(before, fake.status) {
+		// A question the connection publishes gets its own number; progress
+		// that leaves the question as it was (a banner, say) does not, so an
+		// answered prompt is not asked again.
+		fake.status.Prompt++
+	}
 	fake.status.Version++
 	fake.mu.Unlock()
+}
+
+// samePrompt reports that two statuses ask the same question.
+func samePrompt(a, b sshconn.Status) bool {
+	if a.Phase != b.Phase || a.Attempt != b.Attempt || a.Round != b.Round ||
+		a.Endpoint != b.Endpoint || a.EndpointRole != b.EndpointRole ||
+		a.IdentityPath != b.IdentityPath || a.HostKey.Type != b.HostKey.Type ||
+		a.HostKey.Fingerprint != b.HostKey.Fingerprint || len(a.Questions) != len(b.Questions) {
+		return false
+	}
+	for index := range a.Questions {
+		if a.Questions[index] != b.Questions[index] {
+			return false
+		}
+	}
+	return true
 }
 
 // world records every connection the workbench dials.

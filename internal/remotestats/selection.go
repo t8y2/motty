@@ -98,19 +98,15 @@ func selectedWindows(script string, m Metrics) string {
 	if m&Memory == 0 {
 		script = replaceSection(script, "    try { $os=(Query 'Win32_OperatingSystem')", "    $cpu=", "    $os=[pscustomobject]@{TotalVisibleMemorySize=1;FreePhysicalMemory=1;LastBootUpTime=[DateTime]::Now;Version=[Environment]::OSVersion.Version.ToString();SystemDrive=$env:SystemDrive}\n")
 	}
-	if m&CPU == 0 {
-		script = replaceSection(script, "    $cpu=$null;", "    $net=", "    $cpu=$null; $coreRows=@(); $count=0\n")
-		script = strings.Replace(script, "        if ($count -eq 0) { try { $count=[int](Query 'Win32_ComputerSystem')[0].NumberOfLogicalProcessors } catch { } }\n", "", 1)
-	}
 	if m&NetworkIO == 0 {
 		script = replaceSection(script, "    $net=@();", "    if (!$meta", "    $net=@(); $netOK=$false\n")
 	}
 	if m&Disks == 0 {
 		script = replaceSection(script, "        $disks=@()\n", "        if ($count", "        $disks=@()\n")
-		// Without CPU the next statement after the disk block is $meta.
-		if m&CPU == 0 {
-			script = replaceSection(script, "        $disks=@()\n", "        $meta=", "        $disks=@()\n")
-		}
+	}
+	if m&CPU == 0 {
+		script = replaceSection(script, "    $cpu=$null;", "    $net=", "    $cpu=$null; $coreRows=@(); $count=0\n")
+		script = replaceSection(script, "        if ($count", "        $meta=", "        $physical=0\n")
 	}
 	return script
 }
@@ -169,7 +165,7 @@ func (m Metrics) FilterSample(s Sample) Sample {
 // FilterDetails keeps only metadata requested by the consumer.
 func (m Metrics) FilterDetails(d Details) Details {
 	if m&CPU == 0 {
-		d.CPUCount, d.Load, d.LoadUnavailable = 0, [3]float64{}, true
+		d.CPUCount, d.CPUPhysicalCount, d.Load, d.LoadUnavailable = 0, 0, [3]float64{}, true
 	}
 	if m&Disks == 0 {
 		d.Disks, d.PrimaryDisk = nil, ""

@@ -251,6 +251,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.otpSent = nil
 	v.attempt = 0
 	v.round = 0
+	v.prompt = 0
 	v.exchange, v.seenExchange, v.factorAccepted = 0, 0, false
 	v.passwordSaveChoice = false
 	v.questions = nil

@@ -1050,6 +1050,7 @@ func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t 
 			h.phase(PhaseHostKeyPrompt)
 			h.conn.TrustHostKey(false)
 
+			var first Status
 			if tc.failFirstAttempt {
 				s1 := h.until("first factor attempt 1", func(s Status) bool {
 					return s.Phase == PhasePasswordPrompt && s.Attempt == 1 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
@@ -1064,9 +1065,10 @@ func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t 
 				if s2.Round != 1 {
 					t.Fatalf("attempt 2 round = %d, want 1", s2.Round)
 				}
+				first = s2
 				h.conn.SubmitPassword("first-ok")
 			} else {
-				h.until("first factor", func(s Status) bool {
+				first = h.until("first factor", func(s Status) bool {
 					return s.Phase == PhasePasswordPrompt && s.Attempt == 1 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
 				})
 				h.conn.SubmitPassword("first-ok")
@@ -1077,6 +1079,11 @@ func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t 
 			})
 			if second.Attempt != 1 || second.Round != 1 {
 				t.Fatalf("second factor status = attempt %d round %d, want 1/1", second.Attempt, second.Round)
+			}
+			// The renewed attempt and round make the second factor look like the
+			// first; its prompt number is what tells a reader they are different.
+			if first.Prompt == 0 || second.Prompt <= first.Prompt {
+				t.Fatalf("prompt numbers = %d then %d, want the second one to be new", first.Prompt, second.Prompt)
 			}
 			h.conn.SubmitPassword("otp-999")
 

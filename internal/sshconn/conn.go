@@ -206,7 +206,15 @@ type Status struct {
 	// Exchange identifies one authentication exchange. A partial success starts
 	// another at attempt 1, round 1, so attempt and round alone do not: the
 	// next factor can ask the same question as the factor the server accepted.
+	// Rounds inside one exchange share it. Prompt numbers each published
+	// question, so the window can tell those rounds apart as well.
 	Exchange int
+	// Prompt numbers the questions this connection publishes, from the first
+	// it ever asked. A reader that has answered one prompt needs this number
+	// to recognize the next: a server may accept one method as a partial
+	// success and then ask its second factor through another, whose attempt
+	// and round both start again at 1. It names the question Phase asks.
+	Prompt uint64
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -399,7 +407,10 @@ type Conn struct {
 	// exchange counts authentication exchanges. It advances for a new password
 	// prompt and for each keyboard-interactive method, including the one a
 	// partial success opens, and stays put across rounds of that method.
-	exchange   int
+	exchange int
+	// prompts counts every question this connection published, so a prompt
+	// can be told from the one before it even when both look the same.
+	prompts    uint64
 	lastMethod string
 	closers    []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
@@ -706,8 +717,10 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	open := &prompt{phase: phase, reply: make(chan reply, 1)}
 	conn.mu.Lock()
 	conn.pending = open
+	conn.prompts++
 	conn.status.Version++
 	conn.status.Phase = phase
+	conn.status.Prompt = conn.prompts
 	conn.status.Questions = nil
 	if fill != nil {
 		fill(&conn.status)

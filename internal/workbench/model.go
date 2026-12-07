@@ -98,6 +98,9 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// AutoRecord starts a terminal recording automatically when a new tab opens
+	// for this host.
+	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
@@ -160,18 +163,19 @@ type Host struct {
 	// RemoteFX or ClearCodec.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
-	ViaSSH           bool
-	Clipboard        bool
-	Console          bool
-	NoAudio          bool
-	Microphone       bool
-	AllMonitors      bool
-	StandardSecurity bool
-	TLSOnly          bool // use TLS without CredSSP
-	LegacyTLS        bool
-	RawNTLM          bool
-	NoH264           bool
-	Chromeless       bool
+	ViaSSH            bool
+	Clipboard         bool
+	Console           bool
+	NoAudio           bool
+	Microphone        bool
+	AllMonitors       bool
+	StandardSecurity  bool
+	TLSOnly           bool // use TLS without CredSSP
+	LegacyTLS         bool
+	RawNTLM           bool
+	NoH264            bool
+	ReconnectOnResize bool
+	Chromeless        bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,
@@ -203,35 +207,36 @@ type Host struct {
 }
 
 type reuseHostPolicy struct {
-	line             serial.Settings
-	backspace        backspaceKey
-	enterCRLF        bool
-	setEnv           string
-	encoding         string
-	user             string
-	localShell       string
-	wslDirectory     string
-	wslNoGUI         bool
-	wslCommand       string
-	viaSSH           bool
-	clipboard        bool
-	console          bool
-	noAudio          bool
-	microphone       bool
-	allMonitors      bool
-	standardSecurity bool
-	tlsOnly          bool
-	legacyTLS        bool
-	rawNTLM          bool
-	noH264           bool
-	interactiveOnly  bool
-	deviceConsole    bool
-	colorDepth       int
-	desktopEncoding  desktop.Encoding
-	effects          desktop.Effects
-	desktopWidth     int
-	desktopHeight    int
-	desktopScale     desktopScale
+	line              serial.Settings
+	backspace         backspaceKey
+	enterCRLF         bool
+	setEnv            string
+	encoding          string
+	user              string
+	localShell        string
+	wslDirectory      string
+	wslNoGUI          bool
+	wslCommand        string
+	viaSSH            bool
+	clipboard         bool
+	reconnectOnResize bool
+	console           bool
+	noAudio           bool
+	microphone        bool
+	allMonitors       bool
+	standardSecurity  bool
+	tlsOnly           bool
+	legacyTLS         bool
+	rawNTLM           bool
+	noH264            bool
+	interactiveOnly   bool
+	deviceConsole     bool
+	colorDepth        int
+	desktopEncoding   desktop.Encoding
+	effects           desktop.Effects
+	desktopWidth      int
+	desktopHeight     int
+	desktopScale      desktopScale
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
@@ -239,7 +244,8 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
-		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
+		reconnectOnResize: host.ReconnectOnResize,
+		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
@@ -453,6 +459,11 @@ type Session struct {
 	phase   sshconn.Phase
 	attempt int
 	round   int
+	// prompt is the connection's number for the question it waits on; answered
+	// is the one the user has handled. Two prompts can share an attempt and a
+	// round (a second factor asked after a partial success), so the number is
+	// what tells them apart.
+	prompt uint64
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64

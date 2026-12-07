@@ -230,6 +230,8 @@ type savedTransport struct {
 	DeviceConsole bool `json:"device_console,omitempty"`
 	// NoHistory is set for an SSH host whose commands are not remembered.
 	NoHistory bool `json:"no_history,omitempty"`
+	// AutoRecord starts recording automatically when a new tab opens for this host.
+	AutoRecord bool `json:"auto_record,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
 	LoginCommand       string `json:"login_command,omitempty"`
 	SetEnv             string `json:"set_env,omitempty"`
@@ -261,18 +263,19 @@ type savedTransport struct {
 	// bars around it.
 	// The password is never here: it is asked for, and kept in the vault only if
 	// the user says so.
-	ViaSSH           bool `json:"via_ssh,omitempty"`
-	Clipboard        bool `json:"clipboard,omitempty"`
-	Console          bool `json:"console,omitempty"`
-	NoAudio          bool `json:"no_audio,omitempty"`
-	Microphone       bool `json:"microphone,omitempty"`
-	AllMonitors      bool `json:"all_monitors,omitempty"`
-	StandardSecurity bool `json:"standard_security,omitempty"`
-	TLSOnly          bool `json:"tls_only,omitempty"`
-	LegacyTLS        bool `json:"legacy_tls,omitempty"`
-	RawNTLM          bool `json:"raw_ntlm,omitempty"`
-	NoH264           bool `json:"no_h264,omitempty"`
-	Chromeless       bool `json:"chromeless,omitempty"`
+	ViaSSH            bool `json:"via_ssh,omitempty"`
+	Clipboard         bool `json:"clipboard,omitempty"`
+	Console           bool `json:"console,omitempty"`
+	NoAudio           bool `json:"no_audio,omitempty"`
+	Microphone        bool `json:"microphone,omitempty"`
+	AllMonitors       bool `json:"all_monitors,omitempty"`
+	StandardSecurity  bool `json:"standard_security,omitempty"`
+	TLSOnly           bool `json:"tls_only,omitempty"`
+	LegacyTLS         bool `json:"legacy_tls,omitempty"`
+	RawNTLM           bool `json:"raw_ntlm,omitempty"`
+	NoH264            bool `json:"no_h264,omitempty"`
+	ReconnectOnResize bool `json:"reconnect_on_resize,omitempty"`
+	Chromeless        bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
 	// chose has, so an older record stays byte-for-byte what it was.
@@ -320,6 +323,7 @@ func (host Host) transport() savedTransport {
 		return transport
 	case protocolRDP:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "rdp", host.ViaSSH, host.Clipboard, host.Chromeless
+		transport.ReconnectOnResize = host.ReconnectOnResize
 		transport.Console = host.Console
 		transport.NoAudio = host.NoAudio
 		transport.Microphone = host.Microphone
@@ -336,7 +340,7 @@ func (host Host) transport() savedTransport {
 		return transport
 	case protocolWSL:
 		return savedTransport{Protocol: "wsl", WSLDirectory: host.WSLDirectory, WSLNoGUI: host.WSLNoGUI,
-			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory}
+			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
 	case protocolADB:
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
 	case protocolSerial:
@@ -367,7 +371,7 @@ func (host Host) transport() savedTransport {
 	transport.Authentication, transport.Identity = host.Auth.saved(), host.Identity
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
-	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.savedTransfer()
+	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -427,6 +431,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.InteractiveOnly = transport.InteractiveOnly
 		host.DeviceConsole = transport.DeviceConsole
 		host.NoHistory = transport.NoHistory
+		host.AutoRecord = transport.AutoRecord
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
 		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
@@ -477,6 +482,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "rdp":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolRDP, transport.ViaSSH, transport.Clipboard, transport.Chromeless
 		host.AppendTOTP = transport.AppendTOTP
+		host.ReconnectOnResize = transport.ReconnectOnResize
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone
@@ -493,7 +499,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "wsl":
 		host.Protocol = protocolWSL
 		host.WSLDirectory, host.WSLNoGUI = transport.WSLDirectory, transport.WSLNoGUI
-		host.LoginCommand, host.NoHistory = transport.LoginCommand, transport.NoHistory
+		host.LoginCommand, host.NoHistory, host.AutoRecord = transport.LoginCommand, transport.NoHistory, transport.AutoRecord
 		return validWSLDirectory(host.WSLDirectory) && validSingleLineCommand(host.LoginCommand)
 	case "adb":
 		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror

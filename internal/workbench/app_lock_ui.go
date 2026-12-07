@@ -39,6 +39,7 @@ type appLockUI struct {
 	password                   text.Editor
 	field                      ui.Field
 	bound, shown, active       bool
+	opened, away               bool
 	error                      string
 	errorSelection             ui.TextSelectionState // what the user selected of error, to copy it
 	logo                       ui.Box
@@ -72,6 +73,13 @@ func (state *State) appLockBusy() bool {
 	return state.appProtection != nil && state.appProtection.busy
 }
 
+// appLockSystemOffered reports whether the lock page offers the enrolled system
+// method: it is registered, the system can verify the user, and an attempt did
+// not find it unavailable.
+func (state *State) appLockSystemOffered() bool {
+	return state.appSystemEnabled() && !state.lockUI.systemFailed && state.appSystemAvailable()
+}
+
 func appLockOwns(id gfx.ID) bool {
 	if id.IsZero() {
 		return false
@@ -80,8 +88,12 @@ func appLockOwns(id gfx.ID) bool {
 		id.Scope() == hitAppLockFormFields || tree.Parent(id.Scope()) == hitAppLockFormFields
 }
 
+// resetAppLockUI gives the page back to a window whose profile was just
+// sealed. Sealing happens when the user locks the profile and walks away, or
+// when the last window closes, so the page starts out away from the user: it
+// asks for the system verification when they come back, not as they leave.
 func (state *State) resetAppLockUI() {
-	state.lockUI = appLockUI{}
+	state.lockUI = appLockUI{away: true}
 }
 
 func (state *State) declareWorkbenchPage(c ui.C) {
@@ -135,7 +147,7 @@ func (state *State) declareAppLockPage(c ui.C) {
 	}
 	u.field.Secure, u.field.Invalid = !u.shown, u.error != ""
 	busy := state.appLockBusy()
-	system := state.appSystemEnabled() && !u.systemFailed && state.appSystemAvailable()
+	system := state.appLockSystemOffered()
 	scale := min(metrics.FontSizeM/14, max(float32(.72), (c.Bounds().Height-windowBarHeight-96)/500))
 	width := min(float32(400)*metrics.FontSizeM/14, max(c.Bounds().Width-48, 0))
 	height := float32(468) * scale
@@ -190,11 +202,43 @@ func (state *State) declareAppLockPage(c ui.C) {
 		u.active = true
 		c.Canvas().RequestFocus(hitAppLockPassword)
 	}
-	// The enrolled system method is the primary way in, so a freshly shown lock
-	// page starts its prompt instead of waiting for a click on the button. The
-	// master password keeps the focus underneath as the fallback.
-	if system && !busy && c.Canvas().WindowActive() {
-		state.startAutoSystemUnlock()
+	if !u.opened {
+		u.opened = true
+		// The enrolled system method is the primary way in, so a page that
+		// appears in an active window while the user is still there starts its
+		// prompt: a window that opens locked, or one that was in the background
+		// when another window sealed the profile. One painted while nobody is
+		// looking waits for the user to come back. The master password keeps
+		// the focus underneath as the fallback.
+		if !c.Canvas().WindowActive() {
+			u.away = true
+		}
+		if !u.away {
+			state.startAutoSystemUnlock()
+		}
+	}
+}
+
+// appLockWindowActivated runs when the window becomes the active one. A locked
+// window the user left and came back to has their attention again, so it
+// prefers the enrolled system method over waiting for a click.
+func (state *State) appLockWindowActivated() {
+	if !state.appLocked() || !state.lockUI.away {
+		return
+	}
+	state.lockUI.away = false
+	state.appProtection.systemAuto = false
+	state.startAutoSystemUnlock()
+}
+
+// appLockWindowDeactivated runs when the window stops being the active one. It
+// then has nobody's attention until it is activated again, unless a
+// verification took the foreground for it: the system prompt is a window of
+// its own, and the activation that follows its dismissal is not the user
+// coming back.
+func (state *State) appLockWindowDeactivated() {
+	if state.appLocked() && !state.appLockBusy() {
+		state.lockUI.away = true
 	}
 }
 
@@ -334,11 +378,12 @@ func (state *State) startAppLockUIAction(action appLockAction, current, next str
 
 // startAutoSystemUnlock starts the enrolled system verification the lock page
 // prefers without a click: Touch ID on a Mac, Windows Hello on Windows. It runs
-// once per lock, so a prompt the user dismissed does not reopen on the next
-// paint, and the system button stays for a deliberate retry.
+// once per time the locked windows have the user's attention, so a prompt the
+// user dismissed does not reopen on the next paint, and the system button
+// stays for a deliberate retry.
 func (state *State) startAutoSystemUnlock() {
 	p := state.appProtection
-	if p == nil || p.busy || p.systemAuto || !state.appLocked() {
+	if p == nil || p.busy || p.systemAuto || !state.appLocked() || !state.appLockSystemOffered() {
 		return
 	}
 	p.systemAuto = true

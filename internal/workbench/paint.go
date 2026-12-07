@@ -699,6 +699,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	// event reaches goes on to the page as before.
 	config.OnScroll = state.scrollWindow
 	config.OnActivate = func() {
+		// A locked window the user came back to asks for the system
+		// verification now, before anything else the activation refreshes.
+		state.appLockWindowActivated()
 		// The native menu bar is shared by all windows. Even an unchanged
 		// menu must install this window's actions when it regains focus.
 		state.menuBarInactive = false
@@ -717,6 +720,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
 		state.discardBlurredStartupText(gfx.ID{})

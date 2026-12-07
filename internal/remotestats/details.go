@@ -68,20 +68,21 @@ type MemoryDetail struct {
 }
 
 type Details struct {
-	LoadUnavailable bool
-	PrimaryDisk     string
-	CPUCount        int
-	Load            [3]float64
-	Uptime          float64
-	Kernel          string
-	Disks           []Disk
-	Networks        []Network
-	Listens         []Listen
-	Logins          []Login
-	LoginsAvailable bool
-	LoginsTruncated bool
-	Processes       []Process
-	Memory          MemoryDetail
+	LoadUnavailable  bool
+	PrimaryDisk      string
+	CPUCount         int
+	CPUPhysicalCount int
+	Load             [3]float64
+	Uptime           float64
+	Kernel           string
+	Disks            []Disk
+	Networks         []Network
+	Listens          []Listen
+	Logins           []Login
+	LoginsAvailable  bool
+	LoginsTruncated  bool
+	Processes        []Process
+	Memory           MemoryDetail
 }
 
 type Login struct {
@@ -182,9 +183,10 @@ LC_ALL=C
 export LC_ALL
 [ -r /proc/stat ] && [ -r /proc/loadavg ] && [ -r /proc/uptime ] || exit 1
 cores=$(awk '/^cpu[0-9]+ / { n++ } END { print n+0 }' /proc/stat)
+physical=$(awk '/^physical id/{pid=$NF} /^core id/{seen[pid"-"$NF]=1} END{print length(seen)+0}' /proc/cpuinfo 2>/dev/null)
 read -r load1 load5 load15 _ </proc/loadavg
 read -r uptime _ </proc/uptime
-printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15" "$uptime" "$(uname -r)"
+printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15" "$uptime" "$(uname -r)" "${physical:-0}"
 df -Pk -l 2>/dev/null | awk 'NR>1 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
     mount=$0; for (i=0;i<5;i++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", mount)
     virtual=($1=="tmpfs" || $1=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
@@ -336,7 +338,7 @@ func parseDetails(data []byte) (Details, error) {
 				d.Logins = append(d.Logins, Login{User: user, Terminal: terminal, Since: since})
 			}
 		case "info":
-			if len(p) != 7 {
+			if len(p) != 7 && len(p) != 8 {
 				return Details{}, ErrMalformed
 			}
 			n, err := strconv.Atoi(p[1])
@@ -357,6 +359,11 @@ func parseDetails(data []byte) (Details, error) {
 			}
 			d.Uptime = v
 			d.Kernel = detailText(p[6], 120)
+			if len(p) == 8 {
+				if phys, err := strconv.Atoi(p[7]); err == nil && phys > 0 && phys <= 1<<20 {
+					d.CPUPhysicalCount = phys
+				}
+			}
 		case "disk":
 			if len(p) != 7 || len(d.Disks) >= 64 || !strings.HasPrefix(p[6], "/") {
 				continue
