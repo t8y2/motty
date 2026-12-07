@@ -303,7 +303,7 @@ func (page *settingsPage) header(title string) {
 		case settingsShortcuts:
 			messages := page.state.messages
 			page.headerButtons(
-				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound()},
+				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound() && !page.state.globalToggleShortcut.Valid()},
 				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline},
 			)
 		}

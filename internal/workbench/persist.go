@@ -240,15 +240,16 @@ type savedState struct {
 	// device last reconciled its table against. A build that changes a default
 	// migrates the chords still holding the old one once, and records that it
 	// did, so a chord the user later sets back to the old default stays put.
-	ShortcutDefaultsGeneration int                 `json:"shortcut_defaults_generation,omitempty"`
-	Shortcuts                  []savedShortcut     `json:"shortcuts,omitempty"`
-	Workspace                  string              `json:"workspace,omitempty"`
-	ActiveSession              int                 `json:"active_session,omitempty"`
-	HostCatalogVersion         int                 `json:"host_catalog_version"`
-	Hosts                      []savedHost         `json:"hosts"`
-	HostGroups                 []savedHostGroup    `json:"host_groups,omitempty"`
-	WorkspaceTemplates         []WorkspaceTemplate `json:"workspace_templates,omitempty"`
-	IdentityFiles              []string            `json:"identity_files,omitempty"`
+	ShortcutDefaultsGeneration int                  `json:"shortcut_defaults_generation,omitempty"`
+	Shortcuts                  []savedShortcut      `json:"shortcuts,omitempty"`
+	GlobalToggleShortcut       *savedGlobalShortcut `json:"global_toggle_shortcut,omitempty"`
+	Workspace                  string               `json:"workspace,omitempty"`
+	ActiveSession              int                  `json:"active_session,omitempty"`
+	HostCatalogVersion         int                  `json:"host_catalog_version"`
+	Hosts                      []savedHost          `json:"hosts"`
+	HostGroups                 []savedHostGroup     `json:"host_groups,omitempty"`
+	WorkspaceTemplates         []WorkspaceTemplate  `json:"workspace_templates,omitempty"`
+	IdentityFiles              []string             `json:"identity_files,omitempty"`
 	// AgentHosts are the catalog ids of the hosts an agent may use without a
 	// window. AgentHostMode records the last bulk choice and the default for new
 	// hosts. Both belong to this computer, not to the hosts that sync.
@@ -770,6 +771,7 @@ func (state *State) snapshot() savedState {
 		ShortcutVersion:            shortcutSchemaVersion,
 		ShortcutDefaultsGeneration: shortcutDefaultsGeneration,
 		Shortcuts:                  make([]savedShortcut, 0, shortcutActionCount-1),
+		GlobalToggleShortcut:       savedGlobalToggleShortcut(state.globalToggleShortcut),
 		Workspace:                  state.workspaceName(),
 		HostCatalogVersion:         hostCatalogSchemaVersion,
 		Hosts:                      make([]savedHost, 0, len(state.hosts)),
@@ -1271,6 +1273,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.networkProxy = networkProxyModeFromString(saved.NetworkProxy)
 	state.sshBrowser = sshbrowser.ParseFamily(saved.SSHBrowser)
 	state.restoreWindowAppearance(saved)
+	state.setGlobalToggleChord(restoreGlobalToggleShortcut(saved.GlobalToggleShortcut))
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
 	state.fonts.family, state.fonts.classic = "", terminalFontFaceFromString(saved.TerminalFontFace) == gfx.MonoClassic
