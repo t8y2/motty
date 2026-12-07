@@ -145,12 +145,54 @@ func (state *State) globalToggleLabel() string {
 
 func (state *State) setGlobalToggleChord(chord keymap.Chord) {
 	if _, ok := chordToGlobalShortcut(chord); !ok {
+		if state.globalToggleShortcut.Valid() {
+			state.clearGlobalShortcutError()
+		}
 		state.globalToggleShortcut = keymap.Chord{}
 		state.globalToggleText = "—"
 		return
 	}
+	if state.globalToggleShortcut != chord {
+		state.clearGlobalShortcutError()
+	}
 	state.globalToggleShortcut = chord
 	state.globalToggleText = chordLabel(chord)
+}
+
+func (state *State) globalShortcutErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, app.ErrUnsupported) {
+		return state.messages.ShortcutsGlobalUnsupported
+	}
+	return fmt.Sprintf(state.messages.ShortcutsGlobalRegisterFailedFmt, err)
+}
+
+func (state *State) clearGlobalShortcutError() {
+	state.globalToggleErr = nil
+	state.globalToggleError = ""
+}
+
+func (state *State) refreshGlobalShortcutError() {
+	if state.globalToggleErr == nil {
+		state.globalToggleError = ""
+		return
+	}
+	state.globalToggleError = state.globalShortcutErrorText(state.globalToggleErr)
+}
+
+// NoteGlobalShortcutError records a registration failure (for example at
+// startup) so it is surfaced via notice/status and shown on the Settings row
+// until a valid binding succeeds or the shortcut is cleared.
+func (state *State) NoteGlobalShortcutError(err error) {
+	if state == nil || err == nil {
+		return
+	}
+	detail := state.globalShortcutErrorText(err)
+	state.globalToggleErr = err
+	state.globalToggleError = detail
+	state.showActionFailure(state.messages.ShortcutGlobalToggle, err, detail)
 }
 
 func (state *State) openGlobalShortcutCapture() {
@@ -161,11 +203,13 @@ func (state *State) openGlobalShortcutCapture() {
 	state.shortcutCapture = shortcutNone
 	state.shortcutError = ""
 	state.modal = modalShortcutCapture
-	// Temporarily release the active OS hotkey while recording so pressing the
+	// Temporarily release an active OS hotkey while recording so pressing the
 	// existing binding does not hide the window instead of being captured.
-	if _, ok := chordToGlobalShortcut(state.globalToggleShortcut); ok && !state.globalShortcutSuspended {
-		_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
-		state.globalShortcutSuspended = true
+	if state.globalToggleErr == nil {
+		if _, ok := chordToGlobalShortcut(state.globalToggleShortcut); ok && !state.globalShortcutSuspended {
+			_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+			state.globalShortcutSuspended = true
+		}
 	}
 }
 
@@ -188,15 +232,12 @@ func (state *State) captureGlobalShortcut(event gfx.KeyEvent, chord keymap.Chord
 	}
 	if state.options.SetGlobalToggleShortcut != nil {
 		if err := state.options.SetGlobalToggleShortcut(global, true); err != nil {
-			if errors.Is(err, app.ErrUnsupported) {
-				state.shortcutError = state.messages.ShortcutsGlobalUnsupported
-			} else {
-				state.shortcutError = fmt.Sprintf(state.messages.ShortcutsGlobalRegisterFailedFmt, err)
-			}
+			state.shortcutError = state.globalShortcutErrorText(err)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
 	state.setGlobalToggleChord(chord)
+	state.clearGlobalShortcutError()
 	state.globalShortcutSuspended = false
 	state.globalShortcutCapture = false
 	state.modal = modalNone
@@ -219,20 +260,30 @@ func (state *State) unbindGlobalToggleShortcut() {
 		_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
 	}
 	state.globalShortcutSuspended = false
+	state.clearGlobalShortcutError()
 	state.setGlobalToggleChord(keymap.Chord{})
 }
 
 func (state *State) resetGlobalToggleShortcut() {
 	def := defaultGlobalToggleShortcut()
 	state.globalShortcutSuspended = false
-	state.setGlobalToggleChord(def)
 	if global, ok := chordToGlobalShortcut(def); ok && state.options.SetGlobalToggleShortcut != nil {
 		if err := state.options.SetGlobalToggleShortcut(global, true); err != nil {
-			// Clear any previous binding so the OS does not keep firing a
-			// different hotkey than the reset label displays.
-			_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+			// Registration failed: keep the previous active binding intact (do
+			// not overwrite the displayed chord or unregister the working
+			// shortcut), ensure the freshly reset in-app table does not collide
+			// with the preserved binding, and surface the error to the user.
+			if state.globalToggleShortcut.Valid() {
+				if conflict := state.shortcuts.boundAction(state.globalToggleShortcut); conflict != shortcutNone {
+					state.shortcuts.unbind(conflict)
+				}
+			}
+			state.showActionFailure(state.messages.ShortcutGlobalToggle, err, state.globalShortcutErrorText(err))
+			return
 		}
 	}
+	state.setGlobalToggleChord(def)
+	state.clearGlobalShortcutError()
 }
 
 func (state *State) cancelShortcutCapture() {
@@ -249,6 +300,8 @@ func (state *State) resumeSuspendedGlobalShortcut() {
 	}
 	state.globalShortcutSuspended = false
 	if global, ok := chordToGlobalShortcut(state.globalToggleShortcut); ok && state.options.SetGlobalToggleShortcut != nil {
-		_ = state.options.SetGlobalToggleShortcut(global, true)
+		if err := state.options.SetGlobalToggleShortcut(global, true); err != nil {
+			state.NoteGlobalShortcutError(err)
+		}
 	}
 }

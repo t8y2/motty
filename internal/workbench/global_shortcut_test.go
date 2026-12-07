@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
+	"motty/internal/i18n"
 )
 
 func TestDefaultGlobalToggleShortcutIsValidAndUnclaimed(t *testing.T) {
@@ -295,12 +297,116 @@ func TestGlobalShortcutCapturePersistsConflictsSuspendResetAndClear(t *testing.T
 		t.Fatal("Reset defaults did not clear snippet conflicting with default global shortcut")
 	}
 
-	// If OS registration fails on page-level Reset defaults, any previous binding is unregistered cleanly.
+	// Page-wide Reset defaults failure must preserve the previous working binding
+	// (without unregistering it) and surface the registration error to the user.
+	regErr = nil
+	afterClearAll.Click(hitShortcutGlobalToggle)
+	afterClearAll.Key(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: gfx.KeySpace})
+	if got, ok := afterClearAll.GlobalToggleShortcut(); !ok || got != wantGlobal {
+		t.Fatalf("expected custom Ctrl+Alt+Space active before failed reset, got (%+v, %v)", got, ok)
+	}
 	calls = nil
 	regErr = errors.New("busy")
+	afterClearAll.status = ""
 	afterClearAll.Click(hitShortcutReset)
-	if len(calls) != 2 || !calls[0].enabled || calls[1].enabled {
-		t.Fatalf("failed Reset defaults should attempt enable then clear stale binding, got calls=%+v", calls)
+	if got, ok := afterClearAll.GlobalToggleShortcut(); !ok || got != wantGlobal {
+		t.Fatalf("failed Reset defaults overwrote working binding: got (%+v, %v), want (%+v, true)", got, ok, wantGlobal)
+	}
+	if afterClearAll.globalToggleLabel() != "Ctrl+Alt+Space" {
+		t.Fatalf("failed Reset defaults changed label to %q, want Ctrl+Alt+Space", afterClearAll.globalToggleLabel())
+	}
+	if len(calls) != 1 || !calls[0].enabled || calls[0].shortcut != wantDefault {
+		t.Fatalf("failed Reset defaults must only attempt default enable and never unregister previous binding: calls=%+v", calls)
+	}
+	if !strings.Contains(afterClearAll.status, "busy") {
+		t.Fatalf("failed Reset defaults did not surface error in status: %q", afterClearAll.status)
+	}
+	if len(afterClearAll.fileNotices.items) == 0 || afterClearAll.fileNotices.items[0].kind != components.ToastError || !strings.Contains(afterClearAll.fileNotices.items[0].detail, "busy") {
+		t.Fatalf("failed Reset defaults did not surface an error toast: %+v", afterClearAll.fileNotices.items)
+	}
+}
+
+func TestGlobalShortcutResetFailureAvoidsInAppConflict(t *testing.T) {
+	var regErr error
+	opts := freshOptions(t)
+	opts.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return regErr }
+	state := newTestState(t, opts)
+	// Move Find off its default chord so global toggle can legitimately take Find's default.
+	defaultFind := state.shortcuts.chords.Chord(shortcutFind)
+	state.shortcuts.bind(shortcutFind, keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Char: 'g'})
+	state.Click(hitShortcutGlobalToggle)
+	state.Shortcut(gfx.KeyEvent{Modifiers: defaultFind.Modifiers, Text: string([]byte{defaultFind.Char})})
+	if state.globalToggleShortcut != defaultFind {
+		t.Fatalf("global toggle did not take Find's default chord: %+v", state.globalToggleShortcut)
+	}
+
+	// Now fail Reset defaults on Ctrl+Alt+M: global toggle keeps defaultFind, and
+	// Find must be left unbound instead of colliding with it.
+	regErr = errors.New("taken")
+	state.Click(hitShortcutReset)
+	if state.globalToggleShortcut != defaultFind {
+		t.Fatalf("preserved global toggle = %+v, want %+v", state.globalToggleShortcut, defaultFind)
+	}
+	if state.shortcuts.chords.Chord(shortcutFind).Valid() {
+		t.Fatalf("Find collided with preserved global toggle: %+v", state.shortcuts.chords.Chord(shortcutFind))
+	}
+}
+
+func TestGlobalShortcutStartupAndResumeErrorsAreSurfaced(t *testing.T) {
+	var regErr error
+	type call struct {
+		shortcut app.GlobalShortcut
+		enabled  bool
+	}
+	var calls []call
+	opts := freshOptions(t)
+	opts.SetGlobalToggleShortcut = func(s app.GlobalShortcut, enabled bool) error {
+		calls = append(calls, call{shortcut: s, enabled: enabled})
+		if enabled && regErr != nil {
+			return regErr
+		}
+		return nil
+	}
+	state := newTestState(t, opts)
+	showShortcutSettings(state)
+
+	// Startup failure surfaces notice/status and shows the error on the Settings row.
+	state.NoteGlobalShortcutError(errors.New("already in use"))
+	if !strings.Contains(state.status, "already in use") {
+		t.Fatalf("startup error not in status: %q", state.status)
+	}
+	if !strings.Contains(state.globalToggleError, "already in use") {
+		t.Fatalf("startup error not recorded for settings row: %q", state.globalToggleError)
+	}
+	if len(state.fileNotices.items) == 0 || state.fileNotices.items[0].kind != components.ToastError || !strings.Contains(state.fileNotices.items[0].detail, "already in use") {
+		t.Fatalf("startup error did not queue an error toast notice: %+v", state.fileNotices.items)
+	}
+
+	// Switching UI language re-localizes the displayed startup error.
+	state.language = i18n.Chinese
+	state.applyLanguage()
+	if !strings.Contains(state.globalToggleError, "无法注册") {
+		t.Fatalf("localized startup error = %q, want Chinese text", state.globalToggleError)
+	}
+
+	// Opening capture while startup failed must not suspend an unregistered binding;
+	// binding a working chord clears the error.
+	calls = nil
+	state.Click(hitShortcutGlobalToggle)
+	if len(calls) != 0 {
+		t.Fatalf("opening capture after startup failure should not suspend inactive hotkey: calls=%+v", calls)
+	}
+	state.Key(gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: gfx.KeySpace})
+	if state.globalToggleError != "" || state.globalToggleErr != nil {
+		t.Fatalf("successful bind did not clear startup error: %q (%v)", state.globalToggleError, state.globalToggleErr)
+	}
+
+	// If cancelling capture fails to re-register the suspended binding, surface the error.
+	state.Click(hitShortcutGlobalToggle)
+	regErr = app.ErrUnsupported
+	state.Click(hitShortcutCaptureCancel)
+	if state.globalToggleError != state.messages.ShortcutsGlobalUnsupported {
+		t.Fatalf("cancel resume failure = %q, want %q", state.globalToggleError, state.messages.ShortcutsGlobalUnsupported)
 	}
 }
 

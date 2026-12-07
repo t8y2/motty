@@ -136,6 +136,7 @@ func main() {
 			hotkeys = newGlobalToggle(application.Post, func() {
 				if !status.hasStatusArea() {
 					status.list.ShowHidden()
+					hotkeys.ShowHidden()
 				}
 			})
 		}
@@ -531,6 +532,12 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
 	}
+	openContentWindow := application.OpenContentWindow
+	if hotkeys != nil {
+		openContentWindow = hotkeys.WrapOpenContentWindow(application.OpenContentWindow, func() bool {
+			return state != nil && state.ProfileLocked()
+		})
+	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
 		DevelopmentSource:    importSource,
@@ -540,7 +547,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		Post:              application.Post,
 		PostAfter:         application.PostAfter,
 		SetMenuBar:        application.SetMenuBar,
-		OpenContentWindow: application.OpenContentWindow,
+		OpenContentWindow: openContentWindow,
 		Group:             windowGroup, Blank: place.blank, Log: recentLog,
 		LogDir: logDirectory(), PreviousCrash: crashNoticeFor(place),
 		WindowID:            windowID,
@@ -657,8 +664,6 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	}
 
 	var err error
-	var hotkeyEntry *toggleEntry
-	var pendingActive bool
 	config := app.Config{
 		Title:          state.WindowTitle(mainWindowTitle()),
 		Class:          desktopWindowClass(),
@@ -698,30 +703,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		OnShow:        state.WindowShown,
 		OnMaximize:    state.SetWindowMaximized,
 		OnFullscreen:  state.SetWindowFullscreen,
-		OnActivate: func() {
-			if hotkeys != nil {
-				if hotkeyEntry != nil {
-					hotkeys.Activate(hotkeyEntry)
-				} else {
-					pendingActive = true
-				}
-			}
-		},
-		OnDeactivate: func() gfx.EventResult {
-			if hotkeys != nil {
-				if hotkeyEntry != nil {
-					hotkeys.Deactivate(hotkeyEntry)
-				} else {
-					pendingActive = false
-				}
-			}
-			return gfx.EventResult{}
-		},
 		OnClosed: func() {
 			log.Print("motty: window closed")
-			if hotkeys != nil && hotkeyEntry != nil {
-				hotkeys.Remove(hotkeyEntry)
-			}
 			// A system close (Alt+F4) can land here without the close request
 			// above, so release the question this window was holding before it
 			// leaves the set.
@@ -744,7 +727,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	config.WindowBorderColor = state.WindowBorderColor
 	// The workbench page routes the shell's own elements and the application
 	// handlers keep the events it leaves; the workbench's Paint stays its own.
-	mainWindow, err = application.OpenWindow(state.WindowConfig(config), &canvas)
+	mainWindow, err = hotkeys.OpenWindow(application.OpenWindow, state.WindowConfig(config), &canvas, background)
 	if err == nil {
 		// A macOS bundle keeps its packaged icon when it opens. Restore the
 		// user's choice explicitly once its native window exists.
@@ -783,16 +766,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			// its tooltip is named now instead of at the next wake.
 			status.refresh()
 		}
-		if hotkeys != nil {
-			hotkeyEntry = hotkeys.Add(mainWindow)
-			if pendingActive && !background {
-				hotkeys.Activate(hotkeyEntry)
-			}
-			if place.initGlobalShortcut {
-				if shortcut, ok := state.GlobalToggleShortcut(); ok {
-					if regErr := hotkeys.Set(shortcut, true); regErr != nil && !errors.Is(regErr, app.ErrUnsupported) {
-						log.Printf("motty: global toggle shortcut: %v", regErr)
-					}
+		if hotkeys != nil && place.initGlobalShortcut {
+			if shortcut, ok := state.GlobalToggleShortcut(); ok {
+				if regErr := hotkeys.Set(shortcut, true); regErr != nil {
+					state.NoteGlobalShortcutError(regErr)
 				}
 			}
 		}

@@ -1115,6 +1115,8 @@ type State struct {
 	shortcutError            string
 	globalToggleShortcut     keymap.Chord
 	globalToggleText         string
+	globalToggleErr          error
+	globalToggleError        string
 	globalShortcutCapture    bool
 	globalShortcutSuspended  bool
 	reconnectWaiters         int

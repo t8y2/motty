@@ -48,6 +48,89 @@ func (w *fakeToggleWindow) Hidden() bool    { return w.hidden }
 func (w *fakeToggleWindow) Minimized() bool { return w.minimized }
 func (w *fakeToggleWindow) Closed() bool    { return w.closed }
 
+type multiWindowToggleHost struct {
+	windows []*multiWindowControl
+	events  []string
+}
+
+type multiWindowControl struct {
+	host   *multiWindowToggleHost
+	title  string
+	config app.Config
+	closed func()
+	hidden bool
+	done   bool
+}
+
+func (w *multiWindowControl) Close() {
+	if w.done {
+		return
+	}
+	w.done = true
+	if w.config.OnClosed != nil {
+		w.config.OnClosed()
+	}
+	if w.closed != nil {
+		w.closed()
+	}
+}
+
+func (w *multiWindowControl) Hide() {
+	if w.done {
+		return
+	}
+	w.hidden = true
+	w.host.events = append(w.host.events, "hide:"+w.title)
+}
+
+func (w *multiWindowControl) Show() {
+	if w.done {
+		return
+	}
+	w.hidden = false
+	w.host.events = append(w.host.events, "show:"+w.title)
+}
+
+func (w *multiWindowControl) Frame() (gfx.Rect, bool) {
+	return gfx.Rect{Width: float32(w.config.Width), Height: float32(w.config.Height)}, !w.done
+}
+
+func (w *multiWindowControl) activate() {
+	if w.config.OnActivate != nil {
+		w.config.OnActivate()
+	}
+}
+
+func (w *multiWindowControl) deactivate() {
+	if w.config.OnDeactivate != nil {
+		w.config.OnDeactivate()
+	}
+}
+
+func (h *multiWindowToggleHost) OpenWindow(config app.Config, _ *gfx.Canvas, closed func()) (app.WindowControl, error) {
+	w := &multiWindowControl{host: h, title: config.Title, config: config, closed: closed}
+	h.windows = append(h.windows, w)
+	// Simulate native platforms that synchronously activate a newly shown window.
+	w.activate()
+	return w, nil
+}
+
+func (h *multiWindowToggleHost) AddStatusItem(app.StatusItemConfig) (app.StatusItemControl, error) {
+	return nil, errors.New("not used")
+}
+func (h *multiWindowToggleHost) SetDockBadge(string) {}
+func (h *multiWindowToggleHost) SetProgress(float32) {}
+func (h *multiWindowToggleHost) Post(fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
+func (h *multiWindowToggleHost) Quit() {
+	for _, w := range h.windows {
+		w.Close()
+	}
+}
+
 func TestGlobalToggleShowsAndHidesSingleWindow(t *testing.T) {
 	var events []string
 	w := &fakeToggleWindow{name: "main", log: &events}
@@ -118,6 +201,125 @@ func TestGlobalToggleMultiWindowHidesAllAndRestoresActiveLast(t *testing.T) {
 	}
 }
 
+func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
+	host := &multiWindowToggleHost{}
+	app.UseApplicationRunner(func(start func(app.Host) error) error {
+		return start(host)
+	})
+	defer app.UseApplicationRunner(nil)
+
+	err := app.RunApplication(func(application *app.Application) error {
+		locked := false
+		var hotkeys *globalToggle
+		hotkeys = newGlobalToggle(application.Post, func() {
+			hotkeys.ShowHidden()
+		})
+		defer hotkeys.Close()
+
+		// Open a workbench window and two standalone content windows (SFTP + file editor)
+		// through the Viva OpenWindow / OpenContentWindow boundaries.
+		wbWin, err := hotkeys.OpenWindow(application.OpenWindow, app.Config{Title: "workbench", Width: 800, Height: 600}, nil, false)
+		if err != nil {
+			return err
+		}
+		openContent := hotkeys.WrapOpenContentWindow(application.OpenContentWindow, func() bool { return locked })
+		sftpWin, err := openContent(app.Config{Title: "sftp", Width: 640, Height: 480}, nil)
+		if err != nil {
+			return err
+		}
+		editorWin, err := openContent(app.Config{Title: "editor", Width: 640, Height: 480}, nil)
+		if err != nil {
+			return err
+		}
+		wbCtrl, sftpCtrl, editorCtrl := host.windows[0], host.windows[1], host.windows[2]
+
+		// Editor was opened last and activated synchronously -> Toggle hides ALL three windows.
+		host.events = nil
+		hotkeys.Toggle()
+		if !wbCtrl.hidden || !sftpCtrl.hidden || !editorCtrl.hidden {
+			t.Fatalf("expected all windows hidden, got wb=%v sftp=%v editor=%v", wbCtrl.hidden, sftpCtrl.hidden, editorCtrl.hidden)
+		}
+
+		// Second press restores all three windows, focusing the standalone editor LAST.
+		host.events = nil
+		hotkeys.Toggle()
+		wantRestore := []string{"show:workbench", "show:sftp", "show:editor"}
+		if !slices.Equal(host.events, wantRestore) {
+			t.Fatalf("restore order = %v, want %v", host.events, wantRestore)
+		}
+		editorCtrl.activate()
+
+		// Editor loses focus to another app -> Toggle raises editor without hiding anything.
+		editorCtrl.deactivate()
+		host.events = nil
+		hotkeys.Toggle()
+		if !slices.Equal(host.events, []string{"show:editor"}) {
+			t.Fatalf("unfocused editor toggle = %v, want [show:editor]", host.events)
+		}
+		editorCtrl.activate()
+
+		// Closing the standalone editor removes it from tracking; subsequent toggles only affect workbench + SFTP.
+		editorWin.Close()
+		sftpCtrl.activate()
+		host.events = nil
+		hotkeys.Toggle()
+		if !wbCtrl.hidden || !sftpCtrl.hidden {
+			t.Fatalf("after closing editor, expected wb and sftp hidden: wb=%v sftp=%v", wbCtrl.hidden, sftpCtrl.hidden)
+		}
+
+		// Manually bringing back workbench (e.g. from the tray icon) unconceals SFTP so it is not stranded,
+		// and keeps workbench shown last.
+		host.events = nil
+		wbWin.Show()
+		wbCtrl.activate()
+		if sftpCtrl.hidden {
+			t.Fatal("standalone SFTP window remained concealed after workbench was manually restored")
+		}
+		if len(host.events) == 0 || host.events[len(host.events)-1] != "show:workbench" {
+			t.Fatalf("manual workbench restore order = %v, want show:workbench last", host.events)
+		}
+
+		// While App Lock is active, child content windows are concealed by App Lock and must
+		// NOT be hidden or unconcealed by the global toggle hotkey.
+		sftpWin.SetConcealed(true)
+		locked = true
+		wbCtrl.activate()
+		host.events = nil
+		hotkeys.Toggle()
+		if !slices.Equal(host.events, []string{"hide:workbench"}) {
+			t.Fatalf("locked toggle hide = %v, want only [hide:workbench]", host.events)
+		}
+		host.events = nil
+		hotkeys.Toggle()
+		if !slices.Equal(host.events, []string{"show:workbench"}) || !sftpCtrl.hidden {
+			t.Fatalf("locked toggle show = %v (sftp hidden=%v), must not unconceal locked SFTP window", host.events, sftpCtrl.hidden)
+		}
+
+		// Unlocking restores SFTP; hiding via toggle then unbinding restores both via ShowHidden.
+		locked = false
+		sftpWin.SetConcealed(false)
+		wbCtrl.activate()
+		hotkeys.register = func(app.GlobalShortcut, func()) (func(), error) { return func() {}, nil }
+		if err := hotkeys.Set(app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "M"}, true); err != nil {
+			return err
+		}
+		hotkeys.Toggle()
+		if !wbCtrl.hidden || !sftpCtrl.hidden {
+			t.Fatalf("expected wb and sftp hidden before unbind, got wb=%v sftp=%v", wbCtrl.hidden, sftpCtrl.hidden)
+		}
+		if err := hotkeys.Set(app.GlobalShortcut{}, false); err != nil {
+			return err
+		}
+		if wbCtrl.hidden || sftpCtrl.hidden {
+			t.Fatalf("unbinding with no tray should restore all hidden windows, got wb=%v sftp=%v", wbCtrl.hidden, sftpCtrl.hidden)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) {
 	stopped := map[string]int{}
 	failKey := ""
@@ -130,6 +332,11 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 		}
 		key := s.Key
 		return func() { stopped[key]++ }, nil
+	}
+
+	// Unbinding when nothing is bound should not trigger onUnbind.
+	if err := toggle.Set(app.GlobalShortcut{}, false); err != nil || unbinds != 0 {
+		t.Fatalf("unbind when idle: err=%v unbinds=%d", err, unbinds)
 	}
 
 	a := app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "A"}

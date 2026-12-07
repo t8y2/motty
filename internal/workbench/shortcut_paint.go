@@ -159,8 +159,12 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	page.rowHeight = shortcutRowHeight
 	page.groups(func() {
 		if state.options.SetGlobalToggleShortcut != nil {
+			description := messages.ShortcutGlobalToggleDescription
+			if state.globalToggleError != "" {
+				description = state.globalToggleError
+			}
 			page.group(messages.ShortcutsGlobalGroup, func() {
-				page.actionRow(messages.ShortcutGlobalToggle, messages.ShortcutGlobalToggleDescription, false,
+				page.actionRow(messages.ShortcutGlobalToggle, description, false,
 					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonOutline})
 			})
 		}

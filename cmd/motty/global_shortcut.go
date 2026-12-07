@@ -5,13 +5,15 @@ package main
 import (
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
-// toggleWindow is the part of an *app.Window that the global show/hide hotkey
-// controls. It is an interface so tests can drive every visibility state
-// without opening native windows.
+// toggleWindow is the part of a window that the global show/hide hotkey
+// controls. *app.Window implements it directly and contentToggleWindow adapts
+// *app.ContentWindow.
 type toggleWindow interface {
 	Show()
 	Hide()
@@ -20,13 +22,79 @@ type toggleWindow interface {
 	Closed() bool
 }
 
+// contentWindowControl is the part of *app.ContentWindow that
+// contentToggleWindow drives.
+type contentWindowControl interface {
+	Show()
+	SetConcealed(bool)
+	Minimized() bool
+	Closed() bool
+}
+
+// contentToggleWindow adapts *app.ContentWindow to toggleWindow while
+// respecting application-lock concealment: while the profile is locked,
+// standalone SFTP/editor windows stay concealed and are never revealed by the
+// global toggle hotkey.
+type contentToggleWindow struct {
+	content contentWindowControl
+	locked  func() bool
+	hidden  atomic.Bool
+}
+
+func (w *contentToggleWindow) isLocked() bool {
+	return w != nil && w.locked != nil && w.locked()
+}
+
+func (w *contentToggleWindow) noteShown() {
+	if w != nil {
+		w.hidden.Store(false)
+	}
+}
+
+func (w *contentToggleWindow) Hidden() bool {
+	if w == nil || w.content == nil || w.content.Closed() {
+		return true
+	}
+	return w.hidden.Load() || w.isLocked()
+}
+
+func (w *contentToggleWindow) Minimized() bool {
+	return w != nil && w.content != nil && w.content.Minimized()
+}
+
+func (w *contentToggleWindow) Closed() bool {
+	return w == nil || w.content == nil || w.content.Closed()
+}
+
+func (w *contentToggleWindow) Hide() {
+	if w == nil || w.content == nil || w.content.Closed() || w.isLocked() {
+		return
+	}
+	if w.hidden.Swap(true) {
+		return
+	}
+	w.content.SetConcealed(true)
+}
+
+func (w *contentToggleWindow) Show() {
+	if w == nil || w.content == nil || w.content.Closed() || w.isLocked() {
+		return
+	}
+	if w.hidden.Swap(false) {
+		w.content.SetConcealed(false)
+		return
+	}
+	w.content.Show()
+}
+
 type toggleEntry struct {
 	window toggleWindow
 	active bool
 }
 
 // globalToggle owns the process's single system-wide show/hide hotkey and
-// tracks which Motty windows are open, active or hidden by it.
+// tracks every application window (workbench windows and standalone content
+// windows such as SFTP, editor, diff, notes and remote tools).
 type globalToggle struct {
 	mu          sync.Mutex
 	post        func(func())
@@ -45,6 +113,138 @@ func newGlobalToggle(post func(func()), onUnbind func()) *globalToggle {
 		post:     post,
 		register: app.RegisterGlobalShortcut,
 		onUnbind: onUnbind,
+	}
+}
+
+// OpenWindow wraps Viva's Application.OpenWindow boundary so activation,
+// deactivation and closure of a workbench window are tracked for global
+// show/hide toggling.
+func (g *globalToggle) OpenWindow(
+	open func(app.Config, *gfx.Canvas) (*app.Window, error),
+	config app.Config,
+	canvas *gfx.Canvas,
+	startHidden bool,
+) (*app.Window, error) {
+	if g == nil {
+		return open(config, canvas)
+	}
+	var entry *toggleEntry
+	var pendingActive bool
+
+	onActivate := config.OnActivate
+	config.OnActivate = func() {
+		if entry != nil {
+			g.Activate(entry)
+		} else {
+			pendingActive = true
+		}
+		if onActivate != nil {
+			onActivate()
+		}
+	}
+	onDeactivate := config.OnDeactivate
+	config.OnDeactivate = func() gfx.EventResult {
+		if entry != nil {
+			g.Deactivate(entry)
+		} else {
+			pendingActive = false
+		}
+		if onDeactivate != nil {
+			return onDeactivate()
+		}
+		return gfx.EventResult{}
+	}
+	onClosed := config.OnClosed
+	config.OnClosed = func() {
+		if entry != nil {
+			g.Remove(entry)
+		}
+		if onClosed != nil {
+			onClosed()
+		}
+	}
+
+	window, err := open(config, canvas)
+	if err != nil || window == nil {
+		return window, err
+	}
+	entry = g.Add(window)
+	if pendingActive && !startHidden {
+		g.Activate(entry)
+	}
+	return window, nil
+}
+
+// WrapOpenContentWindow wraps Viva's Application.OpenContentWindow boundary so
+// every standalone window (SFTP, file editor, comparison, notes, remote tools)
+// participates in global show/hide toggling and focus tracking.
+func (g *globalToggle) WrapOpenContentWindow(
+	open func(app.Config, *gfx.Canvas) (*app.ContentWindow, error),
+	locked func() bool,
+) func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+	if g == nil || open == nil {
+		return open
+	}
+	return func(config app.Config, canvas *gfx.Canvas) (*app.ContentWindow, error) {
+		var entry *toggleEntry
+		var adapter *contentToggleWindow
+		var pendingActive bool
+
+		onActivate := config.OnActivate
+		config.OnActivate = func() {
+			if adapter != nil {
+				adapter.noteShown()
+			}
+			if entry != nil {
+				g.Activate(entry)
+			} else {
+				pendingActive = true
+			}
+			if onActivate != nil {
+				onActivate()
+			}
+		}
+		onDeactivate := config.OnDeactivate
+		config.OnDeactivate = func() gfx.EventResult {
+			if entry != nil {
+				g.Deactivate(entry)
+			} else {
+				pendingActive = false
+			}
+			if onDeactivate != nil {
+				return onDeactivate()
+			}
+			return gfx.EventResult{}
+		}
+		onShow := config.OnShow
+		config.OnShow = func() {
+			if adapter != nil {
+				adapter.noteShown()
+			}
+			if onShow != nil {
+				onShow()
+			}
+		}
+		onClosed := config.OnClosed
+		config.OnClosed = func() {
+			if entry != nil {
+				g.Remove(entry)
+			}
+			if onClosed != nil {
+				onClosed()
+			}
+		}
+
+		content, err := open(config, canvas)
+		if err != nil || content == nil {
+			return content, err
+		}
+		adapter = &contentToggleWindow{content: content, locked: locked}
+		entry = g.Add(adapter)
+		if pendingActive {
+			g.Activate(entry)
+		}
+		return content, nil
 	}
 }
 
@@ -89,13 +289,36 @@ func (g *globalToggle) Activate(entry *toggleEntry) {
 	if g == nil || entry == nil {
 		return
 	}
+	var restoreContent []toggleWindow
 	g.mu.Lock()
 	for _, candidate := range g.windows {
 		candidate.active = candidate == entry
 	}
 	g.lastActive = entry
+	if slices.Contains(g.hiddenGroup, entry) {
+		// If the user manually brought one hidden window back (for example via
+		// the tray icon), unconceal any standalone content windows that the
+		// global toggle concealed alongside it so they are never stranded.
+		for _, candidate := range g.hiddenGroup {
+			if candidate == nil || candidate == entry || candidate.window == nil || candidate.window.Closed() {
+				continue
+			}
+			if cw, ok := candidate.window.(*contentToggleWindow); ok && cw.hidden.Load() && !cw.isLocked() {
+				restoreContent = append(restoreContent, cw)
+			}
+		}
+	}
 	g.hiddenGroup = nil
 	g.mu.Unlock()
+
+	if len(restoreContent) > 0 {
+		for _, w := range restoreContent {
+			w.Show()
+		}
+		if entry.window != nil && !entry.window.Closed() {
+			entry.window.Show()
+		}
+	}
 }
 
 func (g *globalToggle) Deactivate(entry *toggleEntry) {
@@ -107,9 +330,36 @@ func (g *globalToggle) Deactivate(entry *toggleEntry) {
 	g.mu.Unlock()
 }
 
+// ShowHidden restores every tracked window that is currently hidden (respecting
+// profile-lock concealment on standalone content windows).
+func (g *globalToggle) ShowHidden() {
+	if g == nil {
+		return
+	}
+	var toShow []toggleWindow
+	g.mu.Lock()
+	for _, entry := range g.windows {
+		if entry == nil || entry.window == nil || entry.window.Closed() {
+			continue
+		}
+		if cw, ok := entry.window.(*contentToggleWindow); ok && cw.isLocked() {
+			continue
+		}
+		if entry.window.Hidden() {
+			toShow = append(toShow, entry.window)
+		}
+	}
+	g.hiddenGroup = nil
+	g.mu.Unlock()
+
+	for _, w := range toShow {
+		w.Show()
+	}
+}
+
 // Set registers, replaces or clears the system-wide hotkey. When replacing an
 // existing hotkey with a different one, the new registration is attempted
-// first so a rejected binding does not drop the previous one.
+// first so a rejected binding does not drop the previous working one.
 func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 	if g == nil {
 		return nil
@@ -117,6 +367,7 @@ func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 	if !enabled {
 		g.mu.Lock()
 		stop := g.stop
+		hadBound := g.hasBound
 		g.stop = nil
 		g.bound = app.GlobalShortcut{}
 		g.hasBound = false
@@ -125,7 +376,7 @@ func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 		if stop != nil {
 			stop()
 		}
-		if onUnbind != nil {
+		if hadBound && onUnbind != nil {
 			onUnbind()
 		}
 		return nil
@@ -188,8 +439,9 @@ func (g *globalToggle) handlePress() {
 	g.Toggle()
 }
 
-// Toggle hides Motty when one of its windows is currently focused and visible,
-// or brings the last active window to the front and focuses it otherwise.
+// Toggle hides Motty when any of its windows (workbench or standalone content)
+// is currently focused and visible, or brings the last active window (and any
+// windows hidden alongside it) to the front and focuses it otherwise.
 func (g *globalToggle) Toggle() {
 	if g == nil {
 		return
