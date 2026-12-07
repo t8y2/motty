@@ -422,6 +422,7 @@ func clickInEventPass(t testing.TB, state *State, size gfx.Size, id gfx.ID) {
 	canvas.BeginEventPass(id, gfx.ClickInfo{})
 	state.Paint(&canvas, size)
 	canvas.EndEventPass()
+	canvas.RunAfterPaint()
 }
 
 func TestOnlyTheHostsPageHasASearchEditor(t *testing.T) {

@@ -259,6 +259,7 @@ var syncedSettings = map[string]bool{
 	"terminal_paste_line_delay_ms": true,
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
+	"default_ssh_username":         true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
@@ -283,6 +284,7 @@ var syncedSettings = map[string]bool{
 	"terminal_scheme_dark":         true,
 	"terminal_scheme_light":        true,
 	"appearance_follow_terminal":   true,
+	"custom_schemes":               true,
 	"terminal_padding":             true,
 	"terminal_gutter":              true,
 	"terminal_intense":             true,
@@ -318,6 +320,7 @@ var syncedSettings = map[string]bool{
 	"command_suggest_off":          true,
 	"command_inline_suggest_off":   true,
 	"command_accept_hint_off":      true,
+	"command_tab_cycle":            true,
 }
 
 // stateVersionFields are written back as this build's own on every load.

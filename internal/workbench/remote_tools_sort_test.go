@@ -13,12 +13,12 @@ import (
 func TestRemoteProcessColumnsSortByTheirDisplayedTypes(t *testing.T) {
 	state, _, _ := openRemoteToolsDialog(t)
 	state.remote.procs = []remotetools.Process{
-		{PID: 2, User: "zoe", CPU: 2, Memory: 9, Elapsed: "2:00", Command: "/z"},
+		{PID: 2, User: "zoe", CPU: 2, Memory: 9, Elapsed: "2:00", ListeningPorts: "22, 8080", Command: "/z"},
 		{PID: 10, User: "Alice", CPU: 12, Memory: 3, Elapsed: "1-00:00:00", Command: "/a"},
-		{PID: 100, User: "bob", CPU: 9, Memory: 12, Elapsed: "01:02:03", Command: "/b"},
+		{PID: 100, User: "bob", CPU: 9, Memory: 12, Elapsed: "01:02:03", ListeningPorts: "443", Command: "/b"},
 	}
 	state.remote.selected = "10"
-	for column, want := range [][2]string{{"2", "100"}, {"10", "2"}, {"2", "10"}, {"10", "100"}, {"2", "10"}, {"10", "2"}} {
+	for column, want := range [][2]string{{"2", "100"}, {"10", "2"}, {"2", "10"}, {"10", "100"}, {"2", "10"}, {"2", "100"}, {"10", "2"}} {
 		for i, direction := range []components.TableSortDirection{components.TableSortAscending, components.TableSortDescending} {
 			state.remote.ordering[remoteProcesses] = components.TableSortState{Column: column, Direction: direction}
 			state.rebuildRemoteRows()

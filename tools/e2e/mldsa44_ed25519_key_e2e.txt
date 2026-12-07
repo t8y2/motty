@@ -1,0 +1,40 @@
+# End to end: the hybrid post-quantum key OpenSSH 10.6 generates
+# (ssh-keygen -t mldsa44-ed25519) imports from a file and signs in. The fixture
+# is internal/keyidentity/testdata/mldsa44_ed25519, which the loopback server
+# accepts and which password authentication alone cannot pass.
+#
+#   cp internal/keyidentity/testdata/mldsa44_ed25519 /tmp/mldsa44_ed25519
+#   cd tools/e2esshd && go build -o /tmp/motty-e2esshd .
+#   cd ../..
+#   E2E_EXTRA_PUBKEY=$PWD/internal/keyidentity/testdata/mldsa44_ed25519.pub \
+#     /tmp/motty-e2esshd 2251
+#
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" \
+#     tools/e2e/mldsa44_ed25519_key_e2e.txt
+
+# lang: en
+click "Keychain"
+settle 300
+click "Add Key"
+# The picker answer must be queued before the click that opens the dialog.
+openfiles /tmp/mldsa44_ed25519
+click "Import from File"
+settle 400
+expect text "mldsa44_ed25519" within 3000
+# The type column elides long names, so match its visible prefix.
+expect text "ssh-mldsa44-ed2" within 3000
+shot /tmp/mldsa44-keychain.png
+click "Hosts"
+settle 300
+click "Search"
+type tester@127.0.0.1:2251
+click "Connect"
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "tester@e2e" 8000
+type echo hybrid-key-signs-in
+key enter
+waitfor "hybrid-key-signs-in" 5000
+shot /tmp/mldsa44-connected.png
+texts

@@ -16,6 +16,11 @@ import (
 // than its caller agreed to retain.
 var ErrCommandOutputTooLarge = errors.New("sshconn: command output too large")
 
+// ErrCommandRefused reports that the server refused SSH exec command channels
+// (such as an interactive-only bastion or JumpServer) or the host is configured
+// as interactive-only.
+var ErrCommandRefused = errors.New("sshconn: server refused command execution")
+
 // RunCommand runs one command on the authenticated server and returns its
 // stdout. maxOutputBytes bounds retained output; extra bytes are discarded and
 // reported as ErrCommandOutputTooLarge when the command ends. Canceling ctx
@@ -140,6 +145,9 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if conn.interactiveOnlySession() {
+		return ErrCommandRefused
+	}
 	if conn.ctx != nil {
 		select {
 		case <-conn.ctx.Done():
@@ -207,7 +215,7 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 		return cancelError()
 	}
 	if err != nil {
-		return err
+		return classifyCommandStartError(command, err)
 	}
 	waited := make(chan error, 1)
 	go func() { waited <- session.Wait() }()
@@ -241,10 +249,36 @@ func openCommandSession(ctx context.Context, client *ssh.Client) (*ssh.Session, 
 	}()
 	select {
 	case result := <-opened:
-		return result.session, result.err
+		return result.session, classifyCommandSessionError(result.err)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// classifyCommandSessionError turns a server's administrative refusal to open
+// a command session channel into ErrCommandRefused.
+func classifyCommandSessionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var openErr *ssh.OpenChannelError
+	if errors.As(err, &openErr) && (openErr.Reason == ssh.Prohibited || openErr.Reason == ssh.UnknownChannelType) {
+		return fmt.Errorf("%w: %v", ErrCommandRefused, openErr)
+	}
+	return err
+}
+
+// classifyCommandStartError turns golang.org/x/crypto/ssh's exec-request
+// refusal ("ssh: command <cmd> failed") into ErrCommandRefused so callers do
+// not receive raw internal shell scripts in error text.
+func classifyCommandStartError(command string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if err.Error() == "ssh: command "+command+" failed" {
+		return ErrCommandRefused
+	}
+	return err
 }
 
 // commandOutput remains bounded even when a hostile command ignores its
@@ -330,6 +364,9 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if conn.interactiveOnlySession() {
+		return ErrCommandRefused
+	}
 	operation, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if conn.ctx != nil {
@@ -386,7 +423,7 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 			return canceled()
 		}
 		if err != nil {
-			return err
+			return classifyCommandStartError(command, err)
 		}
 	case <-operation.Done():
 		return canceled()

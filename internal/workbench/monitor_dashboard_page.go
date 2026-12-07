@@ -304,6 +304,7 @@ func (state *State) declareDashboardBody(c ui.C, p *monitoring.Panel, inner floa
 		// a fixed band: they move with the rows they head.
 		d.content = 38
 	}
+	metrics := 0
 	for _, id := range p.Hosts {
 		r := state.dashboardRow(p, id, width)
 		h, exists := state.dashboardHost(id)
@@ -312,6 +313,9 @@ func (state *State) declareDashboardBody(c ui.C, p *monitoring.Panel, inner floa
 		}
 		if query == "" || strings.Contains(strings.ToLower(h.Label+" "+h.Address+" "+h.Tags+" "+h.Group+" "+id), query) {
 			ids = append(ids, id)
+			if p.Simple {
+				metrics = max(metrics, dashboardVisibleMetrics(r))
+			}
 			height := dashboardHostHeight(r, rowW-12)
 			if p.Simple {
 				height = dashboardSimpleHeight(r)
@@ -320,6 +324,19 @@ func (state *State) declareDashboardBody(c ui.C, p *monitoring.Panel, inner floa
 		}
 	}
 	d.visibleIDs = ids
+	if p.Simple && d.simpleFitPending {
+		// The fit measures names on the canvas, which only the declaration has.
+		d.simpleFitPending = false
+		state.fitDashboardSimpleHost(c.Canvas(), ids)
+	}
+	if p.Simple {
+		if host := state.dashboardChosenHostColumn(); host > 0 {
+			// A host column the user widened keeps its width; the table grows and
+			// scrolls sideways once the metric cells reach their least width.
+			least := float32(max(metrics, 1)) * dashboardSimpleMetricLeast
+			rowW = max(rowW, host+dashboardSimpleViewColumn+dashboardSimpleTail+dashboardSimpleGutter+least)
+		}
+	}
 	if len(ids) == 0 {
 		// The no-match line is painted inside the scroll content, under the
 		// simple view's headings. Give it the room a zero-row list does not.
@@ -414,7 +431,7 @@ func (state *State) declareDashboardRowControlBoxes(c ui.C, p *monitoring.Panel,
 // its paint uses.
 func (state *State) dashboardRowControlRects(canvas *gfx.Canvas, p *monitoring.Panel, h Host, r *dashboardRow, row gfx.Rect, exists, simple bool) dashboardRowControls {
 	if simple {
-		tabs, _ := dashboardSimpleColumns(row)
+		tabs, _ := dashboardSimpleColumns(row, state.dashboardSimpleHostColumn(row))
 		// The strip is inset the same distance at the top and bottom of the
 		// heading band, so it sits centered in a row with no table under it.
 		controls := dashboardRowControls{

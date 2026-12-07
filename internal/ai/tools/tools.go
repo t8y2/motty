@@ -105,6 +105,10 @@ const (
 	NameTerminalRead   = "terminal_read"
 	NameTerminalExec   = "terminal_exec"
 	NameToolOutputRead = "tool_output_read"
+	// NameTerminalSend writes input to the terminal without waiting for a
+	// prompt. A device console or an interactive program may have no prompt to
+	// wait for, and terminal_exec refuses to type into one.
+	NameTerminalSend = "terminal_send"
 	// The terminal job tools run a command without waiting for it: start returns
 	// a job id, poll reads what it printed since an offset, stop interrupts it.
 	NameTerminalStart = "terminal_start"
@@ -179,6 +183,16 @@ var terminalSpecs = []Spec{
 			`"command":{"type":"string","minLength":1,"maxLength":8192,"description":"` + terminalCommandHint + `"},` +
 			`"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":60,"description":"Give up waiting after this many seconds."}` +
 			`},"required":["command"],"additionalProperties":false}`),
+		Kind: Exec,
+	},
+	{
+		Name:        NameTerminalSend,
+		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. The user sees the input and may refuse it.",
+		Schema: json.RawMessage(`{"type":"object","properties":{` +
+			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
+			`"data":{"type":"string","maxLength":8192,"description":"Bytes to write exactly as given. A control character is a JSON escape, so Ctrl-C is \"\\u0003\"; a bare Enter is enter true with no data."},` +
+			`"enter":{"type":"boolean","default":false,"description":"Append Enter (CR) after data."}` +
+			`},"additionalProperties":false}`),
 		Kind: Exec,
 	},
 	{
@@ -295,6 +309,8 @@ func Targeted() []Spec {
 			spec.Description = "List this request's locked primary connection and explicitly @referenced sessions with ids, titles, addresses and readiness. Active marks the locked primary, not the currently visible tab. Call this first when you need a session id. Each session includes host_id (persistent saved-host ID), host_name and host_group (catalog group path). Empty host_id means no saved host; empty group for a saved host means root. Session aliases are not host identities."
 		case NameTerminalExec:
 			spec.Description = "Run one command in the addressed terminal session and return its output and, in a shell, its exit status. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session; a cross-connection command follows the same approval scope and names the connection it runs on. The command remains visible in that session's tab and must finish within the timeout."
+		case NameTerminalSend:
+			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
 		}
 		out = append(out, spec)
 	}
@@ -326,7 +342,8 @@ type HeadlessOptions struct {
 // in: it works on saved hosts over their own connections. The tools and their
 // arguments are the same, so the same decoders and the same gate serve them;
 // what changes is what the descriptions promise and which tools are offered.
-// There is no screen to read, so terminal_read and the desktop tools are absent. A command runs through
+// There is no screen to read and no terminal to type into, so terminal_read,
+// terminal_send and the desktop tools are absent. A command runs through
 // an SSH exec channel, with no terminal and no shell state kept between calls,
 // and the user does not watch it run. The job tools put a command on a channel of
 // its own, so several can run at once and a long one does not hold up the caller.
@@ -340,7 +357,7 @@ func Headless(options HeadlessOptions) []Spec {
 	out := make([]Spec, 0, len(specs))
 	for _, spec := range specs {
 		switch {
-		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, IsDesktopTool(spec.Name), isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
+		case spec.Name == NameTerminalRead, spec.Name == NameToolOutputRead, spec.Name == NameTerminalSend, IsDesktopTool(spec.Name), isJobTool(spec.Name) && !options.Commands, isRZSZ(spec.Name), spec.Kind == Write && !options.WriteFiles, spec.Kind == Exec && !options.Commands:
 			continue
 		}
 		// A headless command runs on an exec channel of its own: nothing
@@ -446,6 +463,14 @@ type TerminalExecArgs struct {
 	// Background types the command and returns without waiting; the output is
 	// kept as a window for paging instead.
 	Background bool `json:"-"`
+}
+
+// TerminalSendArgs is raw input for a terminal: Data is written exactly as
+// given, and Enter appends the Enter key (CR) that submits a line.
+type TerminalSendArgs struct {
+	Session string `json:"session,omitempty"`
+	Data    string `json:"data,omitempty"`
+	Enter   bool   `json:"enter,omitempty"`
 }
 
 type TerminalStartArgs struct {
@@ -625,6 +650,84 @@ func DecodeTerminalExec(raw []byte) (TerminalExecArgs, error) {
 	}
 	a.Command, a.TimeoutSeconds, err = commandAndTimeout(w.Command, w.TimeoutSeconds)
 	return a, err
+}
+
+func DecodeTerminalSend(raw []byte) (TerminalSendArgs, error) {
+	var w struct {
+		Session *string `json:"session"`
+		Data    *string `json:"data"`
+		Enter   *bool   `json:"enter"`
+	}
+	if err := decode(raw, &w); err != nil {
+		return TerminalSendArgs{}, err
+	}
+	var a TerminalSendArgs
+	var err error
+	if a.Session, err = session(w.Session); err != nil {
+		return a, err
+	}
+	if w.Data != nil {
+		if len(*w.Data) > MaxCommandBytes {
+			return a, fmt.Errorf("data is longer than %d bytes", MaxCommandBytes)
+		}
+		if err := text("data", *w.Data, true); err != nil {
+			return a, err
+		}
+		a.Data = *w.Data
+	}
+	a.Enter = w.Enter != nil && *w.Enter
+	if a.Data == "" && !a.Enter {
+		return a, errors.New("nothing to send: set data, enter, or both")
+	}
+	return a, nil
+}
+
+// SendBytes is what a terminal_send call writes: Data exactly as given, then a
+// carriage return when Enter is set. Control characters in Data are the keys
+// themselves, so "\u0003" is Ctrl-C.
+func (a TerminalSendArgs) SendBytes() []byte {
+	n := len(a.Data)
+	if a.Enter {
+		n++
+	}
+	p := make([]byte, 0, n)
+	p = append(p, a.Data...)
+	if a.Enter {
+		p = append(p, '\r')
+	}
+	return p
+}
+
+// TerminalSendSummary writes raw input the way the approval UI shows it:
+// control characters escaped, so a bare Enter or Ctrl-C is visible instead of
+// invisible.
+func TerminalSendSummary(a TerminalSendArgs) string {
+	p := a.SendBytes()
+	var b strings.Builder
+	b.Grow(len(p) + 2)
+	b.WriteByte('"')
+	for _, r := range string(p) {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			b.WriteString(`\x`)
+			b.WriteByte("0123456789abcdef"[r>>4])
+			b.WriteByte("0123456789abcdef"[r&0xf])
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func DecodeTerminalExecMany(raw []byte) (TerminalExecManyArgs, error) {

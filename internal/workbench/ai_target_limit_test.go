@@ -79,7 +79,7 @@ func TestAITargetLimitSettingPersistsAndValidates(t *testing.T) {
 
 func targetLimitWorkspace(t *testing.T, model llm.Provider) (*State, layoutcore.WorkspaceID, []uint32) {
 	t.Helper()
-	hosts := make([]Host, layoutcore.MaxPanes)
+	hosts := make([]Host, layoutcore.DefaultMaxPanes)
 	for index := range hosts {
 		hosts[index] = testWorkspaceHost(fmt.Sprintf("limit-host-%02d", index), fmt.Sprintf("server-%02d.example.com", index))
 	}

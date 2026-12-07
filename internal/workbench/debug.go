@@ -54,6 +54,8 @@ type devState struct {
 	editor  text.Editor
 	code    components.CodeEditor
 	started bool
+	// controls are the live controls above the editor.
+	controls debugControls
 	// inspector names the control under the pointer, and outlines the controls
 	// of the frame, over the whole window. devInspectorChord cycles it.
 	inspector inspector.Inspector

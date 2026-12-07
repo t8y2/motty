@@ -30,6 +30,9 @@ type Host struct {
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
+	// AutoMirror opens the device's screen in scrcpy when an ADB host connects.
+	// It is meaningful only for protocolADB, and off unless the user chose it.
+	AutoMirror bool
 	// Terminal is how an SSH host's interactive session is carried. The zero
 	// value is SSH itself; terminalMosh bootstraps mosh-server over SSH and
 	// carries the terminal over UDP. It is meaningful only for protocolSSH.
@@ -43,6 +46,8 @@ type Host struct {
 	// expects BS. It is also the pty's erase character for an SSH host.
 	// Meaningful only where hostAsksBackspace says the host has the choice.
 	Backspace backspaceKey
+	// EnterCRLF sends CR LF for a plain Enter. The default sends CR.
+	EnterCRLF bool
 	// A WSL host uses Address for its distribution and User for the Linux
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
@@ -65,6 +70,8 @@ type Host struct {
 	// takes its password from; empty keeps the host's own. An id that no saved
 	// password has is treated as empty.
 	Credential string
+	// AppendTOTP sends the account password followed by the current TOTP code.
+	AppendTOTP bool
 	// ForwardX11 asks the server to forward the X11 connections of this host's
 	// shells to the local display. Off unless the user turned it on.
 	ForwardX11 bool
@@ -198,6 +205,7 @@ type Host struct {
 type reuseHostPolicy struct {
 	line             serial.Settings
 	backspace        backspaceKey
+	enterCRLF        bool
 	setEnv           string
 	encoding         string
 	user             string
@@ -227,7 +235,7 @@ type reuseHostPolicy struct {
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
-	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
+	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
@@ -326,6 +334,7 @@ type Session struct {
 	pathCompletion *pathCompletion
 
 	host            Host // current host settings, used on the next dial
+	mirrorOpened    bool // this session already started its automatic mirror
 	dialedProtocol  hostProtocol
 	dialedTerminal  hostTerminal
 	jumpPath        string
@@ -417,7 +426,14 @@ type Session struct {
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
-	term                    *terminal
+	// passwordSaveChoice keeps the user's "save password" tick across follow-up
+	// rounds of the same keyboard-interactive exchange (e.g. a forced password
+	// change), scoped to the endpoint, role, and attempt.
+	passwordSaveChoice   bool
+	passwordSaveEndpoint sshconn.Endpoint
+	passwordSaveRole     sshconn.EndpointRole
+	passwordSaveAttempt  int
+	term                 *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
@@ -429,12 +445,12 @@ type Session struct {
 	version uint64
 	phase   sshconn.Phase
 	attempt int
+	round   int
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64
-	// otpSent is set once a one-time code was typed for this connection, so a
-	// refused one is never sent again by itself.
-	otpSent   bool
+	// Track each hop separately so a refused code is never sent again by itself.
+	otpSent   map[otpEndpoint]bool
 	busy      bool
 	tone      tone
 	hostKey   sshconn.HostKeyInfo

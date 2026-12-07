@@ -66,6 +66,7 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	Themes         ThemeMessages
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
 	Mux            MuxMessages
@@ -269,6 +270,9 @@ type Messages struct {
 	TrayHintTitle string
 	TrayHintBody  string
 
+	// Optional app navigation and its window-bar button.
+	HideAppNavigation, HideAppNavigationDescription, ShowAppNavigation string
+
 	// Settings workspace.
 	SettingsTitle                          string
 	SettingsDescription                    string
@@ -402,6 +406,8 @@ type Messages struct {
 	SettingsConnectionTimeout              string
 	SettingsDefaultSSHPort                 string
 	SettingsDefaultSSHPortDescription      string
+	SettingsDefaultSSHUsername             string
+	SettingsDefaultSSHUsernameDescription  string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
 	SettingsConnectionKeepAliveOff         string
@@ -478,6 +484,7 @@ type Messages struct {
 	TipSFTPClose                           string
 	TipFiles                               string
 	TipFilesLocal                          string
+	TipFilesDevice                         string
 	SFTPInsertPath                         string
 	MenuCut                                string
 	MenuCopy                               string
@@ -1449,9 +1456,10 @@ type Messages struct {
 	SFTPDownloadKeepBoth               string
 
 	// Opt-in remote resource monitoring in the terminal info bar.
-	StatsMeasuring   string
-	StatsUnsupported string
-	StatsUnavailable string
+	StatsMeasuring      string
+	StatsUnsupported    string
+	StatsUnavailable    string
+	StatsCommandRefused string
 
 	// Terminal find bar.
 	TerminalFindLabel        string

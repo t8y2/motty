@@ -8,6 +8,7 @@ import (
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/shellkind"
 )
 
 const (
@@ -58,6 +59,14 @@ func (j *aiJob) terminalState() string {
 		return gate.TerminalBusy
 	case j.state == gate.JobCompleted:
 		return gate.TerminalReady
+	case t.shellKind() == shellkind.Console:
+		// A console reports no prompt markers. Its screen is the one thing
+		// that says whether the device is waiting again after a stop or a
+		// timeout, so report that rather than "unconfirmed" for every job.
+		if t.screen.ViewOffset() == 0 && t.consolePrompt() != "" {
+			return gate.TerminalReady
+		}
+		return gate.TerminalUnconfirmed
 	case t.commandReporting:
 		if t.promptReady {
 			return gate.TerminalReady

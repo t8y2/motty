@@ -313,7 +313,7 @@ func (state *State) declareMonitorBody(c ui.C, session *Session, p *monitorView,
 			message = m.Paused
 		}
 		loading := session.stats.state == remoteStatsMeasuring && !p.paused && !unsupported
-		retry := session.stats.state >= remoteStatsUnsupported && !unsupported
+		retry := session.stats.state >= remoteStatsUnsupported && !unsupported && !session.interactiveOnlySession()
 		ui.Column(c).Grow(1).Basis(0).Items(ui.Center).Justify(ui.Center).Children(func() {
 			if loading {
 				ui.Spinner(c).Size(16, 16)

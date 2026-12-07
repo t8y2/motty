@@ -1,8 +1,9 @@
 ---
-title: Serial, Telnet and local shell
-description: Other kinds of tab that behave like an SSH session.
+title: Serial, Telnet, ADB and local shell
+description: Other connection types, including Android devices over adb.
 ---
-A terminal tab does not have to be SSH. These sessions use the same terminal.
+A terminal tab does not have to be SSH. Serial, Telnet, local shells and Android
+devices all use the same terminal.
 
 ## Serial
 
@@ -19,6 +20,22 @@ needs: remote echo, suppress go-ahead, terminal type, window size and binary.
   Telnet is not encrypted and has no authentication of its own. Everything you
   type travels in the clear.
 </Callout>
+
+## ADB
+
+An ADB host opens a tab for one Android device. The terminal runs `adb shell`,
+and the file panel browses the device's folders, downloads and uploads files.
+Motty runs the `adb` program installed on this computer, found on `PATH` or under
+`ANDROID_HOME`/`ANDROID_SDK_ROOT`. The device needs USB debugging enabled and
+must authorize this computer.
+
+Enter a USB serial number or a wireless `host:port` address, or choose **Detect**
+to list `adb devices`; a single connected device fills in without a choice. A
+wireless address is connected first.
+
+The file panel lists folders with `ls`, so the listing is approximate: names,
+sizes and times are what `ls` prints. Transfers stream through adb in both
+directions.
 
 ## Local shell
 

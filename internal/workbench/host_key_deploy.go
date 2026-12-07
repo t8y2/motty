@@ -155,11 +155,16 @@ type hostKeyDeployment struct {
 	canceled    bool
 }
 
+type hostKeyDeployLogin struct {
+	password string
+	totp     string
+}
+
 type hostKeyDeployTask struct {
 	host      Host
 	config    sshconn.Config
 	route     connectionRoute
-	passwords map[sshconn.Endpoint]string
+	logins    map[sshconn.Endpoint]hostKeyDeployLogin
 	secrets   passwordReader
 	certified bool
 }
@@ -236,19 +241,23 @@ func (state *State) startHostKeyDeployment(hostIDs []uint32, keyRef string, swit
 			})
 			continue
 		}
-		passwords := make(map[sshconn.Endpoint]string)
-		target := sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}
-		if target.Port == 0 {
-			config.Authentication[deploymentEndpoint(target)] = config.Authentication[target]
-		}
-		passwords[deploymentEndpoint(target)] = state.hostCatalog.passwordSecret(host, target, sshconn.EndpointTarget)
-		for _, jump := range config.ProxyJumps {
-			if jump.Port == 0 {
-				config.Authentication[deploymentEndpoint(jump)] = config.Authentication[jump]
+		logins := make(map[sshconn.Endpoint]hostKeyDeployLogin)
+		addLogin := func(endpoint sshconn.Endpoint, role sshconn.EndpointRole) {
+			key := deploymentEndpoint(endpoint)
+			if key != endpoint {
+				config.Authentication[key] = config.Authentication[endpoint]
 			}
-			passwords[deploymentEndpoint(jump)] = state.hostCatalog.passwordSecret(host, jump, sshconn.EndpointProxyJump)
+			logins[key] = hostKeyDeployLogin{
+				password: state.hostCatalog.passwordSecret(host, endpoint, role),
+				totp:     state.hostCatalog.passwordTOTPSecret(host, endpoint, role),
+			}
 		}
-		tasks = append(tasks, hostKeyDeployTask{host: host, config: config, route: route, passwords: passwords, secrets: env.Passwords, certified: identity.Certificate})
+		target := sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}
+		addLogin(target, sshconn.EndpointTarget)
+		for _, jump := range config.ProxyJumps {
+			addLogin(jump, sshconn.EndpointProxyJump)
+		}
+		tasks = append(tasks, hostKeyDeployTask{host: host, config: config, route: route, logins: logins, secrets: env.Passwords, certified: identity.Certificate})
 	}
 	if len(tasks) == 0 {
 		return
@@ -279,8 +288,8 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 		out.Error, out.Detail = hostKeyDeployFailureDetails(err)
 		return out
 	}
+	defer first.Cancel()
 	result, err := first.RunCommandInput(ctx, hostKeyInstallCommand, public, 4096)
-	first.Cancel()
 	if err != nil {
 		out.Error, out.Detail = hostKeyInstallFailure(err), err.Error()
 		return out
@@ -304,10 +313,16 @@ func (task hostKeyDeployTask) deploy(ctx context.Context, public []byte, keyRef,
 
 	// Open a separate transport. For the target, offer this exact raw key
 	// only: no agent, default key, certificate, or password fallback.
-	// The first transport may still read its Authentication map after
-	// Cancel, so the verification override goes into a copy.
+	// The first transport may still read its Authentication map, so the
+	// verification override goes into a copy.
 	config := task.config
 	config.Authentication = maps.Clone(config.Authentication)
+	if len(config.ProxyJumps) > 0 {
+		// Reuse the authenticated jump transport; its TOTP may be one-time.
+		config.ProxyJumps = nil
+		config.Proxy = nil
+		config.TargetDialContext = first.DialProxyJumpContext
+	}
 	target := sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}
 	config.Authentication[deploymentEndpoint(target)] = sshconn.Authentication{
 		Methods: sshconn.AuthPublicKey, IdentityFiles: []string{keyRef}, RequirePublicKey: true,
@@ -371,6 +386,29 @@ func stopped(ctx context.Context) (*sshconn.Conn, error) {
 	return nil, &hostKeyDeployFailure{code: hostKeyDeployErrorTimeout, detail: "Connection timed out."}
 }
 
+func (task hostKeyDeployTask) loginPassword(status sshconn.Status, now time.Time) (string, error) {
+	login := task.logins[deploymentEndpoint(status.Endpoint)]
+	if status.Attempt > 1 || status.Round > 1 || !isPasswordQuestion(status.Questions, login.totp != "") {
+		return "", errors.New("Login requires manual verification or the saved password was refused.")
+	}
+	if login.password == "" || task.secrets == nil {
+		return "", errors.New("No saved login password is available.")
+	}
+	password, found, err := task.secrets.Get(login.password)
+	if err != nil || !found || password == "" {
+		return "", errors.New("No saved login password is available.")
+	}
+	if login.totp == "" {
+		return password, nil
+	}
+	value, found, err := task.secrets.Get(login.totp)
+	secret, valid := parsePasswordTOTP(value)
+	if err != nil || !found || !valid {
+		return "", errors.New("No saved TOTP secret is available for this login.")
+	}
+	return password + secret.Code(now), nil
+}
+
 func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config, verify bool) (*sshconn.Conn, error) {
 	if ctx.Err() != nil {
 		return stopped(ctx)
@@ -408,16 +446,9 @@ func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config
 				if verify && status.EndpointRole == sshconn.EndpointTarget {
 					return fail(hostKeyDeployErrorNotVerified, "The server asked for more than the selected public key.")
 				}
-				if status.Attempt > 1 || !isPasswordQuestion(status.Questions) {
-					return fail(hostKeyDeployErrorNoPassword, "Login requires manual verification or the saved password was refused.")
-				}
-				secret := task.passwords[status.Endpoint]
-				if secret == "" || task.secrets == nil {
-					return fail(hostKeyDeployErrorNoPassword, "No saved login password is available.")
-				}
-				password, ok, err := task.secrets.Get(secret)
-				if err != nil || !ok || password == "" {
-					return fail(hostKeyDeployErrorNoPassword, "No saved login password is available.")
+				password, err := task.loginPassword(status, time.Now())
+				if err != nil {
+					return fail(hostKeyDeployErrorNoPassword, err.Error())
 				}
 				conn.SubmitPassword(password)
 			case sshconn.PhaseKeyPassphrasePrompt:

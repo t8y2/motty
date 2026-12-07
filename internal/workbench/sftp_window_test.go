@@ -633,7 +633,7 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 			state, w, _, host, _ := dualSFTPFixture(t, scale)
 			state.setLanguage(i18n.Chinese)
 			view := host.windows[0].view
-			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != TitlebarHeight {
+			if config := host.windows[0].config; config.WindowMode != app.WindowCustomTitlebar || config.TitlebarHeight != standaloneTitlebarHeight {
 				t.Fatalf("transfer window lost its custom titlebar: %+v", config)
 			}
 			for _, light := range []bool{false, true} {
@@ -647,7 +647,7 @@ func TestSFTPWindowLayoutAndEntryAtDisplayScales(t *testing.T) {
 					view.Rest()
 					for _, bounds := range w.ui.list {
 						// The panes sit under the window's own titlebar, never over it.
-						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < TitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
+						if bounds.Width < 150 || bounds.Height < 60 || bounds.X < 0 || bounds.Y < standaloneTitlebarHeight || bounds.X+bounds.Width > size.Width || bounds.Y+bounds.Height > size.Height {
 							t.Fatal("pane escaped viewport", scale, size, bounds)
 						}
 					}

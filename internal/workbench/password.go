@@ -58,16 +58,36 @@ func (state *State) preparePassword(session *Session) {
 	state.passwordCredentialOpen = false
 	state.passwordCredentialAnchor = gfx.Rect{}
 	state.offerToSave()
+	totpName := state.promptPasswordTOTP(session, questions)
+	state.passwordVerificationOnly = passwordQuestionIndex(questions) < 0
+	passwordIndex := basePasswordInputIndex(questions, totpName)
+	state.passwordBaseIndex = passwordIndex
 	state.updatePasswordCanSave(session)
+	if session.round > 1 {
+		// The server accepted the earlier round and moved on, so an autofilled
+		// password from round 1 was not refused and must not be forgotten if a
+		// later round in the exchange fails.
+		session.filledSecret = ""
+	}
+	if session.round > 1 && session.passwordSaveChoice &&
+		session.passwordSaveEndpoint == session.endpoint &&
+		session.passwordSaveRole == session.role &&
+		session.passwordSaveAttempt == session.attempt {
+		if state.secrets.canSave {
+			state.secrets.save = true
+		}
+	} else {
+		session.passwordSaveChoice = false
+	}
 	switch {
-	case session.attempt > 1 && passwordQuestionIndex(questions) >= 0 && otpQuestionIndex(questions) < 0:
+	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "":
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry
 		if state.forgetRefusedSecret(session, state.passwordName(session)) {
 			state.passwordError = state.messages.PasswordSavedRefused
 		}
-	case session.attempt > 1 && passwordQuestionIndex(questions) >= 0:
+	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:
 		// A round that only asks for a later factor keeps the dialog quiet: the
 		// server moved on, and the password was not what it refused.
 		state.passwordError = state.messages.PasswordRetryFactor
@@ -75,7 +95,15 @@ func (state *State) preparePassword(session *Session) {
 	if accountError != nil {
 		state.passwordError = state.vaultErrorText(accountError)
 	}
+	if totpName != "" {
+		if _, ok := state.savedPasswordTOTP(totpName); !ok {
+			state.passwordError = state.messages.Tools.ErrPasswordTOTPRequired
+		}
+	}
 	state.passwordDescription = passwordDialogAddress(state, session)
+	if totpName != "" {
+		state.passwordDescription += "\n" + state.messages.Tools.PasswordTOTPInputHint
+	}
 	state.prefillPasswordAnswers(session, passwordName)
 }
 
@@ -131,17 +159,25 @@ func isVNCCredentialsQuestion(session *Session) bool {
 // answer here is worth saving as the password.
 func passwordQuestionIndex(questions []sshconn.Question) int {
 	for index, question := range questions {
-		if question.Secret && !otp.LooksLikeQuestion(question.Text) {
+		if question.Secret && classifyOTPPrompt(question.Text) == noOTPPrompt {
 			return index
 		}
 	}
 	return -1
 }
 
+func basePasswordInputIndex(questions []sshconn.Question, totpName string) int {
+	if totpName != "" {
+		// The single field takes a base password and appends the code on submit.
+		return 0
+	}
+	return passwordQuestionIndex(questions)
+}
+
 // otpQuestionIndex is the question asking for a one-time code, if one does.
 func otpQuestionIndex(questions []sshconn.Question) int {
 	for index, question := range questions {
-		if question.Secret && otp.LooksLikeQuestion(question.Text) {
+		if question.Secret && classifyOTPPrompt(question.Text) == codeOnlyPrompt {
 			return index
 		}
 	}
@@ -153,7 +189,7 @@ func otpQuestionIndex(questions []sshconn.Question) int {
 // would be spent if the dialog was dismissed. A single question keeps the
 // existing autofill path, which may answer and submit on its own.
 func (state *State) prefillPasswordAnswers(session *Session, passwordName string) {
-	if len(state.passwordQuestions) < 2 || session.attempt > 1 {
+	if len(state.passwordQuestions) < 2 || session.attempt > 1 || session.round > 1 {
 		return
 	}
 	vaultFile := state.secrets.vault
@@ -165,7 +201,7 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 			state.passwordFields[index].Insert(value)
 		}
 	}
-	if index := otpQuestionIndex(state.passwordQuestions); index >= 0 && !session.otpSent {
+	if index := otpQuestionIndex(state.passwordQuestions); index >= 0 && !session.hasSentOTP(session.endpoint, session.role) {
 		value, found, err := vaultFile.Get(state.otpSecretName(session))
 		if err != nil || !found {
 			return
@@ -191,7 +227,8 @@ func (state *State) submitPassword() {
 	for index := range state.passwordFields {
 		answers[index] = state.passwordFields[index].String()
 	}
-	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	totpName := state.promptPasswordTOTP(session, state.passwordQuestions)
+	passwordIndex := basePasswordInputIndex(state.passwordQuestions, totpName)
 	usingCredential := state.passwordCredential != "" && passwordIndex >= 0 && passwordIndex < len(answers)
 	if usingCredential {
 		entry, ok := state.credentialByID(state.passwordCredential)
@@ -217,7 +254,9 @@ func (state *State) submitPassword() {
 			return
 		}
 		answers[passwordIndex] = value
-		session.filledSecret = secretName
+		if totpName == "" {
+			session.filledSecret = secretName
+		}
 	}
 	if session.host.Protocol == protocolVNC && (session.endpoint.User == vncAccount || strings.HasPrefix(session.endpoint.User, vncAccountPrefix)) {
 		if passwordIndex >= 0 && passwordIndex < len(answers) && answers[passwordIndex] == "" {
@@ -230,18 +269,32 @@ func (state *State) submitPassword() {
 		// before publishing the answers to the connection goroutine.
 		session.endpoint.User = vncAccountPrefix + answers[0]
 	}
-	session.conn.SubmitAnswers(answers)
-	if usingCredential {
-		state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
-	} else if passwordIndex >= 0 && passwordIndex < len(answers) {
-		state.stageSecret(session, state.passwordName(session), answers[passwordIndex])
-	}
+	basePassword := ""
 	if passwordIndex >= 0 && passwordIndex < len(answers) {
-		session.typedPendingName, session.typedPendingValue = state.passwordName(session), answers[passwordIndex]
+		basePassword = answers[passwordIndex]
+		password, ok := state.passwordWithTOTP(basePassword, totpName)
+		if !ok {
+			state.passwordError = state.messages.Tools.ErrPasswordTOTPRequired
+			return
+		}
+		answers[passwordIndex] = password
 	}
-	if otpQuestionIndex(state.passwordQuestions) >= 0 {
+	session.conn.SubmitAnswers(answers)
+	if passwordIndex >= 0 && passwordIndex < len(answers) {
+		session.passwordSaveChoice = state.secrets.canSave && state.secrets.save && !usingCredential
+		session.passwordSaveEndpoint = session.endpoint
+		session.passwordSaveRole = session.role
+		session.passwordSaveAttempt = session.attempt
+		if usingCredential {
+			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
+		} else {
+			state.stageSecret(session, state.passwordName(session), basePassword)
+		}
+		session.typedPendingName, session.typedPendingValue = state.passwordName(session), basePassword
+	}
+	if otpQuestionIndex(state.passwordQuestions) >= 0 || isCombinedOTPQuestion(state.passwordQuestions) {
 		// A refused code is the user's to retype, not one to refill.
-		session.otpSent = true
+		session.recordOTPSent()
 	}
 	state.answered(session)
 }
@@ -299,7 +352,7 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 func (state *State) updatePasswordCanSave(session *Session) {
 	vaultFile := state.secrets.vault
 	canUseVault := vaultFile != nil && vaultFile.Prepare() == nil
-	passwordIndex := passwordQuestionIndex(state.passwordQuestions)
+	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))
 	if passwordIndex < 0 {
 		state.secrets.canSave = false
 		return

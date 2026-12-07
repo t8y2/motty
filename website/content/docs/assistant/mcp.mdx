@@ -59,6 +59,7 @@ authorized saved hosts.
 | `list_sessions` | List open sessions. |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
+| `terminal_send` | Send raw input — a bare Enter, Ctrl-C, a key — to the terminal without waiting for a prompt (desktop HTTP MCP only). |
 | `terminal_start`, `terminal_poll`, `terminal_stop` | Start a long-running terminal command without waiting, read its new output by offset, and stop it (desktop HTTP MCP only). |
 | `tool_output_read` | Page through retained desktop HTTP `terminal_exec` output without rerunning the command. |
 | `sftp_list`, `sftp_read` | List and read remote files. |
@@ -136,6 +137,20 @@ found", and finished jobs stay readable for ten minutes. If the client
 disconnects the command keeps running, but a new MCP session cannot recover the
 job id; inspect the terminal or press Ctrl-C there. Motty never replays a
 command.
+
+### Device consoles (Telnet and serial)
+
+A serial or Telnet console has no shell marker to wait for: `terminal_exec`
+types the line exactly as given and ends when the device's prompt returns.
+Asynchronous kernel records printed after that prompt do not hide it, and a
+prompt that changed completely — a reboot into an initramfs, a new host name —
+also ends the command, once the screen has been quiet for a moment.
+
+A bootloader, a login prompt or another interactive question has no prompt that
+`terminal_exec` can wait for, so `terminal_send` writes raw input instead: a bare
+Enter (`enter`), Ctrl-C (`data: "\u0003"`) or any other character the prompt
+expects. It writes the bytes exactly as given and returns at once, and its
+approval is the same as for a command.
 
 ## Clients that only speak stdio
 

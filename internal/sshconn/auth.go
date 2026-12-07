@@ -26,27 +26,32 @@ var defaultIdentities = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
 // authMethods builds the client's authentication order: keys first, then the
 // account password through keyboard-interactive and password. Prompts for the
 // password block the connection goroutine and show up as Status.
-func (conn *Conn) authMethods(host string, authentication Authentication) []ssh.AuthMethod {
+func (conn *Conn) authMethods(host string, authentication Authentication) ([]ssh.AuthMethod, *interactiveAuth) {
 	methods := authentication.Methods
 	if methods == 0 {
 		methods = AuthAll
 	}
 	auth := make([]ssh.AuthMethod, 0, 3)
+	var priorMethods []string
+	var interactive *interactiveAuth
 	if methods&AuthKerberos != 0 && KerberosAvailable {
 		auth = append(auth, conn.kerberosAuth(host))
+		priorMethods = append(priorMethods, "gssapi-with-mic")
 	}
 	if methods&AuthPublicKey != 0 {
 		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 			return conn.publicKeySigners(authentication)
 		}))
+		priorMethods = append(priorMethods, "publickey")
 	}
 	if methods&AuthKeyboardInteractive != 0 {
-		auth = append(auth, ssh.RetryableAuthMethod(ssh.KeyboardInteractive(conn.keyboardInteractive), maxPasswordAttempts))
+		interactive = &interactiveAuth{conn: conn, priorMethods: priorMethods}
+		auth = append(auth, interactive.nextMethod())
 	}
 	if methods&AuthPassword != 0 {
 		auth = append(auth, ssh.RetryableAuthMethod(ssh.PasswordCallback(conn.passwordPrompt), maxPasswordAttempts))
 	}
-	return auth
+	return auth, interactive
 }
 
 // requirePublicKey lets the usual method order continue only while publickey
@@ -343,7 +348,11 @@ func (conn *Conn) method(name string) {
 // passwordPrompt asks the user for the account password.
 func (conn *Conn) passwordPrompt() (string, error) {
 	conn.method("password")
-	return conn.askPassword("")
+	attempt, err := conn.nextAttempt()
+	if err != nil {
+		return "", err
+	}
+	return conn.askPassword(attempt, "")
 }
 
 // maxQuestions bounds one keyboard-interactive round. A server that asks more
@@ -351,23 +360,172 @@ func (conn *Conn) passwordPrompt() (string, error) {
 // present, and a dialog with that many fields could not be used.
 const maxQuestions = 8
 
-// keyboardInteractive answers servers that take the password through
-// keyboard-interactive, as PAM setups do. Every question of the round is asked
-// at once, in the server's order, with its own wording and echo flag: a PAM
-// stack may want the account password and a one-time code together, or show a
-// visible question beside a hidden one.
-func (conn *Conn) keyboardInteractive(name, instruction string, questions []string, echo []bool) ([]string, error) {
+// maxInteractiveRounds bounds the total number of challenge rounds (both
+// question rounds and notification-only rounds) inside a single
+// keyboard-interactive exchange. A forced password change with policy retries
+// needs several rounds within one authentication attempt, while a cap keeps a
+// misbehaving server from prompting or sending notices forever.
+const maxInteractiveRounds = 16
+
+// maxInteractiveNotices and maxInteractiveNoticeBytes bound consecutive
+// zero-question notification rounds buffered before the next question round.
+const (
+	maxInteractiveNotices     = 8
+	maxInteractiveNoticeBytes = 4 << 10
+)
+
+// interactiveAuth tracks one handshake's keyboard-interactive exchanges so that
+// multiple rounds inside a single exchange (such as a PAM forced password
+// change) share one Attempt and advance Round, while retries after
+// SSH_MSG_USERAUTH_FAILURE advance Attempt up to maxPasswordAttempts.
+type interactiveAuth struct {
+	conn           *Conn
+	priorMethods   []string
+	asked          bool
+	reopen         bool
+	exchangeRounds int
+	questionRounds int
+	attempt        int
+	notices        []string
+	noticeCount    int
+	noticeBytes    int
+	abortErr       error
+	prevTried      int
+	prevPartial    int
+}
+
+func (a *interactiveAuth) reset() {
+	a.asked = false
+	a.exchangeRounds = 0
+	a.questionRounds = 0
+	a.attempt = 0
+	a.notices = nil
+	a.noticeCount = 0
+	a.noticeBytes = 0
+}
+
+func (a *interactiveAuth) nextMethod() ssh.AuthMethod {
+	a.reset()
+	return ssh.KeyboardInteractive(a.challenge)
+}
+
+func (a *interactiveAuth) hasPriorMethod(ctx *ssh.ClientAuthContext) bool {
+	for _, method := range a.priorMethods {
+		if !slices.Contains(ctx.TriedMethods, method) && slices.Contains(ctx.AllowedMethods, method) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *interactiveAuth) next(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+	if a == nil {
+		return nil, nil
+	}
+	newTried := len(ctx.TriedMethods) > a.prevTried
+	newPartial := len(ctx.PartialSuccessMethods) > a.prevPartial
+	a.prevTried = len(ctx.TriedMethods)
+	a.prevPartial = len(ctx.PartialSuccessMethods)
+
+	if a.abortErr != nil {
+		return nil, a.abortErr
+	}
+	if a.conn.ctx.Err() != nil {
+		return nil, ErrCanceled
+	}
+	if newPartial {
+		a.reset()
+		a.conn.resetAttempts()
+		a.reopen = true
+	} else if newTried && ctx.TriedMethods[len(ctx.TriedMethods)-1] == "keyboard-interactive" {
+		asked := a.asked
+		a.reset()
+		a.reopen = false
+		if asked && slices.Contains(ctx.AllowedMethods, "keyboard-interactive") && a.conn.canRetryAttempt() {
+			return a.nextMethod(), nil
+		}
+		return nil, nil
+	}
+	if a.reopen && slices.Contains(ctx.AllowedMethods, "keyboard-interactive") && !a.hasPriorMethod(ctx) {
+		a.reopen = false
+		return a.nextMethod(), nil
+	}
+	return nil, nil
+}
+
+// challenge answers servers that take the password through keyboard-interactive,
+// as PAM setups do. Every question of the round is asked at once, in the
+// server's order, with its own wording and echo flag: a PAM stack may want the
+// account password and a one-time code together, show a visible question beside
+// a hidden one, or walk through a multi-round forced password change.
+func (a *interactiveAuth) challenge(name, instruction string, questions []string, echo []bool) ([]string, error) {
+	if a.exchangeRounds >= maxInteractiveRounds {
+		err := fmt.Errorf("%w: too many interactive authentication rounds", ErrAuthFailed)
+		a.abortErr = err
+		return nil, err
+	}
+	a.exchangeRounds++
 	if len(questions) == 0 {
+		if a.noticeCount >= maxInteractiveNotices {
+			err := fmt.Errorf("%w: too many interactive authentication notices", ErrAuthFailed)
+			a.abortErr = err
+			return nil, err
+		}
+		a.noticeCount++
+		if len(name) > maxInteractiveNoticeBytes || len(instruction) > maxInteractiveNoticeBytes {
+			err := fmt.Errorf("%w: interactive authentication notice is too large", ErrAuthFailed)
+			a.abortErr = err
+			return nil, err
+		}
+		if note := joinLines(cleanServerText(name), cleanServerText(instruction)); note != "" {
+			extra := len(note)
+			if len(a.notices) > 0 {
+				extra++ // joining newline
+			}
+			if a.noticeBytes+extra > maxInteractiveNoticeBytes {
+				err := fmt.Errorf("%w: interactive authentication notice is too large", ErrAuthFailed)
+				a.abortErr = err
+				return nil, err
+			}
+			a.notices = append(a.notices, note)
+			a.noticeBytes += extra
+		}
 		return nil, nil
 	}
 	if len(echo) != len(questions) {
-		return nil, fmt.Errorf("sshconn: keyboard-interactive sent %d questions and %d echo flags", len(questions), len(echo))
+		err := fmt.Errorf("sshconn: keyboard-interactive sent %d questions and %d echo flags", len(questions), len(echo))
+		a.abortErr = err
+		return nil, err
 	}
 	if len(questions) > maxQuestions {
-		return nil, fmt.Errorf("sshconn: keyboard-interactive asked %d questions, more than the %d supported", len(questions), maxQuestions)
+		err := fmt.Errorf("sshconn: keyboard-interactive asked %d questions, more than the %d supported", len(questions), maxQuestions)
+		a.abortErr = err
+		return nil, err
 	}
-	conn.method("keyboard-interactive")
-	return conn.askQuestions(PhasePasswordPrompt, interactiveQuestions(name, instruction, questions, echo))
+	a.conn.method("keyboard-interactive")
+	if a.attempt == 0 {
+		attempt, err := a.conn.nextAttempt()
+		if err != nil {
+			a.abortErr = err
+			return nil, err
+		}
+		a.attempt = attempt
+	}
+	a.questionRounds++
+	a.asked = true
+	prompts := interactiveQuestions(name, instruction, questions, echo)
+	if len(a.notices) > 0 {
+		prompts[0].Context = joinLines(joinLines(a.notices...), prompts[0].Context)
+	}
+	a.notices = nil
+	a.noticeCount = 0
+	a.noticeBytes = 0
+	answers, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.questionRounds, prompts)
+	if err != nil {
+		a.abortErr = err
+		return nil, err
+	}
+	return answers, nil
 }
 
 // interactiveQuestions splits a keyboard-interactive round the way a terminal
@@ -432,21 +590,34 @@ func joinLines(parts ...string) string {
 	return out.String()
 }
 
-// askQuestions publishes one prompt round and blocks until the UI answers it
-// or the connection closes. One round is one attempt, however many questions
-// it holds.
-func (conn *Conn) askQuestions(phase Phase, questions []Question) ([]string, error) {
+func (conn *Conn) nextAttempt() (int, error) {
 	conn.mu.Lock()
+	defer conn.mu.Unlock()
 	if conn.attempts >= maxPasswordAttempts {
-		conn.mu.Unlock()
-		return nil, fmt.Errorf("%w: too many password attempts", ErrAuthFailed)
+		return 0, fmt.Errorf("%w: too many password attempts", ErrAuthFailed)
 	}
 	conn.attempts++
-	attempt := conn.attempts
-	conn.mu.Unlock()
+	return conn.attempts, nil
+}
 
+func (conn *Conn) canRetryAttempt() bool {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return conn.attempts < maxPasswordAttempts
+}
+
+func (conn *Conn) resetAttempts() {
+	conn.mu.Lock()
+	conn.attempts = 0
+	conn.mu.Unlock()
+}
+
+// askQuestions publishes one prompt round and blocks until the UI answers it
+// or the connection closes.
+func (conn *Conn) askQuestions(phase Phase, attempt, round int, questions []Question) ([]string, error) {
 	response, err := conn.ask(phase, func(status *Status) {
 		status.Attempt = attempt
+		status.Round = round
 		status.Questions = questions
 	})
 	if err != nil {
@@ -463,8 +634,8 @@ func (conn *Conn) askQuestions(phase Phase, questions []Question) ([]string, err
 }
 
 // askPassword asks the plain password method's one secret question.
-func (conn *Conn) askPassword(question string) (string, error) {
-	answers, err := conn.askQuestions(PhasePasswordPrompt, []Question{{Text: question, Secret: true}})
+func (conn *Conn) askPassword(attempt int, question string) (string, error) {
+	answers, err := conn.askQuestions(PhasePasswordPrompt, attempt, 1, []Question{{Text: question, Secret: true}})
 	if err != nil {
 		return "", err
 	}
@@ -657,6 +828,7 @@ func (conn *Conn) unlockIdentity(path string) (signer ssh.Signer, skippedEntry s
 	for attempt := 1; attempt <= maxPasswordAttempts; attempt++ {
 		response, err := conn.ask(PhaseKeyPassphrasePrompt, func(status *Status) {
 			status.Attempt = attempt
+			status.Round = 1
 			status.IdentityPath = path
 		})
 		if err != nil {

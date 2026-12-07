@@ -86,6 +86,8 @@ type Process struct {
 	// process when detected via cgroup matching; empty for host processes.
 	ContainerID   string
 	ContainerName string
+	// ListeningPorts lists the observed local socket ports in numeric order.
+	ListeningPorts string
 }
 
 // Signal is a signal that may be sent to a process.

@@ -252,6 +252,10 @@ type connection struct {
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
 	explicitProtocol bool
+	// interactiveOnly confines a one-time bastion token session (such as a
+	// JumpServer jms:// terminal link) to its interactive shell without sending
+	// background exec channels.
+	interactiveOnly bool
 }
 
 // targetNamesHost reports whether a typed target names this saved host: the same

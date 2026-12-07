@@ -625,10 +625,10 @@ func (state *State) paintRemoteSingleCell(
 			}
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Weight: weight, Color: fg, Mono: true}, align, pad)
 			return
-		case 3, 4: // Mem %, Elapsed (mono muted)
+		case 3, 4, 5: // Mem %, Elapsed, Ports (mono muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
 			return
-		case 5: // Container/Host scope pill + monospace command
+		case 6: // Container/Host scope pill + monospace command
 			cursorX := cell.X + pad
 			right := cell.X + cell.Width - pad
 			if state.remote.hasContainerEngine && right-cursorX > 110 {
@@ -729,7 +729,7 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar(c ui.C) {
 		}
 	}
 
-	ui.Row(c).Height(TitlebarHeight).Shrink(0).Background(rp.shell).
+	ui.Row(c).Height(standaloneTitlebarHeight).Shrink(0).Background(rp.shell).
 		PadSides(0, trailing+12, 0, leading+14).
 		Items(ui.Center).Gap(8).MovesWindow().Children(func() {
 		ui.Icon(c, iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)

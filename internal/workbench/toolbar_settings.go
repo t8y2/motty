@@ -45,7 +45,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"save-output", hitTerminalSaveOutput, iconSave},
 		{"encoding", hitTerminalEncoding, iconTerminalEncoding},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
-		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
+		{"files", hitSFTPOpen, iconFolderOpen}, {"screen-mirror", hitADBMirror, iconDesktop}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
@@ -146,7 +146,11 @@ func (state *State) syncLatencyToolbarEntry() {
 // The tab strip gives back space as tools move to another dock.
 func (state *State) windowBarButtons() int {
 	var tools [maxBarTools]barTool
-	return min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	count := min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	if state.appNavigationButtonShown() {
+		count++
+	}
+	return count
 }
 
 func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry {
@@ -306,6 +310,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.ConnExportLog
 	case hitSFTPOpen:
 		return m.TipFiles
+	case hitADBMirror:
+		return m.Tools.ADBMirror
 	case hitLocalProxyOpen:
 		return m.LocalProxy.Title
 	case hitSFTPDetach:

@@ -39,6 +39,8 @@ var (
 	hitAIConfirm       = tree.ID(aiPanelHits, "ai-confirm")
 	hitAIApprove       = tree.ID(aiPanelHits, "ai-approve")
 	hitAIDecline       = tree.ID(aiPanelHits, "ai-decline")
+	hitAIApprovalCopy  = tree.ID(aiPanelHits, "ai-approval-copy")
+	hitAIApprovalSize  = tree.ID(aiPanelHits, "ai-approval-expand")
 	hitAIToEnd         = tree.ID(aiPanelHits, "ai-to-end")
 	hitAIMessageBar    = tree.ID(aiPanelHits, "ai-message-scroll-bar")
 	hitAIHistoryBar    = tree.ID(aiPanelHits, "ai-history-scroll-bar")
@@ -757,6 +759,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		state.aiAnswerApproval(true)
 	case id == hitAIDecline:
 		state.aiAnswerApproval(false)
+	case id == hitAIApprovalCopy:
+		if len(ai.approvals) > 0 {
+			command := ai.approvals[0].request.Summary
+			if err := state.options.SetClipboardText(command); err != nil {
+				ai.notice = err.Error()
+			} else {
+				panel.copied, panel.copiedAt = command, state.now()
+			}
+		}
+	case id == hitAIApprovalSize:
+		panel.approvalLay.expanded = !panel.approvalLay.expanded
 	case id == hitAIToEnd:
 		state.aiMessagesToEnd()
 	case id.Scope() == hitAIExamples:

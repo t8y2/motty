@@ -24,13 +24,31 @@ var ErrSourceChanged = errors.New("scp: file is shorter than announced")
 // recursive the sink accepts directories. Every entry is created inside
 // directory under the name given here, whatever the path of the file locally.
 func (c *Client) Upload(directory string, recursive bool, send func(*Sender) error) error {
+	return c.upload(directory, recursive, true, send)
+}
+
+// UploadWithoutAttributes runs the same sink without scp's -p flag, so it keeps
+// the destination's existing modes and lets new entries take the server's
+// default. It is for a source whose permission bits are synthetic, such as a
+// Windows file system that reports 0666 and 0777 for everything.
+func (c *Client) UploadWithoutAttributes(directory string, recursive bool, send func(*Sender) error) error {
+	return c.upload(directory, recursive, false, send)
+}
+
+func (c *Client) upload(directory string, recursive, preserve bool, send func(*Sender) error) error {
 	quoted, err := Quote(directory)
 	if err != nil {
 		return err
 	}
-	command := "scp -t -p -- " + quoted
+	command := "scp -t -- " + quoted
+	if preserve {
+		command = "scp -t -p -- " + quoted
+	}
 	if recursive {
-		command = "scp -t -r -p -- " + quoted
+		command = "scp -t -r -- " + quoted
+		if preserve {
+			command = "scp -t -r -p -- " + quoted
+		}
 	}
 	ch, err := c.start(command)
 	if err != nil {

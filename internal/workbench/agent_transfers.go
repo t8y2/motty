@@ -284,9 +284,12 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	protocol := "sftp"
 	if sftpclient.IsSCP(remote) {
 		protocol = "scp"
-		if args.Existing == "resume" {
-			return errors.New("SCP does not support resume; choose fail or replace explicitly")
-		}
+	}
+	if sftpclient.IsDevice(remote) {
+		protocol = "adb"
+	}
+	if sftpclient.IsSCP(remote) && args.Existing == "resume" {
+		return errors.New("SCP does not support resume; choose fail or replace explicitly")
 	}
 	// Re-check the path once the connection is up: the local tree may have
 	// changed while dialing. The result is what the worker is given, so the

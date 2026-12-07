@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"motty/internal/adb"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 	"motty/internal/aiproviderimport"
@@ -233,6 +234,12 @@ type Options struct {
 	Keystore vault.Keystore
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
+	// ADBDevices discovers local ADB devices. Nil uses the installed adb.
+	ADBDevices func(context.Context) ([]adb.Device, error)
+	// ADBConn builds the device tab's connection. Nil runs the installed adb.
+	ADBConn func(Host, func()) Connection
+	// LaunchADBMirror opens scrcpy for a device. Nil uses the installed scrcpy.
+	LaunchADBMirror func(string) error
 	// Log holds the program's recent log lines, for the diagnostics report. Nil
 	// leaves the report without any.
 	Log *diag.Log
@@ -477,6 +484,14 @@ func (options Options) withDefaults() Options {
 	if options.Dial == nil {
 		options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
 	}
+	if options.ADBDevices == nil {
+		client := adb.Client{}
+		options.ADBDevices = client.Devices
+	}
+	if options.LaunchADBMirror == nil {
+		client := adb.Client{}
+		options.LaunchADBMirror = client.Launch
+	}
 	if options.SaveFile == nil {
 		options.SaveFile = app.SaveFile
 	}
@@ -669,6 +684,7 @@ const (
 	modalProxyProfile
 	modalPasteReview
 	modalIconColorPicker
+	modalThemeEditor
 	modalAgentHosts
 	modalHostKeyDeploy
 	modalAppLock
@@ -805,6 +821,18 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 		state.finishStartingConnection(session, automatic)
 		return
 	}
+	if host.Protocol == protocolADB {
+		// A device tab: adb answers here, the terminal runs `adb shell`, and
+		// the file panel streams through the same adb.
+		notify := state.notifyFor(session)
+		if state.options.ADBConn != nil {
+			session.conn = state.options.ADBConn(host, notify)
+		} else {
+			session.conn = state.newADBConn(host, notify)
+		}
+		state.finishStartingConnection(session, automatic)
+		return
+	}
 	if !host.isSSH() {
 		// Telnet and serial: a stream, dialed in the background.
 		session.conn = state.newStreamConn(host, state.notifyFor(session))
@@ -866,7 +894,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 }
 
 func (state *State) reuseRouteFor(host Host) (connectionRoute, bool) {
-	if host.isLocal() || host.Protocol == protocolSerial {
+	if host.isLocal() || host.Protocol == protocolSerial || host.Protocol == protocolADB {
 		return connectionRoute{}, true
 	}
 	config, route, valid := state.hostCatalog.sshConfigFor(host, host, state.connectionEnv(nil))
@@ -947,7 +975,7 @@ func (state *State) shareFrom(session *Session, host Host) (Connection, *Session
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
-	session.answered, session.otpSent = 0, false
+	session.answered, session.otpSent, session.round, session.passwordSaveChoice = 0, nil, 0, false
 	session.busy = true
 	session.tone = toneBusy
 	session.stage, session.since, session.finished = stageConnect, state.now(), 0
@@ -1129,6 +1157,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	session.version = status.Version
 	session.phase = status.Phase
 	session.attempt = status.Attempt
+	session.round = status.Round
 	session.securityKey = status.SecurityKey
 	session.busy = false
 	session.hostKey = status.HostKey
@@ -1206,10 +1235,16 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.status = fmt.Sprintf(state.messages.Tools.AlgoWeakFmt, strings.Join(weak, ", "))
 		}
 		// After the connected line: a saved or failed save is what the user needs to read.
+		session.passwordSaveChoice = false
 		state.rememberSecret(session)
 		state.ensureSessionContextSFTP(session)
 		if w := state.sftpWindows[session.ID]; w != nil && !w.closed && !w.ownsConnection {
 			w.syncBorrowedConnection()
+		}
+		if previousPhase != sshconn.PhaseConnected && session.host.Protocol == protocolADB &&
+			session.host.AutoMirror && !session.mirrorOpened {
+			session.mirrorOpened = true
+			state.launchADBMirror(session.host)
 		}
 	case sshconn.PhaseClosed:
 		session.closeSSHBrowser()
@@ -1218,6 +1253,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+		session.passwordSaveChoice = false
 		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
@@ -1237,6 +1273,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
+		session.passwordSaveChoice = false
 		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
@@ -1534,7 +1571,7 @@ func bannerLines(banner string) []string {
 
 // promptKey identifies one question a connection asked, so an answered one is
 // not shown again and a repeated password prompt is.
-func promptKey(phase sshconn.Phase, attempt int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
+func promptKey(phase sshconn.Phase, attempt, round int, identity string, endpoint sshconn.Endpoint, role sshconn.EndpointRole) uint64 {
 	var kind uint64
 	switch phase {
 	case sshconn.PhaseHostKeyPrompt:
@@ -1556,7 +1593,7 @@ func promptKey(phase sshconn.Phase, attempt int, identity string, endpoint sshco
 	mix(identity)
 	mix(endpoint.Host)
 	mix(endpoint.User)
-	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32
+	hash ^= uint64(endpoint.Port) | uint64(role)<<16 | uint64(attempt&0xff)<<24 | kind<<32 | uint64(round&0xff)<<40
 	hash *= 1099511628211
 	return hash
 }
@@ -1574,7 +1611,7 @@ func (state *State) showNextPrompt() {
 		return
 	}
 	for session := range state.connectionSessions() {
-		key := promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+		key := promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
@@ -1638,6 +1675,9 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	if state.modal == modalThemeEditor {
+		state.themeEditor = themeEditorState{}
+	}
 	if state.modal == modalAppLock {
 		state.lockUI.formFields = [3]appLockFormField{}
 		state.lockUI.formCount = 0
@@ -1779,7 +1819,7 @@ func (state *State) promptSession() *Session {
 
 // answered records that the open prompt was handled and moves on.
 func (state *State) answered(session *Session) {
-	session.answered = promptKey(session.phase, session.attempt, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
 	state.closeModal()
 	state.showNextPrompt()
 }

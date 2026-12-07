@@ -777,6 +777,13 @@ func (b *agentBackend) ReadTerminal(context.Context, tools.TerminalReadArgs) (st
 	return "", errAgentNoTerminal
 }
 
+// Send is unreachable here: a headless server has no terminal to type into and
+// does not offer terminal_send. The interface keeps one contract for every
+// door.
+func (b *agentBackend) Send(context.Context, tools.TerminalSendArgs) (int, error) {
+	return 0, errAgentNoTerminal
+}
+
 func (b *agentBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
 	entry, err := b.acquire(ctx, args.Session)
 	if err != nil {
@@ -1005,7 +1012,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if status.Attempt > 1 {
 			return fmt.Errorf("the saved password for %s was refused; update it in Motty", who)
 		}
-		if !isPasswordQuestion(status.Questions) {
+		if status.Round > 1 || !isPasswordQuestion(status.Questions, false) || catalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole) != "" {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
 		password, err := lookup(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))

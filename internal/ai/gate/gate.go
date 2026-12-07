@@ -83,6 +83,10 @@ type Backend interface {
 	Sessions(ctx context.Context) ([]SessionInfo, error)
 	ReadTerminal(ctx context.Context, args tools.TerminalReadArgs) (string, error)
 	Exec(ctx context.Context, args tools.TerminalExecArgs) (ExecResult, error)
+	// Send writes raw input to the session's terminal and returns how many
+	// bytes it accepted. It waits for nothing: a device console or an
+	// interactive program may have no prompt to wait for.
+	Send(ctx context.Context, args tools.TerminalSendArgs) (int, error)
 	// JobStart starts a command in the session and returns at once, giving the
 	// job id later calls use. Whether it runs in a terminal or on a connection
 	// of its own is the backend's. The job belongs to OutputOwner(ctx); JobPoll
@@ -410,6 +414,34 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 			response.Structured, _ = json.Marshal(fields)
 		}
 		return response
+	case tools.NameTerminalSend:
+		args, err := tools.DecodeTerminalSend(raw)
+		if err != nil {
+			return failure(err)
+		}
+		if args.Session, err = g.targetSession(args.Session); err != nil {
+			return failure(err)
+		}
+		// Raw input can be a command line, a key that changes a view, or an
+		// answer to a prompt the assistant cannot see. It is judged as a
+		// command and never below medium risk: with no prompt to wait for, the
+		// terminal cannot report what the bytes did.
+		assessment := risk.Classify(sendText(args.Data))
+		if assessment.Level < risk.Medium {
+			// The bare keys carry no command to judge; the question is why the
+			// key is being sent, so the low-risk reason does not apply.
+			assessment = risk.Assessment{Level: risk.Medium, Reasons: []string{rawInputReason}}
+		} else {
+			assessment.Reasons = append(assessment.Reasons, rawInputReason)
+		}
+		if denied := g.ask(ctx, name, tools.Exec, args.Session, tools.TerminalSendSummary(args), assessment); denied != nil {
+			return *denied
+		}
+		sent, err := g.Backend.Send(ctx, args)
+		if err != nil {
+			return failure(err)
+		}
+		return Result{Text: fmt.Sprintf("sent %d bytes", sent)}
 	case tools.NameTerminalStart, tools.NameTerminalPoll, tools.NameTerminalStop:
 		return g.runJob(ctx, name, raw)
 	case tools.NameTerminalExecMany:
@@ -686,6 +718,21 @@ func joinReasons(a risk.Assessment) string {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// rawInputReason says why a tool that types into the terminal always asks.
+const rawInputReason = "sends raw input instead of a command line"
+
+// sendText is raw input with its control keys read as the keys they are, so a
+// bare Enter or Ctrl-C is not judged as a malformed command and a carried line
+// break still separates the commands around it.
+func sendText(data string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, data)
+}
 
 func formatSessions(sessions []SessionInfo) string {
 	if len(sessions) == 0 {

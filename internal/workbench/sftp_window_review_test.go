@@ -147,7 +147,7 @@ func TestSFTPWindowToolbarAndNativeFileActions(t *testing.T) {
 	for _, text := range canvas.Texts() {
 		if text.Value == w.session.Title+" · "+w.session.Address {
 			named++
-			if text.Bounds.Y < 0 || text.Bounds.Y+text.Bounds.Height > TitlebarHeight {
+			if text.Bounds.Y < 0 || text.Bounds.Y+text.Bounds.Height > standaloneTitlebarHeight {
 				t.Fatalf("connection title painted outside the titlebar: %+v", text.Bounds)
 			}
 		}

@@ -100,7 +100,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if session.isLocal() {
 		filesHint = state.messages.TipFilesLocal
 	}
+	if session.host.Protocol == protocolADB {
+		filesHint = state.messages.TipFilesDevice
+	}
 	tools = append(tools, barTool{id: hitSFTPOpen, icon: iconFolderOpen, hint: filesHint, disabled: !session.canBrowseFiles(), style: filesStyle})
+	if session.host.Protocol == protocolADB {
+		tools = append(tools, barTool{id: hitADBMirror, icon: iconDesktop, hint: state.messages.Tools.ADBMirror})
+	}
 	if state.localProxyActionVisible(session) {
 		tool := barTool{id: hitLocalProxyOpen, icon: iconLocalProxy, hint: state.messages.LocalProxy.Title}
 		if snapshot := state.localProxySnapshot(session); snapshot.Phase != localProxyDisconnected {
@@ -651,7 +657,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		if !folded {
 			if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-				canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
+				selectionColor := withAlpha(pal.termFG, 0.50)
+				if pal.customSelection {
+					selectionColor = pal.selection
+				}
+				canvas.Fill(selected, selectionColor)
 			}
 		}
 		if gutterShown && row <= lastGutterRow {
@@ -680,6 +690,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				}
 			}
 			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
+			if pal.customSelection {
+				if from, to, selected := t.selection.span(lineNumber, line, cols); selected {
+					paintThemeSelectionText(canvas, entry, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, from, to, pal.selectionText)
+				}
+			}
 		}
 		if t.sync == nil && !folded {
 			state.paintTerminalLink(canvas, t, geometry, row, t.displayIndex(row))
