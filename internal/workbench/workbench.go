@@ -562,8 +562,13 @@ type State struct {
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
-	tabOptions        []components.TabOption
-	workspaceTabs     []layoutcore.WorkspaceInfo
+	// pumpWindow is when the parse window every session of one Wake shares runs
+	// out, and pumpOpen that a Wake has opened it; see pumpBudget. A Wake that
+	// pumps several panes parses under one budget, not one per pane.
+	pumpWindow    time.Time
+	pumpOpen      bool
+	tabOptions    []components.TabOption
+	workspaceTabs []layoutcore.WorkspaceInfo
 	// workspacePaneTabLabels is the tab strip's labels, reused every frame.
 	workspacePaneTabLabels  []string
 	workspacePaneTabIndices []int

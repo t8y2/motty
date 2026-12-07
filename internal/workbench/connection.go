@@ -1041,6 +1041,10 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 // connection goroutine asked for, so Paint only ever reads state. It does
 // nothing for sessions whose status is unchanged and whose shell is quiet.
 func (state *State) Wake() {
+	// Every session this pass pumps shares one window of parse time, and the
+	// pass ends with it; see pumpBudget.
+	state.pumpOpen = false
+	defer func() { state.pumpOpen = false }()
 	state.drainAppLockResults()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The

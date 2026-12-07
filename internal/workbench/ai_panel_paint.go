@@ -398,7 +398,11 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 		view.height = 30
 	case aiAssistant:
 		view.doc.Parse(item.text)
-		view.height = view.md.Layout(canvas, components.MarkdownStyle{
+		// A streamed answer grows a few bytes at a time: laying out all of it
+		// again for every delta costs the whole answer per frame, so the view
+		// keeps what did not change. It lays the whole answer out when anything
+		// but the text did.
+		view.height = view.md.LayoutAppend(canvas, components.MarkdownStyle{
 			Size: aiSizes.body, LineHeight: aiSizes.bodyLine, MonoFace: state.terminalFontFace, CodeInset: 28, Highlight: highlightCode,
 		}, &view.doc, width)
 	case aiReasoning:
