@@ -716,3 +716,69 @@ func TestRemoteComposeContainerDetailsHeaderActionsTargetChildRow(t *testing.T) 
 		t.Fatalf("details Enter Shell failed from Compose tab: shared=%+v", world.shared)
 	}
 }
+
+// Container Details acts on the container it shows, not on rows checked in the
+// list behind it, on the Containers tab as on the Compose tab.
+func TestRemoteContainersDetailsHeaderActionsIgnoreCheckedRows(t *testing.T) {
+	apiID := "9a4f1b2c8e01" + strings.Repeat("0", 52)
+	workerID := "3c8e7a1f4b02" + strings.Repeat("0", 52)
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+
+	var (
+		callsMu sync.Mutex
+		calls   []string
+	)
+	original.runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		callsMu.Lock()
+		calls = append(calls, command)
+		callsMu.Unlock()
+		switch {
+		case strings.Contains(command, "motty-container-runtime"):
+			return []byte("docker\n"), nil
+		case strings.Contains(command, "docker ps -a"):
+			return []byte(
+				apiID + "|shop-api|shop/api:v2|running|Up 2 hours||\n" +
+					workerID + "|shop-worker|shop/worker:v2|running|Up 2 hours||\n",
+			), nil
+		case strings.Contains(command, "docker stats"):
+			return nil, errors.New("no stats")
+		case strings.Contains(command, "docker inspect"):
+			return []byte(`[{"Created":"2026-11-19T09:14:22Z","Image":"sha256:4d1f9b3a2e11","Config":{"Cmd":["/app/server"]},"HostConfig":{"RestartPolicy":{"Name":"always"}},"Mounts":[],"NetworkSettings":{"Ports":{},"Networks":{}}}]`), nil
+		case strings.Contains(command, "docker restart "):
+			return []byte("ok\n"), nil
+		default:
+			return nil, nil
+		}
+	}
+
+	state.openRemoteToolsTab(source, remoteContainers, true)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+
+	state.toggleRemoteRowCheck(workerID, remoteRowNormal)
+	state.remote.selected = apiID
+	state.clickRemoteRowAction(hitRemoteContainerDetails)
+	waitFor(t, state, func() bool { return !state.remote.containerDetails.inspectLoading })
+
+	canvas := remoteToolsPaint(t, state)
+	restartHit, ok := hitByLabelRoleLast(canvas, state.messages.Tools.RemoteRestart, gfx.RoleButton)
+	if !ok {
+		t.Fatal("container details missing Restart button")
+	}
+	clickRemoteToolsPageHit(t, state, restartHit)
+	waitFor(t, state, func() bool { return !state.remote.loading })
+	callsMu.Lock()
+	snapshot := slices.Clone(calls)
+	callsMu.Unlock()
+	restartedAPI, restartedWorker := false, false
+	for _, cmd := range snapshot {
+		restartedAPI = restartedAPI || strings.Contains(cmd, "docker restart "+apiID)
+		restartedWorker = restartedWorker || strings.Contains(cmd, "docker restart "+workerID)
+	}
+	if !restartedAPI || restartedWorker {
+		t.Fatalf("details Restart targeted wrong container: api=%v worker=%v calls=%v", restartedAPI, restartedWorker, snapshot)
+	}
+}
