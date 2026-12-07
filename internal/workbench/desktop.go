@@ -1886,7 +1886,7 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	area := view.area
 	view.pixelScale = canvas.PixelScale()
 	view.area = area
-	state.followDesktop(canvas, view)
+	state.followDesktop(canvas, session)
 	// The area behind the picture is the terminal's ground, so a picture that
 	// does not fill the pane sits on a quiet surface. The bars lay that ground
 	// in their flex stack; a chromeless or fullscreen session drops the stack,
@@ -2018,7 +2018,8 @@ func (state *State) canRedialDesktopAtSize(session *Session, dialed Host) bool {
 // the pane. The pane has to hold a size for desktopResizeDelay before the server
 // is asked, and a frame is requested for the end of the wait, so a settled pane
 // costs nothing and a dragged window asks once.
-func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
+func (state *State) followDesktop(canvas *gfx.Canvas, session *Session) {
+	view := session.desk
 	if view.ended || !view.active || !view.fit || !(view.reconnectOnResize || view.follows()) || view.width <= 0 {
 		view.settling = false
 		view.resizeReady = false
@@ -2038,6 +2039,14 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	if target.width <= 0 || target.height <= 0 || target == view.asked && !leavingSpan {
 		view.settling = false
 		return
+	}
+	if view.reconnectOnResize && view.span == nil {
+		conn, ok := session.conn.(*desktopConn)
+		if !ok || state.modal != modalNone || !state.canReconnectLive(session) || !state.canRedialDesktopAtSize(session, conn.request.Host) {
+			view.settling = false
+			view.resizeReady = false
+			return
+		}
 	}
 	now := canvas.Now()
 	if !view.settling || target != view.pending {

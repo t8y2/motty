@@ -213,6 +213,19 @@ func TestRDPResizeReconnectUsesSettledPaneWithoutDisplayControl(t *testing.T) {
 	if session.conn != fullscreen {
 		t.Fatal("a resize implicitly applied an edited host address")
 	}
+	screen.canvas.BeginFrame()
+	state.followDesktop(&screen.canvas, session)
+	screen.canvas.EndFrame()
+	if _, scheduled := screen.canvas.NextFrame(); scheduled {
+		t.Fatal("a blocked resize kept scheduling idle frames")
+	}
+	session.host.Address = host.Address
+	screen.canvas.BeginFrame()
+	state.followDesktop(&screen.canvas, session)
+	screen.canvas.EndFrame()
+	if _, scheduled := screen.canvas.NextFrame(); !scheduled {
+		t.Fatal("restoring the host did not resume the pending resize")
+	}
 }
 
 // A host that follows this display is asked for the pane's device pixels at the

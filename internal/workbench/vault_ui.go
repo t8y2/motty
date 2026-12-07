@@ -228,7 +228,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		value = session.host.linkPassword
 		session.host.linkPassword = ""
 		name = ""
-	} else if kind == secretPassword && session.inheritedPassword != "" {
+	} else if kind == secretPassword && session.role == sshconn.EndpointTarget && session.inheritedPassword != "" {
 		if session.inheritedPasswordName == name {
 			value = session.inheritedPassword
 			name = ""
