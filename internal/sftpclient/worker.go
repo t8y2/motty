@@ -2,6 +2,7 @@ package sftpclient
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -4994,24 +4995,54 @@ func ensureLocalDirectory(localPath string, mode os.FileMode) (existing bool, in
 
 // commitRemote moves a finished upload's partial file onto its final name.
 // SFTP v3's rename refuses to replace an existing file; only the OpenSSH
-// posix-rename extension does. Replacing a destination on a server that does
-// not announce it therefore removes the old file first, as clients that stage
-// uploads through a partial name do. The completed partial stays on the server,
-// so a failed replace can be resumed instead of losing the upload.
+// posix-rename extension does, atomically. A server that does not announce it,
+// or announces it and then refuses (gateways that proxy it as a plain rename
+// do), gets the replacement through replaceRemoteAside, which never removes the
+// old file before the new one holds its name.
 func commitRemote(client transferRemote, partial, final string, finalExists bool) error {
 	if supportsPosixRename(client) {
-		if err := client.PosixRename(partial, final); err == nil {
+		err := client.PosixRename(partial, final)
+		if err == nil {
 			return nil
-		} else if finalExists {
-			return fmt.Errorf("sftp: atomic remote replacement is unavailable: %w", err)
+		}
+		if finalExists {
+			return replaceRemoteAside(client, partial, final, err)
 		}
 	}
 	if finalExists {
-		if err := client.Remove(final); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+		return replaceRemoteAside(client, partial, final, nil)
 	}
 	return client.Rename(partial, final)
+}
+
+// replaceRemoteAside replaces final with partial using only plain renames:
+// the old file moves to a hidden sibling, the partial takes its name, and the
+// sibling is removed. Whatever fails, one of the two names still holds the old
+// content: a failed second rename moves it back, and the completed partial
+// stays for a resume. Between the renames final briefly does not exist; that
+// is the cost of a server that cannot replace atomically. atomicErr is the
+// posix-rename refusal that led here, if any, kept for the error report.
+func replaceRemoteAside(client transferRemote, partial, final string, atomicErr error) error {
+	var nonce [4]byte
+	_, _ = rand.Read(nonce[:])
+	aside := path.Join(path.Dir(final), transferStageName(fmt.Sprintf("%s.%x", path.Base(final), nonce), ".old", false))
+	if err := client.Rename(final, aside); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// The destination went away since it was checked: nothing to keep.
+			return client.Rename(partial, final)
+		}
+		return errors.Join(atomicErr, fmt.Errorf("sftp: move existing file aside: %w", err))
+	}
+	if err := client.Rename(partial, final); err != nil {
+		if restoreErr := client.Rename(aside, final); restoreErr != nil {
+			return fmt.Errorf("sftp: replace %s: %w; the previous file is kept as %s: %v", final, err, aside, restoreErr)
+		}
+		return errors.Join(atomicErr, err)
+	}
+	// The new file is in place. A sibling the server will not delete is only
+	// clutter; the replacement itself succeeded.
+	_ = client.Remove(aside)
+	return nil
 }
 
 // supportsPosixRename reports whether the server announced the OpenSSH
