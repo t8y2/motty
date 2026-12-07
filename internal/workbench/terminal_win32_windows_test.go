@@ -89,6 +89,30 @@ func TestWin32InputModeSendsTheConsolePacket(t *testing.T) {
 	}
 }
 
+func TestWin32InputModeSendsHomeAndEndWithoutConsoleIdentity(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[?9001h")
+	state.Wake()
+	shell.input = nil
+
+	for _, test := range []struct {
+		name string
+		key  gfx.Key
+		want string
+	}{
+		{"home", gfx.KeyHome, "\x1b[36;71;0;1;0;1_"},
+		{"end", gfx.KeyEnd, "\x1b[35;79;0;1;0;1_"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key(state, 0, gfx.KeyEvent{Key: test.key})
+			if got := string(shell.input); got != test.want {
+				t.Fatalf("packet = %q, want %q", got, test.want)
+			}
+			shell.input = nil
+		})
+	}
+}
+
 // A local console shell asks for win32 input records through ConPTY, which is
 // how Git Bash and Cygwin receive their keys on Windows. That is a transport,
 // not a claim on the terminal's own suggestion key: Right at a live suggestion
