@@ -187,12 +187,14 @@ type desktopSource interface {
 // through SSH, lets the SSH connection's questions (host key, password) through
 // first. Once up it holds the desktop session for the tab to show.
 type desktopConn struct {
-	notify  func()
-	ctx     context.Context
-	cancel  context.CancelFunc
-	request desktopRequest
-	open    func(context.Context, desktopRequest) (desktop.Session, error)
-	inner   Connection // the SSH tunnel, nil for a direct connection
+	resizeRedial     bool
+	keyboardReleased bool
+	notify           func()
+	ctx              context.Context
+	cancel           context.CancelFunc
+	request          desktopRequest
+	open             func(context.Context, desktopRequest) (desktop.Session, error)
+	inner            Connection // the SSH tunnel, nil for a direct connection
 
 	mu               sync.Mutex
 	status           sshconn.Status
@@ -706,7 +708,7 @@ func (state *State) gatewayFor(host Host) Host {
 }
 
 // newDesktopConn creates the connection of a VNC host.
-func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
+func (state *State) newDesktopConn(session *Session, host Host, target desktopTarget, previous *desktopConn) *desktopConn {
 	notify := state.notifyFor(session)
 	open := state.dialDesktop
 	if open == nil {
@@ -717,6 +719,13 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 		certs = pins.New(filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile))
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
+	if previous != nil {
+		previous.mu.Lock()
+		for identity, trusted := range previous.trusted {
+			conn.trusted[identity] = trusted
+		}
+		previous.mu.Unlock()
+	}
 	if state.options.KnownHostsPath != "" {
 		conn.identityFile = filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)
 	}
@@ -748,7 +757,6 @@ func (state *State) newDesktopConn(session *Session, host Host) *desktopConn {
 			}
 		}
 	}
-	target := state.desktopTargetFor(session)
 	if size, fixed := host.fixedDesktopSize(); fixed {
 		// The server's own interface scale stays 100%: the fixed size is a
 		// resolution, and the picture is scaled to the pane on this side.

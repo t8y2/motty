@@ -44,6 +44,7 @@ var (
 	hitDialogEffectAnimations     = tree.ID(hostProtocolUiHits, "dialog-effect-animations")
 	hitDialogEffectThemes         = tree.ID(hostProtocolUiHits, "dialog-effect-themes")
 	hitDialogEffectCursorShadow   = tree.ID(hostProtocolUiHits, "dialog-effect-cursor-shadow")
+	hitDialogReconnectOnResize    = tree.ID(hostProtocolUiHits, "dialog-reconnect-on-resize")
 	hitDialogChromeless           = tree.ID(hostProtocolUiHits, "dialog-chromeless")
 	hitDialogPortsTrigger         = tree.ID(hostProtocolUiHits, "dialog-ports-trigger")
 	hitDialogADBDevices           = tree.ID(hostProtocolUiHits, "dialog-adb-devices")
@@ -697,6 +698,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.clipboard = !editor.clipboard
 	case id == hitDialogChromeless:
 		editor.chromeless = !editor.chromeless
+	case id == hitDialogReconnectOnResize && editor.protocol == protocolRDP:
+		editor.reconnectOnResize = !editor.reconnectOnResize
 	case id == hitDialogConsole:
 		editor.console = !editor.console
 	case id == hitDialogRemoteAudio:
@@ -1211,7 +1214,7 @@ const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 // rdpSwitchCount is the switches only an RDP host has: the console session,
 // remote audio, H.264, microphone, all monitors, TLS without NLA, legacy TLS, raw
 // NTLM tokens and Standard RDP Security.
-const rdpSwitchCount = 9
+const rdpSwitchCount = 10
 
 const rdpRowsHeight = vncRowsHeight + rdpSwitchCount*(12+20)
 
@@ -1279,6 +1282,7 @@ func (state *State) declareHostVNCRows(c ui.C) {
 			_, b.rawNTLMHelp = state.declareDialogCheckHelp(c, hitDialogRawNTLM, m.RawNTLM, editor.rawNTLM, 12, 0)
 			_, b.legacyTLSHelp = state.declareDialogCheckHelp(c, hitDialogLegacyTLS, m.LegacyTLS, editor.legacyTLS, 12, 0)
 			_, b.standardSecurityHelp = state.declareDialogCheckHelp(c, hitDialogStandardSecurity, m.StandardSecurity, editor.standardSecurity, 12, 0)
+			state.declareDialogCheck(c, hitDialogReconnectOnResize, m.ReconnectOnResize, editor.reconnectOnResize, 12, 0)
 		}
 		ui.Slot(c).Height(16)
 		state.declareDesktopQualityRows(c)

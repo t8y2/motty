@@ -3598,6 +3598,7 @@ var chineseDesktop = DesktopMessages{
 	RemoteAudio:               "播放远程音频",
 	Microphone:                "转发本地麦克风",
 	AllMonitors:               "将我的所有监视器用于远程会话",
+	ReconnectOnResize:         "窗口大小变化后自动重连（默认动态协商分辨率）",
 	ConsoleSession:            "连接控制台（管理员）会话",
 	StandardSecurity:          "使用标准 RDP 安全层（不使用 TLS/NLA）",
 	TLSOnly:                   "使用 TLS（不启用 NLA）",

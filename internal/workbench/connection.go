@@ -717,6 +717,10 @@ func (state *State) startConnection(session *Session, host Host) {
 }
 
 func (state *State) startConnectionMode(session *Session, host Host, automatic bool) {
+	state.startConnectionWithSize(session, host, automatic, nil)
+}
+
+func (state *State) startConnectionWithSize(session *Session, host Host, automatic bool, resize *desktopTarget) {
 	if state.appAccessBlocked() {
 		return
 	}
@@ -795,11 +799,26 @@ func (state *State) startConnectionMode(session *Session, host Host, automatic b
 	}
 	if host.isDesktop() {
 		// A remote desktop: dialed in the background, through SSH if the host says so.
+		var target desktopTarget
+		keyboardReleased := false
 		if session.desk != nil {
+			if resize != nil {
+				keyboardReleased = session.desk.released
+			}
 			session.desk.close()
 			session.desk = nil
 		}
-		session.conn = state.newDesktopConn(session, host)
+		var previous *desktopConn
+		if resize == nil {
+			target = state.desktopTargetFor(session)
+		} else {
+			target = *resize
+			previous, _ = session.conn.(*desktopConn)
+			session.inheritedPasswordName, session.inheritedPassword = session.typedPasswordName, session.typedPassword
+		}
+		conn := state.newDesktopConn(session, host, target, previous)
+		conn.resizeRedial, conn.keyboardReleased = resize != nil, keyboardReleased
+		session.conn = conn
 		state.finishStartingConnection(session, automatic)
 		return
 	}

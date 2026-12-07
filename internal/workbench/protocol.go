@@ -261,18 +261,19 @@ type savedTransport struct {
 	// bars around it.
 	// The password is never here: it is asked for, and kept in the vault only if
 	// the user says so.
-	ViaSSH           bool `json:"via_ssh,omitempty"`
-	Clipboard        bool `json:"clipboard,omitempty"`
-	Console          bool `json:"console,omitempty"`
-	NoAudio          bool `json:"no_audio,omitempty"`
-	Microphone       bool `json:"microphone,omitempty"`
-	AllMonitors      bool `json:"all_monitors,omitempty"`
-	StandardSecurity bool `json:"standard_security,omitempty"`
-	TLSOnly          bool `json:"tls_only,omitempty"`
-	LegacyTLS        bool `json:"legacy_tls,omitempty"`
-	RawNTLM          bool `json:"raw_ntlm,omitempty"`
-	NoH264           bool `json:"no_h264,omitempty"`
-	Chromeless       bool `json:"chromeless,omitempty"`
+	ViaSSH            bool `json:"via_ssh,omitempty"`
+	Clipboard         bool `json:"clipboard,omitempty"`
+	Console           bool `json:"console,omitempty"`
+	NoAudio           bool `json:"no_audio,omitempty"`
+	Microphone        bool `json:"microphone,omitempty"`
+	AllMonitors       bool `json:"all_monitors,omitempty"`
+	StandardSecurity  bool `json:"standard_security,omitempty"`
+	TLSOnly           bool `json:"tls_only,omitempty"`
+	LegacyTLS         bool `json:"legacy_tls,omitempty"`
+	RawNTLM           bool `json:"raw_ntlm,omitempty"`
+	NoH264            bool `json:"no_h264,omitempty"`
+	ReconnectOnResize bool `json:"reconnect_on_resize,omitempty"`
+	Chromeless        bool `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
 	// chose has, so an older record stays byte-for-byte what it was.
@@ -320,6 +321,7 @@ func (host Host) transport() savedTransport {
 		return transport
 	case protocolRDP:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "rdp", host.ViaSSH, host.Clipboard, host.Chromeless
+		transport.ReconnectOnResize = host.ReconnectOnResize
 		transport.Console = host.Console
 		transport.NoAudio = host.NoAudio
 		transport.Microphone = host.Microphone
@@ -477,6 +479,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "rdp":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolRDP, transport.ViaSSH, transport.Clipboard, transport.Chromeless
 		host.AppendTOTP = transport.AppendTOTP
+		host.ReconnectOnResize = transport.ReconnectOnResize
 		host.Console = transport.Console
 		host.NoAudio = transport.NoAudio
 		host.Microphone = transport.Microphone

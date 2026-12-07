@@ -3598,6 +3598,7 @@ var traditionalDesktop = DesktopMessages{
 	RemoteAudio:               "播放遠端音訊",
 	Microphone:                "轉發本機麥克風",
 	AllMonitors:               "將我的所有螢幕用於遠端工作階段",
+	ReconnectOnResize:         "視窗大小變更後自動重新連線（預設動態協商解析度）",
 	ConsoleSession:            "連線控制檯（管理員）工作階段",
 	StandardSecurity:          "使用標準 RDP 安全層（不使用 TLS/NLA）",
 	TLSOnly:                   "使用 TLS（不啟用 NLA）",

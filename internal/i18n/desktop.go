@@ -27,6 +27,7 @@ type DesktopMessages struct {
 	ShareClipboard            string
 	HideBars                  string
 	CaptureKeyboard           string
+	ReconnectOnResize         string
 	ConsoleSession            string
 	RemoteAudio               string
 	Microphone                string
