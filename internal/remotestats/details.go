@@ -75,14 +75,14 @@ type Details struct {
 	Load             [3]float64
 	Uptime           float64
 	Kernel           string
-	Disks           []Disk
-	Networks        []Network
-	Listens         []Listen
-	Logins          []Login
-	LoginsAvailable bool
-	LoginsTruncated bool
-	Processes       []Process
-	Memory          MemoryDetail
+	Disks            []Disk
+	Networks         []Network
+	Listens          []Listen
+	Logins           []Login
+	LoginsAvailable  bool
+	LoginsTruncated  bool
+	Processes        []Process
+	Memory           MemoryDetail
 }
 
 type Login struct {

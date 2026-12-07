@@ -125,7 +125,13 @@ while ($true) {
         } catch { }
         if ($count -eq 0) { try { $count=[int](Query 'Win32_ComputerSystem')[0].NumberOfLogicalProcessors } catch { } }
         $physical=0
-        try { $physical=[int](Query 'Win32_ComputerSystem')[0].NumberOfProcessors } catch { }
+        try {
+            foreach ($processor in (Query 'Win32_Processor')) {
+                if ($null -eq $processor.NumberOfCores -or $processor.NumberOfCores -le 0) { throw 'unavailable' }
+                $physical += [int]$processor.NumberOfCores
+                if ($physical -gt 1048576) { throw 'unavailable' }
+            }
+        } catch { $physical=0 }
         $meta=@{count=$count;physical=$physical;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
         $lastMeta=[DateTime]::UtcNow
     }
