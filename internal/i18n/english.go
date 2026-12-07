@@ -3388,6 +3388,7 @@ var englishTools = ToolsMessages{
 	IdentitiesOnlyNote:                "Offers the agent only the keys that match the default, imported, or host-specific identities here. Other agent keys are not tried, so a large key set cannot exhaust the server's authentication attempts.",
 	AdvancedSession:                   "Session",
 	AdvancedAgents:                    "AI agents",
+	AutoRecord:                        "Auto-start recording for new tabs",
 	AgentForwardUnavailableFmt:        "ssh-agent forwarding is off for this session: %s",
 	OTPKeep:                           "Keep",
 	ErrOTPInvalid:                     "Not a valid one-time code secret",

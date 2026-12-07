@@ -1353,6 +1353,7 @@ type ToolsMessages struct {
 	IdentitiesOnlyNote                string
 	AdvancedSession                   string
 	AdvancedAgents                    string
+	AutoRecord                        string
 	AgentForwardUnavailableFmt        string
 	OTPKeep                           string
 	ErrOTPInvalid                     string

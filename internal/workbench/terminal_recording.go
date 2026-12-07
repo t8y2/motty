@@ -127,6 +127,21 @@ func replayTerminalRecording(data []byte, apply func(time.Duration, terminalReco
 	return nil
 }
 
+// startAutoRecording begins a recording for a session whose host has AutoRecord
+// set. It does nothing if a recording is already active.
+func (state *State) startAutoRecording(session *Session) {
+	if session == nil || session.term == nil {
+		return
+	}
+	recording := &session.term.recording
+	if recording.active {
+		return
+	}
+	recording.start(state.now())
+	recording.cols, recording.rows = session.term.screen.Size()
+	recording.wall = state.options.WallNow()
+}
+
 func (state *State) toggleTerminalRecording(session *Session) {
 	if session == nil || session.term == nil || session.term.shell == nil {
 		return
