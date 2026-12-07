@@ -36,8 +36,9 @@ func (state *State) aiSuggestionContextKey() aiSuggestionKey {
 	provider, _ := state.aiProviderByID(state.ai.modelProvider)
 	provider.APIKey, provider.ProxyPassword = "", ""
 	key := aiSuggestionKey{locale: state.aiSuggestionLocale(), target: target.ID, model: state.ai.modelName, mode: state.ai.mode, provider: provider}
-	if target.Ready {
-		if session, err := state.aiTargetSession(); err == nil {
+	// Desktop readiness describes a live picture, not an available shell.
+	if target.Ready && target.Desktop == "" {
+		if session, err := state.aiTargetSession(); err == nil && session.term != nil && session.term.shell != nil {
 			done := session.term.shell.Done()
 			select {
 			case <-done:

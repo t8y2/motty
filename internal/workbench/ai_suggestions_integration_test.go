@@ -165,6 +165,39 @@ func TestBoundSuggestionNeedsAnUneditedExplicitSend(t *testing.T) {
 	}
 }
 
+func TestAISuggestionsOnRemoteDesktopHaveNoShellContext(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	withModel(t, state)
+	session := &state.sessions[0]
+	session.term.live = true
+	session.desk = newDesktopView(newFollowingDesktop(800, 600, false), false)
+	if target := state.aiTarget(); !target.Ready || target.Desktop == "" || session.term.shell != nil {
+		t.Fatalf("expected a ready desktop without a shell, got %+v", target)
+	}
+
+	state.Click(hitAIToggle)
+	canvas, _ := paintAt(state, panelWide)
+	panelHit(t, canvas, hitAIExamples.At(0))
+	if len(state.ai.suggestions.visible) != aiExamples || state.ai.suggestions.visible[0].Context != aiSuggestionIdle {
+		t.Fatal("a desktop without a shell should still show local idle suggestions")
+	}
+	if state.ai.suggestions.preview != nil || state.ai.suggestions.request != nil {
+		t.Fatal("opening the panel should not preview or send anything")
+	}
+
+	panelHit(t, canvas, hitAIPreviewSuggestions)
+	state.Click(hitAIPreviewSuggestions)
+	preview := state.ai.suggestions.preview
+	if preview == nil || preview.key.terminal != nil || preview.key.done != nil ||
+		!strings.Contains(preview.payload, "No terminal output is attached.") {
+		t.Fatalf("desktop preview unexpectedly has shell context: %+v", preview)
+	}
+	if state.ai.suggestions.request != nil {
+		t.Fatal("opening the preview should not send anything")
+	}
+}
+
 func TestAISuggestionsRequireConfirmationAndFreezeThePreview(t *testing.T) {
 	model := &scriptedModel{turn: func(int, llm.Request) []llm.Event {
 		return textTurn(`["Question one?","Question two?","Question three?"]`)
