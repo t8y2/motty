@@ -735,3 +735,153 @@ func abs32(v float32) float32 {
 	}
 	return v
 }
+
+func variableHeightSavedConversation(t *testing.T, state *State) int64 {
+	t.Helper()
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := db.CreateConversation("Long chat", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 30; i++ {
+		if _, err := db.AppendMessage(conv.ID, store.StoredMessage{
+			Role: "user",
+			Text: fmt.Sprintf("Question %d: short user message", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reps := 5
+		if i < 20 {
+			reps = 40
+		}
+		if _, err := db.AppendMessage(conv.ID, store.StoredMessage{
+			Role: "assistant",
+			Text: fmt.Sprintf("Answer %d:\n\n%s", i, strings.Repeat("Detailed explanation line with markdown **bold** and `code`.\n\n", reps)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return conv.ID
+}
+
+// TestHeadlessVariableHeightConversationScrollsUpToTop verifies that scrolling
+// upward through a long saved conversation with varying row heights survives
+// Viva's list-anchor layout retry without sweeping the panel's ScrollState,
+// both by continuous mouse wheel scrolling and by dragging the scrollbar thumb.
+func TestHeadlessVariableHeightConversationScrollsUpToTop(t *testing.T) {
+	t.Run("continuous_wheel_up", func(t *testing.T) {
+		state, _ := panelState(t, nil)
+		withModel(t, state)
+		convID := variableHeightSavedConversation(t, state)
+		state.ai.open = true
+		state.aiOpenConversation(convID)
+
+		view := openAIPanelView(t, state)
+		defer view.Close()
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+
+		list := state.ai.panel.list
+		at := gfx.Point{X: list.X + list.Width/2, Y: list.Y + list.Height/2}
+		scroll := aiListScroll(t, state)
+		if scroll.Max() <= 0 || !aiListFollows(state) {
+			t.Fatalf("opened conversation is not at its end: offset=%.1f max=%.1f following=%v", scroll.Offset, scroll.Max(), aiListFollows(state))
+		}
+
+		reachedTop := false
+		for step := 1; step <= 400; step++ {
+			if err := view.Scroll(gfx.ScrollEvent{X: at.X, Y: at.Y, DeltaY: -240}); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			sc := aiListScroll(t, state)
+			if sc.Max() <= 0 || sc.Viewport <= 0 || sc.Content <= sc.Viewport {
+				t.Fatalf("step %d: scroll state was swept/zeroed: offset=%.1f max=%.1f content=%.1f viewport=%.1f",
+					step, sc.Offset, sc.Max(), sc.Content, sc.Viewport)
+			}
+			if sc.Offset == 0 {
+				first, _ := state.ai.panel.messageList.Visible()
+				if first != 0 {
+					t.Fatalf("step %d: offset reached 0 but first visible row is %d", step, first)
+				}
+				reachedTop = true
+				break
+			}
+		}
+		if !reachedTop {
+			sc := aiListScroll(t, state)
+			first, last := state.ai.panel.messageList.Visible()
+			t.Fatalf("continuous wheel up did not reach top: offset=%.1f max=%.1f visible=%d..%d", sc.Offset, sc.Max(), first, last)
+		}
+		if !view.HasText("Question 0: short user message") {
+			t.Fatal("scrolling to top did not reveal the first message")
+		}
+	})
+
+	t.Run("scrollbar_thumb_drag_up", func(t *testing.T) {
+		state, _ := panelState(t, nil)
+		withModel(t, state)
+		convID := variableHeightSavedConversation(t, state)
+		state.ai.open = true
+		state.aiOpenConversation(convID)
+
+		view := openAIPanelView(t, state)
+		defer view.Close()
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+
+		geom := state.ai.panel.scrollbar.geometry
+		if geom.MaxOffset <= 0 || geom.Thumb.Height <= 0 {
+			t.Fatalf("variable-height conversation has no scrollbar: %+v", geom)
+		}
+		x := geom.Track.X + geom.Track.Width/2
+		yStart := geom.Thumb.Y + geom.Thumb.Height/2
+		if err := view.Press(x, yStart); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if !aiListScroll(t, state).Dragging() {
+			t.Fatal("pressing the scrollbar thumb did not start dragging")
+		}
+
+		for _, frac := range []float32{0.75, 0.5, 0.25, 0.0} {
+			y := geom.Track.Y + geom.Track.Height*frac
+			if err := view.Move(x, y); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			sc := aiListScroll(t, state)
+			if sc.Max() <= 0 || sc.Viewport <= 0 {
+				t.Fatalf("drag to %.0f%% swept scroll state: offset=%.1f max=%.1f viewport=%.1f", frac*100, sc.Offset, sc.Max(), sc.Viewport)
+			}
+			if !sc.Dragging() {
+				t.Fatalf("drag to %.0f%% lost scrollbar capture", frac*100)
+			}
+		}
+
+		if err := view.Release(x, geom.Track.Y); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		sc := aiListScroll(t, state)
+		if sc.Offset > 1 || sc.Max() <= 0 {
+			t.Fatalf("dragging scrollbar thumb to top left offset=%.1f max=%.1f", sc.Offset, sc.Max())
+		}
+		if !view.HasText("Question 0: short user message") {
+			t.Fatal("dragging scrollbar to top did not reveal the first message")
+		}
+	})
+}
