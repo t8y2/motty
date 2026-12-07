@@ -416,6 +416,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsMCP, ai.AgentConfig, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
+	if state.options.SetGlobalToggleShortcut != nil {
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	}
 	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
 	for action := shortcutAction(1); action < shortcutActionCount; action++ {
 		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])

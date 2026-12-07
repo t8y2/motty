@@ -117,6 +117,7 @@ func main() {
 	// Security-key agents started for a connection are stopped on quit; a
 	// connection normally does this itself, but a quit can outrun one.
 	defer workbench.ShutdownSecurityKeyAgents()
+	var hotkeys *globalToggle
 	err := app.RunApplication(func(application *app.Application) error {
 		// A terminal prints icons from the Nerd Fonts private-use area, and no
 		// system font is known to draw them: user prompts and file tools would
@@ -131,6 +132,14 @@ func main() {
 		}
 		application.OnQuitRequest(windows.quitWithDocuments)
 		status := newTray(application)
+		if !elevatedRun {
+			hotkeys = newGlobalToggle(application.Post, func() {
+				if !status.hasStatusArea() {
+					status.list.ShowHidden()
+					hotkeys.ShowHidden()
+				}
+			})
+		}
 		// The icon is the user's choice in General settings; read it before the
 		// first window so one turned off is never put up, even for a moment.
 		trayIcon := !elevatedRun && !workbench.TrayIconHidden(stateDatabasePath())
@@ -155,11 +164,11 @@ func main() {
 			background = false
 			first := firstWindow
 			firstWindow = false
-			place := placement{windowID: id, rememberFrame: first && !elevatedRun}
+			place := placement{windowID: id, rememberFrame: first && !elevatedRun, initGlobalShortcut: first && !elevatedRun}
 			if first {
 				place.localTerminal = firstLocal
 			}
-			return openWorkbenchWindow(application, status, hub, func() error {
+			return openWorkbenchWindow(application, status, hub, hotkeys, func() error {
 				return openWindowAt(nextWindowID())
 			}, hidden, place)
 		}
@@ -216,6 +225,9 @@ func main() {
 		}
 		return nil
 	})
+	if hotkeys != nil {
+		hotkeys.Close()
+	}
 	hub.Close()
 	// fatal exits without running deferred functions; stop the agents here as
 	// well so a failed shutdown does not leave one running.
@@ -406,6 +418,9 @@ type placement struct {
 	// rememberFrame makes this window keep its own place and size. Every window
 	// opened at start does; a torn-off one belongs to one session and does not.
 	rememberFrame bool
+	// initGlobalShortcut registers the saved system-wide toggle hotkey once
+	// when the first window of a non-elevated run opens.
+	initGlobalShortcut bool
 }
 
 func (place placement) raiseForLocalLaunch(background bool) bool {
@@ -445,7 +460,7 @@ func placementWindowID(place placement) int {
 	return nextWindowID()
 }
 
-func openWorkbenchWindow(application *app.Application, status *tray, hub *workbench.AIHub, newWindow func() error, background bool, place placement) error {
+func openWorkbenchWindow(application *app.Application, status *tray, hub *workbench.AIHub, hotkeys *globalToggle, newWindow func() error, background bool, place placement) error {
 	importSource, sourceErr := developmentImportSource(datadir.Current().Dir)
 	if sourceErr != nil {
 		return sourceErr
@@ -503,15 +518,25 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	}
 	// An elevated copy has no status-area icon to show or hide.
 	var setTrayIcon func(visible bool)
+	var setGlobalToggle func(app.GlobalShortcut, bool) error
 	if !elevatedRun {
 		setTrayIcon = func(visible bool) { status.setVisible(application, visible) }
+		if hotkeys != nil {
+			setGlobalToggle = hotkeys.Set
+		}
 	}
 	// A forwarded command line may come from a process with fewer rights.
 	var newLocalWindow func(workbench.LocalTerminalLaunch) error
 	if !elevatedRun && !app.Elevated() {
 		newLocalWindow = func(request workbench.LocalTerminalLaunch) error {
-			return openWorkbenchWindow(application, status, hub, newWindow, false, placement{blank: true, localTerminal: &request})
+			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
+	}
+	openContentWindow := application.OpenContentWindow
+	if hotkeys != nil {
+		openContentWindow = hotkeys.WrapOpenContentWindow(application.OpenContentWindow, func() bool {
+			return state != nil && state.ProfileLocked()
+		})
 	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
@@ -522,13 +547,13 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		Post:              application.Post,
 		PostAfter:         application.PostAfter,
 		SetMenuBar:        application.SetMenuBar,
-		OpenContentWindow: application.OpenContentWindow,
+		OpenContentWindow: openContentWindow,
 		Group:             windowGroup, Blank: place.blank, Log: recentLog,
 		LogDir: logDirectory(), PreviousCrash: crashNoticeFor(place),
 		WindowID:            windowID,
 		RememberWindowFrame: place.rememberFrame,
 		TearOff: func(origin gfx.Point, adopt func(*workbench.State)) error {
-			return openWorkbenchWindow(application, status, hub, newWindow, false, placement{origin: &origin, adopt: adopt, blank: true})
+			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{origin: &origin, adopt: adopt, blank: true})
 		},
 		OpenDragPreview: func(size gfx.Size, origin gfx.Point, paint func(*gfx.Canvas, gfx.Size)) (workbench.DragPreview, error) {
 			preview, err := application.OpenDragPreview(app.DragPreviewConfig{
@@ -559,9 +584,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			}
 			status.setIcon(icon)
 		},
-		SetTrayIcon: setTrayIcon,
-		Updater:     updater(),
-		Quit:        func() { windows.quitWithDocuments(application.Quit) },
+		SetTrayIcon:             setTrayIcon,
+		SetGlobalToggleShortcut: setGlobalToggle,
+		Updater:                 updater(),
+		Quit:                    func() { windows.quitWithDocuments(application.Quit) },
 		AISettingsChanged: func() {
 			if elevatedRun {
 				return
@@ -701,7 +727,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	config.WindowBorderColor = state.WindowBorderColor
 	// The workbench page routes the shell's own elements and the application
 	// handlers keep the events it leaves; the workbench's Paint stays its own.
-	mainWindow, err = application.OpenWindow(state.WindowConfig(config), &canvas)
+	mainWindow, err = hotkeys.OpenWindow(application.OpenWindow, state.WindowConfig(config), &canvas, background)
 	if err == nil {
 		// A macOS bundle keeps its packaged icon when it opens. Restore the
 		// user's choice explicitly once its native window exists.
@@ -739,6 +765,13 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			// The icon can be up before this window exists (a start at login), so
 			// its tooltip is named now instead of at the next wake.
 			status.refresh()
+		}
+		if hotkeys != nil && place.initGlobalShortcut {
+			if shortcut, ok := state.GlobalToggleShortcut(); ok {
+				if regErr := hotkeys.Set(shortcut, true); regErr != nil {
+					state.NoteGlobalShortcutError(regErr)
+				}
+			}
 		}
 		// Wake once now that connections can reach the window: this is when
 		// restored tabs are connected (see workbench.State.Wake).

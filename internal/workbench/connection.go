@@ -288,6 +288,9 @@ type Options struct {
 	// SetTrayIcon shows or hides the application's status-area icon, the choice
 	// the General settings offer beside starting at login. Nil hides the setting.
 	SetTrayIcon func(visible bool)
+	// SetGlobalToggleShortcut registers, replaces or clears the system-wide
+	// hotkey that brings Motty to the front or hides it. Nil hides the setting.
+	SetGlobalToggleShortcut func(shortcut app.GlobalShortcut, enabled bool) error
 	// CheckUpdate asks the release feed for the newest version using the given HTTP client (or default when nil).
 	CheckUpdate func(*http.Client) (update.Release, error)
 	// Updater installs a newer release over the running program. Nil, or a nil
