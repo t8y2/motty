@@ -217,10 +217,7 @@ func TestHostsPanelGroupSelectionRespectsActiveSearchAndProtocolFilters(t *testi
 		t.Fatalf("unfiltered collapsed group selection chose %v, want [3 4 1 2]", got)
 	}
 	state.hostsPanel.kind = connectionSSH
-	state.hostsPanel.groups.setQuery("", connectionSSH)
-	state.hostsPanel.groups.folded = map[string]bool{"prod": true, "prod/db": true}
-	state.hostsPanel.rows = state.appendHostTreeRows(state.hostsPanel.rows[:0], []int{0, 2, 4}, &state.hostsPanel.groups, false, false, "", state.hostsPanel.groups.expanded)
-	state.pruneHostsPanelBatch()
+	state.rebuildHostsPanelRows()
 	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
 		t.Fatalf("switching to SSH filter on collapsed group kept %v, want [3 1]", got)
 	}
@@ -500,5 +497,24 @@ func TestHostsPanelConnectReusesWhenEnabled(t *testing.T) {
 	}
 	if state.activeSessionID != firstID {
 		t.Fatalf("second connect: active session=%d, want %d", state.activeSessionID, firstID)
+	}
+}
+
+func TestNormalizeHostGroupPathKeepsNormalPathsWithoutAllocating(t *testing.T) {
+	for path, want := range map[string]string{
+		"":                  "",
+		"prod":              "prod",
+		" prod ":            "prod",
+		"prod/db":           "prod/db",
+		"prod / db":         "prod/db",
+		"/prod//db/":        "prod/db",
+		"prod/db/replica-1": "prod/db/replica-1",
+	} {
+		if got := normalizeHostGroupPath(path); got != want {
+			t.Errorf("normalizeHostGroupPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _ = normalizeHostGroupPath("prod/db/replica-1") }); allocs != 0 {
+		t.Fatalf("normalizing an already normal nested path allocated %v times", allocs)
 	}
 }
