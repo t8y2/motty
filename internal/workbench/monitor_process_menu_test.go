@@ -569,9 +569,20 @@ func TestMonitorProcessDetailsBlocksBackgroundWheel(t *testing.T) {
 	state, session, view := monitorProcessMenuFixture(t)
 	scriptMonitorProcessHost(t, session.conn.(*fakeConn))
 	state.ai.open = true
+	// A conversation longer than the panel, so a wheel that reaches it moves it.
+	conversationFixture(state)
+	state.ai.items = append(state.ai.items, state.ai.items...)
+	state.ai.items = append(state.ai.items, state.ai.items...)
 	if err := view.Frame(); err != nil {
 		t.Fatal(err)
 	}
+	scroll, _ := state.aiActiveScroll()
+	if scroll == nil || scroll.Max() <= 0 {
+		t.Fatalf("the assistant conversation does not scroll in this fixture: %+v", scroll)
+	}
+	scroll.ScrollTo(scroll.Max() / 2)
+	offset := scroll.Offset
+
 	if err := view.RightClickLabel("button:nginx"); err != nil {
 		t.Fatal(err)
 	}
@@ -580,6 +591,9 @@ func TestMonitorProcessDetailsBlocksBackgroundWheel(t *testing.T) {
 		state.Wake()
 		time.Sleep(time.Millisecond)
 	}
+	if !state.remote.processDetails.open || !state.remote.processDetails.fromMonitor {
+		t.Fatal("the monitor did not open the process details")
+	}
 	if err := view.Frame(); err != nil {
 		t.Fatal(err)
 	}
@@ -587,30 +601,21 @@ func TestMonitorProcessDetailsBlocksBackgroundWheel(t *testing.T) {
 		t.Fatal("aiBackgroundScrollBlocked was false while monitor process details was open")
 	}
 
-	// Wheel over the backdrop above the AI panel must be consumed without scrolling the panel.
-	panelRect := state.ai.panel.rect
-	if panelRect.Width > 0 && panelRect.Height > 0 {
-		res := state.scrollWindow(gfx.ScrollEvent{
-			X:        panelRect.X + panelRect.Width/2,
-			Y:        panelRect.Y + panelRect.Height/2,
-			DeltaY:   -120,
-			Viewport: gfx.Size{Width: 1280, Height: 900},
-		})
-		if !res.Handled {
-			t.Fatal("wheel over monitor process details backdrop above AI panel was not consumed")
-		}
+	// A wheel over the conversation behind the dialog is consumed without moving it.
+	list := state.ai.panel.list
+	if list.Width <= 0 || list.Height <= 0 {
+		t.Fatalf("the assistant conversation has no painted rect: %+v", list)
 	}
-
-	// Direct State.Scroll must also keep the monitor sidebar still behind the dialog.
-	p := &session.stats.panel
-	before := p.scroll
-	res := state.Scroll(gfx.ScrollEvent{
-		X:        1200,
-		Y:        400,
+	res := state.scrollWindow(gfx.ScrollEvent{
+		X:        list.X + list.Width/2,
+		Y:        list.Y + list.Height/2,
 		DeltaY:   120,
 		Viewport: gfx.Size{Width: 1280, Height: 900},
 	})
-	if !res.Handled || p.scroll != before {
-		t.Fatalf("monitor sidebar scrolled behind process details: handled=%t scroll=%v->%v", res.Handled, before, p.scroll)
+	if !res.Handled {
+		t.Fatal("wheel over the assistant behind monitor process details was not consumed")
+	}
+	if scroll, _ := state.aiActiveScroll(); scroll == nil || !aiScrollEqual(scroll.Offset, offset) {
+		t.Fatalf("the assistant conversation scrolled behind process details: offset %v, want %v", scroll.Offset, offset)
 	}
 }
