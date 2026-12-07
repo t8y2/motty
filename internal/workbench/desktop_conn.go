@@ -680,26 +680,23 @@ func (conn *desktopConn) StreamCommand(context.Context, string, int, func([]byte
 const rdpCertificatesFile = "rdp_certificates"
 
 // gatewayFor is the SSH host a tunneled desktop goes through: the saved SSH host
-// with the same address and account, so its port, algorithms and jump route
-// apply, or else plain SSH on the default port. An RDP host has no SSH account of
-// its own, so the first saved SSH host with its address stands for it.
+// at its address, with the same account for VNC, so its port, algorithms and
+// jump route apply, or else plain SSH on the default port signing in as the
+// account the form names. An RDP record names the Windows account, which is the
+// SSH login of the same machine; this computer's account is never assumed.
 func (state *State) gatewayFor(host Host) Host {
 	if host.Protocol == protocolRDP {
-		// The account of an RDP host is the Windows one: the SSH account is the
-		// one saved for the same address, or the local account.
 		for _, saved := range state.hosts {
 			if saved.isSSH() && saved.Address == host.Address {
 				return saved
 			}
 		}
-		gateway := Host{Address: host.Address, Port: defaultPort}
-		gateway.finish()
-		return gateway
-	}
-	login := state.login(host)
-	for _, saved := range state.hosts {
-		if saved.isSSH() && saved.Address == host.Address && state.login(saved) == login {
-			return saved
+	} else {
+		login := state.login(host)
+		for _, saved := range state.hosts {
+			if saved.isSSH() && saved.Address == host.Address && state.login(saved) == login {
+				return saved
+			}
 		}
 	}
 	gateway := Host{Address: host.Address, User: host.User, Port: defaultPort}
