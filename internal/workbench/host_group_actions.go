@@ -192,7 +192,11 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	m := state.messages.HostGroupActions
 	var rows menuRows
 	if a.fromPanel {
-		rows.add(components.ContextMenuItem{ID: hitGroupSelectDescendants, Label: state.messages.HostsPanel.SelectDescendants})
+		rows.add(components.ContextMenuItem{
+			ID:       hitGroupSelectDescendants,
+			Label:    state.messages.HostsPanel.SelectDescendants,
+			Disabled: !state.hostsPanelGroupHasMatches(a.path),
+		})
 		rows.separate()
 	}
 	rows.add(components.ContextMenuItem{ID: hitGroupNewHost, Label: state.messages.NewHost, Icon: lucideIcons[iconPlus]})

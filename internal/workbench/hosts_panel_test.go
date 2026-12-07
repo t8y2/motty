@@ -162,6 +162,86 @@ func TestHostsPanelGroupSelectionIncludesCollapsedDescendantsAndRespectsNewFilte
 	}
 }
 
+func TestHostsPanelGroupSelectionRespectsActiveSearchAndProtocolFilters(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hosts = []Host{
+		{ID: 1, CatalogID: "a", Label: "alpha", Address: "alpha.invalid", Port: 22, User: "ops", Protocol: protocolSSH, Group: "prod"},
+		{ID: 2, CatalogID: "b", Label: "beta", Address: "beta.invalid", Port: 3389, User: "ops", Protocol: protocolRDP, Group: "prod"},
+		{ID: 3, CatalogID: "c", Label: "db-ssh", Address: "db-ssh.invalid", Port: 22, User: "ops", Protocol: protocolSSH, Group: "prod/db"},
+		{ID: 4, CatalogID: "d", Label: "db-rdp", Address: "db-rdp.invalid", Port: 3389, User: "ops", Protocol: protocolRDP, Group: "prod/db"},
+		{ID: 5, CatalogID: "e", Label: "gamma", Address: "gamma.invalid", Port: 22, User: "ops", Protocol: protocolSSH},
+	}
+	for index := range state.hosts {
+		state.hosts[index].finish()
+	}
+	state.hostGroups = append(state.hostGroups, hostGroup{Name: "empty", Explicit: true, Expanded: true})
+	state.refreshHostGroups()
+
+	// Pre-existing protocol filter with a collapsed subgroup: selects matching SSH descendants
+	// (subgroups first in panel tree order) and excludes filtered-out RDP hosts.
+	state.hostsPanel.kind = connectionSSH
+	state.rebuildHostsPanelRows()
+	if idx := state.hostGroupIndex("prod/db"); idx >= 0 {
+		state.toggleHostsPanelGroup(idx)
+		state.rebuildHostsPanelRows()
+	}
+	if _, visible := hostsPanelRowOf(state, "db-ssh"); visible {
+		t.Fatal("expected prod/db subgroup to be collapsed under active protocol filter")
+	}
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
+		t.Fatalf("group selection under SSH filter chose %v, want [3 1]", got)
+	}
+
+	// Pre-existing text search: selects only matching hosts in the group and excludes non-matching hosts.
+	state.hostsPanel.kind = connectionAll
+	state.hostsPanel.search.SetText("alpha")
+	state.rebuildHostsPanelRows()
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1}) {
+		t.Fatalf("group selection under text search chose %v, want [1]", got)
+	}
+
+	// Group selection on a collapsed group followed by a protocol filter change
+	// prunes non-matching protocols while preserving matching collapsed descendants.
+	state.hostsPanel.search.SetText("")
+	state.hostsPanel.kind = connectionAll
+	state.rebuildHostsPanelRows()
+	state.toggleHostGroup(state.hostGroupIndex("prod"))
+	state.toggleHostGroup(state.hostGroupIndex("prod/db"))
+	state.rebuildHostsPanelRows()
+	state.selectHostsPanelGroup("prod")
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 4, 1, 2}) {
+		t.Fatalf("unfiltered collapsed group selection chose %v, want [3 4 1 2]", got)
+	}
+	state.hostsPanel.kind = connectionSSH
+	state.hostsPanel.groups.setQuery("", connectionSSH)
+	state.hostsPanel.groups.folded = map[string]bool{"prod": true, "prod/db": true}
+	state.hostsPanel.rows = state.appendHostTreeRows(state.hostsPanel.rows[:0], []int{0, 2, 4}, &state.hostsPanel.groups, false, false, "", state.hostsPanel.groups.expanded)
+	state.pruneHostsPanelBatch()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
+		t.Fatalf("switching to SSH filter on collapsed group kept %v, want [3 1]", got)
+	}
+
+	// Explicit group with zero matching hosts disables SelectDescendants and clears batch selection.
+	if state.hostsPanelGroupHasMatches("empty") {
+		t.Fatal("empty explicit group unexpectedly reported matching hosts")
+	}
+	state.openHostGroupActions("empty", gfx.Point{X: 40, Y: 40})
+	state.groupActions.fromPanel = true
+	canvas, _ := paintAt(state, panelWide)
+	item, ok := menuHit(canvas, state, hitGroupSelectDescendants)
+	if !ok || !item.Disabled {
+		t.Fatalf("SelectDescendants on empty group: ok=%v disabled=%v, want present and disabled", ok, item.Disabled)
+	}
+	state.selectHostsPanelGroup("empty")
+	if len(state.hostsPanel.batch.ids) != 0 || state.hostsPanel.batch.includesHidden {
+		t.Fatalf("selecting empty group left batch=%+v, want empty", state.hostsPanel.batch)
+	}
+}
+
 func TestHostsPanelBatchActionsUseOnlyTheSidebarSelection(t *testing.T) {
 	state := hostsPanelFixture(t)
 	state.hostSelections = []uint32{3}
