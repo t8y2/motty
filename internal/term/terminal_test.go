@@ -145,6 +145,40 @@ func TestEraseDisplayDoesNotKeepTheBlankRowsBelowTheContent(t *testing.T) {
 	}
 }
 
+func TestRepeatedEraseDisplayDoesNotGrowScrollbackWithRefreshFrames(t *testing.T) {
+	term := New(12, 4, 100)
+	feed(term, "before\r\n")
+
+	feed(term, "\x1b[H\x1b[2J")
+	history := term.Scrollback()
+	feed(term, "\x1b[Hframe one")
+	feed(term, "\x1b[H\x1b[2J")
+	feed(term, "\x1b[Hframe two")
+	feed(term, "\x1b[H\x1b[2J")
+
+	if got := term.Scrollback(); got != history {
+		t.Fatalf("scrollback = %d after repeated refresh clears, want %d", got, history)
+	}
+	expectText(t, term, "")
+}
+
+func TestCommandStartAllowsANewMainScreenClearInScrollback(t *testing.T) {
+	term := New(12, 4, 100)
+	term.SetPromptToken("t")
+	feed(term, "before\r\n\x1b]133;C;motty=t\x07")
+
+	feed(term, "\x1b[H\x1b[2Jframe")
+	feed(term, "\x1b[H\x1b[2J")
+	historyAfterRefresh := term.Scrollback()
+
+	feed(term, "\x1b]133;C;motty=t\x07")
+	feed(term, "\x1b[Hnew frame")
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got <= historyAfterRefresh {
+		t.Fatalf("scrollback = %d after a new command clear, want more than %d", got, historyAfterRefresh)
+	}
+}
+
 func TestEraseDisplayOnTheAlternateScreenLeavesTheScrollbackAlone(t *testing.T) {
 	term := New(10, 4, 100)
 	feed(term, "one\r\ntwo\r\nthree\r\nfour\r\nfive")

@@ -616,6 +616,9 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
 						}
 						addButton(hitConnClose, m.ConnClose, components.ButtonOutline)
+						if session.host.Protocol == protocolADB {
+							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonOutline)
+						}
 						if failed && canForgetServerIdentity(session) {
 							addButton(hitConnForget, m.HostKeyForget, components.ButtonOutline)
 						}
@@ -888,6 +891,11 @@ func (state *State) declareRestoredSessionBody(c ui.C, session *Session, area gf
 				addButton(hitConnClose, messages.ConnClose, components.ButtonOutline)
 				ui.Kbd(c, closeHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
 			})
+			if session.host.Protocol == protocolADB {
+				ui.Column(c).Items(ui.Center).Children(func() {
+					addButton(hitConnMirror, messages.Tools.ADBMirror, components.ButtonOutline)
+				})
+			}
 			ui.Column(c).Items(ui.Center).Children(func() {
 				addButton(hitConnRetry, messages.SessionReconnect, components.ButtonDefault)
 				ui.Kbd(c, connectHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
@@ -938,6 +946,10 @@ func (state *State) clickConnection(id gfx.ID) {
 	case hitConnClose:
 		state.closeSession(session.ID)
 		state.leaveClosedTerminalOnly()
+	case hitConnMirror:
+		if session.host.Protocol == protocolADB {
+			state.launchADBMirror(session.host)
+		}
 	case hitConnRetry:
 		if state.canReconnect(session) {
 			state.reconnect(session)

@@ -88,9 +88,9 @@ func (state *State) startupSummary() string {
 }
 
 // startupHostsSettingVisible is the select's guard: the chooser only lives on
-// the connection page, and a search draws the page itself, not the selects.
+// the connection page.
 func (state *State) startupHostsSettingVisible() bool {
-	return state.activeSection == sectionSettings && state.settingsCategory == settingsConnection && !state.settingsSearching()
+	return state.activeSection == sectionSettings && state.settingsCategory == settingsConnection
 }
 
 // paintStartupSettings declares the launch rows: the feature switch, the select

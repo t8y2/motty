@@ -180,6 +180,7 @@ func (state *State) paintsHostsPage() bool {
 
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer state.syncShortcutCapture()
 	if state.setMenuBar != nil && canvas.WindowActive() {
 		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
 	}
@@ -226,7 +227,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.reconcileDragHosts()
 	state.devBeginPaint()
 	state.fileManagerRect = gfx.Rect{}
-	if state.activeSection != sectionSettings || state.settingsCategory != settingsTerminal || state.settingsSearching() {
+	if state.activeSection != sectionSettings || state.settingsCategory != settingsTerminal {
 		state.localShellMenu.open = false
 	}
 	if state.tabInlineActive() {
@@ -442,6 +443,16 @@ func (state *State) fileManagerPixelBounds(size gfx.Size) gfx.Rect {
 	}
 }
 
+// sectionCardLeft is the width to the left of the section card inside the
+// toolbar dock reserve: the navigation rail when shown, or the outer card
+// margin when the rail is hidden.
+func (state *State) sectionCardLeft() float32 {
+	if rail := state.navigationRailWidth(); rail > 0 {
+		return rail
+	}
+	return sectionCardMargin
+}
+
 // sectionCardBottom is the margin under the section card.
 func (state *State) sectionCardBottom() float32 {
 	if state.chrome.shellCardBottom > 0 {
@@ -638,10 +649,21 @@ func (state *State) windowPage() *ui.Page {
 	if chrome.windowPage == nil {
 		chrome.windowPage = ui.NewPage(ui.PageConfig{
 			Tree: &tree, Root: shellPageRoot, Theme: &state.theme, EditMenu: &state.editMenu, View: state.declareWorkbenchPage,
+			OnRetry:       state.retryWindowPage,
 			ScrollbarSize: catalogBarGutter, Styles: &ui.Styles{Switch: state.switchLook},
 		})
 	}
 	return chrome.windowPage
+}
+
+// retryWindowPage resets per-paint scratch that the shell mutates during a
+// declaration pass before Viva rewinds and declares the page again (for
+// example when a virtualized List measures off-screen rows at new heights).
+func (state *State) retryWindowPage() {
+	state.chrome.workspaceSlot, state.chrome.lockup = ui.Box{}, ui.Box{}
+	state.ai.panel.targetBounds = gfx.Rect{}
+	state.aiPanelBeginPaint()
+	state.beginMenus()
 }
 
 // windowRendererConfig applies the device's choice when Viva creates a renderer.
@@ -677,6 +699,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	// event reaches goes on to the page as before.
 	config.OnScroll = state.scrollWindow
 	config.OnActivate = func() {
+		// A locked window the user came back to asks for the system
+		// verification now, before anything else the activation refreshes.
+		state.appLockWindowActivated()
 		// The native menu bar is shared by all windows. Even an unchanged
 		// menu must install this window's actions when it regains focus.
 		state.menuBarInactive = false
@@ -695,6 +720,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
 		state.discardBlurredStartupText(gfx.ID{})
@@ -802,6 +828,13 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
+	// An open file dialog owns the wheel over its backdrop. Its own List is a
+	// page control, and nothing behind the dialog may scroll under it.
+	if state.sftpFileDialogOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	panel := &state.ai.panel
 	if panel.rect.Width > 0 && pointInRect(event.X, event.Y, panel.rect) && state.aiBackgroundScrollBlocked() {
 		return gfx.EventResult{Handled: true}
@@ -898,7 +931,7 @@ func (state *State) declareShell(c ui.C) {
 			if state.navigationRailShown() {
 				state.declareNavigation(c)
 			} else {
-				cardLeft = chrome.shellCardRight
+				cardLeft = sectionCardMargin
 			}
 			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
 				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
@@ -3835,7 +3868,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
 	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && !wsl
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && !wsl
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -3849,7 +3882,7 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
-	form.authBox, form.portsBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}
+	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
 	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
@@ -4084,6 +4117,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.portsBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.portsBox, hitDialogPortsTrigger)
 	}
+	if form.adbBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.adbBox, hitDialogADBDevices)
+	}
 	if form.baudBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.baudBox, hitDialogBaud)
 	}
@@ -4103,7 +4139,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// as the hand-painted endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWSL
 	vncHost := protocol == protocolVNC || protocol == protocolRDP
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
@@ -4429,6 +4465,9 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 		}
 		if protocol.isDesktop() {
 			return icons.Monitor
+		}
+		if protocol == protocolADB {
+			return icons.Smartphone
 		}
 		return icons.Server
 	}

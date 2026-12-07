@@ -667,7 +667,7 @@ func (state *State) hostCardConnection(host Host) string {
 	switch {
 	case host.target == "":
 		return state.hostSubtitle(host)
-	case host.Protocol == protocolSerial, host.Protocol == protocolVNC:
+	case host.Protocol == protocolSerial, host.Protocol == protocolVNC, host.Protocol == protocolADB:
 		return host.target
 	case host.Protocol == protocolRDP:
 		if host.User == "" {

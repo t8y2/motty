@@ -195,9 +195,20 @@ type Status struct {
 	Endpoint Endpoint
 	// EndpointRole distinguishes the final target from its jump hosts.
 	EndpointRole EndpointRole
-	// Attempt counts password prompts, starting at 1. Above 1 the previous
-	// password was refused.
+	// Attempt counts authentication attempts, starting at 1. Above 1 the
+	// previous attempt was refused.
 	Attempt int
+	// Round counts prompt rounds within the current authentication attempt,
+	// starting at 1. Plain password authentication has one round; a single
+	// keyboard-interactive exchange may ask several (for example, a forced
+	// password change).
+	Round int
+	// Prompt numbers the questions this connection publishes, from the first
+	// it ever asked. A reader that has answered one prompt needs this number
+	// to recognize the next: a server may accept one method as a partial
+	// success and then ask its second factor through another, whose attempt
+	// and round both start again at 1. It names the question Phase asks.
+	Prompt uint64
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -364,6 +375,13 @@ type Config struct {
 // session: by the owner's choice, or because that session is a device CLI.
 func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
+// interactiveOnlySession reports whether auxiliary exec channels must be
+// withheld on this connection, either by configuration or because the server's
+// banner identifies a device CLI or single-channel bastion.
+func (conn *Conn) interactiveOnlySession() bool {
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+}
+
 // Conn is one SSH connection. Methods are safe for concurrent use.
 type Conn struct {
 	config Config
@@ -379,7 +397,10 @@ type Conn struct {
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
 	// attempts counts password prompts across authentication methods.
-	attempts   int
+	attempts int
+	// prompts counts every question this connection published, so a prompt
+	// can be told from the one before it even when both look the same.
+	prompts    uint64
 	lastMethod string
 	closers    []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
@@ -686,8 +707,10 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	open := &prompt{phase: phase, reply: make(chan reply, 1)}
 	conn.mu.Lock()
 	conn.pending = open
+	conn.prompts++
 	conn.status.Version++
 	conn.status.Phase = phase
+	conn.status.Prompt = conn.prompts
 	conn.status.Questions = nil
 	if fill != nil {
 		fill(&conn.status)
@@ -957,6 +980,7 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.status.Endpoint = endpoint
 	conn.status.EndpointRole = role
 	conn.status.Attempt = 0
+	conn.status.Round = 0
 	conn.status.Questions = nil
 	conn.status.IdentityPath = ""
 	conn.status.HostKey = HostKeyInfo{}
@@ -1007,10 +1031,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		socket.Close()
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
+	auth, interactive := conn.authMethods(endpoint.Host, authentication)
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
-		Auth:   conn.authMethods(endpoint.Host, authentication),
+		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			return conn.verifyHostKey(known, hostname, remote, key)
 		},
@@ -1022,8 +1047,15 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey {
-		clientConfig.AuthCallback = requirePublicKey
+	if authentication.RequirePublicKey || interactive != nil {
+		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if authentication.RequirePublicKey {
+				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+					return method, err
+				}
+			}
+			return interactive.next(authCtx)
+		}
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is

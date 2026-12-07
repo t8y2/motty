@@ -17,7 +17,7 @@ permissions:
 # reverse) without any change on the Motty side. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 8d1a895eca6596bd95e785df080add9b14310820
+  VIVA_REF: 315b76a7aae4cb3c5703c2c3c2dd817c86aa0b35
 
 # A superseded pull-request run is cancelled: the newer push contains everything
 # the older one would have tested, and leaving the older run in place makes the
@@ -383,7 +383,7 @@ jobs:
       - name: Test the Windows Pi launcher resolution
         if: matrix.shard == 0
         working-directory: motty
-        run: go test ./internal/ai/cli -run 'TestPi' -count=1
+        run: go test ./internal/ai/cli -run 'Test(Pi|ClaudeNPMShim)' -count=1
       - name: Test the Windows local terminal's ConPTY and portable update
         if: matrix.shard == 0
         shell: bash

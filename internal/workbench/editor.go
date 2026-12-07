@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"motty/internal/adb"
 	"motty/internal/desktop"
 	"strconv"
 	"strings"
@@ -124,7 +126,9 @@ type hostEditor struct {
 	agentAccess        bool
 	agentAccessChanged bool
 	// noHistory is the host's "Don't record commands" switch.
-	noHistory          bool
+	noHistory bool
+	// autoRecord is the host's "Auto-start recording" switch.
+	autoRecord         bool
 	loginFailurePolicy loginFailurePolicy
 	// proxy is nil to inherit the global proxy, ProxyNone to force a direct
 	// connection, or a dedicated proxy. proxyProfile names a saved proxy profile
@@ -167,6 +171,7 @@ type hostEditor struct {
 	// when fullscreen, Standard RDP Security, TLS without NLA, raw NTLM tokens
 	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
 	// server needs.
+	reconnectOnResize                                                                                                               bool
 	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
 	// colorDepth, desktopEncoding and effects are a desktop host's quality
 	// choices: the bits per pixel (zero is 32), the VNC encoding listed first,
@@ -182,6 +187,14 @@ type hostEditor struct {
 	desktopScale desktopScale
 	// ports are the serial ports found when the picker was last opened.
 	ports []serial.Port
+	// adbDevices is the last explicit adb discovery result. Discovery is
+	// cancelled when this dialog is reset or loaded for another host.
+	adbDevices        []adb.Device
+	adbScanning       bool
+	adbScanCancel     context.CancelFunc
+	adbScanGeneration uint64
+	// autoMirror opens scrcpy when this ADB host connects.
+	autoMirror bool
 }
 
 type hostField uint8
@@ -321,6 +334,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
+		if editor.protocol == protocolADB {
+			return messages.Tools.ADBInvalid
+		}
 		return messages.ErrAddressRequired
 	}
 	if editor.protocol == protocolWSL {
@@ -338,6 +354,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if !validSingleLineCommand(editor.wslCommand.String()) {
 			editor.advancedOpen = true
 			return messages.SettingsLocalStartupInvalid
+		}
+	} else if editor.protocol == protocolADB {
+		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
+			return messages.Tools.ADBInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -452,9 +472,20 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 // picker that reloads them when it opens. A test replaces it.
 var serialPorts = serial.Ports
 
+func (editor *hostEditor) cancelADBScan() {
+	editor.adbScanGeneration++
+	if editor.adbScanCancel != nil {
+		editor.adbScanCancel()
+	}
+	editor.adbScanCancel = nil
+	editor.adbScanning = false
+	editor.adbDevices = nil
+}
+
 func (editor *hostEditor) load(host Host) {
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
+	editor.cancelADBScan()
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -492,15 +523,17 @@ func (editor *hostEditor) load(host Host) {
 	editor.sshOptions = host.SSHOptions.Clone()
 	editor.identitiesOnly = host.IdentitiesOnly
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
 	editor.interactiveOnly = host.InteractiveOnly
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
+	editor.autoRecord = host.AutoRecord
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -524,6 +557,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.enterCRLF = host.EnterCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
+	editor.reconnectOnResize = host.Protocol == protocolRDP && host.ReconnectOnResize
 	editor.console = host.Protocol == protocolRDP && host.Console
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
@@ -570,7 +604,7 @@ func (editor *hostEditor) loadWSL(host Host) {
 	editor.wslUser.Insert(host.User)
 	editor.wslDirectory.Insert(host.WSLDirectory)
 	editor.wslCommand.Insert(host.LoginCommand)
-	editor.advancedOpen = host.WSLDirectory != "" || host.LoginCommand != "" || host.WSLNoGUI || host.NoHistory
+	editor.advancedOpen = host.WSLDirectory != "" || host.LoginCommand != "" || host.WSLNoGUI || host.NoHistory || host.AutoRecord
 }
 
 // host builds the host the form currently describes.
@@ -600,7 +634,7 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.User = strings.TrimSpace(editor.wslUser.String())
 		}
 		host.WSLDirectory, host.WSLNoGUI = editor.wslDirectory.String(), editor.wslNoGUI
-		host.LoginCommand, host.NoHistory = strings.TrimSpace(editor.wslCommand.String()), editor.noHistory
+		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.wslCommand.String()), editor.noHistory, editor.autoRecord
 	} else if editor.protocol == protocolSerial {
 		host.Line, _ = serial.ParseLine(editor.value(fieldPort), editor.flow)
 	} else {
@@ -617,6 +651,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
 	if editor.protocol == protocolRDP {
+		host.ReconnectOnResize = editor.reconnectOnResize
 		host.Console = editor.console
 		host.NoAudio = editor.noAudio
 		host.Microphone = editor.microphone
@@ -654,6 +689,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.InteractiveOnly = editor.interactiveOnly
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
+		host.AutoRecord = editor.autoRecord
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy
 		host.LoginPrompt = ""
@@ -672,7 +708,10 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.Algo = &hostAlgo{mode: algoCustom, list: editor.value(fieldAlgorithms)}
 		}
 	}
-	if editor.protocol != protocolSerial && !host.isWSL() {
+	if editor.protocol == protocolADB {
+		host.AutoMirror = editor.autoMirror
+	}
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -699,6 +738,7 @@ func (editor *hostEditor) host(id uint32) Host {
 
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
+	editor.cancelADBScan()
 	editor.loadWSL(Host{})
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
@@ -730,7 +770,8 @@ func (editor *hostEditor) reset() {
 	editor.sshOptions = nil
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
-	editor.forwardX11, editor.agentForward, editor.noHistory, editor.transfer = false, false, false, transferAuto
+	editor.autoMirror = false
+	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false
 	editor.agentAccessChanged = false
@@ -743,6 +784,7 @@ func (editor *hostEditor) reset() {
 	editor.backspace = backspaceDEL
 	editor.enterCRLF = false
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
+	editor.reconnectOnResize = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
@@ -752,6 +794,9 @@ func (editor *hostEditor) reset() {
 func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
+	}
+	if protocol == protocolADB {
+		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
 }

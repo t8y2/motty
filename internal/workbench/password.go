@@ -63,15 +63,31 @@ func (state *State) preparePassword(session *Session) {
 	passwordIndex := basePasswordInputIndex(questions, totpName)
 	state.passwordBaseIndex = passwordIndex
 	state.updatePasswordCanSave(session)
+	if session.round > 1 {
+		// The server accepted the earlier round and moved on, so an autofilled
+		// password from round 1 was not refused and must not be forgotten if a
+		// later round in the exchange fails.
+		session.filledSecret = ""
+	}
+	if session.round > 1 && session.passwordSaveChoice &&
+		session.passwordSaveEndpoint == session.endpoint &&
+		session.passwordSaveRole == session.role &&
+		session.passwordSaveAttempt == session.attempt {
+		if state.secrets.canSave {
+			state.secrets.save = true
+		}
+	} else {
+		session.passwordSaveChoice = false
+	}
 	switch {
-	case session.attempt > 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "":
+	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "":
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry
 		if state.forgetRefusedSecret(session, state.passwordName(session)) {
 			state.passwordError = state.messages.PasswordSavedRefused
 		}
-	case session.attempt > 1 && passwordIndex >= 0:
+	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:
 		// A round that only asks for a later factor keeps the dialog quiet: the
 		// server moved on, and the password was not what it refused.
 		state.passwordError = state.messages.PasswordRetryFactor
@@ -173,7 +189,7 @@ func otpQuestionIndex(questions []sshconn.Question) int {
 // would be spent if the dialog was dismissed. A single question keeps the
 // existing autofill path, which may answer and submit on its own.
 func (state *State) prefillPasswordAnswers(session *Session, passwordName string) {
-	if len(state.passwordQuestions) < 2 || session.attempt > 1 {
+	if len(state.passwordQuestions) < 2 || session.attempt > 1 || session.round > 1 {
 		return
 	}
 	vaultFile := state.secrets.vault
@@ -265,6 +281,10 @@ func (state *State) submitPassword() {
 	}
 	session.conn.SubmitAnswers(answers)
 	if passwordIndex >= 0 && passwordIndex < len(answers) {
+		session.passwordSaveChoice = state.secrets.canSave && state.secrets.save && !usingCredential
+		session.passwordSaveEndpoint = session.endpoint
+		session.passwordSaveRole = session.role
+		session.passwordSaveAttempt = session.attempt
 		if usingCredential {
 			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
 		} else {

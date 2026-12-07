@@ -627,19 +627,58 @@ func TestDeleteHostsConfirmsAndPersists(t *testing.T) {
 	}
 }
 
+// A jump route joins two catalog hosts: deleting either end takes the route
+// with it, instead of leaving the host undeletable.
+func TestDeletingAHostRemovesTheJumpRoutesItJoins(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		delete int
+	}{
+		{name: "target", delete: 0},
+		{name: "jump", delete: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testOptions(t)
+			state := newTestState(t, options)
+			route := proxyRecord{ID: 9, TargetID: state.hosts[0].ID, JumpID: state.hosts[1].ID}
+			state.proxies = []proxyRecord{route}
+			state.selectedProxyID = route.ID
+			state.selectedBastionJumpID = route.JumpID
+			state.proxyChecked = map[uint32]bool{route.ID: true}
+			doomed := state.hosts[tc.delete]
+
+			state.Click(hitHostCheckList.At(int(doomed.ID)))
+			clickHostAction(state, hitDeleteHost)
+			if state.modal != modalDeleteHost {
+				t.Fatalf("delete modal = %d", state.modal)
+			}
+			if want := fmt.Sprintf(state.messages.DeleteHostRoutesFmt, 1, 1); state.hostDialogText != want {
+				t.Fatalf("confirmation = %q, want %q", state.hostDialogText, want)
+			}
+			result := state.Key(gfx.KeyEvent{Target: hitHostDeleteConfirm, Key: gfx.KeyEnter})
+			if !result.Handled || state.modal != modalNone || len(state.hosts) != 2 {
+				t.Fatalf("delete result=%+v hosts=%+v modal=%d", result, state.hosts, state.modal)
+			}
+			if len(state.proxies) != 0 {
+				t.Fatalf("routes survived the host deletion: %+v", state.proxies)
+			}
+			if state.selectedProxyID != 0 || state.selectedBastionJumpID != 0 || state.proxyChecked[route.ID] {
+				t.Fatalf("route state survived: selected=%d hub=%d checked=%v",
+					state.selectedProxyID, state.selectedBastionJumpID, state.proxyChecked)
+			}
+			if restarted := newTestState(t, options); len(restarted.proxies) != 0 {
+				t.Fatalf("routes survived a restart: %+v", restarted.proxies)
+			}
+		})
+	}
+}
+
 func TestDeleteHostRejectsEveryReferenceKind(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(*State, Host)
 		want  func(*State) string
 	}{
-		{
-			name: "proxy",
-			setup: func(state *State, host Host) {
-				state.proxies = append(state.proxies, proxyRecord{ID: 1, TargetID: host.ID, JumpID: state.hosts[1].ID})
-			},
-			want: func(state *State) string { return state.messages.HostDeleteBlockedProxyFmt },
-		},
 		{
 			name: "forward",
 			setup: func(state *State, host Host) {

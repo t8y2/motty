@@ -629,6 +629,16 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 	if !state.aiPanelVisible() || !panel.declared {
 		return
 	}
+	if panel.resizeAnchor > 0 && panel.messageScroll != nil && !panel.history {
+		anchor := panel.resizeAnchor - 1
+		first, last := panel.messageList.Visible()
+		if anchor >= first && anchor <= last {
+			target := panel.messageList.RowOffset(anchor) + panel.resizeAnchorFrac*panel.messageList.RowHeightAt(anchor)
+			panel.messageScroll.ScrollTo(max(target, 0))
+			panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+			canvas.RequestFrame()
+		}
+	}
 	switch panel.mode {
 	case aiPanelDrawer:
 		// A zero drawer scope does not take focus when it opens; ask for the
@@ -1021,6 +1031,7 @@ type aiPaintedHistoryRow struct {
 func (state *State) declareAIMessages(c ui.C) {
 	ai, panel := &state.ai, &state.ai.panel
 	m := state.messages.AIPanel
+	prevRowWidth := panel.rowWidth
 	panel.rowWidth = panel.rect.Width - 2*aiPad
 	panel.statusLabel = ""
 	if canvas := c.Canvas(); canvas != nil {
@@ -1051,6 +1062,52 @@ func (state *State) declareAIMessages(c ui.C) {
 	if panel.statusLabel != "" {
 		count++
 	}
+	if widthDelta := panel.rowWidth - prevRowWidth; prevRowWidth > 0 && panel.rowWidth > 0 && (widthDelta > 0.5 || widthDelta < -0.5) && count > 0 {
+		// Stale row heights measured at the previous width skew the list's total
+		// height and anchor calculations; clear them while preserving the reader's
+		// place (the live end when following, or the visible row and intra-row
+		// progress when scrolled up).
+		if panel.scrollToEnd || (panel.messageList.AtEnd() && !panel.followSuppressed) {
+			panel.messageList = ui.ListState{}
+			panel.messageList.ScrollToEnd()
+			panel.scrollToEnd = true
+			panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		} else if !panel.restoreMessage {
+			anchor, frac := -1, float32(0)
+			if panel.resizeAnchor > 0 && panel.resizeAnchor-1 < count {
+				anchor, frac = panel.resizeAnchor-1, panel.resizeAnchorFrac
+			} else {
+				first, last := panel.messageList.Visible()
+				if first <= last && first >= 0 {
+					anchor = first
+					for i := first; i <= last && i < count; i++ {
+						if panel.messageList.RowOffset(i)+panel.messageList.RowHeightAt(i) > panel.messageOffset+0.5 {
+							anchor = i
+							break
+						}
+					}
+					if anchor >= 0 && anchor < count {
+						rowTop := panel.messageList.RowOffset(anchor)
+						rowHeight := panel.messageList.RowHeightAt(anchor)
+						if into := panel.messageOffset - rowTop; into > 0 && rowHeight > 0 {
+							frac = min(into/rowHeight, 1)
+						}
+					}
+				}
+			}
+			panel.messageList = ui.ListState{}
+			if anchor >= 0 && anchor < count {
+				panel.messageList.ScrollTo(anchor, ui.ListStart)
+				if frac > 0 {
+					panel.resizeAnchor, panel.resizeAnchorFrac = anchor+1, frac
+				} else {
+					panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+				}
+			} else {
+				panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+			}
+		}
+	}
 	list := ui.List(c, &panel.messageList, count, panel.messageRow).Fill().Label(m.ListLabel)
 	scroll := list.ScrollState()
 	switch {
@@ -1058,6 +1115,7 @@ func (state *State) declareAIMessages(c ui.C) {
 		scroll.ScrollToEnd()
 		list.Follow(true)
 		panel.scrollToEnd, panel.followSuppressed, panel.restoreMessage = false, false, false
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	case panel.restoreMessage:
 		// The history replaced the conversation and the List lost its state; put
 		// the reader back where they were and hold the follow off until they
@@ -1065,6 +1123,7 @@ func (state *State) declareAIMessages(c ui.C) {
 		list.Follow(false)
 		scroll.ScrollTo(panel.restoreOffset)
 		panel.restoreMessage, panel.followSuppressed = false, true
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	case panel.followSuppressed || scroll.Dragging():
 		list.Follow(false)
 	default:
@@ -1173,6 +1232,7 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 	scroll := panel.messageScroll
 	if scroll != nil {
 		panel.maxScroll = scroll.Max()
+		panel.messageOffset = scroll.Offset
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
 		}

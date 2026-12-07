@@ -434,6 +434,8 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 	switch id {
 	case hitSFTPDetach:
 		return session.hasServer()
+	case hitADBMirror:
+		return session.host.Protocol == protocolADB
 	case hitSFTPOpen, hitConnExport, hitTerminalRecordingExport, hitTerminalRecord,
 		hitTerminalSaveOutput, hitTerminalEncoding, hitContainerToolsOpen, hitProcessToolsOpen, hitPaneSplitVertical, hitPaneSplitHorizontal,
 		hitTerminalSnippets:

@@ -112,7 +112,7 @@ func (v *terminalFindSettingsUI) close() {
 
 func (state *State) findSettingsOnPage() bool {
 	return state.modal == modalNone && state.activeSection == sectionSettings &&
-		state.settingsCategory == settingsTerminal && !state.settingsSearching()
+		state.settingsCategory == settingsTerminal
 }
 
 func (state *State) findSettingsOnBar() bool {

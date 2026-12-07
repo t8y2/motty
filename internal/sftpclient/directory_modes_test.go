@@ -105,9 +105,9 @@ func TestFolderCopyCarriesEveryDirectoryMode(t *testing.T) {
 	requireContent(t, filepath.Join(downloaded, "bin", "run.sh"), "#!/bin/sh\n")
 }
 
-// A copy made earlier leaves the destination folders at the source mode. A
-// later copy into that tree still has to be able to write, and the folders take
-// the source mode again once it is done.
+// A copy made earlier leaves the destination folders read-only. A later copy
+// into that tree still has to be able to write, and the folders take their own
+// previous mode back once it is done, not the source's.
 func TestFolderUploadMergesIntoAReadOnlyDestination(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no Unix permission bits")
@@ -127,8 +127,190 @@ func TestFolderUploadMergesIntoAReadOnlyDestination(t *testing.T) {
 	}
 	restoreModeAfter(t, filepath.Join(destination, "sub"))
 	requireContent(t, filepath.Join(destination, "sub", "run.sh"), "version two\n")
-	requireMode(t, filepath.Join(destination, "sub"), 0o700)
-	requireMode(t, filepath.Join(destination, "sub", "run.sh"), 0o750)
+	requireMode(t, filepath.Join(destination, "sub"), 0o500)
+	requireMode(t, filepath.Join(destination, "sub", "run.sh"), 0o640)
+}
+
+// Uploading over an existing tree must not take the source's permissions away
+// from what is already there: a deployed folder and file keep the modes their
+// owner gave them, while entries the upload creates take the source mode.
+func TestFolderUploadKeepsExistingDestinationModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
+	worker, remoteRoot := newProtocolWorker(t)
+	sourceRoot := filepath.Join(t.TempDir(), "tree")
+	writeModeFile(t, filepath.Join(sourceRoot, "existing.txt"), "version two\n", 0o750)
+	writeModeFile(t, filepath.Join(sourceRoot, "added.txt"), "added\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "newdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "sub"), 0o700)
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "newdir"), 0o710)
+	chmodAfterWriting(t, sourceRoot, 0o750)
+
+	destination := filepath.Join(remoteRoot, "tree")
+	writeModeFile(t, filepath.Join(destination, "existing.txt"), "version one\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(destination, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(destination, "sub"), 0o705)
+	chmodAfterWriting(t, destination, 0o775)
+
+	id, queued := worker.QueueUpload(sourceRoot, "tree", true, ExistingReplace)
+	if result := queueResult(t, id, queued, worker); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	restoreModeAfter(t, filepath.Join(destination, "sub"))
+	requireContent(t, filepath.Join(destination, "existing.txt"), "version two\n")
+	requireMode(t, destination, 0o775)
+	requireMode(t, filepath.Join(destination, "existing.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "sub"), 0o705)
+	requireMode(t, filepath.Join(destination, "added.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "newdir"), 0o710)
+}
+
+// Downloading over an existing tree follows the same rule as uploading: the
+// destination keeps its own modes, and only entries the download creates take
+// the source mode.
+func TestFolderDownloadKeepsExistingLocalModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
+	worker, remoteRoot := newProtocolWorker(t)
+	sourceRoot := filepath.Join(remoteRoot, "tree")
+	writeModeFile(t, filepath.Join(sourceRoot, "existing.txt"), "version two\n", 0o750)
+	writeModeFile(t, filepath.Join(sourceRoot, "added.txt"), "added\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "newdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "sub"), 0o700)
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "newdir"), 0o710)
+	chmodAfterWriting(t, sourceRoot, 0o750)
+
+	destination := filepath.Join(t.TempDir(), "tree")
+	writeModeFile(t, filepath.Join(destination, "existing.txt"), "version one\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(destination, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(destination, "sub"), 0o705)
+	chmodAfterWriting(t, destination, 0o775)
+
+	id, queued := worker.QueueDownload("tree", destination, true, ExistingReplace)
+	if result := queueResult(t, id, queued, worker); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	restoreModeAfter(t, filepath.Join(destination, "sub"))
+	requireContent(t, filepath.Join(destination, "existing.txt"), "version two\n")
+	requireMode(t, destination, 0o775)
+	requireMode(t, filepath.Join(destination, "existing.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "sub"), 0o705)
+	requireMode(t, filepath.Join(destination, "added.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "newdir"), 0o710)
+}
+
+// A server-to-server copy leaves an existing destination tree's permissions
+// alone as well, and gives only newly created entries the source mode.
+func TestRemoteCopyKeepsExistingDestinationModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
+	sourceRoot := t.TempDir()
+	writeModeFile(t, filepath.Join(sourceRoot, "tree", "existing.txt"), "version two\n", 0o750)
+	writeModeFile(t, filepath.Join(sourceRoot, "tree", "added.txt"), "added\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "tree", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "tree", "newdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "tree", "sub"), 0o700)
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "tree", "newdir"), 0o710)
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "tree"), 0o750)
+
+	worker, destinationRoot := newProtocolWorker(t)
+	destination := filepath.Join(destinationRoot, "tree")
+	writeModeFile(t, filepath.Join(destination, "existing.txt"), "version one\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(destination, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(destination, "sub"), 0o705)
+	chmodAfterWriting(t, destination, 0o775)
+
+	id, queued := worker.QueueRemoteCopy(RemoteCopyRequest{
+		Source:      remoteSourceFor(sourceRoot),
+		SourceRoot:  "tree",
+		Sources:     []string{"tree"},
+		Destination: ".",
+		Recursive:   true,
+		Policy:      ExistingReplace,
+	})
+	if !queued {
+		t.Fatal("remote copy was not queued")
+	}
+	result := waitTransferResult(t, worker)
+	if result.TransferID != id || result.Err != nil {
+		t.Fatalf("remote copy result = %+v", result)
+	}
+	restoreModeAfter(t, filepath.Join(destination, "sub"))
+	requireContent(t, filepath.Join(destination, "existing.txt"), "version two\n")
+	requireMode(t, destination, 0o775)
+	requireMode(t, filepath.Join(destination, "existing.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "sub"), 0o705)
+	requireMode(t, filepath.Join(destination, "added.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "newdir"), 0o710)
+}
+
+// The SCP fallback carries modes in the protocol, so it restores the modes of
+// entries that already existed after the sink applied the source's.
+func TestSCPUploadKeepsExistingDestinationModes(t *testing.T) {
+	requireLocalSCP(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
+	sourceRoot := filepath.Join(t.TempDir(), "tree")
+	writeModeFile(t, filepath.Join(sourceRoot, "existing.txt"), "version two\n", 0o750)
+	writeModeFile(t, filepath.Join(sourceRoot, "added.txt"), "added\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "newdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "sub"), 0o700)
+	chmodAfterWriting(t, filepath.Join(sourceRoot, "newdir"), 0o710)
+	chmodAfterWriting(t, sourceRoot, 0o750)
+
+	destination := filepath.Join(t.TempDir(), "tree")
+	writeModeFile(t, filepath.Join(destination, "existing.txt"), "version one\n", 0o640)
+	if err := os.MkdirAll(filepath.Join(destination, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAfterWriting(t, filepath.Join(destination, "sub"), 0o705)
+	chmodAfterWriting(t, destination, 0o775)
+
+	remote := NewSCP(func(command string) (scpclient.Channel, error) {
+		return localEditCommand(t, command)
+	})
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+	id, queued := worker.QueueUpload(sourceRoot, destination, true, ExistingReplace)
+	if result := queueResult(t, id, queued, worker); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	restoreModeAfter(t, filepath.Join(destination, "sub"))
+	requireContent(t, filepath.Join(destination, "existing.txt"), "version two\n")
+	requireMode(t, destination, 0o775)
+	requireMode(t, filepath.Join(destination, "existing.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "sub"), 0o705)
+	requireMode(t, filepath.Join(destination, "added.txt"), 0o640)
+	requireMode(t, filepath.Join(destination, "newdir"), 0o710)
 }
 
 // Server-to-server copies write into a destination of their own, so they carry

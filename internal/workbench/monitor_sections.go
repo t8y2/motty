@@ -182,6 +182,10 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 	h := float32(8)
 	switch p.page {
 	case 0:
+		if p.device {
+			h += monitorTileHeight + monitorGap + 142
+			break
+		}
 		h += monitorTileHeight + monitorLowerTileHeight + monitorGap*3 + monitorHostSummaryHeight + monitorCoresBlock(p) + monitorDisksHeight(p)
 	case 1:
 		h += monitorTileHeight + monitorGap + monitorCoresBlock(p) + monitorMemoryHeight(p) + monitorGap
@@ -719,6 +723,15 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 	x, y, w := b.X+monitorInset, b.Y+8, max(0, b.Width-monitorInset*2)
 	switch p.page {
 	case 0:
+		if p.device {
+			half := (w - monitorGap) / 2
+			y := b.Y + 8
+			s.monitorTile(c, p, gfx.Rect{X: x, Y: y, Width: half, Height: monitorTileHeight}, m.CPU, p.cpuText, p.cpuNote, icons.Cpu, colors.cpu, monitorCPU)
+			s.monitorTile(c, p, gfx.Rect{X: x + half + monitorGap, Y: y, Width: half, Height: monitorTileHeight}, m.Memory, p.memoryText, p.memoryCapacity, icons.MemoryStick, colors.memory, monitorMemory)
+			y += monitorTileHeight + monitorGap
+			s.paintMonitorNetworkTile(c, p, gfx.Rect{X: x, Y: y, Width: w, Height: 142}, true)
+			break
+		}
 		half := (w - monitorGap) / 2
 		s.monitorTile(c, p, gfx.Rect{X: x, Y: y, Width: half, Height: monitorTileHeight}, m.CPU, p.cpuText, p.cpuNote, icons.Cpu, colors.cpu, monitorCPU)
 		s.monitorTile(c, p, gfx.Rect{X: x + half + monitorGap, Y: y, Width: half, Height: monitorTileHeight}, m.Memory, p.memoryText, p.memoryCapacity, icons.MemoryStick, colors.memory, monitorMemory)

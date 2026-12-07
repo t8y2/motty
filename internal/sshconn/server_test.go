@@ -63,6 +63,8 @@ type testServer struct {
 	// pubKeyAuths, when set, restricts the public-key authentication algorithms
 	// the server accepts, to stand in for a server that refuses SHA-1 RSA.
 	pubKeyAuths []string
+	// interactive, when set, handles keyboard-interactive authentication directly.
+	interactive func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 	// maxAuthTries overrides the server's failed-authentication budget, to
 	// stand in for a server that gives up before every key is offered. Zero
 	// keeps the library's default.
@@ -148,7 +150,9 @@ func startServer(t *testing.T, configure func(*testServer)) *testServer {
 			return nil, os.ErrPermission
 		}
 	}
-	if server.question != "" || len(server.questions) > 0 {
+	if server.interactive != nil {
+		config.KeyboardInteractiveCallback = server.interactive
+	} else if server.question != "" || len(server.questions) > 0 {
 		questions := server.questions
 		if len(questions) == 0 {
 			questions = []string{server.question}

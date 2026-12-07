@@ -62,6 +62,14 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 			values[1] = 100 * float64(r.snapshot.Sample.MemoryUsedBytes) / float64(r.snapshot.Sample.MemoryTotalBytes)
 		}
 	}
+	coreCount := r.snapshot.Details.CPUCount
+	if coreCount == 0 && r.snapshot.HasSample {
+		coreCount = len(r.snapshot.Sample.Cores)
+	}
+	if !r.snapshot.Details.LoadUnavailable && r.snapshot.Details.CPUCount > 0 {
+		load := r.snapshot.Details.Load
+		notes[0] = fmt.Sprintf(s.messages.Monitor.LoadFmt, load[0], load[1], load[2])
+	}
 	if len(r.disks) > 0 && !r.snapshot.DetailsFailed {
 		disk := r.disks[0]
 		texts[3] = fmt.Sprintf("%.0f%%", disk.Percent)
@@ -101,14 +109,29 @@ func (s *State) paintDashboardSimpleMetrics(c *gfx.Canvas, r *dashboardRow, b gf
 			monitorLabel(c, "↓ "+r.down, gfx.Rect{X: x, Y: b.Y + 31, Width: width - 8, Height: 24}, 12, green, gfx.WeightMedium)
 			monitorLabel(c, "↑ "+r.up, gfx.Rect{X: x, Y: b.Y + 60, Width: width - 8, Height: 24}, 12, blue, gfx.WeightMedium)
 		} else {
-			offset := float32(0)
+			mountLabel := ""
 			if metric == 3 && len(r.disks) > 0 && !r.snapshot.DetailsFailed {
-				monitorLabel(c, r.disks[0].Path+" · "+fmt.Sprintf(m.MountCount, len(r.disks)), gfx.Rect{X: x, Y: b.Y + 26, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
-				offset = 14
+				mountLabel = r.disks[0].Path + " · " + fmt.Sprintf(m.MountCount, len(r.disks))
 			}
-			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29 + offset, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
-			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61 + offset, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
-			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72 + offset, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
+			monitorLabel(c, texts[metric], gfx.Rect{X: x, Y: b.Y + 29, Width: width - 14, Height: 27}, 18, pal.text, gfx.WeightSemibold)
+			dashboardBar(c, gfx.Rect{X: x, Y: b.Y + 61, Width: width - 20, Height: 5}, values[metric], colors[metric], pal.line)
+			monitorLabel(c, notes[metric], gfx.Rect{X: x, Y: b.Y + 72, Width: width - 14, Height: 20}, 11, pal.muted, gfx.WeightRegular)
+			if metric == 0 {
+				coreCount := r.snapshot.Details.CPUCount
+				if coreCount == 0 {
+					coreCount = len(r.snapshot.Sample.Cores)
+				}
+				if coreCount > 0 {
+					coreText := fmt.Sprintf(s.messages.Monitor.CPUCountFmt, coreCount)
+					if phys := r.snapshot.Details.CPUPhysicalCount; phys > 0 && phys < coreCount {
+						coreText = fmt.Sprintf(s.messages.Monitor.CPUPhysicalCountFmt, phys) + " · " + fmt.Sprintf(s.messages.Monitor.CPUCountFmt, coreCount)
+					}
+					monitorLabel(c, coreText, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+				}
+			}
+			if mountLabel != "" {
+				monitorLabel(c, mountLabel, gfx.Rect{X: x, Y: b.Y + 90, Width: width - 14, Height: 14}, 10, pal.muted, gfx.WeightRegular)
+			}
 		}
 	}
 }

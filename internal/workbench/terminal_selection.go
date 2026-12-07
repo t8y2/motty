@@ -791,7 +791,7 @@ func terminalMouseModifiers(modifiers gfx.Modifiers) term.MouseModifiers {
 	if modifiers&gfx.ModifierShift != 0 {
 		result |= term.MouseModifierShift
 	}
-	if modifiers&gfx.ModifierMeta != 0 {
+	if modifiers&gfx.ModifierAlt != 0 {
 		result |= term.MouseModifierMeta
 	}
 	if modifiers&gfx.ModifierControl != 0 {

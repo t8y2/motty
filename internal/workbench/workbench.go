@@ -27,6 +27,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 )
@@ -115,6 +116,7 @@ var (
 	hitConnLog                 = tree.ID(connHits, "conn-log")
 	hitConnProgress            = tree.ID(connHits, "conn-progress")
 	hitConnClose               = tree.ID(connHits, "conn-close")
+	hitConnMirror              = tree.ID(connHits, "conn-mirror")
 	hitConnRetry               = tree.ID(connHits, "conn-retry")
 	hitConnForget              = tree.ID(connHits, "conn-forget")
 	hitConnCancelReconnect     = tree.ID(connHits, "conn-cancel-reconnect")
@@ -138,6 +140,7 @@ var (
 	hitClipboardAlways         = tree.ID(shellHits, "clipboard-always")
 	hitShortcutReset           = tree.ID(shellHits, "shortcut-reset")
 	hitShortcutPriority        = tree.ID(settingsHits, "terminal-shortcut-priority")
+	hitShortcutGlobalToggle    = tree.ID(settingsHits, "shortcut-global-toggle")
 	hitShortcutClearAll        = tree.ID(shellHits, "shortcut-clear-all")
 	hitShortcutCaptureDismiss  = tree.ID(shellHits, "shortcut-capture-dismiss")
 	hitShortcutCaptureClose    = tree.ID(shellHits, "shortcut-capture-close")
@@ -354,6 +357,9 @@ var (
 	hitSFTPDialogSubmit    = tree.ID(sftpHits, "sftp-dialog-submit")
 	hitSFTPDialogReplace   = tree.ID(sftpHits, "sftp-dialog-replace")
 	hitSFTPDialogField     = tree.ID(sftpHits, "sftp-dialog-field")
+	hitSFTPFolderBrowse    = tree.ID(sftpHits, "sftp-folder-browse")
+	hitSFTPPickerUp        = tree.ID(sftpHits, "sftp-picker-up")
+	hitSFTPPickerCrumbs    = tree.Sub(sftpHits, tree.Name("sftp-picker-crumb")) // + the ancestor index
 	hitSFTPEditor          = tree.ID(sftpHits, "sftp-editor")
 	hitSFTPBreadcrumbList  = tree.Sub(sftpHits, tree.Name("sftp-breadcrumb"))
 	hitSFTPEntryList       = tree.Sub(sftpHits, tree.Name("sftp-entry"))
@@ -676,6 +682,7 @@ type State struct {
 	hostSide           hostCatalogSide
 	hostLoginHint      hostDefaultUserHintCache
 	hostsPanel         hostsPanel
+	adbMirroring       map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
 	panelDocks    [sidePanelCount]panelDock
@@ -990,6 +997,7 @@ type State struct {
 	// default, while this computer's own pane hides them.
 	sftpShowHidden      bool
 	sftpLocalShowHidden bool
+	sftpDefaultSort     int
 	sftpWindowOrder     sftpWindowOrder
 	sftpOpenMode        sftpOpenMode
 
@@ -1015,6 +1023,7 @@ type State struct {
 	sftpFilesSettings       sftpFilesSettingsCache
 	sftpDownloadDirectory   string
 	sftpDownloadByHostDate  bool
+	terminalReceiveQuiet    bool           // terminal receives skip the offer dialog; needs a default download folder
 	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
 	customEditorPath        string
 	monitorRect             gfx.Rect
@@ -1108,6 +1117,12 @@ type State struct {
 	shortcuts                shortcutMap
 	shortcutCapture          shortcutAction
 	shortcutError            string
+	globalToggleShortcut     keymap.Chord
+	globalToggleText         string
+	globalToggleErr          error
+	globalToggleError        string
+	globalShortcutCapture    bool
+	globalShortcutSuspended  bool
 	reconnectWaiters         int
 	pal                      *palette
 	uiPal                    palette
@@ -1360,6 +1375,7 @@ func (state *State) Close() {
 	if state.cancelLockAction != nil {
 		state.cancelLockAction()
 	}
+	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
@@ -1497,6 +1513,8 @@ func New(options Options) *State {
 		terminalClipboard:     defaultTerminalClipboard,
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
+		globalToggleShortcut:  defaultGlobalToggleShortcut(),
+		globalToggleText:      chordLabel(defaultGlobalToggleShortcut()),
 		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
 		localProxyPort:        defaultLocalProxyPort,
 		lookupSystemProxy:     systemproxy.Lookup,
@@ -2478,14 +2496,18 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openSettings()
 	case id == hitShortcutClearAll:
 		state.shortcuts.unbindAll()
+		state.unbindGlobalToggleShortcut()
 		state.save()
 	case id == hitSettingsRestoreDefaults:
 		state.confirmRestoreSettingsDefaults()
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
 		state.terminalShortcutPriority = false
+		state.resetGlobalToggleShortcut()
 		state.dropSnippetChordsTaken()
 		state.save()
+	case id == hitShortcutGlobalToggle:
+		state.openGlobalShortcutCapture()
 	case id == hitShortcutPriority:
 		state.terminalShortcutPriority = !state.terminalShortcutPriority
 		state.save()
@@ -2592,6 +2614,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickForwards(id)
 	case tree.Within(id.Scope(), keysHits):
 		state.clickKeys(id)
+	case id == hitADBMirror:
+		state.clickADBMirror()
 	case tree.Within(id.Scope(), sftpHits):
 		// While a file-manager tab is in front it is the only sftp view painted,
 		// so its overlays' window-named rows go to its window; otherwise the
@@ -3011,6 +3035,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		chosen := host
 		chosen.linkPassword = parsed.password
+		if parsed.interactiveOnly {
+			chosen.InteractiveOnly = true
+		}
 		state.selectedHostID = chosen.ID
 		state.openParsedHost(chosen, parsed.files)
 		return true
@@ -3046,6 +3073,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: parsed.user, Port: parsed.port,
 		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
+		InteractiveOnly: parsed.interactiveOnly,
 	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target

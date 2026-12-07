@@ -33,6 +33,15 @@ type serialWriteProxy struct {
 	pendingWriteOpen map[uint32]bool
 	openWriteHandles []string
 	rejectedWrites   atomic.Int32
+	// rejectReadWrite refuses every open asking for both read and write, as
+	// audit gateways that only proxy a put or a get do.
+	rejectReadWrite   bool
+	rejectedReadWrite atomic.Int32
+	// rejectPosixRename answers posix-rename@openssh.com with a bare failure
+	// although the server announced it, as gateways that proxy it as a plain
+	// rename do once the destination exists.
+	rejectPosixRename   bool
+	rejectedPosixRename atomic.Int32
 }
 
 func newSerialWriteProxy(conn net.Conn) *serialWriteProxy {
@@ -129,8 +138,20 @@ func (p *serialWriteProxy) handleClientPacketLocked(pkt []byte) bool {
 		pflagsPos := 9 + pathLen
 		if len(pkt) >= pflagsPos+4 {
 			pflags := binary.BigEndian.Uint32(pkt[pflagsPos : pflagsPos+4])
+			if p.rejectReadWrite && pflags&0x03 == 0x03 { // SSH_FXF_READ|SSH_FXF_WRITE
+				p.rejectedReadWrite.Add(1)
+				return false
+			}
 			if pflags&0x02 != 0 { // SSH_FXF_WRITE
 				p.pendingWriteOpen[id] = true
+			}
+		}
+	case 200: // SSH_FXP_EXTENDED: id(4) + request name(string)
+		if p.rejectPosixRename && len(pkt) >= 9 {
+			nameLen := int(binary.BigEndian.Uint32(pkt[5:9]))
+			if len(pkt) >= 9+nameLen && string(pkt[9:9+nameLen]) == posixRenameExtension {
+				p.rejectedPosixRename.Add(1)
+				return false
 			}
 		}
 	case 4: // SSH_FXP_CLOSE: id(4) + handle(string)
@@ -377,6 +398,69 @@ type failingWriteFile struct {
 
 func (f failingWriteFile) Write([]byte) (int, error) {
 	return 0, &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
+}
+
+// An upload opens its partial write-only, as OpenSSH's sftp opens a put, so a
+// gateway that refuses read-write opens still takes it.
+func TestBastionUploadOpensPartialWriteOnly(t *testing.T) {
+	var proxy *serialWriteProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newSerialWriteProxy(conn)
+		proxy.rejectReadWrite = true
+		return proxy
+	}, nil)
+
+	data := bytes.Repeat([]byte("motty"), 40*1024)
+	source := filepath.Join(t.TempDir(), "report.bin")
+	if err := os.WriteFile(source, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "report.bin"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, queued := worker.QueueUpload(source, "report.bin", false, ExistingReplace)
+	if result := queueResult(t, id, queued, worker); result.Err != nil {
+		t.Fatalf("upload through a write-only gateway failed: %v (read-write opens refused: %d)", result.Err, proxy.rejectedReadWrite.Load())
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "report.bin")); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("remote file: err=%v len=%d want=%d", err, len(got), len(data))
+	}
+	if refused := proxy.rejectedReadWrite.Load(); refused != 0 {
+		t.Fatalf("upload asked for %d read-write opens", refused)
+	}
+}
+
+// Overwriting a file through a gateway that refuses posix-rename still lands
+// the new content, and leaves neither the partial nor the moved-aside file.
+func TestBastionUploadReplacesWithoutAtomicRename(t *testing.T) {
+	var proxy *serialWriteProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newSerialWriteProxy(conn)
+		proxy.rejectPosixRename = true
+		return proxy
+	}, nil)
+
+	data := bytes.Repeat([]byte("motty"), 4*1024)
+	source := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(source, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "app.jar"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, queued := worker.QueueUpload(source, "app.jar", false, ExistingReplace)
+	if result := queueResult(t, id, queued, worker); result.Err != nil {
+		t.Fatalf("replacing upload failed: %v", result.Err)
+	}
+	if proxy.rejectedPosixRename.Load() == 0 {
+		t.Fatal("the upload never tried posix-rename, so the fallback was not exercised")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "app.jar")); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("remote file: err=%v len=%d want=%d", err, len(got), len(data))
+	}
+	if staged, err := filepath.Glob(filepath.Join(root, ".motty.*")); err != nil || len(staged) != 0 {
+		t.Fatalf("leftover staged files = %v, %v", staged, err)
+	}
 }
 
 func TestSingleFileFailureDoesNotRetryAsConcurrent(t *testing.T) {

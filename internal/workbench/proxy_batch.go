@@ -11,23 +11,35 @@ import (
 )
 
 type proxyBatchAssociateDialog struct {
-	jumpID         uint32
-	jumpChoices    []uint32
-	query          text.Editor
-	search         ui.Field
-	searchBound    bool
-	selected       map[uint32]bool
-	overwrite      bool
-	viaShell       bool
-	relay          text.Editor
-	error          string
-	errorSelection ui.TextSelectionState // what the user selected of error, to copy it
-	fromHostList   bool
-	scroll         float32
-	content        float32
-	bounds         gfx.Rect
-	listRect       gfx.Rect
-	dialogBody     proxyBatchDialogBody
+	jumpID          uint32
+	jumpChoices     []uint32
+	query           text.Editor
+	search          ui.Field
+	searchBound     bool
+	selected        map[uint32]bool
+	overwrite       bool
+	viaShell        bool
+	relay           text.Editor
+	error           string
+	errorSelection  ui.TextSelectionState // what the user selected of error, to copy it
+	fromHostList    bool
+	list            ui.ListState
+	listInit        bool
+	candidates      []proxyBatchCandidate
+	candidatesKey   proxyBatchCandidateKey
+	candidatesReady bool
+	scroll          float32
+	content         float32
+	bounds          gfx.Rect
+	listRect        gfx.Rect
+	dialogBody      proxyBatchDialogBody
+}
+
+type proxyBatchCandidateKey struct {
+	hosts, proxies        uint64
+	hostCount, proxyCount int
+	jumpID                uint32
+	query                 string
 }
 
 type proxyBatchDialogBody struct {
@@ -136,12 +148,55 @@ func (state *State) proxyBatchJumpChoices() []uint32 {
 	return choices
 }
 
+func (state *State) proxyBatchCandidateKey() proxyBatchCandidateKey {
+	dialog := &state.proxyBatch
+	hosts := newPickerHash()
+	for index := range state.hosts {
+		host := &state.hosts[index]
+		eligible := uint32(0)
+		if host.isRouteTarget() {
+			eligible = 1
+		}
+		hosts.number(host.ID)
+		hosts.number(eligible)
+		hosts.text(host.Label)
+		hosts.text(host.Address)
+		hosts.text(host.Group)
+		hosts.text(host.Tags)
+	}
+	proxies := newPickerHash()
+	for index := range state.proxies {
+		route := &state.proxies[index]
+		proxies.number(route.ID)
+		proxies.number(route.TargetID)
+		proxies.number(route.JumpID)
+	}
+	return proxyBatchCandidateKey{
+		hosts:      uint64(hosts),
+		proxies:    uint64(proxies),
+		hostCount:  len(state.hosts),
+		proxyCount: len(state.proxies),
+		jumpID:     dialog.jumpID,
+		query:      strings.ToLower(strings.TrimSpace(dialog.query.String())),
+	}
+}
+
 func (state *State) batchCandidates() []proxyBatchCandidate {
 	dialog := &state.proxyBatch
-	jumpID := dialog.jumpID
-	query := strings.ToLower(strings.TrimSpace(dialog.query.String()))
+	key := state.proxyBatchCandidateKey()
+	if dialog.candidatesReady && dialog.candidatesKey == key {
+		return dialog.candidates
+	}
+	if dialog.candidatesReady && (dialog.candidatesKey.query != key.query || dialog.candidatesKey.jumpID != key.jumpID) {
+		dialog.list.ScrollTo(0, ui.ListStart)
+	}
 
-	var candidates []proxyBatchCandidate
+	jumpID := key.jumpID
+	query := key.query
+	routeIndex := state.proxyRouteIndexByTarget()
+	ancestors, jumpChainBroken := state.proxyJumpAncestors(jumpID, routeIndex)
+
+	candidates := dialog.candidates[:0]
 	for _, host := range state.hosts {
 		if !host.isRouteTarget() {
 			continue
@@ -161,19 +216,22 @@ func (state *State) batchCandidates() []proxyBatchCandidate {
 		}
 
 		cand := proxyBatchCandidate{Host: host}
-		if state.proxyWouldCycle(host.ID, jumpID) {
+		if jumpChainBroken || ancestors[host.ID] {
 			cand.Disabled = true
 			cand.Cycle = true
 		}
 
-		if route, has := state.proxyRouteForTarget(host.ID); has {
+		if idx, has := routeIndex[host.ID]; has {
 			cand.HasRoute = true
-			if jhost, ok := state.hostByID(route.JumpID); ok {
+			if jhost, ok := state.hostByID(state.proxies[idx].JumpID); ok {
 				cand.ExistingJump = jhost.Label
 			}
 		}
 		candidates = append(candidates, cand)
 	}
+	dialog.candidates = candidates
+	dialog.candidatesKey = key
+	dialog.candidatesReady = true
 	return candidates
 }
 
@@ -229,13 +287,15 @@ func (state *State) submitProxyBatchAssociate() {
 	if added+updated == 0 {
 		// Name the reason the batch changed nothing instead of reporting a
 		// loop for a conflict the user can resolve another way.
+		routeIndex := state.proxyRouteIndexByTarget()
+		ancestors, jumpChainBroken := state.proxyJumpAncestors(dialog.jumpID, routeIndex)
 		cycle, taken := 0, 0
 		for _, id := range targetIDs {
-			if state.proxyWouldCycle(id, dialog.jumpID) {
+			if jumpChainBroken || ancestors[id] {
 				cycle++
 				continue
 			}
-			if _, has := state.proxyRouteForTarget(id); has && !dialog.overwrite {
+			if _, has := routeIndex[id]; has && !dialog.overwrite {
 				taken++
 			}
 		}
@@ -301,64 +361,32 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 				}
 			})
 
-			// 3. 候选设备多选列表
+			// 3. 候选设备多选列表（虚拟列表，仅声明视口内可见行）
 			candidates := state.batchCandidates()
-
-			list := ui.Scroll(c).Grow(1).FillWidth().Gap(2).Border(1, pal.line).Radius(radius.control).Background(pal.surface).Clip().
-				Draw(func(d *ui.DrawContext) {
-					dialog.listRect = d.Rect
-				})
-			list.Children(func() {
-				for index, cand := range candidates {
-					hostID := cand.Host.ID
-					isSelected := dialog.selected[hostID]
-					rowHit := hitProxyBatchCheckList.At(index)
-					disabled := cand.Disabled
-
-					bg := gfx.Color{}
-					if isSelected {
-						bg = pal.surfaceSoft
+			if !dialog.listInit {
+				dialog.listInit = true
+				dialog.list.Key = func(index int) int {
+					if index < 0 || index >= len(dialog.candidates) {
+						return index
 					}
-
-					row := ui.Row(c).Height(38).FillWidth().PadSides(0, 10, 0, 10).Gap(8).Items(ui.Center).
-						Background(bg).Radius(radius.control)
-					if !disabled {
-						row = row.HitWith(rowHit, cand.Host.Label, gfx.HitOptions{Role: gfx.RoleCheckbox, Selected: isSelected})
-					}
-
-					row.Children(func() {
-						// 勾选框
-						box := ui.Checkbox(c, state.pageFlag(isSelected), "").Hit(rowHit, cand.Host.Label).Shrink(0)
-						if disabled {
-							box.Disabled(true)
-						}
-
-						// 主机名、分组与地址
-						ui.Text(c, cand.Host.Label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 4, 0, 4)
-						detail := cand.Host.Address
-						if group := strings.TrimSpace(cand.Host.Group); group != "" {
-							detail = group + " · " + detail
-						}
-						ui.Text(c, detail).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1).Ellipsis()
-
-						// 胶囊徽章（Badge / Pill 风格）
-						if cand.Cycle {
-							// 成环不可选胶囊
-							ui.Row(c).Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
-								Background(pal.surfaceSoft).Border(1, pal.danger).Radius(999).Children(func() {
-								ui.Icon(c, lucideIcons[iconAlert]).Size(11, 11).Color(pal.danger).Shrink(0)
-								ui.Text(c, state.messages.ErrProxyCycle).FontSize(metrics.FontSizeS).Color(pal.danger)
-							})
-						} else if cand.HasRoute {
-							// 已走跳板胶囊
-							ui.Row(c).Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
-								Background(pal.surfaceSoft).Border(1, pal.line).Radius(999).Children(func() {
-								ui.Icon(c, lucideIcons[iconGlobe]).Size(11, 11).Color(pal.muted).Shrink(0)
-								ui.Text(c, cand.ExistingJump).FontSize(metrics.FontSizeS).Color(pal.muted)
-							})
-						}
-					})
+					return int(dialog.candidates[index].Host.ID)
 				}
+				dialog.list.Label = func(index int) string {
+					if index < 0 || index >= len(dialog.candidates) {
+						return ""
+					}
+					return dialog.candidates[index].Host.Label
+				}
+				dialog.list.NoTypeahead = true
+			}
+
+			list := ui.List(c, &dialog.list, len(candidates), state.declareProxyBatchCandidateRow).
+				Grow(1).Basis(0).MinHeight(0).FillWidth().
+				Border(1, pal.line).Radius(radius.control).Background(pal.surface).Clip().
+				AlwaysScrollbars().ScrollbarSize(catalogBarGutter).
+				Label(messages.ProxyBatchAssociateTitle)
+			list.DrawOver(func(d *ui.DrawContext) {
+				dialog.listRect = d.Rect
 			})
 
 			// 4. 覆盖已有路由开关
@@ -392,6 +420,63 @@ func (state *State) declareProxyBatchDialog(c ui.C) {
 		}
 		if dialogButton(c, submitLabel, components.ButtonDefault, selCount == 0).Clicked() {
 			c.After(func() { state.submitProxyBatchAssociate() })
+		}
+	})
+}
+
+func (state *State) declareProxyBatchCandidateRow(row ui.ListRow) {
+	dialog := &state.proxyBatch
+	if row.Index < 0 || row.Index >= len(dialog.candidates) {
+		return
+	}
+	pal := state.pal
+	cand := dialog.candidates[row.Index]
+	hostID := cand.Host.ID
+	isSelected := dialog.selected[hostID]
+	rowHit := hitProxyBatchCheckList.At(row.Index)
+	disabled := cand.Disabled
+
+	bg := gfx.Color{}
+	if isSelected {
+		bg = pal.surfaceSoft
+	}
+
+	el := row.Element.Height(38).MarginBottom(2).FillWidth().PadSides(0, 10, 0, 10).Gap(8).Items(ui.Center).
+		Background(bg).Radius(radius.control)
+	if !disabled {
+		el = el.HitWith(rowHit, cand.Host.Label, gfx.HitOptions{Role: gfx.RoleCheckbox, Selected: isSelected})
+	}
+
+	el.Children(func() {
+		// 勾选框
+		box := ui.Checkbox(row.C, state.pageFlag(isSelected), "").Hit(rowHit, cand.Host.Label).Shrink(0)
+		if disabled {
+			box.Disabled(true)
+		}
+
+		// 主机名、分组与地址
+		ui.Text(row.C, cand.Host.Label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 4, 0, 4)
+		detail := cand.Host.Address
+		if group := strings.TrimSpace(cand.Host.Group); group != "" {
+			detail = group + " · " + detail
+		}
+		ui.Text(row.C, detail).FontSize(metrics.FontSizeS).Color(pal.muted).Grow(1).Ellipsis()
+
+		// 胶囊徽章（Badge / Pill 风格）
+		if cand.Cycle {
+			// 成环不可选胶囊
+			ui.Row(row.C).Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
+				Background(pal.surfaceSoft).Border(1, pal.danger).Radius(999).Children(func() {
+				ui.Icon(row.C, lucideIcons[iconAlert]).Size(11, 11).Color(pal.danger).Shrink(0)
+				ui.Text(row.C, state.messages.ErrProxyCycle).FontSize(metrics.FontSizeS).Color(pal.danger)
+			})
+		} else if cand.HasRoute {
+			// 已走跳板胶囊
+			ui.Row(row.C).Height(22).PadSides(0, 8, 0, 8).Items(ui.Center).Gap(4).
+				Background(pal.surfaceSoft).Border(1, pal.line).Radius(999).Children(func() {
+				ui.Icon(row.C, lucideIcons[iconGlobe]).Size(11, 11).Color(pal.muted).Shrink(0)
+				ui.Text(row.C, cand.ExistingJump).FontSize(metrics.FontSizeS).Color(pal.muted)
+			})
 		}
 	})
 }

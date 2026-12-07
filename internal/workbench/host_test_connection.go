@@ -231,7 +231,7 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 func (state *State) answerHostTestPassword(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
 	name := state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
-	if !isPasswordQuestion(status.Questions, name != "") {
+	if status.Round > 1 || !isPasswordQuestion(status.Questions, name != "") {
 		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
 	}
@@ -239,12 +239,19 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		test.finish(hostTestFailed, m.ConnAuthFailed)
 		return
 	}
-	password := ""
+	password, savedName := "", ""
 	if status.EndpointRole == sshconn.EndpointTarget {
 		password = test.password
-	} else if state.secrets.vault != nil {
-		owner := state.secretOwner(Host{}, status.Endpoint, status.EndpointRole)
-		if value, found, err := state.secrets.vault.Get(hostSecretName(owner, hostPasswordPart)); err == nil && found {
+		if password == "" && state.hostCatalog.usesCredential(test.draft) {
+			// A host that takes a saved identity's password has no password of
+			// its own in the form, and saving the form would not write one.
+			savedName = credentialSecretName(test.draft.Credential)
+		}
+	} else {
+		savedName = state.hostCatalog.passwordSecret(test.draft, status.Endpoint, status.EndpointRole)
+	}
+	if password == "" && savedName != "" && state.secrets.vault != nil {
+		if value, found, err := state.secrets.vault.Get(savedName); err == nil && found {
 			password = value
 		}
 	}

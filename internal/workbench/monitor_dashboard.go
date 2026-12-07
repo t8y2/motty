@@ -154,7 +154,9 @@ func (d *dashboardState) panelDefinitions() []monitoring.Panel {
 	return panels
 }
 
-func dashboardHostEligible(h Host) bool { return h.isSSH() && !h.bootTerminal() && h.ID != localHostID }
+func dashboardHostEligible(h Host) bool {
+	return h.isSSH() && !h.bootTerminal() && !h.interactiveOnly() && h.ID != localHostID
+}
 
 func (s *State) dashboardPanel() *monitoring.Panel {
 	for i := range s.dashboard.panels {
@@ -248,6 +250,8 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.answered = 0
 	v.otpSent = nil
 	v.attempt = 0
+	v.round = 0
+	v.passwordSaveChoice = false
 	v.questions = nil
 	v.err = nil
 	v.pendingSecretName = ""
@@ -334,7 +338,7 @@ func (s *State) pumpDashboard() {
 		}
 		status := v.conn.Status()
 		if status.Version != v.version || status.Phase != v.phase {
-			v.version, v.phase, v.attempt = status.Version, status.Phase, status.Attempt
+			v.version, v.phase, v.attempt, v.round, v.prompt = status.Version, status.Phase, status.Attempt, status.Round, status.Prompt
 			v.hostKey, v.questions, v.identity = status.HostKey, status.Questions, status.IdentityPath
 			v.role, v.err = status.EndpointRole, status.Err
 			if status.Endpoint.Host != "" {
@@ -383,7 +387,9 @@ func (s *State) pumpDashboard() {
 				}
 				source.collecting = 0
 				state := monitoring.Failed
-				if errors.Is(err, remotestats.ErrUnsupported) {
+				gatewayRefused := source.session.unprobedGateway() &&
+					(errors.Is(err, remotestats.ErrMalformed) || errors.Is(err, remotestats.ErrStalled) || errors.Is(err, remotestats.ErrEnded))
+				if errors.Is(err, remotestats.ErrUnsupported) || errors.Is(err, sshconn.ErrCommandRefused) || gatewayRefused {
 					state = monitoring.Unsupported
 				}
 				s.dashboard.engine.SetStatus(id, state)
@@ -398,7 +404,7 @@ func (s *State) pumpDashboard() {
 
 func (s *State) startDashboardCollector(id string, source *dashboardSource) {
 	system := source.session.host.System
-	if !monitorSupported(system) {
+	if !monitorSupported(system) || source.session.interactiveOnlySession() {
 		source.blocked = true
 		s.dashboard.engine.SetStatus(id, monitoring.Unsupported)
 		return
@@ -624,7 +630,7 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 			s.showNextPrompt()
 		case id.Scope() == hitDashboardHostList:
 			h, ok := s.hostByID(uint32(item(id)))
-			if ok && h.isSSH() && !h.bootTerminal() && h.ID != localHostID {
+			if ok && dashboardHostEligible(h) {
 				d.editor.orderMode = hostOrderManual
 				if slices.Contains(d.editor.selected, h.CatalogID) {
 					d.editor.selected = slices.DeleteFunc(d.editor.selected, func(v string) bool { return v == h.CatalogID })

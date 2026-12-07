@@ -65,6 +65,7 @@ var (
 	hitSettingsDownloadDirectory    = tree.ID(sftpHits, "settings-download-directory")
 	hitSettingsDownloadByHostDate   = tree.ID(sftpHits, "settings-download-by-host-date")
 	hitSettingsDownloadAsk          = tree.ID(sftpHits, "settings-download-ask")
+	hitSettingsReceiveQuiet         = tree.ID(sftpHits, "settings-receive-quiet")
 	hitSettingsPreviewMinus         = tree.ID(sftpHits, "settings-preview-minus")
 	hitSettingsPreviewValue         = tree.ID(sftpHits, "settings-preview-value")
 	hitSettingsPreviewPlus          = tree.ID(sftpHits, "settings-preview-plus")
@@ -451,6 +452,8 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 		})
 		page.group(m.FilesWindowGroup, func() {
+			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
+			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
 			settingsChoiceRow(page, m.FilesWindowOrder, m.FilesWindowOrderDescription, &state.sftpWindowOrder, settingsSFTPWindowOrderChoices[:], state.settingsSFTPWindowOrderLabel,
 				func() { state.invalidateSFTPWindows(); state.save() }, nil)
 			settingsChoiceRow(page, m.FilesOpenMode, m.FilesOpenModeDescription, &state.sftpOpenMode, settingsSFTPOpenModeChoices[:], state.settingsSFTPOpenModeLabel,
@@ -493,6 +496,9 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				page.actionRow(m.FilesCustomEditor, description, false, actions...)
 			}
 			page.actionRow(m.FilesDownloadDirectory, downloadDescription, false, downloadActions...)
+			if state.sftpDownloadDirectory != "" {
+				page.toggleRow(m.FilesReceiveQuiet, m.FilesReceiveQuietDescription, state.terminalReceiveQuiet, hitSettingsReceiveQuiet)
+			}
 			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
@@ -550,7 +556,11 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.clearCustomEditor()
 	case hitSettingsDownloadAsk:
 		state.sftpDownloadDirectory = ""
+		state.terminalReceiveQuiet = false
 		state.status = state.messages.Tools.FilesDownloadAskSaved
+		state.save()
+	case hitSettingsReceiveQuiet:
+		state.terminalReceiveQuiet = !state.terminalReceiveQuiet
 		state.save()
 	case hitSettingsDownloadByHostDate:
 		state.sftpDownloadByHostDate = !state.sftpDownloadByHostDate
@@ -684,9 +694,16 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	}
 	state.sftpColumns = restoreSFTPColumnPreferences(saved.SFTPColumns)
 	state.sftpDownloadDirectory = restoreSFTPDownloadDirectory(saved.SFTPDownloadDirectory)
+	// The switch only exists next to a folder, so a setting whose folder was
+	// cleared (or never set) cannot leave terminal receives unasked.
+	state.terminalReceiveQuiet = saved.TerminalReceiveQuiet && state.sftpDownloadDirectory != ""
 	state.sftpDownloadByHostDate = saved.SFTPDownloadByHostDate
 	if saved.SFTPTransferFilter >= transferFilterAll && saved.SFTPTransferFilter < transferFilterCount {
 		state.transfers.filter = saved.SFTPTransferFilter
+	}
+	state.sftpDefaultSort = saved.SFTPDefaultSort
+	if state.sftpDefaultSort < 0 || state.sftpDefaultSort >= len(sftpDefaultOrders) {
+		state.sftpDefaultSort = 0
 	}
 	state.sftpWindowOrder = sftpWindowOrderFromString(saved.SFTPWindowOrder)
 	state.sftpOpenMode = sftpOpenModeFromString(saved.SFTPOpenMode)

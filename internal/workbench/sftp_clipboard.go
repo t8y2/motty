@@ -246,13 +246,17 @@ func (state *State) pasteSFTPClipboard(view *sftpView) bool {
 	if !ok {
 		return false
 	}
+	var batch []uint64
 	for _, local := range paths {
 		info, err := os.Stat(local)
 		if err != nil {
 			continue
 		}
-		state.queueSFTPUploadTo(view, local, info.IsDir(), folder.path)
+		if id := state.queueSFTPUploadTo(view, local, info.IsDir(), folder.path); id != 0 {
+			batch = append(batch, id)
+		}
 	}
+	view.recordUploadBatch(batch)
 	return true
 }
 

@@ -1441,6 +1441,13 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		description = messages.SFTPMoveDescription
 		fieldLabel = messages.SFTPMoveDestination
 		submitLabel = messages.SFTPMoveSubmit
+	case sftpDialogPickFolder:
+		title = messages.SFTPPickFolderTitle
+		submitLabel = messages.SFTPPickFolderSelect
+		// Select is a valid target on every paint, including the loading one.
+		// Once the first listing is painted the body moves the keyboard into
+		// the folder list itself, where the arrows work.
+		initialFocus = hitSFTPDialogSubmit
 	case sftpDialogDelete:
 		title = messages.SFTPDeleteFileTitle
 		description = fmt.Sprintf(messages.SFTPDeleteDescriptionFmt, view.active().displayFilename(view.dialogEntry.Name))
@@ -1492,7 +1499,7 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		submitLabel = messages.Tools.ExtractConfirm
 	case sftpDialogCompress:
 		title = messages.Tools.CompressTitle
-		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, state.archiveSourceName(view, view.archiveDialogSources()))
+		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, state.archiveSourceName(view.active(), view.archiveDialogSources()))
 		fieldLabel = messages.Tools.CompressName
 		submitLabel = messages.Tools.CompressConfirm
 	case sftpDialogDiscardEdit:
@@ -1553,6 +1560,8 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 		}
 	case view.dialog == sftpDialogExtract || view.dialog == sftpDialogCompress:
 		body = withError(6+dialogRowHeight(c.Theme())+8+c.Theme().Metrics.ControlHeight, view.dialogError)
+	case view.dialog == sftpDialogPickFolder:
+		body = sftpFolderPickerBodyHeight()
 	case fieldDialog:
 		body = 6 + dialogRowHeight(c.Theme())
 	}
@@ -1560,9 +1569,9 @@ func (state *State) declareSFTPDialog(c ui.C, viewport gfx.Rect, view *sftpView)
 	view.dialogCancelLabel, view.dialogSubmitLabel, view.dialogSubmitVariant = cancelLabel, submitLabel, submitVariant
 	view.dialogViewport = viewport
 	// No scrim dismiss: a press beside the form must not discard its input.
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, description, body)
+	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, sftpFolderDialogWidth, description, body)
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
+		Title: title, Description: description, Width: sftpFolderDialogWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitSFTPDialogClose, InitialFocusID: initialFocus,
 	})
 	dialog.Body(func() { state.declareSFTPDialogBody(c, view) })
@@ -1649,6 +1658,16 @@ func (state *State) declareSFTPDialogField(c ui.C, view *sftpView, i int, label 
 		height = withError(height, row.Error)
 	}
 	ui.FormField(c, row, label).FillWidth().Height(height).Shrink(0).Children(func() {
+		if i == 0 && view.dialog == sftpDialogMove {
+			browse := state.messages.SFTPFolderBrowse
+			ui.Row(c).FillWidth().Height(c.Theme().Metrics.ControlHeight).Gap(8).Items(ui.Center).Children(func() {
+				ui.TextField(c, &view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled).Grow(1)
+				ui.Button(c, browse).Icon(lucideIcons[iconFolderOpen]).Outline().
+					Height(c.Theme().Metrics.ControlHeight).Hit(hitSFTPFolderBrowse, browse).
+					Disabled(view.worker == nil).Shrink(0)
+			})
+			return
+		}
 		ui.TextField(c, &view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled)
 	})
 }
@@ -1761,6 +1780,8 @@ func (state *State) declareSFTPDialogBody(c ui.C, view *sftpView) {
 	}
 	column.Children(func() {
 		switch {
+		case view.dialog == sftpDialogPickFolder:
+			state.declareSFTPFolderPickerBody(c, view)
 		case view.dialog == sftpDialogDelete:
 			inner := ui.Column(c).Shrink(0).Gap(4).PadSides(6, 4, 0, 4)
 			inner.Children(func() {

@@ -1044,7 +1044,10 @@ func (state *State) setActiveSection(section uint8) {
 func (state *State) leaveSnippetsSection() {
 	inline := &state.snippets.inline
 	inline.lastFocus = gfx.ID{}
-	inline.capturing = false
+	if inline.capturing {
+		inline.capturing = false
+		state.refreshInlineShortcutLabel()
+	}
 	inline.groupPicker.Open = false
 	state.snippets.folderMenu.open = false
 	state.snippets.blankMenu.open = false
@@ -1492,6 +1495,7 @@ func (state *State) captureInlineSnippetShortcut(event gfx.KeyEvent, chord keyma
 	}
 	if !inline.draft && (form.selected < 0 || form.selected >= len(form.list)) {
 		inline.capturing = false
+		state.refreshInlineShortcutLabel()
 		return result
 	}
 	if !ok || !validForSnippet(chord) {

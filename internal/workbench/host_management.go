@@ -837,7 +837,22 @@ func (state *State) openDeleteCapturedHosts() {
 	}
 	state.dialogError = ""
 	state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostDescriptionFmt, len(state.hostActionIDs))
+	if routes := state.hostProxyRouteCount(state.hostActionIDs); routes > 0 {
+		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostRoutesFmt, len(state.hostActionIDs), routes)
+	}
 	state.modal = modalDeleteHost
+}
+
+// hostProxyRouteCount is how many jump routes use one of the hosts, as either
+// end. Deleting a host removes those routes with it.
+func (state *State) hostProxyRouteCount(ids []uint32) int {
+	count := 0
+	for _, route := range state.proxies {
+		if containsHostID(ids, route.TargetID) || containsHostID(ids, route.JumpID) {
+			count++
+		}
+	}
+	return count
 }
 
 func (state *State) hostReferenceError(ids []uint32) string {
@@ -845,11 +860,6 @@ func (state *State) hostReferenceError(ids []uint32) string {
 		host, ok := state.hostByID(id)
 		if !ok {
 			continue
-		}
-		for _, route := range state.proxies {
-			if route.TargetID == id || route.JumpID == id {
-				return fmt.Sprintf(state.messages.HostDeleteBlockedProxyFmt, host.Label)
-			}
 		}
 		for _, forward := range state.forwards {
 			if forward.matchesHost(host) && !state.endpointShared(host, ids...) {
@@ -941,6 +951,10 @@ func (state *State) confirmDeleteHosts() {
 	// path the deleted hosts named, and its ancestors, as a folder the catalog
 	// keeps even while it holds no host.
 	state.retainHostGroups(state.hostActionIDs)
+	// A jump route joins two catalog hosts. Deleting either end takes the route
+	// with it, as the confirmation says, so no route is left naming a host that
+	// no longer exists.
+	state.removeProxyRoutesUsingHosts(state.hostActionIDs)
 	count := len(state.hostActionIDs)
 	kept := state.hosts[:0]
 	for _, host := range state.hosts {

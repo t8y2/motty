@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 )
@@ -172,6 +173,103 @@ func TestSettingsContentFillsTheWorkspaceSlot(t *testing.T) {
 			t.Fatalf("%v: settings content at %+v, workspace slot %+v", size, got, want)
 		}
 	}
+}
+
+// TestSettingsWithAssistantAndHiddenRailKeepsOuterLeftMargin guards issue #2442:
+// when the navigation rail is hidden (local-terminal-only or hidden app
+// navigation) and the AI assistant is open beside a section card, the left side
+// keeps only sectionCardMargin rather than mirroring chrome.shellCardRight.
+func TestSettingsWithAssistantAndHiddenRailKeepsOuterLeftMargin(t *testing.T) {
+	size := gfx.Size{Width: 1280, Height: 800}
+	modes := []struct {
+		name  string
+		setup func(*State)
+	}{
+		{
+			name: "terminal-only",
+			setup: func(state *State) {
+				state.setTerminalOnly(true)
+			},
+		},
+		{
+			name: "hidden-app-navigation",
+			setup: func(state *State) {
+				state.appNavigation.hide = true
+				state.appNavigation.revealed = false
+			},
+		},
+	}
+	edges := []struct {
+		name string
+		edge components.DockEdge
+	}{
+		{name: "right", edge: components.DockRight},
+		{name: "left", edge: components.DockLeft},
+		{name: "bottom", edge: components.DockBottom},
+	}
+	for _, mode := range modes {
+		for _, dock := range edges {
+			t.Run(mode.name+"/"+dock.name, func(t *testing.T) {
+				state := newTestState(t, testOptions(t))
+				mode.setup(state)
+				state.Click(hitSettings)
+				state.setPanelEdge(sidePanelAssistant, dock.edge)
+				state.setAIPanelOpen(true)
+
+				var canvas gfx.Canvas
+				state.Paint(&canvas, size)
+				if state.navigationRailShown() {
+					t.Fatal("expected the navigation rail to be hidden")
+				}
+				slot := state.chrome.workspaceSlot.Rect()
+				panel := state.ai.panel.rect
+				if panel.Width <= 0 || panel.Height <= 0 {
+					t.Fatalf("expected docked assistant card, got %+v", panel)
+				}
+				leftReserve := state.toolbarDockSideReserveFor(true, false)
+				wantBounds := slot.Inset(gfx.All(workspaceBorder))
+				if got := state.settingsWorkspaceBounds(gfx.Rect{Width: size.Width, Height: size.Height}); got != wantBounds {
+					t.Fatalf("settings bounds %+v != workspace slot inset %+v", got, wantBounds)
+				}
+				switch dock.edge {
+				case components.DockRight:
+					if wantX := leftReserve + sectionCardMargin; slot.X != wantX {
+						t.Fatalf("right-docked assistant pushed settings card left to X=%.1f, want %.1f (slot=%+v panel=%+v)", slot.X, wantX, slot, panel)
+					}
+					if gap := panel.X - (slot.X + slot.Width); gap != sectionCardMargin {
+						t.Fatalf("gap between settings card and right assistant = %.1f, want %.1f", gap, sectionCardMargin)
+					}
+				case components.DockLeft:
+					if wantPanelX := leftReserve + sectionCardMargin; panel.X != wantPanelX {
+						t.Fatalf("left-docked assistant X=%.1f, want %.1f", panel.X, wantPanelX)
+					}
+					if wantSlotX := panel.X + panel.Width + sectionCardMargin; slot.X != wantSlotX {
+						t.Fatalf("settings card beside left assistant X=%.1f, want %.1f", slot.X, wantSlotX)
+					}
+				case components.DockBottom:
+					if wantX := leftReserve + sectionCardMargin; slot.X != wantX || panel.X != wantX || slot.Width != panel.Width {
+						t.Fatalf("bottom-docked layout misaligned: slot=%+v panel=%+v wantX=%.1f", slot, panel, wantX)
+					}
+				}
+			})
+		}
+	}
+
+	// Hosts workspace size follows the same hidden-rail left margin as the slot.
+	t.Run("hosts-workspace-size-hidden-rail", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		state.appNavigation.hide = true
+		state.appNavigation.revealed = false
+		state.setAIPanelOpen(true)
+
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		want := state.chrome.workspaceSlot.Rect().Inset(gfx.All(workspaceBorder))
+		gotW, gotH := state.hostsWorkspaceSize()
+		if gotW != want.Width || gotH != want.Height {
+			t.Fatalf("hostsWorkspaceSize() = (%.1f, %.1f), want (%.1f, %.1f)", gotW, gotH, want.Width, want.Height)
+		}
+	})
 }
 
 // TestSettingsChoiceAndSearchTakeInputThroughTheWorkbenchPage delivers a choice
@@ -475,8 +573,8 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.completionMode() == completionList })
 	rove(settingsTerminal, m.Tools.TabTitleRow, state.settingsTabTitleLabel(tabTitleTerminal), state.settingsTabTitleLabel(tabTitleDirectory),
 		func() bool { return state.tabTitleMode == tabTitleDirectory })
-	rove(settingsTerminal, m.SettingsLocalStart, state.settingsLocalStartLabel(localStartRemember), state.settingsLocalStartLabel(localStartHome),
-		func() bool { return state.localStart == localStartHome })
+	rove(settingsTerminal, m.SettingsLocalStart, state.settingsLocalStartLabel(localStartHome), state.settingsLocalStartLabel(localStartRemember),
+		func() bool { return state.localStart == localStartRemember })
 	rove(settingsConnection, m.SettingsNetworkProxy, state.settingsNetworkProxyLabel(networkProxyDirect), state.settingsNetworkProxyLabel(networkProxySystem),
 		func() bool { return state.networkProxy == networkProxySystem })
 	rove(settingsConnection, m.SettingsConnectionTimeout, state.settingsTimeoutLabel(10*time.Second), state.settingsTimeoutLabel(30*time.Second),

@@ -10,7 +10,7 @@ type MonitorMessages struct {
 	IntervalLabels                                                                    [4]string
 	Title                                                                             string
 	CPU, Memory, Disks, Network                                                       string
-	LoadFmt, UptimeFmt, CPUCountFmt                                                   string
+	LoadFmt, UptimeFmt, CPUCountFmt, CPUPhysicalCountFmt                              string
 	MoreDisksFmt, AllNetworks, Hardware                                               string
 	HardwareSystem, HardwareSystemVersion, HardwareKernelVersion                      string
 	HardwareLogicalProcessors, HardwarePhysicalMemory                                 string
@@ -39,7 +39,7 @@ var chineseMonitor = MonitorMessages{
 	IntervalLabels: [4]string{"1 秒", "2 秒", "5 秒", "10 秒"},
 	Title:          "监控",
 	CPU:            "CPU", Memory: "内存", Disks: "磁盘", Network: "网络",
-	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小时", CPUCountFmt: "%d 逻辑核",
+	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小时", CPUCountFmt: "%d 逻辑核", CPUPhysicalCountFmt: "%d 物理核",
 	MoreDisksFmt: "更多（%d）", AllNetworks: "总流量", Hardware: "硬件信息",
 	HardwareSystem: "系统", HardwareSystemVersion: "系统版本", HardwareKernelVersion: "内核版本",
 	HardwareLogicalProcessors: "逻辑处理器", HardwarePhysicalMemory: "物理内存",
@@ -67,7 +67,7 @@ var englishMonitor = MonitorMessages{
 	IntervalLabels: [4]string{"1s", "2s", "5s", "10s"},
 	Title:          "Monitor",
 	CPU:            "CPU", Memory: "Memory", Disks: "Disks", Network: "Network",
-	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%dd %dh", CPUCountFmt: "%d vCPU",
+	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%dd %dh", CPUCountFmt: "%d logical", CPUPhysicalCountFmt: "%d physical",
 	MoreDisksFmt: "More (%d)", AllNetworks: "Total traffic", Hardware: "Hardware",
 	HardwareSystem: "System", HardwareSystemVersion: "System version", HardwareKernelVersion: "Kernel version",
 	HardwareLogicalProcessors: "Logical processors", HardwarePhysicalMemory: "Physical memory",
