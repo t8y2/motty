@@ -3854,8 +3854,17 @@ type remotePlanItem struct {
 }
 
 func (worker *Worker) scanRemote(client transferRemote, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
+	// latchSerial says the server scanned is the one this worker's subsystem is
+	// connected to, so its serial latch applies and a failed concurrent scan
+	// sets it. A server-to-server copy scans the source over its own client,
+	// which says nothing about the latch of this worker's subsystem.
 	parallel := remoteScanParallel
 	if latchSerial && worker.isSerial(generation) {
+		parallel = 1
+	}
+	// Listing the adb or SCP backends runs a command per directory, so
+	// overlapping them multiplies processes instead of hiding latency.
+	if IsApproximate(client) {
 		parallel = 1
 	}
 	proceed := func() bool {
@@ -3869,10 +3878,6 @@ func (worker *Worker) scanRemote(client transferRemote, remotePath string, recur
 		}
 	}
 	return plan, bytes, err
-}
-
-func scanRemote(client transferRemote, remotePath string, recursive bool) ([]remotePlanItem, int64, error) {
-	return scanRemoteTree(client, remotePath, recursive, 1, nil)
 }
 
 func scanRemoteTree(client transferRemote, remotePath string, recursive bool, parallel int, proceed func() bool) ([]remotePlanItem, int64, error) {

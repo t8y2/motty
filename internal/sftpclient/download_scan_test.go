@@ -418,7 +418,8 @@ func TestFolderDownloadScanFallsBackToSerialOnConcurrentFailure(t *testing.T) {
 	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
 	defer worker.Close()
 
-	id, ok := worker.QueueDownload("/hs", filepath.Join(t.TempDir(), "hs"), true, ExistingReplace)
+	local := filepath.Join(t.TempDir(), "hs")
+	id, ok := worker.QueueDownload("/hs", local, true, ExistingReplace)
 	if !ok {
 		t.Fatal("download was not queued")
 	}
@@ -429,5 +430,13 @@ func TestFolderDownloadScanFallsBackToSerialOnConcurrentFailure(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("serial fallback download timed out")
+	}
+	for _, name := range []string{"a", "b", "c", "d"} {
+		if info, err := os.Stat(filepath.Join(local, name)); err != nil || !info.IsDir() {
+			t.Fatalf("serial fallback left %s out of the download: %v", name, err)
+		}
+	}
+	if !worker.isSerial(worker.snapshot()) {
+		t.Fatal("the server that refused concurrent listings was not latched serial")
 	}
 }
