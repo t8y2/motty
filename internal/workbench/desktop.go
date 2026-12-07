@@ -1078,6 +1078,7 @@ func (state *State) toggleCapture(view *desktopView) {
 		// key this side alone.
 		view.syncLockKeys(state.lockKeys())
 	}
+	state.syncShortcutCapture()
 }
 
 // syncDesktopLockKeys tells the remote desktop that holds the keyboard which of
