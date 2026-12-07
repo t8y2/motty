@@ -865,7 +865,6 @@ var EnglishMessages = Messages{
 	MenuRenameTerminal:             "Rename Terminal",
 	MenuLockTab:                    "Lock Tab",
 	MenuUnlockTab:                  "Unlock Tab",
-	TabLockedHint:                  "Locked; closing asks first",
 	CloseLockedTabTitle:            "Close locked tab?",
 	CloseLockedTabDescriptionFmt:   "“%s” is locked. Closing it disconnects its sessions and closes its terminals.",
 	CloseLockedTabsDescriptionFmt:  "Includes %d locked tabs. Their sessions will be disconnected and their terminals closed.",

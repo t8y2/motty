@@ -50,14 +50,12 @@ func TestDuplicateTerminalCustomTitleAndDefaultTitle(t *testing.T) {
 			state.clickTabRenameDialog(hitTabRenameSubmit)
 		}
 		title, mention := source.Title, source.Mention
-		want := cleanSessionTitle(source.host.Label)
-		if custom {
-			want = title
-		}
 		state.duplicateTerminal(terminalTestHitByID(state, source.ID))
 		copied, _ := state.sessionByIDPointer(state.activeSessionID)
-		if copied.Title != want || copied.customTitle != custom || copied.Mention == mention {
-			t.Fatalf("custom=%v source=%q copy=%q", custom, title, copied.Title)
+		// The copy carries the source's name, numbered so the two terminals
+		// stay distinguishable wherever they are listed.
+		if want := title + "-2"; copied.Title != want || copied.customTitle != custom || copied.Mention == mention {
+			t.Fatalf("custom=%v source=%q copy=%q, want %q", custom, title, copied.Title, want)
 		}
 	}
 }

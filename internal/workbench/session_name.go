@@ -8,9 +8,8 @@ import (
 )
 
 // cleanSessionTitle cleans a name, chosen by the user or derived from the
-// connection. It may repeat another tab's: tabs are told apart by their place
-// in the tab strip, and an explicit rename is kept as the user wrote it. Only
-// the @ name below has to stay distinct.
+// connection. uniqueSessionTitle below makes the visible name unique; the @
+// name has its own normalization and numbering.
 func cleanSessionTitle(base string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
@@ -19,9 +18,34 @@ func cleanSessionTitle(base string) string {
 	return base
 }
 
+// uniqueSessionTitle assigns a tab's visible name once. Connections may share
+// a name; the second gets base-2, the third base-3, so the tab strip and the
+// assistant's target list never show two identical names. Assigning the number
+// here, rather than while painting, keeps a tab from being renamed when a
+// neighbour closes or moves.
+func (state *State) uniqueSessionTitle(title string, sessionID uint32) string {
+	base := cleanSessionTitle(title)
+	for suffix := 1; ; suffix++ {
+		candidate := base
+		if suffix > 1 {
+			candidate += "-" + strconv.Itoa(suffix)
+		}
+		available := true
+		for index := range state.sessions {
+			other := &state.sessions[index]
+			if other.ID != sessionID && other.Title == candidate {
+				available = false
+				break
+			}
+		}
+		if available {
+			return candidate
+		}
+	}
+}
+
 // Assign once, rather than numbering while painting: closing or reordering a
 // tab must not change the names already used in questions and @ references.
-// Since the display title may repeat, the @ name carries the numbering.
 func (state *State) uniqueMentionName(title string, sessionID uint32) string {
 	base := mentionSlug(title)
 	if base == "" {
@@ -49,7 +73,7 @@ func (state *State) uniqueMentionName(title string, sessionID uint32) string {
 // A one-terminal tab and its session share a name. A split workspace keeps its
 // group title; its individual terminals still have their own names.
 func (state *State) renameSession(session *Session, title string) {
-	session.Title = cleanSessionTitle(title)
+	session.Title = state.uniqueSessionTitle(title, session.ID)
 	session.Mention = state.uniqueMentionName(session.Title, session.ID)
 	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 	if ok && len(state.deck.Panes(workspace, nil)) == 1 {

@@ -793,8 +793,6 @@ type Messages struct {
 	SSHBrowserChromium          string
 	SSHBrowserChosenNotFoundFmt string
 
-	// TabLockedHint is the tab's accessible description while it is protected.
-	TabLockedHint                 string
 	CloseLockedTabTitle           string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
