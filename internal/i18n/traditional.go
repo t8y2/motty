@@ -3920,7 +3920,7 @@ var traditionalMonitor = MonitorMessages{
 	IntervalLabels: [4]string{"1 秒", "2 秒", "5 秒", "10 秒"},
 	Title:          "監控",
 	CPU:            "CPU", Memory: "記憶體", Disks: "磁碟", Network: "網路",
-	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小時", CPUCountFmt: "%d 邏輯核",
+	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小時", CPUCountFmt: "%d 邏輯核", CPUPhysicalCountFmt: "%d 物理核",
 	MoreDisksFmt: "更多（%d）", AllNetworks: "總流量", Hardware: "硬體資訊",
 	HardwareSystem: "系統", HardwareSystemVersion: "系統版本", HardwareKernelVersion: "核心版本",
 	HardwareLogicalProcessors: "邏輯處理器", HardwarePhysicalMemory: "實體記憶體",
