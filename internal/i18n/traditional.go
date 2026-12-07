@@ -2555,6 +2555,8 @@ var traditionalTools = ToolsMessages{
 	TelnetPlaintext:        "Telnet 不加密：你輸入的內容（包括密碼）會以明文經過網路。",
 	SerialOpenedFmt:        "已用 %[2]s 開啟 %[1]s。",
 
+	ADBPreparing: "正在準備 Android 終端…",
+
 	ADBDevice:            "ADB 裝置",
 	ADBDevicePlaceholder: "序列號或 host:port",
 	ADBDevices:           "已發現的裝置",

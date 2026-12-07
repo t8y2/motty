@@ -60,6 +60,7 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	t := session.term
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
+	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
 		state.paintFindBarSlots(canvas, session, t.paintFind)

@@ -534,6 +534,8 @@ type ToolsMessages struct {
 	TelnetPlaintext        string
 	SerialOpenedFmt        string
 
+	ADBPreparing string
+
 	ADBDevice            string
 	ADBDevicePlaceholder string
 	ADBDevices           string

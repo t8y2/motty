@@ -453,3 +453,36 @@ func FuzzParseDevices(f *testing.F) {
 		}
 	})
 }
+
+func TestOpenWriteContextQuotesPathAndCancels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	program := filepath.Join(t.TempDir(), "adb")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nshift 3\nexec /bin/sh -c \"$1\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	runner := Runner{ADB: program, Serial: "phone-B"}
+	destination := filepath.Join(t.TempDir(), "space ' quote")
+	for _, appendMode := range []bool{false, true} {
+		writer, err := runner.OpenWriteContext(context.Background(), destination, appendMode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = writer.Write([]byte("data")); err != nil {
+			t.Fatal(err)
+		}
+		if err = writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(destination); err != nil || string(data) != "datadata" {
+		t.Fatalf("data=%q, err=%v", data, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if writer, err := runner.OpenWriteContext(ctx, destination, false); err == nil {
+		writer.Close()
+		t.Fatal("cancelled write started")
+	}
+}

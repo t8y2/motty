@@ -492,6 +492,11 @@ func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 // Close waits for the device shell to finish and reports what it said when the
 // write failed.
 func (runner Runner) OpenWrite(path string, append bool) (io.WriteCloser, error) {
+	return runner.OpenWriteContext(context.Background(), path, append)
+}
+
+// OpenWriteContext cancels the device process when ctx ends.
+func (runner Runner) OpenWriteContext(ctx context.Context, path string, append bool) (io.WriteCloser, error) {
 	executable, err := runner.executable()
 	if err != nil {
 		return nil, err
@@ -504,7 +509,7 @@ func (runner Runner) OpenWrite(path string, append bool) (io.WriteCloser, error)
 	if append {
 		redirect = "cat >> "
 	}
-	cmd := exec.Command(executable, "-s", runner.Serial, "shell", redirect+quoted)
+	cmd := exec.CommandContext(ctx, executable, "-s", runner.Serial, "shell", redirect+quoted)
 	configureCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

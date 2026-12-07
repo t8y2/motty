@@ -2555,6 +2555,8 @@ var englishTools = ToolsMessages{
 	TelnetPlaintext:        "Telnet is not encrypted: what you type, passwords included, crosses the network in the clear.",
 	SerialOpenedFmt:        "Opened %s at %s.",
 
+	ADBPreparing: "Preparing the Android terminal…",
+
 	ADBDevice:            "ADB device",
 	ADBDevicePlaceholder: "Serial number or host:port",
 	ADBDevices:           "Detected devices",
