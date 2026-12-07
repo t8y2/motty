@@ -228,7 +228,7 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuExtract, Label: messages.Tools.Extract, Icon: icon(iconArchive), Disabled: busy})
 		}
 		if state.canCompressSFTP(session, view) {
-			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy})
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy || view.extracting})
 		}
 		rows.separate()
 	}
@@ -240,6 +240,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		}
 		if localChmodEnabled() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuChmod, Label: messages.SFTPPermissions, Icon: icon(iconLock), Disabled: busy})
+		}
+		if state.canCompressSFTP(session, view) {
+			rows.add(components.ContextMenuItem{ID: hitSFTPMenuCompress, Label: messages.Tools.Compress, Icon: icon(iconArchive), Disabled: busy})
 		}
 		rows.separate()
 	}

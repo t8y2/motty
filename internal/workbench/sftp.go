@@ -200,7 +200,7 @@ type sftpView struct {
 	followBase          string // the folder this panel showed when that report arrived
 	followPending       string // the folder that report's panel was already heading for
 	busy                bool
-	localBusy           bool // a local deletion is walking the disk; the server side stays usable
+	localBusy           bool // a local mutation or archive is using the disk
 	approximate         bool // the listing came from `ls` over SCP
 	operation           sftpclient.Operation
 	status              string
