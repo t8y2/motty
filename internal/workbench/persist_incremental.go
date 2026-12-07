@@ -317,7 +317,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.SSHOptions.Equal(right.SSHOptions) && left.IdentitiesOnly == right.IdentitiesOnly &&
 		left.ForwardX11 == right.ForwardX11 && left.AgentForward == right.AgentForward &&
 		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
-		left.NoHistory == right.NoHistory && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
+		left.NoHistory == right.NoHistory && left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
 		left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
 		left.IdleInputCustom == right.IdleInputCustom &&

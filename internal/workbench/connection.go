@@ -1247,6 +1247,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.sayStreamOpened(session)
 			state.startPendingForwards(session)
 			state.joinLocalProxy(session)
+			if session.host.AutoRecord {
+				state.startAutoRecording(session)
+			}
 		}
 		state.status = state.messages.StatusConnectedFmt + session.Title
 		if weak := status.Negotiated.Weak(); len(weak) > 0 && previousPhase != sshconn.PhaseConnected {

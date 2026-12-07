@@ -98,6 +98,9 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// AutoRecord starts a terminal recording automatically when a new tab opens
+	// for this host.
+	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
 	// LoginCommand is typed into each new shell of an SSH host once it is ready

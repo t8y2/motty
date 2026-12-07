@@ -3401,6 +3401,7 @@ var traditionalTools = ToolsMessages{
 	IdentitiesOnlyNote:                "開啟後，SSH Agent 只提供與預設金鑰、已匯入金鑰或此主機所選金鑰相同的金鑰，其餘 Agent 金鑰不再嘗試。可避免 Agent 中金鑰過多時耗盡伺服器的認證次數。",
 	AdvancedSession:                   "工作階段",
 	AdvancedAgents:                    "AI 代理",
+	AutoRecord:                        "新增分頁時自動開始錄製",
 	AgentForwardUnavailableFmt:        "本次工作階段未啟用 ssh-agent 轉發：%s",
 	OTPKeep:                           "保留",
 	ErrOTPInvalid:                     "不是有效的一次性驗證碼金鑰",

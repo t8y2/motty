@@ -3401,6 +3401,7 @@ var chineseTools = ToolsMessages{
 	IdentitiesOnlyNote:                "开启后,SSH Agent 只提供与默认密钥、已导入密钥或此主机所选密钥相同的密钥,其余 Agent 密钥不再尝试。可避免 Agent 中密钥过多时耗尽服务器的认证次数。",
 	AdvancedSession:                   "会话",
 	AdvancedAgents:                    "AI 代理",
+	AutoRecord:                        "新建标签时自动开始录制",
 	AgentForwardUnavailableFmt:        "本次会话未启用 ssh-agent 转发:%s",
 	OTPKeep:                           "保留",
 	ErrOTPInvalid:                     "不是有效的一次性验证码密钥",
