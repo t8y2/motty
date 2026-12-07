@@ -109,15 +109,30 @@ func standardImplementation(banner string) bool {
 // OpenSSH) or hides its name is only known by the host's own setting.
 var deviceSoftware = [...]string{"cisco", "huawei", "comware", "vrp", "rosssh", "rgos"}
 
-// deviceBanner reports whether the server's identification string names a
-// network device's own SSH server.
-func deviceBanner(banner string) bool {
+// DeviceSoftware returns the software token a server's identification string
+// names: the part after "SSH-2.0-" up to the first "-", "_" or space. It is
+// how a network device's own SSH server is recognized, and which vendor's
+// command line a device console will speak.
+func DeviceSoftware(banner string) (string, bool) {
 	_, software, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(banner), "SSH-"), "-")
 	if !ok {
-		return false
+		return "", false
 	}
 	if cut := strings.IndexAny(software, "-_ "); cut >= 0 {
 		software = software[:cut]
+	}
+	if software == "" {
+		return "", false
+	}
+	return software, true
+}
+
+// DeviceBanner reports whether the server's identification string names a
+// network device's own SSH server.
+func DeviceBanner(banner string) bool {
+	software, ok := DeviceSoftware(banner)
+	if !ok {
+		return false
 	}
 	for _, name := range deviceSoftware {
 		if strings.EqualFold(software, name) {
@@ -176,7 +191,7 @@ func singleChannelBanner(banner string) bool {
 // names a network device CLI or a single-channel bastion that cannot safely
 // accept auxiliary exec channels beside the interactive shell.
 func InteractiveOnlyBanner(banner string) bool {
-	return deviceBanner(banner) || singleChannelBanner(banner)
+	return DeviceBanner(banner) || singleChannelBanner(banner)
 }
 
 // GatewayBanner reports whether the server's identification string names an SSH

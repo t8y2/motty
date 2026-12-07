@@ -146,7 +146,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// the vendor's own server; otherwise the family is learned after the shell
 	// starts, by ProbeShell.
 	kind := shellkind.Unknown
-	if command == "" && (conn.config.DeviceConsole || deviceBanner(conn.Status().ServerVersion)) {
+	if command == "" && (conn.config.DeviceConsole || DeviceBanner(conn.Status().ServerVersion)) {
 		kind = shellkind.Console
 	}
 	session, err := client.NewSession()

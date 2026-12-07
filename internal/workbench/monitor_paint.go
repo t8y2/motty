@@ -154,7 +154,7 @@ func (state *State) declareMonitorContent(c ui.C, width, height float32) {
 		}
 		p := &session.stats.panel
 		system := commandSystem(session)
-		p.loginsUnsupported = system == sshconn.SystemWindows
+		p.loginsUnsupported = system == sshconn.SystemWindows || p.device
 		if p.language != state.language.String() {
 			state.formatMonitor(session.stats)
 		}
@@ -187,7 +187,13 @@ func (state *State) declareMonitorProcessSearch(c ui.C, p *monitorView) {
 // through, so the strip and the keys cannot disagree about the order.
 func (state *State) declareMonitorNavigation(c ui.C, p *monitorView, width float32) {
 	options := state.monitorPageOptions()
-	ui.Tabs(c, &p.page, []int{0, 1, 2, 3}, func(index int) string { return options[index].Label }).Size(max(width, 120), 32)
+	pages := []int{0, 1, 2, 3}
+	if p.device {
+		// A switch has no disks or processes to page through; its interfaces
+		// are the second page and the only other one.
+		pages = []int{0, 3}
+	}
+	ui.Tabs(c, &p.page, pages, func(index int) string { return options[index].Label }).Size(max(width, 120), 32)
 }
 
 // declareMonitorInterval declares the refresh interval as a page button with
@@ -313,7 +319,7 @@ func (state *State) declareMonitorBody(c ui.C, session *Session, p *monitorView,
 			message = m.Paused
 		}
 		loading := session.stats.state == remoteStatsMeasuring && !p.paused && !unsupported
-		retry := session.stats.state >= remoteStatsUnsupported && !unsupported && !session.interactiveOnlySession()
+		retry := session.stats.state >= remoteStatsUnsupported && !unsupported && (!session.interactiveOnlySession() || p.device)
 		ui.Column(c).Grow(1).Basis(0).Items(ui.Center).Justify(ui.Center).Children(func() {
 			if loading {
 				ui.Spinner(c).Size(16, 16)

@@ -136,8 +136,23 @@ func TestDeviceBanner(t *testing.T) {
 		"SSH-2.0--":                              false,
 		"":                                       false,
 	} {
-		if got := deviceBanner(banner); got != want {
-			t.Errorf("deviceBanner(%q) = %v, want %v", banner, got, want)
+		if got := DeviceBanner(banner); got != want {
+			t.Errorf("DeviceBanner(%q) = %v, want %v", banner, got, want)
+		}
+	}
+}
+
+func TestDeviceSoftware(t *testing.T) {
+	for banner, want := range map[string]string{
+		"SSH-2.0-HUAWEI-1.5":                     "HUAWEI",
+		"SSH-2.0-Cisco-1.25":                     "Cisco",
+		"SSH-2.0-Comware-7.1.064":                "Comware",
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": "OpenSSH",
+		"SSH-2.0-GopE2E":                         "GopE2E",
+		"":                                       "",
+	} {
+		if got, _ := DeviceSoftware(banner); got != want {
+			t.Errorf("DeviceSoftware(%q) = %q, want %q", banner, got, want)
 		}
 	}
 }

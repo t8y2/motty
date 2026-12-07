@@ -141,7 +141,10 @@ type monitorView struct {
 	diskValue                                                 float64
 	diskAvailable                                             bool
 
-	worker                                                   *remotestats.DetailsWorker
+	worker *remotestats.DetailsWorker
+	// device marks a network device console: its page has only the overview and
+	// the interfaces, since it has no disks, processes or logins to show.
+	device                                                   bool
 	data                                                     remotestats.Details
 	sample                                                   remotestats.Sample
 	haveDetails, detailsFailed, paused                       bool
@@ -254,11 +257,32 @@ func (state *State) ensureMonitor(session *Session) {
 		v.state = remoteStatsUnsupported
 		return
 	}
-	if session.interactiveOnlySession() {
+	vendor := deviceVendorOf(session)
+	if deviceConsoleSession(session) {
+		if vendor == 0 {
+			v.state = remoteStatsUnsupported
+			return
+		}
+		if !v.panel.device {
+			v.panel.device = true
+			v.panel.page = 0
+			v.panel.noPerCore = true
+			v.panel.loginsUnsupported = true
+		}
+	} else if session.interactiveOnlySession() {
 		v.state = remoteStatsCommandRefused
 		return
 	}
 	if v.panel.paused {
+		return
+	}
+	if v.panel.device {
+		if v.worker == nil && v.state < remoteStatsUnsupported {
+			v.worker = startDeviceMonitorWorker(session, state.notifyFor(session), vendor, v.panel.interval)
+			if v.worker == nil {
+				v.state = remoteStatsUnsupported
+			}
+		}
 		return
 	}
 	v.panel.noPerCore = system == sshconn.SystemDarwin
@@ -539,6 +563,11 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	p.cpuNote = p.coresText
 	if p.haveDetails && !p.data.LoadUnavailable {
 		p.cpuNote += " · " + fmt.Sprintf(m.LoadShortFmt, p.data.Load[0])
+	}
+	if p.device {
+		// A device has no logical cores or load average to put under the CPU
+		// reading; the tile keeps the reading alone.
+		p.cpuNote = ""
 	}
 	p.cores = p.cores[:0]
 	singleGroup := true
