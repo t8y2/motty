@@ -13,8 +13,11 @@ import (
 // and processes both, so the customization list says the same of it.
 func TestToolbarToolsPanelEntryWearsTheSidebarsName(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	if got, want := state.toolbarLabel(hitProcessToolsOpen), state.messages.Tools.RemoteMenu; got != want {
-		t.Fatalf("tools panel entry = %q, want %q", got, want)
+	if got, want := state.toolbarLabel(hitContainerToolsOpen), state.messages.Tools.RemoteContainersMenu; got != want {
+		t.Fatalf("containers entry = %q, want %q", got, want)
+	}
+	if got, want := state.toolbarLabel(hitProcessToolsOpen), state.messages.Tools.RemoteProcessesMenu; got != want {
+		t.Fatalf("processes entry = %q, want %q", got, want)
 	}
 }
 
@@ -242,7 +245,7 @@ func TestTerminalToolbarDefaultOrderMatchesTheRail(t *testing.T) {
 		"notes", "close-pane", "broadcast", "snippets",
 		"split-horizontal", "split-vertical",
 		"record", "export-recording", "save-output", "encoding", "export-log",
-		"resources", "files", "local-proxy", "file-transfer", "remote-tools", "remote-logs", "mux",
+		"resources", "files", "screen-mirror", "local-proxy", "file-transfer", "containers", "processes", "remote-logs", "mux",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("terminal toolbar order = %v, want %v", got, want)

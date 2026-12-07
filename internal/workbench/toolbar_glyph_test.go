@@ -68,9 +68,6 @@ func TestTheRailRowsThatWereHardToReadHaveTheirOwnGlyphs(t *testing.T) {
 	if latency.icon == iconActivity {
 		t.Errorf("the %s row still draws the activity pulse waveform", latency.key)
 	}
-	if _, ok := iconMotionFor(iconLatency); ok {
-		t.Error("the latency glyph registers an icon motion with no navigation row that draws it")
-	}
 }
 
 // The row a connected terminal actually offers is the one the user reads, so the
@@ -177,26 +174,5 @@ func TestSnippetSidebarAndToolbarUseTheSameGlyph(t *testing.T) {
 	}
 	if got := sidebarPageIcon(t, navPageSnippets); !reflect.DeepEqual(lucideIcons[got], icons.Zap) {
 		t.Error("the snippets sidebar row does not draw the quick-command bolt")
-	}
-}
-
-// A row that animates when it is pressed is a row the press reached. Both glyphs
-// join the shapes that settle with a breath rather than a turn or a swing.
-func TestTheNewRailGlyphsPlayTheMotionOfTheirKind(t *testing.T) {
-	for _, c := range []struct {
-		kind  uint8
-		glyph gfx.Icon
-	}{
-		{iconSnippets, icons.Zap},
-		{iconLocalProxy, icons.Waypoints},
-		{iconTerminalEncoding, icons.TerminalEncoding},
-	} {
-		motion, ok := iconMotionFor(c.kind)
-		if !ok || !sameMotion(motion, iconMotionSquash) {
-			t.Errorf("icon kind %v plays %v with %d parts (found %v), want the squash motion", c.kind, motion.duration, len(motion.parts), ok)
-		}
-		if !reflect.DeepEqual(lucideIcons[c.kind], c.glyph) {
-			t.Errorf("icon kind %v does not draw the glyph its row is named for", c.kind)
-		}
 	}
 }

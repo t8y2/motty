@@ -260,7 +260,8 @@ func (state *State) rebuildCommandPalette() {
 			}
 		}
 		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && full && state.remoteToolsOffered(session) {
-			palette.add(messages.Tools.RemoteMenu, hitRemoteToolsOpen)
+			palette.add(messages.Tools.RemoteContainersMenu, hitContainerToolsOpen)
+			palette.add(messages.Tools.RemoteProcessesMenu, hitProcessToolsOpen)
 		}
 		palette.add(messages.History.Title, hitHistoryOpen)
 		palette.add(messages.Completion.Title, hitCompletionOpen)

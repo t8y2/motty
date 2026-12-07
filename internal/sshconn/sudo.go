@@ -71,12 +71,13 @@ func OpenSudo(ctx context.Context, client *ssh.Client, command, password string)
 	}
 	stop := context.AfterFunc(readyCtx, func() { _ = session.Close() })
 	defer stop()
+	cmd := sudoCommand(command)
 	started := make(chan error, 1)
-	go func() { started <- session.Start(sudoCommand(command)) }()
+	go func() { started <- session.Start(cmd) }()
 	select {
 	case err = <-started:
 		if err != nil {
-			return nil, err
+			return nil, classifyCommandStartError(cmd, err)
 		}
 	case <-readyCtx.Done():
 		return nil, readyCtx.Err()

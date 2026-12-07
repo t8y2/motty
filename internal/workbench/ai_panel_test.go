@@ -252,9 +252,10 @@ func TestShortcutAndPaletteToggleThePanel(t *testing.T) {
 	state.openCommandPalette()
 	found := -1
 	palette := &state.commandPalette
-	for index := 0; index < len(palette.entries); index++ {
+	for row, index := range palette.visible {
 		if palette.entries[index].label == state.messages.AIPanel.Toggle {
-			found = index
+			found = row
+			break
 		}
 	}
 	if found < 0 {

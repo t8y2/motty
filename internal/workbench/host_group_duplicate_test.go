@@ -241,7 +241,8 @@ func TestAGroupMoveStoresTheFoldedName(t *testing.T) {
 	fillHostForm(state, "Production", "")
 	state.hostActionIDs = []uint32{state.hosts[0].ID}
 	state.hostGroupCopy = false
-	if !state.applyHostGroup("Team / Prod") {
+	applied, err := state.applyHostGroup("Team / Prod")
+	if err != nil || !applied {
 		t.Fatalf("the move was refused: status=%q", state.status)
 	}
 	if got := state.hosts[0].Group; got != "Team/Prod" {

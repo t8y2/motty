@@ -39,6 +39,9 @@ func TestBackgroundSettingsExposeSwitchAndDescription(t *testing.T) {
 	state, _ := backgroundTestState(t, "")
 	m := state.messages.Tools
 	for _, label := range []string{m.BgEnabled, m.BgHideApplication} {
+		// A chosen result leaves the search up, so the next query starts from an
+		// empty box instead of gluing itself to the first one.
+		state.clearSettingsSearch()
 		searchSettings(t, state, label)
 		found := false
 		for index, row := range state.settings.results[:state.settings.count] {

@@ -408,7 +408,6 @@ type ToolsMessages struct {
 
 	// Searching the settings.
 	SearchPlaceholder string
-	SearchTitle       string
 	SearchEmptyFmt    string
 
 	// Importing sessions from other clients.
@@ -493,6 +492,7 @@ type ToolsMessages struct {
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
+	ProtocolADB            string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
@@ -524,6 +524,7 @@ type ToolsMessages struct {
 	FlowHardware           string
 	FlowSoftware           string
 	FieldBackspace         string
+	FieldEnterKey          string
 	BackspaceDEL           string
 	BackspaceCtrlH         string
 	PortsPicker            string
@@ -532,6 +533,24 @@ type ToolsMessages struct {
 	ErrSerialDevice        string
 	TelnetPlaintext        string
 	SerialOpenedFmt        string
+
+	ADBDevice            string
+	ADBDevicePlaceholder string
+	ADBDevices           string
+	ADBDetect            string
+	ADBDetecting         string
+	ADBNoDevices         string
+	ADBDiscoveryFailed   string
+	ADBInvalid           string
+	ADBNotFound          string
+	ADBDeviceMissingFmt  string
+	ADBDeviceStateFmt    string
+	ADBMirror            string
+	ADBMirrorAuto        string
+	ADBScrcpyNotFound    string
+	ADBMirrorFailed      string
+	ADBMirrorLaunchedFmt string
+	CopyADBSerial        string
 
 	// File transfer over the terminal (ZMODEM).
 	TransferSentFmt               string
@@ -1165,6 +1184,8 @@ type ToolsMessages struct {
 	RemoteEmptyContainers             string
 	RemoteErrUnsupportedFmt           string
 	RemoteErrNoDocker                 string
+	RemoteErrCommandRefused           string
+	RemoteErrMalformed                string
 	RemoteErrFailedFmt                string
 	RemoteSnapshotCollectedFmt        string
 	RemoteSnapshotStaleFmt            string
@@ -1181,6 +1202,73 @@ type ToolsMessages struct {
 	RemoteConfirmRemoveFmt            string
 	RemoteLogsFmt                     string
 	RemoteClose                       string
+	RemoteContainersMenu              string
+	RemoteContainersTitle             string
+	RemoteProcessesMenu               string
+	RemoteProcessesTitle              string
+	RemoteOpenProcessesWindow         string
+	RemoteOpenContainersWindow        string
+	RemoteFilterAll                   string
+	RemoteFilterRunning               string
+	RemoteFilterStopped               string
+	RemoteFilterDangling              string
+	RemoteGroupByCompose              string
+	RemoteFlatList                    string
+	RemoteProcessScopeAll             string
+	RemoteProcessScopeHost            string
+	RemoteProcessScopeContainer       string
+	RemoteColOwner                    string
+	RemoteColPorts                    string
+	RemoteSelectedCountFmt            string
+	RemoteClearSelection              string
+	RemoteSelectAll                   string
+	RemoteBatchDoneFmt                string
+	RemoteBatchSuccessFmt             string
+	RemoteConfirmBatchTitleFmt        string
+	RemoteConfirmBatchDescFmt         string
+	RemotePause                       string
+	RemoteUnpause                     string
+	RemoteForceRemove                 string
+	RemoteRename                      string
+	RemoteRenameTitle                 string
+	RemoteRenameDescription           string
+	RemoteContainerProcesses          string
+	RemoteContainerProcessesLoading   string
+	RemoteContainerProcessesEmpty     string
+	RemoteContainerProcessesNotRun    string
+	RemoteComposeExpandAll            string
+	RemoteComposeCollapseAll          string
+	RemoteComposeViewConfig           string
+	RemoteComposeConfigTitle          string
+	RemoteComposeConfigLoading        string
+	RemoteComposeConfigEmpty          string
+	RemoteComposeConfigTruncated      string
+	RemoteComposeMembersFmt           string
+	RemotePruneDangling               string
+	RemotePruneDanglingFmt            string
+	RemoteConfirmPruneDanglingTitle   string
+	RemoteConfirmPruneDanglingFmt     string
+	RemotePruneDoneFmt                string
+	RemotePruneDoneNoSize             string
+	RemoteNoDanglingImages            string
+	RemoteDiskUsage                   string
+	RemoteDiskUsageTitle              string
+	RemoteDiskUsageHint               string
+	RemoteDiskUsageLoading            string
+	RemotePruneStoppedContainers      string
+	RemotePruneUnusedImages           string
+	RemotePruneUnusedVolumes          string
+	RemotePruneUnusedNetworks         string
+	RemotePruneBuildCache             string
+	RemotePrunePhrase                 string
+	RemotePrunePhraseFieldFmt         string
+	RemotePrunePhraseMismatchFmt      string
+	RemoteImageTag                    string
+	RemoteImageTagTitle               string
+	RemoteImageTagDescription         string
+	RemoteImageHistory                string
+	RemoteImageHistoryTitle           string
+	RemoteImageHistoryLoading         string
 	ExtEditButton                     string
 	ExtEditOpenedFmt                  string
 	ExtEditSentFmt                    string
@@ -1205,6 +1293,12 @@ type ToolsMessages struct {
 	HostPrivacyAddress                string
 	HostPrivacyUser                   string
 	HostPrivacyHiddenHost             string
+	HostFields                        string
+	HostFieldAddress                  string
+	HostFieldProtocol                 string
+	HostFieldTags                     string
+	HostFieldNotes                    string
+	HostFieldStatus                   string
 	BgGroup                           string
 	BgRow                             string
 	BgRowNone                         string
@@ -1262,6 +1356,9 @@ type ToolsMessages struct {
 	AgentForwardUnavailableFmt        string
 	OTPKeep                           string
 	ErrOTPInvalid                     string
+	AppendTOTP                        string
+	PasswordTOTPInputHint             string
+	ErrPasswordTOTPRequired           string
 	ErrOTPNoVault                     string
 	ErrOTPLocked                      string
 	ErrOTPCheckFmt                    string
@@ -1350,6 +1447,8 @@ type ToolsMessages struct {
 	FilesDownloadCurrentFmt              string
 	FilesDownloadChoose                  string
 	FilesDownloadAsk                     string
+	FilesReceiveQuiet                    string
+	FilesReceiveQuietDescription         string
 	FilesDownloadChooseFailed            string
 	FilesDownloadDirectoryInvalidFmt     string
 	FilesDownloadDirectorySavedFmt       string

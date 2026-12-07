@@ -142,6 +142,42 @@ func TestDeviceBanner(t *testing.T) {
 	}
 }
 
+func TestInteractiveOnlyAndGatewayBanners(t *testing.T) {
+	for banner, want := range map[string]bool{
+		"SSH-2.0-BHostSSH_7.0":                   true,
+		"SSH-2.0-TERM-SSHD":                      true,
+		"SSH-2.0-CLOUDBILITY-4.14":               true,
+		"SSH-2.0-CloudLinker_1.0":                true,
+		"SSH-2.0-Cisco-1.25":                     true,
+		"SSH-2.0-Go":                             false,
+		"SSH-2.0-JumpServer":                     false,
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
+		"SSH-2.0-Test":                           false,
+		"":                                       false,
+	} {
+		if got := InteractiveOnlyBanner(banner); got != want {
+			t.Errorf("InteractiveOnlyBanner(%q) = %v, want %v", banner, got, want)
+		}
+	}
+
+	for banner, want := range map[string]bool{
+		"SSH-2.0-Go":                             true,
+		"SSH-2.0-JumpServer":                     true,
+		"SSH-2.0-KoKo_3.10.2":                    true,
+		"SSH-2.0-Teleport":                       true,
+		"SSH-2.0-Warpgate_0.10":                  true,
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13": false,
+		"SSH-2.0-dropbear_2022.83":               false,
+		"SSH-2.0-GopTest":                        false,
+		"SSH-2.0-Test":                           false,
+		"":                                       false,
+	} {
+		if got := GatewayBanner(banner); got != want {
+			t.Errorf("GatewayBanner(%q) = %v, want %v", banner, got, want)
+		}
+	}
+}
+
 func TestOnlyDistributionsAndLinuxAreLinux(t *testing.T) {
 	for system, want := range map[RemoteSystem]bool{
 		SystemLinux: true, SystemDebian: true, SystemRaspberryPi: true,

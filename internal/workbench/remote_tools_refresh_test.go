@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/ui"
@@ -174,8 +175,12 @@ func TestRemoteAutoRefreshClockSchedulingAndMenuKeyboard(t *testing.T) {
 }
 
 func TestRemoteDockerPlaceholderRecoversAndDoesNotHideOtherErrors(t *testing.T) {
-	state, server := openRemoteToolsOnProcesses(t)
-	server.failures["docker ps"] = errors.New("exit status 127")
+	state, _, fake, _ := liveSession(t)
+	server := &remoteServer{failures: map[string]error{"docker ps": errors.New("exit status 127")}}
+	fake.runCommand = server.run
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.openRemoteToolsTab(session, remoteImages, true)
+	waitFor(t, state, func() bool { return !state.remote.loading })
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
@@ -233,21 +238,21 @@ func TestRemoteDockerPlaceholderRecoversAndDoesNotHideOtherErrors(t *testing.T) 
 	if !unchanged {
 		t.Fatal("Docker tabs repeated commands despite a known missing installation")
 	}
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabProcesses)
-	waitFor(t, state, func() bool { return !state.remote.loading })
-	selectRemoteToolsRow(state, 0)
+	// Opening the independent Processes dialog still works when Docker is missing.
+	procState, _, _ := openRemoteToolsDialog(t)
+	selectRemoteToolsRow(procState, 0)
 	canvas.Reset()
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	if !state.remote.noDocker || remoteCanvasHasText(&canvas, state.messages.Tools.RemoteDockerMissing) {
-		t.Fatal("processes lost the Docker availability cache or displayed the wrong empty state")
+	procState.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if remoteCanvasHasText(&canvas, procState.messages.Tools.RemoteDockerMissing) {
+		t.Fatal("processes displayed the Docker-missing empty state")
 	}
-	doubleClickRemoteToolsRow(t, state, 0)
+	doubleClickRemoteToolsRow(t, procState, 0)
 	canvas.Reset()
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	if hit, ok := hitByLabelRoleLast(&canvas, state.messages.Tools.RemoteForceKill, gfx.RoleButton); !ok || hit.Disabled {
+	procState.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	if hit, ok := hitByLabelRoleLast(&canvas, procState.messages.Tools.RemoteForceKill, gfx.RoleButton); !ok || hit.Disabled {
 		t.Fatal("missing Docker disabled unrelated process operations")
 	}
-	state.closeRemoteProcessDetails()
+	procState.closeRemoteProcessDetails()
 	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
 	if state.remote.loading {
 		t.Fatal("returning from processes did not reuse the known Docker empty state")
@@ -260,7 +265,7 @@ func TestRemoteDockerPlaceholderRecoversAndDoesNotHideOtherErrors(t *testing.T) 
 	if state.remote.noDocker || len(state.remote.rows) != 2 {
 		t.Fatal("installing Docker and refreshing did not restore the table")
 	}
-	fake := state.sessions[0].conn.(*fakeConn)
+	fake = state.sessions[0].conn.(*fakeConn)
 	fake.mu.Lock()
 	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
 		return []byte("permission denied while trying to connect to the Docker daemon"), errors.New("exit status 1")
@@ -286,8 +291,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 			t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 			if err := app.RunApplication(func(application *app.Application) error {
 				state.options.OpenContentWindow = application.OpenContentWindow
-				state.remote.tab = remoteProcesses
-				state.Click(hitRemoteToolsOpen)
+				state.Click(hitContainerToolsOpen)
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -312,9 +316,9 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 					var canvas gfx.Canvas
 					canvas.SetPixelScale(float32(scale))
 					w.paint(&canvas, size)
-					tab, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabProcesses)
+					tab, ok := settingsChoiceIn(&canvas, state.messages.Tools.RemoteTabContainers)
 					if !ok {
-						t.Fatalf("language=%v size=%v: no process tab", language, size)
+						t.Fatalf("language=%v size=%v: no container tab", language, size)
 					}
 					for _, control := range []struct {
 						label string
@@ -322,9 +326,7 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 					}{
 						{state.messages.Tools.RemoteRefresh, gfx.ID{}},
 						{state.messages.Tools.RemoteAutoRefresh, gfx.ID{}},
-						{state.messages.Tools.RemoteSortCPU, hitRemoteSortCPU},
-						{state.messages.Tools.RemoteSortMemory, hitRemoteSortMemory},
-						{state.messages.Tools.RemoteClose, gfx.ID{}},
+						{state.messages.Tools.RemoteDiskUsage, gfx.ID{}},
 					} {
 						var hit gfx.Hit
 						var ok bool
@@ -388,23 +390,24 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 				}
 				view.Driver().Pump()
 			}
-			selectRemoteToolsRow(state, 0)
+			selectRemoteToolsWindowRow(w, 0)
 			selected := w.ui.remote.selected
-			click(hitRemoteSortMemory)
+			headerID := remoteTableHeaderID(remoteContainers, 0)
+			click(headerID)
 			settle()
-			if w.ui.remote.sort != 1 || w.ui.remote.selected != selected || w.ui.remote.rows[0].cells[0] != "1" {
-				t.Fatal("table header sorting lost its selected PID or sorted incorrectly")
+			if w.ui.remote.selected != selected || w.ui.remote.tableSort().Direction != components.TableSortAscending {
+				t.Fatal("table header sorting lost its selected row or did not sort ascending")
 			}
 			if err := view.Keys("Enter"); err != nil {
 				t.Fatal(err)
 			}
-			if w.ui.remote.rows[0].cells[0] != "3000" {
+			if w.ui.remote.tableSort().Direction != components.TableSortDescending {
 				t.Fatal("keyboard activation did not switch the header to descending")
 			}
 			if err := view.Keys("Space"); err != nil {
 				t.Fatal(err)
 			}
-			if w.ui.remote.rows[0].cells[0] != "1" {
+			if w.ui.remote.tableSort().Direction != components.TableSortAscending {
 				t.Fatal("Space did not switch the sortable header to ascending")
 			}
 			if err := view.Keys("Enter"); err != nil {
@@ -424,13 +427,13 @@ func TestRemoteToolbarAndTableHeadersAcrossScales(t *testing.T) {
 			if !w.ui.remote.auto.enabled || w.ui.remote.auto.period() != 5*time.Second {
 				t.Fatalf("refresh menu keyboard selection: enabled=%v period=%v focus=%v", w.ui.remote.auto.enabled, w.ui.remote.auto.period(), view.Snapshot().Focused)
 			}
-			before := server.ran("LC_ALL=C ps")
+			before := server.ranPart("docker ps")
 			if err := view.Driver().Advance(5 * time.Second); err != nil {
 				t.Fatal(err)
 			}
 			view.Driver().Pump()
 			settle()
-			if server.ran("LC_ALL=C ps") != before+1 {
+			if server.ranPart("docker ps") != before+1 {
 				t.Fatal("timer animation frames did not trigger exactly one refresh")
 			}
 			if dir := os.Getenv("MOTTY_REMOTE_SCREENSHOT_DIR"); dir != "" {
@@ -519,7 +522,7 @@ func remotePaintedTriangles(canvas *gfx.Canvas, color gfx.Color, bounds gfx.Rect
 // content says the redundant header is back.
 func remoteContentHasText(canvas *gfx.Canvas, text string) bool {
 	for _, painted := range canvas.Texts() {
-		if painted.Bounds.Y < TitlebarHeight {
+		if painted.Bounds.Y < standaloneTitlebarHeight {
 			continue
 		}
 		if strings.Contains(painted.Value, text) {
@@ -532,13 +535,12 @@ func remoteContentHasText(canvas *gfx.Canvas, text string) bool {
 // Refreshing from another tab must forget a stale "Docker is missing" answer,
 // so the next Docker tab probes again instead of reusing the empty state.
 func TestRemoteDockerRefreshFromAnotherTabProbesAgain(t *testing.T) {
-	state, server, _ := openRemoteToolsDialog(t)
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	state, server, _ := openRemoteContainersDialog(t)
 	server.failures["docker ps"] = errors.New("exit status 127")
 	state.refreshRemoteToolsExplicit()
 	waitFor(t, state, func() bool { return !state.remote.loading && state.remote.noDocker })
 
-	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabProcesses)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabImages)
 	waitFor(t, state, func() bool { return !state.remote.loading })
 	delete(server.failures, "docker ps")
 	clickRemoteToolsAction(t, state, hitRemoteRefresh)

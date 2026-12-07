@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
@@ -825,7 +826,7 @@ func (state *State) applyTerminalScrollback() {
 // value itself, so these are the values it offers.
 var (
 	settingsLanguageChoices        = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
-	settingsAppearanceChoices      = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight}
+	settingsAppearanceChoices      = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
 	settingsCornerChoices          = [...]cornerStyle{cornersRounded, cornersSquare}
 	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
 	settingsTabOrientationChoices  = [...]tabOrientation{tabsHorizontal, tabsVertical}
@@ -861,6 +862,8 @@ func (state *State) settingsAppearanceLabel(mode appearanceMode) string {
 		return state.messages.SettingsAppearanceDark
 	case appearancePinnedLight:
 		return state.messages.SettingsAppearanceLight
+	case appearanceCustom:
+		return state.messages.Themes.Custom
 	}
 	return state.messages.SettingsAppearanceSystem
 }
@@ -1141,6 +1144,29 @@ func (state *State) commitSSHPortEdit() {
 	}
 	if port != state.defaultSSHPort {
 		state.defaultSSHPort = port
+		state.save()
+	}
+}
+
+// sshDefaultUsernameInput saves committed text on the window thread.
+func (state *State) sshDefaultUsernameInput(input *app.TextInput) *app.TextInput {
+	editor := input.Editor
+	tracked := *input
+	tracked.Editor = nil
+	tracked.State = app.TextStateOf(editor)
+	tracked.OnEvent = func(event app.TextEvent) (app.TextState, error) {
+		event.Apply(editor)
+		if !editor.CompositionActive() {
+			state.saveDefaultSSHUsername(editor.String())
+		}
+		return app.TextStateOf(editor), nil
+	}
+	return &tracked
+}
+
+func (state *State) saveDefaultSSHUsername(value string) {
+	if username := strings.TrimSpace(value); username != state.defaultSSHUsername {
+		state.defaultSSHUsername = username
 		state.save()
 	}
 }

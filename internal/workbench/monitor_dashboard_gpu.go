@@ -200,7 +200,7 @@ func (s *State) declareDashboardGPUControls(c ui.C, p *monitoring.Panel, h Host,
 		if r.simplePage != 0 || !r.visible[4] {
 			return
 		}
-		_, data := dashboardSimpleColumns(row)
+		_, data := dashboardSimpleColumns(row, s.dashboardSimpleHostColumn(row))
 		count := 0
 		for _, v := range r.visible {
 			if v {

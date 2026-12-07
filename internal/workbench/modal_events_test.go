@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/autofill"
@@ -611,6 +612,13 @@ func TestSSHPasswordDialogShowsTheCaretOnFocus(t *testing.T) {
 	}
 	if hasCaret() {
 		t.Fatal("the password caret did not blink off")
+	}
+	clickPaintedHit(t, driver, hitPasswordField)
+	if !hasCaret() {
+		t.Fatal("clicking the already-focused password field did not restart its caret")
+	}
+	if err := driver.Advance(components.CaretBlinkHalf + time.Millisecond); err != nil {
+		t.Fatal(err)
 	}
 	clickPaintedHit(t, driver, hitPasswordFields.At(2))
 	if hasCaret() {

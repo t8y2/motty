@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -681,7 +682,7 @@ func TestToolbarDockCancelMenuAndOverflow(t *testing.T) {
 	for _, spec := range toolbarCatalog[toolbarTerminal] {
 		state.moveToolbarDockTool(spec.id, toolbarDockTop, gfx.ID{}, true)
 	}
-	if err := view.Resize(640, 420); err != nil {
+	if err := view.Resize(640, 520); err != nil {
 		t.Fatal(err)
 	}
 	box = dualHit(t, view, hitToolbarDockMore)
@@ -816,6 +817,67 @@ func TestToolbarDockLatencyReadoutReachesEveryZone(t *testing.T) {
 		if !found {
 			t.Fatalf("zone %s lost the sample text: %q", test.zone, values)
 		}
+	}
+}
+
+func TestToolbarDockFirstMovePreservesExistingTopOrder(t *testing.T) {
+	for _, method := range []string{"drag", "menu"} {
+		t.Run(method, func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			session := &state.sessions[0]
+			state.terminalShowLatency = true
+			state.terminalToolbarPosition = terminalToolbarRight
+			state.activeSection = sectionTerminal
+			atomic.StoreInt64(&session.rttMs, 42)
+			atomic.StoreInt32(&session.rttAvailable, 1)
+			size := gfx.Size{Width: 1200, Height: 800}
+			state.Resize(size)
+
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			if state.toolbars.dock != nil {
+				t.Fatal("test requires the default dock layout")
+			}
+			topOrder := func() []string {
+				var buffer [maxBarTools]barTool
+				var keys []string
+				for _, tool := range state.toolbarDockTools(toolbarDockTop, &buffer) {
+					if entry, ok := toolbarDockIdentity(tool.id); ok && tool.id != hitToolbarLatency {
+						keys = append(keys, entry.Key)
+					}
+				}
+				return keys
+			}
+			before := topOrder()
+			if !slices.Contains(before, "files") || !slices.Contains(before, "file-transfer") {
+				t.Fatalf("test requires the Files tools in the top bar, got %v", before)
+			}
+			switch method {
+			case "drag":
+				hit, ok := hitByID(&canvas, hitToolbarLatency)
+				if !ok {
+					t.Fatal("the latency readout was not painted")
+				}
+				top := state.toolbarDock.zones[0]
+				x, y := top.X+2, top.Y+top.Height/2
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hitToolbarLatency,
+					X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2, Viewport: size})
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: x, Y: y, Viewport: size})
+				if !state.toolbarDock.drag.active {
+					t.Fatal("the latency drag did not start")
+				}
+				state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, X: x, Y: y, Viewport: size})
+			case "menu":
+				state.toolbarDock.menuTool = hitToolbarLatency
+				state.chooseToolbarDockMenu(hitToolbarDockTop)
+			}
+			if zone := state.toolbarDockZoneFor(toolbarTerminal, "latency"); zone != toolbarDockTop {
+				t.Fatalf("latency moved to %q, want top", zone)
+			}
+			if after := topOrder(); !slices.Equal(before, after) {
+				t.Errorf("unmoved top tools changed order: got %v, want %v", after, before)
+			}
+		})
 	}
 }
 

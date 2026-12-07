@@ -54,6 +54,7 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 							t.Fatalf("disabled %s", tree.Text(id))
 						}
 						must(view.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2))
+						must(view.Rest())
 					}
 					shot := func(name string) {
 						t.Helper()
@@ -76,13 +77,19 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 					if len(state.hostTreeRows) != 8 {
 						t.Fatal("native expand did not restore nested hosts")
 					}
+					listTop := state.chrome.hostList.Y
 					first, second := state.hosts[1].ID, state.hosts[0].ID
 					click(hitHostCheckList.At(int(first)))
-					filter := hit(hitHostFilterAll)
+					if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostFilterAll); ok {
+						t.Fatal("checking hosts left group filters visible")
+					}
+					if state.chrome.hostList.Y != listTop {
+						t.Fatalf("selection toolbar moved host list: got %v, want %v", state.chrome.hostList.Y, listTop)
+					}
 					for _, id := range []gfx.ID{hitEditHost, hitCopyHost, hitMoveHostGroup, hitDashboardAddHosts, hitDeleteHost} {
 						h := hit(id)
-						if h.Bounds.Y < filter.Bounds.Y+filter.Bounds.Height {
-							t.Fatal("selection toolbar overlaps filters")
+						if h.Bounds.Y < 0 || h.Bounds.Y+h.Bounds.Height > state.chrome.hostList.Y {
+							t.Fatalf("selection toolbar overlaps host list: %s %+v", tree.Text(id), h.Bounds)
 						}
 					}
 					shot("single-selected")
@@ -92,7 +99,7 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 					}
 					shot("multiple-selected")
 					// Header controls must remain distinct and within the viewport.
-					ids := []gfx.ID{hitHostFilterAll, hitHostViewList, hitHostViewGrid, hitHostOrder, hitHostGroupsExpandAll, hitHostGroupsCollapseAll, hitExportHosts, hitEditHost, hitCopyHost, hitMoveHostGroup, hitDashboardAddHosts, hitDeleteHost}
+					ids := []gfx.ID{hitHostSelectAll, hitHostViewList, hitHostViewGrid, hitHostOrder, hitExportHosts, hitEditHost, hitCopyHost, hitMoveHostGroup, hitDashboardAddHosts, hitDeleteHost}
 					for i, id := range ids {
 						h := hit(id)
 						if h.Bounds.X < 0 || h.Bounds.Y < 0 || h.Bounds.X+h.Bounds.Width > size.Width || h.Bounds.Y+h.Bounds.Height > state.chrome.hostList.Y {
@@ -110,7 +117,9 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 					if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitDeleteHost); ok {
 						t.Fatal("batch bar remained after clearing checks")
 					}
-					click(hitHostCheckList.At(int(first)))
+					if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostFilterAll); !ok {
+						t.Fatal("group filters did not return after clearing checks")
+					}
 					index := state.hostGroupIndex("Team2")
 					if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostFilterList.At(index)); ok {
 						click(hitHostFilterList.At(index))
@@ -119,7 +128,7 @@ func TestHostGroupToolbarNativeSelectionAndExpansion(t *testing.T) {
 						click(hitHostFilterMenuList.At(index))
 					}
 					if !state.hostFilterOn || state.hostFilter != "Team2" || len(state.hostSelections) != 0 {
-						t.Fatal("filter switching with checks did not select the group and reset checks")
+						t.Fatal("filter switching did not select the group")
 					}
 					if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitHostGroupsCollapseAll); ok {
 						t.Fatal("flat group view still exposes bulk tree controls")

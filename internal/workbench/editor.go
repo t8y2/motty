@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"motty/internal/adb"
 	"motty/internal/desktop"
 	"strconv"
 	"strings"
@@ -23,6 +25,8 @@ type hostEditor struct {
 	// A new SSH host starts with the port from Connection settings.
 	// Loading an existing or copied host clears this override.
 	newSSHPort int
+	// The fallback for the current draft when saving or testing a new SSH host.
+	defaultSSHUsername string
 
 	label   text.Editor
 	address text.Editor
@@ -136,6 +140,7 @@ type hostEditor struct {
 	// never shown again; otpSaved only says there is one.
 	otp                 text.Editor
 	otpSaved, otpRemove bool
+	appendTOTP          bool
 	// advancedOpen is the SSH form's Advanced section being open: the algorithm
 	// choice, the one-time code secret and the two switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
@@ -156,6 +161,7 @@ type hostEditor struct {
 	flow             serial.Flow
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
+	enterCRLF bool
 	// viaSSH, clipboard and chromeless are the switches of a VNC or RDP host;
 	// console, noAudio, microphone, allMonitors and the security switches
 	// are RDP's own: the server's console (administrative) session, muting
@@ -180,6 +186,14 @@ type hostEditor struct {
 	desktopScale desktopScale
 	// ports are the serial ports found when the picker was last opened.
 	ports []serial.Port
+	// adbDevices is the last explicit adb discovery result. Discovery is
+	// cancelled when this dialog is reset or loaded for another host.
+	adbDevices        []adb.Device
+	adbScanning       bool
+	adbScanCancel     context.CancelFunc
+	adbScanGeneration uint64
+	// autoMirror opens scrcpy when this ADB host connects.
+	autoMirror bool
 }
 
 type hostField uint8
@@ -319,6 +333,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
+		if editor.protocol == protocolADB {
+			return messages.Tools.ADBInvalid
+		}
 		return messages.ErrAddressRequired
 	}
 	if editor.protocol == protocolWSL {
@@ -336,6 +353,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if !validSingleLineCommand(editor.wslCommand.String()) {
 			editor.advancedOpen = true
 			return messages.SettingsLocalStartupInvalid
+		}
+	} else if editor.protocol == protocolADB {
+		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
+			return messages.Tools.ADBInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -355,7 +376,7 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 			return messages.Desktop.ErrResolution
 		}
 	}
-	if editor.protocol == protocolSSH && editor.value(fieldOTP) != "" {
+	if editor.protocol.supportsPasswordTOTP() && editor.value(fieldOTP) != "" {
 		if _, err := otp.Parse(editor.value(fieldOTP)); err != nil {
 			editor.advancedOpen = true
 			return messages.Tools.ErrOTPInvalid
@@ -450,8 +471,20 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 // picker that reloads them when it opens. A test replaces it.
 var serialPorts = serial.Ports
 
+func (editor *hostEditor) cancelADBScan() {
+	editor.adbScanGeneration++
+	if editor.adbScanCancel != nil {
+		editor.adbScanCancel()
+	}
+	editor.adbScanCancel = nil
+	editor.adbScanning = false
+	editor.adbDevices = nil
+}
+
 func (editor *hostEditor) load(host Host) {
 	editor.newSSHPort = 0
+	editor.defaultSSHUsername = ""
+	editor.cancelADBScan()
 	editor.agentAccessChanged = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -482,12 +515,14 @@ func (editor *hostEditor) load(host Host) {
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.appendTOTP = host.Protocol.supportsPasswordTOTP() && host.AppendTOTP
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode = host.algoMode()
 	editor.auth, editor.identity, editor.credential = host.Auth, host.Identity, host.Credential
 	editor.sshOptions = host.SSHOptions.Clone()
 	editor.identitiesOnly = host.IdentitiesOnly
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
 	editor.interactiveOnly = host.InteractiveOnly
@@ -517,6 +552,7 @@ func (editor *hostEditor) load(host Host) {
 	if hostAsksBackspace(host.Protocol, host.Terminal) {
 		editor.backspace = host.Backspace
 	}
+	editor.enterCRLF = host.EnterCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
 	editor.console = host.Protocol == protocolRDP && host.Console
@@ -571,19 +607,24 @@ func (editor *hostEditor) loadWSL(host Host) {
 
 // host builds the host the form currently describes.
 func (editor *hostEditor) host(id uint32) Host {
+	username := editor.value(fieldUser)
+	if username == "" && editor.protocol == protocolSSH {
+		username = editor.defaultSSHUsername
+	}
 	tags, _ := parseHostTags(editor.value(fieldTags))
 	color, _ := normalizeHostColor(editor.value(fieldColor))
 	host := Host{
-		Color:    color,
-		ID:       id,
-		Label:    editor.value(fieldLabel),
-		Group:    editor.value(fieldGroup),
-		Notes:    editor.value(fieldNotes),
-		Icon:     editor.icon,
-		Address:  editor.value(fieldAddress),
-		User:     editor.value(fieldUser),
-		Protocol: editor.protocol,
-		Encoding: editor.encoding,
+		Color:      color,
+		ID:         id,
+		Label:      editor.value(fieldLabel),
+		Group:      editor.value(fieldGroup),
+		Notes:      editor.value(fieldNotes),
+		Icon:       editor.icon,
+		Address:    editor.value(fieldAddress),
+		User:       username,
+		Protocol:   editor.protocol,
+		Encoding:   editor.encoding,
+		AppendTOTP: editor.protocol.supportsPasswordTOTP() && editor.appendTOTP,
 	}
 	if host.isWSL() {
 		host.Address, host.User = editor.wslDistro, ""
@@ -603,6 +644,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if hostAsksBackspace(editor.protocol, editor.terminal) {
 		host.Backspace = editor.backspace
 	}
+	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
 	if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
 	}
@@ -663,7 +705,10 @@ func (editor *hostEditor) host(id uint32) Host {
 			host.Algo = &hostAlgo{mode: algoCustom, list: editor.value(fieldAlgorithms)}
 		}
 	}
-	if editor.protocol != protocolSerial && !host.isWSL() {
+	if editor.protocol == protocolADB {
+		host.AutoMirror = editor.autoMirror
+	}
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -690,7 +735,9 @@ func (editor *hostEditor) host(id uint32) Host {
 
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
+	editor.cancelADBScan()
 	editor.loadWSL(Host{})
+	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.color = text.Editor{}
@@ -714,11 +761,13 @@ func (editor *hostEditor) reset() {
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
 	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.appendTOTP = false
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode, editor.auth, editor.identity, editor.credential = algoDefault, authAutomatic, "", ""
 	editor.sshOptions = nil
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.autoMirror = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.transfer = false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false
@@ -730,6 +779,7 @@ func (editor *hostEditor) reset() {
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
+	editor.enterCRLF = false
 	editor.viaSSH, editor.clipboard, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
@@ -741,6 +791,9 @@ func (editor *hostEditor) reset() {
 func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
+	}
+	if protocol == protocolADB {
+		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
 }
@@ -816,6 +869,7 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
+	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
 	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}
 		editor.port.Insert(editor.defaultPortText(protocol))

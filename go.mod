@@ -1,6 +1,6 @@
 module motty
 
-go 1.27.0
+go 1.26.11
 
 require (
 	aead.dev/minisign v0.3.0
@@ -22,6 +22,7 @@ require (
 )
 
 require (
+	filippo.io/mldsa v1.0.0 // indirect
 	github.com/andybalholm/brotli v1.0.6 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -44,3 +45,5 @@ replace golang.org/x/crypto => ./third_party/golang.org/x/crypto
 replace github.com/refraction-networking/utls => ./third_party/github.com/refraction-networking/utls
 
 replace github.com/shibukawa/hwmediacodec => ./third_party/github.com/shibukawa/hwmediacodec
+
+replace github.com/shibukawa/hwmediacodec/mediaformat => ./third_party/github.com/shibukawa/hwmediacodec/mediaformat

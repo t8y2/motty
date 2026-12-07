@@ -235,6 +235,9 @@ type Client struct {
 	shareID    atomic.Uint32
 	serverCaps uint32 // bitfield of cap types advertised by server (bit N = type N)
 	serverBpp  int    // server's advertised color depth (15, 16, 24, 32)
+	// toggleFlags is which of the client's lock keys are on (pdu.SyncCapsLock and
+	// its kind), reported by every INPUT_SYNCHRONIZE the client sends.
+	toggleFlags atomic.Uint32
 
 	// certErr is why Options.VerifyCertificate refused the server (Motty addition).
 	certErr error
@@ -1982,6 +1985,7 @@ func (c *Client) readDecryptedPDU() (channelID uint16, payload []byte, err error
 // readLicensingPDU reads an MCS Send Data Indication, validates the channel
 // and SEC_LICENSE_PKT flag, and returns the licensing preamble and body data.
 func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
+	earlySessionInfo := 0
 	for {
 		channelID, userData, err := c.readLicensingDataPDU()
 		if err != nil {
@@ -2036,6 +2040,18 @@ func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
 		}
 
 		if hdr.Flags&sec.LicensePkt == 0 {
+			// Some Standard RDP peers send Save Session Info before licensing.
+			// Consume only that notification and still require the license PDU.
+			if hdr.Flags == sec.Encrypt && c.crypto != nil {
+				if earlySessionInfo >= 8 {
+					return lic.Preamble{}, nil, fmt.Errorf("%w: too many early session notifications", ErrLicensingFailed)
+				}
+				if err := c.processEarlyLicensingSessionInfo(licData); err != nil {
+					return lic.Preamble{}, nil, fmt.Errorf("%w: expected SEC_LICENSE_PKT flag, got 0x%04X (%v)", ErrLicensingFailed, hdr.Flags, err)
+				}
+				earlySessionInfo++
+				continue
+			}
 			return lic.Preamble{}, nil, fmt.Errorf("%w: expected SEC_LICENSE_PKT flag, got 0x%04X",
 				ErrLicensingFailed, hdr.Flags)
 		}
@@ -2054,6 +2070,32 @@ func (c *Client) readLicensingPDU() (lic.Preamble, []byte, error) {
 
 		return preamble, body, nil
 	}
+}
+
+func (c *Client) processEarlyLicensingSessionInfo(encrypted []byte) error {
+	data, err := c.crypto.Decrypt(encrypted)
+	if err != nil {
+		return errors.New("invalid encrypted message")
+	}
+	share, body, err := pdu.DecodeShareControlHeader(c.logPdu, data)
+	if err != nil || int(share.TotalLength) != len(data) {
+		return errors.New("invalid share header")
+	}
+	if share.PDUType != pdu.TypeData {
+		return fmt.Errorf("share type 0x%02X", share.PDUType)
+	}
+	header, payload, err := pdu.DecodeShareDataHeader(c.logPdu, body)
+	if err != nil {
+		return errors.New("invalid data header")
+	}
+	if header.PDUType2 != pdu.PDUType2SaveSessionInfo {
+		return fmt.Errorf("data type 0x%02X", header.PDUType2)
+	}
+	if header.CompressedType&mppc.FlagCompressed != 0 || len(payload) < 4 || binary.LittleEndian.Uint32(payload) > 3 {
+		return errors.New("unsupported or truncated session info")
+	}
+	c.handleSaveSessionInfo(payload)
+	return nil
 }
 
 // isShareRedirectionPDU reports whether userData begins with a Share Control
@@ -3374,16 +3416,33 @@ func (c *Client) handleReactivation() {
 // This notifies the server of the client's toggle key state (numlock, capslock, etc.)
 // (MS-RDPBCGR 2.2.8.1.1.3.1.1).
 func (c *Client) sendInputSynchronize() {
-	// Build: eventTime(4) + messageType(2) + pad(2) + toggleFlags(4)
-	var event [12]byte
-	// messageType=0 (INPUT_SYNCHRONIZE), all other fields 0
-	var payload [pdu.InputPDUHeaderSize + 12]byte
-	binary.LittleEndian.PutUint16(payload[0:2], 1) // numEvents
-	copy(payload[pdu.InputPDUHeaderSize:], event[:])
+	// eventTime(4) + messageType(2) + pad(2) + toggleFlags(4)
+	var buf [pdu.InputPDUHeaderSize + pdu.SynchronizeEventSize]byte
+	payload := pdu.AppendInputPDUHeader(buf[:0], 1) // numEvents
+	payload = pdu.AppendSynchronizeEvent(payload, c.toggleFlags.Load())
 
-	if err := c.sendDataPDU(pdu.PDUType2Input, payload[:]); err != nil {
+	if err := c.sendDataPDU(pdu.PDUType2Input, payload); err != nil {
 		c.log.LogAttrs(context.Background(), slog.LevelWarn, "failed to send input synchronize", slog.Any("err", err))
 	}
+}
+
+// SetToggleFlags records which of the client's lock keys are on (pdu.SyncCapsLock
+// and its kind). Every INPUT_SYNCHRONIZE reports it from then on: the one
+// finalization sends, and the one a reactivation or a reconnection sends again.
+// A caller sets it before connecting, so the server is never told that Caps Lock
+// is off while this keyboard types capitals.
+func (c *Client) SetToggleFlags(flags uint32) { c.toggleFlags.Store(flags) }
+
+// SynchronizeInput tells the server the recorded lock-key state now, for a
+// keyboard that changed while the server could not see it: the window regained
+// focus after another application toggled a lock key. The server applies what it
+// is told, so this is what keeps both keyboards typing the same case.
+func (c *Client) SynchronizeInput() error {
+	if c.State() != StateConnected {
+		return ErrNotConnected
+	}
+	c.sendInputSynchronize()
+	return nil
 }
 
 // handleUpdatePDU dispatches slow-path update PDU subtypes (bitmap, palette, etc.).
@@ -4373,11 +4432,15 @@ func (c *Client) executeScrBlt(s *orders.ScrBltState) {
 			slog.Int("dx", nx), slog.Int("dy", ny), slog.Int("w", nw), slog.Int("h", nh),
 			slog.Int("sx", srcX0), slog.Int("sy", srcY0), slog.Int("rop", int(s.Rop)))
 
-		// SRCCOPY fast path — CopyRect handles overlap via scratch buffer
-		c.scrBltBuf = c.framebuf.CopyRect(
+		// SRCCOPY: CopyRect clips both rectangles as one and reports the region
+		// it wrote, which is the part of the desktop that changed.
+		c.scrBltBuf, nx, ny, nw, nh = c.framebuf.CopyRect(
 			nx, ny,
 			srcX0, srcY0,
 			nw, nh, c.scrBltBuf)
+		if nw <= 0 || nh <= 0 {
+			return
+		}
 
 		if fn := c.loadOnBitmap(); fn != nil {
 			fn(&BitmapUpdate{

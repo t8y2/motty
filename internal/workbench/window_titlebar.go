@@ -24,7 +24,7 @@ const (
 func declareWindowTitlebar(c ui.C, pal *palette, title, subtitle string) {
 	leading, trailing := c.TitlebarInsets()
 	fontSize := c.Theme().Metrics.FontSizeS
-	ui.Row(c).Height(TitlebarHeight).Shrink(0).
+	ui.Row(c).Height(standaloneTitlebarHeight-1).Shrink(0).Background(pal.shell).
 		PadSides(0, trailing+titlebarTextPad, 0, leading+titlebarTextPad).
 		Items(ui.Center).MovesWindow().Children(func() {
 		ui.Text(c, title).FontSize(fontSize).Weight(gfx.WeightMedium).Color(pal.text).
@@ -34,6 +34,7 @@ func declareWindowTitlebar(c ui.C, pal *palette, title, subtitle string) {
 				MarginLeft(titlebarGap).Ellipsis().Grow(1)
 		}
 	})
+	ui.Divider(c).Height(1).FillWidth().Background(pal.line)
 }
 
 // windowClearColor is the color a custom-titlebar window is cleared with: the

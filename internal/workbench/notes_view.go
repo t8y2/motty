@@ -27,6 +27,7 @@ type noteViewState struct {
 	pointerValid                                         bool
 	tagsExpanded                                         bool
 	hostPickerCollapsed                                  map[string]bool
+	hostPicker                                           noteHostPicker
 	tagTokens                                            map[string]int
 	tokenTags                                            map[int]string
 	tagQuery                                             string

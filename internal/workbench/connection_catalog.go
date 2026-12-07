@@ -385,10 +385,66 @@ func (catalog *hostCatalog) proxyChainFor(target Host) ([]Host, bool) {
 }
 
 func (catalog *hostCatalog) proxyChain(target Host, runningOnly bool) ([]Host, bool) {
+	return catalog.proxyChainIndexed(target, runningOnly, nil)
+}
+
+func (catalog *hostCatalog) proxyRouteIndexByTarget() map[uint32]int {
+	byTarget := make(map[uint32]int, len(catalog.proxies))
+	for i, route := range catalog.proxies {
+		if _, exists := byTarget[route.TargetID]; !exists {
+			byTarget[route.TargetID] = i
+		}
+	}
+	return byTarget
+}
+
+// proxyJumpAncestors walks the configured jump chain starting at jumpID using
+// routeIndex (TargetID -> index in catalog.proxies). Adding a route
+// target -> jumpID would cycle iff broken is true or ancestors[target] is true.
+func (catalog *hostCatalog) proxyJumpAncestors(jumpID uint32, routeIndex map[uint32]int) (map[uint32]bool, bool) {
+	ancestors := make(map[uint32]bool, 4)
+	current := jumpID
+	for range len(catalog.proxies) + 1 {
+		if ancestors[current] {
+			return ancestors, true
+		}
+		ancestors[current] = true
+		idx, routed := routeIndex[current]
+		if !routed {
+			return ancestors, false
+		}
+		jump, ok := catalog.hostByID(catalog.proxies[idx].JumpID)
+		if !ok {
+			return ancestors, true
+		}
+		current = jump.ID
+	}
+	return ancestors, true
+}
+
+func (catalog *hostCatalog) proxyChainIndexed(target Host, runningOnly bool, routeIndex map[uint32]int) ([]Host, bool) {
 	var chain []Host
 	current := target
 	for range len(catalog.proxies) + 1 {
-		jump, routed, valid := catalog.proxyJump(current.ID, runningOnly)
+		var (
+			jump          Host
+			routed, valid bool
+		)
+		if routeIndex != nil {
+			if idx, ok := routeIndex[current.ID]; ok {
+				route := catalog.proxies[idx]
+				if runningOnly && route.Stopped {
+					routed, valid = false, true
+				} else {
+					jump, valid = catalog.hostByID(route.JumpID)
+					routed = true
+				}
+			} else {
+				routed, valid = false, true
+			}
+		} else {
+			jump, routed, valid = catalog.proxyJump(current.ID, runningOnly)
+		}
 		if !routed {
 			return chain, true
 		}
@@ -492,7 +548,7 @@ var errProxyCommandUnconfirmed = errors.New("the proxy command imported from an 
 // proxyForHost resolves a host's policy at connection time so inherited hosts
 // observe later changes to the global proxy.
 func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Proxy {
-	if host.Protocol == protocolSerial {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB {
 		return nil
 	}
 	if host.ProxyProfile != "" {
@@ -864,6 +920,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		identities:    decodeIdentities(saved.IdentityFiles, messages, nil),
 		credentials:   decodeCredentials(saved.Credentials),
 		proxy:         decodeOutboundProxy(saved.OutboundProxy),
+		proxyProfiles: decodeProxyProfiles(saved.ProxyProfiles),
 		systemUser:    systemUser,
 		agentHosts:    agentHostSet(saved.AgentHosts),
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),

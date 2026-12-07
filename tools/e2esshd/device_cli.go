@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -22,6 +23,11 @@ type deviceCLI struct {
 	// readyAt is when the command line takes input again: what was typed
 	// while it attached to a second one is lost, as on a console attach.
 	readyAt time.Time
+	// logs makes the device print an asynchronous kernel record after every
+	// prompt, the way printk does on a board whose console is idle: the first
+	// record continues the prompt's own line and the next one starts below it.
+	// Off unless E2E_DEVICE_CLI_LOGS=1.
+	logs bool
 }
 
 // deviceInput is the client's bytes in order, each with when it arrived.
@@ -78,6 +84,10 @@ const (
 	// over to its application CLI, before and after `enable`.
 	deviceAttachedView
 	deviceAttachedPrivView
+	// deviceInitramfsView is the prompt after a reboot: a different host and a
+	// different prompt in every character, which a console command must still
+	// recognize as the device waiting again.
+	deviceInitramfsView
 )
 
 func (view deviceView) prompt() string {
@@ -90,14 +100,17 @@ func (view deviceView) prompt() string {
 		return "asa> "
 	case deviceAttachedPrivView:
 		return "asa# "
+	case deviceInitramfsView:
+		return "localhost:/#"
 	}
 	return "<switch>"
 }
 
 func serveDeviceCLI(channel ssh.Channel) {
-	device := &deviceCLI{channel: channel}
+	device := &deviceCLI{channel: channel, logs: os.Getenv("E2E_DEVICE_CLI_LOGS") == "1"}
 	device.input.start(channel)
-	fmt.Fprint(channel, "\r\nInfo: The max number of VTY users is 5.\r\n"+device.view.prompt())
+	fmt.Fprint(channel, "\r\nInfo: The max number of VTY users is 5.\r\n")
+	device.prompt()
 	var line []byte
 	for {
 		b, at, err := device.input.next()
@@ -123,7 +136,7 @@ func serveDeviceCLI(channel ssh.Channel) {
 			if !device.run(command) {
 				return
 			}
-			fmt.Fprint(channel, device.view.prompt())
+			device.prompt()
 		case 0x7f, 0x08:
 			if len(line) > 0 {
 				line = line[:len(line)-1]
@@ -140,6 +153,18 @@ func serveDeviceCLI(channel ssh.Channel) {
 	}
 }
 
+// prompt draws the command line and, when logs are on, the asynchronous kernel
+// records that keep arriving on an idle console. The first record starts on the
+// prompt's own line, as printk does when it writes without a leading newline.
+func (device *deviceCLI) prompt() {
+	fmt.Fprint(device.channel, device.view.prompt())
+	if !device.logs {
+		return
+	}
+	fmt.Fprint(device.channel, "[   48.035383] usb 1-1: new high-speed USB device number 2 using xhci_hcd\r\n")
+	fmt.Fprint(device.channel, "[   48.041767] usb 1-1: New USB device found, idVendor=1d6b, idProduct=0002\r\n")
+}
+
 // run answers one command line and reports whether the session stays open.
 func (device *deviceCLI) run(command string) bool {
 	switch {
@@ -148,6 +173,15 @@ func (device *deviceCLI) run(command string) bool {
 		fmt.Fprint(device.channel, time.Date(2026, 11, 30, 10, 4, 5, 0, time.UTC).Format("2006-01-02 15:04:05")+"\r\nMonday\r\nTime Zone(Default Zone Name) : UTC+00:00\r\n")
 	case command == "display interface brief":
 		device.paginate(24)
+	case command == "reboot":
+		// A board that reboots: the console shows the shutdown and the kernel
+		// coming up, then waits at a prompt that shares no text with the old
+		// one.
+		fmt.Fprint(device.channel, "The system is going down for reboot NOW!\r\n")
+		fmt.Fprint(device.channel, "[    0.000000] Booting Linux on physical CPU 0x0\r\n")
+		fmt.Fprint(device.channel, "[    0.000000] Linux version 5.15.0 (builder@board)\r\n")
+		fmt.Fprint(device.channel, "[    1.234567] initramfs: mounted rootfs\r\n")
+		device.view = deviceInitramfsView
 	case command == "display hang":
 		// A command that does not return in time. A device console must report
 		// the timeout without sending Ctrl-C: on some devices that closes the

@@ -400,3 +400,123 @@ func TestExecStreamCancellationClosesOnlyItsSession(t *testing.T) {
 		t.Fatalf("connection phase = %v", harness.conn.Status().Phase)
 	}
 }
+
+func TestBastionRefusedExecReturnsErrCommandRefused(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.version = "SSH-2.0-Go"
+		server.shell = func(shell *fakeShell) {
+			_, _ = io.Copy(io.Discard, shell.Channel)
+		}
+		// command is nil: the server accepts shell sessions but refuses exec,
+		// matching JumpServer/KoKo and similar interactive bastions.
+	})
+	harness := dial(t, server, nil)
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("pw")
+	harness.phase(PhaseConnected)
+
+	script := "# motty-container-runtime\ncommand -v docker"
+	if _, err := harness.conn.RunCommand(context.Background(), script, 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunCommand err = %v, want ErrCommandRefused", err)
+	} else if strings.Contains(err.Error(), "motty-container-runtime") {
+		t.Fatalf("RunCommand error leaked script: %q", err.Error())
+	}
+	if _, err := harness.conn.Exec(context.Background(), script, 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("Exec err = %v, want ErrCommandRefused", err)
+	}
+	if err := harness.conn.StreamCommand(context.Background(), script, 1024, func([]byte) bool { return true }); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("StreamCommand err = %v, want ErrCommandRefused", err)
+	}
+	if _, err := harness.conn.RunSudoCommand(context.Background(), script, "pw", 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunSudoCommand err = %v, want ErrCommandRefused", err)
+	}
+}
+
+func TestInteractiveOnlyRefusesCommandsWithoutOpeningExec(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.shell = func(shell *fakeShell) {
+			_, _ = io.Copy(io.Discard, shell.Channel)
+		}
+		// execFatal closes the whole transport if any exec request arrives.
+		server.execFatal = true
+	})
+	harness := dial(t, server, func(config *Config) {
+		config.InteractiveOnly = true
+	})
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("pw")
+	harness.phase(PhaseConnected)
+
+	if _, err := harness.conn.RunCommand(context.Background(), "uname -s", 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunCommand err = %v, want ErrCommandRefused", err)
+	}
+	if _, err := harness.conn.Exec(context.Background(), "uname -s", 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("Exec err = %v, want ErrCommandRefused", err)
+	}
+	if err := harness.conn.StreamCommand(context.Background(), "uname -s", 1024, func([]byte) bool { return true }); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("StreamCommand err = %v, want ErrCommandRefused", err)
+	}
+	if _, err := harness.conn.RunSudoCommand(context.Background(), "uname -s", "pw", 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunSudoCommand err = %v, want ErrCommandRefused", err)
+	}
+	if err := harness.conn.StreamSudoCommand(context.Background(), "uname -s", "pw", 1024, func([]byte) bool { return true }); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("StreamSudoCommand err = %v, want ErrCommandRefused", err)
+	}
+	if harness.conn.Status().Phase != PhaseConnected {
+		t.Fatalf("connection phase = %v, want PhaseConnected (bastion should stay alive)", harness.conn.Status().Phase)
+	}
+}
+
+func TestProhibitedSessionChannelReturnsErrCommandRefused(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		// Neither shell nor command is configured: testServer rejects "session"
+		// channels with ssh.Prohibited.
+	})
+	harness := dial(t, server, nil)
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("pw")
+	harness.phase(PhaseConnected)
+
+	if _, err := harness.conn.RunCommand(context.Background(), "uname -s", 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunCommand err = %v, want ErrCommandRefused", err)
+	}
+	if err := harness.conn.StreamCommand(context.Background(), "uname -s", 1024, func([]byte) bool { return true }); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("StreamCommand err = %v, want ErrCommandRefused", err)
+	}
+}
+
+func TestSingleChannelBannerRefusesCommandsWithoutOpeningExec(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.password = "pw"
+		server.version = "SSH-2.0-BHostSSH_7.0"
+		server.shell = func(shell *fakeShell) {
+			_, _ = io.Copy(io.Discard, shell.Channel)
+		}
+		server.execFatal = true
+	})
+	harness := dial(t, server, nil)
+	harness.phase(PhaseHostKeyPrompt)
+	harness.conn.TrustHostKey(false)
+	harness.phase(PhasePasswordPrompt)
+	harness.conn.SubmitPassword("pw")
+	harness.phase(PhaseConnected)
+
+	if _, err := harness.conn.RunCommand(context.Background(), "uname -s", 1024); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunCommand err = %v, want ErrCommandRefused", err)
+	}
+	if err := harness.conn.StreamCommand(context.Background(), "uname -s", 1024, func([]byte) bool { return true }); !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("StreamCommand err = %v, want ErrCommandRefused", err)
+	}
+	if harness.conn.Status().Phase != PhaseConnected {
+		t.Fatalf("connection phase = %v, want PhaseConnected", harness.conn.Status().Phase)
+	}
+}

@@ -1,0 +1,302 @@
+package workbench
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+var (
+	hitHostsPanelConnect      = tree.ID(hostsPanelHits, "connect-selected")
+	hitHostsPanelClear        = tree.ID(hostsPanelHits, "clear-selection")
+	hitHostsPanelActions      = tree.ID(hostsPanelHits, "selected-actions")
+	hitHostsPanelOpenTabs     = tree.ID(hostsPanelHits, "open-selected-tabs")
+	hitHostsPanelEdit         = tree.ID(hostsPanelHits, "edit-selected")
+	hitGroupSelectDescendants = tree.ID(hostsPanelHits, "select-descendants")
+)
+
+// Keep this selection separate from the catalog's batch edit/delete targets.
+type hostsPanelBatch struct {
+	anchor         uint32
+	ids            []uint32
+	group          string
+	query          string
+	kind           hostConnectionType
+	includesHidden bool
+}
+
+func (panel *hostsPanel) chooseOne(id uint32) {
+	panel.selected = id
+	panel.batch = hostsPanelBatch{anchor: id}
+}
+
+func (panel *hostsPanel) highlights(id uint32) bool {
+	if len(panel.batch.ids) == 0 {
+		return panel.selected == id
+	}
+	return slices.Contains(panel.batch.ids, id)
+}
+
+func (state *State) selectVisibleHostsPanelRows() {
+	panel := &state.hostsPanel
+	panel.batch.includesHidden = false
+	panel.batch.ids = panel.batch.ids[:0]
+	for _, row := range panel.rows {
+		if row.Kind == hostTreeHost {
+			panel.batch.ids = append(panel.batch.ids, state.hosts[row.HostIndex].ID)
+		}
+	}
+	if len(panel.batch.ids) > 0 && !slices.Contains(panel.batch.ids, panel.batch.anchor) {
+		panel.batch.anchor = panel.batch.ids[0]
+	}
+}
+
+func (state *State) selectHostsPanelGroup(group string) {
+	panel := &state.hostsPanel
+	panel.batch = hostsPanelBatch{group: group, query: panel.search.Text(), kind: panel.kind, includesHidden: true}
+	for _, host := range state.hosts {
+		if host.Group == group || group != "" && hostGroupWithin(host.Group, group) {
+			panel.batch.ids = append(panel.batch.ids, host.ID)
+		}
+	}
+}
+
+func (panel *hostsPanel) selectedBatchFor(hostID uint32) []uint32 {
+	if slices.Contains(panel.batch.ids, hostID) {
+		return slices.Clone(panel.batch.ids)
+	}
+	return []uint32{hostID}
+}
+
+// Use the panel's displayed order, including rows outside the scroll viewport.
+func (state *State) selectHostsPanelRow(target uint32, extend bool) {
+	panel := &state.hostsPanel
+	batch := &panel.batch
+	if batch.includesHidden {
+		batch.includesHidden = false
+		state.pruneHostsPanelBatch()
+	}
+	if extend {
+		from, to := -1, -1
+		for index, row := range panel.rows {
+			if row.Kind != hostTreeHost {
+				continue
+			}
+			id := state.hosts[row.HostIndex].ID
+			if id == batch.anchor {
+				from = index
+			}
+			if id == target {
+				to = index
+			}
+		}
+		if to < 0 {
+			return
+		}
+		if from < 0 {
+			from, batch.anchor = to, target
+		}
+		batch.ids = batch.ids[:0]
+		for _, row := range panel.rows[min(from, to) : max(from, to)+1] {
+			if row.Kind == hostTreeHost {
+				batch.ids = append(batch.ids, state.hosts[row.HostIndex].ID)
+			}
+		}
+	} else {
+		if len(batch.ids) == 0 && batch.anchor != 0 {
+			batch.ids = append(batch.ids, batch.anchor)
+		}
+		if index := slices.Index(batch.ids, target); index >= 0 {
+			batch.ids = slices.Delete(batch.ids, index, index+1)
+		} else {
+			batch.ids = append(batch.ids, target)
+		}
+		batch.anchor = target
+	}
+	panel.selected = target
+	if len(batch.ids) == 0 {
+		panel.chooseOne(0)
+	}
+}
+
+// Hidden rows must not become invisible targets of "Connect selected".
+func (state *State) pruneHostsPanelBatch() {
+	panel := &state.hostsPanel
+	if panel.batch.anchor == 0 && len(panel.batch.ids) == 0 {
+		return
+	}
+	visible := make(map[uint32]bool, len(panel.rows))
+	for _, row := range panel.rows {
+		if row.Kind == hostTreeHost {
+			visible[state.hosts[row.HostIndex].ID] = true
+		}
+	}
+	if !visible[panel.batch.anchor] {
+		panel.batch.anchor = 0
+	}
+	if len(panel.batch.ids) > 0 {
+		batch := &panel.batch
+		if batch.query != panel.search.Text() || batch.kind != panel.kind {
+			batch.includesHidden = false
+		}
+		batch.ids = slices.DeleteFunc(batch.ids, func(id uint32) bool {
+			if visible[id] {
+				return false
+			}
+			if !batch.includesHidden {
+				return true
+			}
+			host, ok := state.hostByID(id)
+			return !ok || !(host.Group == batch.group || batch.group != "" && hostGroupWithin(host.Group, batch.group))
+		})
+		if len(panel.batch.ids) == 0 {
+			panel.chooseOne(0)
+		}
+	}
+	if !visible[panel.selected] {
+		panel.selected = 0
+	}
+}
+
+func (state *State) declareHostsPanelActions(c ui.C) {
+	m := state.messages
+	var rows menuRows
+	rows.add(components.ContextMenuItem{ID: hitHostsPanelOpenTabs, Label: m.HostsPanel.OpenSelectedTabs})
+	rows.add(components.ContextMenuItem{ID: hitHostsPanelConnect, Label: m.HostsPanel.ConnectSelected,
+		Disabled: !state.selectedHostsWorkspaceEligible(state.hostsPanel.batch.ids)})
+	rows.separate()
+	rows.add(components.ContextMenuItem{ID: hitHostsPanelEdit, Label: m.HostsPanel.EditSelected})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: m.HostMenuSetJump})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: m.MoveHostGroup})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: m.CopyHostTo})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: m.DeleteHost, Variant: components.ContextMenuItemDestructive})
+	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostsPanelAction)
+}
+
+func (state *State) chooseHostsPanelAction(id gfx.ID) {
+	state.pruneHostsPanelBatch()
+	selected := slices.Clone(state.hostsPanel.batch.ids)
+	if len(selected) == 0 {
+		return
+	}
+	switch id {
+	case hitHostsPanelOpenTabs:
+		state.openHostsPanelTabs(selected)
+	case hitHostsPanelConnect:
+		state.openSelectedHostsWorkspace(selected)
+	case hitHostsPanelEdit:
+		state.openHostsPanelBatchEdit(selected)
+	case hitHostMenuSetJump:
+		state.openProxyBatchAssignForSelectedHosts(selected)
+	case hitHostMenuMove, hitHostMenuCopyTo:
+		state.hostActionIDs = selected
+		state.groupMenu = groupMenuAnchor{point: state.hostMenu.at, menu: true}
+		if id == hitHostMenuMove {
+			state.openMoveHostGroupMenu()
+		} else {
+			state.openCopyHostGroupMenu()
+		}
+		state.hostsPanel.batchGroupAction = true
+	case hitHostMenuDelete:
+		state.hostActionIDs = selected
+		state.openDeleteCapturedHosts()
+		if state.modal == modalDeleteHost {
+			state.hostsPanel.batchDelete = true
+		}
+	}
+}
+
+func (state *State) openHostsPanelTabs(ids []uint32) {
+	var failures []string
+	count := 0
+	for _, id := range ids {
+		host, ok := state.hostByID(id)
+		if !ok {
+			failures = append(failures, state.messages.NoMatches)
+			continue
+		}
+		state.pendingWorkspace, state.pendingPane = 0, 0
+		if session := state.newHostSession(host); session == nil {
+			failures = append(failures, state.hostPrivacySemanticLabel(host))
+		} else {
+			count++
+		}
+	}
+	state.showHostsPanelBatchResult(state.messages.HostsPanel.OpenSelectedTabs, count, failures)
+}
+
+func (state *State) moveHostsPanelBatch(ids []uint32, group string) {
+	state.hostActionIDs = ids
+	state.hostGroupCopy = false
+	state.hostsPanel.batchGroupAction = true
+	state.applyHostGroup(group)
+	state.hostsPanel.batchGroupAction = false
+}
+
+func (state *State) copyHostsPanelBatch(group string) bool {
+	state.hostsPanel.batchGroupAction = false
+	var failures []string
+	count := 0
+	for _, id := range slices.Clone(state.hostActionIDs) {
+		host, ok := state.hostByID(id)
+		if !ok {
+			failures = append(failures, state.messages.HostSaveMissing)
+			continue
+		}
+		if !state.duplicateHost(id, group) {
+			failures = append(failures, state.hostPrivacySemanticLabel(host)+" · "+state.dialogError)
+			state.closeModal()
+			continue
+		}
+		count++
+	}
+	state.showHostsPanelBatchResult(state.messages.CopyHostTo, count, failures)
+	return count > 0
+}
+
+func (state *State) hostsPanelBatchFailures(ids []uint32, reason string) []string {
+	failures := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if host, ok := state.hostByID(id); ok {
+			failures = append(failures, state.hostPrivacySemanticLabel(host)+" · "+reason)
+		} else {
+			failures = append(failures, state.messages.HostSaveMissing)
+		}
+	}
+	return failures
+}
+
+func (state *State) showHostsPanelBatchResult(title string, count int, failures []string) {
+	message := fmt.Sprintf(state.messages.HostsPanel.BatchResultFmt, count, len(failures))
+	if len(failures) > 0 {
+		state.showActionWarning(title, message+"\n"+strings.Join(failures, "\n"))
+		return
+	}
+	state.showActionInfo(title, message)
+}
+
+func (state *State) declareHostsPanelBatch(c ui.C) {
+	panel := &state.hostsPanel
+	m := state.messages
+	count := fmt.Sprintf(m.HostSelectionFmt, len(panel.batch.ids))
+	label := m.HostGroupActions.Actions
+	ui.Row(c).Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 6, 0, 8).Gap(4).Items(ui.Center).Children(func() {
+		ui.Text(c, count).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		actions := ui.Button(c, label).Hit(hitHostsPanelActions, label).Icon(lucideIcons[iconEllipsis]).
+			IconOnly().Ghost().Size(28, 28).Tooltip(label)
+		if actions.Clicked() {
+			c.After(func() {
+				rect := actions.Rect()
+				state.hostMenu = hostMenu{open: true, panelBatch: true, at: gfx.Point{X: rect.X, Y: rect.Bottom()}}
+			})
+		}
+		if ui.Button(c, m.ProxyBatchUncheckAll).Hit(hitHostsPanelClear, m.ProxyBatchUncheckAll).Icon(lucideIcons[iconClose]).
+			IconOnly().Ghost().Size(28, 28).Tooltip(m.ProxyBatchUncheckAll).Clicked() {
+			c.After(func() { panel.chooseOne(0) })
+		}
+	})
+}

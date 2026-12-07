@@ -32,6 +32,16 @@ func TestAgentNamesMatchTheTerminalCommand(t *testing.T) {
 		{[]string{"/usr/local/bin/pi"}, agentPi},
 		{[]string{"opencode"}, agentOpenCode},
 		{[]string{"grok-build"}, agentGrok},
+		{[]string{"agy"}, agentAntigravity},
+		{[]string{"/Users/a/.local/bin/agy"}, agentAntigravity},
+		{[]string{`C:\Users\a\AppData\Local\agy\bin\agy.exe`}, agentAntigravity},
+		{[]string{"antigravity"}, agentAntigravity},
+		{[]string{"/usr/local/bin/antigravity"}, agentAntigravity},
+		{[]string{"env", "FOO=bar", "agy"}, agentAntigravity},
+		{[]string{"sudo", "-E", "agy"}, agentAntigravity},
+		{[]string{"agy-tools"}, agentNone},
+		{[]string{"vim", "/home/user/bin/agy"}, agentNone},
+		{[]string{"man", "antigravity"}, agentNone},
 		{[]string{"node", "/home/user/.npm/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"}, agentPi},
 		{[]string{"node", "/home/user/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"}, agentNone},
 		{[]string{"node", "/home/user/.npm/lib/node_modules/@qwen-code/qwen-code/dist/index.js"}, agentQwen},
@@ -62,7 +72,7 @@ func TestAgentNamesMatchTheTerminalCommand(t *testing.T) {
 	if _, ok := agentIcon(agentNone); ok {
 		t.Fatal("no agent still has a mark")
 	}
-	for _, agent := range []codingAgent{agentClaude, agentCodex, agentGemini, agentDeepseek, agentKimi, agentQwen, agentZhipu, agentMinimax, agentPi, agentOpenCode, agentGrok} {
+	for _, agent := range []codingAgent{agentClaude, agentCodex, agentGemini, agentDeepseek, agentKimi, agentQwen, agentZhipu, agentMinimax, agentPi, agentOpenCode, agentGrok, agentAntigravity} {
 		if icon, ok := agentIcon(agent); !ok || icon.ViewBox == 0 {
 			t.Fatalf("agent %d has no icon", agent)
 		}

@@ -28,30 +28,6 @@ type CompletionMessages struct {
 	AcceptHintCustom    string
 	AcceptHintTurnOff   string
 	Group               string
-	CatalogRow          string
-	// CatalogLatest says the last check found the catalog current; it shares
-	// the row with the release and CheckedFmt's time.
-	CatalogLatest  string
-	CatalogLoading string
-	CatalogOff     string
-	Check          string
-	CheckDirect    string
-	Updating       string
-	UpToDate       string
-	UpdatedFmt     string
-	// UpdatedRepairedFmt is shown when an update needed repair or skipped
-	// upstream files; the other UpdatedFmt stays the clean case.
-	UpdatedRepairedFmt string
-	// RepairSummaryFmt is the settings-row fragment for those nonzero counts.
-	RepairSummaryFmt string
-	// RecoveryStatsUnknown identifies legacy snapshots without import counters.
-	RecoveryStatsUnknown string
-	// AuditWarningsFmt reports soft findings of the content audit.
-	AuditWarningsFmt string
-	CheckFailedFmt   string
-	CacheFailedFmt   string
-	CheckedFmt       string
-	NoDataDir        string
 	// PrefixRow names the shared-prefix row of the history matches.
 	PrefixRow string
 	// Loading is the one row of a list whose directory is still being read.

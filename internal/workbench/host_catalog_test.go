@@ -657,6 +657,9 @@ func TestAutomaticHostIconsFollowTheSystemAndProtocol(t *testing.T) {
 	if art := state.hostIconArt(hostIconAuto, sshconn.SystemUnknown, protocolVNC); !reflect.DeepEqual(art, icons.Monitor) {
 		t.Fatal("an automatic icon for a VNC host is not the monitor")
 	}
+	if art := state.hostIconArt(hostIconAuto, sshconn.SystemUnknown, protocolADB); !reflect.DeepEqual(art, icons.Smartphone) {
+		t.Fatalf("ADB host icon art = %#v, want the phone glyph", art)
+	}
 	if art := state.hostIconArt(hostIconAuto, sshconn.SystemUnknown, protocolSSH); !reflect.DeepEqual(art, icons.Server) {
 		t.Fatal("an automatic icon for an SSH host with no detected system is not the server")
 	}

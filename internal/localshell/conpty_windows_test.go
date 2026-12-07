@@ -5,6 +5,7 @@ package localshell
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -250,5 +251,66 @@ func TestBundledConPTYForwardsMouseReporting(t *testing.T) {
 	}
 	if modes := screen.Modes(); modes.Mouse != term.MouseDrag || modes.MouseEncoding != term.MouseEncodingSGR {
 		t.Errorf("the terminal learned mouse=%v encoding=%v", modes.Mouse, modes.MouseEncoding)
+	}
+}
+
+func TestSystemConPTYUnavailableReturnsErrorWithoutPanic(t *testing.T) {
+	prevDir := conptyDirectoryOverride
+	prevProbe := probeSystemPseudoConsole
+	conptyDirectoryOverride = t.TempDir()
+	resetBundledConPTY()
+	missingErr := errors.New("localshell: system ConPTY unavailable: CreatePseudoConsole missing")
+	probeSystemPseudoConsole = func() error { return missingErr }
+	t.Cleanup(func() {
+		conptyDirectoryOverride = prevDir
+		probeSystemPseudoConsole = prevProbe
+		resetBundledConPTY()
+	})
+
+	if _, err := systemPseudoConsole(); !errors.Is(err, missingErr) {
+		t.Fatalf("systemPseudoConsole() error = %v, want %v", err, missingErr)
+	}
+
+	if _, _, err := createPseudoConsole(windows.Coord{X: 80, Y: 24}, 0, 0); !errors.Is(err, missingErr) {
+		t.Fatalf("createPseudoConsole() error = %v, want %v", err, missingErr)
+	}
+
+	shell, err := Start(Config{Cols: 80, Rows: 24})
+	if err == nil {
+		shell.Close()
+		t.Fatal("Start() succeeded without system or bundled ConPTY")
+	}
+	if !errors.Is(err, missingErr) {
+		t.Fatalf("Start() error = %v, want wrapped %v", err, missingErr)
+	}
+	if !strings.Contains(err.Error(), "Windows 10 1809") {
+		t.Fatalf("Start() error = %q, want Windows 10 1809 requirement hint", err.Error())
+	}
+}
+
+func TestCreatePseudoConsoleJoinsBundledAndMissingSystemErrors(t *testing.T) {
+	prevDir := conptyDirectoryOverride
+	prevProbe := probeSystemPseudoConsole
+	prevBundled := bundled
+	conptyDirectoryOverride = t.TempDir()
+	bundledOnce.Do(func() {})
+	bundledErr := errors.New("conpty.dll: CreatePseudoConsole: HRESULT 0x80070032")
+	bundled = &pseudoConsole{
+		create: func(windows.Coord, windows.Handle, windows.Handle, uint32, *windows.Handle) error {
+			return bundledErr
+		},
+	}
+	missingErr := errors.New("localshell: system ConPTY unavailable: CreatePseudoConsole missing")
+	probeSystemPseudoConsole = func() error { return missingErr }
+	t.Cleanup(func() {
+		conptyDirectoryOverride = prevDir
+		probeSystemPseudoConsole = prevProbe
+		bundled = prevBundled
+		resetBundledConPTY()
+	})
+
+	_, _, err := createPseudoConsole(windows.Coord{X: 80, Y: 24}, 0, 0)
+	if !errors.Is(err, bundledErr) || !errors.Is(err, missingErr) {
+		t.Fatalf("createPseudoConsole() error = %v, want both %v and %v", err, bundledErr, missingErr)
 	}
 }

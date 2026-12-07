@@ -244,10 +244,10 @@ const (
 )
 
 // windowBodyBounds is the room below the window's titlebar strip: the bar takes
-// TitlebarHeight, and everything the window shows is laid out inside it.
+// standaloneTitlebarHeight, and everything the window shows is laid out inside it.
 func (w *sftpWindow) windowBodyBounds() gfx.Rect {
 	size := w.ui.size
-	return gfx.Rect{Y: TitlebarHeight, Width: size.Width, Height: max(size.Height-TitlebarHeight, 0)}
+	return gfx.Rect{Y: standaloneTitlebarHeight, Width: size.Width, Height: max(size.Height-standaloneTitlebarHeight, 0)}
 }
 
 // declareWindow declares the window's own chrome: its titlebar and, under it,
@@ -354,7 +354,10 @@ func (w *sftpWindow) declareConfirmations(c ui.C) {
 			)
 		})
 	}
-	if w.externalConflict != 0 && !w.closeConfirm && w.view.dialog == sftpDialogNone {
+	if w.sudoSFTPOpen && !w.closeConfirm {
+		w.owner.declareStyledSudoDialogActions(c, &w.sudoSFTP, w.submitSudoSFTP, w.cancelSudoSFTP)
+	}
+	if w.externalConflict != 0 && !w.closeConfirm && !w.sudoSFTPOpen && w.view.dialog == sftpDialogNone {
 		if edit := w.owner.editByID(w.externalConflict); edit != nil {
 			tools := m.Tools
 			dialog := ui.Dialog(c, ui.DialogSpec{
@@ -463,7 +466,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 }
 
 func (w *sftpWindow) canTransfer(local bool) bool {
-	if !w.connected() || w.view.worker == nil || w.navigationBusy() || w.bookmark.open || w.fileProperties.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.externalConflict != 0 || w.view.path == "" || w.view.lfolder.path == "" {
+	if !w.connected() || w.view.worker == nil || w.navigationBusy() || w.bookmark.open || w.fileProperties.open || w.view.dialog != sftpDialogNone || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.view.path == "" || w.view.lfolder.path == "" {
 		return false
 	}
 	return w.selection(local).count > 0
@@ -646,7 +649,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				icon(hitSFTPWindowUpload, iconSFTPUpload, m.SFTPWindow.Upload, !w.canTransfer(true), iconButtonQuiet)
 				icon(hitSFTPWindowDownload, iconDownload, m.SFTPWindow.Download, !w.canTransfer(false), iconButtonQuiet)
 			}
-			if local || bounds.Width >= 340 {
+			if bounds.Width >= 340 {
 				icon(sftpWindowUp[sideIndex(local)], iconSFTPUp, m.SFTPUp, folder.path == "" || !local && (w.view.busy || !w.connected()), iconButtonQuiet)
 				icon(sftpWindowRefresh[sideIndex(local)], iconRefresh, m.SFTPRefresh, !local && (w.view.busy || (!w.connected() && !w.canReconnectOwned())), iconButtonQuiet)
 			}

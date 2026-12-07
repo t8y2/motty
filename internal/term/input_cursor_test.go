@@ -182,3 +182,47 @@ func TestLiveCursorRowIgnoresScrollbackOffset(t *testing.T) {
 		t.Fatal("column zero reported ok=true")
 	}
 }
+
+func TestClearScreenPreservesMultiLineAndCtrlLPromptInputEmpty(t *testing.T) {
+	// Multi-line prompt: OSC 133;A begins on the line above OSC 133;B.
+	// ClearScreen keeps only the cursor's row at row 0 and must keep the
+	// prompt active so InputEmpty and InputMove continue to work (#2371).
+	term := New(40, 6, 100)
+	term.SetPromptToken("t")
+	term.Write([]byte("previous output\r\n" + inputMarkA + "┌──(user@host)-[~/proj]\r\n└─$ " + inputMarkB))
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("before ClearScreen: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen returned false on main screen")
+	}
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after ClearScreen on multi-line prompt: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+	term.Write([]byte("ls -la"))
+	if got, ok := term.InputMove(Position{Row: 0, Column: 4}); !ok || got != -6 {
+		t.Fatalf("InputMove after ClearScreen = %d, %v; want -6, true", got, ok)
+	}
+
+	// Ctrl+L redraw (\x1b[H\x1b[2J + PS1 + 133;B without 133;A) pushes the
+	// original promptLine into scrollback; a subsequent ClearScreen must still
+	// preserve AtPrompt and InputEmpty (#2371).
+	term = promptTerminal(40, "")
+	term.Write([]byte("\x1b[H\x1b[2J$ " + inputMarkB))
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after CSI 2J + 133;B: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen after CSI 2J returned false")
+	}
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after CSI 2J + ClearScreen: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+
+	// Token-bound 133;B without a preceding 133;A after 133;C re-anchors
+	// promptActive on the current row.
+	term.Write([]byte(inputMarkC + "out\r\n$ " + inputMarkB))
+	if !term.AtPrompt() || !term.InputEmpty() {
+		t.Fatalf("after standalone token-bound 133;B: AtPrompt=%v InputEmpty=%v", term.AtPrompt(), term.InputEmpty())
+	}
+}

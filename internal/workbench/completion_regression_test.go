@@ -251,17 +251,6 @@ func TestCompletionListRetiresWhenIMECompositionBegins(t *testing.T) {
 	}
 }
 
-func TestCompletionUpdateWaitsForItsBaseline(t *testing.T) {
-	w := newCompletionWorld(t)
-	w.state.completion.catalog = nil
-	w.state.completion.catalogLoading = true
-	w.state.completion.catalogReady = make(chan completionCatalogLoad, 1)
-	w.state.updateCompletions()
-	if w.state.completion.updating {
-		t.Fatal("update started without its version baseline")
-	}
-}
-
 func TestCompletionWaitsForAcceptedTextToEcho(t *testing.T) {
 	w := newCompletionWorld(t)
 	seedGhost(w, "git status")

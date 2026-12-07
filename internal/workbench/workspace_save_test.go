@@ -458,6 +458,139 @@ func TestTemporaryWorkspaceSaveMarkerIsRemovedWhenTheWorkspaceEnds(t *testing.T)
 	})
 }
 
+func TestSavingTemporaryWorkspaceUsesLiveLayoutAfterPaneMutations(t *testing.T) {
+	makeCustomThreePane := func(t *testing.T, state *State) layoutcore.WorkspaceID {
+		t.Helper()
+		workspaceID := launchTemporaryWorkspaceWithColumns(t, state, 2, 0, 1, 2)
+		live, ok := state.deck.Layout(workspaceID)
+		if !ok {
+			t.Fatal("missing temporary workspace layout")
+		}
+		custom := live.Spec()
+		state.managedWorkspaceLayouts[workspaceID] = custom
+		state.temporaryWorkspaceLayouts[workspaceID] = custom
+		return workspaceID
+	}
+
+	t.Run("close pane on custom layout", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		workspaceID := makeCustomThreePane(t, state)
+		panes := state.deck.Panes(workspaceID, nil)
+		state.closeSession(uint32(panes[2].SessionID))
+
+		wantLayout := state.workspaceLayoutSpec(workspaceID)
+		state.openWorkspaceSave(workspaceID)
+		state.workspaceSave.name = *text.NewEditor("After close")
+		state.submitWorkspaceSave()
+
+		if state.modal != modalNone || state.workspaceSave.error != "" {
+			t.Fatalf("save after close failed: modal=%d error=%q", state.modal, state.workspaceSave.error)
+		}
+		if len(state.templates) != 1 {
+			t.Fatalf("templates = %+v", state.templates)
+		}
+		got := state.templates[0]
+		if !reflect.DeepEqual(got.Layout, wantLayout) || len(got.HostIDs) != 2 {
+			t.Fatalf("saved template = %+v, want layout %+v and 2 hosts", got, wantLayout)
+		}
+	})
+
+	t.Run("undock pane on custom layout", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		workspaceID := makeCustomThreePane(t, state)
+		panes := state.deck.Panes(workspaceID, nil)
+		if !state.undockPane(workspaceID, panes[2].ID, 1) {
+			t.Fatal("undockPane failed")
+		}
+
+		wantLayout := state.workspaceLayoutSpec(workspaceID)
+		state.openWorkspaceSave(workspaceID)
+		state.workspaceSave.name = *text.NewEditor("After undock")
+		state.submitWorkspaceSave()
+
+		if state.modal != modalNone || state.workspaceSave.error != "" {
+			t.Fatalf("save after undock failed: modal=%d error=%q", state.modal, state.workspaceSave.error)
+		}
+		if len(state.templates) != 1 || !reflect.DeepEqual(state.templates[0].Layout, wantLayout) || len(state.templates[0].HostIDs) != 2 {
+			t.Fatalf("saved template = %+v, want layout %+v and 2 hosts", state.templates, wantLayout)
+		}
+	})
+
+	t.Run("dock another tab into custom layout", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		fourth := testWorkspaceHost("extra", "extra.example.com")
+		state.hosts = append(state.hosts, fourth)
+		workspaceID := makeCustomThreePane(t, state)
+		state.openHostSession(fourth)
+		extraWorkspace := state.deck.ActiveWorkspace()
+		if !state.activateWorkspace(workspaceID) {
+			t.Fatal("activate temporary workspace failed")
+		}
+		targetPane := state.deck.Panes(workspaceID, nil)[0].ID
+		if !state.dockWorkspace(extraWorkspace, targetPane, dockRight) {
+			t.Fatal("dockWorkspace failed")
+		}
+
+		wantLayout := state.workspaceLayoutSpec(workspaceID)
+		state.openWorkspaceSave(workspaceID)
+		state.workspaceSave.name = *text.NewEditor("After dock")
+		state.submitWorkspaceSave()
+
+		if state.modal != modalNone || state.workspaceSave.error != "" {
+			t.Fatalf("save after dock failed: modal=%d error=%q", state.modal, state.workspaceSave.error)
+		}
+		if len(state.templates) != 1 || !reflect.DeepEqual(state.templates[0].Layout, wantLayout) || len(state.templates[0].HostIDs) != 4 {
+			t.Fatalf("saved template = %+v, want layout %+v and 4 hosts", state.templates, wantLayout)
+		}
+	})
+
+	t.Run("drag pane to change split orientation", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		workspaceID := launchTemporaryWorkspaceWithColumns(t, state, 2, 0, 1)
+		panes := state.deck.Panes(workspaceID, nil)
+		state.movePaneBeside(workspaceID, panes[1].ID, tabDrop{kind: dropDock, pane: panes[0].ID, edge: dockBottom})
+
+		wantLayout := state.workspaceLayoutSpec(workspaceID)
+		if wantLayout.Kind != layoutcore.LayoutCustom {
+			t.Fatalf("rearranged layout = %+v, want custom vertical split", wantLayout)
+		}
+		state.openWorkspaceSave(workspaceID)
+		state.workspaceSave.name = *text.NewEditor("Stacked")
+		state.submitWorkspaceSave()
+
+		if state.modal != modalNone || state.workspaceSave.error != "" {
+			t.Fatalf("save after drag failed: modal=%d error=%q", state.modal, state.workspaceSave.error)
+		}
+		if len(state.templates) != 1 || !reflect.DeepEqual(state.templates[0].Layout, wantLayout) {
+			t.Fatalf("saved template = %+v, want layout %+v", state.templates, wantLayout)
+		}
+	})
+
+	t.Run("close pane while save dialog is open", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		workspaceID := makeCustomThreePane(t, state)
+		state.openWorkspaceSave(workspaceID)
+		panes := state.deck.Panes(workspaceID, nil)
+		state.closeSession(uint32(panes[2].SessionID))
+
+		wantLayout := state.workspaceLayoutSpec(workspaceID)
+		state.workspaceSave.name = *text.NewEditor("Closed while open")
+		state.submitWorkspaceSave()
+
+		if state.modal != modalNone || state.workspaceSave.error != "" {
+			t.Fatalf("save after in-dialog close failed: modal=%d error=%q", state.modal, state.workspaceSave.error)
+		}
+		if len(state.templates) != 1 || !reflect.DeepEqual(state.templates[0].Layout, wantLayout) || len(state.templates[0].HostIDs) != 2 {
+			t.Fatalf("saved template = %+v, want layout %+v and 2 hosts", state.templates, wantLayout)
+		}
+	})
+}
+
 func workspaceCatalogIDs(state *State, indexes ...int) []string {
 	ids := make([]string, len(indexes))
 	for index, hostIndex := range indexes {

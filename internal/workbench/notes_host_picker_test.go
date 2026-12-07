@@ -30,51 +30,51 @@ func TestNotesPopupSizing(t *testing.T) {
 	}
 }
 
+// noteHostPickerKeys is the keys of the groups and cards of rows, in order.
+func noteHostPickerKeys(rows []noteHostPickerRow) []string {
+	var keys []string
+	for _, row := range rows {
+		if row.group {
+			keys = append(keys, row.key)
+		}
+		for _, card := range row.cards {
+			keys = append(keys, card.key)
+		}
+	}
+	return keys
+}
+
 func TestNotesHostPickerUsesIndependentOrderedGroups(t *testing.T) {
 	s := newTestState(t, freshOptions(t))
 	s.hosts = []Host{{CatalogID: "b", Label: "Beta", Group: "Prod/DB", User: "operator"}, {CatalogID: "a", Label: "Alpha", Group: "Prod/DB"}, {CatalogID: "root", Label: "Root"}, {CatalogID: "dev", Label: "Development", Group: "Dev", Address: "dev.example"}}
 	s.hostGroups = []hostGroup{{Name: "Prod", Pinned: true, Expanded: false}, {Name: "Prod/DB", Expanded: false}, {Name: "Dev", Expanded: false}, {Name: "Empty", Explicit: true}}
 	s.hostFilterOn = true
 	s.hostFilter = "Dev"
-	items, _ := s.layoutNoteHostPicker(400, "")
-	keys := []string{}
-	for _, item := range items {
-		keys = append(keys, item.key)
-	}
-	if !slices.Equal(keys, []string{"", "root", "Prod", "Prod/DB", "b", "a", "Dev", "dev", "Empty"}) {
+	rows := s.layoutNoteHostPicker(nil, 400, "")
+	if keys := noteHostPickerKeys(rows); !slices.Equal(keys, []string{"", "root", "Prod", "Prod/DB", "b", "a", "Dev", "dev", "Empty"}) {
 		t.Fatalf("order: %v", keys)
 	}
-	var beta, alpha gfx.Rect
-	for _, item := range items {
-		if item.key == "b" {
-			beta = item.bounds
-		}
-		if item.key == "a" {
-			alpha = item.bounds
+	together := false
+	for _, row := range rows {
+		if len(row.cards) == 2 && row.cards[0].key == "b" && row.cards[1].key == "a" && row.cardWidth >= 180 {
+			together = true
 		}
 	}
-	if beta.Y != alpha.Y || beta.X >= alpha.X || beta.Width < 180 {
+	if !together {
 		t.Fatal("cards did not form columns")
 	}
 	s.notes.view.hostPickerCollapsed = map[string]bool{"Prod": true}
-	collapsed, _ := s.layoutNoteHostPicker(400, "")
-	for _, item := range collapsed {
-		if item.key == "b" || item.key == "Prod/DB" {
+	for _, key := range noteHostPickerKeys(s.layoutNoteHostPicker(nil, 400, "")) {
+		if key == "b" || key == "Prod/DB" {
 			t.Fatal("collapsed subtree visible")
 		}
 	}
 	for _, query := range []string{"OPERATOR", "Prod/DB", "dev.example", "Alpha"} {
-		found, _ := s.layoutNoteHostPicker(400, query)
-		if len(found) == 0 {
+		if len(s.layoutNoteHostPicker(nil, 400, query)) == 0 {
 			t.Fatalf("query %q missed matches", query)
 		}
 	}
-	searched, _ := s.layoutNoteHostPicker(400, "operator")
-	keys = nil
-	for _, item := range searched {
-		keys = append(keys, item.key)
-	}
-	if !slices.Equal(keys, []string{"Prod", "Prod/DB", "b"}) || !s.notes.view.hostPickerCollapsed["Prod"] {
+	if keys := noteHostPickerKeys(s.layoutNoteHostPicker(nil, 400, "operator")); !slices.Equal(keys, []string{"Prod", "Prod/DB", "b"}) || !s.notes.view.hostPickerCollapsed["Prod"] {
 		t.Fatal("search modified collapse state or omitted ancestors")
 	}
 	if s.hostGroups[0].Expanded || !s.hostFilterOn || s.hostFilter != "Dev" {

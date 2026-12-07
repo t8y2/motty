@@ -87,10 +87,15 @@ func (state *State) ensureToolbarDock() {
 	if state.toolbars.dock != nil {
 		return
 	}
-	state.toolbars.restoreDock([]toolbarDockEntry{})
-	for i := range state.toolbars.dock {
-		entry := &state.toolbars.dock[i]
-		entry.Zone = state.defaultToolbarDockZoneFor(entry.Group, entry.Key)
+	// Materialize the same layout toolbarDockTools shows before the first move.
+	// restoreDock migrates saved layouts and can reorder tools across groups.
+	state.toolbars.dock = make([]toolbarDockEntry, 0, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
+	for group := toolbarWindow; group <= toolbarTerminal; group++ {
+		for _, entry := range state.toolbars.entries(group) {
+			state.toolbars.dock = append(state.toolbars.dock, toolbarDockEntry{
+				Group: group, Key: entry.Key, Zone: state.defaultToolbarDockZoneFor(group, entry.Key),
+			})
+		}
 	}
 }
 
@@ -116,6 +121,18 @@ func (prefs *toolbarPreferences) restoreDock(saved []toolbarDockEntry) {
 	prefs.dock = make([]toolbarDockEntry, 0, len(toolbarCatalog[0])+len(toolbarCatalog[1]))
 	for _, entry := range saved {
 		if entry.Group > toolbarTerminal {
+			continue
+		}
+		if entry.Group == toolbarTerminal && entry.Key == "remote-tools" {
+			zone := entry.Zone
+			if !slices.Contains(toolbarDockZones[:], zone) {
+				zone = defaultToolbarDockZone(entry.Group)
+			}
+			for _, migratedKey := range [2]string{"containers", "processes"} {
+				if !slices.ContainsFunc(prefs.dock, func(other toolbarDockEntry) bool { return other.Group == entry.Group && other.Key == migratedKey }) {
+					prefs.dock = append(prefs.dock, toolbarDockEntry{Group: entry.Group, Key: migratedKey, Zone: zone})
+				}
+			}
 			continue
 		}
 		if _, ok := toolbarSpecFor(entry.Group, entry.Key); !ok {
@@ -439,7 +456,13 @@ func (state *State) refitToolbarDock() {
 // Keep a useful tab area; excess top actions remain available in the menu.
 func (state *State) toolbarTopLimit() int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	limit := max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	if state.appNavigationButtonShown() {
+		// Reserve the way back to navigation. At the narrowest width all the
+		// regular tools can still fit in their overflow menu.
+		limit--
+	}
+	return limit
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
