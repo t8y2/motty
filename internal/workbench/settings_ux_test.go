@@ -250,5 +250,3 @@ func TestSettingsAllCategoriesPaintCleanlyAcrossExpandedAndDrawerStates(t *testi
 		state.closeModal()
 	}
 }
-
-
