@@ -14,9 +14,10 @@ func TestClaudeNPMShimResolvesNativeBinary(t *testing.T) {
 	prefix := t.TempDir()
 	shim := filepath.Join(prefix, "claude.cmd")
 	exe := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	entry := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
 	for path, body := range map[string]string{
 		shim: "@ECHO off\r\n\"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n",
-		exe:  "",
+		exe:  "", entry: "",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
@@ -38,12 +39,18 @@ func TestClaudeNPMShimStillUsesLegacyCLIJS(t *testing.T) {
 	prefix := t.TempDir()
 	shim := filepath.Join(prefix, "claude.cmd")
 	entry := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
+	exe := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	node := filepath.Join(prefix, "node.exe")
-	for _, path := range []string{shim, entry, node} {
+	for path, body := range map[string]string{
+		shim:  filepath.Join("%~dp0", "node_modules", "@anthropic-ai", "claude-code", "cli.js"),
+		entry: "",
+		exe:   "",
+		node:  "",
+	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, nil, 0o700); err != nil {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

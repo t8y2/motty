@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -90,12 +91,24 @@ func resolve(kind, path string) (command, error) {
 				}
 			}
 		}
-		// Claude Code 2.1+ npm installs ship a native binary in place of cli.js,
-		// and its shim runs that executable directly.
-		natives := map[string]string{store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "bin", "claude.exe")}
-		if native := natives[kind]; native != "" {
-			exe := filepath.Join(dir, "node_modules", native)
-			if st, e := os.Stat(exe); e == nil && !st.IsDir() {
+		if kind == store.KindClaudeCLI {
+			shim, e := os.ReadFile(resolved)
+			if e != nil {
+				return command{}, fmt.Errorf("cli: read_launcher: %w", e)
+			}
+			normalized := strings.ToLower(strings.ReplaceAll(string(shim), "/", `\`))
+			if strings.Contains(normalized, `claude-code\bin\claude.exe`) {
+				exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+				st, statErr := os.Stat(exe)
+				if statErr != nil {
+					if !errors.Is(statErr, os.ErrNotExist) {
+						return command{}, fmt.Errorf("cli: stat_launcher: %w", statErr)
+					}
+					return command{}, errors.New("cli: unsupported_launcher")
+				}
+				if st.IsDir() {
+					return command{}, errors.New("cli: unsupported_launcher")
+				}
 				c.program = exe
 				return c, nil
 			}
