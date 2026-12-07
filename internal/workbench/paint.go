@@ -442,6 +442,16 @@ func (state *State) fileManagerPixelBounds(size gfx.Size) gfx.Rect {
 	}
 }
 
+// sectionCardLeft is the width to the left of the section card inside the
+// toolbar dock reserve: the navigation rail when shown, or the outer card
+// margin when the rail is hidden.
+func (state *State) sectionCardLeft() float32 {
+	if rail := state.navigationRailWidth(); rail > 0 {
+		return rail
+	}
+	return sectionCardMargin
+}
+
 // sectionCardBottom is the margin under the section card.
 func (state *State) sectionCardBottom() float32 {
 	if state.chrome.shellCardBottom > 0 {
@@ -898,7 +908,7 @@ func (state *State) declareShell(c ui.C) {
 			if state.navigationRailShown() {
 				state.declareNavigation(c)
 			} else {
-				cardLeft = chrome.shellCardRight
+				cardLeft = sectionCardMargin
 			}
 			workspace := ui.Slot(c).Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
 				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
