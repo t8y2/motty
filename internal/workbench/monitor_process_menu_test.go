@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 )
@@ -476,5 +477,140 @@ func TestMonitorProcessCardKeepsItsHeaderWhenScrolled(t *testing.T) {
 	}
 	if _, err := view.Locate("textfield:" + state.messages.Monitor.ProcessSearch); err != nil {
 		t.Fatal("the search box vanished after a scroll")
+	}
+}
+
+func TestMonitorProcessDetailsShortcutsStayInsideDialog(t *testing.T) {
+	state, session, view := monitorProcessMenuFixture(t)
+	scriptMonitorProcessHost(t, session.conn.(*fakeConn))
+	var copied []string
+	state.options.SetClipboardText = func(value string) error {
+		copied = append(copied, value)
+		return nil
+	}
+	state.options.ClipboardText = func() (string, error) {
+		return "echo leaked", nil
+	}
+
+	if err := view.RightClickLabel("button:nginx"); err != nil {
+		t.Fatal(err)
+	}
+	dualClickMenuLabel(t, view, state.messages.Tools.RemoteProcessDetails)
+	details := &state.remote.processDetails
+	for deadline := time.Now().Add(2 * time.Second); (!details.open || details.commandLoading) && time.Now().Before(deadline); {
+		state.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	if !details.open || !details.fromMonitor {
+		t.Fatalf("the monitor did not open the details: open=%t fromMonitor=%t", details.open, details.fromMonitor)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Primary+A selects the dialog's detail text rather than the terminal behind it.
+	selectAll := state.Shortcut(gfx.KeyEvent{
+		Target:    hitRemoteProcessDetailsText,
+		Modifiers: keymap.Primary,
+		Text:      "a",
+	})
+	if !selectAll.Handled {
+		t.Fatal("select-all shortcut was not handled by monitor process details")
+	}
+	if selected, ok := details.text.selectedText(); !ok || !strings.Contains(selected, "nginx") {
+		t.Fatalf("selected detail text = %q (ok=%t), want process command", selected, ok)
+	}
+	if session.term.selection.selected {
+		t.Fatal("select-all leaked into the background terminal")
+	}
+
+	// Copy copies the selected detail text.
+	copyChord := state.shortcuts.chords.Chord(shortcutCopy)
+	copyRes := state.Shortcut(gfx.KeyEvent{
+		Target:    hitRemoteProcessDetailsText,
+		Modifiers: copyChord.Modifiers,
+		Key:       copyChord.Key,
+		Text:      string(copyChord.Char),
+	})
+	if !copyRes.Handled {
+		t.Fatal("copy shortcut was not handled by monitor process details")
+	}
+	if len(copied) != 1 || !strings.Contains(copied[0], "nginx") {
+		t.Fatalf("copied = %v, want process command", copied)
+	}
+
+	// Paste and Close Tab must not leak into the live SSH session underneath.
+	sessionsBefore := len(state.sessions)
+	pasteChord := state.shortcuts.chords.Chord(shortcutPaste)
+	if res := state.Shortcut(gfx.KeyEvent{
+		Target:    hitRemoteProcessDetailsText,
+		Modifiers: pasteChord.Modifiers,
+		Key:       pasteChord.Key,
+		Text:      string(pasteChord.Char),
+	}); res.Handled {
+		t.Fatalf("paste shortcut leaked while monitor process details was open: %+v", res)
+	}
+	closeChord := state.shortcuts.chords.Chord(shortcutCloseTab)
+	if res := state.Shortcut(gfx.KeyEvent{
+		Target:    hitRemoteProcessDetailsText,
+		Modifiers: closeChord.Modifiers,
+		Key:       closeChord.Key,
+		Text:      string(closeChord.Char),
+	}); res.Handled {
+		t.Fatalf("close-tab shortcut leaked while monitor process details was open: %+v", res)
+	}
+	if len(state.sessions) != sessionsBefore || !details.open {
+		t.Fatalf("background session or dialog closed: sessions=%d (want %d), details.open=%t",
+			len(state.sessions), sessionsBefore, details.open)
+	}
+}
+
+func TestMonitorProcessDetailsBlocksBackgroundWheel(t *testing.T) {
+	state, session, view := monitorProcessMenuFixture(t)
+	scriptMonitorProcessHost(t, session.conn.(*fakeConn))
+	state.ai.open = true
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.RightClickLabel("button:nginx"); err != nil {
+		t.Fatal(err)
+	}
+	dualClickMenuLabel(t, view, state.messages.Tools.RemoteProcessDetails)
+	for deadline := time.Now().Add(2 * time.Second); !state.remote.processDetails.open && time.Now().Before(deadline); {
+		state.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.aiBackgroundScrollBlocked() {
+		t.Fatal("aiBackgroundScrollBlocked was false while monitor process details was open")
+	}
+
+	// Wheel over the backdrop above the AI panel must be consumed without scrolling the panel.
+	panelRect := state.ai.panel.rect
+	if panelRect.Width > 0 && panelRect.Height > 0 {
+		res := state.scrollWindow(gfx.ScrollEvent{
+			X:        panelRect.X + panelRect.Width/2,
+			Y:        panelRect.Y + panelRect.Height/2,
+			DeltaY:   -120,
+			Viewport: gfx.Size{Width: 1280, Height: 900},
+		})
+		if !res.Handled {
+			t.Fatal("wheel over monitor process details backdrop above AI panel was not consumed")
+		}
+	}
+
+	// Direct State.Scroll must also keep the monitor sidebar still behind the dialog.
+	p := &session.stats.panel
+	before := p.scroll
+	res := state.Scroll(gfx.ScrollEvent{
+		X:        1200,
+		Y:        400,
+		DeltaY:   120,
+		Viewport: gfx.Size{Width: 1280, Height: 900},
+	})
+	if !res.Handled || p.scroll != before {
+		t.Fatalf("monitor sidebar scrolled behind process details: handled=%t scroll=%v->%v", res.Handled, before, p.scroll)
 	}
 }

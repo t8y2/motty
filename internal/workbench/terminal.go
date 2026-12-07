@@ -2846,7 +2846,7 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
-	if state.modal != modalNone || state.knownHosts.action != knownHostsActionNone ||
+	if state.modal != modalNone || state.monitorProcessDetailsOpen() || state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone) {
 		return gfx.EventResult{Handled: true}
 	}

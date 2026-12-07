@@ -828,9 +828,9 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
-	// An open file dialog owns the wheel over its backdrop. Its own List is a
-	// page control, and nothing behind the dialog may scroll under it.
-	if state.sftpFileDialogOpen() {
+	// An open file dialog or monitor process details dialog owns the wheel over
+	// its backdrop. Nothing behind the dialog may scroll under it.
+	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() {
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result
@@ -856,7 +856,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 // aiBackgroundScrollBlocked reports whether a dialog that holds the wheel is
 // open over the assistant.
 func (state *State) aiBackgroundScrollBlocked() bool {
-	return state.modal != modalNone || state.knownHosts.action != knownHostsActionNone ||
+	return state.modal != modalNone || state.monitorProcessDetailsOpen() ||
+		state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone)
 }
 
