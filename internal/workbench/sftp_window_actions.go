@@ -112,7 +112,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 	}
 	if id == hitSFTPProperties {
 		folder := w.folder(local)
-		properties, ok := captureSFTPProperties(folder, local)
+		properties, ok := captureSFTPProperties(w.view, folder, local)
 		if !ok {
 			return
 		}
@@ -127,11 +127,10 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 	w.cancelDrag()
 	switch id {
 	case hitSFTPOpenEntry:
-		for i := range w.folder(local).rows {
-			if w.folder(local).rows[i].selected {
-				w.openEntry(local, i)
-				break
-			}
+		// The entry the context menu named overrides the hidden selection, so
+		// a tree row's menu opens that row.
+		if entry, ok := w.owner.selectedSFTPEntry(w.view); ok && !entry.LinkBroken {
+			w.openEntryEntry(local, entry)
 		}
 	case hitSFTPSend:
 		w.queueSelection(true)
@@ -174,11 +173,8 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 		}
 	case hitSFTPGoToLink:
 		if !local {
-			for _, row := range w.folder(false).rows {
-				if row.selected && sftpLinkJumpable(row.entry) {
-					w.navigate(false, sftpLinkDestination(w.folder(false).path, row.entry))
-					break
-				}
+			if entry, ok := w.owner.selectedSFTPEntry(w.view); ok && sftpLinkJumpable(entry) {
+				w.navigate(false, sftpLinkDestination(w.view.menuEntryDirectory(false, w.folder(false).path), entry))
 			}
 		}
 	case hitSFTPRename:

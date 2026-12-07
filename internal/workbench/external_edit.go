@@ -176,7 +176,7 @@ func (state *State) startExternalEdit(session *Session, view *sftpView) {
 	if !state.externalEditReady() || view.busy {
 		return
 	}
-	remote := path.Join(view.path, entry.Name)
+	remote := path.Join(view.menuEntryDirectory(view.local, view.path), entry.Name)
 	existing := state.editForRemote(session.ID, remote)
 	if existing != nil && !externalEditCopyExists(existing) {
 		// The copy was deleted under the editor. There is nothing left to keep

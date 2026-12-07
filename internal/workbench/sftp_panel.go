@@ -4,6 +4,8 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
+var hitSFTPHeaderDirectoryTree = tree.ID(sftpHits, "header-directory-tree")
+
 // hitSFTPDetachPanel opens the full file manager from the docked panel's title
 // row. The rail's hitSFTPDetach runs the same action, but one identity names one
 // painted control, so the panel has its own: the rail's placement is checked
@@ -35,4 +37,42 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 		}
 	}
 	_ = state.deck.SetContext(id, context)
+}
+
+func (state *State) applyPanelDirectoryTreeDefault(view *sftpView) {
+	if view == nil || view.detached != nil {
+		return
+	}
+	for side := range 2 {
+		tree := &view.directoryTree[side]
+		if state.sftpDirectoryTree {
+			if !tree.enabled {
+				view.enableDirectoryTree(side, view.folder(side == 0).path)
+			}
+		} else if tree.enabled {
+			tree.enabled = false
+			resetDirectoryTree(tree)
+		}
+	}
+}
+
+func (state *State) toggleSFTPDirectoryTree(view *sftpView) {
+	state.sftpDirectoryTree = !state.sftpDirectoryTree
+	if view != nil {
+		state.applyPanelDirectoryTreeDefault(view)
+	}
+	for index := range state.sessions {
+		if state.sessions[index].files != view {
+			state.applyPanelDirectoryTreeDefault(state.sessions[index].files)
+		}
+	}
+	for _, window := range state.sftpWindows {
+		if window != nil && !window.closed {
+			window.setDirectoryTreeDefault(state.sftpDirectoryTree)
+		}
+	}
+	state.save()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }

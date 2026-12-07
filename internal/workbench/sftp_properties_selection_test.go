@@ -150,7 +150,7 @@ func TestASelectionCountsALinkToAFolderAsAFile(t *testing.T) {
 		{entry: sftpclient.Entry{Name: "docs-link", Mode: os.ModeSymlink | 0o777, LinkDir: true, Size: 4}, selected: true},
 		{entry: sftpclient.Entry{Name: "notes.txt", Mode: 0o644, Size: 11}, selected: true},
 	}
-	properties, ok := captureSFTPProperties(folder, false)
+	properties, ok := captureSFTPProperties(nil, folder, false)
 	if !ok {
 		t.Fatal("the selection was refused")
 	}

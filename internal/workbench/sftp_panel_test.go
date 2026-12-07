@@ -174,6 +174,24 @@ func TestShowInFilesKeepsAnOpenPanelOpen(t *testing.T) {
 	}
 }
 
+func TestSFTPPanelDirectoryTreeToggleUpdatesEverySession(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	other := Session{ID: 9999, files: &sftpView{owner: state}}
+	state.sessions = append(state.sessions, other)
+	state.toggleSFTPDirectoryTree(session.files)
+	for _, view := range []*sftpView{session.files, other.files} {
+		if !view.directoryTree[0].enabled || !view.directoryTree[1].enabled {
+			t.Fatal("the shared tree toggle did not enable every session")
+		}
+	}
+	state.toggleSFTPDirectoryTree(session.files)
+	for _, view := range []*sftpView{session.files, other.files} {
+		if view.directoryTree[0].enabled || view.directoryTree[1].enabled {
+			t.Fatal("the shared tree toggle did not disable every session")
+		}
+	}
+}
+
 func TestSFTPPanelRemembersResizedWidthAcrossWorkspacesAndRestores(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	size := gfx.Size{Width: 1400, Height: 900}

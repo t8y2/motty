@@ -210,11 +210,14 @@ func (state *State) openSFTPCompressDialog(view *sftpView) {
 	}
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry, view.dialogEntries = entries[0], entries
+	// A tree row's menu keeps the folder's own path and selection, so the
+	// archive goes beside the row's parent, not beside the panel's folder.
 	// This computer's panel keeps its folder in the local listing; a server's
 	// path is the view's own.
-	view.archiveDirectory = view.active().path
+	folder := view.active()
+	view.archiveDirectory = view.menuEntryDirectory(view.local, folder.path)
 	view.dialogError = ""
-	view.dialogEditor.Insert(view.displayFilename(view.archiveBaseName(view.active().path, entries)) + ".tar.gz")
+	view.dialogEditor.Insert(view.displayFilename(view.archiveBaseName(view.archiveDirectory, entries)) + ".tar.gz")
 	view.dialog = sftpDialogCompress
 }
 

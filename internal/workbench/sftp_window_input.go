@@ -662,6 +662,13 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	local, index, ok := w.rowTarget(event.Target)
+	if !ok && event.Button == gfx.PointerButtonSecondary {
+		// The trees are part of both panes: a secondary press on one of their
+		// rows opens the file menu on that row, as a list row's press does.
+		if node, side, isTree := w.directoryTreeNodeAt(event.Target); isTree {
+			return w.openTreeEntryMenu(node, side, gfx.Point{X: event.X, Y: event.Y}, handled)
+		}
+	}
 	if !ok {
 		for side, id := range sftpWindowList {
 			if event.Target == id && event.Button == gfx.PointerButtonSecondary {
@@ -797,6 +804,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 			order := &w.ui.sort[side]
 			order.toggle(column)
 			w.sortFolder(side == 0)
+			w.view.resortDirectoryTree(side == 0)
 			w.ui.offset[side] = 0
 			return
 		}
@@ -1241,13 +1249,50 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if !inList {
 		local, inList = w.listTarget(event.Target)
 	}
-	if !inList {
+	// A directory-tree row belongs to no List, but the keyboard acts on it
+	// through the same subject override its right-click menu installs.
+	node, treeSide, onTree := w.directoryTreeNodeAt(event.Target)
+	if !inList && !onTree {
 		return gfx.EventResult{}
 	}
 	if event.Key != gfx.KeyTab {
 		// Tabbing through rows to reach another control does not move the
 		// side the toolbar actions apply to.
 		w.activeLocal, w.view.local = local, local
+	}
+	if onTree && event.Key != gfx.KeyTab {
+		w.activeLocal, w.view.local = treeSide == 0, treeSide == 0
+		w.view.menuEntry, w.view.menuEntrySet, w.view.menuEntryPanel = node.row, true, false
+		w.view.menuDirectory[treeSide] = path.Dir(node.path)
+		tree := &w.view.directoryTree[treeSide]
+		tree.selectedPath, tree.revealSelected = node.path, false
+		switch event.Key {
+		case gfx.KeyEnter:
+			w.openEntryEntry(treeSide == 0, node.row.entry)
+			return handled
+		case gfx.KeyF2:
+			if !event.Repeat && event.Modifiers == 0 {
+				if w.owner.beginSFTPRename(w.view) {
+					return handled
+				}
+				w.view.menuEntrySet, w.view.menuEntryPanel = false, false
+				w.view.menuDirectory = [2]string{}
+			}
+		case gfx.KeyDelete:
+			if w.activeLocal {
+				if w.view.localBusy || w.pendingLocal != "" || w.browse.pending != nil {
+					return handled
+				}
+			} else if w.view.busy || !w.connected() {
+				return handled
+			}
+			w.cancelDrag()
+			w.owner.openSFTPDialog(w.view, sftpDialogDelete)
+			return handled
+		default:
+			w.view.menuEntrySet, w.view.menuEntryPanel = false, false
+			w.view.menuDirectory = [2]string{}
+		}
 	}
 	folder := w.folder(w.activeLocal)
 	switch event.Key {
@@ -1547,12 +1592,12 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPWindowMenuCopyName {
-		if err := w.owner.copySFTPNames(w.folder(w.activeLocal)); err != nil {
+		if err := w.owner.copySFTPNames(w.view, w.folder(w.activeLocal)); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
 	}
 	if id == hitSFTPWindowMenuCopy {
-		if err := w.owner.copySFTPPaths(w.folder(w.activeLocal), w.activeLocal); err != nil {
+		if err := w.owner.copySFTPPaths(w.view, w.folder(w.activeLocal), w.activeLocal); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
 	}

@@ -196,9 +196,10 @@ type Entry struct {
 	// target is a folder, so the link is opened like one. LinkBroken says the
 	// target does not exist. Resolved only for the first maxLinkLookups links of
 	// a folder.
-	LinkTarget string
-	LinkDir    bool
-	LinkBroken bool
+	LinkTarget  string
+	LinkDir     bool
+	LinkBroken  bool
+	LocalHidden bool
 }
 
 // IsDir reports a folder, or a link that points at one.

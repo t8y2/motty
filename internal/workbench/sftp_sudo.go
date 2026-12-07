@@ -172,10 +172,8 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	// before the replacement worker starts issuing fresh listings, and forget
 	// what the old worker read: elevation changes what this account may see, so
 	// children and their errors are no longer trustworthy.
-	if window := view.detached; window != nil {
-		window.clearDirectoryTreeRequests()
-		window.invalidateDirectoryTree(false)
-	}
+	view.clearDirectoryTreeRequests()
+	view.invalidateDirectoryTree(false)
 	state.refreshSFTPTransfers(view)
 	state.archiveTransfers(view)
 	// The new worker numbers its transfers from one again; the old source
@@ -204,9 +202,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	// The tree prefetch must run on the replacement worker: the unelevated
 	// worker is closed, and prefetching there would mark every expanded node
 	// unavailable instead of rereading it under the new privileges.
-	if window := view.detached; window != nil {
-		window.loadExpandedDirectoryTree(false)
-	}
+	view.loadExpandedDirectoryTree(false)
 	// The privileges this window reads under just changed: the documents must
 	// not keep a lease on the subsystem opened before the switch.
 	view.resetSharedFiles()

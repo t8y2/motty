@@ -153,8 +153,8 @@ func (state *State) refreshLocalDirectory(view *sftpView) error {
 }
 
 func (state *State) invalidateLocalDirectoryTree(view *sftpView, dir string) {
-	if view.detached != nil && sameDirectoryTreeLocation(true, view.lfolder.path, dir) {
-		view.detached.invalidateDirectoryTree(true)
+	if sameDirectoryTreeLocation(true, view.lfolder.path, dir) {
+		view.invalidateDirectoryTree(true)
 	}
 }
 
@@ -292,7 +292,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 			coverage.skipped++
 			continue
 		}
-		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
+		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime(), LocalHidden: localFileHidden(item.Name(), info)}
 		entry.CreatedTime = localCreationTime(dir, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
@@ -400,11 +400,9 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	state.loadTypeIcons(view, listing.rows)
 	folder.localCoverage = listing.coverage
 	folder.crumbs = prepareLocalCrumbs(folder.crumbs, listing.dir)
-	if view.detached != nil {
-		view.detached.observeDirectoryTreeListing(true, listing.dir, listing.entries)
-		if changed {
-			view.detached.syncDirectoryTreeToPath(true, listing.dir)
-		}
+	view.observeDirectoryTreeListing(true, listing.dir, listing.entries)
+	if changed {
+		view.syncDirectoryTreeToPath(true, listing.dir)
 	}
 	state.applySFTPFilter(view, folder, !keepPlace)
 	state.finishSFTPNavigation(view, true, place, restore, listing.navigation)
@@ -522,11 +520,12 @@ func (state *State) openLocalSelected(view *sftpView) {
 	if !ok {
 		return
 	}
+	directory := view.menuEntryDirectory(true, view.lfolder.path)
 	if !entry.IsDir() {
-		state.openFileWindow(view, filepath.Join(view.lfolder.path, entry.Name), true)
+		state.openFileWindow(view, filepath.Join(directory, entry.Name), true)
 		return
 	}
-	state.navigateLocalDirectory(view, filepath.Join(view.lfolder.path, entry.Name))
+	state.navigateLocalDirectory(view, filepath.Join(directory, entry.Name))
 }
 
 // Local files already live at their final path. Opening one in the system's
@@ -536,7 +535,7 @@ func (state *State) openLocalExternal(view *sftpView) {
 	if !view.local || count != 1 || entry.IsDir() || view.lfolder.path == "" {
 		return
 	}
-	location := filepath.Join(view.lfolder.path, entry.Name)
+	location := filepath.Join(view.menuEntryDirectory(true, view.lfolder.path), entry.Name)
 	info, err := os.Lstat(location)
 	if err == nil && !info.Mode().IsRegular() {
 		err = errors.New(state.messages.SFTPWindow.LocalEditNotFile)
@@ -561,7 +560,7 @@ func (state *State) revealLocalSelected(view *sftpView) {
 		return
 	}
 	m := state.messages.Tools
-	state.revealLocalPath(filepath.Join(view.lfolder.path, entry.Name), m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
+	state.revealLocalPath(filepath.Join(view.menuEntryDirectory(true, view.lfolder.path), entry.Name), m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
 }
 
 // insertLocalPaths types the selected items' paths into the local shell, quoted
@@ -572,7 +571,7 @@ func (state *State) insertLocalPaths(session *Session, view *sftpView) {
 	for _, row := range rows {
 		entries = append(entries, row.entry)
 	}
-	state.insertSFTPPaths(session, true, view.lfolder.path, entries)
+	state.insertSFTPPaths(session, true, view.menuEntryDirectory(true, view.lfolder.path), entries)
 }
 
 // sendLocalSelection uploads the selected local items into the server's folder.
@@ -581,9 +580,10 @@ func (state *State) sendLocalSelection(view *sftpView) {
 	if remoteDir == "" {
 		return
 	}
+	directory := view.menuEntryDirectory(true, view.lfolder.path)
 	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+		if id := state.queueSFTPUploadTo(view, filepath.Join(directory, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
 			batch = append(batch, id)
 		}
 	}
@@ -597,10 +597,11 @@ func (state *State) downloadHere(view *sftpView) {
 		return
 	}
 	selected := selectedSFTPRows(view)
+	remoteDir := view.menuEntryDirectory(view.local, view.path)
 	requests := make([]sftpDownloadRequest, 0, len(selected))
 	for _, row := range selected {
 		requests = append(requests, sftpDownloadRequest{
-			view: view, remoteDir: view.path, entry: row.entry,
+			view: view, remoteDir: remoteDir, entry: row.entry,
 			localPath: filepath.Join(view.lfolder.path, safeLocalName(row.filenameLabel())),
 		})
 	}
@@ -684,6 +685,9 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 		view.lfolder.reveal = sftpReveal{dir: edit.directory, name: name}
 		state.listLocal(view, edit.directory)
 	}
+	// The tree branch holding the renamed entry rereads it: a tree row keeps
+	// the old name otherwise, and the draft's folder may not be the shown one.
+	view.refreshDirectoryTreeNode(true, edit.directory)
 	view.status = fmt.Sprintf(state.messages.SFTPRenamedFmt, edit.original, name)
 	state.fileOpenNotice(view.detached, state.messages.SFTPRename, view.status, components.ToastSuccess)
 	return true
@@ -711,7 +715,10 @@ func (state *State) submitLocalDelete(view *sftpView, force bool) {
 	if len(entries) == 0 || view.localBusy {
 		return
 	}
-	dir := view.lfolder.path
+	dir := view.dialogDirectory
+	if dir == "" {
+		dir = view.lfolder.path
+	}
 	state.closeSFTPDialog(view)
 	view.errorText = ""
 	view.localBusy = true
@@ -814,7 +821,10 @@ func (state *State) submitLocalChmod(view *sftpView, mode uint32, entries []sftp
 	if len(entries) == 0 || view.localBusy {
 		return
 	}
-	dir := view.lfolder.path
+	dir := view.dialogDirectory
+	if dir == "" {
+		dir = view.lfolder.path
+	}
 	state.closeSFTPDialog(view)
 	view.errorText = ""
 	view.localBusy = true
