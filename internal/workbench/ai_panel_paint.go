@@ -984,6 +984,10 @@ func (state *State) paintAIHistoryChrome(d *ui.DrawContext) {
 	canvas, panel := d.Canvas, &state.ai.panel
 	m := state.messages.AIPanel
 	panel.list, panel.listing = d.Rect, true
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
 	scroll := panel.historyScroll
 	if scroll == nil {
 		return
@@ -1032,7 +1036,7 @@ func (state *State) declareAIMessages(c ui.C) {
 	ai, panel := &state.ai, &state.ai.panel
 	m := state.messages.AIPanel
 	prevRowWidth := panel.rowWidth
-	panel.rowWidth = panel.rect.Width - 2*aiPad
+	panel.rowWidth = max(panel.rect.Width-2*aiPad-aiMessageNavigationLaneWidth, 0)
 	panel.statusLabel = ""
 	if canvas := c.Canvas(); canvas != nil {
 		panel.cell, panel.cellHeight = canvas.MonoCellSize(aiSizes.mono, state.terminalFontFace)
@@ -1169,7 +1173,7 @@ func (state *State) declareAIMessageRow(row ui.ListRow) {
 	if index == 0 {
 		topGap = aiGap
 	}
-	root := row.Element.PadSides(topGap, aiPad, aiGap, aiPad)
+	root := row.Element.PadSides(topGap, aiPad+aiMessageNavigationLaneWidth, aiGap, aiPad)
 	start := len(panel.copySlots)
 	body := state.declareAIRow(root, aiRowFrame{c: row.C}, index, view, item)
 	painted := aiPaintedRow{index: index, view: view, body: body,
@@ -1192,7 +1196,7 @@ func (state *State) declareAIRunStatusRow(row ui.ListRow) {
 		topGap = aiGap
 	}
 	f := aiRowFrame{c: row.C}
-	row.Element.PadSides(topGap, aiPad, aiGap, aiPad).Children(func() {
+	row.Element.PadSides(topGap, aiPad+aiMessageNavigationLaneWidth, aiGap, aiPad).Children(func() {
 		ui.Column(row.C).Fill().Gap(4).HitWith(hitAIRunStatus, panel.statusLabel, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true}).Children(func() {
 			ui.Row(row.C).Gap(8).Children(func() {
 				state.declareAIRunStatusMark(row.C)
@@ -1282,6 +1286,12 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			Buttons(gfx.ID{}, "", hitAIToEnd, m.ScrollToEnd)
 		panel.scrollbar.geometry = scroller.EndContent()
 		state.dragAIScrollbar(canvas, scroll, hitAIMessageBar, panel.scrollbar.geometry, false)
+		state.paintAIMessageNavigation(canvas, d.Rect, panel.scrollbar.geometry)
+	} else {
+		panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+		panel.navHovering, panel.navKeyboardSet = false, false
+		panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+		panel.navTouchIndex, panel.navTouchSet = -1, false
 	}
 }
 

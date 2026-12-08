@@ -28,29 +28,31 @@ import (
 var aiPanelHits = tree.Feature("ai-panel")
 
 var (
-	hitAIToggle        = tree.ID(aiPanelHits, "ai-toggle")
-	hitAIClose         = tree.ID(aiPanelHits, "ai-close")
-	hitAINew           = tree.ID(aiPanelHits, "ai-new")
-	hitAIHistory       = tree.ID(aiPanelHits, "ai-history")
-	hitAIMode          = tree.ID(aiPanelHits, "ai-mode")
-	hitAISetup         = tree.ID(aiPanelHits, "ai-setup")
-	hitAISend          = tree.ID(aiPanelHits, "ai-send")
-	hitAIInput         = tree.ID(aiPanelHits, "ai-input")
-	hitAIConfirm       = tree.ID(aiPanelHits, "ai-confirm")
-	hitAIApprove       = tree.ID(aiPanelHits, "ai-approve")
-	hitAIDecline       = tree.ID(aiPanelHits, "ai-decline")
-	hitAIApprovalCopy  = tree.ID(aiPanelHits, "ai-approval-copy")
-	hitAIApprovalSize  = tree.ID(aiPanelHits, "ai-approval-expand")
-	hitAIToEnd         = tree.ID(aiPanelHits, "ai-to-end")
-	hitAIMessageBar    = tree.ID(aiPanelHits, "ai-message-scroll-bar")
-	hitAIHistoryBar    = tree.ID(aiPanelHits, "ai-history-scroll-bar")
-	hitAIDrawerDismiss = tree.ID(aiPanelHits, "ai-drawer-dismiss")
-	hitAIModelChip     = tree.ID(aiPanelHits, "ai-model-chip")
-	hitAIDivider       = tree.ID(aiPanelHits, "ai-divider")
-	hitAIComposerGrip  = tree.ID(aiPanelHits, "ai-composer-grip")
-	hitAIAutoScope     = tree.ID(aiPanelHits, "ai-auto-scope")
-	hitAIReasoningChip = tree.ID(aiPanelHits, "ai-reasoning-chip")
-	hitAIRunStatus     = tree.ID(aiPanelHits, "ai-run-status")
+	hitAIToggle                   = tree.ID(aiPanelHits, "ai-toggle")
+	hitAIClose                    = tree.ID(aiPanelHits, "ai-close")
+	hitAINew                      = tree.ID(aiPanelHits, "ai-new")
+	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
+	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
+	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
+	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAIInput                    = tree.ID(aiPanelHits, "ai-input")
+	hitAIConfirm                  = tree.ID(aiPanelHits, "ai-confirm")
+	hitAIApprove                  = tree.ID(aiPanelHits, "ai-approve")
+	hitAIDecline                  = tree.ID(aiPanelHits, "ai-decline")
+	hitAIApprovalCopy             = tree.ID(aiPanelHits, "ai-approval-copy")
+	hitAIApprovalSize             = tree.ID(aiPanelHits, "ai-approval-expand")
+	hitAIToEnd                    = tree.ID(aiPanelHits, "ai-to-end")
+	hitAIMessageBar               = tree.ID(aiPanelHits, "ai-message-scroll-bar")
+	hitAIMessageNavigation        = tree.ID(aiPanelHits, "ai-message-navigation")
+	hitAIMessageNavigationTooltip = tree.ID(aiPanelHits, "ai-message-navigation-tooltip")
+	hitAIHistoryBar               = tree.ID(aiPanelHits, "ai-history-scroll-bar")
+	hitAIDrawerDismiss            = tree.ID(aiPanelHits, "ai-drawer-dismiss")
+	hitAIModelChip                = tree.ID(aiPanelHits, "ai-model-chip")
+	hitAIDivider                  = tree.ID(aiPanelHits, "ai-divider")
+	hitAIComposerGrip             = tree.ID(aiPanelHits, "ai-composer-grip")
+	hitAIAutoScope                = tree.ID(aiPanelHits, "ai-auto-scope")
+	hitAIReasoningChip            = tree.ID(aiPanelHits, "ai-reasoning-chip")
+	hitAIRunStatus                = tree.ID(aiPanelHits, "ai-run-status")
 )
 
 const (
@@ -412,6 +414,33 @@ type aiPanel struct {
 	// The active message or history scrollbar's geometry and pointer drag.
 	scrollbar aiScrollbarState
 
+	// Message navigation is derived from ai.items and kept only while its
+	// conversation row structure is unchanged.
+	navRows             []int
+	navPreviews         []string
+	navConv             int64
+	navRevision         uint64
+	navItemCount        int
+	navCacheValid       bool
+	navHoverIndex       int
+	navHovering         bool
+	navTouchIndex       int
+	navTouchSet         bool
+	navKeyboardIndex    int
+	navKeyboardSet      bool
+	navScrollOffset     float32
+	navQuestionLines    []string
+	navReplyLines       []string
+	navQuestionText     string
+	navReplyText        string
+	navLinesWidth       float32
+	navLinesFont        uint32
+	navLinesSize        float32
+	navQuestionEllipsis gfx.EllipsisCache
+	navReplyEllipsis    gfx.EllipsisCache
+	navBounds           gfx.Rect
+	navTooltipBounds    gfx.Rect
+
 	// Dragging the panel's left edge or the message box's top edge.
 	drag      aiDragKind
 	dragFrom  float32 // where the pointer was when the box's edge was taken
@@ -671,6 +700,12 @@ func (state *State) aiPanelReset() {
 	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	panel.history = false
+	panel.navCacheValid = false
+	panel.navScrollOffset = 0
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.copied = ""
 	panel.clearAITextSelection()
 }
@@ -680,6 +715,11 @@ func (state *State) aiPanelReset() {
 func (state *State) aiPanelResetMessages() {
 	panel := &state.ai.panel
 	panel.messageList = ui.ListState{}
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+	panel.navScrollOffset = 0
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
 	state.aiMessagesToEnd()
 }
 
@@ -703,6 +743,11 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	ai := &state.ai
 	panel := &ai.panel
 	switch {
+	case id == hitAIMessageNavigation || id == hitAIMessageNavigationTooltip:
+		if index := state.aiMessageNavigationClickIndex(); index >= 0 && index < len(panel.navRows) {
+			state.jumpAIMessage(panel.navRows[index])
+		}
+		return true
 	case id == hitAITarget:
 		if ai.run == nil {
 			panel.targetOpen = !panel.targetOpen
@@ -856,6 +901,10 @@ func (state *State) toggleAIHistory() {
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
 	panel.history = !panel.history
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
 	panel.clearAITextSelection()
 	if panel.history {
 		state.aiPanelLoadHistory()
@@ -951,8 +1000,10 @@ func (state *State) aiPanelDeleteConversation(index int) {
 // it did, and the caller asks for the repaint.
 func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	panel := &state.ai.panel
+	navigationChanged := false
+	previousPointer := panel.pointer
 	switch event.Kind {
-	case gfx.PointerDown, gfx.PointerMove:
+	case gfx.PointerDown, gfx.PointerMove, gfx.PointerUp:
 		panel.pointer = gfx.Point{X: event.X, Y: event.Y}
 	case gfx.PointerExit:
 		panel.pointer = gfx.Point{}
@@ -962,6 +1013,40 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
+	if event.Kind == gfx.PointerExit {
+		if panel.navHovering || panel.navHoverIndex >= 0 {
+			navigationChanged = true
+		}
+		panel.navHovering, panel.navHoverIndex = false, -1
+		if panel.navTouchSet {
+			navigationChanged = true
+		}
+		panel.navTouchSet, panel.navTouchIndex = false, -1
+	} else if event.Device == gfx.PointerTouch {
+		if panel.navHovering || panel.navHoverIndex >= 0 {
+			navigationChanged = true
+		}
+		panel.navHovering, panel.navHoverIndex = false, -1
+	} else {
+		overRail := pointInRect(event.X, event.Y, panel.navBounds)
+		overTooltip := pointInRect(event.X, event.Y, panel.navTooltipBounds)
+		if event.Captured && event.Target != hitAIMessageNavigation && event.Target != hitAIMessageNavigationTooltip {
+			overRail, overTooltip = false, false
+		}
+		wasHovering, wasIndex := panel.navHovering, panel.navHoverIndex
+		panel.navHovering = overTooltip
+		if overRail {
+			panel.navHoverIndex = state.aiMessageNavigationIndexAt(event.Y)
+			panel.navHovering = true
+		} else if !overTooltip {
+			panel.navHoverIndex = -1
+		}
+		// The wave follows the pointer within a tick as well as across ticks.
+		// Horizontal movement within the lane does not change its shape.
+		wasOverRail := pointInRect(previousPointer.X, previousPointer.Y, panel.navBounds)
+		waveChanged := overRail && (!wasOverRail || previousPointer.Y != event.Y)
+		navigationChanged = waveChanged || wasHovering != panel.navHovering || wasIndex != panel.navHoverIndex
+	}
 	if event.Kind == gfx.PointerDown && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
 		panel.hasAITextSelection() {
 		if _, _, onText := aiTextTarget(event.Target); !onText {
@@ -969,7 +1054,7 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 			changed = true
 		}
 	}
-	return changed
+	return changed || navigationChanged
 }
 
 // aiTextTarget resolves a selectable-text hit to its conversation row and block.
@@ -1077,6 +1162,46 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 			return gfx.EventResult{Handled: true, Repaint: result.Changed}, true
 		}
 	}
+	if event.Kind == gfx.PointerExit {
+		if panel.navHovering || panel.navTouchSet {
+			panel.navHovering = false
+			panel.navHoverIndex = -1
+			panel.navTouchIndex, panel.navTouchSet = -1, false
+			return gfx.EventResult{Repaint: true}, true
+		}
+	} else if event.Target == hitAIMessageNavigation || event.Target == hitAIMessageNavigationTooltip {
+		previous := panel.navHoverIndex
+		overRail := pointInRect(event.X, event.Y, panel.navBounds)
+		overTooltip := pointInRect(event.X, event.Y, panel.navTooltipBounds)
+		if event.Captured && !overRail && !overTooltip {
+			panel.navHovering, panel.navHoverIndex = false, -1
+			panel.navTouchIndex, panel.navTouchSet = -1, false
+			return gfx.EventResult{Repaint: previous >= 0}, true
+		}
+		touch := event.Device == gfx.PointerTouch
+		panel.navHovering = !touch && overTooltip
+		if overRail {
+			panel.navHoverIndex = state.aiMessageNavigationIndexAt(event.Y)
+			panel.navHovering = !touch
+			if touch && (event.Kind == gfx.PointerDown || event.Kind == gfx.PointerUp) {
+				panel.navTouchIndex, panel.navTouchSet = panel.navHoverIndex, panel.navHoverIndex >= 0
+			}
+		} else if !overTooltip {
+			panel.navHoverIndex = -1
+		}
+		if touch {
+			panel.navHoverIndex = -1
+		}
+		changed := previous != panel.navHoverIndex
+		// Keep the event unhandled so Viva can complete a normal click on the
+		// slider; the separate handled result keeps it out of unrelated panel
+		// gestures.
+		return gfx.EventResult{Repaint: changed}, true
+	} else if event.Kind == gfx.PointerMove && panel.navHovering {
+		panel.navHovering, panel.navHoverIndex = false, -1
+		panel.navTouchIndex, panel.navTouchSet = -1, false
+		return gfx.EventResult{Repaint: true}, true
+	}
 	if event.Kind == gfx.PointerMove {
 		if index, ok := event.Target.In(hitAIMentions); ok && index < len(panel.mentions) && panel.mentionIndex != index {
 			panel.mentionIndex = index
@@ -1164,6 +1289,19 @@ func (state *State) aiPanelScrollGesture(event gfx.ScrollEvent) (gfx.EventResult
 		}
 		panel.inputLayout.ScrollBy(step)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if !panel.listing && len(panel.navRows) > 0 && pointInRect(event.X, event.Y, panel.navBounds) {
+		state.ensureAIMessageNavigation()
+		beforeOffset, beforeHover, beforeIndex := panel.navScrollOffset, panel.navHovering, panel.navHoverIndex
+		step := event.StepYIn(24, panel.navBounds.Height)
+		maxOffset := aiMessageNavigationMaxOffset(len(panel.navRows), panel.navBounds.Height)
+		panel.navScrollOffset = min(max(panel.navScrollOffset+step, 0), maxOffset)
+		panel.navHovering = true
+		panel.navHoverIndex = state.aiMessageNavigationIndexAt(event.Y)
+		return gfx.EventResult{
+			Handled: true,
+			Repaint: beforeOffset != panel.navScrollOffset || !beforeHover || beforeIndex != panel.navHoverIndex,
+		}, true
 	}
 	if !pointInRect(event.X, event.Y, panel.list) {
 		return gfx.EventResult{Handled: true}, true
@@ -1284,6 +1422,9 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	if !inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
+	}
+	if result, handled := state.aiMessageNavigationKey(event); handled {
+		return result, true
 	}
 	if event.Target.Scope() == hitAIExamples && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat {
 		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
