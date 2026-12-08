@@ -211,7 +211,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.reveal.beginPaint()
 	state.chrome.flags.used, state.chrome.flags.stopCount = 0, 0
 	state.toolbarDock.count = 0
-	state.toolbarDock.zones = [7]gfx.Rect{}
+	state.toolbarDock.zones = [len(toolbarDockZones)]gfx.Rect{}
 	state.toolbarDock.bottomViewports = [2]gfx.Rect{}
 	state.toolbarDock.sideViewports = [4]gfx.Rect{}
 	state.contextRect = gfx.Rect{}
@@ -538,6 +538,7 @@ type barGeometry struct {
 	width             float32
 	tabCount          int
 	barButtons        int
+	leftButtons       int
 	broadcastLabel    string
 	locked            bool
 	numbers           bool
@@ -1026,7 +1027,9 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
+	state.prepareToolbarDockTop()
 	buttons := state.windowBarButtons()
+	leftButtons := state.toolbarDock.topLeft.visible
 	var broadcastLabel string
 	if state.broadcastOn() && state.terminalPage() && !state.workspaceManaged(state.deck.ActiveWorkspace()) {
 		broadcastLabel = state.activeBroadcastLabel()
@@ -1039,7 +1042,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	tabWidths := state.customWindowTabWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
-		geometry.barButtons == buttons && geometry.broadcastLabel == broadcastLabel &&
+		geometry.barButtons == buttons && geometry.leftButtons == leftButtons && geometry.broadcastLabel == broadcastLabel &&
 		geometry.orientation == state.tabOrientation &&
 		geometry.locked == locked &&
 		geometry.numbers == state.tabNumbers &&
@@ -1055,7 +1058,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	}
 	chrome.probePage.Draw(canvas, gfx.Rect{Width: width, Height: windowBarHeight}, chrome.probeView)
 	*geometry = barGeometry{
-		width: width, tabCount: tabCount, barButtons: buttons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
+		width: width, tabCount: tabCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
 		locked:         locked,
 		numbers:        state.tabNumbers,
 		orientation:    state.tabOrientation,
@@ -1127,6 +1130,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 			state.barButton(c, probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
 		}
 		state.declareElevatedBadge(c)
+		state.declareToolbarDockTop(c, probe, toolbarDockTopLeft)
 		if state.tabOrientation == tabsVertical {
 			if probe {
 				ui.Spacer(c)
@@ -1289,8 +1293,7 @@ func (state *State) declareWindowBar(c ui.C, bar *windowBar, probe, backdrop boo
 		if geometry.broadcastLabel != "" {
 			bar.broadcast = ui.Slot(c).Size(broadcastControlWidth(c.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
 		}
-		state.declareToolbarDockTop(c, probe)
-		state.declareAppNavigationButton(c, probe)
+		state.declareToolbarDockTop(c, probe, toolbarDockTop)
 	})
 }
 
@@ -1491,7 +1494,8 @@ func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	if label := state.chrome.geometry.broadcastLabel; label != "" {
 		state.paintWorkspaceBroadcast(canvas, bar.broadcast.Rect(), label, workspaceConnectionState{}, true)
 	}
-	state.paintToolbarDockTop(canvas)
+	state.paintToolbarDockTop(canvas, &state.toolbarDock.topLeft, toolbarDockTopLeft)
+	state.paintToolbarDockTop(canvas, &state.toolbarDock.topRight, toolbarDockTop)
 }
 
 // windowBarTitle names what the window shows when the tabs are in the sidebar:

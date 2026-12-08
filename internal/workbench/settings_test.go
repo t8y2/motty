@@ -195,7 +195,6 @@ func TestSettingsWithAssistantAndHiddenRailKeepsOuterLeftMargin(t *testing.T) {
 			name: "hidden-app-navigation",
 			setup: func(state *State) {
 				state.appNavigation.hide = true
-				state.appNavigation.revealed = false
 			},
 		},
 	}
@@ -259,7 +258,6 @@ func TestSettingsWithAssistantAndHiddenRailKeepsOuterLeftMargin(t *testing.T) {
 	t.Run("hosts-workspace-size-hidden-rail", func(t *testing.T) {
 		state := newTestState(t, testOptions(t))
 		state.appNavigation.hide = true
-		state.appNavigation.revealed = false
 		state.setAIPanelOpen(true)
 
 		var canvas gfx.Canvas

@@ -1373,6 +1373,12 @@ func (state *State) restoreShared(saved savedState) {
 	previousPosition, previousSize := state.terminalToolbarPosition, state.terminalToolbarSize
 	previousLatency := state.terminalShowLatency
 	state.toolbars.restore(saved.Toolbars)
+	// Older toolbar layouts have no preference for the navigation button.
+	if state.appNavigation.hide && (saved.Toolbars == nil || !slices.ContainsFunc(saved.Toolbars.Window, func(entry toolbarEntry) bool {
+		return entry.Key == "app-navigation"
+	})) {
+		state.enableNavigationForHiddenSidebar()
+	}
 	state.terminalToolbarPosition = terminalToolbarPositionFromString(saved.TerminalToolbarPosition)
 	state.terminalToolbarSize = terminalToolbarSizeFromString(saved.TerminalToolbarSize)
 	state.toastPlacement = toastPlacementFromString(saved.ToastPlacement)

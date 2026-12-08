@@ -401,7 +401,7 @@ var ChineseMessages = Messages{
 	SettingsTabsVertical:                   "垂直",
 	SettingsTabNumbers:                     "显示标签编号",
 	HideAppNavigation:                      "隐藏应用导航栏",
-	HideAppNavigationDescription:           "用窗口右上角的按钮打开导航。会话中以菜单显示，不占用会话空间。",
+	HideAppNavigationDescription:           "隐藏侧边栏时，窗口工具栏会显示「打开应用导航」按钮。",
 	ShowAppNavigation:                      "打开应用导航",
 	SettingsTabNumberKeys:                  "编号快捷键",
 	SettingsTabNumberKeysDescription:       "按住后再按 1–9 打开对应序号的标签，无需先显示编号。",
@@ -3744,11 +3744,11 @@ var chineseToolbars = ToolbarMessages{
 	Description: "自定义图标入口的显示、位置和顺序。", Customize: "自定义", Hint: "拖动手柄或用方向键排序。修改即时生效。", EnabledFmt: "已开启 %d / %d 项",
 	EnableAll: "全部开启", DisableAll: "全部关闭", Reset: "恢复默认", Close: "完成",
 	DragFmt: "调整 %s 的顺序", LocalRemote: "切换本机 / 服务器", PanelSide: "切换面板左右位置",
-	MoveTop: "移到顶部", MoveSideTop: "移到右侧上组", MoveSideBottom: "移到右侧下组",
+	MoveTopLeft: "移到顶部左组", TopLeft: "顶部左组", MoveTop: "移到顶部右组", MoveSideTop: "移到右侧上组", MoveSideBottom: "移到右侧下组",
 	MoveBottom: "移到底部左组", Bottom: "底部左组",
 	MoveBottomRight: "移到底部右组", BottomRight: "底部右组",
 	MoveLeftTop: "移到左侧上组", MoveLeftBottom: "移到左侧下组", LeftTop: "左侧上组", LeftBottom: "左侧下组",
-	Top: "顶部", SideTop: "右侧上组", SideBottom: "右侧下组", Hide: "隐藏图标", More: "更多工具", ResetLayout: "恢复工具栏默认布局",
+	Top: "顶部右组", SideTop: "右侧上组", SideBottom: "右侧下组", Hide: "隐藏图标", More: "更多工具", ResetLayout: "恢复工具栏默认布局",
 }
 
 var chineseCompletion = CompletionMessages{
