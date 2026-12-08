@@ -53,11 +53,25 @@ AES block ciphers for rekeying like `aes128-cbc`. `ssh/cbc_ciphers_test.go`
 covers each key size and a handshake on each cipher against OpenSSH 9.9, which
 served `Ciphers aes128-cbc`, `aes192-cbc` and `aes256-cbc` in turn.
 
+`ssh/mux.go`, `ssh/messages.go`, `ssh/handshake.go`, `ssh/transport.go`: an
+`SSH_MSG_UNIMPLEMENTED` (RFC 4253 section 11.4) after authentication no longer
+ends the connection. Restricted bastion hosts answer a global request they do
+not support, such as `keepalive@openssh.com`, with it instead of
+`SSH_MSG_REQUEST_FAILURE`; unpatched `x/crypto` read it as an unknown message
+and closed the connection with "unexpected message type 3" (Motty issue #2606).
+The transport records the wire sequence number of the last outbound global
+request that wants a reply, and the mux answers a pending `SendRequest` with a
+failure when the reported sequence number matches, so keepalives do not hang.
+Any other `SSH_MSG_UNIMPLEMENTED` is ignored; a malformed one still fails.
+`ssh/mux_unimplemented_test.go` covers it, including an end-to-end connection
+with strict key exchange.
+
 ## Removal
 
 Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
-both upstreamable changes (handling the partial success flag on the key query,
-and decrypting the full set of OpenSSH private-key ciphers). The AES-CBC cipher
+the upstreamable changes (handling the partial success flag on the key query,
+decrypting the full set of OpenSSH private-key ciphers, and handling
+`SSH_MSG_UNIMPLEMENTED` after authentication). The AES-CBC cipher
 additions are Motty's own, not an upstream patch: keep them until `x/crypto`
 implements `aes192-cbc` and `aes256-cbc` itself. The ML-DSA build can return to
 upstream once Motty builds with Go 1.27. Nothing else in this tree differs from
