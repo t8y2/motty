@@ -178,9 +178,18 @@ func (state *State) paintsHostsPage() bool {
 	return true
 }
 
+// beginInterfacePaint adds the user's preference to the platform preference.
+// The caller restores the original flag so future paints see system changes.
+func (state *State) beginInterfacePaint(canvas *gfx.Canvas) bool {
+	systemReduced := canvas.ReduceMotion()
+	canvas.SetReduceMotion(systemReduced || state.animationsOff)
+	return systemReduced
+}
+
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
+	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
 	if state.setMenuBar != nil && canvas.WindowActive() {
 		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
 	}

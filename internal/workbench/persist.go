@@ -151,6 +151,7 @@ type savedState struct {
 	TerminalSchemeDark        string       `json:"terminal_scheme_dark,omitempty"`
 	TerminalSchemeLight       string       `json:"terminal_scheme_light,omitempty"`
 	AppearanceFollowTerminal  bool         `json:"appearance_follow_terminal,omitempty"`
+	AnimationsOff             bool         `json:"animations_off,omitempty"`
 	TerminalPadding           string       `json:"terminal_padding,omitempty"`
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
 	TerminalIntense           string       `json:"terminal_intense,omitempty"`
@@ -716,6 +717,7 @@ func (state *State) snapshot() savedState {
 		TerminalSchemeDark:         state.terminalSchemes[appearanceDark],
 		TerminalSchemeLight:        state.terminalSchemes[appearanceLight],
 		AppearanceFollowTerminal:   state.appearanceFollowTerminal,
+		AnimationsOff:              state.animationsOff,
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalIntense:            state.terminalIntense.String(),
@@ -1467,6 +1469,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.restoreTerminalLineHeight(saved)
 	state.terminalScrollbarSize = scrollbarSizeFromString(saved.TerminalScrollbarSize)
 	state.appearanceFollowTerminal = saved.AppearanceFollowTerminal
+	state.setAnimationsOff(saved.AnimationsOff)
 	// 迁移早期 PR 的设备本地跟随模式，统一写回可同步的终端配色设置。
 	if saved.Theme == "terminal" {
 		state.appearanceFollowTerminal = true

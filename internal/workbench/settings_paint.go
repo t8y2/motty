@@ -406,6 +406,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		page.group("", func() {
 			state.paintAppearanceMode(page)
 			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
+			page.toggleRow(messages.SettingsAnimationsOff, "", state.animationsOff, hitSettingsAnimationsOff)
 			state.paintApplicationOpacity(page)
 		})
 		state.paintApplicationThemeSettings(page)
