@@ -3517,6 +3517,9 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if result, handled := state.sftpColumnPointer(event); handled {
 		return result
 	}
+	if result, handled := state.sftpHistoryPointer(event); handled {
+		return result
+	}
 	if result, handled := state.sftpRowPointer(event); handled {
 		return result
 	}
