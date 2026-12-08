@@ -148,6 +148,7 @@ func (state *State) clickToolbarSettings(id gfx.ID) {
 			state.terminalToolbarSize = terminalToolbarSmall
 		}
 		if editor.group == toolbarWindow {
+			state.enableNavigationForHiddenSidebar()
 			state.rdpFloatingHosts = false
 		}
 	case id == hitSettingsRDPFloatingHosts && editor.group == toolbarWindow:
@@ -375,7 +376,7 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 // toolbarZoneChoices are the zones an entry's dropdown offers, grouped by the
 // edge they lie along.
 var toolbarZoneChoices = [...]toolbarDockZone{
-	toolbarDockTop,
+	toolbarDockTopLeft, toolbarDockTop,
 	toolbarDockLeftTop, toolbarDockLeftBottom,
 	toolbarDockSideTop, toolbarDockSideBottom,
 	toolbarDockBottom, toolbarDockBottomRight,

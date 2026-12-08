@@ -187,6 +187,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return m.WorkspaceTemplateDelete
 	case hitToolbarDockTop:
 		return m.Toolbars.MoveTop
+	case hitToolbarDockTopLeft:
+		return m.Toolbars.MoveTopLeft
 	case hitToolbarDockSideTop:
 		return m.Toolbars.MoveSideTop
 	case hitToolbarDockSideBottom:

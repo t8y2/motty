@@ -401,7 +401,7 @@ var TraditionalMessages = Messages{
 	SettingsTabsVertical:                   "垂直",
 	SettingsTabNumbers:                     "顯示標籤編號",
 	HideAppNavigation:                      "隱藏應用程式導覽列",
-	HideAppNavigationDescription:           "用視窗右上角的按鈕開啟導覽。工作階段中以選單顯示，不占用工作區空間。",
+	HideAppNavigationDescription:           "隱藏側邊欄時，視窗工具列會顯示「開啟應用程式導覽」按鈕。",
 	ShowAppNavigation:                      "開啟應用程式導覽",
 	SettingsTabNumberKeys:                  "編號快速鍵",
 	SettingsTabNumberKeysDescription:       "按住後再按 1–9 開啟對應序號的標籤，無需先顯示編號。",
@@ -3742,11 +3742,11 @@ var traditionalToolbars = ToolbarMessages{
 	Description: "自訂圖示入口的顯示、位置和順序。", Customize: "自訂", Hint: "拖曳手柄或用方向鍵排序。修改即時生效。", EnabledFmt: "已開啟 %d / %d 項",
 	EnableAll: "全部開啟", DisableAll: "全部關閉", Reset: "恢復預設", Close: "完成",
 	DragFmt: "調整 %s 的順序", LocalRemote: "切換本機 / 伺服器", PanelSide: "切換面板左右位置",
-	MoveTop: "移到頂部", MoveSideTop: "移到右側上組", MoveSideBottom: "移到右側下組",
+	MoveTopLeft: "移到頂部左組", TopLeft: "頂部左組", MoveTop: "移到頂部右組", MoveSideTop: "移到右側上組", MoveSideBottom: "移到右側下組",
 	MoveBottom: "移到底部左組", Bottom: "底部左組",
 	MoveBottomRight: "移到底部右組", BottomRight: "底部右組",
 	MoveLeftTop: "移到左側上組", MoveLeftBottom: "移到左側下組", LeftTop: "左側上組", LeftBottom: "左側下組",
-	Top: "頂部", SideTop: "右側上組", SideBottom: "右側下組", Hide: "隱藏圖示", More: "更多工具", ResetLayout: "恢復工具列預設版面",
+	Top: "頂部右組", SideTop: "右側上組", SideBottom: "右側下組", Hide: "隱藏圖示", More: "更多工具", ResetLayout: "恢復工具列預設版面",
 }
 
 var traditionalCompletion = CompletionMessages{

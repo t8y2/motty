@@ -401,7 +401,7 @@ var EnglishMessages = Messages{
 	SettingsTabsVertical:                   "Vertical",
 	SettingsTabNumbers:                     "Tab numbers",
 	HideAppNavigation:                      "Hide app navigation",
-	HideAppNavigationDescription:           "Open navigation from the window bar. In a session, it opens as a menu without taking up pane space.",
+	HideAppNavigationDescription:           "Hiding the sidebar shows the Open app navigation button in the window toolbar.",
 	ShowAppNavigation:                      "Open app navigation",
 	SettingsTabNumberKeys:                  "Number keys",
 	SettingsTabNumberKeysDescription:       "Press these with 1–9 to open the tab at that position, numbers shown or not.",
@@ -3742,11 +3742,11 @@ var englishToolbars = ToolbarMessages{
 	Description: "Customize shortcut visibility, placement and order.", Customize: "Customize", Hint: "Drag a handle or use arrow keys to reorder. Changes apply immediately.", EnabledFmt: "%d / %d enabled",
 	EnableAll: "Enable all", DisableAll: "Disable all", Reset: "Restore defaults", Close: "Done",
 	DragFmt: "Reorder %s", LocalRemote: "Switch local / remote files", PanelSide: "Move panel left / right",
-	MoveTop: "Move to top", MoveSideTop: "Move to right (upper)", MoveSideBottom: "Move to right (lower)",
+	MoveTopLeft: "Move to top (left)", TopLeft: "Top (left)", MoveTop: "Move to top (right)", MoveSideTop: "Move to right (upper)", MoveSideBottom: "Move to right (lower)",
 	MoveBottom: "Move to bottom (left)", Bottom: "Bottom (left)",
 	MoveBottomRight: "Move to bottom (right)", BottomRight: "Bottom (right)",
 	MoveLeftTop: "Move to left (upper)", MoveLeftBottom: "Move to left (lower)", LeftTop: "Left (upper)", LeftBottom: "Left (lower)",
-	Top: "Top", SideTop: "Right (upper)", SideBottom: "Right (lower)", Hide: "Hide icon", More: "More tools", ResetLayout: "Restore toolbar layout",
+	Top: "Top (right)", SideTop: "Right (upper)", SideBottom: "Right (lower)", Hide: "Hide icon", More: "More tools", ResetLayout: "Restore toolbar layout",
 }
 
 var englishCompletion = CompletionMessages{

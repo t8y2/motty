@@ -11,17 +11,39 @@ var (
 )
 
 type appNavigationState struct {
-	hide     bool
-	revealed bool
-	menu     bool
+	hide               bool
+	temporarilyToggled bool
+	menu               bool
+	anchor             gfx.Rect
 }
 
 func (state *State) appNavigationButtonShown() bool {
-	return state.appNavigation.hide && !state.terminalOnly && !state.elevated
+	return state.toolbarVisible(toolbarWindow, hitAppNavigation)
+}
+
+// Keep a way back to navigation when the sidebar is hidden. A later toolbar
+// edit can hide the button again without changing the sidebar preference.
+func (state *State) enableNavigationForHiddenSidebar() {
+	if !state.appNavigation.hide {
+		return
+	}
+	entries := state.toolbars.customize(toolbarWindow)
+	for i := range entries {
+		if entries[i].Key == "app-navigation" {
+			entries[i].Enabled = true
+			return
+		}
+	}
 }
 
 func (state *State) appNavigationPagesHidden() bool {
-	return state.appNavigationButtonShown() && (!state.appNavigation.revealed || state.appNavigationUsesMenu())
+	if state.terminalOnly || state.elevated {
+		return false
+	}
+	if state.appNavigation.temporarilyToggled && !state.appNavigationUsesMenu() {
+		return !state.appNavigation.hide
+	}
+	return state.appNavigation.hide
 }
 
 func (state *State) appNavigationUsesMenu() bool {
@@ -33,37 +55,28 @@ func (state *State) toggleAppNavigation() {
 		return
 	}
 	if state.appNavigationUsesMenu() {
+		state.appNavigation.anchor = state.toolbarDockBounds(hitAppNavigation)
+		if state.appNavigation.anchor.Width == 0 {
+			// Navigation was selected from the top toolbar's overflow menu.
+			state.appNavigation.anchor = gfx.Rect{X: state.toolbarDock.menuAt.X, Y: state.toolbarDock.menuAt.Y}
+		}
 		state.appNavigation.menu = !state.appNavigation.menu
 		return
 	}
-	state.appNavigation.revealed = !state.appNavigation.revealed
+	state.appNavigation.temporarilyToggled = !state.appNavigation.temporarilyToggled
 }
 
-func (state *State) declareAppNavigationButton(c ui.C, probe bool) {
-	if !state.appNavigationButtonShown() {
-		return
-	}
-	if probe {
-		ui.Slot(c).Size(barButtonSize, barButtonSize).Shrink(0)
-		return
-	}
+func (state *State) declareAppNavigationMenu(c ui.C) {
 	nav := &state.appNavigation
-	useMenu := state.appNavigationUsesMenu()
-	if !useMenu || state.modal != modalNone {
-		nav.menu = false
-	}
-	open := nav.menu || !useMenu && nav.revealed
-	label, style := state.messages.ShowAppNavigation, iconButtonQuiet
-	if open {
-		label, style = state.messages.HideAppNavigation, iconButtonActive
-	}
-	button := state.declareIconButtonWithOptions(c, hitAppNavigation, iconPanelsTopLeft, label, false, style, 16,
-		gfx.HitOptions{Expandable: true, Expanded: open}).Size(barButtonSize, barButtonSize).Shrink(0)
 	if !nav.menu {
 		return
 	}
+	if !state.appNavigationUsesMenu() || state.modal != modalNone || !state.appNavigationButtonShown() {
+		nav.menu = false
+		return
+	}
 	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, button, &nav.menu, func(menu *ui.MenuItems) {
+	ui.MenuAt(c, &nav.menu, nav.anchor, func(menu *ui.MenuItems) {
 		for _, page := range state.navPages() {
 			if !state.hiddenNav.has(page.page) && menu.Item(state.navPageLabel(page.page)).Clicked() {
 				c.After(func() { state.click(page.id, true) })

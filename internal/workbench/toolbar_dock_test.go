@@ -1171,6 +1171,74 @@ func TestToolbarDockVerticalTabsIndependentLeftAndRight(t *testing.T) {
 	}
 }
 
+func TestToolbarDockTopLeftAndRightGroups(t *testing.T) {
+	dir := t.TempDir()
+	options := Options{StatePath: filepath.Join(dir, "state.json"), KnownHostsPath: filepath.Join(dir, "known_hosts")}
+	state := newTestState(t, options)
+	view, err := headless.Open(app.Config{Width: 1200, Height: 800, Tree: Tree(), Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnResize: state.Resize}, nil, headless.Options{ReferenceText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+	// A drag can target the empty left group before any layout has been saved.
+	empty := state.toolbarDockDropZones()[toolbarDockZoneIndex(toolbarDockTopLeft)]
+	theme := dualHit(t, view, hitTheme)
+	if err := view.Press(theme.X+theme.Width/2, theme.Y+theme.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Move(empty.X+empty.Width/2, empty.Y+empty.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(empty.X+empty.Width/2, empty.Y+empty.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.toolbarDockZoneFor(toolbarWindow, "theme"); got != toolbarDockTopLeft {
+		t.Fatalf("drop selected %q, want top-left", got)
+	}
+	left, tabs, right := dualHit(t, view, hitTheme), dualHit(t, view, hitNewTab), dualHit(t, view, hitWindowSettings)
+	if left.X+left.Width > tabs.X || tabs.X+tabs.Width > right.X {
+		t.Fatalf("top groups overlap tab controls: left=%v tabs=%v right=%v", left, tabs, right)
+	}
+	if err := view.RightClick(right.X+right.Width/2, right.Y+right.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := view.Hit(state.messages.Toolbars.MoveTopLeft)
+	if !ok || first.Bounds.Y < TitlebarHeight {
+		t.Fatalf("first move action overlaps the native title bar: %v", first.Bounds)
+	}
+	if err := view.ClickLabel(state.messages.Toolbars.MoveTopLeft); err != nil {
+		t.Fatal(err)
+	}
+	state.save()
+	reopened := newTestState(t, options)
+	if reopened.toolbarDockZoneFor(toolbarWindow, "settings") != toolbarDockTopLeft || reopened.toolbarDockZoneFor(toolbarWindow, "hosts") != "top" {
+		t.Fatal("saved top-left and legacy top positions did not round-trip")
+	}
+	// Both groups contribute hidden actions to the same menu.
+	for index, spec := range toolbarCatalog[toolbarWindow] {
+		if index%2 == 0 {
+			state.moveToolbarDockTool(spec.id, toolbarDockTopLeft, gfx.ID{}, false)
+		}
+	}
+	if err := view.Resize(380, 800); err != nil {
+		t.Fatal(err)
+	}
+	more := dualHit(t, view, hitToolbarDockMore)
+	if err := view.Click(more.X+more.Width/2, more.Y+more.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []*toolbarDockTopGroup{&state.toolbarDock.topLeft, &state.toolbarDock.topRight} {
+		if len(group.tools) <= group.visible {
+			t.Fatal("expected overflow from both top groups")
+		}
+		for _, tool := range group.tools[group.visible:] {
+			if _, ok := view.Hit(tool.hint); !ok {
+				t.Errorf("missing overflow action %q", tool.hint)
+			}
+		}
+	}
+}
+
 func TestToolbarDockBottomLeftAndRightGroups(t *testing.T) {
 	state, view, options := toolbarDockView(t)
 	state.setTabOrientation(tabsVertical)
