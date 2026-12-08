@@ -62,9 +62,21 @@ type remoteServer struct {
 	commandFailure       string
 }
 
+// unwrapRemoteShell strips the POSIX `exec /bin/sh -c '...'` wrapper that
+// remotetools.ForSystem adds on Unix hosts so test fixtures can match the inner
+// script directly.
+func unwrapRemoteShell(command string) string {
+	const prefix = "exec /bin/sh -c '"
+	if strings.HasPrefix(command, prefix) && strings.HasSuffix(command, "'") {
+		return strings.ReplaceAll(command[len(prefix):len(command)-1], `'\''`, "'")
+	}
+	return command
+}
+
 func (server *remoteServer) run(_ context.Context, command string, _ int) ([]byte, error) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	command = unwrapRemoteShell(command)
 	server.commands = append(server.commands, command)
 	switch {
 	case strings.HasPrefix(command, "# motty-process-ports\n"):
@@ -723,6 +735,7 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 	b.term.live = true
 	startA, releaseA := make(chan struct{}), make(chan struct{})
 	world.conns[0].runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		command = unwrapRemoteShell(command)
 		switch {
 		case strings.HasPrefix(command, "# motty-process-ports\n"):
 			return []byte("9090 8080\n"), nil
@@ -735,6 +748,7 @@ func TestRemoteToolsReadFromOldHostCannotReplaceNewHostRows(t *testing.T) {
 		}
 	}
 	world.conns[1].runCommand = func(_ context.Context, command string, _ int) ([]byte, error) {
+		command = unwrapRemoteShell(command)
 		switch {
 		case strings.HasPrefix(command, "# motty-process-ports\n"):
 			return []byte("9090 443\n"), nil

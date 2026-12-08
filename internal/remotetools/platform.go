@@ -30,14 +30,26 @@ func systemOf(runner Runner) (*systemRunner, bool) {
 }
 
 func runnerSystem(runner Runner) string {
-	if r, ok := runner.(*systemRunner); ok {
+	switch r := runner.(type) {
+	case *systemRunner:
 		return r.system
+	case *engineRunner:
+		return r.system
+	default:
+		return ""
 	}
-	return ""
 }
 
-// probeMarker starts the probe command, so a caller (and a test server) can
-// tell the one engine discovery apart from the commands that follow it.
+// posixShellCommand runs a POSIX command independently of the SSH account's
+// login shell (such as fish, csh, or zsh with nomatch). The host must provide
+// /bin/sh, matching internal/remotestats.
+func posixShellCommand(script string) string {
+	return "exec /bin/sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+}
+
+// probeMarker starts the probe script (inside posixShellCommand on Unix), so a
+// caller (and a test server) can tell the one engine discovery apart from the
+// commands that follow it.
 const probeMarker = "# motty-container-runtime"
 
 func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
@@ -45,20 +57,20 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 	if command == runtimeProbeCommand {
 		args, isEngine = "", true
 	}
-	if isEngine {
-		probe := command == runtimeProbeCommand
-		switch r.system {
-		case "windows":
+	if r.system == "windows" {
+		if isEngine {
 			invoke := "& $docker " + args + " | ForEach-Object { [Console]::WriteLine([string]$_) }; exit $LASTEXITCODE"
-			if probe {
+			if command == runtimeProbeCommand {
 				invoke = "[Console]::WriteLine($engine); exit 0"
 			}
 			command = encodePowerShell(windowsContainerPrelude + "\n" + invoke)
-		default:
-			command = unixContainerCommand(r.system, args, probe)
 		}
+		return r.Runner.RunCommand(ctx, command, limit)
 	}
-	return r.Runner.RunCommand(ctx, command, limit)
+	if isEngine {
+		command = unixContainerCommand(r.system, args, command == runtimeProbeCommand)
+	}
+	return r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
 }
 
 // ResolveEngine discovers the container engine once and returns a Runner that
@@ -109,15 +121,16 @@ func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int
 		return []byte(r.program + "\n"), nil
 	}
 	args, isEngine := strings.CutPrefix(command, "docker ")
-	if !isEngine {
+	if r.system == "windows" {
+		if isEngine {
+			command = encodePowerShell(windowsEngineCommand(r.runtime, args))
+		}
 		return r.Runner.RunCommand(ctx, command, limit)
 	}
-	if r.system == "windows" {
-		command = encodePowerShell(windowsEngineCommand(r.runtime, args))
-	} else {
+	if isEngine {
 		command = r.program + " " + args
 	}
-	return r.Runner.RunCommand(ctx, command, limit)
+	return r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
 }
 
 // containerEngine is one CLI the tools run: the name it is reached by, and the
