@@ -1742,6 +1742,9 @@ func (state *State) closeModal() {
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
 	}
+	if state.modal == modalSFTPColumns {
+		state.sftpColumnEditor = sftpColumnSettingsUI{}
+	}
 	if state.modal == modalSudoSFTP {
 		state.sudoSFTP = sudoSFTPDialog{}
 	}
