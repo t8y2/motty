@@ -338,7 +338,10 @@ func (p *anthropic) Stream(ctx context.Context, req Request) (<-chan Event, erro
 	if err != nil {
 		return nil, err
 	}
-	return p.pump(ctx, resp.Body, &anHandler{}), nil
+	return p.pump(ctx, resp.Body, &anHandler{
+		dsml:      newDSMLFilter(true, len(req.Tools) > 0),
+		reasoning: newDSMLFilter(true, len(req.Tools) > 0),
+	}), nil
 }
 
 // Models lists the model IDs reported by the Anthropic-compatible endpoint.
@@ -393,6 +396,16 @@ type anHandler struct {
 	blocks map[int]*anBlockState
 	usage  anUsage
 	stop   string
+	// dsml recovers tool calls a provider wrote as text (DSML or XML), and
+	// recovered says one was, so the stop reason can name the turn a tool turn.
+	dsml      dsmlFilter
+	recovered bool
+	// reasoning keeps tool-call markup out of the thinking channel. Its calls
+	// are held until the turn ends and only act when nothing else answered.
+	reasoning      dsmlFilter
+	reasoningCalls []ToolCall
+	toolSent       bool
+	texted         bool
 }
 
 // anUsage is what the stream reports. Anthropic counts the cached tokens
@@ -493,20 +506,20 @@ func (h *anHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		}
 		h.blocks[e.Index] = b
 		if e.ContentBlock.Type == "text" && e.ContentBlock.Text != "" {
-			return false, em.send(Event{Kind: EventText, Text: e.ContentBlock.Text})
+			return false, h.text(e.ContentBlock.Text, em)
 		}
 	case "content_block_delta":
 		switch e.Delta.Type {
 		case "text_delta":
 			if e.Delta.Text != "" {
-				return false, em.send(Event{Kind: EventText, Text: e.Delta.Text})
+				return false, h.text(e.Delta.Text, em)
 			}
 		case "thinking_delta":
 			if e.Delta.Thinking != "" {
 				if b := h.blocks[e.Index]; b != nil {
 					b.text.WriteString(e.Delta.Thinking)
 				}
-				return false, em.send(Event{Kind: EventReasoning, Text: e.Delta.Thinking})
+				return false, h.reasoningText(e.Delta.Thinking, em)
 			}
 		case "signature_delta":
 			if b := h.blocks[e.Index]; b != nil {
@@ -537,6 +550,7 @@ func (h *anHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		if b.name == "" || b.id == "" {
 			return false, errors.New("llm: tool_use block without id or name")
 		}
+		h.toolSent = true
 		return false, em.send(Event{Kind: EventToolCall, ToolCall: &ToolCall{ID: b.id, Name: b.name, Arguments: args}})
 	case "message_delta":
 		if e.Delta.StopReason != "" {
@@ -544,11 +558,104 @@ func (h *anHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		}
 		h.usage.merge(e.Usage)
 	case "message_stop":
-		return true, em.send(Event{Kind: EventDone, Usage: h.usage.total(), StopReason: h.stop})
+		return true, h.finish(em)
 	case "error":
 		return false, errors.New("llm: provider error: " + errorMessage(e.Error))
 	}
 	return false, nil
+}
+
+func (h *anHandler) finish(em *emitter) error {
+	if err := h.flushReasoning(em); err != nil {
+		return err
+	}
+	if err := h.flushText(em); err != nil {
+		return err
+	}
+	if err := h.emitReasoningCalls(em); err != nil {
+		return err
+	}
+	if h.recovered && (h.stop == "" || h.stop == "end_turn" || h.stop == "stop") {
+		h.stop = "tool_use"
+	}
+	return em.send(Event{Kind: EventDone, Usage: h.usage.total(), StopReason: h.stop})
+}
+
+func (h *anHandler) text(delta string, em *emitter) error {
+	text, calls, err := h.dsml.push(delta)
+	if err != nil {
+		return err
+	}
+	return h.emitText(text, calls, em)
+}
+
+func (h *anHandler) reasoningText(delta string, em *emitter) error {
+	text, calls, err := h.reasoning.push(delta)
+	if err != nil {
+		h.reasoning.reset()
+		return nil
+	}
+	h.reasoningCalls = append(h.reasoningCalls, calls...)
+	if text != "" {
+		return em.send(Event{Kind: EventReasoning, Text: text})
+	}
+	return nil
+}
+
+func (h *anHandler) flushText(em *emitter) error {
+	text, calls, err := h.dsml.flush()
+	if err != nil && (h.texted || StopsAtLimit(h.stop)) {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	return h.emitText(text, calls, em)
+}
+
+func (h *anHandler) flushReasoning(em *emitter) error {
+	text, calls, err := h.reasoning.flush()
+	if err != nil {
+		h.reasoning.reset()
+		text, calls = "", nil
+	}
+	h.reasoningCalls = append(h.reasoningCalls, calls...)
+	if text != "" {
+		return em.send(Event{Kind: EventReasoning, Text: text})
+	}
+	return nil
+}
+
+func (h *anHandler) emitReasoningCalls(em *emitter) error {
+	defer func() { h.reasoningCalls = nil }()
+	if h.toolSent || h.texted {
+		return nil
+	}
+	for i := range h.reasoningCalls {
+		h.toolSent, h.recovered = true, true
+		if err := em.send(Event{Kind: EventToolCall, ToolCall: &h.reasoningCalls[i]}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *anHandler) emitText(text string, calls []ToolCall, em *emitter) error {
+	if text != "" {
+		if strings.TrimSpace(text) != "" {
+			h.texted = true
+		}
+		if err := em.send(Event{Kind: EventText, Text: text}); err != nil {
+			return err
+		}
+	}
+	for i := range calls {
+		h.toolSent, h.recovered = true, true
+		if err := em.send(Event{Kind: EventToolCall, ToolCall: &calls[i]}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *anHandler) eof(*emitter) error {

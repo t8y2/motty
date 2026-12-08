@@ -56,6 +56,7 @@ const (
 	dsmlNone dsmlKind = iota
 	dsmlBlock
 	dsmlInvoke
+	dsmlXML
 )
 
 // dsmlFilter is the streaming half of the recovery: it is fed one content
@@ -76,6 +77,7 @@ type dsmlFilter struct {
 	// it was already searched for the closer.
 	region []byte
 	kind   dsmlKind
+	xmlTag string
 	scan   int
 	// blocks counts the markup regions seen and calls the tool calls
 	// recovered from them.
@@ -93,6 +95,7 @@ func (f *dsmlFilter) reset() {
 	f.held = ""
 	f.region = f.region[:0]
 	f.kind = dsmlNone
+	f.xmlTag = ""
 	f.scan = 0
 }
 
@@ -126,7 +129,11 @@ func (f *dsmlFilter) push(delta string) (string, []ToolCall, error) {
 				break
 			}
 			rest := string(f.region[end:])
-			calls = append(calls, f.closeRegion(end)...)
+			regionText, found := f.closeRegion(end)
+			if regionText != "" {
+				b.WriteString(regionText)
+			}
+			calls = append(calls, found...)
 			work = rest
 			continue
 		}
@@ -142,24 +149,37 @@ func (f *dsmlFilter) push(delta string) (string, []ToolCall, error) {
 			f.held = tail
 			break
 		}
-		if n == 0 || partial {
-			// Not markup after all: the "<" is prose.
-			b.WriteByte('<')
-			work = tail[1:]
+		if n > 0 && !partial {
+			tag := tail[:n]
+			work = tail[n:]
+			kind, closer, _ := dsmlClassify(tag)
+			if closer {
+				continue
+			}
+			switch kind {
+			case dsmlBlock:
+				f.openRegion(dsmlBlock, "")
+			case dsmlInvoke:
+				f.openRegion(dsmlInvoke, tag)
+			}
 			continue
 		}
-		tag := tail[:n]
-		work = tail[n:]
-		kind, closer, _ := dsmlClassify(tag)
-		if closer {
-			continue
+		if !partial {
+			xn, xcloser, xname, xpartial := xmlToolTag(tail)
+			if xpartial && len(tail) <= dsmlHoldLimit {
+				f.held = tail
+				break
+			}
+			if xn > 0 && !xpartial && !xcloser {
+				tag := tail[:xn]
+				work = tail[xn:]
+				f.openXMLRegion(xname, tag)
+				continue
+			}
 		}
-		switch kind {
-		case dsmlBlock:
-			f.openRegion(dsmlBlock, "")
-		case dsmlInvoke:
-			f.openRegion(dsmlInvoke, tag)
-		}
+		// Not markup after all: the "<" is prose.
+		b.WriteByte('<')
+		work = tail[1:]
 	}
 	if b.Len() == 0 && calls == nil {
 		return "", nil, nil
@@ -174,16 +194,20 @@ func (f *dsmlFilter) flush() (string, []ToolCall, error) {
 	if !f.strip {
 		return "", nil, nil
 	}
-	var calls []ToolCall
+	var (
+		regionText string
+		calls      []ToolCall
+	)
 	if f.kind != dsmlNone {
-		calls = f.closeRegion(len(f.region))
+		regionText, calls = f.closeRegion(len(f.region))
 	}
-	text := f.held
+	held := f.held
 	f.held = ""
-	if strings.Contains(text, "DSML") {
+	if strings.Contains(held, "DSML") {
 		// A truncated tag: protocol output, never prose.
-		text = ""
+		held = ""
 	}
+	text := regionText + held
 	if f.recover && f.blocks > 0 && f.calls == 0 {
 		return text, calls, errDSMLUnrecovered
 	}
@@ -192,23 +216,56 @@ func (f *dsmlFilter) flush() (string, []ToolCall, error) {
 
 func (f *dsmlFilter) openRegion(kind dsmlKind, opener string) {
 	f.kind = kind
+	f.xmlTag = ""
 	f.blocks++
 	f.scan = 0
 	f.region = f.region[:0]
 	f.region = append(f.region, opener...)
 }
 
-// closeRegion ends the open region at end, recovering its calls.
-func (f *dsmlFilter) closeRegion(end int) []ToolCall {
-	var found []ToolCall
-	if f.recover {
-		found = recoverDSMLCalls(string(f.region[:end]))
-	}
-	f.calls += len(found)
+func (f *dsmlFilter) openXMLRegion(tagName, opener string) {
+	f.kind = dsmlXML
+	f.xmlTag = tagName
+	f.region = f.region[:0]
+	f.region = append(f.region, opener...)
+	f.scan = len(f.region)
+}
+
+// closeRegion ends the open region at end, recovering its calls. For a
+// non-DSML XML region that turns out to be ordinary prose rather than tool-call
+// markup, the buffered text is returned so nothing is lost.
+func (f *dsmlFilter) closeRegion(end int) (string, []ToolCall) {
+	kind := f.kind
+	xmlTag := f.xmlTag
+	raw := string(f.region[:end])
 	f.region = f.region[:0]
 	f.scan = 0
 	f.kind = dsmlNone
-	return found
+	f.xmlTag = ""
+
+	if kind == dsmlXML {
+		parsed := recoverXMLCalls(raw)
+		if len(parsed) > 0 {
+			f.blocks++
+			if !f.recover {
+				return "", nil
+			}
+			f.calls += len(parsed)
+			return "", parsed
+		}
+		if looksLikeXMLToolMarkup(xmlTag, raw) {
+			f.blocks++
+			return "", nil
+		}
+		return raw, nil
+	}
+
+	var found []ToolCall
+	if f.recover {
+		found = recoverDSMLCalls(raw)
+	}
+	f.calls += len(found)
+	return "", found
 }
 
 // findCloser returns the offset just after the tag that closes the open
@@ -222,6 +279,22 @@ func (f *dsmlFilter) findCloser() int {
 			return -1
 		}
 		start := f.scan + cut
+		if f.kind == dsmlXML {
+			n, closer, tagName, partial := xmlToolTag(f.region[start:])
+			if partial {
+				f.scan = start
+				return -1
+			}
+			if n == 0 {
+				f.scan = start + 1
+				continue
+			}
+			if closer && tagName == f.xmlTag {
+				return start + n
+			}
+			f.scan = start + n
+			continue
+		}
 		n, partial := dsmlTag(f.region[start:])
 		if partial {
 			f.scan = start
