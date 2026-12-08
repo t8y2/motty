@@ -534,7 +534,8 @@ func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
 	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id})
 }
 
-// ListStartupFolder 优先读取配置的目录，读取失败时回退到服务端工作目录。
+// ListStartupFolder lists the configured startup folder, and falls back to the
+// server's working directory when that folder cannot be read.
 func (worker *Worker) ListStartupFolder(remotePath string, id uint64) bool {
 	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true})
 }

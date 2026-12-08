@@ -76,5 +76,10 @@ func localStartupPath(directory string) (string, error) {
 		}
 		return filepath.Join(home, filepath.FromSlash(suffix)), nil
 	}
-	return filepath.Abs(directory)
+	// A relative local path would resolve against the process working directory,
+	// which is not something the user chose.
+	if !filepath.IsAbs(directory) {
+		return "", errors.New("startup folder must be an absolute path")
+	}
+	return filepath.Clean(directory), nil
 }

@@ -106,3 +106,13 @@ func TestHostStartFoldersTransfer(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalStartupPathRequiresAnAbsolutePath(t *testing.T) {
+	if _, err := localStartupPath("relative/dir"); err == nil {
+		t.Fatal("a relative local startup folder was accepted")
+	}
+	dir := t.TempDir()
+	if got, err := localStartupPath(dir); err != nil || got != dir {
+		t.Fatalf("absolute startup folder = %q, %v; want %q", got, err, dir)
+	}
+}

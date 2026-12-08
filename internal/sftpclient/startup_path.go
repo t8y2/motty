@@ -2,7 +2,9 @@ package sftpclient
 
 import "strings"
 
-// StartupHomeSuffix 识别启动目录开头的主目录标记，返回相对于主目录的路径。
+// StartupHomeSuffix recognizes a home-directory marker at the start of a startup
+// folder (~, $HOME, ${HOME}, %USERPROFILE%, $env:USERPROFILE) and returns the
+// rest of the path relative to the home directory.
 func StartupHomeSuffix(directory string) (string, bool) {
 	end := strings.IndexAny(directory, `/\`)
 	if end < 0 {
