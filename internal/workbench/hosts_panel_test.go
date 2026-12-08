@@ -290,6 +290,98 @@ func TestHostsPanelBatchEditChangesOnlyCheckedFieldsAndSkipsIncompatibleHosts(t 
 	}
 }
 
+// The batch dialog is the one host form's choice for several hosts: a saved
+// password and a key are picked from what is saved, not typed by name, and the
+// tags offer the inventory. Its key row must not borrow the trust checkbox's
+// label.
+func TestHostsPanelBatchEditChoosesSavedPasswordsKeysAndTags(t *testing.T) {
+	state := hostsPanelFixture(t)
+	entry := addCredential(t, state, "Internal", "pw")
+	state.identities = []identityRecord{{ID: 1, Path: "/keys/deploy", Name: "deploy", Fingerprint: "SHA256:deploy"}}
+	state.modal, state.activeSection = modalNone, sectionHosts
+
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	canvas, _ := paintAt(state, panelWide)
+	for _, label := range []string{state.messages.Credentials.FieldSource, state.messages.FieldIdentity, state.messages.FieldTagsPlaceholder} {
+		if !canvasHasText(canvas, label) {
+			t.Fatalf("the batch dialog does not offer %q", label)
+		}
+	}
+	if canvasHasText(canvas, state.messages.HostKeyTitle) {
+		t.Fatal("the key row is labelled as the trust checkbox")
+	}
+
+	form := &state.form
+	form.selectedFields[batchCredential] = true
+	form.batch.credential = entry.ID
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Credential != entry.ID {
+			t.Fatalf("host %d kept password source %q, want %q", id, host.Credential, entry.ID)
+		}
+	}
+
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	form = &state.form
+	form.selectedFields[batchKey] = true
+	form.batch.identity = "SHA256:deploy"
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Auth != authPrivateKey || host.Identity != "SHA256:deploy" {
+			t.Fatalf("host %d authentication = %d %q", id, host.Auth, host.Identity)
+		}
+	}
+
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	form = &state.form
+	form.selectedFields[batchTags] = true
+	form.batch.tags.SetValues([]string{"production"})
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Tags != "production" {
+			t.Fatalf("host %d tags = %q", id, host.Tags)
+		}
+	}
+
+	// A list typed into the query but not confirmed with Enter is still saved.
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	form = &state.form
+	form.selectedFields[batchTags] = true
+	form.batch.tags.Query.Insert("staging, canary")
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, id := range []uint32{1, 2} {
+		if host, _ := state.hostByID(id); host.Tags != "staging, canary" {
+			t.Fatalf("host %d tags = %q", id, host.Tags)
+		}
+	}
+}
+
+func TestTheHostsPageEditsEveryCheckedHostTogether(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.activeSection = sectionHosts
+	state.hostsPanel.open = false
+	state.modal = modalNone
+	state.Click(hitHostCheckList.At(int(state.hosts[0].ID)))
+	state.Click(hitHostCheckList.At(int(state.hosts[1].ID)))
+	canvas, _ := paintAt(state, panelWide)
+	hit, ok := hitByID(canvas, hitEditHost)
+	if !ok || hit.Disabled {
+		t.Fatalf("Edit with two hosts checked = %+v found=%v", hit, ok)
+	}
+	state.Click(hitEditHost)
+	if state.modal != modalForm || !state.form.batchEdit || state.form.title != state.messages.HostsPanel.EditSelected {
+		t.Fatalf("Edit opened modal %v (batch %v), want the batch dialog", state.modal, state.form.batchEdit)
+	}
+}
+
 func TestHostsPanelBatchCopyAndMoveUseTheCapturedHosts(t *testing.T) {
 	state := hostsPanelFixture(t)
 	state.hostsPanel.batch.ids = []uint32{1, 2}

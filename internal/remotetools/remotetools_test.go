@@ -399,8 +399,8 @@ func TestContainerShellFallsBackFromMissingBashWithCrun(t *testing.T) {
 	if err != nil || command != "podman exec -it "+id+" sh" {
 		t.Fatalf("command=%q err=%v", command, err)
 	}
-	if len(source.commands) != 3 || source.commands[1] != "podman exec "+id+" bash -c : 2>&1" ||
-		source.commands[2] != "podman exec "+id+" sh -c : 2>&1" {
+	if len(source.commands) != 3 || source.commands[1] != posixShellCommand("podman exec "+id+" bash -c : 2>&1") ||
+		source.commands[2] != posixShellCommand("podman exec "+id+" sh -c : 2>&1") {
 		t.Fatalf("probes after discovery: %q", source.commands[1:])
 	}
 }

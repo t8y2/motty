@@ -1956,7 +1956,9 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 			switch plan.actions[i].id {
 			case hitConnectSelectedHosts:
 				plan.actions[i].enabled = state.selectedHostsWorkspaceEligible(state.hostSelections)
-			case hitEditHost, hitCopyHost:
+			case hitEditHost:
+				plan.actions[i].enabled = enabled
+			case hitCopyHost:
 				plan.actions[i].enabled = single
 			case hitMoveHostGroup, hitDeleteHost:
 				plan.actions[i].enabled = enabled

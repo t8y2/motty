@@ -1191,6 +1191,7 @@ type State struct {
 	proxyForm    outboundProxyForm
 	agentSetting agentDescriptionCache
 	form         formDialog
+	hostBatch    hostBatchEditState
 	formSerial   uint32
 	// syncEpoch changes whenever the cloud service is replaced or cleared, so work
 	// that started against the old one can tell its result no longer belongs here.

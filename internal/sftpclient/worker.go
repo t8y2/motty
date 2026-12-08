@@ -478,6 +478,9 @@ type Worker struct {
 	// times and rename. A server that never answers one of them must not leave
 	// the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
+	// commitGrace caps the wait for a rename reply that missed its deadline and
+	// is the window of each directory query that then confirms the commit.
+	commitGrace time.Duration
 	// ids are the user and group names the server's account files gave, read
 	// once, on the first listing.
 	ids          IDNames
@@ -507,6 +510,7 @@ func NewWorker(open func() (Remote, error), notify func()) *Worker {
 		parallel: DefaultParallel, resume: make(chan struct{}), clock: time.Now,
 		cancelGrace:     uploadCancelGrace,
 		finalizeTimeout: uploadFinalizeTimeout,
+		commitGrace:     uploadCommitGrace,
 		handles:         newHandleBudget(defaultInitialOpenHandles, defaultMaxOpenHandles),
 		largeUploads:    make(chan struct{}, uploadLargeFilesLimit),
 	}
@@ -3416,6 +3420,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	// mode is latched for a bastion that rejects concurrent requests.
 	timer, keepTimes := client.(remoteChtimes)
 	keepTimes = keepTimes && worker.preserveTimes()
+	// The time the partial was asked to carry, when it was asked at all: the
+	// final name must show it once a replacement is confirmed from the directory.
+	var committedTime time.Time
+	if keepTimes {
+		committedTime = sourceInfo.ModTime()
+	}
 	if keepTimes && !worker.isSerial(generation) {
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chmod", func() error {
 			timesDone := make(chan struct{})
@@ -3449,9 +3459,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			}
 		}
 	}
-	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "rename", func() error {
-		return commitRemote(client, partial, remotePath, finalExists)
-	}); err != nil {
+	if err := worker.commitUpload(&finalizeTimer, client, generation, transferID, partial, remotePath, finalExists, finalInfo, commitProof{size: written, modTime: committedTime}); err != nil {
 		return written, resumed, err
 	}
 	return written, resumed, nil
@@ -3734,26 +3742,36 @@ func nameFailedRequest(stage string, err error) error {
 	return fmt.Errorf("sftp %s: %w", stage, err)
 }
 
-func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, transferID uint64, stage string, action func() error) error {
+func (worker *Worker) finalizeWindow() time.Duration {
 	timeout := worker.finalizeTimeout
 	if timeout <= 0 {
 		timeout = uploadFinalizeTimeout
 	}
-	done := make(chan error, 1)
-	go func() { done <- action() }()
+	return timeout
+}
+
+// armFinalizeTimer restarts the shared finalize deadline for one stage.
+func armFinalizeTimer(shared **time.Timer, timeout time.Duration) *time.Timer {
 	timer := *shared
 	if timer == nil {
 		timer = time.NewTimer(timeout)
 		*shared = timer
-	} else {
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(timeout)
+		return timer
 	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(timeout)
+	return timer
+}
+
+func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, transferID uint64, stage string, action func() error) error {
+	timeout := worker.finalizeWindow()
+	done := make(chan error, 1)
+	go func() { done <- action() }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -3762,10 +3780,119 @@ func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, trans
 			return fmt.Errorf("sftp %s: %w", stage, err)
 		}
 		return nil
-	case <-timer.C:
+	case <-armFinalizeTimer(shared, timeout).C:
 		worker.interruptIfAlone(generation, transferID)
 		return fmt.Errorf("%w: %s did not answer within %s", ErrUploadFinalizeTimeout, stage, timeout)
 	}
+}
+
+// commitUpload renames the finished partial onto its final name, the one
+// finalize step decided on evidence rather than on the clock alone. A gateway
+// can execute the rename and lose or hold back the reply; the bytes are then
+// on the server under the final name while a bare deadline would record the
+// upload as failed. When the request misses its deadline the upload waits one
+// short grace for the late reply, then asks the directory itself. Only a
+// commit that cannot be proven is a failure: the final name must hold a
+// regular file of exactly the uploaded size, the partial must be gone, and a
+// replacement must differ from what the name held before, so a rename that
+// never ran or never took cannot be mistaken for one that did.
+func (worker *Worker) commitUpload(shared **time.Timer, client transferRemote, generation, transferID uint64, partial, final string, finalExists bool, previous os.FileInfo, proof commitProof) error {
+	timeout := worker.finalizeWindow()
+	done := make(chan error, 1)
+	go func() { done <- commitRemote(client, partial, final, finalExists) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("sftp rename: %w", err)
+		}
+		return nil
+	case <-armFinalizeTimer(shared, timeout).C:
+	}
+	// The deadline passed with the commit still unanswered. A late reply is
+	// the cheapest proof, so wait for it briefly before querying the server.
+	grace := worker.commitGrace
+	if grace <= 0 {
+		grace = uploadCommitGrace
+	}
+	select {
+	case late := <-done:
+		if late != nil {
+			// The server answered with a refusal: nothing was committed and
+			// the subsystem is healthy, exactly as for any answered error.
+			return fmt.Errorf("sftp rename: %w", late)
+		}
+		return nil
+	case <-time.After(grace):
+	}
+	if worker.confirmRemoteCommit(client, partial, final, finalExists, previous, proof, grace) {
+		// The commit landed even though its reply did not. The request that
+		// is still unanswered keeps waiting on the subsystem like any other
+		// orphaned response and ends with it; the connection itself answered
+		// the confirmation and stays in use.
+		return nil
+	}
+	worker.interruptIfAlone(generation, transferID)
+	return fmt.Errorf("%w: rename did not answer within %s and the commit could not be confirmed", ErrUploadFinalizeTimeout, timeout)
+}
+
+// commitProof is what a committed upload must look like under its final name.
+type commitProof struct {
+	size int64
+	// modTime is the modification time the partial was given before the
+	// rename; zero when none was set.
+	modTime time.Time
+}
+
+// confirmRemoteCommit checks the directory for the outcome of a commit whose
+// reply was lost: the final name must hold a regular file of exactly the
+// uploaded size and the partial must be gone. For a replacement, a final file
+// that still carries the pre-upload size and time proves nothing, so it is not
+// confirmed. Each query is bounded; a subsystem that stopped answering never
+// confirms a commit.
+func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final string, finalExists bool, previous os.FileInfo, proof commitProof, window time.Duration) bool {
+	query := func(action func() error) bool {
+		done := make(chan error, 1)
+		go func() { done <- action() }()
+		select {
+		case err := <-done:
+			return err == nil
+		case <-time.After(window):
+			return false
+		}
+	}
+	var info os.FileInfo
+	var exists bool
+	if !query(func() error {
+		var err error
+		info, exists, err = remoteLstat(client, final)
+		return err
+	}) {
+		return false
+	}
+	if !exists || !info.Mode().IsRegular() || info.Size() != proof.size {
+		return false
+	}
+	if finalExists && !proof.modTime.IsZero() && info.ModTime().Unix() != proof.modTime.Unix() {
+		// A replacement carries the time the partial was given; SFTP v3
+		// times have one-second resolution. A file of the right size with
+		// another time was written by someone else.
+		return false
+	}
+	if finalExists && previous != nil && previous.Size() == info.Size() && previous.ModTime().Equal(info.ModTime()) {
+		// The name still holds what it held before the upload. Whatever
+		// happened to the partial, the commit cannot be told apart from
+		// nothing having happened.
+		return false
+	}
+	var partialExists bool
+	if !query(func() error {
+		var err error
+		_, partialExists, err = remoteLstat(client, partial)
+		return err
+	}) {
+		return false
+	}
+	return !partialExists
 }
 
 func (worker *Worker) download(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
@@ -4187,6 +4314,13 @@ const uploadCancelGrace = 3 * time.Second
 // without the bound an unadvertised or ignored rename extension holds the
 // transfer at "finishing" indefinitely.
 const uploadFinalizeTimeout = 30 * time.Second
+
+// uploadCommitGrace caps the wait for a rename reply that missed its deadline,
+// and is the window each directory query gets when the outcome of such a
+// commit is confirmed against the final name. A reply that was merely late
+// proves the commit as it is; the queries only speak for a reply that never
+// comes.
+const uploadCommitGrace = 10 * time.Second
 
 const posixRenameExtension = "posix-rename@openssh.com"
 

@@ -140,8 +140,9 @@ func TestDarwinMissingDockerMarksTheCommandOutput(t *testing.T) {
 	// A command runner returns standard output only, so the marker must not be
 	// redirected to stderr: a missing Docker would then surface as a bare exit
 	// status instead of the explicit "not installed" state.
-	if strings.Contains(r.command, ">&2") || !strings.Contains(r.command, "printf 'motty-docker-missing") {
-		t.Fatalf("missing-CLI marker is not on stdout: %s", r.command)
+	script := unwrapPOSIXShell(t, r.command)
+	if strings.Contains(script, ">&2") || !strings.Contains(script, "printf 'motty-docker-missing") {
+		t.Fatalf("missing-CLI marker is not on stdout: %s", script)
 	}
 }
 
@@ -397,5 +398,259 @@ func TestResolvedWindowsEngineSkipsTheVersionProbe(t *testing.T) {
 	}
 	if !strings.Contains(script, "$mottyEngine='podman'") || !strings.Contains(script, "& $docker ps -a") {
 		t.Fatalf("the bound engine does not run podman directly:\n%s", script)
+	}
+}
+
+func unwrapPOSIXShell(t *testing.T, command string) string {
+	t.Helper()
+	const prefix = "exec /bin/sh -c '"
+	if !strings.HasPrefix(command, prefix) || !strings.HasSuffix(command, "'") {
+		t.Fatalf("command is not wrapped in POSIX /bin/sh -c: %q", command)
+	}
+	body := command[len(prefix) : len(command)-1]
+	return strings.ReplaceAll(body, `'\''`, "'")
+}
+
+// parseFishCommandArg simulates fish's tokenization of `exec /bin/sh -c <arg>`.
+// Unlike POSIX sh, fish treats `\'` and `\\` as escape sequences inside single
+// quotes, so any `\'` inside single quotes would break fish parsing.
+func parseFishCommandArg(t *testing.T, command string) string {
+	t.Helper()
+	const prefix = "exec /bin/sh -c "
+	if !strings.HasPrefix(command, prefix) {
+		t.Fatalf("command does not start with %q: %q", prefix, command)
+	}
+	s := command[len(prefix):]
+	var out strings.Builder
+	inSingle := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inSingle {
+			if c == '\\' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '\\') {
+				out.WriteByte(s[i+1])
+				i++
+				continue
+			}
+			if c == '\'' {
+				inSingle = false
+				continue
+			}
+			out.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '\'':
+			inSingle = true
+		case '\\':
+			if i+1 >= len(s) {
+				t.Fatalf("dangling backslash outside quotes in fish command: %q", command)
+			}
+			out.WriteByte(s[i+1])
+			i++
+		case ' ', '\t', '\n':
+			t.Fatalf("unexpected unquoted whitespace at byte %d in fish command: %q", i, command)
+		default:
+			out.WriteByte(c)
+		}
+	}
+	if inSingle {
+		t.Fatalf("unterminated single quote under fish lexing rules: %q", command)
+	}
+	return out.String()
+}
+
+func TestUnixCommandsAreWrappedForNonPOSIXLoginShells(t *testing.T) {
+	ctx := context.Background()
+	proc := Process{PID: 42, StartIdentity: "linux:" + guardBoot + ":100"}
+
+	t.Run("container probe and commands", func(t *testing.T) {
+		r := &captureRunner{output: []byte("docker\n")}
+		if _, err := DetectRuntime(ctx, ForSystem(r, "linux")); err != nil {
+			t.Fatal(err)
+		}
+		probeScript := unwrapPOSIXShell(t, r.command)
+		if !strings.HasPrefix(probeScript, probeMarker+"\n") || !strings.Contains(probeScript, "motty_engine_answers()") {
+			t.Fatalf("probe script = %q", probeScript)
+		}
+		if fishArg := parseFishCommandArg(t, r.command); fishArg != probeScript {
+			t.Fatalf("fish decoded probe differently:\ngot:  %q\nwant: %q", fishArg, probeScript)
+		}
+
+		// Resolved engine commands must also run under /bin/sh -c so 2>&1 and
+		// single-quoted templates survive non-POSIX login shells.
+		bound, _, err := ResolveEngine(ctx, ForSystem(r, "linux"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.output = []byte("0f1e2d3c4b5a|web|nginx:1|running|Up 1h|80/tcp|{}\n")
+		if _, err := Containers(ctx, bound); err != nil {
+			t.Fatal(err)
+		}
+		psScript := unwrapPOSIXShell(t, r.command)
+		if !strings.HasPrefix(psScript, "docker ps -a --format '") {
+			t.Fatalf("resolved container command = %q", psScript)
+		}
+		if fishArg := parseFishCommandArg(t, r.command); fishArg != psScript {
+			t.Fatalf("fish decoded resolved command differently:\ngot:  %q\nwant: %q", fishArg, psScript)
+		}
+	})
+
+	t.Run("all unix process and compose commands", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			system string
+			want   string
+			run    func(Runner)
+		}{
+			{"processes", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = Processes(ctx, r, SortCPU) }},
+			{"snapshot-linux", "linux", "LC_ALL=C ps -e ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"snapshot-darwin", "darwin", "LC_ALL=C /bin/ps -A ", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"signal", "linux", "kill -TERM 42 2>&1", func(r Runner) { _ = SendSignal(ctx, r, 42, Terminate) }},
+			{"renice", "linux", "renice 5 -p 42 2>&1", func(r Runner) { _ = Renice(ctx, r, 42, 5) }},
+			{"process-guard", "linux", "# motty-process-guard\n", func(r Runner) { _ = SendSignalToProcess(ctx, r, proc, Terminate) }},
+			{"process-env", "linux", "# motty-process-environment\n", func(r Runner) { _, _ = ReadProcessEnvironment(ctx, r, proc) }},
+			{"process-cmd", "linux", "# motty-process-command\n", func(r Runner) { _, _ = ReadProcessCommand(ctx, r, proc) }},
+			{"ports-linux", "linux", "# motty-process-ports\n", func(r Runner) { _ = ReadProcessPorts(ctx, r) }},
+			{"ports-darwin", "darwin", "# motty-process-ports\n", func(r Runner) { _ = ReadProcessPorts(ctx, r) }},
+			{"compose-file-with-quote", "linux", "LC_ALL=C head -c ", func(r Runner) { _, _, _ = ReadComposeFile(ctx, r, "/srv/it's/compose.yml") }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &captureRunner{}
+				tc.run(ForSystem(r, tc.system))
+				script := unwrapPOSIXShell(t, r.command)
+				if !strings.HasPrefix(script, tc.want) {
+					t.Fatalf("unwrapped script = %q, want prefix %q", script, tc.want)
+				}
+				if fishArg := parseFishCommandArg(t, r.command); fishArg != script {
+					t.Fatalf("fish decoded command differently:\ngot:  %q\nwant: %q", fishArg, script)
+				}
+			})
+		}
+
+		// Verify AnnotateProcessContainers wraps both the container query and
+		// the /proc/[0-9]*/cgroup glob probe under /bin/sh -c.
+		fullID := strings.Repeat("a", 64)
+		var captured []string
+		rec := &stubRunner{handler: func(cmd string) ([]byte, error) {
+			captured = append(captured, cmd)
+			unwrapped := unwrapPOSIXShell(t, cmd)
+			if fishArg := parseFishCommandArg(t, cmd); fishArg != unwrapped {
+				t.Fatalf("fish decoded annotate command differently:\ngot:  %q\nwant: %q", fishArg, unwrapped)
+			}
+			switch {
+			case strings.HasPrefix(unwrapped, probeMarker+"\n"):
+				return []byte("docker\n"), nil
+			case strings.HasPrefix(unwrapped, "docker ps --no-trunc"):
+				return []byte(fullID + "|web\n"), nil
+			case strings.Contains(unwrapped, "/proc/[0-9]*/cgroup"):
+				return []byte("/proc/42/cgroup:0::/system.slice/docker-" + fullID + ".scope\n"), nil
+			}
+			return nil, nil
+		}}
+		annotated, hasEngine := AnnotateProcessContainers(ctx, ForSystem(rec, "linux"), []Process{proc})
+		if !hasEngine || len(captured) != 3 || annotated[0].ContainerName != "web" {
+			t.Fatalf("annotated=%+v hasEngine=%v captured=%d", annotated, hasEngine, len(captured))
+		}
+	})
+
+	t.Run("windows commands stay PowerShell without sh wrapper", func(t *testing.T) {
+		cases := []struct {
+			name string
+			run  func(Runner)
+		}{
+			{"containers", func(r Runner) { _, _ = Containers(ctx, r) }},
+			{"probe", func(r Runner) { _, _ = DetectRuntime(ctx, r) }},
+			{"processes", func(r Runner) { _, _ = ReadProcessSnapshot(ctx, r, SortCPU) }},
+			{"ports", func(r Runner) { _ = ReadProcessPorts(ctx, r) }},
+			{"compose-file", func(r Runner) { _, _, _ = ReadComposeFile(ctx, r, `C:\srv\compose.yml`) }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &captureRunner{output: []byte("docker\n")}
+				tc.run(ForSystem(r, "windows"))
+				if strings.Contains(r.command, "/bin/sh") {
+					t.Fatalf("Windows command was wrapped in /bin/sh: %q", r.command)
+				}
+				if !strings.HasPrefix(r.command, "powershell.exe ") {
+					t.Fatalf("Windows command is not PowerShell: %q", r.command)
+				}
+			})
+		}
+		// Resolved Windows engineRunner must also keep PowerShell untouched.
+		r := &captureRunner{output: []byte("docker\n")}
+		bound, _, err := ResolveEngine(ctx, ForSystem(r, "windows"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = Containers(ctx, bound)
+		if strings.Contains(r.command, "/bin/sh") || !strings.HasPrefix(r.command, "powershell.exe ") {
+			t.Fatalf("resolved Windows command = %q", r.command)
+		}
+		if runnerSystem(bound) != "windows" {
+			t.Fatalf("runnerSystem(bound) = %q, want windows", runnerSystem(bound))
+		}
+	})
+}
+
+func TestPOSIXWrappedCommandsRunThroughInstalledShells(t *testing.T) {
+	skipWithoutUnixEngines(t)
+	ctx := context.Background()
+	dir := fakeEngineDir(t, "podman")
+
+	// Compose file containing a single quote in its directory name verifies
+	// nested single-quote escaping end-to-end.
+	composeDir := filepath.Join(dir, "it's")
+	if err := os.MkdirAll(composeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	composeFile := filepath.Join(composeDir, "compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	type shellSpec struct {
+		name string
+		path string
+		args []string
+	}
+	shells := []shellSpec{{name: "sh-no-sh-on-path", path: "/bin/sh"}}
+	if fish, err := exec.LookPath("fish"); err == nil {
+		shells = append(shells, shellSpec{name: "fish", path: fish})
+	}
+	if zsh, err := exec.LookPath("zsh"); err == nil {
+		shells = append(shells, shellSpec{name: "zsh-nomatch", path: zsh, args: []string{"-f", "-o", "nomatch"}})
+	}
+	for _, sh := range shells {
+		t.Run(sh.name, func(t *testing.T) {
+			runThrough := func(pathEnv string) Runner {
+				return &stubRunner{handler: func(command string) ([]byte, error) {
+					args := append(append([]string(nil), sh.args...), "-c", command)
+					cmd := exec.CommandContext(ctx, sh.path, args...)
+					cmd.Env = []string{"PATH=" + pathEnv, "HOME=" + dir}
+					return cmd.Output()
+				}}
+			}
+			// Engine probe and command run with only the fixture dir on PATH
+			// (no `sh` on PATH), proving /bin/sh is invoked by absolute path.
+			runner := ForSystem(runThrough(dir), "linux")
+			got, err := DetectRuntime(ctx, runner)
+			if err != nil || got != RuntimePodman {
+				t.Fatalf("DetectRuntime via %s = %v, %v", sh.name, got, err)
+			}
+			bound, runtime, err := ResolveEngine(ctx, runner)
+			if err != nil || runtime != RuntimePodman {
+				t.Fatalf("ResolveEngine via %s = %v, %v", sh.name, runtime, err)
+			}
+			out, err := bound.RunCommand(ctx, "docker ps -a", 1024)
+			if err != nil || strings.TrimSpace(string(out)) != "podman ps -a" {
+				t.Fatalf("bound command via %s = %q, %v", sh.name, out, err)
+			}
+			// ReadComposeFile uses `head` from the system PATH.
+			content, truncated, err := ReadComposeFile(ctx, ForSystem(runThrough(os.Getenv("PATH")), "linux"), composeFile)
+			if err != nil || truncated || !strings.Contains(content, "image: nginx") {
+				t.Fatalf("ReadComposeFile via %s = %q, truncated=%v, err=%v", sh.name, content, truncated, err)
+			}
+		})
 	}
 }

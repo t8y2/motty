@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -99,11 +100,11 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitHostGroupsExpandAll:
 		if state.hostGroupControlsOffered() {
-			state.setHostGroupsExpanded(true)
+			state.setHostGroupFolds(true)
 		}
 	case hitHostGroupsCollapseAll:
 		if state.hostGroupControlsOffered() {
-			state.setHostGroupsExpanded(false)
+			state.setHostGroupFolds(false)
 		}
 	case hitEditHost:
 		state.openEditHost()
@@ -209,6 +210,12 @@ func (state *State) captureHostActionIDs() {
 }
 
 func (state *State) openEditHost() {
+	// The page checks several hosts and the session manager's list can too, so
+	// both open the same dialog that edits the fields they have in common.
+	if len(state.hostSelections) > 1 {
+		state.openHostsPanelBatchEdit(slices.Clone(state.hostSelections))
+		return
+	}
 	host, ok := state.singleHostAction()
 	if !ok {
 		return

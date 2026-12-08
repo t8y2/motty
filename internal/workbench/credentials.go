@@ -212,7 +212,7 @@ func (state *State) submitCredential() {
 		fail(m.ErrorName)
 		return
 	case slices.ContainsFunc(state.credentials, func(entry credential) bool {
-		return entry.ID != form.editing && strings.EqualFold(entry.Name, name)
+		return entry.ID != form.editing && entry.Name == name
 	}):
 		fail(m.ErrorNameTaken)
 		return

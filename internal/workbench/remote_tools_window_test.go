@@ -420,7 +420,7 @@ func TestClosingTheProcessWindowCancelsItsPortProbe(t *testing.T) {
 		started, stopped := make(chan struct{}), make(chan struct{})
 		fake.mu.Lock()
 		fake.runCommand = func(ctx context.Context, command string, limit int) ([]byte, error) {
-			if strings.HasPrefix(command, "# motty-process-ports\n") {
+			if strings.HasPrefix(unwrapRemoteShell(command), "# motty-process-ports\n") {
 				close(started)
 				<-ctx.Done()
 				close(stopped)
