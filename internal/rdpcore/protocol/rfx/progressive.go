@@ -44,6 +44,10 @@ const (
 	blockTileSimple = 0xCCC5
 	blockTileFirst  = 0xCCC6
 	blockTileUpgr   = 0xCCC7
+
+	// RFX_TILE_DIFFERENCE (MS-RDPEGFX 2.2.4.2.1.5.1 / 2.2.4.2.1.5.2):
+	// tile coefficients are encoded as a delta against the prior tile at (xIdx, yIdx).
+	tileFlagDifference = 0x01
 )
 
 // Region represents a decoded progressive region with destination rects and tiles.
@@ -558,7 +562,7 @@ func (d *Decoder) decodeTileSimple(w *tileWorkBuf, tc *tileCoeffs, data []byte, 
 	quantIdxCr := int(data[2])
 	xIdx := int(binary.LittleEndian.Uint16(data[3:5]))
 	yIdx := int(binary.LittleEndian.Uint16(data[5:7]))
-	// flags := data[7]
+	flags := data[7]
 	yLen := int(binary.LittleEndian.Uint16(data[8:10]))
 	cbLen := int(binary.LittleEndian.Uint16(data[10:12]))
 	crLen := int(binary.LittleEndian.Uint16(data[12:14]))
@@ -581,8 +585,9 @@ func (d *Decoder) decodeTileSimple(w *tileWorkBuf, tc *tileCoeffs, data []byte, 
 	shiftCb := computeShift(qCb, pqCb)
 	shiftCr := computeShift(qCr, pqCr)
 
+	coeffDiff := flags&tileFlagDifference != 0
 	return d.decodeTileData(w, tc, yData, cbData, crData, xIdx, yIdx,
-		shiftY, shiftCb, shiftCr, extrapolate, false)
+		shiftY, shiftCb, shiftCr, extrapolate, coeffDiff)
 }
 
 // decodeTileFirst decodes an RFX_PROGRESSIVE_TILE_FIRST (first progressive pass).
@@ -630,7 +635,7 @@ func (d *Decoder) decodeTileFirst(w *tileWorkBuf, tc *tileCoeffs, data []byte, q
 			"yLen", yLen, "cbLen", cbLen, "crLen", crLen)
 	}
 
-	coeffDiff := flags&0x01 != 0
+	coeffDiff := flags&tileFlagDifference != 0
 	return d.decodeTileData(w, tc, yData, cbData, crData, xIdx, yIdx,
 		shiftY, shiftCb, shiftCr, extrapolate, coeffDiff)
 }
