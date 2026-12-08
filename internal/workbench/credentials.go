@@ -471,7 +471,7 @@ func (state *State) paintHostPasswordWithCredential(canvas *gfx.Canvas, content 
 			SelectionStart:   editor.password.ByteOffset(selection.Start),
 			SelectionEnd:     editor.password.ByteOffset(selection.End),
 			CompositionStart: compositionStart, CompositionEnd: compositionEnd,
-			Blink: &editor.passwordBlink,
+			Blink: &editor.passwordBlink, Scroll: &editor.passwordScroll,
 		}, arrow, true)
 		return
 	}

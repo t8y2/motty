@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -71,4 +72,43 @@ func hostPasswordCaretShown(t *testing.T, driver *app.Driver, bounds gfx.Rect) b
 		}
 	}
 	return false
+}
+
+// A password wider than its field keeps the caret inside the field, so typing and
+// selecting at the end
+// of a long password stay visible.
+func TestHostPasswordFieldScrollsALongValueToItsCaret(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitAddHost)
+	driver := modalEventDriver(t, state)
+	if err := driver.Advance(200 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	clickPaintedHit(t, driver, hitDialogPassword)
+	state.EditorFor(hitDialogPassword).Insert(strings.Repeat("0123456789", 12))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	var field gfx.Rect
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID == hitDialogPassword && hit.Role == gfx.RoleTextField && !hit.IsLabel {
+			field = hit.Bounds
+		}
+	}
+	if field.Width == 0 {
+		t.Fatal("the host password field was not painted")
+	}
+	shown := false
+	for _, primitive := range driver.Snapshot().Primitives {
+		r := primitive.Bounds
+		if r.Width == 1 && r.Height >= 10 && r.Y > field.Y && r.Y+r.Height < field.Y+field.Height && r.X > field.X {
+			shown = true
+			if r.X+r.Width > field.X+field.Width {
+				t.Fatalf("the caret at %+v is outside the field %+v", r, field)
+			}
+		}
+	}
+	if !shown {
+		t.Fatal("the caret at the end of a long password was not painted")
+	}
 }

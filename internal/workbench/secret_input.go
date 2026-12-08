@@ -140,7 +140,7 @@ func (state *State) paintSecretInputSlots(canvas *gfx.Canvas, bounds gfx.Rect, s
 		NavigationKeys: snapshot.NavigationKeys, ShowCaret: snapshot.ShowCaret, Caret: snapshot.Caret,
 		SelectionStart: snapshot.SelectionStart, SelectionEnd: snapshot.SelectionEnd,
 		CompositionStart: snapshot.CompositionStart, CompositionEnd: snapshot.CompositionEnd,
-		Blink:       snapshot.Blink,
+		Blink: snapshot.Blink, Scroll: snapshot.Scroll,
 		InlineStart: start,
 		InlineEnd:   end,
 	})

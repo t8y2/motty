@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -38,6 +39,8 @@ type hostEditor struct {
 	// stores it separately.
 	password      text.Editor
 	passwordBlink components.CaretBlink
+	// passwordScroll keeps the caret of a password wider than its field in view.
+	passwordScroll base.InputScroll
 	// passphrase unlocks the private key the host is pinned to; it is kept in
 	// the vault under the key, never in the host.
 	passphrase text.Editor
@@ -499,6 +502,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.user = text.Editor{}
 	editor.password, editor.passphrase, editor.passphraseFor, editor.passwordSaved = text.Editor{}, text.Editor{}, "", false
 	editor.passwordBlink.Rest()
+	editor.passwordScroll = base.InputScroll{}
 	editor.keyLostError = ""
 	editor.group = text.Editor{}
 	editor.tags = text.Editor{}
@@ -752,6 +756,7 @@ func (editor *hostEditor) reset() {
 	editor.user = text.Editor{}
 	editor.password, editor.passphrase, editor.passphraseFor, editor.passwordSaved = text.Editor{}, text.Editor{}, "", false
 	editor.passwordBlink.Rest()
+	editor.passwordScroll = base.InputScroll{}
 	editor.keyLostError = ""
 	editor.group = text.Editor{}
 	editor.tags = text.Editor{}
@@ -877,6 +882,7 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
 	editor.passwordBlink.Rest()
+	editor.passwordScroll = base.InputScroll{}
 	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
 	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}
