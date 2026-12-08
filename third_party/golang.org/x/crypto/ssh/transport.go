@@ -179,6 +179,10 @@ func (s *connectionState) readPacket(r *bufio.Reader, strictMode bool) ([]byte, 
 	return fresh, err
 }
 
+func (t *transport) writeSeqNum() uint32 {
+	return t.writer.seqNum
+}
+
 func (t *transport) writePacket(packet []byte) error {
 	if debugTransport {
 		t.printPacket(packet, true)
