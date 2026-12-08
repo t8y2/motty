@@ -1367,6 +1367,9 @@ type ToolsMessages struct {
 	OTPSavedFmt                       string
 	OTPRemovedFmt                     string
 	AlgoField                         string
+	StartFolders                      string
+	LocalStartFolder                  string
+	RemoteStartFolder                 string
 	AdvancedOptions                   string
 	TransferField                     string
 	TransferAuto                      string

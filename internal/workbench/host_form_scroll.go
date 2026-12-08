@@ -39,6 +39,7 @@ type hostFormScroll struct {
 	fieldAlgoCustom, fieldLoginCommand, fieldLoginPassword, fieldOTP dialogField
 	fieldLoginPrompt                                                 dialogField
 	fieldResolution, fieldNotes                                      dialogField
+	localStartField, remoteStartField                                dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box
@@ -156,10 +157,11 @@ type hostFormBody struct {
 	endpointSlots hostEndpointSlots
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
-	advancedHeader, advancedHeaderIcon ui.Box
+	advancedHeader, advancedHeaderIcon  ui.Box
+	startHeader, startIcon, startBrowse ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
-	fields     [17]hostFormFieldRef
+	fields     [19]hostFormFieldRef
 	fieldCount int
 }
 

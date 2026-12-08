@@ -131,7 +131,8 @@ type Host struct {
 	// field, so it never reaches the state file.
 	linkPassword string
 	// Transfer is the file protocol of the host's file panel.
-	Transfer transferMode
+	Transfer                        transferMode
+	SFTPLocalStart, SFTPRemoteStart string
 	// Proxy overrides the global outbound proxy for this host. Nil inherits the
 	// global proxy; an explicit ProxyNone forces a direct connection.
 	Proxy *outboundProxy
@@ -427,7 +428,14 @@ type Session struct {
 	// filledSecret is the saved secret the last question was answered with, to be
 	// forgotten if the server refuses it. pendingSecret* is what the user asked
 	// to save, kept until the server accepts it.
-	filledSecret            string
+	filledSecret string
+	// exchange is the authentication exchange of the open prompt. seenExchange
+	// is the last one the password dialog considered. factorAccepted means an
+	// earlier factor of this endpoint was accepted, so a later factor's refusal
+	// must not delete that password.
+	exchange                int
+	seenExchange            int
+	factorAccepted          bool
 	pendingSecretName       string
 	pendingSecretValue      string
 	pendingCredentialHostID uint32

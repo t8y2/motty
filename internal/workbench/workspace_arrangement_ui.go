@@ -26,7 +26,8 @@ func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan work
 	draft, m := &state.workspaceLayoutDraft, state.messages
 	theme := c.Theme()
 	pad, gap := theme.Metrics.PadSurface, theme.Metrics.GapItem
-	contentWidth := min(640, max(0, size.Width-24))
+	inset := pad + 1
+	contentWidth := min(workspacePresetStripWidth, max(0, size.Width-16-2*inset))
 	strip := workspacePresetStripHeight(contentWidth)
 	cards := workspaceCardContentHeight(len(draft.items), draft.layout)
 	lineHeight := theme.Metrics.FontSizeM + 7
@@ -42,9 +43,9 @@ func (state *State) declareWorkspaceLayoutPanel(c ui.C, size gfx.Size, plan work
 		errorHeight = gap + 20
 	}
 	room := max(0, size.Height-windowBarHeight-workspaceHeaderHeight-16)
-	scrollHeight := min(cards, max(float32(48), room-2*pad-titleHeight-descriptionHeight-2*gap-strip-errorHeight))
-	panelWidth := contentWidth + 2*pad
-	panelHeight := 2*pad + titleHeight + descriptionHeight + gap + strip + gap + scrollHeight + errorHeight
+	scrollHeight := min(cards, max(float32(48), room-2*inset-titleHeight-descriptionHeight-2*gap-strip-errorHeight))
+	panelWidth := contentWidth + 2*inset
+	panelHeight := 2*inset + titleHeight + descriptionHeight + gap + strip + gap + scrollHeight + errorHeight
 	anchor := gfx.Rect{
 		X: plan.bounds.X + plan.bounds.Width - 10 - plan.layoutWidth,
 		Y: plan.bounds.Y + 4, Width: plan.layoutWidth, Height: 30,

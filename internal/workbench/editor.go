@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/charset"
@@ -35,7 +37,10 @@ type hostEditor struct {
 	// password is the value shown in this dialog: what was typed, or the saved one
 	// read back from the vault. It is never copied into Host; a successful submit
 	// stores it separately.
-	password text.Editor
+	password      text.Editor
+	passwordBlink components.CaretBlink
+	// passwordScroll keeps the caret of a password wider than its field in view.
+	passwordScroll base.InputScroll
 	// passphrase unlocks the private key the host is pinned to; it is kept in
 	// the vault under the key, never in the host.
 	passphrase text.Editor
@@ -146,7 +151,9 @@ type hostEditor struct {
 	// advancedOpen is the SSH form's Advanced section being open: the algorithm
 	// choice, the one-time code secret and the two switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
-	advancedOpen bool
+	advancedOpen            bool
+	startFoldersOpen        bool
+	localStart, remoteStart text.Editor
 
 	wslDistro                         string
 	wslUseUser, wslNoGUI              bool
@@ -496,6 +503,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.address = text.Editor{}
 	editor.user = text.Editor{}
 	editor.password, editor.passphrase, editor.passphraseFor, editor.passwordSaved = text.Editor{}, text.Editor{}, "", false
+	editor.passwordBlink.Rest()
+	editor.passwordScroll = base.InputScroll{}
 	editor.keyLostError = ""
 	editor.group = text.Editor{}
 	editor.tags = text.Editor{}
@@ -533,6 +542,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
+	editor.startFoldersOpen = false
+	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
+	editor.localStart.Insert(host.SFTPLocalStart)
+	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
@@ -701,6 +714,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 		host.RemoteLogPaths = editor.remoteLogPaths
 		host.Transfer = editor.transfer
+		host.SFTPLocalStart, host.SFTPRemoteStart = editor.localStart.String(), editor.remoteStart.String()
 		switch editor.algoMode {
 		case algoCompatible:
 			host.Algo = &hostAlgo{mode: algoCompatible}
@@ -748,6 +762,8 @@ func (editor *hostEditor) reset() {
 	editor.address = text.Editor{}
 	editor.user = text.Editor{}
 	editor.password, editor.passphrase, editor.passphraseFor, editor.passwordSaved = text.Editor{}, text.Editor{}, "", false
+	editor.passwordBlink.Rest()
+	editor.passwordScroll = base.InputScroll{}
 	editor.keyLostError = ""
 	editor.group = text.Editor{}
 	editor.tags = text.Editor{}
@@ -777,6 +793,8 @@ func (editor *hostEditor) reset() {
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
 	editor.advancedOpen = false
+	editor.startFoldersOpen = false
+	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))
@@ -872,6 +890,8 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
+	editor.passwordBlink.Rest()
+	editor.passwordScroll = base.InputScroll{}
 	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
 	if value := editor.value(fieldPort); value == "" || value == editor.defaultPortText(previous) {
 		editor.port = text.Editor{}

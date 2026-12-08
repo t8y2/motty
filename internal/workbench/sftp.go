@@ -1612,7 +1612,11 @@ func (state *State) listSFTP(view *sftpView, remotePath string) {
 }
 
 func (state *State) queueSFTPListing(view *sftpView, remotePath string, nav sftpNavigation) {
-	if view.worker != nil && view.worker.ListWithID(remotePath, nav.id) {
+	state.sftpListingQueued(view, view.worker != nil && view.worker.ListWithID(remotePath, nav.id))
+}
+
+func (state *State) sftpListingQueued(view *sftpView, queued bool) {
+	if queued {
 		view.busy = true
 		view.operation = sftpclient.OperationList
 		view.startListingStatus(state.messages.SFTPLoading)

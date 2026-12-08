@@ -19,6 +19,17 @@ on:
       - "docs/releases/**"
       - ".github/workflows/website.yml"
   workflow_dispatch:
+  # The weekly contributor sync commits a refreshed snapshot, and a push made
+  # with GITHUB_TOKEN does not trigger this workflow; that job calls this one
+  # directly instead. The caller passes a branch ref because `github.sha` in a
+  # reusable workflow is the commit *before* that push.
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch to build and deploy; empty means the triggering ref.
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -38,6 +49,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # A branch name here resolves to its latest commit, which is what a
+          # called run needs; `github.sha` would still be the pre-push commit.
+          ref: ${{ inputs.ref || github.ref }}
 
       # The version matches the pnpm used to write pnpm-lock.yaml. Cloudflare
       # only receives the built directory, so the build environment is this job.

@@ -731,6 +731,11 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.wslUseUser = !editor.wslUseUser
 	case id == hitDialogWSLGraphics:
 		editor.wslNoGUI = !editor.wslNoGUI
+	case id == hitStartFolders:
+		editor.startFoldersOpen = !editor.startFoldersOpen
+	case id == hitStartBrowse:
+		state.chooseLocalStartFolder()
+		return true
 	case id == hitDialogAdvanced:
 		editor.advancedOpen = !editor.advancedOpen
 	case state.clickHostAlgorithmPicker(id):
@@ -971,7 +976,7 @@ func (state *State) hostDialogExtra() float32 {
 	if !idleKeepAliveProtocol(state.editor.protocol) && state.editor.protocol != protocolWSL {
 		return 0
 	}
-	return state.advancedSectionHeight()
+	return state.advancedSectionHeight() + state.startFoldersHeight()
 }
 
 // otpButtonsRow is the room of the second row of the one-time code secret: the
@@ -1012,14 +1017,13 @@ func (state *State) declarePasswordTOTP(c ui.C) {
 	}
 }
 
-// declareHostAdvancedHeader declares the row that opens or closes an SSH host's
+// declareHostSectionHeader declares the row that opens or closes an SSH host's
 // less-used settings, and the chevron it paints, in the form's page.
-func (state *State) declareHostAdvancedHeader(c ui.C) (header, icon ui.Box) {
-	pal, open := state.pal, state.editor.advancedOpen
-	label := state.messages.Tools.AdvancedOptions
+func (state *State) declareHostSectionHeader(c ui.C, id gfx.ID, label string, open bool) (header, icon ui.Box) {
+	pal := state.pal
 	header = ui.Row(c).FillWidth().MarginTop(advancedHeaderGap).Height(32).PadSides(0, 0, 0, 2).Gap(8).Items(ui.Center).
 		Radius(radius.control).Hover(ui.Look{}.Background(pal.surfaceSoft)).
-		HitWith(hitDialogAdvanced, label, gfx.HitOptions{Role: gfx.RoleButton, Expanded: open})
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Expanded: open})
 	header.Children(func() {
 		icon = ui.Slot(c).Size(16, 16)
 		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(20)
@@ -1030,23 +1034,24 @@ func (state *State) declareHostAdvancedHeader(c ui.C) (header, icon ui.Box) {
 // paintAdvancedSection draws the row that opens or closes an SSH host's
 // less-used settings and, while open, the settings under it.
 func (state *State) paintAdvancedSection(canvas *gfx.Canvas) {
-	pal, open := state.pal, state.editor.advancedOpen
-	header := state.editor.form.body.advancedHeader
-	icon := state.editor.form.body.advancedHeaderIcon
-	state.rememberHostControl(hitDialogAdvanced, header.Rect())
+	open := state.editor.advancedOpen
+	b := &state.editor.form.body
+	state.paintHostSectionHeader(canvas, hitDialogAdvanced, b.advancedHeader, b.advancedHeaderIcon, open)
+	if open && state.editor.form.layoutProtocol == protocolSSH {
+		state.paintAlgorithmRows(canvas)
+		if !state.hasPasswordTOTPControl() || !state.editor.appendTOTP {
+			state.paintOTPRows()
+		}
+	}
+}
+
+func (state *State) paintHostSectionHeader(canvas *gfx.Canvas, id gfx.ID, header, icon ui.Box, open bool) {
+	state.rememberHostControl(id, header.Rect())
 	chevron := iconChevronRight
 	if open {
 		chevron = iconChevronDown
 	}
-	paintIcon(canvas, uint8(chevron), icon.Rect(), pal.muted)
-	if open {
-		if state.editor.form.layoutProtocol == protocolSSH {
-			state.paintAlgorithmRows(canvas)
-			if !state.hasPasswordTOTPControl() || !state.editor.appendTOTP {
-				state.paintOTPRows()
-			}
-		}
-	}
+	paintIcon(canvas, uint8(chevron), icon.Rect(), state.pal.muted)
 }
 
 // The desktop switches and the SSH algorithm rows are slots of the host form's

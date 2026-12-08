@@ -65,7 +65,8 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 		state.closeModal()
 	}
 	s.phase, s.version, s.answered, s.prompt, s.otpSent, s.passwordSaveChoice = sshconn.PhaseConnecting, 0, 0, 0, nil, false
-	s.attempt, s.round, s.questions, s.role = 0, 0, nil, sshconn.EndpointTarget
+	s.attempt, s.round, s.exchange, s.seenExchange, s.factorAccepted = 0, 0, 0, 0, false
+	s.questions, s.role = nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
@@ -112,7 +113,8 @@ func (state *State) pumpSFTPConnections() {
 		if s.version == status.Version && s.phase == status.Phase {
 			continue
 		}
-		s.version, s.phase, s.attempt, s.round, s.prompt = status.Version, status.Phase, status.Attempt, status.Round, status.Prompt
+		s.version, s.phase = status.Version, status.Phase
+		state.adoptAuthPrompt(s, status)
 		s.hostKey, s.questions, s.identity = status.HostKey, status.Questions, status.IdentityPath
 		s.role, s.err = status.EndpointRole, status.Err
 		if status.Endpoint.Host != "" {
