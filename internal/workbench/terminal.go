@@ -133,6 +133,8 @@ type terminal struct {
 	endedClean            bool             // it finished with no error: a clean exit, as an exit status of zero
 	shellOpened           time.Duration    // when the shell was asked for, to give a silent one up
 	opening               chan shellResult // a shell being opened in the background, until pump collects it
+	adbRecordingTail      []byte           // incomplete directory report prefix held across recording chunks
+	adbPromptID           string           // last verified prompt, including its redraws
 	startupText           []byte           // printable text committed before the first local shell attaches
 	followPath            string           // latest shell directory awaiting a safe attached file panel
 	followSeq             uint64           // names that report, so a kept one is applied once
@@ -616,7 +618,27 @@ func (state *State) configureTerminal(session *Session) {
 	})
 	session.term.screen.SetBell(func() { state.terminalBell(sessionID) })
 	session.term.screen.SetCwdReport(func(cwd term.Cwd) {
-		state.recordTerminalDirectory(sessionID, cwd, false)
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.host.Protocol != protocolADB {
+			state.recordTerminalDirectory(sessionID, cwd, false)
+		}
+	})
+	session.term.screen.SetShellDirectory(func(cwd term.Cwd, promptID string) {
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.host.Protocol == protocolADB {
+			t := current.term
+			if shell, ok := t.shell.(*adbStartupShell); ok && !shell.directoryFollowing() {
+				return
+			}
+			// A submitted line can return to the same directory after manual browsing.
+			if t.adbPromptID == promptID {
+				return
+			}
+			t.adbPromptID = promptID
+			replay := t.reportedDirectory.Path != "" && t.submittedLines > 0
+			if replay {
+				t.submittedLines--
+			}
+			state.recordTerminalDirectory(sessionID, cwd, replay)
+		}
 	})
 	session.term.screen.SetHomeDirectory(func(home string) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.containerCommand == "" && current.term.promptStarted {
@@ -738,6 +760,8 @@ func (state *State) configureTerminal(session *Session) {
 }
 
 func (t *terminal) resetFolderSync() {
+	t.adbRecordingTail = nil
+	t.adbPromptID = ""
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
 	t.inputGuard = terminalInputGuard{}
@@ -1220,6 +1244,9 @@ func (t *terminal) sendProtocol(p []byte) bool {
 func (t *terminal) answerQuery(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
+	}
+	if transport, ok := t.shell.(interface{ WriteProtocol([]byte) bool }); ok {
+		return t.recordProtocol(p, transport.WriteProtocol(p))
 	}
 	return t.recordProtocol(p, t.shell.Write(p))
 }
@@ -1721,7 +1748,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	}
 	state.receiveBackgroundOutput(session)
 	t.lastShellOutput = state.now()
-	t.recording.append(state.now(), terminalRecordingOutput, data)
+	state.recordShellOutput(session, data)
 	state.appendTerminalOutputLog(t, data)
 	t.writeRemote(data, state.now())
 	// Unrelated output (such as a window-title OSC) must never clear
@@ -1768,7 +1795,7 @@ func (state *State) shellEnded(session *Session) {
 	// A stream can end with a partial multibyte character still held by the
 	// decoder. Flush it to the screen before the session-local closing lines.
 	if tail := t.flushRemoteDecoder(); len(tail) > 0 {
-		t.recording.append(state.now(), terminalRecordingOutput, tail)
+		state.recordShellOutput(session, tail)
 		state.appendTerminalOutputLog(t, tail)
 		t.writeScreen(tail)
 	}

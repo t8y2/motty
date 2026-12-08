@@ -1379,7 +1379,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 			}
 		}
 		if len(output) > 0 {
-			terminal.recording.append(state.now(), terminalRecordingOutput, output)
+			state.recordShellOutput(session, output)
 			state.appendTerminalOutputLog(terminal, output)
 			terminal.write(output)
 			state.goLive(session)
