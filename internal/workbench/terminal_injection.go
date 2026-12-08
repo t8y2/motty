@@ -126,9 +126,11 @@ type terminalInjection struct {
 	started    time.Duration // when the script was typed
 
 	// subshell tracks a pending re-injection after a login command switches
-	// to an interactive subshell; subshellActive marks an in-flight re-injection.
+	// to an interactive subshell; subshellActive marks an in-flight re-injection
+	// and parentProbe preserves the parent shell's probe in case re-injection fails.
 	subshell       subshellInjection
 	subshellActive bool
+	parentProbe    shellProbe
 }
 
 func canSubshellReinject(targetUser, hostUser string) bool {
@@ -180,6 +182,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		return
 	}
 	token := t.folderToken
+	parentProbe := t.injection.probe
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
 	// beginInjection runs immediately without an extra injectionQuiet wait.
@@ -191,6 +194,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		lastOutput:     sub.lastOutput,
 		outputSeen:     true,
 		subshellActive: true,
+		parentProbe:    parentProbe,
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -339,8 +343,10 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 func (state *State) beginInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
-	if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
-		setter.SetKind(injection.probe.kind)
+	if !injection.subshellActive {
+		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
+			setter.SetKind(injection.probe.kind)
+		}
 	}
 	if injection.probe.line == "" || injection.probe.err != nil || t.shell == nil {
 		state.failInjection(session)
@@ -358,8 +364,10 @@ func (state *State) beginInjection(session *Session) {
 	// Login profiles that start Nushell interactively (such as "exec nu" in
 	// .bashrc or .zshrc) leave the non-interactive SSH probe seeing POSIX.
 	if (injection.probe.kind == shellkind.POSIX || injection.probe.kind == shellkind.Unknown) && screenShowsNushell(t.screen) {
-		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
-			setter.SetKind(shellkind.Nushell)
+		if !injection.subshellActive {
+			if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok {
+				setter.SetKind(shellkind.Nushell)
+			}
 		}
 		state.failInjection(session)
 		return
@@ -423,6 +431,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			t.submittedLines = 0
 			t.promptDirty = false
 			injection.subshellActive = false
+			injection.parentProbe = shellProbe{}
 		}
 		if !t.integrated {
 			t.integrated = true
@@ -479,14 +488,17 @@ func (state *State) catchLateEcho(session *Session, data []byte) (emit []byte, c
 	return append([]byte(nil), data[:index]...), true
 }
 
-// failInjection releases a hidden window that will not finish. The shell keeps
-// running without integration, as an unsupported shell does.
+// failInjection releases a hidden window that will not finish. For an initial
+// shell, the shell keeps running without integration. For a subshell
+// re-injection, only this re-injection attempt is abandoned so the parent
+// shell's existing integration state remains intact when exiting the subshell.
 func (state *State) failInjection(session *Session) {
 	t := session.term
 	injection := &t.injection
 	if !injection.holding() && injection.phase != injectionSuppressing {
 		return
 	}
+	subshell := injection.subshellActive
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
 	injection.nushellDetected = false
@@ -498,7 +510,12 @@ func (state *State) failInjection(session *Session) {
 		injection.echoTag = nil
 		injection.lateEcho = false
 	}
-	t.integrated = false
+	if subshell {
+		injection.probe = injection.parentProbe
+		injection.parentProbe = shellProbe{}
+	} else {
+		t.integrated = false
+	}
 	t.flushInjectionInput()
 }
 

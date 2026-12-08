@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -359,5 +360,100 @@ func TestMultiLineLoginCommandWithSudoIReinjectsBeforeNextStep(t *testing.T) {
 
 	if !strings.Contains(shell.typed(), "cd /opt/app\r") {
 		t.Fatalf("second login command did not run after subshell injection finished: %q", shell.typed())
+	}
+}
+
+func TestSubshellReinjectionFailurePreservesParentIntegrationState(t *testing.T) {
+	cases := []struct {
+		name      string
+		userShell string
+		uploadErr error
+	}{
+		{name: "empty probe", userShell: ""},
+		{name: "dash target shell", userShell: "/bin/dash", uploadErr: errors.New("sshconn: shell does not support integration")},
+		{name: "fish target shell", userShell: "/usr/bin/fish", uploadErr: errors.New("sshconn: shell does not support integration")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, prober, shell, now := subshellLoginSession(t, "sudo su", tc.userShell)
+			prober.uploadErr = tc.uploadErr
+			token := session.term.folderToken
+
+			shell.say("\x1b]133;C;motty=" + token + "\x07\x1b]133;A;motty=" + token + "\x07alice@host:~$ \x1b]133;B;motty=" + token + "\x07")
+			state.Wake()
+			if got := shell.typed(); got != "sudo su\r" {
+				t.Fatalf("typed = %q, want sudo su", got)
+			}
+
+			shell.say("sudo su\r\n\x1b]133;C;motty=" + token + "\x07# ")
+			state.Wake()
+			*now += injectionQuiet
+			waitForSubshellProbe(t, state, session)
+
+			if session.term.injection.phase != injectionFailed {
+				t.Fatalf("injection phase = %v, want failed", session.term.injection.phase)
+			}
+			if got := shell.typed(); got != "sudo su\r" {
+				t.Fatalf("failed subshell re-injection typed into unsupported shell: %q", got)
+			}
+			if !session.term.integrated || !session.term.folderIntegrationSeen || !session.term.commandReporting {
+				t.Fatalf("parent integration state clobbered: integrated=%v folderSeen=%v commandReporting=%v",
+					session.term.integrated, session.term.folderIntegrationSeen, session.term.commandReporting)
+			}
+			if session.term.injection.probe.path != "/bin/bash" {
+				t.Fatalf("parent shell probe path = %q, want /bin/bash preserved", session.term.injection.probe.path)
+			}
+			// Inside the unintegrated subshell, input click safely does nothing.
+			shell.say("echo hi")
+			state.Wake()
+			cursor := session.term.screen.Cursor()
+			if state.moveInputCursor(session, term.Position{Row: cursor.Y, Column: cursor.X - 2}) {
+				t.Fatal("moveInputCursor must not fire inside an unintegrated subshell")
+			}
+		})
+	}
+}
+
+func TestParentShellIntegrationRemainsWorkingAfterFailedSubshellExit(t *testing.T) {
+	state, session, prober, shell, now := subshellLoginSession(t, "sudo su", "/bin/dash")
+	prober.uploadErr = errors.New("sshconn: shell does not support integration")
+	token := session.term.folderToken
+
+	shell.say("\x1b]133;C;motty=" + token + "\x07\x1b]133;A;motty=" + token + "\x07alice@host:~$ \x1b]133;B;motty=" + token + "\x07")
+	state.Wake()
+
+	// Enter unsupported root shell (/bin/dash); re-injection fails without clearing parent integration.
+	shell.say("sudo su\r\n\x1b]133;C;motty=" + token + "\x07# ")
+	state.Wake()
+	*now += injectionQuiet
+	waitForSubshellProbe(t, state, session)
+
+	if !session.term.integrated {
+		t.Fatal("parent t.integrated was cleared when subshell re-injection failed")
+	}
+
+	// Exit dash back to the integrated parent shell, which reports 133;D, 133;A, OSC 7, and 133;B.
+	shell.say("exit\r\n" +
+		"\x1b]133;D;0;motty=" + token + "\x07" +
+		"\x1b]133;A;motty=" + token + "\x07" +
+		"\x1b]7;file://host/srv/app\x07" +
+		"alice@host:/srv/app$ " +
+		"\x1b]133;B;motty=" + token + "\x07echo back")
+	state.Wake()
+
+	if !session.term.integrated || !session.term.promptReady || !session.term.commandReporting {
+		t.Fatalf("parent integration broken after subshell exit: integrated=%v promptReady=%v commandReporting=%v",
+			session.term.integrated, session.term.promptReady, session.term.commandReporting)
+	}
+	if session.term.reportedDirectory.Path != "/srv/app" {
+		t.Fatalf("reportedDirectory = %q, want /srv/app", session.term.reportedDirectory.Path)
+	}
+	cursor := session.term.screen.Cursor()
+	beforeTyped := len(shell.typed())
+	if !state.moveInputCursor(session, term.Position{Row: cursor.Y, Column: cursor.X - 4}) {
+		t.Fatal("moveInputCursor returned false after returning to integrated parent shell")
+	}
+	if got := shell.typed()[beforeTyped:]; got != strings.Repeat("\x1b[D", 4) {
+		t.Fatalf("click in parent shell sent %q, want 4 left-arrow keys", got)
 	}
 }
