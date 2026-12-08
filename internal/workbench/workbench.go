@@ -1562,6 +1562,11 @@ func New(options Options) *State {
 			state.restoreWindowPlacement(applyWindowState(saved, window, state.windowID))
 		}
 		state.restoreWindowAppearance(saved)
+		// The system-wide show/hide hotkey is this device's own choice and is not
+		// what the lock protects: the window registers it as it opens, before the
+		// profile behind the lock can be read. Read it here with the placement
+		// and appearance so the OS holds the user's chord instead of the default.
+		state.restoreGlobalToggleShortcut(saved.GlobalToggleShortcut)
 		state.initAI()
 		state.stopAppearanceWatch = state.options.WatchSystemAppearance(state.systemAppearanceChanged)
 		state.validateInterfaceFont()
