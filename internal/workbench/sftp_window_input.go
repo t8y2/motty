@@ -278,7 +278,11 @@ func (w *sftpWindow) dropOnTab(target sftpDragTarget) {
 		return
 	}
 	targetWindow := target.state.sftpWindows[target.tab]
-	if targetWindow == nil || targetWindow.closed || targetWindow.view.worker == nil {
+	if targetWindow == nil || targetWindow.closed {
+		return
+	}
+	dest := targetWindow.paneView(false)
+	if dest.worker == nil {
 		return
 	}
 	dir := targetWindow.folder(false).path
@@ -289,7 +293,7 @@ func (w *sftpWindow) dropOnTab(target sftpDragTarget) {
 		targetWindow.queueEntries(true, w.drag.entries, w.drag.sourceDir, dir)
 		return
 	}
-	queued, rejected := target.state.queueRemoteCopies(targetWindow.view, copySourceFromView(w.paneView(w.drag.fromLocal)), w.drag.sourceDir, dir, w.drag.entries)
+	queued, rejected := target.state.queueRemoteCopies(dest, copySourceFromView(w.paneView(w.drag.fromLocal)), w.drag.sourceDir, dir, w.drag.entries)
 	w.reportRemoteCopy(queued, rejected, dir)
 }
 
@@ -838,7 +842,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 		return
 	}
 	if action, ok := tree.Local(sftpWindowQueueActions, id); ok {
-		w.owner.clickTransferTask(action, w.view)
+		w.owner.clickTransferTask(action, nil)
 		return
 	}
 	if id == hitSFTPBookmarkList {

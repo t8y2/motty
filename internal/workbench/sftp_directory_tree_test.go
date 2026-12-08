@@ -431,7 +431,7 @@ func TestSFTPDirectoryTreeBackgroundLoadKeepsUserSelection(t *testing.T) {
 	tree.requests = map[uint64]string{id: docs.path}
 	tree.selectedPath = docs.path
 
-	if !w.acceptDirectoryTreeResult(sftpclient.Result{
+	if !w.acceptDirectoryTreeResult(w.view, sftpclient.Result{
 		Operation:  sftpclient.OperationList,
 		Path:       docs.path,
 		ListID:     id,

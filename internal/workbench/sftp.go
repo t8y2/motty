@@ -3291,7 +3291,7 @@ func (state *State) pumpSFTPView(session *Session, view *sftpView) {
 				view.approximate = result.Approximate
 				view.adoptSFTPFilenameEncoding(session.host.Encoding)
 			}
-			if result.Operation == sftpclient.OperationList && result.Background && view.detached != nil && view.detached.acceptDirectoryTreeResult(result) {
+			if result.Operation == sftpclient.OperationList && result.Background && view.detached != nil && view.detached.acceptDirectoryTreeResult(view, result) {
 				continue
 			}
 			if result.Background && result.FollowUp {

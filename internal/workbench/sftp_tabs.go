@@ -249,7 +249,11 @@ func (w *sftpWindow) activateWorkspaceTab(local bool, target layoutcore.Workspac
 // showPaneLocal returns a pane to this computer. The right pane shares the
 // window's local folder; the left pane restores its own per-workspace state.
 func (w *sftpWindow) showPaneLocal(local bool) {
+	if pane := w.paneState(local); pane.view != nil && !w.paneViewIdle(local) {
+		return
+	}
 	if local {
+		w.savePaneWorkspace(true)
 		w.releasePaneView(true)
 		w.selectLocalWorkspace(0)
 		return
@@ -277,6 +281,9 @@ func (w *sftpWindow) showPaneLocal(local bool) {
 // keeping the folder it was showing.
 func (w *sftpWindow) showRightOwn() {
 	if w.right.view == nil && w.right.own {
+		return
+	}
+	if w.right.view != nil && !w.paneViewIdle(false) {
 		return
 	}
 	w.savePaneWorkspace(false)
