@@ -625,7 +625,7 @@ var TraditionalMessages = Messages{
 	ShortcutGlobalToggleDescription:        "在任意應用程式下按一次立即喚出視窗並聚焦，視窗聚焦時再按一次隱藏。",
 	ShortcutsGlobalCaptureDescription:      "請搭配 Control、Command 或 Alt（可附加 Shift）按下字母、數字、空格、Enter、Tab、Esc 或 F1–F12。按 Esc 取消，點選「刪除快速鍵」移除繫結。",
 	ShortcutsGlobalInvalid:                 "請使用 Control、Command 或 Alt 搭配字母、數字、空格、Enter、Tab、Esc 或 F1–F12。",
-	ShortcutsGlobalUnsupported:             "目前桌面環境不支援全域快速鍵（例如 Wayland 工作階段）。",
+	ShortcutsGlobalUnsupported:             "目前桌面環境不支援全域快速鍵（Wayland 工作階段需要桌面提供 XDG GlobalShortcuts Portal，或可改用 X11 工作階段）。",
 	ShortcutsGlobalRegisterFailedFmt:       "無法註冊該全域快速鍵（%s），可能已被系統或其他應用程式佔用。",
 	ShortcutCommandPalette:                 "開啟指令面板",
 	ShortcutFind:                           "查詢終端機歷史",

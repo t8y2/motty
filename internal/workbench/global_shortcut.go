@@ -207,8 +207,11 @@ func (state *State) refreshGlobalShortcutError() {
 }
 
 // NoteGlobalShortcutError records a registration failure (for example at
-// startup) so it is surfaced via notice/status and shown on the Settings row
-// until a valid binding succeeds or the shortcut is cleared.
+// startup) so it is shown on the Settings row until a valid binding succeeds
+// or the shortcut is cleared. When the desktop session does not support global
+// shortcuts (app.ErrUnsupported), keep the explanation in Settings instead of
+// popping up an error toast on every launch; real registration failures still
+// surface a failure notice.
 func (state *State) NoteGlobalShortcutError(err error) {
 	if state == nil || err == nil {
 		return
@@ -216,6 +219,9 @@ func (state *State) NoteGlobalShortcutError(err error) {
 	detail := state.globalShortcutErrorText(err)
 	state.globalToggleErr = err
 	state.globalToggleError = detail
+	if errors.Is(err, app.ErrUnsupported) {
+		return
+	}
 	state.showActionFailure(state.messages.ShortcutGlobalToggle, err, detail)
 }
 
