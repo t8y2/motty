@@ -204,7 +204,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.autosaveNotes(canvas)
 	state.syncNoteWindows()
 	state.workspaceCardRegions = state.workspaceCardRegions[:0]
-	state.pixelScale = canvas.PixelScale()
+	state.pixelScale, state.snapScale = canvas.PixelScale(), canvas.SnapScale()
 	state.titlebarLeading, state.titlebarTrailing = canvas.TitlebarInsets()
 	// Motty keeps one central click handler. The event pass of a click names its
 	// target here; the handler runs once this paint has returned, outside it,

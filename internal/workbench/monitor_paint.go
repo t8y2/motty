@@ -25,24 +25,31 @@ type monitorPageUI struct {
 	contentTop float32
 }
 
-// monitorBaseBounds is the monitor's rectangle: its place beside the panes when
-// it is docked, or its drawer's, which uses the whole window edge, and reports
-// true then.
-func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
+// monitorPlacement resolves the monitor's dock placement, or its drawer bounds
+// when it does not fit beside the panes.
+func (state *State) monitorPlacement(size gfx.Size) (components.DockPlacement, gfx.Rect, bool) {
 	workspace := state.deck.ActiveWorkspace()
-	plan := state.workspaceDockPlan(workspace, size)
-	if plan.docked(sidePanelMonitor) {
-		return plan.rect(sidePanelMonitor), false
+	placement := state.workspaceDockPlan(workspace, size).at[sidePanelMonitor]
+	if placement.Docked {
+		return placement, placement.Panel, false
 	}
 	context, _ := state.deck.Context(workspace)
 	extent := state.panelDrawerExtent(sidePanelMonitor, state.monitorPreferredWidth(context), size)
 	switch state.panelEdge(sidePanelMonitor) {
 	case components.DockLeft:
-		return gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
+		return components.DockPlacement{}, gfx.Rect{X: 0, Y: 0, Width: extent, Height: size.Height}, true
 	case components.DockRight:
-		return gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
+		return components.DockPlacement{}, gfx.Rect{X: max(size.Width-extent, 0), Y: 0, Width: extent, Height: size.Height}, true
 	}
-	return gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
+	return components.DockPlacement{}, gfx.Rect{X: 0, Y: max(size.Height-extent, 0), Width: size.Width, Height: extent}, true
+}
+
+// monitorBaseBounds is the monitor's rectangle: its place beside the panes when
+// it is docked, or its drawer's, which uses the whole window edge, and reports
+// true then.
+func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
+	_, bounds, drawer := state.monitorPlacement(size)
+	return bounds, drawer
 }
 
 // declareIndependentMonitor declares the monitor panel in the workbench page:
@@ -52,7 +59,7 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 		return
 	}
 	size := state.viewport
-	base, drawer := state.monitorBaseBounds(size)
+	placement, base, drawer := state.monitorPlacement(size)
 	state.monitorRect = base
 	if drawer {
 		side := state.panelDrawerSide(sidePanelMonitor)
@@ -83,7 +90,7 @@ func (state *State) declareIndependentMonitor(c ui.C) {
 			state.paintMonitorSurface(d.Canvas, d.Rect)
 		}).
 		Children(func() { state.declareMonitorContent(c, base.Width, base.Height) })
-	state.declareDockDivider(c, sidePanelMonitor, state.messages.Monitor.Title, state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).at[sidePanelMonitor].Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelMonitor, state.messages.Monitor.Title, placement)
 }
 
 // monitorLabel paints a one-line label with a width-aware ellipsis.
