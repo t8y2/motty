@@ -380,6 +380,9 @@ func (state *State) deleteSnippetGroupWithSnippets(group string) {
 	deleteCommandGroupMap(state.commands.hiddenGroups, group)
 	deleteCommandGroupMap(state.commands.collapsedGroups, group)
 	deleteCommandGroupMap(state.snippets.treeCollapsedGroups, group)
+	state.commandPalette.expandedGroups = slices.DeleteFunc(state.commandPalette.expandedGroups, func(key string) bool {
+		return snippetGroupWithin(key, group)
+	})
 	if state.snippets.selectedFolder != "" && snippetGroupWithin(state.snippets.selectedFolder, group) {
 		state.snippets.selectedFolder = ""
 	}

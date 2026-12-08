@@ -11,7 +11,6 @@ func TestSnippetPickerDragPersistsManualOrderWithoutSending(t *testing.T) {
 	shell := world.conns[0].shell(t)
 	addTestSnippets(state, snippet{Name: "First", Command: "one", Group: ""},
 		snippet{Name: "Second", Command: "two", Group: ""}, snippet{Name: "Third", Command: "three", Group: ""})
-	state.snippets.pickerGrouped = true
 	state.snippets.filter = snippetFilter{group: "ai"}
 	state.refreshSnippets()
 	state.openSnippetPicker()
@@ -45,7 +44,6 @@ func TestSnippetPickerTreeDragWithinGroup(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	addTestSnippets(state, snippet{Name: "First", Command: "one", Group: "git"},
 		snippet{Name: "Other", Command: "two", Group: "ai"}, snippet{Name: "Last", Command: "three", Group: "git"})
-	state.snippets.pickerGrouped = true
 	state.openSnippetPicker()
 	state.foldSnippetGroup("git", true)
 	view := openPickerView(t, state, 1)

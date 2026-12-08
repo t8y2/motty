@@ -121,18 +121,10 @@ func (state *State) declareCommandPaletteBody(c ui.C) {
 		// The sort switch's change rebuilds the list as it is declared, so the
 		// count is read after it, not before.
 		count := len(palette.visible)
-		if palette.snippets && state.snippetSend.target != sendChosen {
-			// Above the search field, outside the list: this checkbox is a
-			// control of the dialog, never a result of the search below it.
-			ui.Row(c).FillWidth().Gap(8).Shrink(0).Children(func() {
-				if state.commandBarSwitchShown() {
-					state.declareCommandPaletteBarToggle(c)
-				}
-				state.declareCommandPaletteCheckbox(c, hitSnippetPickerGrouped,
-					state.messages.Tools.SnippetPickerGrouped, "", state.snippets.pickerGrouped)
-			})
+		if state.commandBarSwitchShown() {
+			state.declareCommandPaletteBarToggle(c)
 			ui.Spacer(c).Height(6).Shrink(0)
-			if state.commandBarSwitchShown() && state.commands.shown {
+			if state.commands.shown {
 				state.declareCommandPalettePlacement(c)
 				ui.Spacer(c).Height(6).Shrink(0)
 			}
@@ -209,25 +201,22 @@ func (state *State) declareCommandPaletteBody(c ui.C) {
 // commands below keep the attention. The hidden state lives in the tooltip,
 // where it is available without taking space in the row.
 func (state *State) declareCommandPaletteBarToggle(c ui.C) {
-	hint := ""
-	if !state.commands.shown {
-		hint = state.messages.Tools.CommandsBarHidden
-	}
-	state.declareCommandPaletteCheckbox(c, hitCommandsBarToggle,
-		state.messages.Tools.CommandsBarShow, hint, state.commands.shown)
-}
-
-func (state *State) declareCommandPaletteCheckbox(c ui.C, id gfx.ID, label, hint string, checked bool) {
 	pal := state.pal
+	checked := state.commands.shown
+	label := state.messages.Tools.CommandsBarShow
 	hovered := false
-	if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == id {
+	if canvas := c.Canvas(); canvas != nil && canvas.Hovered() == hitCommandsBarToggle {
 		hovered = true
 	}
-	row := ui.Row(c).Height(26).Grow(1).PadX(8).Gap(8).Items(ui.Center).Shrink(0).Radius(radius.item)
+	row := ui.Row(c).Height(26).FillWidth().PadX(8).Gap(8).Items(ui.Center).Shrink(0).Radius(radius.item)
 	if hovered {
 		row.Background(withAlpha(pal.surfaceHot, 0.7))
 	}
-	row.HitWith(id, label, gfx.HitOptions{
+	hint := ""
+	if !checked {
+		hint = state.messages.Tools.CommandsBarHidden
+	}
+	row.HitWith(hitCommandsBarToggle, label, gfx.HitOptions{
 		Role: gfx.RoleCheckbox, Checked: checked, Hint: hint,
 	}).Children(func() {
 		side := float32(14)
@@ -413,9 +402,9 @@ func (state *State) paintCommandPaletteChrome(d *ui.DrawContext) {
 func (state *State) commandPaletteHeight() float32 {
 	if state.commandPalette.snippets {
 		height := float32(474 + 12 + 36 + 8 + 32)
-		if state.snippetSend.target != sendChosen {
+		if state.commandBarSwitchShown() {
 			height += 26 + 6
-			if state.commandBarSwitchShown() && state.commands.shown {
+			if state.commands.shown {
 				height += 26 + 6
 			}
 		}
@@ -440,7 +429,7 @@ func (state *State) declareFoldRow(c ui.C, entry commandPaletteEntry, visible in
 	if entry.expanded {
 		glyph = iconChevronDown
 	}
-	row.HitOutset(2, 0, 2, 0).HitWith(hitCommandPaletteItems.At(visible), entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Expanded: entry.expanded, Hint: state.messages.Tools.SnippetPickerReorder}).Children(func() {
+	row.HitOutset(2, 0, 2, 0).HitWith(hitCommandPaletteItems.At(visible), entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Expanded: entry.expanded}).Children(func() {
 		ui.Icon(c, lucideIcons[glyph]).Size(14, 14).Color(color).Shrink(0)
 		ui.Text(c, entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(color).Ellipsis().Grow(1)
 		if entry.detail != "" {

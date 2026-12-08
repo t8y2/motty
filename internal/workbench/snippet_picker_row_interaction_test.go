@@ -1,10 +1,6 @@
 package workbench
 
-import (
-	"testing"
-
-	"github.com/vivaui/viva/gfx"
-)
+import "testing"
 
 func TestSnippetPickerWholeRowClickStillSendsCommand(t *testing.T) {
 	world, options := newSharingWorld(t)
@@ -39,7 +35,7 @@ func TestSnippetPickerWholeGroupRowClickStillExpands(t *testing.T) {
 	}
 }
 
-func TestSnippetPickerShortcutAlwaysShowsGroupingAcrossPages(t *testing.T) {
+func TestSnippetPickerShortcutPreservesTargetAcrossPages(t *testing.T) {
 	for _, page := range []struct {
 		name    string
 		section uint8
@@ -47,29 +43,13 @@ func TestSnippetPickerShortcutAlwaysShowsGroupingAcrossPages(t *testing.T) {
 		{"terminal", sectionTerminal}, {"settings", sectionSettings}, {"snippets", sectionSnippets},
 	} {
 		t.Run(page.name, func(t *testing.T) {
-			options := testOptions(t)
-			state := newTestState(t, options)
+			state := newTestState(t, testOptions(t))
 			addTestSnippets(state, snippet{Name: "First", Command: "one", Group: "Ops"})
 			state.activeSection = page.section
 			state.snippetSend.target = sendChosen
 			result := pressChord(state, state.shortcuts.chords.Chord(shortcutSnippetPicker))
-			if !result.Handled || state.snippetSend.target != sendCurrent {
-				t.Fatal("shortcut did not reopen the snippets view")
-			}
-			view := openPickerView(t, state, 1)
-			group := dualHit(t, view, hitSnippetPickerGrouped)
-			if err := view.Click(group.X+group.Width/2, group.Y+group.Height/2); err != nil {
-				t.Fatal(err)
-			}
-			if state.snippets.pickerGrouped || !sameShape(pickerShape(state), []string{"First"}) {
-				t.Fatal("group toggle did not show flat commands")
-			}
-			restored := newTestState(t, options)
-			if restored.snippets.pickerGrouped {
-				t.Fatal("grouping choice was not persisted")
-			}
-			if hit, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSnippetPickerGrouped); !ok || hit.Role != gfx.RoleCheckbox {
-				t.Fatal("grouping checkbox disappeared")
+			if !result.Handled || state.snippetSend.target != sendChosen || state.commandPalette.usesSnippetTree() {
+				t.Fatal("shortcut changed the chosen send target")
 			}
 		})
 	}

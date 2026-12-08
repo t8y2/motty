@@ -1025,6 +1025,13 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 			}
 		})
 	})
+	// 编辑器声明字段后自行接收焦点，不占用终端的全局焦点请求。
+	if inline.focusName {
+		if state.modal == modalNone {
+			c.Canvas().RequestFocusOnce(hitSnippetInlineName)
+		}
+		inline.focusName = false
+	}
 }
 
 func (state *State) paintSnippetInlineFields(canvas *gfx.Canvas) {
@@ -1122,7 +1129,7 @@ func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	form.treeDrawer = false
 	state.initInlineGroupPicker(inline.loadedSnap.Group)
 	state.refreshInlineMeta(inline.loadedSnap)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 // focusInlineSnippet switches to the Snippets page and focuses the inline
@@ -1146,7 +1153,7 @@ func (state *State) focusInlineSnippet(index int) {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(true)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 func (state *State) snippetTreeRowForTarget(id gfx.ID) int {

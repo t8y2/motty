@@ -72,11 +72,11 @@ func TestSnippetPickerGroupMenuCreatesVisibleEmptyChild(t *testing.T) {
 	state := newTestState(t, options)
 	addTestSnippets(state, snippet{Name: "First", Command: "one", Group: "Ops"})
 	clickPickerGroupAction(t, state, "Ops", hitSnippetFolderMenuNewChild)
-	if state.modal != modalSnippetGroupRename || state.snippetGroups.editor.String() != "Ops/" {
+	if state.modal != modalSnippetGroupRename || state.snippetGroups.parent != "Ops" || state.snippetGroups.editor.String() != "" {
 		t.Fatal("child group dialog did not use the parent path")
 	}
 	state.snippetGroups.editor = text.Editor{}
-	state.snippetGroups.editor.Insert("Ops/Empty")
+	state.snippetGroups.editor.Insert("Empty")
 	state.Click(hitSnippetGroupRenameSubmit)
 	if state.modal != modalCommandPalette || !sameShape(pickerShape(state), []string{"#Ops", "#Empty", "First"}) {
 		t.Fatalf("new child not visible: %v", pickerShape(state))

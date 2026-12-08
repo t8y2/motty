@@ -119,13 +119,12 @@ type snippetsUI struct {
 
 	// The page's group state: the groups there are, how many snippets each
 	// names, and the list indices visible under the active filter/search.
-	customGroups  []string
-	groups        []string
-	groupCounts   map[string]int
-	hasUngrouped  bool
-	visible       []int
-	filter        snippetFilter
-	pickerGrouped bool
+	customGroups []string
+	groups       []string
+	groupCounts  map[string]int
+	hasUngrouped bool
+	visible      []int
+	filter       snippetFilter
 
 	// The page: the selected snippet and the count under the tree.
 	selected  int
@@ -238,6 +237,7 @@ type snippetInlineEditor struct {
 	saveTimer      *time.Timer
 	saveDelay      time.Duration
 	saveSeq        uint64
+	focusName      bool
 	lastFocus      gfx.ID
 }
 
@@ -390,8 +390,12 @@ func (state *State) clickSnippetDeleteDialog(id gfx.ID) {
 	case hitSnippetDeleteConfirm:
 		index := state.snippets.deleting - 1
 		state.snippets.deleting = 0
-		state.deleteSnippet(index)
+		returnToPicker := state.commandPalette.returnToPicker
 		state.closeModal()
+		state.deleteSnippet(index)
+		if returnToPicker {
+			state.rebuildCommandPalette()
+		}
 	}
 }
 

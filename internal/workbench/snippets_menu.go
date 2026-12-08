@@ -102,7 +102,7 @@ func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 	if state.snippetMenu.fromPicker {
 		neighbor = state.snippetPickerNeighbor
 	}
-	if moves && (!state.snippetMenu.fromPicker || state.snippets.pickerGrouped) {
+	if moves {
 		rows.separate()
 		if !state.snippetMenu.fromPicker {
 			rows.add(components.ContextMenuItem{ID: hitSnippetMenuMoveGroup, Label: m.SnippetMoveToGroup, Icon: icon(iconFolderOpen)})

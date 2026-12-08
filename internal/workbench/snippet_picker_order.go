@@ -12,7 +12,7 @@ func (state *State) snippetPickerNeighbor(source, direction int) int {
 			break
 		}
 	}
-	if row < 0 || !state.snippets.pickerGrouped || state.snippetSend.target == sendChosen {
+	if row < 0 || state.snippetSend.target == sendChosen {
 		return -1
 	}
 	for at := row + direction; at >= 0 && at < len(palette.visible); at += direction {
@@ -60,7 +60,7 @@ func (state *State) moveSnippetPicker(source, direction int) bool {
 
 func (state *State) snippetPickerOrderKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	palette := &state.commandPalette
-	if !palette.snippets || !state.snippets.pickerGrouped || event.Release || event.Modifiers != gfx.ModifierAlt ||
+	if !palette.snippets || event.Release || event.Modifiers != gfx.ModifierAlt ||
 		(event.Key != gfx.KeyUp && event.Key != gfx.KeyDown) || state.snippetSend.target == sendChosen {
 		return gfx.EventResult{}, false
 	}

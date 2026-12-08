@@ -22,14 +22,8 @@ func (state *State) openSnippetPicker() {
 	palette.filtered = false
 	palette.expandedGroups = palette.expandedGroups[:0]
 	state.snippetSend.input = text.Editor{}
-	// 重新打开时显示命令列表，避免沿用上次的会话选择界面。
-	if state.snippetSend.target == sendChosen {
-		state.snippetSend.target = sendCurrent
-	}
 	state.rebuildCommandPalette()
 }
-
-var hitSnippetPickerGrouped = tree.ID(snippetsHits, "picker-grouped")
 
 // openSnippetPickerAt opens the snippet picker on the snippet at index, with its
 // group open and its row selected. The completion list uses it for a quick
@@ -123,7 +117,7 @@ func (state *State) foldSnippetGroup(key string, expand bool) {
 // like the palette's own snippet entries do. With none saved, the one row leads
 // to the Snippets page where one is added.
 func (state *State) rebuildSnippetPicker() {
-	state.commandPalette.treeMode = state.snippets.pickerGrouped && state.snippetSend.target != sendChosen
+	state.commandPalette.treeMode = state.snippetSend.target != sendChosen
 	if state.snippetSend.target == sendChosen {
 		state.rebuildSendTargetPicker()
 		return
@@ -151,7 +145,7 @@ func (state *State) rebuildSnippetPicker() {
 		folded = !last.expanded
 	}
 	form := &state.snippets
-	if !form.pickerGrouped || len(form.groups) == 0 {
+	if len(form.groups) == 0 {
 		for index := range form.list {
 			add(index, 0)
 		}
