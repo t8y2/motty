@@ -27,8 +27,8 @@ func TestHideAppNavigationSettingIsAboveTheSidebarPages(t *testing.T) {
 		if err := driver.Click(toggle.X+toggle.Width/2, toggle.Y+toggle.Height/2); err != nil {
 			t.Fatal(err)
 		}
-		if !state.snapshot().HideAppNavigation || state.hiddenNav != before || state.modal != modalSidebarSettings {
-			t.Fatal("the switch changed something other than the saved rail visibility")
+		if !state.snapshot().HideAppNavigation || !state.appNavigationButtonShown() || state.hiddenNav != before || state.modal != modalSidebarSettings {
+			t.Fatal("hiding the sidebar must keep navigation reachable and preserve the page choices")
 		}
 	}
 }
@@ -43,11 +43,32 @@ func TestAppNavigationIsOptInAndReachableOnTheHostsPage(t *testing.T) {
 		{Key: "settings", Enabled: true},
 		{Key: "local-terminal", Enabled: false},
 	}}})
-	for _, width := range []float32{520, 1100} {
+	if !state.appNavigationButtonShown() || state.navigationRailShown() {
+		t.Fatal("an older hidden-sidebar preference lost its navigation button")
+	}
+	state.openToolbarSettings(toolbarWindow)
+	editor := paneDriver(t, state, gfx.Size{Width: 1200, Height: 1000})
+	toggle := hitOf(t, editor, hitToolbarToggles.At(toolbarEntryIndex(toolbarWindow, "app-navigation"))).Bounds
+	if err := editor.Click(toggle.X+toggle.Width/2, toggle.Y+toggle.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	saved := state.snapshot()
+	state.restoreSettings(saved)
+	if state.appNavigationButtonShown() {
+		t.Fatal("restoring an explicitly hidden navigation button enabled it again")
+	}
+	if err := editor.Click(toggle.X+toggle.Width/2, toggle.Y+toggle.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if !state.appNavigationButtonShown() || state.navigationRailShown() {
+		t.Fatal("clicking the navigation switch should enable the button and keep the sidebar hidden")
+	}
+	state.closeModal()
+	for _, width := range []float32{1100, 1400} {
 		canvas, _ := paintAt(state, gfx.Size{Width: width, Height: 760})
 		nav, shown := hitByID(canvas, hitAppNavigation)
 		settings, ready := hitByID(canvas, hitWindowSettings)
-		if !shown || !ready || nav.Bounds.X < settings.Bounds.Right() || nav.Bounds.Right() > width {
+		if !shown || !ready || nav.Bounds.Right() > settings.Bounds.X || settings.Bounds.Right() > width {
 			t.Fatalf("navigation and settings must fit at width %v, navigation=%+v settings=%+v", width, nav.Bounds, settings.Bounds)
 		}
 		if _, shown := hitByID(canvas, hitWindowLocalTerminal); shown {
@@ -75,7 +96,9 @@ func TestAppNavigationIsOptInAndReachableOnTheHostsPage(t *testing.T) {
 
 func TestAppNavigationMenuDoesNotResizeOrCloseRDP(t *testing.T) {
 	state, session, server, _, screen := followState(t, 1, true, panelWide)
-	state.appNavigation.hide = true
+	state.openToolbarSettings(toolbarWindow)
+	state.clickToolbarSettings(hitToolbarToggles.At(toolbarEntryIndex(toolbarWindow, "app-navigation")))
+	state.closeModal()
 	screen.paint(panelWide, 0)
 	conn := session.conn
 	driver := paneDriver(t, state, panelWide)
@@ -98,6 +121,9 @@ func TestAppNavigationMenuDoesNotResizeOrCloseRDP(t *testing.T) {
 func TestHiddenAppNavigationKeepsVerticalSessionTabs(t *testing.T) {
 	state, _ := panelState(t, nil)
 	state.appNavigation.hide = true
+	state.openToolbarSettings(toolbarWindow)
+	state.clickToolbarSettings(hitToolbarToggles.At(toolbarEntryIndex(toolbarWindow, "app-navigation")))
+	state.closeModal()
 	state.tabOrientation = tabsVertical
 	state.Click(hitHome)
 	canvas, _ := paintAt(state, panelWide)
@@ -106,5 +132,60 @@ func TestHiddenAppNavigationKeepsVerticalSessionTabs(t *testing.T) {
 	}
 	if _, ok := hitByID(canvas, hitAppNavigation); !ok {
 		t.Fatal("application pages are unreachable when the session tabs are vertical")
+	}
+}
+
+func TestAppNavigationToolbarPlacementAndHidingAreIndependentOfSidebar(t *testing.T) {
+	state, _, _, _ := openTestSFTP(t)
+	state.openToolbarSettings(toolbarWindow)
+	state.clickToolbarSettings(hitToolbarToggles.At(toolbarEntryIndex(toolbarWindow, "app-navigation")))
+	state.closeModal()
+	view := openToolbarSchemeView(t, state)
+	var buffer [maxBarTools]barTool
+	tools := state.toolbarDockTools(toolbarDockTop, &buffer)
+	if tools[len(tools)-2].id != hitAppNavigation || tools[len(tools)-1].id != hitWindowSettings {
+		t.Fatal("navigation and settings must follow the file tools at the right end")
+	}
+	rightClickToolbarTool(t, view, hitAppNavigation)
+	if err := view.ClickLabel(state.messages.Toolbars.MoveBottomRight); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.toolbarDockZoneFor(toolbarWindow, "app-navigation"); got != toolbarDockBottomRight {
+		t.Fatalf("navigation moved to %v", got)
+	}
+	rightClickToolbarTool(t, view, hitAppNavigation)
+	if err := view.ClickLabel(state.messages.Toolbars.Hide); err != nil {
+		t.Fatal(err)
+	}
+	if state.appNavigationButtonShown() || state.appNavigation.hide {
+		t.Fatal("hiding the moved button changed the sidebar preference or left the button visible")
+	}
+}
+
+func TestHidingNavigationButtonRestoresSavedSidebarVisibility(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		state := newTestState(t, freshOptions(t))
+		state.Click(hitHome)
+		state.appNavigation.hide = hidden
+		toggle := hitToolbarToggles.At(toolbarEntryIndex(toolbarWindow, "app-navigation"))
+		state.openToolbarSettings(toolbarWindow)
+		state.clickToolbarSettings(toggle)
+		state.closeModal()
+		state.Click(hitAppNavigation)
+		if state.appNavigationPagesHidden() == hidden {
+			t.Fatalf("button did not toggle the sidebar from hidden=%v", hidden)
+		}
+
+		state.toolbarDock.menuTool = hitAppNavigation
+		state.chooseToolbarDockMenu(hitToolbarDockHide)
+		if state.appNavigationPagesHidden() != hidden {
+			t.Fatalf("hiding the button did not restore hidden=%v", hidden)
+		}
+		state.openToolbarSettings(toolbarWindow)
+		state.clickToolbarSettings(toggle)
+		state.closeModal()
+		if state.appNavigationPagesHidden() != hidden {
+			t.Fatalf("enabling the button revived the previous temporary toggle, hidden=%v", hidden)
+		}
 	}
 }

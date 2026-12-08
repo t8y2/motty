@@ -7,7 +7,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -577,7 +576,7 @@ func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, sessi
 			X: body.X + (body.Width-spinnerSize)/2, Y: body.Y + (body.Height-spinnerSize)/2,
 			Width: spinnerSize, Height: spinnerSize,
 		}
-		components.PaintSpinner(canvas, state.Theme(), spinner, components.SpinnerPhase(canvas.Now()/(125*time.Millisecond)))
+		paintBusySpinner(canvas, state.Theme(), spinner)
 		label := state.messages.SFTPLoading
 		if reading {
 			label = state.messages.Tools.FilesSearchSearching

@@ -60,6 +60,7 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if w.closed {
 		return
 	}
+	defer canvas.SetReduceMotion(w.owner.beginInterfacePaint(canvas))
 	w.syncWindow()
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
 	w.windowPage().Paint(canvas, size)
