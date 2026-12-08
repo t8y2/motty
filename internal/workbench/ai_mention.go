@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -20,8 +19,6 @@ import (
 
 const (
 	maxMentionSuggestions = 5
-	// maxMentions bounds how many sessions one message can pull in.
-	maxMentions = 6
 	// defaultMentionLines is how much of a mentioned session is sent when the
 	// user has turned off the automatic context, which is about the active tab.
 	defaultMentionLines = 60
@@ -107,7 +104,7 @@ func findMentions(message string, names []mentionName) []uint32 {
 			for _, id := range found {
 				already = already || id == candidate.session
 			}
-			if !already && len(found) < maxMentions {
+			if !already {
 				found = append(found, candidate.session)
 			}
 			break
@@ -117,20 +114,10 @@ func findMentions(message string, names []mentionName) []uint32 {
 	return found
 }
 
-// aiMentionContext is the terminal text of the sessions a message names, except
-// the one aiContext already sent.
-func (state *State) aiMentionContext(message string, skip uint32) string {
-	var scratch [8]mentionName
-	ids := state.aiSelectedIDs()
-	if len(ids) > 0 {
-		ids = ids[1:] // the default's own text is aiContext's
-	}
-	for _, id := range findMentions(message, state.mentionNames(scratch[:0])) {
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
+// aiMentionContext is the terminal text of this request's captured references,
+// except the one aiContext already sent. Context and tools share the same set.
+func (state *State) aiMentionContext(references []gate.SessionInfo, skip uint32) string {
+	if len(references) == 0 {
 		return ""
 	}
 	lines := state.ai.settings.contextLines
@@ -138,9 +125,9 @@ func (state *State) aiMentionContext(message string, skip uint32) string {
 		lines = defaultMentionLines
 	}
 	var b strings.Builder
-	for _, id := range ids {
-		session, ok := state.sessionByIDPointer(id)
-		if !ok || session.term == nil || id == skip {
+	for _, reference := range references {
+		session, err := state.aiSession(reference.ID)
+		if err != nil || session.term == nil || session.ID == skip {
 			continue
 		}
 		text := lastLines(session.term.screen.Text(), lines)

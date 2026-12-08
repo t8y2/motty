@@ -132,6 +132,16 @@ type KeyEvent struct {
 	Repeat bool
 }
 
+// LockKeys is which of this computer's lock keys are on. A lock key stays on
+// after it is released, so the remote system cannot follow the keys it is sent:
+// a protocol that carries the state (RDP) is told, and applies it, so that both
+// keyboards type the same case and the keypad types the same digits.
+type LockKeys struct {
+	CapsLock   bool
+	NumLock    bool
+	ScrollLock bool
+}
+
 // Info describes a connection for display.
 type Info struct {
 	// Protocol is "VNC" or "RDP".
@@ -203,6 +213,19 @@ type Session interface {
 	SetActive(active bool)
 	// Close ends the connection. It is safe to call more than once.
 	Close() error
+}
+
+// LockKeySynchronizer is a Session whose protocol tells the remote system which
+// of this computer's lock keys are on (RDP; VNC has no such message and does not
+// implement it). The remote applies what it is told, so a session is given the
+// state when it opens and again whenever the keyboard may have changed while
+// the remote could not see it: the window regaining focus after another
+// application toggled a key.
+type LockKeySynchronizer interface {
+	Session
+	// SyncLockKeys tells the remote system which of this computer's lock keys
+	// are on.
+	SyncLockKeys(keys LockKeys) error
 }
 
 // AccountSource is a Session whose server authenticated a system account and
@@ -521,6 +544,13 @@ type Options struct {
 	// happens when someone is already at the console is its decision, not the
 	// client's. VNC has no such session.
 	Console bool
+	// LockKeys is which of this computer's lock keys are on when the connection
+	// opens. A backend whose protocol carries the state (RDP) tells the remote
+	// system during the handshake, so a session that starts with Caps Lock on
+	// types capitals on both sides from the first key; a backend that has no
+	// such message (VNC) ignores it. The state is asked for again through
+	// LockKeySynchronizer while the session runs.
+	LockKeys LockKeys
 	// StandardSecurity makes an RDP connection use Standard RDP Security only,
 	// with no TLS and no NLA, for a server that offers nothing else or whose
 	// administrator chose that layer. Its traffic is encrypted from a server key

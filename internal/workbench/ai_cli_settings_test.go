@@ -205,7 +205,7 @@ func TestCLIModelRefreshDoesNotClaimRemoteDiscovery(t *testing.T) {
 	s.reloadAI()
 	s.ai.cfg.selected = "cli"
 	s.ai.cfg.fetched = true
-	s.ai.cfg.fetchCount = 1
+	s.ai.cfg.fetchCount = 0
 	text, failed := s.aiModelsStatus()
 	if failed || text != s.messages.AISettings.CLIModelsNote {
 		t.Fatal("static default mislabeled as discovery", text)

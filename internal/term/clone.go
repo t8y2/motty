@@ -41,6 +41,7 @@ func (t *Terminal) Clone() *Terminal {
 	clone.bellFn = nil
 	clone.cwdFn = nil
 	clone.cwdReportFn = nil
+	clone.shellDirectoryFn = nil
 	clone.promptReadyFn = nil
 	clone.promptStartFn = nil
 	clone.inputEnvironmentFn = nil

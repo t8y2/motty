@@ -31,12 +31,13 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"transfers", hitTransferCenter, iconTransfer}, {"hosts", hitHostsPanel, iconDirectoryTree}, {"assistant", hitAIToggle, iconBot},
 		{"local-terminal", hitWindowLocalTerminal, iconTerminal}, {"terminal-only", hitTerminalOnlyToggle, iconSquareTerminal},
 		{"commands", hitCommandPalette, iconSearch},
-		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub}, {"settings", hitWindowSettings, iconSettings},
+		{"theme", hitTheme, iconMoon}, {"github", hitGitHub, iconGitHub},
+		{"app-navigation", hitAppNavigation, iconPanelsTopLeft}, {"settings", hitWindowSettings, iconSettings},
 	},
 	toolbarTerminal: {
 		// Latency is a status readout, not an action: it shares the Settings >
 		// Show latency switch and only its dock position and order are saved here.
-		{"latency", hitToolbarLatency, iconActivity},
+		{"latency", hitToolbarLatency, iconLatency},
 		{"notes", hitNotesPanel, iconNotebook},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
@@ -45,9 +46,10 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"save-output", hitTerminalSaveOutput, iconSave},
 		{"encoding", hitTerminalEncoding, iconTerminalEncoding},
 		{"export-log", hitConnExport, iconFileDown}, {"resources", hitRemoteStats, iconGauge},
-		{"files", hitSFTPOpen, iconFolderOpen}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
+		{"files", hitSFTPOpen, iconFolderOpen}, {"screen-mirror", hitADBMirror, iconDesktop}, {"local-proxy", hitLocalProxyOpen, iconLocalProxy},
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
-		{"remote-tools", hitProcessToolsOpen, iconProcess},
+		{"containers", hitContainerToolsOpen, iconDocker},
+		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
 		{"mux", hitMuxToggle, iconPanelsTopLeft},
 	},
@@ -64,7 +66,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 // latency readout has its own switch under Settings > Show latency, so an
 // untouched layout keeps it out of the rail instead of turning it on.
 func toolbarDefaultEnabled(group toolbarGroup, key string) bool {
-	return !(group == toolbarTerminal && key == "latency")
+	return !(group == toolbarTerminal && key == "latency" || group == toolbarWindow && key == "app-navigation")
 }
 
 var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
@@ -144,8 +146,12 @@ func (state *State) syncLatencyToolbarEntry() {
 // windowBarButtons counts the top dock's slots, including its overflow entry.
 // The tab strip gives back space as tools move to another dock.
 func (state *State) windowBarButtons() int {
-	var tools [maxBarTools]barTool
-	return min(len(state.toolbarDockTools(toolbarDockTop, &tools)), state.toolbarTopLimit())
+	dock := &state.toolbarDock
+	count := dock.topLeft.visible + dock.topRight.visible
+	if dock.topOverflow {
+		count++
+	}
+	return count
 }
 
 func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry {
@@ -154,6 +160,16 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 	}
 	result := make([]toolbarEntry, 0, len(toolbarCatalog[group]))
 	for _, entry := range entries {
+		// Migrate legacy combined "remote-tools" key into separate containers
+		// and processes entries, preserving the user's enabled preference.
+		if group == toolbarTerminal && entry.Key == "remote-tools" {
+			for _, migratedKey := range [2]string{"containers", "processes"} {
+				if !slices.ContainsFunc(result, func(other toolbarEntry) bool { return other.Key == migratedKey }) {
+					result = append(result, toolbarEntry{Key: migratedKey, Enabled: entry.Enabled})
+				}
+			}
+			continue
+		}
 		if _, ok := toolbarSpecFor(group, entry.Key); !ok {
 			continue
 		}
@@ -176,7 +192,11 @@ func normalizeToolbar(group toolbarGroup, entries []toolbarEntry) []toolbarEntry
 			continue
 		}
 		at := len(result)
-		if index > 0 {
+		if group == toolbarWindow && entry.Key == "app-navigation" {
+			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == "settings" }); found >= 0 {
+				at = found
+			}
+		} else if index > 0 {
 			previous := toolbarDefaults[group][index-1].Key
 			if found := slices.IndexFunc(result, func(other toolbarEntry) bool { return other.Key == previous }); found >= 0 {
 				at = found + 1
@@ -253,6 +273,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.SettingsAppearance
 	case hitGitHub:
 		return m.LabelGitHub
+	case hitAppNavigation:
+		return m.ShowAppNavigation
 	case hitWindowSettings:
 		return m.NavSettings
 	case hitTerminalOnlyToggle:
@@ -271,13 +293,12 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.TipStatsStart
 	case hitRemoteToolsOpen:
 		return m.Tools.RemoteMenu
+	case hitContainerToolsOpen:
+		return m.Tools.RemoteContainersMenu
 	case hitToolbarLatency:
 		return m.Tools.LatencyRow
 	case hitProcessToolsOpen:
-		// The tools panel holds containers as well as processes, and the sidebar
-		// entry names it after both: the toolbar button is the same panel, so the
-		// customization list wears the same name.
-		return m.Tools.RemoteMenu
+		return m.Tools.RemoteProcessesMenu
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:
@@ -296,6 +317,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.ConnExportLog
 	case hitSFTPOpen:
 		return m.TipFiles
+	case hitADBMirror:
+		return m.Tools.ADBMirror
 	case hitLocalProxyOpen:
 		return m.LocalProxy.Title
 	case hitSFTPDetach:

@@ -98,7 +98,12 @@ func readElevatedProfile(path string) (savedState, *configBase) {
 		return fresh, newConfigBase()
 	}
 	// A window of its own, not the first: it has no window record to name.
-	return applyWindowState(saved, nil, 2), base
+	saved = applyWindowState(saved, nil, 2)
+	// An elevated window has no notes interface and never writes the profile, so
+	// it must not load the user's notes, restore note sidebars, or watch linked
+	// note files with administrator rights.
+	saved.Notes, saved.NoteFolders, saved.NoteSidebars, saved.NoteView = nil, nil, nil, savedNoteView{}
+	return saved, base
 }
 
 // limitToElevatedTerminals turns what a restored profile asked for into what an
@@ -171,11 +176,11 @@ func (state *State) openElevatedShell(shell string) {
 }
 
 // elevatedHidesTool is the window-bar tools an elevated window leaves out: the
-// assistant, the settings (its changes would be kept nowhere), and the switch
-// to the full interface, which an elevated window does not have.
+// assistant, the settings (its changes would be kept nowhere), notes, and the
+// switch to the full interface, which an elevated window does not have.
 func elevatedHidesTool(id gfx.ID) bool {
 	switch id {
-	case hitAIToggle, hitWindowSettings, hitTerminalOnlyToggle:
+	case hitAIToggle, hitWindowSettings, hitTerminalOnlyToggle, hitNotesPanel:
 		return true
 	}
 	return false

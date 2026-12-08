@@ -553,7 +553,7 @@ func TestTerminalMouseReportingSendsCellEvents(t *testing.T) {
 	}
 	move := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerMove, Target: hit, Captured: true,
-		Modifiers: gfx.ModifierMeta, X: endX, Y: endY, Viewport: state.viewport,
+		Modifiers: gfx.ModifierAlt, X: endX, Y: endY, Viewport: state.viewport,
 	})
 	up := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
@@ -561,6 +561,60 @@ func TestTerminalMouseReportingSendsCellEvents(t *testing.T) {
 	})
 	if !move.Handled || !up.Handled || shell.typed() != "\x1b[<16;3;2M\x1b[<40;6;4M\x1b[<0;6;4m" {
 		t.Fatalf("move=%+v up=%+v input=%q", move, up, shell.typed())
+	}
+}
+
+func TestTerminalMouseReportingMapsAltAndIgnoresMeta(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?1000h\x1b[?1006h"))
+	hit := terminalTestHit(state, session)
+	x, y := cellPoint(geometry, 1, 2, state.cellWidth, state.cellHeight)
+
+	// Alt/Option sets the xterm Meta bit (+8) on clicks and wheel events.
+	altDown := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		Modifiers: gfx.ModifierAlt, X: x, Y: y, Viewport: state.viewport,
+	})
+	altUp := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		Modifiers: gfx.ModifierAlt, X: x, Y: y, Viewport: state.viewport,
+	})
+	if !altDown.Handled || !altUp.Handled || shell.typed() != "\x1b[<8;3;2M\x1b[<8;3;2m" {
+		t.Fatalf("alt click down=%+v up=%+v input=%q", altDown, altUp, shell.typed())
+	}
+
+	shell.input = shell.input[:0]
+	altWheel := state.Scroll(gfx.ScrollEvent{
+		Target: hit, Modifiers: gfx.ModifierAlt, X: x, Y: y, DeltaY: -1, Viewport: state.viewport,
+	})
+	if !altWheel.Handled || shell.typed() != "\x1b[<72;3;2M" {
+		t.Fatalf("alt wheel=%+v input=%q", altWheel, shell.typed())
+	}
+
+	// Super/Command (ModifierMeta) must not set the xterm Alt/Meta bit (+8).
+	shell.input = shell.input[:0]
+	metaDown := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		Modifiers: gfx.ModifierMeta, X: x, Y: y, Viewport: state.viewport,
+	})
+	metaUp := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		Modifiers: gfx.ModifierMeta, X: x, Y: y, Viewport: state.viewport,
+	})
+	if !metaDown.Handled || !metaUp.Handled || shell.typed() != "\x1b[<0;3;2M\x1b[<0;3;2m" {
+		t.Fatalf("meta click down=%+v up=%+v input=%q", metaDown, metaUp, shell.typed())
+	}
+
+	// Control+Alt combines both modifier bits (16 | 8 = 24).
+	shell.input = shell.input[:0]
+	ctrlAltDown := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		Modifiers: gfx.ModifierControl | gfx.ModifierAlt, X: x, Y: y, Viewport: state.viewport,
+	})
+	if !ctrlAltDown.Handled || shell.typed() != "\x1b[<24;3;2M" {
+		t.Fatalf("ctrl+alt click=%+v input=%q", ctrlAltDown, shell.typed())
 	}
 }
 
@@ -640,13 +694,9 @@ func TestTerminalMouseWheelPrecedesAlternateScroll(t *testing.T) {
 		X:         x, Y: y, DeltaX: state.cellWidth, DeltaY: -state.cellHeight,
 		Viewport: state.viewport, Target: terminalTestHit(state, session), Precise: true,
 	})
-	// The wheel keeps its xterm button codes; the primary modifier adds its bit,
-	// Control (16) on Windows and Linux, Meta (8) on macOS.
-	mod := 16
-	if keymap.Primary&gfx.ModifierMeta != 0 {
-		mod = 8
-	}
-	want := fmt.Sprintf("\x1b[<%d;8;3M\x1b[<%d;8;3M", 64+mod, 67+mod)
+	// The wheel keeps its xterm button codes. Primary is Control on Windows and
+	// Linux, and Command on macOS; neither maps to xterm's Alt modifier bit.
+	want := "\x1b[<64;8;3M\x1b[<67;8;3M"
 	if !result.Handled || result.Repaint || shell.typed() != want {
 		t.Fatalf("result=%+v input=%q, want %q", result, shell.typed(), want)
 	}

@@ -284,9 +284,12 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	protocol := "sftp"
 	if sftpclient.IsSCP(remote) {
 		protocol = "scp"
-		if args.Existing == "resume" {
-			return errors.New("SCP does not support resume; choose fail or replace explicitly")
-		}
+	}
+	if sftpclient.IsDevice(remote) {
+		protocol = "adb"
+	}
+	if sftpclient.IsSCP(remote) && args.Existing == "resume" {
+		return errors.New("SCP does not support resume; choose fail or replace explicitly")
 	}
 	// Re-check the path once the connection is up: the local tree may have
 	// changed while dialing. The result is what the worker is given, so the
@@ -367,7 +370,7 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	values := []gate.Transfer{}
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if id == "" || id == task.value.ID {
+		if (id == "" || id == task.value.ID) && b.readableHostHistory(task.value.Session) {
 			task.updateLocked()
 			value := task.value
 			if value.CancelRequested && task.workingLocked() {
@@ -394,7 +397,7 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.value.ID != id {
+		if task.value.ID != id || !b.readableHostHistory(task.value.Session) {
 			task.mu.Unlock()
 			continue
 		}

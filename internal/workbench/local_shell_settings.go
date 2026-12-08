@@ -299,7 +299,7 @@ func (state *State) paintShellEye(canvas *gfx.Canvas, id gfx.ID, slot gfx.Rect) 
 }
 
 func (state *State) clickLocalShell(id gfx.ID) bool {
-	if !localShellSettingVisible() || state.settingsCategory != settingsTerminal || state.settingsSearching() {
+	if !localShellSettingVisible() || state.settingsCategory != settingsTerminal {
 		return false
 	}
 	state.adoptWSLDistros()

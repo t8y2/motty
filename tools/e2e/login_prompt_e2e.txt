@@ -1,0 +1,63 @@
+# End to end: a host's login command prompt makes each line wait for the
+# device's prompt, past a pause in the middle of a banner. Against the loopback
+# SSH fixture serving its device CLI, whose `connect asa` attaches to a second
+# CLI that pauses with text on the cursor line and drops what is typed while it
+# attaches, and whose `enable` there asks "Password:" and accepts "enablepw".
+#
+#   cd tools/e2esshd && go build -o /tmp/e2esshd . && cd ../..
+#   E2E_DEVICE_CLI=1 /tmp/e2esshd 2318 > /tmp/login-prompt-e2e.log 2>&1 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/login_prompt_e2e.txt
+#
+# What to look for: PRIVILEGED_15 under the asa# prompt with nobody typing, and
+# in the fixture log no "dropped typeahead" line. Without the prompt the same
+# login command types enable into the attach banner, the fixture drops it, and
+# show privilege is refused outside the privileged mode.
+#
+# Wait with waitfor, not settle: settle does not run the frames the login
+# command asks for while the output is quiet.
+# lang: zh-CN
+
+click "主机"
+settle 300
+click "新建主机"
+settle 500
+click id:shell/dialog-label
+type ASA 防火墙
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-password
+type secret
+click id:shell/dialog-port
+key backspace
+key backspace
+type 2318
+click "高级"
+settle 400
+scroll 700 600 0 400
+settle 200
+click "textfield:登录后命令"
+type connect asa
+key enter
+type enable
+key enter
+type show privilege
+click "textfield:登录后命令等待提示符"
+type [>#]\s*$
+click "textfield:登录后命令密码"
+type enablepw
+shot /tmp/login-prompt-form.png
+click "添加主机"
+settle 500
+dblclick 700 159
+waitfor "信任并保存" 8000
+click "信任并保存"
+waitfor "PRIVILEGED_15" 20000
+settle 300
+shot /tmp/login-prompt-e2e.png
+expect text "asa#"
+expect no-text "已保存的密码"
+expect no-text "Invalid password"
+expect no-text "中止"

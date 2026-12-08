@@ -56,9 +56,10 @@ type applicationProtection struct {
 	generation         uint64
 	method             systemauth.VerificationMethod
 	supportChecked     bool
-	// systemAuto records that the current lock already started the enrolled
-	// system verification on its own, so a prompt the user dismissed does not
-	// reopen on the next paint.
+	// systemAuto records that the locked windows already started the enrolled
+	// system verification on their own since the user last gave one of them
+	// their attention, so a prompt the user dismissed does not reopen on the
+	// next paint.
 	systemAuto bool
 	results    chan func()
 }

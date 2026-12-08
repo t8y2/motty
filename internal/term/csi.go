@@ -332,17 +332,18 @@ func (t *Terminal) eraseDisplay(mode int) {
 		}
 		t.eraseRange(lines[t.cy], 0, t.cx+1)
 	case 2:
-		// A full-screen program on the main screen clears the screen before it
-		// draws over it (top does this on startup). The desktop terminals users
-		// compare against — Windows Terminal, VTE, Terminal.app and iTerm2 — move
-		// the rows they wipe into the scrollback first, so the content before the
-		// program is still there with the wheel. xterm erases in place; following
-		// it would leave a session that ran top with no scrollback to go back to.
-		if !t.onAlt {
+		// Preserve the content before the first clear of a main-screen program,
+		// but keep subsequent clears from treating every dynamic-refresh frame
+		// as new scrollback. OSC 133 C starts a new command and resets the state
+		// so a later clear command or full-screen program gets another history copy.
+		if !t.onAlt && !t.mainScreenCleared {
 			t.pushScreenToHistory()
 		}
 		for _, l := range lines {
 			t.eraseLine2(l)
+		}
+		if !t.onAlt {
+			t.mainScreenCleared = true
 		}
 		if !t.onAlt && t.screenClearedFn != nil {
 			t.screenClearedFn()
@@ -474,6 +475,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.mainScreenCleared = false
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
 	t.inputStartSet = false
 	t.view = 0
@@ -497,6 +499,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 	if !t.onAlt {
 		return
 	}
+	t.mainScreenCleared = false
 	if clearScreen {
 		if t.images != nil {
 			for _, line := range t.alt.lines {

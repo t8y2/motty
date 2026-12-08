@@ -104,8 +104,8 @@ func (state *State) widestTabMenuRow(canvas *gfx.Canvas) float32 {
 	items := []components.ContextMenuItem{
 		{Label: m.MenuRenameTab, Icon: lucideIcons[iconPencil]},
 		{Label: m.MenuLockTab, Icon: lucideIcons[iconLock]},
-		{Label: m.MenuDuplicateTab, Icon: lucideIcons[iconCopy]},
-		{Label: m.MenuDuplicateTerminal, Icon: lucideIcons[iconCopy]},
+		{Label: state.duplicateTabLabel(), Icon: lucideIcons[iconCopy]},
+		{Label: state.duplicateTerminalLabel(), Icon: lucideIcons[iconCopy]},
 		{Label: m.EditHostTitle, Icon: lucideIcons[iconPencil]},
 		{Label: m.MenuMoveTabToNewWindow, Icon: lucideIcons[iconExternal]},
 		{Label: m.CopyAddressAndPort, Icon: lucideIcons[iconCopy]},

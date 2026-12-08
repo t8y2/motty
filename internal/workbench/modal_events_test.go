@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/autofill"
@@ -553,4 +555,77 @@ func TestHostKeyDialogEnterAcceptsFirstConnectionAndRejectsChangedKey(t *testing
 			t.Fatalf("Enter on changed host-key prompt: modal=%d trusted=%v rejected=%d, want rejected=1", state.modal, fake.trusted, fake.rejected)
 		}
 	})
+}
+
+// The masked SSH password field should show a caret before any typing and
+// immediately on refocus, including when its previous blink phase was dark.
+func TestSSHPasswordDialogShowsTheCaretOnFocus(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	fake := connect(t, state, world)
+	fake.set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Questions = []sshconn.Question{
+			{Text: "Password: ", Secret: true},
+			{Text: "Verification code: ", Secret: true},
+		}
+	})
+	state.Wake()
+	if state.modal != modalPassword {
+		t.Fatalf("modal = %d, want password prompt", state.modal)
+	}
+	driver := modalEventDriver(t, state)
+	// Let the modal's opening fade finish inside the caret's first lit phase.
+	if err := driver.Advance(200 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	hasCaret := func() bool {
+		snapshot := driver.Snapshot()
+		var bounds gfx.Rect
+		for _, hit := range snapshot.Hits {
+			if hit.ID == hitPasswordField && hit.Role == gfx.RoleTextField && !hit.IsLabel {
+				bounds = hit.Bounds
+				break
+			}
+		}
+		if bounds.Width == 0 {
+			t.Fatal("password input not found in the painted dialog")
+		}
+		for _, primitive := range snapshot.Primitives {
+			r := primitive.Bounds
+			if r.Width == 1 && r.Height >= 10 &&
+				r.X > bounds.X && r.X < bounds.X+bounds.Width &&
+				r.Y > bounds.Y && r.Y+r.Height < bounds.Y+bounds.Height {
+				return true
+			}
+		}
+		return false
+	}
+	if got := driver.Snapshot().Focused; got != hitPasswordField {
+		t.Fatalf("password prompt focused %v, want password field %v", got, hitPasswordField)
+	}
+	if !hasCaret() {
+		t.Fatal("the initially focused password field did not paint a caret")
+	}
+	if err := driver.Advance(400 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if hasCaret() {
+		t.Fatal("the password caret did not blink off")
+	}
+	clickPaintedHit(t, driver, hitPasswordField)
+	if !hasCaret() {
+		t.Fatal("clicking the already-focused password field did not restart its caret")
+	}
+	if err := driver.Advance(components.CaretBlinkHalf + time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	clickPaintedHit(t, driver, hitPasswordFields.At(2))
+	if hasCaret() {
+		t.Fatal("the unfocused password field painted a caret")
+	}
+	clickPaintedHit(t, driver, hitPasswordField)
+	if driver.Snapshot().Focused != hitPasswordField || !hasCaret() {
+		t.Fatal("refocusing the password field left the caret in its previous dark phase")
+	}
 }

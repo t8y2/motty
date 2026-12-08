@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/vivaui/viva/gfx"
-	"motty/internal/completion"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -17,13 +16,12 @@ import (
 
 // Group is the windows of a process.
 type Group struct {
-	protection       *applicationProtection
-	mu               sync.Mutex
-	members          []*State
-	completionStores map[string]*completion.CatalogStore
-	historyClears    map[string]*historyClearJob
-	shareOnce        sync.Once
-	shares           *localProxyManager
+	protection    *applicationProtection
+	mu            sync.Mutex
+	members       []*State
+	historyClears map[string]*historyClearJob
+	shareOnce     sync.Once
+	shares        *localProxyManager
 	// remoteClip is the server files the user copied, from any window. The
 	// system clipboard cannot name a server path, so the process keeps them.
 	remoteClip sftpClipboard
@@ -446,7 +444,7 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	dockInto := state.deck.ActiveWorkspace()
 	docking := drop.kind == dropDock && dockInto != 0
-	if docking && len(state.deck.Panes(dockInto, nil))+len(payload.dto.Panes) > layoutcore.MaxPanes {
+	if docking && len(state.deck.Panes(dockInto, nil))+len(payload.dto.Panes) > state.workspacePanes() {
 		return false
 	}
 	// The sessions get this window's identifiers.

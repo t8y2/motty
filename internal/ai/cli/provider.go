@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/mcp"
@@ -90,6 +91,28 @@ func resolve(kind, path string) (command, error) {
 				}
 			}
 		}
+		if kind == store.KindClaudeCLI {
+			shim, e := os.ReadFile(resolved)
+			if e != nil {
+				return command{}, fmt.Errorf("cli: read_launcher: %w", e)
+			}
+			normalized := strings.ToLower(strings.ReplaceAll(string(shim), "/", `\`))
+			if strings.Contains(normalized, `claude-code\bin\claude.exe`) {
+				exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+				st, statErr := os.Stat(exe)
+				if statErr != nil {
+					if !errors.Is(statErr, os.ErrNotExist) {
+						return command{}, fmt.Errorf("cli: stat_launcher: %w", statErr)
+					}
+					return command{}, errors.New("cli: unsupported_launcher")
+				}
+				if st.IsDir() {
+					return command{}, errors.New("cli: unsupported_launcher")
+				}
+				c.program = exe
+				return c, nil
+			}
+		}
 		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js")}
 		entry := filepath.Join(dir, "node_modules", packages[kind])
 		if packages[kind] == "" {
@@ -143,29 +166,24 @@ func (p *provider) Stream(context.Context, llm.Request) (<-chan llm.Event, error
 	return nil, errors.New("cli: native_session_required")
 }
 
-// Models checks CLI compatibility and, for Codex, starts app-server to query
-// its model catalog. The discovery phase has a 15-second timeout after the
-// compatibility checks. Call Models off the UI thread.
+// Models checks CLI compatibility and queries its metadata catalog. Discovery
+// takes at most 30 seconds after compatibility checks (15 seconds for the Codex
+// app-server exchange). Call Models off the UI thread.
 func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	c, err := resolve(p.kind, p.path)
 	if err != nil {
 		return nil, err
 	}
+	dir, err := os.MkdirTemp("", "motty-cli-model-probe-")
+	if err != nil {
+		return nil, errors.New("cli: runtime_directory_failed")
+	}
+	defer os.RemoveAll(dir)
+	c.dir = dir
 	if err = probe(ctx, p.kind, &c); err != nil {
 		return nil, err
 	}
-	models := []llm.ModelInfo{{ID: "default"}}
-	switch p.kind {
-	case store.KindCodexCLI:
-		catalog, err := codexModels(ctx, c)
-		return append(models, catalog...), err
-	case store.KindOpenCodeCLI:
-		if c.flavor == openCodeV2 {
-			catalog, err := openCodeModels(ctx, c)
-			return append(models, catalog...), err
-		}
-	}
-	return models, nil
+	return discoverModels(ctx, p.kind, c)
 }
 
 // RunSession executes a request with Motty-scoped tools.

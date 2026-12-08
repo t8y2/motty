@@ -50,13 +50,14 @@ func (worker *Worker) proceed(generation, id uint64) bool {
 }
 
 type scpDownloader struct {
-	worker     *Worker
-	next       request
-	generation uint64
-	files      int
-	bytes      int64
-	details    *TransferFiles
-	activeFile int // -1 between files
+	worker      *Worker
+	next        request
+	generation  uint64
+	files       int
+	bytes       int64
+	details     *TransferFiles
+	activeFile  int // -1 between files
+	directories []directoryMode
 }
 
 func (worker *Worker) scpDownload(remote *scpRemote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
@@ -64,6 +65,11 @@ func (worker *Worker) scpDownload(remote *scpRemote, next request, generation ui
 	stats, err := remote.client.Download(next.remote, next.recursive, downloader)
 	if downloader.activeFile >= 0 {
 		err = worker.finishTransferFile(generation, next.id, downloader.details, downloader.activeFile, err)
+	}
+	if err == nil {
+		// The tree is local now, so its folders take the source mode last: a
+		// read-only source folder would otherwise keep the download out of itself.
+		applyLocalDirectoryModes(downloader.directories)
 	}
 	return stats.Files, stats.Bytes, 0, err
 }
@@ -74,13 +80,31 @@ func (d *scpDownloader) Dir(relative string, mode fs.FileMode, _ time.Time) erro
 	}
 	if relative == "." {
 		d.details = d.worker.beginTransferFiles(d.next.id, nil)
-		return ensureLocalRoot(d.next.local, d.next.policy)
+		existing, info, err := ensureLocalRoot(d.next.local, d.next.policy)
+		if err != nil {
+			return err
+		}
+		rootMode := mode
+		if existing {
+			rootMode = info.Mode()
+		}
+		d.directories = append(d.directories, directoryMode{path: d.next.local, mode: rootMode})
+		return nil
 	}
 	local, err := joinLocalWithin(d.next.local, d.worker.localRelative(relative))
 	if err != nil {
 		return err
 	}
-	return ensureLocalDirectory(local, mode)
+	existing, info, err := ensureLocalDirectory(local, mode)
+	if err != nil {
+		return err
+	}
+	finalMode := mode
+	if existing {
+		finalMode = info.Mode()
+	}
+	d.directories = append(d.directories, directoryMode{path: local, mode: finalMode})
+	return nil
 }
 
 func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Time, size int64) (scpclient.FileWriter, error) {
@@ -115,6 +139,11 @@ func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Tim
 		}
 	}
 	file := &scpLocalFile{d: d, final: local, mode: mode, modTime: modTime, size: size}
+	if finalExists {
+		// A file that is already here keeps its permissions; only a new one
+		// takes the remote source's.
+		file.mode = finalInfo.Mode()
+	}
 	if skip {
 		file.skipped = true
 		return file, nil
@@ -239,6 +268,18 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 	if name == "/" || name == "." {
 		return 0, 0, 0, fmt.Errorf("scp: cannot upload to %s", next.remote)
 	}
+	// The remote scp sink applies the mode carried in each record when -p is
+	// on, so an existing file or folder would take the source's. Record what
+	// the destination had and put it back once the records have gone out;
+	// entries the upload creates keep the source mode. A local source without
+	// Unix bits uploads without -p instead, which leaves existing modes and new
+	// entries to the sink's own defaults.
+	sourceModes := localPermissionBits()
+	type existingMode struct {
+		path string
+		mode os.FileMode
+	}
+	var restoreModes []existingMode
 	if existing, statErr := remote.Lstat(target); statErr == nil {
 		switch {
 		case existing.Mode()&os.ModeSymlink != 0:
@@ -251,9 +292,20 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 			worker.setProgress(next.id, totalFiles, totalBytes, totalBytes)
 			return totalFiles, totalBytes, totalBytes, nil
 		}
+		if sourceModes {
+			restoreModes = append(restoreModes, existingMode{target, existing.Mode()})
+		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return 0, 0, 0, statErr
 	}
+	defer func() {
+		// Deepest first, so restoring a folder that cannot be searched does
+		// not keep its children from being restored too.
+		for index := len(restoreModes) - 1; index >= 0; index-- {
+			entry := restoreModes[index]
+			_ = remote.Chmod(entry.path, entry.mode.Perm())
+		}
+	}()
 	reader := func(file io.Reader) io.Reader {
 		return &cancelReader{worker: worker, reader: file, generation: generation, id: next.id, onRead: func(count int) {
 			bytes += int64(count)
@@ -264,7 +316,11 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 	// with ln once the folder is there.
 	type scpLink struct{ remote, target string }
 	var links []scpLink
-	err = remote.client.Upload(parent, info.IsDir(), func(sender *scpclient.Sender) error {
+	upload := remote.client.Upload
+	if !sourceModes {
+		upload = remote.client.UploadWithoutAttributes
+	}
+	err = upload(parent, info.IsDir(), func(sender *scpclient.Sender) error {
 		var sendFile func(local, name string, info os.FileInfo) error
 		sendFile = func(local, name string, info os.FileInfo) error {
 			if !worker.proceed(generation, next.id) {
@@ -299,6 +355,23 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				}
 				links = append(links, scpLink{remote: destination, target: remoteTarget})
 				return nil
+			}
+			if sourceModes && local != next.local {
+				relative, err := filepath.Rel(next.local, local)
+				if err != nil {
+					return err
+				}
+				remoteRelative, err := worker.remoteRelative(filepath.ToSlash(relative))
+				if err != nil {
+					return err
+				}
+				destination, err := joinRemoteWithin(target, remoteRelative)
+				if err != nil {
+					return err
+				}
+				if existing, statErr := remote.Lstat(destination); statErr == nil && existing.Mode()&os.ModeSymlink == 0 {
+					restoreModes = append(restoreModes, existingMode{destination, existing.Mode()})
+				}
 			}
 			if !info.IsDir() {
 				if !info.Mode().IsRegular() {

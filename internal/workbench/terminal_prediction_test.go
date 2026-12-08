@@ -34,19 +34,21 @@ func visibleAt(prediction *terminalPrediction, now time.Duration) (string, bool)
 	return text, visible
 }
 
+// A guess is drawn only after the server echoed something on this row. One
+// confirmed echo is the proof mosh's engine uses, and it covers the rest of the
+// row: a shell that echoes one character keeps echoing, and a prompt that does
+// not echo never earns the proof.
 func TestTerminalPredictionNeedsVerifiedEchoAndReconcilesRemoteOutput(t *testing.T) {
 	screen := term.New(80, 24, 0)
 	var prediction terminalPrediction
 	now := time.Second
 
-	for _, input := range []string{"a", "b", "c"} {
-		prediction.input(screen, []byte(input), now, false, 0)
-		if _, visible := visibleAt(&prediction, now); visible {
-			t.Fatalf("unverified input %q became visible", input)
-		}
-		echoed(screen, &prediction, input, now)
-		now += time.Millisecond
+	prediction.input(screen, []byte("a"), now, false, 0)
+	if _, visible := visibleAt(&prediction, now); visible {
+		t.Fatal("unverified input became visible")
 	}
+	echoed(screen, &prediction, "a", now)
+	now += time.Millisecond
 
 	prediction.input(screen, []byte("世界x"), now, false, 0)
 	text, visible := visibleAt(&prediction, now)
@@ -75,43 +77,51 @@ func TestTerminalPredictionNeedsVerifiedEchoAndReconcilesRemoteOutput(t *testing
 	}
 }
 
-func TestTerminalPredictionTrustExpiresWithoutBackgroundWork(t *testing.T) {
+// The proof belongs to the row, as in mosh's engine: an idle pause on the same
+// line keeps it, and the end of the line ends it. A password prompt is a new
+// row, so it starts without a proof and its input is never drawn.
+func TestTerminalPredictionProofLastsForTheRow(t *testing.T) {
 	screen := term.New(80, 24, 0)
+	screen.Write([]byte("$ "))
 	var prediction terminalPrediction
-	for _, input := range []byte("abc") {
-		prediction.input(screen, []byte{input}, 0, false, 0)
-		echoed(screen, &prediction, string(input), 0)
+	now := time.Second
+	prediction.input(screen, []byte("a"), now, false, 0)
+	echoed(screen, &prediction, "a", now+150*time.Millisecond)
+	now += 30 * time.Second
+
+	prediction.input(screen, []byte("visible"), now, false, 0)
+	if text, visible := visibleAt(&prediction, now); !visible {
+		t.Fatalf("an idle pause dropped the row's proof: %q", text)
 	}
-	prediction.input(screen, []byte("visible"), terminalPredictionTrust+time.Nanosecond, false, 0)
-	if _, visible := visibleAt(&prediction, terminalPredictionTrust+time.Nanosecond); visible {
-		t.Fatal("expired echo trust still predicted input")
+
+	// The server answers the command and draws the next prompt on a new row.
+	echoed(screen, &prediction, "\r\n$ ", now)
+	if _, visible := visibleAt(&prediction, now); visible {
+		t.Fatal("the proof survived the end of the row")
 	}
-	if prediction.phase != terminalPredictionProbe {
-		t.Fatalf("expired phase = %v, want probe", prediction.phase)
+	prediction.input(screen, []byte("b"), now, false, 0)
+	if _, visible := visibleAt(&prediction, now); visible {
+		t.Fatal("the next row was trusted without its own echo")
 	}
 }
 
 // Shells that color the line as it is typed, or draw a suggestion after the
 // cursor, do not echo the typed bytes as they are. What counts is what is left
-// in the cells before the cursor.
+// in the cells before the cursor, and one such echo proves the row.
 func TestTerminalPredictionConfirmsEchoThatColorsOrRedrawsTheLine(t *testing.T) {
 	screen := term.New(80, 24, 0)
 	screen.Write([]byte("$ "))
 	var prediction terminalPrediction
 	now := time.Second
-	typed := ""
 	const suggestion = " rest of a history line"
-	for _, r := range "abc" {
-		prediction.input(screen, []byte(string(r)), now, false, 0)
-		typed += string(r)
-		// The whole line is drawn again, colored, with a suggestion behind it.
-		line := fmt.Sprintf("\r\x1b[2K$ \x1b[32m%s\x1b[90m%s\x1b[39m\x1b[%dD", typed, suggestion, len(suggestion))
-		echoed(screen, &prediction, line, now+60*time.Millisecond)
-		now += 150 * time.Millisecond
-	}
+	prediction.input(screen, []byte("a"), now, false, 0)
+	// The whole line is drawn again, colored, with a suggestion behind it.
+	line := fmt.Sprintf("\r\x1b[2K$ \x1b[32ma\x1b[90m%s\x1b[39m\x1b[%dD", suggestion, len(suggestion))
+	echoed(screen, &prediction, line, now+60*time.Millisecond)
+	now += 150 * time.Millisecond
 	prediction.input(screen, []byte("d"), now, false, 0)
 	if text, visible := visibleAt(&prediction, now); !visible || text != "d" {
-		t.Fatalf("after three colored echoes the guess = %q (visible %v)", text, visible)
+		t.Fatalf("after a colored echo the guess = %q (visible %v)", text, visible)
 	}
 }
 
@@ -281,13 +291,22 @@ func TestWorkbenchPaintsOnlyVerifiedPredictionsAndDropsThemAtSensitiveContext(t 
 	session := &state.sessions[0]
 	advance := slowLink(state)
 
-	for _, input := range []string{"a", "b", "c"} {
-		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: input})
-		if _, texts := paintedTexts(state); containsExact(texts, input) {
-			t.Fatalf("probe %q was painted before remote confirmation: %q", input, texts)
+	state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "a"})
+	if _, texts := paintedTexts(state); containsExact(texts, "a") {
+		t.Fatalf("probe was painted before remote confirmation: %q", texts)
+	}
+	advance(80 * time.Millisecond)
+	shell.say("a")
+	state.Wake()
+
+	// One confirmed echo proves the row, so the next key is drawn at once.
+	for _, step := range []struct{ input, painted string }{{"b", "ab"}, {"c", "abc"}} {
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: step.input})
+		if _, texts := paintedTexts(state); !containsExact(texts, step.painted) {
+			t.Fatalf("verified row did not paint %q: %q", step.input, texts)
 		}
 		advance(80 * time.Millisecond)
-		shell.say(input)
+		shell.say(step.input)
 		state.Wake()
 	}
 
@@ -297,9 +316,9 @@ func TestWorkbenchPaintsOnlyVerifiedPredictionsAndDropsThemAtSensitiveContext(t 
 	}
 	canvas, texts := paintedTexts(state)
 	if !containsExact(texts, "abcdeploy") {
-		t.Fatalf("verified prediction was not painted on the row: %q; phase=%v length=%d confirmed=%d now=%v trust=%v", texts,
+		t.Fatalf("verified prediction was not painted on the row: %q; phase=%v length=%d confirmed=%d now=%v", texts,
 			session.term.prediction.phase, session.term.prediction.length, session.term.prediction.confirmed,
-			state.now(), session.term.prediction.trustedUntil)
+			state.now())
 	}
 	foundPrediction := false
 	for _, text := range canvas.Texts() {

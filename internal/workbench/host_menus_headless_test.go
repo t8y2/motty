@@ -34,6 +34,7 @@ func TestHostsToolbarMenusCloseWithEscape(t *testing.T) {
 		{state.messages.ImportMenu, func() bool { return state.importMenu }},
 		{state.messages.HostCatalog.Order, func() bool { return state.hostOrderMenu }},
 		{state.messages.Tools.HostPrivacy, func() bool { return state.hostPrivacy.menu }},
+		{state.messages.Tools.HostFields, func() bool { return state.hostFieldsMenu }},
 	} {
 		if err := view.ClickLabel(menu.trigger); err != nil {
 			t.Fatalf("%s: %v", menu.trigger, err)

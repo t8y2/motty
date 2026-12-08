@@ -195,9 +195,26 @@ type Status struct {
 	Endpoint Endpoint
 	// EndpointRole distinguishes the final target from its jump hosts.
 	EndpointRole EndpointRole
-	// Attempt counts password prompts, starting at 1. Above 1 the previous
-	// password was refused.
+	// Attempt counts authentication attempts, starting at 1. Above 1 the
+	// previous attempt was refused.
 	Attempt int
+	// Round counts prompt rounds within the current authentication attempt,
+	// starting at 1. Plain password authentication has one round; a single
+	// keyboard-interactive exchange may ask several (for example, a forced
+	// password change).
+	Round int
+	// Exchange identifies one authentication exchange. A partial success starts
+	// another at attempt 1, round 1, so attempt and round alone do not: the
+	// next factor can ask the same question as the factor the server accepted.
+	// Rounds inside one exchange share it. Prompt numbers each published
+	// question, so the window can tell those rounds apart as well.
+	Exchange int
+	// Prompt numbers the questions this connection publishes, from the first
+	// it ever asked. A reader that has answered one prompt needs this number
+	// to recognize the next: a server may accept one method as a partial
+	// success and then ask its second factor through another, whose attempt
+	// and round both start again at 1. It names the question Phase asks.
+	Prompt uint64
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -317,6 +334,9 @@ type Config struct {
 	// Proxy, when set and not bypassed for the destination, carries the first
 	// TCP connection: to the target, or to the first jump host.
 	Proxy *Proxy
+	// TargetDialContext opens the target's TCP connection in place of dialing
+	// directly or through Proxy. It cannot be combined with ProxyJumps.
+	TargetDialContext func(context.Context, Endpoint) (net.Conn, error)
 	// DialTimeout bounds each TCP connect, including connects made through jump
 	// hosts. Zero disables the timeout.
 	DialTimeout time.Duration
@@ -361,6 +381,13 @@ type Config struct {
 // session: by the owner's choice, or because that session is a device CLI.
 func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
+// interactiveOnlySession reports whether auxiliary exec channels must be
+// withheld on this connection, either by configuration or because the server's
+// banner identifies a device CLI or single-channel bastion.
+func (conn *Conn) interactiveOnlySession() bool {
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+}
+
 // Conn is one SSH connection. Methods are safe for concurrent use.
 type Conn struct {
 	config Config
@@ -372,8 +399,18 @@ type Conn struct {
 	status  Status
 	pending *prompt
 	client  *ssh.Client
+	// proxyJumpClient is the innermost authenticated jump, retained so a
+	// follow-up target connection can reuse its transport.
+	proxyJumpClient *ssh.Client
 	// attempts counts password prompts across authentication methods.
-	attempts   int
+	attempts int
+	// exchange counts authentication exchanges. It advances for a new password
+	// prompt and for each keyboard-interactive method, including the one a
+	// partial success opens, and stays put across rounds of that method.
+	exchange int
+	// prompts counts every question this connection published, so a prompt
+	// can be told from the one before it even when both look the same.
+	prompts    uint64
 	lastMethod string
 	closers    []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
@@ -564,6 +601,27 @@ func (conn *Conn) DialContext(ctx context.Context, network, address string) (net
 	return client.DialContext(ctx, network, address)
 }
 
+// DialProxyJumpContext opens a TCP stream through this connection's innermost
+// authenticated proxy jump. It fails if the connection has no live jump.
+func (conn *Conn) DialProxyJumpContext(ctx context.Context, endpoint Endpoint) (net.Conn, error) {
+	owner := conn
+	if conn.owner != nil {
+		owner = conn.owner
+	}
+	owner.mu.Lock()
+	client := owner.proxyJumpClient
+	connected := owner.status.Phase == PhaseConnected
+	owner.mu.Unlock()
+	if client == nil || !connected {
+		return nil, errors.New("sshconn: no connected proxy jump")
+	}
+	endpoint = endpoint.normalized()
+	if endpoint.Host == "" {
+		return nil, errors.New("sshconn: no target host")
+	}
+	return client.DialContext(ctx, "tcp", endpoint.address())
+}
+
 // IsChannelRefused reports whether err is the server declining to open an SSH
 // channel, which is how a server that disallows forwarding answers a forwarded
 // connection: administratively prohibited.
@@ -659,8 +717,10 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	open := &prompt{phase: phase, reply: make(chan reply, 1)}
 	conn.mu.Lock()
 	conn.pending = open
+	conn.prompts++
 	conn.status.Version++
 	conn.status.Phase = phase
+	conn.status.Prompt = conn.prompts
 	conn.status.Questions = nil
 	if fill != nil {
 		fill(&conn.status)
@@ -796,6 +856,11 @@ func (conn *Conn) connect() error {
 		previous = jumpClient
 		previousEndpoint = jump
 	}
+	if previous != nil {
+		conn.mu.Lock()
+		conn.proxyJumpClient = previous
+		conn.mu.Unlock()
+	}
 
 	conn.beginEndpoint(target, EndpointTarget)
 	var socket net.Conn
@@ -803,6 +868,17 @@ func (conn *Conn) connect() error {
 		socket, err = conn.dialHop(previous, previousEndpoint, target)
 		if err != nil {
 			return fmt.Errorf("connect to %s through %s: %w", target.address(), previousEndpoint.address(), err)
+		}
+	} else if conn.config.TargetDialContext != nil {
+		socket, err = conn.config.TargetDialContext(conn.ctx, target)
+		if err != nil {
+			if socket != nil {
+				_ = socket.Close()
+			}
+			return fmt.Errorf("connect to %s: %w", target.address(), err)
+		}
+		if socket == nil {
+			return errors.New("sshconn: target dialer returned no connection")
 		}
 	} else {
 		socket, err = conn.dialTCP(target)
@@ -908,12 +984,15 @@ func (conn *Conn) dialEndpointThrough(previous *ssh.Client, previousEndpoint, en
 func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.mu.Lock()
 	conn.attempts = 0
+	conn.exchange = 0
 	conn.lastMethod = ""
 	conn.status.Version++
 	conn.status.Phase = PhaseConnecting
 	conn.status.Endpoint = endpoint
 	conn.status.EndpointRole = role
 	conn.status.Attempt = 0
+	conn.status.Round = 0
+	conn.status.Exchange = 0
 	conn.status.Questions = nil
 	conn.status.IdentityPath = ""
 	conn.status.HostKey = HostKeyInfo{}
@@ -964,10 +1043,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		socket.Close()
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
+	auth, interactive := conn.authMethods(endpoint.Host, authentication)
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
-		Auth:   conn.authMethods(endpoint.Host, authentication),
+		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			return conn.verifyHostKey(known, hostname, remote, key)
 		},
@@ -979,8 +1059,15 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey {
-		clientConfig.AuthCallback = requirePublicKey
+	if authentication.RequirePublicKey || interactive != nil {
+		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if authentication.RequirePublicKey {
+				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+					return method, err
+				}
+			}
+			return interactive.next(authCtx)
+		}
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is

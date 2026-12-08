@@ -93,6 +93,7 @@ type fileDocumentUI struct {
 }
 
 func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer canvas.SetReduceMotion(d.owner.beginInterfacePaint(canvas))
 	if d.note != nil {
 		d.paintNoteWindow(canvas, size)
 		return
@@ -155,7 +156,10 @@ func (d *fileDocument) declareEditWindow(c ui.C) {
 			if d.problem != "" {
 				ui.Paragraph(c, d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
-			d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64)
+			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
+				d.ui.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				if d.image == nil {
 					d.declareEncoding(c, bounds)
@@ -342,6 +346,7 @@ func (d *fileDocument) pageButton(c ui.C, key string, id gfx.ID, label string) u
 }
 
 func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
+	defer canvas.SetReduceMotion(d.owner.beginInterfacePaint(canvas))
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { d.clickComparison(id) })
@@ -434,7 +439,10 @@ func (d *fileDocument) declareComparisonWindow(c ui.C) {
 			if d.comparison.result.Stats.Coarse {
 				ui.Text(c, m.CompareCoarse).FontSize(theme.Metrics.FontSizeS).Color(d.owner.pal.warning).Ellipsis()
 			}
-			uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64)
+			ui.Column(c).FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
+				Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
+				uiState.contentBox = ui.Slot(c).Grow(1).MinHeight(64).FillWidth()
+			})
 			ui.Row(c).Height(32).Gap(8).Items(ui.Center).Children(func() {
 				d.declareFooterProgress(c)
 				status := d.comparisonStatus()
@@ -919,11 +927,14 @@ func (d *fileDocument) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	if result, ok := d.clipboardShortcut(event, false); ok {
 		return result
 	}
-	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 || event.Release {
+	if event.Release {
 		return gfx.EventResult{}
 	}
 	if result, ok := d.codeShortcut(event); ok {
 		return result
+	}
+	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
+		return gfx.EventResult{}
 	}
 	switch strings.ToLower(event.Text) {
 	case "s":

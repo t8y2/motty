@@ -224,6 +224,7 @@ func (state *State) restoreAfterHostDialog() {
 
 func (state *State) activatePane(workspaceID layoutcore.WorkspaceID, paneID layoutcore.PaneID) bool {
 	previous := state.deck.ActivePane(workspaceID)
+	previousSession := state.activeSessionID
 	if !state.deck.ActivatePane(workspaceID, paneID) {
 		return false
 	}
@@ -242,14 +243,15 @@ func (state *State) activatePane(workspaceID layoutcore.WorkspaceID, paneID layo
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
 	}
+	state.refreshActivatedFiles(previousSession)
 	return true
 }
 
 func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
+	previousSession := state.activeSessionID
 	if !state.deck.ActivateWorkspace(id) {
 		return false
 	}
-	state.clearTabBroadcast()
 	state.workspaceHeaderMenu = workspaceHeaderMenuNone
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
@@ -260,6 +262,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 		state.fitWorkspaceTerminals(id)
 		state.fitSFTP(state.viewport)
 	}
+	state.refreshActivatedFiles(previousSession)
 	state.requestActiveWorkspaceFocus()
 	return true
 }
@@ -384,6 +387,47 @@ func (state *State) refreshReturnedLocalFiles() {
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.local {
 		_ = state.refreshLocalDirectory(session.files)
+	}
+}
+
+// refreshActivatedFiles re-reads the folder of the files panel that starts
+// following another terminal, as a tab or pane switch brings it back on
+// screen. The panel was hidden while the other terminal was in front, so the
+// rows it kept may name files the server, or this computer, no longer has. As
+// on window activation, the shown rows, the selection and the scroll position
+// stay until the newer listing lands. A switch that leaves the same terminal in
+// front refreshes nothing, and so does one that lands on another page or on a
+// panel an interaction owns.
+func (state *State) refreshActivatedFiles(previousSession uint32) {
+	if state.activeSection != sectionTerminal || state.modal != modalNone {
+		return
+	}
+	if previousSession == state.activeSessionID {
+		return
+	}
+	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
+	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
+		return
+	}
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+		state.refreshShownFiles(session)
+	}
+}
+
+// refreshShownFiles reads again the side of the docked panel that is on screen.
+func (state *State) refreshShownFiles(session *Session) {
+	view := session.files
+	if view == nil {
+		return
+	}
+	if view.local {
+		if state.canRefreshShownLocalFiles(session, view) {
+			_ = state.refreshLocalDirectory(view)
+		}
+		return
+	}
+	if state.canRefreshDockedSFTPView(session, view) {
+		state.refreshSFTPDirectory(view, view.path)
 	}
 }
 
@@ -582,7 +626,7 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 				pane.SessionID = layoutcore.SessionID(sourceSessions[index])
 			}
 		}
-		if deck, err := layoutcore.RestoreDeck(dto); err == nil {
+		if deck, err := layoutcore.RestoreDeckLimit(dto, state.workspacePanes()); err == nil {
 			state.deck = deck
 			for _, workspace := range state.deck.Workspaces(nil) {
 				panes := state.deck.Panes(workspace.ID, nil)
@@ -599,5 +643,6 @@ func (state *State) restoreWorkspaceDeck(saved *layoutcore.DeckDTO, sourceSessio
 		}
 	}
 	state.deck = layoutcore.Deck{}
+	state.deck.SetPaneLimit(state.workspacePanes())
 	state.ensureWorkspaceDeck()
 }

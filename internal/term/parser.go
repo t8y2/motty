@@ -556,6 +556,7 @@ func (t *Terminal) endOSC() {
 		}
 		if value == "C"+suffix {
 			t.inputStartSet = false
+			t.mainScreenCleared = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
 			if t.commandStartFn != nil {
@@ -579,6 +580,7 @@ func (t *Terminal) endOSC() {
 	case 777:
 		t.inputEnvironmentReport(text)
 		t.homeDirectoryReport(text)
+		t.shellDirectoryReport(text)
 		t.osc777(text)
 	case 10, 11:
 		if len(text) == 1 && text[0] == '?' && t.haveDefaults {

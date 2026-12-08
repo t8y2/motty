@@ -101,6 +101,8 @@ type sftpNavigation struct {
 	reveal sftpReveal
 	// parentEntry is the directory just left on manual navigation to its parent.
 	parentEntry string
+	// deleteFallback is the deletion's parent if a refreshed descendant vanished.
+	deleteFallback string
 }
 
 func (state *State) beginSFTPNavigation(view *sftpView, local bool, directory string, kind sftpNavigationKind, index int) sftpNavigation {
@@ -260,7 +262,7 @@ func (state *State) sftpNavigationReady(view *sftpView, local bool) bool {
 	if view == nil || view.dialog != sftpDialogNone || view.editPath != "" {
 		return false
 	}
-	if w := view.detached; w != nil && (w.closed || w.closeConfirm || w.bookmark.open || w.browse.pending != nil || w.externalConflict != 0 || local && w.pendingLocal != "" || !local && !w.connected()) {
+	if w := view.detached; w != nil && (w.closed || w.closeConfirm || w.sudoSFTPOpen || w.bookmark.open || w.browse.pending != nil || w.externalConflict != 0 || local && w.pendingLocal != "" || !local && !w.connected()) {
 		return false
 	}
 	if local {

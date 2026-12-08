@@ -17,6 +17,15 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
+	var phase components.SpinnerPhase
+	if !canvas.ReduceMotion() {
+		phase = components.SpinnerPhase(canvas.Now() / spinnerStep)
+		canvas.RequestFrameIn(spinnerStep)
+	}
+	components.PaintSpinner(canvas, theme, bounds, phase)
+}
+
 // barTool is one icon button on the right of an active pane's bar.
 type barTool struct {
 	id       gfx.ID
@@ -60,15 +69,14 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	t := session.term
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
+	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
 		state.paintFindBarSlots(canvas, session, t.paintFind)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
-			phase := components.SpinnerPhase(canvas.Now() / spinnerStep)
-			components.PaintSpinner(canvas, state.Theme(), t.paintSpinner.Rect(), phase)
-			canvas.RequestFrameIn(spinnerStep)
+			paintBusySpinner(canvas, state.Theme(), t.paintSpinner.Rect())
 		case !t.paintInactive:
 			// Only the active pane declares the status-light slot. Calling Rect on
 			// the empty box used by an inactive pane would dereference nil.
@@ -100,7 +108,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if session.isLocal() {
 		filesHint = state.messages.TipFilesLocal
 	}
+	if session.host.Protocol == protocolADB {
+		filesHint = state.messages.TipFilesDevice
+	}
 	tools = append(tools, barTool{id: hitSFTPOpen, icon: iconFolderOpen, hint: filesHint, disabled: !session.canBrowseFiles(), style: filesStyle})
+	if session.host.Protocol == protocolADB {
+		tools = append(tools, barTool{id: hitADBMirror, icon: iconDesktop, hint: state.messages.Tools.ADBMirror})
+	}
 	if state.localProxyActionVisible(session) {
 		tool := barTool{id: hitLocalProxyOpen, icon: iconLocalProxy, hint: state.messages.LocalProxy.Title}
 		if snapshot := state.localProxySnapshot(session); snapshot.Phase != localProxyDisconnected {
@@ -129,7 +143,10 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if hint, style, offered := state.remoteStatsToggle(session); offered {
 		tools = append(tools, barTool{id: hitRemoteStats, icon: iconGauge, hint: hint, style: style})
 	}
-	tools = append(tools, barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet})
+	tools = append(tools,
+		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
+		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
+	)
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)
 	}
@@ -173,7 +190,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	// The value is formatted by the badge's own paint, not here: this list is
 	// rebuilt several times per frame.
 	if state.latencyAvailable(session) {
-		ordered = append(ordered, barTool{id: hitToolbarLatency, icon: iconActivity})
+		ordered = append(ordered, barTool{id: hitToolbarLatency, icon: iconLatency})
 	}
 	return ordered
 }
@@ -618,7 +635,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		y := geometry.top + float32(row)*cellHeight
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			canvas.Fill(selected, withAlpha(pal.termFG, 0.50))
+			selectionColor := withAlpha(pal.termFG, 0.50)
+			if pal.customSelection {
+				selectionColor = pal.selection
+			}
+			canvas.Fill(selected, selectionColor)
 		}
 		if gutterShown && row <= lastGutterRow {
 			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
@@ -644,6 +665,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				}
 			}
 			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
+			if pal.customSelection {
+				if from, to, selected := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols); selected {
+					paintThemeSelectionText(canvas, entry, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, from, to, pal.selectionText)
+				}
+			}
 		}
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)

@@ -16,7 +16,7 @@ func TestBadgesAndTheIconListAgree(t *testing.T) {
 		offered[choice.system] = true
 		if _, ok := distroBadges[choice.system]; !ok {
 			switch choice.system {
-			case sshconn.SystemUbuntu, sshconn.SystemLinux, sshconn.SystemWindows, sshconn.SystemDarwin:
+			case sshconn.SystemUbuntu, sshconn.SystemLinux, sshconn.SystemWindows, sshconn.SystemDarwin, sshconn.SystemDevuan:
 				// These draw their badge from the generic case in systemBadgeArt.
 			default:
 				t.Errorf("the icon list offers %v, which has no badge", choice.system)
@@ -70,6 +70,9 @@ func TestBadgeGlyphsAreCentered(t *testing.T) {
 			continue
 		}
 		for _, glyph := range art.glyphList() {
+			if choice.system == sshconn.SystemDevuan {
+				continue // The Bézier control point extends beyond the painted mark.
+			}
 			icon := glyph.icon
 			minX, minY, maxX, maxY := glyphBounds(icon)
 			height := icon.ViewBox

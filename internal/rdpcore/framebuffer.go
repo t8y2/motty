@@ -314,14 +314,31 @@ func (fb *Framebuffer) ReadRect(dst []byte, x, y, w, h int) int {
 	return need
 }
 
-// CopyRect performs a screen-to-screen copy (ScrBlt). It reads the source
-// rectangle into scratch, then writes it to the destination. scratch is
-// grown if needed and returned for reuse (zero allocs in steady state).
-// Handles overlapping src/dst correctly via the intermediate scratch buffer.
-func (fb *Framebuffer) CopyRect(dstX, dstY, srcX, srcY, w, h int, scratch []byte) []byte {
+// CopyRect performs a screen-to-screen copy (ScrBlt): it reads the rectangle at
+// (srcX, srcY) into scratch, then writes it at (dstX, dstY), and returns the
+// buffer together with the region it actually wrote. scratch is grown if needed
+// and returned for reuse (zero allocs in steady state).
+//
+// Source and destination are clipped to the picture as one window, because every
+// pixel that survives moves by the same offset: a column the source cannot
+// provide is neither read nor written. Clipping them apart would read a
+// narrow-tight rectangle and write it back with the original width, which
+// shears every row. Overlap needs no special case, since all pixels are read
+// before any is written.
+func (fb *Framebuffer) CopyRect(dstX, dstY, srcX, srcY, w, h int, scratch []byte) ([]byte, int, int, int, int) {
 	if w <= 0 || h <= 0 {
-		return scratch
+		return scratch, 0, 0, 0, 0
 	}
+
+	firstColumn := max(-dstX, -srcX, 0)
+	firstRow := max(-dstY, -srcY, 0)
+	endColumn := min(w, fb.Width-dstX, fb.Width-srcX)
+	endRow := min(h, fb.Height-dstY, fb.Height-srcY)
+	if endColumn <= firstColumn || endRow <= firstRow {
+		return scratch, 0, 0, 0, 0
+	}
+	srcX, dstX, w = srcX+firstColumn, dstX+firstColumn, endColumn-firstColumn
+	srcY, dstY, h = srcY+firstRow, dstY+firstRow, endRow-firstRow
 
 	need := w * h * 4
 	if cap(scratch) >= need {
@@ -332,7 +349,7 @@ func (fb *Framebuffer) CopyRect(dstX, dstY, srcX, srcY, w, h int, scratch []byte
 
 	fb.ReadRect(scratch, srcX, srcY, w, h)
 	fb.WriteRect(dstX, dstY, w, h, scratch)
-	return scratch
+	return scratch, dstX, dstY, w, h
 }
 
 func bppToBytes(bpp int) int {

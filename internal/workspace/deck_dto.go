@@ -73,13 +73,23 @@ func (deck *Deck) DTO() DeckDTO {
 	return dto
 }
 
-// RestoreDeck validates and reconstructs a deck. Callers can safely fall back
-// to a zero Deck when this returns an error; no partial state is returned.
+// RestoreDeck validates and reconstructs a deck at the default pane limit.
+// Callers can safely fall back to a zero Deck when this returns an error; no
+// partial state is returned.
 func RestoreDeck(dto DeckDTO) (Deck, error) {
-	if err := dto.Validate(); err != nil {
+	return RestoreDeckLimit(dto, DefaultMaxPanes)
+}
+
+// RestoreDeckLimit is RestoreDeck at the configured pane ceiling. The file is
+// checked against what a build can hold, not against the setting, so lowering
+// the limit never throws away a workspace that already holds more panes; the
+// setting only refuses to add new ones.
+func RestoreDeckLimit(dto DeckDTO, limit int) (Deck, error) {
+	limit = normalizePaneLimit(limit)
+	if err := dto.ValidateLimit(MaxPanes); err != nil {
 		return Deck{}, err
 	}
-	deck := Deck{activeWorkspace: dto.ActiveWorkspace}
+	deck := Deck{activeWorkspace: dto.ActiveWorkspace, paneLimit: limit}
 	deck.workspaces = make([]workspaceRecord, len(dto.Workspaces))
 	for index := range dto.Workspaces {
 		entry := dto.Workspaces[index]
@@ -108,8 +118,14 @@ func RestoreDeck(dto DeckDTO) (Deck, error) {
 }
 
 // Validate rejects malformed, oversized, duplicated, disconnected, or
-// inconsistently bound workspace persistence.
+// inconsistently bound workspace persistence at the default pane limit.
 func (dto DeckDTO) Validate() error {
+	return dto.ValidateLimit(DefaultMaxPanes)
+}
+
+// ValidateLimit is Validate at the configured pane ceiling.
+func (dto DeckDTO) ValidateLimit(limit int) error {
+	limit = normalizePaneLimit(limit)
 	if dto.Version != DeckDTOVersion || len(dto.Workspaces) > MaxWorkspaces {
 		return fmt.Errorf("%w: invalid deck header", ErrInvalidLayout)
 	}
@@ -124,7 +140,7 @@ func (dto DeckDTO) Validate() error {
 	sessionIDs := make(map[SessionID]struct{})
 	activeWorkspace := false
 	for _, workspace := range dto.Workspaces {
-		if workspace.ID == 0 || len(workspace.Panes) > MaxPanes {
+		if workspace.ID == 0 || len(workspace.Panes) > limit {
 			return ErrInvalidLayout
 		}
 		if _, exists := workspaceIDs[workspace.ID]; exists {

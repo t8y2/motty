@@ -6,6 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "contributors:update": "node scripts/update-contributors.mjs",
+    "contributors:test": "node --test scripts/contributors.test.mjs",
     "postinstall": "fumadocs-mdx"
   },
   "dependencies": {

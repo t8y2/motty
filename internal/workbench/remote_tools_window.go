@@ -20,6 +20,7 @@ type remoteToolsWindow struct {
 	owner      *State
 	group      *Group
 	connection Connection
+	mode       remoteToolsMode
 	session    Session // a stable presenter identity, independent of moved tab IDs
 	ui         State
 	window     *app.ContentWindow
@@ -41,6 +42,7 @@ type remoteToolsWindow struct {
 }
 
 func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, switchTab bool) {
+	mode := remoteModeForTab(tab)
 	owners := []*State{state}
 	if group := state.options.Group; group != nil {
 		group.mu.Lock()
@@ -49,12 +51,13 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	}
 	for _, owner := range owners {
 		for _, window := range owner.remoteWindows {
-			if !window.closed && window.connection == session.conn {
+			if !window.closed && window.connection == session.conn && window.mode == mode {
 				window.bind(state, session)
-				if switchTab {
+				if switchTab && mode == remoteModeContainers {
 					window.ui.remote.tab = tab
 				}
 				window.ui.remote.selected = ""
+				clear(window.ui.remote.checkedKeys)
 				window.ui.remote.rows = nil
 				window.ui.remote.resetScroll = true
 				window.ui.remote.collectedAt = time.Time{}
@@ -70,20 +73,20 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &remoteToolsWindow{owner: state, group: state.options.Group, connection: session.conn, ctx: ctx, cancel: cancel}
+	w := &remoteToolsWindow{owner: state, group: state.options.Group, connection: session.conn, mode: mode, ctx: ctx, cancel: cancel}
 	w.session.ID = session.ID
 	w.bind(state, session)
 	w.ui.language, w.ui.messages = state.language, state.messages
 	w.ui.appearance, w.ui.pal, w.ui.theme = state.appearance, state.pal, state.theme
 	w.ui.modal, w.ui.activeSessionID, w.ui.remoteWindow = modalRemoteTools, session.ID, w
 	w.ui.remote = remoteToolsView{
-		session: session.ID, title: session.Title, tab: tab, sort: state.remote.sort, serial: 1,
+		session: session.ID, title: session.Title, mode: mode, tab: tab, sort: state.remote.sort, serial: 1,
 		columnWidths: &w.owner.remoteColumnWidths,
 	}
 	window, err := state.options.OpenContentWindow(w.config(), nil)
 	if err != nil {
 		w.dispose()
-		state.fileNotices.show(state.messages.Tools.RemoteTitle, err.Error(), components.ToastError)
+		state.fileNotices.show(w.windowTitle(), err.Error(), components.ToastError)
 		return
 	}
 	w.window = window
@@ -95,14 +98,23 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	w.ui.refreshRemoteTools()
 }
 
+func (w *remoteToolsWindow) windowTitle() string {
+	m := w.ui.messages.Tools
+	if w.mode == remoteModeProcesses {
+		return m.RemoteProcessesTitle
+	}
+	return m.RemoteContainersTitle
+}
+
 // config is the window's app.Config: the page's own routing, over the window's
 // real handlers for text selection, scrolling and the source's shortcuts.
 func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
-		Title: w.ui.messages.Tools.RemoteTitle + " · " + w.session.Title + " · " + w.session.Address,
+		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
 		Icon:  AppIcon(), Width: 1100, Height: 780, Tree: &tree,
-		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: TitlebarHeight,
-		MinWidth: remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
+		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
+		WindowControls: w.ui.WindowControlsStyle,
+		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
 		ClearColor: app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1},
 		Paint:      w.paint, OnKey: w.key, OnPointer: w.pointer, OnClosed: w.dispose,
 		OnShortcut: w.shortcut, TextInput: w.textInput,
@@ -139,6 +151,7 @@ func (w *remoteToolsWindow) bind(owner *State, source *Session) {
 	w.session.Title, w.session.Address = source.Title, source.Address
 	w.session.conn, w.session.term, w.session.phase = w.connection, source.term, source.phase
 	w.session.dialedProtocol = source.dialedProtocol
+	w.session.serverVersion = source.serverVersion
 	w.session.sudoCommands, w.session.sudoPassword = source.sudoCommands, source.sudoPassword
 	// The widths belong to the workbench presenting the session, so a window
 	// that moves to another workbench follows that workbench's sizes.
@@ -190,6 +203,10 @@ func (w *remoteToolsWindow) dispose() {
 	w.ui.cancelRemoteProcessEnvironment()
 	w.ui.cancelRemoteContainerEnvironment()
 	w.ui.cancelRemoteContainerInspect()
+	w.ui.cancelRemoteContainerProcesses()
+	w.ui.closeRemoteDiskUsage()
+	w.ui.closeRemoteComposeConfig()
+	w.ui.closeRemoteImageHistory()
 	w.cancel()
 	w.session.sudoCommands, w.session.sudoPassword = false, ""
 	w.owner.remoteWindows = slices.DeleteFunc(w.owner.remoteWindows, func(other *remoteToolsWindow) bool { return other == w })
@@ -301,6 +318,17 @@ func (state *State) finishRemoteTerminalAction() {
 // act runs one stable application action: the window's page controls call it
 // from their click handlers, and the tests call it directly.
 func (w *remoteToolsWindow) act(id gfx.ID) {
+	w.actMode(id, true)
+}
+
+// actRow runs an action triggered directly on one row (inline row quick-action
+// buttons or row context menu), scoped strictly to that row even when other
+// rows are checked for batch actions.
+func (w *remoteToolsWindow) actRow(id gfx.ID) {
+	w.actMode(id, false)
+}
+
+func (w *remoteToolsWindow) actMode(id gfx.ID, allowBatch bool) {
 	if w.closed {
 		return
 	}
@@ -323,7 +351,11 @@ func (w *remoteToolsWindow) act(id gfx.ID) {
 				w.ui.remote.auto.restart()
 			}
 		default:
-			w.ui.clickRemoteTools(id)
+			if allowBatch {
+				w.ui.clickRemoteTools(id)
+			} else {
+				w.ui.clickRemoteRowAction(id)
+			}
 		}
 	}
 }
@@ -352,6 +384,33 @@ func (w *remoteToolsWindow) key(event gfx.KeyEvent) gfx.EventResult {
 				}
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
+		}
+		return gfx.EventResult{}
+	}
+	if w.ui.remote.diskUsage.open {
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.ui.closeRemoteDiskUsage()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{}
+	}
+	if w.ui.remote.composeConfig.open {
+		if result, handled := w.ui.remoteDetailTextShortcut(event, &w.ui.remote.composeConfig.text); handled {
+			return result
+		}
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.ui.closeRemoteComposeConfig()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{}
+	}
+	if w.ui.remote.imageHistory.open {
+		if result, handled := w.ui.remoteDetailTextShortcut(event, &w.ui.remote.imageHistory.text); handled {
+			return result
+		}
+		if event.Key == gfx.KeyEscape && !event.Repeat {
+			w.ui.closeRemoteImageHistory()
+			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{}
 	}
@@ -418,6 +477,22 @@ func (w *remoteToolsWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if w.closed {
 		return gfx.EventResult{Handled: true}
 	}
+	if w.ui.remote.composeConfig.open {
+		if result, handled := w.ui.remoteDetailTextPointer(event, &w.ui.remote.composeConfig.text, hitRemoteComposeCfgText); handled {
+			return result
+		}
+		if result, handled := w.ui.remoteDetailScrollPointer(event, &w.ui.remote.composeConfig.text, hitRemoteComposeCfgScroll); handled {
+			return result
+		}
+	}
+	if w.ui.remote.imageHistory.open {
+		if result, handled := w.ui.remoteDetailTextPointer(event, &w.ui.remote.imageHistory.text, hitRemoteImageHistoryText); handled {
+			return result
+		}
+		if result, handled := w.ui.remoteDetailScrollPointer(event, &w.ui.remote.imageHistory.text, hitRemoteImageHistoryScroll); handled {
+			return result
+		}
+	}
 	if w.ui.remote.processDetails.open {
 		if result, handled := w.ui.remoteProcessDetailsTextPointer(event); handled {
 			return result
@@ -446,7 +521,8 @@ func (w *remoteToolsWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if w.ui.remote.auto.open {
 		return gfx.EventResult{Handled: true}
 	}
-	if w.ui.remote.containerDetails.open || w.ui.remote.processDetails.open {
+	if w.ui.remote.containerDetails.open || w.ui.remote.processDetails.open ||
+		w.ui.remote.diskUsage.open || w.ui.remote.composeConfig.open || w.ui.remote.imageHistory.open {
 		result := w.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result

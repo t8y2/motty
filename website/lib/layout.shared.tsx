@@ -50,6 +50,11 @@ export function baseOptions(locale: string): BaseLayoutProps {
         text: lang === 'zh' ? '对比' : 'Compare',
         url: `/${lang}/compare`,
       },
+      {
+        type: 'main',
+        text: lang === 'zh' ? '贡献者' : 'Contributors',
+        url: `/${lang}/contributors`,
+      },
     ],
   };
 }

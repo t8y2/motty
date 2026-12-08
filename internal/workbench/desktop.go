@@ -135,15 +135,16 @@ type desktopView struct {
 	// body (see desktop.PointerShape.Invert). A system cursor image cannot
 	// express that, so the workbench makes one from the shape and the picture
 	// under it for the pointer's place, and the system draws and moves it like
-	// any pointer. cursorInverted is that picture and cursorPixels its two
-	// alternating buffers, so the picture the system holds stays immutable while
-	// the next is built; the hit asks for the one at each pointer place through
-	// cursorAt.
-	inverted        bool
-	cursorInverted  *gfx.CursorImage
-	cursorPixels    [2][]byte
-	cursorPixelSlot int
-	cursorAt        gfx.CursorImageFunc
+	// any pointer. cursorInverted is that picture at cursorInvertedScale and
+	// cursorPixels its two alternating buffers, so the picture the system holds
+	// stays immutable while the next is built; the hit asks for the one at each
+	// pointer place through cursorAt.
+	inverted            bool
+	cursorInverted      *gfx.CursorImage
+	cursorInvertedScale float32
+	cursorPixels        [2][]byte
+	cursorPixelSlot     int
+	cursorAt            gfx.CursorImageFunc
 	// pixelScale is the device pixels per logical pixel as last painted, and area
 	// where the picture was shown, in the page's coordinates.
 	pixelScale float32
@@ -151,9 +152,11 @@ type desktopView struct {
 	// asked is the size and scale the server was last given, or had when the
 	// picture first came; pending is a different one the pane has taken, waiting
 	// since pendingSince to be sure it stays (see desktopResizeDelay).
-	asked, pending desktopTarget
-	pendingSince   time.Duration
-	settling       bool
+	asked, pending    desktopTarget
+	reconnectOnResize bool
+	resizeReady       bool
+	pendingSince      time.Duration
+	settling          bool
 	// qualityMenu is whether the quality menu of the bar is open.
 	qualityMenu bool
 	// resolutionMenu is whether the resolution menu of an RDP bar is open.
@@ -292,13 +295,17 @@ func (view *desktopView) oneToOne() bool {
 }
 
 // pointerScale is the image pixels per logical pixel of the remote's pointer
-// shapes: the pane's own picture's scale, as the server draws its pointer for
-// the interface scale it was asked for, and a device pixel otherwise.
+// shapes: the picture's own scale, as the server draws its pointer in picture
+// pixels. The pointer therefore covers the same picture pixels at every size
+// the picture is shown at: the pane's own picture at the scale the server was
+// asked for, a picture shown pixel for pixel at the display's scale, and a
+// picture scaled to the pane at the scale it is scaled by.
 func (view *desktopView) pointerScale() float32 {
-	if view.following() {
-		return view.remoteScale()
+	_, scale := view.place(view.area)
+	if scale <= 0 {
+		return 1
 	}
-	return view.displayScale()
+	return 1 / scale
 }
 
 func (view *desktopView) close() {
@@ -440,14 +447,14 @@ func (view *desktopView) cursorImageAt(at gfx.Point) *gfx.CursorImage {
 			pixels[at4], pixels[at4+1], pixels[at4+2], pixels[at4+3] = 255-blue, 255-green, 255-red, 255
 		}
 	}
-	if view.cursorInverted != nil && bytes.Equal(pixels, view.cursorInverted.Pixels()) {
+	if view.cursorInverted != nil && view.cursorInvertedScale == pixelScale && bytes.Equal(pixels, view.cursorInverted.Pixels()) {
 		return view.cursorInverted
 	}
 	image, err := gfx.NewCursorImage(shape.Width, shape.Height, hotX, hotY, pixelScale, pixels)
 	if err != nil {
 		return nil
 	}
-	view.cursorInverted = image
+	view.cursorInverted, view.cursorInvertedScale = image, pixelScale
 	view.cursorPixelSlot = 1 - slot
 	return image
 }
@@ -611,6 +618,17 @@ func (state *State) openDesktop(session *Session) {
 		// A host with a chosen resolution keeps it: the server is never asked
 		// to follow the pane, so the picture is scaled to the pane instead.
 		session.desk.resizer = nil
+	} else if conn, ok := session.conn.(*desktopConn); ok && session.host.Protocol == protocolRDP && session.host.ReconnectOnResize {
+		session.desk.reconnectOnResize = true
+		// Compare against the handshake, even if the server supplied a different size.
+		session.desk.asked = desktopTarget{conn.request.Width, conn.request.Height, conn.request.Scale}
+		if conn.resizeRedial {
+			session.desk.released = conn.keyboardReleased
+			session.desk.fullscreen = state.winChrome.fullscreen && state.winChrome.fullscreenSession == session.ID
+			if session.desk.fullscreen {
+				session.desk.span = state.winChrome.spanMonitors
+			}
+		}
 	}
 	session.desk.followScale = session.host.followsDisplayScale()
 	session.desk.chromeless = session.host.Chromeless
@@ -659,6 +677,16 @@ func (state *State) pumpDesktop(session *Session) {
 	if view == nil {
 		return
 	}
+	if view.resizeReady {
+		conn, desktopConnLive := session.conn.(*desktopConn)
+		if desktopConnLive && view.fit && !view.ended && state.modal == modalNone && state.desktopVisible(session) && state.canReconnectLive(session) &&
+			state.desktopTargetFor(session) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
+			state.startConnectionWithSize(session, session.host, true, &view.pending)
+			return
+		}
+		view.resizeReady = false
+		view.settling = false
+	}
 	view.present()
 	if visible := state.desktopVisible(session); visible != view.active {
 		view.active = visible
@@ -666,8 +694,13 @@ func (state *State) pumpDesktop(session *Session) {
 		if !visible {
 			view.haltAI(desktopOutOfSight)
 			view.releaseInput()
-		} else if refresher, ok := view.session.(desktop.Refresher); ok && view.width > 0 && view.height > 0 {
-			_ = refresher.Refresh(desktop.Rect{X: 0, Y: 0, Width: view.width, Height: view.height})
+		} else {
+			// Back in sight: the keys pressed meanwhile went nowhere near the
+			// remote, so it is told what this keyboard does now.
+			view.syncLockKeys(state.lockKeys())
+			if refresher, ok := view.session.(desktop.Refresher); ok && view.width > 0 && view.height > 0 {
+				_ = refresher.Refresh(desktop.Rect{X: 0, Y: 0, Width: view.width, Height: view.height})
+			}
 		}
 	}
 	view.session.Bells() // a bell has no sound to make here
@@ -905,6 +938,28 @@ func (view *desktopView) isRDP() bool {
 	return view != nil && view.session != nil && view.session.Info().Protocol == "RDP"
 }
 
+// lockKeys is which of this computer's lock keys are on, as a remote desktop is
+// told them.
+func (state *State) lockKeys() desktop.LockKeys {
+	keys := state.options.LockKeys()
+	return desktop.LockKeys{CapsLock: keys.CapsLock, NumLock: keys.NumLock, ScrollLock: keys.ScrollLock}
+}
+
+// syncLockKeys tells the remote system which of this computer's lock keys are
+// on. The remote applies what it is told, and a key it never saw pressed changes
+// nothing there: the state is sent whenever this keyboard may have changed
+// without the remote seeing it — the window regaining focus, the picture coming
+// back into sight, the keyboard being handed to the remote again. A protocol
+// with no such message (VNC) has nothing to tell.
+func (view *desktopView) syncLockKeys(keys desktop.LockKeys) {
+	if view == nil || view.ended {
+		return
+	}
+	if sync, ok := view.session.(desktop.LockKeySynchronizer); ok {
+		_ = sync.SyncLockKeys(keys)
+	}
+}
+
 // releaseRemoteModifier drops every held local key mapped to key and sends its
 // release to the remote once if any was held.
 func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
@@ -1042,7 +1097,26 @@ func (state *State) toggleCapture(view *desktopView) {
 		state.status = state.messages.Desktop.StatusReleased
 	} else {
 		state.status = state.messages.Desktop.StatusCaptured
+		// The keys Motty kept while the remote had none may have changed a lock
+		// key this side alone.
+		view.syncLockKeys(state.lockKeys())
 	}
+	state.syncShortcutCapture()
+}
+
+// syncDesktopLockKeys tells the remote desktop that holds the keyboard which of
+// this computer's lock keys are on, for a keyboard that changed while the
+// window was in the background: another application toggled Caps Lock, and the
+// remote, which never saw the key, still types the other case.
+func (state *State) syncDesktopLockKeys() {
+	if !state.desktopHoldsTheKeyboard() {
+		return
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		return
+	}
+	session.desk.syncLockKeys(state.lockKeys())
 }
 
 // desktopHoldsTheKeyboard reports whether a remote desktop is what the user is typing into: the
@@ -1813,7 +1887,7 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	area := view.area
 	view.pixelScale = canvas.PixelScale()
 	view.area = area
-	state.followDesktop(canvas, view)
+	state.followDesktop(canvas, session)
 	// The area behind the picture is the terminal's ground, so a picture that
 	// does not fill the pane sits on a quiet surface. The bars lay that ground
 	// in their flex stack; a chromeless or fullscreen session drops the stack,
@@ -1924,12 +1998,32 @@ func (state *State) setDesktopChromeless(session *Session, chromeless bool) {
 	state.save()
 }
 
+// canRedialDesktopAtSize keeps an automatic resize from applying host edits
+// that would otherwise take effect the next time the user connects.
+func (state *State) canRedialDesktopAtSize(session *Session, dialed Host) bool {
+	host := session.host
+	algoMode, algoList := host.savedAlgo()
+	if !sameEndpoint(host, dialed) || reusePolicyFor(host) != session.reusePolicy ||
+		!session.reuseOptions.Equal(host.SSHOptions) ||
+		algoMode != session.dialedAlgoMode || algoList != session.dialedAlgoList ||
+		host.Auth != dialed.Auth || host.Identity != dialed.Identity ||
+		host.Credential != dialed.Credential || host.IdentitiesOnly != dialed.IdentitiesOnly {
+		return false
+	}
+	route, valid := state.reuseRouteFor(host)
+	return valid == session.reuseRouteValid && route.proxyKey == session.reuseRoute.proxyKey &&
+		route.jumpPath == session.reuseRoute.jumpPath && slices.EqualFunc(route.jumpPolicies, session.reuseRoute.jumpPolicies, jumpPolicy.equal)
+}
+
 // followDesktop keeps a server that can change its desktop's size the size of
 // the pane. The pane has to hold a size for desktopResizeDelay before the server
 // is asked, and a frame is requested for the end of the wait, so a settled pane
 // costs nothing and a dragged window asks once.
-func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
-	if view.ended || !view.active || !view.following() || view.width <= 0 {
+func (state *State) followDesktop(canvas *gfx.Canvas, session *Session) {
+	view := session.desk
+	if view.ended || !view.active || !view.fit || !(view.reconnectOnResize || view.follows()) || view.width <= 0 {
+		view.settling = false
+		view.resizeReady = false
 		return
 	}
 	scale := view.remoteScale()
@@ -1940,9 +2034,20 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	// it; at 100% the pane's logical size is what the server is given.
 	target := desktopTargetFor(view.area, scale)
 	leavingSpan := view.spanSent && view.span == nil
+	if target != view.pending {
+		view.resizeReady = false
+	}
 	if target.width <= 0 || target.height <= 0 || target == view.asked && !leavingSpan {
 		view.settling = false
 		return
+	}
+	if view.reconnectOnResize && view.span == nil {
+		conn, ok := session.conn.(*desktopConn)
+		if !ok || state.modal != modalNone || !state.canReconnectLive(session) || !state.canRedialDesktopAtSize(session, conn.request.Host) {
+			view.settling = false
+			view.resizeReady = false
+			return
+		}
 	}
 	now := canvas.Now()
 	if !view.settling || target != view.pending {
@@ -1950,6 +2055,14 @@ func (state *State) followDesktop(canvas *gfx.Canvas, view *desktopView) {
 	}
 	if wait := view.pendingSince + desktopResizeDelay - now; wait > 0 {
 		canvas.RequestFrameIn(wait)
+		return
+	}
+	// A spanned desktop needs its monitor layout sent over Display Control.
+	if view.reconnectOnResize && view.span == nil {
+		if !view.resizeReady {
+			view.resizeReady = true
+			state.postWake()
+		}
 		return
 	}
 	view.settling = false
@@ -2012,6 +2125,8 @@ func (state *State) desktopStripLeft(view *desktopView, session *Session) string
 // in as, or for a VNC host that signs in to nothing, the protocol.
 func (state *State) hostSubtitle(host Host) string {
 	switch {
+	case host.Protocol == protocolADB:
+		return state.messages.Tools.ProtocolADB
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP

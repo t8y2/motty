@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -378,32 +379,76 @@ func (remote *traversalRemote) Chmod(string, os.FileMode) error  { return nil }
 
 func TestRemoteDirectoryRejectsTraversalNames(t *testing.T) {
 	remote := &traversalRemote{infos: []os.FileInfo{fakeInfo{name: "../escape", size: 5, mode: 0o600}}}
-	if _, _, err := scanRemote(remote, "/root", true); !errors.Is(err, ErrPathTraversal) {
+	if _, _, err := scanRemoteTree(remote, "/root", true, 1, nil); !errors.Is(err, ErrPathTraversal) {
 		t.Fatalf("scan error = %v", err)
 	}
 }
 
-type renameFallbackRemote struct {
+// asideRemote is a server whose posix-rename is refused, the way gateways that
+// proxy it as a plain rename refuse it, and whose rename never replaces.
+type asideRemote struct {
 	*traversalRemote
-	renameCalled bool
+	files map[string]string
+	// failInto makes the rename onto this name fail once the old file left it.
+	failInto string
+	// failRestore makes moving the old file back fail too.
+	failRestore bool
 }
 
-func (remote *renameFallbackRemote) PosixRename(string, string) error {
-	return errors.New("posix rename unavailable")
+func (remote *asideRemote) PosixRename(string, string) error {
+	return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
 }
 
-func (remote *renameFallbackRemote) Rename(string, string) error {
-	remote.renameCalled = true
+func (remote *asideRemote) Rename(oldPath, newPath string) error {
+	content, ok := remote.files[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if _, taken := remote.files[newPath]; taken {
+		return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
+	}
+	if newPath == remote.failInto && (oldPath == ".part" || remote.failRestore) {
+		return &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}
+	}
+	delete(remote.files, oldPath)
+	remote.files[newPath] = content
 	return nil
 }
 
-func TestRemoteReplacementNeverFallsBackAfterExistingDestination(t *testing.T) {
-	remote := &renameFallbackRemote{traversalRemote: &traversalRemote{}}
-	if err := commitRemote(remote, ".part", "final", true); err == nil || remote.renameCalled {
-		t.Fatalf("existing replacement = %v, rename called = %t", err, remote.renameCalled)
+func (remote *asideRemote) Remove(name string) error {
+	delete(remote.files, name)
+	return nil
+}
+
+// A server that cannot replace atomically still gets the new file, and at no
+// point does a failure leave the destination's old content without a name.
+func TestRemoteReplacementWithoutAtomicRenameKeepsOldFileUntilReplaced(t *testing.T) {
+	remote := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}}
+	if err := commitRemote(remote, ".part", "final", true); err != nil {
+		t.Fatalf("replacement = %v", err)
 	}
-	if err := commitRemote(remote, ".part", "new", false); err != nil || !remote.renameCalled {
-		t.Fatalf("new-file fallback = %v, rename called = %t", err, remote.renameCalled)
+	if len(remote.files) != 1 || remote.files["final"] != "new" {
+		t.Fatalf("after replacement files = %v", remote.files)
+	}
+
+	failing := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}, failInto: "final"}
+	if err := commitRemote(failing, ".part", "final", true); err == nil {
+		t.Fatal("failed replacement reported success")
+	}
+	if failing.files["final"] != "old" || failing.files[".part"] != "new" || len(failing.files) != 2 {
+		t.Fatalf("failed replacement must restore the old file and keep the upload: %v", failing.files)
+	}
+
+	stuck := &asideRemote{traversalRemote: &traversalRemote{}, files: map[string]string{".part": "new", "final": "old"}, failInto: "final", failRestore: true}
+	err := commitRemote(stuck, ".part", "final", true)
+	var kept string
+	for name, content := range stuck.files {
+		if content == "old" {
+			kept = name
+		}
+	}
+	if err == nil || kept == "" || !strings.Contains(err.Error(), kept) || stuck.files[".part"] != "new" {
+		t.Fatalf("unrestorable replacement: err = %v, files = %v", err, stuck.files)
 	}
 }
 
@@ -566,8 +611,15 @@ func TestUploadReplacesExistingFileWhenServerRefusesRenameOverIt(t *testing.T) {
 	if result.TransferID != id || result.Err != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if len(strict.calls) != 2 || strict.calls[0] != "remove payload.txt" || strict.calls[1] != "rename payload.txt" {
-		t.Fatalf("replace calls = %v", strict.calls)
+	// The old file is moved aside rather than removed, so no step leaves its
+	// content without a name; only the moved-aside copy is removed at the end.
+	for _, call := range strict.calls {
+		if call == "remove payload.txt" {
+			t.Fatalf("replace removed the destination before replacing it: %v", strict.calls)
+		}
+	}
+	if staged, err := filepath.Glob(filepath.Join(root, ".motty.*")); err != nil || len(staged) != 0 {
+		t.Fatalf("leftover staged files = %v, %v (calls %v)", staged, err, strict.calls)
 	}
 	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("replaced content = %q, err %v", got, err)

@@ -140,6 +140,63 @@ func TestAnIncomingTransferQuickSaveUsesTheConfiguredDownloadFolder(t *testing.T
 	}
 }
 
+func TestATerminalReceiveIsSavedWithoutAskingWhenTheUserChoseSo(t *testing.T) {
+	state, session, shell := transferState(t)
+	destination := filepath.Join(t.TempDir(), "quiet-inbox")
+	state.sftpDownloadDirectory = destination
+	state.terminalReceiveQuiet = true
+	payload := "no dialog"
+	sender := zmodem.NewSender([]zmodem.SendFile{
+		{Name: "quiet.txt", Size: int64(len(payload)), Source: strings.NewReader(payload), Mode: 0o644},
+	}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) {
+		sender.Feed(p)
+		shell.say(string(sender.TakeOutput(nil)))
+	}
+	shell.say(zrqinit)
+	path := filepath.Join(destination, "quiet.txt")
+	waitUntil(t, state, "the file saved without an offer", func() bool {
+		got, err := os.ReadFile(path)
+		return err == nil && string(got) == payload && session.transfer.phase == transferNone
+	})
+	if state.modal == modalFileTransfer {
+		t.Fatal("the receive dialog asked although the user chose not to be asked")
+	}
+	if session.term.transferHoldsInput {
+		t.Fatal("the shell is still held after the transfer")
+	}
+}
+
+func TestATerminalReceiveStillAsksWhenNoDownloadFolderIsSet(t *testing.T) {
+	state, session, shell := transferState(t)
+	// Ask every time clears the folder; the switch cannot outlive it.
+	state.sftpDownloadDirectory = ""
+	state.terminalReceiveQuiet = true
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	if session.transfer.sending || session.transfer.phase != transferOffered {
+		t.Fatalf("transfer = %+v", session.transfer)
+	}
+}
+
+func TestAReceiveThatCannotUseTheDownloadFolderAsksAndSaysWhy(t *testing.T) {
+	state, session, shell := transferState(t)
+	blocked := filepath.Join(t.TempDir(), "not-a-folder")
+	if err := os.WriteFile(blocked, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state.sftpDownloadDirectory = blocked
+	state.terminalReceiveQuiet = true
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	if session.transfer.dialogError == "" {
+		t.Fatal("the offer does not say why it cannot save into the download folder")
+	}
+	if session.transfer.phase != transferOffered {
+		t.Fatalf("transfer = %+v", session.transfer)
+	}
+}
+
 func TestAReceivedFileNeverReplacesAnExistingOne(t *testing.T) {
 	state, session, shell := transferState(t)
 	dir := t.TempDir()

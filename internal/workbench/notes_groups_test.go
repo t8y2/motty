@@ -49,9 +49,9 @@ func TestNotesGroupTagsCodecSelectionAndFiltering(t *testing.T) {
 		t.Fatal("group removal affected host")
 	}
 	s.toggleNoteGroup("")
-	items, _ := s.layoutNoteHostPicker(400, "Empty")
-	if len(items) != 1 || items[0].key != "Empty" {
-		t.Fatal("empty group search", items)
+	rows := s.layoutNoteHostPicker(nil, 400, "Empty")
+	if len(rows) != 1 || rows[0].key != "Empty" {
+		t.Fatal("empty group search", rows)
 	}
 }
 func TestNotesGroupChangesAreOrderedAndDoNotRestoreAssociations(t *testing.T) {

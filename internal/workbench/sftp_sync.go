@@ -159,7 +159,7 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 // still not a prompt. The terminator is required and trailing spaces are
 // anchored, so an echoed command line cannot match.
 var familiarShellPrompt = regexp.MustCompile(
-	`^(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\r\n]*@[^\r\n]*\]|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|[A-Za-z][A-Za-z0-9._-]*[%#])[ \t]*$`)
+	`^(?:\([^\r\n()]+\)[ \t]+)*(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\r\n]*@[^\r\n]*\]|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+[ \t]+|[A-Za-z][A-Za-z0-9._-]*)[%#])[ \t]*$`)
 
 func (state *State) terminalLocateReady(session *Session) bool {
 	if state.terminalDirectoryReady(session) {
@@ -361,7 +361,14 @@ func (state *State) canRefreshDockedSFTPView(session *Session, view *sftpView) b
 }
 
 func (state *State) canRefreshLocalSFTPView(session *Session, view *sftpView) bool {
-	if view == nil || !view.localOnly || view.detached != nil || view.lfolder.path == "" || view.busy || view.localBusy || view.dropping {
+	return view != nil && view.localOnly && state.canRefreshShownLocalFiles(session, view)
+}
+
+// canRefreshShownLocalFiles reports whether the local side of any files panel
+// can be read again without moving the place the user left or stepping on a
+// navigation.
+func (state *State) canRefreshShownLocalFiles(session *Session, view *sftpView) bool {
+	if view == nil || view.detached != nil || view.lfolder.path == "" || view.busy || view.localBusy || view.dropping {
 		return false
 	}
 	if state.followSFTPUserBusy(session, view) {

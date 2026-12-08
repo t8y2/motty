@@ -160,15 +160,16 @@ type remoteLogView struct {
 	matches            []int
 	matchQuery         string
 	matchRevision      uint64
-	// scroll is the page's area for the output; viewport is its height as of
-	// the last paint, and lastOffset/lastFollow keep the auto-scroll switch in
-	// step with a wheel or a drag. resetScroll asks the next declaration to go
-	// back to the top, as a new search does.
-	scroll      *ui.ScrollState
-	viewport    float32
-	lastOffset  float32
-	lastFollow  bool
-	resetScroll bool
+	// scroll is the page's area for the output, and lastOffset/lastFollow keep
+	// the auto-scroll switch in step with a wheel or a drag. resetScroll asks
+	// the next declaration to reset the position (to the end when following, or
+	// to the top for a paused search). lastRequestedWidth prevents requesting
+	// duplicate corrective frames if declaration and paint widths disagree.
+	scroll             *ui.ScrollState
+	lastOffset         float32
+	lastFollow         bool
+	resetScroll        bool
+	lastRequestedWidth float32
 
 	// The output is read as wrapped rows of the retained lines, one row per
 	// wrapped piece, so a long line is never cut off at the panel's edge.

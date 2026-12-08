@@ -52,6 +52,33 @@ func TestClaudeMixedContentSnapshotsEmitEachTextBlockOnce(t *testing.T) {
 	}
 }
 
+// Claude Code emits one assistant snapshot per finished block, so the text
+// block's position in the snapshot is not its stream index.
+func TestClaudeSnapshotAfterThinkingBlockDoesNotRepeatStreamedText(t *testing.T) {
+	p := newParser("claude-code-cli")
+	var text strings.Builder
+	for _, line := range []string{
+		`{"type":"stream_event","event":{"type":"message_start"}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"}]}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Answer."}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Answer."}]}}`,
+	} {
+		events, err := p.line([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range events {
+			if event.Kind == llm.EventText {
+				text.WriteString(event.Text)
+			}
+		}
+	}
+	if text.String() != "Answer." {
+		t.Fatalf("text = %q, want %q", text.String(), "Answer.")
+	}
+}
+
 func TestClaudeInitialTextStreamsBeforeSnapshot(t *testing.T) {
 	p := newParser("claude-code-cli")
 	events, err := p.line([]byte(`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Initial text."}}}`))

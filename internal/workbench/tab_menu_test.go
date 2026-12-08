@@ -288,6 +288,50 @@ func TestTabMenuDuplicateTerminalHonorsDisabledConnectionSharing(t *testing.T) {
 	}
 }
 
+// The tab menu's two copy rows read alike; their labels are what tell a bastion
+// user which will ask for a new login and asset. The terminal row may promise
+// the shared connection only while sharing is on.
+func TestTabMenuNamesWhatEachCopyWillDo(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	workspace := state.deck.ActiveWorkspace()
+	rightClickTab(state, hitTabList.At(int(workspace)))
+
+	painted := func() map[string]bool {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		labels := make(map[string]bool)
+		for _, hit := range canvas.Hits() {
+			if hit.Role == gfx.RoleMenuItem {
+				labels[hit.Label] = true
+			}
+		}
+		return labels
+	}
+	labels := painted()
+	if !labels[state.messages.MenuDuplicateTabNewConnection] {
+		t.Fatal("Duplicate Tab does not say it dials a new connection")
+	}
+	if !labels[state.messages.MenuDuplicateTerminalShared] {
+		t.Fatal("Duplicate Current Terminal does not say it shares the connection")
+	}
+	if labels[state.messages.MenuDuplicateTerminalNew] {
+		t.Fatal("Duplicate Current Terminal says new connection while sharing is on")
+	}
+
+	state.setShareConnections(shareConnectionsOff)
+	state.tabMenu.open = false
+	rightClickTab(state, hitTabList.At(int(workspace)))
+
+	labels = painted()
+	if labels[state.messages.MenuDuplicateTerminalShared] {
+		t.Fatal("Duplicate Current Terminal still promises a shared connection with sharing off")
+	}
+	if !labels[state.messages.MenuDuplicateTerminalNew] {
+		t.Fatal("Duplicate Current Terminal does not say it dials a new connection with sharing off")
+	}
+}
+
 func TestTabMenuDuplicateDoesNotConsumeAPendingEmptyPane(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	openHost(state)

@@ -109,6 +109,7 @@ func (t *Terminal) kittyGraphics(payload []byte) {
 					return
 				}
 				if placed {
+					t.replaceKittyPlacement(placement, params.placementID, image)
 					t.attachImagePlacement(placement, image, nil)
 				}
 				t.replyKitty(params, "OK")
@@ -375,6 +376,27 @@ func decodeKittyPayload(data []byte, params kittyParams) ([]byte, int, int, erro
 func (t *Terminal) reserveKittyPlacement(params kittyParams, lineID uint64, column int) (uint64, bool) {
 	return t.reserveImagePlacement(lineID, column, params.sourceX, params.sourceY, params.sourceWidth, params.sourceHeight,
 		params.columns, params.rows, 0, 0, params.placementID, params.z)
+}
+
+// replaceKittyPlacement drops the placement that a put command supersedes.
+// Kitty identifies a placement by its image id and placement id, so a client
+// that resends both moves or resizes the placement instead of leaving a copy
+// at the old position; terminal multiplexers redraw scrolled rows this way. A
+// placement id of zero is not an identity, so placements without one stack.
+// The replacement runs before the new placement gets its pixels, so the
+// reservation being applied is never a candidate.
+func (t *Terminal) replaceKittyPlacement(id uint64, placementID uint32, image *storedImage) {
+	if t.images == nil || id == 0 || placementID == 0 || image == nil {
+		return
+	}
+	kept := t.images.placements[:0]
+	for _, placement := range t.images.placements {
+		if placement.ID != id && placement.Image == &image.image && placement.ProtocolID == placementID {
+			continue
+		}
+		kept = append(kept, placement)
+	}
+	t.images.retainPlacements(kept)
 }
 
 func (t *Terminal) deleteKitty(params kittyParams) {

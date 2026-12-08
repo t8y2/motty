@@ -339,6 +339,12 @@ func TestLocateTerminalPlainPromptRecognition(t *testing.T) {
 		// A prompt may pad its terminator with more than one space.
 		{"bash-multiple-trailing-spaces", "root@box:/etc$    ", true},
 		{"zsh-multiple-trailing-spaces", "box%    ", true},
+		// Virtualenv / Conda prefixes and macOS zsh space-separated prompts.
+		{"conda-bash-prompt", "(base) root@box:/etc# ", true},
+		{"venv-bracketed-prompt", "(venv) [user@box ~]$ ", true},
+		{"macos-zsh-prompt", "user@macbook ~ % ", true},
+		{"macos-zsh-root-prompt", "root@macbook /etc # ", true},
+		{"space-user-host-dollar-rejected", "user@box echo $ ", false},
 		// Text after the terminator is a command line, not a prompt.
 		{"text-after-bash-prompt", "root@box:/etc# ls", false},
 		{"text-after-zsh-prompt", "box% ls", false},

@@ -60,6 +60,44 @@ func TestWindowsReadingsPreserveNativeVolumesAndProcessorGroups(t *testing.T) {
 	}
 }
 
+func TestWindowsPhysicalCoreCollection(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows PowerShell")
+	}
+	for _, tc := range []struct {
+		name       string
+		processors string
+		want       int
+	}{
+		{"multiple sockets", `@([pscustomobject]@{NumberOfCores=4}; [pscustomobject]@{NumberOfCores=8})`, 12},
+		{"missing core count", `@([pscustomobject]@{NumberOfCores=4}; [pscustomobject]@{NumberOfCores=$null})`, 0},
+		{"no processors", `@()`, 0},
+		{"query failure", `throw 'unavailable'`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := selectedWindows(windowsScript, CPU)
+			query := `function Query($name) { @(Get-CimInstance -ClassName $name -OperationTimeoutSec 3 -ErrorAction Stop) }`
+			mock := `function Query($name) {
+    if ($name -eq 'Win32_Processor') { ` + tc.processors + ` }
+    elseif ($name -eq 'Win32_ComputerSystem') { [pscustomobject]@{NumberOfLogicalProcessors=16} }
+}`
+			script = strings.Replace(script, query, mock, 1)
+			script = strings.Replace(script, "while ($true)", "for ($once=0; $once -lt 1; $once++)", 1)
+			script = strings.Replace(script, "Start-Sleep -Seconds __INTERVAL__", "", 1)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			output, err := windowsBatchCommand(t, ctx, encodeWindowsScript(script)).Output()
+			if err != nil {
+				t.Fatalf("Windows PowerShell: %v", err)
+			}
+			result, err := parseWindows([]byte(strings.TrimSpace(string(output))))
+			if err != nil || result.Details == nil || result.Details.CPUCount != 16 || result.Details.CPUPhysicalCount != tc.want {
+				t.Fatalf("physical cores: result=%+v err=%v output=%s", result, err, output)
+			}
+		})
+	}
+}
+
 func TestWindowsReadingsRejectInvalidCounters(t *testing.T) {
 	for _, text := range []string{strings.Replace(windowsFixture, `"cpu":12.5`, `"cpu":101`, 1), strings.Replace(windowsFixture, `"free":4294967296`, `"free":999999999999`, 1), strings.Replace(windowsFixture, `"id":"0,1"`, `"id":"0,0"`, 1), strings.Replace(windowsFixture, `"uptime":120`, `"uptime":-1`, 1)} {
 		if _, err := parseWindows([]byte(text)); err == nil {

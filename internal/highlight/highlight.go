@@ -141,10 +141,13 @@ func colorFromHex(value string) Color {
 func Colors() []Color { return []Color{Red, Yellow, Green, Cyan, Blue, Magenta} }
 
 // MaxRules bounds how many rules a set takes, and MaxPatternLength how long one
-// pattern is, so a damaged state file cannot make every line cost seconds.
+// pattern is. Go's expressions match in time linear in the line, so the bound is
+// only a guard against a damaged state file compiling an absurd expression at
+// startup; it is generous enough for the rules terminals export, which commonly
+// run to a few hundred bytes.
 const (
 	MaxRules         = 64
-	MaxPatternLength = 200
+	MaxPatternLength = 4096
 )
 
 // Rule is what the user wrote: text to find, and the color to give it.

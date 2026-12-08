@@ -112,7 +112,7 @@ Download the package for your platform from the
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
 | Linux (amd64, arm64) | `.deb`, `.tar.gz` |
 
-Windows packages require Windows 10 or Windows Server 2016 or later.
+Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
 macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
@@ -121,10 +121,8 @@ not signed. AUR and `.AppImage` are not available yet.
 Through a package manager:
 
 ```sh
-brew install --cask t8y2/tap/motty
+brew install --cask motty
 ```
-
-If Homebrew asks you to trust the tap first, run `brew trust t8y2/tap` once.
 
 ```powershell
 scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
@@ -209,7 +207,7 @@ servers, stay separate. Grouping only changes the vertical list: it never merges
 or disconnects sessions, and turning it off or returning to horizontal mode
 restores the original order.
 
-Window and terminal toolbar icons can be dragged to the top, either side's
+Window and terminal toolbar icons can be dragged to either side of the top tab strip, either side bar's
 upper or lower group, or either end of the bottom bar. A drop commits on release;
 Escape or dropping outside a dock keeps the layout unchanged. Right-click an
 icon to move or hide it, customize the toolbar, or restore its default layout.

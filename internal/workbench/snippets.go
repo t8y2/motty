@@ -43,11 +43,11 @@ type snippet struct {
 }
 
 const (
-	// maxSnippets bounds the list a damaged state file could carry, not a
-	// working set: users migrating from other tools arrive with hundreds of
-	// commands (#211), and a list of this size costs the page's table and
-	// the command palette nothing noticeable.
-	maxSnippets    = 512
+	// The list has no entry-count limit: a count says nothing about what the
+	// list costs, while users arrive with thousands of commands when they
+	// migrate from another tool (#211, #2310). The page's tree and the command
+	// palette paint only the rows on screen, and the per-record limit below is
+	// the real bound on what one snippet may carry.
 	maxSnippetName = 80
 	// maxSnippetCommand bounds one command. A snippet is one configstore record,
 	// and the store refuses a payload over its MaxPayload; the editor accepts up
@@ -116,10 +116,6 @@ var (
 
 type snippetsUI struct {
 	list []snippet
-	// dropped counts the snippets a restore could not keep because the list was
-	// already at maxSnippets. The page says so: nothing else tells the reader
-	// that the saved state held more than this workspace shows.
-	dropped int
 
 	// The page's group state: the groups there are, how many snippets each
 	// names, and the list indices visible under the active filter/search.
@@ -335,6 +331,9 @@ func (state *State) snippetNamed(chord keymap.Chord) string {
 // chordOwner says what already uses a chord: a built-in action, or a snippet
 // other than the one at skip. It is "" when the chord is free.
 func (state *State) chordOwner(chord keymap.Chord, skip int) string {
+	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+		return state.messages.ShortcutGlobalToggle
+	}
 	if action := state.shortcuts.actionFor(chord); action != shortcutNone {
 		return state.shortcutActionLabel(action)
 	}
@@ -348,7 +347,8 @@ func (state *State) chordOwner(chord keymap.Chord, skip int) string {
 // uses, which is what resetting the shortcuts to their defaults can cause.
 func (state *State) dropSnippetChordsTaken() {
 	for index := range state.snippets.list {
-		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone {
+		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone ||
+			(state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut) {
 			state.snippets.list[index].Shortcut = keymap.Chord{}
 		}
 	}

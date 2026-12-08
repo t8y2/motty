@@ -124,7 +124,15 @@ while ($true) {
             }
         } catch { }
         if ($count -eq 0) { try { $count=[int](Query 'Win32_ComputerSystem')[0].NumberOfLogicalProcessors } catch { } }
-        $meta=@{count=$count;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
+        $physical=0
+        try {
+            foreach ($processor in (Query 'Win32_Processor')) {
+                if ($null -eq $processor.NumberOfCores -or $processor.NumberOfCores -le 0) { throw 'unavailable' }
+                $physical += [int]$processor.NumberOfCores
+                if ($physical -gt 1048576) { throw 'unavailable' }
+            }
+        } catch { $physical=0 }
+        $meta=@{count=$count;physical=$physical;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
         $lastMeta=[DateTime]::UtcNow
     }
     $payload=@{cpu=$cpu;total=([uint64]$os.TotalVisibleMemorySize*1024);free=([uint64]$os.FreePhysicalMemory*1024);uptime=[math]::Max(0,([DateTime]::Now-$os.LastBootUpTime).TotalSeconds);cores=@($coreRows);net=@($net);networkAvailable=$netOK;meta=$meta;gpus=@(Read-GPUs $gpuAdapters)}
@@ -158,6 +166,7 @@ func parseWindows(line []byte) (Result, error) {
 		Meta             struct {
 			PrimaryDisk string
 			Count       int
+			Physical    int
 			Kernel      string
 			Disks       []struct {
 				Path        string
@@ -183,7 +192,7 @@ func parseWindows(line []byte) (Result, error) {
 		seen[c.ID] = true
 		s.Cores = append(s.Cores, Core{ID: c.ID, Percent: c.Percent})
 	}
-	d := Details{LoadUnavailable: true, PrimaryDisk: detailText(r.Meta.PrimaryDisk, 32), CPUCount: r.Meta.Count, Uptime: r.Uptime, Kernel: detailText(r.Meta.Kernel, 120)}
+	d := Details{LoadUnavailable: true, PrimaryDisk: detailText(r.Meta.PrimaryDisk, 32), CPUCount: r.Meta.Count, CPUPhysicalCount: r.Meta.Physical, Uptime: r.Uptime, Kernel: detailText(r.Meta.Kernel, 120)}
 	s.GPUs = windowsGPUs(r.GPUs)
 	for _, n := range r.Net {
 		if math.MaxUint64-s.ReceiveBytesPerSecond < n.RX || math.MaxUint64-s.SendBytesPerSecond < n.TX {

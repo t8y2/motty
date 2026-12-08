@@ -1,6 +1,9 @@
 package workbench
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -109,6 +112,240 @@ func TestHostsPanelTripleClickConnectsOnce(t *testing.T) {
 	}
 	if state.hostsPanel.selected != 2 {
 		t.Fatalf("the third press left host %d selected, want 2", state.hostsPanel.selected)
+	}
+}
+
+func TestHostsPanelKeyboardSelectionDoesNotChangeTheSession(t *testing.T) {
+	state := hostsPanelFixture(t)
+	panel := &state.hostsPanel
+	active := state.activeSessionID
+	sessionCount := len(state.sessions)
+	index, ok := hostsPanelRowOf(state, "beta")
+	if !ok {
+		t.Fatal("beta is missing from the sidebar")
+	}
+	target := panel.tree.RowID(index)
+	for _, modifier := range []gfx.Modifiers{gfx.ModifierControl, gfx.ModifierMeta} {
+		if result := state.Key(gfx.KeyEvent{Target: target, Text: "a", Modifiers: modifier}); !result.Handled {
+			t.Fatal("select all did not handle the keyboard shortcut")
+		}
+		selected := slices.Clone(panel.batch.ids)
+		slices.Sort(selected)
+		if !slices.Equal(selected, []uint32{1, 2, 3}) {
+			t.Fatalf("select all chose %v", selected)
+		}
+		if result := state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyEscape}); !result.Handled || len(panel.batch.ids) != 0 {
+			t.Fatal("Escape did not clear the sidebar selection")
+		}
+	}
+	if state.activeSessionID != active || len(state.sessions) != sessionCount || state.modal != modalNone {
+		t.Fatal("selecting changed the active connection")
+	}
+}
+
+func TestHostsPanelGroupSelectionIncludesCollapsedDescendantsAndRespectsNewFilters(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.toggleHostGroup(state.hostGroupIndex("prod"))
+	state.rebuildHostsPanelRows()
+	if _, visible := hostsPanelRowOf(state, "beta"); visible {
+		t.Fatal("test requires a collapsed group")
+	}
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1, 2}) {
+		t.Fatalf("group action selected %v", got)
+	}
+	state.hostsPanel.search.SetText("alpha")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1}) {
+		t.Fatalf("filter left hidden targets selected: %v", got)
+	}
+}
+
+func TestHostsPanelGroupSelectionRespectsActiveSearchAndProtocolFilters(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hosts = []Host{
+		{ID: 1, CatalogID: "a", Label: "alpha", Address: "alpha.invalid", Port: 22, User: "ops", Protocol: protocolSSH, Group: "prod"},
+		{ID: 2, CatalogID: "b", Label: "beta", Address: "beta.invalid", Port: 3389, User: "ops", Protocol: protocolRDP, Group: "prod"},
+		{ID: 3, CatalogID: "c", Label: "db-ssh", Address: "db-ssh.invalid", Port: 22, User: "ops", Protocol: protocolSSH, Group: "prod/db"},
+		{ID: 4, CatalogID: "d", Label: "db-rdp", Address: "db-rdp.invalid", Port: 3389, User: "ops", Protocol: protocolRDP, Group: "prod/db"},
+		{ID: 5, CatalogID: "e", Label: "gamma", Address: "gamma.invalid", Port: 22, User: "ops", Protocol: protocolSSH},
+	}
+	for index := range state.hosts {
+		state.hosts[index].finish()
+	}
+	state.hostGroups = append(state.hostGroups, hostGroup{Name: "empty", Explicit: true, Expanded: true})
+	state.refreshHostGroups()
+
+	// Pre-existing protocol filter with a collapsed subgroup: selects matching SSH descendants
+	// (subgroups first in panel tree order) and excludes filtered-out RDP hosts.
+	state.hostsPanel.kind = connectionSSH
+	state.rebuildHostsPanelRows()
+	if idx := state.hostGroupIndex("prod/db"); idx >= 0 {
+		state.toggleHostsPanelGroup(idx)
+		state.rebuildHostsPanelRows()
+	}
+	if _, visible := hostsPanelRowOf(state, "db-ssh"); visible {
+		t.Fatal("expected prod/db subgroup to be collapsed under active protocol filter")
+	}
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
+		t.Fatalf("group selection under SSH filter chose %v, want [3 1]", got)
+	}
+
+	// Pre-existing text search: selects only matching hosts in the group and excludes non-matching hosts.
+	state.hostsPanel.kind = connectionAll
+	state.hostsPanel.search.SetText("alpha")
+	state.rebuildHostsPanelRows()
+	state.selectHostsPanelGroup("prod")
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{1}) {
+		t.Fatalf("group selection under text search chose %v, want [1]", got)
+	}
+
+	// Group selection on a collapsed group followed by a protocol filter change
+	// prunes non-matching protocols while preserving matching collapsed descendants.
+	state.hostsPanel.search.SetText("")
+	state.hostsPanel.kind = connectionAll
+	state.rebuildHostsPanelRows()
+	state.toggleHostGroup(state.hostGroupIndex("prod"))
+	state.toggleHostGroup(state.hostGroupIndex("prod/db"))
+	state.rebuildHostsPanelRows()
+	state.selectHostsPanelGroup("prod")
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 4, 1, 2}) {
+		t.Fatalf("unfiltered collapsed group selection chose %v, want [3 4 1 2]", got)
+	}
+	state.hostsPanel.kind = connectionSSH
+	state.rebuildHostsPanelRows()
+	if got := state.hostsPanel.batch.ids; !slices.Equal(got, []uint32{3, 1}) {
+		t.Fatalf("switching to SSH filter on collapsed group kept %v, want [3 1]", got)
+	}
+
+	// Explicit group with zero matching hosts disables SelectDescendants and clears batch selection.
+	if state.hostsPanelGroupHasMatches("empty") {
+		t.Fatal("empty explicit group unexpectedly reported matching hosts")
+	}
+	state.openHostGroupActions("empty", gfx.Point{X: 40, Y: 40})
+	state.groupActions.fromPanel = true
+	canvas, _ := paintAt(state, panelWide)
+	item, ok := menuHit(canvas, state, hitGroupSelectDescendants)
+	if !ok || !item.Disabled {
+		t.Fatalf("SelectDescendants on empty group: ok=%v disabled=%v, want present and disabled", ok, item.Disabled)
+	}
+	state.selectHostsPanelGroup("empty")
+	if len(state.hostsPanel.batch.ids) != 0 || state.hostsPanel.batch.includesHidden {
+		t.Fatalf("selecting empty group left batch=%+v, want empty", state.hostsPanel.batch)
+	}
+}
+
+func TestHostsPanelBatchActionsUseOnlyTheSidebarSelection(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostSelections = []uint32{3}
+	state.hostsPanel.batch.ids = []uint32{1, 2}
+	state.chooseHostsPanelAction(hitHostsPanelConnect)
+	if state.modal != modalWorkspaceDraft || !state.workspaceDraft.selected["a"] ||
+		!state.workspaceDraft.selected["b"] || state.workspaceDraft.selected["c"] {
+		t.Fatalf("workspace took the wrong selection: %v", state.workspaceDraft.selected)
+	}
+	state.closeModal()
+	state.hostsPanel.batch.ids = []uint32{2, 3}
+	state.chooseHostsPanelAction(hitHostMenuDelete)
+	if state.modal != modalDeleteHost || !state.hostsPanel.batchDelete || !slices.Equal(state.hostActionIDs, []uint32{2, 3}) {
+		t.Fatalf("delete confirmation has modal %v, targets %v", state.modal, state.hostActionIDs)
+	}
+	canvas, _ := paintAt(state, panelWide)
+	if !canvasHasText(canvas, "beta") || !canvasHasText(canvas, "gamma") {
+		t.Fatal("delete confirmation did not render the captured host names")
+	}
+}
+
+func TestHostsPanelBatchEditChangesOnlyCheckedFieldsAndSkipsIncompatibleHosts(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hosts[1].Protocol = protocolRDP
+	state.hosts[1].finish()
+	state.openHostsPanelBatchEdit([]uint32{1, 2})
+	canvas, _ := paintAt(state, panelWide)
+	if _, ok := hitByID(canvas, hitFormFieldCheck.At(batchLoginCommand)); !ok {
+		t.Fatal("missing the checkbox for the login command")
+	}
+	state.Click(hitFormFieldCheck.At(batchLoginCommand))
+	if !state.form.selectedFields[batchLoginCommand] {
+		t.Fatal("clicking the field checkbox did not select it")
+	}
+	form := &state.form
+	form.set(batchUser, "do-not-use")
+	form.set(batchLoginCommand, "status")
+	if problem := state.applyHostsPanelBatchEdit([]uint32{1, 2}, form); problem != "" {
+		t.Fatal(problem)
+	}
+	first, _ := state.hostByID(1)
+	second, _ := state.hostByID(2)
+	if first.LoginCommand != "status" || first.User != "ops" || second.LoginCommand != "" || second.User != "ops" {
+		t.Fatalf("unexpected edit: first command=%q user=%q, second command=%q user=%q",
+			first.LoginCommand, first.User, second.LoginCommand, second.User)
+	}
+	if !strings.Contains(state.status, "beta") {
+		t.Fatalf("failure feedback did not name beta: %s", state.status)
+	}
+}
+
+func TestHostsPanelBatchCopyAndMoveUseTheCapturedHosts(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostsPanel.batch.ids = []uint32{1, 2}
+	state.chooseHostsPanelAction(hitHostMenuCopyTo)
+	applied, err := state.applyHostGroup("Copies")
+	if !state.hostGroupMenu || !applied || err != nil {
+		t.Fatalf("copy failed: %v", state.status)
+	}
+	var copied int
+	for _, host := range state.hosts {
+		if host.Group == "Copies" {
+			copied++
+		}
+	}
+	if copied != 2 || len(state.hosts) != 5 {
+		t.Fatalf("copied %d into the destination, total %d", copied, len(state.hosts))
+	}
+	state.moveHostsPanelBatch([]uint32{1, 2}, "Moved")
+	for id, want := range map[uint32]string{1: "Moved", 2: "Moved", 3: ""} {
+		if host, ok := state.hostByID(id); !ok || host.Group != want {
+			t.Fatalf("host %d group=%q, want %q", id, host.Group, want)
+		}
+	}
+}
+
+func TestHostsPanelBatchMoveReportsSaveFailureAndKeepsHostsInPlace(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.saveBlocked = true
+
+	state.moveHostsPanelBatch([]uint32{1, 2}, "Moved")
+
+	for _, id := range []uint32{1, 2} {
+		host, ok := state.hostByID(id)
+		if !ok || host.Group != "prod" {
+			t.Fatalf("host %d group=%q, want prod after failed save", id, host.Group)
+		}
+	}
+	wantResult := fmt.Sprintf(state.messages.HostsPanel.BatchResultFmt, 0, 2)
+	if !strings.Contains(state.status, wantResult) ||
+		!strings.Contains(state.status, "configuration was written by a newer build") {
+		t.Fatalf("failed move was not reported: %q", state.status)
+	}
+}
+
+func TestHostsPanelBatchOpenMakesOneTabPerHost(t *testing.T) {
+	state := hostsPanelFixture(t)
+	state.hostsPanel.batch.ids = []uint32{1, 2}
+	before := len(state.sessions)
+	state.chooseHostsPanelAction(hitHostsPanelOpenTabs)
+	if len(state.sessions) != before+2 {
+		t.Fatalf("opened %d sessions, want 2", len(state.sessions)-before)
+	}
+	for i, id := range []uint32{1, 2} {
+		if state.sessions[before+i].HostID != id {
+			t.Fatalf("opened another host in tab %d: %+v", i, state.sessions[before+i].HostID)
+		}
 	}
 }
 
@@ -260,5 +497,24 @@ func TestHostsPanelConnectReusesWhenEnabled(t *testing.T) {
 	}
 	if state.activeSessionID != firstID {
 		t.Fatalf("second connect: active session=%d, want %d", state.activeSessionID, firstID)
+	}
+}
+
+func TestNormalizeHostGroupPathKeepsNormalPathsWithoutAllocating(t *testing.T) {
+	for path, want := range map[string]string{
+		"":                  "",
+		"prod":              "prod",
+		" prod ":            "prod",
+		"prod/db":           "prod/db",
+		"prod / db":         "prod/db",
+		"/prod//db/":        "prod/db",
+		"prod/db/replica-1": "prod/db/replica-1",
+	} {
+		if got := normalizeHostGroupPath(path); got != want {
+			t.Errorf("normalizeHostGroupPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _ = normalizeHostGroupPath("prod/db/replica-1") }); allocs != 0 {
+		t.Fatalf("normalizing an already normal nested path allocated %v times", allocs)
 	}
 }

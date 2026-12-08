@@ -73,12 +73,15 @@ func (editor *hostEditor) loginPasswordShown() bool {
 	if editor.loginPasswordSaved {
 		return true
 	}
-	for _, line := range parseLoginCommands(editor.loginCommand.String()) {
+	asks := false
+	forEachLoginCommand(editor.loginCommand.String(), func(line string) bool {
 		if asksLoginPassword(line) {
-			return true
+			asks = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return asks
 }
 
 // loginPasswordPrompt is the prompt the login command password answers.

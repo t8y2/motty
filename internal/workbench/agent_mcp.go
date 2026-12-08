@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
 	"motty/internal/i18n"
+	"motty/internal/otp"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
@@ -68,6 +70,9 @@ type AgentOptions struct {
 	AIDatabasePath string
 	VaultPath      string
 	TransferRoots  []string
+	// HostSelectors optionally limits this process to specific authorized SSH
+	// hosts. Names and addresses resolve to stable catalog IDs at startup.
+	HostSelectors []string
 	// Keystore holds the vault's data key; nil is the system's, with a key file
 	// beside the vault where there is none.
 	Keystore vault.Keystore
@@ -127,6 +132,9 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 
 	backend := newAgentBackend(catalog, options)
 	defer backend.Close()
+	if err := backend.limitToHosts(options.HostSelectors); err != nil {
+		return err
+	}
 	if backend.transferRootError != nil {
 		return backend.transferRootError
 	}
@@ -271,6 +279,9 @@ type agentBackend struct {
 	// that says its format is newer than this build, or that is gone, closes
 	// everything, because that is a definite answer rather than a passing one.
 	permitted atomic.Pointer[map[string]bool]
+	// hostScope is the fixed set selected by --host, or nil for all hosts the
+	// user opens to agents. Refreshes can only grant IDs in this set.
+	hostScope map[string]bool
 	// stateKnown records that the saved state existed when this server started.
 	// A state that exists and then disappears is a definite "closed", while a
 	// state this backend was built without (tests, an embedded catalog) is not.
@@ -308,6 +319,54 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 
 // snapshot is the catalog as of the last refresh.
 func (b *agentBackend) snapshot() hostCatalog { return *b.view.Load() }
+
+// limitToHosts runs before the server accepts requests. Resolve selectors
+// once: reusing a label or an address must not grant access to another host.
+func (b *agentBackend) limitToHosts(selectors []string) error {
+	if len(selectors) == 0 {
+		return nil
+	}
+	catalog := b.snapshot()
+	authorized := b.currentHosts()
+	scope := make(map[string]bool, len(selectors))
+	for _, selector := range selectors {
+		selector = strings.TrimSpace(selector)
+		if selector == "" {
+			return errors.New("--host cannot be empty; choose an SSH host open to agents in Motty")
+		}
+		var matches []string
+		if host, ok := catalog.hostByCatalogID(selector); ok {
+			if (*b.permitted.Load())[host.CatalogID] {
+				matches = append(matches, host.CatalogID)
+			}
+		} else {
+			for _, host := range authorized {
+				endpoint, hasUser := strings.CutPrefix(selector, catalog.login(host)+"@")
+				if selector == host.Label || strings.EqualFold(selector, host.Address) ||
+					(hasUser && strings.EqualFold(endpoint, connectionAddressAndPort(host))) {
+					matches = append(matches, host.CatalogID)
+				}
+			}
+		}
+		switch len(matches) {
+		case 0:
+			return fmt.Errorf("--host %q does not match an authorized SSH host; choose one of the hosts open to agents in Motty", selector)
+		case 1:
+			scope[matches[0]] = true
+		default:
+			return fmt.Errorf("--host %q is ambiguous; use one of the matching host IDs: %s", selector, strings.Join(matches, ", "))
+		}
+	}
+	b.hostScope = scope
+	b.permitted.Store(&scope)
+	return nil
+}
+
+// readableHostHistory keeps a scoped client from reading cached paths or
+// output from hosts whose permission has since been revoked.
+func (b *agentBackend) readableHostHistory(id string) bool {
+	return b.hostScope == nil || (*b.permitted.Load())[id]
+}
 
 // currentHosts returns the hosts of the catalog that are open to agents right
 // now. A host keeps its run-local number for as long as this server runs, so a
@@ -368,6 +427,9 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 			return err
 		}
 		permitted = map[string]bool{}
+	}
+	if b.hostScope != nil {
+		maps.DeleteFunc(permitted, func(id string, _ bool) bool { return !b.hostScope[id] })
 	}
 	b.permitted.Store(&permitted)
 	b.refreshCatalog()
@@ -547,6 +609,13 @@ func (b *agentBackend) resolve(handle string) (Host, error) {
 			return host, nil
 		}
 	}
+	if b.hostScope != nil {
+		// An out-of-scope ID cannot be reused as a label for a different host.
+		catalog := b.snapshot()
+		if _, knownID := catalog.hostByCatalogID(handle); knownID {
+			return Host{}, errAgentNoHost
+		}
+	}
 	var found []Host
 	for _, host := range hosts {
 		if host.Label == handle {
@@ -708,6 +777,13 @@ func (b *agentBackend) ReadTerminal(context.Context, tools.TerminalReadArgs) (st
 	return "", errAgentNoTerminal
 }
 
+// Send is unreachable here: a headless server has no terminal to type into and
+// does not offer terminal_send. The interface keeps one contract for every
+// door.
+func (b *agentBackend) Send(context.Context, tools.TerminalSendArgs) (int, error) {
+	return 0, errAgentNoTerminal
+}
+
 func (b *agentBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
 	entry, err := b.acquire(ctx, args.Session)
 	if err != nil {
@@ -806,9 +882,9 @@ func (b *agentBackend) Remove(ctx context.Context, args tools.SFTPRemoveArgs) er
 }
 
 // dial connects to a host and answers every question the connection asks from
-// the vault. It never asks a person: an unknown host key, a password that is not
-// saved, a one-time code or a locked vault ends the attempt with a message that
-// says what to do in Motty.
+// the vault. It never asks a person: an unknown host key, a password or
+// one-time code that is not saved, or a locked vault ends the attempt with a
+// message that says what to do in Motty.
 func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, error) {
 	secrets, err := vault.Open(b.options.VaultPath, b.options.Keystore)
 	if err != nil {
@@ -851,6 +927,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 	limit := time.NewTimer(agentDialLimit)
 	defer limit.Stop()
 	var answered uint64
+	var otpSent bool
 	for {
 		status := conn.Status()
 		switch status.Phase {
@@ -862,7 +939,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 		}
 		if status.Version != answered {
 			answered = status.Version
-			if err := b.answerAgentPrompt(conn, host, status, secrets); err != nil {
+			if err := b.answerAgentPrompt(conn, host, status, secrets, &otpSent); err != nil {
 				conn.Cancel()
 				return nil, fmt.Errorf("%s: %w", host.Label, err)
 			}
@@ -881,8 +958,9 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 }
 
 // answerAgentPrompt answers what the connection waits on, from the vault, or
-// returns why it cannot.
-func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *vault.Vault) error {
+// returns why it cannot. otpSent marks whether a one-time code has already been
+// submitted for this connection, so a refused code is never tried again.
+func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *vault.Vault, otpSent *bool) error {
 	lookup := func(name string) (string, error) {
 		if secrets == nil || secrets.Len() == 0 {
 			return "", nil // nothing saved: do not ask the system's store for a key
@@ -907,13 +985,36 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 			status.HostKey.Fingerprint, status.HostKey.Type, status.HostKey.Address)
 	case sshconn.PhasePasswordPrompt:
 		who := formatEndpoint(status.Endpoint)
+		catalog := b.snapshot()
+		if isOTPQuestion(status.Questions) {
+			if *otpSent {
+				return fmt.Errorf("the one-time code for %s was refused; check its saved secret in Motty", who)
+			}
+			name := hostSecretName(catalog.secretOwner(host, status.Endpoint, status.EndpointRole), hostOTPPart)
+			secret, err := lookup(name)
+			if err != nil {
+				return err
+			}
+			if secret == "" {
+				return fmt.Errorf("no one-time code secret is saved for %s; save one in Motty, or sign in another way", who)
+			}
+			parsed, err := otp.Parse(secret)
+			if err != nil {
+				return fmt.Errorf("the saved one-time code secret for %s is unusable; replace it in Motty", who)
+			}
+			conn.SubmitPassword(parsed.Code(time.Now()))
+			*otpSent = true
+			if parsed.Kind == otp.HOTP && secrets != nil {
+				_ = secrets.Set(name, parsed.Next().String())
+			}
+			return nil
+		}
 		if status.Attempt > 1 {
 			return fmt.Errorf("the saved password for %s was refused; update it in Motty", who)
 		}
-		if !isPasswordQuestion(status.Questions) {
+		if status.Round > 1 || !isPasswordQuestion(status.Questions, false) || catalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole) != "" {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
-		catalog := b.snapshot()
 		password, err := lookup(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
 		if err != nil {
 			return err

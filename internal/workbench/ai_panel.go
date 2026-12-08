@@ -39,6 +39,8 @@ var (
 	hitAIConfirm       = tree.ID(aiPanelHits, "ai-confirm")
 	hitAIApprove       = tree.ID(aiPanelHits, "ai-approve")
 	hitAIDecline       = tree.ID(aiPanelHits, "ai-decline")
+	hitAIApprovalCopy  = tree.ID(aiPanelHits, "ai-approval-copy")
+	hitAIApprovalSize  = tree.ID(aiPanelHits, "ai-approval-expand")
 	hitAIToEnd         = tree.ID(aiPanelHits, "ai-to-end")
 	hitAIMessageBar    = tree.ID(aiPanelHits, "ai-message-scroll-bar")
 	hitAIHistoryBar    = tree.ID(aiPanelHits, "ai-history-scroll-bar")
@@ -337,6 +339,9 @@ type aiPanel struct {
 	paintedHistory             []aiPaintedHistoryRow
 	copySlots                  []aiCopySlot
 	statusLabel                string
+	messageOffset              float32
+	resizeAnchor               int     // 1-based row index anchored across a width resize (0 = none)
+	resizeAnchorFrac           float32 // fraction (0..1) of the anchored row scrolled past the viewport top
 	historyTop                 float32
 	// drawerOpen is the page Drawer's visibility in drawer mode, kept between
 	// paints so its scope and presence stay stable.
@@ -664,6 +669,7 @@ func (state *State) aiPanelReset() {
 	panel.messageList = ui.ListState{}
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
+	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	panel.history = false
 	panel.copied = ""
 	panel.clearAITextSelection()
@@ -683,6 +689,7 @@ func (state *State) aiMessagesToEnd() {
 	panel := &state.ai.panel
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
+	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	if panel.messageScroll != nil {
 		panel.messageScroll.ScrollToEnd()
 	}
@@ -757,6 +764,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		state.aiAnswerApproval(true)
 	case id == hitAIDecline:
 		state.aiAnswerApproval(false)
+	case id == hitAIApprovalCopy:
+		if len(ai.approvals) > 0 {
+			command := ai.approvals[0].request.Summary
+			if err := state.options.SetClipboardText(command); err != nil {
+				ai.notice = err.Error()
+			} else {
+				panel.copied, panel.copiedAt = command, state.now()
+			}
+		}
+	case id == hitAIApprovalSize:
+		panel.approvalLay.expanded = !panel.approvalLay.expanded
 	case id == hitAIToEnd:
 		state.aiMessagesToEnd()
 	case id.Scope() == hitAIExamples:
@@ -1002,6 +1020,7 @@ func (state *State) dragAIScrollbar(canvas *gfx.Canvas, scroll *ui.ScrollState, 
 		// A held conversation stays where the reader put it: streaming must not
 		// drag it to the end under their hand.
 		panel.followSuppressed = true
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		scroll.Follow(false)
 		return
 	}
@@ -1173,8 +1192,11 @@ func (state *State) aiPanelScrollTo(offset float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(offset, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else if scroll.AtEnd() {
-		panel.followSuppressed = false
+	} else {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() {
+			panel.followSuppressed = false
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }
@@ -1197,8 +1219,11 @@ func (state *State) aiPanelScrollbarKey(event gfx.KeyEvent) (gfx.EventResult, bo
 	}
 	if history {
 		panel.historyTop = scroll.Offset
-	} else if scroll.AtEnd() {
-		panel.followSuppressed = false
+	} else {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() {
+			panel.followSuppressed = false
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: result.Repaint}, true
 }
@@ -1215,8 +1240,11 @@ func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(before+step, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else if scroll.AtEnd() {
-		panel.followSuppressed = false
+	} else {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() {
+			panel.followSuppressed = false
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }

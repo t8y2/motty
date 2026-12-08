@@ -32,7 +32,7 @@ func (state *State) remoteProcessWheel(event gfx.ScrollEvent) (gfx.EventResult, 
 }
 
 // processTableSchema is the process table's columns and headings for a width.
-// The five leading columns narrow together in a window too small for them; the
+// The six leading columns narrow together in a window too small for them; the
 // last takes what is left.
 func (state *State) processTableSchema(width float32) ([]components.TableColumn, []string) {
 	m := state.messages.Tools
@@ -43,16 +43,20 @@ func (state *State) processTableSchema(width float32) ([]components.TableColumn,
 		{Width: 78, Alignment: components.TableAlignRight},
 		{Width: 88, Alignment: components.TableAlignRight},
 		{Width: 108},
+		{Width: 104},
 		{Width: 0},
 	}
-	view.columns = [remoteMaxColumns]string{m.RemoteColPID, m.RemoteColUser, m.RemoteColCPU, m.RemoteColMemory, m.RemoteColTime, m.RemoteColCommand}
-	const fixed = 72 + 110 + 78 + 88 + 108
+	view.columns = [remoteMaxColumns]string{m.RemoteColPID, m.RemoteColUser, m.RemoteColCPU, m.RemoteColMemory, m.RemoteColTime, m.RemoteColPorts, m.RemoteColCommand}
+	view.tableCellStyles = [remoteMaxColumns]remoteCellStyle{
+		{mono: true}, {muted: true}, {}, {}, {muted: true}, {muted: true, mono: true}, {},
+	}
+	const fixed = 72 + 110 + 78 + 88 + 108 + 104
 	if width < fixed+140 {
 		available := max(width-120, 1)
 		scale := min(available/fixed, 1)
-		for index := range view.processColumns[:5] {
+		for index := range view.processColumns[:6] {
 			view.processColumns[index].Width *= scale
 		}
 	}
-	return view.processColumns[:6], view.columns[:6]
+	return view.processColumns[:7], view.columns[:7]
 }

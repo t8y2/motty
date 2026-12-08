@@ -17,6 +17,7 @@ var (
 	hitHostMenuDismiss      = tree.ID(hostMenuHits, "host-menu-dismiss")
 	hitHostMenuConnect      = tree.ID(hostMenuHits, "host-menu-connect")
 	hitHostMenuSFTP         = tree.ID(hostMenuHits, "host-menu-sftp")
+	hitHostMenuMirror       = tree.ID(hostMenuHits, "host-menu-mirror")
 	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
 	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
 	hitHostMenuCopyInfo     = tree.ID(hostMenuHits, "host-menu-copy-info")
@@ -34,11 +35,12 @@ var (
 // hostMenu is the right-click menu of a host, in the list or the cards: which
 // host, and where it was asked for. Closed, it costs nothing.
 type hostMenu struct {
-	open    bool
-	host    uint32
-	checked bool
-	newTab  bool
-	at      gfx.Point
+	open       bool
+	host       uint32
+	checked    bool
+	newTab     bool
+	at         gfx.Point
+	panelBatch bool
 }
 
 // groupMenuAnchor is where the Move group picker opens: under the button of the
@@ -93,6 +95,14 @@ func (state *State) declareHostMenu(c ui.C) {
 	if !state.hostMenu.open {
 		return
 	}
+	if state.hostMenu.panelBatch {
+		if state.modal != modalNone || !state.hostsPanelVisible() || len(state.hostsPanel.batch.ids) == 0 {
+			state.hostMenu.open = false
+			return
+		}
+		state.declareHostsPanelActions(c)
+		return
+	}
 	host, ok := state.hostByID(state.hostMenu.host)
 	if !ok || state.modal != modalNone {
 		state.hostMenu.open = false
@@ -110,9 +120,15 @@ func (state *State) declareHostMenu(c ui.C) {
 	if host.isSSH() && !host.bootTerminal() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
+	if host.Protocol == protocolADB {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuMirror, Label: messages.Tools.ADBMirror, Icon: icon(iconDesktop), Disabled: several})
+	}
 	rows.separate()
-	address := connectionAddressAndPort(host)
-	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: several || address == ""})
+	address, addressLabel := connectionAddressAndPort(host), messages.CopyAddressAndPort
+	if host.Protocol == protocolADB {
+		addressLabel = messages.Tools.CopyADBSerial
+	}
+	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: addressLabel, Icon: icon(iconCopy), Disabled: several || address == ""})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
 	if state.hostSupportsPasswordCopy(host) {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey), Disabled: several})
@@ -123,9 +139,11 @@ func (state *State) declareHostMenu(c ui.C) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
+	if host.Protocol != protocolADB {
+		rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuAddDashboard, Label: messages.Dashboard.AddHosts, Icon: icon(iconGauge)})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuAddDashboard, Label: messages.Dashboard.AddHosts, Icon: icon(iconGauge), Disabled: !dashboardHostEligible(host)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: messages.DeleteHost, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
 }
@@ -158,6 +176,8 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		}
 	case hitHostMenuSFTP:
 		state.openHostSFTPWindow(host)
+	case hitHostMenuMirror:
+		state.launchADBMirror(host)
 	case hitHostMenuAddress:
 		state.copyConnectionText(connectionAddressAndPort(host))
 	case hitHostMenuName:
@@ -190,8 +210,20 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		targets := slices.Clone(state.hostActionIDs)
 		state.openProxyBatchAssignForSelectedHosts(targets)
 	case hitHostMenuAddDashboard:
+		ids := slices.Clone(state.hostSelections)
+		if !slices.Contains(ids, host.ID) {
+			ids = append(ids, host.ID)
+		}
+		var hosts []string
+		for _, id := range ids {
+			if h, ok := state.hostByID(id); ok && dashboardHostEligible(h) {
+				hosts = append(hosts, h.CatalogID)
+			}
+		}
+		if len(hosts) == 0 {
+			return
+		}
 		d := &state.dashboard
-		hosts := []string{host.CatalogID}
 		if len(d.panels) == 0 {
 			state.newDashboardFromHosts(hosts)
 		} else {

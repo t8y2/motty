@@ -66,6 +66,7 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	Themes         ThemeMessages
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
 	Mux            MuxMessages
@@ -267,6 +268,9 @@ type Messages struct {
 	TrayHintTitle string
 	TrayHintBody  string
 
+	// Optional app navigation and its window-bar button.
+	HideAppNavigation, HideAppNavigationDescription, ShowAppNavigation string
+
 	// Settings workspace.
 	SettingsTitle                          string
 	SettingsDescription                    string
@@ -279,6 +283,7 @@ type Messages struct {
 	SettingsAppearanceDark                 string
 	SettingsAppearanceLight                string
 	SettingsAppearanceFollowTerminal       string
+	SettingsAnimationsOff                  string
 	SettingsTerminalScrollbarSize          string
 	SettingsTerminalScrollbarThin          string
 	SettingsTerminalScrollbarMedium        string
@@ -395,7 +400,13 @@ type Messages struct {
 	SettingsTerminalFontClassic            string
 	SettingsTerminalScrollback             string
 	SettingsTerminalScrollbackDescription  string
+	SettingsWorkspaceMaxPanes              string
+	SettingsWorkspaceMaxPanesDescription   string
 	SettingsConnectionTimeout              string
+	SettingsDefaultSSHPort                 string
+	SettingsDefaultSSHPortDescription      string
+	SettingsDefaultSSHUsername             string
+	SettingsDefaultSSHUsernameDescription  string
 	SettingsConnectionTimeoutDescription   string
 	SettingsConnectionKeepAlive            string
 	SettingsConnectionKeepAliveOff         string
@@ -453,6 +464,7 @@ type Messages struct {
 	SettingsSSHAgent                       string
 	SettingsSSHAgentDescription            string
 	SettingsSSHAgentUsingFmt               string
+	SettingsSSHAgentMissing                string
 	SettingsSSHAgentSystem                 string
 	SettingsSSHAgentCustom                 string
 	SettingsSSHAgentCustomTitle            string
@@ -472,6 +484,7 @@ type Messages struct {
 	TipSFTPClose                           string
 	TipFiles                               string
 	TipFilesLocal                          string
+	TipFilesDevice                         string
 	SFTPInsertPath                         string
 	MenuCut                                string
 	MenuCopy                               string
@@ -521,6 +534,13 @@ type Messages struct {
 	ShortcutsInvalid                     string
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
+	ShortcutsGlobalGroup                 string
+	ShortcutGlobalToggle                 string
+	ShortcutGlobalToggleDescription      string
+	ShortcutsGlobalCaptureDescription    string
+	ShortcutsGlobalInvalid               string
+	ShortcutsGlobalUnsupported           string
+	ShortcutsGlobalRegisterFailedFmt     string
 	ShortcutCommandPalette               string
 	ShortcutFind                         string
 	ShortcutFilesPath                    string
@@ -630,6 +650,13 @@ type Messages struct {
 	HostPasswordNotCarried  string
 	FieldGroup              string
 	FieldGroupPlaceholder   string
+
+	// HostAgentHintFmt is the SSH agent help icon's tooltip on the host form:
+	// which agent the SSH Agent choice will use, and where it is changed.
+	HostAgentHintFmt     string
+	HostAgentSystemUnset string
+	HostAgentCustom      string
+
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
 	FieldEncoding                        string
@@ -675,7 +702,6 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
-	ErrLabelRequired                     string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
@@ -700,8 +726,8 @@ type Messages struct {
 	HostTestTimeout                      string
 	DeleteHostTitle                      string
 	DeleteHostDescriptionFmt             string
+	DeleteHostRoutesFmt                  string
 	DeleteHostConfirm                    string
-	HostDeleteBlockedProxyFmt            string
 	HostDeleteBlockedForwardFmt          string
 	HostDeleteBlockedSessionFmt          string
 	HostDeletedFmt                       string
@@ -761,8 +787,13 @@ type Messages struct {
 	MenuCloseTabsToRight string
 	MenuCloseTabsBelow   string
 	MenuDuplicateTab     string
-
-	MenuDuplicateTerminal string
+	// The tab menu names its two copy choices by what they will do: both read
+	// as "copy this tab" otherwise, and on a bastion the difference is a fresh
+	// login and asset pick. Duplicate Tab always dials a new connection; the
+	// terminal copy borrows this terminal's transport when sharing is on.
+	MenuDuplicateTabNewConnection string
+	MenuDuplicateTerminalShared   string
+	MenuDuplicateTerminalNew      string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.
@@ -1261,40 +1292,46 @@ type Messages struct {
 	HostPickerNoMatches string
 
 	// SFTP remote-file page.
-	SFTPFiles            string
-	SFTPUp               string
-	SFTPRefresh          string
-	SFTPDownload         string
-	SFTPUpload           string
-	SFTPUploadDirectory  string
-	SFTPNewFile          string
-	SFTPNewDirectory     string
-	SFTPSudoEnable       string
-	SFTPSudoDisable      string
-	SFTPModeToggle       string
-	SFTPSudoHint         string
-	SFTPSudoPassword     string
-	SFTPSudoBusy         string
-	SudoCommandsEnable   string
-	SudoCommandsDisable  string
-	SudoCommandsHint     string
-	DashboardSudoEnable  string
-	DashboardSudoDisable string
-	DashboardSudoHint    string
-	SFTPOpen             string
-	SFTPRename           string
-	SFTPMove             string
-	SFTPDelete           string
-	SFTPPermissions      string
-	SFTPCancelTransfer   string
-	SFTPLoading          string
-	SFTPUnavailable      string
-	SFTPCanceling        string
-	SFTPCanceled         string
-	SFTPSaveTitle        string
-	SFTPSaveCanceled     string
-	SFTPEmpty            string
-	SFTPErrorFmt         string
+	SFTPFiles               string
+	SFTPUp                  string
+	SFTPRefresh             string
+	SFTPDownload            string
+	SFTPUpload              string
+	SFTPUploadDirectory     string
+	SFTPNewFile             string
+	SFTPNewDirectory        string
+	SFTPSudoEnable          string
+	SFTPSudoTitle           string
+	SFTPSudoDisable         string
+	SFTPModeToggle          string
+	SFTPSudoHint            string
+	SFTPSudoPassword        string
+	SudoPasswordPlaceholder string
+	SudoSessionOnlyNote     string
+	SudoConfirmEnable       string
+	SFTPSudoBusy            string
+	SudoCommandsEnable      string
+	SudoCommandsTitle       string
+	SudoCommandsDisable     string
+	SudoCommandsHint        string
+	DashboardSudoEnable     string
+	DashboardSudoTitle      string
+	DashboardSudoDisable    string
+	DashboardSudoHint       string
+	SFTPOpen                string
+	SFTPRename              string
+	SFTPMove                string
+	SFTPDelete              string
+	SFTPPermissions         string
+	SFTPCancelTransfer      string
+	SFTPLoading             string
+	SFTPUnavailable         string
+	SFTPCanceling           string
+	SFTPCanceled            string
+	SFTPSaveTitle           string
+	SFTPSaveCanceled        string
+	SFTPEmpty               string
+	SFTPErrorFmt            string
 	// SFTPErrorCopied confirms that clicking the panel's error line copied it;
 	// SFTPErrorCopyHint is what the line's tooltip says a click does.
 	SFTPErrorCopied   string
@@ -1352,6 +1389,11 @@ type Messages struct {
 	SFTPMoveDescription         string
 	SFTPMoveDestination         string
 	SFTPMoveSubmit              string
+	SFTPFolderBrowse            string
+	SFTPPickFolderTitle         string
+	SFTPPickFolderUp            string
+	SFTPPickFolderSelect        string
+	SFTPPickFolderEmpty         string
 	SFTPErrMoveRequired         string
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string
@@ -1383,6 +1425,7 @@ type Messages struct {
 	SFTPDeleteForcePartialFmt   string
 	SFTPDeletingFmt             string
 	SFTPDeletingCountFmt        string
+	SFTPDeletingProgressFmt     string
 	SFTPDeletedFmt              string
 	SFTPDeletedCountFmt         string
 	SFTPPermissionsTitle        string
@@ -1440,9 +1483,10 @@ type Messages struct {
 	SFTPDownloadKeepBoth               string
 
 	// Opt-in remote resource monitoring in the terminal info bar.
-	StatsMeasuring   string
-	StatsUnsupported string
-	StatsUnavailable string
+	StatsMeasuring      string
+	StatsUnsupported    string
+	StatsUnavailable    string
+	StatsCommandRefused string
 
 	// Terminal find bar.
 	TerminalFindLabel        string

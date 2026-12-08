@@ -50,12 +50,22 @@ func TestStartupUploadsSidebarLockupWithoutNavigation(test *testing.T) {
 			if !found {
 				test.Fatal("the first frame has no sidebar lockup")
 			}
+			// Empty startup intentionally focuses the host search box, whose caret
+			// blinks while the window is active; move the window to the background
+			// and let the single blink frame queued by the active opening paint
+			// settle before checking idle repaints over a full minute.
+			if err := session.Driver().DeactivateWindow(); err != nil {
+				test.Fatal(err)
+			}
+			if err := session.Driver().Advance(time.Second); err != nil {
+				test.Fatal(err)
+			}
 			before := paints
 			if err := session.Driver().Advance(time.Minute); err != nil {
 				test.Fatal(err)
 			}
 			if paints != before {
-				test.Fatal("idle startup scheduled an extra repaint")
+				test.Fatalf("idle startup scheduled an extra repaint: before=%d after=%d", before, paints)
 			}
 		})
 	}

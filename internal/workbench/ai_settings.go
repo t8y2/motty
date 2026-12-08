@@ -224,8 +224,9 @@ type aiSettingsUI struct {
 	modelSearchField, modelField, stepsField, mcpPortField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing   bool
-	mcpPortEditing bool
+	stepsEditing    bool
+	mcpPortEditing  bool
+	targetLimitEdit numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -242,6 +243,7 @@ type aiSettingsUI struct {
 	fetched            bool // a fetch ended: with fetchCount models, or fetchErr
 	fetchCount         int
 	fetchErr           string
+	fetchUnsupported   bool
 	modelErr           string
 	notice             string // why the last change could not be stored
 	clearedDone        bool
@@ -308,6 +310,21 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)
 		state.ai.cfg.agentPreviewConfig = ""
 	}
+	state.aiAutoFetchCLIModels()
+}
+
+// aiAutoFetchCLIModels runs on settings/provider events, never in painting.
+func (state *State) aiAutoFetchCLIModels() {
+	provider, ok := state.aiSelectedProvider()
+	if !ok || !provider.Enabled || !store.IsCLIKind(provider.Kind) || state.ai.storeErr != nil {
+		return
+	}
+	state.ai.cfg.selected = provider.ID
+	if f := state.ai.cfg.fetch; f != nil && f.providerID == provider.ID {
+		return
+	}
+	state.cancelAIFetch()
+	state.aiFetchModels()
 }
 
 // The step-count field accepts this range. The agent treats a zero MaxSteps as
@@ -475,6 +492,9 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if cfg.dialog == aiDialogNone && cfg.stepsEditing && id != hitAISetStepsValue && id != hitAISetStepsMinus && id != hitAISetStepsPlus {
 		state.aiCommitSteps()
 	}
+	if cfg.dialog == aiDialogNone && cfg.targetLimitEdit.editing && id != hitAISetTargetLimitValue && id != hitAISetTargetLimitMinus && id != hitAISetTargetLimitPlus {
+		state.aiCommitTargetLimit()
+	}
 	if cfg.dialog != aiDialogNone {
 		state.aiDialogClick(id)
 		return true // nothing behind a dialog is reachable
@@ -483,6 +503,12 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		return false
 	}
 	switch {
+	case id == hitAISetTargetLimitMinus:
+		state.aiTargetLimitBy(-1)
+	case id == hitAISetTargetLimitPlus:
+		state.aiTargetLimitBy(1)
+	case id == hitAISetTargetLimitValue:
+		state.aiBeginTargetLimitEdit()
 	case id == hitAISetStepsMinus:
 		state.aiStepBy(-1)
 	case id == hitAISetStepsPlus:
@@ -744,6 +770,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	// Pressing the step field selects the count as a whole and keeps the
 	// runtime from placing a caret inside it: typing replaces the value.
 	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetTargetLimitValue &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginTargetLimitEdit()
+		return gfx.EventResult{Focus: hitAISetTargetLimitValue, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
 		event.Kind == gfx.PointerDown && event.Target == hitAISetStepsValue &&
 		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
 		state.aiBeginStepsEdit()
@@ -783,6 +815,23 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false // the alert's focus trap owns its keys
 	}
 	if cfg.dialog == aiDialogNone {
+		if cfg.targetLimitEdit.editing && event.Target != hitAISetTargetLimitValue {
+			state.aiCommitTargetLimit()
+		}
+		if cfg.targetLimitEdit.editing && event.Target == hitAISetTargetLimitValue {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitTargetLimit()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitTargetLimit()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.targetLimitEdit.editing = false
+				cfg.targetLimitEdit.input = newNumberInput("", 2)
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
 		if cfg.mcpPortEditing && event.Target != hitAISetMCPPort {
 			state.aiCommitMCPPort()
 		}
@@ -918,11 +967,13 @@ func (state *State) aiSelectProvider(index int) {
 	}
 	cfg := &state.ai.cfg
 	if cfg.selected != state.ai.providers[index].ID {
+		state.cancelAIFetch()
 		cfg.selected, cfg.page, cfg.modelErr = state.ai.providers[index].ID, 0, ""
 		cfg.fetched, cfg.fetchErr = false, ""
 		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
 		cfg.modelFilter, cfg.modelSort = aiModelFilterAll, aiModelSortDefault
+		state.aiAutoFetchCLIModels()
 	}
 }
 
@@ -1159,7 +1210,7 @@ func (state *State) aiSubmitProvider() {
 	}
 	state.aiCloseDialog()
 	state.aiWrote()
-	if refetch && provider.Enabled {
+	if (refetch || cliProvider) && provider.Enabled {
 		cfg.selected, cfg.page = provider.ID, 0
 		state.cancelAIFetch()
 		state.aiFetchModels()
@@ -1246,7 +1297,7 @@ func (state *State) aiDeleteProvider(id string) {
 // excluding non-chat models.
 func (state *State) aiModelsOf(providerID string) (total, enabled int) {
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
+		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
 			total++
 			if model.Enabled {
 				enabled++
@@ -1254,6 +1305,12 @@ func (state *State) aiModelsOf(providerID string) (total, enabled int) {
 		}
 	}
 	return total, enabled
+}
+
+// CLI selectors are opaque; HTTP name heuristics cannot classify custom routes.
+func (state *State) aiOffersModel(providerID, name string) bool {
+	provider, _ := state.aiProviderByID(providerID)
+	return store.IsCLIKind(provider.Kind) || probe.IsChatOrReasoningModel(name)
 }
 
 // aiModelLabel names a model for display while its ID stays in Model.Name.
@@ -1282,7 +1339,7 @@ func (state *State) aiModelCounts(providerID string) (total, available, failed, 
 		isCLI = store.IsCLIKind(provider.Kind)
 	}
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
+		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
 			if !state.aiModelMatchesQuery(isCLI, model, query) {
 				continue
 			}
@@ -1306,7 +1363,7 @@ func (state *State) aiModelCounts(providerID string) (total, available, failed, 
 func (state *State) aiAllChatModels(providerID string) []store.Model {
 	var list []store.Model
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
+		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
 			list = append(list, model)
 		}
 	}
@@ -1318,7 +1375,7 @@ func (state *State) aiFilteredModels(providerID string) []store.Model {
 
 	var base []store.Model
 	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && (model.Discovered || probe.IsChatOrReasoningModel(model.Name)) {
+		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
 			base = append(base, model)
 		}
 	}
@@ -1529,7 +1586,7 @@ func (state *State) aiAddModel() {
 	}
 	// The list shows the models that can chat, so a name it would hide cannot be
 	// added either; otherwise the model would vanish the moment it was saved.
-	if !probe.IsChatOrReasoningModel(name) {
+	if !state.aiOffersModel(provider.ID, name) {
 		cfg.modelErr = state.messages.AISettings.ErrModelNotChat
 		return
 	}
@@ -1602,6 +1659,7 @@ func (state *State) aiFetchModels() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	fetch := &aiFetch{providerID: provider.ID, cancel: cancel}
 	cfg.fetch, cfg.fetched, cfg.fetchErr, cfg.modelErr = fetch, false, "", ""
+	cfg.fetchUnsupported = false
 	key := provider.APIKey
 	go func() {
 		models, err := client.Models(ctx)
@@ -1631,7 +1689,9 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		return
 	}
 	codex := provider.Kind == store.KindCodexCLI
-	if err != nil {
+	cliProvider := store.IsCLIKind(provider.Kind)
+	cfg.fetchUnsupported = cliProvider && errors.Is(err, cli.ErrModelsUnsupported)
+	if err != nil && !cfg.fetchUnsupported {
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(err.Error(), key)
 		if codex && errors.Is(err, cli.ErrModelDiscovery) {
 			cfg.fetchErr = state.messages.AISettings.CodexModelsUnavailable
@@ -1650,13 +1710,13 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	var merged []store.Model
 	for _, info := range models {
 		name := strings.TrimSpace(info.ID)
-		if name == "" || seen[name] || (!codex && !probe.IsChatOrReasoningModel(name)) {
+		if name == "" || seen[name] || (!cliProvider && !probe.IsChatOrReasoningModel(name)) {
 			continue
 		}
 		seen[name] = true
 		model := store.Model{
 			ProviderID: fetch.providerID, Name: name, DisplayName: info.DisplayName,
-			Enabled: codex, Discovered: codex && name != "default",
+			Enabled: cliProvider, Discovered: cliProvider && name != "default",
 		}
 		if old, ok := byName[name]; ok {
 			model.Enabled, model.Discovered = old.Enabled, old.Discovered
@@ -1670,10 +1730,13 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	if len(merged) > 0 {
 		first = merged[0].Name
 	}
-	// Keep the user's choices. For Codex, discovered models are removed when
-	// they leave the catalog unless a refresh failed or the model is the default.
+	// Only a complete CLI catalog can remove stale discoveries. Even then,
+	// keep manual entries, the default, and this conversation's explicit pick.
 	for _, old := range existing {
-		keep := state.aiIsDefault(old.ProviderID, old.Name) || (codex && (err != nil || !old.Discovered)) || (!codex && old.Enabled)
+		pinned := state.ai.modelPinned && state.ai.modelProvider == old.ProviderID && state.ai.modelName == old.Name
+		keep := state.aiIsDefault(old.ProviderID, old.Name) ||
+			(cliProvider && (err != nil || !old.Discovered || pinned)) ||
+			(!cliProvider && old.Enabled)
 		if !seen[old.Name] && keep {
 			merged = append(merged, old)
 		}
@@ -1693,7 +1756,7 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		return
 	}
 	cfg.fetched, cfg.fetchCount = true, len(seen)
-	if codex && seen["default"] {
+	if cliProvider && seen["default"] {
 		cfg.fetchCount--
 	}
 	state.aiWrote()

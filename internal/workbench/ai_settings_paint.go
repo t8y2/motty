@@ -216,7 +216,9 @@ func (page *settingsPage) aiFrame(height float32, label, description string, des
 // lineFor): pressing them flips the switch that control declares.
 func (page *settingsPage) aiFrameFor(labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
 	c, pal := page.c, page.state.pal
-	page.rowOf(height).PadX(18).Gap(24).Children(func() {
+	row := page.rowOf(height).PadX(18).Gap(24)
+	page.matchAnchor(label, row, 0)
+	row.Children(func() {
 		words := ui.Column(c).Grow(1).Children(func() {
 			ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 			ui.Paragraph(c, description, settingsDescLines).FontSize(metrics.FontSizeS).Color(descriptionColor).LineHeight(15).MarginSides(1, 0, 0, 0)
@@ -383,13 +385,26 @@ func (state *State) aiModelsStatus() (string, bool) {
 		return cfg.modelErr, true
 	case cfg.fetched && cfg.fetchErr != "":
 		return fmt.Sprintf(m.ModelsFailedFmt, cfg.fetchErr), true
+	case cfg.fetched && cfg.fetchUnsupported:
+		return m.CLIModelsUnsupported, false
 	case cfg.fetched:
 		if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) && provider.Kind != store.KindCodexCLI {
+			if cfg.fetchCount > 0 {
+				return fmt.Sprintf(m.CLIModelsFetchedFmt, cfg.fetchCount), false
+			}
 			return m.CLIModelsNote, false
 		}
 		return fmt.Sprintf(m.ModelsFetchedFmt, cfg.fetchCount), false
 	}
 	return "", false
+}
+
+// Codex retains the inference probes added upstream; other CLI catalogs are metadata.
+func aiModelChoices(kind string) ([]aiModelFilter, []aiModelSort) {
+	if store.IsCLIKind(kind) && !aiCanProbeModels(kind) {
+		return []aiModelFilter{aiModelFilterAll, aiModelFilterEnabled}, []aiModelSort{aiModelSortDefault, aiModelSortNameAsc}
+	}
+	return aiModelFilterChoices[:], aiModelSortChoices[:]
 }
 
 func (state *State) paintAIModels(page *settingsPage) {
@@ -481,24 +496,25 @@ func (state *State) paintAIModels(page *settingsPage) {
 			// width is its widest value plus the select's own chrome. When the two do
 			// not fit on one row they stack, instead of one squeezing the other.
 			const filterSortGap = 12
+			filterChoices, sortChoices := aiModelChoices(provider.Kind)
 			availWidth := max(page.width-36, 0)
-			filterWidth := min(settingsChoiceWidth(page, aiModelFilterChoices[:], filterName), availWidth)
+			filterWidth := min(settingsChoiceWidth(page, filterChoices, filterName), availWidth)
 			canvas := page.canvas()
 			var widestSort float32
-			for _, s := range aiModelSortChoices {
+			for _, s := range sortChoices {
 				widestSort = max(widestSort, canvas.TextWidthWeight(sortName(s), metrics.FontSizeM, gfx.WeightRegular))
 			}
 			sortWidth := min(widestSort+style.SelectDefaultWidth(metrics), availWidth)
 
 			declareFilter := func() {
-				choice := ui.Choice(page.c, &cfg.modelFilter, aiModelFilterChoices[:], filterName).Width(filterWidth)
+				choice := ui.Choice(page.c, &cfg.modelFilter, filterChoices, filterName).Width(filterWidth)
 				if choice.Changed() {
 					cfg.page = 0
 					state.aiSettingsChanged()
 				}
 			}
 			declareSort := func() {
-				sortSel := ui.Select(page.c, &cfg.modelSort, aiModelSortChoices[:], sortName).
+				sortSel := ui.Select(page.c, &cfg.modelSort, sortChoices, sortName).
 					Label(m.ModelSortLabel).Width(sortWidth)
 				if sortSel.Changed() {
 					cfg.page = 0
@@ -779,6 +795,7 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 			})
 		})
 		lines := settings.contextLines
+		state.paintAITargetLimit(page)
 		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
 			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
 		text := settings.maxTextBytes >> 20

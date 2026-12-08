@@ -11,6 +11,15 @@ type sftpWindowSort struct {
 	descending bool
 }
 
+const sftpSortCreated = int(sftpColumnCount)
+
+var sftpDefaultOrders = [...]sftpWindowSort{
+	{column: int(sftpColumnName)},
+	{column: sftpSortCreated, descending: true}, {column: sftpSortCreated},
+	{column: int(sftpColumnModified), descending: true}, {column: int(sftpColumnModified)},
+	{column: int(sftpColumnSize)}, {column: int(sftpColumnSize), descending: true},
+}
+
 func (order *sftpWindowSort) toggle(column int) {
 	if order.column == column {
 		order.descending = !order.descending
@@ -50,7 +59,20 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 		result := 0
 		switch sftpColumnKey(order.column) {
 		case sftpColumnSize:
-			result = cmp.Compare(a.entry.Size, b.entry.Size)
+			if !a.entry.IsDir() {
+				result = cmp.Compare(a.entry.Size, b.entry.Size)
+			}
+		case sftpColumnKey(sftpSortCreated):
+			if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
+				if a.entry.CreatedTime.IsZero() {
+					return 1
+				}
+				return -1
+			}
+			if a.entry.CreatedTime.IsZero() {
+				return strings.Compare(a.sortName, b.sortName)
+			}
+			result = a.entry.CreatedTime.Compare(b.entry.CreatedTime)
 		case sftpColumnModified:
 			result = a.entry.ModTime.Compare(b.entry.ModTime)
 		case sftpColumnOwner:

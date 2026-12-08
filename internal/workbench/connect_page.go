@@ -286,11 +286,12 @@ const (
 	cardFooter = float32(64)
 
 	// While a connection is being made the title's ellipsis bounces, and the
-	// rail eases to each new stage. One frame per connectionSignalStep keeps both
-	// smooth; nothing asks for frames once they settle or the user prefers
-	// reduced motion.
+	// rail eases to each new stage. Both ask for the next frame at display
+	// cadence (RequestFrame). A fixed 16ms wait is applied after the present
+	// on a display that blocks there, so the rail runs late and only looks
+	// smooth while pointer motion asks for frames of its own. Nothing asks
+	// once they settle or the user prefers reduced motion.
 	connectionDotsPeriod = 1200 * time.Millisecond
-	connectionSignalStep = 16 * time.Millisecond
 
 	// The reason for a failure sits in a tinted box of up to failureLines lines.
 	failureLines  = 3
@@ -416,7 +417,7 @@ func (state *State) paintConnectionDetails(canvas *gfx.Canvas, session *Session)
 	}
 	if step == stepActive && !canvas.ReduceMotion() {
 		paintBouncingDots(canvas, s.dots.Rect(), pal.muted)
-		canvas.RequestFrameIn(connectionSignalStep)
+		canvas.RequestFrame()
 	}
 	// A shell that stays silent hands the window over to the terminal.
 	if t := session.term; t != nil && t.shell != nil {
@@ -615,6 +616,9 @@ func (state *State) declareConnectionBody(c ui.C, session *Session, frame gfx.Re
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
 						}
 						addButton(hitConnClose, m.ConnClose, components.ButtonOutline)
+						if session.host.Protocol == protocolADB {
+							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonOutline)
+						}
 						if failed && canForgetServerIdentity(session) {
 							addButton(hitConnForget, m.HostKeyForget, components.ButtonOutline)
 						}
@@ -794,7 +798,7 @@ func (state *State) easeRail(canvas *gfx.Canvas, session *Session, step stepStat
 		return
 	}
 	session.railShown = session.railFrom + (target-session.railFrom)*progress*progress*(3-2*progress)
-	canvas.RequestFrameIn(connectionSignalStep)
+	canvas.RequestFrame()
 }
 
 // connectionRailDuration is how long the ball takes to its new place.
@@ -887,6 +891,11 @@ func (state *State) declareRestoredSessionBody(c ui.C, session *Session, area gf
 				addButton(hitConnClose, messages.ConnClose, components.ButtonOutline)
 				ui.Kbd(c, closeHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
 			})
+			if session.host.Protocol == protocolADB {
+				ui.Column(c).Items(ui.Center).Children(func() {
+					addButton(hitConnMirror, messages.Tools.ADBMirror, components.ButtonOutline)
+				})
+			}
 			ui.Column(c).Items(ui.Center).Children(func() {
 				addButton(hitConnRetry, messages.SessionReconnect, components.ButtonDefault)
 				ui.Kbd(c, connectHint...).MarginSides(10, 0, -(10 + hintHeight), 0)
@@ -937,6 +946,10 @@ func (state *State) clickConnection(id gfx.ID) {
 	case hitConnClose:
 		state.closeSession(session.ID)
 		state.leaveClosedTerminalOnly()
+	case hitConnMirror:
+		if session.host.Protocol == protocolADB {
+			state.launchADBMirror(session.host)
+		}
 	case hitConnRetry:
 		if state.canReconnect(session) {
 			state.reconnect(session)

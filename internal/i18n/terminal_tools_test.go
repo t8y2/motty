@@ -10,9 +10,10 @@ import (
 // example values, which read the same in every language.
 var sameInEveryLanguage = map[string]bool{
 	"FontPickerSampleSymbols": true, "ProxySOCKS5": true, "ProxyHTTP": true, "ProtocolSSH": true, "ProtocolTelnet": true,
-	"ProtocolMosh": true, "ProtocolET": true,
+	"ProtocolMosh": true, "ProtocolET": true, "ProtocolADB": true,
 	"FieldDevicePlaceholder": true, "FieldLinePlaceholder": true, "FlowHardware": true, "FlowSoftware": true, "BackspaceDEL": true, "BackspaceCtrlH": true,
 	"AlgoCustomPlaceholder": true, "RemoteColPID": true, "RemoteColCPU": true, "RemoteColID": true, "RemoteTabCompose": true,
+	"RemoteDurationFmt": true, "RemoteStatusNone": true,
 	"CatMCP": true, "SyncConfigure": true, "SyncConfigureS3": true, "SyncConfigureGist": true, "SyncConfigureGitee": true, "SyncConfigureGitea": true, "SyncConfigureGitLab": true, "SyncConfigureCNB": true,
 	"GiteeDialogTitle": true, "GeneralUpdateSourceCNB": true,
 	"FilesEditorVSCode": true, "FilesEditorZed": true,

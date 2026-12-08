@@ -20,7 +20,7 @@ const (
 	// cut: a long font family must not push the row's own name out of the card.
 	settingsValueMax = float32(180)
 	// settingsChoiceMax is the largest number of options a choice row offers.
-	settingsChoiceMax = 4
+	settingsChoiceMax = 5
 	// settingsWordsMin is the room a row's name and explanation need beside its
 	// control; a row that would leave them less puts the control under them.
 	settingsWordsMin = float32(150)
@@ -93,10 +93,13 @@ type settingsPage struct {
 
 	// anchor is what the search result being opened asked to scroll to, once the
 	// declaration has met it; anchorShift is the room above it that the scroll
-	// leaves.
+	// leaves. locateBox is the same kind of match for the ring the search draws
+	// while a result is chosen.
 	anchor      ui.Box
 	anchored    bool
 	anchorShift float32
+	locateBox   ui.Box
+	located     bool
 }
 
 // The room above the page's title and below its last group, which scroll with
@@ -119,17 +122,11 @@ const settingsWorkspacePart = "settings-workspace"
 // been laid out so the settings can be declared in it.
 func (state *State) settingsWorkspaceBounds(window gfx.Rect) gfx.Rect {
 	chrome := &state.chrome
-	left := state.toolbarDockSideReserveFor(true, false)
-	rail := state.navigationRailWidth()
-	if rail == 0 {
-		// Without the sidebar the card keeps the same margin on both sides.
-		rail = chrome.shellCardRight
-	}
-	left += chrome.shellCardAssistant
+	left := state.toolbarDockSideReserveFor(true, false) + state.sectionCardLeft() + chrome.shellCardAssistant
 	return gfx.Rect{
-		X:      left + rail,
+		X:      left,
 		Y:      windowBarHeight,
-		Width:  max(window.Width-left-rail-chrome.shellCardRight, 0),
+		Width:  max(window.Width-left-chrome.shellCardRight, 0),
 		Height: max(window.Height-windowBarHeight-state.toolbarDockBottomReserve(false)-state.sectionCardBottom(), 0),
 	}.Inset(gfx.All(workspaceBorder))
 }
@@ -143,14 +140,9 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	bounds := state.settingsWorkspaceBounds(c.Bounds())
 	view.pageView = bounds.Height
 	maxScroll := max(state.settingsContent-bounds.Height, 0)
-	navMax := max(view.navContent-view.navView, 0)
 	if clamped := min(max(state.settingsScroll, 0), maxScroll); clamped != state.settingsScroll {
 		state.settingsScroll = clamped
 		view.pageMotion = gfx.Motion{} // a correction, not a wheel gesture
-	}
-	if clamped := min(max(view.navScroll, 0), navMax); clamped != view.navScroll {
-		view.navScroll = clamped
-		view.navMotion = gfx.Motion{}
 	}
 	// The wheel wrote a target; the page lays out a value on its way there.
 	// Animate keeps that value between paints, and the motion the wheel left in
@@ -158,21 +150,16 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	// same target changes nothing. A programmatic jump clears it, so the next
 	// paint lands at once. Without a frame clock (tests, static previews)
 	// Animate returns the target, so those paint the settled position.
-	pageShown, navShown := state.settingsScroll, view.navScroll
+	pageShown := state.settingsScroll
 	if canvas := c.Canvas(); canvas != nil {
 		pageShown = canvas.Animate(hitSettingsPageScroll, 0, state.settingsScroll, view.pageMotion)
-		navShown = canvas.Animate(hitSettingsNavScroll, 0, view.navScroll, view.navMotion)
 	}
-	view.pageShown, view.navShown = min(pageShown, maxScroll), min(navShown, navMax)
+	view.pageShown = min(pageShown, maxScroll)
 
 	pal := state.pal
 	navWidth := min(settingsNavWidthMax, max(bounds.Width*0.26, 150))
 	areaWidth := max(bounds.Width-navWidth-1, 0)
 	title := state.settingsCategoryName(state.settingsCategory)
-	searching := state.settingsSearching()
-	if searching {
-		title = state.messages.Tools.SearchTitle
-	}
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
 	margin := settingsPageMargin(areaWidth)
@@ -183,7 +170,7 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	c.Part(settingsWorkspacePart)
 	ui.Stack(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).Clip().Children(func() {
 		ui.Row(c).Fill().Children(func() {
-			page.nav(navWidth, searching)
+			page.nav(navWidth)
 			ui.Column(c).Width(1).FillHeight().Background(withAlpha(pal.line, 0.8))
 			// The page draws its own bar, and the press on the page's empty room
 			// is the viewport's: the arrows and Home/End page it from there.
@@ -193,12 +180,8 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
 			page.scroll.Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(settingsColumnMax).MarginSides(settingsPageTop, margin, settingsPageBottom, margin).Children(func() {
-					page.header(title, searching)
-					if searching {
-						state.paintSettingsResults(&page)
-					} else {
-						state.paintSettingsCategory(&page)
-					}
+					page.header(title)
+					state.paintSettingsCategory(&page)
 				})
 			})
 		})
@@ -206,7 +189,7 @@ func (state *State) declareSettingsWorkspace(c ui.C) {
 	view.declared = page
 	// The complete color collection is a Drawer of this same page, over the
 	// quick picks; it takes the page's pointer, keyboard and wheel while open.
-	if state.settingsCategory == settingsTerminal && !searching && state.modal == modalNone && state.schemeBrowserOpen {
+	if state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
 		state.declareSchemeDrawer(c)
 	}
 }
@@ -255,6 +238,9 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 		view.jumped = false
 		canvas.RequestFrame()
 	}
+	// The ring is drawn over the settled page: a paint that is still on its way
+	// to the anchor would ring the row where it is about to leave.
+	state.paintSettingsLocate(canvas, page)
 }
 
 // adoptSettingsBarDrag takes the offset a press on one of the page's bars gave
@@ -300,21 +286,19 @@ func (state *State) paintSettingsControls(canvas *gfx.Canvas) {
 
 // header is the page's title and, for a category with a page-wide action, that
 // action against the right edge.
-func (page *settingsPage) header(title string, searching bool) {
+func (page *settingsPage) header(title string) {
 	c, pal := page.c, page.state.pal
 	row := ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(0, 0, 20, 0)
 	row.Children(func() {
 		ui.Text(c, title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
-		if searching {
-			return
-		}
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonOutline})
 		case settingsShortcuts:
 			messages := page.state.messages
+			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleShortcut.Valid()
 			page.headerButtons(
-				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound()},
+				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonOutline, Disabled: !page.state.shortcuts.anyBound() && !hasGlobal},
 				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline},
 			)
 		}
@@ -400,6 +384,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			}
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
+			state.paintWorkspacePanesSetting(page)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
@@ -419,9 +404,13 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
 		page.group("", func() {
-			settingsChoiceRow(page, messages.SettingsAppearance, "", &state.appearanceMode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
-				func() { state.chooseAppearanceMode(state.appearanceMode); state.save() }, nil)
+			state.paintAppearanceMode(page)
 			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
+			page.toggleRow(messages.SettingsAnimationsOff, "", state.animationsOff, hitSettingsAnimationsOff)
+			state.paintApplicationOpacity(page)
+		})
+		state.paintApplicationThemeSettings(page)
+		page.group("", func() {
 			if state.terminalTransparent() {
 				state.paintTerminalTransparencySetting(page)
 			}
@@ -457,6 +446,38 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 	})
 }
 
+func (state *State) paintAppearanceMode(page *settingsPage) {
+	choices, label, name := settingsAppearanceChoices[:], state.messages.SettingsAppearance, state.settingsAppearanceLabel
+	mode := &state.applicationThemeUI.mode
+	*mode = state.appearanceMode
+	changed := func() { state.chooseAppearanceMode(*mode); state.save() }
+	labelWidth := page.canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)
+	if settingsChoiceWidth(page, choices, name)+labelWidth <= page.width-60 {
+		settingsChoiceRow(page, label, "", mode, choices, name, changed, nil)
+		return
+	}
+
+	page.separator()
+	c := page.c
+	row := ui.Column(c).PadSides(12, 18, 12, 18).Gap(6)
+	page.matchAnchor(label, row, 0)
+	row.Children(func() {
+		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(21)
+		ui.RadioGroup(c).Gap(0).Children(func() {
+			for _, options := range [][]appearanceMode{choices[:3], choices[3:]} {
+				ui.Row(c).Gap(16).Children(func() {
+					for _, option := range options {
+						ui.Radio(c, mode, option, name(option))
+					}
+				})
+			}
+		})
+		if *mode != state.appearanceMode {
+			changed()
+		}
+	})
+}
+
 func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 	c, slider := page.c, &state.terminalTransparency
 	label := state.messages.SettingsTransparency
@@ -480,12 +501,6 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
 		page.group(messages.Completion.Group, func() {
-			status, _ := state.completionCatalogStatus()
-			actions := []components.ButtonAction{{ID: hitCompletionUpdate, Label: messages.Completion.Check, Variant: components.ButtonOutline}}
-			if state.completion.proxyFailed && !state.completion.updating {
-				actions = append(actions, components.ButtonAction{ID: hitCompletionUpdateDirectRetry, Label: messages.Completion.CheckDirect, Variant: components.ButtonOutline})
-			}
-			page.actionRow(messages.Completion.CatalogRow, status, false, actions...)
 			completion := state.completionMode()
 			settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 				func() { state.setCompletionMode(completion); state.save() }, nil)
@@ -545,6 +560,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
+			page.toggleRow(messages.Tools.ContainerPreferBash, messages.Tools.ContainerPreferBashHint, state.containerPreferBash, hitSettingsContainerBash)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
 		})
@@ -556,12 +572,29 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 	})
 }
 
+var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+
 func (state *State) paintConnectionSettings(page *settingsPage) {
+	// The page's edit menu can change the field during a click pass without
+	// delivering a native text event.
+	if canvas := page.canvas(); !canvas.NativeTextMenu() {
+		if _, clicked := canvas.ClickTarget(); clicked {
+			before := state.sshUsernameField.Text()
+			page.c.After(func() {
+				if value := state.sshUsernameField.Text(); value != before {
+					state.saveDefaultSSHUsername(value)
+				}
+			})
+		}
+	}
 	messages := state.messages
 	page.groups(func() {
 		page.group("", func() {
 			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
 				func() { state.save() }, nil)
+			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
+				state.sshPortEdit.declare(page.c, hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
+			})
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
@@ -577,6 +610,10 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 			state.paintOutboundProxyRow(page)
 			state.paintSSHBrowserSetting(page)
+			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
+				ui.TextField(page.c, &state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
+					FillWidth().Height(32)
+			})
 		})
 		state.paintProxyProfileSettings(page)
 		state.paintSSHSyncSettings(page)
@@ -613,15 +650,17 @@ func (page *settingsPage) group(title string, rows func()) {
 }
 
 // matchAnchor notes the box when its label is what a search result asked the page
-// to scroll to; shift is the room the group gap puts between the box and the
-// place the scroll was once measured at.
+// to scroll to, or to ring; shift is the room the group gap puts between the box
+// and the place the scroll was once measured at.
 func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
 	view := &page.state.settings
-	if view.jump == "" || label != view.jump {
-		return
+	if view.jump != "" && label == view.jump {
+		page.anchor, page.anchored, page.anchorShift = box, true, shift
+		view.jump = ""
 	}
-	page.anchor, page.anchored, page.anchorShift = box, true, shift
-	view.jump = ""
+	if view.locate != "" && label == view.locate {
+		page.locateBox, page.located = box, true
+	}
 }
 
 // separator declares the hairline above a row, unless it opens its card. It takes

@@ -11,6 +11,7 @@ import (
 	"motty/internal/ai/capture"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/cmdhistory"
 	"motty/internal/shellkind"
 )
 
@@ -46,6 +47,7 @@ type aiExec struct {
 	promptCheck   *time.Timer
 	sent          bool
 	countedSubmit bool
+	inputSeq      uint64
 	startErr      error
 }
 
@@ -93,7 +95,7 @@ var (
 	errPromptNotReady = errors.New("the shell did not return to a clean prompt; the command was not sent")
 	// errNoConsolePrompt means there is no prompt to wait for. Typing a command
 	// then would have no completion signal.
-	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, then try again")
+	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, or send the keys it asks for with terminal_send")
 )
 
 // aiSession finds the session a tool call names: "" is the active one.
@@ -209,34 +211,200 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 }
 
 // execPromptReady reports whether the assistant may type its command now. The
-// shell's own prompt marker is the strong proof. A shell that handed the
-// terminal to an interactive child (#2152: sudo -s, su, a nested ssh) will not
-// report that child's prompt: the child does not run the parent's hooks, and
-// sudo resets the environment that could carry them. No marker comes until the
-// child exits, so the screen has to prove it, the same screen-line proof
-// command completion uses for a nested shell (ADR 0020, ADR 0029): the cursor
-// at the end of a familiar empty shell prompt, no full-screen or key-hungry
-// program, nothing typed, and a quiet terminal so an output line that merely
-// looks like a prompt cannot pass.
+// shell's own prompt marker is the strong proof. When promptReady was revoked
+// only by partial-key debt (pressing q in less, Ctrl-D, Ctrl-L, or erasing a
+// typed line), token-bound OSC 133 A/B markers plus a quiet, acknowledged,
+// empty input line on the live screen still prove the owning shell is idle.
+// Finally, a shell that handed the terminal to an interactive child (#2152:
+// sudo -s, su, a nested ssh) will not report that child's prompt: no marker
+// comes until the child exits, so the live screen has to prove it (ADR 0020,
+// ADR 0029): the cursor at the end of a familiar empty shell prompt, no
+// full-screen or key-hungry program, no unacknowledged typeahead, and a quiet
+// terminal so an output line that merely looks like a prompt cannot pass.
 func (t *terminal) execPromptReady() bool {
 	if t.promptIdle() {
 		return true
 	}
-	if t.inputGuard.active || t.promptDirty || t.submittedLines != 0 ||
+	if t.settledIntegratedPrompt() {
+		return true
+	}
+	if t.settledClearPrompt() {
+		return true
+	}
+	// Lines the user submitted to a child shell (a sudo password, the commands
+	// typed in it) are never reported by the outer one, so while the child runs
+	// the count only grows. A line still queued for the child would be read and
+	// echoed at once, which the quiet window and the empty prompt at the cursor
+	// rule out. At the outer shell's own prompt the count still holds: that
+	// shell settles it with its markers (settledIntegratedPrompt).
+	if t.inputGuard.active || t.promptDirty || (t.submittedLines != 0 && !t.commandActive) ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
-		t.recordingNow()-t.lastShellOutput < aiPromptQuiet {
+		!t.execQuiet(false) {
 		return false
 	}
-	cursor := t.screen.Cursor()
-	if cursor.Y < 0 || cursor.X <= 0 {
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok || strings.TrimSpace(full) != strings.TrimSpace(before) {
 		return false
 	}
-	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
-	if !ok || strings.TrimSpace(t.screen.RowText(cursor.Y)) != strings.TrimSpace(string(prompt)) {
+	return familiarShellPrompt.MatchString(strings.TrimSpace(before))
+}
+
+// execQuiet reports whether the terminal has been silent since its latest
+// output and input. With requireAck it also requires reliable evidence that
+// the latest input was consumed (execInputPending cleared by a fresh prompt
+// cycle, an observed erase, or the assistant's own completion marker), so
+// unechoed keystrokes on a slow link cannot be mistaken for an empty prompt
+// and unrelated output such as a title update never counts as an echo.
+func (t *terminal) execQuiet(requireAck bool) bool {
+	now := t.recordingNow()
+	if now-t.lastShellOutput < aiPromptQuiet {
 		return false
 	}
-	return familiarShellPrompt.MatchString(strings.TrimSpace(string(prompt)))
+	if requireAck && t.execInputPending {
+		return false
+	}
+	if t.inputSent && now-t.idleLastInput < aiPromptQuiet {
+		return false
+	}
+	return true
+}
+
+// settledIntegratedPrompt reports whether the owning shell's own token-bound
+// OSC 133 A/B markers prove the live cursor is sitting quietly at an empty
+// prompt with nothing typed after InputStart. It recovers the debt the input
+// bookkeeping cannot settle from markers alone, once that input was reliably
+// acknowledged:
+//
+//   - partial keys (promptDirty from q, Ctrl-D, Ctrl-L or an erased line);
+//   - lines submitted while a command ran (submittedLines). Such a line was
+//     either read by the program (a sudo password, a [Y/n] answer, a REPL
+//     line), which the shell never reports, or it is still queued for the
+//     shell, which reads it as soon as it draws its next prompt and reports a
+//     command start (or, for an empty line, a command end). So once a prompt
+//     has started after the last input (promptStarted is revoked by every
+//     input) and stayed quiet with no command reported, no line is left queued
+//     for the shell.
+func (t *terminal) settledIntegratedPrompt() bool {
+	if t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
+		!t.execQuiet(true) {
+		return false
+	}
+	if t.submittedLines != 0 && !(t.commandReporting && t.promptStarted && t.inputLine) {
+		return false
+	}
+	return t.screen.InputEmpty()
+}
+
+// cleanPromptBeforeClear records whether p is a standalone Ctrl-L (0x0c) sent
+// from an already-clean empty prompt, together with the trimmed prompt text up
+// to the cursor when non-empty. Shells whose Ctrl-L redraw does not emit
+// OSC 133 A/B (PowerShell's PSReadLine, Zsh themes that emit 133;B only in
+// zle-line-init, or an unintegrated child shell) can then recover prompt
+// readiness via settledClearPrompt once the redraw settles at the same prompt.
+func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, prevClearOnly bool, prevClearPrompt string) (string, bool) {
+	if len(p) != 1 || p[0] != 12 {
+		return "", false
+	}
+	if prevClearOnly && prevClearPrompt != "" {
+		return prevClearPrompt, true
+	}
+	if t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
+		return "", false
+	}
+	tokenEmpty := !t.execInputPending && !t.commandActive && t.screen.InputEmpty() &&
+		(t.submittedLines == 0 || (t.commandReporting && t.promptStarted && t.inputLine))
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return "", tokenEmpty
+	}
+	prompt := strings.TrimSpace(before)
+	if prompt == "" || strings.TrimSpace(full) != prompt || cmdhistory.PasswordPrompt(full) {
+		return "", tokenEmpty
+	}
+	if tokenEmpty || (!t.promptDirty && t.promptIdle()) || wasSettledClear {
+		return prompt, true
+	}
+	if !t.inputGuard.active && !t.promptDirty &&
+		(t.submittedLines == 0 || t.commandActive) &&
+		t.execQuiet(false) && familiarShellPrompt.MatchString(prompt) {
+		return prompt, true
+	}
+	return "", false
+}
+
+// settledClearPrompt reports whether the terminal is sitting quietly at the
+// same clean, empty prompt after a standalone Ctrl-L screen clear whose line
+// editor redrew the prompt without emitting OSC 133 A/B markers.
+func (t *terminal) settledClearPrompt() bool {
+	if !t.execInputClearOnly || t.execClearPrompt == "" {
+		return false
+	}
+	if t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
+		!t.execQuiet(false) {
+		return false
+	}
+	if (!t.folderIntegrationSeen || t.commandReporting) &&
+		t.submittedLines != 0 && !t.commandActive && !(t.commandReporting && t.promptStarted && t.inputLine) {
+		return false
+	}
+	before, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	return prompt == t.execClearPrompt && strings.TrimSpace(full) == prompt && !cmdhistory.PasswordPrompt(full)
+}
+
+type settledInputDebt struct {
+	dirty       bool
+	lines       int
+	clearOnly   bool
+	clearPrompt string
+}
+
+// releaseSettledInput drops the input debt settledIntegratedPrompt or
+// settledClearPrompt proved stale, so the input about to be sent is counted
+// from a clean prompt and the next prompt end restores promptReady. It returns
+// what it released, so a write the shell refuses can put it back.
+func (t *terminal) releaseSettledInput() settledInputDebt {
+	if t.promptIdle() {
+		return settledInputDebt{}
+	}
+	if (t.promptDirty || t.submittedLines != 0) && t.settledIntegratedPrompt() {
+		debt := settledInputDebt{
+			dirty:       t.promptDirty,
+			lines:       t.submittedLines,
+			clearOnly:   t.execInputClearOnly,
+			clearPrompt: t.execClearPrompt,
+		}
+		t.promptDirty, t.submittedLines = false, 0
+		t.execInputClearOnly, t.execClearPrompt = false, ""
+		return debt
+	}
+	if t.settledClearPrompt() {
+		debt := settledInputDebt{
+			dirty:       t.promptDirty,
+			clearOnly:   t.execInputClearOnly,
+			clearPrompt: t.execClearPrompt,
+		}
+		t.promptDirty = false
+		t.execInputClearOnly, t.execClearPrompt = false, ""
+		return debt
+	}
+	return settledInputDebt{}
+}
+
+func (t *terminal) restoreSettledInput(debt settledInputDebt) {
+	t.promptDirty = t.promptDirty || debt.dirty
+	t.submittedLines += debt.lines
+	if debt.clearOnly && !t.execInputClearOnly {
+		t.execInputClearOnly = true
+		t.execClearPrompt = debt.clearPrompt
+	}
 }
 
 // cursorLine is the number of the screen line the cursor is on, in the numbering
@@ -261,7 +429,14 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	}
 	t.aiFront = t.cursorLine()
 	t.aiGeneration = t.screen.BufferGeneration()
+	// When execPromptReady authorized this command via settled screen proof
+	// rather than promptIdle, leftover input debt is stale; clear it before
+	// sendAssistant records this command so the next OSC 133 B marker restores
+	// promptReady cleanly. A child shell's screen proof releases nothing: the
+	// outer shell settles that count once the child has exited.
+	staleDebt := t.releaseSettledInput()
 	if !t.sendAssistant(p) {
+		t.restoreSettledInput(staleDebt)
 		if line != 0 {
 			delete(t.aiRows, line)
 		}
@@ -269,6 +444,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 	}
 	t.exec.sent = true
 	t.exec.countedSubmit = true
+	t.exec.inputSeq = t.execInputSeq
 	return true
 }
 
@@ -307,7 +483,11 @@ func (state *State) armPendingExecCheck(t *terminal) {
 		return
 	}
 	now := t.recordingNow()
-	wait := t.lastShellOutput + aiPromptQuiet - now
+	last := t.lastShellOutput
+	if t.inputSent && t.idleLastInput > last {
+		last = t.idleLastInput
+	}
+	wait := last + aiPromptQuiet - now
 	if wait <= 0 {
 		// The terminal is already quiet and the screen does not prove a prompt.
 		// Only output can change that, and Wake checks again when it arrives, so
@@ -404,97 +584,157 @@ func (t *terminal) feedExec(output []byte) []byte {
 	return display
 }
 
-// consolePrompt returns the text from the start of the cursor's line to the
-// cursor, which is the prompt a device console is waiting at.
+// consolePrompt returns the prompt a device console is waiting at, or "" when
+// the screen does not show one. The device draws its prompt at the cursor;
+// asynchronous kernel records printed after it leave the prompt above them.
 func (t *terminal) consolePrompt() string {
-	cursor := t.screen.Cursor()
-	_, rows := t.screen.Size()
-	if cursor.Y < 0 || cursor.Y >= rows || cursor.X <= 0 {
-		return ""
-	}
-	text, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	prompt, _, ok := t.consoleWaitingPrompt()
 	if !ok {
 		return ""
 	}
-	return strings.TrimRight(string(text), " ")
+	return prompt
 }
 
-// consolePromptIdentity is a device prompt with the characters the device puts
-// around it removed: the part a returned prompt is compared with.
-func consolePromptIdentity(prompt string) string {
-	return strings.Trim(prompt, " \t<>[](){}#$%")
-}
-
-// consolePromptAtCursor reads the prompt-like line under the cursor. exact says
-// the line is byte-for-byte the prompt the command started from; ok also accepts
-// a prompt whose text changed with the view but still names the same session.
-// The start row is excluded: it still shows the old prompt until the device
-// echoes the command, and accepting it then would finish before the command ran.
-func (t *terminal) consolePromptAtCursor(exec *aiExec) (prompt string, exact, ok bool) {
+// consoleWaitingPrompt finds the prompt a device console is waiting at and the
+// view row it is on. The cursor stands at the end of the prompt, unless the
+// device printed asynchronous output after it. Only kernel records — the lines
+// that carry their time in brackets — are skipped: any other line could be a
+// program still writing, and a prompt above it would be stale.
+func (t *terminal) consoleWaitingPrompt() (string, int, bool) {
+	if t.screen.ViewOffset() != 0 || t.screen.Modes().AltScreen {
+		// The view shows history, or a full-screen program owns the screen: the
+		// cursor's row and the rows read here are not the same screen, so
+		// neither a prompt nor its return can be read.
+		return "", 0, false
+	}
 	cursor := t.screen.Cursor()
 	_, rows := t.screen.Size()
-	if cursor.Y < 0 || cursor.Y >= rows || t.screen.Row(cursor.Y).ID == exec.consoleRow {
-		return "", false, false
+	if cursor.Y < 0 || cursor.Y >= rows {
+		return "", 0, false
 	}
-	prompt = t.screen.RowText(cursor.Y)
-	if prompt == exec.consolePrompt {
-		return prompt, true, true
+	if prompt, ok := t.consolePromptAt(cursor.Y, cursor.X); ok {
+		return prompt, cursor.Y, true
 	}
-	return prompt, false, consolePromptMoved(exec.consolePrompt, prompt)
+	for y := cursor.Y - 1; y >= 0; y-- {
+		line := t.screen.RowText(y)
+		if strings.TrimSpace(line) == "" || consoleLogLine(line) {
+			continue
+		}
+		// printk can start a record on the prompt's own line, after the prompt
+		// text the device already drew.
+		if prompt, ok := consolePromptWithLog(line); ok {
+			return prompt, y, true
+		}
+		if !consolePromptLine(line) || t.screen.RowIsWrapped(y) {
+			return "", 0, false
+		}
+		return strings.TrimRight(line, " \t"), y, true
+	}
+	return "", 0, false
 }
 
-// consolePromptMoved reports whether two prompts name the same session in
-// different views. Entering a view appends a suffix (-GigabitEthernet1/0/1,
-// (config-if)) or replaces the brackets around one (<Switch> and [Switch]);
-// leaving it removes that suffix. Unrelated prompts, including a host name that
-// a command changed, share no base and are not accepted.
-func consolePromptMoved(before, after string) bool {
-	old, new := consolePromptIdentity(before), consolePromptIdentity(after)
-	if old == "" || new == "" {
-		return false
+// consolePromptAt reads the prompt on view row y when the cursor stands at the
+// end of it, with no text after the cursor: the device has drawn nothing since.
+func (t *terminal) consolePromptAt(y, cursorX int) (string, bool) {
+	if cursorX <= 0 {
+		return "", false
 	}
-	common := 0
-	for common < len(old) && common < len(new) && old[common] == new[common] {
-		common++
+	text, ok := t.screen.AppendCellText(nil, y, 0, cursorX)
+	if !ok {
+		return "", false
 	}
-	if common == 0 {
-		return false
+	prompt := strings.TrimRight(string(text), " \t")
+	if !consolePromptLine(prompt) || t.screen.RowIsWrapped(y) {
+		return "", false
 	}
-	if common == len(old) {
-		return new[common:] == "" || consoleViewSuffix(new[common:])
+	if strings.TrimRight(t.screen.RowText(y), " \t") != prompt {
+		return "", false // the cursor is inside the line, not at its end
 	}
-	if common == len(new) {
-		return consoleViewSuffix(old[common:])
-	}
-	return consoleViewSuffix(old[common:]) && consoleViewSuffix(new[common:])
+	return prompt, true
 }
 
-// consoleViewSuffix reports whether s starts the part of a prompt that names a
-// view rather than the session. The bracketed and parenthesised forms are what
-// switches and routers use; a plain word or a line's output text is not one.
-func consoleViewSuffix(s string) bool {
-	if s == "" {
+// consolePromptLine reports whether line is the shape a device console leaves
+// when it waits for input: a line the device drew from its own first column
+// that ends in the character marking its prompt. A table row or a log line is
+// not one, and neither is a pager tail or the question a password prompt asks.
+func consolePromptLine(line string) bool {
+	line = strings.TrimRight(line, " \t")
+	if line == "" || line[0] == ' ' || line[0] == '\t' {
 		return false
 	}
-	switch s[0] {
-	case '-', '(', ')', '[', ']', '{', '}', '/', ':':
+	if cmdhistory.PasswordPrompt(line) || consolePagerTail(line) || consoleLogLine(line) {
+		return false
+	}
+	switch line[len(line)-1] {
+	case '#', '$', '%', '>':
 		return true
+	case ']':
+		// [switch] and [Switch-GigabitEthernet1/0/1] are views; a bracketed
+		// status line such as "[  OK  ]" or "[ INFO ]" has spaces in it.
+		return strings.HasPrefix(line, "[") && !strings.ContainsAny(line, " \t")
 	}
 	return false
 }
 
-// finishConsoleExec ends a device-console command once its prompt is back. It
-// has no exit status, so the result says so rather than inventing one. A prompt
-// whose text changed with the view is accepted after the screen has been quiet:
-// devices print no other signal, and an output line that merely resembles a
-// prompt must not end the command before the device is waiting again.
+// consoleLogLine reports whether line is an asynchronous kernel record, which
+// starts with its timestamp in brackets: "[   48.035383] usb 1-1: new device".
+func consoleLogLine(line string) bool {
+	line = strings.TrimLeft(line, " \t")
+	if len(line) < 4 || line[0] != '[' {
+		return false
+	}
+	end := strings.IndexByte(line, ']')
+	if end < 3 || end > 24 {
+		return false
+	}
+	stamp := strings.TrimSpace(line[1:end])
+	digits, dots := 0, 0
+	for i := 0; i < len(stamp); i++ {
+		switch c := stamp[i]; {
+		case c >= '0' && c <= '9':
+			digits++
+		case c == '.':
+			dots++
+			if dots > 1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return digits > 0
+}
+
+// consolePromptWithLog returns the prompt when a kernel record was printed on
+// the same line after it, as printk does when it starts without a newline.
+func consolePromptWithLog(line string) (string, bool) {
+	for i := 1; i < len(line); i++ {
+		if line[i] != '[' || !consoleLogLine(line[i:]) {
+			continue
+		}
+		prompt := strings.TrimRight(line[:i], " \t")
+		if consolePromptLine(prompt) {
+			return prompt, true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// finishConsoleExec ends a device-console command once the device is waiting
+// again. A console prints no completion marker, so its prompt is the only
+// signal, and it has no exit status. A command can reboot the board or change
+// the host name, after which the prompt shares no text with the one the command
+// started at; the line's shape ends the command then, but only once the screen
+// has stayed quiet, so an output line that merely looks like a prompt cannot
+// end it early.
 func (t *terminal) finishConsoleExec(state *State) {
 	exec := t.exec
 	if exec == nil || exec.consolePrompt == "" {
 		return
 	}
 	t.advanceConsolePager(exec)
-	prompt, exact, ok := t.consolePromptAtCursor(exec)
+	prompt, exact, ok := t.consoleReturnedPrompt(exec)
 	if !ok {
 		return
 	}
@@ -518,11 +758,26 @@ func (t *terminal) finishConsoleExec(state *State) {
 				t.finishConsoleExec(state)
 				return
 			}
-			if prompt, _, ok := t.consolePromptAtCursor(exec); ok {
+			if prompt, _, ok := t.consoleReturnedPrompt(exec); ok {
 				t.endConsoleExec(prompt)
 			}
 		})
 	})
+}
+
+// consoleReturnedPrompt reads the prompt the device drew after the command.
+// exact says it is byte for byte the prompt the command started from, which
+// needs no wait. The row must have been created after the command started: an
+// older prompt is the one it started from, not a return.
+func (t *terminal) consoleReturnedPrompt(exec *aiExec) (prompt string, exact, ok bool) {
+	prompt, y, ok := t.consoleWaitingPrompt()
+	if !ok {
+		return "", false, false
+	}
+	if id := t.screen.Row(y).ID; id == 0 || id <= exec.consoleRow {
+		return "", false, false
+	}
+	return prompt, prompt == exec.consolePrompt, true
 }
 
 // endConsoleExec ends the running console command at prompt, dropping that
@@ -601,6 +856,11 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		exec.countedSubmit = false
 		if t.submittedLines > 0 {
 			t.submittedLines--
+		}
+		if t.execInputSeq == exec.inputSeq {
+			t.execInputPending = false
+			t.execInputSawText = false
+			t.execInputClearOnly = false
 		}
 	}
 	if exec.consoleTimer != nil {

@@ -225,6 +225,7 @@ func TestDashboardCollectsWithoutTerminalSharesSourcesAndStopsIndependently(t *t
 func TestDashboardAuthenticationUsesExistingPromptWithoutTerminal(t *testing.T) {
 	s, f, _ := dashboardTestState(t)
 	f.status.Phase = sshconn.PhaseHostKeyPrompt
+	f.status.Prompt = 1
 	f.status.HostKey = sshconn.HostKeyInfo{Address: "192.168.1.10:22"}
 	createDashboard(t, s, "A")
 	s.Click(hitDashboardToggle)
@@ -251,6 +252,7 @@ func TestDashboardUsesTheHostsSavedPasswordAtASharedEndpoint(t *testing.T) {
 		}
 	}
 	f.status.Phase = sshconn.PhasePasswordPrompt
+	f.status.Prompt = 1
 	f.status.Attempt = 1
 	f.status.Endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: host.User}
 	f.status.Questions = []sshconn.Question{{Secret: true}}
@@ -465,6 +467,7 @@ func TestDashboardExistingPasswordAndKeyDialogsFindDetachedConnections(t *testin
 		t.Run(fmt.Sprint(phase), func(t *testing.T) {
 			s, f, _ := dashboardTestState(t)
 			f.status.Phase = phase
+			f.status.Prompt = 1
 			f.status.IdentityPath = "test_key"
 			f.status.Questions = []sshconn.Question{{Text: "Password:", Secret: true}}
 			createDashboard(t, s, "A")

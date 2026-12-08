@@ -14,6 +14,7 @@ func (state *State) declareMenus(c ui.C) {
 	state.declareTabMenu(c)
 	state.declareWorkspacePaneTools(c)
 	state.declareToolbarDockMenu(c)
+	state.declareAppNavigationMenu(c)
 	state.declarePanelDockMenu(c)
 	state.declareSnippetMenu(c)
 	state.declareLocalShellPicker(c)

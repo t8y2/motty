@@ -328,3 +328,61 @@ func TestHostNotesSteadyPaintIsAllocationFreeWithLongNotes(t *testing.T) {
 		t.Fatalf("steady host list paint with long Notes allocated %v times", allocations)
 	}
 }
+
+func TestHostNotesColumnShowsFirstLineBeforeTheStatusAndHidesUnderPrivacyMode(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Notes = "Owner: Alice\nRuns: api-gateway"
+	state.hosts[0].Tags = "prod"
+	state.hosts[1].Notes = "staging box"
+	state.syncVisible()
+
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	var note, address gfx.Text
+	for _, painted := range canvas.Texts() {
+		switch painted.Value {
+		case "Owner: Alice":
+			note = painted
+		case "prod.example.com":
+			address = painted
+		}
+	}
+	if note.Value == "" {
+		t.Fatalf("the list did not paint the host notes column: %v", canvas.Texts())
+	}
+	if strings.Contains(note.Value, "Runs:") {
+		t.Fatalf("the notes column painted more than the first line: %q", note.Value)
+	}
+	var status gfx.Text
+	for _, painted := range canvas.Texts() {
+		if painted.Value == state.messages.HostStateIdle && painted.Bounds.Y == note.Bounds.Y {
+			status = painted
+			break
+		}
+	}
+	if address.Value == "" || note.Bounds.X <= address.Bounds.X {
+		t.Fatalf("notes at %+v do not follow the address at %+v", note.Bounds, address.Bounds)
+	}
+	if status.Value == "" || note.Bounds.X+note.Bounds.Width > status.Bounds.X {
+		t.Fatalf("notes %+v run into the status %+v", note.Bounds, status.Bounds)
+	}
+	if note.Bounds.Y != address.Bounds.Y || note.Bounds.Y != status.Bounds.Y {
+		t.Fatalf("notes at y=%v, address at %v, status at %v: the row's columns are not on one line",
+			note.Bounds.Y, address.Bounds.Y, status.Bounds.Y)
+	}
+
+	state.hostPrivacy.enabled = true
+	_, texts := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	for _, text := range texts {
+		if text == "Owner: Alice" || text == "staging box" {
+			t.Fatalf("privacy mode painted host notes %q", text)
+		}
+	}
+
+	state.hostPrivacy.enabled = false
+	_, texts = paintAt(state, gfx.Size{Width: 800, Height: 700})
+	for _, text := range texts {
+		if text == "Owner: Alice" {
+			t.Fatal("a narrow window painted the notes column instead of keeping the other columns their room")
+		}
+	}
+}

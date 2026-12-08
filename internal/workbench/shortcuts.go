@@ -506,7 +506,11 @@ func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	}
 	if !ok {
 		if state.modal == modalShortcutCapture && !event.Release {
-			state.shortcutError = state.messages.ShortcutsInvalid
+			if state.globalShortcutCapture {
+				state.shortcutError = state.messages.ShortcutsGlobalInvalid
+			} else {
+				state.shortcutError = state.messages.ShortcutsInvalid
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{}
@@ -668,7 +672,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.remoteLogShortcut(event); handled {
 		return result
 	}
-	if state.modal != modalNone {
+	if state.modal != modalNone || state.monitorProcessDetailsOpen() {
 		return gfx.EventResult{}
 	}
 	if _, view := state.focusedDesktop(event.Target); view != nil && (isEscapeChord(event) || !view.released) {
@@ -806,11 +810,18 @@ func (state *State) tabNumberShortcut(chord keymap.Chord, event gfx.KeyEvent) gf
 // captureShortcut binds the chord the shortcut dialog is waiting for, or says
 // why it cannot be: another action or a snippet already has it.
 func (state *State) captureShortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
+	if state.globalShortcutCapture {
+		return state.captureGlobalShortcut(event, chord)
+	}
 	if event.Repeat {
 		return gfx.EventResult{Handled: true}
 	}
 	if state.shortcutCapture == shortcutAcceptSuggestion && !validForAcceptSuggestion(chord) {
 		state.shortcutError = state.messages.ShortcutsAcceptInvalid
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+		state.shortcutError = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if owner := state.snippetNamed(chord); owner != "" {

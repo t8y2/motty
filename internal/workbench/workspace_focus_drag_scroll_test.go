@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestWorkspaceFocusTabWidthsFollowTitles(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.duplicateTerminal(terminalTestHitByID(state, state.activeSessionID))
+	state.sessions[0].Title = "本机"
+	state.sessions[1].Title = "Production database maintenance console"
+	state.togglePaneMaximized(0)
+	driver := paneDriver(t, state, gfx.Size{Width: 1000, Height: 700})
+	tabs := state.deck.Panes(state.deck.ActiveWorkspace(), nil)
+	first := hitOf(t, driver, hitWorkspaceFocusTab.At(int(tabs[0].ID))).Bounds
+	second := hitOf(t, driver, hitWorkspaceFocusTab.At(int(tabs[1].ID))).Bounds
+	if first.Width >= second.Width || second.Width > workspacePaneTabWidth {
+		t.Fatalf("short and long tab widths: %v, %v", first.Width, second.Width)
+	}
+}
+
 func TestWorkspaceFocusTabDragAfterScrolling(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	for len(state.sessions) < 12 {
