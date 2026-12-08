@@ -8,10 +8,13 @@ import (
 )
 
 type parser struct {
-	kind     string
-	done     bool
-	usage    llm.Usage
-	streamed map[int]bool
+	kind  string
+	done  bool
+	usage llm.Usage
+	// streamed holds the text each block of the current message has streamed,
+	// by stream index. A snapshot lists only the blocks finished so far, so its
+	// positions do not match stream indexes; snapshot blocks are matched by text.
+	streamed map[int]string
 	text     bool
 	// piStreamed marks that the current Pi message already streamed its text,
 	// so the message_end snapshot is not appended a second time.
@@ -123,9 +126,9 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 			streamText := func(text string) {
 				if text != "" {
 					if p.streamed == nil {
-						p.streamed = make(map[int]bool)
+						p.streamed = make(map[int]string)
 					}
-					p.streamed[v.Event.Index] = true
+					p.streamed[v.Event.Index] += text
 					add(llm.EventText, text)
 				}
 			}
@@ -139,14 +142,24 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 				add(llm.EventReasoning, v.Event.Delta.Thinking)
 			}
 		case "assistant":
-			// Tool/thinking block starts must not reset text already streamed
-			// in the same message; only skip the matching snapshot blocks.
-			for index, block := range messageBlocks(v.Message.Content) {
-				if block.Type == "text" && !p.streamed[index] {
+			// Skip the snapshot blocks whose text already streamed; each match
+			// is used once so identical blocks still count separately.
+			for _, block := range messageBlocks(v.Message.Content) {
+				if block.Type != "text" {
+					continue
+				}
+				matched := false
+				for index, text := range p.streamed {
+					if text == block.Text {
+						delete(p.streamed, index)
+						matched = true
+						break
+					}
+				}
+				if !matched {
 					add(llm.EventText, block.Text)
 				}
 			}
-			p.streamed = nil
 		case "result":
 			if v.Subtype != "success" {
 				return nil, providerError(line)
