@@ -512,7 +512,7 @@ func (state *State) hostListNotesColumn() bool {
 			indent = max(indent, float32(entry.Depth)*hostTreeIndent)
 		}
 	}
-	return hostRowColumnsFor(state.hostList.rowWidth, indent, state.hostFields, true).showNotes
+	return hostRowColumnsFor(state.hostList.rowWidth, indent, hostRowLeadWidth(state.Theme()), state.hostFields, true).showNotes
 }
 
 // drawHostSortUnder starts the reorder overlay in the Tree's room, and
