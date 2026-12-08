@@ -161,12 +161,12 @@ func (state *State) declareRemoteLogs(c ui.C) {
 	c.Part("remote-logs")
 	ui.Column(c).Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
 		Size(frame.Width, height).Clip().Background(p.workspace).Children(func() {
-		ui.Slot(c).Height(7).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
+		ui.Slot(c).Height(remoteLogSplitHeight).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, p.line)
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X + (d.Rect.Width-26)/2, Y: d.Rect.Y + 3, Width: 26, Height: 1}, p.muted)
 			})
-		ui.Row(c).Height(36).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
+		ui.Row(c).Height(remoteLogHeaderHeight).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
 			ui.Icon(c, lucideIcons[iconFileClock]).Size(16, 16)
 			ui.Text(c, m.Title).Weight(gfx.WeightSemibold).Color(p.text).Shrink(0)
 			ui.Text(c, session.Title).Color(p.muted).Grow(1).Ellipsis()
@@ -185,7 +185,7 @@ func (state *State) declareRemoteLogs(c ui.C) {
 				c.After(func() { state.closeRemoteLogs(session) })
 			}
 		})
-		ui.Slot(c).Height(1).FillWidth().Background(p.line)
+		ui.Slot(c).Height(remoteLogRuleHeight).FillWidth().Background(p.line)
 		ui.Row(c).Grow(1).FillWidth().Clip().Children(func() {
 			thickness := view.pathSplit.GetThickness()
 			if thickness <= 0 {
@@ -203,7 +203,7 @@ func (state *State) declareRemoteLogs(c ui.C) {
 			// the first layout), so the wrapped height the declaration measures
 			// matches the paint's own from the first frame.
 			outputWidth := max(0, frame.Width-width-thickness)
-			bodyHeight := max(0, height-44)
+			bodyHeight := max(0, height-remoteLogHeaderHeight-remoteLogRuleHeight-remoteLogSplitHeight)
 			state.declareRemoteLogOutput(c, session, view, outputWidth, bodyHeight, frame.Width-width >= 470)
 		})
 	})
@@ -335,17 +335,27 @@ func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remote
 	})
 }
 
+// The heights the output pane is laid out with. The scroll viewport is derived
+// from them, so the declaration and the clamp share one source.
+const (
+	remoteLogHeaderHeight  float32 = 36
+	remoteLogToolbarHeight float32 = 39
+	remoteLogStatusHeight  float32 = 30
+	remoteLogSplitHeight   float32 = 7
+	remoteLogRuleHeight    float32 = 1
+)
+
 func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remoteLogView, width, bodyHeight float32, wide bool) {
 	m, p := state.messages.RemoteLogs, state.pal
 	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-		ui.Row(c).Height(39).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+		ui.Row(c).Height(remoteLogToolbarHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 			if wide {
 				ui.Text(c, view.selected.Path).Mono().Color(p.text).Grow(1).Ellipsis()
 			}
 			ui.TextField(c, &view.query, m.Search, m.Search).Icon(lucideIcons[iconSearch]).Height(28).MinWidth(70).Grow(1)
 			state.declareRemoteLogAutoScroll(c, view)
 		})
-		ui.Slot(c).Height(1).FillWidth().Background(p.line)
+		ui.Slot(c).Height(remoteLogRuleHeight).FillWidth().Background(p.line)
 		view.updateMatches()
 		// The declaration sizes the content from the output's own width, so the
 		// scroll range is right on the frame the first lines arrive. The paint
@@ -355,9 +365,9 @@ func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remot
 		contentHeight := max(float32(view.outputRows())*remoteLogRowHeight, 1)
 		statusHeight := float32(0)
 		if _, _, _, shown := state.remoteLogStatus(session, view); shown {
-			statusHeight = 31
+			statusHeight = remoteLogStatusHeight + remoteLogRuleHeight
 		}
-		viewportHeight := max(0, bodyHeight-40-statusHeight)
+		viewportHeight := max(0, bodyHeight-remoteLogToolbarHeight-remoteLogRuleHeight-statusHeight)
 		scroll := ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Clip().Background(p.terminal).
 			AlwaysScrollbars().ScrollbarSize(7).ScrollbarIDs(hitRemoteLogBar, gfx.ID{}).
 			ScrollbarLabels(m.Title, "").
@@ -470,8 +480,8 @@ func (state *State) declareRemoteLogStatus(c ui.C, session *Session, view *remot
 		return
 	}
 	m, p := state.messages.RemoteLogs, state.pal
-	ui.Slot(c).Height(1).FillWidth().Background(p.line)
-	ui.Row(c).Height(30).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+	ui.Slot(c).Height(remoteLogRuleHeight).FillWidth().Background(p.line)
+	ui.Row(c).Height(remoteLogStatusHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(c, status).Color(color).Grow(1).Ellipsis()
 		if retry && ui.Button(c, m.Retry).Ghost().Shrink(0).Clicked() {
 			c.After(func() { state.followRemoteLog(session, view, view.selected) })
