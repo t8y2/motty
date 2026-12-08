@@ -748,6 +748,7 @@ func TestStalledUploadRenameTimesOutAndKeepsPartial(t *testing.T) {
 		return stalled
 	})
 	worker.finalizeTimeout = 50 * time.Millisecond
+	worker.commitGrace = 100 * time.Millisecond
 	content := []byte("payload that must survive a stalled rename\n")
 	source := filepath.Join(t.TempDir(), "payload.txt")
 	if err := os.WriteFile(source, content, 0o600); err != nil {
