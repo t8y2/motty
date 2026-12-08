@@ -653,6 +653,13 @@ func (search *hostSearchGroups) active() bool {
 	return search.query != "" || search.kind != connectionAll
 }
 
+// byProtocolFilter says whether the tree lists only one protocol's hosts, whose
+// groups are then folded by this view rather than by the catalog. A text search
+// keeps its matches visible, so it never counts here.
+func (search *hostSearchGroups) byProtocolFilter() bool {
+	return search.kind != connectionAll && search.query == ""
+}
+
 func (state *State) toggleHostGroup(index int) {
 	state.toggleHostGroupForSearch(index, &state.hostSearchGroups)
 }

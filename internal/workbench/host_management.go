@@ -99,11 +99,11 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitHostGroupsExpandAll:
 		if state.hostGroupControlsOffered() {
-			state.setHostGroupsExpanded(true)
+			state.setHostGroupFolds(true)
 		}
 	case hitHostGroupsCollapseAll:
 		if state.hostGroupControlsOffered() {
-			state.setHostGroupsExpanded(false)
+			state.setHostGroupFolds(false)
 		}
 	case hitEditHost:
 		state.openEditHost()
