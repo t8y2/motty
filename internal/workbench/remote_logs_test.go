@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"motty/internal/highlight"
+	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -901,5 +902,301 @@ func TestRemoteLogSelectionFollowsRotation(t *testing.T) {
 	}
 	if strings.Contains(selected, "extra one") {
 		t.Fatal("the selection grew into lines it did not cover")
+	}
+}
+
+func remoteLogVisibleTexts(snap app.Snapshot) (gfx.Rect, []string) {
+	var out gfx.Rect
+	for _, hit := range snap.Hits {
+		if hit.ID == hitRemoteLogOutput {
+			out = hit.Bounds
+		}
+	}
+	var texts []string
+	if out.Width <= 0 || out.Height <= 0 {
+		return out, texts
+	}
+	for _, item := range snap.Texts {
+		cx := item.Bounds.X + item.Bounds.Width/2
+		cy := item.Bounds.Y + item.Bounds.Height/2
+		if cx >= out.X && cx <= out.X+out.Width && cy >= out.Y && cy <= out.Y+out.Height {
+			texts = append(texts, item.Value)
+		}
+	}
+	return out, texts
+}
+
+func TestRemoteLogOutputVisibleAcrossSmallWindowAndResize(t *testing.T) {
+	waitLines := func(t *testing.T, state *State, view *headless.Session, session *Session, want, w, h int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for len(session.remoteLogs.snapshot.lines) < want && time.Now().Before(deadline) {
+			state.Wake()
+			if err := view.Resize(w, h); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if len(session.remoteLogs.snapshot.lines) < want {
+			t.Fatalf("stream reached %d lines, want %d", len(session.remoteLogs.snapshot.lines), want)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("opening in small window with wrapped lines follows tail", func(t *testing.T) {
+		state, _, fake, _ := liveSession(t)
+		session, _ := state.sessionByIDPointer(state.activeSessionID)
+		ws := state.deck.ActiveWorkspace()
+		ctx, _ := state.deck.Context(ws)
+		ctx.Kind, ctx.Open, ctx.Width = layoutcore.ContextSFTP, true, 420
+		setPanelSide(t, state, sidePanelFiles, true)
+		if err := state.deck.SetContext(ws, ctx); err != nil {
+			t.Fatal(err)
+		}
+		path := remoteLogPath{Name: "App log", Path: "/var/log/app.log"}
+		state.hosts[state.hostIndex(session.HostID)].RemoteLogPaths = []remoteLogPath{path}
+		fake.streamCommand = func(ctx context.Context, _ string, _ int, line func([]byte) bool) error {
+			line([]byte("\n"))
+			for i := range 200 {
+				line(fmt.Appendf(nil, "INFO row-%04d %s tail-%04d\n", i, strings.Repeat("a", 400), i))
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		view, err := headless.Open(state.WindowConfig(app.Config{
+			Title: "Server logs", Width: 960, Height: 620, Tree: Tree(),
+			Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll,
+			OnResize: state.Resize, OnWake: state.Wake,
+		}), nil, headless.Options{Scale: 1.25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.Close()
+		if err := view.ClickLabel(state.messages.RemoteLogs.Title); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.ClickLabel(path.Name + " " + path.Path); err != nil {
+			t.Fatal(err)
+		}
+		waitLines(t, state, view, session, 200, 960, 620)
+		assertTail := func(stage string) {
+			t.Helper()
+			rv := session.remoteLogs
+			if !rv.follow || !rv.scroll.AtEnd() {
+				t.Fatalf("%s: follow=%v atEnd=%v offset=%g max=%g", stage, rv.follow, rv.scroll.AtEnd(), rv.scroll.Offset, rv.scroll.Max())
+			}
+			out, texts := remoteLogVisibleTexts(view.Snapshot())
+			joined := strings.Join(texts, "")
+			if len(texts) == 0 || !strings.Contains(joined, "tail-0199") {
+				t.Fatalf("%s: tail-0199 not visible in output %+v (painted %d texts: %v)", stage, out, len(texts), texts)
+			}
+		}
+		assertTail("small-960x620")
+		if err := view.Resize(1920, 1080); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		assertTail("maximized-1920x1080")
+		if err := view.Resize(960, 620); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		assertTail("restored-960x620")
+	})
+
+	t.Run("shrinking from large window keeps short logs visible instead of pushing them up", func(t *testing.T) {
+		state, _, fake, _ := liveSession(t)
+		session, _ := state.sessionByIDPointer(state.activeSessionID)
+		path := remoteLogPath{Name: "App log", Path: "/var/log/app.log"}
+		state.hosts[state.hostIndex(session.HostID)].RemoteLogPaths = []remoteLogPath{path}
+		fake.streamCommand = func(ctx context.Context, _ string, _ int, line func([]byte) bool) error {
+			line([]byte("\n"))
+			for i := range 15 {
+				line(fmt.Appendf(nil, "INFO short-line-%02d\n", i))
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		view, err := headless.Open(state.WindowConfig(app.Config{
+			Title: "Server logs", Width: 1600, Height: 1000, Tree: Tree(),
+			Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll,
+			OnResize: state.Resize, OnWake: state.Wake,
+		}), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.Close()
+		if err := view.ClickLabel(state.messages.RemoteLogs.Title); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.ClickLabel(state.messages.RemoteLogs.Expand); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.ClickLabel(path.Name + " " + path.Path); err != nil {
+			t.Fatal(err)
+		}
+		waitLines(t, state, view, session, 15, 1600, 1000)
+		for _, sz := range [][2]int{{960, 620}, {800, 420}, {1600, 1000}} {
+			if err := view.Resize(sz[0], sz[1]); err != nil {
+				t.Fatal(err)
+			}
+			out, texts := remoteLogVisibleTexts(view.Snapshot())
+			joined := strings.Join(texts, "")
+			if len(texts) == 0 || !strings.Contains(joined, "short-line-14") {
+				t.Fatalf("resize %dx%d immediate: short-line-14 not visible in %+v (offset=%g max=%g content=%g vp=%g, texts=%v)",
+					sz[0], sz[1], out, session.remoteLogs.scroll.Offset, session.remoteLogs.scroll.Max(),
+					session.remoteLogs.scroll.Content, session.remoteLogs.scroll.Viewport, texts)
+			}
+			if !session.remoteLogs.follow || !session.remoteLogs.scroll.AtEnd() {
+				t.Fatalf("resize %dx%d: follow=%v atEnd=%v", sz[0], sz[1], session.remoteLogs.follow, session.remoteLogs.scroll.AtEnd())
+			}
+		}
+	})
+}
+
+func TestRemoteLogManualScrollSearchAndPathSwitchKeepOutputVisible(t *testing.T) {
+	state, _, fake, _ := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	p1 := remoteLogPath{Name: "Log 1", Path: "/var/log/a.log"}
+	p2 := remoteLogPath{Name: "Log 2", Path: "/var/log/b.log"}
+	state.hosts[state.hostIndex(session.HostID)].RemoteLogPaths = []remoteLogPath{p1, p2}
+	fake.streamCommand = func(ctx context.Context, command string, _ int, line func([]byte) bool) error {
+		line([]byte("\n"))
+		tag := "logA"
+		if strings.Contains(command, "/var/log/b.log") {
+			tag = "logB"
+		}
+		for i := range 200 {
+			line(fmt.Appendf(nil, "INFO %s-%04d %s\n", tag, i, strings.Repeat("x", 300)))
+		}
+		line(fmt.Appendf(nil, "ERROR %s-needle\n", tag))
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Server logs", Width: 960, Height: 620, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnScroll: state.Scroll,
+		OnResize: state.Resize, OnWake: state.Wake,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.ClickLabel(state.messages.RemoteLogs.Title); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(p1.Name + " " + p1.Path); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(session.remoteLogs.snapshot.lines) < 201 && time.Now().Before(deadline) {
+		state.Wake()
+		if err := view.Resize(960, 620); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	out, texts := remoteLogVisibleTexts(view.Snapshot())
+	if !session.remoteLogs.follow || !strings.Contains(strings.Join(texts, ""), "logA-needle") {
+		t.Fatalf("initial tail missing: follow=%v texts=%v", session.remoteLogs.follow, texts)
+	}
+
+	// Scroll up manually: auto-scroll turns off and scrolled content stays visible.
+	if err := view.Scroll(gfx.ScrollEvent{X: out.X + 20, Y: out.Y + 20, DeltaY: -300}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if session.remoteLogs.follow || session.remoteLogs.scroll.AtEnd() {
+		t.Fatalf("scrolling up did not pause follow: follow=%v atEnd=%v", session.remoteLogs.follow, session.remoteLogs.scroll.AtEnd())
+	}
+
+	// A single Paint at a much wider size shrinks wrapped content height below
+	// the prior offset: the slot must stay within the viewport (not culled).
+	var widerCanvas gfx.Canvas
+	state.Paint(&widerCanvas, gfx.Size{Width: 1600, Height: 620})
+	if session.remoteLogs.follow {
+		t.Fatal("widening the window while paused unexpectedly re-enabled follow")
+	}
+	widerVisible := 0
+	for _, item := range widerCanvas.Texts() {
+		if strings.Contains(item.Value, "xxxx") || strings.Contains(item.Value, "logA-") {
+			widerVisible++
+		}
+	}
+	if widerVisible == 0 {
+		t.Fatalf("single paint after widening drew no log rows (offset=%g max=%g content=%g textOrigin=%+v)",
+			session.remoteLogs.scroll.Offset, session.remoteLogs.scroll.Max(), session.remoteLogs.scroll.Content, session.remoteLogs.textOrigin)
+	}
+
+	// Restore headless state to 960x620 paused, then search for a single line:
+	// resetting scroll to 0 must show the match immediately instead of culling it.
+	if err := view.Resize(960, 620); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel("Find in log"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Type("logA-needle"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	_, searchTexts := remoteLogVisibleTexts(view.Snapshot())
+	if !strings.Contains(strings.Join(searchTexts, ""), "logA-needle") {
+		t.Fatalf("search match not visible while paused: offset=%g textOrigin=%+v texts=%v",
+			session.remoteLogs.scroll.Offset, session.remoteLogs.textOrigin, searchTexts)
+	}
+
+	// Clear search and switch to a second log path while paused: follow must
+	// re-enable and show the new log's tail.
+	session.remoteLogs.query.SetText("")
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ClickLabel(p2.Name + " " + p2.Path); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for (session.remoteLogs.selected != p2 || len(session.remoteLogs.snapshot.lines) < 201) && time.Now().Before(deadline) {
+		state.Wake()
+		if err := view.Resize(960, 620); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	_, p2Texts := remoteLogVisibleTexts(view.Snapshot())
+	if !session.remoteLogs.follow || !session.remoteLogs.scroll.AtEnd() || !strings.Contains(strings.Join(p2Texts, ""), "logB-needle") {
+		t.Fatalf("switching paths did not resume follow at tail: follow=%v atEnd=%v texts=%v",
+			session.remoteLogs.follow, session.remoteLogs.scroll.AtEnd(), p2Texts)
 	}
 }

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -160,12 +161,12 @@ func (state *State) declareRemoteLogs(c ui.C) {
 	c.Part("remote-logs")
 	ui.Column(c).Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
 		Size(frame.Width, height).Clip().Background(p.workspace).Children(func() {
-		ui.Slot(c).Height(7).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
+		ui.Slot(c).Height(remoteLogSplitHeight).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, p.line)
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X + (d.Rect.Width-26)/2, Y: d.Rect.Y + 3, Width: 26, Height: 1}, p.muted)
 			})
-		ui.Row(c).Height(36).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
+		ui.Row(c).Height(remoteLogHeaderHeight).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
 			ui.Icon(c, lucideIcons[iconFileClock]).Size(16, 16)
 			ui.Text(c, m.Title).Weight(gfx.WeightSemibold).Color(p.text).Shrink(0)
 			ui.Text(c, session.Title).Color(p.muted).Grow(1).Ellipsis()
@@ -184,20 +185,26 @@ func (state *State) declareRemoteLogs(c ui.C) {
 				c.After(func() { state.closeRemoteLogs(session) })
 			}
 		})
-		ui.Slot(c).Height(1).FillWidth().Background(p.line)
+		ui.Slot(c).Height(remoteLogRuleHeight).FillWidth().Background(p.line)
 		ui.Row(c).Grow(1).FillWidth().Clip().Children(func() {
+			thickness := view.pathSplit.GetThickness()
+			if thickness <= 0 {
+				thickness = 8
+			}
 			minPaths, minOutput := min(float32(150), frame.Width*.3), min(float32(260), frame.Width*.55)
-			width := min(view.pathSplit.Pos, max(minPaths, frame.Width-minOutput-8))
+			width := min(view.pathSplit.Pos, max(minPaths, frame.Width-minOutput-thickness))
+			if view.pathSplit.Pos > 0 {
+				width = max(width, minPaths)
+			}
 			state.declareRemoteLogPaths(c, session, view, width)
 			ui.Splitter(c, &view.pathSplit).Mins(minPaths, minOutput).Label(m.ResizePaths)
 			// The output is what the splitter leaves of the row. The thickness is
-			// the one the last layout used, so the wrapped height the declaration
-			// measures is the paint's own.
-			outputWidth := float32(0)
-			if thickness := view.pathSplit.GetThickness(); thickness > 0 {
-				outputWidth = frame.Width - width - thickness
-			}
-			state.declareRemoteLogOutput(c, session, view, outputWidth, frame.Width-width >= 470)
+			// the one the last layout used (defaulting to the splitter's 8px before
+			// the first layout), so the wrapped height the declaration measures
+			// matches the paint's own from the first frame.
+			outputWidth := max(0, frame.Width-width-thickness)
+			bodyHeight := max(0, height-remoteLogHeaderHeight-remoteLogRuleHeight-remoteLogSplitHeight)
+			state.declareRemoteLogOutput(c, session, view, outputWidth, bodyHeight, frame.Width-width >= 470)
 		})
 	})
 	if state.modal == modalNone && view.formMode != remoteLogFormNone {
@@ -328,39 +335,60 @@ func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remote
 	})
 }
 
-func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remoteLogView, width float32, wide bool) {
+// The heights the output pane is laid out with. The scroll viewport is derived
+// from them, so the declaration and the clamp share one source.
+const (
+	remoteLogHeaderHeight  float32 = 36
+	remoteLogToolbarHeight float32 = 39
+	remoteLogStatusHeight  float32 = 30
+	remoteLogSplitHeight   float32 = 7
+	remoteLogRuleHeight    float32 = 1
+)
+
+func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remoteLogView, width, bodyHeight float32, wide bool) {
 	m, p := state.messages.RemoteLogs, state.pal
 	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-		ui.Row(c).Height(39).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+		ui.Row(c).Height(remoteLogToolbarHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 			if wide {
 				ui.Text(c, view.selected.Path).Mono().Color(p.text).Grow(1).Ellipsis()
 			}
 			ui.TextField(c, &view.query, m.Search, m.Search).Icon(lucideIcons[iconSearch]).Height(28).MinWidth(70).Grow(1)
 			state.declareRemoteLogAutoScroll(c, view)
 		})
-		ui.Slot(c).Height(1).FillWidth().Background(p.line)
+		ui.Slot(c).Height(remoteLogRuleHeight).FillWidth().Background(p.line)
 		view.updateMatches()
 		// The declaration sizes the content from the output's own width, so the
 		// scroll range is right on the frame the first lines arrive. The paint
 		// repeats the call with the width it actually got.
 		cols, _ := remoteLogColumns(c.Canvas(), width)
 		view.refreshRows(cols)
-		scroll := ui.Scroll(c).Grow(1).FillWidth().Clip().Background(p.terminal).
+		contentHeight := max(float32(view.outputRows())*remoteLogRowHeight, 1)
+		statusHeight := float32(0)
+		if _, _, _, shown := state.remoteLogStatus(session, view); shown {
+			statusHeight = remoteLogStatusHeight + remoteLogRuleHeight
+		}
+		viewportHeight := max(0, bodyHeight-remoteLogToolbarHeight-remoteLogRuleHeight-statusHeight)
+		scroll := ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Clip().Background(p.terminal).
 			AlwaysScrollbars().ScrollbarSize(7).ScrollbarIDs(hitRemoteLogBar, gfx.ID{}).
 			ScrollbarLabels(m.Title, "").
 			HitWith(hitRemoteLogOutput, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
 		if area := scroll.ScrollState(); area != nil {
-			if view.resetScroll && !view.follow {
-				area.ScrollTo(0)
-			}
-			view.resetScroll = false
-			if view.follow != view.lastFollow {
+			if view.resetScroll {
+				view.resetScroll = false
+				if view.follow {
+					area.ScrollToEnd()
+				} else {
+					area.ScrollTo(0)
+				}
+				view.lastFollow = view.follow
+				view.lastOffset = area.Offset
+			} else if view.follow != view.lastFollow {
 				view.lastFollow = view.follow
 				if view.follow {
 					area.ScrollToEnd()
 				}
-			}
-			if area.Offset != view.lastOffset {
+				view.lastOffset = area.Offset
+			} else if area.Offset != view.lastOffset {
 				// The wheel or a drag moved the log: following follows only
 				// while the view is still at its end, as the old log's switch
 				// showed.
@@ -368,12 +396,23 @@ func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remot
 				view.lastFollow = view.follow
 				view.lastOffset = area.Offset
 			}
+			if !view.follow {
+				// Keep the layout offset inside the current content range so
+				// shrinking content (such as a search filter or widening the
+				// window) does not lay the slot out above the viewport before
+				// reportScrolls clamps area.Offset.
+				maxOffset := max(contentHeight-viewportHeight, 0)
+				if area.Offset > maxOffset {
+					area.ScrollTo(maxOffset)
+					view.lastOffset = area.Offset
+				}
+				scroll.N().Scroll = area.Offset
+			}
 			view.scroll = area
 		}
 		scroll = scroll.Follow(view.follow)
 		scroll.Children(func() {
-			height := max(float32(view.outputRows())*remoteLogRowHeight, view.viewport, 1)
-			ui.Slot(c).FillWidth().Height(height).
+			ui.Slot(c).FillWidth().Height(contentHeight).
 				Draw(func(d *ui.DrawContext) { state.drawRemoteLogOutput(d, view) })
 		})
 		state.declareRemoteLogStatus(c, session, view)
@@ -412,29 +451,37 @@ func (state *State) declareRemoteLogAutoScroll(c ui.C, view *remoteLogView) {
 			gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightMedium, Color: color})
 	})
 }
-func (state *State) declareRemoteLogStatus(c ui.C, session *Session, view *remoteLogView) {
+func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (status string, color gfx.Color, retry, shown bool) {
 	m, p := state.messages.RemoteLogs, state.pal
-	status, color, retry := "", p.muted, false
 	switch {
 	case !session.canViewRemoteLogs():
-		status, color = m.Disconnected, p.warning
+		return m.Disconnected, p.warning, false, true
 	case view.buffer == nil:
-		return
+		return "", gfx.Color{}, false, false
 	case view.snapshot.done || view.cancel == nil:
-		status, color, retry = m.Stopped, p.warning, true
+		status = m.Stopped
 		if view.snapshot.err != nil {
 			status += " · " + view.snapshot.err.Error()
 			if !view.snapshot.ready && len(view.snapshot.lines) != 0 {
 				status = view.snapshot.lines[0]
 			}
 		}
+		return status, p.warning, true, true
 	case !view.snapshot.ready:
-		status = m.Connecting
+		return m.Connecting, p.muted, false, true
 	default:
+		return "", gfx.Color{}, false, false
+	}
+}
+
+func (state *State) declareRemoteLogStatus(c ui.C, session *Session, view *remoteLogView) {
+	status, color, retry, shown := state.remoteLogStatus(session, view)
+	if !shown {
 		return
 	}
-	ui.Slot(c).Height(1).FillWidth().Background(p.line)
-	ui.Row(c).Height(30).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+	m, p := state.messages.RemoteLogs, state.pal
+	ui.Slot(c).Height(remoteLogRuleHeight).FillWidth().Background(p.line)
+	ui.Row(c).Height(remoteLogStatusHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(c, status).Color(color).Grow(1).Ellipsis()
 		if retry && ui.Button(c, m.Retry).Ghost().Shrink(0).Clicked() {
 			c.After(func() { state.followRemoteLog(session, view, view.selected) })
@@ -522,16 +569,25 @@ func (state *State) declareRemoteLogForm(c ui.C, session *Session, view *remoteL
 func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) {
 	p, m := state.pal, state.messages.RemoteLogs
 	area := view.scroll
-	view.viewport = area.Viewport
+	declaredRows := view.outputRows()
 	style := gfx.TextStyle{Size: metrics.FontSizeM, Color: p.termFG, Mono: true}
 	cols, cellWidth := remoteLogColumns(d.Canvas, d.Rect.Width)
 	view.refreshRows(cols)
+	if view.outputRows() != declaredRows {
+		if d.Rect.Width != view.lastRequestedWidth {
+			view.lastRequestedWidth = d.Rect.Width
+			d.Canvas.RequestFrame()
+		}
+	} else {
+		view.lastRequestedWidth = 0
+	}
+	view.lastOffset = area.Offset
 	view.textOrigin = gfx.Point{X: d.Rect.X + remoteLogTextLeft, Y: d.Rect.Y}
 	view.cellWidth = cellWidth
 	// The content child is laid out at the area's scroll offset; the viewport
 	// is where the area itself is.
 	box := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + area.Offset, Width: d.Rect.Width, Height: area.Viewport}
-	visibleRows := max(1, int(area.Viewport/remoteLogRowHeight))
+	visibleRows := max(1, int(math.Ceil(float64(area.Viewport)/remoteLogRowHeight)))
 	start := int(area.Offset / remoteLogRowHeight)
 	if start < 0 {
 		start = 0
@@ -592,7 +648,7 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 		}
 	}
 	d.Canvas.Unclip()
-	if view.buffer == nil || view.matchQuery != "" && drawn == 0 {
+	if view.buffer == nil || view.matchQuery != "" && view.outputRows() == 0 {
 		label := m.SelectPath
 		if view.matchQuery != "" {
 			label = m.NoMatches
@@ -781,6 +837,7 @@ func (view *remoteLogView) resetOutput() {
 		view.wrap[index].abs = -1
 	}
 	view.selection.Clear()
+	view.lastRequestedWidth = 0
 }
 
 // selectionRange is the selected part of the retained text, in the byte space
