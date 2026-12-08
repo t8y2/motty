@@ -208,9 +208,9 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	case hitTabMenuRename:
 		return m.MenuRenameTab
 	case hitTabMenuDuplicate:
-		return m.MenuDuplicateTab
+		return state.duplicateTabLabel()
 	case hitTabMenuDuplicateTerminal:
-		return m.MenuDuplicateTerminal
+		return state.duplicateTerminalLabel()
 	case hitTabMenuEditHost:
 		return m.EditHostTitle
 	case hitTabMenuNewWindow:
