@@ -2120,6 +2120,7 @@ var englishTools = ToolsMessages{
 	HighlightTurnOnFmt:           "Turn on: %s",
 	HighlightTurnOffFmt:          "Turn off: %s",
 	HighlightHandleFmt:           "Drag to reorder: %s",
+	HighlightPresetPrompt:        "Shell prompts",
 	HighlightPresetURL:           "Web addresses",
 	HighlightPresetError:         "Errors",
 	HighlightPresetWarning:       "Warnings",

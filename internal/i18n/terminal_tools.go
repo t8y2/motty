@@ -52,6 +52,7 @@ type ToolsMessages struct {
 	HighlightTurnOnFmt           string
 	HighlightTurnOffFmt          string
 	HighlightHandleFmt           string
+	HighlightPresetPrompt        string
 	HighlightPresetURL           string
 	HighlightPresetError         string
 	HighlightPresetWarning       string
