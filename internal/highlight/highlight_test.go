@@ -72,6 +72,23 @@ func TestInvalidRulesAreRefusedAndSkipped(t *testing.T) {
 	}
 }
 
+// The success rule a terminal exports for Xshell runs past the old 200-byte
+// cap; it is a normal user rule and has to be accepted whole.
+func TestATerminalExportRuleLongerThanTheOldCapIsAccepted(t *testing.T) {
+	const pattern = `成功|正确|开启|\b=?(true|yes|ok)\b|\b((accept|allow|enable|connect|success|start)(ed)?)\b|\b(successfully|successful|succeeded|up|run|running|enabled|active)\b|[\[=<"':.,;\(\{] *(true|yes|ok) *[\]=>"':.,;\)}]`
+	if len(pattern) <= 200 {
+		t.Fatalf("the rule is %d bytes; it no longer exercises the old cap", len(pattern))
+	}
+	rule := Rule{Pattern: pattern, Regex: true, Color: Green}
+	if err := Validate(rule); err != nil {
+		t.Fatalf("the exported rule was refused: %v", err)
+	}
+	set := Compile([]Rule{rule})
+	if got := marked(set, "connected successfully yes"); got != "GGGGGGGGG.GGGGGGGGGGGG.GGG" {
+		t.Fatalf("marked %q", got)
+	}
+}
+
 func TestANoRuleSetMarksNothing(t *testing.T) {
 	var set *Set
 	if set.Mark([]byte("error"), make([]Color, 5)) || !set.Empty() {
