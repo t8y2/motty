@@ -306,6 +306,16 @@ func TestSFTPWindowHistoryNativeRestoreAndIndependentMenus(t *testing.T) {
 	}
 	remoteBefore := append([]string(nil), w.view.history.recent...)
 	dualClickID(t, preview, dualRow(t, w, true, name))
+	if w.view.rename == nil || preview.Snapshot().Focused != hitSFTPInlineRename {
+		t.Fatal("clicking the selected file did not open its rename field")
+	}
+	if err := preview.Driver().Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	rowID := folder.listRowsScope.At(sftpRowNameIndex(folder.rows, name))
+	if rowID.IsZero() || w.view.rename != nil || preview.Snapshot().Focused != rowID {
+		t.Fatal("Escape did not return focus to the visible file row")
+	}
 	if err := preview.Driver().Key(gfx.KeyRight, gfx.ModifierAlt); err != nil {
 		t.Fatal(err)
 	}

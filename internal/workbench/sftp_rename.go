@@ -35,9 +35,11 @@ type sftpInlineRename struct {
 	scroll              float32
 	rejectedName        string
 	keepSelection       bool
+	fromClick           bool
 }
 
 func (state *State) beginSFTPRename(view *sftpView) bool {
+	view.renamePress = sftpRenamePress{}
 	folder, busy := &view.sftpFolder, view.busy
 	if view.local {
 		folder, busy = &view.lfolder, view.localBusy
@@ -148,12 +150,9 @@ func (edit *sftpInlineRename) paint(d *ui.DrawContext, label string) {
 	canvas.Unclip()
 }
 
-// An outside press can confirm a rename before it activates another row or
-// control. Losing focus for other reasons still discards the draft.
+// A click on the selected row starts a rename. An outside press can confirm an
+// existing rename before it activates another row or control, if enabled.
 func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.EventResult {
-	if !state.sftpRenameOnClick || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary || event.Target == hitSFTPInlineRename {
-		return gfx.EventResult{}
-	}
 	if w == nil {
 		if state.modal != modalNone {
 			return gfx.EventResult{}
@@ -163,13 +162,20 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 	var view *sftpView
 	if w != nil {
 		if w.localListBlocked() {
+			w.view.renamePress = sftpRenamePress{}
 			return gfx.EventResult{}
 		}
 		view = w.view
 	} else if session := state.contextSession(); session != nil && state.filesPanelShown() {
 		view = session.files
 	}
-	if view == nil || view.rename == nil {
+	if view == nil {
+		return gfx.EventResult{}
+	}
+	if result := state.sftpSelectedRenamePointer(w, view, event); result.Handled {
+		return result
+	}
+	if !state.sftpRenameOnClick || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary || event.Target == hitSFTPInlineRename || view.rename == nil {
 		return gfx.EventResult{}
 	}
 	edit := view.rename

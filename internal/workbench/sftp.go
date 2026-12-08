@@ -213,6 +213,7 @@ type sftpView struct {
 	refreshStatus      string
 	dialog             sftpDialogKind
 	rename             *sftpInlineRename
+	renamePress        sftpRenamePress
 	dialogEditor       text.Editor
 	dialogEditor2      text.Editor
 	// dialogRows and dialogTexts are the dialog's page fields, the texts bound to the editors above.

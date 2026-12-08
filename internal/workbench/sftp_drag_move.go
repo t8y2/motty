@@ -302,6 +302,7 @@ func (view *sftpView) cancelPanelDrag() {
 	if view == nil {
 		return
 	}
+	view.renamePress = sftpRenamePress{}
 	view.panelDrag.state.Cancel()
 	view.panelDrag.preSelect = nil
 	view.panelDrag.restoredFor = gfx.ID{}
@@ -440,6 +441,7 @@ func (state *State) focusTerminalAfterPathDrop(session *Session) {
 // pointer is outside every Motty window, the desktop takes the gesture and the
 // files are offered to it. Until then the panel keeps its own move targets.
 func (state *State) sftpPanelDragMoved(view *sftpView, event gfx.PointerEvent) {
+	view.renamePress = sftpRenamePress{}
 	if event.Kind != gfx.PointerMove || !pointOutsideViewport(event) || !view.panelDrag.state.Dragging() {
 		return
 	}
