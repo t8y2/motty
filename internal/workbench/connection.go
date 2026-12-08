@@ -108,10 +108,13 @@ func (conn realConn) Share(notify func()) (Connection, error) {
 	return realConn{child}, nil
 }
 
-// The file backends are sessions of their own, so they wait for the terminal's
-// shell like every other session that is not one (see sshconn.SessionClient).
+// The file backends use FileClient so bulk transfers run on a dedicated
+// auxiliary SSH transport instead of competing with the interactive shell's TCP
+// send buffer, while still waiting for the primary shell's login message first
+// and falling back cleanly to SessionClient when a separate transport is not
+// possible (see sshconn.FileClient).
 func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
-	client, err := conn.Conn.SessionClient(context.Background())
+	client, err := conn.Conn.FileClient(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +124,7 @@ func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	client, err := conn.Conn.SessionClient(ctx)
+	client, err := conn.Conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +133,7 @@ func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
 func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
-	client, err := conn.Conn.SessionClient(context.Background())
+	client, err := conn.Conn.FileClient(context.Background())
 	if err != nil {
 		return nil, err
 	}

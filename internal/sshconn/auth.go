@@ -26,7 +26,7 @@ var defaultIdentities = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
 // authMethods builds the client's authentication order: keys first, then the
 // account password through keyboard-interactive and password. Prompts for the
 // password block the connection goroutine and show up as Status.
-func (conn *Conn) authMethods(host string, authentication Authentication) ([]ssh.AuthMethod, *interactiveAuth) {
+func (conn *Conn) authMethods(host string, authentication Authentication, capture *fileAuthSnapshot) ([]ssh.AuthMethod, *interactiveAuth) {
 	methods := authentication.Methods
 	if methods == 0 {
 		methods = AuthAll
@@ -40,16 +40,26 @@ func (conn *Conn) authMethods(host string, authentication Authentication) ([]ssh
 	}
 	if methods&AuthPublicKey != 0 {
 		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-			return conn.publicKeySigners(authentication)
+			signers, err := conn.publicKeySigners(authentication)
+			if err == nil {
+				capture.recordSigners(signers)
+			}
+			return signers, err
 		}))
 		priorMethods = append(priorMethods, "publickey")
 	}
 	if methods&AuthKeyboardInteractive != 0 {
-		interactive = &interactiveAuth{conn: conn, priorMethods: priorMethods}
+		interactive = &interactiveAuth{conn: conn, priorMethods: priorMethods, capture: capture}
 		auth = append(auth, interactive.nextMethod())
 	}
 	if methods&AuthPassword != 0 {
-		auth = append(auth, ssh.RetryableAuthMethod(ssh.PasswordCallback(conn.passwordPrompt), maxPasswordAttempts))
+		auth = append(auth, ssh.RetryableAuthMethod(ssh.PasswordCallback(func() (string, error) {
+			pw, err := conn.passwordPrompt()
+			if err == nil {
+				capture.recordPassword(pw)
+			}
+			return pw, err
+		}), maxPasswordAttempts))
 	}
 	return auth, interactive
 }
@@ -380,6 +390,7 @@ const (
 // SSH_MSG_USERAUTH_FAILURE advance Attempt up to maxPasswordAttempts.
 type interactiveAuth struct {
 	conn           *Conn
+	capture        *fileAuthSnapshot
 	priorMethods   []string
 	asked          bool
 	reopen         bool
@@ -527,6 +538,7 @@ func (a *interactiveAuth) challenge(name, instruction string, questions []string
 		a.abortErr = err
 		return nil, err
 	}
+	a.capture.recordInteractive(a.questionRounds, questions, echo, answers)
 	return answers, nil
 }
 

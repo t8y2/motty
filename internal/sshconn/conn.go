@@ -478,6 +478,18 @@ type Conn struct {
 	// that sshd prints nothing for.
 	primary     chan struct{}
 	primaryOnce sync.Once
+
+	// fileMu serializes the dedicated auxiliary SSH transport opened for file
+	// transfers so bulk uploads do not share the interactive shell's TCP send
+	// buffer.
+	fileMu       sync.Mutex
+	fileClient   *ssh.Client
+	fileFallback bool
+	fileClosed   bool
+	fileStop     chan struct{}
+	fileStopOnce sync.Once
+	fileAuth     fileAuthSnapshot
+	hasShell     atomic.Bool
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and
@@ -501,7 +513,14 @@ type reply struct {
 func Dial(config Config) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	generation := nextConnectionGeneration.Add(1)
-	conn := &Conn{config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}), probes: newAuxiliaryProbes()}
+	conn := &Conn{
+		config:   config,
+		ctx:      ctx,
+		cancel:   cancel,
+		done:     make(chan struct{}),
+		probes:   newAuxiliaryProbes(),
+		fileStop: make(chan struct{}),
+	}
 	if config.PrimaryShell {
 		conn.primary = make(chan struct{})
 	}
@@ -1043,13 +1062,22 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		socket.Close()
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
-	auth, interactive := conn.authMethods(endpoint.Host, authentication)
+	isTarget := endpoint.normalized() == target
+	var capture *fileAuthSnapshot
+	if isTarget {
+		capture = &fileAuthSnapshot{}
+	}
+	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
 		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			return conn.verifyHostKey(known, hostname, remote, key)
+			if err := conn.verifyHostKey(known, hostname, remote, key); err != nil {
+				return err
+			}
+			capture.recordHostKey(key)
+			return nil
 		},
 		BannerCallback: func(message string) error {
 			conn.update(func(status *Status) { status.Banner = message })
@@ -1059,8 +1087,11 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey || interactive != nil {
+	if authentication.RequirePublicKey || interactive != nil || capture != nil {
 		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if len(authCtx.PartialSuccessMethods) > 0 {
+				capture.markPartialSuccess()
+			}
 			if authentication.RequirePublicKey {
 				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
 					return method, err
@@ -1079,6 +1110,12 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	if err != nil {
 		socket.Close()
 		return nil, "", conn.explain(err)
+	}
+	if capture != nil {
+		conn.mu.Lock()
+		capture.method = conn.lastMethod
+		conn.fileAuth = *capture
+		conn.mu.Unlock()
 	}
 	if negotiated, ok := negotiatedFrom(sshConn); ok {
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
@@ -1164,7 +1201,9 @@ func (conn *Conn) closeAuxiliary() {
 	closers := conn.closers
 	conn.closers = nil
 	conn.closersClosed = true
+	conn.fileAuth = fileAuthSnapshot{}
 	conn.mu.Unlock()
+	conn.closeFileClient()
 	for index := len(closers) - 1; index >= 0; index-- {
 		closers[index].Close()
 	}
