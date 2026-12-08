@@ -555,7 +555,7 @@ func TestHostCheckboxMultiSelectAndBatchMoveGroup(t *testing.T) {
 		t.Fatalf("selection = %v text=%q result=%+v", state.hostSelections, state.hostSelectionText, result)
 	}
 	canvas, _ := paintedTexts(state)
-	if edit, ok := hitByID(canvas, hitEditHost); !ok || !edit.Disabled {
+	if edit, ok := hitByID(canvas, hitEditHost); !ok || edit.Disabled {
 		t.Fatalf("edit with a multi-selection = %+v, found=%v", edit, ok)
 	}
 	clickHostAction(state, hitMoveHostGroup)

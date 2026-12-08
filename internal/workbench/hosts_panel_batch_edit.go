@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/multiselect"
 )
 
 const (
@@ -19,38 +21,94 @@ const (
 	batchLoginCommand
 )
 
+var hostBatchEditHits = tree.Feature("host-batch-edit")
+
+var (
+	hitBatchTagOptions = tree.Sub(hostBatchEditHits, tree.Name("tag-option"))
+	hitBatchTagRemoves = tree.Sub(hostBatchEditHits, tree.Name("tag-remove"))
+)
+
+// hostBatchEditState is the part of the batch dialog that is not typed text:
+// the password source, the private key and the tags. A password and a key are
+// chosen by id and fingerprint, not by the name typed, so two names that differ
+// only in case stay apart.
+type hostBatchEditState struct {
+	credential string
+	identity   string
+	tags       base.MultiSelectState
+	tagPicker  *multiselect.Picker
+}
+
 func batchEditFieldHeight(theme *base.Theme) float32 {
 	return 24 + theme.Metrics.ControlHeight + dialogRowGap
 }
 
+// openHostsPanelBatchEdit shows the fields several hosts can share. The batch
+// state lives on State like every form's, so a reopened dialog starts clean
+// instead of inheriting a popup or a value from an address the allocator reused.
 func (state *State) openHostsPanelBatchEdit(ids []uint32) {
 	m := state.messages
+	batch := &state.hostBatch
+	batch.credential, batch.identity = "", ""
+	batch.tags.Query, batch.tags.Open, batch.tags.Active = text.Editor{}, false, 0
+	batch.tags.SetValues(nil)
+	batch.tags.AllowCreate, batch.tags.MatchCaseInsensitive, batch.tags.Limit = true, true, maxHostTags
+	batch.tags.SetValidateCreate(validHostTag)
+	inventory := state.hostTagInventory()
+	options := make([]base.MultiSelectOption, 0, len(inventory))
+	for _, entry := range inventory {
+		options = append(options, base.MultiSelectOption{Value: entry.name})
+	}
+	batch.tags.SetOptions(options)
+	if batch.tagPicker == nil {
+		batch.tagPicker = multiselect.New(&batch.tags)
+	}
 	state.openForm(formDialog{
 		title: m.HostsPanel.EditSelected, description: fmt.Sprintf(m.HostSelectionFmt, len(ids)),
-		submit: m.SaveHost, batchEdit: true,
+		submit: m.SaveHost, batchEdit: true, batch: batch,
 		run: func(state *State, form *formDialog) string { return state.applyHostsPanelBatchEdit(ids, form) },
 	}, formField{label: m.FieldUser, placeholder: m.FieldUserPlaceholder},
 		formField{label: m.FieldPort}, formField{label: m.FieldTags, placeholder: m.FieldTagsPlaceholder},
 		formField{label: m.FieldColor, placeholder: "#RRGGBB"},
-		formField{label: m.FieldPassword, placeholder: m.HostsPanel.SavedPasswordName},
-		formField{label: m.HostKeyTitle, placeholder: m.HostsPanel.SavedKeyName},
+		formField{label: m.Credentials.FieldSource},
+		formField{label: m.FieldIdentity},
 		formField{label: m.Tools.LoginCommandField, placeholder: m.Tools.LoginCommandPlaceholder})
 }
 
 func (state *State) declareHostBatchEditFields(c ui.C) {
 	form := &state.form
+	batch := form.batch
+	m := state.messages
 	for row := 0; row < form.count; row += 2 {
 		ui.Row(c).FillWidth().Height(batchEditFieldHeight(c.Theme())).Gap(12).Children(func() {
 			for i := row; i < min(row+2, form.count); i++ {
 				field := &form.fields[i]
-				if !field.pageBound {
-					field.pageField.Bind(&field.editor)
-					field.pageBound = true
-				}
-				field.pageField.Disabled = !form.selectedFields[i]
+				selected := form.selectedFields[i]
 				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Checkbox(c, state.pageFlag(form.selectedFields[i]), field.label).
+					ui.Checkbox(c, state.pageFlag(selected), field.label).
 						Hit(hitFormFieldCheck.At(i), field.label)
+					switch i {
+					case batchTags:
+						query := strings.TrimSpace(batch.tags.Query.String())
+						batch.tagPicker.View(c, multiselect.Spec{
+							Label: field.label, Placeholder: m.FieldTagsPlaceholder,
+							EmptyLabel: m.HostTagsEmpty, CreatePrefix: m.HostTagsCreatePrefix,
+							Invalid: query != "" && !validHostTag(query),
+							Options: hitBatchTagOptions, Removes: hitBatchTagRemoves,
+						}).FillWidth().Disabled(!selected)
+						return
+					case batchCredential:
+						state.declareBatchCredentialSelect(c, batch, !selected)
+						return
+					case batchKey:
+						state.declareBatchKeySelect(c, batch, !selected)
+						return
+					}
+					if !field.pageBound {
+						field.pageField.Bind(&field.editor)
+						field.pageBound = true
+					}
+					field.pageField.Disabled = !selected
 					ui.TextField(c, &field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i))).FillWidth()
 				})
 			}
@@ -61,8 +119,66 @@ func (state *State) declareHostBatchEditFields(c ui.C) {
 	}
 }
 
-func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) string {
+// declareBatchCredentialSelect offers the identities as the password source of
+// the checked hosts. Its first choice is the password each host keeps alone,
+// which is also how a shared password is removed from hosts that have one.
+func (state *State) declareBatchCredentialSelect(c ui.C, batch *hostBatchEditState, disabled bool) {
+	m := state.messages.Credentials
+	choices := make([]string, 0, len(state.credentials)+1)
+	choices = append(choices, "")
+	for _, entry := range state.credentials {
+		choices = append(choices, entry.ID)
+	}
+	ui.Select(c, &batch.credential, choices, func(id string) string {
+		if id == "" {
+			return m.SourceOwn
+		}
+		if entry, ok := state.credentialByID(id); ok {
+			return entry.Name
+		}
+		return m.SourceMissing
+	}).Label(m.FieldSource).FillWidth().Disabled(disabled)
+}
+
+// declareBatchKeySelect offers the imported keys as the private key of the
+// checked hosts. The choice is the key's fingerprint, as it is in the host form;
+// the empty first choice asks the user to choose instead of silently taking one.
+func (state *State) declareBatchKeySelect(c ui.C, batch *hostBatchEditState, disabled bool) {
 	m := state.messages
+	choices := make([]string, 0, len(state.identities)+1)
+	choices = append(choices, "")
+	for _, identity := range state.identities {
+		if identity.Error == "" && identity.Fingerprint != "" {
+			choices = append(choices, identity.Fingerprint)
+		}
+	}
+	ui.Select(c, &batch.identity, choices, func(fingerprint string) string {
+		if fingerprint == "" {
+			return m.HostsPanel.ChooseKey
+		}
+		if identity, ok := state.identityForFingerprint(fingerprint); ok {
+			return identity.Name
+		}
+		return m.AuthKeyUnavailable
+	}).Label(m.FieldIdentity).FillWidth().Disabled(disabled)
+}
+
+// tagValues is the tag list the tags field shows: its chips plus a valid query
+// the user typed but did not confirm with Enter.
+func (batch *hostBatchEditState) tagValues() ([]string, bool) {
+	values := append([]string(nil), batch.tags.Values()...)
+	if query := strings.TrimSpace(batch.tags.Query.String()); query != "" {
+		pending, ok := pendingHostTags(query)
+		if !ok {
+			return nil, false
+		}
+		values = append(values, pending...)
+	}
+	return normalizeHostTags(values)
+}
+
+func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) string {
+	m, batch := state.messages, form.batch
 	if form.selectedFields[batchCredential] && form.selectedFields[batchKey] {
 		return m.HostsPanel.ChooseOneAuthentication
 	}
@@ -77,17 +193,27 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 	if form.selectedFields[batchPort] && (err != nil || port == 0) {
 		return m.ErrPortInvalid
 	}
-	tags, validTags := parseHostTags(form.value(batchTags))
-	if form.selectedFields[batchTags] && !validTags {
-		return m.ErrHostTagsInvalid
-	}
 	color, validColor := normalizeHostColor(form.value(batchColor))
 	if form.selectedFields[batchColor] && !validColor {
 		return m.ErrHostColorInvalid
 	}
-	credentialID, fingerprint, problem := state.resolveHostsPanelBatchCredential(form)
-	if problem != "" {
-		return problem
+	var tags []string
+	if form.selectedFields[batchTags] {
+		var validTags bool
+		if tags, validTags = batch.tagValues(); !validTags {
+			return m.ErrHostTagsInvalid
+		}
+	}
+	if form.selectedFields[batchCredential] && batch.credential != "" {
+		if _, ok := state.credentialByID(batch.credential); !ok {
+			return m.HostsPanel.ChooseOneAuthentication
+		}
+	}
+	if form.selectedFields[batchKey] {
+		identity, ok := state.identityForFingerprint(batch.identity)
+		if !ok || identity.Error != "" || identity.Fingerprint == "" {
+			return m.HostsPanel.ChooseKey
+		}
 	}
 	if !state.flushNoteDraft() {
 		return m.ActionFeedback.SaveFailed
@@ -119,10 +245,10 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 			updated.Color = color
 		}
 		if form.selectedFields[batchCredential] {
-			updated.Credential = credentialID
+			updated.Credential = batch.credential
 		}
 		if form.selectedFields[batchKey] {
-			updated.Auth, updated.Identity = authPrivateKey, fingerprint
+			updated.Auth, updated.Identity = authPrivateKey, batch.identity
 		}
 		if form.selectedFields[batchLoginCommand] {
 			updated.LoginCommand = strings.TrimSpace(form.value(batchLoginCommand))
@@ -159,40 +285,4 @@ func incompatibleBatchHostField(host Host, form *formDialog) int {
 	default:
 		return -1
 	}
-}
-
-func (state *State) resolveHostsPanelBatchCredential(form *formDialog) (id, fingerprint, problem string) {
-	if form.selectedFields[batchCredential] {
-		name := strings.TrimSpace(form.value(batchCredential))
-		if name == "" {
-			return "", "", ""
-		}
-		for _, entry := range state.credentials {
-			if strings.EqualFold(name, entry.Name) {
-				if id != "" {
-					return "", "", state.messages.HostsPanel.UnknownCredential
-				}
-				id = entry.ID
-			}
-		}
-		if id == "" {
-			return "", "", state.messages.HostsPanel.UnknownCredential
-		}
-	}
-	if form.selectedFields[batchKey] {
-		name := strings.TrimSpace(form.value(batchKey))
-		for _, entry := range state.identities {
-			if name != "" && entry.Error == "" && entry.Fingerprint != "" &&
-				(strings.EqualFold(name, entry.Name) || name == entry.Fingerprint) {
-				if fingerprint != "" && fingerprint != entry.Fingerprint {
-					return "", "", state.messages.HostsPanel.UnknownCredential
-				}
-				fingerprint = entry.Fingerprint
-			}
-		}
-		if fingerprint == "" {
-			return "", "", state.messages.HostsPanel.UnknownCredential
-		}
-	}
-	return id, fingerprint, ""
 }

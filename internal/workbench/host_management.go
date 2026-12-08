@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -209,6 +210,12 @@ func (state *State) captureHostActionIDs() {
 }
 
 func (state *State) openEditHost() {
+	// The page checks several hosts and the session manager's list can too, so
+	// both open the same dialog that edits the fields they have in common.
+	if len(state.hostSelections) > 1 {
+		state.openHostsPanelBatchEdit(slices.Clone(state.hostSelections))
+		return
+	}
 	host, ok := state.singleHostAction()
 	if !ok {
 		return

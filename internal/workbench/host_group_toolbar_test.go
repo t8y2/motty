@@ -113,7 +113,10 @@ func TestHostGroupToolbarSelectionKeepsFiltersAndAddsOnlyOneRow(t *testing.T) {
 					if !ok || hit.Bounds.Y < 0 || hit.Bounds.Y+hit.Bounds.Height > state.chrome.hostList.Y {
 						t.Fatalf("batch action %s is missing or overlaps host list: %+v", tree.Text(id), hit)
 					}
-					if (id == hitEditHost || id == hitCopyHost) && hit.Disabled != (count > 1) {
+					if id == hitEditHost && hit.Disabled {
+						t.Fatal("editing several checked hosts is offered by the session manager too")
+					}
+					if id == hitCopyHost && hit.Disabled != (count > 1) {
 						t.Fatal("single-host action enablement regressed")
 					}
 				}
