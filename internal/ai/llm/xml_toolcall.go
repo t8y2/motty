@@ -106,7 +106,11 @@ func xmlToolTag[S ~string | ~[]byte](s S) (n int, closer bool, tagName string, p
 			return 0, false, "", false
 		}
 		valStart := i + 1
-		for j := valStart; j < len(s); j++ {
+		limit := len(s)
+		if limit > dsmlHoldLimit {
+			limit = dsmlHoldLimit
+		}
+		for j := valStart; j < limit; j++ {
 			if s[j] == '>' {
 				if strings.TrimSpace(string(s[valStart:j])) == "" {
 					return 0, false, "", false
@@ -117,13 +121,20 @@ func xmlToolTag[S ~string | ~[]byte](s S) (n int, closer bool, tagName string, p
 				return 0, false, "", false
 			}
 		}
+		if len(s) > dsmlHoldLimit {
+			return 0, false, "", false
+		}
 		return 0, false, "", true
 	case "invoke", "antml:invoke":
 		if s[i] != ' ' && s[i] != '\t' {
 			return 0, false, "", false
 		}
 		attrStart := i
-		for j := attrStart; j < len(s); j++ {
+		limit := len(s)
+		if limit > dsmlHoldLimit {
+			limit = dsmlHoldLimit
+		}
+		for j := attrStart; j < limit; j++ {
 			if s[j] == '>' {
 				if dsmlAttribute(string(s[attrStart:j]), "name") == "" {
 					return 0, false, "", false
@@ -133,6 +144,9 @@ func xmlToolTag[S ~string | ~[]byte](s S) (n int, closer bool, tagName string, p
 			if s[j] == '<' {
 				return 0, false, "", false
 			}
+		}
+		if len(s) > dsmlHoldLimit {
+			return 0, false, "", false
 		}
 		return 0, false, "", true
 	default:
@@ -504,4 +518,244 @@ func normalizeXMLJSONArgs(raw json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return compact.String(), true
+}
+
+// mdCodeState tracks Markdown fenced code blocks (``` / ~~~) and inline code
+// spans (`...`) one byte at a time so arbitrary delta chunking produces the
+// exact same state as whole-input scanning.
+type mdCodeState struct {
+	atLineStart bool
+	lineIndent  int
+	blankLine   bool
+
+	fenceChar  byte // 0, '`', or '~'
+	fenceLen   int
+	fenceRun   int
+	fenceClose bool
+
+	tildeOpenRun int
+
+	inlineTicks     int
+	openTickRun     int
+	openAtLineStart bool
+	pendingFenceLen int
+	closeTickRun    int
+}
+
+func (s *mdCodeState) isFastPlain() bool {
+	return !s.atLineStart && s.fenceChar == 0 && s.inlineTicks == 0 && s.openTickRun == 0 && s.tildeOpenRun == 0
+}
+
+func hasControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<', '`', '\n', '\r':
+			return true
+		}
+	}
+	return false
+}
+
+// inCodeBefore reports whether the next byte b (such as '<') falls inside a
+// fenced code block or inline code span.
+func (s *mdCodeState) inCodeBefore(b byte) bool {
+	if s.fenceChar != 0 || s.tildeOpenRun >= 3 {
+		return true
+	}
+	if s.openTickRun > 0 {
+		return b != '`'
+	}
+	if s.inlineTicks > 0 {
+		if s.closeTickRun == s.inlineTicks && b != '`' {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func (s *mdCodeState) advance(text string) {
+	for i := 0; i < len(text); i++ {
+		s.step(text[i])
+	}
+}
+
+func (s *mdCodeState) step(b byte) {
+	if s.fenceChar != 0 {
+		if b == '\n' {
+			if s.fenceClose {
+				s.fenceChar = 0
+				s.fenceLen = 0
+			}
+			s.atLineStart = true
+			s.lineIndent = 0
+			s.blankLine = true
+			s.fenceRun = 0
+			s.fenceClose = false
+			return
+		}
+		if b == '\r' {
+			return
+		}
+		if s.fenceClose {
+			if b != ' ' && b != '\t' {
+				s.fenceClose = false
+			}
+			return
+		}
+		if s.atLineStart {
+			if b == ' ' && s.fenceRun == 0 && s.lineIndent < 3 {
+				s.lineIndent++
+				return
+			}
+			if b == s.fenceChar {
+				s.fenceRun++
+				if s.fenceRun >= s.fenceLen {
+					s.fenceClose = true
+				}
+				return
+			}
+			s.atLineStart = false
+			s.fenceRun = 0
+		}
+		return
+	}
+
+	if b == '\r' {
+		return
+	}
+	if b == '\n' {
+		if s.tildeOpenRun >= 3 {
+			s.fenceChar = '~'
+			s.fenceLen = s.tildeOpenRun
+			s.tildeOpenRun = 0
+			s.atLineStart = true
+			s.lineIndent = 0
+			s.blankLine = true
+			s.fenceRun = 0
+			s.fenceClose = false
+			return
+		}
+		s.tildeOpenRun = 0
+		if s.openTickRun > 0 {
+			if s.openAtLineStart && s.openTickRun >= 3 {
+				s.fenceChar = '`'
+				s.fenceLen = s.openTickRun
+				s.openTickRun = 0
+				s.openAtLineStart = false
+				s.atLineStart = true
+				s.lineIndent = 0
+				s.blankLine = true
+				s.fenceRun = 0
+				s.fenceClose = false
+				return
+			}
+			s.inlineTicks = s.openTickRun
+			s.openTickRun = 0
+			s.openAtLineStart = false
+		}
+		if s.pendingFenceLen >= 3 {
+			s.fenceChar = '`'
+			s.fenceLen = s.pendingFenceLen
+			s.pendingFenceLen = 0
+			s.inlineTicks = 0
+			s.closeTickRun = 0
+			s.atLineStart = true
+			s.lineIndent = 0
+			s.blankLine = true
+			s.fenceRun = 0
+			s.fenceClose = false
+			return
+		}
+		if s.inlineTicks > 0 {
+			if s.closeTickRun == s.inlineTicks {
+				s.inlineTicks = 0
+				s.closeTickRun = 0
+			} else {
+				s.closeTickRun = 0
+				if s.blankLine {
+					s.inlineTicks = 0
+				}
+			}
+		}
+		s.atLineStart = true
+		s.lineIndent = 0
+		s.blankLine = true
+		return
+	}
+
+	if b != ' ' && b != '\t' {
+		s.blankLine = false
+	}
+	if s.tildeOpenRun > 0 {
+		if s.tildeOpenRun < 3 {
+			if b == '~' {
+				s.tildeOpenRun++
+				return
+			}
+			s.tildeOpenRun = 0
+			s.atLineStart = false
+		} else {
+			if b == '~' && s.atLineStart {
+				s.tildeOpenRun++
+			} else {
+				s.atLineStart = false
+			}
+			return
+		}
+	}
+	if s.openTickRun > 0 {
+		if b == '`' {
+			s.openTickRun++
+			return
+		}
+		s.inlineTicks = s.openTickRun
+		if s.openAtLineStart && s.openTickRun >= 3 {
+			s.pendingFenceLen = s.openTickRun
+		}
+		s.openTickRun = 0
+		s.openAtLineStart = false
+		s.atLineStart = false
+		return
+	}
+	if s.inlineTicks > 0 {
+		if b == '`' {
+			s.pendingFenceLen = 0
+			s.closeTickRun++
+			return
+		}
+		if s.closeTickRun > 0 {
+			if s.closeTickRun == s.inlineTicks {
+				s.inlineTicks = 0
+				s.closeTickRun = 0
+				s.pendingFenceLen = 0
+				s.atLineStart = false
+				return
+			}
+			s.closeTickRun = 0
+		}
+		s.atLineStart = false
+		return
+	}
+	if s.atLineStart {
+		if b == ' ' && s.lineIndent < 3 {
+			s.lineIndent++
+			return
+		}
+		if b == '`' {
+			s.openTickRun = 1
+			s.openAtLineStart = true
+			return
+		}
+		if b == '~' {
+			s.tildeOpenRun = 1
+			return
+		}
+		s.atLineStart = false
+		return
+	}
+	if b == '`' {
+		s.openTickRun = 1
+		s.openAtLineStart = false
+	}
 }

@@ -355,3 +355,163 @@ func TestToolCallMarkupThroughAnthropicStream(t *testing.T) {
 		}
 	})
 }
+
+func TestXMLToolCallIgnoredInFencedAndInlineCode(t *testing.T) {
+	noCallCases := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "backtick-fence-hermes",
+			text: "Here is the Hermes format:\n```xml\n" + xmlQwenJSONCall + "\n```\nThat is just an example.",
+		},
+		{
+			name: "tilde-fence-minimax",
+			text: "MiniMax example:\n~~~\n" + xmlMinimaxCall + "\n~~~\nEnd.",
+		},
+		{
+			name: "inline-code-hermes",
+			text: "The wire format is `" + `<tool_call>{"name":"terminal_exec","arguments":{"command":"uptime"}}</tool_call>` + "` in text.",
+		},
+		{
+			name: "double-backtick-inline-code",
+			text: "Example: ``" + `<function=terminal_exec><parameter=command>echo ` + "`hi`" + `</parameter></function>` + "`` done.",
+		},
+		{
+			name: "backtick-fence-dsml",
+			text: "DeepSeek DSML looks like:\n```\n" + dsmlCalls + "\n```\nNever run this.",
+		},
+	}
+	for _, tc := range noCallCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, calls, err := feedDSML(t, true, tc.text)
+			if err != nil || got != tc.text || calls != nil {
+				t.Fatalf("whole: got=%q calls=%#v err=%v", got, calls, err)
+			}
+			for cut := 1; cut < len(tc.text); cut++ {
+				got, calls, err := feedDSML(t, true, tc.text[:cut], tc.text[cut:])
+				if err != nil || got != tc.text || calls != nil {
+					t.Fatalf("cut %d: got=%q calls=%#v err=%v", cut, got, calls, err)
+				}
+			}
+		})
+	}
+
+	t.Run("real-call-after-fenced-example", func(t *testing.T) {
+		sample := "Example:\n```xml\n" + xmlQwenJSONCall + "\n```\nNow running:\n" + xmlMinimaxCall
+		wantText := "Example:\n```xml\n" + xmlQwenJSONCall + "\n```\nNow running:\n"
+		got, calls, err := feedDSML(t, true, sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != wantText {
+			t.Fatalf("text = %q, want %q", got, wantText)
+		}
+		if !reflect.DeepEqual(calls, dsmlWant) {
+			t.Fatalf("calls = %#v, want %#v", calls, dsmlWant)
+		}
+		for cut := 1; cut < len(sample); cut++ {
+			got2, calls2, err2 := feedDSML(t, true, sample[:cut], sample[cut:])
+			if err2 != nil || got2 != wantText || !reflect.DeepEqual(calls2, dsmlWant) {
+				t.Fatalf("cut %d: text=%q calls=%#v err=%v", cut, got2, calls2, err2)
+			}
+		}
+	})
+
+	t.Run("real-call-immediately-after-inline-code", func(t *testing.T) {
+		sample := "Use `uptime`" + xmlQwenJSONCall
+		got, calls, err := feedDSML(t, true, sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "Use `uptime`" || !reflect.DeepEqual(calls, dsmlWant) {
+			t.Fatalf("got=%q calls=%#v", got, calls)
+		}
+		for cut := 1; cut < len(sample); cut++ {
+			got2, calls2, err2 := feedDSML(t, true, sample[:cut], sample[cut:])
+			if err2 != nil || got2 != "Use `uptime`" || !reflect.DeepEqual(calls2, dsmlWant) {
+				t.Fatalf("cut %d: got=%q calls=%#v err=%v", cut, got2, calls2, err2)
+			}
+		}
+	})
+}
+
+func TestXMLToolCallUnclosedTagReleasedAsProse(t *testing.T) {
+	samples := []string{
+		"The template writes <function=foo> followed by the rest of the answer.",
+		"Mentioning <minimax:tool_call> without closing it must keep the rest of the answer.",
+		"Mentioning <invoke name=\"foo\"> without closing it must keep the rest of the answer.",
+		"Mentioning <antml:function_calls> without closing it must keep the rest of the answer.",
+	}
+	for _, sample := range samples {
+		got, calls, err := feedDSML(t, true, sample)
+		if err != nil || got != sample || calls != nil {
+			t.Fatalf("%q: got=%q calls=%#v err=%v", sample, got, calls, err)
+		}
+		for cut := 1; cut < len(sample); cut++ {
+			got, calls, err := feedDSML(t, true, sample[:cut], sample[cut:])
+			if err != nil || got != sample || calls != nil {
+				t.Fatalf("%q cut %d: got=%q calls=%#v err=%v", sample, cut, got, calls, err)
+			}
+		}
+	}
+
+	t.Run("unclosed-overflow-releases-buffer", func(t *testing.T) {
+		long := "Prefix <function=foo> " + strings.Repeat("a", dsmlRegionLimit+64) + " suffix."
+		got, calls, err := feedDSML(t, true, long[:1024], long[1024:])
+		if err != nil || got != long || calls != nil {
+			t.Fatalf("overflow: len(got)=%d want=%d calls=%#v err=%v", len(got), len(long), calls, err)
+		}
+	})
+}
+
+// FuzzDSMLFilterChunking verifies that splitting any byte sequence across
+// arbitrary delta boundaries produces the exact same published text, recovered
+// tool calls, and error status as feeding the whole input at once.
+func FuzzDSMLFilterChunking(f *testing.F) {
+	seeds := []string{
+		dsmlCalls,
+		xmlMinimaxCall,
+		xmlAnthropicCalls,
+		xmlAntmlCalls,
+		xmlQwenJSONCall,
+		xmlQwen3CoderCall,
+		xmlGLM4Call,
+		"Here is ```xml\n" + xmlQwenJSONCall + "\n```\n" + xmlMinimaxCall,
+		"Inline `" + xmlQwenJSONCall + "` then " + xmlQwen3CoderCall,
+		"Unclosed <function=foo> followed by normal prose and `<tool_call>`.",
+		"Use `foo`<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>",
+		"<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"x\">\n</｜DSML｜ calls>",
+	}
+	for _, s := range seeds {
+		f.Add(s, uint8(3))
+		f.Add(s, uint8(1))
+	}
+	f.Fuzz(func(t *testing.T, data string, n uint8) {
+		wholeText, wholeCalls, wholeErr := feedDSML(t, true, data)
+
+		var chunks []string
+		steps := [3]int{int(n%7) + 1, int(n%5) + 1, int(n%3) + 1}
+		for off, idx := 0, 0; off < len(data); idx++ {
+			step := steps[idx%len(steps)]
+			end := off + step
+			if end > len(data) {
+				end = len(data)
+			}
+			chunks = append(chunks, data[off:end])
+			off = end
+		}
+		splitText, splitCalls, splitErr := feedDSML(t, true, chunks...)
+		if (wholeErr == nil) != (splitErr == nil) {
+			t.Fatalf("error mismatch for %q: whole=%v split=%v", data, wholeErr, splitErr)
+		}
+		if wholeErr == nil {
+			if wholeText != splitText {
+				t.Fatalf("text mismatch for %q:\nwhole=%q\nsplit=%q", data, wholeText, splitText)
+			}
+			if !reflect.DeepEqual(wholeCalls, splitCalls) {
+				t.Fatalf("calls mismatch for %q:\nwhole=%#v\nsplit=%#v", data, wholeCalls, splitCalls)
+			}
+		}
+	})
+}
