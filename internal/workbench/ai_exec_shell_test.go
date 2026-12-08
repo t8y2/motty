@@ -1700,3 +1700,54 @@ func BenchmarkConsoleWaitingPrompt(b *testing.B) {
 		}
 	}
 }
+
+// An assistant command's output is parsed under the same budget as any other
+// output, so a command that prints more than one slice takes several frames
+// and its completion marker can fall between two of them. The tap holds back
+// what may still become the marker, so the command still ends, with everything
+// it printed, and the marker never reaches the screen.
+func TestAnAssistantCommandEndsWhenItsMarkerIsSplitBetweenSlices(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	exec, err := state.beginExec(tools.TerminalExecArgs{Command: "find /"})
+	if err != nil || exec == nil {
+		t.Fatalf("beginExec = %v, %v", exec, err)
+	}
+	typed := shell.typed()
+	at := strings.Index(typed, "GOPAI_")
+	if at < 0 {
+		t.Fatalf("the wrapper does not name its marker: %q", typed)
+	}
+	// The wrapper prints the marker as GOPAI_ and the nonce, side by side.
+	nonce := strings.TrimLeft(typed[at+len("GOPAI_"):], " ")
+	if cut := strings.IndexByte(nonce, ' '); cut >= 0 {
+		nonce = nonce[:cut]
+	}
+	if nonce == "" {
+		t.Fatalf("the wrapper does not carry its nonce: %q", typed)
+	}
+	// More output than one slice parses, cut so that the slice boundary falls
+	// inside the marker: the first slice ends before the marker's end.
+	marker := "\nGOPAI_" + nonce + "0\n"
+	line := "a line of the command's output\r\n"
+	before := pumpSlice - len(marker)/2
+	body := strings.Repeat(line, before/len(line)+1)[:before]
+	if before >= pumpSlice || before+len(marker) <= pumpSlice {
+		t.Fatalf("the test does not split the marker: %d bytes before it", before)
+	}
+	shell.say(body + marker)
+	pumpUntil(t, state, "the command to end", func() bool { return term.exec == nil })
+	result := <-exec.done
+	if result.ExitCode != 0 || result.TimedOut {
+		t.Fatalf("the command ended as %+v, want exit status 0", result)
+	}
+	if result.Truncated || !strings.Contains(result.Output, "a line of the command's output") {
+		t.Fatalf("the captured output is %d bytes, truncated=%v", len(result.Output), result.Truncated)
+	}
+	if strings.Contains(result.Output, "GOPAI_") {
+		t.Fatalf("the marker was captured as output: %q", result.Output)
+	}
+	if screen := screenText(state, 0); strings.Contains(screen, "GOPAI_") || strings.Contains(screen, "printf") {
+		t.Fatalf("the wrapper or its marker reached the screen:\n%s", screen)
+	}
+}
