@@ -3,10 +3,12 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
 
+	"motty/internal/cmdhistory"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -39,7 +41,32 @@ const (
 	// echo is a few kilobytes; a host that floods the terminal while the marker
 	// is outstanding is not allowed to grow this.
 	injectionBufferLimit = 64 << 10
+	// subshellInjectionTimeout bounds how long a post-login shell switch
+	// (such as sudo su, sudo -i, sudo -s, or su) waits for the new shell's
+	// prompt to appear before giving up on re-injecting integration.
+	subshellInjectionTimeout = 60 * time.Second
 )
+
+type subshellIntegrationProber interface {
+	ProbeUserShell(context.Context, string) string
+	UploadIntegration(context.Context, string, string, string) (string, error)
+}
+
+// subshellInjection tracks a post-login command that switches to a new
+// interactive shell (such as sudo su, sudo -i, sudo -s, or su) so Motty can
+// re-inject shell integration once the new shell settles at its prompt.
+type subshellInjection struct {
+	pending          bool
+	targetUser       string
+	explicitShell    string
+	preserveEnvShell bool
+	parentShellPath  string
+	activeLine       string
+	beforePrompt     string
+	armedAt          time.Duration
+	lastOutput       time.Duration
+	outputSeen       bool
+}
 
 type injectionPhase uint8
 
@@ -97,6 +124,93 @@ type terminalInjection struct {
 	lastOutput time.Duration // when it last wrote while this was waiting
 	outputSeen bool
 	started    time.Duration // when the script was typed
+
+	// subshell tracks a pending re-injection after a login command switches
+	// to an interactive subshell; subshellActive marks an in-flight re-injection.
+	subshell       subshellInjection
+	subshellActive bool
+}
+
+func canSubshellReinject(targetUser, hostUser string) bool {
+	if targetUser == "" || targetUser == "root" {
+		return true
+	}
+	return hostUser != "" && targetUser == hostUser
+}
+
+// armSubshellInjection schedules a follow-up shell integration injection once
+// an interactive subshell launched by a host login command settles at its
+// prompt. Window thread.
+func (state *State) armSubshellInjection(session *Session, sw interactiveShellSwitch, line, beforePrompt string) {
+	if session == nil || session.term == nil || session.isLocal() || session.host.bootTerminal() {
+		return
+	}
+	t := session.term
+	if t.folderToken == "" || (!t.integrated && !t.folderIntegrationSeen) {
+		return
+	}
+	if !canSubshellReinject(sw.targetUser, session.host.User) {
+		return
+	}
+	if _, ok := session.conn.(subshellIntegrationProber); !ok {
+		return
+	}
+	if t.injection.probe.kind != shellkind.POSIX && t.injection.probe.kind != shellkind.Unknown {
+		return
+	}
+	t.injection.subshell = subshellInjection{
+		pending:          true,
+		targetUser:       sw.targetUser,
+		explicitShell:    sw.explicitShell,
+		preserveEnvShell: sw.preserveEnvShell,
+		parentShellPath:  t.injection.probe.path,
+		activeLine:       line,
+		beforePrompt:     beforePrompt,
+		armedAt:          state.now(),
+	}
+}
+
+func (state *State) startSubshellInjection(session *Session, sub subshellInjection) {
+	t := session.term
+	if t == nil || t.shell == nil || t.ended || t.folderToken == "" {
+		return
+	}
+	prober, ok := session.conn.(subshellIntegrationProber)
+	if !ok {
+		return
+	}
+	token := t.folderToken
+	result := make(chan shellProbe, 1)
+	// Preserve lastOutput/outputSeen so once probe + upload finish,
+	// beginInjection runs immediately without an extra injectionQuiet wait.
+	t.injection = terminalInjection{
+		phase:          injectionWaiting,
+		result:         result,
+		token:          token,
+		since:          state.now(),
+		lastOutput:     sub.lastOutput,
+		outputSeen:     true,
+		subshellActive: true,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		shellPath := sub.explicitShell
+		if shellPath == "" && sub.preserveEnvShell && sub.parentShellPath != "" {
+			shellPath = sub.parentShellPath
+		}
+		if shellPath == "" {
+			shellPath = prober.ProbeUserShell(ctx, sub.targetUser)
+		}
+		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
+		if shellPath != "" {
+			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+		}
+		result <- probe
+		if state.options.Invalidate != nil {
+			state.options.Invalidate()
+		}
+	}()
 }
 
 // holding reports whether input must wait for the injection to settle.
@@ -203,6 +317,21 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		if now-injection.started >= injectionTimeout {
 			state.failInjection(session)
 		}
+	default:
+		if injection.subshell.pending {
+			sub := injection.subshell
+			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout {
+				injection.subshell = subshellInjection{}
+				return
+			}
+			if sub.outputSeen && now-sub.lastOutput >= injectionQuiet {
+				rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+				if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !isEchoOfLoginLine(rowText, sub.activeLine, sub.beforePrompt) {
+					injection.subshell = subshellInjection{}
+					state.startSubshellInjection(session, sub)
+				}
+			}
+		}
 	}
 }
 
@@ -286,6 +415,15 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		injection.echoTag = nil
 		injection.lateEcho = false
 		injection.nushellDetected = false
+		if injection.subshellActive {
+			// A password line entered for sudo/su increments submittedLines
+			// without producing a parent OSC 133;C. The newly integrated shell
+			// is about to draw a fresh prompt, so clear stale submission debt
+			// before releasing any queued user input.
+			t.submittedLines = 0
+			t.promptDirty = false
+			injection.subshellActive = false
+		}
 		if !t.integrated {
 			t.integrated = true
 		}
@@ -352,6 +490,7 @@ func (state *State) failInjection(session *Session) {
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
 	injection.nushellDetected = false
+	injection.subshellActive = false
 	// The first failure keeps looking for the activation line's echo: a link
 	// that stalled past the deadline delivers it later. A window reopened by
 	// that echo has seen it already, so its failure stops the search.
@@ -404,6 +543,16 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 				deadline = min(deadline, injection.lastOutput+injectionQuiet)
 			}
 			canvas.RequestFrameIn(max(deadline-now, time.Millisecond))
+		default:
+			if injection.subshell.pending && t.shell != nil && !t.ended {
+				if injection.subshell.outputSeen {
+					if wait := injection.subshell.lastOutput + injectionQuiet - now; wait > 0 {
+						canvas.RequestFrameIn(wait)
+					}
+				} else if remaining := injection.subshell.armedAt + subshellInjectionTimeout - now; remaining > 0 {
+					canvas.RequestFrameIn(remaining)
+				}
+			}
 		}
 	}
 }

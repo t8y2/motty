@@ -387,83 +387,209 @@ func (login *loginCommand) atPrompt(t *terminal, now time.Duration) bool {
 }
 
 func (login *loginCommand) isEchoOfActiveLine(rowText string) bool {
-	if rowText == "" || login.activeLine == "" {
+	return isEchoOfLoginLine(rowText, login.activeLine, login.beforePrompt)
+}
+
+func isEchoOfLoginLine(rowText, activeLine, beforePrompt string) bool {
+	if rowText == "" || activeLine == "" {
 		return false
 	}
-	if rowText == login.activeLine {
+	if rowText == activeLine {
 		return true
 	}
-	if login.beforePrompt != "" && strings.HasPrefix(rowText, login.beforePrompt) {
-		return strings.TrimSpace(strings.TrimPrefix(rowText, login.beforePrompt)) == login.activeLine
+	if beforePrompt != "" && strings.HasPrefix(rowText, beforePrompt) {
+		return strings.TrimSpace(strings.TrimPrefix(rowText, beforePrompt)) == activeLine
 	}
 	return false
+}
+
+// interactiveShellSwitch describes a post-login command that enters a new
+// interactive shell (such as su, sudo su, sudo -i, or sudo -s).
+type interactiveShellSwitch struct {
+	targetUser       string
+	explicitShell    string
+	preserveEnvShell bool
 }
 
 // switchesInteractiveShell reports whether a post-login command line launches
 // an interactive subshell (such as su or sudo -i/-s/su) that may not carry the
 // parent shell's OSC 133 shell integration hooks.
 func switchesInteractiveShell(line string) bool {
+	_, ok := parseInteractiveShellSwitch(line)
+	return ok
+}
+
+func parseInteractiveShellSwitch(line string) (interactiveShellSwitch, bool) {
 	fields := strings.Fields(line)
 	for len(fields) > 0 && (fields[0] == "builtin" || fields[0] == "command") {
 		fields = fields[1:]
 	}
 	if len(fields) == 0 {
-		return false
+		return interactiveShellSwitch{}, false
 	}
 	switch fields[0] {
 	case "su":
-		return !suHasCommandFlag(fields[1:])
+		return parseSuShellSwitch(fields[1:])
 	case "sudo":
-		return sudoStartsInteractiveShell(fields[1:])
+		return parseSudoShellSwitch(fields[1:])
 	default:
-		return false
+		return interactiveShellSwitch{}, false
 	}
 }
 
-func suHasCommandFlag(args []string) bool {
+func parseSuShellSwitch(args []string) (interactiveShellSwitch, bool) {
+	sw := interactiveShellSwitch{targetUser: "root"}
+	takesShell := false
+	takesOther := false
+	positionalOnly := false
 	for _, arg := range args {
-		if arg == "--" {
-			return false
+		if takesShell {
+			sw.explicitShell = arg
+			takesShell = false
+			continue
 		}
-		if arg == "-c" || arg == "--command" || strings.HasPrefix(arg, "--command=") {
-			return true
+		if takesOther {
+			takesOther = false
+			continue
 		}
-		if len(arg) > 2 && arg[0] == '-' && arg[1] != '-' && strings.ContainsRune(arg[1:], 'c') {
-			return true
+		if !positionalOnly {
+			if arg == "--" {
+				positionalOnly = true
+				continue
+			}
+			if arg == "-" {
+				continue
+			}
+			if arg == "-c" || arg == "--command" || strings.HasPrefix(arg, "--command=") {
+				return interactiveShellSwitch{}, false
+			}
+			if arg == "-s" || arg == "--shell" {
+				takesShell = true
+				continue
+			}
+			if strings.HasPrefix(arg, "--shell=") {
+				sw.explicitShell = strings.TrimPrefix(arg, "--shell=")
+				continue
+			}
+			if arg == "--preserve-environment" {
+				sw.preserveEnvShell = true
+				continue
+			}
+			if arg == "--group" || arg == "--supp-group" || arg == "--session-command" {
+				if arg == "--session-command" {
+					return interactiveShellSwitch{}, false
+				}
+				takesOther = true
+				continue
+			}
+			if strings.HasPrefix(arg, "--session-command=") {
+				return interactiveShellSwitch{}, false
+			}
+			if strings.HasPrefix(arg, "--") {
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+				flags := arg[1:]
+				for at, flag := range flags {
+					switch flag {
+					case 'c':
+						return interactiveShellSwitch{}, false
+					case 'm', 'p':
+						sw.preserveEnvShell = true
+					case 's':
+						if at < len(flags)-1 {
+							sw.explicitShell = flags[at+1:]
+						} else {
+							takesShell = true
+						}
+						at = len(flags)
+					case 'g', 'G':
+						if at == len(flags)-1 {
+							takesOther = true
+						}
+						at = len(flags)
+					}
+					if at >= len(flags) {
+						break
+					}
+				}
+				continue
+			}
+		}
+		if sw.targetUser == "root" && arg != "" {
+			sw.targetUser = arg
 		}
 	}
-	return false
+	return sw, true
 }
 
-// sudoStartsInteractiveShell reports whether a sudo command line leaves the user
+// parseSudoShellSwitch reports whether a sudo command line leaves the user
 // in an interactive shell: -i, -s, --login or --shell with no command after the
 // options, or "sudo su" without a command flag. "sudo -i ls" runs one command
 // and returns to the integrated shell.
-func sudoStartsInteractiveShell(args []string) bool {
+func parseSudoShellSwitch(args []string) (interactiveShellSwitch, bool) {
+	sw := interactiveShellSwitch{targetUser: "root"}
 	interactive := false
+	loginFlag := false
+	shellFlag := false
+	takesUser := false
 	takesValue := false
 	for i, arg := range args {
+		if takesUser {
+			sw.targetUser = arg
+			takesUser = false
+			continue
+		}
 		if takesValue {
 			takesValue = false
 			continue
 		}
 		if arg == "--" {
-			return interactive && i+1 >= len(args)
+			if interactive && i+1 >= len(args) {
+				sw.preserveEnvShell = shellFlag && !loginFlag
+				return sw, true
+			}
+			return interactiveShellSwitch{}, false
 		}
 		if strings.HasPrefix(arg, "--") {
-			if arg == "--login" || arg == "--shell" {
+			switch {
+			case arg == "--login":
 				interactive = true
+				loginFlag = true
+			case arg == "--shell":
+				interactive = true
+				shellFlag = true
+			case arg == "--user":
+				takesUser = true
+			case strings.HasPrefix(arg, "--user="):
+				sw.targetUser = strings.TrimPrefix(arg, "--user=")
+			case arg == "--group" || arg == "--close-from" || arg == "--prompt" || arg == "--command-timeout" || arg == "--host" || arg == "--other-user":
+				takesValue = true
 			}
 			continue
 		}
 		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
 			flags := arg[1:]
 			for at, flag := range flags {
-				if flag == 'i' || flag == 's' {
+				if flag == 'i' {
 					interactive = true
+					loginFlag = true
 					continue
 				}
-				if strings.ContainsRune("uUgCpTh", flag) {
+				if flag == 's' {
+					interactive = true
+					shellFlag = true
+					continue
+				}
+				if flag == 'u' {
+					if at < len(flags)-1 {
+						sw.targetUser = flags[at+1:]
+					} else {
+						takesUser = true
+					}
+					break
+				}
+				if strings.ContainsRune("UgCpTh", flag) {
 					// The rest of the word is this option's value; at the end
 					// of the word the next word is.
 					takesValue = at == len(flags)-1
@@ -473,11 +599,18 @@ func sudoStartsInteractiveShell(args []string) bool {
 			continue
 		}
 		if interactive {
-			return false // a command follows the shell flag
+			return interactiveShellSwitch{}, false // a command follows the shell flag
 		}
-		return arg == "su" && !suHasCommandFlag(args[i+1:])
+		if arg == "su" {
+			return parseSuShellSwitch(args[i+1:])
+		}
+		return interactiveShellSwitch{}, false
 	}
-	return interactive
+	if !interactive {
+		return interactiveShellSwitch{}, false
+	}
+	sw.preserveEnvShell = shellFlag && !loginFlag
+	return sw, true
 }
 
 func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
@@ -853,7 +986,7 @@ func (state *State) runLoginCommand(session *Session) {
 					if !t.login.atPrompt(t, now) {
 						return
 					}
-					state.sendInitializationCommand(t)
+					state.sendInitializationCommand(session)
 					return
 				}
 				if !t.login.seen || t.login.quietWait(now, loginCommandQuiet) > 0 {
@@ -871,7 +1004,7 @@ func (state *State) runLoginCommand(session *Session) {
 				}
 			}
 		}
-		state.sendInitializationCommand(t)
+		state.sendInitializationCommand(session)
 		return
 	}
 	if t.login.waitsForPrompt(t) && !t.login.local && !t.login.isWorkspaceStep && !(t.promptIdle() && !t.promptDirty) {
@@ -881,7 +1014,7 @@ func (state *State) runLoginCommand(session *Session) {
 			}
 			return
 		}
-		state.sendInitializationCommand(t)
+		state.sendInitializationCommand(session)
 		return
 	}
 	switch {
@@ -904,7 +1037,7 @@ func (state *State) runLoginCommand(session *Session) {
 			return
 		}
 	}
-	state.sendInitializationCommand(t)
+	state.sendInitializationCommand(session)
 }
 
 // requestLoginCommandFrames schedules the existing quiet fallback only while
@@ -994,9 +1127,14 @@ func (t *terminal) pauseInitialization() {
 	}
 }
 
-func (state *State) sendInitializationCommand(t *terminal) {
+func (state *State) sendInitializationCommand(session *Session) {
+	t := session.term
 	login := t.login
 	singleLine := len(login.lines) <= 1 && (login.workspace == "" || !login.loginFirst)
+	beforePrompt := ""
+	if t.screen != nil {
+		beforePrompt = strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+	}
 	if !login.local && !login.isWorkspaceStep && !singleLine {
 		t.login.snapshotBeforeSend(t)
 	}
@@ -1014,8 +1152,11 @@ func (state *State) sendInitializationCommand(t *terminal) {
 	if !login.local && !login.isWorkspaceStep && asksLoginPassword(login.line) {
 		t.loginPassword.arm(state.now())
 	}
-	if !login.local && !login.isWorkspaceStep && switchesInteractiveShell(login.line) {
-		t.login.subshellQuiet = true
+	if !login.local && !login.isWorkspaceStep {
+		if sw, ok := parseInteractiveShellSwitch(login.line); ok {
+			t.login.subshellQuiet = true
+			state.armSubshellInjection(session, sw, login.line, beforePrompt)
+		}
 	}
 	if login.local || login.isWorkspaceStep || singleLine {
 		t.login = loginCommand{results: t.login.results}

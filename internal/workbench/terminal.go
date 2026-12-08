@@ -651,6 +651,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptStart(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.injection.subshell = subshellInjection{}
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
@@ -1001,6 +1002,14 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
+	if typing && t.injection.subshell.pending {
+		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+		if bytes.ContainsAny(p, "\x03\x04") || bytes.ContainsAny(logical, "\x03\x04") || !cmdhistory.PasswordPrompt(rowText) {
+			t.injection.subshell = subshellInjection{}
+		} else if bytes.ContainsAny(p, "\r\n") || bytes.ContainsAny(logical, "\r\n") {
+			t.injection.subshell.outputSeen = false
+		}
+	}
 	t.pauseInitialization()
 	if drain && t.takeOutput != nil {
 		t.takeOutput()
@@ -1095,6 +1104,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	if t.shell == nil || len(p) == 0 || t.transferHoldsInput || t.injection.holding() {
 		return false
 	}
+	t.injection.subshell = subshellInjection{}
 	t.pauseInitialization()
 	t.selection.clear()
 	t.screen.ScrollToBottom()
@@ -1116,6 +1126,9 @@ func (t *terminal) sendSecret(p []byte) bool {
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		if t.injection.subshell.pending {
+			t.injection.subshell.outputSeen = false
+		}
 		t.noteShellInput(p)
 	}
 	return accepted
@@ -1777,6 +1790,9 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	t.login.output(state.now())
 	if t.injection.phase == injectionWaiting {
 		t.injection.lastOutput, t.injection.outputSeen = state.now(), true
+	}
+	if t.injection.subshell.pending {
+		t.injection.subshell.lastOutput, t.injection.subshell.outputSeen = state.now(), true
 	}
 	state.goLive(session)
 }
