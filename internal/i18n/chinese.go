@@ -2120,6 +2120,7 @@ var chineseTools = ToolsMessages{
 	HighlightTurnOnFmt:           "开启：%s",
 	HighlightTurnOffFmt:          "关闭：%s",
 	HighlightHandleFmt:           "拖动以排序：%s",
+	HighlightPresetPrompt:        "提示符",
 	HighlightPresetURL:           "网址",
 	HighlightPresetError:         "错误",
 	HighlightPresetWarning:       "警告",

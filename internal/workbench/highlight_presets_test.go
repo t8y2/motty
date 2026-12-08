@@ -227,6 +227,32 @@ func TestHighlightRulesReorderByTheirHandles(t *testing.T) {
 	}
 }
 
+// Every shipped preset has a localized name, and the prompt preset colors plain
+// shell prompts by default and can be turned off in the rule list.
+func TestPromptPresetIsListedWithANameAndCanBeToggled(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	for _, preset := range highlight.Presets() {
+		if state.presetName(preset.ID) == "" {
+			t.Errorf("preset %q has no localized name", preset.ID)
+		}
+	}
+	index := presetIndex(state, "prompt")
+	if index < 0 {
+		t.Fatal("the list holds no prompt preset")
+	}
+	const line = "ubuntu@prod-01:~$ ls"
+	got := marks(state, line)
+	if got[0] != highlight.Green || got[16] != highlight.Green || got[17] != highlight.None {
+		t.Fatalf("prompt marks = %v", got)
+	}
+	state.Click(hitSettingsHighlightManage)
+	state.Click(hitRuleManagerToggle.At(index))
+	if got := marks(state, line); got[0] != highlight.None {
+		t.Fatalf("turning the prompt preset off still marked %v", got)
+	}
+}
+
 // drag presses in from's middle and lets go over to's upper part, as a row is
 // dropped before another.
 func drag(t *testing.T, view *headless.Session, from, to gfx.Rect) {

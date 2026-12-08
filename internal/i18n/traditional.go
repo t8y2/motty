@@ -2120,6 +2120,7 @@ var traditionalTools = ToolsMessages{
 	HighlightTurnOnFmt:           "開啟：%s",
 	HighlightTurnOffFmt:          "關閉：%s",
 	HighlightHandleFmt:           "拖曳以排序：%s",
+	HighlightPresetPrompt:        "提示字元",
 	HighlightPresetURL:           "網址",
 	HighlightPresetError:         "錯誤",
 	HighlightPresetWarning:       "警告",
