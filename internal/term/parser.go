@@ -555,7 +555,7 @@ func (t *Terminal) endOSC() {
 			}
 		}
 		if value == "C"+suffix {
-			t.inputStartSet = false
+			t.inputStartSet, t.inputSawText = false, false
 			t.mainScreenCleared = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
@@ -564,7 +564,7 @@ func (t *Terminal) endOSC() {
 			}
 		}
 		if strings.HasPrefix(value, "D;") && strings.HasSuffix(value, suffix) {
-			t.inputStartSet = false
+			t.inputStartSet, t.inputSawText = false, false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
 			status := strings.TrimSuffix(value[2:], suffix)
