@@ -566,7 +566,7 @@ var TraditionalMessages = Messages{
 	SettingsLocalStartHome:                 "始終主目錄",
 	SessionRestoreNeedsYou:                 "此主機需要你輸入密碼、金鑰密碼或確認主機金鑰，因此沒有自動連線。",
 	TipSFTPClose:                           "關閉檔案面板",
-	TipFiles:                               "檔案：透過 SFTP 瀏覽和傳輸",
+	TipFiles:                               "檔案：瀏覽遠端檔案",
 	TipFilesLocal:                          "檔案：瀏覽本機檔案",
 	TipFilesDevice:                         "檔案：瀏覽和傳輸裝置檔案",
 	SFTPInsertPath:                         "把路徑輸入終端機",
