@@ -1,12 +1,37 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
 	layoutcore "motty/internal/workspace"
 )
+
+func TestWorkspaceLayoutPresetsStayVisibleAboveCards(t *testing.T) {
+	for _, width := range []float32{360, 663, 664, 689, 690, 691, 700, 768, 1400} {
+		t.Run(fmt.Sprintf("width_%g", width), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			launchTemporaryWorkspace(t, state, 0, 1, 2)
+			state.openWorkspaceArrangement()
+			canvas, _ := paintAt(state, gfx.Size{Width: width, Height: 900})
+			firstCard := panelHit(t, canvas, hitWorkspaceLayoutCards.At(0)).Bounds
+			for index := range workspacePresets {
+				preset := panelHit(t, canvas, hitWorkspaceHeaderPresets.At(index)).Bounds
+				if preset.Width <= 0 || preset.Height != workspacePresetHeight {
+					t.Errorf("preset %d is clipped: %+v", index, preset)
+				}
+				if preset.X < 0 || preset.X+preset.Width > width {
+					t.Errorf("preset %d is outside the window: %+v", index, preset)
+				}
+				if preset.Y+preset.Height > firstCard.Y {
+					t.Errorf("preset %d overlaps the host cards: preset %+v, first card %+v", index, preset, firstCard)
+				}
+			}
+		})
+	}
+}
 
 func TestWorkspaceLibraryCardsFollowLayoutAndKeepOpenInHeader(t *testing.T) {
 	state := newTestState(t, testOptions(t))
