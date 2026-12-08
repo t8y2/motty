@@ -365,6 +365,7 @@ var EnglishMessages = Messages{
 	SettingsAppearanceDark:                 "Dark",
 	SettingsAppearanceLight:                "Light",
 	SettingsAppearanceFollowTerminal:       "Follow terminal color scheme",
+	SettingsAnimationsOff:                  "Turn off interface animations",
 	SettingsTerminalScrollbarSize:          "Scrollbar width",
 	SettingsTerminalScrollbarThin:          "Thin",
 	SettingsTerminalScrollbarMedium:        "Medium",

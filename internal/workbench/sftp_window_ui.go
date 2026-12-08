@@ -171,6 +171,7 @@ func sideIndex(local bool) int {
 }
 
 func (w *sftpWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer canvas.SetReduceMotion(w.owner.beginInterfacePaint(canvas))
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { w.click(id) })

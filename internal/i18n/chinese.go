@@ -365,6 +365,7 @@ var ChineseMessages = Messages{
 	SettingsAppearanceDark:                 "深色",
 	SettingsAppearanceLight:                "浅色",
 	SettingsAppearanceFollowTerminal:       "外观跟随终端配色",
+	SettingsAnimationsOff:                  "关闭界面动画",
 	SettingsTerminalScrollbarSize:          "终端滚动条宽度",
 	SettingsTerminalScrollbarThin:          "细",
 	SettingsTerminalScrollbarMedium:        "适中",

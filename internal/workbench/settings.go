@@ -739,6 +739,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.rebuildTerminalLook()
 		state.invalidateRemoteToolsWindows()
 		changed = true
+	case hitSettingsAnimationsOff:
+		state.setAnimationsOff(!state.animationsOff)
+		changed = true
 	case hitD3D11LowMemoryUploads:
 		if !state.options.D3D11Renderer {
 			return false
@@ -1169,5 +1172,19 @@ func (state *State) saveDefaultSSHUsername(value string) {
 	if username := strings.TrimSpace(value); username != state.defaultSSHUsername {
 		state.defaultSSHUsername = username
 		state.save()
+	}
+}
+
+func (state *State) setAnimationsOff(off bool) {
+	if state.animationsOff == off {
+		return
+	}
+	state.animationsOff = off
+	if len(state.sftpWindows) > 0 {
+		state.invalidateSFTPWindows()
+	}
+	state.invalidateRemoteToolsWindows()
+	for _, document := range state.fileWindows.documents {
+		document.invalidateWindows()
 	}
 }

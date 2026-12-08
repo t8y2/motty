@@ -365,6 +365,7 @@ var TraditionalMessages = Messages{
 	SettingsAppearanceDark:                 "深色",
 	SettingsAppearanceLight:                "淺色",
 	SettingsAppearanceFollowTerminal:       "外觀跟隨終端機配色",
+	SettingsAnimationsOff:                  "關閉介面動畫",
 	SettingsTerminalScrollbarSize:          "終端機捲軸寬度",
 	SettingsTerminalScrollbarThin:          "細",
 	SettingsTerminalScrollbarMedium:        "適中",
