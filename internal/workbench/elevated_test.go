@@ -141,6 +141,44 @@ func TestElevatedWindowStartsNothingOfTheUsers(t *testing.T) {
 	}
 }
 
+func TestElevatedWindowDoesNotLoadNotesOrPromptUnsavedNotesOnClose(t *testing.T) {
+	options := testOptions(t)
+	if err := saveState(options.StatePath, savedState{
+		Hosts:              sampleHosts,
+		TerminalFontSize:   21,
+		CloseWindowConfirm: "off",
+		Notes:              []savedNote{{ID: "note-1", Title: "Runbook", Body: "body", Folder: "folder-1"}},
+		NoteFolders:        []savedNoteFolder{{ID: "folder-1", Name: "Ops"}},
+		NoteView:           savedNoteView{Selected: "note-1", Folder: "folder-1", Panel: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := profileFiles(t, options.StatePath)
+	options.Elevated = true
+	state := newTestState(t, options)
+
+	if len(state.notes.list) != 0 || len(state.notes.folders) != 0 {
+		t.Fatalf("an elevated window loaded the user's notes: notes=%d folders=%d", len(state.notes.list), len(state.notes.folders))
+	}
+	if state.hasUnsavedNotes() {
+		t.Fatal("an elevated window reports unsaved notes")
+	}
+	if state.ConfirmDocumentClose(func() {}) || state.noteExit != nil {
+		t.Fatalf("ConfirmDocumentClose blocked an elevated window with noteExit=%v", state.noteExit != nil)
+	}
+	if state.ConfirmClose(true, func() {}) || state.noteExit != nil {
+		t.Fatalf("ConfirmClose blocked an elevated window with noteExit=%v", state.noteExit != nil)
+	}
+	state.Click(hitNotes)
+	state.Click(hitNotesPanel)
+	if state.activeSection == sectionNotes || state.noteSidebarVisible() {
+		t.Fatalf("notes opened in an elevated window: section=%v sidebar=%v", state.activeSection, state.noteSidebarVisible())
+	}
+	if why, ok := sameFiles(before, profileFiles(t, options.StatePath)); !ok {
+		t.Fatalf("an elevated window wrote the profile: %s", why)
+	}
+}
+
 func TestElevatedWindowHasNoAssistantNoSettingsAndNoWayBackToTheFullWindow(t *testing.T) {
 	state, _ := elevatedState(t, nil)
 	for _, id := range []gfx.ID{hitAIToggle, hitWindowSettings, hitTerminalOnlyToggle} {
