@@ -72,6 +72,7 @@ const (
 	iconCopy
 	iconChevronRight
 	iconChevronDown
+	iconChevronUp
 	iconChevronsExpand
 	iconChevronsCollapse
 	iconSliders
@@ -3570,6 +3571,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconChevronRight:        icons.ChevronRight,
 	iconChevronLeft:         icons.ChevronLeft,
 	iconChevronDown:         icons.ChevronDown,
+	iconChevronUp:           icons.ChevronUp,
 	iconPaneMaximize:        remoteLogExpandIcon,
 	iconPaneRestore:         remoteLogRestoreIcon,
 	iconPin:                 icons.Pin,

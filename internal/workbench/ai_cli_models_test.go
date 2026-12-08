@@ -3,15 +3,16 @@ package workbench
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
 )
 
+// TestCLISettingsOpenAndProviderSelectionRefreshModels checks automatic discovery and cancellation.
 func TestCLISettingsOpenAndProviderSelectionRefreshModels(t *testing.T) {
 	w := newSettingsWorld(t, newLister("default", "vendor/chat-one"))
 	s := w.state
@@ -19,11 +20,19 @@ func TestCLISettingsOpenAndProviderSelectionRefreshModels(t *testing.T) {
 	for _, p := range []store.Provider{
 		{ID: "cli-a", Name: "A", Kind: store.KindCodexCLI, Enabled: true},
 		{ID: "cli-b", Name: "B", Kind: store.KindPiCLI, Enabled: true},
+		{ID: "cached", Name: "Cached", Kind: store.KindOpenCodeCLI, Enabled: true},
+		{ID: "manual-api", Name: "Manual API", Kind: store.KindOpenAI, Enabled: true},
 		{ID: "disabled", Name: "Z", Kind: store.KindQoderCLI},
 	} {
 		if err := db.SaveProvider(p); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := db.SaveModels("cached", []store.Model{{ProviderID: "cached", Name: "vendor/cached"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels("manual-api", []store.Model{{ProviderID: "manual-api", Name: "default", Manual: true}}); err != nil {
+		t.Fatal(err)
 	}
 	s.reloadAI()
 	s.ai.cfg.selected = "cli-a"
@@ -42,16 +51,18 @@ func TestCLISettingsOpenAndProviderSelectionRefreshModels(t *testing.T) {
 		t.Fatal("provider selection did not replace discovery")
 	}
 	s.aiFetchDone(first, []llm.ModelInfo{{ID: "default"}, {ID: "wrong-provider"}}, nil, "")
-	if s.ai.cfg.fetch != second || len(s.aiModelList("cli-a")) != 0 {
+	if models := s.aiModelList("cli-a"); s.ai.cfg.fetch != second || len(models) != 1 || models[0].Name != "default" {
 		t.Fatal("stale query was published")
 	}
-	for i, p := range s.ai.providers {
-		if p.ID == "disabled" {
-			s.aiSelectProvider(i)
+	for _, id := range []string{"disabled", "cached", "manual-api", "cli-a"} {
+		for i, p := range s.ai.providers {
+			if p.ID == id {
+				s.aiSelectProvider(i)
+			}
 		}
-	}
-	if s.ai.cfg.fetch != nil {
-		t.Fatal("disabled provider was automatically queried")
+		if s.ai.cfg.fetch != nil {
+			t.Fatalf("provider %q was automatically queried", id)
+		}
 	}
 }
 
@@ -95,23 +106,6 @@ func TestCLIModelCatalogPreservesSelectionAndExplainsDiscovery(t *testing.T) {
 	if !s.aiIsDefault("cli", "vendor/chat-two") || len(s.aiModelList("cli")) != 4 {
 		t.Fatal("failure discarded the catalog")
 	}
-	_, texts := w.paint()
-	for _, text := range texts {
-		if strings.Contains(text, s.messages.AISettings.ModelFilterAvailable+" (") {
-			t.Fatal("CLI still claims probe availability", text)
-		}
-	}
-}
-
-func TestCLIModelChoicesExcludeProbeControls(t *testing.T) {
-	filters, sorts := aiModelChoices(store.KindClaudeCLI)
-	if !slices.Equal(filters, []aiModelFilter{aiModelFilterAll, aiModelFilterEnabled}) || !slices.Equal(sorts, []aiModelSort{aiModelSortDefault, aiModelSortNameAsc}) {
-		t.Fatal(filters, sorts)
-	}
-	filters, sorts = aiModelChoices(store.KindOpenAI)
-	if !slices.Contains(filters, aiModelFilterAvailable) || !slices.Contains(sorts, aiModelSortLatencyAsc) {
-		t.Fatal("HTTP probe choices changed")
-	}
 }
 
 func TestCLIModelRefreshFailureDoesNotLeakSubprocessDetails(t *testing.T) {
@@ -142,7 +136,7 @@ func TestCLIModelIDsAreOpaqueAndRefreshKeepsDisabledEntries(t *testing.T) {
 	if total, _ := s.aiModelsOf("cli"); total != 4 {
 		t.Fatal(total)
 	}
-	if total, _, _, _ := s.aiModelCounts("cli"); total != 4 {
+	if total, _ := s.aiModelsOf("cli"); total != 4 {
 		t.Fatal(total)
 	}
 	s.ai.cfg.modelInput.Insert("invoice/manual")
@@ -152,19 +146,76 @@ func TestCLIModelIDsAreOpaqueAndRefreshKeepsDisabledEntries(t *testing.T) {
 	}
 }
 
-func TestCLISavingExistingProviderRefreshesItsCatalog(t *testing.T) {
+// TestCLISavingExistingProviderKeepsItsCatalog checks that saving preserves cached models.
+func TestCLISavingExistingProviderKeepsItsCatalog(t *testing.T) {
 	w := newSettingsWorld(t, newLister("default", "provider/new-model"))
 	s := w.state
 	db, _ := s.aiStore()
 	if err := db.SaveProvider(store.Provider{ID: "cli", Name: "CLI", Kind: store.KindCodexCLI, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SaveModels("cli", []store.Model{{ProviderID: "cli", Name: "cached", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
 	s.reloadAI()
 	s.ai.cfg.selected = "cli"
 	s.aiOpenProviderForm("cli")
 	s.aiSubmitProvider()
-	if s.ai.cfg.fetch == nil {
-		t.Fatal("saving an unchanged CLI configuration did not refresh models")
+	if s.ai.cfg.fetch != nil || !s.aiModelAvailable("cli", "cached") {
+		t.Fatal("saving an unchanged CLI configuration did not reuse its catalog")
+	}
+}
+
+// TestAIRefreshEmptyCatalogPersists records successful empty catalogs across restarts.
+func TestAIRefreshEmptyCatalogPersists(t *testing.T) {
+	for _, kind := range []string{store.KindClaudeCLI, store.KindOpenAI} {
+		t.Run(kind, func(t *testing.T) {
+			now := time.Date(2026, time.June, 1, 12, 34, 0, 0, time.UTC)
+			fake := newLister()
+			if kind == store.KindClaudeCLI {
+				fake = newLister("default")
+			}
+			w := newSettingsWorldWith(t, fake, func(options *Options) {
+				options.WallNow = func() time.Time { return now }
+			})
+			s := w.state
+			if err := w.db(t).SaveProvider(store.Provider{ID: "provider", Name: "Provider", Kind: kind, Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+			s.selectSettingsCategory(settingsGeneral)
+			s.reloadAI()
+			s.aiSettingsOpened()
+			if s.ai.cfg.fetch != nil {
+				t.Fatal("opening unrelated settings started a model refresh")
+			}
+			s.selectSettingsCategory(settingsAssistant)
+			pumpSettings(t, s, "the first refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+
+			refreshedAt := now
+			aiAutoRefreshAttempted.Delete([2]string{w.options.AIStorePath, "provider"})
+			w.state = w.open(t)
+			s = w.state
+			provider, ok := s.aiProviderByID("provider")
+			if !ok || !provider.ModelsRefreshedAt.Equal(refreshedAt) || s.ai.cfg.fetch != nil {
+				t.Fatalf("reopened provider = %+v, refreshed at %v, fetch = %v", provider, provider.ModelsRefreshedAt, s.ai.cfg.fetch)
+			}
+			_, texts := w.paint()
+			if !contains(texts, s.messages.AISettings.ModelsRefresh) {
+				t.Fatal("the shared refresh button is missing")
+			}
+			if !strings.Contains(strings.Join(texts, " "), refreshedAt.Local().Format("2006-01-02 15:04")) {
+				t.Fatal("the saved refresh time is missing from settings")
+			}
+
+			now = now.Add(time.Hour)
+			fake.err = errors.New("refresh failed")
+			s.Click(hitAISetFetchModels)
+			pumpSettings(t, s, "the failed manual refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+			provider, _ = s.aiProviderByID("provider")
+			if _, failed := s.aiModelsStatus(); !failed || !provider.ModelsRefreshedAt.Equal(refreshedAt) {
+				t.Fatalf("failed refresh changed the recorded success time to %v", provider.ModelsRefreshedAt)
+			}
+		})
 	}
 }
 
@@ -206,7 +257,8 @@ func TestCLIRefreshRemovesStaleDiscoveredModelsAndKeepsUserChoices(t *testing.T)
 	}
 }
 
-func TestCLIAutomaticRefreshKeepsConversationModel(t *testing.T) {
+// TestCLIManualRefreshKeepsConversationModel checks refresh with a cached catalog and a pinned model.
+func TestCLIManualRefreshKeepsConversationModel(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		err          error
@@ -243,7 +295,11 @@ func TestCLIAutomaticRefreshKeepsConversationModel(t *testing.T) {
 			s.aiChooseModel(providerIndex, modelIndex)
 			s.ai.cfg.selected = "cli"
 			s.aiSettingsOpened()
-			pumpSettings(t, s, "the automatic CLI refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
+			if s.ai.cfg.fetch != nil {
+				t.Fatal("opening settings refreshed a cached catalog")
+			}
+			s.Click(hitAISetFetchModels)
+			pumpSettings(t, s, "the manual CLI refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
 
 			provider, model, err := s.aiModel()
 			if err != nil || provider.ID != "cli" || model != "vendor/chosen" || !s.ai.modelPinned {

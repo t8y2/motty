@@ -49,6 +49,14 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			fmt.Println("Usage: agent")
 			return
 		}
+		if kind == store.KindQoderCLI {
+			flags := adapters[store.KindQoderCLI].required
+			for _, flag := range flags {
+				if mode != "missing-isolation" || flag != "--strict-mcp-config" {
+					fmt.Println("  " + flag)
+				}
+			}
+		}
 		fmt.Println("  --input-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
 		return
 	}
@@ -132,7 +140,7 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			if string(req["type"]) != `"control_request"` {
 				os.Exit(4)
 			}
-			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"motty-models","response":{"models":[{"value":"chat-one"},{"value":"chat-two"},{"value":"chat-one"}]}}}`)
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"motty-models","response":{"models":[{"value":"chat-one","displayName":"Chat One","description":"Chat One 5.5 · Example description · Example pricing"},{"value":"chat-two","displayName":"Chat Two"},{"value":"chat-one"}]}}}`)
 		case store.KindPiCLI:
 			if string(req["type"]) != `"get_available_models"` {
 				os.Exit(4)
@@ -168,6 +176,14 @@ func TestQoderModelListingUsesIDsRatherThanDisplayLabels(t *testing.T) {
 	}
 }
 
+// TestQoderModelDiscoveryRequiresIsolation verifies that catalog lookup checks CLI capabilities itself.
+func TestQoderModelDiscoveryRequiresIsolation(t *testing.T) {
+	_, err := discoverModels(t.Context(), store.KindQoderCLI, modelHelper(t, store.KindQoderCLI, "missing-isolation"))
+	if err == nil || !strings.Contains(err.Error(), "--strict-mcp-config") {
+		t.Fatalf("Qoder discovery without --strict-mcp-config: %v", err)
+	}
+}
+
 func TestDiscoverOpenCodeV2UsesStandaloneProfile(t *testing.T) {
 	c := modelHelper(t, store.KindOpenCodeCLI, "v2")
 	c.flavor = openCodeV2
@@ -191,6 +207,9 @@ func TestDiscoverModelsForEveryCLI(t *testing.T) {
 			}
 			if err != nil || !slices.Equal(modelInfoIDs(got), want) {
 				t.Fatalf("models = %v, %v; want %v", got, err, want)
+			}
+			if kind == store.KindClaudeCLI && (got[1].DisplayName != "Chat One 5.5" || got[2].DisplayName != "") {
+				t.Fatalf("Claude display labels = %+v", got)
 			}
 		})
 	}

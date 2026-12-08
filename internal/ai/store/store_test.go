@@ -27,6 +27,42 @@ func openTemp(t testing.TB) (*Store, string) {
 	return s, path
 }
 
+// TestProviderModelSelectionsMigration preserves the old default and remembers
+// selections independently after the active provider changes.
+func TestProviderModelSelectionsMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v11.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(strings.Join(migrations[:11], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES
+			('codex','Codex','codex-cli','','',1), ('opencode','OpenCode','opencode-cli','','',1);
+		INSERT INTO settings(key,value) VALUES ('default_model.provider','codex'), ('default_model.name','codex-model');
+		PRAGMA user_version=11;`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if active, models, err := s.ModelSelections(); err != nil || active != "codex" || models["codex"] != "codex-model" {
+		t.Fatalf("migrated selections = %q, %v, %v", active, models, err)
+	}
+	if err := s.SetDefaultModel("opencode", "default"); err != nil {
+		t.Fatal(err)
+	}
+	if active, models, err := s.ModelSelections(); err != nil || active != "opencode" || models["opencode"] != "default" || models["codex"] != "codex-model" {
+		t.Fatalf("selections after switching provider = %q, %v, %v", active, models, err)
+	}
+	if models, err := s.Models(); err != nil || len(models) != 2 || models[0].Name != "default" || models[1].Name != "default" {
+		t.Fatalf("built-in CLI models = %v, %v", models, err)
+	}
+}
+
 func TestFileModes(t *testing.T) {
 	s, path := openTemp(t)
 	if runtime.GOOS == "windows" {

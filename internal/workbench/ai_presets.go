@@ -36,9 +36,9 @@ var aiPresets = [...]aiPreset{
 	{label: "Ollama", icon: icons.AiOllama, kind: store.KindOpenAI, url: "http://localhost:11434/v1"},
 	{label: "Claude Code CLI", icon: icons.AiClaude, kind: store.KindClaudeCLI},
 	{label: "Codex CLI", icon: icons.AiOpenai, kind: store.KindCodexCLI},
-	{label: "OpenCode CLI", icon: icons.Terminal, kind: store.KindOpenCodeCLI},
+	{label: "OpenCode CLI", icon: icons.AiOpencode, kind: store.KindOpenCodeCLI},
 	{label: "Pi CLI", icon: icons.Bot, kind: store.KindPiCLI},
-	{label: "Qoder CLI", icon: icons.Terminal, kind: store.KindQoderCLI},
+	{label: "Qoder CLI", icon: icons.AiQoder, kind: store.KindQoderCLI},
 	{icon: icons.Plug, kind: store.KindOpenAI}, // custom
 }
 

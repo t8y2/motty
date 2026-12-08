@@ -77,8 +77,6 @@ type AISettingsMessages struct {
 	CLIModelsUnsupported     string
 	CLIModelsFetchedFmt      string
 	CLIErrModels             string
-	CLIModelsCheck           string
-	CodexModelsRefresh       string
 	CodexModelsUnavailable   string
 
 	CLIAuthTitle      string
@@ -155,31 +153,32 @@ type AISettingsMessages struct {
 	DeleteConfirm string
 
 	// Models.
-	ModelsTitle       string
-	ModelsNoProvider  string
-	ModelsOfFmt       string
-	ModelsDescFmt     string
-	ModelsFetch       string
-	ModelsFetching    string
-	ModelsCancel      string
-	ModelsFetchedFmt  string
-	ModelsFailedFmt   string
-	ModelsEmpty       string
-	ModelDefault      string
-	ModelUse          string
-	ModelEnabled      string // accessible name of a model's switch
-	ModelAddPH        string
-	ModelAdd          string
-	ModelPageFmt      string
-	ModelPrev         string
-	ModelNext         string
-	ModelSearchPH     string
-	ModelsSearchEmpty string
+	ModelsTitle            string
+	ModelsNoProvider       string
+	ModelsOfFmt            string
+	ModelsDescFmt          string
+	ModelsDescRefreshedFmt string
+	ModelsRefresh          string
+	ModelsFetching         string
+	ModelsCancel           string
+	ModelsFetchedFmt       string
+	ModelsFailedFmt        string
+	ModelsEmpty            string
+	ModelDefault           string
+	ModelUse               string
+	ModelDelete            string
+	ModelDeleteManualOnly  string
+	ModelDeleteInUse       string
+	ModelEnabled           string // accessible name of a model's switch
+	ModelAddPH             string
+	ModelAdd               string
+	ModelExpandAll         string
+	ModelCollapse          string
+	ModelSearchPH          string
+	ModelsSearchEmpty      string
 
 	// Model filtering and sorting
 	ModelFilterAll       string
-	ModelFilterAvailable string
-	ModelFilterFailed    string
 	ModelFilterEnabled   string
 	ModelSortLabel       string
 	ModelSortDefault     string
@@ -189,6 +188,7 @@ type AISettingsMessages struct {
 
 	// Probing.
 	ModelsProbeAll    string
+	ModelsProbeTip    string
 	ModelsProbeCancel string
 	ProbeDialogTitle  string
 	ProbeDialogDesc   string

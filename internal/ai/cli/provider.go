@@ -174,6 +174,10 @@ func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.kind == store.KindQoderCLI {
+		// Qoder's catalog lookup already checks help and validates the plugin list.
+		return discoverModels(ctx, p.kind, c)
+	}
 	dir, err := os.MkdirTemp("", "motty-cli-model-probe-")
 	if err != nil {
 		return nil, errors.New("cli: runtime_directory_failed")

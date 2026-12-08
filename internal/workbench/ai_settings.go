@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,9 +9,11 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -40,59 +43,50 @@ import (
 var aiSettingsHits = tree.Feature("ai-settings")
 
 var (
-	hitAISetProviderAdd     = tree.ID(aiSettingsHits, "ai-set-provider-add")
-	hitAISetProviderImport  = tree.ID(aiSettingsHits, "ai-set-provider-import")
-	hitAISetImportSource    = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
-	hitAISetImportChoose    = tree.ID(aiSettingsHits, "ai-set-import-choose")
-	hitAISetImportBack      = tree.ID(aiSettingsHits, "ai-set-import-back")
-	hitAISetImportApply     = tree.ID(aiSettingsHits, "ai-set-import-apply")
-	hitAISetImportClose     = tree.ID(aiSettingsHits, "ai-set-import-close")
-	hitAISetImportList      = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
-	hitAISetImportRow       = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
-	hitAISetFormDismiss     = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
-	hitAISetFormClose       = tree.ID(aiSettingsHits, "ai-set-form-close")
-	hitAISetFormCancel      = tree.ID(aiSettingsHits, "ai-set-form-cancel")
-	hitAISetFormSubmit      = tree.ID(aiSettingsHits, "ai-set-form-submit")
-	hitAISetFormName        = tree.ID(aiSettingsHits, "ai-set-form-name")
-	hitAISetFormURL         = tree.ID(aiSettingsHits, "ai-set-form-url")
-	hitAISetFormModelsURL   = tree.ID(aiSettingsHits, "ai-set-form-models-url")
-	hitAISetFormProxy       = tree.ID(aiSettingsHits, "ai-set-form-proxy")
-	hitAISetFormKey         = tree.ID(aiSettingsHits, "ai-set-form-key")
-	hitAISetFormCLIPath     = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
-	hitAISetConfirmCancel   = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
-	hitAISetConfirmAction   = tree.ID(aiSettingsHits, "ai-set-confirm-action")
-	hitAISetFetchModels     = tree.ID(aiSettingsHits, "ai-set-fetch-models")
-	hitAISetModelSearch     = tree.ID(aiSettingsHits, "ai-set-model-search")
-	hitAISetModelInput      = tree.ID(aiSettingsHits, "ai-set-model-input")
-	hitAISetModelAdd        = tree.ID(aiSettingsHits, "ai-set-model-add")
-	hitAISetModelPrev       = tree.ID(aiSettingsHits, "ai-set-model-prev")
-	hitAISetModelNext       = tree.ID(aiSettingsHits, "ai-set-model-next")
-	hitAISetStepsMinus      = tree.ID(aiSettingsHits, "ai-set-steps-minus")
-	hitAISetStepsValue      = tree.ID(aiSettingsHits, "ai-set-steps-value")
-	hitAISetStepsPlus       = tree.ID(aiSettingsHits, "ai-set-steps-plus")
-	hitAISetFilterAll       = tree.ID(aiSettingsHits, "ai-set-filter-all")
-	hitAISetFilterAvailable = tree.ID(aiSettingsHits, "ai-set-filter-avail")
-	hitAISetFilterFailed    = tree.ID(aiSettingsHits, "ai-set-filter-failed")
-	hitAISetFilterEnabled   = tree.ID(aiSettingsHits, "ai-set-filter-enabled")
-	hitAISetSortDefault     = tree.ID(aiSettingsHits, "ai-set-sort-default")
-	hitAISetSortLatencyAsc  = tree.ID(aiSettingsHits, "ai-set-sort-latency-asc")
-	hitAISetSortLatencyDesc = tree.ID(aiSettingsHits, "ai-set-sort-latency-desc")
-	hitAISetSortNameAsc     = tree.ID(aiSettingsHits, "ai-set-sort-name-asc")
-	hitAISetRedact          = tree.ID(aiSettingsHits, "ai-set-redact")
-	hitAISetHistory         = tree.ID(aiSettingsHits, "ai-set-history")
-	hitAISetClearHistory    = tree.ID(aiSettingsHits, "ai-set-clear-history")
-	hitAISetMCPEnabled      = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
-	hitAISetMCPPort         = tree.ID(aiSettingsHits, "ai-set-mcp-port")
-	hitAISetMCPCopy         = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
-	hitAISetMCPCopyURL      = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
-	hitAISetMCPCopyToken    = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
-	hitAISetMCPReset        = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetProviderAdd    = tree.ID(aiSettingsHits, "ai-set-provider-add")
+	hitAISetProviderImport = tree.ID(aiSettingsHits, "ai-set-provider-import")
+	hitAISetImportSource   = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
+	hitAISetImportChoose   = tree.ID(aiSettingsHits, "ai-set-import-choose")
+	hitAISetImportBack     = tree.ID(aiSettingsHits, "ai-set-import-back")
+	hitAISetImportApply    = tree.ID(aiSettingsHits, "ai-set-import-apply")
+	hitAISetImportClose    = tree.ID(aiSettingsHits, "ai-set-import-close")
+	hitAISetImportList     = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
+	hitAISetImportRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
+	hitAISetFormDismiss    = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
+	hitAISetFormClose      = tree.ID(aiSettingsHits, "ai-set-form-close")
+	hitAISetFormCancel     = tree.ID(aiSettingsHits, "ai-set-form-cancel")
+	hitAISetFormSubmit     = tree.ID(aiSettingsHits, "ai-set-form-submit")
+	hitAISetFormName       = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormURL        = tree.ID(aiSettingsHits, "ai-set-form-url")
+	hitAISetFormModelsURL  = tree.ID(aiSettingsHits, "ai-set-form-models-url")
+	hitAISetFormProxy      = tree.ID(aiSettingsHits, "ai-set-form-proxy")
+	hitAISetFormKey        = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormCLIPath    = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
+	hitAISetConfirmCancel  = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
+	hitAISetConfirmAction  = tree.ID(aiSettingsHits, "ai-set-confirm-action")
+	hitAISetFetchModels    = tree.ID(aiSettingsHits, "ai-set-fetch-models")
+	hitAISetModelSearch    = tree.ID(aiSettingsHits, "ai-set-model-search")
+	hitAISetModelInput     = tree.ID(aiSettingsHits, "ai-set-model-input")
+	hitAISetModelAdd       = tree.ID(aiSettingsHits, "ai-set-model-add")
+	hitAISetModelsExpand   = tree.ID(aiSettingsHits, "ai-set-models-expand")
+	hitAISetStepsMinus     = tree.ID(aiSettingsHits, "ai-set-steps-minus")
+	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
+	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
+	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
+	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
+	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
+	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
+	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
+	hitAISetMCPCopyToken   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
+	hitAISetMCPReset       = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
 )
 
 // Rows of the provider and model lists have a block of identities each.
 const (
-	aiMaxProviderRows = 100
-	aiModelPageSize   = 8
+	aiMaxProviderRows  = 100
+	aiModelPreviewSize = 8
 )
 
 var (
@@ -100,7 +94,8 @@ var (
 	hitAISetProviderSwitch = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-switch")) // enable, per provider
 	hitAISetProviderEdit   = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-edit"))
 	hitAISetProviderDelete = tree.Sub(aiSettingsHits, tree.Name("ai-set-provider-delete"))
-	hitAISetModelUse       = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-use")) // per row of the shown page
+	hitAISetModelDelete    = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-delete"))
+	hitAISetModelUse       = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-use"))
 	hitAISetModelSwitch    = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-switch"))
 	hitAISetModelProbeAll  = tree.ID(aiSettingsHits, "ai-set-model-probe-all")
 	hitAISetProbeStart     = tree.ID(aiSettingsHits, "ai-set-probe-start")
@@ -133,9 +128,8 @@ type aiModelFilter uint8
 
 const (
 	aiModelFilterAll aiModelFilter = iota
-	aiModelFilterAvailable
-	aiModelFilterFailed
 	aiModelFilterEnabled
+	aiModelFilterInUse
 )
 
 // aiModelSort specifies the sort order for models of a provider.
@@ -212,7 +206,7 @@ type aiSettingsUI struct {
 	deleteID string
 
 	selected        string // provider whose models are listed
-	page            int    // page of that provider's models
+	modelsExpanded  bool   // show all filtered models
 	modelFilter     aiModelFilter
 	modelSort       aiModelSort
 	modelSearch     text.Editor
@@ -310,20 +304,36 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)
 		state.ai.cfg.agentPreviewConfig = ""
 	}
-	state.aiAutoFetchCLIModels()
+	if state.settingsCategory == settingsAssistant {
+		state.aiAutoFetchModels()
+	}
 }
 
-// aiAutoFetchCLIModels runs on settings/provider events, never in painting.
-func (state *State) aiAutoFetchCLIModels() {
+// aiAutoRefreshAttempted tracks one automatic attempt per provider and database
+// across settings windows for this process.
+var aiAutoRefreshAttempted sync.Map
+
+// aiAutoFetchModels tries discovery once for an enabled provider without a saved catalog.
+func (state *State) aiAutoFetchModels() {
 	provider, ok := state.aiSelectedProvider()
-	if !ok || !provider.Enabled || !store.IsCLIKind(provider.Kind) || state.ai.storeErr != nil {
+	if !ok || !provider.Enabled || state.ai.storeErr != nil ||
+		state.ai.cfg.fetch != nil || !provider.ModelsRefreshedAt.IsZero() {
+		return
+	}
+	isCLI := store.IsCLIKind(provider.Kind)
+	for _, model := range state.ai.models {
+		if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
+			return
+		}
+	}
+	path := state.options.AIStorePath
+	if path == "" {
+		path = filepath.Join(filepath.Dir(state.options.StatePath), "ai.db")
+	}
+	if _, attempted := aiAutoRefreshAttempted.LoadOrStore([2]string{path, provider.ID}, struct{}{}); attempted {
 		return
 	}
 	state.ai.cfg.selected = provider.ID
-	if f := state.ai.cfg.fetch; f != nil && f.providerID == provider.ID {
-		return
-	}
-	state.cancelAIFetch()
 	state.aiFetchModels()
 }
 
@@ -558,35 +568,12 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiProbeSingleModel(index)
 	case id == hitAISetModelAdd:
 		state.aiAddModel()
-	case id == hitAISetModelPrev:
-		cfg.page = max(cfg.page-1, 0)
-	case id == hitAISetModelNext:
-		cfg.page++
-		state.aiClampModelPage()
-	case id == hitAISetFilterAll:
-		cfg.modelFilter, cfg.page = aiModelFilterAll, 0
+	case id == hitAISetModelsExpand:
+		cfg.modelsExpanded = !cfg.modelsExpanded
 		state.aiSettingsChanged()
-	case id == hitAISetFilterAvailable:
-		cfg.modelFilter, cfg.page = aiModelFilterAvailable, 0
-		state.aiSettingsChanged()
-	case id == hitAISetFilterFailed:
-		cfg.modelFilter, cfg.page = aiModelFilterFailed, 0
-		state.aiSettingsChanged()
-	case id == hitAISetFilterEnabled:
-		cfg.modelFilter, cfg.page = aiModelFilterEnabled, 0
-		state.aiSettingsChanged()
-	case id == hitAISetSortDefault:
-		cfg.modelSort, cfg.page = aiModelSortDefault, 0
-		state.aiSettingsChanged()
-	case id == hitAISetSortLatencyAsc:
-		cfg.modelSort, cfg.page = aiModelSortLatencyAsc, 0
-		state.aiSettingsChanged()
-	case id == hitAISetSortLatencyDesc:
-		cfg.modelSort, cfg.page = aiModelSortLatencyDesc, 0
-		state.aiSettingsChanged()
-	case id == hitAISetSortNameAsc:
-		cfg.modelSort, cfg.page = aiModelSortNameAsc, 0
-		state.aiSettingsChanged()
+	case id.Scope() == hitAISetModelDelete:
+		row, _ := id.In(hitAISetModelDelete)
+		state.aiDeleteModel(row)
 	case id.Scope() == hitAISetModelUse:
 		index, _ := id.In(hitAISetModelUse)
 		state.aiUseModel(index)
@@ -872,7 +859,7 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			if cfg.modelSearch.RuneCount() > 0 {
 				cfg.modelSearch = newModelSearch()
 				cfg.modelSearchLast = ""
-				cfg.page = 0
+				cfg.modelsExpanded = false
 				return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAISetModelSearch}, true
 			}
 		}
@@ -932,7 +919,7 @@ func (state *State) aiPut(key, value string) bool {
 // aiWrote follows every change to the database made from this page.
 func (state *State) aiWrote() {
 	state.reloadAI()
-	state.aiClampModelPage()
+
 	state.aiSettingsChanged()
 }
 
@@ -946,12 +933,18 @@ func (state *State) aiScrub(message, key string) string {
 	return message
 }
 
-// aiSelectedProvider is the provider whose models are listed: the one chosen,
-// or the first.
+// aiSelectedProvider lists the inspected provider, the default model's provider,
+// or the first configured provider.
 func (state *State) aiSelectedProvider() (store.Provider, bool) {
 	providers := state.ai.providers
 	for _, provider := range providers {
 		if provider.ID == state.ai.cfg.selected {
+			return provider, true
+		}
+	}
+	defaultProvider, _ := state.aiDefaultModel()
+	for _, provider := range providers {
+		if provider.ID == defaultProvider {
 			return provider, true
 		}
 	}
@@ -968,13 +961,13 @@ func (state *State) aiSelectProvider(index int) {
 	cfg := &state.ai.cfg
 	if cfg.selected != state.ai.providers[index].ID {
 		state.cancelAIFetch()
-		cfg.selected, cfg.page, cfg.modelErr = state.ai.providers[index].ID, 0, ""
-		cfg.fetched, cfg.fetchErr = false, ""
+		cfg.selected, cfg.modelsExpanded, cfg.modelErr = state.ai.providers[index].ID, false, ""
+		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
 		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
-		cfg.modelFilter, cfg.modelSort = aiModelFilterAll, aiModelSortDefault
-		state.aiAutoFetchCLIModels()
+		cfg.modelFilter = aiModelFilterAll
 	}
+	state.aiAutoFetchModels()
 }
 
 func (state *State) aiProviderByID(id string) (store.Provider, bool) {
@@ -1146,8 +1139,7 @@ func (state *State) aiSubmitProvider() {
 	} else {
 		provider.APIFormat = cfg.apiFormat
 	}
-	// A new provider, or one reached differently, has models nobody has listed yet.
-	refetch := cfg.editID == ""
+	connectionChanged := false
 	resetAuth := false
 	old, editing := store.Provider{}, false
 	if cfg.editID == "" {
@@ -1158,8 +1150,9 @@ func (state *State) aiSubmitProvider() {
 		if keepsKey {
 			provider.APIKey, provider.HasKey = old.APIKey, old.HasKey
 		}
-		refetch = provider.Kind != old.Kind || provider.BaseURL != old.BaseURL || provider.ModelsURL != old.ModelsURL ||
-			provider.ProxyURL != old.ProxyURL || keyChanged || provider.CLIPath != old.CLIPath
+		connectionChanged = provider.Kind != old.Kind || provider.BaseURL != old.BaseURL || provider.ModelsURL != old.ModelsURL ||
+			provider.ProxyURL != old.ProxyURL || proxyPassword != "" || keyChanged || provider.AuthStyle != old.AuthStyle ||
+			provider.CLIPath != old.CLIPath
 		resetAuth = cliProvider && (provider.Kind != old.Kind || provider.CLIPath != old.CLIPath)
 	}
 	// A proxy password is a secret like the API key: the URL keeps only the
@@ -1203,17 +1196,20 @@ func (state *State) aiSubmitProvider() {
 		return
 	}
 	if cfg.editID == "" {
-		cfg.selected, cfg.page = provider.ID, 0
+		state.cancelAIFetch()
+		cfg.selected, cfg.modelsExpanded = provider.ID, false
+		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported, cfg.modelErr = false, "", false, ""
+	}
+	if connectionChanged && cfg.fetch != nil && cfg.fetch.providerID == provider.ID {
+		state.cancelAIFetch()
 	}
 	if resetAuth {
 		state.aiResetCLIAuth(provider.ID)
 	}
 	state.aiCloseDialog()
 	state.aiWrote()
-	if (refetch || cliProvider) && provider.Enabled {
-		cfg.selected, cfg.page = provider.ID, 0
-		state.cancelAIFetch()
-		state.aiFetchModels()
+	if selected, ok := state.aiSelectedProvider(); ok && selected.ID == provider.ID {
+		state.aiAutoFetchModels()
 	}
 }
 
@@ -1287,7 +1283,7 @@ func (state *State) aiDeleteProvider(id string) {
 		state.aiCancelProbe()
 	}
 	if cfg.selected == id {
-		cfg.selected, cfg.page, cfg.fetched, cfg.modelErr = "", 0, false, ""
+		cfg.selected, cfg.modelsExpanded, cfg.fetched, cfg.modelErr = "", false, false, ""
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
 	}
 	state.aiWrote()
@@ -1296,10 +1292,12 @@ func (state *State) aiDeleteProvider(id string) {
 // aiModelsOf counts the models of a provider and how many are enabled,
 // excluding non-chat models.
 func (state *State) aiModelsOf(providerID string) (total, enabled int) {
+	provider, _ := state.aiProviderByID(providerID)
+	selected := state.aiProviderModel(provider)
 	for _, model := range state.ai.models {
 		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
 			total++
-			if model.Enabled {
+			if model.Enabled || model.Name == selected {
 				enabled++
 			}
 		}
@@ -1329,34 +1327,23 @@ func (state *State) aiModelMatchesQuery(isCLI bool, model store.Model, query str
 	return query == "" || aiModelMatchesSearch(model.Name, state.aiModelLabel(isCLI, model), query)
 }
 
-// aiModelCounts reports the total, available, failed and enabled model counts
-// within the current search query.
-func (state *State) aiModelCounts(providerID string) (total, available, failed, enabled int) {
+// aiModelCounts reports the total and enabled model counts matching the search.
+func (state *State) aiModelCounts(providerID string) (total, enabled int) {
 	query := state.aiModelSearchQuery()
-	isCLI := false
-	if query != "" {
-		provider, _ := state.aiProviderByID(providerID)
-		isCLI = store.IsCLIKind(provider.Kind)
-	}
+	provider, _ := state.aiProviderByID(providerID)
+	isCLI, selected := store.IsCLIKind(provider.Kind), state.aiProviderModel(provider)
 	for _, model := range state.ai.models {
 		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
 			if !state.aiModelMatchesQuery(isCLI, model, query) {
 				continue
 			}
 			total++
-			if model.Enabled {
+			if model.Enabled || model.Name == selected {
 				enabled++
-			}
-			if res, ok := state.aiGetProbeResult(providerID, model.Name); ok {
-				if res.Status == probe.StatusSuccess {
-					available++
-				} else if res.Status == probe.StatusFailed {
-					failed++
-				}
 			}
 		}
 	}
-	return total, available, failed, enabled
+	return total, enabled
 }
 
 // aiAllChatModels returns all chat/reasoning models of a provider, ignoring UI filters.
@@ -1370,113 +1357,68 @@ func (state *State) aiAllChatModels(providerID string) []store.Model {
 	return list
 }
 
+// aiFilteredModels applies the current list filters and sort to one provider.
 func (state *State) aiFilteredModels(providerID string) []store.Model {
 	cfg := &state.ai.cfg
 
-	var base []store.Model
-	for _, model := range state.ai.models {
-		if model.ProviderID == providerID && state.aiOffersModel(providerID, model.Name) {
-			base = append(base, model)
-		}
-	}
-	if len(base) == 0 {
-		return nil
-	}
-
-	// 1. Filter by probe or enabled status
+	provider, _ := state.aiProviderByID(providerID)
+	isCLI, selected := store.IsCLIKind(provider.Kind), state.aiProviderModel(provider)
+	query := state.aiModelSearchQuery()
 	var filtered []store.Model
-	switch cfg.modelFilter {
-	case aiModelFilterAvailable:
-		for _, m := range base {
-			if res, ok := state.aiGetProbeResult(providerID, m.Name); ok && res.Status == probe.StatusSuccess {
-				filtered = append(filtered, m)
+	for _, model := range state.ai.models {
+		if model.ProviderID != providerID || (!isCLI && !probe.IsChatOrReasoningModel(model.Name)) {
+			continue
+		}
+		switch cfg.modelFilter {
+		case aiModelFilterEnabled:
+			if !model.Enabled && model.Name != selected {
+				continue
+			}
+		case aiModelFilterInUse:
+			if model.Name != selected {
+				continue
 			}
 		}
-	case aiModelFilterFailed:
-		for _, m := range base {
-			if res, ok := state.aiGetProbeResult(providerID, m.Name); ok && res.Status == probe.StatusFailed {
-				filtered = append(filtered, m)
-			}
+		if state.aiModelMatchesQuery(isCLI, model, query) {
+			filtered = append(filtered, model)
 		}
-	case aiModelFilterEnabled:
-		for _, m := range base {
-			if m.Enabled {
-				filtered = append(filtered, m)
-			}
-		}
-	default:
-		filtered = append([]store.Model(nil), base...)
 	}
 
-	// 1.5 Filter by search query
-	if query := state.aiModelSearchQuery(); query != "" {
-		provider, _ := state.aiProviderByID(providerID)
-		isCLI := store.IsCLIKind(provider.Kind)
-		matched := filtered[:0]
-		for _, m := range filtered {
-			if state.aiModelMatchesQuery(isCLI, m, query) {
-				matched = append(matched, m)
-			}
-		}
-		filtered = matched
-	}
+	if cfg.modelSort != aiModelSortDefault {
+		byLatency := cfg.modelSort == aiModelSortLatencyAsc || cfg.modelSort == aiModelSortLatencyDesc
+		slices.SortStableFunc(filtered, func(a, b store.Model) int {
+			if byLatency {
+				left, leftOK := state.aiGetProbeResult(providerID, a.Name)
+				right, rightOK := state.aiGetProbeResult(providerID, b.Name)
+				leftOK = leftOK && left.Status == probe.StatusSuccess
+				rightOK = rightOK && right.Status == probe.StatusSuccess
 
-	// 2. Sort
-	switch cfg.modelSort {
-	case aiModelSortLatencyAsc:
-		sort.SliceStable(filtered, func(i, j int) bool {
-			resI, hasI := state.aiGetProbeResult(providerID, filtered[i].Name)
-			resJ, hasJ := state.aiGetProbeResult(providerID, filtered[j].Name)
-			succI := hasI && resI.Status == probe.StatusSuccess
-			succJ := hasJ && resJ.Status == probe.StatusSuccess
-
-			if succI != succJ {
-				return succI
-			}
-			if succI && succJ {
-				if resI.Latency != resJ.Latency {
-					return resI.Latency < resJ.Latency
+				// Successful probes rank first in either direction.
+				switch {
+				case leftOK && !rightOK:
+					return -1
+				case rightOK && !leftOK:
+					return 1
+				case leftOK && left.Latency != right.Latency:
+					if cfg.modelSort == aiModelSortLatencyDesc {
+						return cmp.Compare(right.Latency, left.Latency)
+					}
+					return cmp.Compare(left.Latency, right.Latency)
 				}
 			}
-			return strings.ToLower(filtered[i].Name) < strings.ToLower(filtered[j].Name)
+			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 		})
-	case aiModelSortLatencyDesc:
-		sort.SliceStable(filtered, func(i, j int) bool {
-			resI, hasI := state.aiGetProbeResult(providerID, filtered[i].Name)
-			resJ, hasJ := state.aiGetProbeResult(providerID, filtered[j].Name)
-			succI := hasI && resI.Status == probe.StatusSuccess
-			succJ := hasJ && resJ.Status == probe.StatusSuccess
-
-			if succI != succJ {
-				return succI
-			}
-			if succI && succJ {
-				if resI.Latency != resJ.Latency {
-					return resI.Latency > resJ.Latency
-				}
-			}
-			return strings.ToLower(filtered[i].Name) < strings.ToLower(filtered[j].Name)
-		})
-	case aiModelSortNameAsc:
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return strings.ToLower(filtered[i].Name) < strings.ToLower(filtered[j].Name)
-		})
-	default:
-		// aiModelSortDefault preserves original order
 	}
 
-	// 3. Pin Default Model to top if present in filtered results
-	defIdx := -1
-	for idx, m := range filtered {
-		if state.aiIsDefault(providerID, m.Name) {
-			defIdx = idx
-			break
+	// Keep the CLI's own default option above the sorted results.
+	if isCLI {
+		for i, model := range filtered {
+			if model.Name == "default" {
+				copy(filtered[1:i+1], filtered[:i])
+				filtered[0] = model
+				break
+			}
 		}
-	}
-	if defIdx > 0 {
-		defModel := filtered[defIdx]
-		copy(filtered[1:defIdx+1], filtered[0:defIdx])
-		filtered[0] = defModel
 	}
 
 	return filtered
@@ -1496,39 +1438,30 @@ func (state *State) aiModelAt(providerID string, n int) (store.Model, bool) {
 	return store.Model{}, false
 }
 
-func (state *State) aiClampModelPage() {
-	cfg := &state.ai.cfg
-	provider, ok := state.aiSelectedProvider()
-	total := 0
-	if ok {
-		total = len(state.aiFilteredModels(provider.ID))
-	}
-	cfg.page = min(max(cfg.page, 0), max((total-1)/aiModelPageSize, 0))
-}
-
-// aiModelOnPage is the model shown in row of the current page.
-func (state *State) aiModelOnPage(row int) (store.Provider, store.Model, bool) {
+// aiModelOnRow returns the model at a visible row in the filtered list.
+func (state *State) aiModelOnRow(row int) (store.Provider, store.Model, bool) {
 	provider, ok := state.aiSelectedProvider()
 	if !ok {
 		return store.Provider{}, store.Model{}, false
 	}
 	filtered := state.aiFilteredModels(provider.ID)
-	index := state.ai.cfg.page*aiModelPageSize + row
-	if index < 0 || index >= len(filtered) {
+	shown := len(filtered)
+	if !state.ai.cfg.modelsExpanded {
+		shown = min(shown, aiModelPreviewSize)
+	}
+	if row < 0 || row >= shown {
 		return store.Provider{}, store.Model{}, false
 	}
-	return provider, filtered[index], true
+	return provider, filtered[row], true
 }
 
+// aiUseModel saves the selected row as the model for new questions.
 func (state *State) aiUseModel(row int) {
-	provider, model, ok := state.aiModelOnPage(row)
+	provider, model, ok := state.aiModelOnRow(row)
 	if !ok {
 		return
 	}
 	db, err := state.aiStore()
-	if err == nil && !model.Enabled {
-		err = db.SetModelEnabled(provider.ID, model.Name, true)
-	}
 	if err == nil {
 		err = db.SetDefaultModel(provider.ID, model.Name)
 	}
@@ -1539,8 +1472,26 @@ func (state *State) aiUseModel(row int) {
 	state.aiWrote()
 }
 
+// aiDeleteModel removes a manually added model that is not in use.
+func (state *State) aiDeleteModel(row int) {
+	provider, model, ok := state.aiModelOnRow(row)
+	if !ok || !model.Manual || state.aiIsDefault(provider.ID, model.Name) || state.aiIsProbing(provider.ID, model.Name) {
+		return
+	}
+	db, err := state.aiStore()
+	if err == nil {
+		err = db.DeleteManualModel(provider.ID, model.Name)
+	}
+	if err != nil {
+		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
+	state.aiWrote()
+}
+
 func (state *State) aiToggleModel(row int) {
-	provider, model, ok := state.aiModelOnPage(row)
+	provider, model, ok := state.aiModelOnRow(row)
 	if !ok || state.aiIsDefault(provider.ID, model.Name) {
 		return // the default model stays on
 	}
@@ -1555,9 +1506,10 @@ func (state *State) aiToggleModel(row int) {
 	state.aiWrote()
 }
 
+// aiIsDefault reports whether a model is the selection of its own provider.
 func (state *State) aiIsDefault(providerID, model string) bool {
-	settings := &state.ai.settings
-	return settings.defaultProvider == providerID && settings.defaultModel == model
+	provider, ok := state.aiProviderByID(providerID)
+	return ok && model == state.aiProviderModel(provider)
 }
 
 // aiHasDefault reports whether the stored default names a model that exists.
@@ -1603,14 +1555,14 @@ func (state *State) aiAddModel() {
 		}
 	}
 	if !found {
-		models = append(models, store.Model{ProviderID: provider.ID, Name: name, Enabled: true})
+		models = append(models, store.Model{ProviderID: provider.ID, Name: name, Enabled: true, Manual: true})
 	}
 	sortModels(models)
 	if err := db.SaveModels(provider.ID, models); err != nil {
 		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
-	if !state.aiHasDefault() {
+	if active, _ := state.aiDefaultModel(); active == "" && !state.aiHasDefault() {
 		if err := db.SetDefaultModel(provider.ID, name); err != nil {
 			cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		}
@@ -1619,7 +1571,7 @@ func (state *State) aiAddModel() {
 	if query := state.aiModelSearchQuery(); query != "" && !aiModelMatchesSearch(name, "", query) {
 		cfg.modelSearch = newModelSearch()
 		cfg.modelSearchLast = ""
-		cfg.page = 0
+		cfg.modelsExpanded = false
 	}
 	state.aiWrote()
 }
@@ -1690,6 +1642,7 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	}
 	codex := provider.Kind == store.KindCodexCLI
 	cliProvider := store.IsCLIKind(provider.Kind)
+	activeProvider, _ := state.aiDefaultModel()
 	cfg.fetchUnsupported = cliProvider && errors.Is(err, cli.ErrModelsUnsupported)
 	if err != nil && !cfg.fetchUnsupported {
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(err.Error(), key)
@@ -1716,10 +1669,10 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		seen[name] = true
 		model := store.Model{
 			ProviderID: fetch.providerID, Name: name, DisplayName: info.DisplayName,
-			Enabled: cliProvider, Discovered: cliProvider && name != "default",
+			Enabled: cliProvider, Discovered: !cliProvider || name != "default",
 		}
 		if old, ok := byName[name]; ok {
-			model.Enabled, model.Discovered = old.Enabled, old.Discovered
+			model.Enabled, model.Discovered, model.Manual = old.Enabled, old.Discovered, old.Manual
 		}
 		merged = append(merged, model)
 		if len(merged) >= 2000 {
@@ -1729,13 +1682,20 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	first := ""
 	if len(merged) > 0 {
 		first = merged[0].Name
+		if !cliProvider && len(existing) == 0 {
+			merged[0].Enabled = true
+		}
 	}
-	// Only a complete CLI catalog can remove stale discoveries. Even then,
-	// keep manual entries, the default, and this conversation's explicit pick.
+	if cliProvider && seen["default"] {
+		first = "default"
+	}
+	// Keep manual entries, entries of unknown origin, and the selected model.
+	// Drop stale CLI discoveries only after a complete refresh, preserving conversation picks.
+	selected := state.aiProviderModel(provider)
 	for _, old := range existing {
 		pinned := state.ai.modelPinned && state.ai.modelProvider == old.ProviderID && state.ai.modelName == old.Name
-		keep := state.aiIsDefault(old.ProviderID, old.Name) ||
-			(cliProvider && (err != nil || !old.Discovered || pinned)) ||
+		keep := old.Manual || !old.Discovered || old.Name == selected ||
+			(cliProvider && (err != nil || pinned)) ||
 			(!cliProvider && old.Enabled)
 		if !seen[old.Name] && keep {
 			merged = append(merged, old)
@@ -1744,12 +1704,14 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	sortModels(merged)
 	db, derr := state.aiStore()
 	if derr == nil {
-		derr = db.SaveModels(fetch.providerID, merged)
-	}
-	if derr == nil && !state.aiHasDefault() && first != "" {
-		if derr = db.SetModelEnabled(fetch.providerID, first, true); derr == nil {
-			derr = db.SetDefaultModel(fetch.providerID, first)
+		var refreshedAt time.Time
+		if err == nil {
+			refreshedAt = state.wallNow()
 		}
+		derr = db.SaveModelCatalog(fetch.providerID, merged, refreshedAt)
+	}
+	if derr == nil && activeProvider == "" && !state.aiHasDefault() && first != "" {
+		derr = db.SetDefaultModel(fetch.providerID, first)
 	}
 	if derr != nil {
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(derr.Error(), key)
@@ -1856,17 +1818,12 @@ func (state *State) aiCancelProbe() {
 	}
 }
 
-// aiCanProbeModels reports whether the provider supports model probing.
-func aiCanProbeModels(kind string) bool {
-	return !store.IsCLIKind(kind) || kind == store.KindCodexCLI
-}
-
 // aiProbeConcurrency returns the dialog's choice or the provider's default.
 func (state *State) aiProbeConcurrency() int {
 	if concurrency := state.ai.cfg.probeConcurrency; concurrency > 0 {
 		return concurrency
 	}
-	if provider, ok := state.aiSelectedProvider(); ok && provider.Kind == store.KindCodexCLI {
+	if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) {
 		return 1
 	}
 	return 4
@@ -1881,8 +1838,8 @@ func (state *State) aiProbeTimeout() time.Duration {
 
 // aiProbeSingleModel tests the model selected by the row's latency button.
 func (state *State) aiProbeSingleModel(row int) {
-	provider, model, ok := state.aiModelOnPage(row)
-	if !ok || !aiCanProbeModels(provider.Kind) {
+	provider, model, ok := state.aiModelOnRow(row)
+	if !ok {
 		return
 	}
 	cfg := &state.ai.cfg
@@ -1933,7 +1890,7 @@ func (state *State) aiProbeAllModels() {
 		return
 	}
 	provider, ok := state.aiSelectedProvider()
-	if !ok || !aiCanProbeModels(provider.Kind) {
+	if !ok {
 		return
 	}
 	provider, ready := state.aiKeyedProvider(provider, state.aiProbeAllModels)
@@ -2006,17 +1963,7 @@ func (state *State) aiProbeAllModels() {
 				s.ai.cfg.probeCancel = nil
 				s.ai.cfg.probingProvider = ""
 			}
-			var succCount int
-			for _, m := range models {
-				if res, ok := s.aiGetProbeResult(provider.ID, m.Name); ok && res.Status == probe.StatusSuccess {
-					succCount++
-				}
-			}
-			if succCount > 0 && s.ai.cfg.modelSort == aiModelSortDefault {
-				s.ai.cfg.modelSort = aiModelSortLatencyAsc
-				s.ai.cfg.page = 0
-			}
-			s.aiClampModelPage()
+
 			s.aiSettingsChanged()
 		})
 	}()
@@ -2024,7 +1971,7 @@ func (state *State) aiProbeAllModels() {
 
 // aiOpenModelReasoning 打开指定行模型的思考/推理努力配置对话框。
 func (state *State) aiOpenModelReasoning(row int) {
-	provider, model, ok := state.aiModelOnPage(row)
+	provider, model, ok := state.aiModelOnRow(row)
 	if !ok {
 		return
 	}
