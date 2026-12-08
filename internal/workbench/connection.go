@@ -182,6 +182,12 @@ type DragPreview interface {
 type Options struct {
 	// TerminalTransparency enables per-pixel desktop compositing for the main window.
 	TerminalTransparency bool
+	// WindowBlur enables blurring what lies behind the main window, where the
+	// platform offers it.
+	WindowBlur bool
+	// WindowBlurRadius reports that the platform honors a blur radius in points.
+	// Without it blur is a switch at the system's own strength.
+	WindowBlurRadius bool
 	// D3D11Renderer reports whether the host uses Viva's Windows renderer.
 	D3D11Renderer bool
 	// DevelopmentSource offers a one-way import into an unused development

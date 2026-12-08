@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"runtime"
 	"strconv"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -413,6 +415,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		page.group("", func() {
 			if state.terminalTransparent() {
 				state.paintTerminalTransparencySetting(page)
+				state.paintTerminalBlurSetting(page)
 			}
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
@@ -495,6 +498,42 @@ func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 			ui.Text(c, strconv.Itoa(int(slider.Value))+"%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
 		})
 	})
+}
+
+// defaultTerminalBlur is what the switch turns on where the platform picks
+// the blur strength itself.
+const defaultTerminalBlur = 50
+
+// paintTerminalBlurSetting puts the blur beside the transparency it belongs to.
+// Platforms that honor a radius show one; the others get a switch, because a
+// system material or compositor effect has a strength the application cannot
+// set.
+func (state *State) paintTerminalBlurSetting(page *settingsPage) {
+	if !state.options.WindowBlur {
+		return
+	}
+	m, c := state.messages, page.c
+	if state.options.WindowBlurRadius {
+		page.lineFor(gfx.ID{}, m.SettingsTerminalBlur, "", 182, func() {
+			ui.Row(c).Grow(1).Gap(8).Items(ui.Center).Children(func() {
+				slider := &state.terminalBlur
+				wasDragging := slider.Dragging()
+				control := ui.Slider(c, slider).Range(0, app.BlurRadiusMax).Step(1).Label(m.SettingsTerminalBlur).Hit(hitTerminalBlur, m.SettingsTerminalBlur).Grow(1).Shrink(1)
+				slider.ID = hitTerminalBlur
+				changed := control.Changed()
+				if !slider.Dragging() && (wasDragging || changed) {
+					state.save()
+				}
+				ui.Text(c, strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			})
+		})
+		return
+	}
+	description := ""
+	if runtime.GOOS == "linux" {
+		description = m.SettingsTerminalBlurDescription
+	}
+	page.toggleRow(m.SettingsTerminalBlur, description, state.terminalBlur.Value > 0, hitTerminalBlur)
 }
 
 func (state *State) paintTerminalSettings(page *settingsPage) {

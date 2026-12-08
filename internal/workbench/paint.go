@@ -701,6 +701,17 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 				state.options.Invalidate()
 			}
 		}
+		if state.options.WindowBlur {
+			// Read on the window thread after each paint. The blur exists only
+			// where the desktop is already visible through the window.
+			config.WindowBlur = func() app.BlurStyle {
+				radius := 0
+				if state.desktopTransparency() > 0 && state.terminalBlur.Value > 0 {
+					radius = int(state.terminalBlur.Value)
+				}
+				return app.BlurStyle{Radius: radius, Dark: state.pal.dark}
+			}
+		}
 	}
 	state.configureTerminalMenuKeys(&config)
 	// The assistant owns the wheel over its own panel: its lists keep their

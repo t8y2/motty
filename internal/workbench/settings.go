@@ -742,6 +742,16 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsAnimationsOff:
 		state.setAnimationsOff(!state.animationsOff)
 		changed = true
+	case hitTerminalBlur:
+		if !state.options.WindowBlur || state.options.WindowBlurRadius {
+			return false
+		}
+		if state.terminalBlur.Value > 0 {
+			state.terminalBlur.Value = 0
+		} else {
+			state.terminalBlur.Value = defaultTerminalBlur
+		}
+		changed = true
 	case hitD3D11LowMemoryUploads:
 		if !state.options.D3D11Renderer {
 			return false

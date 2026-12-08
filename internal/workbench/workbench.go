@@ -236,6 +236,7 @@ var (
 // Settings: its explicit choices.
 var (
 	hitTerminalTransparency             = tree.ID(settingsHits, "terminal-transparency")
+	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
 	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
 	hitSettingsTextSizeDown             = tree.ID(settingsHits, "settings-text-size-down")
@@ -859,6 +860,9 @@ type State struct {
 	applicationThemeUI   applicationThemeControls
 	cornerStyle          cornerStyle
 	terminalTransparency ui.SliderState
+	// terminalBlur is the radius in points where the platform honors one, and
+	// an on/off value elsewhere: zero leaves the window unblurred.
+	terminalBlur ui.SliderState
 	// Viva reads the upload preference when it creates each window's renderer.
 	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.

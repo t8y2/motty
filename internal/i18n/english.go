@@ -372,6 +372,8 @@ var EnglishMessages = Messages{
 	SettingsTerminalScrollbarWide:          "Wide",
 	SettingsTransparency:                   "Terminal background transparency",
 	SettingsTransparencyDescription:        "Reveal the desktop behind terminal text. At 0%, your usual background or picture is shown.",
+	SettingsTerminalBlur:                   "Terminal background blur",
+	SettingsTerminalBlurDescription:        "Needs a desktop compositor that blurs behind windows (KDE Plasma).",
 	SettingsD3D11Memory:                    "Graphics memory optimization",
 	SettingsD3D11MemoryDescription:         "Can reduce memory use on some graphics drivers. Restart Motty to apply this setting.",
 	SettingsCorners:                        "Corners",
