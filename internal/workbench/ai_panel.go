@@ -523,7 +523,7 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
 	level.add(sidePanelAssistant, spec)
-	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	placement := plan.at[sidePanelAssistant]
 	if !placement.Docked {
 		return geometry

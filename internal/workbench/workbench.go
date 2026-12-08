@@ -1286,8 +1286,9 @@ type State struct {
 	// kept so a resize can work out how many rows and columns fit.
 	viewport gfx.Size
 	// pixelScale is the device pixels per logical pixel of the display, as the last
-	// paint saw it; zero before the first.
-	pixelScale float32
+	// paint saw it; zero before the first. snapScale is the explicit display scale
+	// Canvas.SnapScale reports (zero when no scale was set on the canvas).
+	pixelScale, snapScale float32
 	// titlebarLeading and titlebarTrailing are how much of the window bar the
 	// window buttons cover, as the last paint's canvas reported them: none in
 	// full screen.

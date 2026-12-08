@@ -492,7 +492,7 @@ func (state *State) declareContextPanel(c ui.C) {
 	state.contextPanelDocked = true
 	state.declareDockHandle(c, sidePanelFiles, plan.rect(sidePanelFiles), infoBarHeight)
 	state.declareContextPanelBody(c, plan.rect(sidePanelFiles), gfx.Point{}, session)
-	state.declareDockDivider(c, sidePanelFiles, state.messages.SFTPFiles, plan.at[sidePanelFiles].Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelFiles, state.messages.SFTPFiles, plan.at[sidePanelFiles])
 	state.contextPanelScope = tree.Sub(tree.Feature(shellPageRoot), tree.Name(contextPanelPart))
 	if session != nil && session.files != nil && session.files.dialog != sftpDialogNone {
 		state.declareSFTPDialog(c, gfx.Rect{Width: size.Width, Height: size.Height}, session.files)

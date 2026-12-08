@@ -456,7 +456,7 @@ func (state *State) declareHostsPanelBodyAtDock(c ui.C, floating bool) {
 			state.declareHostsPanelBatch(c)
 		}
 	})
-	state.declareDockDivider(c, sidePanelHosts, m.HostsPanel.Resize, placement.Divider, gfx.Point{}, true)
+	state.declareDockPlacement(c, sidePanelHosts, m.HostsPanel.Resize, placement)
 }
 
 // declareHostsPanelBody declares the host tree, or what stands in its place
