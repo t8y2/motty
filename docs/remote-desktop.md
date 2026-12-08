@@ -364,11 +364,13 @@ message, failures stop automatic retries and TLS-only fallback.
 Bitmap updates (RLE, Planar, NSCodec, drawing orders) and the RDPGFX
 pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
-colour. Input: keys as scancodes of a US keyboard (the
+colour. Input: keys and US-keyboard typed text as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
-`internal/desktop/rdp/scancode.go`), the committed text of an input method and
-pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode
-events, such as a terminal in xrdp, shows only some of them; while the desktop is
+`internal/desktop/rdp/scancode.go`), and characters outside a US keyboard (such as
+committed text of an input method or non-ASCII pastes) as Unicode events
+(advertised via `INPUT_FLAG_UNICODE`, encoded as UTF-16 pairs; a server
+application that ignores Unicode events, such as a terminal in xrdp, may drop
+those; while the desktop is
 focused the host's input method is disabled — `TextInput.DisableIME` — so the keys
 that switch and feed a method reach the remote, which composes with its own),
 pointer with three buttons

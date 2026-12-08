@@ -2337,6 +2337,11 @@ func (c *Client) handleCapabilitiesExchange() error {
 					}
 					c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server bitmap depth", slog.Int("bpp", bpp))
 				}
+			case caps.TypeInput:
+				if len(sc.Payload) >= 2 {
+					flags := binary.LittleEndian.Uint16(sc.Payload[0:2])
+					c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server input flags", util.Hex4("inputFlags", flags))
+				}
 			case caps.TypeSurfaceCommands:
 				if len(sc.Payload) >= 4 {
 					flags := binary.LittleEndian.Uint32(sc.Payload[0:4])
@@ -6118,7 +6123,7 @@ func (c *Client) SendKeyboard(scancode uint16, pressed, repeat bool) error {
 }
 
 // SendUnicode sends a Unicode keyboard event (TS_UNICODE_KEYBOARD_EVENT,
-// MS-RDPBCGR 2.2.8.1.1.3.1.1.1). Use this for characters that don't map
+// MS-RDPBCGR 2.2.8.1.1.3.1.1.2). Use this for characters that don't map
 // to a physical scancode (e.g. accented characters, CJK, emoji). repeat marks a
 // press of a character the server already has down.
 func (c *Client) SendUnicode(codepoint uint16, pressed, repeat bool) error {

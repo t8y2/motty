@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 
 	"motty/internal/desktop"
@@ -123,5 +125,102 @@ func TestMarkDirtyKeepsOnlyUncoveredRects(t *testing.T) {
 	session.markDirty(0, 0, 100, 100)
 	if len(session.dirty) != 1 || session.dirty[0] != full {
 		t.Fatalf("covering rect left %v", session.dirty)
+	}
+}
+
+type recordedKeyboardEvent struct {
+	unicode bool
+	code    uint16
+	pressed bool
+	repeat  bool
+}
+
+type recordingKeyboard struct {
+	events []recordedKeyboardEvent
+}
+
+func (k *recordingKeyboard) SendKeyboard(scancode uint16, pressed, repeat bool) error {
+	k.events = append(k.events, recordedKeyboardEvent{code: scancode, pressed: pressed, repeat: repeat})
+	return nil
+}
+
+func (k *recordingKeyboard) SendUnicode(codepoint uint16, pressed, repeat bool) error {
+	k.events = append(k.events, recordedKeyboardEvent{unicode: true, code: codepoint, pressed: pressed, repeat: repeat})
+	return nil
+}
+
+// TestSendTextUsesScancodesForUSKeyboardAndUnicodeForOtherRunes verifies issue
+// #2582: SendText sends printable US-keyboard ASCII characters as scancode
+// press/release pairs (matching SendKey, so Windows consoles like PowerShell
+// PSReadLine and xrdp terminals receive them), while characters outside a US
+// keyboard (accented, CJK, surrogate-pair emoji) go as Unicode events.
+func TestSendTextUsesScancodesForUSKeyboardAndUnicodeForOtherRunes(t *testing.T) {
+	rec := &recordingKeyboard{}
+	session := &Session{input: rec}
+
+	if err := session.SendText("hostname"); err != nil {
+		t.Fatalf("SendText(hostname): %v", err)
+	}
+	wantHostname := []recordedKeyboardEvent{
+		{code: 0x23, pressed: true}, {code: 0x23, pressed: false}, // h
+		{code: 0x18, pressed: true}, {code: 0x18, pressed: false}, // o
+		{code: 0x1F, pressed: true}, {code: 0x1F, pressed: false}, // s
+		{code: 0x14, pressed: true}, {code: 0x14, pressed: false}, // t
+		{code: 0x31, pressed: true}, {code: 0x31, pressed: false}, // n
+		{code: 0x1E, pressed: true}, {code: 0x1E, pressed: false}, // a
+		{code: 0x32, pressed: true}, {code: 0x32, pressed: false}, // m
+		{code: 0x12, pressed: true}, {code: 0x12, pressed: false}, // e
+	}
+	if !slices.Equal(rec.events, wantHostname) {
+		t.Fatalf("SendText(hostname) = %+v, want %+v", rec.events, wantHostname)
+	}
+
+	// Shifted US characters wrap Left Shift (0x2A), CRLF/CR/LF become Enter,
+	// Tab becomes Tab, and non-US characters (BMP and surrogate pairs) use Unicode.
+	rec.events = nil
+	if err := session.SendText("A!\r\n\té世🎉\x00\x7f"); err != nil {
+		t.Fatalf("SendText(mixed): %v", err)
+	}
+	wantMixed := []recordedKeyboardEvent{
+		// A: Shift down, 'a' (0x1E) down/up, Shift up
+		{code: 0x2A, pressed: true}, {code: 0x1E, pressed: true}, {code: 0x1E, pressed: false}, {code: 0x2A, pressed: false},
+		// !: Shift down, '1' (0x02) down/up, Shift up
+		{code: 0x2A, pressed: true}, {code: 0x02, pressed: true}, {code: 0x02, pressed: false}, {code: 0x2A, pressed: false},
+		// \r\n -> single Enter (0x1C)
+		{code: 0x1C, pressed: true}, {code: 0x1C, pressed: false},
+		// \t -> Tab (0x0F)
+		{code: 0x0F, pressed: true}, {code: 0x0F, pressed: false},
+		// é (U+00E9) -> Unicode down/up
+		{unicode: true, code: 0x00E9, pressed: true}, {unicode: true, code: 0x00E9, pressed: false},
+		// 世 (U+4E16) -> Unicode down/up
+		{unicode: true, code: 0x4E16, pressed: true}, {unicode: true, code: 0x4E16, pressed: false},
+		// 🎉 (U+1F389 -> surrogate pair 0xD83C, 0xDF89) -> high/low down, high/low up
+		{unicode: true, code: 0xD83C, pressed: true}, {unicode: true, code: 0xDF89, pressed: true},
+		{unicode: true, code: 0xD83C, pressed: false}, {unicode: true, code: 0xDF89, pressed: false},
+	}
+	if !slices.Equal(rec.events, wantMixed) {
+		t.Fatalf("SendText(mixed) = %+v, want %+v", rec.events, wantMixed)
+	}
+}
+
+func TestSendTextRespectsHeldShiftAndBoundsLength(t *testing.T) {
+	rec := &recordingKeyboard{}
+	session := &Session{input: rec, shift: true}
+
+	// With Shift held, 'A' needs no extra Shift press, while 'a' temporarily
+	// releases Shift and restores it afterwards.
+	if err := session.SendText("Aa"); err != nil {
+		t.Fatalf("SendText(Aa): %v", err)
+	}
+	want := []recordedKeyboardEvent{
+		{code: 0x1E, pressed: true}, {code: 0x1E, pressed: false},
+		{code: 0x2A, pressed: false}, {code: 0x1E, pressed: true}, {code: 0x1E, pressed: false}, {code: 0x2A, pressed: true},
+	}
+	if !slices.Equal(rec.events, want) {
+		t.Fatalf("SendText(Aa) with shift held = %+v, want %+v", rec.events, want)
+	}
+
+	if err := session.SendText(strings.Repeat("a", maxTyped+1)); err == nil {
+		t.Fatal("SendText exceeding maxTyped succeeded, want error")
 	}
 }

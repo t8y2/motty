@@ -582,7 +582,7 @@ func AppendSynchronizeEvent(dst []byte, toggleFlags uint32) []byte {
 }
 
 // AppendUnicodeEvent appends a 12-byte Unicode keyboard input event to dst.
-// MS-RDPBCGR 2.2.8.1.1.3.1.1.1 - TS_UNICODE_KEYBOARD_EVENT.
+// MS-RDPBCGR 2.2.8.1.1.3.1.1.2 - TS_UNICODE_KEYBOARD_EVENT.
 func AppendUnicodeEvent(dst []byte, unicodeCode, flags uint16) []byte {
 	var buf [UnicodeEventSize]byte
 	binary.LittleEndian.PutUint16(buf[4:6], InputUnicode)

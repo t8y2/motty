@@ -36,6 +36,13 @@ const (
 	TypeFrameAcknowledge     uint16 = 0x001E
 )
 
+// Input capability flags (MS-RDPBCGR 2.2.7.1.6).
+const (
+	InputFlagScancodes uint16 = 0x0001 // INPUT_FLAG_SCANCODES
+	InputFlagMouseX    uint16 = 0x0004 // INPUT_FLAG_MOUSEX
+	InputFlagUnicode   uint16 = 0x0010 // INPUT_FLAG_UNICODE
+)
+
 // Capability set sizes (header + payload).
 const (
 	generalSize              = 24 // 4 + 20
@@ -167,9 +174,10 @@ func putPointer(buf []byte, off int) {
 
 func putInput(buf []byte, off int) {
 	putCapHeader(buf, off, TypeInput, inputSize)
-	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX: the client sends keys and the
-	// X1/X2 side buttons (MS-RDPBCGR 2.2.7.1.6).
-	binary.LittleEndian.PutUint16(buf[off+4:], 0x0001|0x0004)
+	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX | INPUT_FLAG_UNICODE: the client
+	// sends scancode keys, X1/X2 side buttons, and Unicode keyboard events
+	// (MS-RDPBCGR 2.2.7.1.6).
+	binary.LittleEndian.PutUint16(buf[off+4:], InputFlagScancodes|InputFlagMouseX|InputFlagUnicode)
 	binary.LittleEndian.PutUint32(buf[off+8:], 0x00000409) // keyboardLayout
 	binary.LittleEndian.PutUint32(buf[off+12:], 4)         // keyboardType
 	binary.LittleEndian.PutUint32(buf[off+20:], 12)        // keyboardFunctionKey

@@ -637,6 +637,41 @@ func TestEncodeScancodeEvent(t *testing.T) {
 	}
 }
 
+func TestAppendUnicodeEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		codepoint uint16
+		flags     uint16
+	}{
+		{"press", 'h', 0},
+		{"repeat", 'h', KbdFlagsDown},
+		{"release", 'h', KbdFlagsRelease},
+		{"cjk", 0x4E16, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := AppendUnicodeEvent(nil, tc.codepoint, tc.flags)
+			if len(data) != UnicodeEventSize {
+				t.Fatalf("len = %d, want %d", len(data), UnicodeEventSize)
+			}
+			if got := binary.LittleEndian.Uint32(data[0:4]); got != 0 {
+				t.Errorf("eventTime = %d, want 0", got)
+			}
+			if got := binary.LittleEndian.Uint16(data[4:6]); got != InputUnicode {
+				t.Errorf("messageType = 0x%04X, want 0x%04X", got, InputUnicode)
+			}
+			if got := binary.LittleEndian.Uint16(data[6:8]); got != tc.flags {
+				t.Errorf("flags = 0x%04X, want 0x%04X", got, tc.flags)
+			}
+			if got := binary.LittleEndian.Uint16(data[8:10]); got != tc.codepoint {
+				t.Errorf("unicodeCode = 0x%04X, want 0x%04X", got, tc.codepoint)
+			}
+			if got := binary.LittleEndian.Uint16(data[10:12]); got != 0 {
+				t.Errorf("pad = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func TestEncodeMouseEvent(t *testing.T) {
 	data := EncodeMouseEvent(PtrFlagsMove|PtrFlagsButton1|PtrFlagsDown, 320, 240)
 

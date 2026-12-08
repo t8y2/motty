@@ -56,9 +56,17 @@ const (
 	maxTyped = 16 << 10
 )
 
+// keyboardInput is the subset of rdpcore.Client that carries keyboard events,
+// separated so tests can verify what Session sends without a live socket.
+type keyboardInput interface {
+	SendKeyboard(scancode uint16, pressed, repeat bool) error
+	SendUnicode(codepoint uint16, pressed, repeat bool) error
+}
+
 // Session is a desktop.Session on an RDP connection.
 type Session struct {
 	client *rdpcore.Client
+	input  keyboardInput
 	// closeTransport closes the connection the library last dialed: when the
 	// library ends a connection on its own account it leaves the socket open.
 	closeTransport func()
@@ -1064,10 +1072,18 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, _ desktop.Butto
 	return nil
 }
 
+func (session *Session) keyboard() keyboardInput {
+	if session.input != nil {
+		return session.input
+	}
+	return session.client
+}
+
 // SendKey sends a key as a scancode. A character that has no key on a US
 // keyboard is sent as a Unicode event instead. The server does not repeat a key
 // it sees held, so a repeat of a key that is still down is sent again as such.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
+	kb := session.keyboard()
 	if event.Rune == 0 {
 		code := keyCode(event.Key)
 		if code == 0 {
@@ -1078,7 +1094,7 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 			session.shift = event.Down
 			session.mu.Unlock()
 		}
-		return session.client.SendKeyboard(code, event.Down, event.Repeat)
+		return kb.SendKeyboard(code, event.Down, event.Repeat)
 	}
 	if code, ok := runeCode(event.Rune); ok {
 		session.mu.Lock()
@@ -1088,13 +1104,13 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 		// way (a layout where it is unshifted) Shift is not, and is added.
 		addShift := code.shift && !shift
 		if addShift && event.Down {
-			if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
+			if err := kb.SendKeyboard(0x2A, true, event.Repeat); err != nil {
 				return err
 			}
 		}
-		err := session.client.SendKeyboard(code.code, event.Down, event.Repeat)
+		err := kb.SendKeyboard(code.code, event.Down, event.Repeat)
 		if addShift && !event.Down {
-			if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
+			if releaseErr := kb.SendKeyboard(0x2A, false, false); err == nil {
 				err = releaseErr
 			}
 		}
@@ -1103,23 +1119,58 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 	return session.typeRune(event.Rune, event.Down, event.Repeat)
 }
 
+// sendScancodeRune types one US-keyboard character as a press and release,
+// toggling Left Shift around it when the character's shifted state differs from
+// what is currently held.
+func (session *Session) sendScancodeRune(code scancode) error {
+	kb := session.keyboard()
+	session.mu.Lock()
+	shift := session.shift
+	session.mu.Unlock()
+	if code.shift && !shift {
+		if err := kb.SendKeyboard(0x2A, true, false); err != nil {
+			return err
+		}
+	} else if !code.shift && shift {
+		if err := kb.SendKeyboard(0x2A, false, false); err != nil {
+			return err
+		}
+	}
+	err := kb.SendKeyboard(code.code, true, false)
+	if err == nil {
+		err = kb.SendKeyboard(code.code, false, false)
+	}
+	if code.shift && !shift {
+		if releaseErr := kb.SendKeyboard(0x2A, false, false); err == nil {
+			err = releaseErr
+		}
+	} else if !code.shift && shift {
+		if restoreErr := kb.SendKeyboard(0x2A, true, false); err == nil {
+			err = restoreErr
+		}
+	}
+	return err
+}
+
 // typeRune sends one character as Unicode events (a surrogate pair above the
 // Basic Multilingual Plane), a press or a release.
 func (session *Session) typeRune(r rune, down, repeat bool) error {
 	if r < 0x20 || r == 0x7f || r > 0x10ffff {
 		return nil
 	}
+	kb := session.keyboard()
 	high, low := utf16.EncodeRune(r)
 	if high == 0xFFFD && low == 0xFFFD { // in the BMP
-		return session.client.SendUnicode(uint16(r), down, repeat)
+		return kb.SendUnicode(uint16(r), down, repeat)
 	}
-	if err := session.client.SendUnicode(uint16(high), down, repeat); err != nil {
+	if err := kb.SendUnicode(uint16(high), down, repeat); err != nil {
 		return err
 	}
-	return session.client.SendUnicode(uint16(low), down, repeat)
+	return kb.SendUnicode(uint16(low), down, repeat)
 }
 
 func (session *Session) SendText(text string) error {
+	kb := session.keyboard()
 	typed := 0
 	runes := []rune(text)
 	for i := 0; i < len(runes); i++ {
@@ -1138,10 +1189,16 @@ func (session *Session) SendText(text string) error {
 			if r == '\t' {
 				key = desktop.KeyTab
 			}
-			if err := session.client.SendKeyboard(keyCode(key), true, false); err != nil {
+			if err := kb.SendKeyboard(keyCode(key), true, false); err != nil {
 				return err
 			}
-			if err := session.client.SendKeyboard(keyCode(key), false, false); err != nil {
+			if err := kb.SendKeyboard(keyCode(key), false, false); err != nil {
+				return err
+			}
+			continue
+		}
+		if code, ok := runeCode(r); ok {
+			if err := session.sendScancodeRune(code); err != nil {
 				return err
 			}
 			continue

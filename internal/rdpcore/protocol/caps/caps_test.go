@@ -171,10 +171,12 @@ func TestEncodePointerFields(t *testing.T) {
 func TestEncodeInputFlags(t *testing.T) {
 	data := EncodeInput()
 	flags := binary.LittleEndian.Uint16(data[4:6])
-	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX: the X1/X2 side buttons are sent
-	// as extended mouse events only after the client advertises them.
-	if flags != 0x0005 {
-		t.Errorf("inputFlags = 0x%04X, want 0x0005 (scancodes and extended mouse)", flags)
+	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX | INPUT_FLAG_UNICODE: keys,
+	// X1/X2 side buttons, and Unicode keyboard events are accepted only after
+	// the client advertises them.
+	want := InputFlagScancodes | InputFlagMouseX | InputFlagUnicode
+	if flags != want {
+		t.Errorf("inputFlags = 0x%04X, want 0x%04X (scancodes, extended mouse, and Unicode)", flags, want)
 	}
 	kbLayout := binary.LittleEndian.Uint32(data[8:12])
 	if kbLayout != 0x409 {
@@ -236,6 +238,16 @@ func TestBuildConfirmCapabilities(t *testing.T) {
 	for _, s := range sets {
 		if !wantTypes[s.Type] {
 			t.Errorf("unexpected capability type 0x%04X", s.Type)
+		}
+		if s.Type == TypeInput {
+			if len(s.Payload) < 2 {
+				t.Fatalf("TypeInput payload too short: %d", len(s.Payload))
+			}
+			flags := binary.LittleEndian.Uint16(s.Payload[0:2])
+			wantFlags := InputFlagScancodes | InputFlagMouseX | InputFlagUnicode
+			if flags != wantFlags {
+				t.Errorf("Confirm Active TypeInput flags = 0x%04X, want 0x%04X", flags, wantFlags)
+			}
 		}
 		delete(wantTypes, s.Type)
 	}
