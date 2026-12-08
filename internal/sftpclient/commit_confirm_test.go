@@ -146,6 +146,7 @@ func TestUploadCommitConfirmedDespiteLostRenameReply(t *testing.T) {
 		return proxy
 	}, nil)
 	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
 
 	content := bytes.Repeat([]byte("gateway-proof\n"), 512)
 	source := filepath.Join(t.TempDir(), "report.csv")
@@ -154,7 +155,13 @@ func TestUploadCommitConfirmedDespiteLostRenameReply(t *testing.T) {
 	}
 
 	id, queued := worker.QueueUpload(source, "report.csv", false, ExistingFail)
-	result := queueResult(t, id, queued, worker)
+	if !queued {
+		t.Fatal("transfer was not queued")
+	}
+	result := resultWithin(t, worker, 10*time.Second)
+	if result.TransferID != id {
+		t.Fatalf("result transfer = %d, want %d", result.TransferID, id)
+	}
 	if result.Err != nil {
 		t.Fatalf("a rename that landed but lost its reply must be confirmed, not failed: %v (lost replies: %d)", result.Err, proxy.lostReplies.Load())
 	}
@@ -190,6 +197,7 @@ func TestUploadCommitFailsWhenRenameNeverRuns(t *testing.T) {
 		return proxy
 	}, nil)
 	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
 
 	content := []byte("payload that must survive an unexecuted rename\n")
 	source := filepath.Join(t.TempDir(), "payload.txt")
@@ -220,6 +228,7 @@ func TestUploadReplaceCommitFailsWhenRenameNeverRuns(t *testing.T) {
 		return proxy
 	}, nil)
 	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
 
 	if err := os.WriteFile(filepath.Join(root, "app.jar"), []byte("old content"), 0o644); err != nil {
 		t.Fatal(err)
@@ -239,4 +248,46 @@ func TestUploadReplaceCommitFailsWhenRenameNeverRuns(t *testing.T) {
 		t.Fatalf("the old file must keep its name and content: %q, %v", got, err)
 	}
 	requireExists(t, filepath.Join(root, remotePartialPath("app.jar", source)), true)
+}
+
+// Replacing an existing file whose posix-rename reply is lost must be
+// confirmed too: the final name holds the new size and the time the partial
+// carried, which the old file cannot have.
+func TestUploadReplaceCommitConfirmedDespiteLostRenameReply(t *testing.T) {
+	var proxy *renameReplyProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newRenameReplyProxy(conn)
+		proxy.loseReply = true
+		return proxy
+	}, nil)
+	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
+
+	if err := os.WriteFile(filepath.Join(root, "app.jar"), []byte("old content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("new build "), 256)
+	source := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(source, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	id, queued := worker.QueueUpload(source, "app.jar", false, ExistingReplace)
+	if !queued {
+		t.Fatal("transfer was not queued")
+	}
+	result := resultWithin(t, worker, 10*time.Second)
+	if result.TransferID != id {
+		t.Fatalf("result transfer = %d, want %d", result.TransferID, id)
+	}
+	if result.Err != nil {
+		t.Fatalf("a replacement that landed but lost its reply must be confirmed: %v (lost replies: %d)", result.Err, proxy.lostReplies.Load())
+	}
+	if proxy.lostReplies.Load() == 0 {
+		t.Fatal("the reply was never actually lost; the test no longer exercises confirmation")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "app.jar")); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("remote file: err=%v len=%d want=%d", err, len(got), len(content))
+	}
+	requireExists(t, filepath.Join(root, remotePartialPath("app.jar", source)), false)
 }
