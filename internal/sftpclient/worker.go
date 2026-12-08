@@ -290,14 +290,15 @@ type RemoteCopyRequest struct {
 }
 
 type request struct {
-	sources    []string
-	listID     uint64
-	data       []byte
-	id         uint64
-	background bool // a listing nobody is waiting on: its Result says so
-	namesOnly  bool // a listing for path completion: names and the directory bit
-	operation  Operation
-	remote     string
+	sources       []string
+	listID        uint64
+	data          []byte
+	id            uint64
+	background    bool // a listing nobody is waiting on: its Result says so
+	startupFolder bool
+	namesOnly     bool // a listing for path completion: names and the directory bit
+	operation     Operation
+	remote        string
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -531,6 +532,11 @@ func (worker *Worker) ListNames(remotePath string) bool {
 
 func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
 	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id})
+}
+
+// ListStartupFolder 优先读取配置的目录，读取失败时回退到服务端工作目录。
+func (worker *Worker) ListStartupFolder(remotePath string, id uint64) bool {
+	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true})
 }
 
 // Prefetch lists a directory ahead of need, for a caller that keeps what it
@@ -1732,6 +1738,8 @@ func (worker *Worker) execute(next request) Result {
 		result.NamesOnly = next.namesOnly
 		if next.namesOnly {
 			result.Path, result.Entries, result.Err = worker.listNames(client, next.remote, generation)
+		} else if next.startupFolder {
+			result.Path, result.Entries, result.Err = worker.listStartupFolder(client, next.remote, generation)
 		} else {
 			result.Path, result.Entries, result.Err = worker.list(client, next.remote, generation)
 		}
@@ -1867,6 +1875,25 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 	worker.client = client
 	worker.mu.Unlock()
 	return client, nil
+}
+
+func (worker *Worker) listStartupFolder(client Remote, directory string, generation uint64) (string, []Entry, error) {
+	suffix, fromHome := StartupHomeSuffix(directory)
+	if fromHome || !path.IsAbs(directory) {
+		cwd, err := client.Getwd()
+		if err != nil {
+			return "", nil, err
+		}
+		if fromHome {
+			directory = suffix
+		}
+		directory = path.Join(cwd, directory)
+	}
+	resolved, entries, err := worker.list(client, directory, generation)
+	if err == nil || worker.canceled(generation) {
+		return resolved, entries, err
+	}
+	return worker.list(client, "", generation)
 }
 
 func (worker *Worker) list(client Remote, remotePath string, generation uint64) (string, []Entry, error) {

@@ -1,0 +1,24 @@
+package sftpclient
+
+import "strings"
+
+// StartupHomeSuffix 识别启动目录开头的主目录标记，返回相对于主目录的路径。
+func StartupHomeSuffix(directory string) (string, bool) {
+	end := strings.IndexAny(directory, `/\`)
+	if end < 0 {
+		end = len(directory)
+	}
+	prefix := directory[:end]
+	windowsVariable := strings.EqualFold(prefix, "%USERPROFILE%") || strings.EqualFold(prefix, "$env:USERPROFILE")
+	if !windowsVariable && prefix != "~" && prefix != "$HOME" && prefix != "${HOME}" {
+		return "", false
+	}
+	if end == len(directory) {
+		return "", true
+	}
+	suffix := directory[end+1:]
+	if windowsVariable || directory[end] == '\\' {
+		suffix = strings.ReplaceAll(suffix, `\`, "/")
+	}
+	return suffix, true
+}

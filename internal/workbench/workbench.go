@@ -1842,6 +1842,14 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if isDialogField(hit) {
 			return state.editor.field(fieldForDialogHit(hit))
 		}
+		if state.editor.showsStartFolders() && state.editor.startFoldersOpen {
+			switch hit {
+			case hitDialogLocalStartFolder:
+				return &state.editor.localStart
+			case hitDialogRemoteStartFolder:
+				return &state.editor.remoteStart
+			}
+		}
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
