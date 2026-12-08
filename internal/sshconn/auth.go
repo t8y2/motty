@@ -26,7 +26,7 @@ var defaultIdentities = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
 // authMethods builds the client's authentication order: keys first, then the
 // account password through keyboard-interactive and password. Prompts for the
 // password block the connection goroutine and show up as Status.
-func (conn *Conn) authMethods(host string, authentication Authentication, capture *fileAuthSnapshot) ([]ssh.AuthMethod, *interactiveAuth) {
+func (conn *Conn) authMethods(host string, authentication Authentication, capture *fileAuthCapture) ([]ssh.AuthMethod, *interactiveAuth) {
 	methods := authentication.Methods
 	if methods == 0 {
 		methods = AuthAll
@@ -41,10 +41,10 @@ func (conn *Conn) authMethods(host string, authentication Authentication, captur
 	if methods&AuthPublicKey != 0 {
 		auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 			signers, err := conn.publicKeySigners(authentication)
-			if err == nil {
-				capture.recordSigners(signers)
+			if err != nil {
+				return nil, err
 			}
-			return signers, err
+			return wrapTrackedSigners(signers, capture), nil
 		}))
 		priorMethods = append(priorMethods, "publickey")
 	}
@@ -54,9 +54,9 @@ func (conn *Conn) authMethods(host string, authentication Authentication, captur
 	}
 	if methods&AuthPassword != 0 {
 		auth = append(auth, ssh.RetryableAuthMethod(ssh.PasswordCallback(func() (string, error) {
-			pw, err := conn.passwordPrompt()
+			pw, reusable, err := conn.passwordPrompt()
 			if err == nil {
-				capture.recordPassword(pw)
+				capture.recordPassword(pw, reusable)
 			}
 			return pw, err
 		}), maxPasswordAttempts))
@@ -356,11 +356,11 @@ func (conn *Conn) method(name string) {
 }
 
 // passwordPrompt asks the user for the account password.
-func (conn *Conn) passwordPrompt() (string, error) {
+func (conn *Conn) passwordPrompt() (string, bool, error) {
 	conn.method("password")
 	attempt, err := conn.nextAttempt()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	return conn.askPassword(attempt, conn.nextExchange(), "")
 }
@@ -390,7 +390,7 @@ const (
 // SSH_MSG_USERAUTH_FAILURE advance Attempt up to maxPasswordAttempts.
 type interactiveAuth struct {
 	conn           *Conn
-	capture        *fileAuthSnapshot
+	capture        *fileAuthCapture
 	priorMethods   []string
 	asked          bool
 	reopen         bool
@@ -533,12 +533,12 @@ func (a *interactiveAuth) challenge(name, instruction string, questions []string
 	a.notices = nil
 	a.noticeCount = 0
 	a.noticeBytes = 0
-	answers, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.questionRounds, a.exchange, prompts)
+	answers, reusable, err := a.conn.askQuestions(PhasePasswordPrompt, a.attempt, a.questionRounds, a.exchange, prompts)
 	if err != nil {
 		a.abortErr = err
 		return nil, err
 	}
-	a.capture.recordInteractive(a.questionRounds, questions, echo, answers)
+	a.capture.recordInteractive(a.questionRounds, questions, echo, answers, reusable)
 	return answers, nil
 }
 
@@ -637,7 +637,7 @@ func (conn *Conn) resetAttempts() {
 
 // askQuestions publishes one prompt round and blocks until the UI answers it
 // or the connection closes.
-func (conn *Conn) askQuestions(phase Phase, attempt, round, exchange int, questions []Question) ([]string, error) {
+func (conn *Conn) askQuestions(phase Phase, attempt, round, exchange int, questions []Question) ([]string, bool, error) {
 	response, err := conn.ask(phase, func(status *Status) {
 		status.Attempt = attempt
 		status.Round = round
@@ -645,25 +645,25 @@ func (conn *Conn) askQuestions(phase Phase, attempt, round, exchange int, questi
 		status.Questions = questions
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !response.accept {
-		return nil, ErrCanceled
+		return nil, false, ErrCanceled
 	}
 	if len(response.answers) != len(questions) {
-		return nil, fmt.Errorf("sshconn: %d answers for %d questions", len(response.answers), len(questions))
+		return nil, false, fmt.Errorf("sshconn: %d answers for %d questions", len(response.answers), len(questions))
 	}
 	conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
-	return response.answers, nil
+	return response.answers, response.reusable, nil
 }
 
 // askPassword asks the plain password method's one secret question.
-func (conn *Conn) askPassword(attempt, exchange int, question string) (string, error) {
-	answers, err := conn.askQuestions(PhasePasswordPrompt, attempt, 1, exchange, []Question{{Text: question, Secret: true}})
+func (conn *Conn) askPassword(attempt, exchange int, question string) (string, bool, error) {
+	answers, reusable, err := conn.askQuestions(PhasePasswordPrompt, attempt, 1, exchange, []Question{{Text: question, Secret: true}})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return answers[0], nil
+	return answers[0], reusable, nil
 }
 
 // loadIdentities reads configured private keys and offers encrypted ones as

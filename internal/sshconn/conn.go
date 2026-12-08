@@ -503,8 +503,9 @@ type prompt struct {
 }
 
 type reply struct {
-	accept bool
-	save   bool
+	accept   bool
+	save     bool
+	reusable bool
 	// answers are the replies to Questions, in order; a key passphrase is one.
 	answers []string
 }
@@ -683,9 +684,20 @@ func (conn *Conn) SubmitAnswers(answers []string) {
 	conn.answer(PhasePasswordPrompt, reply{accept: true, answers: append([]string(nil), answers...)})
 }
 
-// SubmitPassword answers a password prompt, which is one question.
+// SubmitPassword answers a password prompt, which is one question. Callers
+// that supply an interactive or potentially one-time credential (such as an OTP
+// or password+TOTP) use this method; it is never replayed on auxiliary
+// transports.
 func (conn *Conn) SubmitPassword(password string) {
 	conn.SubmitAnswers([]string{password})
+}
+
+// SubmitReusablePassword answers a password prompt with a static credential
+// known to be reusable (for example, a saved vault password without any OTP
+// combined), allowing FileClient to open a dedicated auxiliary file transport
+// without prompting again.
+func (conn *Conn) SubmitReusablePassword(password string) {
+	conn.answer(PhasePasswordPrompt, reply{accept: true, reusable: true, answers: []string{password}})
 }
 
 // SubmitKeyPassphrase answers an encrypted private-key prompt.
@@ -1063,9 +1075,9 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
 	isTarget := endpoint.normalized() == target
-	var capture *fileAuthSnapshot
+	var capture *fileAuthCapture
 	if isTarget {
-		capture = &fileAuthSnapshot{}
+		capture = &fileAuthCapture{}
 	}
 	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
 	clientConfig := &ssh.ClientConfig{
@@ -1113,8 +1125,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	}
 	if capture != nil {
 		conn.mu.Lock()
-		capture.method = conn.lastMethod
-		conn.fileAuth = *capture
+		conn.fileAuth = capture.finish(conn.lastMethod)
 		conn.mu.Unlock()
 	}
 	if negotiated, ok := negotiatedFrom(sshConn); ok {

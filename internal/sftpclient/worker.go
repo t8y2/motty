@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/vivaui/viva/leaks"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -1849,6 +1850,38 @@ func (worker *Worker) execute(next request) Result {
 	default:
 		result.Err = fmt.Errorf("sftp: unknown operation %d", next.operation)
 	}
+	if result.Err != nil && !worker.canceled(generation) && isDeadRemote(client, result.Err) {
+		worker.dropClient(client)
+		if next.operation == OperationList {
+			// An auxiliary file transport may have disconnected while the
+			// terminal remained alive. Re-open once so an open file panel or
+			// window recovers transparently on browse/refresh.
+			if fresh, reopenErr := worker.remote(generation); reopenErr == nil {
+				result.Err = nil
+				result.LinksPending = false
+				result.links = nil
+				if next.namesOnly {
+					result.Path, result.Entries, result.Err = worker.listNames(fresh, next.remote, generation)
+				} else {
+					result.Path, result.Entries, result.Err = worker.list(fresh, next.remote, generation)
+				}
+				result.Approximate = IsApproximate(fresh)
+				if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
+					if _, ok := fresh.(remoteLinks); ok {
+						result.LinksPending = true
+						result.links = &linkJob{
+							listID: next.listID,
+							client: fresh, directory: result.Path, entries: slices.Clone(result.Entries),
+							generation: generation, background: next.background, approximate: result.Approximate,
+						}
+					}
+				}
+				if result.Err != nil && isDeadRemote(fresh, result.Err) {
+					worker.dropClient(fresh)
+				}
+			}
+		}
+	}
 	if worker.canceled(generation) {
 		// A finalization timeout invalidates the subsystem itself; that must not
 		// turn the reason the user saw into a user cancellation. An explicit
@@ -1860,12 +1893,45 @@ func (worker *Worker) execute(next request) Result {
 	return result
 }
 
+func isDeadRemote(client Remote, err error) bool {
+	if !IsAlive(client) {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, net.ErrClosed) ||
+		strings.Contains(err.Error(), "failed to send packet:")
+}
+
+func (worker *Worker) dropClient(stale Remote) {
+	if stale == nil {
+		return
+	}
+	worker.mu.Lock()
+	matched := worker.client == stale
+	if matched {
+		worker.client = nil
+	}
+	worker.mu.Unlock()
+	if matched {
+		_ = stale.Close()
+	}
+}
+
 func (worker *Worker) remote(generation uint64) (Remote, error) {
 	worker.mu.Lock()
 	client := worker.client
 	worker.mu.Unlock()
 	if client != nil {
-		return client, nil
+		if IsAlive(client) {
+			return client, nil
+		}
+		worker.dropClient(client)
 	}
 	client, err := worker.open()
 	if err != nil {

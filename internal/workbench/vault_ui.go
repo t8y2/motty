@@ -252,7 +252,11 @@ func (state *State) autofill(session *Session) autofillResult {
 		if !ok {
 			return autofillNone
 		}
-		session.conn.SubmitPassword(password)
+		if totpName == "" && !isCombinedOTPQuestion(session.questions) {
+			submitReusablePassword(session.conn, password)
+		} else {
+			session.conn.SubmitPassword(password)
+		}
 		session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
 		if isCombinedOTPQuestion(session.questions) {
 			session.recordOTPSent()

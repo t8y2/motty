@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -17,15 +19,17 @@ import (
 // transport before falling back to the primary SSH connection.
 const fileDialTimeout = 10 * time.Second
 
-// fileAuthSnapshot holds the verified host key and non-interactive credentials
-// captured during the target endpoint's primary handshake, so FileClient can
-// open a separate auxiliary TCP/SSH transport for bulk file transfers without
-// prompting the user or trusting a different host key.
+// fileAuthSnapshot holds the verified host key and reusable non-interactive
+// credentials captured during the target endpoint's primary handshake, so
+// FileClient can open a separate auxiliary TCP/SSH transport for bulk file
+// transfers without prompting the user, replaying one-time credentials, or
+// trusting a different host key.
 type fileAuthSnapshot struct {
 	method         string
 	hostKey        []byte
 	hostKeyType    string
-	signers        []ssh.Signer
+	signedSigner   ssh.Signer
+	signedIsSK     bool
 	password       string
 	hasPassword    bool
 	kbdQuestion    string
@@ -34,64 +38,176 @@ type fileAuthSnapshot struct {
 	partialSuccess bool
 }
 
-func (a *fileAuthSnapshot) recordHostKey(key ssh.PublicKey) {
-	if a == nil || key == nil {
-		return
-	}
-	a.hostKey = append([]byte(nil), key.Marshal()...)
-	a.hostKeyType = key.Type()
+// fileAuthCapture synchronizes updates to a fileAuthSnapshot while the target
+// handshake runs. Once the handshake completes, its immutable snapshot is
+// stored on Conn.fileAuth.
+type fileAuthCapture struct {
+	mu       sync.Mutex
+	snapshot fileAuthSnapshot
 }
 
-func (a *fileAuthSnapshot) recordSigners(signers []ssh.Signer) {
-	if a == nil {
+func (c *fileAuthCapture) finish(method string) fileAuthSnapshot {
+	if c == nil {
+		return fileAuthSnapshot{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	snap := c.snapshot
+	snap.method = method
+	snap.hostKey = append([]byte(nil), snap.hostKey...)
+	return snap
+}
+
+func (c *fileAuthCapture) recordHostKey(key ssh.PublicKey) {
+	if c == nil || key == nil {
 		return
 	}
-	var reusable []ssh.Signer
-	for _, s := range signers {
+	c.mu.Lock()
+	c.snapshot.hostKey = append([]byte(nil), key.Marshal()...)
+	c.snapshot.hostKeyType = key.Type()
+	c.mu.Unlock()
+}
+
+func isSecurityKeySigner(signer ssh.Signer) bool {
+	if signer == nil {
+		return false
+	}
+	if _, isPendingSK := signer.(*pendingSecurityKeySigner); isPendingSK {
+		return true
+	}
+	return keyidentity.IsSecurityKey(signer.PublicKey())
+}
+
+func (c *fileAuthCapture) recordSignedSigner(signer ssh.Signer) {
+	if c == nil || signer == nil {
+		return
+	}
+	c.mu.Lock()
+	c.snapshot.signedSigner = signer
+	c.snapshot.signedIsSK = isSecurityKeySigner(signer)
+	c.mu.Unlock()
+}
+
+func (c *fileAuthCapture) recordPassword(password string, reusable bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if reusable {
+		c.snapshot.password = password
+		c.snapshot.hasPassword = true
+	} else {
+		c.snapshot.password = ""
+		c.snapshot.hasPassword = false
+	}
+	c.mu.Unlock()
+}
+
+func (c *fileAuthCapture) recordInteractive(round int, questions []string, echo []bool, answers []string, reusable bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if reusable && round == 1 && len(questions) == 1 && len(echo) == 1 && len(answers) == 1 && !echo[0] {
+		c.snapshot.kbdQuestion = questions[0]
+		c.snapshot.kbdAnswer = answers[0]
+		c.snapshot.hasKbdAnswer = true
+	} else {
+		// One-time, user-typed, multi-round, or multi-question interactive
+		// answers must never be replayed automatically.
+		c.snapshot.kbdQuestion = ""
+		c.snapshot.kbdAnswer = ""
+		c.snapshot.hasKbdAnswer = false
+	}
+	c.mu.Unlock()
+}
+
+func (c *fileAuthCapture) markPartialSuccess() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.snapshot.partialSuccess = true
+	c.mu.Unlock()
+}
+
+// wrapTrackedSigners wraps each candidate signer so only the exact signer that
+// actually signs and succeeds during target authentication is captured for
+// FileClient replay. Unwrapped signers are preserved if capture is nil.
+func wrapTrackedSigners(signers []ssh.Signer, capture *fileAuthCapture) []ssh.Signer {
+	if capture == nil || len(signers) == 0 {
+		return signers
+	}
+	wrapped := make([]ssh.Signer, len(signers))
+	for i, s := range signers {
 		if s == nil {
 			continue
 		}
-		if _, isPendingSK := s.(*pendingSecurityKeySigner); isPendingSK {
-			continue
+		switch typed := s.(type) {
+		case ssh.MultiAlgorithmSigner:
+			wrapped[i] = &trackedMultiAlgorithmSigner{MultiAlgorithmSigner: typed, capture: capture}
+		case ssh.AlgorithmSigner:
+			wrapped[i] = &trackedAlgorithmSigner{AlgorithmSigner: typed, capture: capture}
+		default:
+			wrapped[i] = &trackedSigner{Signer: s, capture: capture}
 		}
-		if keyidentity.IsSecurityKey(s.PublicKey()) {
-			continue
-		}
-		reusable = append(reusable, s)
 	}
-	a.signers = reusable
+	return wrapped
 }
 
-func (a *fileAuthSnapshot) recordPassword(password string) {
-	if a == nil {
-		return
-	}
-	a.password = password
-	a.hasPassword = true
+type trackedSigner struct {
+	ssh.Signer
+	capture *fileAuthCapture
 }
 
-func (a *fileAuthSnapshot) recordInteractive(round int, questions []string, echo []bool, answers []string) {
-	if a == nil {
-		return
+func (s *trackedSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	sig, err := s.Signer.Sign(rand, data)
+	if err == nil {
+		s.capture.recordSignedSigner(s.Signer)
 	}
-	if round == 1 && len(questions) == 1 && len(echo) == 1 && len(answers) == 1 && !echo[0] {
-		a.kbdQuestion = questions[0]
-		a.kbdAnswer = answers[0]
-		a.hasKbdAnswer = true
-		return
-	}
-	// Multi-round or multi-question interactive auth (OTP/2FA, menus, password
-	// change) must never be replayed automatically.
-	a.kbdQuestion = ""
-	a.kbdAnswer = ""
-	a.hasKbdAnswer = false
+	return sig, err
 }
 
-func (a *fileAuthSnapshot) markPartialSuccess() {
-	if a == nil {
-		return
+type trackedAlgorithmSigner struct {
+	ssh.AlgorithmSigner
+	capture *fileAuthCapture
+}
+
+func (s *trackedAlgorithmSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	sig, err := s.AlgorithmSigner.Sign(rand, data)
+	if err == nil {
+		s.capture.recordSignedSigner(s.AlgorithmSigner)
 	}
-	a.partialSuccess = true
+	return sig, err
+}
+
+func (s *trackedAlgorithmSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
+	sig, err := s.AlgorithmSigner.SignWithAlgorithm(rand, data, algorithm)
+	if err == nil {
+		s.capture.recordSignedSigner(s.AlgorithmSigner)
+	}
+	return sig, err
+}
+
+type trackedMultiAlgorithmSigner struct {
+	ssh.MultiAlgorithmSigner
+	capture *fileAuthCapture
+}
+
+func (s *trackedMultiAlgorithmSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	sig, err := s.MultiAlgorithmSigner.Sign(rand, data)
+	if err == nil {
+		s.capture.recordSignedSigner(s.MultiAlgorithmSigner)
+	}
+	return sig, err
+}
+
+func (s *trackedMultiAlgorithmSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
+	sig, err := s.MultiAlgorithmSigner.SignWithAlgorithm(rand, data, algorithm)
+	if err == nil {
+		s.capture.recordSignedSigner(s.MultiAlgorithmSigner)
+	}
+	return sig, err
 }
 
 func (a fileAuthSnapshot) canReplay() bool {
@@ -100,7 +216,7 @@ func (a fileAuthSnapshot) canReplay() bool {
 	}
 	switch a.method {
 	case "publickey":
-		return len(a.signers) > 0
+		return a.signedSigner != nil && !a.signedIsSK
 	case "password":
 		return a.hasPassword
 	case "keyboard-interactive":
@@ -113,8 +229,8 @@ func (a fileAuthSnapshot) canReplay() bool {
 func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 	switch a.method {
 	case "publickey":
-		if len(a.signers) > 0 {
-			return []ssh.AuthMethod{ssh.PublicKeys(a.signers...)}
+		if a.signedSigner != nil && !a.signedIsSK {
+			return []ssh.AuthMethod{ssh.PublicKeys(a.signedSigner)}
 		}
 	case "keyboard-interactive":
 		if a.hasKbdAnswer {
@@ -150,9 +266,10 @@ func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 // opens a dedicated auxiliary SSH transport to the same target so bulk file
 // uploads do not saturate the shell's TCP send buffer and delay keystroke echo.
 //
-// If a dedicated transport cannot be opened silently (for example, because the
-// server requires multi-factor/OTP auth, uses a hardware security key, or
-// refuses a second connection), FileClient falls back cleanly to SessionClient.
+// If a dedicated transport cannot be opened silently with reusable credentials
+// (for example, because the server requires multi-factor/OTP auth, used a
+// non-reusable password or hardware security key, or refuses a second
+// connection), FileClient falls back cleanly to SessionClient.
 func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 	primary, err := conn.SessionClient(ctx)
 	if err != nil {
@@ -197,6 +314,26 @@ func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 		owner.fileMu.Unlock()
 	}()
 	return client, nil
+}
+
+// InvalidateFileClient drops stale if it is currently cached as this
+// connection's dedicated auxiliary file client, closes it, and reports whether
+// it was invalidated. It never touches the primary SSH connection.
+func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
+	if stale == nil {
+		return false
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	matched := owner.fileClient == stale
+	if matched {
+		owner.fileClient = nil
+	}
+	owner.fileMu.Unlock()
+	if matched {
+		_ = stale.Close()
+	}
+	return matched
 }
 
 func (conn *Conn) wantsDedicatedFileClient() bool {

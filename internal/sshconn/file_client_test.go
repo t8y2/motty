@@ -134,6 +134,7 @@ type fileTestServerOpts struct {
 	root           string
 	password       string
 	authorizedKey  ssh.PublicKey
+	onPublicKey    func(connNum int32, key ssh.PublicKey)
 	kbdInteractive func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 	maxConns       int
 	swapHostKeyOn2 bool
@@ -196,6 +197,9 @@ func startFileTestServer(t *testing.T, opts fileTestServerOpts) *fileTestServer 
 		if opts.authorizedKey != nil {
 			want := opts.authorizedKey.Marshal()
 			cfg.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+				if opts.onPublicKey != nil {
+					opts.onPublicKey(connNum, key)
+				}
 				if bytes.Equal(key.Marshal(), want) {
 					return nil, nil
 				}
@@ -348,7 +352,7 @@ func TestFileClientKeepsShellResponsiveDuringSFTPUpload(t *testing.T) {
 	})
 	defer conn.Cancel()
 
-	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("secret") })
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
 
 	outWake := make(chan struct{}, 16)
 	shell, err := conn.OpenShell(sshconn.ShellConfig{
@@ -460,7 +464,7 @@ func TestFileClientReusesDedicatedTransportAndRedialsAfterDrop(t *testing.T) {
 		NoProbes:       true,
 	})
 	defer conn.Cancel()
-	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("secret") })
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
 
 	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
 	if err != nil {
@@ -543,7 +547,7 @@ func TestFileClientSkipsDedicatedDialWithoutShell(t *testing.T) {
 		NoProbes:       true,
 	})
 	defer conn.Cancel()
-	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("secret") })
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
 
 	primary, err := conn.SessionClient(context.Background())
 	if err != nil {
@@ -573,7 +577,7 @@ func TestFileClientFallsBackWhenSecondConnectionRejected(t *testing.T) {
 		NoProbes:       true,
 	})
 	defer conn.Cancel()
-	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("secret") })
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
 
 	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
 	if err != nil {
@@ -618,7 +622,7 @@ func TestFileClientRejectsMismatchedHostKeyAndFallsBack(t *testing.T) {
 		NoProbes:       true,
 	})
 	defer conn.Cancel()
-	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("secret") })
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
 
 	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
 	if err != nil {
@@ -640,18 +644,35 @@ func TestFileClientRejectsMismatchedHostKeyAndFallsBack(t *testing.T) {
 }
 
 func TestFileClientAuthModes(t *testing.T) {
-	t.Run("publickey", func(t *testing.T) {
-		signer, pemBytes := newTestEd25519Signer(t)
-		keyPath := filepath.Join(t.TempDir(), "id_ed25519")
-		if err := os.WriteFile(keyPath, pemBytes, 0o600); err != nil {
+	t.Run("publickey_replays_only_successful_signer", func(t *testing.T) {
+		rejectedSigner, rejectedPEM := newTestEd25519Signer(t)
+		acceptedSigner, acceptedPEM := newTestEd25519Signer(t)
+		dir := t.TempDir()
+		rejectedPath := filepath.Join(dir, "id_rejected")
+		acceptedPath := filepath.Join(dir, "id_accepted")
+		if err := os.WriteFile(rejectedPath, rejectedPEM, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		srv := startFileTestServer(t, fileTestServerOpts{authorizedKey: signer.PublicKey()})
+		if err := os.WriteFile(acceptedPath, acceptedPEM, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var conn2Offered [][]byte
+		srv := startFileTestServer(t, fileTestServerOpts{
+			authorizedKey: acceptedSigner.PublicKey(),
+			onPublicKey: func(connNum int32, key ssh.PublicKey) {
+				if connNum >= 2 {
+					mu.Lock()
+					conn2Offered = append(conn2Offered, key.Marshal())
+					mu.Unlock()
+				}
+			},
+		})
 		conn := sshconn.Dial(sshconn.Config{
 			Host:           srv.host,
 			Port:           srv.port,
 			User:           "tester",
-			IdentityFiles:  []string{keyPath},
+			IdentityFiles:  []string{rejectedPath, acceptedPath},
 			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
 			PrimaryShell:   true,
 			NoProbes:       true,
@@ -673,9 +694,88 @@ func TestFileClientAuthModes(t *testing.T) {
 		if fc == primary {
 			t.Fatal("FileClient did not open dedicated connection with publickey auth")
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(conn2Offered) != 1 || !bytes.Equal(conn2Offered[0], acceptedSigner.PublicKey().Marshal()) {
+			t.Fatalf("auxiliary connection offered %d keys (want only accepted key; rejected=%v)", len(conn2Offered), len(conn2Offered) > 0 && bytes.Equal(conn2Offered[0], rejectedSigner.PublicKey().Marshal()))
+		}
 	})
 
-	t.Run("single_prompt_keyboard_interactive", func(t *testing.T) {
+	t.Run("non_reusable_password_does_not_replay", func(t *testing.T) {
+		srv := startFileTestServer(t, fileTestServerOpts{password: "pw+otp123456"})
+		conn := sshconn.Dial(sshconn.Config{
+			Host:           srv.host,
+			Port:           srv.port,
+			User:           "tester",
+			IdentityFiles:  []string{},
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+			PrimaryShell:   true,
+			NoProbes:       true,
+		})
+		defer conn.Cancel()
+		waitConnected(t, conn, func(sshconn.Status) { conn.SubmitPassword("pw+otp123456") })
+
+		shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+		if err != nil {
+			t.Fatalf("OpenShell: %v", err)
+		}
+		defer shell.Close()
+
+		primary, _ := conn.SessionClient(context.Background())
+		fc, err := conn.FileClient(context.Background())
+		if err != nil {
+			t.Fatalf("FileClient: %v", err)
+		}
+		if fc != primary {
+			t.Fatal("FileClient must not replay a non-reusable password (could contain OTP)")
+		}
+		if got := srv.accepted.Load(); got != 1 {
+			t.Fatalf("server accepted %d connections for non-reusable password, want 1", got)
+		}
+	})
+
+	t.Run("non_reusable_keyboard_interactive_does_not_replay", func(t *testing.T) {
+		srv := startFileTestServer(t, fileTestServerOpts{
+			kbdInteractive: func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				answers, err := challenge("", "", []string{"Verification code: "}, []bool{false})
+				if err != nil || len(answers) != 1 || answers[0] != "654321" {
+					return nil, os.ErrPermission
+				}
+				return nil, nil
+			},
+		})
+		conn := sshconn.Dial(sshconn.Config{
+			Host:           srv.host,
+			Port:           srv.port,
+			User:           "tester",
+			IdentityFiles:  []string{},
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+			PrimaryShell:   true,
+			NoProbes:       true,
+		})
+		defer conn.Cancel()
+		waitConnected(t, conn, func(sshconn.Status) { conn.SubmitAnswers([]string{"654321"}) })
+
+		shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+		if err != nil {
+			t.Fatalf("OpenShell: %v", err)
+		}
+		defer shell.Close()
+
+		primary, _ := conn.SessionClient(context.Background())
+		fc, err := conn.FileClient(context.Background())
+		if err != nil {
+			t.Fatalf("FileClient: %v", err)
+		}
+		if fc != primary {
+			t.Fatal("FileClient must not replay an interactive/one-time keyboard-interactive answer")
+		}
+		if got := srv.accepted.Load(); got != 1 {
+			t.Fatalf("server accepted %d connections for one-time keyboard-interactive, want 1", got)
+		}
+	})
+
+	t.Run("reusable_single_prompt_keyboard_interactive", func(t *testing.T) {
 		srv := startFileTestServer(t, fileTestServerOpts{
 			kbdInteractive: func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 				answers, err := challenge("", "", []string{"Password: "}, []bool{false})
@@ -695,7 +795,7 @@ func TestFileClientAuthModes(t *testing.T) {
 			NoProbes:       true,
 		})
 		defer conn.Cancel()
-		waitConnected(t, conn, func(sshconn.Status) { conn.SubmitAnswers([]string{"secret"}) })
+		waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
 
 		shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
 		if err != nil {
@@ -709,7 +809,7 @@ func TestFileClientAuthModes(t *testing.T) {
 			t.Fatalf("FileClient: %v", err)
 		}
 		if fc == primary {
-			t.Fatal("FileClient did not open dedicated connection with single-prompt keyboard-interactive auth")
+			t.Fatal("FileClient did not open dedicated connection with reusable single-prompt keyboard-interactive auth")
 		}
 	})
 
@@ -765,3 +865,135 @@ func TestFileClientAuthModes(t *testing.T) {
 	})
 }
 
+
+func TestFileClientRecoversOpenWorkerAndSharedPoolAfterDrop(t *testing.T) {
+	remoteDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(remoteDir, "hello.txt"), []byte("world"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := startFileTestServer(t, fileTestServerOpts{root: remoteDir, password: "secret"})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
+
+	outWake := make(chan struct{}, 16)
+	shell, err := conn.OpenShell(sshconn.ShellConfig{
+		Cols: 80, Rows: 24,
+		Notify: func() {
+			select {
+			case outWake <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	// Exact same open path as realConn.OpenSFTP: FileClient + InvalidateFileClient retry.
+	openSFTP := func() (sftpclient.Remote, error) {
+		client, err := conn.FileClient(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		remote, err := sftpclient.Open(client)
+		if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.InvalidateFileClient(client) {
+			if fresh, ferr := conn.FileClient(context.Background()); ferr == nil {
+				return sftpclient.Open(fresh)
+			}
+		}
+		return remote, err
+	}
+
+	worker := sftpclient.NewWorker(openSFTP, nil)
+	defer worker.Close()
+
+	shared := sftpclient.NewShared(openSFTP)
+	defer shared.Close()
+
+	// Initial list on the open file window worker + initial lease on the shared document pool.
+	if !worker.List("") {
+		t.Fatal("initial List rejected")
+	}
+	select {
+	case res := <-worker.Results():
+		if res.Err != nil {
+			t.Fatalf("initial List failed: %v", res.Err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].Name != "hello.txt" {
+			t.Fatalf("initial List entries = %+v, want [hello.txt]", res.Entries)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial List timed out")
+	}
+
+	staleLease, err := shared.Acquire()
+	if err != nil {
+		t.Fatalf("initial shared.Acquire: %v", err)
+	}
+	if _, err := staleLease.Getwd(); err != nil {
+		t.Fatalf("initial shared lease Getwd: %v", err)
+	}
+
+	// Kill the dedicated auxiliary file transport while the terminal stays connected.
+	firstFileClient, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient before drop: %v", err)
+	}
+	_ = firstFileClient.Close()
+
+	// The already-open worker must recover transparently on the next List.
+	if !worker.List("") {
+		t.Fatal("recovery List rejected")
+	}
+	select {
+	case res := <-worker.Results():
+		if res.Err != nil {
+			t.Fatalf("recovery List after auxiliary drop failed: %v", res.Err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].Name != "hello.txt" {
+			t.Fatalf("recovery List entries = %+v, want [hello.txt]", res.Entries)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery List timed out")
+	}
+
+	// The already-open shared pool must evict the dead subsystem and serve a fresh lease,
+	// and closing the stale lease afterwards must not close the new subsystem.
+	freshLease, err := shared.Acquire()
+	if err != nil {
+		t.Fatalf("recovery shared.Acquire: %v", err)
+	}
+	defer freshLease.Close()
+	_ = staleLease.Close()
+	if _, err := freshLease.Getwd(); err != nil {
+		t.Fatalf("fresh shared lease broken after stale lease close: %v", err)
+	}
+
+	// Primary terminal shell must still be alive and echoing.
+	if !shell.Write([]byte{'z'}) {
+		t.Fatal("shell.Write returned false after auxiliary drop")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var buf []byte
+	for time.Now().Before(deadline) {
+		buf = shell.Drain(buf[:0])
+		if bytes.Contains(buf, []byte{'z'}) {
+			return
+		}
+		select {
+		case <-outWake:
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	t.Fatal("terminal shell did not echo after auxiliary file transport drop")
+}

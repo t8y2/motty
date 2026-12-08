@@ -7,10 +7,31 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
+
+// TransportLiveness is optionally implemented by a Remote whose underlying
+// transport can end independently of the caller's session (for example, an
+// auxiliary SSH connection). Once Alive reports false, Worker and Shared
+// discard the stale subsystem and open a fresh one on the next request.
+type TransportLiveness interface {
+	Alive() bool
+}
+
+// IsAlive reports whether r's underlying transport is still usable. Remotes
+// that do not implement TransportLiveness are treated as alive.
+func IsAlive(r Remote) bool {
+	if r == nil {
+		return false
+	}
+	if live, ok := r.(TransportLiveness); ok {
+		return live.Alive()
+	}
+	return true
+}
 
 // Remote is the SFTP operations the transfer worker uses. It is intentionally
 // defined at the point of use so tests can provide a deterministic server.
@@ -46,15 +67,26 @@ type transferRemote interface {
 
 type remote struct {
 	*sftp.Client
+	// dead is flipped to true once the SFTP subsystem's Wait returns, so
+	// Worker and Shared can detect a dropped auxiliary transport without
+	// leaving an open file panel stuck on a dead client.
+	dead *atomic.Bool
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
-	shared *Shared
+	shared     *Shared
+	generation uint64
+}
+
+// Alive reports whether this SFTP subsystem is still open.
+func (client remote) Alive() bool {
+	return client.dead == nil || !client.dead.Load()
 }
 
 // Share returns a copy of this remote that releases pool instead of closing the
 // subsystem when it is closed.
 func (client remote) Share(pool *Shared) Remote {
 	client.shared = pool
+	client.generation = pool.generation
 	return client
 }
 
@@ -62,7 +94,7 @@ func (client remote) Share(pool *Shared) Remote {
 // it opened for itself.
 func (client remote) Close() error {
 	if client.shared != nil {
-		return client.shared.Release()
+		return client.shared.releaseGeneration(client.generation)
 	}
 	return client.Client.Close()
 }
@@ -95,7 +127,12 @@ func Open(client *ssh.Client) (Remote, error) {
 		}
 		return nil, fmt.Errorf("sftp: start subsystem: %w", err)
 	}
-	return remote{Client: opened}, nil
+	dead := &atomic.Bool{}
+	go func() {
+		_ = opened.Wait()
+		dead.Store(true)
+	}()
+	return remote{Client: opened, dead: dead}, nil
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {
