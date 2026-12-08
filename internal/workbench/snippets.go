@@ -34,6 +34,9 @@ type snippet struct {
 	// Shortcut sends the snippet from the terminal; the zero chord is none. It is
 	// kept on this device only: the modifier that is free differs by platform.
 	Shortcut keymap.Chord
+	// Icon is the glyph the page lists the snippet with; the zero value is the
+	// automatic command glyph every snippet had before icons could be chosen.
+	Icon snippetIcon
 
 	// cells is what the page's table shows of it, made by refreshSnippets.
 	cells [4]string
@@ -118,10 +121,13 @@ type snippetsUI struct {
 	list []snippet
 
 	// The page's group state: the groups there are, how many snippets each
-	// names, and the list indices visible under the active filter/search.
+	// names, the list indices visible under the active filter/search, and the
+	// color each group is painted with (keyed by lowercased path; every group
+	// has one, assigned when the group first appears).
 	customGroups []string
 	groups       []string
 	groupCounts  map[string]int
+	groupColors  map[string]string
 	hasUngrouped bool
 	visible      []int
 	filter       snippetFilter
@@ -226,6 +232,9 @@ type snippetInlineEditor struct {
 	commandArea    dialogArea
 	groupPicker    components.SingleSelectState
 	groupSlot      ui.Box
+	iconChoice     snippetIcon
+	iconForm       ui.FormFieldState
+	iconIcons      []gfx.Icon
 	capturing      bool
 	error          string
 	errorSelection ui.TextSelectionState // what the user selected of error, to copy it

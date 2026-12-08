@@ -361,13 +361,19 @@ type savedSnippet struct {
 	Run     bool   `json:"run,omitempty"`
 	Lines   bool   `json:"lines,omitempty"`
 	Group   string `json:"group,omitempty"`
+	Icon    string `json:"icon,omitempty"`
 	Order   int    `json:"order,omitempty"`
 }
 
-// savedSnippetGroup is an explicit snippet folder kept even while it has no
-// snippets, so empty folders travel across devices with the snippets category.
+// savedSnippetGroup is a snippet folder with what the snippets naming it cannot
+// carry: its color, and whether the user made it, so an empty folder travels
+// across devices with the snippets category. Color is set for every group, so a
+// group the user did not make still has a record; Explicit is absent in a file
+// written before colors existed, where every record was a folder the user made.
 type savedSnippetGroup struct {
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	Color    string `json:"color,omitempty"`
+	Explicit *bool  `json:"explicit,omitempty"`
 }
 
 // savedSnippetKey is the shortcut of the snippet of that name. It lives apart
@@ -826,15 +832,18 @@ func (state *State) snapshot() savedState {
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
-		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: index})
+		saved.Snippets = append(saved.Snippets, savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: index})
 		if entry.Shortcut.Valid() {
 			saved.SnippetShortcuts = append(saved.SnippetShortcuts, savedSnippetKey{
 				Name: entry.Name, Key: entry.Shortcut.Name(), Modifiers: uint8(entry.Shortcut.Modifiers),
 			})
 		}
 	}
-	for _, group := range state.snippets.customGroups {
-		saved.SnippetGroups = append(saved.SnippetGroups, savedSnippetGroup{Name: group})
+	for _, group := range state.snippets.groups {
+		explicit := slices.ContainsFunc(state.snippets.customGroups, func(custom string) bool { return sameSnippetGroup(custom, group) })
+		saved.SnippetGroups = append(saved.SnippetGroups, savedSnippetGroup{
+			Name: group, Color: state.snippets.groupColor(group), Explicit: &explicit,
+		})
 	}
 	saved.CommandsShown = state.commands.shown
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide

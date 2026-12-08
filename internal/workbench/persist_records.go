@@ -96,7 +96,10 @@ import (
 // unknown setting IDs, so promoting them from local state needs no new epoch.
 // Version 30 permits command proxy profiles. Older builds discard the profile
 // and would connect a host referencing it directly.
-const configFormat = 30
+// Version 31 preserves a snippet's icon and a group's color: snippets and
+// snippet groups are array records, and an older writer could otherwise drop
+// the fields when it saved them.
+const configFormat = 31
 
 const (
 	kindSetting             = "setting"
@@ -172,7 +175,7 @@ type recordPayload struct {
 // record format can carry makes the envelope an upper bound rather than a guess.
 func snippetRecordFits(entry snippet, order int) bool {
 	data, err := json.Marshal(savedSnippet{
-		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: order,
+		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
 	})
 	if err != nil {
 		return false

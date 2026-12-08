@@ -178,7 +178,7 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	case hitSnippetFolderMenuNewChild:
 		return m.HostGroupActions.NewChild
 	case hitSnippetFolderMenuRename:
-		return m.Tools.SnippetGroupRename
+		return m.Tools.SnippetGroupEdit
 	case hitSnippetFolderMenuDelete:
 		return m.Tools.SnippetGroupDelete
 	case hitWorkspaceTemplateMenuEdit:

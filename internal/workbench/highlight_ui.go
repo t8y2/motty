@@ -781,8 +781,18 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	clear(state.snippets.list)
 	state.snippets.list = state.snippets.list[:0]
 	state.snippets.customGroups = state.snippets.customGroups[:0]
+	clear(state.snippets.groupColors)
 	for _, group := range saved.SnippetGroups {
-		if clean := restoreSnippetGroup(group.Name); clean != "" {
+		clean := restoreSnippetGroup(group.Name)
+		if clean == "" {
+			continue
+		}
+		if color, ok := normalizeHostColor(group.Color); ok && color != "" {
+			state.snippets.setGroupColor(clean, color)
+		}
+		// A record written before colors existed had no Explicit field, and
+		// every one of those was a folder the user made.
+		if group.Explicit == nil || *group.Explicit {
 			state.snippets.customGroups = append(state.snippets.customGroups, clean)
 		}
 	}
@@ -800,7 +810,7 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group)}
+		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}

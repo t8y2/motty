@@ -336,7 +336,7 @@ func TestSnippetNestedGroupCreateAndRenameDialogHeadless(t *testing.T) {
 
 	// Rename nested group Ops/Web -> Ops/Edge.
 	rightClickFolder("Ops/Web")
-	clickLabel(state.messages.Tools.SnippetGroupRename)
+	clickLabel(state.messages.Tools.SnippetGroupEdit)
 	if state.modal != modalSnippetGroupRename || state.snippetGroups.creating || state.snippetGroups.parent != "Ops" {
 		t.Fatalf("rename nested state: modal=%d creating=%v parent=%q", state.modal, state.snippetGroups.creating, state.snippetGroups.parent)
 	}
