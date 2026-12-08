@@ -164,13 +164,29 @@ func (w *sftpWindow) startBrowser() {
 	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
 	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
 	state.configureSFTPWorker(w.view)
-	state.listLocal(w.view, w.initialLocal)
-	state.listSFTP(w.view, w.initialRemote)
+	local, remote := w.initialLocal, w.initialRemote
+	host := w.session.host
+	configured := w.ownsConnection && host.Transfer == transferSFTP
+	if configured && host.SFTPLocalStart != "" {
+		if dir, err := localStartupPath(host.SFTPLocalStart); err == nil && state.listLocal(w.view, dir) == nil {
+			local = dir
+		} else {
+			state.listLocal(w.view, local)
+		}
+	} else {
+		state.listLocal(w.view, local)
+	}
+	if configured && host.SFTPRemoteStart != "" {
+		nav := state.beginSFTPNavigation(w.view, false, host.SFTPRemoteStart, sftpNavigationPassive, 0)
+		state.sftpListingQueued(w.view, w.view.worker.ListStartupFolder(host.SFTPRemoteStart, nav.id))
+	} else {
+		state.listSFTP(w.view, remote)
+	}
 	if w.directoryTree[0].enabled {
-		w.enableDirectoryTree(0, w.initialLocal)
+		w.enableDirectoryTree(0, local)
 	}
 	if w.directoryTree[1].enabled {
-		w.enableDirectoryTree(1, w.initialRemote)
+		w.enableDirectoryTree(1, remote)
 	}
 	w.invalidate()
 }

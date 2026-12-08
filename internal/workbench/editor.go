@@ -146,7 +146,9 @@ type hostEditor struct {
 	// advancedOpen is the SSH form's Advanced section being open: the algorithm
 	// choice, the one-time code secret and the two switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
-	advancedOpen bool
+	advancedOpen            bool
+	startFoldersOpen        bool
+	localStart, remoteStart text.Editor
 
 	wslDistro                         string
 	wslUseUser, wslNoGUI              bool
@@ -533,6 +535,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
+	editor.startFoldersOpen = false
+	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
+	editor.localStart.Insert(host.SFTPLocalStart)
+	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
@@ -701,6 +707,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 		host.RemoteLogPaths = editor.remoteLogPaths
 		host.Transfer = editor.transfer
+		host.SFTPLocalStart, host.SFTPRemoteStart = editor.localStart.String(), editor.remoteStart.String()
 		switch editor.algoMode {
 		case algoCompatible:
 			host.Algo = &hostAlgo{mode: algoCompatible}
@@ -777,6 +784,8 @@ func (editor *hostEditor) reset() {
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
 	editor.advancedOpen = false
+	editor.startFoldersOpen = false
+	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}
 	editor.etPort.Insert(strconv.Itoa(defaultETPort))

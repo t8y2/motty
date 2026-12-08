@@ -131,7 +131,8 @@ type Host struct {
 	// field, so it never reaches the state file.
 	linkPassword string
 	// Transfer is the file protocol of the host's file panel.
-	Transfer transferMode
+	Transfer                        transferMode
+	SFTPLocalStart, SFTPRemoteStart string
 	// Proxy overrides the global outbound proxy for this host. Nil inherits the
 	// global proxy; an explicit ProxyNone forces a direct connection.
 	Proxy *outboundProxy

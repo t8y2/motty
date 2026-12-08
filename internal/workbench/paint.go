@@ -3968,11 +3968,14 @@ func (state *State) declareHostFormBody(c ui.C, title string) {
 				if ssh || vncHost {
 					b.jump = state.declareHostJumpRow(c)
 				}
+				if editor.showsStartFolders() {
+					state.declareHostStartFolders(c)
+				}
 				if terminalHost {
 					b.advanced = ui.Slot(c).Height(state.advancedSectionHeight())
 					advanced := b.advanced
 					advanced.Children(func() {
-						b.advancedHeader, b.advancedHeaderIcon = state.declareHostAdvancedHeader(c)
+						b.advancedHeader, b.advancedHeaderIcon = state.declareHostSectionHeader(c, hitDialogAdvanced, state.messages.Tools.AdvancedOptions, editor.advancedOpen)
 						if editor.advancedOpen {
 							if ssh {
 								// The rows and the choice are declared as the same overlay:
@@ -4156,6 +4159,12 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 		state.paintVNCRows(canvas)
 	}
 	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL {
+		if b.startHeader.Valid() {
+			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, editor.startFoldersOpen)
+			if b.startBrowse.Valid() {
+				state.rememberHostControl(hitStartBrowse, b.startBrowse.Rect())
+			}
+		}
 		state.paintAdvancedSection(canvas)
 	}
 	// The checkboxes and the choices are the page's controls: keep them in the form's
