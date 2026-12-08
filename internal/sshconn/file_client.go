@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -18,6 +19,73 @@ import (
 // fileDialTimeout caps how long FileClient spends opening a dedicated auxiliary
 // transport before falling back to the primary SSH connection.
 const fileDialTimeout = 10 * time.Second
+
+// fileSocket wraps the auxiliary transport's net.Conn so closure or transport
+// I/O errors mark the connection dead synchronously (before Wait's goroutine
+// runs) and incoming bytes reset the auxiliary application keepalive timer.
+type fileSocket struct {
+	net.Conn
+	received chan struct{}
+	dead     atomic.Bool
+}
+
+func newFileSocket(raw net.Conn) *fileSocket {
+	return &fileSocket{
+		Conn:     raw,
+		received: make(chan struct{}, 1),
+	}
+}
+
+func (s *fileSocket) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p)
+	if n > 0 {
+		select {
+		case s.received <- struct{}{}:
+		default:
+		}
+	}
+	if err != nil {
+		s.dead.Store(true)
+	}
+	return n, err
+}
+
+func (s *fileSocket) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	if err != nil {
+		s.dead.Store(true)
+	}
+	return n, err
+}
+
+func (s *fileSocket) Close() error {
+	s.dead.Store(true)
+	return s.Conn.Close()
+}
+
+// fileTransport pairs one auxiliary SSH client with its underlying socket
+// liveness and lifecycle channel.
+type fileTransport struct {
+	client *ssh.Client
+	socket *fileSocket
+	dead   atomic.Bool
+	done   chan struct{}
+}
+
+func (t *fileTransport) alive() bool {
+	if t == nil {
+		return false
+	}
+	return !t.dead.Load() && !t.socket.dead.Load()
+}
+
+func (t *fileTransport) close() {
+	if t == nil {
+		return
+	}
+	t.dead.Store(true)
+	_ = t.client.Close()
+}
 
 // fileAuthSnapshot holds the verified host key and reusable non-interactive
 // credentials captured during the target endpoint's primary handshake, so
@@ -269,7 +337,10 @@ func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 // If a dedicated transport cannot be opened silently with reusable credentials
 // (for example, because the server requires multi-factor/OTP auth, used a
 // non-reusable password or hardware security key, or refuses a second
-// connection), FileClient falls back cleanly to SessionClient.
+// connection), FileClient falls back cleanly to SessionClient. A dial or
+// authentication failure latches fileFallback for the lifetime of this Conn so
+// later file operations do not repeatedly pay a failing dial timeout or risk
+// repeated failed auth attempts.
 func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 	primary, err := conn.SessionClient(ctx)
 	if err != nil {
@@ -287,13 +358,18 @@ func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if owner.fileClient != nil {
-		return owner.fileClient, nil
+	if owner.fileEntry != nil {
+		if owner.fileEntry.alive() {
+			return owner.fileEntry.client, nil
+		}
+		stale := owner.fileEntry
+		owner.fileEntry = nil
+		stale.close()
 	}
 	if owner.fileFallback {
 		return primary, nil
 	}
-	client, dialErr := owner.dialFileClient(ctx)
+	entry, dialErr := owner.dialFileClient(ctx)
 	if dialErr != nil {
 		if owner.fileClosed || owner.ctx.Err() != nil {
 			return nil, ErrCanceled
@@ -304,34 +380,56 @@ func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 		owner.fileFallback = true
 		return primary, nil
 	}
-	owner.fileClient = client
+	owner.fileEntry = entry
 	go func() {
-		_ = client.Wait()
+		_ = entry.client.Wait()
+		entry.dead.Store(true)
+		close(entry.done)
 		owner.fileMu.Lock()
-		if owner.fileClient == client {
-			owner.fileClient = nil
+		if owner.fileEntry == entry {
+			owner.fileEntry = nil
 		}
 		owner.fileMu.Unlock()
 	}()
-	return client, nil
+	return entry.client, nil
+}
+
+// FileClientAlive reports whether client is still an active transport owned by
+// this connection. It checks synchronous socket liveness so callers never wait
+// on Wait's goroutine to observe a closed auxiliary connection.
+func (conn *Conn) FileClientAlive(client *ssh.Client) bool {
+	if client == nil {
+		return false
+	}
+	owner := conn.transport()
+	if owner.Client() == client {
+		return owner.ctx.Err() == nil
+	}
+	owner.fileMu.Lock()
+	entry := owner.fileEntry
+	owner.fileMu.Unlock()
+	return entry != nil && entry.client == client && entry.alive()
 }
 
 // InvalidateFileClient drops stale if it is currently cached as this
-// connection's dedicated auxiliary file client, closes it, and reports whether
-// it was invalidated. It never touches the primary SSH connection.
+// connection's dedicated auxiliary file client, closes it synchronously, and
+// reports whether it was invalidated. It never touches the primary SSH
+// connection.
 func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
 	if stale == nil {
 		return false
 	}
 	owner := conn.transport()
 	owner.fileMu.Lock()
-	matched := owner.fileClient == stale
+	matched := owner.fileEntry != nil && owner.fileEntry.client == stale
+	var entry *fileTransport
 	if matched {
-		owner.fileClient = nil
+		entry = owner.fileEntry
+		owner.fileEntry = nil
 	}
 	owner.fileMu.Unlock()
 	if matched {
-		_ = stale.Close()
+		entry.close()
 	}
 	return matched
 }
@@ -352,7 +450,7 @@ func (conn *Conn) wantsDedicatedFileClient() bool {
 	return auth.canReplay()
 }
 
-func (conn *Conn) dialFileClient(ctx context.Context) (*ssh.Client, error) {
+func (conn *Conn) dialFileClient(ctx context.Context) (*fileTransport, error) {
 	conn.mu.Lock()
 	auth := conn.fileAuth
 	conn.mu.Unlock()
@@ -383,37 +481,39 @@ func (conn *Conn) dialFileClient(ctx context.Context) (*ssh.Client, error) {
 	address := target.address()
 
 	var (
-		socket net.Conn
-		err    error
+		rawSocket net.Conn
+		err       error
 	)
 	switch {
 	case conn.config.TargetDialContext != nil:
-		socket, err = conn.config.TargetDialContext(dialCtx, target)
+		rawSocket, err = conn.config.TargetDialContext(dialCtx, target)
 		if err != nil {
-			if socket != nil {
-				_ = socket.Close()
+			if rawSocket != nil {
+				_ = rawSocket.Close()
 			}
 			return nil, err
 		}
-		if socket == nil {
+		if rawSocket == nil {
 			return nil, errors.New("sshconn: target dialer returned no connection")
 		}
 	case conn.config.Proxy.Uses(address):
-		socket, err = conn.config.Proxy.DialAs(dialCtx, timeout, address, target.User)
+		rawSocket, err = conn.config.Proxy.DialAs(dialCtx, timeout, address, target.User)
 		if err != nil {
 			return nil, err
 		}
 	default:
 		dialer := tcpDialer(timeout)
-		socket, err = dialer.DialContext(dialCtx, "tcp", address)
+		rawSocket, err = dialer.DialContext(dialCtx, "tcp", address)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	if keepAlive := conn.keepAliveFor(target); keepAlive.Interval > 0 {
-		_ = ConfigureTCPKeepAlive(socket, keepAlive)
-	}
+	keepAlive := conn.keepAliveFor(target)
+	useTCPKeepAlive := keepAlive.UseTCP || conn.usesTCPKeepAlive()
+	tcpKeepAlive := useTCPKeepAlive && ConfigureTCPKeepAlive(rawSocket, keepAlive)
+
+	socket := newFileSocket(rawSocket)
 
 	wanted := conn.config.Algorithms[address]
 	keyExchanges := wanted.KeyExchanges
@@ -453,7 +553,111 @@ func (conn *Conn) dialFileClient(ctx context.Context) (*ssh.Client, error) {
 		_ = socket.Close()
 		return nil, err
 	}
-	return ssh.NewClient(sshConn, channels, requests), nil
+	entry := &fileTransport{
+		client: ssh.NewClient(sshConn, channels, requests),
+		socket: socket,
+		done:   make(chan struct{}),
+	}
+	if !tcpKeepAlive && keepAlive.Interval > 0 {
+		conn.startFileKeepAlive(entry, keepAlive)
+	}
+	return entry, nil
+}
+
+// startFileKeepAlive probes an idle auxiliary file transport with SSH
+// keepalive@openssh.com requests so NAT gateways do not silently drop it.
+// Unlike the primary keepalive, a timeout here closes only the auxiliary
+// transport and leaves the interactive terminal untouched.
+func (conn *Conn) startFileKeepAlive(entry *fileTransport, config KeepAliveConfig) {
+	go func() {
+		timer := time.NewTimer(config.Interval)
+		defer timer.Stop()
+		if config.CountMax != nil {
+			replies := make(chan error, 1)
+			pending := false
+			missed := 0
+			for {
+				select {
+				case <-conn.ctx.Done():
+					return
+				case <-conn.fileStop:
+					return
+				case <-entry.done:
+					return
+				case <-entry.socket.received:
+					timer.Reset(config.Interval)
+				case err := <-replies:
+					pending = false
+					if err != nil {
+						return
+					}
+					missed = 0
+					timer.Reset(config.Interval)
+				case <-timer.C:
+					if pending {
+						missed++
+						if missed > *config.CountMax {
+							entry.close()
+							return
+						}
+						timer.Reset(config.Interval)
+						continue
+					}
+					missed++
+					if missed > *config.CountMax {
+						entry.close()
+						return
+					}
+					pending = true
+					go func() {
+						_, _, err := entry.client.SendRequest(keepAliveRequest, true, nil)
+						replies <- err
+					}()
+					timer.Reset(config.Interval)
+				}
+			}
+		}
+
+		for {
+			select {
+			case <-conn.ctx.Done():
+				return
+			case <-conn.fileStop:
+				return
+			case <-entry.done:
+				return
+			case <-entry.socket.received:
+				timer.Reset(config.Interval)
+			case <-timer.C:
+				reply := make(chan error, 1)
+				go func() {
+					_, _, err := entry.client.SendRequest(keepAliveRequest, true, nil)
+					reply <- err
+				}()
+				deadline := time.NewTimer(config.Timeout)
+				select {
+				case err := <-reply:
+					deadline.Stop()
+					if err != nil {
+						return
+					}
+					timer.Reset(config.Interval)
+				case <-deadline.C:
+					entry.close()
+					return
+				case <-conn.ctx.Done():
+					deadline.Stop()
+					return
+				case <-conn.fileStop:
+					deadline.Stop()
+					return
+				case <-entry.done:
+					deadline.Stop()
+					return
+				}
+			}
+		}
+	}()
 }
 
 func (conn *Conn) closeFileClient() {
@@ -464,10 +668,10 @@ func (conn *Conn) closeFileClient() {
 	})
 	conn.fileMu.Lock()
 	conn.fileClosed = true
-	client := conn.fileClient
-	conn.fileClient = nil
+	entry := conn.fileEntry
+	conn.fileEntry = nil
 	conn.fileMu.Unlock()
-	if client != nil {
-		_ = client.Close()
+	if entry != nil {
+		entry.close()
 	}
 }

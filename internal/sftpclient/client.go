@@ -33,6 +33,20 @@ func IsAlive(r Remote) bool {
 	return true
 }
 
+// WithLiveness attaches an external transport liveness check (such as
+// (*sshconn.Conn).FileClientAlive) to r when supported, preserving all
+// optional backend interfaces implemented by r.
+func WithLiveness(r Remote, alive func() bool) Remote {
+	if r == nil || alive == nil {
+		return r
+	}
+	if rem, ok := r.(remote); ok && rem.liveness != nil {
+		rem.liveness.alive.Store(&alive)
+		return rem
+	}
+	return r
+}
+
 // Remote is the SFTP operations the transfer worker uses. It is intentionally
 // defined at the point of use so tests can provide a deterministic server.
 type Remote interface {
@@ -65,21 +79,35 @@ type transferRemote interface {
 	Chmod(path string, mode os.FileMode) error
 }
 
+type remoteLiveness struct {
+	dead  atomic.Bool
+	alive atomic.Pointer[func() bool]
+}
+
 type remote struct {
 	*sftp.Client
-	// dead is flipped to true once the SFTP subsystem's Wait returns, so
-	// Worker and Shared can detect a dropped auxiliary transport without
-	// leaving an open file panel stuck on a dead client.
-	dead *atomic.Bool
+	// liveness tracks whether this SFTP subsystem and its underlying transport
+	// are still open. Kept as a pointer so remote remains comparable.
+	liveness *remoteLiveness
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
 	shared     *Shared
 	generation uint64
 }
 
-// Alive reports whether this SFTP subsystem is still open.
+// Alive reports whether this SFTP subsystem and its underlying transport are
+// still open.
 func (client remote) Alive() bool {
-	return client.dead == nil || !client.dead.Load()
+	if client.liveness == nil {
+		return true
+	}
+	if client.liveness.dead.Load() {
+		return false
+	}
+	if fn := client.liveness.alive.Load(); fn != nil && *fn != nil && !(*fn)() {
+		return false
+	}
+	return true
 }
 
 // Share returns a copy of this remote that releases pool instead of closing the
@@ -127,12 +155,12 @@ func Open(client *ssh.Client) (Remote, error) {
 		}
 		return nil, fmt.Errorf("sftp: start subsystem: %w", err)
 	}
-	dead := &atomic.Bool{}
+	liveness := &remoteLiveness{}
 	go func() {
 		_ = opened.Wait()
-		dead.Store(true)
+		liveness.dead.Store(true)
 	}()
-	return remote{Client: opened, dead: dead}, nil
+	return remote{Client: opened, liveness: liveness}, nil
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {

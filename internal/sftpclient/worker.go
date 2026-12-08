@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"github.com/vivaui/viva/leaks"
 	"io"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -1894,18 +1893,7 @@ func (worker *Worker) execute(next request) Result {
 }
 
 func isDeadRemote(client Remote, err error) bool {
-	if !IsAlive(client) {
-		return true
-	}
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
-		errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, io.ErrClosedPipe) ||
-		errors.Is(err, net.ErrClosed) ||
-		strings.Contains(err.Error(), "failed to send packet:")
+	return !IsAlive(client) || errors.Is(err, sftp.ErrSSHFxConnectionLost)
 }
 
 func (worker *Worker) dropClient(stale Remote) {

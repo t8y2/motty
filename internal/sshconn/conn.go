@@ -481,9 +481,10 @@ type Conn struct {
 
 	// fileMu serializes the dedicated auxiliary SSH transport opened for file
 	// transfers so bulk uploads do not share the interactive shell's TCP send
-	// buffer.
+	// buffer. fileFallback latches after one failed dial/auth so later file
+	// operations reuse the primary connection without repeatedly timing out.
 	fileMu       sync.Mutex
-	fileClient   *ssh.Client
+	fileEntry    *fileTransport
 	fileFallback bool
 	fileClosed   bool
 	fileStop     chan struct{}

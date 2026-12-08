@@ -135,6 +135,7 @@ type fileTestServerOpts struct {
 	password       string
 	authorizedKey  ssh.PublicKey
 	onPublicKey    func(connNum int32, key ssh.PublicKey)
+	onGlobalReq    func(connNum int32, req *ssh.Request)
 	kbdInteractive func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 	maxConns       int
 	swapHostKeyOn2 bool
@@ -230,7 +231,15 @@ func startFileTestServer(t *testing.T, opts fileTestServerOpts) *fileTestServer 
 					return
 				}
 				defer sc.Close()
-				go ssh.DiscardRequests(reqs)
+				if opts.onGlobalReq != nil {
+					go func(reqs <-chan *ssh.Request, num int32) {
+						for req := range reqs {
+							opts.onGlobalReq(num, req)
+						}
+					}(reqs, num)
+				} else {
+					go ssh.DiscardRequests(reqs)
+				}
 				for nc := range chans {
 					if nc.ChannelType() != "session" {
 						_ = nc.Reject(ssh.UnknownChannelType, "unknown")
@@ -865,7 +874,6 @@ func TestFileClientAuthModes(t *testing.T) {
 	})
 }
 
-
 func TestFileClientRecoversOpenWorkerAndSharedPoolAfterDrop(t *testing.T) {
 	remoteDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(remoteDir, "hello.txt"), []byte("world"), 0o600); err != nil {
@@ -899,7 +907,8 @@ func TestFileClientRecoversOpenWorkerAndSharedPoolAfterDrop(t *testing.T) {
 	}
 	defer shell.Close()
 
-	// Exact same open path as realConn.OpenSFTP: FileClient + InvalidateFileClient retry.
+	// Exact same open path as realConn.OpenSFTP: FileClient + InvalidateFileClient
+	// retry + synchronous FileClientAlive liveness binding.
 	openSFTP := func() (sftpclient.Remote, error) {
 		client, err := conn.FileClient(context.Background())
 		if err != nil {
@@ -908,10 +917,14 @@ func TestFileClientRecoversOpenWorkerAndSharedPoolAfterDrop(t *testing.T) {
 		remote, err := sftpclient.Open(client)
 		if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.InvalidateFileClient(client) {
 			if fresh, ferr := conn.FileClient(context.Background()); ferr == nil {
-				return sftpclient.Open(fresh)
+				client = fresh
+				remote, err = sftpclient.Open(fresh)
 			}
 		}
-		return remote, err
+		if err != nil {
+			return nil, err
+		}
+		return sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) }), nil
 	}
 
 	worker := sftpclient.NewWorker(openSFTP, nil)
@@ -950,6 +963,9 @@ func TestFileClientRecoversOpenWorkerAndSharedPoolAfterDrop(t *testing.T) {
 		t.Fatalf("FileClient before drop: %v", err)
 	}
 	_ = firstFileClient.Close()
+	if conn.FileClientAlive(firstFileClient) {
+		t.Fatal("FileClientAlive stayed true immediately after Close")
+	}
 
 	// The already-open worker must recover transparently on the next List.
 	if !worker.List("") {
@@ -996,4 +1012,60 @@ func TestFileClientRecoversOpenWorkerAndSharedPoolAfterDrop(t *testing.T) {
 		}
 	}
 	t.Fatal("terminal shell did not echo after auxiliary file transport drop")
+}
+
+func TestFileClientApplicationKeepAliveClosesSilentTransport(t *testing.T) {
+	srv := startFileTestServer(t, fileTestServerOpts{
+		password: "secret",
+		onGlobalReq: func(connNum int32, req *ssh.Request) {
+			// Primary connection answers keepalive normally; the first
+			// auxiliary connection drops keepalive probes silently.
+			if connNum == 2 {
+				return
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		},
+	})
+	conn := sshconn.Dial(sshconn.Config{
+		Host:           srv.host,
+		Port:           srv.port,
+		User:           "tester",
+		IdentityFiles:  []string{},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		PrimaryShell:   true,
+		NoProbes:       true,
+		KeepAlive: sshconn.KeepAliveConfig{
+			Interval: 40 * time.Millisecond,
+			Timeout:  80 * time.Millisecond,
+		},
+	})
+	defer conn.Cancel()
+	waitConnected(t, conn, func(sshconn.Status) { conn.SubmitReusablePassword("secret") })
+
+	shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenShell: %v", err)
+	}
+	defer shell.Close()
+
+	fc, err := conn.FileClient(context.Background())
+	if err != nil {
+		t.Fatalf("FileClient: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !conn.FileClientAlive(fc) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if conn.FileClientAlive(fc) {
+		t.Fatal("silent auxiliary file transport was not closed by application keepalive")
+	}
+	if st := conn.Status(); st.Phase != sshconn.PhaseConnected {
+		t.Fatalf("primary connection phase = %v after auxiliary keepalive timeout, want PhaseConnected", st.Phase)
+	}
 }
