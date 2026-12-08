@@ -43,16 +43,23 @@ func (state *State) hostGroupsExpansionActions() (expand, collapse bool) {
 	// its matches visible however the catalog is folded, so it is left alone.
 	search := &state.hostSearchGroups
 	byFilter := search.byProtocolFilter()
-	for _, group := range state.hostGroups {
-		open := group.Expanded
-		if byFilter {
-			open = search.expanded(group)
-		}
+	count := func(open bool) {
 		if open {
 			collapse = true
 		} else {
 			expand = true
 		}
+	}
+	if byFilter {
+		// Only the groups the filter lists have a row to open or close; one it
+		// left out would keep collapse-all enabled with nothing left to fold.
+		for _, index := range state.hostShownGroupIndexes() {
+			count(search.expanded(state.hostGroups[index]))
+		}
+		return expand, collapse
+	}
+	for _, group := range state.hostGroups {
+		count(group.Expanded)
 	}
 	return expand, collapse
 }

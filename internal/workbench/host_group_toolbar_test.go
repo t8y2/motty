@@ -205,3 +205,20 @@ func TestBulkCollapseUnderAProtocolFilterFoldsTheUnnamedGroup(t *testing.T) {
 		t.Fatal("the hosts filed under no folder stayed open")
 	}
 }
+
+// A group the protocol filter leaves out has no row to fold, so once every
+// listed group is folded collapse-all has nothing left to do and must say so.
+func TestBulkCollapseUnderAProtocolFilterIgnoresGroupsTheFilterLeavesOut(t *testing.T) {
+	state := nestedHostGroupState(t)
+	state.hosts[2].Protocol = protocolRDP
+	state.hostDataChanged()
+	state.hostSearchType = connectionSSH
+	state.syncVisible()
+	if _, collapse := state.hostGroupsExpansionActions(); !collapse {
+		t.Fatal("collapse all is off while the filtered groups are open")
+	}
+	state.Click(groupToolbarHit("collapse-all"))
+	if expand, collapse := state.hostGroupsExpansionActions(); collapse || !expand {
+		t.Fatalf("after folding every listed group, expand=%v collapse=%v, want expand only", expand, collapse)
+	}
+}
