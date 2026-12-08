@@ -1968,6 +1968,14 @@ func (state *State) connectionInUse(session *Session) bool {
 	if session.files != nil {
 		return true
 	}
+	return state.fileWindowInUse(session)
+}
+
+// fileWindowInUse reports whether a file window or file tab of its own still
+// works over the session's connection. It is a separate surface, so the terminal
+// tab is what keeps its connection alive. The docked file panel does not count:
+// it lives inside the terminal tab and goes whenever that tab does.
+func (state *State) fileWindowInUse(session *Session) bool {
 	w := state.sftpWindows[session.ID]
 	return w != nil && !w.closed
 }
