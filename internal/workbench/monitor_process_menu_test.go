@@ -143,7 +143,7 @@ func TestMonitorProcessConfirmationRefusesReusedPID(t *testing.T) {
 			guarded = call
 		}
 	}
-	if !strings.Contains(guarded, "[ \"$ticks\" = '4242' ]") {
+	if !strings.Contains(unwrapRemoteShell(guarded), "[ \"$ticks\" = '4242' ]") {
 		t.Fatalf("guard did not carry the confirmed instance: %q", guarded)
 	}
 }
