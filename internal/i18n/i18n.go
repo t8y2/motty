@@ -723,6 +723,12 @@ type Messages struct {
 	IconGlobe                            string
 	IconKey                              string
 	IconDesktop                          string
+	IconCode                             string
+	IconPlay                             string
+	IconFile                             string
+	IconFolder                           string
+	IconArchive                          string
+	IconWrench                           string
 	ErrAddressRequired                   string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string

@@ -33,6 +33,8 @@ var (
 	hitSnippetGroupDeleteCancel  = tree.ID(snippetsHits, "snippet-group-delete-cancel")
 	hitSnippetGroupDeleteClose   = tree.ID(snippetsHits, "snippet-group-delete-close")
 	hitSnippetGroupDeleteDismiss = tree.ID(snippetsHits, "snippet-group-delete-dismiss")
+
+	hitSnippetGroupColors = tree.Sub(snippetsHits, tree.Name("snippet-group-colors"))
 )
 
 type snippetGroupsUI struct {
@@ -51,8 +53,14 @@ type snippetGroupsUI struct {
 	editor        text.Editor
 	field         dialogField
 	error         string
-	// returning reopens the manager after the rename or delete dialog closes.
+	// returning reopens the manager after the edit or delete dialog closes.
 	returning bool
+	// color is the color the dialog gives the group; colorValue and colorPicker
+	// stage the custom color picked in it.
+	color       string
+	colorValue  gfx.Color
+	colorPicker ui.ColorPickerState
+	colorField  ui.FormFieldState
 	// bounds is the manager's scroll area, for the wheel.
 	bounds gfx.Rect
 }
@@ -101,6 +109,10 @@ func (state *State) openSnippetGroupCreate(parent string) {
 	form.parentField = ui.FormFieldState{}
 	form.field = dialogField{}
 	form.editor = text.Editor{}
+	form.color = state.snippets.nextSnippetGroupColor()
+	form.colorValue = hostAccent(form.color)
+	form.colorPicker = ui.ColorPickerState{}
+	form.colorField = ui.FormFieldState{}
 	state.modal = modalSnippetGroupRename
 }
 
@@ -113,6 +125,13 @@ func (state *State) openSnippetGroupRenameMode(group string, returning bool) {
 	form.editor = text.Editor{}
 	form.editor.Insert(snippetGroupLeaf(group))
 	form.editor.SetSelection(text.Range{End: form.editor.RuneCount()})
+	form.color = state.snippets.groupColor(group)
+	if form.color == "" {
+		form.color = state.snippets.nextSnippetGroupColor()
+	}
+	form.colorValue = hostAccent(form.color)
+	form.colorPicker = ui.ColorPickerState{}
+	form.colorField = ui.FormFieldState{}
 	state.modal = modalSnippetGroupRename
 }
 
@@ -176,14 +195,15 @@ func (state *State) submitSnippetGroupRename() {
 	if form.parent != "" && raw != "" {
 		fullPath = form.parent + "/" + raw
 	}
+	color, _ := normalizeHostColor(form.color)
 	if form.creating {
-		if !state.createSnippetGroup(fullPath) {
+		if !state.createSnippetGroup(fullPath, color) {
 			return
 		}
 		state.closeModal()
 		return
 	}
-	if !state.renameSnippetGroup(form.target, fullPath) {
+	if !state.renameSnippetGroup(form.target, fullPath, color) {
 		return
 	}
 	state.closeModal()
@@ -191,7 +211,7 @@ func (state *State) submitSnippetGroupRename() {
 
 // createSnippetGroup adds a new explicit (possibly empty) snippet group path so
 // it appears immediately in the Snippets directory tree and persists on disk.
-func (state *State) createSnippetGroup(name string) bool {
+func (state *State) createSnippetGroup(name, color string) bool {
 	form, manager, m := &state.snippets, &state.snippetGroups, state.messages.Tools
 	normalized := normalizeSnippetGroupPath(name)
 	if !validSnippetGroup(normalized) {
@@ -203,6 +223,9 @@ func (state *State) createSnippetGroup(name string) bool {
 			manager.error = m.SnippetGroupConflict
 			return false
 		}
+	}
+	if normalizedColor, ok := normalizeHostColor(color); ok && normalizedColor != "" {
+		form.setGroupColor(normalized, normalizedColor)
 	}
 	form.customGroups = append(form.customGroups, normalized)
 	form.selectedFolder = normalized
@@ -217,7 +240,7 @@ func (state *State) createSnippetGroup(name string) bool {
 // path under to, keeping the group filter and the page on the renamed group. A
 // name another group already has is refused, so two groups never merge by
 // accident.
-func (state *State) renameSnippetGroup(from, to string) bool {
+func (state *State) renameSnippetGroup(from, to, color string) bool {
 	form, manager, m := &state.snippets, &state.snippetGroups, state.messages.Tools
 	to = normalizeSnippetGroupPath(to)
 	if !validSnippetGroup(to) {
@@ -268,6 +291,10 @@ func (state *State) renameSnippetGroup(from, to string) bool {
 			form.customGroups[index] = remapSnippetGroupPath(form.customGroups[index], from, to)
 		}
 	}
+	remapSnippetGroupColors(form.groupColors, from, to)
+	if normalizedColor, ok := normalizeHostColor(color); ok && normalizedColor != "" {
+		form.setGroupColor(to, normalizedColor)
+	}
 	if form.filter.group != "" && snippetGroupWithin(form.filter.group, from) {
 		form.filter.group = remapSnippetGroupPath(form.filter.group, from, to)
 	}
@@ -287,7 +314,11 @@ func (state *State) renameSnippetGroup(from, to string) bool {
 		state.refreshInlineMeta(form.inline.loadedSnap)
 	}
 	state.save()
-	state.status = fmt.Sprintf(m.StatusGroupRenamedFmt, from, to)
+	if from == to {
+		state.status = fmt.Sprintf(m.StatusGroupUpdatedFmt, to)
+	} else {
+		state.status = fmt.Sprintf(m.StatusGroupRenamedFmt, from, to)
+	}
 	return true
 }
 
@@ -323,6 +354,7 @@ func (state *State) deleteSnippetGroup(group string) {
 	deleteCommandGroupMap(state.commands.hiddenGroups, group)
 	deleteCommandGroupMap(state.commands.collapsedGroups, group)
 	deleteCommandGroupMap(state.snippets.treeCollapsedGroups, group)
+	deleteSnippetGroupColors(form.groupColors, group)
 	if state.snippets.selectedFolder != "" && snippetGroupWithin(state.snippets.selectedFolder, group) {
 		state.snippets.selectedFolder = ""
 	}
@@ -371,6 +403,7 @@ func (state *State) deleteSnippetGroupWithSnippets(group string) {
 	deleteCommandGroupMap(state.commands.hiddenGroups, group)
 	deleteCommandGroupMap(state.commands.collapsedGroups, group)
 	deleteCommandGroupMap(state.snippets.treeCollapsedGroups, group)
+	deleteSnippetGroupColors(form.groupColors, group)
 	if state.snippets.selectedFolder != "" && snippetGroupWithin(state.snippets.selectedFolder, group) {
 		state.snippets.selectedFolder = ""
 	}
@@ -416,6 +449,34 @@ func deleteCommandGroupMap(entries map[string]bool, group string) {
 	}
 }
 
+// remapSnippetGroupColors moves the colors of the from subtree onto to, as the
+// group paths themselves move.
+func remapSnippetGroupColors(colors map[string]string, from, to string) {
+	if len(colors) == 0 {
+		return
+	}
+	moved := make(map[string]string)
+	for key, color := range colors {
+		if !snippetGroupWithin(key, from) {
+			continue
+		}
+		moved[strings.ToLower(remapSnippetGroupPath(key, from, to))] = color
+		delete(colors, key)
+	}
+	for key, color := range moved {
+		colors[key] = color
+	}
+}
+
+// deleteSnippetGroupColors drops the colors of a group and its descendants.
+func deleteSnippetGroupColors(colors map[string]string, group string) {
+	for key := range colors {
+		if snippetGroupWithin(key, group) {
+			delete(colors, key)
+		}
+	}
+}
+
 // snippetGroupCount is how many snippets the group at name lists, counted when
 // the groups were last refreshed.
 func (state *State) snippetGroupCount(name string) int {
@@ -428,7 +489,7 @@ func (state *State) snippetGroupCount(name string) int {
 }
 
 // declareSnippetGroupsDialog lists the groups with the two things a page cannot
-// do from the filter alone: rename one, and delete one.
+// do from the tree alone: edit one (its name and color), and delete one.
 func (state *State) declareSnippetGroupsDialog(c ui.C) {
 	manager, form, m := &state.snippetGroups, &state.snippets, state.messages.Tools
 	count := len(form.groups)
@@ -470,14 +531,46 @@ func (state *State) declareSnippetGroupManagerRow(c ui.C, index int) {
 	group := form.groups[index]
 	padLeft := float32(10 + min(int(snippetGroupDepth(group)), 6)*16)
 	ui.Row(c).FillWidth().Height(56).Shrink(0).Items(ui.Center).Gap(12).PadSides(0, 14, 0, padLeft).Children(func() {
-		ui.Icon(c, lucideIcons[iconFolderOpen]).Size(16, 16).Color(state.pal.muted).Shrink(0)
+		ui.Icon(c, lucideIcons[iconFolderOpen]).Size(16, 16).Color(state.snippetGroupInk(group)).Shrink(0)
 		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
 			ui.Text(c, group).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).MaxLines(1).Ellipsis()
 			ui.Text(c, fmt.Sprintf(m.SnippetGroupCountFmt, state.snippetGroupCount(group))).
 				FontSize(metrics.FontSizeS).Color(state.pal.muted).MaxLines(1)
 		})
-		state.declareIconButton(c, hitSnippetGroupRenameList.At(index), iconPencil, m.SnippetGroupRename+": "+group, false, iconButtonQuiet).Size(32, 32)
+		state.declareIconButton(c, hitSnippetGroupRenameList.At(index), iconPencil, m.SnippetGroupEdit+": "+group, false, iconButtonQuiet).Size(32, 32)
 		state.declareIconButton(c, hitSnippetGroupDeleteList.At(index), iconTrash, m.SnippetGroupDelete+": "+group, false, iconButtonQuiet).Size(32, 32)
+	})
+}
+
+// declareSnippetGroupColor declares the color row of the group dialog: the
+// palette's swatches and the picker that stages a custom color. It is the row
+// the connection editor has, over the same palette, so a group is colored the
+// way a host is.
+func (state *State) declareSnippetGroupColor(c ui.C) {
+	form, m := &state.snippetGroups, state.messages
+	labels := [...]string{m.ColorGreen, m.ColorYellow, m.ColorOrange, m.ColorRed, m.ColorBlue, m.ColorPurple}
+	palette := hostColors[1:]
+	ui.FormField(c, &form.colorField, m.FieldColor).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
+		ui.Row(c).Fill().Items(ui.Center).Gap(3).Children(func() {
+			for index, color := range palette {
+				swatch := ui.ColorSwatch(c, hostAccent(color), strings.EqualFold(form.color, color), labels[index]).
+					Hit(hitSnippetGroupColors.At(index), labels[index]).Size(32, 32)
+				if swatch.Clicked() {
+					form.color = color
+					form.colorValue = hostAccent(color)
+				}
+			}
+			ui.ColorPicker(c, &form.colorPicker, &form.colorValue, m.FieldColor).RoundTrigger().TriggerIcon(&icons.Pipette).
+				NoColor(hostAccent(form.color).Alpha == 0).
+				PanelLabels(components.ColorPickerLabels{
+					Color: m.ColorPickerChoose, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue,
+					Hex: m.FieldColorCustom, Clear: m.ColorPickerClear, Cancel: m.Cancel, Apply: m.ColorPickerApply,
+				})
+			if form.colorPicker.Applied() && form.colorValue.Alpha > 0 {
+				var buf [9]byte
+				form.color = strings.ToLower(string(components.ColorPickerValue{}.WithColor(form.colorValue).AppendHex(buf[:0], false)))
+			}
+		})
 	})
 }
 
@@ -499,13 +592,14 @@ func (state *State) snippetGroupBreadcrumb(path string) string {
 	return strings.ReplaceAll(path, "/", "  ›  ")
 }
 
-// declareSnippetGroupRenameDialog declares the create or rename group dialog:
+// declareSnippetGroupRenameDialog declares the create or edit group dialog:
 // creating offers a Parent group selector (rendered with breadcrumb separators)
-// above the Group name input; renaming shows the read-only parent breadcrumb
-// when inside a parent group and edits only the leaf group name.
+// above the Group name input; editing shows the read-only parent breadcrumb
+// when inside a parent group, edits only the leaf group name, and sets the color
+// its folder is painted with.
 func (state *State) declareSnippetGroupRenameDialog(c ui.C) {
 	manager, form, m, pal := &state.snippetGroups, &state.snippets, state.messages.Tools, state.pal
-	title, saveLabel := m.SnippetGroupRenameTitle, m.SnippetGroupRenameSave
+	title, saveLabel := m.SnippetGroupEditTitle, state.messages.HostGroupActions.Save
 	if manager.creating {
 		saveLabel = state.messages.HostGroupActions.Create
 		if manager.parent != "" {
@@ -516,11 +610,12 @@ func (state *State) declareSnippetGroupRenameDialog(c ui.C) {
 	}
 	showParentSelect := manager.creating
 	showParentReadOnly := !manager.creating && manager.parent != ""
-	var bodyHeight float32 = 90
+	colorHeight := dialogRowHeight(c.Theme()) + 10
+	var bodyHeight float32 = 90 + colorHeight
 	if showParentSelect {
-		bodyHeight = 166
+		bodyHeight = 166 + colorHeight
 	} else if showParentReadOnly {
-		bodyHeight = 162
+		bodyHeight = 162 + colorHeight
 	}
 	viewport := dialogViewport(c)
 	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 460, "", bodyHeight)
@@ -559,6 +654,7 @@ func (state *State) declareSnippetGroupRenameDialog(c ui.C) {
 				ID: hitSnippetGroupRenameField, Label: m.SnippetGroupRenameField,
 				Placeholder: m.SnippetGroupNameHint, Error: manager.error, Height: 90,
 			})
+			state.declareSnippetGroupColor(c)
 		})
 	})
 	dialog.Footer(func() {

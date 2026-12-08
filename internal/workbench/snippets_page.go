@@ -380,7 +380,7 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 		if dest == "" {
 			return
 		}
-		if state.renameSnippetGroup(src.group, dest) {
+		if state.renameSnippetGroup(src.group, dest, "") {
 			state.snippetTreeExpandAncestors(dest)
 			state.rebuildSnippetTreeRows()
 		}
@@ -737,6 +737,23 @@ func (state *State) toggleSnippetTreeFolder(groupKey string) {
 	state.rebuildSnippetTreeRows()
 }
 
+// The tree's folders are filled drawings with a color of their own. The group's
+// color paints the same outline instead: a filled icon takes its fill from the
+// tint DrawIcon is given, so the folder changes color without a second mark
+// beside it.
+var (
+	snippetFolderTintClosed = tintedSnippetFolder(icons.FolderSolid)
+	snippetFolderTintOpen   = tintedSnippetFolder(icons.FolderSolidOpen)
+)
+
+func tintedSnippetFolder(icon gfx.Icon) gfx.Icon {
+	var commands []gfx.PathCommand
+	for _, layer := range icon.Layers {
+		commands = append(commands, layer.Commands...)
+	}
+	return gfx.Icon{ViewBox: icon.ViewBox, ViewHeight: icon.ViewHeight, Commands: commands}
+}
+
 func (state *State) declareSnippetTreeRow(i int) {
 	form := &state.snippets
 	rows := form.treeRows
@@ -751,15 +768,15 @@ func (state *State) declareSnippetTreeRow(i int) {
 	focused := canvas.FocusVisible() == rowID
 
 	if e.folder {
-		icon := icons.FolderSolid
+		icon := snippetFolderTintClosed
 		if form.treeSearching || !form.treeCollapsedGroups[e.groupKey] {
-			icon = icons.FolderSolidOpen
+			icon = snippetFolderTintOpen
 		}
 		token := state.snippetTreeFolderToken(e.groupKey)
 		moreID := hitSnippetFolderMore.At(token)
 		menuOpen := form.folderMenu.open && sameSnippetGroup(form.folderMenu.group, e.group)
 		ui.Row(c).Gap(4).FillWidth().Items(ui.Center).PadSides(0, 4, 0, 2).Children(func() {
-			ui.Icon(c, icon).Size(15, 15).Color(state.pal.muted).Shrink(0)
+			ui.Icon(c, icon).Size(15, 15).Color(state.snippetGroupInk(e.group)).Shrink(0)
 			ui.Text(c, e.label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Grow(1).Ellipsis()
 			if hovered || focused || menuOpen || canvas.Hovered() == moreID {
 				btn := state.noteIconButton(c, moreID, icons.Ellipsis, state.messages.Tools.SnippetFolderMore, 24, true)
@@ -778,7 +795,7 @@ func (state *State) declareSnippetTreeRow(i int) {
 
 	entry := &form.list[e.snippet]
 	ui.Row(c).Gap(6).FillWidth().Items(ui.Center).PadSides(0, 6, 0, 2).Children(func() {
-		ui.Icon(c, lucideIcons[iconSnippets]).Size(14, 14).Color(state.pal.muted).Shrink(0)
+		ui.Icon(c, state.snippetIconArt(entry.Icon)).Size(14, 14).Color(state.pal.muted).Shrink(0)
 		ui.Text(c, e.label).FontSize(13).Color(state.pal.text).Grow(1).Ellipsis()
 		if entry.Shortcut.Valid() {
 			ui.Text(c, entry.cells[2]).FontSize(11).Color(state.pal.faint).Shrink(0)
@@ -816,7 +833,7 @@ func (state *State) declareSnippetFolderMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuAdd, Label: m.SnippetFolderAdd, Icon: icon(iconPlus)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuNewChild, Label: state.messages.HostGroupActions.NewChild, Icon: icon(iconFolderOpen)})
 	rows.separate()
-	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupRename, Icon: icon(iconPencil)})
+	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupEdit, Icon: icon(iconPencil)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuDelete, Label: m.SnippetGroupDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(c, &menu.open, menu.at, hitSnippetFolderMenuDismiss, &rows, state.chooseSnippetFolderMenu)
 }
@@ -959,6 +976,7 @@ func (state *State) declareSnippetInlineEditor(c ui.C, width float32, narrow boo
 			})
 
 			inline.groupSlot = ui.Slot(c).FillWidth().Height(62).Shrink(0)
+			state.declareSnippetIconPicker(c, entry)
 
 			cmdHeight := max(float32(180), min(float32(340), state.catalogSectionBounds().Height-420))
 			if !inline.commandArea.bound {
@@ -1180,7 +1198,7 @@ func (state *State) snippetTreeKeyEvent(event gfx.KeyEvent) (gfx.EventResult, bo
 
 func snippetsSameContent(a, b snippet) bool {
 	return a.Name == b.Name && a.Command == b.Command && a.Group == b.Group &&
-		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut
+		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut && a.Icon == b.Icon
 }
 
 // syncInlineSnippet loads the selected snippet into the inline editor when the

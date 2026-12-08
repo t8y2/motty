@@ -593,7 +593,7 @@ func TestEmptySnippetGroupSurvivesSaveAndReload(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(t.TempDir(), "config.db")
 	state := newTestState(t, options)
-	if !state.createSnippetGroup("Ops/Deploy") {
+	if !state.createSnippetGroup("Ops/Deploy", "") {
 		t.Fatal("createSnippetGroup failed")
 	}
 
