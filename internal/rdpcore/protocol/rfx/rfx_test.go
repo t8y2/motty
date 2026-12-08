@@ -699,7 +699,7 @@ func buildProgressiveSimpleFrame(frameIdx uint32, extrapolate bool, tileFlags by
 
 	// Region header(12) + 1 rect(8) + 1 quant(5) + tile block.
 	regionBody := make([]byte, 12+8+5+len(tileBlk))
-	regionBody[0] = 64 // tileSize
+	regionBody[0] = 64                                // tileSize
 	binary.LittleEndian.PutUint16(regionBody[1:3], 1) // numRects
 	regionBody[3] = 1                                 // numQuants
 	regionBody[4] = 0                                 // numProgQuants
