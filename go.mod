@@ -38,7 +38,7 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/vivaui/viva => ../viva
+replace github.com/vivaui/viva => ../viva-pinned-e44b88a3
 
 replace golang.org/x/crypto => ./third_party/golang.org/x/crypto
 
