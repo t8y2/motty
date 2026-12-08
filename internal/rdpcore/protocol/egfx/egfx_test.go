@@ -1383,3 +1383,127 @@ func TestAVC420SurfaceSizedPictureIsReadAtTheRegion(t *testing.T) {
 		}
 	}
 }
+
+// TestWireToSurface2ProgressiveTileSimpleDifference verifies end-to-end EGFX
+// WireToSurface2 handling when a server (such as xrdp 0.10 / librfxcodec) sends
+// RFX_PROGRESSIVE_TILE_SIMPLE frames with RFX_TILE_DIFFERENCE (flags & 0x01)
+// across incrementing codecContextIds on the same surface.
+func TestWireToSurface2ProgressiveTileSimpleDifference(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+
+	createData := make([]byte, 7)
+	binary.LittleEndian.PutUint16(createData[0:2], 1)
+	binary.LittleEndian.PutUint16(createData[2:4], 64)
+	binary.LittleEndian.PutUint16(createData[4:6], 64)
+	createData[6] = PixelFormatXRGB8888
+	h.handleCreateSurface(createData)
+
+	// Encode a single RLGR1 coefficient at extrapolate LL3[0] (index 4015).
+	encodeLL3 := func(val int16) []byte {
+		var out []byte
+		var cur byte
+		var nbits uint
+		writeBit := func(b uint32) {
+			cur = (cur << 1) | byte(b&1)
+			nbits++
+			if nbits == 8 {
+				out = append(out, cur)
+				cur = 0
+				nbits = 0
+			}
+		}
+		writeBits := func(v, count uint32) {
+			for i := int(count) - 1; i >= 0; i-- {
+				writeBit((v >> uint(i)) & 1)
+			}
+		}
+		k, kp, kr := uint32(1), uint32(8), uint32(1)
+		run := uint32(4015)
+		for run >= (1 << k) {
+			writeBit(0)
+			run -= 1 << k
+			kp = min(kp+4, 80)
+			k = kp >> 3
+		}
+		writeBit(1)
+		writeBits(run, k)
+		var mag uint32
+		if val < 0 {
+			writeBit(1)
+			mag = uint32(-int32(val)) - 1
+		} else {
+			writeBit(0)
+			mag = uint32(val) - 1
+		}
+		for i := uint32(0); i < (mag >> kr); i++ {
+			writeBit(1)
+		}
+		writeBit(0)
+		writeBits(mag&((1<<kr)-1), kr)
+		if nbits > 0 {
+			out = append(out, cur<<(8-nbits))
+		}
+		return out
+	}
+
+	makeSimpleRegion := func(flags byte, yData []byte) []byte {
+		tileBody := make([]byte, 16+len(yData))
+		tileBody[7] = flags
+		binary.LittleEndian.PutUint16(tileBody[8:10], uint16(len(yData)))
+		copy(tileBody[16:], yData)
+		tile := testProgressiveBlock(testProgressiveTileSimpleBlock, tileBody)
+
+		region := make([]byte, 12+8+5)
+		region[0] = 64
+		binary.LittleEndian.PutUint16(region[1:3], 1)
+		region[3] = 1    // numQuants
+		region[5] = 0x01 // RFX_DWT_REDUCE_EXTRAPOLATE
+		binary.LittleEndian.PutUint16(region[6:8], 1)
+		binary.LittleEndian.PutUint32(region[8:12], uint32(len(tile)))
+		binary.LittleEndian.PutUint16(region[16:18], 64)
+		binary.LittleEndian.PutUint16(region[18:20], 64)
+		for i := 20; i < 25; i++ {
+			region[i] = 0x66 // quant=6 → shift=5
+		}
+		region = append(region, tile...)
+		return testProgressiveBlock(testProgressiveRegionBlock, region)
+	}
+
+	sendWTS2 := func(ctxID uint32, stream []byte) {
+		pdu := make([]byte, 13+len(stream))
+		binary.LittleEndian.PutUint16(pdu[0:2], 1)
+		binary.LittleEndian.PutUint16(pdu[2:4], CodecProgressive)
+		binary.LittleEndian.PutUint32(pdu[4:8], ctxID)
+		pdu[8] = PixelFormatXRGB8888
+		binary.LittleEndian.PutUint32(pdu[9:13], uint32(len(stream)))
+		copy(pdu[13:], stream)
+		h.handleWireToSurface2(pdu)
+	}
+
+	// Frame 0: initial non-diff TILE_SIMPLE with Y = -80 → RGB(48, 48, 48).
+	syncBody := make([]byte, 8)
+	binary.LittleEndian.PutUint32(syncBody[0:4], 0xCACCACCA)
+	binary.LittleEndian.PutUint32(syncBody[4:8], 0x00000100)
+	ctxBody := make([]byte, 8)
+	binary.LittleEndian.PutUint16(ctxBody[4:6], 64)
+	stream0 := testProgressiveBlock(testProgressiveSyncBlock, syncBody)
+	stream0 = append(stream0, testProgressiveBlock(testProgressiveContextBlock, ctxBody)...)
+	stream0 = append(stream0, testProgressiveFrameBegin(0)...)
+	stream0 = append(stream0, makeSimpleRegion(0x00, encodeLL3(-80))...)
+	stream0 = append(stream0, testProgressiveBlock(testProgressiveFrameEndBlock, nil)...)
+	sendWTS2(1, stream0)
+
+	// Frame 1: RFX_TILE_DIFFERENCE with zero delta on a new codecContextId.
+	stream1 := testProgressiveFrameBegin(1)
+	stream1 = append(stream1, makeSimpleRegion(0x01, nil)...)
+	stream1 = append(stream1, testProgressiveBlock(testProgressiveFrameEndBlock, nil)...)
+	sendWTS2(2, stream1)
+
+	surf := h.surfaces[1]
+	mid := (32*64 + 32) * 4
+	if surf.Data[mid] != 48 || surf.Data[mid+1] != 48 || surf.Data[mid+2] != 48 {
+		t.Fatalf("surface center pixel after zero-delta TILE_SIMPLE diff = (%d,%d,%d), want (48,48,48)",
+			surf.Data[mid], surf.Data[mid+1], surf.Data[mid+2])
+	}
+}

@@ -588,3 +588,214 @@ func TestInt16Wrap(t *testing.T) {
 		}
 	}
 }
+
+// rlgr1EncodeSingle encodes a 4096-coefficient buffer with a single non-zero
+// value at pos using RLGR1, matching rlgr1Decode. Used by tests to build
+// realistic RFX_PROGRESSIVE_TILE_SIMPLE streams (e.g. xrdp / librfxcodec).
+func rlgr1EncodeSingle(pos int, val int16) []byte {
+	if val == 0 {
+		return nil
+	}
+	var out []byte
+	var cur byte
+	var nbits uint
+	writeBit := func(b uint32) {
+		cur = (cur << 1) | byte(b&1)
+		nbits++
+		if nbits == 8 {
+			out = append(out, cur)
+			cur = 0
+			nbits = 0
+		}
+	}
+	writeBits := func(v uint32, count uint32) {
+		for i := int(count) - 1; i >= 0; i-- {
+			writeBit((v >> uint(i)) & 1)
+		}
+	}
+
+	k := uint32(1)
+	kp := k << lsgr
+	kr := uint32(1)
+	run := uint32(pos)
+
+	for run >= (1 << k) {
+		writeBit(0)
+		run -= 1 << k
+		kp += upGR
+		if kp > kpmax {
+			kp = kpmax
+		}
+		k = kp >> lsgr
+	}
+	writeBit(1)
+	writeBits(run, k)
+
+	var mag uint32
+	if val < 0 {
+		writeBit(1)
+		mag = uint32(-int32(val)) - 1
+	} else {
+		writeBit(0)
+		mag = uint32(val) - 1
+	}
+
+	vk := mag >> kr
+	for i := uint32(0); i < vk; i++ {
+		writeBit(1)
+	}
+	writeBit(0)
+	if kr > 0 {
+		writeBits(mag&((1<<kr)-1), kr)
+	}
+	if nbits > 0 {
+		out = append(out, cur<<(8-nbits))
+	}
+	return out
+}
+
+func buildProgressiveSimpleFrame(frameIdx uint32, extrapolate bool, tileFlags byte, yData, cbData, crData []byte) []byte {
+	var stream []byte
+	appendBlock := func(kind uint16, body []byte) {
+		blk := make([]byte, 6+len(body))
+		binary.LittleEndian.PutUint16(blk[0:2], kind)
+		binary.LittleEndian.PutUint32(blk[2:6], uint32(len(blk)))
+		copy(blk[6:], body)
+		stream = append(stream, blk...)
+	}
+
+	if frameIdx == 0 {
+		syncBody := make([]byte, 8)
+		binary.LittleEndian.PutUint32(syncBody[0:4], 0xCACCACCA)
+		binary.LittleEndian.PutUint32(syncBody[4:8], 0x0100)
+		appendBlock(blockSync, syncBody)
+
+		ctxBody := make([]byte, 8)
+		binary.LittleEndian.PutUint16(ctxBody[4:6], 64)
+		appendBlock(blockCtx, ctxBody)
+	}
+
+	fbBody := make([]byte, 6)
+	binary.LittleEndian.PutUint32(fbBody[0:4], frameIdx)
+	binary.LittleEndian.PutUint16(fbBody[4:6], 1)
+	appendBlock(blockFrameBegin, fbBody)
+
+	tileBody := make([]byte, 16+len(yData)+len(cbData)+len(crData))
+	tileBody[7] = tileFlags
+	binary.LittleEndian.PutUint16(tileBody[8:10], uint16(len(yData)))
+	binary.LittleEndian.PutUint16(tileBody[10:12], uint16(len(cbData)))
+	binary.LittleEndian.PutUint16(tileBody[12:14], uint16(len(crData)))
+	off := 16
+	copy(tileBody[off:], yData)
+	off += len(yData)
+	copy(tileBody[off:], cbData)
+	off += len(cbData)
+	copy(tileBody[off:], crData)
+
+	tileBlk := make([]byte, 6+len(tileBody))
+	binary.LittleEndian.PutUint16(tileBlk[0:2], blockTileSimple)
+	binary.LittleEndian.PutUint32(tileBlk[2:6], uint32(len(tileBlk)))
+	copy(tileBlk[6:], tileBody)
+
+	// Region header(12) + 1 rect(8) + 1 quant(5) + tile block.
+	regionBody := make([]byte, 12+8+5+len(tileBlk))
+	regionBody[0] = 64                                // tileSize
+	binary.LittleEndian.PutUint16(regionBody[1:3], 1) // numRects
+	regionBody[3] = 1                                 // numQuants
+	regionBody[4] = 0                                 // numProgQuants
+	if extrapolate {
+		regionBody[5] = 0x01 // RFX_DWT_REDUCE_EXTRAPOLATE
+	}
+	binary.LittleEndian.PutUint16(regionBody[6:8], 1) // numTiles
+	binary.LittleEndian.PutUint32(regionBody[8:12], uint32(len(tileBlk)))
+	binary.LittleEndian.PutUint16(regionBody[16:18], 64) // rect width
+	binary.LittleEndian.PutUint16(regionBody[18:20], 64) // rect height
+	// Quant table: all 6 (shift = 6 - 1 = 5, net scale 1:1 with ycbcrToRGBA >> 5).
+	for i := 20; i < 25; i++ {
+		regionBody[i] = 0x66
+	}
+	copy(regionBody[25:], tileBlk)
+	appendBlock(blockRegion, regionBody)
+	appendBlock(blockFrameEnd, nil)
+	return stream
+}
+
+// TestProgressiveTileSimpleDifference verifies that RFX_PROGRESSIVE_TILE_SIMPLE
+// honors RFX_TILE_DIFFERENCE (flags & 0x01), as sent by xrdp/librfxcodec on
+// incremental updates. Without honoring the flag, delta tiles reset unchanged
+// pixels to neutral gray (128, 128, 128).
+func TestProgressiveTileSimpleDifference(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		extrapolate bool
+		ll3Offset   int
+	}{
+		{name: "extrapolate", extrapolate: true, ll3Offset: 4015},
+		{name: "standard", extrapolate: false, ll3Offset: offLL3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := NewDecoder(slog.New(slog.NewTextHandler(
+				discardWriter{}, &slog.HandlerOptions{Level: slog.LevelError},
+			)))
+
+			// Frame 0 (non-diff): dark tile with Y LL3[0] = -80 (shift 5 → -2560 → Y = 128-80 = 48).
+			baseY := rlgr1EncodeSingle(tc.ll3Offset, -80)
+			if got := rlgr1Decode(make([]int16, 4096), baseY); got[tc.ll3Offset] != -80 {
+				t.Fatalf("rlgr1 round-trip failed: got %d, want -80", got[tc.ll3Offset])
+			}
+			frame0 := buildProgressiveSimpleFrame(0, tc.extrapolate, 0x00, baseY, nil, nil)
+			regions0, err := dec.Decode(frame0, 1)
+			if err != nil {
+				t.Fatalf("frame 0 decode error: %v", err)
+			}
+			if len(regions0) != 1 || len(regions0[0].Tiles) != 1 {
+				t.Fatalf("frame 0: got %d regions", len(regions0))
+			}
+			px0 := regions0[0].Tiles[0].Data
+			mid := (32*64 + 32) * 4
+			if px0[mid] != 48 || px0[mid+1] != 48 || px0[mid+2] != 48 {
+				t.Fatalf("frame 0 center pixel = (%d,%d,%d), want (48,48,48)", px0[mid], px0[mid+1], px0[mid+2])
+			}
+			ReleaseTileBuffer(px0)
+
+			// Frame 1 (RFX_TILE_DIFFERENCE with zero delta): must preserve (48,48,48),
+			// NOT overwrite with neutral gray (128,128,128).
+			frame1 := buildProgressiveSimpleFrame(1, tc.extrapolate, 0x01, nil, nil, nil)
+			regions1, err := dec.Decode(frame1, 1)
+			if err != nil {
+				t.Fatalf("frame 1 decode error: %v", err)
+			}
+			px1 := regions1[0].Tiles[0].Data
+			if px1[mid] != 48 || px1[mid+1] != 48 || px1[mid+2] != 48 {
+				t.Fatalf("frame 1 (zero diff) center pixel = (%d,%d,%d), want (48,48,48)", px1[mid], px1[mid+1], px1[mid+2])
+			}
+			ReleaseTileBuffer(px1)
+
+			// Frame 2 (RFX_TILE_DIFFERENCE with +20 delta): -80 + 20 = -60 → Y = 128-60 = 68.
+			deltaY := rlgr1EncodeSingle(tc.ll3Offset, 20)
+			frame2 := buildProgressiveSimpleFrame(2, tc.extrapolate, 0x01, deltaY, nil, nil)
+			regions2, err := dec.Decode(frame2, 1)
+			if err != nil {
+				t.Fatalf("frame 2 decode error: %v", err)
+			}
+			px2 := regions2[0].Tiles[0].Data
+			if px2[mid] != 68 || px2[mid+1] != 68 || px2[mid+2] != 68 {
+				t.Fatalf("frame 2 (+20 diff) center pixel = (%d,%d,%d), want (68,68,68)", px2[mid], px2[mid+1], px2[mid+2])
+			}
+			ReleaseTileBuffer(px2)
+
+			// Frame 3 (non-diff replacement with +10): resets tile to Y = 128+10 = 138.
+			replY := rlgr1EncodeSingle(tc.ll3Offset, 10)
+			frame3 := buildProgressiveSimpleFrame(3, tc.extrapolate, 0x00, replY, nil, nil)
+			regions3, err := dec.Decode(frame3, 1)
+			if err != nil {
+				t.Fatalf("frame 3 decode error: %v", err)
+			}
+			px3 := regions3[0].Tiles[0].Data
+			if px3[mid] != 138 || px3[mid+1] != 138 || px3[mid+2] != 138 {
+				t.Fatalf("frame 3 (non-diff) center pixel = (%d,%d,%d), want (138,138,138)", px3[mid], px3[mid+1], px3[mid+2])
+			}
+			ReleaseTileBuffer(px3)
+		})
+	}
+}
