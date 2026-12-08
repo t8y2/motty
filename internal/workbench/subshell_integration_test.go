@@ -15,13 +15,13 @@ import (
 
 type subshellProberConn struct {
 	*fakeConn
-	mu           sync.Mutex
-	probedUsers  []string
-	uploaded     []struct{ shellPath, token, dir string }
-	userShell    string
-	uploadLine   string
-	uploadErr    error
-	probeCalled  chan struct{}
+	mu          sync.Mutex
+	probedUsers []string
+	uploaded    []struct{ shellPath, token, dir string }
+	userShell   string
+	uploadLine  string
+	uploadErr   error
+	probeCalled chan struct{}
 }
 
 func (c *subshellProberConn) ProbeUserShell(_ context.Context, user string) string {
