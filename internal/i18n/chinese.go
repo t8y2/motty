@@ -2556,6 +2556,8 @@ var chineseTools = ToolsMessages{
 	TelnetPlaintext:        "Telnet 不加密：你输入的内容（包括密码）会以明文经过网络。",
 	SerialOpenedFmt:        "已用 %[2]s 打开 %[1]s。",
 
+	ADBPreparing: "正在准备 Android 终端…",
+
 	ADBDevice:            "ADB 设备",
 	ADBDevicePlaceholder: "序列号或 host:port",
 	ADBDevices:           "已发现的设备",

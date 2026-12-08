@@ -232,6 +232,7 @@ type Terminal struct {
 	bellFn                   func()
 	cwdFn                    func(Cwd)
 	cwdReportFn              func(Cwd)
+	shellDirectoryFn         func(Cwd, string)
 	promptReadyFn            func()
 	promptStartFn            func()
 	promptToken              string

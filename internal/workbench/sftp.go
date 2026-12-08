@@ -390,7 +390,7 @@ func (state *State) openSFTP(session *Session) {
 			view.openFiles = session.conn.OpenSFTP
 			view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
 			session.files = view
-			state.listSFTP(view, saved[1].path)
+			state.listSFTP(view, state.adbSFTPStart(session, saved[1].path))
 			return
 		}
 		if session.files.worker == nil {
@@ -452,6 +452,18 @@ func (state *State) openSFTP(session *Session) {
 		view.busy = false
 		view.errorText = state.messages.SFTPUnavailable
 	}
+}
+
+// adbSFTPStart is the folder an ADB file panel opens in: the directory the
+// device shell reported, else the panel's remembered path.
+func (state *State) adbSFTPStart(session *Session, fallback string) string {
+	if state.sftpFollowOff || session == nil || session.term == nil {
+		return fallback
+	}
+	if validSyncDirectory(session.term.reportedDirectory.Path) {
+		return session.term.reportedDirectory.Path
+	}
+	return fallback
 }
 
 func (state *State) closeSFTP(session *Session) {
