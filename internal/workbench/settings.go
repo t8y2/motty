@@ -1174,6 +1174,7 @@ func (state *State) saveDefaultSSHUsername(value string) {
 		state.save()
 	}
 }
+
 func (state *State) setAnimationsOff(off bool) {
 	if state.animationsOff == off {
 		return
