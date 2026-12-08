@@ -76,6 +76,9 @@ func (w *sftpWindow) selectionActions(local bool) []sftpWindowAction {
 			if localChmodEnabled() {
 				add(hitSFTPChmod, iconLock, m.SFTPPermissions)
 			}
+			if sftpSelectionCompressible(folder) {
+				add(hitSFTPCompress, iconArchive, m.Tools.Compress)
+			}
 			add(hitSFTPDelete, iconTrash, m.SFTPDelete)
 		}
 		return actions
@@ -195,7 +198,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			w.owner.openSFTPDialog(view, sftpDialogMove)
 		}
 	case hitSFTPChmod:
-		if !remote || localChmodEnabled() {
+		if remote || localChmodEnabled() {
 			w.owner.openSFTPDialog(view, sftpDialogChmod)
 		}
 	case hitSFTPChown:
@@ -209,7 +212,7 @@ func (w *sftpWindow) fileAction(local bool, id gfx.ID) {
 			w.owner.openSFTPExtractDialog(view)
 		}
 	case hitSFTPCompress:
-		if remote {
+		if !view.extracting && (remote || !view.localBusy) {
 			w.owner.openSFTPCompressDialog(view)
 		}
 	}

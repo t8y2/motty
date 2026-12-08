@@ -273,12 +273,18 @@ func (state *State) openMonitorProcessDetails(session *Session, process remoteto
 	}
 }
 
+// monitorProcessDetailsOpen reports whether the process details dialog opened
+// from the resource monitor is currently open.
+func (state *State) monitorProcessDetailsOpen() bool {
+	return state.remote.processDetails.open && state.remote.processDetails.fromMonitor
+}
+
 // declareMonitorProcessDetails declares that dialog while the monitor is the
 // surface that opened it, and hands it the monitor's own actions: the footer
 // buttons must signal what the panel shows, not what a tools table selected.
 func (state *State) declareMonitorProcessDetails(c ui.C) {
 	details := &state.remote.processDetails
-	if !details.open || !details.fromMonitor {
+	if !state.monitorProcessDetailsOpen() {
 		return
 	}
 	session := state.contextSession()

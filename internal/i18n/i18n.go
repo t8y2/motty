@@ -725,8 +725,8 @@ type Messages struct {
 	HostTestTimeout                      string
 	DeleteHostTitle                      string
 	DeleteHostDescriptionFmt             string
+	DeleteHostRoutesFmt                  string
 	DeleteHostConfirm                    string
-	HostDeleteBlockedProxyFmt            string
 	HostDeleteBlockedForwardFmt          string
 	HostDeleteBlockedSessionFmt          string
 	HostDeletedFmt                       string
@@ -1380,6 +1380,11 @@ type Messages struct {
 	SFTPMoveDescription         string
 	SFTPMoveDestination         string
 	SFTPMoveSubmit              string
+	SFTPFolderBrowse            string
+	SFTPPickFolderTitle         string
+	SFTPPickFolderUp            string
+	SFTPPickFolderSelect        string
+	SFTPPickFolderEmpty         string
 	SFTPErrMoveRequired         string
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string

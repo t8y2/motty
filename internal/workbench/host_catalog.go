@@ -399,6 +399,11 @@ func normalizeHostGroupPath(path string) string {
 	if !strings.Contains(path, "/") {
 		return strings.TrimSpace(path)
 	}
+	// A stored host's path is already in this form, and the panel asks about
+	// every host on each paint of an open menu, so answer without allocating.
+	if hostGroupPathIsNormal(path) {
+		return path
+	}
 	segments := make([]string, 0, 4)
 	for _, segment := range strings.Split(path, "/") {
 		if segment = strings.TrimSpace(segment); segment != "" {
@@ -406,6 +411,19 @@ func normalizeHostGroupPath(path string) string {
 		}
 	}
 	return strings.Join(segments, "/")
+}
+
+// hostGroupPathIsNormal reports whether every folder name of a path holding
+// "/" is non-empty and has no space around it.
+func hostGroupPathIsNormal(path string) bool {
+	for rest, more := path, true; more; {
+		var segment string
+		segment, rest, more = strings.Cut(rest, "/")
+		if segment == "" || strings.TrimSpace(segment) != segment {
+			return false
+		}
+	}
+	return true
 }
 
 func hostGroupWithin(path, parent string) bool {

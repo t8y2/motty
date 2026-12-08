@@ -296,7 +296,7 @@ func TestSFTPDirectoryTreeRefreshPrunesRemovedNodes(t *testing.T) {
 	tree.requests = map[uint64]string{1: descendant.path}
 	tree.selectedPath = descendant.path
 
-	w.setDirectoryTreeChildren(tree, true, root, nil, false)
+	w.setDirectoryTreeChildren(tree, 0, root, nil, false)
 	if tree.nodes[directoryTreePathKey(true, removed.path)] != nil ||
 		tree.nodes[directoryTreePathKey(true, descendant.path)] != nil ||
 		len(tree.requests) != 0 {
@@ -321,8 +321,8 @@ func TestSFTPDirectoryTreeRejectsLateLocalResultForRecreatedPath(t *testing.T) {
 	}
 	tree.selectedPath = root.path
 
-	w.setDirectoryTreeChildren(tree, true, root, nil, false)
-	w.setDirectoryTreeChildren(tree, true, root, []sftpclient.Entry{
+	w.setDirectoryTreeChildren(tree, 0, root, nil, false)
+	w.setDirectoryTreeChildren(tree, 0, root, []sftpclient.Entry{
 		{Name: oldNode.name, Mode: os.ModeDir | 0o755},
 	}, false)
 	replacement := root.children[0]

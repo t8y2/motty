@@ -2846,7 +2846,7 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
-	if state.modal != modalNone || state.knownHosts.action != knownHostsActionNone ||
+	if state.modal != modalNone || state.monitorProcessDetailsOpen() || state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone) {
 		return gfx.EventResult{Handled: true}
 	}
@@ -2878,6 +2878,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	// The command bar is a strip of its own below the panes: a wheel over it
 	// moves its chips sideways rather than scrolling a terminal behind it.
 	if result, handled := state.scrollCommandsBar(event); handled {
+		return result
+	}
+	// An open file dialog owns the wheel over its backdrop; only its own list
+	// takes it, and the panel behind does not move.
+	if state.sftpFileDialogOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
 		return result
 	}
 	// A wheel over a control of the files panel belongs to the panel's list. The

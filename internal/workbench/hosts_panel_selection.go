@@ -24,8 +24,6 @@ type hostsPanelBatch struct {
 	anchor         uint32
 	ids            []uint32
 	group          string
-	query          string
-	kind           hostConnectionType
 	includesHidden bool
 }
 
@@ -55,14 +53,61 @@ func (state *State) selectVisibleHostsPanelRows() {
 	}
 }
 
-func (state *State) selectHostsPanelGroup(group string) {
-	panel := &state.hostsPanel
-	panel.batch = hostsPanelBatch{group: group, query: panel.search.Text(), kind: panel.kind, includesHidden: true}
+func (panel *hostsPanel) currentFilter() hostSearchGroups {
+	raw := panel.search.Text()
+	if !panel.stale && raw == "" && panel.groups.query == "" && panel.groups.kind == panel.kind {
+		return panel.groups
+	}
+	query := strings.TrimSpace(strings.ToLower(raw))
+	if query == panel.groups.query && panel.kind == panel.groups.kind {
+		return panel.groups
+	}
+	var filter hostSearchGroups
+	filter.setQuery(raw, panel.kind)
+	return filter
+}
+
+func (state *State) hostsPanelGroupHasMatches(group string) bool {
+	group = normalizeHostGroupPath(group)
+	filter := state.hostsPanel.currentFilter()
 	for _, host := range state.hosts {
-		if host.Group == group || group != "" && hostGroupWithin(host.Group, group) {
-			panel.batch.ids = append(panel.batch.ids, host.ID)
+		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && filter.matches(host) {
+			return true
 		}
 	}
+	return false
+}
+
+func (state *State) selectHostsPanelGroup(group string) {
+	panel := &state.hostsPanel
+	panel.groups.setQuery(panel.search.Text(), panel.kind)
+	group = normalizeHostGroupPath(group)
+	indexes := make([]int, 0, len(state.hosts))
+	for index, host := range state.hosts {
+		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && panel.groups.matches(host) {
+			indexes = append(indexes, index)
+		}
+	}
+	if len(indexes) == 0 {
+		panel.chooseOne(0)
+		return
+	}
+	state.sortHostIndexes(indexes)
+	ids := make([]uint32, 0, len(indexes))
+	if len(state.hostGroups) > 0 {
+		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true })
+		for _, row := range rows {
+			if row.Kind == hostTreeHost {
+				ids = append(ids, state.hosts[row.HostIndex].ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		for _, index := range indexes {
+			ids = append(ids, state.hosts[index].ID)
+		}
+	}
+	panel.batch = hostsPanelBatch{group: group, ids: ids, includesHidden: true}
 }
 
 func (panel *hostsPanel) selectedBatchFor(hostID uint32) []uint32 {
@@ -129,6 +174,7 @@ func (state *State) pruneHostsPanelBatch() {
 	if panel.batch.anchor == 0 && len(panel.batch.ids) == 0 {
 		return
 	}
+	filter := panel.currentFilter()
 	visible := make(map[uint32]bool, len(panel.rows))
 	for _, row := range panel.rows {
 		if row.Kind == hostTreeHost {
@@ -140,18 +186,16 @@ func (state *State) pruneHostsPanelBatch() {
 	}
 	if len(panel.batch.ids) > 0 {
 		batch := &panel.batch
-		if batch.query != panel.search.Text() || batch.kind != panel.kind {
-			batch.includesHidden = false
-		}
+		group := normalizeHostGroupPath(batch.group)
 		batch.ids = slices.DeleteFunc(batch.ids, func(id uint32) bool {
+			host, ok := state.hostByID(id)
+			if !ok || !filter.matches(host) {
+				return true
+			}
 			if visible[id] {
 				return false
 			}
-			if !batch.includesHidden {
-				return true
-			}
-			host, ok := state.hostByID(id)
-			return !ok || !(host.Group == batch.group || batch.group != "" && hostGroupWithin(host.Group, batch.group))
+			return !batch.includesHidden || !hostGroupWithin(normalizeHostGroupPath(host.Group), group)
 		})
 		if len(panel.batch.ids) == 0 {
 			panel.chooseOne(0)

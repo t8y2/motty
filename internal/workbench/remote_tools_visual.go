@@ -258,8 +258,9 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 	x := cell.X + pad
 	right := cell.X + cell.Width - pad
 	style := gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true}
-	drawn := 0
-	extra := 0
+
+	// Pre-parse all parts so we know the total count before painting anything.
+	var parts []string
 	rest := ports
 	for rest != "" {
 		var part string
@@ -275,26 +276,72 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 		part = strings.TrimPrefix(part, "[::]:")
 		part = strings.TrimPrefix(part, ":::")
 		part = strings.TrimPrefix(part, "127.0.0.1:")
-		if drawn >= 2 {
-			extra++
-			continue
+		parts = append(parts, part)
+	}
+
+	// First pass: try to fit badges without reserving space for "+N".
+	// This lets rows where all ports fit display them all without truncation.
+	const overflowBadgeWidth = float32(30) // enough for "+99"
+	const gap = float32(4)
+	const pillPadX = float32(7)
+	const minRem = float32(44)
+
+	// measurePill estimates the pill width for a given label (mirrors paintRemotePill logic).
+	measurePill := func(label string, s gfx.TextStyle) float32 {
+		tw := canvas.TextWidthStyle(label, s)
+		return pillPadX*2 + tw
+	}
+
+	// Count how many parts fit into effectiveRight starting at x.
+	countFit := func(effectiveRight float32) int {
+		cx := x
+		count := 0
+		for _, part := range parts {
+			rem := effectiveRight - cx
+			if rem < minRem {
+				break
+			}
+			w := measurePill(part, style)
+			if w > rem {
+				w = rem
+			}
+			cx += w + gap
+			count++
 		}
-		rem := right - x
-		if rem < 44 {
-			extra++
-			continue
+		return count
+	}
+
+	// Try without reserving overflow badge space.
+	drawn := countFit(right)
+	extra := len(parts) - drawn
+
+	// If not all fit, reserve space for "+N" and recount.
+	if extra > 0 {
+		drawn = countFit(right - overflowBadgeWidth - gap)
+		extra = len(parts) - drawn
+	}
+
+	// Single actual paint pass.
+	effectiveRight := right
+	if extra > 0 {
+		effectiveRight = right - overflowBadgeWidth - gap
+	}
+	cx := x
+	for i, part := range parts {
+		if i >= drawn {
+			break
 		}
-		w := paintRemotePill(canvas, x, y, pillH, part, style, rp.card, rp.border, gfx.Color{}, false, rem)
+		rem := effectiveRight - cx
+		w := paintRemotePill(canvas, cx, y, pillH, part, style, rp.card, rp.border, gfx.Color{}, false, rem)
 		if w <= 0 {
 			break
 		}
-		x += w + 4
-		drawn++
+		cx += w + gap
 	}
-	if extra > 0 && right-x >= 26 {
+	if extra > 0 {
 		tag := "+" + strconv.Itoa(extra)
-		paintRemotePill(canvas, x, y, pillH, tag, gfx.TextStyle{Size: 11, Color: rp.muted, Mono: true},
-			rp.card, rp.border, gfx.Color{}, false, right-x)
+		paintRemotePill(canvas, cx, y, pillH, tag, gfx.TextStyle{Size: 11, Color: rp.muted, Mono: true},
+			rp.card, rp.border, gfx.Color{}, false, right-cx)
 	}
 }
 

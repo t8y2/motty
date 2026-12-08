@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	maxQueuedRequests = 32
-	maxTransferItems  = 100_000
-	maxTransferDepth  = 128
+	maxQueuedRequests  = 32
+	maxTransferItems   = 100_000
+	maxTransferDepth   = 128
+	remoteScanParallel = 4
 )
 
 var (
@@ -3487,7 +3488,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 	var totalBytes int64
 	var totalFiles, totalItems int
 	for _, root := range next.copySources {
-		items, size, err := scanRemote(remoteSource, root, next.recursive)
+		items, size, err := worker.scanRemote(remoteSource, root, next.recursive, generation, next.id, false)
 		if err != nil {
 			return 0, 0, 0, err
 		}
@@ -3754,7 +3755,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
-	plan, totalBytes, err := scanRemote(advanced, next.remote, next.recursive)
+	plan, totalBytes, err := worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -3852,7 +3853,37 @@ type remotePlanItem struct {
 	link string
 }
 
-func scanRemote(client transferRemote, remotePath string, recursive bool) ([]remotePlanItem, int64, error) {
+func (worker *Worker) scanRemote(client transferRemote, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
+	// latchSerial says the server scanned is the one this worker's subsystem is
+	// connected to, so its serial latch applies and a failed concurrent scan
+	// sets it. A server-to-server copy scans the source over its own client,
+	// which says nothing about the latch of this worker's subsystem.
+	parallel := remoteScanParallel
+	if latchSerial && worker.isSerial(generation) {
+		parallel = 1
+	}
+	// Listing the adb or SCP backends runs a command per directory, so
+	// overlapping them multiplies processes instead of hiding latency.
+	if IsApproximate(client) {
+		parallel = 1
+	}
+	proceed := func() bool {
+		return worker.holdWhilePaused(generation, transferID)
+	}
+	plan, bytes, err := scanRemoteTree(client, remotePath, recursive, parallel, proceed)
+	if err != nil && parallel > 1 && isConcurrentSFTPFailure(err) && !worker.stopped(generation, transferID) {
+		plan, bytes, err = scanRemoteTree(client, remotePath, recursive, 1, proceed)
+		if err == nil && latchSerial {
+			worker.latchSerial(generation)
+		}
+	}
+	return plan, bytes, err
+}
+
+func scanRemoteTree(client transferRemote, remotePath string, recursive bool, parallel int, proceed func() bool) ([]remotePlanItem, int64, error) {
+	if proceed != nil && !proceed() {
+		return nil, 0, ErrCanceled
+	}
 	info, exists, err := remoteLstat(client, remotePath)
 	if err != nil {
 		return nil, 0, err
@@ -3864,6 +3895,9 @@ func scanRemote(client transferRemote, remotePath string, recursive bool) ([]rem
 		return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 	}
 	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", remotePath)
+		}
 		return []remotePlanItem{{remote: remotePath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size()}}, info.Size(), nil
 	}
 	if !recursive {
@@ -3872,66 +3906,100 @@ func scanRemote(client transferRemote, remotePath string, recursive bool) ([]rem
 	root := path.Clean(remotePath)
 	plan := []remotePlanItem{{remote: root, relative: ".", mode: info.Mode(), directory: true}}
 	var bytes int64
-	var walk func(string, string, int) error
-	walk = func(current, relative string, depth int) error {
-		if depth > maxTransferDepth {
-			return fmt.Errorf("sftp: directory exceeds transfer depth %d", maxTransferDepth)
-		}
-		infos, err := client.ReadDir(current)
-		if err != nil {
-			return err
-		}
-		for _, child := range infos {
-			if child == nil {
-				continue
-			}
-			name := child.Name()
-			if !safeRemoteName(name) {
-				return fmt.Errorf("%w: %q", ErrPathTraversal, name)
-			}
-			if child.Mode()&os.ModeSymlink != 0 {
-				links, ok := client.(remoteLinkStore)
-				if !ok {
-					return fmt.Errorf("%w: %s", ErrSymbolicLink, path.Join(current, name))
-				}
-				childRemote, err := joinRemoteWithin(root, path.Join(relative, name))
-				if err != nil {
-					return err
-				}
-				target, err := links.ReadLink(childRemote)
-				if err != nil {
-					return err
-				}
-				plan = append(plan, remotePlanItem{remote: childRemote, relative: path.Join(relative, name), mode: child.Mode(), modTime: child.ModTime(), link: target})
-				if len(plan) > maxTransferItems {
-					return fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
-				}
-				continue
-			}
-			childRemote, err := joinRemoteWithin(root, path.Join(relative, name))
-			if err != nil {
-				return err
-			}
-			childRelative := path.Join(relative, name)
-			plan = append(plan, remotePlanItem{
-				remote: childRemote, relative: childRelative, mode: child.Mode(), modTime: child.ModTime(),
-				size: child.Size(), directory: child.IsDir(),
-			})
-			if len(plan) > maxTransferItems {
-				return fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
-			}
-			if child.IsDir() {
-				if err := walk(childRemote, childRelative, depth+1); err != nil {
-					return err
-				}
-			} else {
-				bytes += child.Size()
-			}
-		}
-		return nil
+	type scanDir struct {
+		remote   string
+		relative string
 	}
-	err = walk(root, "", 1)
-	return plan, bytes, err
+	level := []scanDir{{remote: root, relative: ""}}
+	batchSize := max(parallel, 1)
+	for depth := 1; len(level) > 0; depth++ {
+		if depth > maxTransferDepth {
+			return nil, 0, fmt.Errorf("sftp: directory exceeds transfer depth %d", maxTransferDepth)
+		}
+		var next []scanDir
+		for start := 0; start < len(level); start += batchSize {
+			if proceed != nil && !proceed() {
+				return nil, 0, ErrCanceled
+			}
+			batch := level[start:min(len(level), start+batchSize)]
+			infos := make([][]os.FileInfo, len(batch))
+			errs := make([]error, len(batch))
+			if len(batch) == 1 {
+				infos[0], errs[0] = client.ReadDir(batch[0].remote)
+			} else {
+				var group sync.WaitGroup
+				for index, dir := range batch {
+					group.Add(1)
+					go func(i int, current string) {
+						defer group.Done()
+						infos[i], errs[i] = client.ReadDir(current)
+					}(index, dir.remote)
+				}
+				group.Wait()
+			}
+			for index, dir := range batch {
+				if proceed != nil && !proceed() {
+					return nil, 0, ErrCanceled
+				}
+				if errs[index] != nil {
+					return nil, 0, errs[index]
+				}
+				for _, child := range infos[index] {
+					if child == nil {
+						continue
+					}
+					name := child.Name()
+					if !safeRemoteName(name) {
+						return nil, 0, fmt.Errorf("%w: %q", ErrPathTraversal, name)
+					}
+					if child.Mode()&os.ModeSymlink != 0 {
+						if proceed != nil && !proceed() {
+							return nil, 0, ErrCanceled
+						}
+						links, ok := client.(remoteLinkStore)
+						if !ok {
+							return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, path.Join(dir.remote, name))
+						}
+						childRemote, err := joinRemoteWithin(root, path.Join(dir.relative, name))
+						if err != nil {
+							return nil, 0, err
+						}
+						target, err := links.ReadLink(childRemote)
+						if err != nil {
+							return nil, 0, err
+						}
+						plan = append(plan, remotePlanItem{remote: childRemote, relative: path.Join(dir.relative, name), mode: child.Mode(), modTime: child.ModTime(), link: target})
+						if len(plan) > maxTransferItems {
+							return nil, 0, fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
+						}
+						continue
+					}
+					if !child.IsDir() && !child.Mode().IsRegular() {
+						return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", path.Join(dir.remote, name))
+					}
+					childRemote, err := joinRemoteWithin(root, path.Join(dir.relative, name))
+					if err != nil {
+						return nil, 0, err
+					}
+					childRelative := path.Join(dir.relative, name)
+					plan = append(plan, remotePlanItem{
+						remote: childRemote, relative: childRelative, mode: child.Mode(), modTime: child.ModTime(),
+						size: child.Size(), directory: child.IsDir(),
+					})
+					if len(plan) > maxTransferItems {
+						return nil, 0, fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
+					}
+					if child.IsDir() {
+						next = append(next, scanDir{remote: childRemote, relative: childRelative})
+					} else {
+						bytes += child.Size()
+					}
+				}
+			}
+		}
+		level = next
+	}
+	return plan, bytes, nil
 }
 
 func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string, generation uint64) (written int64, err error) {

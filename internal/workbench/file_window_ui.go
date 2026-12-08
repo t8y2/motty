@@ -925,11 +925,14 @@ func (d *fileDocument) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	if result, ok := d.clipboardShortcut(event, false); ok {
 		return result
 	}
-	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 || event.Release {
+	if event.Release {
 		return gfx.EventResult{}
 	}
 	if result, ok := d.codeShortcut(event); ok {
 		return result
+	}
+	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
+		return gfx.EventResult{}
 	}
 	switch strings.ToLower(event.Text) {
 	case "s":

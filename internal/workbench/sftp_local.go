@@ -482,6 +482,13 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy {
 			state.openSFTPDialog(view, sftpDialogDelete)
 		}
+	case id == hitSFTPCompress:
+		// The press belongs to the local side whatever its state: falling
+		// through would open the dialog from the server's handler, over a local
+		// delete or a pack already running.
+		if !view.localBusy && !view.extracting {
+			state.openSFTPCompressDialog(view)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)

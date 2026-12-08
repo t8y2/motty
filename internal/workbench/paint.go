@@ -699,6 +699,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	// event reaches goes on to the page as before.
 	config.OnScroll = state.scrollWindow
 	config.OnActivate = func() {
+		// A locked window the user came back to asks for the system
+		// verification now, before anything else the activation refreshes.
+		state.appLockWindowActivated()
 		// The native menu bar is shared by all windows. Even an unchanged
 		// menu must install this window's actions when it regains focus.
 		state.menuBarInactive = false
@@ -717,6 +720,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
 		state.discardBlurredStartupText(gfx.ID{})
@@ -824,6 +828,13 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
+	// An open file dialog or monitor process details dialog owns the wheel over
+	// its backdrop. Nothing behind the dialog may scroll under it.
+	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	panel := &state.ai.panel
 	if panel.rect.Width > 0 && pointInRect(event.X, event.Y, panel.rect) && state.aiBackgroundScrollBlocked() {
 		return gfx.EventResult{Handled: true}
@@ -845,7 +856,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 // aiBackgroundScrollBlocked reports whether a dialog that holds the wheel is
 // open over the assistant.
 func (state *State) aiBackgroundScrollBlocked() bool {
-	return state.modal != modalNone || state.knownHosts.action != knownHostsActionNone ||
+	return state.modal != modalNone || state.monitorProcessDetailsOpen() ||
+		state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone)
 }
 

@@ -59,13 +59,14 @@ type LoginStart struct {
 }
 
 // launchText turns a command line into the text a connection is parsed from, and
-// says whether it is a link. It understands what ssh, PuTTY and bastion
-// launchers type:
+// says whether it is a link and whether it asked for an interactive-only
+// session. It understands what ssh, PuTTY and bastion launchers type:
 //
 //	user@host            ssh://user@host:2222/       telnet://host
 //	ssh -p 2222 host     -ssh -P 2222 -l user host
 //	xshell -url ssh://user:password@host:22          sftp://user@host:22
-func launchText(args []string) (text string, link bool) {
+//	--interactive-only ssh://user:password@host:22
+func launchText(args []string) (text string, link, interactiveOnly bool) {
 	words := make([]string, 0, len(args))
 	for _, arg := range args {
 		switch arg {
@@ -75,6 +76,11 @@ func launchText(args []string) (text string, link bool) {
 			continue // PuTTY's protocol switch; ssh is the default
 		case "-url":
 			continue // Xshell's switch; a bastion's external-tool template uses it
+		case "--interactive-only":
+			// A bastion's launcher asks for a session that stays on its
+			// interactive shell, with no background probes to close it.
+			interactiveOnly = true
+			continue
 		case "-P":
 			arg = "-p"
 		case "--background":
@@ -92,7 +98,7 @@ func launchText(args []string) (text string, link bool) {
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
-	return text, link
+	return text, link, interactiveOnly
 }
 
 // Launch handles a request from outside to connect, with the arguments of a
@@ -195,7 +201,7 @@ func (state *State) openLaunch(args []string) {
 		}
 		return
 	}
-	text, link := launchText(args)
+	text, link, interactiveOnly := launchText(args)
 	if len(args) == 0 && state.relaunchAction == relaunchNewWindow && state.options.NewWindow != nil {
 		state.openNewWindow()
 		return
@@ -222,6 +228,11 @@ func (state *State) openLaunch(args []string) {
 			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, redactLaunchText(text))
 		}
 		return
+	}
+	if interactiveOnly {
+		// The launcher knows this endpoint allows one interactive channel, so
+		// the connection must not open a probe channel that would close it.
+		parsed.interactiveOnly = true
 	}
 	if !link {
 		state.connectParsed(parsed)

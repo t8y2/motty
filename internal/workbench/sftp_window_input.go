@@ -942,13 +942,14 @@ func (w *sftpWindow) activate() {
 	}
 	w.refresh(true)
 	if !w.paneRemote(true) {
-		return
-	}
-	if view := w.paneView(true); view.path != "" {
+		// 左栏本机已 refresh，右栏继续处理
+	} else if view := w.paneView(true); view.path != "" && !view.busy && w.paneConnected(true) {
 		w.owner.refreshSFTPDirectory(view, view.path)
 	}
-	if w.view.path != "" {
-		w.owner.refreshSFTPDirectory(w.view, w.view.path)
+	if !w.paneRemote(false) {
+		w.refresh(false)
+	} else if view := w.paneView(false); view.path != "" && !view.busy && w.paneConnected(false) {
+		w.owner.refreshSFTPDirectory(view, view.path)
 	}
 }
 
@@ -1175,6 +1176,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := w.owner.sftpOwnershipKey(w.dialogView(), event); handled {
+		return result
+	}
+	if result, handled := w.owner.sftpFolderPickerKey(w.dialogView(), event); handled {
 		return result
 	}
 	if event.Key == gfx.KeyEscape {
@@ -1482,6 +1486,13 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if w.view.bookmarksOpen {
 		// The places menu is a page menu; the page owns its wheel.
 		return gfx.EventResult{}
+	}
+	if view := w.dialogView(); view.dialog == sftpDialogPickFolder {
+		// The destination browser's folder list is a page List; the dialog owns
+		// the wheel over everything behind it.
+		result := w.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
 	}
 	if w.fileProperties.open || w.anyDialog() || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return gfx.EventResult{Handled: true}

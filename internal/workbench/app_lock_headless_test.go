@@ -257,12 +257,15 @@ func TestAppLockHeadlessEnableLockAndPasswordUnlock(t *testing.T) {
 	}
 }
 
-// TestAppLockStartsWithSystemVerification guards the lock page's preference for
-// the enrolled system method: Touch ID or Windows Hello starts as soon as the
-// page is shown, so the user does not click the button and then touch the
-// sensor. A canceled prompt must leave the master password focused and must not
-// reopen on its own.
-func TestAppLockStartsWithSystemVerification(t *testing.T) {
+// TestAppLockPrefersSystemVerificationWhenTheUserReturns guards the lock
+// page's preference for the enrolled system method: Touch ID or Windows Hello
+// starts on its own once a locked window has the user's attention, so they do
+// not click the button and then touch the sensor. A lock the user asks for
+// waits for them to come back instead of asking as they walk away, a canceled
+// prompt must leave the master password focused and must not reopen while they
+// stay, and returning to the window asks again. A window that opens locked
+// asks at once.
+func TestAppLockPrefersSystemVerificationWhenTheUserReturns(t *testing.T) {
 	_, options := newWorld(t)
 	options.Group = NewGroup()
 	s := newTestState(t, options)
@@ -308,8 +311,9 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 		}
 	}
 
-	// Hold the automatic prompt open, so the frame it leaves behind is the one a
-	// user sees before touching anything.
+	// Locking is something the user does on the way out. The page waits with
+	// the master password focused instead of putting a prompt in front of
+	// someone who is leaving.
 	released := make(chan struct{})
 	promptErr = systemauth.ErrCanceled
 	s.appProtection.system.verify = func(context.Context, string) error {
@@ -325,12 +329,27 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
+	case <-prompted:
+		t.Fatal("a lock the user asked for opened the system prompt as they left")
+	default:
+	}
+
+	// Coming back to the locked window starts the prompt, which is held open so
+	// the frame it leaves behind is the one a user sees before touching
+	// anything.
+	if err := view.Driver().DeactivateWindow(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().ActivateWindow(); err != nil {
+		t.Fatal(err)
+	}
+	select {
 	case err := <-prompted:
 		if !errors.Is(err, systemauth.ErrCanceled) {
 			t.Fatalf("the automatic prompt failed with %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the lock page waited for a click before starting system verification")
+		t.Fatal("coming back to the locked window did not start system verification")
 	}
 	if err := view.Frame(); err != nil {
 		t.Fatal(err)
@@ -353,6 +372,7 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 	if _, ok := hitByIDSnapshot(snapshot.Hits, hitAppLockSystem); !ok {
 		t.Fatal("the canceled prompt left no system button for a deliberate retry")
 	}
+	// Staying put does not reopen a prompt the user dismissed.
 	shot("app-lock-system-fallback.png")
 	if err := view.Frame(); err != nil {
 		t.Fatal(err)
@@ -362,7 +382,7 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 	}
 	select {
 	case err := <-prompted:
-		t.Fatalf("the canceled prompt reopened on its own with %v", err)
+		t.Fatalf("the canceled prompt reopened while the user stayed with %v", err)
 	default:
 	}
 
@@ -386,7 +406,8 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The next lock starts the same prompt and unlocks with no input at all.
+	// A later lock the user asks for waits the same way; coming back unlocks
+	// through the system method alone, with no input at all.
 	released = make(chan struct{})
 	promptErr = nil
 	s.lockApplication()
@@ -397,15 +418,67 @@ func TestAppLockStartsWithSystemVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
+	case <-prompted:
+		t.Fatal("a lock the user asked for opened the system prompt as they left")
+	default:
+	}
+	if err := view.Driver().DeactivateWindow(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().ActivateWindow(); err != nil {
+		t.Fatal(err)
+	}
+	select {
 	case err := <-prompted:
 		if err != nil {
 			t.Fatalf("the automatic prompt failed with %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("relocking did not start system verification")
+		t.Fatal("coming back to the locked window did not start system verification")
 	}
 	close(released)
 	if err := view.WaitFor(func(app.Snapshot) bool { return !s.appLocked() }, 15*time.Second); err != nil {
 		t.Fatal(err)
+	}
+
+	// A window that opens locked asks at once: this is the startup case the
+	// system prompt is for.
+	promptErr = systemauth.ErrCanceled
+	coldOptions := options
+	coldOptions.Group = nil
+	coldOptions.WindowID = 2
+	cold := newTestState(t, coldOptions)
+	cold.options.Invalidate = cold.options.Invalidator.Invalidate
+	cold.appProtection.system = appLockSystem{
+		method: func() systemauth.VerificationMethod { return systemauth.VerificationWindowsHello },
+		verify: func(context.Context, string) error { prompted <- promptErr; return promptErr },
+		load:   func(_, id string) ([]byte, error) { return markers[id], nil },
+		store:  func(_, id string, data []byte) error { markers[id] = data; return nil },
+		remove: func(_, id string) error { delete(markers, id); return nil },
+	}
+	if !cold.appLocked() || !cold.profileDeferred {
+		t.Fatal("the cold window did not start locked")
+	}
+	coldView, err := headless.Open(cold.WindowConfig(app.Config{
+		Title: "Motty", Width: 1200, Height: 840, Tree: Tree(), Invalidator: cold.options.Invalidator,
+		Paint: cold.Paint, OnWake: cold.Wake, OnKey: cold.Key, OnShortcut: cold.Shortcut, OnPointer: cold.Pointer, OnScroll: cold.Scroll, OnResize: cold.Resize,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coldView.Close()
+	select {
+	case err := <-prompted:
+		if !errors.Is(err, systemauth.ErrCanceled) {
+			t.Fatalf("the cold window's automatic prompt failed with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a window that opened locked waited for a click before starting system verification")
+	}
+	if err := coldView.WaitFor(func(app.Snapshot) bool { return !cold.appLockBusy() }, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !cold.appLocked() {
+		t.Fatal("a canceled prompt unlocked the window")
 	}
 }

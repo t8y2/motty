@@ -114,7 +114,7 @@ func TestSFTPColumnOrderAppliesToSidebarAndDetachedWindow(t *testing.T) {
 		t.Fatalf("sidebar headers size=%+v/%t modified=%+v/%t", sizeHeader, sizeOK, modifiedHeader, modifiedOK)
 	}
 
-	w := &sftpWindow{owner: state, session: *session, view: session.files}
+	w := &sftpWindow{owner: state, session: *session, view: session.files, right: sftpPaneTabs{own: true}}
 	canvas = gfx.Canvas{}
 	w.paint(&canvas, gfx.Size{Width: 600, Height: 500})
 	sizeHeader, sizeOK = hitByID(&canvas, sftpWindowSortHits[1].At(int(sftpColumnSize)))
@@ -242,7 +242,7 @@ func TestSFTPWindowColumnVisibilityMatchesSidebarSettings(t *testing.T) {
 		Name: "columns-hidden.txt", Size: 987_654_321, Mode: 0o644, ModTime: time.Unix(1_722_222_222, 0),
 	}})
 	session.files.selected = -1
-	w := &sftpWindow{owner: state, session: *session, view: session.files}
+	w := &sftpWindow{owner: state, session: *session, view: session.files, right: sftpPaneTabs{own: true}}
 	hiddenValues := []string{session.files.rows[0].cells[2], session.files.rows[0].cells[3]}
 
 	paint := func() (*gfx.Canvas, map[string]bool) {
