@@ -4,10 +4,13 @@ package workbench
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+
+	"motty/internal/muxsession"
 	"motty/internal/sshconn"
 )
 
@@ -127,4 +130,93 @@ func TestMuxPanelRereadsAfterAReconnect(t *testing.T) {
 	waitUntil(t, state, "the list after reconnecting", func() bool {
 		return len(state.muxData(&state.sessions[0]).sessions) == 2
 	})
+}
+
+// muxSharedHost connects a host that can lend its connection, as the real one
+// does, with the panel open and its tmux answering listing.
+func muxSharedHost(t *testing.T, listing *string) (*State, *sharingWorld, *Session) {
+	t.Helper()
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	state.mux.open = true
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) { return []byte(*listing), nil }
+	original.mu.Unlock()
+	state.refreshMux(source)
+	waitUntil(t, state, "the first list", func() bool { return state.muxData(source).loaded && !state.muxData(source).loading })
+	return state, world, source
+}
+
+const muxTwoSessions = "a\t1\t0\t1765242000\tbash\nb\t1\t1\t1765242000\tbash\n"
+
+// A session ended from another terminal is still on the list this one read
+// before. Opening it must not leave a tab whose attach failed at once and that
+// can never be used again: the host is asked first, and only says it is gone.
+func TestOpeningAMuxSessionThatIsGoneOpensNoTab(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	listing = "b\t1\t1\t1765242000\tbash\n" // a was ended elsewhere
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the check", func() bool { return !state.muxData(source).loading })
+	if len(world.shared) != 0 || len(state.sessions) != 1 {
+		t.Fatalf("a tab was opened for a session that is gone: shares=%d tabs=%d", len(world.shared), len(state.sessions))
+	}
+	if want := fmt.Sprintf(state.messages.Mux.GoneFmt, "a"); state.status != want {
+		t.Fatalf("status = %q, want %q", state.status, want)
+	}
+	if sessions := state.muxData(source).sessions; len(sessions) != 1 || sessions[0].Name != "b" {
+		t.Fatalf("the list was not brought up to date: %+v", sessions)
+	}
+}
+
+// A session the host still has opens in a new tab, as before.
+func TestOpeningAMuxSessionThatIsThereOpensItsTab(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	state.Wake()
+	if configs := world.shared[0].configs; len(configs) != 1 || !strings.Contains(configs[0].Command, "attach-session") {
+		t.Fatalf("the tab did not attach: %+v", configs)
+	}
+}
+
+// Showing another terminal of the host reads its list again: the one kept for
+// the host may have been read before a session ended.
+func TestSwitchingTerminalsRereadsTheMuxList(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	if err := state.openContainerTab(source.ID, "other", "bash"); err != nil {
+		t.Fatal(err)
+	}
+	state.Wake()
+	other, _ := state.sessionByIDPointer(state.activeSessionID)
+	waitUntil(t, state, "the list for the new tab", func() bool { return !state.muxData(other).loading })
+	_ = world
+	listing = "b\t1\t1\t1765242000\tbash\n"
+	state.ActivatePane(source.ID)
+	waitUntil(t, state, "the list after switching back", func() bool {
+		sessions := state.muxData(source).sessions
+		return len(sessions) == 1 && sessions[0].Name == "b"
+	})
+}
+
+// A command tab never dials again, so once its command ends it must not offer
+// Enter to connect, which would do nothing.
+func TestAnEndedCommandTabDoesNotOfferEnterToReconnect(t *testing.T) {
+	listing := muxTwoSessions
+	state, world, source := muxSharedHost(t, &listing)
+	state.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
+	state.Wake()
+	world.shared[0].shell(t).end(&exitStatus{1})
+	state.Wake()
+	tab, _ := state.sessionByIDPointer(state.activeSessionID)
+	screen := tab.term.screen.Text()
+	if strings.Contains(screen, state.reconnectHint()) || !strings.Contains(screen, state.endedHint(tab)) || state.endedHint(tab) == state.reconnectHint() {
+		t.Fatalf("ended command tab says %q", screen)
+	}
 }
