@@ -233,6 +233,7 @@ func (state *State) declareEmptyPane(c ui.C, frame, bounds gfx.Rect, index int, 
 				ui.Text(c, state.messages.LabelNewTab).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 					Grow(1).Ellipsis().MarginSides(0, 0, 0, termPadX)
 				state.declarePaneMaximizeButton(c, state.panes[index].ID)
+				state.declareEmptyPaneBarClose(c, state.panes[index].ID)
 			})
 			ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(barBorder)
 		})

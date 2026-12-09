@@ -454,8 +454,16 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 // belongs to, not whichever pane has the keyboard; a press on it is a hit of its
 // own, so it neither switches panes nor starts a pane drag.
 func (state *State) declarePaneBarClose(c ui.C, session *Session) {
-	state.declareIconButtonWithOptions(c, hitPaneBarCloseList.At(int(session.ID)), iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
-		Size(barToolSize, barToolSize).MarginSides(0, 0, 0, 6)
+	state.declarePaneBarCloseButton(c, hitPaneBarCloseList.At(int(session.ID)))
+}
+
+func (state *State) declareEmptyPaneBarClose(c ui.C, id layoutcore.PaneID) {
+	state.declarePaneBarCloseButton(c, hitEmptyPaneBarCloseList.At(int(id)))
+}
+
+func (state *State) declarePaneBarCloseButton(c ui.C, id gfx.ID) {
+	state.declareIconButtonWithOptions(c, id, iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
+		Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 }
 
 // paintGrid draws a session's character grid: for each row its background
