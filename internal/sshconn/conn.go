@@ -405,6 +405,12 @@ type Conn struct {
 	// proxyJumpClient is the innermost authenticated jump, retained so a
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
+	// route is every jump client of this connection, outermost first, so a
+	// handshake that runs out of time can end the path its channel runs on.
+	route []interface{ Close() error }
+	// handshakeDeadline bounds the handshake in progress, which the waits for
+	// the user pause; nil between handshakes.
+	handshakeDeadline *handshakeDeadline
 	// attempts counts password prompts across authentication methods.
 	attempts int
 	// exchange counts authentication exchanges. It advances for a new password
@@ -762,6 +768,9 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	}
 	conn.mu.Unlock()
 	conn.notify()
+	// The user's time is not the network's: the handshake's bound waits.
+	resume := conn.pauseHandshake()
+	defer resume()
 
 	select {
 	case response := <-open.reply:
@@ -871,6 +880,9 @@ func (conn *Conn) connect() error {
 		return err
 	}
 
+	conn.mu.Lock()
+	conn.route = nil
+	conn.mu.Unlock()
 	var previous *ssh.Client
 	var previousEndpoint Endpoint
 	for index, configured := range conn.config.ProxyJumps {
@@ -888,6 +900,9 @@ func (conn *Conn) connect() error {
 			return fmt.Errorf("proxy jump %d %s: %w", index+1, jump.address(), err)
 		}
 		conn.addCloser(jumpClient)
+		conn.mu.Lock()
+		conn.route = append(conn.route, jumpClient)
+		conn.mu.Unlock()
 		previous = jumpClient
 		previousEndpoint = jump
 	}
@@ -1086,17 +1101,31 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
 	// The dial timeout bounds the TCP connect only. A path that accepted the
 	// connect and then went dark (a VPN still coming back after the machine
-	// woke) would leave the version exchange and key exchange waiting forever,
-	// and the tab stuck connecting with nothing to reconnect. The same bound
-	// covers them, up to the host key: from there a prompt may wait for the
-	// user, who must not be timed out.
-	handshakeTimer := armHandshakeDeadline(socket, conn.config.DialTimeout)
+	// woke) would leave the handshake waiting forever, and the tab stuck
+	// connecting with nothing to reconnect. The same bound covers every network
+	// wait of the handshake, each time from the server's last bytes; the waits
+	// for the user pause it (pauseHandshake), who must not be timed out.
+	handshakeSocket := socket
+	deadline := armHandshakeDeadline(conn.config.DialTimeout, func() {
+		handshakeSocket.Close()
+		conn.closeRoute()
+	})
+	socket = &boundSocket{Conn: socket, deadline: deadline}
+	conn.mu.Lock()
+	conn.handshakeDeadline = deadline
+	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.handshakeDeadline == deadline {
+			conn.handshakeDeadline = nil
+		}
+		conn.mu.Unlock()
+	}()
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
 		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			handshakeTimer.disarm()
 			if err := conn.verifyHostKey(known, hostname, remote, key); err != nil {
 				return err
 			}
@@ -1131,7 +1160,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
-	timedOut := handshakeTimer.disarm()
+	timedOut := deadline.stop()
 	if err != nil {
 		socket.Close()
 		if timedOut {
