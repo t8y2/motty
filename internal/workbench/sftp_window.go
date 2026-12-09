@@ -674,6 +674,7 @@ func (w *sftpWindow) onClosed() {
 		w.view.cancelExtract()
 	}
 	w.view.extracting = false
+	w.view.compression = nil
 	w.owner.dropWindowExternalEdits(w)
 	if w.view.sudo {
 		w.owner.forgetSFTPDocumentAccess(w.view)

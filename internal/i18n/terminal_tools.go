@@ -710,6 +710,8 @@ type ToolsMessages struct {
 	CompressConfirm                 string
 	CompressErrorName               string
 	CompressRunningFmt              string
+	CompressProcessedFmt            string
+	CompressReserved                string
 	CompressDoneFmt                 string
 	CompressFailedTitle             string
 	CompressFailedFmt               string

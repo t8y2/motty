@@ -468,6 +468,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 				ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
 			cancelDelete()
+			w.owner.declareSFTPCompression(c, w.view)
 		})
 		return
 	}
@@ -477,6 +478,7 @@ func (w *sftpWindow) declareStatusLine(c ui.C) {
 		}
 		ui.Text(c, status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
 		cancelDelete()
+		w.owner.declareSFTPCompression(c, w.view)
 	})
 }
 
@@ -996,6 +998,7 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 				if count == 0 {
 					return
 				}
+				protected := view.compressionProtectsSelection(local)
 				for _, action := range w.selectionActions(local) {
 					style := iconButtonQuiet
 					// One remote deletion at a time: the next waits for it.
@@ -1004,7 +1007,8 @@ func (w *sftpWindow) declarePane(c ui.C, s *sftpWindowScratch) {
 						style = iconButtonDanger
 						deleteWaits = remote && view.deletingRemote()
 					}
-					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || remote && view.busy || !remote && w.view.localBusy || remote && !w.paneConnected(local) || deleteWaits, style)
+					blocked := view.archiveBlocksAction(sftpWindowActionIDs[action.index], protected)
+					icon(sftpWindowActions[sideIndex(local)].At(action.index), action.glyph, action.label, w.browse.pending != nil || remote && view.busy || !remote && w.view.localBusy || remote && !w.paneConnected(local) || deleteWaits || blocked, style)
 				}
 			})
 			if bounds.Height >= 320 {
@@ -1124,6 +1128,7 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 	}
 	remote, view := w.paneRemote(local), w.paneView(local)
 	rows := w.owner.sftpMenuRows(session, view)
+	protected := view.compressionProtectsSelection(local)
 	for i := range rows.entries[:rows.count] {
 		entry := &rows.entries[i]
 		if entry.separator {
@@ -1148,7 +1153,7 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 			if action == hitSFTPReveal || action == hitSFTPOpenFolder {
 				item.Disabled = item.Disabled || busy || w.owner.revealBusy
 			} else if action != hitSFTPProperties {
-				item.Disabled = busy
+				item.Disabled = busy || view.archiveBlocksAction(action, protected)
 			}
 		}
 	}

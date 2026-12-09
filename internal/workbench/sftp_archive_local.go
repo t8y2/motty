@@ -30,7 +30,7 @@ type localArchiveEntry struct {
 // another folder's bytes under this folder's names, and a dangling link has
 // nothing to store; the server-side rule leaves links out of a selection for
 // the same reason.
-func localCompress(ctx context.Context, directory string, names []string, destination string) error {
+func localCompress(ctx context.Context, directory string, names []string, destination string, progress func(int64)) error {
 	if len(names) == 0 {
 		return errors.New("no entries to pack")
 	}
@@ -40,16 +40,16 @@ func localCompress(ctx context.Context, directory string, names []string, destin
 	if err != nil {
 		return err
 	}
-	err = writeLocalArchive(ctx, file, directory, names, compressSuffix(destination))
+	err = writeLocalArchive(ctx, file, directory, names, compressSuffix(destination), progress)
 	if err != nil {
 		os.Remove(destination)
 	}
 	return err
 }
 
-func writeLocalArchive(ctx context.Context, file io.WriteCloser, directory string, names []string, suffix string) (err error) {
+func writeLocalArchive(ctx context.Context, file io.WriteCloser, directory string, names []string, suffix string, progress func(int64)) (err error) {
 	defer func() { err = errors.Join(err, file.Close()) }()
-	add, finish, err := localArchiveWriter(ctx, file, suffix)
+	add, finish, err := localArchiveWriter(ctx, file, suffix, progress)
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func writeLocalArchive(ctx context.Context, file io.WriteCloser, directory strin
 
 // localArchiveWriter returns the callback that stores one entry and the one
 // that closes the archive, for the format the destination names.
-func localArchiveWriter(ctx context.Context, file io.Writer, suffix string) (func(localArchiveEntry) error, func() error, error) {
+func localArchiveWriter(ctx context.Context, file io.Writer, suffix string, progress func(int64)) (func(localArchiveEntry) error, func() error, error) {
 	switch suffix {
 	case ".zip":
 		writer := zip.NewWriter(file)
@@ -78,7 +78,7 @@ func localArchiveWriter(ctx context.Context, file io.Writer, suffix string) (fun
 			if err != nil || !entry.info.Mode().IsRegular() {
 				return err
 			}
-			return copyLocalArchiveEntry(ctx, target, entry.path)
+			return copyLocalArchiveEntry(ctx, target, entry.path, progress)
 		}, writer.Close, nil
 	case ".tar.gz", ".tgz":
 		compressed := gzip.NewWriter(file)
@@ -95,7 +95,7 @@ func localArchiveWriter(ctx context.Context, file io.Writer, suffix string) (fun
 				if err := writer.WriteHeader(header); err != nil || !entry.info.Mode().IsRegular() {
 					return err
 				}
-				return copyLocalArchiveEntry(ctx, writer, entry.path)
+				return copyLocalArchiveEntry(ctx, writer, entry.path, progress)
 			}, func() error {
 				if err := writer.Close(); err != nil {
 					return err
@@ -106,7 +106,7 @@ func localArchiveWriter(ctx context.Context, file io.Writer, suffix string) (fun
 	return nil, nil, errors.New("unsupported archive name")
 }
 
-func copyLocalArchiveEntry(ctx context.Context, target io.Writer, name string) error {
+func copyLocalArchiveEntry(ctx context.Context, target io.Writer, name string, progress func(int64)) error {
 	content, err := os.Open(name)
 	if err != nil {
 		return err
@@ -119,8 +119,15 @@ func copyLocalArchiveEntry(ctx context.Context, target io.Writer, name string) e
 		}
 		read, err := content.Read(buffer)
 		if read > 0 {
-			if _, writeErr := target.Write(buffer[:read]); writeErr != nil {
+			n, writeErr := target.Write(buffer[:read])
+			if progress != nil && n > 0 {
+				progress(int64(n))
+			}
+			if writeErr != nil {
 				return writeErr
+			}
+			if n != read {
+				return io.ErrShortWrite
 			}
 		}
 		if err == io.EOF {

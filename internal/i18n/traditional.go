@@ -2773,6 +2773,8 @@ var traditionalTools = ToolsMessages{
 	CompressConfirm:                 "壓縮",
 	CompressErrorName:               "請輸入以 .tar.gz、.tgz 或 .zip 結尾且不含斜槓的檔名。",
 	CompressRunningFmt:              "正在壓縮 %s…",
+	CompressProcessedFmt:            "已處理 %s",
+	CompressReserved:                "請等待壓縮完成後再修改此路徑。",
 	CompressDoneFmt:                 "已把 %s 壓縮為 %s。",
 	CompressFailedTitle:             "壓縮失敗",
 	CompressFailedFmt:               "無法壓縮 %s：%s",

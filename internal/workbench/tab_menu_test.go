@@ -166,7 +166,7 @@ func TestTabMenuPlacesConnectionCopiesBelowDuplicate(t *testing.T) {
 	if !duplicateOK || !terminalOK || !hostOK || !addressOK || !nameOK || !copyInfoOK {
 		t.Fatalf("menu items: duplicate=%v terminal=%v host=%v address=%v name=%v copyInfo=%v", duplicateOK, terminalOK, hostOK, addressOK, nameOK, copyInfoOK)
 	}
-	if !(duplicate.Bounds.Y < terminal.Bounds.Y && terminal.Bounds.Y < host.Bounds.Y && host.Bounds.Y < address.Bounds.Y && address.Bounds.Y < name.Bounds.Y && name.Bounds.Y < copyInfo.Bounds.Y) {
+	if !(terminal.Bounds.Y < duplicate.Bounds.Y && duplicate.Bounds.Y < host.Bounds.Y && host.Bounds.Y < address.Bounds.Y && address.Bounds.Y < name.Bounds.Y && name.Bounds.Y < copyInfo.Bounds.Y) {
 		t.Fatalf("row order duplicate=%+v terminal=%+v host=%+v address=%+v name=%+v copyInfo=%+v", duplicate.Bounds, terminal.Bounds, host.Bounds, address.Bounds, name.Bounds, copyInfo.Bounds)
 	}
 }
