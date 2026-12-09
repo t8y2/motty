@@ -28,15 +28,16 @@ import (
 
 // The panel's ids live in the file panel's range, which clickSFTP serves.
 var (
-	hitSFTPNewLink         = tree.ID(sftpHits, "sftp-new-link")
-	hitSFTPBookmarkToggle  = tree.ID(sftpHits, "sftp-bookmark-toggle")
-	hitSFTPBookmarkList    = tree.ID(sftpHits, "sftp-bookmark-list")
-	hitSFTPBookmarkDismiss = tree.ID(sftpHits, "sftp-bookmark-dismiss")
-	hitSFTPExtract         = tree.ID(sftpHits, "sftp-extract")
-	hitSFTPExtractDirect   = tree.ID(sftpHits, "sftp-extract-direct")
-	hitSFTPCompress        = tree.ID(sftpHits, "sftp-compress")
-	hitSFTPLocateTerminal  = tree.ID(sftpHits, "sftp-locate-terminal")
-	hitSFTPDialogField2    = tree.ID(sftpHits, "sftp-dialog-field2")
+	hitSFTPNewLink           = tree.ID(sftpHits, "sftp-new-link")
+	hitSFTPBookmarkToggle    = tree.ID(sftpHits, "sftp-bookmark-toggle")
+	hitSFTPBookmarkList      = tree.ID(sftpHits, "sftp-bookmark-list")
+	hitSFTPBookmarkDismiss   = tree.ID(sftpHits, "sftp-bookmark-dismiss")
+	hitSFTPExtract           = tree.ID(sftpHits, "sftp-extract")
+	hitSFTPCompressionCancel = tree.ID(sftpHits, "compression-cancel")
+	hitSFTPExtractDirect     = tree.ID(sftpHits, "sftp-extract-direct")
+	hitSFTPCompress          = tree.ID(sftpHits, "sftp-compress")
+	hitSFTPLocateTerminal    = tree.ID(sftpHits, "sftp-locate-terminal")
+	hitSFTPDialogField2      = tree.ID(sftpHits, "sftp-dialog-field2")
 )
 
 var (
@@ -275,7 +276,7 @@ func (state *State) selectedArchive(session *Session, view *sftpView) (sftpclien
 
 func (state *State) openSFTPExtractDialog(view *sftpView) {
 	session, ok := state.sftpSession(view)
-	if !ok {
+	if !ok || view.extracting {
 		return
 	}
 	entry, ok := state.selectedArchive(session, view)

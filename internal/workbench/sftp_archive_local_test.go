@@ -94,7 +94,7 @@ func TestLocalCompressPacksTheSelectionFlat(t *testing.T) {
 	dir := writeLocalArchiveFixture(t)
 	for _, target := range []string{"picked.zip", "picked.tar.gz"} {
 		destination := filepath.Join(dir, target)
-		if err := localCompress(context.Background(), dir, []string{"a.txt", "dir"}, destination); err != nil {
+		if err := localCompress(context.Background(), dir, []string{"a.txt", "dir"}, destination, nil); err != nil {
 			t.Fatalf("pack %s: %v", target, err)
 		}
 		names := readLocalArchiveNames(t, destination)
@@ -120,7 +120,7 @@ func TestLocalCompressKeepsAnExistingFile(t *testing.T) {
 	if err := os.WriteFile(destination, []byte("keep me"), 0o644); err != nil {
 		t.Fatalf("write the existing archive: %v", err)
 	}
-	if err := localCompress(context.Background(), dir, []string{"a.txt"}, destination); err == nil {
+	if err := localCompress(context.Background(), dir, []string{"a.txt"}, destination, nil); err == nil {
 		t.Fatal("packing over an existing file was accepted")
 	}
 	kept, err := os.ReadFile(destination)
@@ -140,7 +140,7 @@ func TestLocalCompressLeavesASymbolicLinkOut(t *testing.T) {
 		t.Skipf("no symbolic link here: %v", err)
 	}
 	destination := filepath.Join(dir, "picked.tar.gz")
-	if err := localCompress(context.Background(), dir, []string{"dir"}, destination); err != nil {
+	if err := localCompress(context.Background(), dir, []string{"dir"}, destination, nil); err != nil {
 		t.Fatalf("pack: %v", err)
 	}
 	if names := readLocalArchiveNames(t, destination); slices.Contains(names, "dir/link.txt") {
@@ -249,13 +249,13 @@ func TestLocalArchiveReportsDestinationCloseFailure(t *testing.T) {
 	for _, suffix := range []string{".zip", ".tar.gz"} {
 		t.Run(suffix, func(t *testing.T) {
 			file := &localArchiveCloseFailure{err: closeErr}
-			err := writeLocalArchive(context.Background(), file, dir, []string{"a.txt"}, suffix)
+			err := writeLocalArchive(context.Background(), file, dir, []string{"a.txt"}, suffix, nil)
 			if !file.closed || !errors.Is(err, closeErr) {
 				t.Fatalf("destination close failure was lost: closed=%v err=%v", file.closed, err)
 			}
 			// A source error must survive a second failure while closing.
 			file = &localArchiveCloseFailure{err: closeErr}
-			err = writeLocalArchive(context.Background(), file, dir, []string{"missing"}, suffix)
+			err = writeLocalArchive(context.Background(), file, dir, []string{"missing"}, suffix, nil)
 			if !errors.Is(err, os.ErrNotExist) || !errors.Is(err, closeErr) {
 				t.Fatalf("source or destination error was lost: %v", err)
 			}
@@ -276,7 +276,7 @@ func TestLocalCompressRemovesFailedAndCanceledArchives(t *testing.T) {
 					sources, want = []string{"dir"}, context.Canceled
 				}
 				target := filepath.Join(dir, "failed"+suffix)
-				if err := localCompress(ctx, dir, sources, target); !errors.Is(err, want) {
+				if err := localCompress(ctx, dir, sources, target, nil); !errors.Is(err, want) {
 					t.Fatalf("compression error = %v, want %v", err, want)
 				}
 				if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
@@ -301,8 +301,8 @@ func TestLocalCompressGuardsSourcesAndFinishesOnItsOriginalSide(t *testing.T) {
 				}
 			}
 			state.startSFTPArchiveLocal(session, view, root, []string{"report.txt"}, "picked.zip")
-			if !view.localBusy {
-				t.Fatal("compression did not reserve the local sources")
+			if !state.sftpNavigationReady(view, true) || view.localBusy {
+				t.Fatal("compression locked local browsing")
 			}
 			for _, action := range []gfx.ID{hitSFTPRename, hitSFTPDelete, hitSFTPChmod, hitSFTPCompress} {
 				state.clickSFTPLocal(session, view, action)
@@ -328,5 +328,23 @@ func TestLocalCompressGuardsSourcesAndFinishesOnItsOriginalSide(t *testing.T) {
 				t.Fatal("completion did not refresh the original local pane")
 			}
 		})
+	}
+}
+
+func TestLocalCompressionCanBrowseAwayAndKeepTheCurrentFolder(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	root := localFixture(t)
+	view := openLocalPane(t, state, session, root)
+	state.startSFTPArchiveLocal(session, view, root, []string{"report.txt"}, "picked.zip")
+	photos := filepath.Join(root, "photos")
+	if err := state.navigateLocalDirectory(view, photos); err != nil {
+		t.Fatal(err)
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.extracting })
+	if view.lfolder.path != photos || sftpRowNameIndex(view.lfolder.rows, "picked.zip") >= 0 {
+		t.Fatalf("archive completion replaced the visited local folder: %q", view.lfolder.path)
+	}
+	if _, err := os.Stat(filepath.Join(root, "picked.zip")); err != nil {
+		t.Fatal(err)
 	}
 }

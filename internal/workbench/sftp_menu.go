@@ -288,6 +288,15 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		rows.add(components.ContextMenuItem{ID: hitSFTPMenuSudo, Label: label, Icon: icon(iconLock)})
 	}
 
+	if view.extracting {
+		protected := view.compressionProtectsSelection(local)
+		for index := range rows.count {
+			item := &rows.entries[index].item
+			if action, ok := sftpMenuAction(item.ID); ok && view.archiveBlocksAction(action, protected) {
+				item.Disabled = true
+			}
+		}
+	}
 	return rows
 }
 

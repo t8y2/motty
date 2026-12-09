@@ -123,7 +123,7 @@ func (state *State) copySFTPSelection(view *sftpView) (bool, error) {
 // local side cuts: its paste can rename the rows itself, while a server's move
 // runs through the worker's move operations and its own dialog.
 func (state *State) cutSFTPSelection(view *sftpView) bool {
-	if view == nil || !view.local {
+	if view == nil || !view.local || view.compressionProtectsSelection(true) {
 		return false
 	}
 	folder := view.active()
