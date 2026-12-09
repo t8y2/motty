@@ -1212,7 +1212,17 @@ type State struct {
 	// trayIconOff hides the application's status-area icon, a choice of this
 	// computer's General settings. Unset keeps the icon up.
 	trayIconOff bool
-	sync        syncState
+	// jmsHandlerQueried records that the system's jms:// handler was read;
+	// jmsHandlerFailed that the platform could not answer, so no switch is shown;
+	// jmsHandlerThisApp and jmsHandlerTarget are what it answered.
+	jmsHandlerQueried bool
+	jmsHandlerFailed  bool
+	jmsHandlerThisApp bool
+	jmsHandlerTarget  string
+	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
+	// turning the General setting off can put it back. It is this computer's own.
+	jmsHandlerPrevious string
+	sync               syncState
 	// syncScope is what this computer lets cloud sync exchange. It belongs to
 	// this device, so two computers may sync different sets of content.
 	syncScope syncScope

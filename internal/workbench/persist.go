@@ -208,6 +208,7 @@ type savedState struct {
 	RelaunchAction        string              `json:"relaunch_action,omitempty"`
 	TrayHintShown         bool                `json:"tray_hint_shown,omitempty"`
 	TrayIconOff           bool                `json:"tray_icon_off,omitempty"`
+	JMSHandlerPrevious    string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
 	UpdateSkipped         string              `json:"update_skipped,omitempty"`
 	SFTPBookmarks         []savedBookmark     `json:"sftp_bookmarks,omitempty"`
 	SFTPLocalBookmarks    []string            `json:"sftp_local_bookmarks,omitempty"`
@@ -780,6 +781,7 @@ func (state *State) snapshot() savedState {
 		RelaunchAction:             state.relaunchAction.String(),
 		TrayHintShown:              state.trayHintShown,
 		TrayIconOff:                state.trayIconOff,
+		JMSHandlerPrevious:         state.jmsHandlerPrevious,
 		UpdateSkipped:              state.update.skipped,
 		ShortcutVersion:            shortcutSchemaVersion,
 		ShortcutDefaultsGeneration: shortcutDefaultsGeneration,

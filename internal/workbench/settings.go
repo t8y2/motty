@@ -727,6 +727,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.backgroundOutputAlerts = !state.backgroundOutputAlerts
 		state.clearOutputAlerts()
 		changed = true
+	case hitSettingsJMSHandlerToggle:
+		changed = state.toggleJMSHandler()
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
