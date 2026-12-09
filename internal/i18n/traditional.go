@@ -2382,7 +2382,7 @@ var traditionalTools = ToolsMessages{
 	PasteConfirmDescription: "貼上包含換行的文字時先顯示預覽，可選擇整段或逐行傳送。關閉後按原樣一次貼上。",
 
 	ContainerShellRow:               "容器預設終端機",
-	ContainerShellDescription:       "點擊進入容器時預設使用的 Shell 或指令；右鍵容器可臨時選擇其他選項。",
+	ContainerShellDescription:       "進入容器時優先使用所選 Shell（未安裝時回退至 sh / bash / ash），也可右鍵臨時選擇。",
 	ContainerShellAuto:              "自動（sh / bash / ash）",
 	ContainerShellCustom:            "自訂指令",
 	ContainerShellCustomRow:         "預設進入指令",

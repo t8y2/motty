@@ -2382,7 +2382,7 @@ var chineseTools = ToolsMessages{
 	PasteConfirmDescription: "粘贴包含换行的文本时先显示预览，可选择整段或逐行发送。关闭后按原样一次粘贴。",
 
 	ContainerShellRow:               "容器默认终端",
-	ContainerShellDescription:       "点击进入容器时默认使用的 Shell 或命令；右键容器可临时选择其他选项。",
+	ContainerShellDescription:       "进入容器时优先使用所选 Shell（未安装时回退到 sh / bash / ash），也可右键临时选择。",
 	ContainerShellAuto:              "自动（sh / bash / ash）",
 	ContainerShellCustom:            "自定义命令",
 	ContainerShellCustomRow:         "默认进入命令",

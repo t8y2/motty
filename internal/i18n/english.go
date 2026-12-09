@@ -2385,7 +2385,7 @@ var englishTools = ToolsMessages{
 	PasteConfirmDescription: "Show a preview before text containing line breaks reaches the shell. Turn off to paste multi-line text at once, as before.",
 
 	ContainerShellRow:               "Default container shell",
-	ContainerShellDescription:       "Shell or command used when opening a container terminal. Right-click a container to choose another option.",
+	ContainerShellDescription:       "Preferred shell or command for container terminals (falls back to sh / bash / ash if missing). Right-click a container to override.",
 	ContainerShellAuto:              "Auto (sh / bash / ash)",
 	ContainerShellCustom:            "Custom command",
 	ContainerShellCustomRow:         "Default container command",
