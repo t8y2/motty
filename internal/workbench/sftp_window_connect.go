@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"log"
 	"errors"
 	"motty/internal/sshconn"
 )
@@ -8,7 +9,15 @@ import (
 // A host-menu connection has no terminal, pane or persisted session. SSH's
 // existing authentication dialogs and vault still own host trust and secrets.
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || !state.sftpManagersAvailable() {
+	if (!host.isSSH() && host.Protocol != protocolFTP) || host.bootTerminal() || host.ID == localHostID {
+		return
+	}
+	// An FTP host has no terminal, so its manager is the whole session: it opens
+	// as a tab even where an SSH manager would open a separate window, which is
+	// what connecting to one from the new-tab picker promises. A tab needs no
+	// native window factory, so this also works where a window would not.
+	asTab := state.sftpOpenMode == sftpOpenTab || host.Protocol == protocolFTP
+	if !asTab && !state.sftpManagersAvailable() {
 		return
 	}
 	for _, w := range state.sftpWindows {
@@ -23,7 +32,7 @@ func (state *State) openHostSFTPWindow(host Host) {
 	state.nextSessionID++
 	w := state.newSFTPWindow(&source)
 	w.ownsConnection = true
-	if state.sftpOpenMode == sftpOpenTab {
+	if asTab {
 		w.openTab()
 	} else {
 		w.show()
@@ -70,6 +79,14 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
+	if s.host.Protocol == protocolFTP {
+		// An FTP host is no SSH server: no host key to trust, no algorithm to
+		// choose and no route to build. The connection logs in, and the panel
+		// dials a session of its own for each listing and each transfer.
+		s.conn = state.newFTPConn(s.host, state.notifyFor(s))
+		w.invalidate()
+		return
+	}
 	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
@@ -92,15 +109,20 @@ func (w *sftpWindow) dialOwned(automatic bool) {
 
 func (state *State) raiseSFTPAuthentication(session *Session) {
 	if state.options.Raise == nil {
+		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: no Raise option session=%d", session.ID)
 		return
 	}
 	if w := state.sftpWindows[session.ID]; w != nil && w.ownsConnection && !w.closed {
+		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: raise for sftp window session=%d", session.ID)
 		state.options.Raise()
 		return
 	}
 	if state.dedicatedFileSession(session.ID) != nil {
+		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: raise for dedicated file session=%d", session.ID)
 		state.options.Raise()
+		return
 	}
+	log.Printf("[motty/ftpwin] raiseSFTPAuthentication: no matching window/session to raise id=%d", session.ID)
 }
 
 func (state *State) pumpSFTPConnections() {
@@ -113,6 +135,7 @@ func (state *State) pumpSFTPConnections() {
 		if s.version == status.Version && s.phase == status.Phase {
 			continue
 		}
+		log.Printf("[motty/ftpwin] session id=%d host=%s proto=%d phase %v->%v prompt=%d attempt=%d ver=%d->%d", s.ID, s.Address, s.host.Protocol, s.phase, status.Phase, status.Prompt, status.Attempt, s.version, status.Version)
 		s.version, s.phase = status.Version, status.Phase
 		state.adoptAuthPrompt(s, status)
 		s.hostKey, s.questions, s.identity = status.HostKey, status.Questions, status.IdentityPath
@@ -128,15 +151,20 @@ func (state *State) pumpSFTPConnections() {
 		}
 		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
+			log.Printf("[motty/ftpwin] connected id=%d -> start/reconnect browser", s.ID)
 			w.reveal()
 			state.rememberSecret(s)
+			state.warnFTPPlaintext(w, s)
 			if w.view.worker == nil && w.view.lfolder.path == "" {
 				w.startBrowser()
 			} else if w.boundConn != s.conn || w.view.worker == nil {
 				w.reconnectBrowser(s)
 			}
 		} else if s.phase == sshconn.PhaseFailed {
+			log.Printf("[motty/ftpwin] failed id=%d err=%v", s.ID, s.err)
 			w.reveal()
+		} else if isPromptPhase(s.phase) {
+			log.Printf("[motty/ftpwin] prompt phase id=%d phase=%v prompt=%d questions=%d", s.ID, s.phase, s.prompt, len(s.questions))
 		}
 		w.view.invalidateDetached()
 	}

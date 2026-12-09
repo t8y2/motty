@@ -96,6 +96,7 @@ const (
 	connectionRDP
 	connectionWSL
 	connectionADB
+	connectionFTP
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
@@ -114,6 +115,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolWSL
 	case connectionADB:
 		return protocolADB
+	case connectionFTP:
+		return protocolFTP
 	}
 	return protocolSSH
 }
@@ -152,6 +155,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionWSL
 	case protocolADB:
 		return connectionADB
+	case protocolFTP:
+		return connectionFTP
 	}
 	return connectionSSH
 }
@@ -159,7 +164,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionWSL}
+	hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial,
+		connectionVNC, connectionRDP, connectionADB, connectionMosh, connectionET, connectionFTP, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -194,6 +200,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Desktop.ProtocolRDP
 	case protocolADB:
 		return state.messages.Tools.ProtocolADB
+	case protocolFTP:
+		return state.messages.Tools.ProtocolFTP
 	case protocolWSL:
 		return "WSL"
 	default:
@@ -663,6 +671,8 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 	case protocolVNC:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldVNCPassword, state.hostPasswordHint())
 	case protocolRDP:
+		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
+	case protocolFTP:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 	}
 }

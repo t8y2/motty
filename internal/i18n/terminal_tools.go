@@ -490,10 +490,14 @@ type ToolsMessages struct {
 	StatusBroadcastNeedsTwo   string
 
 	// Telnet and serial hosts.
-	ProtocolSSH            string
-	ProtocolTelnet         string
-	ProtocolSerial         string
-	ProtocolADB            string
+	ProtocolSSH    string
+	ProtocolTelnet string
+	ProtocolSerial string
+	ProtocolADB    string
+	ProtocolFTP    string
+	// FTPPlaintext is the window's notice for an FTP server that would not take
+	// explicit FTPS, which is what an insecure session says out loud.
+	FTPPlaintext           string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string

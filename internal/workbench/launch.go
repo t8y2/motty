@@ -684,6 +684,8 @@ func protocolName(protocol hostProtocol) string {
 		return "WSL"
 	case protocolADB:
 		return "ADB"
+	case protocolFTP:
+		return "FTP"
 	}
 	return "SSH"
 }

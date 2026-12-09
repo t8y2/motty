@@ -100,6 +100,7 @@ Netcatty 和 Remote Desktop Manager 的导出还可能含可读取的登录密�
 | 来源 | 要选择的文件 |
 | --- | --- |
 | OpenSSH 配置 | `~/.ssh/config`（**导入 > 导入 SSH Config**） |
+| FileZilla | 设置目录中的 `sitemanager.xml` 或 `recentservers.xml`：Windows 在 `%APPDATA%\FileZilla`，Linux 在 `~/.config/filezilla`，macOS 在 `~/Library/Application Support/FileZilla`。 |
 | WinSCP | `WinSCP.ini`（**导入/导出 > 从其他软件导入 > WinSCP**） |
 | PuTTY | Windows 上选注册表导出：`reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`；Linux 和 macOS 上选 `~/.putty/sessions` 里的文件。 |
 | Xshell | `.xsh` 会话文件，或 Xshell 导出的 `.xts` 压缩包。 |
@@ -131,6 +132,8 @@ GB18030，Motty 会先展示两种名称供选择，在确认前不会保存主�
 多文件中出现编码歧义时，请逐个导入，以便分别选择正确的编码。
 
 Remote Desktop Manager 导入会读取 SSH Shell 和 RDP 条目，保留名称、文件夹、地址、端口和登录用户；RDP 条目还会带上 Windows 域。其他类型的条目计入“已跳过”。使用私钥的 SSH Shell 条目导入时不带密码；Remote Desktop Manager 以其他受保护形式存放的密码无法读取，会被省略。
+
+FileZilla 导入会读取站点管理器与最近服务器列表中的站点，保留名称、文件夹、地址、用户和端口。SFTP 站点会变成 SSH 主机，FTP 与 FTPS 站点会变成打开文件管理器的 FTP 主机；经由 HTTP 代理访问的站点计入“已跳过”。
 
 WinSCP 导入会读取 INI 中的 SFTP 和 SCP 站点，保留名称、文件夹、地址、用户、端口和本地密钥路径。使用 SOCKS5 或 HTTP 代理的站点会保留为出站代理，隧道会变成一台名为“站点 → 跳板主机”的额外跳板主机。WinSCP 保存的密码，包括代理和隧道的密码，都留在原文件里。
 

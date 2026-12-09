@@ -550,7 +550,7 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	// text left out; either way it is what such a connection would use.
 	editor.port = text.Editor{}
 	editor.port.Insert(strconv.Itoa(int(parsed.port)))
-	editor.viaSSH = parsed.viaSSH
+	editor.viaSSH, editor.ftpSecure = parsed.viaSSH, parsed.ftpSecure
 }
 
 // choiceAt returns the first choice from index and in direction, stepping over

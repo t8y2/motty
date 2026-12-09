@@ -667,7 +667,9 @@ func (state *State) hostCardConnection(host Host) string {
 	switch {
 	case host.target == "":
 		return state.hostSubtitle(host)
-	case host.Protocol == protocolSerial, host.Protocol == protocolVNC, host.Protocol == protocolADB:
+	case host.Protocol == protocolSerial, host.Protocol == protocolVNC, host.Protocol == protocolADB,
+		host.Protocol == protocolFTP:
+		// An FTP target spells out its protocol and its account.
 		return host.target
 	case host.Protocol == protocolRDP:
 		if host.User == "" {

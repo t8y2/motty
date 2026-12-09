@@ -131,6 +131,8 @@ func connectionProtocolName(host Host) string {
 		return "WSL"
 	case protocolADB:
 		return "ADB"
+	case protocolFTP:
+		return "FTP"
 	default:
 		return "SSH"
 	}

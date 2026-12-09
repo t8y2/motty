@@ -2519,6 +2519,8 @@ var traditionalTools = ToolsMessages{
 	ProtocolTelnet:         "Telnet",
 	ProtocolSerial:         "串列連接埠",
 	ProtocolADB:            "ADB",
+	ProtocolFTP:            "FTP",
+	FTPPlaintext:           "該 FTP 伺服器未接受 TLS，帳號、檔案名稱與傳輸內容均以明文傳送。",
 	ProtocolMosh:           "Mosh",
 	MoshHint:               "Mosh 在網路切換後保持工作階段。需要主機安裝 mosh-server 且 UDP 可直達；檔案面板、連接埠轉發和 shell 整合不可用。",
 	ErrMoshEncoding:        "Mosh 需要 UTF-8 編碼的 shell。",

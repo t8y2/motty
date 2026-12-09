@@ -24,7 +24,9 @@ import (
 
 // A host is reached over SSH unless it says otherwise. Telnet and a serial port
 // give the same terminal tab, without the things only an SSH server offers:
-// files, forwarding, remote commands and the resource monitor.
+// files, forwarding, remote commands and the resource monitor. An FTP host has
+// no terminal at all: it is files alone, so it opens the file manager instead
+// (see openHostSFTPWindow).
 
 type hostProtocol uint8
 
@@ -36,6 +38,7 @@ const (
 	protocolRDP
 	protocolWSL
 	protocolADB
+	protocolFTP
 )
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -56,8 +59,12 @@ const (
 // of Remote Desktop.
 const (
 	defaultTelnetPort = 23
-	defaultVNCPort    = 5900
-	defaultRDPPort    = 3389
+	// defaultFTPPort is the control port of an FTP server. A server reached
+	// over explicit FTPS is still asked for it on 21 in practice; 990 is the
+	// implicit-TLS port, which this client does not speak.
+	defaultFTPPort = 21
+	defaultVNCPort = 5900
+	defaultRDPPort = 3389
 	// defaultETPort is where etserver listens; it is not the SSH port the
 	// bootstrap uses.
 	defaultETPort = 2022
@@ -118,6 +125,8 @@ func (host Host) defaultPort() uint16 {
 		return defaultVNCPort
 	case protocolRDP:
 		return defaultRDPPort
+	case protocolFTP:
+		return defaultFTPPort
 	case protocolWSL, protocolADB:
 		return 0
 	}
@@ -165,14 +174,15 @@ func (session *Session) hasServer() bool {
 // over SFTP, this computer's for a local terminal, or the Android device's
 // through adb.
 func (session *Session) canBrowseFiles() bool {
-	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB
+	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB ||
+		session.host.Protocol == protocolFTP
 }
 
 // savedTransport is how a host that is not SSH is reached, in the state file and
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "wsl" or "adb"
+	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "wsl", "adb" or "ftp"
 	AutoMirror   bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
@@ -185,8 +195,12 @@ type savedTransport struct {
 	// Encoding is the charset of the remote shell's byte stream. Empty (or
 	// "UTF-8") is the default; any other value names a charset.Encodings entry.
 	Encoding string `json:"encoding,omitempty"`
-	Line     string `json:"line,omitempty"` // serial: "115200 8N1"
-	Flow     string `json:"flow,omitempty"` // serial: "rtscts" or "xonxoff"
+	// FTPTLS is an FTP host's: the server is asked for explicit FTPS and the
+	// connection fails when it will not take it. A host saved without it tries
+	// TLS and falls back to the clear, the way a Telnet host is always the clear.
+	FTPTLS bool   `json:"ftp_tls,omitempty"`
+	Line   string `json:"line,omitempty"` // serial: "115200 8N1"
+	Flow   string `json:"flow,omitempty"` // serial: "rtscts" or "xonxoff"
 	// Backspace is "ctrl-h" for a serial, Telnet or SSH host whose Backspace
 	// key sends BS instead of DEL; empty (or missing) sends DEL, as a host that
 	// never chose one always did.
@@ -345,6 +359,11 @@ func (host Host) transport() savedTransport {
 			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
 	case protocolADB:
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
+	case protocolFTP:
+		// An FTP host keeps its account, its proxy and its own password; a
+		// terminal's settings mean nothing to it.
+		return savedTransport{Protocol: "ftp", Proxy: transport.Proxy, Credential: host.Credential,
+			ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, FTPTLS: host.FTPSecure}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
 		if host.Backspace == backspaceCtrlH {
@@ -509,6 +528,9 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror
 		_, valid := adb.NormalizeSelector(host.Address)
 		return valid
+	case "ftp":
+		host.Protocol, host.FTPSecure = protocolFTP, transport.FTPTLS
+		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""
 	case "serial":
 		host.Proxy, host.Credential = nil, ""
 		flow := serial.FlowNone
@@ -798,6 +820,20 @@ func hostTarget(host Host) string {
 		return fmt.Sprintf("%s · %s", host.Address, lineText(host.Line))
 	case protocolADB:
 		return host.Address
+	case protocolFTP:
+		scheme := "ftp://"
+		if host.FTPSecure {
+			scheme = "ftps://"
+		}
+		target := scheme
+		if host.User != "" {
+			target += host.User + "@"
+		}
+		target += host.Address
+		if host.Port != defaultFTPPort {
+			target += ":" + strconv.Itoa(int(host.Port))
+		}
+		return target
 	case protocolTelnet:
 		target := "telnet://" + host.Address
 		if host.Port != defaultTelnetPort {

@@ -1,7 +1,7 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
 // Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
-// Xterminal, XPipe, Tabby, WinSCP and Remote Desktop Manager, into the host
-// fields Motty keeps. It reads files or folders the user chose and never
+// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager and FileZilla, into
+// the host fields Motty keeps. It reads files or folders the user chose and never
 // executes, resolves or contacts anything in them.
 //
 // Only connection fields, a session's command after login and readable SSH and
@@ -59,6 +59,7 @@ const (
 	Serial
 	VNC
 	RDP
+	FTP
 )
 
 // Entry is one session. A serial one keeps its device in Host and its line in
@@ -67,6 +68,9 @@ type Entry struct {
 	Protocol Protocol
 	Line     string
 	Flow     string
+	// Secure says an FTP entry wants explicit FTPS, which is how FileZilla saves
+	// a site set to "Require explicit FTP over TLS".
+	Secure bool
 
 	Name        string
 	Group       string // folders joined with "/", empty at the top
@@ -110,8 +114,9 @@ type SSHJump struct {
 // Result is what a file held.
 type Result struct {
 	Entries []Entry
-	// Skipped counts sessions of a kind that is not read (remote desktop, FTP,
-	// and the serial ports of clients whose serial settings are not read).
+	// Skipped counts sessions of a kind that is not read: a client's remote
+	// desktop or FTP-over-HTTP entry, and the serial ports of clients whose
+	// serial settings are not read.
 	Skipped int
 	// Keys counts sessions that name a private key file, which was not imported.
 	Keys int
@@ -436,6 +441,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseWinSCP(path)
 		case RDM:
 			part, err = ParseRDM(path)
+		case FileZilla:
+			part, err = ParseFileZilla(path)
 		default:
 			err = fmt.Errorf("unknown client %d", client)
 		}
@@ -474,6 +481,7 @@ const (
 	Tabby
 	WinSCP
 	RDM
+	FileZilla
 )
 
 // ---- PuTTY ----

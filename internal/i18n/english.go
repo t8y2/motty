@@ -2519,6 +2519,8 @@ var englishTools = ToolsMessages{
 	ProtocolTelnet:         "Telnet",
 	ProtocolSerial:         "Serial",
 	ProtocolADB:            "ADB",
+	ProtocolFTP:            "FTP",
+	FTPPlaintext:           "This FTP server took no TLS, so the account, the names and every byte transferred travel in the clear.",
 	ProtocolMosh:           "Mosh",
 	MoshHint:               "Mosh keeps the session through network changes. It needs mosh-server on this host and a direct UDP path; the file panel, forwarding and shell integration are unavailable.",
 	ErrMoshEncoding:        "Mosh needs a UTF-8 shell encoding.",

@@ -1,0 +1,635 @@
+package ftpclient
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The session runs over in-memory pipes here, so the test needs no socket: the
+// account's Dialer hands out a pipe for the control conversation and one for
+// every transfer, which is also how a proxied host reaches its passive ports.
+
+const fakeAddress = "ftp.test:21"
+
+type fakeServer struct {
+	t *testing.T
+
+	mu        sync.Mutex
+	files     map[string]string
+	dirs      map[string]bool
+	deleted   []string
+	made      []string
+	renamed   [][2]string
+	quit      bool
+	noMLSD    bool
+	noTLS     bool // leave AUTH TLS out of FEAT
+	refuseTLS bool // advertise it in FEAT, then answer AUTH TLS with 500
+	rest      int64
+	// greeting is the server's first reply; a test can make it the multiline
+	// banner Pure-FTPd sends, whose continuation lines carry "220-".
+	greeting string
+
+	data chan net.Conn
+}
+
+func newFakeServer(t *testing.T) *fakeServer {
+	t.Helper()
+	return &fakeServer{t: t, data: make(chan net.Conn, 4), greeting: "220 fake ftp ready",
+		files: map[string]string{
+			"/notes.txt":   "hello ftp",
+			"/big.bin":     strings.Repeat("x", 5000),
+			"/in/deep.txt": "deep",
+		},
+		dirs: map[string]bool{"/": true, "/in": true}}
+}
+
+func (server *fakeServer) dialer(context.Context, string) (net.Conn, error) {
+	client, handler := net.Pipe()
+	limit := time.Now().Add(60 * time.Second)
+	client.SetDeadline(limit)
+	handler.SetDeadline(limit)
+	go server.handle(handler)
+	return client, nil
+}
+
+func (server *fakeServer) dialData(context.Context, string) (net.Conn, error) {
+	client, handler := net.Pipe()
+	limit := time.Now().Add(10 * time.Second)
+	client.SetDeadline(limit)
+	handler.SetDeadline(limit)
+	select {
+	case server.data <- handler:
+		return client, nil
+	case <-time.After(5 * time.Second):
+		client.Close()
+		return nil, errors.New("no transfer was waiting for this connection")
+	}
+}
+
+// drainData gives up the passive port a refused transfer had already opened, so
+// the next transfer finds its own and not the one nobody is reading.
+func (server *fakeServer) drainData() {
+	for {
+		select {
+		case conn := <-server.data:
+			_ = conn.Close()
+		default:
+			return
+		}
+	}
+}
+
+func (server *fakeServer) handle(conn net.Conn) {
+	defer conn.Close()
+	writer := bufio.NewWriter(conn)
+	say := func(line string) {
+		_, _ = writer.WriteString(line + "\r\n")
+		_ = writer.Flush()
+	}
+	reader := bufio.NewReader(conn)
+	cwd := "/"
+	for _, line := range strings.Split(server.greeting, "\n") {
+		say(line)
+	}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		command, argument, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		command = strings.ToUpper(command)
+		name := resolve(cwd, argument)
+		switch command {
+		case "FEAT":
+			if server.noMLSD {
+				say("211-Features:\nUTF8\nEPSV\nSIZE\nMDTM\n211 End")
+				continue
+			}
+			features := []string{"MLSD", "UTF8", "EPSV", "SIZE", "MDTM", "REST STREAM"}
+			if !server.noTLS {
+				features = append(features, "AUTH TLS")
+			}
+			say("211-Features:\n" + strings.Join(features, "\n") + "\n211 End")
+		case "AUTH TLS":
+			if server.refuseTLS {
+				say("500 This security scheme is not implemented")
+				continue
+			}
+			say("234 switching to TLS")
+		case "USER":
+			if argument != "motty" && !strings.EqualFold(argument, "anonymous") {
+				say("530 unknown user")
+				continue
+			}
+			say("331 need a password")
+		case "PASS":
+			if argument != "secret" && argument != "anonymous@example.com" {
+				say("530 login denied")
+				continue
+			}
+			say("230 logged in")
+		case "TYPE", "UTF8", "PBSZ", "PROT":
+			say("200 ok")
+		case "QUIT":
+			// The flag goes up before the reply, so a client that reads the 221
+			// and closes sees the session it ended.
+			server.mu.Lock()
+			server.quit = true
+			server.mu.Unlock()
+			say("221 bye")
+			return
+		case "PWD":
+			say(fmt.Sprintf("257 %q here is the place", cwd))
+		case "CWD":
+			if server.isDir(name) {
+				cwd = name
+				say("250 changed")
+				continue
+			}
+			say("550 no such directory")
+		case "SIZE":
+			server.mu.Lock()
+			body, ok := server.files[name]
+			server.mu.Unlock()
+			if ok {
+				say("213 " + strconv.Itoa(len(body)))
+				continue
+			}
+			say("550 no such file")
+		case "MDTM":
+			say("213 20240203040506")
+		case "MKD":
+			server.mu.Lock()
+			server.dirs[name] = true
+			server.made = append(server.made, name)
+			server.mu.Unlock()
+			say(fmt.Sprintf("257 %q created", name))
+		case "DELE":
+			server.mu.Lock()
+			_, ok := server.files[name]
+			delete(server.files, name)
+			if ok {
+				server.deleted = append(server.deleted, name)
+			}
+			server.mu.Unlock()
+			if ok {
+				say("250 deleted")
+				continue
+			}
+			say("550 nothing to delete")
+		case "RMD":
+			server.mu.Lock()
+			_, ok := server.dirs[name]
+			delete(server.dirs, name)
+			server.mu.Unlock()
+			if ok {
+				say("250 removed")
+				continue
+			}
+			say("550 nothing to remove")
+		case "REST":
+			offset, err := strconv.ParseInt(argument, 10, 64)
+			if err != nil {
+				say("501 damaged offset")
+				continue
+			}
+			server.mu.Lock()
+			server.rest = offset
+			server.mu.Unlock()
+			say("350 restarting at " + argument)
+		case "RNFR":
+			if server.known(name) {
+				say("350 ready to rename")
+				continue
+			}
+			say("550 nothing to rename")
+		case "RNTO":
+			server.mu.Lock()
+			server.renamed = append(server.renamed, [2]string{name, name})
+			server.mu.Unlock()
+			say("250 renamed")
+		case "PASV":
+			say("227 Entering Passive Mode (127,0,0,1,195,233)")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||50153|)")
+		case "LIST", "MLSD", "RETR", "STOR", "APPE":
+			if command == "RETR" && !server.known(name) {
+				say("550 nothing to read")
+				server.drainData()
+				continue
+			}
+			if command == "LIST" && !server.isDir(name) {
+				say("550 nothing to list")
+				server.drainData()
+				continue
+			}
+			data, err := server.acceptData()
+			if err != nil {
+				say("425 " + err.Error())
+				server.drainData()
+				continue
+			}
+			say("150 moving the bytes")
+			switch command {
+			case "LIST":
+				_, _ = io.WriteString(data, server.listing(name, false))
+			case "MLSD":
+				_, _ = io.WriteString(data, server.listing(name, true))
+			case "RETR":
+				server.mu.Lock()
+				body, offset := server.files[name], server.rest
+				server.rest = 0
+				server.mu.Unlock()
+				if offset > 0 {
+					if offset > int64(len(body)) {
+						offset = int64(len(body))
+					}
+					body = body[offset:]
+				}
+				_, _ = io.WriteString(data, body)
+			case "STOR", "APPE":
+				body, _ := io.ReadAll(data)
+				server.mu.Lock()
+				if command == "APPE" {
+					server.files[name] += string(body)
+				} else {
+					server.files[name] = string(body)
+				}
+				server.mu.Unlock()
+			}
+			_ = data.Close()
+			say("226 transfer complete")
+		default:
+			say("502 not implemented")
+		}
+	}
+}
+
+func (server *fakeServer) acceptData() (net.Conn, error) {
+	select {
+	case conn := <-server.data:
+		return conn, nil
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("the client never dialed the passive port")
+	}
+}
+
+func (server *fakeServer) isDir(name string) bool {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.dirs[name]
+}
+
+func (server *fakeServer) known(name string) bool {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if _, ok := server.files[name]; ok {
+		return true
+	}
+	return server.dirs[name]
+}
+
+// listing renders one directory as MLSD facts, or as the ls-style text a server
+// without MLSD gives.
+func (server *fakeServer) listing(directory string, facts bool) string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	var names []string
+	for name := range server.files {
+		if path.Dir(name) == directory {
+			names = append(names, name)
+		}
+	}
+	for name := range server.dirs {
+		if name != "/" && path.Dir(name) == directory {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	builder := &strings.Builder{}
+	for _, name := range names {
+		isDir := server.dirs[name]
+		size := len(server.files[name])
+		if facts {
+			kind := "file"
+			if isDir {
+				kind = "dir"
+			}
+			fmt.Fprintf(builder, "type=%s;size=%d;modify=20240203040506; %s\r\n", kind, size, path.Base(name))
+			continue
+		}
+		if isDir {
+			fmt.Fprintf(builder, "drwxr-xr-x 2 user group 4096 Feb 03 04:05 %s\r\n", path.Base(name))
+			continue
+		}
+		fmt.Fprintf(builder, "-rw-r--r-- 1 user group %d Feb 03 04:05 %s\r\n", size, path.Base(name))
+	}
+	return builder.String()
+}
+
+func resolve(cwd, name string) string {
+	if name == "" {
+		return cwd
+	}
+	if !strings.HasPrefix(name, "/") {
+		name = path.Join(cwd, name)
+	}
+	if name != "/" {
+		name = strings.TrimRight(name, "/")
+	}
+	return name
+}
+
+// dialFake opens an account against the in-memory server.
+func (server *fakeServer) dial(t *testing.T, config Config) *Client {
+	t.Helper()
+	config.Address = fakeAddress
+	config.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
+		if address == fakeAddress {
+			return server.dialer(ctx, address)
+		}
+		return server.dialData(ctx, address)
+	}
+	if config.User == "" && config.TLS == TLSOff {
+		config.User, config.Password = "motty", "secret"
+	}
+	client, err := Dial(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestClientAcceptsAMultilineGreeting is Pure-FTPd's banner: its codes are
+// stripped from the joined text, so only the reply's code can say the greeting
+// was a 2xx.
+func TestClientAcceptsAMultilineGreeting(t *testing.T) {
+	server := newFakeServer(t)
+	server.greeting = "220---------- Welcome to Pure-FTPd [privsep] [TLS] ----------\n" +
+		"220-You are user number 2 of 200 allowed.\n220 This is a private system"
+	client := server.dial(t, Config{})
+	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
+		t.Fatalf("Getwd = %q, %v", cwd, err)
+	}
+}
+
+func TestClientListsReadsWritesAndEdits(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{})
+
+	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
+		t.Fatalf("Getwd = %q, %v", cwd, err)
+	}
+	entries, err := client.ReadDir("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, fmt.Sprintf("%s:%v:%d:%d", entry.Name, entry.IsDir, entry.Size, entry.ModTime.Year()))
+	}
+	if strings.Join(got, ",") != "big.bin:false:5000:2024,in:true:0:2024,notes.txt:false:9:2024" {
+		t.Fatalf("entries = %v", got)
+	}
+
+	stream, err := client.OpenRead("/notes.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(stream)
+	if closeErr := stream.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if readErr != nil || string(body) != "hello ftp" {
+		t.Fatalf("read = %q, %v", body, readErr)
+	}
+
+	// A resume places the transfer at an offset the server agrees to.
+	resumed, err := client.OpenRead("/big.bin", 4990)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail, readErr := io.ReadAll(resumed)
+	if closeErr := resumed.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if readErr != nil || string(tail) != strings.Repeat("x", 10) {
+		t.Fatalf("resume gave %q, %v", tail, readErr)
+	}
+
+	writer, err := client.OpenWrite("/upload.txt", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(writer, "written over ftp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	kept := server.files["/upload.txt"]
+	server.mu.Unlock()
+	if kept != "written over ftp" {
+		t.Fatalf("the server kept %q", kept)
+	}
+
+	appendStream, err := client.OpenWrite("/upload.txt", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(appendStream, " too"); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendStream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	kept = server.files["/upload.txt"]
+	server.mu.Unlock()
+	if kept != "written over ftp too" {
+		t.Fatalf("append left %q", kept)
+	}
+
+	if err := client.Mkdir("/made"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Chdir("/in"); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := client.Getwd(); err != nil || name != "/in" {
+		t.Fatalf("CWD left %q, %v", name, err)
+	}
+	deep, err := client.ReadDir("deep.txt")
+	if err == nil && len(deep) != 0 {
+		t.Fatalf("a file listed as a directory: %+v", deep)
+	}
+	if err := client.Remove("/notes.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Remove("/notes.txt"); err == nil {
+		t.Fatal("a name that was already gone deleted again")
+	}
+	if err := client.Rename("/big.bin", "/moved.bin"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.Stat("/big.bin")
+	if err != nil || info.Size != 5000 || info.Name != "big.bin" {
+		t.Fatalf("Stat = %+v, %v", info, err)
+	}
+	if _, err := client.Stat("/absent.txt"); err == nil {
+		t.Fatal("a name that is not there read as if it were")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	quit := server.quit
+	server.mu.Unlock()
+	if !quit {
+		t.Fatal("Close left the session open")
+	}
+}
+
+// TestClientListsWithoutMLSD reads a server that only speaks the older LIST,
+// which is where the ls-style parsing earns its keep.
+func TestClientListsWithoutMLSD(t *testing.T) {
+	server := newFakeServer(t)
+	server.noMLSD = true
+	client := server.dial(t, Config{})
+	entries, err := client.ReadDir("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 || entries[0].Name != "big.bin" || !entries[1].IsDir || entries[2].Name != "notes.txt" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}
+
+func TestClientRefusesAWrongPassword(t *testing.T) {
+	server := newFakeServer(t)
+	server.mu.Lock()
+	server.files = map[string]string{}
+	server.mu.Unlock()
+	config := Config{Address: fakeAddress, User: "motty", Password: "wrong"}
+	config.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
+		if address == fakeAddress {
+			return server.dialer(ctx, address)
+		}
+		return server.dialData(ctx, address)
+	}
+	if _, err := Dial(context.Background(), config); err == nil {
+		t.Fatal("a refused password opened a session")
+	}
+}
+
+// TestClientFallsBackToTheClearWhenTLSIsOptional is the WinSCP-style default: a
+// server that offers no AUTH TLS is used in the clear, and the panel says so.
+func TestClientFallsBackToTheClearWhenTLSIsOptional(t *testing.T) {
+	server := newFakeServer(t)
+	client := server.dial(t, Config{TLS: TLSTry})
+	if client.TLS() {
+		t.Fatal("a server that offers no TLS was reported as encrypted")
+	}
+	if _, err := client.ReadDir("/"); err != nil {
+		t.Fatalf("a plain session could not list: %v", err)
+	}
+}
+
+func TestClientAsksForTLSOnlyWhenTheServerOffersIt(t *testing.T) {
+	server := newFakeServer(t)
+	server.noTLS = true
+	if _, err := Dial(context.Background(), Config{
+		Address: fakeAddress, TLS: TLSRequired, User: "motty", Password: "secret",
+		Dialer: func(ctx context.Context, address string) (net.Conn, error) {
+			if address == fakeAddress {
+				return server.dialer(ctx, address)
+			}
+			return server.dialData(ctx, address)
+		},
+	}); !errors.Is(err, ErrNoTLS) {
+		t.Fatalf("a server with no AUTH TLS was accepted as a secure one: %v", err)
+	}
+}
+
+// TestClientFallsBackWhenAdvertisedTLSIsRefused is the case that used to fail
+// on 192.168.8.121: FEAT says "AUTH TLS", the command answers 500, and an
+// optional upgrade carries on in the clear instead of losing the account.
+func TestClientFallsBackWhenAdvertisedTLSIsRefused(t *testing.T) {
+	server := newFakeServer(t)
+	server.refuseTLS = true
+	client := server.dial(t, Config{TLS: TLSTry})
+	if client.TLS() {
+		t.Fatal("a server that refused AUTH TLS was reported as encrypted")
+	}
+	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
+		t.Fatalf("plain session after a refused upgrade: cwd=%q, err=%v", cwd, err)
+	}
+}
+
+// TestClientRequiredRefusesAdvertisedTLSThatIsRefused keeps a site marked
+// secure from sending its password over a connection that stayed in the clear.
+func TestClientRequiredRefusesAdvertisedTLSThatIsRefused(t *testing.T) {
+	server := newFakeServer(t)
+	server.refuseTLS = true
+	if _, err := Dial(context.Background(), Config{
+		Address: fakeAddress, TLS: TLSRequired, User: "motty", Password: "secret",
+		Dialer: func(ctx context.Context, address string) (net.Conn, error) {
+			if address == fakeAddress {
+				return server.dialer(ctx, address)
+			}
+			return server.dialData(ctx, address)
+		},
+	}); !errors.Is(err, ErrNoTLS) {
+		t.Fatalf("a refused AUTH TLS was accepted as secure: %v", err)
+	}
+}
+
+func TestListingParsers(t *testing.T) {
+	host, port, ok := passiveAddress("227 Entering Passive Mode (127,0,0,1,195,233).")
+	if !ok || host != "127.0.0.1" || port != 50153 {
+		t.Fatalf("passive = %s:%d, %v", host, port, ok)
+	}
+	value, ok := extendedPort("229 Entering Extended Passive Mode (|||50000|)")
+	if !ok || value != 50000 {
+		t.Fatalf("extended = %d, %v", value, ok)
+	}
+	entry, ok := parseFactLine("type=dir;modify=20240203040506; in")
+	if !ok || !entry.IsDir || entry.Name != "in" {
+		t.Fatalf("fact line = %+v, %v", entry, ok)
+	}
+	if _, ok := parseFactLine("type=file;size=1; ."); ok {
+		t.Fatal("MLSD's own directory was read as an entry")
+	}
+	link, ok := parseFactLine("type=link;unix.link=/etc/passwd; secret")
+	if !ok || !link.Link || link.Target != "/etc/passwd" {
+		t.Fatalf("link = %+v, %v", link, ok)
+	}
+	unix, ok := parseListLine("drwxr-xr-x 2 u g 4096 Feb 03 04:05 in")
+	if !ok || !unix.IsDir || unix.Name != "in" {
+		t.Fatalf("unix line = %+v, %v", unix, ok)
+	}
+	named, ok := parseListLine("-rw-r--r-- 1 u g 12 Feb 03 04:05 two words.txt")
+	if !ok || named.Name != "two words.txt" || named.Size != 12 {
+		t.Fatalf("name with spaces = %+v, %v", named, ok)
+	}
+	dos, ok := parseListLine("11-02-24  04:13PM  140000 readme.txt")
+	if !ok || dos.Name != "readme.txt" || dos.Size != 140000 || dos.ModTime.Hour() != 16 {
+		t.Fatalf("dos line = %+v, %v", dos, ok)
+	}
+	if _, ok := parseListLine("total 8"); ok {
+		t.Fatal("a ls total line was read as a file")
+	}
+}

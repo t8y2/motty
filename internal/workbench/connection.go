@@ -910,6 +910,14 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		state.finishStartingConnection(session, automatic)
 		return
 	}
+	if host.Protocol == protocolFTP {
+		// An FTP host has no shell to run. A tab is never opened for one (see
+		// createHostSession), so this is the route a restored or linked session
+		// takes: it gets the file connection and says what it is.
+		session.conn = state.newFTPConn(host, state.notifyFor(session))
+		state.finishStartingConnection(session, automatic)
+		return
+	}
 	if !host.isSSH() {
 		// Telnet and serial: a stream, dialed in the background.
 		session.conn = state.newStreamConn(host, state.notifyFor(session))

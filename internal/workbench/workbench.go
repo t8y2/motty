@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"motty/internal/desktop"
+	"motty/internal/ftpclient"
 	"os"
 	"os/user"
 	"slices"
@@ -965,6 +966,8 @@ type State struct {
 	}
 	// openStream opens the stream of a Telnet or serial host; tests replace it.
 	openStream func(context.Context, streamRequest) (Shell, error)
+	// openFTP opens the session of an FTP host; tests replace it.
+	openFTP func(context.Context, Host, string) (*ftpclient.Client, error)
 	// dialDesktop opens the remote desktop of a VNC host; tests replace it.
 	dialDesktop func(context.Context, desktopRequest) (desktop.Session, error)
 	// transfers is the file-panel transfer center. A terminal transfer lives on
@@ -3113,7 +3116,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: parsed.user, Port: parsed.port,
 		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
-		InteractiveOnly: parsed.interactiveOnly,
+		InteractiveOnly: parsed.interactiveOnly, FTPSecure: parsed.ftpSecure,
 	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target
@@ -3128,7 +3131,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 // how a window appears; when files are set to live in the session panel, the
 // link opens the session that owns one.
 func (state *State) openParsedHost(host Host, files bool) {
-	if files && host.isSSH() && !host.bootTerminal() && state.sftpManagersAvailable() {
+	if files && (host.isSSH() || host.Protocol == protocolFTP) && !host.bootTerminal() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -4143,6 +4146,13 @@ func (state *State) newHostSession(host Host) *Session {
 }
 
 func (state *State) createHostSession(host Host, address string) *Session {
+	if host.Protocol == protocolFTP {
+		// An FTP server offers no shell, so the host has no terminal tab to
+		// open: connecting shows its files, in the same manager a host menu's
+		// "Open SFTP window" action uses.
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	return state.createHostSessionWithConnection(host, address, nil, "", nil)
 }
 

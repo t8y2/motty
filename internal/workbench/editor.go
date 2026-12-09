@@ -202,6 +202,10 @@ type hostEditor struct {
 	adbScanGeneration uint64
 	// autoMirror opens scrcpy when this ADB host connects.
 	autoMirror bool
+	// ftpSecure carries the host's own requirement for explicit FTPS across an
+	// edit. The form has no switch for it yet, so a saved host keeps what an
+	// import or an ftps:// address gave it.
+	ftpSecure bool
 }
 
 type hostField uint8
@@ -533,6 +537,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.identitiesOnly = host.IdentitiesOnly
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
 	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
+	editor.ftpSecure = host.FTPSecure && host.Protocol == protocolFTP
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
 	editor.interactiveOnly = host.InteractiveOnly
@@ -725,6 +730,9 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
+	if editor.protocol == protocolFTP {
+		host.FTPSecure = editor.ftpSecure
+	}
 	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
@@ -737,7 +745,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 	}
 	// Only a host that signs in with a password has one to take from a saved one.
-	if editor.protocol == protocolVNC || editor.protocol == protocolRDP ||
+	if editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolFTP ||
 		editor.protocol == protocolSSH && editor.auth.usesPassword() {
 		host.Credential = editor.credential
 	}
@@ -786,7 +794,7 @@ func (editor *hostEditor) reset() {
 	editor.sshOptions = nil
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
-	editor.autoMirror = false
+	editor.autoMirror, editor.ftpSecure = false, false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false

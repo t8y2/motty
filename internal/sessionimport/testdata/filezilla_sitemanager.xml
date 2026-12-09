@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4">
+	<Servers>
+		<Server>
+			<Host>ftp.example.com</Host>
+			<Port>21</Port>
+			<Protocol>0</Protocol>
+			<User>demo</User>
+			<Pass>secret</Pass>
+			<LogonType>1</LogonType>
+		</Server>
+	</Servers>
+</FileZilla3>

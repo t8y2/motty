@@ -2519,6 +2519,8 @@ var chineseTools = ToolsMessages{
 	ProtocolTelnet:         "Telnet",
 	ProtocolSerial:         "串口",
 	ProtocolADB:            "ADB",
+	ProtocolFTP:            "FTP",
+	FTPPlaintext:           "该 FTP 服务器未接受 TLS，账号、文件名和传输内容都以明文发送。",
 	ProtocolMosh:           "Mosh",
 	MoshHint:               "Mosh 在网络切换后保持会话。需要主机安装 mosh-server 且 UDP 可直达；文件面板、端口转发和 shell 集成不可用。",
 	ErrMoshEncoding:        "Mosh 需要 UTF-8 编码的 shell。",

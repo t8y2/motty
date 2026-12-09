@@ -29,23 +29,27 @@ type sftpWindow struct {
 	activeLocal             bool
 	// pendingFocus is the control the next paint hands the keyboard to, for a
 	// focus change the model makes outside an input event.
-	pendingFocus                gfx.ID
-	localRefresh                bool
-	pendingLocal                string
-	phase                       sshconn.Phase
-	language                    i18n.Language
-	pal                         *palette
-	tabTitle                    string
-	tabTitleSource              string
-	tabTitleLanguage            i18n.Language
-	tabTitleReady               bool
-	shownPaths                  [2]string
-	input                       app.TextInput
-	notices                     fileNotices
-	ui                          sftpWindowUI
-	drag                        sftpWindowDrag
-	deferredListings            [2]func()
-	externalConflict            uint32
+	pendingFocus     gfx.ID
+	localRefresh     bool
+	pendingLocal     string
+	phase            sshconn.Phase
+	language         i18n.Language
+	pal              *palette
+	tabTitle         string
+	tabTitleSource   string
+	tabTitleLanguage i18n.Language
+	tabTitleReady    bool
+	shownPaths       [2]string
+	input            app.TextInput
+	notices          fileNotices
+	ui               sftpWindowUI
+	drag             sftpWindowDrag
+	deferredListings [2]func()
+	externalConflict uint32
+	// ftpWarned says this window has already been told that its FTP server
+	// would not take TLS, so the notice shows once per window, not once per
+	// reconnect.
+	ftpWarned                   bool
 	ownsConnection              bool
 	sourceConn, boundConn       Connection
 	initialLocal, initialRemote string

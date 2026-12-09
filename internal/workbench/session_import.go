@@ -49,6 +49,7 @@ var (
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
+	hitImportFileZilla       = tree.ID(sessionImportHits, "import-file-zilla")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -105,6 +106,8 @@ func importClientName(client sessionimport.Client) string {
 		return "WinSCP"
 	case sessionimport.RDM:
 		return "Remote Desktop Manager"
+	case sessionimport.FileZilla:
+		return "FileZilla"
 	}
 	return "MobaXterm"
 }
@@ -137,6 +140,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
 		state.importSessions(sessionimport.RDM)
+	case hitImportFileZilla:
+		state.importSessions(sessionimport.FileZilla)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -387,6 +392,7 @@ func (state *State) declareImportSessions(c ui.C) {
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
 		{hitImportRDM, "Remote Desktop Manager"},
+		{hitImportFileZilla, "FileZilla"},
 	}
 	const columns = 2
 	gap := theme.Metrics.GapItem
@@ -549,8 +555,10 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 			continue
 		}
 		port := uint16(entry.Port)
-		if port == 0 && protocol == protocolRDP {
-			port = defaultRDPPort
+		if port == 0 {
+			// A client that names no port leaves its host at the protocol's own,
+			// which is what the planned host carries in its key.
+			port = Host{Protocol: protocol}.defaultPort()
 		}
 		host, ok := hosts[sessionImportHostKeyFor(Host{
 			Label: entry.Name, Protocol: protocol, Address: entry.Host, User: entry.User, Port: port,
@@ -598,10 +606,10 @@ func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 }
 
 // sessionImportKeepsPassword reports whether a host of an imported session can
-// keep its saved login password in the vault: an SSH host and an RDP host,
-// whose password always comes from the vault.
+// keep its saved login password in the vault: an SSH host, an RDP host and an
+// FTP host, whose password comes from the vault or from the person at the prompt.
 func sessionImportKeepsPassword(host Host) bool {
-	return host.isSSH() || host.Protocol == protocolRDP
+	return host.isSSH() || host.Protocol == protocolRDP || host.Protocol == protocolFTP
 }
 
 // sessionImportPasswordProtocol is the host protocol an imported session's
@@ -613,6 +621,8 @@ func sessionImportPasswordProtocol(protocol sessionimport.Protocol) (hostProtoco
 		return protocolSSH, true
 	case sessionimport.RDP:
 		return protocolRDP, true
+	case sessionimport.FTP:
+		return protocolFTP, true
 	}
 	return protocolSSH, false
 }
@@ -818,6 +828,8 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 		host.Protocol = protocolVNC
 	case sessionimport.RDP:
 		host.Protocol = protocolRDP
+	case sessionimport.FTP:
+		host.Protocol, host.FTPSecure = protocolFTP, entry.Secure
 	default:
 		host.Protocol = protocolTelnet
 	}

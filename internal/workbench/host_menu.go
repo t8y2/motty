@@ -117,7 +117,8 @@ func (state *State) declareHostMenu(c ui.C) {
 	if host.Protocol == protocolRDP {
 		state.addRDPDisconnectRow(c, &rows, live, several)
 	}
-	if host.isSSH() && !host.bootTerminal() {
+	if host.isSSH() && !host.bootTerminal() || host.Protocol == protocolFTP {
+		// An FTP host has nothing else to open: its files are the session.
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSFTP, Label: messages.SFTPWindow.Open, Icon: icon(iconSFTPTransfer), Disabled: several || !state.sftpManagersAvailable()})
 	}
 	if host.Protocol == protocolADB {
