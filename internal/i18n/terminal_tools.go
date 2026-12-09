@@ -263,6 +263,10 @@ type ToolsMessages struct {
 	PaddingRoomy               string
 	LineHeightRow              string
 	GutterRow                  string
+	OutputLogTimeRow           string
+	OutputLogTimeDescription   string
+	OutputLogSeconds           string
+	OutputLogMilliseconds      string
 	GutterOff                  string
 	GutterNumbers              string
 	GutterTime                 string

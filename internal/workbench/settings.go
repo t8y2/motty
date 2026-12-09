@@ -958,6 +958,7 @@ var (
 	settingsScrollbarSizeChoices   = [...]scrollbarSize{scrollbarThin, scrollbarMedium, scrollbarWide}
 	settingsPaddingChoices         = [...]terminalPad{padCompact, padNormal, padRoomy}
 	settingsGutterChoices          = [...]terminalGutter{gutterOff, gutterNumbers, gutterTime, gutterBoth}
+	settingsOutputLogTimeChoices   = [...]outputLogTimeFormat{outputLogTimeOff, outputLogTimeSeconds, outputLogTimeMilliseconds}
 	settingsIntenseChoices         = [...]terminalIntense{intenseBoth, intenseBright, intenseBold, intensePlain}
 	settingsCursorThicknessChoices = [...]cursorThickness{cursorThin, cursorNormal, cursorThick}
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
@@ -1010,6 +1011,16 @@ func (state *State) settingsGutterLabel(gutter terminalGutter) string {
 		return m.GutterBoth
 	}
 	return m.GutterOff
+}
+
+func (state *State) settingsOutputLogTimeLabel(format outputLogTimeFormat) string {
+	switch format {
+	case outputLogTimeSeconds:
+		return state.messages.Tools.OutputLogSeconds
+	case outputLogTimeMilliseconds:
+		return state.messages.Tools.OutputLogMilliseconds
+	}
+	return state.messages.Tools.GutterOff
 }
 
 func (state *State) settingsIntenseLabel(style terminalIntense) string {
