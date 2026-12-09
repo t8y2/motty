@@ -1445,7 +1445,6 @@ func (state *State) openContainerShellWith(container remotetools.Container, shel
 }
 
 func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
-	state.rememberCustomContainerShell(command)
 	tab := state.remote.tab
 	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
@@ -1469,6 +1468,7 @@ func (state *State) askCustomContainerShell(container remotetools.Container) {
 			if _, ok := remotetools.ParseCustomShellCommand(command); !ok {
 				return m.RemoteShellCustomInvalid
 			}
+			state.rememberCustomContainerShell(command)
 			state.openContainerShellCustom(container, command)
 			back(state)
 			return ""

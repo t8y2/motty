@@ -689,7 +689,7 @@ func TestRemoteToolsContainerShellIgnoresClosedDialogResult(t *testing.T) {
 	server := &remoteServer{failures: map[string]error{}}
 	started, release := make(chan struct{}), make(chan struct{})
 	original.runCommand = func(ctx context.Context, command string, limit int) ([]byte, error) {
-		if strings.Contains(command, "docker exec") && strings.Contains(command, "-c :") {
+		if strings.Contains(command, "docker exec") {
 			close(started)
 			<-release
 		}
