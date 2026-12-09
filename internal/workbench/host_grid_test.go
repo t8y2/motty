@@ -301,3 +301,93 @@ func TestHostGridSeparatesParentDirectHostsFromSubgroup(t *testing.T) {
 		})
 	}
 }
+
+// A long account or address on a narrow host card truncates instead of pushing
+// user tags off the card, while still keeping the tags clear of the checkbox.
+func TestHostCardKeepsTagsVisibleWithLongConnectionLine(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		width    float32
+		tags     string
+		wantTags []string
+		privacy  bool
+	}{
+		{
+			name:     "min-width-single-tag",
+			width:    hostCardMinWidth,
+			tags:     "Lox",
+			wantTags: []string{"Lox"},
+		},
+		{
+			name:     "four-column-card-single-tag",
+			width:    320,
+			tags:     "Lox",
+			wantTags: []string{"Lox"},
+		},
+		{
+			name:     "four-column-card-multiple-tags",
+			width:    340,
+			tags:     "Lox, Prod",
+			wantTags: []string{"Lox", "Prod"},
+		},
+		{
+			name:     "privacy-mode-keeps-tag",
+			width:    320,
+			tags:     "Lox",
+			wantTags: []string{"Lox"},
+			privacy:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := manyHostsState(t, 1)
+			host := state.hosts[0]
+			host.Label = "Lox-B"
+			host.User = "administrator"
+			host.Address = "198.51.100.123"
+			host.Port = 22222
+			host.Tags = tc.tags
+			host.finish()
+			state.hosts[0] = host
+			if tc.privacy {
+				state.hostPrivacy.enabled = true
+				state.hostPrivacy.maskUser = true
+				state.hostPrivacy.maskAddress = true
+			}
+
+			card := gfx.Rect{X: 20, Y: 20, Width: tc.width, Height: hostCardHeight}
+			var canvas gfx.Canvas
+			view, err := headless.Open(app.Config{
+				Width: int(tc.width + 40), Height: 104, Tree: Tree(),
+				Paint: func(canvas *gfx.Canvas, _ gfx.Size) {
+					canvas.Fill(gfx.Rect{Width: tc.width + 40, Height: 104}, state.pal.workspace)
+					state.paintHostCard(canvas, card, host)
+				},
+			}, &canvas, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+
+			check, ok := hitByID(&canvas, hitHostCheckList.At(int(host.ID)))
+			if !ok {
+				t.Fatal("card is missing its checkbox")
+			}
+
+			painted := make(map[string]gfx.Text)
+			for _, text := range canvas.Texts() {
+				painted[text.Value] = text
+				if text.Bounds.X+text.Bounds.Width > check.Bounds.X+0.01 {
+					t.Errorf("card text %q overlaps checkbox: text=%+v checkbox=%+v", text.Value, text.Bounds, check.Bounds)
+				}
+			}
+			if _, ok := painted["SSH"]; !ok {
+				t.Fatalf("protocol tag SSH missing on card width %v", tc.width)
+			}
+			for _, tag := range tc.wantTags {
+				if _, ok := painted[tag]; !ok {
+					t.Fatalf("user tag %q missing on card width %v; painted=%v", tag, tc.width, painted)
+				}
+			}
+		})
+	}
+}
