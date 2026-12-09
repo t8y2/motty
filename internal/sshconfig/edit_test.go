@@ -398,6 +398,22 @@ func TestFormatJumps(t *testing.T) {
 	}
 }
 
+func TestParseProxyJumpSSHURI(t *testing.T) {
+	got, err := parseProxyJump("ssh://alice@bastion:2222,ssh://jump,ssh://first.last%40corp@[2001:db8::1]:22,bob@plain")
+	want := []JumpHost{
+		{Host: "bastion", User: "alice", Port: 2222},
+		{Host: "jump"},
+		{Host: "2001:db8::1", User: "first.last@corp", Port: 22},
+		{Host: "plain", User: "bob"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseProxyJump = %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := parseProxyJump("ssh://bad%zz@host"); err == nil {
+		t.Fatal("a malformed escape in the user was accepted")
+	}
+}
+
 // Adding a host must never change what the others in the file evaluate to, whatever
 // the file looks like.
 func FuzzApplyLeavesOtherHostsAlone(f *testing.F) {
