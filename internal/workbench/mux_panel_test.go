@@ -3,8 +3,11 @@
 package workbench
 
 import (
+	"context"
+	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
 )
 
@@ -47,4 +50,81 @@ func TestMuxListsKeepTypedTargetsApart(t *testing.T) {
 			t.Fatalf("typed target shares its list with %+v", other.host)
 		}
 	}
+}
+
+// muxListCalls counts the session listings a connection was asked to run.
+func muxListCalls(fake *fakeConn) int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	count := 0
+	for _, command := range fake.commandCalls {
+		if strings.Contains(command, "tmux") {
+			count++
+		}
+	}
+	return count
+}
+
+// A terminal opened while the panel is open is the one on show before it has
+// connected, when there is nothing to list yet. The panel must read its
+// sessions once it connects, not wait for the panel to be reopened.
+func TestMuxPanelListsANewConnectionOnceItConnects(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.mux.open = true
+	fake := connect(t, state, world)
+	fake.mu.Lock()
+	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte("main\t1\t0\t1765242000\tbash\n"), nil
+	}
+	fake.mu.Unlock()
+	if calls := muxListCalls(fake); calls != 0 {
+		t.Fatalf("listed %d times before the connection was up", calls)
+	}
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	waitUntil(t, state, "the session list", func() bool { return state.muxData(&state.sessions[0]).loaded })
+	if calls := muxListCalls(fake); calls != 1 {
+		t.Fatalf("listed %d times after connecting, want 1", calls)
+	}
+	if sessions := state.muxData(&state.sessions[0]).sessions; len(sessions) != 1 || sessions[0].Name != "main" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+}
+
+// A tab dialed again in place reaches a server whose sessions may have changed
+// meanwhile: the list read before the drop is read again.
+func TestMuxPanelRereadsAfterAReconnect(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.mux.open = true
+	fake := connect(t, state, world)
+	fake.mu.Lock()
+	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte("main\t1\t0\t1765242000\tbash\n"), nil
+	}
+	fake.mu.Unlock()
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	waitUntil(t, state, "the first list", func() bool { return state.muxData(&state.sessions[0]).loaded })
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+	if len(world.conns) != 2 {
+		t.Fatalf("Enter did not dial again")
+	}
+	again := world.conns[1]
+	again.mu.Lock()
+	again.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte("main\t1\t0\t1765242000\tbash\nbuild\t2\t0\t1765242100\tmake\n"), nil
+	}
+	again.mu.Unlock()
+	again.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	waitUntil(t, state, "the list after reconnecting", func() bool {
+		return len(state.muxData(&state.sessions[0]).sessions) == 2
+	})
 }

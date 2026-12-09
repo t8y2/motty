@@ -209,6 +209,23 @@ func (state *State) syncMux() {
 	}
 }
 
+// muxConnected reads the sessions of a terminal that has just connected, when
+// it is the one the open panel shows. A new tab is on show from the moment it
+// is dialed, when syncMux has nothing to list yet, and nothing else would ask
+// again once it connects. A tab dialed again in place reaches a server whose
+// sessions may have changed while it was away, so the list read before is
+// forgotten too.
+func (state *State) muxConnected(session *Session) {
+	if !state.mux.open || state.muxSession() != session || !muxOffered(session) {
+		return
+	}
+	view := state.mux.view(muxKeyOf(session))
+	for index := range view.kinds {
+		view.kinds[index].loaded = false
+	}
+	state.syncMux()
+}
+
 // refreshMux reads the active program's sessions off the window thread. It
 // does nothing while a reading is on its way.
 func (state *State) refreshMux(session *Session) {
