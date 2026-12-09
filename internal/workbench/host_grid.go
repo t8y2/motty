@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -33,11 +35,12 @@ var (
 )
 
 const (
-	hostCardMinWidth      = float32(280)
-	hostCardHeight        = float32(64)
-	hostCardGap           = float32(12)
-	hostGridHeader        = float32(42)
-	hostGridSectionHeader = float32(30)
+	hostCardMinWidth         = float32(280)
+	hostCardHeight           = float32(64)
+	hostCardGap              = float32(12)
+	hostCardMinSubtitleWidth = float32(60)
+	hostGridHeader           = float32(42)
+	hostGridSectionHeader    = float32(30)
 )
 
 // hostGridDrag is the card grid's drag of a group header onto another group
@@ -621,22 +624,40 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 	var tagList [maxHostTags]string
 	protocolLabel := state.hostProtocolTagLabel(host)
 	protocolWidth := canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium) + 15
-	subtitleLimit := textWidth
-	if protocolWidth+8 <= textWidth {
-		// Reserve the protocol tag first: the connection line gives way to it
-		// rather than hiding the tag on a long account and destination.
-		subtitleLimit = textWidth - protocolWidth - 8
+	fullSubtitleWidth := canvas.TextWidth(subtitle, metrics.FontSizeS) + 1
+	if state.hostPrivacy.enabled {
+		fullSubtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, textWidth)
 	}
-	subtitleWidth := min(canvas.TextWidth(subtitle, metrics.FontSizeS)+1, subtitleLimit)
+	subtitleLimit := textWidth
+	reservedTags := float32(0)
+	if protocolWidth+8 <= textWidth {
+		// Reserve the protocol tag first, then any user tags that still leave
+		// the connection line readable, so a long account or address truncates
+		// instead of pushing tags off the card.
+		subtitleLimit = textWidth - protocolWidth - 8
+		if host.Tags != "" {
+			minSubtitle := min(fullSubtitleWidth, hostCardMinSubtitleWidth)
+			tagBudget := max(subtitleLimit-minSubtitle-5, 0)
+			if _, width := fitHostCardTags(canvas, host.Tags, tagBudget, &tagList); width > 0 {
+				reservedTags = width
+				subtitleLimit -= reservedTags + 5
+			}
+		}
+	}
+	subtitleWidth := min(fullSubtitleWidth, subtitleLimit)
 	if state.hostPrivacy.enabled {
 		subtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, subtitleLimit)
 	}
 	room := textWidth - subtitleWidth - 8
 	showProtocol := room >= protocolWidth
 	if showProtocol {
-		tagCount = state.fitHostTags(canvas, host, max(room-protocolWidth-5, 0), &tagList)
+		tagRoom := max(room-protocolWidth-5, 0)
+		if reservedTags > 0 && subtitleWidth <= subtitleLimit {
+			tagRoom = max(tagRoom, reservedTags)
+		}
+		tagCount, _ = fitHostCardTags(canvas, host.Tags, tagRoom, &tagList)
 	} else if room >= 40 {
-		tagCount = state.fitHostTags(canvas, host, room, &tagList)
+		tagCount, _ = fitHostCardTags(canvas, host.Tags, room, &tagList)
 	}
 	// The title and the connection line are 22 and 1+19 tall, centered as the
 	// column was in the card's row.
@@ -706,4 +727,29 @@ func (state *State) hostCardConnection(host Host) string {
 		return host.User + " · " + host.target
 	}
 	return state.hostSubtitle(host) + " · " + host.target
+}
+
+// fitHostCardTags picks the host tags whose card pills fit whole in width, in
+// order, returning both the count and the exact horizontal span they occupy.
+func fitHostCardTags(canvas *gfx.Canvas, tags string, width float32, shown *[maxHostTags]string) (int, float32) {
+	count, used := 0, float32(0)
+	for remaining := tags; remaining != "" && count < len(shown); {
+		tag, tail, found := strings.Cut(remaining, ", ")
+		pill := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 15
+		gap := float32(0)
+		if count > 0 {
+			gap = 5
+		}
+		if used+gap+pill > width {
+			break
+		}
+		shown[count] = tag
+		count++
+		used += gap + pill
+		if !found {
+			break
+		}
+		remaining = tail
+	}
+	return count, used
 }
