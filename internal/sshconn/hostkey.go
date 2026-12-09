@@ -167,6 +167,40 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// TrustedHostRecords returns the lines of the known-hosts file at path that
+// record a verdict for address (a dial address, "host" or "host:port"): the
+// trusted keys and the @revoked ones. A caller hands these records to an
+// OpenSSH client elsewhere, and OpenSSH refuses a key that has a revoked
+// record even while a plain record for it remains, so the revocations must
+// travel with the trust. @cert-authority lines are not returned: trusting a
+// certificate stores the certificate itself as the known key for the address,
+// and comments stay out because a copy needs no annotation.
+func TrustedHostRecords(path, address string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	want := knownhosts.Normalize(address)
+	var records []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		marker, hosts, _, _, _, err := ssh.ParseKnownHosts([]byte(line))
+		// The parser reports the marker without its '@' sigil; accept both.
+		if err != nil || (marker != "" && strings.TrimPrefix(marker, "@") != "revoked") {
+			continue
+		}
+		for _, pattern := range hosts {
+			if pattern == want || hashedHostMatches(pattern, want) {
+				records = append(records, strings.TrimRight(line, "\r"))
+				break
+			}
+		}
+	}
+	return records
+}
+
 // algorithms lists the host-key algorithms to offer for hostname: the types
 // already on file, so a server that also has other key types is checked
 // against the one the user trusted instead of looking changed. Nil means the

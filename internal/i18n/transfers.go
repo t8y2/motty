@@ -9,15 +9,18 @@ type TransferCenterMessages struct {
 	EmptyHint, EmptyFilteredHint                                                                                          string
 	All, Active, Waiting, Ended, Clear, Remove, CancelAll                                                                 string
 	Upload, Download, RemoteCopy, To, From, Queued, Running, Finalizing, Paused, Completed, Failed, Canceled, Interrupted string
-	InterruptedHint                                                                                                       string
-	SummaryFmt, Idle, ProgressFmt, FilesFmt, TimeFmt                                                                      string
-	Retry, Replace, Resume, Skip, Conflict                                                                                string
-	ShowInFolder, ShowInFolderFailed, ShowInFolderMissing                                                                 string
-	Hosts, AllHosts, ScopeFmt, CancelVisible, ClearVisible, RetryFailedFmt, ConflictCountFmt                              string
-	ConfirmBatchFmt, BatchScopeFmt                                                                                        string
-	ReplaceAll, SkipAll                                                                                                   string
-	RunningCountFmt, WaitingCountFmt, RemainingFmt, DurationFmt                                                           string
-	PauseAll, ResumeAll, PauseVisible, ResumeVisible                                                                      string
-	Direction, AllDirections, Search, Details, FileName, Size, Speed, Elapsed                                             string
-	LocalPath, RemotePath, SourcePath, TargetPath, QueuedAt, StartedAt, FinishedAt, Error                                 string
+	// Mode names the route a server-to-server copy took; Direct marks the one
+	// the two servers run between themselves.
+	Mode, Direct                                                                             string
+	InterruptedHint                                                                          string
+	SummaryFmt, Idle, ProgressFmt, FilesFmt, TimeFmt                                         string
+	Retry, Replace, Resume, Skip, Conflict                                                   string
+	ShowInFolder, ShowInFolderFailed, ShowInFolderMissing                                    string
+	Hosts, AllHosts, ScopeFmt, CancelVisible, ClearVisible, RetryFailedFmt, ConflictCountFmt string
+	ConfirmBatchFmt, BatchScopeFmt                                                           string
+	ReplaceAll, SkipAll                                                                      string
+	RunningCountFmt, WaitingCountFmt, RemainingFmt, DurationFmt                              string
+	PauseAll, ResumeAll, PauseVisible, ResumeVisible                                         string
+	Direction, AllDirections, Search, Details, FileName, Size, Speed, Elapsed                string
+	LocalPath, RemotePath, SourcePath, TargetPath, QueuedAt, StartedAt, FinishedAt, Error    string
 }

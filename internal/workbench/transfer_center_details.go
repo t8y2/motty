@@ -246,6 +246,9 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 	case transferRemoteCopy:
 		add(m.SourcePath, snapshot.Source, folder)
 		add(m.TargetPath, snapshot.Destination, folder)
+		if snapshot.Operation == sftpclient.OperationDirectCopy {
+			add(m.Mode, m.Direct, icons.Monitor)
+		}
 	}
 	add(m.Size, entry.amount, fileIcon)
 	if snapshot.StartedAt.IsZero() {

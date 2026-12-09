@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -48,5 +49,36 @@ func TestVerifyHostKeyAcceptsABracketedIPv6Zone(t *testing.T) {
 	var conn Conn
 	if err := conn.verifyHostKey(keys, "host.example:22", remote, key); err != nil {
 		t.Fatalf("verifyHostKey = %v", err)
+	}
+}
+
+// A direct copy hands its records to OpenSSH on another machine. The revocation
+// policy must travel with the trust: OpenSSH refuses a revoked key even when a
+// plain record for the same key is still on file, so @revoked lines are
+// exported too. @cert-authority lines are not.
+func TestTrustedHostRecordsCarryRevocations(t *testing.T) {
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := strings.TrimSuffix(knownhosts.Line([]string{"host.example"}, key), "\n")
+	revoked := "@revoked " + trusted
+	certified := "@cert-authority " + trusted
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	data := "# a comment\n" + certified + "\n" + trusted + "\n" + revoked + "\n" +
+		knownhosts.Line([]string{"elsewhere.example"}, key) + "\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := TrustedHostRecords(path, "host.example:22")
+	if len(got) != 2 || got[0] != trusted || got[1] != revoked {
+		t.Fatalf("records = %q", got)
+	}
+	if records := TrustedHostRecords(path, "missing.example:22"); records != nil {
+		t.Fatalf("records for an unlisted host = %q", records)
 	}
 }

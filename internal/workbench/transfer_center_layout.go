@@ -293,11 +293,14 @@ func (state *State) declareTransferOverview(c ui.C, width float32) {
 		if center.pausable == 0 && center.paused > 0 {
 			pause = iconPlay
 		}
+		// Only server-run copies can be active, and neither pausing nor
+		// resuming applies to them: the control has nothing to do.
+		pauseDisabled := center.pausable == 0 && center.paused == 0
 		if width < 510 {
-			state.declareIconButton(c, hitTransfersPauseAll, pause, center.pauseLabel, center.visibleActive == 0, iconButtonQuiet).Size(28, 28)
+			state.declareIconButton(c, hitTransfersPauseAll, pause, center.pauseLabel, pauseDisabled, iconButtonQuiet).Size(28, 28)
 			state.declareIconButton(c, hitTransfersCancelAll, iconStop, center.cancelLabel, center.visibleActive == 0, iconButtonDanger).Size(28, 28)
 		} else {
-			state.declareTransferAction(c, hitTransfersPauseAll, pause, center.pauseLabel, center.visibleActive == 0, false, true)
+			state.declareTransferAction(c, hitTransfersPauseAll, pause, center.pauseLabel, pauseDisabled, false, true)
 			state.declareTransferAction(c, hitTransfersCancelAll, iconStop, center.cancelLabel, center.visibleActive == 0, true, true)
 		}
 	})
