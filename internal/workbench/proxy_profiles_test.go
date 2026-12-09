@@ -61,7 +61,7 @@ func TestProxyProfileCarriesHostsAndEditsReachTheNextConnection(t *testing.T) {
 	world, options := proxyWorld(t)
 	state := newTestState(t, options)
 	id := addProxyProfile(t, state, "Office", "127.0.0.1:1080", "alice", "s3cret")
-	if _, found, err := state.secrets.vault.Get(proxyProfileSecretName(id)); err != nil || !found {
+	if _, found, err := state.secrets.vault.Get(state.proxyProfiles[0].passwordSecretName()); err != nil || !found {
 		t.Fatalf("profile password in vault: found=%v err=%v", found, err)
 	}
 	useProxyProfile(t, state, 0, id)
@@ -105,6 +105,12 @@ func TestDeletingAProxyProfileLeavesItsHostsDirect(t *testing.T) {
 	useProxyProfile(t, state, 0, id)
 
 	state.askDeleteProxyProfile(0)
+	secret := state.proxyProfiles[0].passwordSecretName()
+	previous := state.proxyProfiles[0]
+	previous.Address = "former.example:1080"
+	if err := state.secrets.vault.Set(previous.passwordSecretName(), "dummy-former"); err != nil {
+		t.Fatal(err)
+	}
 	if state.modal != modalDeleteRule || state.ruleDelete.uses != 1 {
 		t.Fatalf("delete dialog = %d uses=%d", state.modal, state.ruleDelete.uses)
 	}
@@ -112,8 +118,11 @@ func TestDeletingAProxyProfileLeavesItsHostsDirect(t *testing.T) {
 	if state.modal != modalNone || len(state.proxyProfiles) != 0 {
 		t.Fatalf("profiles after delete = %+v modal %d", state.proxyProfiles, state.modal)
 	}
-	if _, found, _ := state.secrets.vault.Get(proxyProfileSecretName(id)); found {
+	if _, found, _ := state.secrets.vault.Get(secret); found {
 		t.Fatal("the profile secret survived the profile")
+	}
+	if _, found, _ := state.secrets.vault.Get(previous.passwordSecretName()); found {
+		t.Fatal("deleting the profile kept a credential from before a restore")
 	}
 	host := state.hosts[0]
 	if host.ProxyProfile != "" || host.Proxy == nil || host.Proxy.kind != sshconn.ProxyNone {
@@ -301,7 +310,7 @@ func TestSwitchingAHostToAProfileRetiresItsOwnProxyPassword(t *testing.T) {
 	if _, found, err := state.secrets.vault.Get(own); err != nil || found {
 		t.Fatalf("the host's own proxy secret survived: found=%v err=%v", found, err)
 	}
-	if password, found, err := state.secrets.vault.Get(proxyProfileSecretName(id)); err != nil || !found || password != "s3cret" {
+	if password, found, err := state.secrets.vault.Get(state.proxyProfiles[0].passwordSecretName()); err != nil || !found || password != "s3cret" {
 		t.Fatalf("profile password = %q found=%v err=%v", password, found, err)
 	}
 }

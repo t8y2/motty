@@ -34,7 +34,7 @@ func TestProxyProfileCommandConsentIsLocalAndFollowsTheReviewedCommand(t *testin
 	}
 	check(newTestState(t, options), original, true)
 	exported, err := state.buildHostCatalogDocument([]Host{host}, true)
-	if err != nil || exported.Version != hostCatalogCommandProfileVersion {
+	if err != nil || exported.Version != hostCatalogProxyProfileVersion {
 		t.Fatalf("command profile catalog version = %d, error = %v", exported.Version, err)
 	}
 	data, err := json.Marshal(exported)

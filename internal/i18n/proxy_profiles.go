@@ -20,6 +20,8 @@ type ProxyProfileMessages struct {
 	Kind               string
 	CommandReview      string
 	CommandUnconfirmed string
+	LegacyReview       string
+	UseLegacy          string
 	Address            string
 	AddressPlaceholder string
 	User               string
@@ -76,12 +78,14 @@ var englishProxyProfiles = ProxyProfileMessages{
 	Kind:                  "Proxy type",
 	CommandReview:         "This command runs on this device. Review it before saving to allow hosts using this profile to run it.",
 	CommandUnconfirmed:    "Review and save this command in Settings › Connection › Proxy profiles before using it on this device.",
+	LegacyReview:          "An older password has no recorded proxy or username. Use it only if you recognize the proxy and username shown here.",
+	UseLegacy:             "Use old password and save",
 	Address:               "Proxy address (host:port)",
 	AddressPlaceholder:    "127.0.0.1:1080",
 	User:                  "User name (optional)",
 	UserPlaceholder:       "Proxy login",
 	Password:              "Password (optional)",
-	PasswordKeep:          "Leave empty to keep the saved one",
+	PasswordKeep:          "Leave blank to use the password saved for this proxy and user",
 	PasswordFromProfile:   "Saved in the proxy profile",
 	TestTarget:            "Test target (optional)",
 	TestTargetPlaceholder: "host:port — blank checks the proxy port only",
@@ -125,12 +129,14 @@ var chineseProxyProfiles = ProxyProfileMessages{
 	Kind:                  "代理类型",
 	CommandReview:         "这条命令会在本机执行。请检查后保存，允许引用此档案的主机运行它。",
 	CommandUnconfirmed:    "请在「设置 › 连接 › 代理档案」中检查并保存这条命令，之后才能在本机使用。",
+	LegacyReview:          "旧密码没有记录对应的代理和用户名。请确认它属于这里显示的代理和用户，再选择使用。",
+	UseLegacy:             "使用旧密码并保存",
 	Address:               "代理地址（主机:端口）",
 	AddressPlaceholder:    "127.0.0.1:1080",
 	User:                  "用户名（可选）",
 	UserPlaceholder:       "代理登录名",
 	Password:              "密码（可选）",
-	PasswordKeep:          "留空则保持不变",
+	PasswordKeep:          "留空则使用为此代理和用户名保存的密码",
 	PasswordFromProfile:   "保存在代理档案中",
 	TestTarget:            "测试目标（可选）",
 	TestTargetPlaceholder: "主机:端口 — 留空只检测代理端口",
@@ -174,12 +180,14 @@ var traditionalProxyProfiles = ProxyProfileMessages{
 	Kind:                  "代理類型",
 	CommandReview:         "這條指令會在本機執行。請檢查後儲存，允許使用此檔案的主機執行它。",
 	CommandUnconfirmed:    "請在「設定 › 連線 › 代理檔案」中檢查並儲存這條指令，之後才能在本機使用。",
+	LegacyReview:          "舊密碼沒有記錄對應的代理和使用者名稱。請確認它屬於這裡顯示的代理和使用者，再選擇使用。",
+	UseLegacy:             "使用舊密碼並儲存",
 	Address:               "代理位址（主機:連接埠）",
 	AddressPlaceholder:    "127.0.0.1:1080",
 	User:                  "使用者名稱（選填）",
 	UserPlaceholder:       "代理登入名稱",
 	Password:              "密碼（選填）",
-	PasswordKeep:          "留空則維持不變",
+	PasswordKeep:          "留空則使用為此代理與使用者名稱儲存的密碼",
 	PasswordFromProfile:   "儲存在代理檔案中",
 	TestTarget:            "測試目標（選填）",
 	TestTargetPlaceholder: "主機:連接埠 — 留空只檢查代理連接埠",

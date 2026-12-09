@@ -536,8 +536,10 @@ func (catalog *hostCatalog) proxyWithPassword(saved outboundProxy, passwordSecre
 	if saved.user != "" && env.Passwords != nil {
 		password, found, err := env.Passwords.Get(passwordSecret)
 		switch {
-		case errors.Is(err, vault.ErrNeedsConversion):
+		case errors.Is(err, vault.ErrNeedsConversion) && env.ProxyLocked != nil:
 			proxy.Err = env.ProxyLocked
+		case err != nil:
+			proxy.Err = err
 		case err == nil && found:
 			proxy.Password = password
 		}
@@ -568,7 +570,7 @@ func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Pro
 			env.ProxyCommandUnconfirmed = env.ProxyProfileUnconfirmed
 		}
 		saved.bypass = host.ProxyBypass
-		return catalog.proxyWithPassword(saved, proxyProfileSecretName(profile.ID), env)
+		return catalog.proxyWithPassword(saved, profile.passwordSecretName(), env)
 	}
 	if host.Proxy == nil {
 		return catalog.proxyWithPassword(catalog.proxy, proxyPasswordSecret, env)
