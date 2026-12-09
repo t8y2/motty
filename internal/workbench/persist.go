@@ -162,7 +162,9 @@ type savedState struct {
 	TerminalScrollbarSize     string       `json:"terminal_scrollbar_size,omitempty"`
 	TerminalNotifications     string       `json:"terminal_notifications,omitempty"`
 	TerminalPasteImage        string       `json:"terminal_paste_image,omitempty"`
-	ContainerPreferBash       bool         `json:"container_prefer_bash,omitempty"`
+	ContainerPreferBash       bool         `json:"container_prefer_bash,omitempty"` // legacy: read only for migration
+	ContainerShellMode        string       `json:"container_shell_mode,omitempty"`
+	ContainerShellCommand     string       `json:"container_shell_command,omitempty"`
 	TerminalPasswordHint      string       `json:"terminal_password_hint,omitempty"`
 	TerminalCloseConfirm      string       `json:"terminal_close_confirm,omitempty"`
 	CloseWindowConfirm        string       `json:"close_window_confirm,omitempty"`
@@ -729,7 +731,8 @@ func (state *State) snapshot() savedState {
 		TerminalScrollbarSize:      state.terminalScrollbarSize.String(),
 		TerminalNotifications:      notifyString(state.notifyOff),
 		TerminalPasteImage:         notifyString(state.pasteImageOff),
-		ContainerPreferBash:        state.containerPreferBash,
+		ContainerShellMode:         state.containerShellMode.String(),
+		ContainerShellCommand:      state.containerShellCommand,
 		TerminalPasswordHint:       notifyString(state.passwordHintOff),
 		TerminalCloseConfirm:       notifyString(state.closeConfirmOff),
 		CloseWindowConfirm:         notifyString(state.closeWindowConfirmOff),
@@ -1507,7 +1510,9 @@ func (state *State) restoreShared(saved savedState) {
 	state.rebuildTerminalLook()
 	state.notifyOff = saved.TerminalNotifications == "off"
 	state.pasteImageOff = saved.TerminalPasteImage == "off"
-	state.containerPreferBash = saved.ContainerPreferBash
+	state.containerShellMode = parseContainerShellMode(saved.ContainerShellMode, saved.ContainerPreferBash)
+	state.containerShellCommand = strings.TrimSpace(saved.ContainerShellCommand)
+	state.containerShellField.SetText(state.containerShellCommand)
 	state.passwordHintOff = saved.TerminalPasswordHint == "off"
 	state.closeConfirmOff = saved.TerminalCloseConfirm == "off"
 	state.closeWindowConfirmOff = saved.CloseWindowConfirm == "off"

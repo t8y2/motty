@@ -387,19 +387,35 @@ func TestSearchResultsPaintAddsNoAllocations(t *testing.T) {
 	}
 }
 
-func TestContainerBashPreferenceIsSearchableAndSaved(t *testing.T) {
+func TestContainerShellSettingIsSearchableAndSaved(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
-	if state.containerPreferBash {
-		t.Fatal("new settings must keep sh first")
+	if state.containerShellMode != containerShellAuto {
+		t.Fatalf("new settings container shell mode = %v, want auto", state.containerShellMode)
 	}
-	searchSettings(t, state, state.messages.Tools.ContainerPreferBash)
+	searchSettings(t, state, state.messages.Tools.ContainerShellRow)
 	if state.settings.count != 1 || state.settings.results[0].category != settingsTerminal {
 		t.Fatalf("container shell setting search results: %+v", state.settings.results[:state.settings.count])
 	}
-	state.Click(hitSettingsContainerBash)
-	if !newTestState(t, options).containerPreferBash {
-		t.Fatal("reopening the workbench lost the preferred container shell")
+	state.containerShellMode = containerShellCustom
+	state.saveContainerShellCommand("bash -l")
+	reopened := newTestState(t, options)
+	if reopened.containerShellMode != containerShellCustom || reopened.containerShellCommand != "bash -l" || reopened.containerShellField.Text() != "bash -l" {
+		t.Fatalf("reopened container shell = mode:%v cmd:%q field:%q", reopened.containerShellMode, reopened.containerShellCommand, reopened.containerShellField.Text())
+	}
+	searchSettings(t, reopened, reopened.messages.Tools.ContainerShellCustomRow)
+	foundCustom := false
+	for _, item := range reopened.settings.results[:reopened.settings.count] {
+		if item.category == settingsTerminal && item.label == reopened.messages.Tools.ContainerShellCustomRow {
+			foundCustom = true
+			break
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("custom container command search results: %+v", reopened.settings.results[:reopened.settings.count])
+	}
+	if got := parseContainerShellMode("", true); got != containerShellBash {
+		t.Fatalf("legacy container_prefer_bash migration = %v, want bash", got)
 	}
 }
 
