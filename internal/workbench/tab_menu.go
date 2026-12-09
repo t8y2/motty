@@ -172,8 +172,8 @@ func (state *State) declareTabMenu(c ui.C) {
 		lockLabel = messages.MenuUnlockTab
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
-	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || session.term == nil || session.host.Address == ""})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
