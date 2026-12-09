@@ -720,6 +720,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
 		changed = true
+	case hitSettingsSFTPRenameSelectedOnClick:
+		state.sftpRenameSelectedOnClick = !state.sftpRenameSelectedOnClick
+		changed = true
 	case hitSettingsOutputAlerts:
 		state.backgroundOutputAlerts = !state.backgroundOutputAlerts
 		state.clearOutputAlerts()

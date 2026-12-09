@@ -371,6 +371,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 				func() { state.setTabNumberModifier(numberKey.id()); state.save() }, nil)
 			page.toggleRow(messages.SettingsOutputAlerts, messages.SettingsOutputAlertsDescription, state.backgroundOutputAlerts, hitSettingsOutputAlerts)
 			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			page.toggleRow(messages.SettingsSFTPSelectedRename, messages.SettingsSFTPSelectedRenameDescription, state.sftpRenameSelectedOnClick, hitSettingsSFTPRenameSelectedOnClick)
 			if state.options.StartAtLogin != nil {
 				state.paintLoginSetting(page)
 			}

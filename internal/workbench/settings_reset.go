@@ -25,7 +25,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click",
+			"language", "terminal_only", "tab_double_click", "tab_numbers", "hidden_nav", "nav_order", "sftp_rename_on_click", "sftp_rename_selected",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
 		},

@@ -66,3 +66,24 @@ outside the disposable `MOTTY_DATA_DIR` was used.
 | --- | --- |
 | [assistant-wrapper-echo-before.png](assistant-wrapper-echo-before.png) | Before: the internal wrapper, `GOPAI_` sentinel and a mangled prompt leak into the terminal |
 | [assistant-wrapper-echo-after.png](assistant-wrapper-echo-after.png) | After: only the real command, its output and the normal prompt remain |
+
+## Selected File Click to Rename
+
+PR: https://github.com/t8y2/motty/pull/2626
+Captured: 2026-12-09 with Viva `793a938729c5b3a06ae99583f39bd9aa8fc8fd15`.
+
+These headless screenshots show the default-off setting and the inline editor
+after clicking an already selected remote file with the setting enabled.
+
+| File | State |
+| --- | --- |
+| [sftp-selected-rename-setting-default.png](sftp-selected-rename-setting-default.png) | The preference starts off, retaining the usual file-list click behavior |
+| [sftp-selected-rename-inline-editor.png](sftp-selected-rename-inline-editor.png) | Clicking the selected file opens its inline name field |
+
+Regenerate from the repository root:
+
+```sh
+VIVA_HEADLESS=1 MOTTY_SFTP_SELECTED_RENAME_SCREENSHOTS="$PWD/artifacts/headless" \
+  go test -tags vivahead ./internal/workbench \
+  -run '^TestSFTPSelectedClickRenamesThroughTheFileLists$' -count=1
+```

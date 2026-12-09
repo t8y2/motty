@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	hitSFTPInlineRename          = tree.ID(sftpWindowHits, "inline-rename")
-	hitSettingsSFTPRenameOnClick = tree.ID(settingsHits, "sftp-rename-on-click")
+	hitSFTPInlineRename                  = tree.ID(sftpWindowHits, "inline-rename")
+	hitSettingsSFTPRenameOnClick         = tree.ID(settingsHits, "sftp-rename-on-click")
+	hitSettingsSFTPRenameSelectedOnClick = tree.ID(settingsHits, "sftp-rename-selected-on-click")
 )
 
 // The draft identifies a file by directory and name. Sorting or a background
@@ -150,8 +151,8 @@ func (edit *sftpInlineRename) paint(d *ui.DrawContext, label string) {
 	canvas.Unclip()
 }
 
-// A click on the selected row starts a rename. An outside press can confirm an
-// existing rename before it activates another row or control, if enabled.
+// Clicking a selected row can start a rename; an outside press can confirm one
+// before activating another row or control. Each behavior has its own setting.
 func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.EventResult {
 	if w == nil {
 		if state.modal != modalNone {

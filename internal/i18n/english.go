@@ -394,6 +394,8 @@ var EnglishMessages = Messages{
 	SettingsOutputAlerts:                   "Background terminal output alerts",
 	SettingsFileRenameOnClick:              "Confirm file renames when clicking elsewhere",
 	SettingsFileRenameOnClickDescription:   "In the file list, press Enter or click outside the name field to save. Esc cancels.",
+	SettingsSFTPSelectedRename:             "Rename a selected file on click",
+	SettingsSFTPSelectedRenameDescription:  "Click a selected file again to rename it. Off by default to preserve Finder-style behavior.",
 	SettingsOutputAlertsDescription:        "Color tab titles for unseen output: blue while receiving, green when quiet, yellow on a reported command failure.",
 	SettingsTabOrientation:                 "Tab orientation",
 	SettingsHorizontalTabWidth:             "Horizontal tab maximum width",

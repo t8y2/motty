@@ -16,6 +16,7 @@ func TestFilePanelDisplayChoicesSyncToAnotherComputer(t *testing.T) {
 	source.sftpDirectoryTree = true
 	source.sftpDownloadByHostDate = true
 	source.sftpRenameOnClick = true
+	source.sftpRenameSelectedOnClick = true
 	source.sftpShowHidden = false
 	source.sftpLocalShowHidden = true
 	source.sftpColumns.setEnabled(sftpColumnModified, false)
@@ -40,7 +41,7 @@ func TestFilePanelDisplayChoicesSyncToAnotherComputer(t *testing.T) {
 		t.Fatalf("hidden-file choices did not reach the other computer: server show=%v local show=%v",
 			target.sftpShowHidden, target.sftpLocalShowHidden)
 	}
-	if !target.sftpRenameOnClick {
+	if !target.sftpRenameOnClick || !target.sftpRenameSelectedOnClick {
 		t.Fatal("the file rename preference did not reach the other computer")
 	}
 	if target.sftpColumns.enabled(sftpColumnModified) {

@@ -305,6 +305,7 @@ func TestSFTPWindowHistoryNativeRestoreAndIndependentMenus(t *testing.T) {
 		t.Fatal("detached wake/paint lost named place restoration")
 	}
 	remoteBefore := append([]string(nil), w.view.history.recent...)
+	state.sftpRenameSelectedOnClick = true
 	dualClickID(t, preview, dualRow(t, w, true, name))
 	if w.view.rename == nil || preview.Snapshot().Focused != hitSFTPInlineRename {
 		t.Fatal("clicking the selected file did not open its rename field")

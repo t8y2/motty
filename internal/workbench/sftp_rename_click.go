@@ -21,7 +21,7 @@ func (state *State) sftpSelectedRenamePointer(w *sftpWindow, view *sftpView, eve
 			// The first release of a double click on a selected file exposes
 			// its name field. The second press still opens the file, even when
 			// it now lands on that field. Later clicks edit the text normally.
-			if fromClick && event.Button == gfx.PointerButtonPrimary && event.DoubleClick() && event.Modifiers == 0 &&
+			if state.sftpRenameSelectedOnClick && fromClick && event.Button == gfx.PointerButtonPrimary && event.DoubleClick() && event.Modifiers == 0 &&
 				(event.Target == hitSFTPInlineRename || event.Target == edit.row) {
 				folder := view.active()
 				index := sftpRowNameIndex(folder.rows, edit.original)
@@ -44,6 +44,9 @@ func (state *State) sftpSelectedRenamePointer(w *sftpWindow, view *sftpView, eve
 			return gfx.EventResult{}
 		}
 		if event.Button != gfx.PointerButtonPrimary || event.ClickCount != 1 || event.Modifiers != 0 {
+			return gfx.EventResult{}
+		}
+		if !state.sftpRenameSelectedOnClick {
 			return gfx.EventResult{}
 		}
 		local, folder := view.local, view.active()
@@ -70,7 +73,7 @@ func (state *State) sftpSelectedRenamePointer(w *sftpWindow, view *sftpView, eve
 	case gfx.PointerUp:
 		press := view.renamePress
 		view.renamePress = sftpRenamePress{}
-		if press.row.IsZero() || event.Target != press.row || event.Button != gfx.PointerButtonPrimary || event.Modifiers != 0 ||
+		if !state.sftpRenameSelectedOnClick || press.row.IsZero() || event.Target != press.row || event.Button != gfx.PointerButtonPrimary || event.Modifiers != 0 ||
 			event.DoubleClick() || sftpRenamePressMoved(press, event) || view.local != press.local || view.active().path != press.directory ||
 			view.panelDrag.state.Dragging() || w != nil && w.drag.active {
 			return gfx.EventResult{}

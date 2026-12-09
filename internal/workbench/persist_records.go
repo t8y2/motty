@@ -314,6 +314,7 @@ var syncedSettings = map[string]bool{
 	"sftp_open_mode":               true,
 	"sftp_directory_tree":          true,
 	"sftp_rename_on_click":         true,
+	"sftp_rename_selected":         true,
 	"sftp_hidden_off":              true,
 	"sftp_local_show_hidden":       true,
 	"sftp_columns":                 true,

@@ -11,6 +11,7 @@ func TestSFTPSelectedClickDoesNotRenameAChangedListing(t *testing.T) {
 	for _, change := range []string{"directory", "replacement", "selection", "busy", "search", "dialog", "side", "pointer-exit", "release-away"} {
 		t.Run(change, func(t *testing.T) {
 			state, session, _, _ := openTestSFTP(t)
+			state.sftpRenameSelectedOnClick = true
 			view := session.files
 			paintedTexts(state)
 			index := sftpRowNameIndex(view.rows, "notes.txt")

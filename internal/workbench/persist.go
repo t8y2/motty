@@ -179,6 +179,7 @@ type savedState struct {
 	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
 	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
 	SFTPRenameOnClick         bool         `json:"sftp_rename_on_click,omitempty"`
+	SFTPRenameSelected        bool         `json:"sftp_rename_selected,omitempty"`
 	SFTPHiddenOff             bool         `json:"sftp_hidden_off,omitempty"`
 	SFTPLocalShowHidden       bool         `json:"sftp_local_show_hidden,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
@@ -754,6 +755,7 @@ func (state *State) snapshot() savedState {
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
 		SFTPRenameOnClick:          state.sftpRenameOnClick,
+		SFTPRenameSelected:         state.sftpRenameSelectedOnClick,
 		// Stored negated so a state written before the choice was remembered
 		// keeps the server pane's default of showing dotfiles.
 		SFTPHiddenOff:              !state.sftpShowHidden,

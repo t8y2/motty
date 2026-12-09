@@ -394,6 +394,8 @@ var TraditionalMessages = Messages{
 	SettingsOutputAlerts:                   "背景終端機輸出提醒",
 	SettingsFileRenameOnClick:              "點選其他位置確認檔案重新命名",
 	SettingsFileRenameOnClickDescription:   "在檔案清單中，按 Enter 或點選名稱欄位以外的位置儲存新名稱。按 Esc 取消。",
+	SettingsSFTPSelectedRename:             "點選已選取的檔案時重新命名",
+	SettingsSFTPSelectedRenameDescription:  "再次點選已選取的檔案即可重新命名。預設關閉，以保留 Finder 的操作習慣。",
 	SettingsOutputAlertsDescription:        "透過分頁標題提示未檢視的輸出：藍色表示輸出中，綠色表示輸出結束或靜默，黃色表示指令報告失敗。",
 	SettingsTabOrientation:                 "分頁方向",
 	SettingsHorizontalTabWidth:             "水平分頁最大寬度",

@@ -394,6 +394,8 @@ var ChineseMessages = Messages{
 	SettingsOutputAlerts:                   "后台终端输出提醒",
 	SettingsFileRenameOnClick:              "点击其他位置确认文件改名",
 	SettingsFileRenameOnClickDescription:   "在文件列表中，按回车或点击名称框以外的位置保存新名称。按 Esc 取消。",
+	SettingsSFTPSelectedRename:             "单击已选中文件时重命名",
+	SettingsSFTPSelectedRenameDescription:  "再次单击已选中的文件即可重命名。默认关闭，以保留 Finder 的交互习惯。",
 	SettingsOutputAlertsDescription:        "通过标签标题提示未查看的输出：蓝色表示输出中，绿色表示输出结束或静默，黄色表示命令报告失败。",
 	SettingsTabOrientation:                 "标签方向",
 	SettingsHorizontalTabWidth:             "水平标签页最大宽度",
