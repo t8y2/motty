@@ -468,7 +468,8 @@ func (state *State) aiAdoptKeys() {
 // aiKeyedProvider returns provider with its API key and proxy password in
 // memory. When a secret is in a vault that is locked it asks for the master
 // password, runs retry once it has been given, and reports false: nothing may be
-// sent without the credentials.
+// sent without the credentials. With no retry callback it uses only secrets
+// already available without unlocking the vault or opening the system key store.
 func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (store.Provider, bool) {
 	if store.IsCLIKind(provider.Kind) {
 		provider.APIKey, provider.HasKey = "", false
@@ -482,26 +483,34 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 	}
 	opened := state.secrets.vault
 	if opened == nil {
-		return provider, true
+		return provider, retry != nil
 	}
 	if opened.NeedsConversion() {
-		state.openVaultUnlock(nil, func() {
-			state.reloadAI()
-			retry()
-		})
+		if retry != nil {
+			state.openVaultUnlock(nil, func() {
+				state.reloadAI()
+				retry()
+			})
+		}
 		return provider, false
 	}
+	getSecret := opened.Get
+	if retry == nil {
+		getSecret = opened.GetIfKeyLoaded
+	}
 	if needKey {
-		if key, found, err := opened.Get(aiKeySecretName(provider.ID)); err == nil && found {
+		if key, found, err := getSecret(aiKeySecretName(provider.ID)); err == nil && found {
 			provider.APIKey = key
 		}
 	}
 	if needProxyPassword {
-		if password, found, err := opened.Get(aiProxyPasswordSecretName(provider.ID)); err == nil && found {
+		if password, found, err := getSecret(aiProxyPasswordSecretName(provider.ID)); err == nil && found {
 			provider.ProxyPassword = password
 		}
 	}
-	return provider, true
+	available := (!needKey || provider.APIKey != "") &&
+		(!needProxyPassword || provider.ProxyPassword != "")
+	return provider, retry != nil || available
 }
 
 // aiModel is the provider and model requests go to, or why there is none. It is

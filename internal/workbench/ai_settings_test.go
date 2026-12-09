@@ -774,6 +774,55 @@ func TestAIFetchModelsCanBeCancelledAndEndsWithTheWindow(t *testing.T) {
 	}
 }
 
+// TestAIFetchModelsSurvivesEditingAnotherProvider checks that saving a different
+// provider's connection leaves the current panel and its pending fetch intact.
+func TestAIFetchModelsSurvivesEditingAnotherProvider(t *testing.T) {
+	fake := newLister("gpt-current")
+	fake.hold = make(chan struct{})
+	world := newSettingsWorld(t, fake)
+	state := world.state
+	db := world.db(t)
+	current := store.Provider{ID: "current", Name: "Current", Kind: store.KindOpenAI, Enabled: true}
+	other := store.Provider{ID: "other", Name: "Other", Kind: store.KindOpenAI, Enabled: true, BaseURL: "https://old.example"}
+	for _, provider := range []store.Provider{current, other} {
+		if err := db.SaveProvider(provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SaveModelCatalog(other.ID, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	otherAttempt := state.aiAutoRefreshKey(other.ID)
+	aiAutoRefreshAttempted.Store(otherAttempt, struct{}{})
+	t.Cleanup(func() { aiAutoRefreshAttempted.Delete(otherAttempt) })
+	state.reloadAI()
+	state.Click(hitAISetFetchModels)
+	fetch := state.ai.cfg.fetch
+	if fetch == nil || fetch.providerID != current.ID {
+		t.Fatal("refresh did not start for the current provider")
+	}
+
+	state.Click(hitAISetProviderEdit.At(1))
+	world.typeInto(t, hitAISetFormURL, "/new")
+	state.Click(hitAISetFormSubmit)
+	selected, _ := state.aiSelectedProvider()
+	if selected.ID != current.ID || state.ai.cfg.fetch != fetch {
+		t.Fatal("saving another provider changed the selection or interrupted the fetch")
+	}
+	saved, _ := state.aiProviderByID(other.ID)
+	_, attempted := aiAutoRefreshAttempted.Load(otherAttempt)
+	if saved.BaseURL != "https://old.example/new" || !saved.ModelsRefreshedAt.IsZero() || attempted {
+		t.Fatal("saving the other connection did not invalidate its catalog refresh")
+	}
+
+	close(fake.hold)
+	pumpSettings(t, state, "the current provider's refresh", func() bool { return state.ai.cfg.fetch == nil })
+	models := state.aiModelList(current.ID)
+	if len(models) != 1 || models[0].Name != "gpt-current" {
+		t.Fatalf("the pending refresh stored %v, want gpt-current", models)
+	}
+}
+
 func TestAIFetchModelsOutlivedByADeletedProviderStoresNothing(t *testing.T) {
 	fake := newLister("m")
 	fake.hold = make(chan struct{})
@@ -1456,15 +1505,86 @@ func TestAISavingAProviderListsItsModelsAndPicksAUsableDefault(t *testing.T) {
 		t.Fatalf("a rename fetched models again (%d -> %d calls)", calls, fake.calls)
 	}
 
-	// A new key keeps the cached catalog until the user refreshes.
+	// A new key invalidates the timestamp and refreshes even with a cached catalog.
 	state.Click(hitAISetProviderEdit.At(0))
 	world.typeInto(t, hitAISetFormKey, "sk-another-key-123")
 	state.Click(hitAISetFormSubmit)
-	if fake.calls != calls || state.ai.cfg.fetch != nil {
-		t.Fatal("changing credentials automatically refreshed an existing catalog")
+	if selected, _ := state.aiSelectedProvider(); state.ai.cfg.fetch == nil || !selected.ModelsRefreshedAt.IsZero() {
+		t.Fatal("changing credentials did not invalidate and refresh the catalog")
+	}
+	pumpSettings(t, state, "the automatic refresh with the new key", func() bool { return state.ai.cfg.fetch == nil })
+	if selected, _ := state.aiSelectedProvider(); fake.calls != calls+1 || selected.ModelsRefreshedAt.IsZero() {
+		t.Fatal("the new catalog was not recorded")
+	}
+}
+
+// TestAIAutoFetchModelsRetriesAfterKeyChange verifies that saving the correct
+// key retries an automatic request that failed with the previous key.
+func TestAIAutoFetchModelsRetriesAfterKeyChange(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testSecretKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-retry"}]}`))
+	}))
+	defer server.Close()
+	world := newSettingsWorldWith(t, nil, func(opts *Options) { opts.AIProvider = nil })
+	state := world.state
+	state.Click(hitAISetProviderAdd)
+	world.typeInto(t, hitAISetFormName, "Work")
+	world.typeInto(t, hitAISetFormURL, server.URL)
+	world.typeInto(t, hitAISetFormKey, "sk-test-wrong")
+	state.Click(hitAISetFormSubmit)
+	pumpSettings(t, state, "the failed automatic fetch", func() bool { return state.ai.cfg.fetch == nil })
+	if !strings.Contains(state.ai.cfg.fetchErr, "401") {
+		t.Fatalf("initial fetch error = %q, want a 401", state.ai.cfg.fetchErr)
+	}
+
+	state.Click(hitAISetProviderEdit.At(0))
+	editor := state.EditorFor(hitAISetFormKey)
+	for editor.RuneCount() > 0 {
+		editor.DeleteBackward()
+	}
+	world.typeInto(t, hitAISetFormKey, testSecretKey)
+	state.Click(hitAISetFormSubmit)
+	if state.ai.cfg.fetch == nil {
+		t.Fatal("saving the corrected key did not retry the fetch")
+	}
+	pumpSettings(t, state, "the retried automatic fetch", func() bool { return state.ai.cfg.fetch == nil })
+	provider, _ := state.aiSelectedProvider()
+	models := state.aiModelList(provider.ID)
+	if state.ai.cfg.fetchErr != "" || provider.ModelsRefreshedAt.IsZero() || len(models) != 1 || models[0].Name != "gpt-retry" {
+		t.Fatalf("retry error = %q, refresh = %v, models = %v", state.ai.cfg.fetchErr, provider.ModelsRefreshedAt, models)
+	}
+}
+
+// TestAIAutoFetchModelsLeavesVaultUnlockToManualRefresh verifies that opening the
+// settings with a locked vault neither starts a fetch nor consumes an attempt.
+func TestAIAutoFetchModelsLeavesVaultUnlockToManualRefresh(t *testing.T) {
+	world := newSettingsWorld(t, newLister("gpt-test"))
+	state := world.state
+	provider := store.Provider{ID: "work", Name: "Work", Kind: store.KindOpenAI, HasKey: true, Enabled: true}
+	if err := world.db(t).SaveProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(aiKeySecretName(provider.ID), testSecretKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.LegacyForTests("master password"); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.aiSettingsOpened()
+	_, attempted := aiAutoRefreshAttempted.Load(state.aiAutoRefreshKey(provider.ID))
+	if state.modal != modalNone || state.ai.cfg.fetch != nil || attempted {
+		t.Fatal("opening settings prompted, fetched, or consumed an automatic attempt")
 	}
 	state.Click(hitAISetFetchModels)
-	pumpSettings(t, state, "the manual refresh with the new key", func() bool { return state.ai.cfg.fetch == nil && fake.calls == calls+1 })
+	if state.modal != modalVaultUnlock || state.ai.cfg.fetch != nil {
+		t.Fatal("manual refresh did not prompt to unlock the vault")
+	}
 }
 
 func TestAProviderCanStartFromAPresetAndKeepsAnyNameTypedByHand(t *testing.T) {

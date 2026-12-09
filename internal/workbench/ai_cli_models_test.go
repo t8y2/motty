@@ -179,7 +179,8 @@ func TestAIRefreshEmptyCatalogPersists(t *testing.T) {
 				options.WallNow = func() time.Time { return now }
 			})
 			s := w.state
-			if err := w.db(t).SaveProvider(store.Provider{ID: "provider", Name: "Provider", Kind: kind, Enabled: true}); err != nil {
+			provider := store.Provider{ID: "provider", Name: "Provider", Kind: kind, Enabled: true}
+			if err := w.db(t).SaveProvider(provider); err != nil {
 				t.Fatal(err)
 			}
 			s.selectSettingsCategory(settingsGeneral)
@@ -189,6 +190,21 @@ func TestAIRefreshEmptyCatalogPersists(t *testing.T) {
 				t.Fatal("opening unrelated settings started a model refresh")
 			}
 			s.selectSettingsCategory(settingsAssistant)
+			if kind == store.KindOpenAI {
+				_, attempted := aiAutoRefreshAttempted.Load(s.aiAutoRefreshKey(provider.ID))
+				if s.ai.cfg.fetch != nil || attempted {
+					t.Fatal("opening settings without a key fetched or consumed an automatic attempt")
+				}
+				if err := s.secrets.vault.Set(aiKeySecretName(provider.ID), testSecretKey); err != nil {
+					t.Fatal(err)
+				}
+				provider.HasKey = true
+				if err := w.db(t).SaveProvider(provider); err != nil {
+					t.Fatal(err)
+				}
+				s.reloadAI()
+				s.aiSettingsOpened()
+			}
 			pumpSettings(t, s, "the first refresh", func() bool { return s.ai.cfg.fetch == nil && s.ai.cfg.fetched })
 
 			refreshedAt := now

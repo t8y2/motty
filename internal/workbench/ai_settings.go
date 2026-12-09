@@ -305,7 +305,7 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentPreviewConfig = ""
 	}
 	if state.settingsCategory == settingsAssistant {
-		state.aiAutoFetchModels()
+		state.aiAutoFetchModels(false)
 	}
 }
 
@@ -313,28 +313,40 @@ func (state *State) aiSettingsOpened() {
 // across settings windows for this process.
 var aiAutoRefreshAttempted sync.Map
 
-// aiAutoFetchModels tries discovery once for an enabled provider without a saved catalog.
-func (state *State) aiAutoFetchModels() {
+// aiAutoRefreshKey identifies the provider in this database across settings windows.
+func (state *State) aiAutoRefreshKey(providerID string) [2]string {
+	path := state.options.AIStorePath
+	if path == "" {
+		path = filepath.Join(filepath.Dir(state.options.StatePath), "ai.db")
+	}
+	return [2]string{path, providerID}
+}
+
+// aiAutoFetchModels tries discovery once for an enabled provider with a missing
+// or invalidated catalog and only uses credentials that are already available.
+func (state *State) aiAutoFetchModels(refreshExistingCatalog bool) {
 	provider, ok := state.aiSelectedProvider()
 	if !ok || !provider.Enabled || state.ai.storeErr != nil ||
 		state.ai.cfg.fetch != nil || !provider.ModelsRefreshedAt.IsZero() {
 		return
 	}
 	isCLI := store.IsCLIKind(provider.Kind)
-	for _, model := range state.ai.models {
-		if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
-			return
+	if !refreshExistingCatalog {
+		for _, model := range state.ai.models {
+			if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
+				return
+			}
 		}
 	}
-	path := state.options.AIStorePath
-	if path == "" {
-		path = filepath.Join(filepath.Dir(state.options.StatePath), "ai.db")
+	provider, ready := state.aiKeyedProvider(provider, nil)
+	if !ready || (!isCLI && provider.APIKey == "") {
+		return
 	}
-	if _, attempted := aiAutoRefreshAttempted.LoadOrStore([2]string{path, provider.ID}, struct{}{}); attempted {
+	if _, attempted := aiAutoRefreshAttempted.LoadOrStore(state.aiAutoRefreshKey(provider.ID), struct{}{}); attempted {
 		return
 	}
 	state.ai.cfg.selected = provider.ID
-	state.aiFetchModels()
+	state.aiStartModelFetch(provider)
 }
 
 // The step-count field accepts this range. The agent treats a zero MaxSteps as
@@ -958,16 +970,21 @@ func (state *State) aiSelectProvider(index int) {
 	if index >= len(state.ai.providers) {
 		return
 	}
+	state.aiInspectProvider(state.ai.providers[index].ID)
+	state.aiAutoFetchModels(false)
+}
+
+// aiInspectProvider resets the model panel when it switches to another provider.
+func (state *State) aiInspectProvider(providerID string) {
 	cfg := &state.ai.cfg
-	if cfg.selected != state.ai.providers[index].ID {
+	if cfg.selected != providerID {
 		state.cancelAIFetch()
-		cfg.selected, cfg.modelsExpanded, cfg.modelErr = state.ai.providers[index].ID, false, ""
+		cfg.selected, cfg.modelsExpanded, cfg.modelErr = providerID, false, ""
 		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
 		cfg.modelInput = newModelInput()
 		cfg.modelSearch, cfg.modelSearchLast = newModelSearch(), ""
 		cfg.modelFilter = aiModelFilterAll
 	}
-	state.aiAutoFetchModels()
 }
 
 func (state *State) aiProviderByID(id string) (store.Provider, bool) {
@@ -1177,7 +1194,12 @@ func (state *State) aiSubmitProvider() {
 			changes = append(changes, vault.Change{Name: aiKeySecretName(provider.ID), Delete: true})
 		}
 		changes = append(changes, proxyChanges...)
-		commit := func() error { return db.SaveProvider(provider) }
+		commit := func() error {
+			if connectionChanged {
+				return db.UpdateProviderConnection(provider)
+			}
+			return db.SaveProvider(provider)
+		}
 		switch {
 		case len(changes) == 0:
 			err = commit()
@@ -1200,8 +1222,15 @@ func (state *State) aiSubmitProvider() {
 		cfg.selected, cfg.modelsExpanded = provider.ID, false
 		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported, cfg.modelErr = false, "", false, ""
 	}
-	if connectionChanged && cfg.fetch != nil && cfg.fetch.providerID == provider.ID {
-		state.cancelAIFetch()
+	if connectionChanged {
+		if selected, ok := state.aiSelectedProvider(); ok {
+			cfg.selected = selected.ID
+			if selected.ID == provider.ID {
+				state.cancelAIFetch()
+				cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
+			}
+		}
+		aiAutoRefreshAttempted.Delete(state.aiAutoRefreshKey(provider.ID))
 	}
 	if resetAuth {
 		state.aiResetCLIAuth(provider.ID)
@@ -1209,7 +1238,8 @@ func (state *State) aiSubmitProvider() {
 	state.aiCloseDialog()
 	state.aiWrote()
 	if selected, ok := state.aiSelectedProvider(); ok && selected.ID == provider.ID {
-		state.aiAutoFetchModels()
+		// A connection edit cleared the refresh time while keeping the model rows.
+		state.aiAutoFetchModels(connectionChanged)
 	}
 }
 
@@ -1607,6 +1637,12 @@ func (state *State) aiFetchModels() {
 	if !ready {
 		return
 	}
+	state.aiStartModelFetch(provider)
+}
+
+// aiStartModelFetch starts discovery with the credentials already resolved.
+func (state *State) aiStartModelFetch(provider store.Provider) {
+	cfg := &state.ai.cfg
 	client := state.aiProvider(provider)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	fetch := &aiFetch{providerID: provider.ID, cancel: cancel}

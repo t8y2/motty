@@ -427,6 +427,16 @@ func (p Provider) GoString() string { return p.redacted() }
 // key or proxy password; a legacy plaintext key already in the row is left for
 // ClearLegacyKey.
 func (s *Store) SaveProvider(p Provider) error {
+	return s.saveProvider(p, false)
+}
+
+// UpdateProviderConnection saves a provider and invalidates its catalog timestamp.
+func (s *Store) UpdateProviderConnection(p Provider) error {
+	return s.saveProvider(p, true)
+}
+
+// saveProvider writes the provider and any catalog invalidation atomically.
+func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	if p.ID == "" || !ValidProviderKind(p.Kind) {
 		return fmt.Errorf("%w: provider needs an id and a supported kind", ErrInvalid)
 	}
@@ -459,8 +469,9 @@ func (s *Store) SaveProvider(p Provider) error {
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
 		base_url=excluded.base_url, models_url=excluded.models_url, proxy_url=excluded.proxy_url,
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
-		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format`,
-			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat)
+		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
+		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END`,
+			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog)
 		if err == nil && IsCLIKind(p.Kind) {
 			_, err = tx.Exec(insertCLIDefaultSQL, p.ID)
 		}
