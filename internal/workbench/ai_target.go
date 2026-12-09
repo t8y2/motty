@@ -135,6 +135,20 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 	return target.Title + " · " + target.Address
 }
 
+// aiConnectionLabel names one connection in the target list and on the closed
+// selector. The session number comes first so two tabs with the same name stay
+// distinguishable, and it is the same number the assistant's tools use.
+func aiConnectionLabel(info gate.SessionInfo) string {
+	switch {
+	case info.ID == "":
+		return info.Title
+	case info.Title == "":
+		return info.ID
+	default:
+		return info.ID + ":" + info.Title
+	}
+}
+
 // aiCallTargetLabel names the connections a tool call operates on when they are
 // not just this request's default. The tool card shows the label, so a call
 // that the risk policy runs without asking on another connection still says
@@ -462,7 +476,7 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 			status = m.TargetDisconnected
 		}
 		options = append(options, components.SelectItem{ID: hitAITargets.At(int(session.ID)),
-			Label: info.Title, Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
+			Label: aiConnectionLabel(info), Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
 			Selected: slices.Contains(selected, session.ID),
 			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)})
 	}
@@ -603,7 +617,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 		} else if state.ai.run != nil {
 			status = m.TargetLocked
 		}
-		value = target.Title
+		value = aiConnectionLabel(target)
 		hint = state.aiTargetLabel(target) + " · " + status
 		if more := state.aiExtraCount(); more > 0 {
 			more := " +" + strconv.Itoa(more)
