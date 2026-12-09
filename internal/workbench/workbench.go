@@ -1170,9 +1170,10 @@ type State struct {
 	terminalPad   terminalPad
 	// terminalGutter is the per-line number/time strip; wallClock overrides the
 	// time source it stamps lines with.
-	terminalGutter terminalGutter
-	wallClock      func() int64
-	notifyOff      bool
+	terminalGutter     terminalGutter
+	wallClock          func() int64
+	outputLogTimestamp outputLogTimeFormat
+	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
