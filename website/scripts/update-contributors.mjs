@@ -1,12 +1,15 @@
 import { resolve } from 'node:path';
 import { buildContributorSnapshot } from './contributors.mjs';
-import { writeContributorSnapshot } from './contributor-snapshot.mjs';
+import { writeContributorSnapshot, writeStarsSnapshot } from './contributor-snapshot.mjs';
 
 // Run from the repository's root or from website/: the snapshot always lands in
 // website/data/contributors.json, which the static build imports.
 const repository = process.env.MOTTY_GITHUB_REPOSITORY || 't8y2/motty';
 const token = process.env.GITHUB_TOKEN;
 const outputPath = resolve(import.meta.dirname, '../data/contributors.json');
+// The nav star pill only needs the number, so keep it in a tiny snapshot
+// instead of bundling the full contributors list into the client.
+const starsOutputPath = resolve(import.meta.dirname, '../data/stars.json');
 
 const headers = {
   Accept: 'application/vnd.github+json',
@@ -114,4 +117,10 @@ if (await writeContributorSnapshot(outputPath, snapshot)) {
   console.log(`Wrote ${snapshot.contributors.length} contributors to ${outputPath}`);
 } else {
   console.log('Contributor activity is unchanged');
+}
+
+if (await writeStarsSnapshot(starsOutputPath, snapshot.stars)) {
+  console.log(`Wrote ${snapshot.stars} stars to ${starsOutputPath}`);
+} else {
+  console.log('Star count is unchanged');
 }
