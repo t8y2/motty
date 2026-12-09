@@ -1652,7 +1652,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 	if session.reconnectPending {
 		t.say(sgrMuted, fmt.Sprintf(m.ConnReconnectWaitingFmt, session.reconnectAttempt, clockText(int64(reconnectDelay(session.reconnectAttempt)/time.Second))))
 	} else {
-		t.say(sgrMuted, m.SessionReconnectHint)
+		t.say(sgrMuted, state.reconnectHint())
 	}
 }
 

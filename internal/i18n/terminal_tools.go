@@ -1482,6 +1482,8 @@ type ToolsMessages struct {
 	FilesDownloadAsk                     string
 	FilesReceiveQuiet                    string
 	FilesReceiveQuietDescription         string
+	FilesSZOverwrite                     string
+	FilesSZOverwriteDescription          string
 	FilesDownloadChooseFailed            string
 	FilesDownloadDirectoryInvalidFmt     string
 	FilesDownloadDirectorySavedFmt       string

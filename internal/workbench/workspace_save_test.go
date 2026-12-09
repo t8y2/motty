@@ -331,22 +331,15 @@ func TestWorkspaceSaveRejectsPanesThatCannotBecomeATemplate(t *testing.T) {
 			messageKey: "missing-host",
 		},
 		{
-			name: "duplicate host",
+			name: "duplicate local terminal",
 			setup: func(t *testing.T, state *State, workspaceID layoutcore.WorkspaceID) {
 				t.Helper()
-				host := state.hosts[0]
-				pane := state.deck.Panes(workspaceID, nil)[1]
-				if _, err := state.deck.Unbind(workspaceID, pane.ID); err != nil {
-					t.Fatal(err)
-				}
-				for index := range state.sessions {
-					if state.sessions[index].ID == uint32(pane.SessionID) {
-						state.sessions = append(state.sessions[:index], state.sessions[index+1:]...)
-						break
+				for _, pane := range state.deck.Panes(workspaceID, nil) {
+					session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+					if !ok {
+						t.Fatal("missing test session")
 					}
-				}
-				if state.bindWorkspaceSession(workspaceID, pane.ID, host, state.sessionAddress(host)) == nil {
-					t.Fatal("bind duplicate host")
+					session.host = state.workspaceLocalHost()
 				}
 			},
 			messageKey: "duplicate-host",
@@ -421,6 +414,43 @@ func TestSavedTemporaryWorkspaceCanBeAppliedAndReorderedAgain(t *testing.T) {
 	}
 	if !slices.Equal(state.templates[0].HostIDs, first.HostIDs) || state.templates[0].Columns != first.Columns {
 		t.Fatalf("applying changed template: %+v -> %+v", first, state.templates[0])
+	}
+}
+
+func TestRepeatedSSHWorkspaceSavesAndReopensEachPaneCommand(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	host := state.hosts[0]
+	layout := layoutcore.GridSpec(2)
+	id, sessions, err := state.launchWorkspaceWithIdentity(WorkspaceLaunchPlan{
+		Hosts: []Host{host, host}, Layout: layout,
+	}, "Logs", workspaceLaunchIdentity{temporary: true, temporaryLayout: layout})
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("launch: %v, %d sessions", err, len(sessions))
+	}
+	commands := []string{"cd /var/log/app", "cd /var/log/db"}
+	for i, launched := range sessions {
+		session, _ := state.sessionByIDPointer(launched.ID)
+		session.workspaceCommand = WorkspaceCommand{Command: commands[i]}
+	}
+	state.openWorkspaceSave(id)
+	state.submitWorkspaceSave()
+	if len(state.templates) != 1 {
+		t.Fatalf("save repeated SSH panes: %s", state.workspaceSave.error)
+	}
+	state.moveWorkspaceTemplateCard(state.templates[0].ID, 1, 0)
+	restored := newTestState(t, options)
+	before := len(world.configs)
+	restored.applySelectedWorkspaceTemplate()
+	panes := restored.deck.Panes(restored.deck.ActiveWorkspace(), nil)
+	if len(world.configs)-before != 2 || len(panes) != 2 || panes[0].SessionID == panes[1].SessionID {
+		t.Fatalf("expected two independent sessions after reopening: %+v", panes)
+	}
+	for i, pane := range panes {
+		session, ok := restored.sessionByIDPointer(uint32(pane.SessionID))
+		if !ok || session.host.CatalogID != host.CatalogID || session.workspaceCommand.Command != commands[1-i] {
+			t.Fatalf("pane %d lost its host or reordered command", i)
+		}
 	}
 }
 

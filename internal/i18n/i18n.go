@@ -220,6 +220,8 @@ type Messages struct {
 	WorkspaceDraftPreviewEmpty            string
 	WorkspaceDraftTemporaryHint           string
 	WorkspaceDraftFixedHint               string
+	WorkspaceDraftDuplicateFmt            string
+	WorkspaceDraftPaneFmt                 string
 	WorkspaceDraftRemoveFmt               string
 	WorkspaceHeaderBack                   string
 	WorkspaceHeaderConnectionFmt          string
@@ -897,6 +899,10 @@ type Messages struct {
 	SessionRestoredBody   string
 	SessionReconnect      string
 	SessionReconnectHint  string
+	// SessionReconnectHintFmt takes the key that closes the tab, so the ended
+	// screen names the platform's own shortcut instead of asking the reader to
+	// remember it.
+	SessionReconnectHintFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.

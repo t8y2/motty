@@ -1037,7 +1037,8 @@ type State struct {
 	sftpFilesSettings       sftpFilesSettingsCache
 	sftpDownloadDirectory   string
 	sftpDownloadByHostDate  bool
-	terminalReceiveQuiet    bool           // terminal receives skip the offer dialog; needs a default download folder
+	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
+	szOverwrite             bool
 	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
 	customEditorPath        string
 	monitorRect             gfx.Rect
@@ -2064,6 +2065,12 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.history.search
 		}
 	case modalWorkspaceDraft:
+		if index, ok := hit.In(hitWorkspaceDraftPaneField); ok && index < len(state.workspaceDraft.order) {
+			key := state.workspaceDraft.order[index]
+			if _, copy := state.workspaceDraft.copyHosts[key]; copy {
+				return state.workspaceDraft.commandEditor(key)
+			}
+		}
 		if index, ok := hit.In(hitWorkspaceCommandField); ok {
 			for _, host := range state.workspaceHosts() {
 				if int(host.ID) == index && workspaceCommandHost(host) && state.workspaceDraft.selected[host.CatalogID] {

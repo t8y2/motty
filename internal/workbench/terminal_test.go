@@ -309,7 +309,7 @@ func TestAnEndedSessionSaysSoAndEnterConnectsAgain(t *testing.T) {
 	state.Wake()
 	screen := screenText(state, 0)
 	if !strings.Contains(screen, "bye") || !strings.Contains(screen, "[Session ended with exit status 3]") ||
-		!strings.Contains(screen, "Press Enter to connect again.") {
+		!strings.Contains(screen, state.reconnectHint()) {
 		t.Fatalf("screen:\n%s", screen)
 	}
 	if !shell.closed || fake.canceled == 0 || state.sessions[0].term.shell != nil {
@@ -474,7 +474,7 @@ func TestAFailedConnectionStaysOnScreenAndOffersAnotherTry(t *testing.T) {
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = errors.New("connection refused") })
 	state.Wake()
 	screen := screenText(state, 0)
-	if !strings.Contains(screen, "Connection failed: connection refused") || !strings.Contains(screen, "Press Enter to connect again.") {
+	if !strings.Contains(screen, "Connection failed: connection refused") || !strings.Contains(screen, state.reconnectHint()) {
 		t.Fatalf("screen:\n%s", screen)
 	}
 	if len(fake.shells) != 0 {
