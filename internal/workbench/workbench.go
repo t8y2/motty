@@ -1177,7 +1177,7 @@ type State struct {
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
 	// paste_review.go.
-	pasteConfirmOff     bool
+	pasteConfirmOff       bool
 	pasteLineDelayMS      int
 	pasteLineDelayEdit    numberStepperEdit
 	containerShellMode    containerShellMode
