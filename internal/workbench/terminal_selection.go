@@ -445,11 +445,48 @@ func (selection terminalSelection) span(lineNumber uint64, line term.Row, cols i
 	return max(from, 0), min(to, cols), from < to
 }
 
+// pasteFromRightClick runs the "Right-click to paste" action on the press. It
+// copies the selection, or pastes when there is none, following copy-on-select:
+// without it the right-click is the copy and the next one pastes; with it the
+// selection is already on the clipboard, so the right-click pastes at once. A
+// failed copy keeps the selection and pastes nothing, so nothing is silently
+// replaced.
+func (state *State) pasteFromRightClick(session *Session) gfx.EventResult {
+	terminal := session.term
+	selection := &terminal.selection
+	state.terminalMenu.open = false
+	if selection.selected {
+		text := selection.text(terminal.screen)
+		if !state.terminalCopyOnSelect || text != selection.copied {
+			if err := state.options.SetClipboardText(text); err != nil {
+				state.status = err.Error()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+		selection.clear()
+		if !state.terminalCopyOnSelect {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	state.pasteIntoTerminal(session)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gfx.EventResult {
 	terminal := session.term
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
+	// "Right-click to paste" is a terminal action, so its press is taken before
+	// mouse reporting. A program that tracks the mouse (vim, tmux) would
+	// otherwise receive the right button and the setting would do nothing there,
+	// though it pastes in a program that leaves the mouse to the terminal. Shift
+	// still hands the press back, so the menu is one modifier away either way.
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
+		state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
+		terminal.links.clear()
+		return state.pasteFromRightClick(session)
+	}
 	if result, handled := state.terminalMousePointer(session, event, position); handled {
 		result.Repaint = terminal.links.clear() || result.Repaint
 		return result
@@ -468,35 +505,9 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Button == gfx.PointerButtonSecondary {
-			if state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 && terminal.selection.selected {
-				// The Windows Terminal convention. Without copy-on-select the
-				// right-click is the copy: it consumes the selection, and the
-				// next right-click pastes. With copy-on-select the selection is
-				// already on the clipboard, so the right-click pastes at once.
-				state.terminalMenu.open = false
-				text := selection.text(terminal.screen)
-				if !state.terminalCopyOnSelect || text != selection.copied {
-					if err := state.options.SetClipboardText(text); err != nil {
-						// A failed copy keeps the selection and pastes nothing,
-						// so nothing is silently replaced; the status line says why.
-						state.status = err.Error()
-						return gfx.EventResult{Handled: true, Repaint: true}
-					}
-				}
-				selection.clear()
-				if state.terminalCopyOnSelect {
-					state.pasteIntoTerminal(session)
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}
-			}
-			// A program that asked for the mouse already had this press; what
-			// reaches here is the terminal's own. It pastes when the user chose
-			// that, and Shift keeps the menu one press away.
-			if state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
-				state.terminalMenu.open = false
-				state.pasteIntoTerminal(session)
-				return gfx.EventResult{Handled: true, Repaint: true}
-			}
+			// The paste/copy action already ran before mouse reporting; what
+			// reaches here is a Shift+right-click, or the setting turned off with
+			// a program that leaves the mouse to the terminal: both open the menu.
 			state.openTerminalMenu(session)
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
