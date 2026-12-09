@@ -426,8 +426,8 @@ func (state *State) appLockErrorText(err error) string {
 		return m.WrongPassword
 	case errors.Is(err, errLockCorrupt):
 		return m.Corrupt
-	case errors.Is(err, errLockPasswordTooShort):
-		return m.Minimum
+	case errors.Is(err, errLockPasswordEmpty):
+		return m.Required
 	case errors.Is(err, errLockPasswordTooLong):
 		return m.PasswordTooLong
 	case errors.Is(err, systemauth.ErrCanceled), errors.Is(err, context.Canceled):
