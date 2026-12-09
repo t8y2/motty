@@ -51,6 +51,65 @@ func remoteText(remote *workbenchSFTPRemote, name string) string {
 	return string(remote.files[name])
 }
 
+func TestExternalEditSelectedFiles(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unreadable=%t", broken), func(t *testing.T) {
+			state, session, remote, opened := externalEditSetup(t)
+			view := session.files
+			remote.mu.Lock()
+			for _, name := range []string{"alpha.conf", "worker.conf"} {
+				remote.entries[view.path] = append(remote.entries[view.path], workbenchFileInfo{name: name, mode: 0o644})
+				remote.files[view.path+"/"+name] = []byte(name)
+			}
+			if broken {
+				delete(remote.files, view.path+"/alpha.conf")
+			}
+			remote.mu.Unlock()
+			state.listSFTP(view, view.path)
+			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.rows) == 4 })
+			for i := range view.rows {
+				view.rows[i].selected = !view.rows[i].entry.IsDir()
+			}
+			if !sftpMenuRowIDs(state.sftpMenuRows(session, view))[hitSFTPMenuEdit] {
+				t.Fatal("Edit is missing for multiple remote files")
+			}
+			state.chooseSFTPMenu(hitSFTPMenuEdit)
+			menu := state.sftpMenuRows(session, view)
+			for _, row := range menu.entries[:menu.count] {
+				if row.item.ID == hitSFTPMenuEdit && !row.item.Disabled {
+					t.Fatal("Edit accepted another batch while the reader was busy")
+				}
+			}
+			// Subsequent reads must still belong to the selection that was opened.
+			for i := range view.rows {
+				view.rows[i].selected = false
+			}
+			names := []string{"alpha.conf", "notes.txt", "worker.conf"}
+			if broken {
+				names = names[1:]
+			}
+			waitFor(t, state, func() bool { return len(opened.paths) == len(names) })
+			for _, name := range names {
+				edit := state.editForRemote(session.ID, "/home/test/"+name)
+				if edit == nil {
+					t.Fatalf("missing edit for %s", name)
+				}
+				if err := os.WriteFile(edit.local, []byte("saved "+name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitFor(t, state, func() bool {
+				for _, name := range names {
+					if remoteText(remote, "/home/test/"+name) != "saved "+name {
+						return false
+					}
+				}
+				return true
+			})
+		})
+	}
+}
+
 func TestEditingInTheSystemEditorSendsEverySaveBack(t *testing.T) {
 	state, session, remote, opened := externalEditSetup(t)
 	edit := startExternalEditOf(t, state, session, "notes.txt")
@@ -130,6 +189,50 @@ func TestAFileThatChangedOnTheServerIsNotReplacedUnasked(t *testing.T) {
 	// Replacing: the server's file is read again for its identity, then sent over.
 	state.Click(hitFormSubmit)
 	waitFor(t, state, func() bool { return remoteText(remote, "/home/test/notes.txt") == "mine again\n" })
+}
+
+func TestExternalEditConflictWaitsForTheNextFileInTheBatch(t *testing.T) {
+	state, session, remote, _ := externalEditSetup(t)
+	view := session.files
+	first, next := "/home/test/notes.txt", "/home/test/docs/guide.md"
+	state.openNextExternalEdit(session, view, []string{first, next})
+	// Deliver the first file and leave the second read pending in the UI.
+	timer := time.NewTimer(waitBudget())
+	defer timer.Stop()
+	for state.editForRemote(session.ID, first) == nil {
+		select {
+		case result := <-view.worker.Results():
+			state.externalEditResult(session, view, result)
+		case <-timer.C:
+			t.Fatal("the first file did not open")
+		}
+	}
+	if !state.edits.opening.active || state.edits.opening.remote != next {
+		t.Fatal("the second file should still be opening")
+	}
+
+	edit := state.editForRemote(session.ID, first)
+	if err := os.WriteFile(edit.local, []byte("local changes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	remote.files[first] = []byte("remote changes")
+	remote.mu.Unlock()
+	edit.saving = true
+	state.externalEditResult(session, view, sftpclient.Result{
+		Operation: sftpclient.OperationSaveText, Path: first, Err: sftpclient.ErrRemoteChanged,
+	})
+	state.askExternalConflict()
+	state.Click(hitFormSubmit)
+	if state.modal != modalForm || state.form.dialogError == "" || !edit.conflicted || !edit.asking {
+		t.Fatalf("Replace during the batch should keep the conflict visible with feedback: modal=%v, error=%q", state.modal, state.form.dialogError)
+	}
+	if got := remoteText(remote, first); got != "remote changes" {
+		t.Fatalf("remote file changed while the reader was occupied: %q", got)
+	}
+	waitFor(t, state, func() bool { return state.editForRemote(session.ID, next) != nil })
+	state.Click(hitFormSubmit)
+	waitFor(t, state, func() bool { return remoteText(remote, first) == "local changes" })
 }
 
 func TestAFileTheSystemWouldRunIsNotOpenedAsAnEdit(t *testing.T) {
