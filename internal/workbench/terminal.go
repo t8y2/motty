@@ -3142,11 +3142,15 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	// the terminal's font, the same change the primary+/- shortcuts make: Command
 	// on macOS, Control on Windows and Linux. It is keyed on keymap.Primary alone,
 	// so a bare Ctrl+wheel on macOS stays the system's own zoom gesture and Win+wheel
-	// on Windows stays the shell's, rather than this window stealing either.
+	// on Windows stays the shell's, rather than this window stealing either. The
+	// wheel is a second way to press those shortcuts, so a direction whose zoom
+	// shortcut the user has cleared no longer zooms: the event falls through and
+	// scrolls the terminal like a bare wheel, which is what someone holding the
+	// modifier to scroll expects.
 	if modes.Mouse != term.MouseOff && event.Target == session.term.controlID && event.Modifiers&gfx.ModifierShift == 0 {
 		return state.terminalMouseScroll(session, event)
 	}
-	if event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0 {
+	if event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0 && state.terminalWheelZoomAllowed(event.DeltaY) {
 		return state.terminalZoomScroll(session, event)
 	}
 	if modes.AltScreen {
@@ -3181,6 +3185,21 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 // terminalZoomTrackpadUnit is how far a precise (trackpad) primary+wheel gesture
 // must travel, in logical pixels, to change the terminal font size by one point.
 const terminalZoomTrackpadUnit = float32(60)
+
+// terminalWheelZoomAllowed reports whether a primary-modifier wheel in this
+// direction should resize the font. The wheel is a second way to press the
+// primary+/- zoom shortcuts, so a direction whose shortcut the user has cleared
+// no longer zooms; terminalScroll then lets the event scroll like a bare wheel.
+// Scrolling up (a negative delta) is zoom in, scrolling down is zoom out.
+func (state *State) terminalWheelZoomAllowed(deltaY float32) bool {
+	switch {
+	case deltaY < 0:
+		return state.shortcuts.chords.Chord(shortcutZoomIn).Valid()
+	case deltaY > 0:
+		return state.shortcuts.chords.Chord(shortcutZoomOut).Valid()
+	}
+	return false
+}
 
 // terminalZoomScroll turns a primary-modifier wheel into a font-size step, the
 // same change the primary+/- shortcuts make: applyZoom clamps it to the size

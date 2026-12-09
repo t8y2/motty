@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -215,6 +216,67 @@ func TestWheelWithTheOtherModifierDoesNotResize(t *testing.T) {
 	// Nothing of the zoom happened: no write pending.
 	if state.terminalZoomSaveTimer != nil {
 		t.Fatalf("%v+wheel scheduled a save", other)
+	}
+}
+
+// The wheel is a second way to press the primary+/- zoom shortcuts. Clearing a
+// direction's shortcut stops the wheel from zooming that way and lets the wheel
+// scroll the terminal instead, while the other direction and the remaining
+// shortcuts keep working. This is the way issue #2638 asked for: clearing the
+// zoom shortcut also turns off the corresponding wheel gesture.
+func TestClearingTheZoomShortcutStopsTheWheelInThatDirection(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sessions = append(state.sessions, Session{ID: 1, term: newTerminal(20, 5)})
+	state.activeSessionID = 1
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	session := &state.sessions[0]
+	// History for the fallback scroll to move through.
+	session.term.screen.Write([]byte(strings.Repeat("line\r\n", 50)))
+	session.term.screen.ScrollToBottom()
+	start := state.terminalFontSize
+
+	// With zoom in cleared, the up wheel no longer zooms: it scrolls back.
+	if !state.shortcuts.unbind(shortcutZoomIn) {
+		t.Fatal("zoom in was not bound by default")
+	}
+	before := session.term.screen.ViewOffset()
+	result := state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if !result.Handled {
+		t.Fatalf("up wheel with no zoom-in shortcut was not handled: %+v", result)
+	}
+	if state.terminalFontSize != start {
+		t.Fatalf("up wheel zoomed without a zoom-in shortcut: %v, want %v", state.terminalFontSize, start)
+	}
+	if state.terminalZoomSaveTimer != nil {
+		t.Fatal("up wheel scheduled a zoom save without a zoom-in shortcut")
+	}
+	if session.term.screen.ViewOffset() <= before {
+		t.Fatalf("up wheel did not scroll: view offset %d -> %d", before, session.term.screen.ViewOffset())
+	}
+
+	// Zoom out is still bound, so the down wheel still shrinks the font.
+	if result := state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: 120}); !result.Handled {
+		t.Fatalf("down wheel: %+v", result)
+	}
+	if state.terminalFontSize != start-1 {
+		t.Fatalf("down wheel = %v, want %v", state.terminalFontSize, start-1)
+	}
+	state.stopTerminalZoomSave()
+
+	// Clearing zoom out too leaves both directions scrolling, not zooming.
+	state.shortcuts.unbind(shortcutZoomOut)
+	size := state.terminalFontSize
+	if result := state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120}); !result.Handled {
+		t.Fatalf("up wheel with both cleared: %+v", result)
+	}
+	if state.terminalFontSize != size {
+		t.Fatalf("up wheel zoomed with both shortcuts cleared: %v, want %v", state.terminalFontSize, size)
+	}
+	// The reset shortcut is still bound, so the keyboard can keep changing the size.
+	state.Shortcut(zoomChord("0", false))
+	if state.terminalFontSize != terminalFontSizeDefault {
+		t.Fatalf("reset shortcut after clearing the zoom bindings = %v, want %v", state.terminalFontSize, terminalFontSizeDefault)
 	}
 }
 
