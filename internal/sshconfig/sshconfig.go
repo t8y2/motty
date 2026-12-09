@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -76,6 +77,10 @@ type directive struct {
 	args []string
 	// raw is the unsplit value of a ProxyCommand.
 	raw string
+	// scope, on a host directive, is every pattern list an alias must match for
+	// the lines after it to apply: those of the Host blocks holding the Include
+	// that read this file, then the Host line's own. An empty scope is global.
+	scope [][]string
 }
 
 type parser struct {
@@ -129,8 +134,7 @@ func newParser(docs map[string]*doc, order *[]string) *parser {
 
 // run reads the configuration graph from path and evaluates every alias in it.
 func (p *parser) run(path string) (Result, error) {
-	inMatch := false
-	if err := p.readFile(path, 0, &inMatch); err != nil {
+	if err := p.readFile(path, 0, nil); err != nil {
 		return Result{}, fmt.Errorf("read SSH config: %w", err)
 	}
 	result := Result{Hosts: make([]Host, 0, len(p.aliases))}
@@ -169,7 +173,10 @@ func (p *parser) document(canonical string) (*doc, error) {
 	return loaded, nil
 }
 
-func (p *parser) readFile(path string, depth int, inMatch *bool) error {
+// readFile reads the file at path as if its lines stood in place of the Include
+// that names it, in the block whose scope is outer. As in OpenSSH, a Host or
+// Match in the file ends with it.
+func (p *parser) readFile(path string, depth int, outer [][]string) error {
 	if depth > maxIncludeDepth {
 		return fmt.Errorf("include depth exceeds %d", maxIncludeDepth)
 	}
@@ -184,6 +191,7 @@ func (p *parser) readFile(path string, depth int, inMatch *bool) error {
 	p.stack[canonical] = struct{}{}
 	defer delete(p.stack, canonical)
 
+	scope, inMatch := outer, false
 	for index, line := range held.lines {
 		lineNumber := index + 1
 		name, args, err := parseLine(line.text)
@@ -197,20 +205,21 @@ func (p *parser) readFile(path string, depth int, inMatch *bool) error {
 		switch name {
 		case "match":
 			p.warn(WarningUnsupportedMatch, canonical, lineNumber, name, "Match sections require runtime evaluation and were skipped")
-			*inMatch = true
+			inMatch = true
 			continue
 		case "host":
-			*inMatch = false
-			d := directive{path: canonical, line: lineNumber, name: name, args: args}
+			inMatch = false
+			scope = append(slices.Clip(outer), args)
+			d := directive{path: canonical, line: lineNumber, name: name, args: args, scope: scope}
 			p.directives = append(p.directives, d)
 			p.collectAliases(d)
 			continue
 		}
-		if *inMatch {
+		if inMatch {
 			continue
 		}
 		if name == "include" {
-			p.readIncludes(canonical, lineNumber, args, depth, inMatch)
+			p.readIncludes(canonical, lineNumber, args, depth, scope)
 			continue
 		}
 		if isSupportedDirective(name) {
@@ -230,7 +239,7 @@ func (p *parser) readFile(path string, depth int, inMatch *bool) error {
 	return nil
 }
 
-func (p *parser) readIncludes(source string, line int, patterns []string, depth int, inMatch *bool) {
+func (p *parser) readIncludes(source string, line int, patterns []string, depth int, scope [][]string) {
 	if len(patterns) == 0 {
 		p.warn(WarningInvalidSyntax, source, line, "include", "Include requires at least one path")
 		return
@@ -267,13 +276,15 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 				p.warn(WarningIncludeCycle, source, line, "include", fmt.Sprintf("cycle through %s", canonical))
 				continue
 			}
-			if err := p.readFile(canonical, depth+1, inMatch); err != nil {
+			if err := p.readFile(canonical, depth+1, scope); err != nil {
 				code := WarningIncludeRead
 				if strings.Contains(err.Error(), "include depth") {
 					code = WarningIncludeDepth
 				}
 				p.warn(code, source, line, "include", err.Error())
 			}
+			// The lines after the Include are back in the block that holds it.
+			p.directives = append(p.directives, directive{path: source, line: line, name: "host", scope: scope})
 		}
 	}
 }
@@ -303,7 +314,10 @@ func (p *parser) evaluate(alias string) Host {
 	var intervalSet, countSet, identitiesOnlySet bool
 	for _, d := range p.directives {
 		if d.name == "host" {
-			active = matchPatternList(d.args, alias)
+			active = true
+			for _, patterns := range d.scope {
+				active = active && matchPatternList(patterns, alias)
+			}
 			continue
 		}
 		if !active {
