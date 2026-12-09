@@ -18,6 +18,8 @@ type ProxyProfileMessages struct {
 	Name               string
 	NamePlaceholder    string
 	Kind               string
+	CommandReview      string
+	CommandUnconfirmed string
 	Address            string
 	AddressPlaceholder string
 	User               string
@@ -66,12 +68,14 @@ var englishProxyProfiles = ProxyProfileMessages{
 	Delete:                "Delete",
 	UsedByFmt:             "Used by %d hosts",
 	UsedByNone:            "Not used by any host",
-	RowFmt:                "%s at %s",
+	RowFmt:                "%s · %s",
 	DialogAddTitle:        "Add proxy profile",
 	DialogEditTitle:       "Edit proxy profile",
 	Name:                  "Name",
 	NamePlaceholder:       "e.g. Office SOCKS",
 	Kind:                  "Proxy type",
+	CommandReview:         "This command runs on this device. Review it before saving to allow hosts using this profile to run it.",
+	CommandUnconfirmed:    "Review and save this command in Settings › Connection › Proxy profiles before using it on this device.",
 	Address:               "Proxy address (host:port)",
 	AddressPlaceholder:    "127.0.0.1:1080",
 	User:                  "User name (optional)",
@@ -100,8 +104,8 @@ var englishProxyProfiles = ProxyProfileMessages{
 	Choice:                "Saved profile",
 	ProfileLabel:          "Proxy profile",
 	Manual:                "Manual route",
-	ChoiceFmt:             "%s · %s at %s",
-	HostDescriptionFmt:    "Profile %s: %s at %s carries this host's first connection.",
+	ChoiceFmt:             "%s · %s · %s",
+	HostDescriptionFmt:    "Profile %s connects this host through %s (%s).",
 	HostMissing:           "The saved proxy profile is missing; this host connects directly.",
 }
 
@@ -113,12 +117,14 @@ var chineseProxyProfiles = ProxyProfileMessages{
 	Delete:                "删除",
 	UsedByFmt:             "被 %d 台主机使用",
 	UsedByNone:            "没有主机使用",
-	RowFmt:                "%s 地址 %s",
+	RowFmt:                "%s · %s",
 	DialogAddTitle:        "添加代理档案",
 	DialogEditTitle:       "编辑代理档案",
 	Name:                  "名称",
 	NamePlaceholder:       "例如：办公网 SOCKS",
 	Kind:                  "代理类型",
+	CommandReview:         "这条命令会在本机执行。请检查后保存，允许引用此档案的主机运行它。",
+	CommandUnconfirmed:    "请在「设置 › 连接 › 代理档案」中检查并保存这条命令，之后才能在本机使用。",
 	Address:               "代理地址（主机:端口）",
 	AddressPlaceholder:    "127.0.0.1:1080",
 	User:                  "用户名（可选）",
@@ -147,7 +153,7 @@ var chineseProxyProfiles = ProxyProfileMessages{
 	Choice:                "代理档案",
 	ProfileLabel:          "代理档案",
 	Manual:                "手动配置",
-	ChoiceFmt:             "%s · %s 地址 %s",
+	ChoiceFmt:             "%s · %s · %s",
 	HostDescriptionFmt:    "档案“%s”：%s %s 承载这台主机的第一条连接。",
 	HostMissing:           "代理档案已不存在；这台主机将直接连接。",
 }
@@ -160,12 +166,14 @@ var traditionalProxyProfiles = ProxyProfileMessages{
 	Delete:                "刪除",
 	UsedByFmt:             "被 %d 台主機使用",
 	UsedByNone:            "沒有主機使用",
-	RowFmt:                "%s 位址 %s",
+	RowFmt:                "%s · %s",
 	DialogAddTitle:        "新增代理檔案",
 	DialogEditTitle:       "編輯代理檔案",
 	Name:                  "名稱",
 	NamePlaceholder:       "例如：辦公室 SOCKS",
 	Kind:                  "代理類型",
+	CommandReview:         "這條指令會在本機執行。請檢查後儲存，允許使用此檔案的主機執行它。",
+	CommandUnconfirmed:    "請在「設定 › 連線 › 代理檔案」中檢查並儲存這條指令，之後才能在本機使用。",
 	Address:               "代理位址（主機:連接埠）",
 	AddressPlaceholder:    "127.0.0.1:1080",
 	User:                  "使用者名稱（選填）",
@@ -194,7 +202,7 @@ var traditionalProxyProfiles = ProxyProfileMessages{
 	Choice:                "代理檔案",
 	ProfileLabel:          "代理檔案",
 	Manual:                "手動設定",
-	ChoiceFmt:             "%s · %s 位址 %s",
+	ChoiceFmt:             "%s · %s · %s",
 	HostDescriptionFmt:    "檔案「%s」：%s %s 承載這台主機的第一條連線。",
 	HostMissing:           "代理檔案已不存在；這台主機將直接連線。",
 }

@@ -229,6 +229,8 @@ type savedState struct {
 	CommandSuggestOff    bool                `json:"command_suggest_off,omitempty"`
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
 	CommandTabCycle      bool                `json:"command_tab_cycle,omitempty"`
+	// A shared profile can only use the command reviewed on this device.
+	ProxyCommandApprovals map[string]string `json:"proxy_command_approvals,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
@@ -805,7 +807,7 @@ func (state *State) snapshot() savedState {
 	saved.Highlights = state.savedHighlightRules()
 	saved.Autofill = state.savedAutofillRules()
 	saved.Credentials = state.savedCredentials()
-	saved.ProxyProfiles = state.savedProxyProfiles()
+	state.saveProxyProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
 	saved.NoteSidebars = state.savedNoteSidebars()
 	saved.Notes = append([]savedNote(nil), state.notes.list...)

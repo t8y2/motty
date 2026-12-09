@@ -99,6 +99,8 @@ type connectEnv struct {
 	// ProxyCommandUnconfirmed is what a proxy command imported from an SSH
 	// config reports, instead of running, until the user confirms it.
 	ProxyCommandUnconfirmed error
+	// ProxyProfileUnconfirmed directs the user to the shared profile's editor.
+	ProxyProfileUnconfirmed error
 	// ProxyCommandRefused, when set, is what every proxy command reports
 	// instead of running: an agent's connections start none.
 	ProxyCommandRefused error
@@ -511,14 +513,14 @@ func (catalog *hostCatalog) proxyWouldCycleExcluding(targetID, jumpID, excludeRo
 // proxyWithPassword is the saved proxy with its password, as a connection is
 // given it, or nil for none.
 func (catalog *hostCatalog) proxyWithPassword(saved outboundProxy, passwordSecret string, env connectEnv) *sshconn.Proxy {
-	if saved.kind == sshconn.ProxyNone || saved.address == "" {
-		return nil
-	}
 	if saved.kind == sshconn.ProxyCommand {
 		proxy := &sshconn.Proxy{Kind: saved.kind, Command: saved.address, Bypass: splitBypass(saved.bypass)}
+		commandErr := sshconn.CheckProxyCommand(saved.address)
 		switch {
 		case env.ProxyCommandRefused != nil:
 			proxy.Err = env.ProxyCommandRefused
+		case commandErr != nil:
+			proxy.Err = commandErr
 		case saved.unconfirmed:
 			proxy.Err = env.ProxyCommandUnconfirmed
 			if proxy.Err == nil {
@@ -526,6 +528,9 @@ func (catalog *hostCatalog) proxyWithPassword(saved outboundProxy, passwordSecre
 			}
 		}
 		return proxy
+	}
+	if saved.kind == sshconn.ProxyNone || saved.address == "" {
+		return nil
 	}
 	proxy := &sshconn.Proxy{Kind: saved.kind, Address: saved.address, Username: saved.user, Bypass: splitBypass(saved.bypass)}
 	if saved.user != "" && env.Passwords != nil {
@@ -559,6 +564,9 @@ func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Pro
 			return nil
 		}
 		saved := profile.outboundProxy()
+		if saved.unconfirmed {
+			env.ProxyCommandUnconfirmed = env.ProxyProfileUnconfirmed
+		}
 		saved.bypass = host.ProxyBypass
 		return catalog.proxyWithPassword(saved, proxyProfileSecretName(profile.ID), env)
 	}

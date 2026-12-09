@@ -94,7 +94,9 @@ import (
 // records, so an older writer would drop those fields and reorder the list.
 // Toolbar preferences use optional setting records. Older clients preserve
 // unknown setting IDs, so promoting them from local state needs no new epoch.
-const configFormat = 29
+// Version 30 permits command proxy profiles. Older builds discard the profile
+// and would connect a host referencing it directly.
+const configFormat = 30
 
 const (
 	kindSetting             = "setting"

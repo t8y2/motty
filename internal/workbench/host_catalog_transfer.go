@@ -18,6 +18,8 @@ import (
 const (
 	hostCatalogEncryptedFormat  = "motty-host-catalog-encrypted"
 	hostCatalogEncryptedVersion = 1
+	// Older readers discard command profiles and would connect their hosts directly.
+	hostCatalogCommandProfileVersion = 5
 	// The two exports are saved under different names, so the files are told
 	// apart on disk: only the encrypted one holds saved passwords.
 	plainHostCatalogName     = "motty-hosts.json"
@@ -163,6 +165,12 @@ func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) 
 	if err != nil {
 		return hostCatalogDocument{}, err
 	}
+	for _, profile := range document.ProxyProfiles {
+		if profile.Kind == proxyKindString(sshconn.ProxyCommand) {
+			document.Version = hostCatalogCommandProfileVersion
+			break
+		}
+	}
 	return document, nil
 }
 
@@ -213,7 +221,7 @@ func (state *State) collectExportedHostSecrets(hosts []Host) ([]savedCredential,
 					ID: profile.ID, Name: profile.Name, Kind: proxyKindString(profile.Kind),
 					Address: profile.Address, User: profile.User,
 				})
-				if value, has := byName[proxyProfileSecretName(profile.ID)]; has {
+				if value, has := byName[proxyProfileSecretName(profile.ID)]; profile.User != "" && has {
 					secrets[proxyProfileSecretName(profile.ID)] = value
 				}
 			}
@@ -418,7 +426,7 @@ func parseHostCatalogDocument(data []byte) (hostCatalogDocument, error) {
 	if document.Format != hostCatalogFormat {
 		return hostCatalogDocument{}, fmt.Errorf("unsupported format %q", document.Format)
 	}
-	if document.Version > hostCatalogSchemaVersion {
+	if document.Version > hostCatalogCommandProfileVersion {
 		return hostCatalogDocument{}, fmt.Errorf("%w %d", errHostCatalogTooNew, document.Version)
 	}
 	if document.Version < 1 {

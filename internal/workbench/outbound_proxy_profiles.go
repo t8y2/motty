@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -34,11 +35,12 @@ const (
 )
 
 type proxyProfile struct {
-	ID      string
-	Name    string
-	Kind    sshconn.ProxyKind
-	Address string
-	User    string
+	ID               string
+	Name             string
+	Kind             sshconn.ProxyKind
+	Address          string
+	User             string
+	commandConfirmed bool // only for the command reviewed on this device
 }
 
 // proxyProfileSecretName is where a profile's password is kept in the vault. The
@@ -82,7 +84,8 @@ func (catalog *hostCatalog) proxyProfileUses(id string) int {
 // outboundProxy is the profile's route as a connection is given it; the host's
 // own direct list is added by the caller.
 func (profile proxyProfile) outboundProxy() outboundProxy {
-	return outboundProxy{kind: profile.Kind, address: profile.Address, user: profile.User}
+	return outboundProxy{kind: profile.Kind, address: profile.Address, user: profile.User,
+		unconfirmed: profile.Kind == sshconn.ProxyCommand && !profile.commandConfirmed}
 }
 
 // ---------------------------------------------------------------------------
@@ -96,31 +99,52 @@ type savedProxyProfile struct {
 	User    string `json:"user,omitempty"`
 }
 
-func (state *State) savedProxyProfiles() []savedProxyProfile {
-	var saved []savedProxyProfile
+func (state *State) saveProxyProfiles(saved *savedState) {
 	for _, entry := range state.proxyProfiles {
-		saved = append(saved, savedProxyProfile{
+		saved.ProxyProfiles = append(saved.ProxyProfiles, savedProxyProfile{
 			ID: entry.ID, Name: entry.Name, Kind: proxyKindString(entry.Kind), Address: entry.Address, User: entry.User,
 		})
+		if entry.Kind == sshconn.ProxyCommand && entry.commandConfirmed {
+			if saved.ProxyCommandApprovals == nil {
+				saved.ProxyCommandApprovals = make(map[string]string)
+			}
+			saved.ProxyCommandApprovals[entry.ID] = proxyCommandFingerprint(entry.Address)
+		}
 	}
-	return saved
 }
 
-// decodeProxyProfiles turns saved records into profiles. A record without an id,
-// a name or a usable route is dropped; an id that repeats keeps the first record.
+func proxyCommandFingerprint(command string) string {
+	sum := sha256.Sum256([]byte(command))
+	return hex.EncodeToString(sum[:])
+}
+
+// decodeProxyProfiles turns saved records into profiles. An id that repeats
+// keeps the first record.
 func decodeProxyProfiles(saved []savedProxyProfile) []proxyProfile {
 	var profiles []proxyProfile
 	for _, entry := range saved {
 		kind := proxyKindFromString(entry.Kind)
 		name := cleanSnippetText(entry.Name, maxProxyProfileName)
 		if entry.ID == "" || !validCatalogID(entry.ID) || name == "" || len(profiles) >= maxProxyProfiles ||
-			(kind != sshconn.ProxySOCKS5 && kind != sshconn.ProxyHTTPConnect) ||
-			!validProxyAddress(strings.TrimSpace(entry.Address)) || len(entry.User) > 255 ||
 			slices.ContainsFunc(profiles, func(have proxyProfile) bool { return have.ID == entry.ID }) {
 			continue
 		}
+		switch kind {
+		case sshconn.ProxyCommand:
+			// Keep the exact command, including invalid input. Its hosts must
+			// report a blocked route until it is repaired, not connect directly.
+			entry.User = ""
+		case sshconn.ProxySOCKS5, sshconn.ProxyHTTPConnect:
+			entry.Address = strings.TrimSpace(entry.Address)
+			if !validProxyAddress(entry.Address) || len(entry.User) > 255 {
+				continue
+			}
+			entry.User = strings.TrimSpace(entry.User)
+		default:
+			continue
+		}
 		profiles = append(profiles, proxyProfile{
-			ID: entry.ID, Name: name, Kind: kind, Address: strings.TrimSpace(entry.Address), User: strings.TrimSpace(entry.User),
+			ID: entry.ID, Name: name, Kind: kind, Address: entry.Address, User: entry.User,
 		})
 	}
 	return profiles
@@ -128,6 +152,12 @@ func decodeProxyProfiles(saved []savedProxyProfile) []proxyProfile {
 
 func (state *State) restoreProxyProfiles(saved savedState) {
 	state.proxyProfiles = decodeProxyProfiles(saved.ProxyProfiles)
+	for i := range state.proxyProfiles {
+		p := &state.proxyProfiles[i]
+		if p.Kind == sshconn.ProxyCommand {
+			p.commandConfirmed = saved.ProxyCommandApprovals[p.ID] == proxyCommandFingerprint(p.Address)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +232,7 @@ func (state *State) showProxyProfileDialog(id string) {
 		form.kind, form.kindChoice = entry.Kind, entry.Kind
 		// The dialog shows what is saved, as the identity dialog does; a vault
 		// that cannot answer leaves the field empty, which saving reads as "keep".
-		if vaultFile := state.secrets.vault; vaultFile != nil && vaultFile.Len() > 0 {
+		if vaultFile := state.secrets.vault; entry.User != "" && vaultFile != nil && vaultFile.Len() > 0 {
 			if value, found, err := vaultFile.Get(proxyProfileSecretName(id)); err == nil && found {
 				form.password.Insert(value)
 			}
@@ -233,6 +263,13 @@ func (state *State) clickProxyProfileDialog(id gfx.ID) {
 func (state *State) proxyProfileFromForm() (proxyProfile, bool) {
 	form, m := &state.proxyProfileForm, state.messages.ProxyProfiles
 	address := strings.TrimSpace(form.address.String())
+	if form.kind == sshconn.ProxyCommand {
+		if sshconn.CheckProxyCommand(address) != nil {
+			form.dialogError = state.messages.Tools.ProxyErrorCommand
+			return proxyProfile{}, false
+		}
+		return proxyProfile{ID: form.editing, Kind: form.kind, Address: address}, true
+	}
 	user := strings.TrimSpace(form.user.String())
 	if form.kind != sshconn.ProxySOCKS5 && form.kind != sshconn.ProxyHTTPConnect {
 		form.kind = sshconn.ProxySOCKS5
@@ -269,6 +306,7 @@ func (state *State) submitProxyProfile() {
 		return
 	}
 	profile.Name = name
+	profile.commandConfirmed = profile.Kind == sshconn.ProxyCommand
 	id := form.editing
 	if id == "" {
 		id = freshProxyProfileID(func(candidate string) bool {
@@ -277,6 +315,7 @@ func (state *State) submitProxyProfile() {
 		})
 	}
 	profile.ID = id
+	previous, _ := state.proxyProfileByID(id)
 	vaultFile := state.secrets.vault
 	value := form.password.String()
 	switch {
@@ -293,7 +332,7 @@ func (state *State) submitProxyProfile() {
 			form.dialogError = fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err))
 			return
 		}
-	case profile.User == "" && vaultFile != nil:
+	case profile.User == "" && previous.User != "" && vaultFile != nil:
 		// No login: the profile keeps no password.
 		if err := vaultFile.Delete(proxyProfileSecretName(id)); err != nil {
 			form.dialogError = fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err))
@@ -396,8 +435,13 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 		title = m.DialogEditTitle
 	}
 	bodyHeight := withError(420, form.dialogError)
+	description := ""
+	if form.kind == sshconn.ProxyCommand {
+		bodyHeight = withError(210, form.dialogError)
+		description = m.CommandReview
+	}
 	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: title, Width: 560, Layer: dialogLayer, BodyHeight: bodyHeight,
+		Title: title, Description: description, Width: 560, Layer: dialogLayer, BodyHeight: bodyHeight,
 		Scope: dialogScope, CloseID: hitProxyProfileClose, InitialFocusID: hitProxyProfileName,
 	})
 	dialog.Body(func() {
@@ -406,16 +450,22 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 				ui.Text(c, m.Kind).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(c.Theme().Foreground).
 					LineHeight(metrics.FontSizeM + 4).Ellipsis()
 				form.kindChoice = form.kind
-				if ui.Choice(c, &form.kindChoice, []sshconn.ProxyKind{sshconn.ProxySOCKS5, sshconn.ProxyHTTPConnect}, state.proxyKindName).Fill().Changed() {
+				if ui.Choice(c, &form.kindChoice, []sshconn.ProxyKind{sshconn.ProxySOCKS5, sshconn.ProxyHTTPConnect, sshconn.ProxyCommand}, state.proxyKindName).Fill().Changed() {
 					form.kind = form.kindChoice
+					form.dialogError, form.testMessage = "", ""
+					form.testRun++
+					form.testRunning = false
 				}
 			})
 			state.proxyProfileField(c, hitProxyProfileName, &form.nameField, m.Name, m.NamePlaceholder, 62, false)
-			state.proxyProfileField(c, hitProxyProfileAddress, &form.addressField, m.Address, m.AddressPlaceholder, 62, false)
-			state.proxyProfileField(c, hitProxyProfileUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
-			placeholder := m.PasswordKeep
-			state.proxyProfileField(c, hitProxyProfilePassword, &form.passwordField, m.Password, placeholder, 62, true)
-			state.proxyProfileField(c, hitProxyProfileTarget, &form.testTargetField, m.TestTarget, m.TestTargetPlaceholder, 62, false)
+			if form.kind == sshconn.ProxyCommand {
+				state.proxyProfileField(c, hitProxyProfileAddress, &form.addressField, state.messages.Tools.ProxyCommandField, "cloudflared access ssh --hostname %h", 62, false)
+			} else {
+				state.proxyProfileField(c, hitProxyProfileAddress, &form.addressField, m.Address, m.AddressPlaceholder, 62, false)
+				state.proxyProfileField(c, hitProxyProfileUser, &form.userField, m.User, m.UserPlaceholder, 62, false)
+				state.proxyProfileField(c, hitProxyProfilePassword, &form.passwordField, m.Password, m.PasswordKeep, 62, true)
+				state.proxyProfileField(c, hitProxyProfileTarget, &form.testTargetField, m.TestTarget, m.TestTargetPlaceholder, 62, false)
+			}
 			if form.dialogError != "" {
 				state.problemLineC(c, form.dialogError)
 			} else if form.testMessage != "" {
@@ -432,7 +482,7 @@ func (state *State) declareProxyProfileDialog(c ui.C) {
 		})
 	})
 	dialog.Footer(func() {
-		if dialogButton(c, m.Test, components.ButtonOutline, form.testRunning).Clicked() {
+		if form.kind != sshconn.ProxyCommand && dialogButton(c, m.Test, components.ButtonOutline, form.testRunning).Clicked() {
 			c.After(func() { state.clickProxyProfileDialog(hitProxyProfileTest) })
 		}
 		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
@@ -488,7 +538,7 @@ func (state *State) proxyProfileFormSignature() string {
 // destination.
 func (state *State) testProxyProfile() {
 	form, m := &state.proxyProfileForm, state.messages.ProxyProfiles
-	if form.testRunning {
+	if form.testRunning || form.kind == sshconn.ProxyCommand {
 		return
 	}
 	profile, ok := state.proxyProfileFromForm()

@@ -1005,6 +1005,7 @@ func (state *State) connectionEnv(notify func()) connectEnv {
 		Notify:                  notify,
 		ProxyLocked:             errors.New(state.messages.Tools.ProxyPasswordLocked),
 		ProxyCommandUnconfirmed: errors.New(state.messages.Tools.ProxyCommandUnconfirmed),
+		ProxyProfileUnconfirmed: errors.New(state.messages.ProxyProfiles.CommandUnconfirmed),
 	}
 	if state.secrets.vault != nil {
 		env.Passwords = state.secrets.vault
