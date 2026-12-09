@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"unsafe"
 
 	winsys "golang.org/x/sys/windows"
 )
@@ -51,6 +52,9 @@ func relaunchWithoutAsyncPreempt() bool {
 
 func preemptionAPIHooked() bool {
 	ntdll := winsys.NewLazySystemDLL("ntdll.dll")
+	kernelbase := winsys.NewLazySystemDLL("kernelbase.dll")
+	kernel32 := winsys.NewLazySystemDLL("kernel32.dll")
+
 	for _, name := range []string{
 		"NtSuspendThread",
 		"NtGetContextThread",
@@ -61,15 +65,54 @@ func preemptionAPIHooked() bool {
 			return true
 		}
 	}
-	kernelbase := winsys.NewLazySystemDLL("kernelbase.dll")
-	for _, name := range []string{
-		"SuspendThread",
-		"GetThreadContext",
-		"SetThreadContext",
-		"ResumeThread",
-	} {
-		if code, ok := readProcBytes(kernelbase, name); ok && win32InlineHooked(runtime.GOARCH, code) {
-			return true
+
+	trustedMods := make(map[winsys.Handle]struct{}, 3)
+	for _, dll := range []*winsys.LazyDLL{ntdll, kernelbase, kernel32} {
+		if err := dll.Load(); err == nil {
+			trustedMods[winsys.Handle(dll.Handle())] = struct{}{}
+		}
+	}
+	getModHandleEx := kernel32.NewProc("GetModuleHandleExW")
+	if err := getModHandleEx.Find(); err != nil {
+		return false
+	}
+	trusted := func(addr uint64) bool {
+		var mod winsys.Handle
+		r1, _, _ := getModHandleEx.Call(
+			winsys.GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|winsys.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			uintptr(addr),
+			uintptr(unsafe.Pointer(&mod)),
+		)
+		if r1 == 0 {
+			return false
+		}
+		_, ok := trustedMods[mod]
+		return ok
+	}
+
+	checked := make(map[uint64]struct{}, 8)
+	for _, dll := range []*winsys.LazyDLL{kernel32, kernelbase} {
+		for _, name := range []string{
+			"SuspendThread",
+			"GetThreadContext",
+			"SetThreadContext",
+			"ResumeThread",
+		} {
+			proc := dll.NewProc(name)
+			if err := proc.Find(); err != nil {
+				continue
+			}
+			addr := uint64(proc.Addr())
+			if addr == 0 {
+				continue
+			}
+			if _, seen := checked[addr]; seen {
+				continue
+			}
+			checked[addr] = struct{}{}
+			if win32WrapperHooked(runtime.GOARCH, addr, readProcessBytes, trusted) {
+				return true
+			}
 		}
 	}
 	return false
@@ -80,14 +123,26 @@ func readProcBytes(dll *winsys.LazyDLL, name string) ([]byte, bool) {
 	if err := proc.Find(); err != nil {
 		return nil, false
 	}
-	addr := proc.Addr()
+	addr := uint64(proc.Addr())
 	if addr == 0 {
 		return nil, false
 	}
 	var buf [8]byte
-	var read uintptr
-	if err := winsys.ReadProcessMemory(winsys.CurrentProcess(), addr, &buf[0], uintptr(len(buf)), &read); err != nil {
+	n := readProcessBytes(addr, buf[:])
+	if n == 0 {
 		return nil, false
 	}
-	return buf[:read], true
+	return buf[:n], true
+}
+
+func readProcessBytes(addr uint64, buf []byte) int {
+	if addr == 0 || len(buf) == 0 {
+		return 0
+	}
+	var read uintptr
+	err := winsys.ReadProcessMemory(winsys.CurrentProcess(), uintptr(addr), &buf[0], uintptr(len(buf)), &read)
+	if err != nil && read == 0 {
+		return 0
+	}
+	return int(read)
 }
