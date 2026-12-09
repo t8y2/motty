@@ -420,8 +420,8 @@ func (state *State) declareSFTPPanel(c ui.C) {
 							add(hitSFTPDownloadHere, iconFileDown, messages.Tools.DownloadHere, false)
 						}
 					}
-					if one && !local && !selected.IsDir() {
-						add(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, false)
+					if !local && view.sftpFolder.selectedFilesOnly() {
+						addIcon(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, opBusy || !state.externalEditReady(), false)
 					}
 					if one {
 						add(hitSFTPRename, iconPencil, messages.SFTPRename, false)

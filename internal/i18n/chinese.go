@@ -3389,6 +3389,7 @@ var chineseTools = ToolsMessages{
 	ExtEditConflictTitle:              "服务器上的文件已改变",
 	ExtEditConflictDescriptionFmt:     "%s 在你打开之后又在服务器上被改动。要用你的版本替换服务器上的吗？",
 	ExtEditReplace:                    "替换",
+	ExtEditReplaceBusy:                "正在打开其他文件。请等文件打开后再点「替换」。",
 	HostViewList:                      "列表视图",
 	HostViewGrid:                      "卡片视图",
 	HostViewTree:                      "分组树",

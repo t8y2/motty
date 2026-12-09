@@ -3389,6 +3389,7 @@ var englishTools = ToolsMessages{
 	ExtEditConflictTitle:              "The server's file changed",
 	ExtEditConflictDescriptionFmt:     "%s changed on the server after you opened it. Replace the server's version with yours?",
 	ExtEditReplace:                    "Replace",
+	ExtEditReplaceBusy:                "Another file is still opening. Choose Replace again when it finishes.",
 	HostViewList:                      "List view",
 	HostViewGrid:                      "Card view",
 	HostViewTree:                      "Group tree",
