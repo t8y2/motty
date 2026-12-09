@@ -806,7 +806,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.activeLocal, w.view.local = side == 0, side == 0
 			order := &w.ui.sort[side]
 			order.toggle(column)
-			w.sortFolder(side == 0)
+			w.sortFolderToTop(side == 0)
 			w.ui.offset[side] = 0
 			return
 		}

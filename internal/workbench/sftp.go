@@ -768,7 +768,7 @@ func (state *State) toggleSFTPSidebarSort(folder *sftpFolder, column int) {
 		folder.sortChosen = true
 	}
 	folder.sortRows(folder.sortOrder)
-	folder.scrollOffset = float32(folder.first) * sftpRowHeight
+	folder.resetSFTPListToTop()
 }
 
 func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
