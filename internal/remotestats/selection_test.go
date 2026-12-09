@@ -26,6 +26,15 @@ func TestSelectedCommandsOmitDisabledProbes(t *testing.T) {
 				}
 			}
 		}
+		if m&GPUs != 0 {
+			// Cutting another metric out must not reach into the GPU probe:
+			// its "if ($counter" lines once matched the CPU section's start.
+			for _, line := range strings.Split(windowsGPUProbe, "\n") {
+				if line = strings.TrimSpace(line); line != "" && !strings.Contains(windows, line) {
+					t.Fatalf("selection %d cut the Windows GPU probe at %q", m, line)
+				}
+			}
+		}
 		if m&CPU == 0 && (strings.Contains(linux, "done </proc/stat") || strings.Contains(darwin, "top -l") || strings.Contains(windows, "Query 'Win32_PerfFormattedData_Counters_ProcessorInformation'")) {
 			t.Fatalf("selection %d still samples CPU", m)
 		}
