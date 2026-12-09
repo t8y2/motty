@@ -203,6 +203,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
 	}
+	if state.options.DefaultSchemeRoute != nil {
+		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
+	}
 	if state.closeActionVisible() {
 		row(settingsGeneral, tools.GeneralClose, "")
 	}

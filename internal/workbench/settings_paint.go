@@ -381,6 +381,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			if state.options.SetTrayIcon != nil {
 				state.paintTrayIconSetting(page)
 			}
+			state.paintJMSHandlerSetting(page)
 			if state.closeActionVisible() {
 				settingsChoiceRow(page, messages.Tools.GeneralClose, "", &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
 					func() { state.save() }, nil)
