@@ -3,7 +3,7 @@ package buildinfo
 
 // Version is the release version of this build, the one the updater compares
 // against and the one a program learns from TERM_PROGRAM_VERSION.
-const Version = "0.4.69"
+const Version = "0.4.70"
 
 // TerminalProgram is the name this terminal reports to the programs it runs in
 // TERM_PROGRAM. It stays the released name in a development build: a program
