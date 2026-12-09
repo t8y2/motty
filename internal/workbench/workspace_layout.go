@@ -343,7 +343,7 @@ func (state *State) syncActiveSession() {
 	state.activeSessionID = uint32(pane.SessionID)
 	state.ensureContextSFTP()
 	if previous != state.activeSessionID {
-		state.syncMux()
+		state.muxTerminalSwitched()
 	}
 }
 

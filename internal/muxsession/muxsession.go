@@ -113,22 +113,132 @@ func script(body string) string {
 // missingMarker is the first line a listing writes when the program is absent.
 const missingMarker = "motty:missing"
 
-// ListCommand is the command whose output ParseList reads. It exits 0 when
-// the program reports no sessions or no server is running.
+// statusMarker starts the line a listing writes after the program's own
+// output: the program's exit status. The lines after it are what the program
+// wrote to its error output, each behind stderrMarker. A listing without the
+// status line was cut short.
+const (
+	statusMarker = "motty:status "
+	stderrMarker = "motty:stderr "
+)
+
+// listed runs a listing command so its exit status and error output reach
+// ReadList apart from the sessions: the program's output passes through, and
+// its status and error output are kept for the trailer.
+func listed(command string) string {
+	return "{ e=$(" + command + " 2>&1 >&3 3>&-); s=$?; } 3>&1; "
+}
+
+// trailer writes, after the program's output, the status line and the first
+// lines of the error output that listed kept.
+const trailer = `printf '\n` + statusMarker + `%s\n' "$s"; ` +
+	`[ -z "$e" ] || printf '%s\n' "$e" | head -n 5 | sed 's/^/` + stderrMarker + `/'; exit 0`
+
+// ListCommand is the command whose output ReadList reads. It exits 0 whatever
+// the program does; ReadList tells an empty list from a failed one.
 func (kind Kind) ListCommand() string {
 	program := kind.Program()
 	guard := "command -v " + program + " >/dev/null 2>&1 || { echo " + missingMarker + "; exit 0; }; "
 	switch kind {
 	case Zellij:
-		return script(guard + "{ zellij list-sessions --no-formatting 2>/dev/null || zellij list-sessions 2>/dev/null; }; exit 0")
+		// Zellij before --no-formatting refuses the flag: list again without it,
+		// unless the first answer already was an empty list.
+		return script(guard + listed("zellij list-sessions --no-formatting") +
+			`case "$s:$e" in 0:*|*"No active zellij sessions"*) ;; *) ` + listed("zellij list-sessions") + `;; esac; ` + trailer)
 	case Herdr:
-		return script(guard + "herdr session list --json 2>/dev/null; exit 0")
+		return script(guard + listed("herdr session list --json") + trailer)
 	}
-	return script(guard + `tmux list-sessions -F '#{session_name}	#{session_windows}	#{session_attached}	#{session_created}	#{window_name}' 2>/dev/null; exit 0`)
+	return script(guard + listed(`tmux list-sessions -F '#{session_name}	#{session_windows}	#{session_attached}	#{session_created}	#{window_name}'`) + trailer)
 }
 
-// ParseList reads the output of ListCommand. A line it cannot read is skipped,
-// so a newer program's extra output does not hide the sessions it understood.
+// Listing is what one run of ListCommand says about a host's sessions.
+type Listing struct {
+	Sessions []Session
+	// Complete reports that the program answered for every session it has: a
+	// name the list does not hold is a session the host does not have. A list
+	// that failed, or was cut short, is not complete, and decides nothing about
+	// a session it does not hold.
+	Complete bool
+	// Problem is the first line of what the program wrote to its error output
+	// when the list is not complete, if it wrote anything.
+	Problem string
+}
+
+// ReadList reads the output of ListCommand. A program that exits with an error
+// is not an empty list, except when its error is how it says there are no
+// sessions: tmux with no server running, Zellij with no active sessions.
+func ReadList(kind Kind, output []byte) (Listing, error) {
+	text := string(output)
+	if first, _, _ := strings.Cut(strings.TrimSpace(text), "\n"); strings.TrimSpace(first) == missingMarker {
+		return Listing{}, ErrNotInstalled
+	}
+	body, status, stderr, ended := splitListing(text)
+	if !ended {
+		sessions, _ := ParseList(kind, []byte(body))
+		return Listing{Sessions: sessions}, nil
+	}
+	if status != 0 {
+		if kind.saysEmpty(body + "\n" + stderr) {
+			return Listing{Complete: true}, nil
+		}
+		sessions, _ := ParseList(kind, []byte(body))
+		problem, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
+		if problem == "" {
+			problem = "exit status " + strconv.Itoa(status)
+		}
+		return Listing{Sessions: sessions, Problem: strings.TrimSpace(problem)}, nil
+	}
+	sessions, err := ParseList(kind, []byte(body))
+	if err != nil {
+		return Listing{}, err
+	}
+	return Listing{Sessions: sessions, Complete: true}, nil
+}
+
+// splitListing parts a listing into the program's output, its exit status and
+// its error output. ended is false when the status line is missing.
+func splitListing(text string) (body string, status int, stderr string, ended bool) {
+	lines := strings.Split(text, "\n")
+	at := -1
+	for index := len(lines) - 1; index >= 0; index-- {
+		line := strings.TrimRight(lines[index], "\r")
+		if code, ok := strings.CutPrefix(line, statusMarker); ok {
+			if value, err := strconv.Atoi(code); err == nil {
+				at, status = index, value
+				break
+			}
+		}
+	}
+	if at < 0 {
+		return text, 0, "", false
+	}
+	var errLines []string
+	for _, line := range lines[at+1:] {
+		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), stderrMarker); ok {
+			errLines = append(errLines, rest)
+		}
+	}
+	return strings.Join(lines[:at], "\n"), status, strings.Join(errLines, "\n"), true
+}
+
+// saysEmpty reports whether a program that exited with an error said that it
+// has no sessions. tmux says it has no server, which holds no sessions: the
+// socket is gone, or nothing answers on it. A socket it may not open is an
+// error, not an empty list.
+func (kind Kind) saysEmpty(said string) bool {
+	switch kind {
+	case Tmux:
+		return strings.Contains(said, "no server running on") ||
+			strings.Contains(said, "error connecting to") && strings.Contains(said, "(No such file or directory)")
+	case Zellij:
+		return strings.Contains(said, "No active zellij sessions")
+	}
+	return false
+}
+
+// ParseList reads the sessions in a program's own listing output. A line it
+// cannot read is skipped, so a newer program's extra output does not hide the
+// sessions it understood.
 func ParseList(kind Kind, output []byte) ([]Session, error) {
 	text := strings.TrimSpace(string(output))
 	if first, _, _ := strings.Cut(text, "\n"); strings.TrimSpace(first) == missingMarker {
