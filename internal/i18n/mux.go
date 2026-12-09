@@ -12,7 +12,10 @@ type MuxMessages struct {
 	NotInstalledFmt, Empty, Unavailable        string
 	ErrorFmt, ActionFailed, Loading            string
 	// GoneFmt is a session the list still showed that the host no longer has.
-	GoneFmt                                  string
+	GoneFmt string
+	// Incomplete is why a list could not be read when the program said nothing:
+	// the listing was cut short.
+	Incomplete                               string
 	NameInvalid, NameInvalidTmux, NameExists string
 	WindowOne, WindowsFmt, AgeFmt            string
 	Attached, Ended                          string
@@ -29,6 +32,7 @@ var muxEnglish = MuxMessages{
 	NotInstalledFmt: "%s is not installed on this host.", Empty: "No sessions.", Unavailable: "Not available for this terminal.",
 	ErrorFmt: "Could not list sessions: %s", ActionFailed: "The session command failed", Loading: "Loading sessions…",
 	GoneFmt:         "“%s” no longer exists on this host. The list has been refreshed.",
+	Incomplete:      "the list was cut short",
 	NameInvalid:     "Use a name without control characters or a leading “-”.",
 	NameInvalidTmux: "tmux names cannot contain “:” or “.”.",
 	NameExists:      "A session with this name already exists.",
@@ -47,6 +51,7 @@ var chineseMux = MuxMessages{
 	NotInstalledFmt: "此主机未安装 %s。", Empty: "没有会话。", Unavailable: "此终端不可用。",
 	ErrorFmt: "无法列出会话：%s", ActionFailed: "会话命令执行失败", Loading: "正在读取会话…",
 	GoneFmt:         "会话“%s”在此主机上已不存在，列表已刷新。",
+	Incomplete:      "列表读取不完整",
 	NameInvalid:     "名称不能含控制字符，也不能以“-”开头。",
 	NameInvalidTmux: "tmux 的会话名不能包含“:”或“.”。",
 	NameExists:      "已有同名会话。",

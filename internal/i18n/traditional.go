@@ -4203,6 +4203,7 @@ var traditionalMux = MuxMessages{
 	NotInstalledFmt: "此主機未安裝 %s。", Empty: "沒有工作階段。", Unavailable: "此終端機無法使用。",
 	ErrorFmt: "無法列出工作階段：%s", ActionFailed: "工作階段指令執行失敗", Loading: "正在讀取工作階段…",
 	GoneFmt:         "工作階段「%s」在此主機上已不存在，清單已重新整理。",
+	Incomplete:      "清單讀取不完整",
 	NameInvalid:     "名稱不可包含控制字元，也不可以「-」開頭。",
 	NameInvalidTmux: "tmux 的工作階段名稱不可包含「:」或「.」。",
 	NameExists:      "已有同名的工作階段。",

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -83,9 +84,13 @@ type muxKindData struct {
 	sessions []muxsession.Session
 	loaded   bool
 	loading  bool
-	missing  bool
-	err      string
-	serial   uint32
+	// stale marks a list that may be older than the host's. It stays on show
+	// while it is read again; a reading already on its way when the list went
+	// stale is followed by a fresh one.
+	stale   bool
+	missing bool
+	err     string
+	serial  uint32
 }
 
 func (panel *muxPanel) view(host muxHostKey) *muxHostView {
@@ -148,11 +153,11 @@ func (state *State) toggleMuxPanel() {
 	panel.resizing = false
 	state.refitForPanelEdge()
 	if panel.open {
-		// A list read before the panel was closed may be old: forget every one,
-		// and the declaration reads the one on show again.
+		// A list read before the panel was closed may be old: every one is read
+		// again, the one on show now.
 		for _, view := range panel.hosts {
 			for index := range view.kinds {
-				view.kinds[index].loaded = false
+				view.kinds[index].stale = true
 			}
 		}
 		state.syncMux()
@@ -197,15 +202,17 @@ func (state *State) muxData(session *Session) *muxKindData {
 }
 
 // syncMux reads the sessions of the terminal on show when the panel has none
-// for its host and program. It runs at the moments that can change what is on
+// for its host and program, or the one it has is stale. It runs at the moments that can change what is on
 // show: opening the panel, choosing a program, and switching terminals. The
 // declaration never starts a reading: a paint is not an event.
 func (state *State) syncMux() {
 	if !state.mux.open {
 		return
 	}
-	if session := state.muxSession(); muxOffered(session) && !state.muxData(session).loaded {
-		state.refreshMux(session)
+	if session := state.muxSession(); muxOffered(session) {
+		if data := state.muxData(session); !data.loaded || data.stale {
+			state.refreshMux(session)
+		}
 	}
 }
 
@@ -213,15 +220,15 @@ func (state *State) syncMux() {
 // it is the one the open panel shows. A new tab is on show from the moment it
 // is dialed, when syncMux has nothing to list yet, and nothing else would ask
 // again once it connects. A tab dialed again in place reaches a server whose
-// sessions may have changed while it was away, so the list read before is
-// forgotten too.
+// sessions may have changed while it was away, so the list read before is read
+// again too, staying on show meanwhile.
 func (state *State) muxConnected(session *Session) {
 	if !state.mux.open || state.muxSession() != session || !muxOffered(session) {
 		return
 	}
 	view := state.mux.view(muxKeyOf(session))
 	for index := range view.kinds {
-		view.kinds[index].loaded = false
+		view.kinds[index].stale = true
 	}
 	state.syncMux()
 }
@@ -236,54 +243,96 @@ func (state *State) muxTerminalSwitched() {
 		return
 	}
 	if session := state.muxSession(); muxOffered(session) {
-		state.muxData(session).loaded = false
+		state.muxData(session).stale = true
 	}
 	state.syncMux()
 }
 
-// refreshMux reads the active program's sessions off the window thread. It
-// does nothing while a reading is on its way.
+// refreshMux reads the active program's sessions off the window thread. While
+// a reading is on its way it only marks the list stale: the reading on its way
+// may have been asked for before what made the list old, so a fresh one follows
+// it.
 func (state *State) refreshMux(session *Session) {
 	if !muxOffered(session) {
 		return
 	}
-	kind, host := state.mux.kind, muxKeyOf(session)
 	data := state.muxData(session)
 	if data.loading {
+		data.stale = true
 		return
 	}
-	data.serial++
+	data.stale = false
+	state.readMux(session, state.mux.kind, nil)
+}
+
+// muxReading is what one run of the list command answered.
+type muxReading struct {
+	listing  muxsession.Listing
+	output   []byte
+	err      error
+	parseErr error
+}
+
+// complete reports whether the reading holds every session the host has, so a
+// session it does not hold is gone. A failed or cut-short listing is not.
+func (reading muxReading) complete() bool {
+	return reading.err == nil && reading.parseErr == nil && reading.listing.Complete
+}
+
+// readMux runs the list command of one program off the window thread, records
+// its answer unless a later reading was asked for meanwhile, and hands the
+// answer to done, if any, on the window thread.
+func (state *State) readMux(session *Session, kind muxsession.Kind, done func(*State, muxReading)) {
+	host, runner := muxKeyOf(session), muxRunner(session)
+	data := &state.mux.view(host).kinds[kind]
+	data.serial++ // a reading already on its way is older than this one
 	serial := data.serial
 	data.loading = true
-	runner := muxRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
 		defer cancel()
 		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
-		sessions, parseErr := muxsession.ParseList(kind, output)
+		listing, parseErr := muxsession.ReadList(kind, output)
+		reading := muxReading{listing: listing, output: output, err: err, parseErr: parseErr}
 		state.aiPost(func(state *State) {
-			view := state.mux.hosts[host]
-			if view == nil || view.kinds[kind].serial != serial {
-				return
+			if view := state.mux.hosts[host]; view != nil && view.kinds[kind].serial == serial {
+				data := &view.kinds[kind]
+				state.storeMuxReading(data, reading)
+				if data.stale {
+					state.syncMux()
+				}
 			}
-			state.storeMuxReading(&view.kinds[kind], sessions, output, err, parseErr)
+			if done != nil {
+				done(state, reading)
+			}
 		})
 	}()
 }
 
-// storeMuxReading records what one run of the list command answered.
-func (state *State) storeMuxReading(data *muxKindData, sessions []muxsession.Session, output []byte, err, parseErr error) {
+// storeMuxReading records what one run of the list command answered. A list
+// that could not be read leaves the one on show: it says nothing about the
+// sessions that list holds.
+func (state *State) storeMuxReading(data *muxKindData, reading muxReading) {
 	data.loading, data.loaded, data.missing, data.err = false, true, false, ""
 	m := state.messages.Mux
 	switch {
-	case errors.Is(parseErr, muxsession.ErrNotInstalled):
+	case errors.Is(reading.parseErr, muxsession.ErrNotInstalled):
 		data.missing, data.sessions = true, nil
-	case err != nil && len(output) == 0:
-		data.err = fmt.Sprintf(m.ErrorFmt, state.remoteErrorText(err))
-	case parseErr != nil:
-		data.err = fmt.Sprintf(m.ErrorFmt, parseErr)
+	case reading.err != nil && len(reading.output) == 0:
+		data.err = fmt.Sprintf(m.ErrorFmt, state.remoteErrorText(reading.err))
+	case reading.parseErr != nil:
+		data.err = fmt.Sprintf(m.ErrorFmt, reading.parseErr)
+	case !reading.listing.Complete:
+		problem := reading.listing.Problem
+		if problem == "" && reading.err != nil {
+			problem = state.remoteErrorText(reading.err)
+		}
+		data.err = fmt.Sprintf(m.ErrorFmt, cmp.Or(problem, m.Incomplete))
+		if len(data.sessions) == 0 {
+			data.sessions = reading.listing.Sessions
+		}
 	default:
-		data.sessions = sessions
+		data.sessions = reading.listing.Sessions
 	}
 }
 
@@ -319,35 +368,20 @@ func (state *State) openMuxSession(session *Session, kind muxsession.Kind, name 
 	// The list on show may be older than the host's: another terminal may have
 	// ended the session since it was read. Attaching to a session that is gone
 	// opens a tab whose one command fails at once and that can never be used
-	// again, so the list is read again first, and the tab opens only for a
-	// session the host still has.
-	host, runner, sessionID := muxKeyOf(session), muxRunner(session), session.ID
-	data := state.muxData(session)
-	data.serial++ // a reading already on its way would only be older than this one
-	serial := data.serial
-	data.loading = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
-		defer cancel()
-		output, err := runner.RunCommand(ctx, kind.ListCommand(), muxOutputLimit)
-		sessions, parseErr := muxsession.ParseList(kind, output)
-		state.aiPost(func(state *State) {
-			if view := state.mux.hosts[host]; view != nil && view.kinds[kind].serial == serial {
-				state.storeMuxReading(&view.kinds[kind], sessions, output, err, parseErr)
-			}
-			current, ok := state.sessionByIDPointer(sessionID)
-			if !ok || !muxOffered(current) {
-				return
-			}
-			if err == nil && parseErr == nil && !muxListed(sessions, name) {
-				state.showActionError(state.messages.Mux.ActionFailed, fmt.Sprintf(state.messages.Mux.GoneFmt, name))
-				return
-			}
-			// A list that could not be read decides nothing: the attach says
-			// for itself whether the session is there.
-			state.openMuxTab(current, kind, name, false)
-		})
-	}()
+	// again, so the list is read again first. Only a complete list can say the
+	// session is gone; any other answer leaves it to the attach.
+	sessionID := session.ID
+	state.readMux(session, kind, func(state *State, reading muxReading) {
+		current, ok := state.sessionByIDPointer(sessionID)
+		if !ok || !muxOffered(current) {
+			return
+		}
+		if reading.complete() && !muxListed(reading.listing.Sessions, name) {
+			state.showActionError(state.messages.Mux.ActionFailed, fmt.Sprintf(state.messages.Mux.GoneFmt, name))
+			return
+		}
+		state.openMuxTab(current, kind, name, false)
+	})
 }
 
 // muxListed reports whether a reading still holds the session called name.
