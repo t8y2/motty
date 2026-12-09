@@ -74,6 +74,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == selfupdate.DebCommand {
 		os.Exit(runInstallDeb(os.Args[2:]))
 	}
+	if os.Getenv("VIVA_HEADLESS") == "" && relaunchWithoutAsyncPreempt() {
+		return
+	}
 	args, background := launchArguments(os.Args[1:])
 	handoff := handoffArguments(args, background)
 	if shell, ok := workbench.ParseElevatedTerminal(args); ok {
