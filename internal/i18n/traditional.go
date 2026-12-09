@@ -1604,6 +1604,7 @@ var traditionalAIPanel = AIPanelMessages{
 	UsageTotalFmt:           " · 累計 %s 入，%s 出",
 	RunWaiting:              "正在等待 AI 回應…",
 	RunWaitingLong:          "回應時間較長，仍在等待 AI…",
+	RunAwaitingPassword:     "等待你在終端輸入密碼",
 	RunAnswering:            "正在產生回答…",
 	RunToolFmt:              "正在執行：%s…",
 	RunApproval:             "等待你的確認",

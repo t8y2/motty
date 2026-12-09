@@ -1604,6 +1604,7 @@ var chineseAIPanel = AIPanelMessages{
 	UsageTotalFmt:           " · 累计 %s 入,%s 出",
 	RunWaiting:              "正在等待 AI 响应…",
 	RunWaitingLong:          "响应时间较长，仍在等待 AI…",
+	RunAwaitingPassword:     "等待你在终端输入密码",
 	RunAnswering:            "正在生成回答…",
 	RunToolFmt:              "正在执行：%s…",
 	RunApproval:             "等待你的确认",

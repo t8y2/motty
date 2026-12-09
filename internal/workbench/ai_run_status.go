@@ -81,6 +81,9 @@ func (state *State) aiRunStatusText() (status, usage string) {
 	case aiRunNeedsApproval:
 		label = messages.RunApproval
 	}
+	if active && phase != aiRunStopping && state.aiAwaitingPasswordInput() {
+		label = messages.RunAwaitingPassword
+	}
 	durationFormat := messages.RunTotalTimeFmt
 	if active {
 		durationFormat = messages.RunElapsedFmt
@@ -108,6 +111,20 @@ func (state *State) aiRunStatusText() (status, usage string) {
 
 func (state *State) aiRunActive() bool {
 	return state.ai.run != nil || state.ai.pendingRun != nil
+}
+
+// aiAwaitingPasswordInput reports whether a command is sitting at an account
+// password prompt the user has to answer. The terminal that runs the command
+// carries the flag; the panel tells the user why the run is paused and where to
+// type.
+func (state *State) aiAwaitingPasswordInput() bool {
+	for index := range state.sessions {
+		t := state.sessions[index].term
+		if t != nil && t.exec != nil && t.exec.awaitingInput.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 func (state *State) aiRecordFinishedRun(stats *aiRunStats) {
