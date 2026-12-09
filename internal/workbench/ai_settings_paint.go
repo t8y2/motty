@@ -412,7 +412,6 @@ func (state *State) paintAIModels(page *settingsPage) {
 		return
 	}
 	total, enabled := state.aiModelsOf(provider.ID)
-	activeProvider, _ := state.aiDefaultModel()
 	status, failed := state.aiModelsStatus()
 	page.group(m.ModelsTitle, func() {
 		// Which provider, what it holds, and the probe & fetch buttons.
@@ -625,13 +624,8 @@ func (state *State) paintAIModels(page *settingsPage) {
 					page.button(hitAISetModelProbe.At(row), m.ModelProbe, aiButtonOutline, isProbing).
 						Icon(lucideIcons[iconGauge]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelProbe)
 					if isDefault {
-						active := provider.ID == activeProvider
-						label := m.ModelUse
-						if active {
-							label = m.ModelDefault
-						}
-						page.button(hitAISetModelUse.At(row), label, aiButtonPrimary, active).
-							HitWith(hitAISetModelUse.At(row), label, gfx.HitOptions{Role: gfx.RoleButton, Selected: true}).
+						page.button(hitAISetModelUse.At(row), m.ModelDefault, aiButtonPrimary, true).
+							HitWith(hitAISetModelUse.At(row), m.ModelDefault, gfx.HitOptions{Role: gfx.RoleButton, Disabled: true, Selected: true}).
 							Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelDefault)
 					} else {
 						page.button(hitAISetModelUse.At(row), m.ModelUse, aiButtonOutline, false).

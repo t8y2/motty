@@ -782,22 +782,17 @@ func (s *Store) SetModelReasoning(providerID, name string, cfg *ReasoningConfig,
 	return nil
 }
 
-const (
-	keyDefaultProvider = "default_model.provider"
-	keyDefaultModel    = "default_model.name"
-)
+// Keep the existing settings key so saved provider choices carry over.
+const keyDefaultProvider = "default_model.provider"
 
-// DefaultModel returns the default model selection, ok=false if unset.
+// DefaultModel returns the preferred provider's explicit model selection.
 func (s *Store) DefaultModel() (providerID, name string, ok bool, err error) {
-	providerID, ok1, err := s.Setting(keyDefaultProvider)
+	providerID, selections, err := s.ModelSelections()
 	if err != nil {
 		return "", "", false, err
 	}
-	name, ok2, err := s.Setting(keyDefaultModel)
-	if err != nil {
-		return "", "", false, err
-	}
-	if !ok1 || !ok2 {
+	name = selections[providerID]
+	if name == "" {
 		return "", "", false, nil
 	}
 	return providerID, name, true, nil
@@ -825,22 +820,36 @@ func (s *Store) ModelSelections() (string, map[string]string, error) {
 	return active, selections, wrapDB(rows.Err())
 }
 
-// SetDefaultModel remembers a provider's model and makes it the conversation default atomically.
+// SetPreferredProvider saves the provider to use for new conversations.
+func (s *Store) SetPreferredProvider(providerID string) error {
+	return s.SetSetting(keyDefaultProvider, providerID)
+}
+
+// SetProviderModel selects and enables a model within its provider.
+func (s *Store) SetProviderModel(providerID, name string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		return setProviderModel(tx, providerID, name)
+	})
+}
+
+// SetDefaultModel initializes the preferred provider and its model atomically.
 func (s *Store) SetDefaultModel(providerID, name string) error {
 	return s.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE providers SET selected_model=? WHERE id=?`, name, providerID); err != nil {
-			return wrapDB(err)
+		if err := setProviderModel(tx, providerID, name); err != nil {
+			return err
 		}
-		if _, err := tx.Exec(`UPDATE models SET enabled=1 WHERE provider_id=? AND name=?`, providerID, name); err != nil {
-			return wrapDB(err)
-		}
-		for _, kv := range [][2]string{{keyDefaultProvider, providerID}, {keyDefaultModel, name}} {
-			if _, err := tx.Exec(setSettingSQL, kv[0], kv[1]); err != nil {
-				return wrapDB(err)
-			}
-		}
-		return nil
+		_, err := tx.Exec(setSettingSQL, keyDefaultProvider, providerID)
+		return wrapDB(err)
 	})
+}
+
+// setProviderModel selects a model and enables it in the same transaction.
+func setProviderModel(tx *sql.Tx, providerID, name string) error {
+	if _, err := tx.Exec(`UPDATE providers SET selected_model=? WHERE id=?`, name, providerID); err != nil {
+		return wrapDB(err)
+	}
+	_, err := tx.Exec(`UPDATE models SET enabled=1 WHERE provider_id=? AND name=?`, providerID, name)
+	return wrapDB(err)
 }
 
 // ---- settings ----

@@ -408,8 +408,8 @@ func TestAIModelSearchFiltersCollapsesAndClears(t *testing.T) {
 
 	// Row action must act on the filtered model, not the unfiltered index 0.
 	state.Click(hitAISetModelUse.At(0))
-	if state.ai.settings.defaultModel != "anthropic/claude-sonnet-4" {
-		t.Fatalf("expected default model to switch to anthropic/claude-sonnet-4, got %q", state.ai.settings.defaultModel)
+	if model := state.aiProviderModel(p1); model != "anthropic/claude-sonnet-4" {
+		t.Fatalf("expected the provider's selected model to switch to anthropic/claude-sonnet-4, got %q", model)
 	}
 
 	// Non-matching query displays the dedicated empty search message.

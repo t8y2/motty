@@ -135,8 +135,8 @@ type aiSettings struct {
 	mcpPort    int
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
-	// defaultProvider and defaultModel are the last explicit choice for new questions.
-	defaultProvider, defaultModel string
+	// defaultProvider is the preferred provider for new conversations.
+	defaultProvider string
 }
 
 func defaultAISettings() aiSettings {
@@ -414,7 +414,7 @@ func (state *State) reloadAISettings() {
 	if err != nil {
 		failed = true
 	} else {
-		settings.defaultProvider, settings.defaultModel = provider, selections[provider]
+		settings.defaultProvider = provider
 	}
 	if !failed {
 		ai.settings = settings

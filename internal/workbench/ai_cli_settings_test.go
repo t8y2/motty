@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/llm"
@@ -102,6 +101,13 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	httpProvider := store.Provider{ID: "http", Name: "A HTTP", Kind: store.KindOpenAI, Enabled: true}
+	if err := db.SaveProvider(httpProvider); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels(httpProvider.ID, []store.Model{{Name: "gpt-http", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
 	state.reloadAI()
 	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "default" {
 		t.Fatalf("routing before saving a selection = %q/%q, %v", provider.ID, model, err)
@@ -110,10 +116,19 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.reloadAI()
-	state.aiSelectProvider(1)
+	providerIndex, modelIndex := aiScopeModelIndex(t, state, "codex-custom")
+	state.aiChooseModel(providerIndex, modelIndex)
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	clickPaintedHit(t, driver, hitAISetProviderRow.At(2))
 	pumpSettings(t, state, "OpenCode model refresh", func() bool { return state.ai.cfg.fetch == nil })
 	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "codex-custom" {
-		t.Fatalf("routing after browsing OpenCode = %q/%q, %v", provider.ID, model, err)
+		t.Fatalf("routing for the existing conversation = %q/%q, %v", provider.ID, model, err)
+	}
+	state.ai.cfg.selected = ""
+	state.reloadAI()
+	state.aiNewConversation()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "opencode" || model != "default" {
+		t.Fatalf("routing for the new conversation = %q/%q, %v", provider.ID, model, err)
 	}
 
 	state.ai.cfg.modelFilter = aiModelFilterInUse
@@ -123,7 +138,7 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 		}
 	}
 	state.ai.cfg.modelFilter = aiModelFilterAll
-	driver := modalEventDriverSize(t, state, 1400, 900)
+	driver = modalEventDriverSize(t, state, 1400, 900)
 	clickPaintedHit(t, driver, hitAISetModelUse.At(1))
 	if provider, model, err := state.aiModel(); err != nil || provider.ID != "opencode" || model != "opencode-custom" {
 		t.Fatalf("routing after explicitly selecting OpenCode = %q/%q, %v", provider.ID, model, err)
@@ -131,17 +146,10 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 	if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetModelUse.At(1)); !ok || !hit.Selected || !hit.Disabled || hit.Label != state.messages.AISettings.ModelDefault {
 		t.Fatalf("the active model's use button = %+v", hit)
 	}
-	state.aiSelectProvider(0)
+	state.aiInspectProvider("codex")
 	driver = modalEventDriverSize(t, state, 1400, 900)
-	var selected *gfx.Hit
-	for _, hit := range driver.Snapshot().Hits {
-		if hit.ID == hitAISetModelUse.At(1) {
-			selected = &hit
-			break
-		}
-	}
-	if selected == nil || !selected.Selected || selected.Disabled {
-		t.Fatalf("Codex should remember its model and let it be activated: %+v", selected)
+	if hit, ok := hitByIDInSnapshot(driver.Snapshot(), hitAISetModelUse.At(1)); !ok || !hit.Selected || !hit.Disabled || hit.Label != state.messages.AISettings.ModelDefault {
+		t.Fatalf("Codex should mark its own selection as in use: %+v", hit)
 	}
 	for _, language := range []i18n.Language{i18n.Chinese, i18n.TraditionalChinese} {
 		state.messages = i18n.For(language)
@@ -150,9 +158,19 @@ func TestCLIProvidersRememberModels(t *testing.T) {
 			t.Fatalf("selected model tooltip for %v = %q, want 使用中", language, hit.Hint)
 		}
 	}
-	clickPaintedHit(t, driver, hitAISetModelUse.At(1))
-	if active, selections, err := db.ModelSelections(); err != nil || active != "codex" || selections["opencode"] != "opencode-custom" || selections["codex"] != "codex-custom" {
+	clickPaintedHit(t, driver, hitAISetModelUse.At(0))
+	if active, selections, err := db.ModelSelections(); err != nil || active != "opencode" || selections["opencode"] != "opencode-custom" || selections["codex"] != "default" {
 		t.Fatalf("persisted selections = %q, %v, %v", active, selections, err)
+	}
+	clickPaintedHit(t, driver, hitAISetProviderSwitch.At(2))
+	state.aiNewConversation()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "codex" || model != "default" {
+		t.Fatalf("routing with OpenCode disabled = %q/%q, %v", provider.ID, model, err)
+	}
+	clickPaintedHit(t, driver, hitAISetProviderSwitch.At(2))
+	state.aiNewConversation()
+	if provider, model, err := state.aiModel(); err != nil || provider.ID != "opencode" || model != "opencode-custom" {
+		t.Fatalf("routing with OpenCode restored = %q/%q, %v", provider.ID, model, err)
 	}
 }
 

@@ -954,6 +954,9 @@ func (state *State) aiSelectedProvider() (store.Provider, bool) {
 			return provider, true
 		}
 	}
+	if provider, ok := state.aiProviderByID(state.ai.settings.defaultProvider); ok {
+		return provider, true
+	}
 	defaultProvider, _ := state.aiDefaultModel()
 	for _, provider := range providers {
 		if provider.ID == defaultProvider {
@@ -970,7 +973,18 @@ func (state *State) aiSelectProvider(index int) {
 	if index >= len(state.ai.providers) {
 		return
 	}
-	state.aiInspectProvider(state.ai.providers[index].ID)
+	provider := state.ai.providers[index]
+	db, err := state.aiStore()
+	if err == nil {
+		err = db.SetPreferredProvider(provider.ID)
+	}
+	if err != nil {
+		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	state.aiInspectProvider(provider.ID)
+	state.reloadAISettings()
+	state.aiSettingsChanged()
 	state.aiAutoFetchModels(false)
 }
 
@@ -1485,7 +1499,7 @@ func (state *State) aiModelOnRow(row int) (store.Provider, store.Model, bool) {
 	return provider, filtered[row], true
 }
 
-// aiUseModel saves the selected row as the model for new questions.
+// aiUseModel saves the selected row as the model in use for its provider.
 func (state *State) aiUseModel(row int) {
 	provider, model, ok := state.aiModelOnRow(row)
 	if !ok {
@@ -1493,7 +1507,7 @@ func (state *State) aiUseModel(row int) {
 	}
 	db, err := state.aiStore()
 	if err == nil {
-		err = db.SetDefaultModel(provider.ID, model.Name)
+		err = db.SetProviderModel(provider.ID, model.Name)
 	}
 	if err != nil {
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
@@ -1542,17 +1556,6 @@ func (state *State) aiIsDefault(providerID, model string) bool {
 	return ok && model == state.aiProviderModel(provider)
 }
 
-// aiHasDefault reports whether the stored default names a model that exists.
-func (state *State) aiHasDefault() bool {
-	settings := &state.ai.settings
-	for _, model := range state.ai.models {
-		if model.ProviderID == settings.defaultProvider && model.Name == settings.defaultModel {
-			return true
-		}
-	}
-	return false
-}
-
 // aiAddModel adds the name typed in the model field to the selected provider,
 // for providers that do not list their models.
 func (state *State) aiAddModel() {
@@ -1592,7 +1595,7 @@ func (state *State) aiAddModel() {
 		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
-	if active, _ := state.aiDefaultModel(); active == "" && !state.aiHasDefault() {
+	if active, _ := state.aiDefaultModel(); active == "" && state.ai.settings.defaultProvider == "" {
 		if err := db.SetDefaultModel(provider.ID, name); err != nil {
 			cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		}
@@ -1746,7 +1749,7 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		}
 		derr = db.SaveModelCatalog(fetch.providerID, merged, refreshedAt)
 	}
-	if derr == nil && activeProvider == "" && !state.aiHasDefault() && first != "" {
+	if derr == nil && activeProvider == "" && state.ai.settings.defaultProvider == "" && first != "" {
 		derr = db.SetDefaultModel(fetch.providerID, first)
 	}
 	if derr != nil {
