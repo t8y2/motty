@@ -954,6 +954,7 @@ var TraditionalMessages = Messages{
 	SessionRestoredBody:            "此分頁僅在本機恢復，尚未建立任何網路連線。",
 	SessionReconnect:               "連線",
 	SessionReconnectHint:           "按Enter重新連線。",
+	SessionReconnectHintFmt:        "按Enter重新連線，或按 %s 關閉分頁。",
 	SessionNoShellInput:            "此標籤沒有可用的 Shell，按鍵未被發送。按Enter可重新連線。",
 	ConnClosed:                     "連線已關閉。",
 	ConnCanceled:                   "連線已取消。",

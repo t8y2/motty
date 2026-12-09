@@ -41,7 +41,7 @@ func TestDisconnectEndsALiveSessionButKeepsItsTab(t *testing.T) {
 	if fake.canceled != 1 || !shell.closed || !session.term.ended || len(state.sessions) != 1 {
 		t.Fatalf("canceled=%d shell closed=%v ended=%v sessions=%d", fake.canceled, shell.closed, session.term.ended, len(state.sessions))
 	}
-	if screen := screenText(state, 0); !strings.Contains(screen, state.messages.ConnClosed) || !strings.Contains(screen, state.messages.SessionReconnectHint) {
+	if screen := screenText(state, 0); !strings.Contains(screen, state.messages.ConnClosed) || !strings.Contains(screen, state.reconnectHint()) {
 		t.Fatalf("screen = %q", screen)
 	}
 

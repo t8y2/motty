@@ -1897,6 +1897,18 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	state.goLive(session)
 }
 
+// reconnectHint is the line under a session that has ended: how to come back,
+// and the key that closes the tab. Naming the close key here means the platform
+// shortcut is read off the screen instead of remembered. With no close shortcut
+// bound, only reconnecting is said.
+func (state *State) reconnectHint() string {
+	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()
+	if label == "" {
+		return state.messages.SessionReconnectHint
+	}
+	return fmt.Sprintf(state.messages.SessionReconnectHintFmt, label)
+}
+
 // shellEnded tells the screen the session is over and lets the connection go.
 func (state *State) shellEnded(session *Session) {
 	session.outputAlert.commandRunning = false
@@ -1958,7 +1970,7 @@ func (state *State) shellEnded(session *Session) {
 			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
 		t.say(sgrMuted, line)
-		t.say(sgrMuted, m.SessionReconnectHint)
+		t.say(sgrMuted, state.reconnectHint())
 	}
 	session.tone = toneBusy
 	session.busy = false
