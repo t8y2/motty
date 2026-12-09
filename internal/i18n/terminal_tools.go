@@ -694,11 +694,14 @@ type ToolsMessages struct {
 	FilesCustomEditorUnavailable    string
 	TipNewLink                      string
 	LinkTitle                       string
+	LinkSaveAs                      string
 	LinkName                        string
 	LinkTarget                      string
 	LinkErrorName                   string
 	LinkErrorTarget                 string
 	LinkCreatingFmt                 string
+	LinkSaveAsDescription           string
+	LinkErrorSameName               string
 	LinkCreatedFmt                  string
 	LinkBroken                      string
 	Bookmarks                       string

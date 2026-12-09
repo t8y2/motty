@@ -15,6 +15,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"motty/internal/sftpclient"
 )
 
@@ -25,6 +26,75 @@ func typeLinkField(t *testing.T, state *State, hit gfx.ID, value string) {
 		t.Fatalf("hit %d has no editor", hit)
 	}
 	editor.Insert(value)
+}
+
+func TestSFTPSaveLinkAsReadsAnUnresolvedDanglingLink(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	if err := remote.Symlink("../missing", "/home/test/current"); err != nil {
+		t.Fatal(err)
+	}
+	state.listSFTP(view, view.path)
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		for _, row := range view.rows {
+			if row.entry.Name == "current" && row.entry.LinkBroken {
+				return true
+			}
+		}
+		return false
+	})
+	clickSFTPRow(t, state, view, "current")
+	view.rows[sftpRowIndex(t, view, "current")].entry.LinkTarget = ""
+	edit := hitSFTPSaveLinkAs
+	if !sftpMenuRowIDs(state.sftpMenuRows(session, view))[edit] {
+		t.Fatal("a remote dangling symlink should offer Save symbolic link as")
+	}
+	state.Click(edit)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return view.dialog == sftpDialogSymlink })
+	if view.dialogEditor.String() != "current" || view.dialogEditor2.String() != "../missing" {
+		t.Fatalf("link fields: %q -> %q", view.dialogEditor.String(), view.dialogEditor2.String())
+	}
+	view.dialogEditor2 = *text.NewEditor("../changed")
+	state.Click(hitSFTPDialogSubmit)
+	if view.dialog != sftpDialogSymlink || view.dialogError != state.messages.Tools.LinkErrorSameName {
+		t.Fatalf("saving over the original was accepted: dialog %d, error %q", view.dialog, view.dialogError)
+	}
+}
+
+func TestDetachedSFTPSavesLinkUnderNewNameWithRelativeTarget(t *testing.T) {
+	state, w, remote, host, _ := dualSFTPFixture(t, 1)
+	window := host.windows[0].view
+	if err := remote.Symlink("notes.txt", "/home/test/latest"); err != nil {
+		t.Fatal(err)
+	}
+	w.refresh(false)
+	dualWait(t, state, w, window, func() bool { return !w.view.busy && len(w.folder(false).rows) == 3 })
+	dualClickID(t, window, dualRow(t, w, false, "latest"))
+	id := sftpWindowMenuActions.At(sftpWindowActionIndex(hitSFTPSaveLinkAs))
+	if w.windowMenuRowLabel(id) == "" {
+		t.Fatal("the remote link has no Save as action")
+	}
+	w.clickFileMenuAction(id)
+	dualWait(t, state, w, window, func() bool { return w.view.dialog == sftpDialogSymlink })
+	if _, ok := snapshotButton(window.Snapshot(), state.messages.FileWindow.Save); !ok {
+		t.Fatal("the link dialog should have a Save button")
+	}
+	w.view.dialogEditor = *text.NewEditor("renamed")
+	w.view.dialogEditor2 = *text.NewEditor("../new target")
+	// The remote pane can follow the terminal into another directory while
+	// the fields are open. Save must still address the link we opened.
+	w.view.path = "/home/test/docs"
+	w.click(hitSFTPDialogSubmit)
+	dualWait(t, state, w, window, func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return !w.view.busy && remote.links["/home/test/renamed"] == "../new target"
+	})
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if remote.links["/home/test/latest"] != "notes.txt" || string(remote.files["/home/test/notes.txt"]) != "hello world" {
+		t.Fatal("saving a new link changed the original link or its target")
+	}
 }
 
 func TestNewSymbolicLinkIsCreatedListedAndOpensLikeAFolder(t *testing.T) {
