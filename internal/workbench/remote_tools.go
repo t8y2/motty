@@ -431,9 +431,10 @@ type remoteToolsView struct {
 	columnResize remoteTableColumnResize
 	// menuRow and rowMenuAt are the row a secondary press opened the context
 	// menu for; rowMenuOpen is the menu's own dismissal state.
-	menuRow     int
-	rowMenuOpen bool
-	rowMenuAt   gfx.Point
+	menuRow         int
+	rowMenuOpen     bool
+	rowMenuAt       gfx.Point
+	shellCustomLast string
 	// The page's declaration functions are made once too: method values and
 	// closures made in each paint allocate.
 	tabLabel           func(remoteTab) string
@@ -1329,19 +1330,154 @@ func remoteContainerRowKey(tab remoteTab, containerID string) string {
 	return containerID
 }
 
-func (state *State) openContainerShell(container remotetools.Container) {
-	preferBash := state.containerPreferBash
+var containerShellPresets = [...]string{"bash", "sh", "ash", "zsh"}
+
+func (state *State) remoteShellSupported() bool {
+	source, ok := state.remoteSession()
+	return ok && commandSystem(source) != sshconn.SystemWindows
+}
+
+func (state *State) effectiveContainerShellConfig() (containerShellMode, string) {
 	if w := state.remoteWindow; w != nil {
-		preferBash = w.owner.containerPreferBash
+		return w.owner.containerShellMode, strings.TrimSpace(w.owner.containerShellCommand)
+	}
+	return state.containerShellMode, strings.TrimSpace(state.containerShellCommand)
+}
+
+func (state *State) lastCustomContainerShell() string {
+	if cmd := strings.TrimSpace(state.remote.shellCustomLast); cmd != "" {
+		return cmd
+	}
+	if w := state.remoteWindow; w != nil {
+		if cmd := strings.TrimSpace(w.owner.remote.shellCustomLast); cmd != "" {
+			return cmd
+		}
+	}
+	_, configured := state.effectiveContainerShellConfig()
+	return configured
+}
+
+func (state *State) rememberCustomContainerShell(command string) {
+	state.remote.shellCustomLast = command
+	if w := state.remoteWindow; w != nil {
+		w.owner.remote.shellCustomLast = command
+	}
+}
+
+func (state *State) declareContainerShellMenuItems(menu *ui.MenuItems, after func(func())) {
+	m := state.messages.Tools
+	run := func(fn func()) {
+		if after != nil {
+			after(fn)
+			return
+		}
+		fn()
+	}
+	prepare := func() (remotetools.Container, bool) {
+		if !state.remoteShellSupported() {
+			state.remote.status, state.remote.failed = m.RemoteShellUnsupportedHost, true
+			return remotetools.Container{}, false
+		}
+		container, ok := state.selectedContainer()
+		if !ok || !container.Running() {
+			state.remote.status, state.remote.failed = m.RemoteShellRequiresRunning, true
+			return remotetools.Container{}, false
+		}
+		return container, true
+	}
+	for _, shell := range containerShellPresets {
+		chosen := shell
+		if menu.Item(chosen).Icon(lucideIcons[iconTerminal]).Clicked() {
+			run(func() {
+				if container, ok := prepare(); ok {
+					state.openContainerShellWith(container, chosen)
+				}
+			})
+		}
+	}
+	menu.Separator()
+	if menu.Item(m.RemoteShellCustom).Icon(lucideIcons[iconPencil]).Clicked() {
+		run(func() {
+			if container, ok := prepare(); ok {
+				state.askCustomContainerShell(container)
+			}
+		})
+	}
+}
+
+func (state *State) openContainerShell(container remotetools.Container) {
+	mode, customCmd := state.effectiveContainerShellConfig()
+	if mode == containerShellCustom {
+		if customCmd == "" {
+			state.askCustomContainerShell(container)
+			return
+		}
+		if _, ok := remotetools.ParseCustomShellCommand(customCmd); !ok {
+			state.remote.status, state.remote.failed = state.messages.Tools.RemoteShellCustomInvalid, true
+			return
+		}
+		state.openContainerShellCustom(container, customCmd)
+		return
 	}
 	tab := state.remote.tab
+	preferred := mode.String()
 	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommand(ctx, runner, runtime, container.ID, preferBash)
+			if preferred == "" {
+				return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+			}
+			return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
 		},
 		func(state *State, session *Session, command string) error {
 			return state.openRemoteContainerTab(session.ID, container.Name, command)
 		})
+}
+
+func (state *State) openContainerShellWith(container remotetools.Container, shell string) {
+	tab := state.remote.tab
+	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
+		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+			return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
+		},
+		func(state *State, session *Session, command string) error {
+			return state.openRemoteContainerTab(session.ID, container.Name, command)
+		})
+}
+
+func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
+	tab := state.remote.tab
+	state.runContainerTerminalAction(tab, remoteContainerRowKey(tab, container.ID),
+		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+			return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+		},
+		func(state *State, session *Session, execCommand string) error {
+			return state.openRemoteContainerTab(session.ID, container.Name, execCommand)
+		})
+}
+
+func (state *State) askCustomContainerShell(container remotetools.Container) {
+	m := state.messages.Tools
+	back := func(state *State) { state.restoreRemoteToolsSurface() }
+	form := state.openForm(formDialog{
+		title: m.RemoteShellCustomTitle, description: m.RemoteShellCustomDescription, submit: m.RemoteShellCustomSubmit,
+		run: func(state *State, form *formDialog) string {
+			if state.remote.stale || state.remote.loading || state.remote.collectedAt.IsZero() {
+				return m.RemoteRefreshRequired
+			}
+			command := strings.TrimSpace(form.value(0))
+			if _, ok := remotetools.ParseCustomShellCommand(command); !ok {
+				return m.RemoteShellCustomInvalid
+			}
+			state.rememberCustomContainerShell(command)
+			state.openContainerShellCustom(container, command)
+			back(state)
+			return ""
+		},
+		cancel: back,
+	}, formField{label: m.RemoteShellCustomField, placeholder: m.RemoteShellCustomPlaceholder})
+	if last := state.lastCustomContainerShell(); last != "" {
+		form.set(0, last)
+	}
 }
 
 // followContainerLog types the log command into the session's terminal, where

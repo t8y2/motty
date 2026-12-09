@@ -258,7 +258,7 @@ var (
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
-	hitSettingsContainerBash            = tree.ID(settingsHits, "container-prefer-bash")
+	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
@@ -1170,17 +1170,20 @@ type State struct {
 	terminalPad   terminalPad
 	// terminalGutter is the per-line number/time strip; wallClock overrides the
 	// time source it stamps lines with.
-	terminalGutter terminalGutter
-	wallClock      func() int64
-	notifyOff      bool
+	terminalGutter     terminalGutter
+	wallClock          func() int64
+	outputLogTimestamp outputLogTimeFormat
+	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
 	// paste_review.go.
-	pasteConfirmOff     bool
-	pasteLineDelayMS    int
-	pasteLineDelayEdit  numberStepperEdit
-	containerPreferBash bool
+	pasteConfirmOff       bool
+	pasteLineDelayMS      int
+	pasteLineDelayEdit    numberStepperEdit
+	containerShellMode    containerShellMode
+	containerShellCommand string
+	containerShellField   ui.Field
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.

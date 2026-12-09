@@ -566,6 +566,62 @@ func TestRemoteToolsContainerShellOpensSharedTabWithoutTypingIntoOriginal(t *tes
 	}
 }
 
+func TestRemoteToolsContainerShellUsesConfiguredCustomCommand(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	state.containerShellMode = containerShellCustom
+	state.containerShellCommand = `sh -c "cd /app && exec sh"`
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	server := &remoteServer{}
+	original.runCommand = server.run
+	state.openRemoteTools(source)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	selectRemoteToolsRow(state, 0)
+	clickRemoteToolsAction(t, state, hitRemoteShell)
+	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
+	want := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " sh -c 'cd /app && exec sh'"
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != want {
+		t.Fatalf("configured custom container command = %+v, want %q", world.shared, want)
+	}
+}
+
+func TestRemoteToolsContainerShellCustomDialog(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	original := world.connectFirst(t, state)
+	source, _ := state.sessionByIDPointer(state.activeSessionID)
+	source.term.live = true
+	server := &remoteServer{}
+	original.runCommand = server.run
+	state.openRemoteTools(source)
+	clickSettingsChoice(t, state, state.messages.Tools.RemoteTabContainers)
+	waitFor(t, state, func() bool { return !state.remote.loading && len(state.remote.rows) == 2 })
+	selectRemoteToolsRow(state, 0)
+	ct, ok := state.selectedContainer()
+	if !ok {
+		t.Fatal("missing selected container")
+	}
+	state.askCustomContainerShell(ct)
+	if state.modal != modalForm {
+		t.Fatalf("askCustomContainerShell did not open form modal: modal=%d", state.modal)
+	}
+	state.form.set(0, "bash 'unclosed")
+	state.submitForm()
+	if state.modal != modalForm || state.form.dialogError == "" {
+		t.Fatalf("invalid custom command was not rejected: modal=%d err=%q", state.modal, state.form.dialogError)
+	}
+	state.form.set(0, `sh -c "cd /app && exec sh"`)
+	state.submitForm()
+	waitFor(t, state, func() bool { return len(state.sessions) == 2 && state.modal == modalNone })
+	want := "docker exec -it 0f1e2d3c4b5a" + strings.Repeat("0", 52) + " sh -c 'cd /app && exec sh'"
+	if len(world.shared) != 1 || len(world.shared[0].configs) != 1 || world.shared[0].configs[0].Command != want {
+		t.Fatalf("custom container command = %+v, want %q", world.shared, want)
+	}
+}
+
 func TestRemoteToolsContainerShellRejectsStoppedSelection(t *testing.T) {
 	state, server, _ := openRemoteContainersDialog(t)
 	selectRemoteToolsRow(state, 1) // exited job

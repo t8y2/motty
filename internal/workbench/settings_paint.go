@@ -565,6 +565,8 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 				func() { state.applyTerminalPadding(); state.save() }, nil)
 			settingsChoiceRow(page, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 				func() { state.applyTerminalGutter(); state.save() }, nil)
+			settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,
+				func() { state.save() }, nil)
 			page.toggleRow(state.messages.Tools.CursorRow, state.messages.Tools.CursorDescription, !state.terminalCursorSteady, hitSettingsCursorToggle)
 			settingsChoiceRow(page, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
 				func() { state.applyTerminalCursorStyle(); state.save() }, nil)
@@ -599,7 +601,7 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 			page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
 			page.toggleRow(state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 			page.toggleRow(state.messages.Tools.NotifyRow, state.messages.Tools.NotifyDescription, !state.notifyOff, hitSettingsNotifyToggle)
-			page.toggleRow(messages.Tools.ContainerPreferBash, messages.Tools.ContainerPreferBashHint, state.containerPreferBash, hitSettingsContainerBash)
+			state.paintContainerShellSetting(page)
 			state.paintLocalStartSetting(page)
 			state.paintLocalShellSetting(page)
 		})
@@ -609,6 +611,29 @@ func (state *State) paintTerminalSettings(page *settingsPage) {
 		state.paintBackgroundSettings(page)
 		state.paintTerminalFindSettingsGroup(page)
 	})
+}
+
+func (state *State) paintContainerShellSetting(page *settingsPage) {
+	if canvas := page.canvas(); !canvas.NativeTextMenu() && state.containerShellMode == containerShellCustom {
+		if _, clicked := canvas.ClickTarget(); clicked {
+			before := state.containerShellField.Text()
+			page.c.After(func() {
+				if value := state.containerShellField.Text(); value != before {
+					state.saveContainerShellCommand(value)
+				}
+			})
+		}
+	}
+	m := state.messages.Tools
+	settingsSelectRow(page, m.ContainerShellRow, m.ContainerShellDescription,
+		&state.containerShellMode, settingsContainerShellChoices[:], state.settingsContainerShellLabel, nil,
+		func() { state.save() })
+	if state.containerShellMode == containerShellCustom {
+		page.lineFor(hitSettingsContainerShellCommand, m.ContainerShellCustomRow, m.ContainerShellCustomDescription, 220, func() {
+			ui.TextField(page.c, &state.containerShellField, m.ContainerShellCustomRow, m.RemoteShellCustomPlaceholder, ui.WithID(hitSettingsContainerShellCommand)).
+				FillWidth().Height(32)
+		})
+	}
 }
 
 var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
