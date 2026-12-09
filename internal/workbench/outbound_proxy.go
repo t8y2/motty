@@ -487,7 +487,9 @@ func (state *State) proxyFormValue() (outboundProxy, string, bool) {
 			}
 		}
 		form.dialogError = ""
-		return outboundProxy{kind: profile.Kind, address: profile.Address, user: profile.User, bypass: strings.Join(entries, ", ")}, "", true
+		route := profile.outboundProxy()
+		route.bypass = strings.Join(entries, ", ")
+		return route, "", true
 	}
 	address := strings.TrimSpace(form.address.String())
 	user := strings.TrimSpace(form.user.String())
@@ -695,6 +697,15 @@ func (state *State) declareOutboundProxyProfileSelect(c ui.C) {
 					form.profileBeforeAdd = previous
 					c.After(func() { state.openProxyProfileDialogOverHost() })
 				case form.profile == "":
+					if form.kind == sshconn.ProxyCommand {
+						// Switching to a manual route copies only the command
+						// that this device reviewed and the form still shows.
+						profile, _ := state.proxyProfileByID(previous)
+						if !profile.commandConfirmed || profile.Address != form.address.String() {
+							form.address = text.Editor{}
+						}
+						form.inherit, form.unconfirmed = false, false
+					}
 					form.dialogError = ""
 				default:
 					if profile, ok := state.proxyProfileByID(form.profile); ok {
@@ -716,7 +727,9 @@ func (state *State) declareOutboundProxyDialog(c ui.C) {
 	title, description := m.ProxyDialogTitle, m.ProxyDialogDescription
 	if form.forHost {
 		title, description = m.HostProxyDialogTitle, m.HostProxyDialogDescription
-		if form.unconfirmed && form.kind == sshconn.ProxyCommand {
+		if profile, ok := state.proxyProfileByID(form.profile); ok && profile.Kind == sshconn.ProxyCommand && !profile.commandConfirmed {
+			description = state.messages.ProxyProfiles.CommandUnconfirmed
+		} else if form.profile == "" && form.unconfirmed && form.kind == sshconn.ProxyCommand {
 			description = m.HostProxyCommandConfirm
 		}
 	}
