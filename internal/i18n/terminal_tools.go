@@ -784,6 +784,12 @@ type ToolsMessages struct {
 	LaunchPasswordWarning           string
 	LaunchFTPUnsupported            string
 	LaunchJMSUnsupportedFmt         string // protocol name
+	GeneralJMSHandler               string
+	GeneralJMSHandlerThisApp        string
+	GeneralJMSHandlerOther          string
+	GeneralJMSHandlerNone           string
+	GeneralJMSHandlerUnknown        string
+	GeneralJMSHandlerErrorFmt       string // error
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name

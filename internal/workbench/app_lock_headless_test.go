@@ -157,13 +157,13 @@ func TestAppLockHeadlessEnableLockAndPasswordUnlock(t *testing.T) {
 	if err := view.Wait(250 * time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	const password = "test12"
-	typeField(hitAppLockFormFields.At(0), "test1")
-	typeField(hitAppLockFormFields.At(1), "test1")
+	// An empty master password is still refused; a five-character one that
+	// the six-character floor used to reject is now accepted.
 	click(hitAppLockFormSubmit)
-	if s.appLockBusy() || s.lockUI.error != s.messages.AppLock.Minimum {
-		t.Fatal("accepted a five-character password")
+	if s.appLockBusy() || s.lockUI.error != s.messages.AppLock.Required {
+		t.Fatal("accepted an empty master password")
 	}
+	const password = "test1"
 	typeField(hitAppLockFormFields.At(0), password)
 	typeField(hitAppLockFormFields.At(1), password)
 	click(hitAppLockFormSubmit)

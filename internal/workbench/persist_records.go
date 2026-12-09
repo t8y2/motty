@@ -273,6 +273,7 @@ var syncedSettings = map[string]bool{
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
 	"tab_title_mode":               true,
+	"number_duplicate_tabs":        true,
 	"terminal_show_latency":        true,
 	"toolbars":                     true,
 	"toast_position":               true,
@@ -709,6 +710,12 @@ func appendNoteEntries(entries []configstore.Entry, own map[string]json.RawMessa
 		for number := 2; used[unique]; number++ {
 			unique = fmt.Sprintf("%s#%d", id, number)
 		}
+		// The record key is the note's identity in the store. When a duplicate
+		// forces a suffixed key, carry that key into the note itself, so the two
+		// notes reload as two distinct notes instead of two rows that share one
+		// ID. The notes tree keys rows by ID, and the framework refuses two
+		// siblings with one key.
+		note.ID = unique
 		id = unique
 		used[id] = true
 		item, err := json.Marshal(note)
@@ -761,6 +768,9 @@ func appendNoteFolderEntries(entries []configstore.Entry, own map[string]json.Ra
 		for number := 2; used[unique]; number++ {
 			unique = fmt.Sprintf("%s#%d", id, number)
 		}
+		// Keep the folder's own ID equal to its record key for the same reason a
+		// note's is: a duplicated key must not load as two folders with one ID.
+		folder.ID = unique
 		id = unique
 		used[id] = true
 		item, err := json.Marshal(folder)
@@ -845,6 +855,32 @@ func mergeLinkedNotes(shared, linked json.RawMessage) json.RawMessage {
 	return merged
 }
 
+// noteRecordIdentity returns a note or note-folder payload whose ID is the
+// record's own key. The store keys items by ID; a payload whose ID drifted from
+// its key must not load as a second item carrying the first one's ID, which the
+// notes tree keys its rows by. Other kinds are returned unchanged.
+func noteRecordIdentity(kind, id string, data json.RawMessage) json.RawMessage {
+	switch kind {
+	case "note":
+		var n savedNote
+		if json.Unmarshal(data, &n) == nil && n.ID != id {
+			n.ID = id
+			if raw, err := json.Marshal(n); err == nil {
+				return raw
+			}
+		}
+	case "note-folder":
+		var f savedNoteFolder
+		if json.Unmarshal(data, &f) == nil && f.ID != id {
+			f.ID = id
+			if raw, err := json.Marshal(f); err == nil {
+				return raw
+			}
+		}
+	}
+	return data
+}
+
 // joinState builds a state from records and this device's own values, and the
 // base that describes them.
 func joinState(entries []configstore.Entry, local []byte) (savedState, *configBase, error) {
@@ -897,7 +933,7 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			}
 			continue
 		}
-		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, payload.Data})
+		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, noteRecordIdentity(entry.Kind, entry.ID, payload.Data)})
 	}
 	for _, entity := range entityFields {
 		items := lists[entity.kind]

@@ -321,6 +321,8 @@ type Messages struct {
 	SettingsTabsHorizontal                 string
 	SettingsTabsVertical                   string
 	SettingsTabNumbers                     string
+	SettingsNumberDuplicateTabs            string
+	SettingsNumberDuplicateTabsDescription string
 	SettingsTabNumberKeys                  string
 	SettingsTabNumberKeysDescription       string
 	SettingsTabsAutoHide                   string
@@ -816,9 +818,8 @@ type Messages struct {
 	SSHBrowserChromium          string
 	SSHBrowserChosenNotFoundFmt string
 
-	// TabLockedHint is the tab's accessible description while it is protected.
-	TabLockedHint                 string
 	CloseLockedTabTitle           string
+	TabLockedHint                 string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string
@@ -1342,21 +1343,24 @@ type Messages struct {
 	// opens for itself because the session's transport refused another channel
 	// is being made. SFTPDedicatedFailedFmt is why that connection did not come
 	// up, and SFTPDedicatedCanceled says the user stopped it.
-	SFTPDedicatedConnecting     string
-	SFTPDedicatedFailedFmt      string
-	SFTPDedicatedCanceled       string
-	SFTPItemsFmt                string
-	SCPItemsFmt                 string
-	SFTPDownloadedFmt           string
-	SFTPUploadTitle             string
-	SFTPUploadCanceled          string
-	SFTPUploadedFmt             string
-	SFTPCopiedFmt               string
-	SFTPCopiedCountFmt          string
-	SFTPUploadDirectoryTitle    string
-	SFTPDownloadDirectoryTitle  string
-	SFTPTransferQueue           string
-	SFTPQueuedFmt               string
+	SFTPDedicatedConnecting    string
+	SFTPDedicatedFailedFmt     string
+	SFTPDedicatedCanceled      string
+	SFTPItemsFmt               string
+	SCPItemsFmt                string
+	SFTPDownloadedFmt          string
+	SFTPUploadTitle            string
+	SFTPUploadCanceled         string
+	SFTPUploadedFmt            string
+	SFTPCopiedFmt              string
+	SFTPCopiedCountFmt         string
+	SFTPUploadDirectoryTitle   string
+	SFTPDownloadDirectoryTitle string
+	SFTPTransferQueue          string
+	SFTPQueuedFmt              string
+	// SFTPDirectFallback is the panel status when a server-run copy failed
+	// before moving bytes and the streamed route took it over.
+	SFTPDirectFallback          string
 	SFTPProgressFmt             string
 	SFTPTransferDoneFmt         string
 	SFTPTransferFailedFmt       string

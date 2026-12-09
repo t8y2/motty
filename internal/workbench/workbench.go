@@ -583,6 +583,7 @@ type State struct {
 	horizontalTabWidth     int
 	tabDoubleClick         tabDoubleClickAction
 	tabNumbers             bool // each tab shows its place number next to the name
+	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
 	hiddenNav navHidden
@@ -1013,6 +1014,9 @@ type State struct {
 
 	sftpClearCompleted      bool
 	sftpTransferAutoOpenOff bool
+	// directCopies are the queued server-run copies that can still fall back
+	// to a streamed one, by the destination view and worker transfer id.
+	directCopies map[directCopyKey]func()
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
 	filePreviewMB   int
@@ -1208,7 +1212,17 @@ type State struct {
 	// trayIconOff hides the application's status-area icon, a choice of this
 	// computer's General settings. Unset keeps the icon up.
 	trayIconOff bool
-	sync        syncState
+	// jmsHandlerQueried records that the system's jms:// handler was read;
+	// jmsHandlerFailed that the platform could not answer, so no switch is shown;
+	// jmsHandlerThisApp and jmsHandlerTarget are what it answered.
+	jmsHandlerQueried bool
+	jmsHandlerFailed  bool
+	jmsHandlerThisApp bool
+	jmsHandlerTarget  string
+	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
+	// turning the General setting off can put it back. It is this computer's own.
+	jmsHandlerPrevious string
+	sync               syncState
 	// syncScope is what this computer lets cloud sync exchange. It belongs to
 	// this device, so two computers may sync different sets of content.
 	syncScope syncScope
@@ -4150,7 +4164,7 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
-	title := cleanSessionTitle(host.Label)
+	title := state.autoSessionTitle(host.Label)
 	workspaceID := state.pendingWorkspace
 	paneID := state.pendingPane
 	state.pendingWorkspace, state.pendingPane = 0, 0
@@ -4202,7 +4216,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 // without dialing. Batch startup installs every structure first, then starts
 // the independent connections.
 func (state *State) bindWorkspaceSession(workspaceID layoutcore.WorkspaceID, paneID layoutcore.PaneID, host Host, address string) *Session {
-	title := cleanSessionTitle(host.Label)
+	title := state.autoSessionTitle(host.Label)
 	session := state.bindSessionToPane(workspaceID, paneID, host, address, title, nil, "", nil)
 	if session == nil {
 		return nil
