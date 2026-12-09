@@ -2673,6 +2673,8 @@ var englishTools = ToolsMessages{
 	FilesDownloadCurrentFmt:              "Downloads are saved directly to %s.",
 	FilesDownloadChoose:                  "Choose folder",
 	FilesDownloadAsk:                     "Ask every time",
+	FilesSZOverwrite:                     "Replace existing files received with sz",
+	FilesSZOverwriteDescription:          "Replace a file of the same name only after the new download finishes. When off, both files are kept.",
 	FilesReceiveQuiet:                    "Receive files without asking",
 	FilesReceiveQuietDescription:         "Files sent with sz or tsz are saved to the default download folder without the receive dialog. Any program running in the terminal can then write files there.",
 	FilesDownloadChooseFailed:            "Could not open the folder picker. Try again.",

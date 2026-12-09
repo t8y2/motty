@@ -2673,6 +2673,8 @@ var traditionalTools = ToolsMessages{
 	FilesDownloadCurrentFmt:              "下載檔案將直接儲存到 %s。",
 	FilesDownloadChoose:                  "選擇資料夾",
 	FilesDownloadAsk:                     "每次詢問",
+	FilesSZOverwrite:                     "用 sz 下載時覆寫同名檔案",
+	FilesSZOverwriteDescription:          "新檔案下載成功後才取代舊檔案。關閉時保留兩份。",
 	FilesReceiveQuiet:                    "接收檔案時不再詢問",
 	FilesReceiveQuietDescription:         "終端裡用 sz、tsz 傳輸的檔案直接儲存到預設下載資料夾，不再顯示接收視窗；終端裡執行的程式都可以向該資料夾寫入檔案。",
 	FilesDownloadChooseFailed:            "無法開啟資料夾選擇器，請稍後重試。",

@@ -200,7 +200,9 @@ func parseFileInfo(data []byte) FileInfo {
 // Target is where a Receiver puts the files it is sent.
 type Target interface {
 	// Open is called when the sender offers a file. It returns what to write the
-	// file to, or nil to skip it. An error ends the transfer.
+	// file to, or nil to skip it. If the writer also implements Commit() error,
+	// a matching ZEOF calls Commit instead of Close. Commit publishes and closes
+	// the completed file; Close discards an interrupted one.
 	Open(info FileInfo) (io.WriteCloser, error)
 }
 
@@ -388,15 +390,20 @@ func (r *Receiver) header(h header) {
 		r.p.wantData(h.crc32)
 	case zEOF:
 		if r.file != nil && h.position == r.position {
-			err := r.file.Close()
+			var err error
+			if staged, ok := r.file.(interface{ Commit() error }); ok {
+				err = staged.Commit()
+			} else {
+				err = r.file.Close()
+			}
 			r.file = nil
-			r.files++
 			r.state = rIdle
 			if err != nil {
 				r.out = append(r.out, cancelSequence...)
 				r.fail(fmt.Errorf("zmodem: finishing %s: %w", r.info.Name, err))
 				return
 			}
+			r.files++
 			r.sendRINIT()
 		}
 	case zFIN:
