@@ -310,7 +310,7 @@ func TestTerminalCommandsUseTheDetectedEngine(t *testing.T) {
 		t.Fatalf("pull: %q", command)
 	}
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
-	command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimePodman, full, false)
+	command, err := ShellCommand(context.Background(), &shellProbeRunner{}, RuntimePodman, full)
 	if err != nil || command != "podman exec -it "+full+" sh" {
 		t.Fatalf("shell: %q %v", command, err)
 	}

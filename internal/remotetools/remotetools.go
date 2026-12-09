@@ -517,42 +517,51 @@ func LogsCommand(runtime Runtime, id string) (string, bool) {
 	return runtime.CLI() + " logs -f --tail 200 " + id, true
 }
 
-// ShellCommand probes a fixed set of shells before opening a PTY. A shell's
-// later exit status belongs to the user and never triggers another candidate.
-func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string, preferBash bool) (string, error) {
+// resolveContainerID validates id and expands a short container ID to its full
+// 64-character hex identifier so subsequent exec commands target one container.
+func resolveContainerID(ctx context.Context, runner Runner, id string) (string, error) {
 	if !containerIDPattern.MatchString(id) {
 		return "", fmt.Errorf("remotetools: %q is not a container id", id)
 	}
-	if len(id) != 64 {
-		output, err := runner.RunCommand(ctx, "docker inspect --format '{{.Id}}' "+id+" 2>&1", maxOutput)
-		if err != nil {
-			message, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
-			if message != "" {
-				return "", &Failure{Message: message, Err: err}
-			}
-			return "", err
-		}
-		id = strings.TrimSpace(string(output))
-		if len(id) != 64 || !containerIDPattern.MatchString(id) {
-			return "", ErrMalformed
-		}
+	if len(id) == 64 {
+		return id, nil
 	}
-	shells := [...]string{"sh", "bash", "ash"}
-	if preferBash {
-		shells[0], shells[1] = shells[1], shells[0]
+	output, err := runner.RunCommand(ctx, "docker inspect --format '{{.Id}}' "+id+" 2>&1", maxOutput)
+	if err != nil {
+		message, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
+		if message != "" {
+			return "", &Failure{Message: message, Err: err}
+		}
+		return "", err
+	}
+	id = strings.TrimSpace(string(output))
+	if len(id) != 64 || !containerIDPattern.MatchString(id) {
+		return "", ErrMalformed
+	}
+	return id, nil
+}
+
+func missingShellMessage(shell string, output []byte) bool {
+	message := strings.ToLower(string(output))
+	if strings.Contains(message, "exec: \""+shell+"\"") &&
+		(strings.Contains(message, "executable file not found") || strings.Contains(message, "no such file or directory")) {
+		return true
+	}
+	// crun names the missing executable separately from the OS error.
+	return strings.Contains(message, "executable file `"+shell+"` not found in $path: no such file or directory")
+}
+
+func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id string, shells []string) (string, error) {
+	id, err := resolveContainerID(ctx, runner, id)
+	if err != nil {
+		return "", err
 	}
 	for _, shell := range shells {
 		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c : 2>&1", maxOutput)
 		if err == nil {
 			return runtime.CLI() + " exec -it " + id + " " + shell, nil
 		}
-		message := strings.ToLower(string(output))
-		if strings.Contains(message, "exec: \""+shell+"\"") &&
-			(strings.Contains(message, "executable file not found") || strings.Contains(message, "no such file or directory")) {
-			continue
-		}
-		// crun names the missing executable separately from the OS error.
-		if strings.Contains(message, "executable file `"+shell+"` not found in $path: no such file or directory") {
+		if missingShellMessage(shell, output) {
 			continue
 		}
 		if line, _, found := strings.Cut(strings.TrimSpace(string(output)), "\n"); found {
@@ -563,4 +572,164 @@ func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string
 		return "", err
 	}
 	return "", ErrNoShell
+}
+
+// ShellCommand probes a fixed set of shells before opening a PTY. A shell's
+// later exit status belongs to the user and never triggers another candidate.
+func ShellCommand(ctx context.Context, runner Runner, runtime Runtime, id string) (string, error) {
+	return probeContainerShell(ctx, runner, runtime, id, []string{"sh", "bash", "ash"})
+}
+
+// ShellCommandPrefer tries preferred first and falls back to the standard
+// container shells (sh, bash, ash) if preferred is not installed.
+func ShellCommandPrefer(ctx context.Context, runner Runner, runtime Runtime, id, preferred string) (string, error) {
+	preferred = strings.TrimSpace(preferred)
+	if preferred == "" {
+		return ShellCommand(ctx, runner, runtime, id)
+	}
+	if !validPlainShellToken(preferred) {
+		return "", fmt.Errorf("remotetools: %q is not a valid shell name", preferred)
+	}
+	candidates := make([]string, 0, 4)
+	candidates = append(candidates, preferred)
+	for _, fallback := range [...]string{"sh", "bash", "ash"} {
+		if fallback != preferred {
+			candidates = append(candidates, fallback)
+		}
+	}
+	return probeContainerShell(ctx, runner, runtime, id, candidates)
+}
+
+// ShellCommandWith probes a specific shell inside the container before opening
+// a PTY, returning ErrNoShell if that shell is not installed.
+func ShellCommandWith(ctx context.Context, runner Runner, runtime Runtime, id, shell string) (string, error) {
+	shell = strings.TrimSpace(shell)
+	if shell == "" || !validPlainShellToken(shell) {
+		return "", fmt.Errorf("remotetools: %q is not a valid shell name", shell)
+	}
+	return probeContainerShell(ctx, runner, runtime, id, []string{shell})
+}
+
+const maxCustomShellCommand = 1024
+
+// ParseCustomShellCommand splits a single-line container exec command into
+// argv tokens using POSIX quoting rules (single quotes, double quotes, and
+// backslash escapes). It returns false for empty commands, control characters,
+// or unbalanced quotes.
+func ParseCustomShellCommand(command string) ([]string, bool) {
+	command = strings.TrimSpace(command)
+	if command == "" || len(command) > maxCustomShellCommand {
+		return nil, false
+	}
+	for i := 0; i < len(command); i++ {
+		b := command[i]
+		if b < 0x20 && b != '\t' || b == 0x7f {
+			return nil, false
+		}
+	}
+	var args []string
+	var current strings.Builder
+	inToken := false
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case inSingle:
+			if c == '\'' {
+				inSingle = false
+			} else {
+				current.WriteByte(c)
+			}
+		case inDouble:
+			if c == '"' {
+				inDouble = false
+			} else if c == '\\' && i+1 < len(command) {
+				next := command[i+1]
+				if next == '"' || next == '\\' || next == '$' || next == '`' {
+					current.WriteByte(next)
+					i++
+				} else {
+					current.WriteByte(c)
+				}
+			} else {
+				current.WriteByte(c)
+			}
+		default:
+			switch c {
+			case ' ', '\t':
+				if inToken {
+					args = append(args, current.String())
+					current.Reset()
+					inToken = false
+				}
+			case '\'':
+				inSingle = true
+				inToken = true
+			case '"':
+				inDouble = true
+				inToken = true
+			case '\\':
+				if i+1 >= len(command) {
+					return nil, false
+				}
+				i++
+				current.WriteByte(command[i])
+				inToken = true
+			default:
+				current.WriteByte(c)
+				inToken = true
+			}
+		}
+	}
+	if inSingle || inDouble {
+		return nil, false
+	}
+	if inToken {
+		args = append(args, current.String())
+	}
+	if len(args) == 0 || args[0] == "" {
+		return nil, false
+	}
+	return args, true
+}
+
+func validPlainShellToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '/' && c != ':' && c != '@' && c != '+' && c != '=' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func formatShellArg(arg string) string {
+	if validPlainShellToken(arg) {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+// CustomShellCommand builds an interactive container exec command line for a
+// user-specified command. Each parsed argument is safely quoted so host shell
+// metacharacters cannot execute outside the container.
+func CustomShellCommand(ctx context.Context, runner Runner, runtime Runtime, id, command string) (string, error) {
+	args, ok := ParseCustomShellCommand(command)
+	if !ok {
+		return "", fmt.Errorf("remotetools: invalid container command")
+	}
+	id, err := resolveContainerID(ctx, runner, id)
+	if err != nil {
+		return "", err
+	}
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = formatShellArg(arg)
+	}
+	return runtime.CLI() + " exec -it " + id + " " + strings.Join(quoted, " "), nil
 }

@@ -340,7 +340,7 @@ func (runner *shellProbeRunner) RunCommand(_ context.Context, command string, _ 
 
 func TestContainerShellUsesAPresentShWithoutLoginFlags(t *testing.T) {
 	runner := &shellProbeRunner{}
-	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a", false)
+	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
 	if err != nil || command != "docker exec -it "+full+" sh" || len(runner.commands) != 2 ||
 		runner.commands[0] != "docker inspect --format '{{.Id}}' 0f1e2d3c4b5a 2>&1" ||
@@ -351,56 +351,107 @@ func TestContainerShellUsesAPresentShWithoutLoginFlags(t *testing.T) {
 
 func TestContainerShellFallsBackOnlyBeforeTheInteractiveSessionStarts(t *testing.T) {
 	runner := &shellProbeRunner{missing: map[string]bool{"sh": true}}
-	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a", false)
+	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
 	if err != nil || command != "docker exec -it "+full+" bash" || len(runner.commands) != 3 {
 		t.Fatalf("command=%q probes=%q err=%v", command, runner.commands, err)
 	}
 	runner.missing = map[string]bool{"sh": true, "bash": true, "ash": true}
-	if command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a", false); command != "" || !errors.Is(err, ErrNoShell) {
+	if command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a"); command != "" || !errors.Is(err, ErrNoShell) {
 		t.Fatalf("shell-less container returned %q, %v", command, err)
 	}
 }
 
-func TestContainerShellBashPreference(t *testing.T) {
+func TestContainerShellWithExplicitChoice(t *testing.T) {
 	const id = "0f1e2d3c4b5a"
 	full := id + strings.Repeat("0", 52)
-	for _, tc := range []struct {
-		want    string
-		missing map[string]bool
-	}{
-		{"bash", nil},
-		{"sh", map[string]bool{"bash": true}},
-		{"ash", map[string]bool{"bash": true, "sh": true}},
-	} {
-		t.Run(tc.want, func(t *testing.T) {
-			runner := &shellProbeRunner{missing: tc.missing}
-			command, err := ShellCommand(context.Background(), runner, RuntimeDocker, full, true)
-			if err != nil || command != "docker exec -it "+full+" "+tc.want {
+	for _, shell := range []string{"bash", "sh", "ash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			runner := &shellProbeRunner{}
+			command, err := ShellCommandWith(context.Background(), runner, RuntimeDocker, full, shell)
+			if err != nil || command != "docker exec -it "+full+" "+shell || len(runner.commands) != 1 {
 				t.Fatalf("command=%q probes=%q err=%v", command, runner.commands, err)
+			}
+		})
+	}
+	runner := &shellProbeRunner{missing: map[string]bool{"zsh": true}}
+	if command, err := ShellCommandWith(context.Background(), runner, RuntimeDocker, full, "zsh"); command != "" || !errors.Is(err, ErrNoShell) {
+		t.Fatalf("missing explicit shell returned %q, %v", command, err)
+	}
+}
+
+func TestContainerShellPrefer(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	for _, tc := range []struct {
+		name      string
+		preferred string
+		missing   map[string]bool
+		want      string
+	}{
+		{"prefer_bash_present", "bash", nil, "bash"},
+		{"prefer_bash_missing_falls_back_to_sh", "bash", map[string]bool{"bash": true}, "sh"},
+		{"prefer_zsh_present", "zsh", nil, "zsh"},
+		{"prefer_zsh_missing_falls_back_to_sh", "zsh", map[string]bool{"zsh": true}, "sh"},
+		{"prefer_ash_present", "ash", nil, "ash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &shellProbeRunner{missing: tc.missing}
+			got, err := ShellCommandPrefer(context.Background(), runner, RuntimeDocker, full, tc.preferred)
+			if err != nil || got != "docker exec -it "+full+" "+tc.want {
+				t.Fatalf("ShellCommandPrefer(%q) = %q, %v; want %q", tc.preferred, got, err, tc.want)
 			}
 		})
 	}
 }
 
-func TestContainerShellFallsBackFromMissingBashWithCrun(t *testing.T) {
+func TestContainerCustomShellCommand(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"/bin/sh", "docker exec -it " + full + " /bin/sh"},
+		{"bash -l", "docker exec -it " + full + " bash -l"},
+		{`sh -c "cd /app && exec sh"`, "docker exec -it " + full + " sh -c 'cd /app && exec sh'"},
+		{`python3 -c 'print("hi")'`, "docker exec -it " + full + ` python3 -c 'print("hi")'`},
+		{"bash; whoami", "docker exec -it " + full + " 'bash;' whoami"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			runner := &shellProbeRunner{}
+			got, err := CustomShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a", tc.input)
+			if err != nil || got != tc.want {
+				t.Fatalf("CustomShellCommand(%q) = %q, %v; want %q", tc.input, got, err, tc.want)
+			}
+			if len(runner.commands) != 1 || runner.commands[0] != "docker inspect --format '{{.Id}}' 0f1e2d3c4b5a 2>&1" {
+				t.Fatalf("expected only inspect command, got %q", runner.commands)
+			}
+		})
+	}
+	for _, bad := range []string{"", "   ", "sh -c 'unterminated", `sh -c "unterminated`, "sh\nid", "sh\\"} {
+		if _, ok := ParseCustomShellCommand(bad); ok {
+			t.Fatalf("ParseCustomShellCommand(%q) unexpectedly accepted", bad)
+		}
+	}
+}
+
+func TestContainerShellFallsBackFromMissingShWithCrun(t *testing.T) {
 	ctx := context.Background()
 	id := strings.Repeat("a", 64)
 	source := &scriptedRunner{results: []scriptedResult{
 		{output: "podman\n"},
-		{output: "Error: crun: executable file `bash` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found", err: errors.New("exit status 127")},
+		{output: "Error: crun: executable file `sh` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found", err: errors.New("exit status 127")},
 		{},
 	}}
 	runner, runtime, err := ResolveEngine(ctx, ForSystem(source, "linux"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := ShellCommand(ctx, runner, runtime, id, true)
-	if err != nil || command != "podman exec -it "+id+" sh" {
+	command, err := ShellCommand(ctx, runner, runtime, id)
+	if err != nil || command != "podman exec -it "+id+" bash" {
 		t.Fatalf("command=%q err=%v", command, err)
 	}
-	if len(source.commands) != 3 || source.commands[1] != posixShellCommand("podman exec "+id+" bash -c : 2>&1") ||
-		source.commands[2] != posixShellCommand("podman exec "+id+" sh -c : 2>&1") {
+	if len(source.commands) != 3 || source.commands[1] != posixShellCommand("podman exec "+id+" sh -c : 2>&1") ||
+		source.commands[2] != posixShellCommand("podman exec "+id+" bash -c : 2>&1") {
 		t.Fatalf("probes after discovery: %q", source.commands[1:])
 	}
 }
@@ -411,7 +462,7 @@ func TestContainerShellPreservesOtherCrunErrors(t *testing.T) {
 		"crun: executable file `bash` not found in $PATH: Permission denied",
 	} {
 		runner := &scriptedRunner{results: []scriptedResult{{output: message, err: errors.New("exit status 126")}}}
-		command, err := ShellCommand(context.Background(), runner, RuntimePodman, strings.Repeat("a", 64), true)
+		command, err := ShellCommandWith(context.Background(), runner, RuntimePodman, strings.Repeat("a", 64), "bash")
 		if command != "" || err == nil || !strings.Contains(err.Error(), message) || len(runner.commands) != 1 {
 			t.Fatalf("for %q: command=%q probes=%q err=%v", message, command, runner.commands, err)
 		}
@@ -421,7 +472,7 @@ func TestContainerShellPreservesOtherCrunErrors(t *testing.T) {
 func TestContainerShellRefusesBadIDsAndDaemonErrors(t *testing.T) {
 	runner := &shellProbeRunner{}
 	for _, id := range []string{"web", "a;exit", "-f", "ABCDEF123456"} {
-		if command, err := ShellCommand(context.Background(), runner, RuntimeDocker, id, false); command != "" || err == nil {
+		if command, err := ShellCommand(context.Background(), runner, RuntimeDocker, id); command != "" || err == nil {
 			t.Fatalf("invalid ID %q: command=%q err=%v", id, command, err)
 		}
 	}
@@ -429,14 +480,14 @@ func TestContainerShellRefusesBadIDsAndDaemonErrors(t *testing.T) {
 		t.Fatalf("invalid IDs reached the host: %q", runner.commands)
 	}
 	runner.refused = true
-	if command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a", false); command != "" || err == nil || errors.Is(err, ErrNoShell) || len(runner.commands) != 2 {
+	if command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a"); command != "" || err == nil || errors.Is(err, ErrNoShell) || len(runner.commands) != 2 {
 		t.Fatalf("daemon error became no-shell: command=%q err=%v probes=%q", command, err, runner.commands)
 	}
 }
 
 func TestContainerShellDoesNotMisreportADeletedWorkingDirectoryAsNoShell(t *testing.T) {
 	runner := &shellProbeRunner{runtimeError: "OCI runtime exec failed: chdir to cwd /app: no such file or directory"}
-	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a", false)
+	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	if command != "" || err == nil || errors.Is(err, ErrNoShell) || len(runner.commands) != 2 || !strings.Contains(err.Error(), "chdir to cwd") {
 		t.Fatalf("runtime failure hidden as shell absence: command=%q err=%v probes=%q", command, err, runner.commands)
 	}

@@ -189,6 +189,16 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 			// The removal is the one action that destroys what the row names.
 			menu.Separator()
 		}
+		if action.ID == hitRemoteShell && !action.Disabled {
+			sub := menu.Sub(action.Label, func(items *ui.MenuItems) {
+				state.declareContainerShellMenuItems(items, after)
+			})
+			if glyph, ok := remoteContainerActionIcon(action.ID); ok {
+				sub = sub.Icon(glyph)
+			}
+			emitted++
+			continue
+		}
 		item := menu.Item(action.Label).Disabled(action.Disabled)
 		if glyph, ok := remoteContainerActionIcon(action.ID); ok {
 			item = item.Icon(glyph)
@@ -715,7 +725,7 @@ func (state *State) declareRemoteContainerDetailsDialog(c ui.C) {
 							state.clickRemoteRowAction(hitRemoteStop)
 						})
 					}
-					if ui.Button(c, m.RemoteEnterShell).Small().Shrink(0).Clicked() {
+					if ui.Button(c, m.RemoteEnterShell).Small().Shrink(0).Disabled(!state.remoteShellSupported()).Clicked() {
 						c.After(func() {
 							state.remote.selected = remoteContainerRowKey(state.remote.tab, ct.ID)
 							state.closeRemoteContainerDetails()
