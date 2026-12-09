@@ -17,10 +17,11 @@ var (
 // Missing keeps the template references this catalog no longer has; a launch
 // may proceed with Hosts when at least one remains.
 type WorkspaceLaunchPlan struct {
-	Commands map[string]WorkspaceCommand
-	Hosts    []Host
-	Missing  []string
-	Layout   layoutcore.LayoutSpec
+	PaneCommands []WorkspaceCommand
+	Commands     map[string]WorkspaceCommand
+	Hosts        []Host
+	Missing      []string
+	Layout       layoutcore.LayoutSpec
 }
 
 // PlanWorkspaceLaunch resolves host catalog ids in the catalog's display order.
@@ -30,17 +31,19 @@ func PlanWorkspaceLaunch(catalog []Host, hostIDs []string, layout layoutcore.Lay
 	if layout.Validate(len(hostIDs)) != nil && len(hostIDs) > 0 && len(hostIDs) <= limit {
 		return WorkspaceLaunchPlan{}, ErrWorkspaceTemplateLayout
 	}
-	selected := make(map[string]struct{}, len(hostIDs))
+	selected := make(map[string]int, len(hostIDs))
+	panes := 0
 	for _, id := range hostIDs {
 		id = strings.TrimSpace(id)
 		if id != "" {
-			selected[id] = struct{}{}
+			selected[id]++
+			panes++
 		}
 	}
 	if len(selected) == 0 {
 		return WorkspaceLaunchPlan{}, ErrWorkspaceLaunchEmpty
 	}
-	if len(selected) > limit {
+	if panes > limit {
 		return WorkspaceLaunchPlan{}, ErrWorkspaceLaunchFull
 	}
 	found := make(map[string]struct{}, len(selected))
@@ -51,6 +54,9 @@ func PlanWorkspaceLaunch(catalog []Host, hostIDs []string, layout layoutcore.Lay
 		}
 		if _, duplicate := found[host.CatalogID]; duplicate {
 			continue
+		}
+		if selected[host.CatalogID] > 1 && !workspaceHostRepeatable(host) {
+			return WorkspaceLaunchPlan{}, ErrWorkspaceTemplateDupID
 		}
 		found[host.CatalogID] = struct{}{}
 		plan.Hosts = append(plan.Hosts, host)
