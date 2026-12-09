@@ -51,6 +51,65 @@ func remoteText(remote *workbenchSFTPRemote, name string) string {
 	return string(remote.files[name])
 }
 
+func TestExternalEditSelectedFiles(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unreadable=%t", broken), func(t *testing.T) {
+			state, session, remote, opened := externalEditSetup(t)
+			view := session.files
+			remote.mu.Lock()
+			for _, name := range []string{"alpha.conf", "worker.conf"} {
+				remote.entries[view.path] = append(remote.entries[view.path], workbenchFileInfo{name: name, mode: 0o644})
+				remote.files[view.path+"/"+name] = []byte(name)
+			}
+			if broken {
+				delete(remote.files, view.path+"/alpha.conf")
+			}
+			remote.mu.Unlock()
+			state.listSFTP(view, view.path)
+			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && len(v.rows) == 4 })
+			for i := range view.rows {
+				view.rows[i].selected = !view.rows[i].entry.IsDir()
+			}
+			if !sftpMenuRowIDs(state.sftpMenuRows(session, view))[hitSFTPMenuEdit] {
+				t.Fatal("Edit is missing for multiple remote files")
+			}
+			state.chooseSFTPMenu(hitSFTPMenuEdit)
+			menu := state.sftpMenuRows(session, view)
+			for _, row := range menu.entries[:menu.count] {
+				if row.item.ID == hitSFTPMenuEdit && !row.item.Disabled {
+					t.Fatal("Edit accepted another batch while the reader was busy")
+				}
+			}
+			// Subsequent reads must still belong to the selection that was opened.
+			for i := range view.rows {
+				view.rows[i].selected = false
+			}
+			names := []string{"alpha.conf", "notes.txt", "worker.conf"}
+			if broken {
+				names = names[1:]
+			}
+			waitFor(t, state, func() bool { return len(opened.paths) == len(names) })
+			for _, name := range names {
+				edit := state.editForRemote(session.ID, "/home/test/"+name)
+				if edit == nil {
+					t.Fatalf("missing edit for %s", name)
+				}
+				if err := os.WriteFile(edit.local, []byte("saved "+name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitFor(t, state, func() bool {
+				for _, name := range names {
+					if remoteText(remote, "/home/test/"+name) != "saved "+name {
+						return false
+					}
+				}
+				return true
+			})
+		})
+	}
+}
+
 func TestEditingInTheSystemEditorSendsEverySaveBack(t *testing.T) {
 	state, session, remote, opened := externalEditSetup(t)
 	edit := startExternalEditOf(t, state, session, "notes.txt")

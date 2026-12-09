@@ -601,6 +601,47 @@ func TestSFTPWindowMovesSelectionThroughContextMenu(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowEditSelectionOpensEachRemoteFile(t *testing.T) {
+	state, w, remote, host, _ := dualSFTPFixture(t, 1)
+	state.options.OpenPath = func(string) error { return nil }
+	remote.mu.Lock()
+	remote.files["/home/test/table.bin"] = []byte{0, 0xff, 1}
+	remote.entries["/home/test"] = append(remote.entries["/home/test"], workbenchFileInfo{name: "table.bin", size: 3, mode: 0600})
+	remote.mu.Unlock()
+	folder := w.folder(false)
+	state.listSFTP(w.view, "/home/test")
+	dualWait(t, state, w, host.windows[0].view, func() bool { return !w.view.busy && len(folder.rows) == 3 })
+	for i := range folder.rows {
+		folder.rows[i].selected = true
+	}
+	canEdit := func() bool {
+		w.selectionChanged(false)
+		for _, action := range w.selectionActions(false) {
+			if sftpWindowActionIDs[action.index] == hitSFTPEditExternal {
+				return true
+			}
+		}
+		return false
+	}
+	if canEdit() {
+		t.Fatal("selection containing a directory offered Edit")
+	}
+	for i := range folder.rows {
+		folder.rows[i].selected = !folder.rows[i].entry.IsDir()
+	}
+	if !canEdit() {
+		t.Fatal("Edit is missing for the selected remote files")
+	}
+	w.fileAction(false, hitSFTPEditExternal)
+	dualWait(t, state, w, host.windows[0].view, func() bool { return len(state.edits.list) == 2 })
+	for _, name := range []string{"notes.txt", "table.bin"} {
+		edit := state.editForRemote(w.session.ID, "/home/test/"+name)
+		if edit == nil || edit.origin != w || edit.binary != (name == "table.bin") {
+			t.Fatalf("wrong edit for %s: %+v", name, edit)
+		}
+	}
+}
+
 func TestSFTPWindowExternalEditorSendsEverySaveBack(t *testing.T) {
 	state, w, remote, host, _ := dualSFTPFixture(t, 1.0)
 	state.options.EditQuietPeriod = 10 * time.Millisecond
