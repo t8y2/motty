@@ -72,16 +72,21 @@ func TestMonitorManyDockerMountsPaintOnlyVisibleRows(t *testing.T) {
 	viewport := area.Viewport
 	diskSectionTop := float32(8 + monitorTileHeight + monitorLowerTileHeight + monitorGap*2 +
 		monitorHostSummaryHeight + monitorCoresHeight(p) + monitorGap)
+	// ScrollTo takes effect on the next layout, so paint once to advance the
+	// scroll and then paint the settled frame the test inspects.
+	settle := func() {
+		state.Paint(&canvas, size)
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
 	p.scroll = diskSectionTop
-	canvas.Reset()
-	state.Paint(&canvas, size)
+	settle()
 	if got := paintedDockerDisks(&canvas); got == 0 || got > most {
 		t.Fatalf("painted disk rows after scrolling = %d, want between 1 and %d", got, most)
 	}
 
 	p.scroll = max(p.contentHeight-viewport.Height, 0)
-	canvas.Reset()
-	state.Paint(&canvas, size)
+	settle()
 	if got := paintedDockerDisks(&canvas); got == 0 || got > most {
 		t.Fatalf("painted disk rows at the bottom = %d, want between 1 and %d", got, most)
 	}
