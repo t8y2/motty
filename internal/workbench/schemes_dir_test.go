@@ -82,6 +82,35 @@ func TestCommunitySchemesAreEmbeddedAndNotSeeded(t *testing.T) {
 	}
 }
 
+// The Catppuccin files carry the official palette: Latte is the light flavor
+// and the other three are dark. A saved look refers to a scheme by its id, so
+// a renamed file would fall back to Default without a word.
+func TestCatppuccinSchemesMatchThePalette(t *testing.T) {
+	for _, want := range []struct {
+		name                   string
+		background, foreground [3]uint8
+		light                  bool
+	}{
+		{"Catppuccin Latte", [3]uint8{0xef, 0xf1, 0xf5}, [3]uint8{0x4c, 0x4f, 0x69}, true},
+		{"Catppuccin Frappe", [3]uint8{0x30, 0x34, 0x46}, [3]uint8{0xc6, 0xd0, 0xf5}, false},
+		{"Catppuccin Macchiato", [3]uint8{0x24, 0x27, 0x3a}, [3]uint8{0xca, 0xd3, 0xf5}, false},
+		{"Catppuccin Mocha", [3]uint8{0x1e, 0x1e, 0x2e}, [3]uint8{0xcd, 0xd6, 0xf4}, false},
+	} {
+		index, ok := communitySchemeIndex[communitySchemePrefix+want.name]
+		if !ok {
+			t.Errorf("%q is not in the embedded collection", want.name)
+			continue
+		}
+		scheme := communitySchemes[index]
+		if scheme.background != want.background || scheme.foreground != want.foreground {
+			t.Errorf("%q draws %v on %v, want %v on %v", want.name, scheme.foreground, scheme.background, want.foreground, want.background)
+		}
+		if got := luminance(scheme.background) >= 0.5; got != want.light {
+			t.Errorf("%q is light = %t, want %t", want.name, got, want.light)
+		}
+	}
+}
+
 // The user folder only adds the user's own files, after the embedded
 // collection, and cannot shadow a built-in or community name.
 func TestUserSchemesJoinTheListWithoutShadowing(t *testing.T) {
