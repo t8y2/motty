@@ -50,9 +50,12 @@ func (state *State) duplicateTab(workspace layoutcore.WorkspaceID) bool {
 		return false
 	}
 	state.pendingWorkspace, state.pendingPane, state.pendingDirectory = 0, 0, ""
-	if session.isLocal() && state.localStart == localStartRemember {
-		// A copy of a local tab starts in the same folder, the way a split does.
-		state.pendingDirectory = session.localDirectory
+	if session.isLocal() {
+		if state.localStart == localStartRemember {
+			state.pendingDirectory = session.localDirectory
+		}
+	} else if session.host.isSSH() {
+		state.pendingDirectory = session.splitDirectory()
 	}
 	if state.newHostSession(session.host) == nil {
 		return false

@@ -81,6 +81,33 @@ func TestSplittingALocalShellStartsItInTheSameFolder(t *testing.T) {
 	}
 }
 
+func TestDuplicatingSSHTabStartsInReportedDirectory(t *testing.T) {
+	for _, test := range []struct{ name, directory string }{
+		{"reported", "/srv/app logs"},
+		{"unreported", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := test.directory
+			state, world, _, shell := liveSession(t)
+			if directory != "" {
+				reportDirectory(state, &state.sessions[0], shell, directory)
+			}
+			if !state.duplicateTab(state.deck.ActiveWorkspace()) {
+				t.Fatal("could not duplicate SSH tab")
+			}
+			conn := world.conns[1]
+			conn.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			conn.shell(t)
+			conn.mu.Lock()
+			defer conn.mu.Unlock()
+			if len(conn.configs) != 1 || conn.configs[0].StartDirectory != directory {
+				t.Fatalf("shell configs %+v, want start directory %q", conn.configs, directory)
+			}
+		})
+	}
+}
+
 // With the remembered folder policy, a duplicate of a local tab starts in the
 // folder that tab was left in, the way a split does, rather than in the home
 // directory.
