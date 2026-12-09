@@ -144,8 +144,16 @@ type Gate struct {
 	// doors set it; the in-app agent leaves it false because its edits follow
 	// the user's explicit request, not the MCP access level.
 	NotesWriteFullAccess bool
-	Backend              Backend
-	Policy               risk.Policy
+	// HostManageEnabled makes the host catalog tools reachable through a
+	// backend that implements HostManageBackend. Only the window-free server
+	// sets it.
+	HostManageEnabled bool
+	// HostWriteFullAccess refuses both host catalog tools outside ModeAllowAll.
+	// It is set wherever HostManageEnabled is, so reading the whole catalog is
+	// no more available than changing it.
+	HostWriteFullAccess bool
+	Backend             Backend
+	Policy              risk.Policy
 	// Scope, when set, is the AutoUpTo of Policy that the user can change while
 	// the request runs: each decision reads it, so a change applies from the
 	// next action on. An approval already asked stays asked.
@@ -214,6 +222,9 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if name == tools.NameNoteQuery || name == tools.NameNoteEdit {
 		return g.runNotesTool(ctx, name, raw)
+	}
+	if name == tools.NameHostQuery || name == tools.NameHostEdit {
+		return g.runHostManageTool(ctx, name, raw)
 	}
 	// A backend whose view of the world comes from the saved state refreshes it
 	// once per call, so every lookup within this call sees one consistent read.
