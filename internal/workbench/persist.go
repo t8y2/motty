@@ -56,6 +56,7 @@ type savedState struct {
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
+	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
@@ -635,6 +636,7 @@ func (state *State) snapshot() savedState {
 		HorizontalTabWidth:         state.horizontalTabWidth,
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabNumbers:                 state.tabNumbers,
+		NumberDuplicateTabs:        state.numberDuplicateTabs,
 		HiddenNav:                  state.hiddenNav.savedKeys(),
 		NavOrder:                   state.navOrderKeys(),
 		TerminalOnly:               state.terminalOnly,
@@ -1413,6 +1415,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
+	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {
 		state.tabTitleMode = tabTitleTerminal
@@ -1744,9 +1747,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 			// the host would.
 			title = host.Label
 		}
-		// Older files may hold the same name twice; the restored tabs get the
-		// numbering a new duplicate would.
-		title = state.uniqueSessionTitle(title, state.nextSessionID)
+		title = cleanSessionTitle(title)
 		state.sessions = append(state.sessions, Session{
 			ID: state.nextSessionID, HostID: host.ID, Title: title, Mention: entry.Mention,
 			customTitle: restoredCustomSessionTitle(entry.CustomTitle, title, host.Label),

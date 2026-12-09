@@ -8,8 +8,7 @@ import (
 )
 
 // cleanSessionTitle cleans a name, chosen by the user or derived from the
-// connection. uniqueSessionTitle below makes the visible name unique; the @
-// name has its own normalization and numbering.
+// connection. The @ name has its own normalization and numbering.
 func cleanSessionTitle(base string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
@@ -18,13 +17,12 @@ func cleanSessionTitle(base string) string {
 	return base
 }
 
-// uniqueSessionTitle assigns a tab's visible name once. Connections may share
-// a name; the second gets base-2, the third base-3, so the tab strip and the
-// assistant's target list never show two identical names. Assigning the number
-// here, rather than while painting, keeps a tab from being renamed when a
-// neighbour closes or moves.
-func (state *State) uniqueSessionTitle(title string, sessionID uint32) string {
+// autoSessionTitle assigns a name once, so closing a neighbour cannot rename it.
+func (state *State) autoSessionTitle(title string) string {
 	base := cleanSessionTitle(title)
+	if !state.numberDuplicateTabs {
+		return base
+	}
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
@@ -33,7 +31,7 @@ func (state *State) uniqueSessionTitle(title string, sessionID uint32) string {
 		available := true
 		for index := range state.sessions {
 			other := &state.sessions[index]
-			if other.ID != sessionID && other.Title == candidate {
+			if other.Title == candidate {
 				available = false
 				break
 			}
@@ -73,7 +71,7 @@ func (state *State) uniqueMentionName(title string, sessionID uint32) string {
 // A one-terminal tab and its session share a name. A split workspace keeps its
 // group title; its individual terminals still have their own names.
 func (state *State) renameSession(session *Session, title string) {
-	session.Title = state.uniqueSessionTitle(title, session.ID)
+	session.Title = cleanSessionTitle(title)
 	session.Mention = state.uniqueMentionName(session.Title, session.ID)
 	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 	if ok && len(state.deck.Panes(workspace, nil)) == 1 {

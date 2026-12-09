@@ -318,6 +318,8 @@ type Messages struct {
 	SettingsTabsHorizontal                 string
 	SettingsTabsVertical                   string
 	SettingsTabNumbers                     string
+	SettingsNumberDuplicateTabs            string
+	SettingsNumberDuplicateTabsDescription string
 	SettingsTabNumberKeys                  string
 	SettingsTabNumberKeysDescription       string
 	SettingsTabsAutoHide                   string
@@ -794,6 +796,7 @@ type Messages struct {
 	SSHBrowserChosenNotFoundFmt string
 
 	CloseLockedTabTitle           string
+	TabLockedHint                 string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string

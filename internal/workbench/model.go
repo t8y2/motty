@@ -324,11 +324,14 @@ type Session struct {
 	// must not allocate, so the number and label are joined only when they
 	// change; tabHintID catches a session moved to another window, which gives
 	// it a new number.
-	tabHint      string
-	tabHintLabel string
-	tabHintID    uint32
-	Address      string // dialed address; changes to a saved host take effect on reconnect
-	paneSlot     uint8
+	tabHint           string
+	tabHintLabel      string
+	tabHintID         uint32
+	tabLockedHintBase string
+	tabLockedHintText string
+	tabLockedHint     string
+	Address           string // dialed address; changes to a saved host take effect on reconnect
+	paneSlot          uint8
 	// localDirectory is this shell's last reported directory, independent of
 	// the files panel and of other sessions on the same machine.
 	localDirectory string

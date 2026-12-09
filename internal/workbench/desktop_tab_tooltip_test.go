@@ -98,11 +98,9 @@ func TestDesktopTabHintIncludesFullTitleAndStatus(t *testing.T) {
 				t.Fatalf("after rename: hint = %q, want %q", hint, want)
 			}
 
-			// Locking the tab changes only how it closes: the hover stays the
-			// ordinary identity and desktop status.
 			lockTab(t, state, workspaceID)
 			hint, strip = paintHint()
-			if want := sessionHandle(session.ID) + ":renamed-desk\n" + strip; hint != want {
+			if want := sessionHandle(session.ID) + ":renamed-desk\n" + strip + "\n" + state.messages.TabLockedHint; hint != want {
 				t.Fatalf("locked desktop tab: hint = %q, want %q", hint, want)
 			}
 		})

@@ -23,6 +23,7 @@ func tabHit(t *testing.T, state *State, workspace layoutcore.WorkspaceID) gfx.Hi
 func TestSameHostTabsGetNumberedNamesAndHoverIDs(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	t.Cleanup(state.Close)
+	state.numberDuplicateTabs = true
 	host := state.hosts[0]
 	first := state.newHostSession(host)
 	if first == nil {
@@ -60,9 +61,10 @@ func TestSameHostTabsGetNumberedNamesAndHoverIDs(t *testing.T) {
 	}
 }
 
-func TestRenamingATabToAnExistingNameNumbersIt(t *testing.T) {
+func TestRenamingATabToAnExistingNameKeepsIt(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	t.Cleanup(state.Close)
+	state.numberDuplicateTabs = true
 	host := state.hosts[0]
 	first := state.newHostSession(host)
 	if first == nil {
@@ -78,8 +80,8 @@ func TestRenamingATabToAnExistingNameNumbersIt(t *testing.T) {
 	second, _ = state.sessionByIDPointer(secondID)
 	state.renameSession(second, "work")
 	state.renameSession(first, "work")
-	if first.Title != "work-2" || second.Title != "work" {
-		t.Fatalf("renamed titles = %q, %q, want %q, %q", first.Title, second.Title, "work-2", "work")
+	if first.Title != "work" || second.Title != "work" {
+		t.Fatalf("renamed titles = %q, %q, want %q twice", first.Title, second.Title, "work")
 	}
 	if first.Mention == second.Mention {
 		t.Fatalf("the renamed tabs share the @ name %q", first.Mention)
@@ -141,10 +143,11 @@ func TestAITargetCaptionKeepsTheConnectionIDWhenElided(t *testing.T) {
 	}
 }
 
-func TestRestoredDuplicateTabNamesAreNumbered(t *testing.T) {
+func TestRestoredDuplicateTabNamesArePreserved(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	t.Cleanup(state.Close)
+	state.numberDuplicateTabs = true
 	host := state.hosts[0]
 	first := state.newHostSession(host)
 	if first == nil {
@@ -178,12 +181,7 @@ func TestRestoredDuplicateTabNamesAreNumbered(t *testing.T) {
 	if len(restored.sessions) != 2 {
 		t.Fatalf("restored %d sessions, want 2", len(restored.sessions))
 	}
-	seen := make(map[string]bool, len(restored.sessions))
 	for _, session := range restored.sessions {
-		if seen[session.Title] {
-			t.Fatalf("restored duplicate title %q", session.Title)
-		}
-		seen[session.Title] = true
 		workspace, _, ok := restored.deck.PaneForSession(layoutcore.SessionID(session.ID))
 		if !ok {
 			t.Fatalf("restored session %d has no tab", session.ID)
@@ -193,7 +191,7 @@ func TestRestoredDuplicateTabNamesAreNumbered(t *testing.T) {
 			t.Fatalf("restored tab label = %q, want session title %q", hit.Label, session.Title)
 		}
 	}
-	if restored.sessions[0].Title != "claude" || restored.sessions[1].Title != "claude-2" {
-		t.Fatalf("restored titles = %q, %q, want %q, %q", restored.sessions[0].Title, restored.sessions[1].Title, "claude", "claude-2")
+	if restored.sessions[0].Title != "claude" || restored.sessions[1].Title != "claude" {
+		t.Fatalf("restored titles = %q, %q, want %q twice", restored.sessions[0].Title, restored.sessions[1].Title, "claude")
 	}
 }

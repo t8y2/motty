@@ -149,9 +149,7 @@ func TestLockedTabKeepsItsTitleRoomInACrowdedStrip(t *testing.T) {
 	}
 }
 
-// Locking a tab changes its close behavior, not its hover: every tab shows the
-// same identity, its connection number and full name.
-func TestLockedTabHoverMatchesAnUnlockedTab(t *testing.T) {
+func TestLockedTabHoverIncludesIdentityAndLock(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	openHost(state)
 	id := state.deck.ActiveWorkspace()
@@ -174,7 +172,7 @@ func TestLockedTabHoverMatchesAnUnlockedTab(t *testing.T) {
 		t.Fatalf("an unlocked tab announces %q, want %q", hint, want)
 	}
 	lockTab(t, state, id)
-	if hint := hit().Hint; hint != want {
-		t.Fatalf("a locked tab announces %q, want the normal hint %q", hint, want)
+	if hint := hit().Hint; hint != want+"\n"+state.messages.TabLockedHint {
+		t.Fatalf("a locked tab announces %q, want identity and lock", hint)
 	}
 }

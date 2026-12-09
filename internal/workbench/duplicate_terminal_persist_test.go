@@ -18,11 +18,8 @@ func TestDuplicateTerminalNamesAndLayoutPersist(t *testing.T) {
 	if !reflect.DeepEqual(before, restored.savedWorkspaceDeck()) {
 		t.Fatal("layout, order or maximized state changed on restore")
 	}
-	for index, session := range restored.sessions {
+	for _, session := range restored.sessions {
 		want := "my-shell"
-		if index == 1 {
-			want = "my-shell-2"
-		}
 		if session.Title != want || !session.customTitle {
 			t.Fatalf("custom title not restored: %q custom=%v, want %q", session.Title, session.customTitle, want)
 		}

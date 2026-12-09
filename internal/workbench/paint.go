@@ -1388,8 +1388,7 @@ func (state *State) declareWorkspaceTab(c ui.C, workspace layoutcore.WorkspaceIn
 
 // workspaceTabHint returns the hover tooltip and accessibility hint for a
 // workspace tab: the connection number and the name the tab shows, followed by
-// the directory path or desktop status the tab itself cannot fit. Locking a tab
-// changes how it closes, not what hovering it says.
+// the directory path or desktop status the tab itself cannot fit.
 func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
 	session := state.tabSession(workspace)
 	hint := label
@@ -1411,6 +1410,23 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label s
 			} else {
 				hint = strip
 			}
+		}
+	}
+	if workspace.Locked {
+		lockText := state.messages.TabLockedHint
+		if session != nil {
+			if session.tabLockedHintBase != hint || session.tabLockedHintText != lockText {
+				session.tabLockedHintBase, session.tabLockedHintText = hint, lockText
+				session.tabLockedHint = lockText
+				if hint != "" {
+					session.tabLockedHint = hint + "\n" + lockText
+				}
+			}
+			hint = session.tabLockedHint
+		} else if hint != "" {
+			hint += "\n" + lockText
+		} else {
+			hint = lockText
 		}
 	}
 	return hint
