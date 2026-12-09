@@ -59,6 +59,10 @@ func (r *Recorder) Reset() {
 // Typed notes keys sent to the shell. It returns the command line they ended,
 // when there is one that may be remembered.
 func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command string, ok bool) {
+	if screen.Alt() {
+		r.Reset()
+		return "", false
+	}
 	for index := 0; index < len(p); index++ {
 		if !r.armed && !r.skip {
 			r.begin(screen, now)
@@ -123,6 +127,10 @@ func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command st
 }
 
 func (r *Recorder) UnknownInput(screen Screen, now time.Duration) {
+	if screen.Alt() {
+		r.Reset()
+		return
+	}
 	if !r.armed && !r.skip {
 		r.begin(screen, now)
 	}
