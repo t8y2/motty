@@ -15,22 +15,27 @@ import (
 
 // renameReplyProxy wraps the server's end of an SFTP pipe and simulates an
 // audit gateway that mishandles the rename committing an upload: it can lose
-// the server's reply after the rename took effect, or never pass the rename
-// through so the server never executes it.
+// the server's reply after the rename took effect, answer "no such file" as a
+// gateway replaying the request would, or never pass the rename through so
+// the server never executes it.
 type renameReplyProxy struct {
 	net.Conn
 
-	dropRequest bool // never forward the client's rename; the server never runs it
-	loseReply   bool // let the server execute the rename, then lose its reply
+	dropRequest bool          // never forward the client's rename; the server never runs it
+	loseReply   bool          // let the server execute the rename, then lose its reply
+	errorReply  bool          // let the server execute the rename, then answer "no such file"
+	errorDelay  time.Duration // how long after the server's reply the error goes out; zero for at once
 
-	mu        sync.Mutex
-	clientBuf []byte // client→server bytes awaiting parsing
-	serverBuf []byte // server→client bytes awaiting parsing
-	outQueue  []byte // parsed client bytes to hand to the server
-	renameIDs map[uint32]bool
+	mu          sync.Mutex
+	clientBuf   []byte // client→server bytes awaiting parsing
+	serverBuf   []byte // server→client bytes awaiting parsing
+	outQueue    []byte // parsed client bytes to hand to the server
+	renameIDs   map[uint32]bool
+	missingSent bool // the one replayed answer has gone out
 
-	writeMu     sync.Mutex
-	lostReplies atomic.Int32
+	writeMu       sync.Mutex
+	lostReplies   atomic.Int32
+	missingAnswer atomic.Int32
 }
 
 func newRenameReplyProxy(conn net.Conn) *renameReplyProxy {
@@ -118,9 +123,30 @@ func (p *renameReplyProxy) Write(src []byte) (int, error) {
 		}
 		full := p.serverBuf[:4+pktLen]
 		pkt := full[4:]
-		if p.loseReply && len(pkt) >= 5 && pkt[0] == 101 && p.renameIDs[binary.BigEndian.Uint32(pkt[1:5])] {
+		isRenameReply := len(pkt) >= 5 && pkt[0] == 101 && p.renameIDs[binary.BigEndian.Uint32(pkt[1:5])]
+		switch {
+		case p.loseReply && isRenameReply:
 			p.lostReplies.Add(1)
-		} else {
+		case p.errorReply && isRenameReply && !p.missingSent:
+			// The rename itself ran; the server's success is replaced once by
+			// the "no such file" a gateway replaying the request would
+			// produce. Later renames are the client's own follow-ups and are
+			// answered normally.
+			p.missingSent = true
+			p.missingAnswer.Add(1)
+			answer := noSuchFileStatus(binary.BigEndian.Uint32(pkt[1:5]))
+			if p.errorDelay > 0 {
+				conn, delay := p.Conn, p.errorDelay
+				go func() {
+					time.Sleep(delay)
+					p.writeMu.Lock()
+					defer p.writeMu.Unlock()
+					_, _ = conn.Write(answer)
+				}()
+			} else {
+				forward = append(forward, answer...)
+			}
+		default:
 			forward = append(forward, full...)
 		}
 		p.serverBuf = p.serverBuf[4+pktLen:]
@@ -133,6 +159,19 @@ func (p *renameReplyProxy) Write(src []byte) (int, error) {
 		}
 	}
 	return len(src), nil
+}
+
+// noSuchFileStatus encodes an SFTP status packet answering request id with
+// SSH_FX_NO_SUCH_FILE, which clients normalise to "file does not exist".
+func noSuchFileStatus(id uint32) []byte {
+	payload := []byte{101}
+	payload = binary.BigEndian.AppendUint32(payload, id)
+	payload = binary.BigEndian.AppendUint32(payload, 2) // SSH_FX_NO_SUCH_FILE
+	payload = append(payload, 0, 0, 0, 12)
+	payload = append(payload, "no such file"...)
+	payload = append(payload, 0, 0, 0, 0) // empty language tag
+	full := binary.BigEndian.AppendUint32(nil, uint32(len(payload)))
+	return append(full, payload...)
 }
 
 // A gateway that executes the rename but loses its reply must not record a
@@ -285,6 +324,208 @@ func TestUploadReplaceCommitConfirmedDespiteLostRenameReply(t *testing.T) {
 	}
 	if proxy.lostReplies.Load() == 0 {
 		t.Fatal("the reply was never actually lost; the test no longer exercises confirmation")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "app.jar")); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("remote file: err=%v len=%d want=%d", err, len(got), len(content))
+	}
+	requireExists(t, filepath.Join(root, remotePartialPath("app.jar", source)), false)
+}
+
+// Re-uploading a file that is already on the server with identical content and
+// the same preserved time leaves the final name looking exactly as before the
+// upload. When the rename lands but its reply is lost, the consumed partial is
+// the only witness, and it is witness enough: reporting failure would make the
+// user retry an upload that has in fact committed, every time.
+func TestUploadReplaceCommitConfirmedWhenOldFileIsIdentical(t *testing.T) {
+	var proxy *renameReplyProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newRenameReplyProxy(conn)
+		proxy.loseReply = true
+		return proxy
+	}, nil)
+	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
+
+	content := bytes.Repeat([]byte("same build again\n"), 128)
+	stamp := time.Unix(1_700_100_000, 0)
+	if err := os.WriteFile(filepath.Join(root, "app.jar"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, "app.jar"), stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(source, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(source, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	id, queued := worker.QueueUpload(source, "app.jar", false, ExistingReplace)
+	if !queued {
+		t.Fatal("transfer was not queued")
+	}
+	result := resultWithin(t, worker, 10*time.Second)
+	if result.TransferID != id {
+		t.Fatalf("result transfer = %d, want %d", result.TransferID, id)
+	}
+	if result.Err != nil {
+		t.Fatalf("an identical replacement whose partial was consumed must be confirmed: %v (lost replies: %d)", result.Err, proxy.lostReplies.Load())
+	}
+	if proxy.lostReplies.Load() == 0 {
+		t.Fatal("the reply was never actually lost; the test no longer exercises confirmation")
+	}
+	finalPath := filepath.Join(root, "app.jar")
+	info, err := os.Stat(finalPath)
+	if err != nil {
+		t.Fatalf("remote file: %v", err)
+	}
+	if got, readErr := os.ReadFile(finalPath); readErr != nil || !bytes.Equal(got, content) {
+		t.Fatalf("remote content: read err=%v len=%d want=%d", readErr, len(got), len(content))
+	}
+	if !info.ModTime().Equal(stamp) {
+		t.Fatalf("remote time = %v, want the preserved %v; the ambiguity was not exercised", info.ModTime(), stamp)
+	}
+	requireExists(t, filepath.Join(root, remotePartialPath("app.jar", source)), false)
+
+	if !worker.List("/") {
+		t.Fatal("list after the confirmed identical replacement was not queued")
+	}
+	if listResult := resultWithin(t, worker, 10*time.Second); listResult.Err != nil {
+		t.Fatalf("subsystem was discarded after a confirmed identical replacement: %v", listResult.Err)
+	}
+}
+
+// The same ambiguity must still end in failure when the rename never ran: the
+// partial is still there, and nothing else vouches for the commit.
+func TestUploadIdenticalReplaceFailsWhenRenameNeverRuns(t *testing.T) {
+	var proxy *renameReplyProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newRenameReplyProxy(conn)
+		proxy.dropRequest = true
+		return proxy
+	}, nil)
+	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
+
+	content := bytes.Repeat([]byte("same build again\n"), 128)
+	stamp := time.Unix(1_700_100_000, 0)
+	if err := os.WriteFile(filepath.Join(root, "app.jar"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, "app.jar"), stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(source, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(source, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	id, _ := worker.QueueUpload(source, "app.jar", false, ExistingReplace)
+	result := resultWithin(t, worker, 10*time.Second)
+	if result.TransferID != id || !errors.Is(result.Err, ErrUploadFinalizeTimeout) {
+		t.Fatalf("result = %+v, want finalization timeout", result)
+	}
+	if errors.Is(result.Err, ErrCanceled) {
+		t.Fatalf("timeout was reported as cancellation: %v", result.Err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "app.jar")); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("the old file must keep its name and content: err=%v", err)
+	}
+	requireExists(t, filepath.Join(root, remotePartialPath("app.jar", source)), true)
+}
+
+// A gateway that replays a rename whose reply it lost answers the original
+// request with "no such file": the first execution already moved the partial
+// onto the final name, so the replay finds nothing to rename. That answered
+// error must reach the directory check like a timeout would, or a committed
+// upload is recorded failed again.
+func TestUploadReplaceCommitConfirmedWhenRenameAnswersNoSuchFile(t *testing.T) {
+	var proxy *renameReplyProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newRenameReplyProxy(conn)
+		proxy.errorReply = true
+		return proxy
+	}, nil)
+	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
+
+	if err := os.WriteFile(filepath.Join(root, "app.jar"), []byte("old content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("new build "), 256)
+	source := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(source, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	id, queued := worker.QueueUpload(source, "app.jar", false, ExistingReplace)
+	if !queued {
+		t.Fatal("transfer was not queued")
+	}
+	result := resultWithin(t, worker, 10*time.Second)
+	if result.TransferID != id {
+		t.Fatalf("result transfer = %d, want %d", result.TransferID, id)
+	}
+	if result.Err != nil {
+		t.Fatalf("a rename answered \"no such file\" because it had already run must be confirmed: %v (missing answers: %d)", result.Err, proxy.missingAnswer.Load())
+	}
+	if proxy.missingAnswer.Load() == 0 {
+		t.Fatal("the error answer was never actually delivered; the test no longer exercises the replay case")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "app.jar")); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("remote file: err=%v len=%d want=%d", err, len(got), len(content))
+	}
+	requireExists(t, filepath.Join(root, remotePartialPath("app.jar", source)), false)
+
+	if !worker.List("/") {
+		t.Fatal("list after the confirmed commit was not queued")
+	}
+	if listResult := resultWithin(t, worker, 10*time.Second); listResult.Err != nil {
+		t.Fatalf("subsystem was discarded after a confirmed commit: %v", listResult.Err)
+	}
+}
+
+// The same replay, but the gateway hands the error back only after the
+// rename's deadline passed: the late answer must also be questioned through
+// the directory instead of failing the upload outright.
+func TestUploadReplaceCommitConfirmedWhenTheNoSuchFileAnswerArrivesLate(t *testing.T) {
+	var proxy *renameReplyProxy
+	worker, root := newProtocolWorkerOn(t, func(conn net.Conn) net.Conn {
+		proxy = newRenameReplyProxy(conn)
+		proxy.errorReply = true
+		proxy.errorDelay = 300 * time.Millisecond
+		return proxy
+	}, nil)
+	worker.finalizeTimeout = 100 * time.Millisecond
+	worker.commitGrace = time.Second
+
+	if err := os.WriteFile(filepath.Join(root, "app.jar"), []byte("old content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("new build "), 256)
+	source := filepath.Join(t.TempDir(), "app.jar")
+	if err := os.WriteFile(source, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	id, queued := worker.QueueUpload(source, "app.jar", false, ExistingReplace)
+	if !queued {
+		t.Fatal("transfer was not queued")
+	}
+	result := resultWithin(t, worker, 10*time.Second)
+	if result.TransferID != id {
+		t.Fatalf("result transfer = %d, want %d", result.TransferID, id)
+	}
+	if result.Err != nil {
+		t.Fatalf("a late \"no such file\" from a replayed rename must be confirmed: %v (missing answers: %d)", result.Err, proxy.missingAnswer.Load())
+	}
+	if proxy.missingAnswer.Load() == 0 {
+		t.Fatal("the late error answer was never actually delivered; the test no longer exercises the case")
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "app.jar")); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("remote file: err=%v len=%d want=%d", err, len(got), len(content))
