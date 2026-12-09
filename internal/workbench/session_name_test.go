@@ -10,20 +10,21 @@ func TestSessionNamesMatchTabsAndMentions(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	t.Cleanup(state.Close)
+	state.numberDuplicateTabs = true
 	host := state.hosts[0]
 	mentions := []string{host.Label, host.Label + "-2", host.Label + "-3"}
 	for index, mention := range mentions {
 		session := state.newHostSession(host)
-		if session == nil || session.Title != host.Label {
-			t.Fatalf("session %d = %+v, want the connection name %s", index, session, host.Label)
+		if session == nil || session.Title != mentions[index] {
+			t.Fatalf("session %d = %+v, want the numbered name %s", index, session, mentions[index])
 		}
 		if session.Mention != mention {
 			t.Fatalf("session %d @ name = %q, want %q", index, session.Mention, mention)
 		}
 		workspace, _, _ := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 		tab, _ := state.workspaceTab(workspace)
-		if state.workspaceTabs[tab].Title != host.Label {
-			t.Fatalf("tab and session differ: %q / %q", state.workspaceTabs[tab].Title, host.Label)
+		if state.workspaceTabs[tab].Title != mentions[index] {
+			t.Fatalf("tab and session differ: %q / %q", state.workspaceTabs[tab].Title, mentions[index])
 		}
 	}
 	names := state.mentionNames(nil)
@@ -37,30 +38,84 @@ func TestSessionNamesMatchTabsAndMentions(t *testing.T) {
 	}
 	last := state.sessions[2].ID
 	state.closeSession(state.sessions[0].ID)
-	if session, _ := state.sessionByIDPointer(last); session.Title != host.Label || session.Mention != host.Label+"-3" {
+	if session, _ := state.sessionByIDPointer(last); session.Title != host.Label+"-3" || session.Mention != host.Label+"-3" {
 		t.Fatal("closing a sibling changed a session's name or @ name")
 	}
 }
 
-func TestOpeningTheSameHostKeepsItsNameButRenameMayRepeatIt(t *testing.T) {
+func TestOpeningTheSameHostKeepsTitlesAndRenameAllowsDuplicates(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	t.Cleanup(state.Close)
 	host := state.hosts[0]
-	first := state.newHostSession(host)
-	second := state.newHostSession(host)
+	firstID := state.newHostSession(host).ID
+	secondID := state.newHostSession(host).ID
+	first, _ := state.sessionByIDPointer(firstID)
+	second, _ := state.sessionByIDPointer(secondID)
 	if first.Title != host.Label || second.Title != host.Label {
-		t.Fatalf("auto titles = %q, %q", first.Title, second.Title)
+		t.Fatalf("auto titles = %q, %q, want %q twice", first.Title, second.Title, host.Label)
 	}
 	if first.Mention == second.Mention {
 		t.Fatalf("sessions with the same title share the @ name %q", first.Mention)
 	}
-	state.renameSession(second, first.Title)
-	if first.Title != second.Title {
-		t.Fatalf("an explicit rename was numbered: %q / %q", first.Title, second.Title)
+	state.renameSession(second, "renamed")
+	state.renameSession(first, "renamed")
+	if first.Title != "renamed" || second.Title != "renamed" {
+		t.Fatalf("explicit renames = %q, %q, want duplicate names", first.Title, second.Title)
 	}
 	if first.Mention == second.Mention {
 		t.Fatalf("duplicate titles share the @ name %q", first.Mention)
+	}
+}
+
+func TestDuplicateTabNumberSettingOnlyAffectsNewNames(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	host := state.hosts[0]
+	firstID := state.newHostSession(host).ID
+	secondID := state.newHostSession(host).ID
+	state.Click(hitSettings)
+	state.Click(hitSettingsNumberDuplicateTabs)
+	if !state.numberDuplicateTabs {
+		t.Fatal("duplicate tab numbering did not turn on")
+	}
+	first, _ := state.sessionByIDPointer(firstID)
+	second, _ := state.sessionByIDPointer(secondID)
+	if first.Title != host.Label || second.Title != host.Label {
+		t.Fatal("enabling numbering renamed existing tabs")
+	}
+	thirdID := state.newHostSession(host).ID
+	third, _ := state.sessionByIDPointer(thirdID)
+	if third.Title != host.Label+"-2" {
+		t.Fatalf("new title = %q, want %q", third.Title, host.Label+"-2")
+	}
+	state.closeSession(firstID)
+	third, _ = state.sessionByIDPointer(thirdID)
+	if third.Title != host.Label+"-2" {
+		t.Fatal("closing a sibling renamed the numbered tab")
+	}
+	restored := newTestState(t, options)
+	t.Cleanup(restored.Close)
+	if !restored.numberDuplicateTabs {
+		t.Fatal("duplicate tab numbering did not persist")
+	}
+	restored.Click(hitSettings)
+	restored.Click(hitSettingsNumberDuplicateTabs)
+	for _, session := range restored.sessions {
+		if session.Title != host.Label && session.Title != host.Label+"-2" {
+			t.Fatalf("restored or disabling numbering changed a title: %q", session.Title)
+		}
+	}
+	if next := restored.newHostSession(host); next.Title != host.Label {
+		t.Fatalf("new title after disabling numbering = %q", next.Title)
+	}
+}
+
+func TestDuplicateTabNumberingDoesNotUseMentionNormalization(t *testing.T) {
+	state := State{numberDuplicateTabs: true, sessions: []Session{{ID: 1, Title: "Prod DB", Mention: "Prod-DB"}}}
+	if title := state.autoSessionTitle("Prod-DB"); title != "Prod-DB" {
+		t.Fatalf("a distinct title was numbered because its mention collides: %q", title)
 	}
 }
 
@@ -83,7 +138,7 @@ func TestSessionNameCollisionRenameAndRestore(t *testing.T) {
 	state.tabInline.editor.Insert("Prod DB")
 	state.commitTabInline()
 	if b.Title != "Prod DB" || b.Mention != "Prod-DB-2" {
-		t.Fatalf("tab rename did not rename session: %q @%q", b.Title, b.Mention)
+		t.Fatalf("tab rename or mention changed: %q @%q", b.Title, b.Mention)
 	}
 	state.save()
 	restored := newTestState(t, options)

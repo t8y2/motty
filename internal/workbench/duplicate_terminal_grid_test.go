@@ -41,23 +41,28 @@ func TestDuplicateTerminalMaximizedTwelveAndRestore(t *testing.T) {
 }
 
 func TestDuplicateTerminalCustomTitleAndDefaultTitle(t *testing.T) {
-	for _, custom := range []bool{false, true} {
+	for _, tc := range []struct {
+		custom, numbering bool
+	}{
+		{false, false}, {true, false}, {false, true}, {true, true},
+	} {
 		state, _, _, _ := liveSession(t)
+		state.numberDuplicateTabs = tc.numbering
 		source, _ := state.sessionByIDPointer(state.activeSessionID)
-		if custom {
+		if tc.custom {
 			state.tabRename.session = source.ID
 			state.tabRename.editor.Insert("my-terminal")
 			state.clickTabRenameDialog(hitTabRenameSubmit)
 		}
 		title, mention := source.Title, source.Mention
-		want := cleanSessionTitle(source.host.Label)
-		if custom {
-			want = title
-		}
 		state.duplicateTerminal(terminalTestHitByID(state, source.ID))
 		copied, _ := state.sessionByIDPointer(state.activeSessionID)
-		if copied.Title != want || copied.customTitle != custom || copied.Mention == mention {
-			t.Fatalf("custom=%v source=%q copy=%q", custom, title, copied.Title)
+		want := title
+		if tc.numbering && !tc.custom {
+			want += "-2"
+		}
+		if copied.Title != want || copied.customTitle != tc.custom || copied.Mention == mention {
+			t.Fatalf("custom=%v numbering=%v source=%q copy=%q, want %q", tc.custom, tc.numbering, title, copied.Title, want)
 		}
 	}
 }

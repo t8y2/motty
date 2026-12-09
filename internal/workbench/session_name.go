@@ -8,9 +8,7 @@ import (
 )
 
 // cleanSessionTitle cleans a name, chosen by the user or derived from the
-// connection. It may repeat another tab's: tabs are told apart by their place
-// in the tab strip, and an explicit rename is kept as the user wrote it. Only
-// the @ name below has to stay distinct.
+// connection. The @ name has its own normalization and numbering.
 func cleanSessionTitle(base string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
@@ -19,9 +17,33 @@ func cleanSessionTitle(base string) string {
 	return base
 }
 
+// autoSessionTitle assigns a name once, so closing a neighbour cannot rename it.
+func (state *State) autoSessionTitle(title string) string {
+	base := cleanSessionTitle(title)
+	if !state.numberDuplicateTabs {
+		return base
+	}
+	for suffix := 1; ; suffix++ {
+		candidate := base
+		if suffix > 1 {
+			candidate += "-" + strconv.Itoa(suffix)
+		}
+		available := true
+		for index := range state.sessions {
+			other := &state.sessions[index]
+			if other.Title == candidate {
+				available = false
+				break
+			}
+		}
+		if available {
+			return candidate
+		}
+	}
+}
+
 // Assign once, rather than numbering while painting: closing or reordering a
 // tab must not change the names already used in questions and @ references.
-// Since the display title may repeat, the @ name carries the numbering.
 func (state *State) uniqueMentionName(title string, sessionID uint32) string {
 	base := mentionSlug(title)
 	if base == "" {

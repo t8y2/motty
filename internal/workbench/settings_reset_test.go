@@ -41,6 +41,7 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	state.connectionReconnect = reconnectThree
 	state.sftpParallel = 1
 	state.tabNumbers = true
+	state.numberDuplicateTabs = true
 	state.sftpRenameOnClick = true
 	state.cornerStyle = cornersSquare
 	state.save()
@@ -84,8 +85,8 @@ func TestRestoreDefaultsResetsOnlyThePageShown(t *testing.T) {
 	}
 	state.Click(hitSettingsRestoreDefaults)
 	state.Click(hitFormSubmit)
-	if state.sftpRenameOnClick {
-		t.Fatal("restoring General did not reset the file rename preference")
+	if state.sftpRenameOnClick || state.numberDuplicateTabs {
+		t.Fatal("restoring General did not reset the file rename or duplicate tab preference")
 	}
 	if state.sftpParallel != pristine.sftpParallel || state.tabNumbers || state.cornerStyle != pristine.cornerStyle {
 		t.Errorf("options kept: parallel %d, tab numbers %v, corners %v", state.sftpParallel, state.tabNumbers, state.cornerStyle)

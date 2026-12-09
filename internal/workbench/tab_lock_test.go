@@ -149,12 +149,15 @@ func TestLockedTabKeepsItsTitleRoomInACrowdedStrip(t *testing.T) {
 	}
 }
 
-// The lock is the tab's only visible sign of protection; assistive technology
-// has to hear it from the tab's own hint.
-func TestLockedTabAnnouncesItsProtection(t *testing.T) {
+func TestLockedTabHoverIncludesIdentityAndLock(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	openHost(state)
 	id := state.deck.ActiveWorkspace()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("the opened host has no session")
+	}
+	want := sessionHandle(session.ID) + ":" + session.Title
 	hit := func() gfx.Hit {
 		t.Helper()
 		canvas := &gfx.Canvas{}
@@ -165,11 +168,11 @@ func TestLockedTabAnnouncesItsProtection(t *testing.T) {
 		}
 		return found
 	}
-	if tab := hit(); tab.Hint != tab.Label {
-		t.Fatalf("an unlocked tab announces %q, want its full label %q", tab.Hint, tab.Label)
+	if hint := hit().Hint; hint != want {
+		t.Fatalf("an unlocked tab announces %q, want %q", hint, want)
 	}
 	lockTab(t, state, id)
-	if hint := hit().Hint; hint != state.messages.TabLockedHint {
-		t.Fatalf("a locked tab announces %q, want %q", hint, state.messages.TabLockedHint)
+	if hint := hit().Hint; hint != want+"\n"+state.messages.TabLockedHint {
+		t.Fatalf("a locked tab announces %q, want identity and lock", hint)
 	}
 }

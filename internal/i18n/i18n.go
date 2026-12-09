@@ -321,6 +321,8 @@ type Messages struct {
 	SettingsTabsHorizontal                 string
 	SettingsTabsVertical                   string
 	SettingsTabNumbers                     string
+	SettingsNumberDuplicateTabs            string
+	SettingsNumberDuplicateTabsDescription string
 	SettingsTabNumberKeys                  string
 	SettingsTabNumberKeysDescription       string
 	SettingsTabsAutoHide                   string
@@ -816,9 +818,8 @@ type Messages struct {
 	SSHBrowserChromium          string
 	SSHBrowserChosenNotFoundFmt string
 
-	// TabLockedHint is the tab's accessible description while it is protected.
-	TabLockedHint                 string
 	CloseLockedTabTitle           string
+	TabLockedHint                 string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string

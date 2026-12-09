@@ -75,7 +75,7 @@ func TestDesktopTabHintIncludesFullTitleAndStatus(t *testing.T) {
 			for _, orientation := range []tabOrientation{tabsHorizontal, tabsVertical} {
 				state.setTabOrientation(orientation)
 				hint, strip := paintHint()
-				want := tc.label + "\n" + strip
+				want := sessionHandle(session.ID) + ":" + tc.label + "\n" + strip
 				if hint != want {
 					t.Fatalf("orientation %v: hint = %q, want %q", orientation, hint, want)
 				}
@@ -84,7 +84,7 @@ func TestDesktopTabHintIncludesFullTitleAndStatus(t *testing.T) {
 			// Grouped vertical tabs also show the full name and desktop status.
 			state.setVerticalTabsGrouping(true)
 			hint, strip := paintHint()
-			if want := tc.label + "\n" + strip; hint != want {
+			if want := sessionHandle(session.ID) + ":" + tc.label + "\n" + strip; hint != want {
 				t.Fatalf("grouped vertical tab: hint = %q, want %q", hint, want)
 			}
 
@@ -94,14 +94,13 @@ func TestDesktopTabHintIncludesFullTitleAndStatus(t *testing.T) {
 			state.tabInline.editor.Insert("renamed-desk")
 			state.commitTabInline()
 			hint, strip = paintHint()
-			if want := "renamed-desk\n" + strip; hint != want {
+			if want := sessionHandle(session.ID) + ":renamed-desk\n" + strip; hint != want {
 				t.Fatalf("after rename: hint = %q, want %q", hint, want)
 			}
 
-			// Locking the tab keeps the lock notice, full title, and desktop status.
 			lockTab(t, state, workspaceID)
 			hint, strip = paintHint()
-			if want := state.messages.TabLockedHint + "\nrenamed-desk\n" + strip; hint != want {
+			if want := sessionHandle(session.ID) + ":renamed-desk\n" + strip + "\n" + state.messages.TabLockedHint; hint != want {
 				t.Fatalf("locked desktop tab: hint = %q, want %q", hint, want)
 			}
 		})
@@ -135,8 +134,9 @@ func TestDesktopTabHoverTooltipRendersFullTitleAndStatus(t *testing.T) {
 	}
 	// Strip text updates on the headless viewport size; re-read it after Rest.
 	strip := state.desktopStripLeft(session.desk, session)
-	if tabHit.Hint != fullTitle+"\n"+strip {
-		t.Fatalf("tab hint = %q, want %q", tabHit.Hint, fullTitle+"\n"+strip)
+	title := sessionHandle(session.ID) + ":" + fullTitle
+	if tabHit.Hint != title+"\n"+strip {
+		t.Fatalf("tab hint = %q, want %q", tabHit.Hint, title+"\n"+strip)
 	}
 
 	if err := view.Move(tabHit.Bounds.X+tabHit.Bounds.Width/2, tabHit.Bounds.Y+tabHit.Bounds.Height/2); err != nil {
@@ -152,7 +152,7 @@ func TestDesktopTabHoverTooltipRendersFullTitleAndStatus(t *testing.T) {
 			tooltipLines = append(tooltipLines, text.Value)
 		}
 	}
-	if !slices.Contains(tooltipLines, fullTitle) || !slices.Contains(tooltipLines, strip) {
-		t.Fatalf("rendered tooltip lines = %q, want both %q and %q (hint=%q)", tooltipLines, fullTitle, strip, strings.ReplaceAll(tabHit.Hint, "\n", "\\n"))
+	if !slices.Contains(tooltipLines, title) || !slices.Contains(tooltipLines, strip) {
+		t.Fatalf("rendered tooltip lines = %q, want both %q and %q (hint=%q)", tooltipLines, title, strip, strings.ReplaceAll(tabHit.Hint, "\n", "\\n"))
 	}
 }
